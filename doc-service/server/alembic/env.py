@@ -20,7 +20,12 @@ def get_url() -> str:
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=get_url(), target_metadata=target_metadata, literal_binds=True)
+    context.configure(
+        url=get_url(),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        version_table="kb_alembic_version",
+    )
     with context.begin_transaction():
         context.run_migrations()
 
@@ -30,7 +35,11 @@ def run_migrations_online() -> None:
     configuration["sqlalchemy.url"] = get_url()
     connectable = engine_from_config(configuration, prefix="sqlalchemy.", poolclass=pool.NullPool)
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            version_table="kb_alembic_version",
+        )
         with context.begin_transaction():
             context.run_migrations()
 
