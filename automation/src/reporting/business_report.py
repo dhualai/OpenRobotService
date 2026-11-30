@@ -788,6 +788,8 @@ def main(argv=None):
                         help='Allure 结果目录（默认 output/allure-results）')
     parser.add_argument('--summary-out', type=pathlib.Path, default=None,
                         help='输出 markdown 摘要（供 GITHUB_STEP_SUMMARY 使用）')
+    parser.add_argument('--summary-html-out', type=pathlib.Path, default=None,
+                        help='输出可公开发布的摘要页（不含明细）')
     parser.add_argument('--out', default=str(DEFAULT_OUT),
                         help='输出 HTML 路径（默认 output/test-report-business.html）')
     parser.add_argument('--context', type=pathlib.Path, help='Test Gate 判定与运行信息 JSON')
@@ -1000,6 +1002,13 @@ def main(argv=None):
             business_summary_markdown('\n'.join(p)), encoding='utf-8',
         )
         print(f'summary: {args.summary_out}')
+
+    if args.summary_html_out:
+        args.summary_html_out.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_html_out.write_text(
+            business_summary_page('\n'.join(p)), encoding='utf-8',
+        )
+        print(f'summary page: {args.summary_html_out}')
 
 
 if __name__ == '__main__':
