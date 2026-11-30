@@ -426,8 +426,13 @@ def build_image(png):
 
 
 def build_link_text(c):
-    """图片不可点击，补一条只含运行链接的文本消息。"""
-    return {"msgtype": "text", "text": {"content": f"查看运行日志：{c['run_url']}"}}
+    """图片不可点击，在补发的文本消息中提供运行日志和测试报告链接。"""
+    links = []
+    if c["run_url"]:
+        links.append(f"查看运行日志：{c['run_url']}")
+    if c.get("test_report_url"):
+        links.append(f"查看测试报告：{c['test_report_url']}")
+    return {"msgtype": "text", "text": {"content": "\n".join(links)}}
 
 
 def post(webhook, payload):
@@ -447,13 +452,18 @@ def wecom_accepted(body):
 
 
 def follow_up_link(webhook, c):
-    """图片消息不能点击，补发一条只含运行链接的文本；失败只告警。"""
-    if not c["run_url"]:
+    """图片消息不能点击，补发可点击地址；失败只告警。"""
+    if not (c["run_url"] or c.get("test_report_url")):
         return
     try:
-        post(webhook, build_link_text(c))
+        status, body = post(webhook, build_link_text(c))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"  运行链接补发失败（不影响通知主体）: {exc}")
+        print(f"  图片通知链接补发失败（{type(exc).__name__}，图片已发）")
+        return
+    if not (200 <= status < 300 and wecom_accepted(body)):
+        print(f"  图片通知链接补发失败（HTTP {status}，企业微信未接受，图片已发）")
+        return
+    print("  图片通知链接补发成功")
 
 
 def deliver(provider, webhook, c, style):
