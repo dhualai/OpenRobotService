@@ -251,6 +251,8 @@ def collect():
         "backup_id": env("BACKUP_ID"),
         "health": health_summary(),
         "run_url": env("RUN_URL"),
+        # 领导看的业务验收报告链接（Test Gate 运行页；无则为空，消息里不出现）
+        "test_report_url": env("TEST_REPORT_URL"),
         "pr_no": env("PR_NO"),
         "pr_title": env("PR_TITLE"),
         "release_notes": notes,
@@ -306,6 +308,10 @@ def build_card(c):
         card["sub_title_text"] = clip(f"{c['git_ref']} @ {c['sha']}", 60)
     if c["run_url"]:
         card["jump_list"] = [{"type": 1, "url": c["run_url"], "title": "查看运行日志"}]
+        if c.get("test_report_url"):
+            card["jump_list"].append(
+                {"type": 1, "url": c["test_report_url"], "title": "查看测试报告"},
+            )
     return {"msgtype": "template_card", "template_card": card}
 
 
@@ -356,6 +362,8 @@ def build_markdown(c):
         lines += ["", "⚠️ 请到 Actions 日志查看失败原因"]
     if c["run_url"]:
         lines += ["", f"[查看运行日志]({c['run_url']})"]
+    if c.get("test_report_url"):
+        lines += ["", f"[查看测试报告]({c['test_report_url']})"]
     return {"msgtype": "markdown_v2", "markdown_v2": {"content": "\n".join(lines)}}
 
 
@@ -392,6 +400,8 @@ def build_text(c):
         lines.append("请到 Actions 日志查看失败原因")
     if c["run_url"]:
         lines.append(f"详情: {c['run_url']}")
+    if c.get("test_report_url"):
+        lines.append(f"测试报告: {c['test_report_url']}")
     return "\n".join(lines)
 
 

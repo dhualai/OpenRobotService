@@ -1520,12 +1520,31 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "已导出 deploy.log（$(wc -c < deploy.log) 字节）到 job output"
 
+      - name: Resolve test report link
+        id: report
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPORT_PAGE_URL: ${{ vars.TEST_REPORT_PAGE_URL }}
+        run: |
+          set -uo pipefail
+          # 优先用 Pages 上的业务报告（领导点开即看）；没配变量才退回 Test Gate 运行页。
+          url="${REPORT_PAGE_URL}"
+          if [[ -z "${url}" ]]; then
+            url=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=30" \
+              --jq '[.workflow_runs[] | select(.name | startswith("Test Gate"))] | first | .html_url' 2>/dev/null || true)
+          fi
+          echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
+          echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
+
       - name: Notify
         if: always()
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 部署
@@ -1691,6 +1710,7 @@ jobs:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 回滚
