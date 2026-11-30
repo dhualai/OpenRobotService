@@ -64,6 +64,31 @@ def _base_env(monkeypatch):
     monkeypatch.setenv("RUN_STARTED_AT", "2026-09-30T10:00:00Z")
 
 
+def test_image_notification_followup_contains_test_report(monkeypatch):
+    report_url = "https://github.com/example/actions/runs/2"
+    context = {**STD_CTX, "test_report_url": report_url}
+    messages = []
+
+    def record_message(_webhook, payload):
+        messages.append(payload)
+        return 200, '{"errcode": 0}'
+
+    monkeypatch.setattr(notify, "render_image", lambda _context: b"test-image")
+    monkeypatch.setattr(notify, "post", record_message)
+    result = notify.deliver("wecom", "unused", context, "image")
+
+    assert result[0] == "image"
+    assert [message["msgtype"] for message in messages] == ["image", "text"]
+    assert messages[1]["text"]["content"].splitlines() == [
+        f"查看运行日志：{context['run_url']}",
+        f"查看测试报告：{report_url}",
+    ]
+
+
+def test_image_followup_with_only_a_run_link():
+    assert notify.build_link_text(STD_CTX)["text"]["content"] == f"查看运行日志：{STD_CTX['run_url']}"
+
+
 # ---------- 发布说明解析 ----------
 
 def test_parse_release_notes_basic(tmp_path):
