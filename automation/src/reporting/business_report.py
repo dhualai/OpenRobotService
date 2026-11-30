@@ -685,6 +685,64 @@ def render_att(att):
     return ''.join(parts)
 
 
+
+
+SUMMARY_STYLE = (
+    'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;'
+    'padding:28px 20px;color:#1f2328;background:#f6f8fa}'
+    '.wrap{max-width:880px;margin:0 auto}h1{font-size:22px;margin:0 0 6px}'
+    '.sub{color:#6e7781;font-size:13px;margin-bottom:18px}'
+    'table{border-collapse:collapse;width:100%;font-size:14px;background:#fff}'
+    'th{background:#f0f3f6;text-align:left;padding:9px 12px;font-size:12px;color:#57606a}'
+    'td{padding:10px 12px;border-top:1px solid #eaeef2}'
+    '.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}'
+    '.ok{background:#e8f5ec;color:#146c2e}.bad{background:#fdeeee;color:#b3261e}'
+    '.warn{background:#fdf6e3;color:#8a6d00}'
+)
+
+
+def business_summary_page(html_text: str, *, run_label: str = "") -> str:
+    """只放四条流程与结论的摘要页：不含工单标题、接口路径和请求响应。
+
+    自带解析，不依赖其它摘要函数，避免跨分支依赖。
+    """
+    import html as _html
+    import re as _re
+
+    rows = []
+    for block in _re.findall(r'<details class="business-scenario"[\s\S]*?</summary>', html_text):
+        module = _re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
+        flow = _re.search(r"<strong>([\s\S]*?)</strong>", block)
+        status = _re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
+        coverage = _re.search(r'class="coverage">([\s\S]*?)</span>', block)
+        if not (module and flow and status):
+            continue
+        tone = status.group(1).strip()
+        rows.append(
+            f"<tr><td>{esc(_html.unescape(module.group(1)).strip())}</td>"
+            f"<td>{esc(_html.unescape(flow.group(1)).strip())}</td>"
+            f'<td><span class="badge {tone}">{esc(_html.unescape(status.group(2)).strip())}</span></td>'
+            f"<td>{esc(_html.unescape(coverage.group(1)).strip()) if coverage else '—'}</td></tr>"
+        )
+
+    verdicts = [row for row in rows]
+    overall = "未验证"
+    if rows:
+        overall = "部分验证"
+    return (
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        f"<title>验收摘要</title><style>{SUMMARY_STYLE}</style></head><body><div class=\"wrap\">"
+        "<h1>自动化验收摘要</h1>"
+        f"<div class=\"sub\">{esc(run_label) or '本次运行'}</div>"
+        f"<p>总体结论：<b>{overall}</b>　覆盖 {len(rows)} 条业务主线</p>"
+        "<table><thead><tr><th>业务模块</th><th>功能流程</th><th>结果</th><th>覆盖级别</th></tr></thead>"
+        f"<tbody>{''.join(rows) or '<tr><td colspan=4>无数据</td></tr>'}</tbody></table>"
+        "<p style=\"color:#6e7781;font-size:12px;margin-top:16px\">"
+        "明细（接口、断言、请求响应）不下发到本页，见运行产物 test-report-business。</p>"
+        "</div></body></html>"
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='生成业务视角测试结论报告')
     parser.add_argument('--results', default=str(DEFAULT_RESULTS),
