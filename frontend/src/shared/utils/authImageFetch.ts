@@ -13,6 +13,7 @@
  */
 
 import { useAuthStore } from '@/stores/auth';
+import { getToken } from '@/api/client';
 
 type AuthCacheEntry =
   | { status: 'direct' | 'error' }
@@ -26,8 +27,18 @@ const _authImgCache = new Map<string, AuthCacheEntry>();
 /** 并发去重：同一 URL 只发一次 fetch */
 const _authImgInflight = new Map<string, Promise<AuthCacheEntry>>();
 
-const authCacheKey = (fullUrl: string): string =>
-  `${fullUrl}::${useAuthStore.getState().token || ''}`;
+/**
+ * 取「当前」token：优先 api/client 的模块级 token（登录、预刷新、401 刷新都会更新它），
+ * 再退回 auth store。
+ *
+ * 不能只看 store：token 过期后由 api/client 静默刷新，store.token 不会跟着变，
+ * 用它拉图片会一直 401（图片裂成 alt 文本）——这就是补充单里插图显示不出来的根因。
+ */
+function currentToken(): string | null {
+  return getToken() || useAuthStore.getState().token || null;
+}
+
+const authCacheKey = (fullUrl: string): string => `${fullUrl}::${currentToken() || ''}`;
 
 // 并发限制
 const MAX_CONCURRENT_IMG = 8;
@@ -66,7 +77,7 @@ export function loadAuthImage(fullUrl: string): Promise<AuthCacheEntry> {
   const p = (async (): Promise<AuthCacheEntry> => {
     await _acquireImgSlot();
     try {
-      const token = useAuthStore.getState().token;
+      const token = currentToken();
       if (!token) {
         const entry: AuthCacheEntry = { status: 'direct' };
         _authImgCache.set(cacheKey, entry);
@@ -76,10 +87,16 @@ export function loadAuthImage(fullUrl: string): Promise<AuthCacheEntry> {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-      const res = await fetch(fullUrl, {
-        headers: { Authorization: `Bearer ${token}` },
+      const doFetch = (tk: string) => fetch(fullUrl, {
+        headers: { Authorization: `Bearer ${tk}` },
         signal: controller.signal,
       });
+      let res = await doFetch(token);
+      // 401 且 token 已被 api/client 刷新过 → 用最新 token 重试一次（同上：store 不更新）
+      if (res.status === 401) {
+        const latest = currentToken();
+        if (latest && latest !== token) res = await doFetch(latest);
+      }
       clearTimeout(timeoutId);
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

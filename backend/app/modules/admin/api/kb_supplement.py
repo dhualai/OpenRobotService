@@ -504,7 +504,7 @@ async def _close_supplement_ticket(ticket_id) -> None:
 
 
 class TicketReq(BaseModel):
-    assignee: str = ""      # 接单人 users.id 或用户名
+    assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
 
 
 @kb_supplement_router.post("/{qid}/ticket")
@@ -514,11 +514,15 @@ async def create_supplement_ticket(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
-    """把待补充知识点转成补充工单（只需指定接单人）。
+    """把待补充知识点转成补充工单。
+
+    两种接单方式（req.assignee 决定）：
+      - 给 assignee → 指定人接单，建单即「进行中」
+      - 留空      → 走自动派单，建单为「待处理」，由派单 Worker 按规则选人
 
     - 复用通用建单服务，不走前端提单表单；无项目、优先级默认「中」
     - 专属号从 1 起：metadata.kb_no = 现有最大号 + 1，界面显示「知识补充 #n」
-    - 截止时间统一 +7 天；建单即「进行中」（指着人建的，不设开始处理）
+    - 截止时间统一 +7 天
     - 幂等：已有在途工单直接返回原单
     """
     user = _require_operator(user)
@@ -531,8 +535,7 @@ async def create_supplement_ticket(
         raise HTTPException(400, "该知识点审核中，处理完再提新单")
 
     assignee = (req.assignee or "").strip()
-    if not assignee:
-        raise HTTPException(400, "请选择接单人")
+    auto_dispatch = not assignee
 
     # 幂等：在途单没结束就直接返回原单
     if q.ticket_id:
@@ -548,12 +551,15 @@ async def create_supplement_ticket(
         "WHERE JSON_UNQUOTE(JSON_EXTRACT(metadata_info, '$.ticket_kind')) = 'kb_supplement'"
     ))).scalar() or 0) + 1
 
-    assignee_id = str(to_user_id(assignee) or assignee)
-    try:
-        user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        user_map = {}
-    assignee_name = user_map.get(assignee_id) or assignee
+    assignee_id = ""
+    assignee_name = ""
+    if not auto_dispatch:
+        assignee_id = str(to_user_id(assignee) or assignee)
+        try:
+            user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            user_map = {}
+        assignee_name = user_map.get(assignee_id) or assignee
 
     desc = (f"【知识补充】{q.title}\n\n"
             f"要补充什么：\n{(q.description or '（暂无描述，按标题补充通用答案）').strip()}\n\n"
@@ -563,10 +569,12 @@ async def create_supplement_ticket(
         description=desc[:2000],
         ticket_type=TicketType.SUPPORT,
         priority=TicketPriority.MEDIUM,
-        assigned_to=assignee,
+        # 留空 → 建单为「待处理」并触发既有 AI 派单链路
+        assigned_to=assignee or None,
         deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
         metadata_info={"ticket_kind": "kb_supplement",
-                       "supplement_question_id": qid, "kb_no": kb_no},
+                       "supplement_question_id": qid, "kb_no": kb_no,
+                       "assign_mode": "auto" if auto_dispatch else "manual"},
     )
     # create_ticket 内部 db.begin()：用独立会话，避免和请求会话的事务冲突
     async with AsyncSessionLocal() as task_db:
@@ -588,12 +596,14 @@ async def create_supplement_ticket(
     q.ticket_id = ticket.id
     q.ticket_no = kb_no
     q.status = "ticketed"
-    q.assignee_id = assignee_id
-    q.assignee_name = assignee_name
+    q.assignee_id = assignee_id or None
+    q.assignee_name = assignee_name or None
     await db.commit()
-    logger.info(f"[kb-supplement] {qid} 提补充工单 #{kb_no} (task={ticket.id}) → {assignee_name}")
-    return {"code": 0, "created": True, "ticket_id": ticket.id,
-            "ticket_no": kb_no, "assignee_name": assignee_name}
+    logger.info(f"[kb-supplement] {qid} 提补充工单 #{kb_no} (task={ticket.id}) → "
+                f"{assignee_name or '自动派单'}")
+    return {"code": 0, "created": True, "ticket_id": ticket.id, "ticket_no": kb_no,
+            "assignee_name": assignee_name,
+            "assign_mode": "auto" if auto_dispatch else "manual"}
 
 
 class ReturnReq(BaseModel):
