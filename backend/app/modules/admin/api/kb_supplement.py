@@ -574,6 +574,16 @@ async def create_supplement_ticket(
             task_db, payload,
             created_by=to_user_id(_uid(user)) or _uid(user),
             comment_attachment_map={}, token=user.get("token"))
+        # 补充单不参与「阶段性处理 / 协商节点」：建单时服务按 ticket_type 自动挂了模板第一个节点，
+        # 不清掉的话系统任务卡片会显示「时间节点 · 待确认」这类协商角标。
+        ticket.curr_step_id = None
+        ticket.curr_step_name = None
+        ticket.curr_step_endtime = None
+        ticket.step_last_updated_by = None
+        ticket.step_phase_round = 0
+        ticket.step_negotiation_round = 0
+        ticket.curr_step_agreed = False
+        await task_db.commit()
 
     q.ticket_id = ticket.id
     q.ticket_no = kb_no
