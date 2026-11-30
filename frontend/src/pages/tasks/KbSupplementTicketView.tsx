@@ -97,6 +97,7 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   const [loadErr, setLoadErr] = useState('');
   const loadedOnce = useRef(false);
   const editorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showReassign, setShowReassign] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
@@ -182,7 +183,15 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
         const objectPath = await uploadCommentAttachment(f, `kb-supplement-${Date.now()}`);
         inserts.push({ path: objectPath, name: f.name });
       }
-      editorRef.current?.insertImages(inserts);
+      if (editorRef.current) {
+        editorRef.current.insertImages(inserts);
+      } else {
+        // 编辑器还没挂载（极少见）：降级成 markdown 追加到末尾
+        const md = inserts
+          .map(({ path, name }) => `![${name}](/api/tasks/attachments/download?path=${encodeURIComponent(path)})`)
+          .join('\n');
+        setContent((prev) => `${prev || ''}${prev?.trim() ? '\n' : ''}${md}\n`);
+      }
     } catch (e) {
       Toast({ message: `图片上传失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
     } finally {
@@ -283,6 +292,31 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             你的答案
             {!editable && <span className="who">{st === 'reviewing' ? '已提交，只读' : '只读'}</span>}
           </h4>
+          {editable && !loading && !loadErr && (
+            <div className="kbt-bar" style={{ marginTop: 0, marginBottom: 8 }}>
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={uploading}
+                style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+              >
+                {uploading ? '上传中…' : '＋ 插入图片'}
+              </button>
+              <span style={{ fontSize: 12, color: '#94a3b8' }}>也可以直接粘贴 / 拖拽图片</span>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleUploadImages(files);
+                }}
+              />
+            </div>
+          )}
           {loading ? (
             <Loading text="加载中…" />
           ) : loadErr ? (

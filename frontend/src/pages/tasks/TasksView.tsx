@@ -501,7 +501,10 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           )}
         </div>
         <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
+          {/* 知识补充单：类型（支持/问题…）对这类单没意义，卡片上只留「知识补充 · #n」标签 */}
+          {t.metadata_info?.ticket_kind !== 'kb_supplement' && (
+            <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
+          )}
           {/* 关注星标：stopPropagation 阻止冒泡到卡片 onClick（避免误开详情）；乐观更新由父层处理 */}
           {onToggleFollow && (
             <button
