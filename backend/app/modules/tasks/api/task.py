@@ -467,6 +467,29 @@ def _schedule_comment_desc_writeback(task_id: int, comment_id: int, img_paths: l
     asyncio.create_task(_run())
 
 
+async def _sync_kb_supplement_assignee(db: AsyncSession, ticket, assignee: str, assignee_name: str) -> None:
+    """知识补充工单转派后，同步知识点上的接单人快照（知识库列表/详情直接展示这两个字段）。
+
+    非知识补充单直接跳过；失败只记日志，不影响转派主流程。
+    """
+    try:
+        meta = ticket.metadata_info or {}
+        if meta.get("ticket_kind") != "kb_supplement":
+            return
+        qid = meta.get("supplement_question_id")
+        if not qid:
+            return
+        from app.models.kb_supplement import KbSupplementQuestion
+        q = await db.get(KbSupplementQuestion, str(qid))
+        if q is None:
+            return
+        q.assignee_id = assignee
+        q.assignee_name = assignee_name
+        await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 同步接单人快照失败 task={getattr(ticket, 'id', '?')}: {e}")
+
+
 async def _add_system_comment(db: AsyncSession, task_id: int, content: str, operator: str, token: str = ""):
     """向讨论区添加一条系统操作评论，并 WS 广播。失败不阻塞主流程。"""
     try:
@@ -1993,6 +2016,8 @@ async def update_task(
                 user_names=reassign_notify_users,
                 token=token,
             )
+            # 知识补充工单：转派后把知识点上的接单人快照对齐（知识库列表直接展示这个字段）
+            await _sync_kb_supplement_assignee(db, ticket, new_assignee, new_assignee_name)
         elif changed_fields:
             # 普通字段更新
             field_labels = {

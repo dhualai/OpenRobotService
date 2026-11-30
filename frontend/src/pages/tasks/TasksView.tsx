@@ -61,6 +61,8 @@ interface Ticket {
   id: string; title: string; description: string; status: string; priority: string;
   ticket_type: string; project_name?: string; assignee_name?: string; reporter_name?: string;
   contact?: string; created_at: string; updated_at: string;
+  /** 扩展元数据：知识补充工单带 ticket_kind=kb_supplement / kb_no（卡片标签用） */
+  metadata_info?: Record<string, unknown>;
   created_by?: string; created_by_name?: string;
   assigned_to?: string; assigned_to_name?: string;
   /** 评论区参与讨论人员（头像堆叠；后端已按评论数→评论时间降序排好，见 participant_service） */
@@ -435,6 +437,19 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           <span className="task-card2__priority" data-priority={(t.priority || '').toLowerCase()}>
             {PRIORITY_DISPLAY_MAP[t.priority] || t.priority || '中'}
           </span>
+          {/* 知识补充工单：卡片上标明来源与专属号（进入后是精简详情视图） */}
+          {t.metadata_info?.ticket_kind === 'kb_supplement' && (
+            <span
+              title="知识补充工单"
+              style={{
+                display: 'inline-flex', alignItems: 'center', padding: '1px 7px', borderRadius: 999,
+                fontSize: 11.5, fontWeight: 600, color: '#0e7490', background: '#e0f2fe',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              知识补充{typeof t.metadata_info.kb_no === 'number' ? ` · #${t.metadata_info.kb_no}` : ''}
+            </span>
+          )}
           {/* 代他人提单：待我跟进（品牌色圆点角标，与底部导航角标同配色） */}
           {t.is_principal && t.proxy_relation_status === 'pending' && (
             <span
