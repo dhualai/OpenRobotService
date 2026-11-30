@@ -456,9 +456,14 @@ def follow_up_link(webhook, c):
     if not (c["run_url"] or c.get("test_report_url")):
         return
     try:
-        post(webhook, build_link_text(c))
+        status, body = post(webhook, build_link_text(c))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"  运行链接补发失败（不影响通知主体）: {exc}")
+        print(f"  图片通知链接补发失败（{type(exc).__name__}，图片已发）")
+        return
+    if not (200 <= status < 300 and wecom_accepted(body)):
+        print(f"  图片通知链接补发失败（HTTP {status}，企业微信未接受，图片已发）")
+        return
+    print("  图片通知链接补发成功")
 
 
 def deliver(provider, webhook, c, style):

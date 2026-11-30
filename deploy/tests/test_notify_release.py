@@ -4,6 +4,8 @@
 运行：仓库根目录 `python -m pytest deploy/tests -q`
 依赖：Pillow（渲染用例缺库时自动跳过，不影响其余用例）。
 """
+import pytest
+
 import notify
 import notify_image
 
@@ -64,7 +66,7 @@ def _base_env(monkeypatch):
     monkeypatch.setenv("RUN_STARTED_AT", "2026-09-30T10:00:00Z")
 
 
-def test_image_notification_followup_contains_test_report(monkeypatch):
+def test_image_notification_followup_contains_test_report(monkeypatch, capsys):
     report_url = "https://github.com/example/actions/runs/2"
     context = {**STD_CTX, "test_report_url": report_url}
     messages = []
@@ -83,6 +85,35 @@ def test_image_notification_followup_contains_test_report(monkeypatch):
         f"查看运行日志：{context['run_url']}",
         f"查看测试报告：{report_url}",
     ]
+    assert "图片通知链接补发成功" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("followup_result", "reason"),
+    [
+        ((200, '{"errcode": 45009}'), "企业微信未接受"),
+        (TimeoutError("send timed out"), "TimeoutError"),
+    ],
+)
+def test_image_is_still_delivered_when_link_followup_fails(
+    monkeypatch, capsys, followup_result, reason
+):
+    def send_message(_webhook, payload):
+        if payload["msgtype"] == "image":
+            return 200, '{"errcode": 0}'
+        if isinstance(followup_result, Exception):
+            raise followup_result
+        return followup_result
+
+    monkeypatch.setattr(notify, "render_image", lambda _context: b"test-image")
+    monkeypatch.setattr(notify, "post", send_message)
+
+    assert notify.deliver("wecom", "unused", STD_CTX, "image") == (
+        "image", 200, '{"errcode": 0}'
+    )
+    log = capsys.readouterr().out
+    assert "图片通知链接补发失败" in log
+    assert reason in log
 
 
 def test_image_followup_with_only_a_run_link():
