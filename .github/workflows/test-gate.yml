@@ -650,7 +650,8 @@ jobs:
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
-            --summary-out automation/output/business-summary.md "${ui_args[@]}"
+            --summary-out automation/output/business-summary.md \
+            --summary-html-out automation/output/report-summary.html "${ui_args[@]}"
 
       - name: Append business summary to the run page
         if: always()
