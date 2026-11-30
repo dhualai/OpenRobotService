@@ -9,6 +9,7 @@ import {
   SUPPLEMENT_STATUS_TONE,
   type SupplementQuestion,
 } from '@/api/kbSupplement';
+import SupplementTicketPopup from './SupplementTicketPopup';
 
 const CSS = `
 .ks-page { padding: 16px 14px 40px; }
@@ -25,11 +26,14 @@ const CSS = `
 .ks-card .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ks-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
 .ks-chip.st { color: #fff; }
+.ks-act { margin-left: auto; border: 1px solid #2563eb; background: #fff; color: #2563eb; border-radius: 8px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.ks-chip.tk { background: #e0f2fe; color: #0e7490; }
 .ks-empty { text-align: center; color: #9ca3af; font-size: 14px; padding: 40px 0; }
 `;
 
 const FILTERS: { key: string; label: string }[] = [
   { key: 'open', label: '待补充' },
+  { key: 'ticketed', label: '已提工单' },
   { key: 'drafting', label: '补充中' },
   { key: 'merged', label: '已汇总' },
   { key: 'reviewing', label: '待审核' },
@@ -43,6 +47,8 @@ export default function KnowledgeSupplement() {
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [status, setStatus] = useState('open');
   const [loading, setLoading] = useState(false);
+  const [canTicket, setCanTicket] = useState(false);
+  const [ticketFor, setTicketFor] = useState<SupplementQuestion | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +57,7 @@ export default function KnowledgeSupplement() {
     if (r) {
       setItems(r.data);
       setSummary(r.summary);
+      setCanTicket(Boolean(r.me?.can_ticket));
     }
   }, [status]);
 
@@ -89,9 +96,30 @@ export default function KnowledgeSupplement() {
               {SUPPLEMENT_STATUS_LABEL[it.status]}
             </span>
             {!!it.draft_count && <span className="ks-chip">{it.draft_count} 份草稿</span>}
+            {!!it.ticket_no && (
+              <span className="ks-chip tk">
+                知识补充 #{it.ticket_no}{it.assignee_name ? ` · ${it.assignee_name}` : ''}
+              </span>
+            )}
+            {canTicket && (it.status === 'open' || it.status === 'rejected') && (
+              <button
+                className="ks-act"
+                onClick={(e) => { e.stopPropagation(); setTicketFor(it); }}
+              >
+                提工单
+              </button>
+            )}
           </div>
         </div>
       ))}
+
+      <SupplementTicketPopup
+        visible={!!ticketFor}
+        questionId={ticketFor?.id || ''}
+        questionTitle={ticketFor?.title}
+        onClose={() => setTicketFor(null)}
+        onDone={() => { setTicketFor(null); setStatus('ticketed'); }}
+      />
     </div>
   );
 }

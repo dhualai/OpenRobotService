@@ -88,6 +88,14 @@ PATCHES = {
         ("customer_name", "VARCHAR(128) NULL COMMENT '客户名（录入信息行）'", None),
         ("vehicle_model", "VARCHAR(128) NULL COMMENT '车型（录入信息行）'", None),
     ],
+    # 知识补充改提单制（2026-11-30，接 #531 共创下线）：知识点 ↔ 补充工单
+    "kb_supplement_questions": [
+        ("ticket_id", "BIGINT NULL COMMENT '关联补充工单 tasks.id'", "ix_kb_supplement_questions_ticket_id"),
+        ("ticket_no", "INT NULL COMMENT '补充工单专属号（界面显示「知识补充 #n」）'", None),
+        ("assignee_id", "VARCHAR(64) NULL COMMENT '接单人 users.id（快照）'", None),
+        ("assignee_name", "VARCHAR(128) NULL COMMENT '接单人显示名（快照）'", None),
+        ("review_comment", "VARCHAR(512) NULL COMMENT '最近一次审核意见（驳回原因）'", None),
+    ],
     # 注：project_info_node 不再需要补列兜底。2026-09 项目信息结构改造
     # （alembic 7c1e9a4b2d38）把该表整体重建为「节点定义 + 项目值」两表结构，
     # 旧列 template_node_id 已废弃，建表与索引一律由迁移负责。

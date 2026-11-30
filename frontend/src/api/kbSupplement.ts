@@ -2,12 +2,14 @@
 // 数据链：工作台把 AI 归纳的知识点推过来 → 部门多人补答案 → AI 汇总 → 审核 → 入库。
 
 import { createRequest } from '@/api/client';
+import { getUsers } from '@/api/users';
 import API_CONFIG from '@/config/api';
 
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
 
 export type SupplementStatus =
   | 'open'
+  | 'ticketed'
   | 'drafting'
   | 'merged'
   | 'reviewing'
@@ -23,6 +25,13 @@ export interface SupplementQuestion {
   qtype: string;
   hit_count: number;
   status: SupplementStatus;
+  /** 提单制：关联的补充工单（ticket_no 为专属号，界面显示「知识补充 #n」） */
+  ticket_id?: number | null;
+  ticket_no?: number | null;
+  assignee_id?: string;
+  assignee_name?: string;
+  /** 最近一次审核意见（驳回原因） */
+  review_comment?: string;
   pushed_at?: string | null;
   updated_at?: string | null;
   draft_count?: number;
@@ -42,6 +51,8 @@ export interface SupplementDraft {
 export interface SupplementMe {
   can_write: boolean;
   can_review: boolean;
+  /** 能否发起补充工单（知识库管理员） */
+  can_ticket?: boolean;
   user_id: string;
   name: string;
 }
@@ -50,7 +61,7 @@ export async function fetchSupplementList(params: {
   status?: string;
   qtype?: string;
   q?: string;
-} = {}): Promise<{ data: SupplementQuestion[]; summary: Record<string, number> } | null> {
+} = {}): Promise<{ data: SupplementQuestion[]; summary: Record<string, number>; me?: SupplementMe } | null> {
   try {
     const qs = new URLSearchParams();
     if (params.status) qs.set('status', params.status);
@@ -60,8 +71,9 @@ export async function fetchSupplementList(params: {
       code: number;
       data: SupplementQuestion[];
       summary: Record<string, number>;
+      me?: SupplementMe;
     }>(`/kb/supplement-questions${qs.toString() ? `?${qs}` : ''}`);
-    return res.code === 0 ? { data: res.data, summary: res.summary } : null;
+    return res.code === 0 ? { data: res.data, summary: res.summary, me: res.me } : null;
   } catch {
     return null;
   }
@@ -98,6 +110,28 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
   return res.content_md || '';
 }
 
+/** 把知识点转成补充工单（只需指定接单人）；已有在途单会原样返回。 */
+export async function createSupplementTicket(
+  id: string,
+  assignee: string,
+): Promise<{ created: boolean; ticket_id: number; ticket_no: number; assignee_name: string }> {
+  const res = await adminRequest<{
+    code: number; created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
+  }>(`/kb/supplement-questions/${encodeURIComponent(id)}/ticket`, {
+    method: 'POST',
+    body: JSON.stringify({ assignee }),
+  });
+  return res;
+}
+
+/** 接单人退回：原因必填，工单关闭、知识点回「待补充」。 */
+export async function returnSupplementTicket(id: string, reason: string): Promise<void> {
+  await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/return`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
 export async function submitSupplementReview(id: string): Promise<void> {
   await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/submit-review`, {
     method: 'POST',
@@ -117,8 +151,26 @@ export async function rejectSupplement(id: string, reason: string): Promise<void
   });
 }
 
+export interface SimpleUser {
+  id: string;
+  username: string;
+  name?: string | null;
+  department?: string | null;
+}
+
+/** 可被指派的用户（在职），供「提补充工单」选接单人用。
+ *  走系统任务的 assignable-users（登录即可、字段最小化），不用受权限管控的 admin 用户表接口。 */
+export async function fetchAssignableUsers(): Promise<SimpleUser[]> {
+  try {
+    return await getUsers(0, 1000);
+  } catch {
+    return [];
+  }
+}
+
 export const SUPPLEMENT_STATUS_LABEL: Record<SupplementStatus, string> = {
   open: '待补充',
+  ticketed: '已提工单',
   drafting: '补充中',
   merged: '已汇总',
   reviewing: '待审核',
@@ -128,6 +180,7 @@ export const SUPPLEMENT_STATUS_LABEL: Record<SupplementStatus, string> = {
 
 export const SUPPLEMENT_STATUS_TONE: Record<SupplementStatus, string> = {
   open: '#64748b',
+  ticketed: '#0e7490',
   drafting: '#2563eb',
   merged: '#7c3aed',
   reviewing: '#d97706',

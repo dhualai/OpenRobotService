@@ -8,22 +8,29 @@
   补充（草稿/汇总/提交审核）= 智能规划研究院部门成员（KB_SUPPLEMENT_DEPT_ID 可覆盖）
   审核（通过/驳回）          = KB_SUPPLEMENT_REVIEWERS 名单（缺省 8 人）+ admin
 """  # noqa: D205
+import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
-from app.core.database import get_async_db as get_db
+from app.core.database import get_async_db as get_db, AsyncSessionLocal
+from app.core.user_identity import to_user_id
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
+from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
+from app.modules.tasks.schemas.ticket import TicketCreate
+from app.modules.tasks.services.ticket_service import TicketService
+
+logger = logging.getLogger(__name__)
 
 kb_supplement_router = APIRouter(prefix="/kb/supplement-questions",
                                  tags=["admin-kb-supplement"])
@@ -40,6 +47,10 @@ REVIEWERS = {
 }
 
 QTYPES = ("故障处置", "操作指引", "功能咨询", "状态查询", "资料查询", "其他")
+
+# 可发起补充工单的人（姓名/用户名，逗号分隔）。当前只有胡健楠，加人改环境变量即可
+OPERATORS = {x.strip() for x in os.getenv(
+    "KB_SUPPLEMENT_OPERATORS", "胡健楠").split(",") if x.strip()}
 
 DRAFT_AI = "__ai__"  # AI 汇总稿的 author_id
 
@@ -80,6 +91,39 @@ def _require_reviewer(user: Dict[str, Any]) -> Dict[str, Any]:
     return user
 
 
+def _is_operator(user: Dict[str, Any]) -> bool:
+    names = {str(user.get("name") or ""), _uname(user)}
+    return bool(names & OPERATORS)
+
+
+def _require_operator(user: Dict[str, Any]) -> Dict[str, Any]:
+    """发起补充工单：仅知识库管理员（配置项），admin 直通。"""
+    if not (_is_operator(user) or _is_admin(user)):
+        raise HTTPException(403, "仅知识库管理员可发起补充工单")
+    return user
+
+
+async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
+                           user: Dict[str, Any]) -> Dict[str, Any]:
+    """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。
+
+    在途工单时以工单上的 assigned_to 为准——转派后知识点里的接单人快照可能还没刷新。
+    """
+    uid = _uid(user)
+    if _is_admin(user):
+        return user
+    assignee = q.assignee_id
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None and t.assigned_to:
+            assignee = t.assigned_to
+    if assignee and uid == str(to_user_id(assignee) or assignee):
+        return user
+    if not q.ticket_id:
+        return _require_member(user)
+    raise HTTPException(403, "仅该补充任务的接单人可填写")
+
+
 # ---------------- 序列化 ----------------
 
 
@@ -88,6 +132,11 @@ def _q_out(q: KbSupplementQuestion) -> Dict[str, Any]:
         "id": q.id, "week_date": q.week_date, "env": q.env,
         "title": q.title, "description": q.description or "",
         "qtype": q.qtype, "hit_count": q.hit_count, "status": q.status,
+        # 提单制：关联工单与接单人（列表直接展示「知识补充 #n」）
+        "ticket_id": q.ticket_id, "ticket_no": q.ticket_no,
+        "assignee_id": q.assignee_id or "", "assignee_name": q.assignee_name or "",
+        # 最近一次审核意见（驳回原因）——接单人在补充工单里看
+        "review_comment": q.review_comment or "",
         "pushed_at": q.pushed_at.isoformat() if q.pushed_at else None,
         "updated_at": q.updated_at.isoformat() if q.updated_at else None,
     }
@@ -199,11 +248,12 @@ async def list_questions(
     summ_rows = (await db.execute(
         select(KbSupplementQuestion.status, func.count(KbSupplementQuestion.id))
         .group_by(KbSupplementQuestion.status))).all()
-    summary = {s: 0 for s in ("open", "drafting", "merged", "reviewing",
-                              "approved", "rejected")}
+    summary = {s: 0 for s in ("open", "ticketed", "drafting", "merged",
+                              "reviewing", "approved", "rejected")}
     for st, cnt in summ_rows:
         summary[str(st)] = int(cnt)
-    return {"code": 0, "data": out, "summary": summary}
+    return {"code": 0, "data": out, "summary": summary,
+            "me": {"can_ticket": bool(_is_operator(user) or _is_admin(user))}}
 
 
 @kb_supplement_router.get("/{qid}")
@@ -219,14 +269,28 @@ async def question_detail(
         select(KbSupplementDraft).where(KbSupplementDraft.question_id == qid)
         .order_by(KbSupplementDraft.is_merged.desc(), KbSupplementDraft.updated_at.desc())
     )).scalars().all()
+    # 在途工单以工单当前处理人为准（转派后快照可能还没刷新）
+    live_assignee = q.assignee_id
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None and t.assigned_to:
+            live_assignee = t.assigned_to
+    me_uid = _uid(user)
+    can_write = bool(
+        _is_admin(user)
+        or (live_assignee and me_uid == str(to_user_id(live_assignee) or live_assignee))
+        or (not q.ticket_id and _is_dept_member(user))
+    )
     return {
         "code": 0,
         "data": _q_out(q),
         "drafts": [_d_out(d) for d in drafts],
         "me": {
-            "can_write": bool(_is_dept_member(user) or _is_admin(user)),
+            # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
+            "can_write": can_write,
             "can_review": bool(_is_reviewer(user) or _is_admin(user)),
-            "user_id": _uid(user), "name": str(user.get("name") or "") or _uname(user),
+            "can_ticket": bool(_is_operator(user) or _is_admin(user)),
+            "user_id": me_uid, "name": str(user.get("name") or "") or _uname(user),
         },
     }
 
@@ -246,11 +310,11 @@ async def save_draft(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
-    """提交/更新自己的答案草稿（每人一条，重复提交覆盖）。"""
-    user = _require_member(user)
+    """保存答案草稿（提单制下即该单接单人；每人一条，重复保存覆盖）。"""
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
+    user = await _require_handler(db, q, user)
     if q.status in ("approved",):
         raise HTTPException(400, "该知识点已入库，不能再改草稿")
     if q.status == "reviewing":
@@ -342,10 +406,10 @@ async def submit_review(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
-    _require_member(user)
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
+    user = await _require_handler(db, q, user)
     if q.status == "approved":
         raise HTTPException(400, "已入库")
     has = (await db.execute(select(KbSupplementDraft.id).where(
@@ -387,6 +451,9 @@ async def approve_question(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"# {q.title}\n\n{content.strip()}\n", encoding="utf-8")
     q.status = "approved"
+    q.review_comment = None
+    # 提单制：通过即自动关单（这类单没有提单人，不需要人工确认）
+    await _close_supplement_ticket(q.ticket_id)
     await db.commit()
     return {"code": 0, "file": str(path),
             "reviewer": str(user.get("name") or "") or _uname(user)}
@@ -410,6 +477,146 @@ async def reject_question(
     if q.status == "approved":
         raise HTTPException(400, "已入库，不能驳回")
     q.status = "rejected"
+    # 存下来给接单人在工单里看（审核页不持久化就没处显示）
+    q.review_comment = (req.reason or "").strip()[:500] or None
     await db.commit()
     return {"code": 0, "reason": req.reason,
             "reviewer": str(user.get("name") or "") or _uname(user)}
+
+
+# ---------------- 提单制：补充工单 ----------------
+
+async def _close_supplement_ticket(ticket_id) -> None:
+    """关闭关联的补充工单（独立会话；失败只记日志，不拖累审核）。"""
+    if not ticket_id:
+        return
+    try:
+        async with AsyncSessionLocal() as task_db:
+            t = await task_db.get(Ticket, int(ticket_id))
+            if t is None:
+                return
+            if t.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+                t.status = TicketStatus.CLOSED
+                t.closed_at = datetime.now(timezone.utc)
+                await task_db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 关闭补充工单失败 ticket={ticket_id}: {e}")
+
+
+class TicketReq(BaseModel):
+    assignee: str = ""      # 接单人 users.id 或用户名
+
+
+@kb_supplement_router.post("/{qid}/ticket")
+async def create_supplement_ticket(
+    qid: str,
+    req: TicketReq,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """把待补充知识点转成补充工单（只需指定接单人）。
+
+    - 复用通用建单服务，不走前端提单表单；无项目、优先级默认「中」
+    - 专属号从 1 起：metadata.kb_no = 现有最大号 + 1，界面显示「知识补充 #n」
+    - 截止时间统一 +7 天；建单即「进行中」（指着人建的，不设开始处理）
+    - 幂等：已有在途工单直接返回原单
+    """
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if q.status == "approved":
+        raise HTTPException(400, "该知识点已入库，不用再补")
+    if q.status == "reviewing":
+        raise HTTPException(400, "该知识点审核中，处理完再提新单")
+
+    assignee = (req.assignee or "").strip()
+    if not assignee:
+        raise HTTPException(400, "请选择接单人")
+
+    # 幂等：在途单没结束就直接返回原单
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None and t.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+            return {"code": 0, "created": False, "ticket_id": t.id,
+                    "ticket_no": q.ticket_no, "assignee_name": q.assignee_name or ""}
+
+    # 专属号：现有补充单最大号 + 1
+    kb_no = int((await db.execute(text(
+        "SELECT COALESCE(MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata_info, '$.kb_no')) "
+        "AS UNSIGNED)), 0) FROM tasks "
+        "WHERE JSON_UNQUOTE(JSON_EXTRACT(metadata_info, '$.ticket_kind')) = 'kb_supplement'"
+    ))).scalar() or 0) + 1
+
+    assignee_id = str(to_user_id(assignee) or assignee)
+    try:
+        user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        user_map = {}
+    assignee_name = user_map.get(assignee_id) or assignee
+
+    desc = (f"【知识补充】{q.title}\n\n"
+            f"要补充什么：\n{(q.description or '（暂无描述，按标题补充通用答案）').strip()}\n\n"
+            f"累计出现 {q.hit_count} 次 · 类型：{q.qtype}")
+    payload = TicketCreate(
+        title=f"补充知识：{q.title}"[:200],
+        description=desc[:2000],
+        ticket_type=TicketType.SUPPORT,
+        priority=TicketPriority.MEDIUM,
+        assigned_to=assignee,
+        deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
+        metadata_info={"ticket_kind": "kb_supplement",
+                       "supplement_question_id": qid, "kb_no": kb_no},
+    )
+    # create_ticket 内部 db.begin()：用独立会话，避免和请求会话的事务冲突
+    async with AsyncSessionLocal() as task_db:
+        ticket = await TicketService.create_ticket(
+            task_db, payload,
+            created_by=to_user_id(_uid(user)) or _uid(user),
+            comment_attachment_map={}, token=user.get("token"))
+
+    q.ticket_id = ticket.id
+    q.ticket_no = kb_no
+    q.status = "ticketed"
+    q.assignee_id = assignee_id
+    q.assignee_name = assignee_name
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 提补充工单 #{kb_no} (task={ticket.id}) → {assignee_name}")
+    return {"code": 0, "created": True, "ticket_id": ticket.id,
+            "ticket_no": kb_no, "assignee_name": assignee_name}
+
+
+class ReturnReq(BaseModel):
+    reason: str = ""
+
+
+@kb_supplement_router.post("/{qid}/return")
+async def return_supplement_ticket(
+    qid: str,
+    req: ReturnReq,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """接单人退回：原因必填 → 工单关闭、知识点回「待补充」、回到管理员池。"""
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    uid = _uid(user)
+    if not (_is_admin(user) or (q.assignee_id and uid == str(q.assignee_id))):
+        raise HTTPException(403, "仅该补充任务的接单人可退回")
+    if q.status not in ("ticketed", "rejected"):
+        raise HTTPException(400, "只有「待填写 / 已驳回」状态可以退回")
+    reason = (req.reason or "").strip()
+    if not reason:
+        raise HTTPException(400, "请填写退回原因")
+
+    await _close_supplement_ticket(q.ticket_id)
+    q.status = "open"
+    q.ticket_id = None
+    q.ticket_no = None        # 号随单，退回后作废；重新提会拿新号
+    q.assignee_id = None
+    q.assignee_name = None
+    q.review_comment = None   # 退回即作废上一轮审核意见
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
+    return {"code": 0, "reason": reason}
