@@ -98,7 +98,7 @@ export default function KnowledgeSupplement() {
             {!!it.draft_count && <span className="ks-chip">{it.draft_count} 份草稿</span>}
             {!!it.ticket_no && (
               <span className="ks-chip tk">
-                知识补充 #{it.ticket_no}{it.assignee_name ? ` · ${it.assignee_name}` : ''}
+                知识补充 #{it.ticket_no}{` · ${it.assignee_name || '自动派单'}`}
               </span>
             )}
             {canTicket && (it.status === 'open' || it.status === 'rejected') && (

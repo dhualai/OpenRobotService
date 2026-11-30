@@ -123,6 +123,11 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
     if (!loadedOnce.current) {
       const mine = r.drafts.find((d) => !d.is_merged && d.author_id === r.me.user_id);
       if (mine) setContent(mine.content_md || '');
+      // 只读查看者（提单人/审核人）没有自己的草稿：显示接单人的答案，别给空编辑器
+      else if (!r.me.can_write) {
+        const latest = r.drafts.find((d) => !d.is_merged);
+        if (latest) setContent(latest.content_md || '');
+      }
       loadedOnce.current = true;
     }
   }, [qid]);
@@ -254,7 +259,12 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
 
   const descBody = (ticket.description || '').replace(DESC_TITLE_LINE, '').trim();
   const st = q?.status || '';
-  const statusLabel = Q_STATUS_LABEL[st] || (closed ? '已关闭' : '处理中');
+  // 自动派单还没派到人：状态显示「待派单」，别显示「待填写」（此时没人能填）
+  const waitingDispatch =
+    st === 'ticketed' && !ticket.assigned_to_name && !q?.assignee_name;
+  const statusLabel = waitingDispatch
+    ? '待派单'
+    : Q_STATUS_LABEL[st] || (closed ? '已关闭' : '处理中');
   const statusTone = Q_STATUS_TONE[st] || '#64748b';
 
   return (
@@ -267,8 +277,10 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           <div className="kbt-meta">
             <span className="kbt-tag" style={{ background: statusTone }}>{statusLabel}</span>
             {kbNo != null && <span className="kbt-chip tk">知识补充 #{kbNo}</span>}
-            {(ticket.assigned_to_name || q?.assignee_name) && (
+            {(ticket.assigned_to_name || q?.assignee_name) ? (
               <span className="kbt-chip">接单人 {ticket.assigned_to_name || q?.assignee_name}</span>
+            ) : (
+              !closed && <span className="kbt-chip">自动派单中</span>
             )}
           </div>
           <div className="kbt-title">{ticket.title}</div>
@@ -361,6 +373,11 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             </>
           )}
 
+          {st === 'ticketed' && !ticket.assigned_to_name && !q?.assignee_name && (
+            <div className="kbt-note" style={{ marginTop: 12, marginBottom: 0 }}>
+              已提交自动派单，系统派到接单人后由其填写答案。
+            </div>
+          )}
           {st === 'reviewing' && (
             <div className="kbt-note" style={{ marginTop: 12, marginBottom: 0 }}>
               已提交审核，审核在「知识库 → 知识补充 · 审核」里做；在此期间不能修改、转派或退回。

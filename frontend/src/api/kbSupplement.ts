@@ -110,13 +110,17 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
   return res.content_md || '';
 }
 
-/** 把知识点转成补充工单（只需指定接单人）；已有在途单会原样返回。 */
+/** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。 */
 export async function createSupplementTicket(
   id: string,
   assignee: string,
-): Promise<{ created: boolean; ticket_id: number; ticket_no: number; assignee_name: string }> {
+): Promise<{
+  created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
+  assign_mode?: 'auto' | 'manual';
+}> {
   const res = await adminRequest<{
     code: number; created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
+    assign_mode?: 'auto' | 'manual';
   }>(`/kb/supplement-questions/${encodeURIComponent(id)}/ticket`, {
     method: 'POST',
     body: JSON.stringify({ assignee }),
