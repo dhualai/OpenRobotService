@@ -669,21 +669,6 @@ jobs:
             printf '\n已上传的报告可在本次运行的 Artifacts 下载。\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Enforce Test Gate verdict
-        if: always()
-        env:
-          TEST_GATE_VERDICT: ${{ steps.gate-verdict.outputs.verdict }}
-          VERDICT_OUTCOME: ${{ steps.gate-verdict.outcome }}
-        run: |
-          case "$TEST_GATE_VERDICT:$VERDICT_OUTCOME" in
-            passed:success) exit 0 ;;
-            failed:failure|unverified:failure) ;;
-            *)
-              printf '\n## Test Gate 判定：未验收\n\n判定步骤未生成有效结论，请查看 Evaluate required suites 的日志。\n' >> "$GITHUB_STEP_SUMMARY"
-              ;;
-          esac
-          echo "::error::Test Gate 未通过，请查看必跑套件判定"
-          exit 1
       - name: Upload business report
         id: business-upload
         if: always()
@@ -719,3 +704,18 @@ jobs:
           destination_dir: test-gate
           keep_files: true
 
+      - name: Enforce Test Gate verdict
+        if: always()
+        env:
+          TEST_GATE_VERDICT: ${{ steps.gate-verdict.outputs.verdict }}
+          VERDICT_OUTCOME: ${{ steps.gate-verdict.outcome }}
+        run: |
+          case "$TEST_GATE_VERDICT:$VERDICT_OUTCOME" in
+            passed:success) exit 0 ;;
+            failed:failure|unverified:failure) ;;
+            *)
+              printf '\n## Test Gate 判定：未验收\n\n判定步骤未生成有效结论，请查看 Evaluate required suites 的日志。\n' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
+          echo "::error::Test Gate 未通过，请查看必跑套件判定"
+          exit 1
