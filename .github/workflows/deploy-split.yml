@@ -1063,6 +1063,7 @@ jobs:
       # auto = 本次由 LLM 生成；其他 = 沿用上次发行说明或人工版。
       # deploy 只在 auto 时滚存，避免把同一份内容反复写回。
       notes_source: ${{ steps.notes.outputs.source }}
+      actions_report_url: ${{ steps.test_report.outputs.actions_report_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1180,6 +1181,21 @@ jobs:
           path: _artifacts
           if-no-files-found: error
           retention-days: 7
+
+      - name: Look up the Test Gate report
+        id: test_report
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          report_sha="$(git rev-parse HEAD)"
+          if ! report_url="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/test-gate.yml/runs?head_sha=${report_sha}&per_page=1" \
+            --jq '.workflow_runs[0].html_url // empty')"; then
+            echo "::warning::无法查询提交 ${report_sha} 的 Test Gate 运行"
+            report_url=""
+          fi
+          echo "actions_report_url=${report_url}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         if: always()
@@ -1525,16 +1541,12 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPORT_PAGE_URL: ${{ vars.TEST_REPORT_PAGE_URL }}
+          REPORT_ACTIONS_URL: ${{ needs.build.outputs.actions_report_url }}
         run: |
           set -uo pipefail
-          # 优先用 Pages 上的业务报告（领导点开即看）；没配变量才退回 Test Gate 运行页。
-          url="${REPORT_PAGE_URL}"
-          if [[ -z "${url}" ]]; then
-            url=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=30" \
-              --jq '[.workflow_runs[] | select(.name | startswith("Test Gate"))] | first | .html_url' 2>/dev/null || true)
-          fi
+          # 保留部署环境的 Pages 配置，未配置时使用构建任务查到的同提交报告。
+          url="${REPORT_PAGE_URL:-$REPORT_ACTIONS_URL}"
           echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
           echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
 
