@@ -577,6 +577,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Stage business report for Pages
+        if: ${{ always() && github.ref == 'refs/heads/test' }}
+        continue-on-error: true
+        run: |
+          # 领导直接点开的业务报告；和技术报告一起发布到 gh-pages/test-gate/。
+          cp automation/output/test-report-business.html allure-history/business.html 2>/dev/null || true
+          cp automation/output/test-report.html allure-history/cases.html 2>/dev/null || true
+          ls -1 allure-history | head -20
+
       - name: Publish report to gh-pages
         # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
         # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
