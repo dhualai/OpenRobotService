@@ -627,7 +627,12 @@ jobs:
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
             --summary-out automation/output/business-summary.md \
-            --summary-html-out automation/output/report-summary.html "${ui_args[@]}"
+            --summary-html-out automation/output/report-summary.html \
+            "${ui_args[@]}"
+          # 直接落到发布目录：跨步骤 cp 曾静默失败导致 Pages 上没有摘要页。
+          mkdir -p allure-history
+          cp automation/output/report-summary.html allure-history/summary.html
+          ls -l allure-history/summary.html
 
       - name: Append business summary to the run page
         if: always()
@@ -680,14 +685,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Stage business report for Pages
+      - name: Verify summary page before publishing
         if: ${{ always() && github.ref == 'refs/heads/test' }}
-        continue-on-error: true
         run: |
-          # 领导直接点开的业务报告；和技术报告一起发布到 gh-pages/test-gate/。
-          # 只发布摘要页：不含工单标题、接口路径与请求响应。
-          cp automation/output/report-summary.html allure-history/summary.html 2>/dev/null || true
-          ls -1 allure-history | head -20
+          # 发布前断言：摘要页必须存在且非空，否则直接失败，不发布坏链接。
+          test -s allure-history/summary.html || {
+            echo '::error::摘要页 summary.html 未生成，发布已中止'
+            ls -l allure-history | head -20
+            exit 1
+          }
+          ls -l allure-history/summary.html
 
       - name: Publish report to gh-pages
         # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
