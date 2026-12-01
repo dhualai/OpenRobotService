@@ -134,9 +134,11 @@ jobs:
           PY
 
   # ---------------- 2. 框架库 + API mock ----------------
+  # 普通运行会跳过交接任务。各套件显式以结构检查结果为准，避免跳过状态沿依赖链传播。
   quality-gate:
     name: Automation quality gate
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -242,6 +244,7 @@ jobs:
   db-integration:
     name: DB integration (knowledge)
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -302,6 +305,7 @@ jobs:
   real-smoke:
     name: Real backend smoke + contract
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -421,6 +425,7 @@ jobs:
   scenarios:
     name: Ticket functional cases
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     continue-on-error: true
