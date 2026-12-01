@@ -15,6 +15,7 @@ import {
   type SupplementQuestion,
 } from '@/api/kbSupplement';
 import SupplementTicketPopup from './SupplementTicketPopup';
+import { formatDateTime } from '@/shared/utils/url';
 
 const CSS = `
 .ksd-page { padding: 16px 14px 60px; }
@@ -180,7 +181,7 @@ export default function KnowledgeSupplementDetail() {
               <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>
                 {d.author_name || d.author_id}
                 {d.author_id === me?.user_id ? '（我）' : ''}
-                {d.updated_at ? ` · ${d.updated_at.slice(0, 16).replace('T', ' ')}` : ''}
+                {d.updated_at ? ` · ${formatDateTime(d.updated_at)}` : ''}
               </div>
               <div className="ksd-md">
                 <MarkdownRenderer content={d.content_md} compact />
