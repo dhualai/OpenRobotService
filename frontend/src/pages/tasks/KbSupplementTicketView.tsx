@@ -29,6 +29,7 @@ const CSS = `
 .kbt-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
 .kbt-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
 .kbt-chip.tk { background: #e0f2fe; color: #0e7490; }
+.kbt-reward { font-size: 12px; border-radius: 6px; padding: 2px 9px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; font-weight: 700; }
 .kbt-tag { font-size: 11.5px; border-radius: 999px; padding: 2px 10px; color: #fff; font-weight: 600; }
 .kbt-title { font-size: 17px; font-weight: 700; color: #111827; line-height: 1.55; }
 .kbt-sub { font-size: 12px; color: #94a3b8; margin-top: 6px; }
@@ -277,6 +278,9 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           <div className="kbt-meta">
             <span className="kbt-tag" style={{ background: statusTone }}>{statusLabel}</span>
             {kbNo != null && <span className="kbt-chip tk">知识补充 #{kbNo}</span>}
+            {!!q?.reward_cents && q.reward_cents > 0 && (
+              <span className="kbt-reward">完成后奖励 ¥{(q.reward_cents / 100).toFixed(2)}</span>
+            )}
             {(ticket.assigned_to_name || q?.assignee_name) ? (
               <span className="kbt-chip">接单人 {ticket.assigned_to_name || q?.assignee_name}</span>
             ) : (

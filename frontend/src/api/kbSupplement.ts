@@ -32,6 +32,8 @@ export interface SupplementQuestion {
   assignee_name?: string;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
+  /** 奖励（分）：提单时选定，审核通过后发给接单人 */
+  reward_cents?: number;
   pushed_at?: string | null;
   updated_at?: string | null;
   draft_count?: number;
@@ -114,16 +116,17 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
 export async function createSupplementTicket(
   id: string,
   assignee: string,
+  rewardCents = 0,
 ): Promise<{
   created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
-  assign_mode?: 'auto' | 'manual';
+  reward_cents?: number; assign_mode?: 'auto' | 'manual';
 }> {
   const res = await adminRequest<{
     code: number; created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
-    assign_mode?: 'auto' | 'manual';
+    reward_cents?: number; assign_mode?: 'auto' | 'manual';
   }>(`/kb/supplement-questions/${encodeURIComponent(id)}/ticket`, {
     method: 'POST',
-    body: JSON.stringify({ assignee }),
+    body: JSON.stringify({ assignee, reward_cents: rewardCents }),
   });
   return res;
 }
