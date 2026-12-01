@@ -1,0 +1,1 @@
+[{"values":["test"],"name":"Git.Branch"},{"values":["a66f91116fe664453feb12dcc255f72ee1f0a74e"],"name":"Git.Commit"},{"values":["46578313338"],"name":"Actions.Run"},{"values":["1"],"name":"Actions.Attempt"},{"values":["接口契约检查, 服务号后台规则检查（观察项）, 框架与基础设施, 真实后端冒烟检查, 真实工单流程（观察项）, 知识库数据库检查（观察项）"],"name":"Report.Sources"}]
