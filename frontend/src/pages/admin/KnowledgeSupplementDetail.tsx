@@ -3,8 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import {
   approveSupplement,
   fetchSupplementDetail,
@@ -167,7 +166,7 @@ export default function KnowledgeSupplementDetail() {
         <div className="ksd-sec ksd-merged">
           <h4>✨ AI 汇总稿 <span className="who">（可继续人工补充，审核通过以汇总稿为准）</span></h4>
           <div className="ksd-md">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{merged.content_md}</ReactMarkdown>
+            <MarkdownRenderer content={merged.content_md} compact />
           </div>
         </div>
       )}
@@ -184,7 +183,7 @@ export default function KnowledgeSupplementDetail() {
                 {d.updated_at ? ` · ${d.updated_at.slice(0, 16).replace('T', ' ')}` : ''}
               </div>
               <div className="ksd-md">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{d.content_md}</ReactMarkdown>
+                <MarkdownRenderer content={d.content_md} compact />
               </div>
             </div>
           ))}
