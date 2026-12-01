@@ -19,10 +19,15 @@ import { ENV_PREFIX } from '@/config/api';
 
 /**
  * 裸 /api/ 相对引用 → 补部署环境前缀（/t、/p）。
- * 已带前缀（/t/api/、/p/api/）、绝对 URL、其他路径原样返回。
+ * 另一个环境前缀写死的地址（/t/api/…、/p/api/…）→ 换成本环境的：
+ * 知识补充草稿在测试环境写、审核可能在生产看，跨环境前缀会打到另一套后端（401/404）。
+ * 绝对 URL、其他路径原样返回。
  */
 export function toAppUrl(url: string): string {
-  return url.startsWith('/api/') ? `${ENV_PREFIX}${url}` : url;
+  if (url.startsWith('/api/')) return `${ENV_PREFIX}${url}`;
+  const m = /^\/[tp](\/api\/.*)$/.exec(url);
+  if (m) return `${ENV_PREFIX}${m[1]}`;
+  return url;
 }
 
 /**
