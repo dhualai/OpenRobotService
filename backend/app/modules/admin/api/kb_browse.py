@@ -58,7 +58,8 @@ DIR_LABELS = {
     "ui_pages": "页面导航",
     "release_notes": "版本升级须知",
     "diagnosis_cards": "诊断卡",
-    "chat_qa": "知识补充",
+    "kb_supplement": "知识补充",
+    "chat_qa": "对话问答",  # 旧的知识补充落盘目录，仅存量文件；新单写 kb_supplement
     # 诊断卡分域
     "map": "地图",
     "monitor": "监控",
