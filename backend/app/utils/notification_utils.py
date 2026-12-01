@@ -503,7 +503,10 @@ class NotificationUtils:
         deadline_at: Optional[datetime] = None,
         user_names: List[str] = None,
         token: Optional[str] = None,
+        number_label: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """number_label：模板「工单编号」位的展示值（如知识补充的 kb-1；
+        模板是字符型字段，只允许字母/数字/符号）。链接仍用真实 ticket_id。"""
         def _send():
             try:
                 loop = asyncio.new_event_loop()
@@ -520,7 +523,7 @@ class NotificationUtils:
 
                 deadline_str = _format_shanghai(deadline_at) or _format_shanghai(datetime.now(timezone.utc) + timedelta(days=7))
                 payload = NotificationUtils.instantiate_template(NotificationUtils.NEW_TICKET,
-                                                                 ticket_id, processed_project_name, processed_title, operator, deadline_str,
+                                                                 number_label or ticket_id, processed_project_name, processed_title, operator, deadline_str,
                                                                  user_names=user_names, url=NotificationUtils.TICKET_HOST + f"/{ticket_id}")
                 loop2 = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop2)
