@@ -13,7 +13,7 @@
   旧共创态 drafting / merged 仅存历史数据，不再流转。
 """
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Integer, String, Text,
-                        UniqueConstraint, func)
+                        UniqueConstraint, func, text)
 
 from app.models.base import Base
 
@@ -38,7 +38,13 @@ class KbSupplementQuestion(Base):
     review_comment = Column(String(512), nullable=True,
                             comment="最近一次审核意见（驳回原因，接单人在工单里可见）")
     # 奖励机制：提单时选定，审核通过后按此金额发奖励给接单人（单位：分）
-    reward_cents = Column(Integer, nullable=False, default=0, comment="补充奖励（分），0=无奖励")
+    reward_cents = Column(
+        Integer, nullable=False, default=0,
+        # server_default 进 DDL（DEFAULT 0）：schema_sync 才会判 AUTOMATIC 自动补列；
+        # 只写 default= 是 Python 侧默认值，生产部署的结构门禁会判 MANUAL 直接中止。
+        server_default=text("0"),
+        comment="补充奖励（分），0=无奖励",
+    )
     pushed_at = Column(DateTime, nullable=True, comment="首次推送时间")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(),
