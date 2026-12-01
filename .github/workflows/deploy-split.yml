@@ -1067,7 +1067,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -1227,6 +1227,7 @@ jobs:
       deployments: write
     outputs:
       deploy_log: ${{ steps.export_log.outputs.deploy_log }}
+      test_notice: ${{ steps.test-notice.outputs.request }}
     steps:
       # 自托管 runner 的 workspace 不会在两次运行之间清空，download-artifact
       # 也只覆盖同名文件。残留的上一次 tar 会被 --from-artifacts 一起展开，
@@ -1550,8 +1551,47 @@ jobs:
           echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
           echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
 
+      - name: Capture test deployment notification
+        id: test-notice
+        if: ${{ success() && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          NOTIFY_STATUS: success
+          NOTIFY_TITLE: 部署
+          PR_NO: ${{ needs.plan.outputs.pr_no }}
+          PR_TITLE: ${{ needs.plan.outputs.pr_title }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_MSG: ${{ needs.plan.outputs.commit_msg }}
+          RUN_STARTED_AT: ${{ github.run_started_at }}
+          HEALTH_URLS: ${{ needs.plan.outputs.health_urls }}
+          ENV_NAME: test
+          RELEASE_NOTES_FILE: _artifacts/deploy/RELEASE_NOTES.md
+          COMPONENTS: ${{ needs.plan.outputs.components }}
+          GIT_REF: ${{ needs.plan.outputs.git_ref }}
+          COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
+          SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
+          PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
+          VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
+          AUTO_ROLLBACK: ${{ env.DEPLOY_AUTO_ROLLBACK }}
+          SCHEMA_MODE: ${{ env.DEPLOY_SCHEMA_MODE }}
+          SCHEMA_SUMMARY: ${{ env.DEPLOY_SCHEMA_SUMMARY }}
+          SCHEMA_BLOCKED: ${{ env.DEPLOY_SCHEMA_BLOCKED }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "_artifacts/deploy")
+          from notify import collect
+          data = dict(run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                      sha=os.environ["COMMIT_SHA"], context=collect())
+          request = json.dumps(data, ensure_ascii=False)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"request={request}", file=output)
+          PY
+
       - name: Notify
-        if: always()
+        if: ${{ always() && (needs.plan.outputs.environment != 'test' || job.status != 'success') }}
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
@@ -1628,12 +1668,62 @@ jobs:
             await github.rest.repos.createDeployment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              ref: '${{ needs.plan.outputs.git_ref }}',
+              ref: '${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}',
               environment: '${{ needs.plan.outputs.environment }}',
               auto_merge: false,
               required_contexts: [],
               transient_environment: true,
             });
+
+  # 只交接，报告等待在独立 Test Gate 运行中，释放同环境部署并发组。
+  queue-test-report-notification:
+    name: Queue test report notification
+    needs: [plan, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.plan.outputs.environment == 'test' && needs.plan.outputs.action == 'deploy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Restore successful test deployment context
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ needs.deploy.outputs.test_notice }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUEST" ]; then
+            echo "::error::缺少测试部署通知上下文，未提交报告请求"
+            exit 1
+          fi
+          printf '%s' "$REQUEST" > test-deploy-notification.json
+          attempt=$(jq -er '.run_attempt | select(test("^[1-9][0-9]*$"))' test-deploy-notification.json)
+          test "$(jq -r '.run_id' test-deploy-notification.json)" = "$GITHUB_RUN_ID"
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=test-deploy-notification-$attempt" \
+            --jq '[.artifacts[] | select(.expired == false)] | length')
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+          echo "existing=$existing" >> "$GITHUB_OUTPUT"
+
+      - name: Publish test deployment context
+        if: ${{ steps.request.outputs.existing == '0' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-deploy-notification-${{ steps.request.outputs.attempt }}
+          path: test-deploy-notification.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Queue Test Gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ steps.request.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          jq -n --arg sha "$DEPLOYMENT_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$DEPLOYMENT_RUN_ATTEMPT" \
+            '{ref: "test", inputs: {deployment_sha: $sha, deployment_run_id: $run, deployment_run_attempt: $attempt}}' |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/test-gate.yml/dispatches" --input -
 
   # ---------------- 回滚（自托管 runner，复用上次缓存的部署脚本） ----------------
   rollback:
@@ -1749,7 +1839,7 @@ jobs:
   # 日志本体不走网络：deploy/rollback job 用 if: always() 把日志 base64 单行
   # 写进 job output（部署失败现场也导出），本 job 还原后用官方 action 上传，
   # artifact 名称/30 天保留/页面可直接下载的体验与改造前完全一致。
-  # 本 job 失败不影响部署结论与通知（通知已在 deploy/rollback job 末尾先行发出）。
+  # 本 job 失败不影响部署结论、独立报告通知或原地失败/回滚通知。
   upload-logs:
     name: Upload logs (hosted)
     needs: [plan, deploy, rollback]
