@@ -475,7 +475,7 @@ class NotificationUtils:
                 try:
                     processed_project_name = loop.run_until_complete(
                         NotificationUtils.simplify_title(project_name)
-                    )
+                    ) or "无"
                 finally:
                     loop.close()
 
@@ -514,7 +514,7 @@ class NotificationUtils:
                     )
                     processed_project_name = loop.run_until_complete(
                         NotificationUtils.simplify_title(project_name)
-                    )
+                    ) or "无"
                 finally:
                     loop.close()
 
@@ -690,7 +690,7 @@ class NotificationUtils:
                     )
                     processed_project_name = loop.run_until_complete(
                         NotificationUtils.simplify_title(project_name)
-                    )
+                    ) or "无"
                 finally:
                     loop.close()
 
@@ -748,7 +748,7 @@ class NotificationUtils:
                         )
                         processed_project_name = loop.run_until_complete(
                             NotificationUtils.simplify_title(project_name)
-                        )
+                        ) or "无"
                     finally:
                         loop.close()
 
@@ -768,7 +768,7 @@ class NotificationUtils:
                         )
                         processed_project_name = loop.run_until_complete(
                             NotificationUtils.simplify_title(project_name)
-                        )
+                        ) or "无"
                     finally:
                         loop.close()
 
