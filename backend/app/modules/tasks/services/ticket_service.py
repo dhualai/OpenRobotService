@@ -373,7 +373,12 @@ class TicketService:
         return principal_id
 
     @staticmethod
-    async def create_ticket(db: AsyncSession, ticket_data: TicketCreate, created_by: str, comment_attachment_map: dict, token: Optional[str] = None) -> Ticket:
+    async def create_ticket(db: AsyncSession, ticket_data: TicketCreate, created_by: str, comment_attachment_map: dict, token: Optional[str] = None,
+                            notify_project_label: Optional[str] = None) -> Ticket:
+        """notify_project_label：仅用于「新建工单提醒」模板里的「所属项目」展示。
+
+        知识补充等没有项目的专属单传「知识补充 #n」，让接单人在通知里一眼区分；
+        不传则用 ticket.project_name（为空时通知层兜底「无」）。"""
         processed_attachments = []
         for attachment in ticket_data.attachments or []:
             # dict 附件（{object_path, filename} 结构，如远程截图）已是最终结构，直接落库；
@@ -492,7 +497,7 @@ class TicketService:
                 await NotificationUtils.send_ticket_create_notification(
                     ticket_id=ticket.id,
                     title=ticket.title or "",
-                    project_name=ticket.project_name or "",
+                    project_name=notify_project_label or ticket.project_name or "",
                     operator=created_by_name,
                     deadline_at=ticket.deadline_at,
                     user_names=[assigned_to_id or ticket_data.assigned_to],
