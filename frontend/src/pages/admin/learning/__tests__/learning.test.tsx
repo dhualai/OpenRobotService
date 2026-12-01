@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { theme } from 'antd';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/api/learning';
 import { useAuthStore } from '@/stores/auth';
@@ -9,6 +10,9 @@ import LearningPreviewModal from '../LearningPreview';
 import QuestionList from '../QuestionList';
 import QuestionEditor from '../QuestionEditor';
 import SourceModal from '../SourceModal';
+import LearningTheme from '../LearningTheme';
+import globalStyles from '@/shared/styles/global.css?raw';
+import learningStyles from '../learning.css?raw';
 
 vi.mock('@/api/learning', async (original) => ({
   ...await original<typeof import('@/api/learning')>(),
@@ -16,7 +20,7 @@ vi.mock('@/api/learning', async (original) => ({
   getLearningArticle: vi.fn(), createLearningArticle: vi.fn(), saveLearningArticle: vi.fn(),
   generateLearning: vi.fn(), getLearningGeneration: vi.fn(), adoptLearningArticle: vi.fn(),
   confirmLearningArticle: vi.fn(), getLearningPreview: vi.fn(), answerLearningPreview: vi.fn(),
-  actLearningQuestion: vi.fn(), saveLearningQuestion: vi.fn(),
+  actLearningQuestion: vi.fn(), saveLearningQuestion: vi.fn(), listLearningReviewers: vi.fn(),
 }));
 vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -41,6 +45,11 @@ const taskSnapshots = (tasks: api.SourceTask[]): api.SourceSnapshot[] => tasks.m
 const wrap = (element: React.ReactNode) => render(<MemoryRouter>{element}</MemoryRouter>);
 const getComputedStyle = window.getComputedStyle;
 
+function ThemeColors({ label }: { label: string }) {
+  const { token } = theme.useToken();
+  return <output aria-label={label}>{[token.colorPrimary, token.colorSuccess, token.colorWarning, token.colorError].join(',')}</output>;
+}
+
 beforeAll(() => { vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => getComputedStyle(element)); });
 afterAll(() => { vi.mocked(window.getComputedStyle).mockRestore(); });
 
@@ -52,9 +61,30 @@ beforeEach(() => {
   vi.mocked(api.listSourceTasks).mockResolvedValue({ items: [], total: 0 });
   vi.mocked(api.getSimilarSourceTasks).mockResolvedValue({ source: sourceTask, items: [], matching_method: 'vector', retrieval_status: 'ok' });
   vi.mocked(api.getLearningArticle).mockResolvedValue(detail());
+  vi.mocked(api.listLearningReviewers).mockResolvedValue({ items: [] });
 });
 
 describe('题目生成管理页', () => {
+  it('仅在题目生成范围内使用马卡龙蓝主题，不改变外部页面', () => {
+    wrap(<><LearningTheme><ThemeColors label="题目生成主题" /></LearningTheme><ThemeColors label="默认主题" /></>);
+    expect(screen.getByLabelText('题目生成主题')).toHaveTextContent('#3697c3,#3697c3,#56b1da,#ff4d4f');
+    expect(screen.getByLabelText('默认主题')).toHaveTextContent('#1677ff,#52c41a,#faad14,#ff4d4f');
+  });
+
+  it('页面引用的马卡龙变量均已在全局根节点定义', () => {
+    const rootDeclarations = Array.from(globalStyles.matchAll(/:root\s*\{([^}]+)\}/g), (match) => match[1]).join('\n');
+    const tokens = new Set(Array.from(learningStyles.matchAll(/var\((--mac-[\w-]+)/g), (match) => match[1]));
+    expect(tokens.size).toBeGreaterThan(0);
+    tokens.forEach((token) => expect(rootDeclarations).toMatch(new RegExp(`${token}\\s*:\\s*[^;]+;`)));
+  });
+
+  it('页面关键按钮使用马卡龙蓝底白字', async () => {
+    wrap(<QuestionGeneration />);
+    const button = await screen.findByRole('button', { name: /维护内容/ });
+    expect(button).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' });
+    expect(screen.getByRole('button', { name: '新建知识点' })).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' });
+  });
+
   it('无权限时拒绝直接访问，且不请求内容', async () => {
     useAuthStore.setState({ permissions: [] });
     wrap(<QuestionGeneration />);
@@ -207,13 +237,73 @@ describe('来源工单摘要与相似推荐', () => {
 });
 
 describe('文章编辑与候选采用', () => {
-  const editor = () => wrap(<ArticleEditor articleId="article-1" refreshKey={0} onClose={vi.fn()} onChanged={vi.fn()} onQuestionEdit={vi.fn()} onPreview={vi.fn()} />);
+  const editor = () => wrap(<LearningTheme><ArticleEditor articleId="article-1" refreshKey={0} onClose={vi.fn()} onChanged={vi.fn()} onPreview={vi.fn()} /></LearningTheme>);
 
   it('AI提炼文章按钮使用蓝底白字的主按钮并加粗文字', async () => {
     editor();
     const button = await screen.findByRole('button', { name: 'AI提炼文章' });
     expect(button).toHaveClass('ant-btn-primary');
-    expect(button).toHaveStyle({ fontWeight: '700' });
+    expect(button).toHaveStyle({ fontWeight: '700', backgroundColor: '#3697c3', color: '#fff' });
+    const actions = within(screen.getByRole('group', { name: '知识点文章操作' }));
+    expect(actions.getByRole('button', { name: 'AI提炼文章' })).toBe(button);
+    expect(actions.getByRole('button', { name: '查看候选内容' })).toBeDisabled();
+  });
+
+  it('顶部查看最新成功文章候选，历史候选仍可独立查看', async () => {
+    const latest: api.Generation = { id: 'latest', kind: 'article', state: 'succeeded', input_revision: 1, created_at: '2026-11-27T02:00:00', error: null, result: { content: { ...content, title: '最新候选文章' } } };
+    const older: api.Generation = { ...latest, id: 'older', created_at: '2026-11-26T02:00:00', result: { content: { ...content, title: '历史候选文章' } } };
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ generations: [
+      { ...latest, id: 'questions', kind: 'questions', result: { saved_count: 3 } },
+      { ...latest, id: 'failed', state: 'failed', result: null }, latest, older,
+    ] }));
+    editor();
+    const actions = within(await screen.findByRole('group', { name: '知识点文章操作' }));
+    fireEvent.click(actions.getByRole('button', { name: '查看候选内容' }));
+    expect(await screen.findByRole('heading', { name: '最新候选文章' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采用到编辑草稿' })).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' });
+    expect(api.adoptLearningArticle).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '暂不采用' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '查看该次候选' })[1]);
+    expect(await screen.findByRole('heading', { name: '历史候选文章' })).toBeInTheDocument();
+    expect(api.generateLearning).not.toHaveBeenCalled();
+  });
+
+  it('只有题目生成记录或失败记录时，不启用查看文章候选', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ generations: [
+      { id: 'questions', kind: 'questions', state: 'succeeded', input_revision: 1, created_at: '2026-11-27T02:00:00', error: null, result: { saved_count: 3 } },
+      { id: 'failed', kind: 'article', state: 'failed', input_revision: 1, created_at: '2026-11-27T01:00:00', error: '生成失败', result: null },
+    ] }));
+    editor();
+    expect(await screen.findByRole('button', { name: '查看候选内容' })).toBeDisabled();
+  });
+
+  it('生成失败及题目校验错误保留醒目的红色错误样式', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ generations: [
+      { id: 'failed', kind: 'article', state: 'failed', input_revision: 1, created_at: '2026-11-27T01:00:00', error: '模拟AI调用失败', result: null },
+      { id: 'partial', kind: 'questions', state: 'succeeded', input_revision: 1, created_at: '2026-11-27T00:00:00', error: null, result: { saved_count: 1, errors: ['模拟题目字段不合法'] } },
+    ] }));
+    editor();
+    const error = await screen.findByText('模拟AI调用失败');
+    expect(error).toHaveStyle({ color: 'var(--danger)' });
+    expect(screen.getByText('模拟题目字段不合法')).toHaveStyle({ color: 'var(--danger)' });
+    expect(screen.getByText('失败')).toHaveStyle({ color: '#ff4d4f', backgroundColor: '#fff2f0' });
+  });
+
+  it('移至顶部的候选入口不绕过修订号校验', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ revision: 2, generations: [
+      { id: 'stale', kind: 'article', state: 'succeeded', input_revision: 1, created_at: '2026-11-27T01:00:00', error: null, result: { content } },
+    ] }));
+    editor();
+    fireEvent.click(await screen.findByRole('button', { name: '查看候选内容' }));
+    expect(await screen.findByText('草稿已变更，此候选不能直接覆盖。请核对后手动整合，或保存草稿后重新生成。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采用到编辑草稿' })).toBeDisabled();
+  });
+
+  it('未保存修改的关闭确认弹窗也继承马卡龙蓝主题', async () => {
+    editor();
+    fireEvent.change(await screen.findByLabelText('文章标题'), { target: { value: '未保存标题' } });
+    fireEvent.click(screen.getByRole('button', { name: /关\s*闭/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '放弃修改' })).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' }));
   });
 
   it('AI生成只展示候选，不自动覆盖，需手动采用', async () => {
@@ -224,7 +314,8 @@ describe('文章编辑与候选采用', () => {
     editor();
     await screen.findByLabelText('文章标题');
     fireEvent.click(screen.getByRole('button', { name: 'AI提炼文章' }));
-    fireEvent.click(await screen.findByRole('button', { name: '查看候选内容' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '查看候选内容' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '查看候选内容' }));
     expect(api.adoptLearningArticle).not.toHaveBeenCalled();
     expect(screen.getByLabelText('文章标题')).toHaveValue(content.title);
     fireEvent.click(screen.getByRole('button', { name: '采用到编辑草稿' }));
@@ -266,6 +357,91 @@ describe('文章编辑与候选采用', () => {
 });
 
 describe('题目审核及开卷预览', () => {
+  it('关联题目编辑弹窗位于维护抽屉上方，保存后刷新题目且保留文章未保存修改', async () => {
+    let currentQuestion = question;
+    vi.mocked(api.getLearningArticle).mockImplementation(async () => detail({
+      active_version: 1, enabled: true, questions: [currentQuestion],
+      versions: [{ version: 1, content, created_at: '2026-11-20T01:00:00' }],
+    }));
+    vi.mocked(api.saveLearningQuestion).mockImplementation(async (_id, _revision, payload) => {
+      currentQuestion = { ...question, payload, revision: 2 };
+      return currentQuestion;
+    });
+    wrap(<QuestionGeneration />);
+    fireEvent.click(await screen.findByRole('button', { name: /维护内容/ }));
+    const drawer = await screen.findByRole('dialog');
+    fireEvent.change(await within(drawer).findByLabelText('文章标题'), { target: { value: '未保存的文章主题' } });
+    fireEvent.click(within(drawer).getByRole('tab', { name: '关联题目（1）' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '编辑题目' }));
+    const editor = (await screen.findByText('编辑题目', { selector: '.ant-modal-title' })).closest('[role="dialog"]') as HTMLElement;
+    const modalLayer = editor.closest('.ant-modal-wrap')!;
+    const drawerLayer = drawer.closest('.ant-drawer')!;
+    expect(Number(window.getComputedStyle(modalLayer).zIndex)).toBeGreaterThan(Number(window.getComputedStyle(drawerLayer).zIndex));
+    fireEvent.change(within(editor).getByLabelText('题干'), { target: { value: '依据文章，首先应检查什么？' } });
+    fireEvent.change(within(editor).getByLabelText('选项1内容'), { target: { value: '电源供电情况' } });
+    fireEvent.change(within(editor).getByLabelText('答案解析'), { target: { value: '文章说明应当先确认供电。' } });
+    await waitFor(() => expect(within(editor).getByRole('button', { name: '保存草稿，重新审核' })).toBeEnabled());
+    fireEvent.click(within(editor).getByRole('button', { name: '保存草稿，重新审核' }));
+    await waitFor(() => expect(api.saveLearningQuestion).toHaveBeenCalledWith(question.id, 1, expect.objectContaining({
+      stem: '依据文章，首先应检查什么？', options: [{ key: 'A', text: '电源供电情况' }, { key: 'B', text: '触点' }], explanation: '文章说明应当先确认供电。',
+    })));
+    expect(await within(drawer).findByRole('heading', { name: '依据文章，首先应检查什么？' })).toBeInTheDocument();
+    await waitFor(() => expect(editor).not.toBeVisible());
+    fireEvent.click(within(drawer).getByRole('tab', { name: '知识点文章' }));
+    expect(within(drawer).getByLabelText('文章标题')).toHaveValue('未保存的文章主题');
+    expect(api.saveLearningArticle).not.toHaveBeenCalled();
+  });
+
+  it('关联题目放弃修改确认位于编辑弹窗上方，关闭后可重新编辑且不关闭维护抽屉', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ active_version: 1, questions: [question],
+      versions: [{ version: 1, content, created_at: '2026-11-20T01:00:00' }],
+    }));
+    wrap(<QuestionGeneration />);
+    fireEvent.click(await screen.findByRole('button', { name: /维护内容/ }));
+    const drawer = await screen.findByRole('dialog');
+    fireEvent.click(await within(drawer).findByRole('tab', { name: '关联题目（1）' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '编辑题目' }));
+    const editor = (await screen.findByText('编辑题目', { selector: '.ant-modal-title' })).closest('[role="dialog"]') as HTMLElement;
+    fireEvent.change(within(editor).getByLabelText('题干'), { target: { value: '临时修改的题干' } });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Close' }));
+    const discard = await screen.findByRole('button', { name: '放弃修改' });
+    expect(Number(window.getComputedStyle(discard.closest('.ant-modal-wrap')!).zIndex))
+      .toBeGreaterThan(Number(window.getComputedStyle(editor.closest('.ant-modal-wrap')!).zIndex));
+    await waitFor(() => expect(discard).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' }));
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '放弃修改' })).not.toBeInTheDocument());
+    expect(within(editor).getByLabelText('题干')).toHaveValue('临时修改的题干');
+    fireEvent.click(within(editor).getByRole('button', { name: 'Close' }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃修改' }));
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(drawer).toBeVisible();
+    fireEvent.click(within(drawer).getByRole('button', { name: '编辑题目' }));
+    const reopened = (await screen.findByText('编辑题目', { selector: '.ant-modal-title' })).closest('[role="dialog"]') as HTMLElement;
+    expect(within(reopened).getByLabelText('题干')).toHaveValue(question.payload.stem);
+    expect(api.saveLearningQuestion).not.toHaveBeenCalled();
+  }, 10000);
+
+  it('题库维护入口仍可编辑，保存失败保留输入并支持重试', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ active_version: 1,
+      versions: [{ version: 1, content, created_at: '2026-11-20T01:00:00' }],
+    }));
+    vi.mocked(api.saveLearningQuestion).mockRejectedValueOnce(new Error('保存暂不可用')).mockResolvedValue({ ...question, revision: 2 });
+    wrap(<QuestionGeneration />);
+    fireEvent.click(screen.getByRole('tab', { name: '题库维护' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑题目' }));
+    const editor = (await screen.findByText('编辑题目', { selector: '.ant-modal-title' })).closest('[role="dialog"]') as HTMLElement;
+    fireEvent.change(within(editor).getByLabelText('题干'), { target: { value: '修改后的题库题目' } });
+    const save = within(editor).getByRole('button', { name: '保存草稿，重新审核' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    expect(await within(editor).findByText('保存暂不可用')).toBeInTheDocument();
+    expect(within(editor).getByLabelText('题干')).toHaveValue('修改后的题库题目');
+    fireEvent.click(save);
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(api.saveLearningQuestion).toHaveBeenCalledTimes(2);
+    expect(api.saveLearningQuestion).toHaveBeenLastCalledWith(question.id, question.revision, expect.objectContaining({ stem: '修改后的题库题目' }));
+  });
+
   it('编辑被驳回题目时显示原因，并保存为待重新审核的草稿', async () => {
     vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ active_version: 1, enabled: true,
       versions: [{ version: 1, content, created_at: '2026-11-20T01:00:00' }],
@@ -279,6 +455,52 @@ describe('题目审核及开卷预览', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存草稿，重新审核' }));
     await waitFor(() => expect(api.saveLearningQuestion).toHaveBeenCalledWith('question-1', 1, expect.objectContaining({ stem: '依据文章，在断电条件下首先检查什么？' })));
     await waitFor(() => expect(saved).toHaveBeenCalled());
+  });
+
+  it('提交审核可从全部在职用户按部门筛选，失败保留所选审核人并可重试', async () => {
+    vi.mocked(api.listLearningReviewers).mockResolvedValue({ items: [
+      { id: 'alice', name: '爱丽丝', username: 'alice', department_id: 'rd', department: '研发部' },
+      { id: 'bob', name: '鲍勃', username: 'bob', department_id: 'ops', department: '运营部' },
+      { id: 'carol', name: '卡萝', username: 'carol', department_id: null, department: '' },
+    ] });
+    vi.mocked(api.actLearningQuestion).mockRejectedValueOnce(new Error('提交暂不可用')).mockResolvedValue({ ...question, review_status: 'pending_review' });
+    const changed = vi.fn();
+    render(<QuestionList questions={[question]} onEdit={vi.fn()} onChanged={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    expect(await screen.findByText(/提交后将在系统任务/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '审核人' })).not.toBeDisabled());
+    const openSelect = (label: string) => fireEvent.mouseDown(screen.getByRole('combobox', { name: label }).closest('.ant-select')!.querySelector('.ant-select-selector')!);
+    openSelect('审核人');
+    expect(await screen.findByText('鲍勃（bob） · 运营部', { selector: '.ant-select-item-option-content' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('鲍勃（bob） · 运营部', { selector: '.ant-select-item-option-content' }));
+    openSelect('按部门筛选审核人');
+    fireEvent.click(await screen.findByText('研发部', { selector: '.ant-select-item-option-content' }));
+    expect(screen.getByText('当前未指定审核人，将自动派单。', { exact: false })).toBeInTheDocument();
+    openSelect('审核人');
+    fireEvent.click(await screen.findByText('爱丽丝（alice） · 研发部', { selector: '.ant-select-item-option-content' }));
+    const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ });
+    fireEvent.click(confirm);
+    expect(await screen.findByText('提交暂不可用')).toBeInTheDocument();
+    expect(screen.getByText('将直接指派给所选审核人。', { exact: false })).toBeInTheDocument();
+    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', 'alice');
+    fireEvent.click(confirm);
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.actLearningQuestion).toHaveBeenCalledTimes(2);
+  });
+
+  it('未选择审核人可自动派单，人员列表加载失败仍可提交，取消不发起审核', async () => {
+    vi.mocked(api.listLearningReviewers).mockRejectedValue(new Error('人员列表暂不可用'));
+    vi.mocked(api.actLearningQuestion).mockResolvedValue({ ...question, review_status: 'pending_review' });
+    const changed = vi.fn();
+    render(<QuestionList questions={[question]} onEdit={vi.fn()} onChanged={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    expect(await screen.findByText('人员列表暂不可用')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /取\s*消/ }));
+    expect(api.actLearningQuestion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ }));
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', undefined);
   });
 
   it('审核通过前需要人工核验，默认不直接启用', async () => {

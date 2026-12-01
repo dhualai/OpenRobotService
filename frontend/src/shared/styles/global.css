@@ -9627,6 +9627,28 @@ button.dispatch-dev__funnel-link { cursor: pointer; }
 .dispatch-dev__funnel-link.is-active {
   outline: 1px solid #227197; outline-offset: 1px;
 }
+/* ORS-716：AI 直答率漏斗在手机上一行一层（名称｜条｜率），层间桥压到最小——
+   派单漏斗沿用上面的两行布局，不动 */
+@media (max-width: 720px) {
+  /* 第三列必须定宽：auto 会跟着右侧文字（"100%" vs "占全部 81.0%"）伸缩，
+     每层轨道宽度就不一样，条看起来参差不齐 */
+  .dar-funnel .dispatch-dev__funnel-row {
+    grid-template-columns: 64px minmax(0, 1fr) 82px;
+    column-gap: 6px;
+  }
+  .dar-funnel .dispatch-dev__funnel-name {
+    grid-column: 1; text-align: left; font-size: 11px; line-height: 1.2;
+  }
+  .dar-funnel .dispatch-dev__funnel-track { grid-column: 2; }
+  .dar-funnel .dispatch-dev__funnel-rate { grid-column: 3; text-align: right; }
+  .dar-funnel .dispatch-dev__funnel-rate em { font-size: 10.5px; }
+  .dar-funnel .dispatch-dev__funnel-bridge {
+    margin: 1px 0; grid-template-columns: 1fr;
+  }
+  .dar-funnel .dispatch-dev__funnel-link { font-size: 10px; padding: 1px 6px; }
+  .dar-funnel .dispatch-dev__funnel-step { min-height: 26px; }
+}
+
 @media (max-width: 720px) {
   .dispatch-dev__funnel { padding: 12px 10px 14px; }
   .dispatch-dev__funnel-head { flex-direction: column; align-items: flex-start; }
@@ -10690,7 +10712,7 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 /* —— ArchiveReportRichEditor（知识沉淀报告富文本编辑器）——
    参考 ChallengeAnswerRichEditor 样式（knowledgeChallenges.css），
    按编辑器语义独立命名，避免 admin 页面样式污染任务页。 */
-.archive-report-document { min-width: 0; }
+.archive-report-document { min-width: 0; position: relative; }
 .archive-report-format {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 8px;
   border: 1px solid var(--border); border-bottom: 0;
@@ -10713,6 +10735,50 @@ button.dispatch-dev__rate-row { cursor: pointer; }
   border-radius: 10px; /* 只读态无 toolbar，单独圆角 */
   opacity: 1;
   background: var(--muted, #f6f8fa);
+}
+/* ORS-1214：simple 纯输入区（无工具栏）——四角圆角 */
+.archive-report-rich-editor--plain {
+  border-radius: 10px;
+  overflow-x: auto;
+}
+/* 高分辨率图片限宽限高：小图按原始分辨率，超大图等比钳制（480×320），不再撑出长滚动条 */
+.archive-report-rich-editor--plain img {
+  max-width: min(100%, 480px);
+  max-height: 320px;
+}
+/* 全屏模式下给图片更大展示空间 */
+.archive-report-document.is-fullscreen .archive-report-rich-editor--plain img {
+  max-width: min(100%, 900px);
+  max-height: 55vh;
+}
+/* ORS-1214：全屏编辑模式（仅 simple）——盖过弹窗 footer，给足编辑画布 */
+.archive-report-fullscreen-btn {
+  position: absolute; top: 10px; right: 10px; z-index: 6;
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 2px 10px; font-size: 12px; line-height: 1.6;
+  background: var(--card, #fff); color: var(--muted-foreground, #666); cursor: pointer;
+}
+.archive-report-fullscreen-btn:hover { color: var(--foreground); }
+.archive-report-document.is-fullscreen {
+  position: fixed; inset: 0; z-index: 20;
+  display: flex; flex-direction: column;
+  padding: 48px 12px 14px;
+  background: var(--card, #fff);
+}
+.archive-report-document.is-fullscreen .archive-report-fullscreen-btn { z-index: 6; }
+.archive-report-document.is-fullscreen .archive-report-editor-shell {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+}
+.archive-report-document.is-fullscreen .archive-report-editor-shell > div {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+}
+.archive-report-document.is-fullscreen .archive-report-rich-editor {
+  flex: 1; min-height: 0; max-height: none; height: auto;
+  border-radius: 10px; overflow-y: auto; overflow-x: auto;
+}
+/* 解决方式确认弹窗（ticket-edit-form）内的编辑器——压低高度适应弹窗 */
+.ticket-edit-form .archive-report-rich-editor {
+  min-height: 96px; max-height: 240px;
 }
 .archive-report-rich-editor p { margin: 0 0 10px; }
 .archive-report-rich-editor p:last-child { margin-bottom: 0; }
@@ -10761,6 +10827,10 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 /* resize 中 container 状态 */
 .archive-report-rich-editor [data-resize-container][data-resize-state="true"] { user-select: none; }
 .archive-report-rich-editor .ProseMirror-selectednode { outline: 2px solid var(--brand, #266fe8); }
+/* 只读态（提单人/审核人查看）：不显示缩放手柄和选中描边——图片不可编辑，只该能点开大图 */
+.archive-report-rich-editor[contenteditable="false"] [data-resize-handle] { display: none !important; }
+.archive-report-rich-editor[contenteditable="false"] .ProseMirror-selectednode { outline: none !important; }
+.archive-report-rich-editor[contenteditable="false"] img { cursor: zoom-in; }
 .archive-report-rich-editor table { border-collapse: collapse; width: 100%; margin: 8px 0; }
 .archive-report-rich-editor th, .archive-report-rich-editor td {
   border: 1px solid var(--border); padding: 6px 10px; font-size: 13px;

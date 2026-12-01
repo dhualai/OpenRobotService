@@ -414,6 +414,14 @@ class BaseIngester(ABC, Generic[T]):
         if active:
             self._log(f"   活跃: {active}")
 
+        # 其他环境仍在引用的集合不能删：测试/生产共用同一个 Qdrant，但各环境只认
+        # 自己 deployment 下的 ai/kb/active_*_collection.txt。只看本环境指针会把
+        # 另一环境在用的旧集合当"过期"删掉（1130 生产实锤：测试重建 team 后，
+        # 清理删了生产正在用的 team_20261022_155207，生产 team 域检索断了 6 分钟）。
+        protected = self._other_env_active_collections()
+        if protected:
+            self._log(f"   其他环境在用（保护）: {', '.join(sorted(protected))}")
+
         deleted = 0
         for c in ours:
             # 永远不删活跃集合
@@ -422,6 +430,9 @@ class BaseIngester(ABC, Generic[T]):
                 continue
             if c in ours[:keep]:
                 self._log(f"   [KEEP] {c}")
+                continue
+            if c in protected:
+                self._log(f"   [KEEP] {c} (其他环境在用)")
                 continue
             try:
                 client.delete_collection(c)
@@ -440,6 +451,33 @@ class BaseIngester(ABC, Generic[T]):
                 client.close()
             except Exception:
                 pass
+
+    @staticmethod
+    def _other_env_active_collections() -> set:
+        """扫描相邻部署目录里的活跃集合指针，返回所有仍被引用的集合名。
+
+        部署布局是 `<apps>/<Deployment>/ai/kb/active_<domain>_collection.txt`，
+        KB 源目录是 `<apps>/<DataDir>/kb`（config._KB_DIR）。以 KB 目录的父级为
+        apps 根，收集所有 `*/ai/kb/active_*_collection.txt` 的取值；拿不到就返回空集
+        （单机开发只有一个部署，行为与旧版一致）。
+        """
+        refs: set = set()
+        try:
+            from ai.config import _KB_DIR  # noqa: PLC0415
+
+            apps_root = Path(_KB_DIR).resolve().parent
+            if not apps_root.is_dir():
+                return refs
+            for p in apps_root.glob("*/ai/kb/active_*_collection.txt"):
+                try:
+                    name = p.read_text(encoding="utf-8").strip()
+                except Exception:
+                    continue
+                if name:
+                    refs.add(name)
+        except Exception:
+            pass
+        return refs
 
     def run_dry_run(self) -> None:
         """预览模式：解析并打印摘要，不写 Qdrant。"""

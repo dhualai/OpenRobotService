@@ -87,19 +87,17 @@ function parseAltSizeForEditor(alt: string): { alt: string; width?: number | str
 // DOM 解析逻辑放在 addAttributes() 的 parseHTML 回调里，不用已废弃的 parseAttributes
 // ---------------------------------------------------------------------------
 const ReportImage = Image.extend({
-  // 开启内置 resize 能力（拖角落手柄调整图片大小）
   addOptions() {
     return {
       ...this.parent?.(),
       inline: false,
       allowBase64: false,
       HTMLAttributes: {},
-      resize: {
-        enabled: true,
-        directions: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'right', 'left'],
-        minWidth: 60,
-        alwaysPreserveAspectRatio: true,
-      },
+      // 不提供拖拽缩放手柄：这套报告/补充答案的图片从来没人调尺寸，手柄反而常被误触
+      // ——提交人提交后还能拖、只读查看者也会看到蓝框和控制点（1201 反馈）。
+      // addNodeView 在 resize.enabled=false 时返回 null，走 renderHTML 的 <img>；
+      // 历史数据里带 |宽 语法的图仍按 width attr 渲染。
+      resize: { enabled: false },
     };
   },
 
@@ -335,6 +333,8 @@ export interface ArchiveReportRichEditorHandle {
   focus: () => void;
   /** 外部上传成功后，把图片插入当前光标位置 */
   insertImages: (items: ArchiveImageRefItem[]) => void;
+  /** 外部上传成功后，把非图片附件以 Markdown 链接插入当前光标位置 */
+  insertFileLinks: (items: ArchiveImageRefItem[]) => void;
 }
 
 interface Props {
@@ -344,16 +344,21 @@ interface Props {
   onChange?: (value: string) => void;
   /** 只读模式：审核人查看已提交报告 */
   readOnly?: boolean;
-  /** 粘贴/拖拽图片时触发，外部负责上传后调 insertImages */
+  /** 粘贴/拖拽文件（图片或文档）时触发，外部负责上传后调 insertImages / insertFileLinks */
   onUploadImages?: (files: File[]) => void;
+  /** 工具栏形态：full=报告完整工具栏（默认）；simple=无工具栏纯输入区（仅粘贴/拖拽插入，弹窗用） */
+  variant?: 'full' | 'simple';
 }
 
 const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>(
-  function ArchiveReportRichEditor({ value, onChange, readOnly = false, onUploadImages }, ref) {
+  function ArchiveReportRichEditor({ value, onChange, readOnly = false, onUploadImages, variant = 'full' }, ref) {
     const callbacks = useRef({ onChange, onUploadImages });
     callbacks.current = { onChange, onUploadImages };
     const lastMd = useRef(value);
     const [preview, setPreview] = useState<{ src: string; alt: string }>();
+    // ORS-1214：全屏编辑模式（仅 simple 弹窗场景）——图片过大时给足编辑画布
+    const [isFullscreen, setIsFullscreen] = useState(false);
+    const showFullscreenBtn = variant === 'simple' && !readOnly;
 
     const editor = useEditor({
       extensions: [
@@ -381,14 +386,15 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       editorProps: {
         attributes: {
           role: 'textbox',
-          'aria-label': '知识沉淀报告',
+          'aria-label': variant === 'simple' ? '工单解决方式' : '知识沉淀报告',
           'aria-multiline': 'true',
-          class: 'archive-report-rich-editor',
+          class: variant === 'simple' ? 'archive-report-rich-editor archive-report-rich-editor--plain' : 'archive-report-rich-editor',
         },
         handleDOMEvents: {
+          // ORS-1214：粘贴/拖拽放行所有文件——图片走 insertImages，文档走 insertFileLinks（页面侧分流）
           paste: (view, event) => {
             if (!view.editable || !callbacks.current.onUploadImages) return false;
-            const files = Array.from(event.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+            const files = Array.from(event.clipboardData?.files || []);
             if (!files.length) return false;
             event.preventDefault();
             callbacks.current.onUploadImages(files);
@@ -396,7 +402,7 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
           },
           drop: (view, event) => {
             if (!view.editable || !callbacks.current.onUploadImages) return false;
-            const files = Array.from(event.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+            const files = Array.from(event.dataTransfer?.files || []);
             if (!files.length) return false;
             event.preventDefault();
             const pos = view.posAtCoords({ left: event.clientX, top: event.clientY });
@@ -419,6 +425,16 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       editor.setEditable(!readOnly, false);
       editor.view.dom.setAttribute('aria-disabled', String(readOnly));
     }, [editor, readOnly]);
+
+    // 全屏模式下 Esc 退出
+    useEffect(() => {
+      if (!isFullscreen) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setIsFullscreen(false);
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [isFullscreen]);
 
     // 外部 value 变更（如 AI 生成完写回）→ 同步到编辑器
     useEffect(() => {
@@ -482,7 +498,16 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       editor.on('update', onTx);
       editor.on('selectionUpdate', onTx);
 
-      // 兜底：init 立即跑 + 2s 间隔轮询（覆盖 ResizableNodeView 异步 mount）
+      // 新图片节点的插入时机不固定（NodeView 异步 mount / setContent / 粘贴插图）：
+      // 用 MutationObserver 抓住 DOM 变化立刻加载，别让用户等 2s 兜底轮询。
+      let moTimer = 0;
+      const mo = new MutationObserver(() => {
+        if (moTimer) return;
+        moTimer = window.setTimeout(() => { moTimer = 0; processAll(); }, 80);
+      });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-auth-src'] });
+
+      // 兜底：init 立即跑 + 2s 间隔轮询（覆盖极端的异步 mount 场景）
       processAll();
       const iv = setInterval(() => {
         processAll();
@@ -493,6 +518,8 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       return () => {
         cancelled = true;
         clearInterval(iv);
+        clearTimeout(moTimer);
+        mo.disconnect();
         editor.off('update', onTx);
         editor.off('selectionUpdate', onTx);
       };
@@ -510,10 +537,17 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
           editor.commands.insertContent(node);
         });
       },
+      insertFileLinks: (items) => {
+        if (!editor || editor.isDestroyed) return;
+        items.forEach(({ path, name }) => {
+          const text = `[${name || '附件'}](/api/tasks/attachments/download?path=${encodeURIComponent(path)})`;
+          editor.commands.insertContent(text);
+        });
+      },
     }), [editor]);
 
     const openImageLightbox = (e: React.MouseEvent) => {
-      if (readOnly) return; // 编辑态下双击放大预览不太需要，避免干扰
+      // 只读查看者单击、编辑者双击都能看大图；手柄/描边在只读态已由 CSS 关闭
       const img = e.target;
       if (img instanceof HTMLImageElement) {
         setPreview({ src: img.src, alt: img.alt });
@@ -521,8 +555,9 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     };
 
     return (
-      <div className="archive-report-document">
-        {!readOnly && (
+      <div className={`archive-report-document${isFullscreen ? ' is-fullscreen' : ''}`}>
+        {/* simple（工单解决方式弹窗）：无工具栏，仅保留粘贴/拖拽插入 */}
+        {!readOnly && variant !== 'simple' && (
           <div role="toolbar" aria-label="报告格式" className="archive-report-format">
             <button type="button" disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}>H2 二级标题</button>
             <button type="button" disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}>H3 三级标题</button>
@@ -534,7 +569,24 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
             <button type="button" disabled={!editor?.can().redo()} onMouseDown={(e) => e.preventDefault()} onClick={() => editor?.chain().focus().redo().run()}>重做</button>
           </div>
         )}
-        <EditorContent editor={editor} onDoubleClick={openImageLightbox} />
+        {showFullscreenBtn && (
+          <button
+            type="button"
+            className="archive-report-fullscreen-btn"
+            aria-pressed={isFullscreen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setIsFullscreen((v) => !v)}
+          >
+            {isFullscreen ? '退出全屏' : '全屏'}
+          </button>
+        )}
+        <div className="archive-report-editor-shell">
+          <EditorContent
+            editor={editor}
+            onClick={readOnly ? openImageLightbox : undefined}
+            onDoubleClick={openImageLightbox}
+          />
+        </div>
         <ImageLightbox src={preview?.src} alt={preview?.alt} open={!!preview} onClose={() => setPreview(undefined)} />
       </div>
     );

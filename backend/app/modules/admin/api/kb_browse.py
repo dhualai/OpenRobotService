@@ -58,7 +58,8 @@ DIR_LABELS = {
     "ui_pages": "页面导航",
     "release_notes": "版本升级须知",
     "diagnosis_cards": "诊断卡",
-    "chat_qa": "知识补充",
+    "kb_supplement": "知识补充",
+    "chat_qa": "对话问答",  # 旧的知识补充落盘目录，仅存量文件；新单写 kb_supplement
     # 诊断卡分域
     "map": "地图",
     "monitor": "监控",
@@ -185,9 +186,35 @@ def _skip_dir(name: str) -> bool:
     return name.startswith(".") or name == "media" or "_bak_" in name
 
 
-def _resolve(rel: str) -> Path:
-    """相对路径 → 绝对路径，越界一律 400。"""
+# 顶层虚拟目录：补充知识物理落在 team/kb_supplement（team 域入库，sub_domain=kb_supplement；
+# 顶层目录不在 KB_DOMAINS 里，不会被入库），前端展示成与五个领域、工单沉淀并列的第七项。
+VIRTUAL_TOP = {"kb_supplement": "team/kb_supplement"}
+VIRTUAL_TOP_REV = {v: k for k, v in VIRTUAL_TOP.items()}
+
+
+def _real_rel(rel: str) -> str:
+    """前端虚拟路径 → 物理相对路径（kb_supplement/x → team/kb_supplement/x）。"""
     rel = (rel or "").strip().lstrip("/")
+    head, _, rest = rel.partition("/")
+    real = VIRTUAL_TOP.get(head)
+    if not real:
+        return rel
+    return f"{real}/{rest}" if rest else real
+
+
+def _virt_rel(real_rel: str) -> str:
+    """物理相对路径 → 前端虚拟路径（team/kb_supplement/x → kb_supplement/x）。"""
+    for virt, real in VIRTUAL_TOP.items():
+        if real_rel == real:
+            return virt
+        if real_rel.startswith(real + "/"):
+            return virt + real_rel[len(real):]
+    return real_rel
+
+
+def _resolve(rel: str) -> Path:
+    """相对路径 → 绝对路径，越界一律 400。虚拟顶层目录先映射到物理路径。"""
+    rel = _real_rel(rel)
     p = (KB_ROOT / rel).resolve()
     if p != KB_ROOT and KB_ROOT not in p.parents:
         raise HTTPException(status_code=400, detail="非法路径")
@@ -238,7 +265,9 @@ def kb_tree(path: str = Query("", description="相对 kb 根的目录路径")) -
             continue  # .ingest_state 等内部状态目录不展示
         if e.is_dir() and _skip_dir(e.name):
             continue  # 备份目录与 media 不展示
-        rel = e.relative_to(KB_ROOT).as_posix()
+        if e.is_dir() and e.relative_to(KB_ROOT).as_posix() in VIRTUAL_TOP_REV:
+            continue  # 该目录已提升为顶层虚拟目录（如 知识补充），不在父级重复出现
+        rel = _virt_rel(e.relative_to(KB_ROOT).as_posix())
         if e.is_dir():
             dirs.append({"name": e.name, "label": _label(e.name), "path": rel,
                          "md_count": _count_md(e)})
@@ -250,6 +279,15 @@ def kb_tree(path: str = Query("", description="相对 kb 根的目录路径")) -
                     label = title
             files.append({"name": e.name, "label": label, "path": rel,
                           "size": e.stat().st_size})
+
+    # 顶层补一个「知识补充」（物理在 team/kb_supplement），与五个领域、工单沉淀并列
+    if not (path or "").strip("/"):
+        for virt, real in VIRTUAL_TOP.items():
+            real_dir = KB_ROOT / real
+            if real_dir.is_dir():
+                dirs.append({"name": virt, "label": _label(virt), "path": virt,
+                             "md_count": _count_md(real_dir)})
+        dirs.sort(key=lambda x: x["label"])
     return {"code": 0, "data": {"path": path, "crumbs": _crumbs(path),
                                 "dirs": dirs, "files": files}}
 
@@ -266,7 +304,7 @@ def kb_file(path: str = Query(..., description="md 相对路径")) -> Dict[str, 
     except UnicodeDecodeError:
         text = p.read_text(encoding="utf-8", errors="replace")
     return {"code": 0, "data": {
-        "path": p.relative_to(KB_ROOT).as_posix(),
+        "path": _virt_rel(p.relative_to(KB_ROOT).as_posix()),
         "name": p.name,
         "label": _label(p.name),
         "size": p.stat().st_size,

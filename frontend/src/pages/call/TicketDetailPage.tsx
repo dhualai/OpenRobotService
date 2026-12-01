@@ -16,6 +16,7 @@ import PersonArrow from '@/shared/components/PersonArrow';
 import { getMyProjects, getProjectMembers, type ProjectItem, type ProjectMember } from '@/api/projects';
 import { qaGetTicket, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import { cancelTicket, urgeTicket, reportTicket, uploadCommentAttachment, getProxyRelations, type ProxyRelation } from '@/api/ticket';
+import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import {
   isTerminalTicketStatus,
   canUrgeTicket,
@@ -243,6 +244,12 @@ export default function TicketDetailPage() {
         const dbId = dbIdMatch[1];
         const taskDetail = await request<{ comments: Comment[]; metadata_info?: { ai_summary?: string; session_id?: string; diagnosis?: AiDiagnosis }; status?: string; created_by?: string; created_by_name?: string; assigned_to?: string; assigned_to_name?: string; title?: string; description?: string; priority?: string; ticket_type?: string; customer?: string; project_name?: string; project_id?: string; created_at?: string; curr_step_endtime?: string; curr_step_id?: number | null; curr_step_name?: string | null; step_last_updated_by?: 'assigned' | 'creator' | null; step_negotiation_round?: number; step_phase_round?: number; step_neg_max_rounds?: number; curr_step_agreed?: boolean; escalate_count?: number; redispatch?: { result?: { tip_detail?: string | null; reasoning?: string | null } } | null }>(`/${dbId}?load_comments=true`, { skipCache: true });
         if (isStale()) return; // 已切换到别的工单，丢弃本次（旧工单）结果，避免覆盖
+        // 知识补充工单（提单制）：专属视图在系统任务详情里（精简模式），
+        // 从「历史工单」等入口进来的话直接切过去，不在这里渲染通用详情。
+        if ((taskDetail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
+          navigate(`/tasks/${dbId}`, { replace: true });
+          return;
+        }
         // 二次派单感知增强（M3）：完整情商话术（未派到指定人时）
         setRedispatchTipDetail(taskDetail.redispatch?.result?.tip_detail || '');
         // 二次派单感知增强：派单理由（后端对接单人/提单人/管理员返回 reasoning，非空即展示）
@@ -364,6 +371,29 @@ export default function TicketDetailPage() {
   // 工单阶段性处理（协商节点）+ 结束工单（解决方式）：与系统任务详情页复用共享 hook
   const negotiation = useStepNegotiation(ticket?.id ?? '', ticket, refreshDetail);
   const resolve = useResolveTicket(ticket?.id ?? '', ticket, refreshDetail);
+  // ORS-1214：解决方式弹窗富文本编辑器 ref（图片上传成功后插到光标位置）
+  const resolutionEditorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
+
+  /** ORS-1214：解决方式弹窗粘贴/拖拽文件上传——图片插图片节点，文档插 Markdown 链接（评论附件接口同通道） */
+  const handleResolutionFileUpload = async (files: File[]) => {
+    if (!files.length) return;
+    try {
+      const images: { path: string; name: string }[] = [];
+      const docs: { path: string; name: string }[] = [];
+      for (const f of files) {
+        const objectPath = await uploadCommentAttachment(f, `resolution-${Date.now()}`);
+        (f.type.startsWith('image/') ? images : docs).push({ path: objectPath, name: f.name });
+      }
+      if (images.length) resolutionEditorRef.current?.insertImages(images);
+      if (docs.length) resolutionEditorRef.current?.insertFileLinks(docs);
+      const parts: string[] = [];
+      if (images.length) parts.push(`${images.length} 张图片`);
+      if (docs.length) parts.push(`${docs.length} 个文件`);
+      Toast({ message: `已插入 ${parts.join('、')}`, theme: 'success' });
+    } catch (err) {
+      Toast({ message: `文件上传失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+    }
+  };
 
   useEffect(() => { fetchDetail(); }, [fetchDetail]);
 
@@ -1567,23 +1597,18 @@ export default function TicketDetailPage() {
                   <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>自动总结出错，请手动补充</span>
                 )}
               </div>
+              {/* ORS-1214：所见即所得富文本（持久化 Markdown），支持粘贴/拖拽/按钮插图 */}
               {resolve.resolutionLoading || resolve.resolutionPolling ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '20px 0', color: 'var(--muted-foreground)', fontSize: '13px', justifyContent: 'center' }}>
                   <Loading size="20px" /> 正在生成解决方式…
                 </div>
               ) : (
-                <Textarea
+                <ArchiveReportRichEditor
+                  ref={resolutionEditorRef}
+                  variant="simple"
                   value={resolve.resolutionText}
-                  onChange={(v) => resolve.setResolutionText(String(v))}
-                  placeholder={
-                    resolve.resolutionNoSolution
-                      ? '当前没有解决方案，请在此补充实际解决方式'
-                      : resolve.resolutionFailed
-                        ? 'U老师自动总结出错了，请补充解决方法'
-                        : '请填写该工单的解决方式'
-                  }
-                  autosize={{ minRows: 4, maxRows: 8 }}
-                  maxlength={1000}
+                  onChange={resolve.setResolutionText}
+                  onUploadImages={handleResolutionFileUpload}
                 />
               )}
             </div>

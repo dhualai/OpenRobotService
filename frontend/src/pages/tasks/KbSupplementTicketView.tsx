@@ -1,0 +1,448 @@
+// 知识补充工单 · 精简详情视图（ORS-1159 提单制，P2）
+//
+// 入口：TaskDetailPage 发现 metadata_info.ticket_kind === 'kb_supplement' 时早退到这里。
+// 这类单是「待补充知识点 → 工单」的专属单：只保留
+//   标题 / 状态 / 知识补充 #n / 要补充什么 / 你的答案 / 保存草稿 / 提交审核 / 转派 / 退回
+// 不出现项目、阶段、讨论区、附件、动态、优先级，也没有任何审核按钮（审核在知识库侧）。
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Navbar, Button, Popup, Textarea, Toast, Loading } from 'tdesign-mobile-react';
+import ArchiveReportRichEditor, {
+  type ArchiveReportRichEditorHandle,
+} from '@/shared/components/ArchiveReportRichEditor';
+import UserSelect from '@/shared/components/UserSelect';
+import type { UserItem } from '@/api/users';
+import { uploadCommentAttachment } from '@/api/ticket';
+import { createRequest } from '@/api/client';
+import API_CONFIG from '@/config/api';
+import {
+  fetchSupplementDetail,
+  returnSupplementTicket,
+  saveSupplementDraft,
+  submitSupplementReview,
+  type SupplementMe,
+  type SupplementQuestion,
+} from '@/api/kbSupplement';
+
+const CSS = `
+.kbt-page { padding: 16px 14px 60px; }
+.kbt-card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.kbt-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.kbt-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
+.kbt-chip.tk { background: #e0f2fe; color: #0e7490; }
+.kbt-tag { font-size: 11.5px; border-radius: 999px; padding: 2px 10px; color: #fff; font-weight: 600; }
+.kbt-title { font-size: 17px; font-weight: 700; color: #111827; line-height: 1.55; }
+.kbt-sub { font-size: 12px; color: #94a3b8; margin-top: 6px; }
+.kbt-h { font-size: 14px; font-weight: 700; color: #111827; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+.kbt-h .who { font-size: 12px; font-weight: 400; color: #9ca3af; }
+.kbt-body { font-size: 14px; line-height: 1.75; color: #1f2937; white-space: pre-wrap; overflow-wrap: break-word; }
+.kbt-reject { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; white-space: pre-wrap; }
+.kbt-note { background: #f0f9ff; border: 1px solid #bae6fd; color: #0e7490; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; }
+.kbt-note.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+.kbt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.kbt-empty { text-align: center; color: #9ca3af; font-size: 14px; padding: 40px 0; }
+.kbt-pop { padding: 18px 16px 28px; }
+.kbt-pop h4 { margin: 0 0 12px; font-size: 15px; }
+`;
+
+const Q_STATUS_LABEL: Record<string, string> = {
+  open: '待补充',
+  ticketed: '待填写',
+  drafting: '补充中',
+  merged: '已汇总',
+  reviewing: '待审核',
+  approved: '已入库',
+  rejected: '已驳回',
+};
+const Q_STATUS_TONE: Record<string, string> = {
+  open: '#64748b',
+  ticketed: '#0e7490',
+  drafting: '#2563eb',
+  merged: '#7c3aed',
+  reviewing: '#d97706',
+  approved: '#16a34a',
+  rejected: '#dc2626',
+};
+
+/** 建单时的描述首行是「【知识补充】标题」，标题已经在上面展示，这里剥掉避免重复 */
+const DESC_TITLE_LINE = /^【知识补充】[^\n]*\n+/;
+
+export interface KbSupplementTicketLike {
+  id: string;
+  title: string;
+  description: string;
+  status: string;
+  assigned_to_name?: string;
+  metadata_info?: Record<string, unknown>;
+}
+
+interface Props {
+  ticket: KbSupplementTicketLike;
+  onBack: () => void;
+  /** 重新拉工单详情（转派后处理人变化） */
+  onRefresh: () => void;
+}
+
+export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Props) {
+  const request = createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务');
+  const meta = ticket.metadata_info || {};
+  const qid = typeof meta.supplement_question_id === 'string' ? meta.supplement_question_id : '';
+  const kbNo = typeof meta.kb_no === 'number' ? meta.kb_no : null;
+
+  const [q, setQ] = useState<SupplementQuestion | null>(null);
+  const [me, setMe] = useState<SupplementMe | null>(null);
+  const [content, setContent] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [loadErr, setLoadErr] = useState('');
+  const loadedOnce = useRef(false);
+  const editorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [showReassign, setShowReassign] = useState(false);
+  const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
+  const [reassignReason, setReassignReason] = useState('');
+  const [showReturn, setShowReturn] = useState(false);
+  const [returnReason, setReturnReason] = useState('');
+
+  const load = useCallback(async () => {
+    if (!qid) {
+      setLoading(false);
+      setLoadErr('这张工单没有关联知识点（metadata 缺失）');
+      return;
+    }
+    const r = await fetchSupplementDetail(qid);
+    setLoading(false);
+    if (!r) {
+      setLoadErr('知识点加载失败');
+      return;
+    }
+    setLoadErr('');
+    setQ(r.data);
+    setMe(r.me);
+    if (!loadedOnce.current) {
+      const mine = r.drafts.find((d) => !d.is_merged && d.author_id === r.me.user_id);
+      if (mine) setContent(mine.content_md || '');
+      // 只读查看者（提单人/审核人）没有自己的草稿：显示接单人的答案，别给空编辑器
+      else if (!r.me.can_write) {
+        const latest = r.drafts.find((d) => !d.is_merged);
+        if (latest) setContent(latest.content_md || '');
+      }
+      loadedOnce.current = true;
+    }
+  }, [qid]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const closed = ['closed', 'canceled', 'cancelled'].includes((ticket.status || '').toLowerCase());
+  // 只有「待填写 / 已驳回」可以改；提交审核后转派/退回锁死
+  const editable =
+    !!me?.can_write && (q?.status === 'ticketed' || q?.status === 'rejected') && !closed;
+
+  const saveDraft = async (): Promise<boolean> => {
+    if (!qid) return false;
+    try {
+      await saveSupplementDraft(qid, content);
+      return true;
+    } catch (e) {
+      Toast({ message: `保存失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      return false;
+    }
+  };
+
+  const handleSave = async () => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await saveDraft();
+    setBusy(false);
+    if (ok) Toast({ message: '草稿已保存', theme: 'success' });
+  };
+
+  const handleSubmit = async () => {
+    if (busy) return;
+    if (!content.trim()) {
+      Toast({ message: '答案还是空的', theme: 'warning' });
+      return;
+    }
+    setBusy(true);
+    const ok = await saveDraft();
+    if (ok) {
+      try {
+        await submitSupplementReview(qid);
+        Toast({ message: '已提交审核', theme: 'success' });
+        await load();
+        onRefresh();
+      } catch (e) {
+        Toast({ message: `提交失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      }
+    }
+    setBusy(false);
+  };
+
+  const handleUploadImages = async (files: File[]) => {
+    if (!files.length || uploading) return;
+    setUploading(true);
+    try {
+      const inserts: { path: string; name: string }[] = [];
+      for (const f of files) {
+        const objectPath = await uploadCommentAttachment(f, `kb-supplement-${Date.now()}`);
+        inserts.push({ path: objectPath, name: f.name });
+      }
+      if (editorRef.current) {
+        editorRef.current.insertImages(inserts);
+      } else {
+        // 编辑器还没挂载（极少见）：降级成 markdown 追加到末尾
+        const md = inserts
+          .map(({ path, name }) => `![${name}](/api/tasks/attachments/download?path=${encodeURIComponent(path)})`)
+          .join('\n');
+        setContent((prev) => `${prev || ''}${prev?.trim() ? '\n' : ''}${md}\n`);
+      }
+    } catch (e) {
+      Toast({ message: `图片上传失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleReassign = async () => {
+    if (!reassignUser) {
+      Toast({ message: '请选择转派给谁', theme: 'warning' });
+      return;
+    }
+    if (!reassignReason.trim()) {
+      Toast({ message: '转派原因必填', theme: 'warning' });
+      return;
+    }
+    setBusy(true);
+    try {
+      await request(`/${ticket.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          assigned_to: reassignUser.id || reassignUser.username,
+          operation_type: 'reassign',
+          reassign_kind: 'other',
+          reassign_reason: reassignReason.trim(),
+        }),
+      });
+      Toast({ message: `已转派给 ${reassignUser.name || reassignUser.username}`, theme: 'success' });
+      setShowReassign(false);
+      setReassignUser(null);
+      setReassignReason('');
+      onRefresh();
+      await load();
+    } catch (e) {
+      Toast({ message: `转派失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReturn = async () => {
+    if (!returnReason.trim()) {
+      Toast({ message: '退回原因必填', theme: 'warning' });
+      return;
+    }
+    setBusy(true);
+    try {
+      await returnSupplementTicket(qid, returnReason.trim());
+      Toast({ message: '已退回知识库管理员', theme: 'success' });
+      setShowReturn(false);
+      setReturnReason('');
+      onRefresh();
+      await load();
+    } catch (e) {
+      Toast({ message: `退回失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const descBody = (ticket.description || '').replace(DESC_TITLE_LINE, '').trim();
+  const st = q?.status || '';
+  // 自动派单还没派到人：状态显示「待派单」，别显示「待填写」（此时没人能填）
+  const waitingDispatch =
+    st === 'ticketed' && !ticket.assigned_to_name && !q?.assignee_name;
+  const statusLabel = waitingDispatch
+    ? '待派单'
+    : Q_STATUS_LABEL[st] || (closed ? '已关闭' : '处理中');
+  const statusTone = Q_STATUS_TONE[st] || '#64748b';
+
+  return (
+    <div className="task-detail-page kbt-page">
+      <style>{CSS}</style>
+      <Navbar title="工单详情" fixed leftArrow onLeftClick={onBack} />
+      <div className="page-container" style={{ paddingTop: 56 }}>
+        {/* 头部：标题 + 状态 + 专属号 */}
+        <div className="kbt-card">
+          <div className="kbt-meta">
+            <span className="kbt-tag" style={{ background: statusTone }}>{statusLabel}</span>
+            {kbNo != null && <span className="kbt-chip tk">知识补充 #{kbNo}</span>}
+            {(ticket.assigned_to_name || q?.assignee_name) ? (
+              <span className="kbt-chip">接单人 {ticket.assigned_to_name || q?.assignee_name}</span>
+            ) : (
+              !closed && <span className="kbt-chip">自动派单中</span>
+            )}
+          </div>
+          <div className="kbt-title">{ticket.title}</div>
+          {q && <div className="kbt-sub">累计出现 {q.hit_count} 次 · 类型 {q.qtype}</div>}
+        </div>
+
+        {/* 要补充什么 */}
+        <div className="kbt-card">
+          <h4 className="kbt-h">要补充什么</h4>
+          <div className="kbt-body">{descBody || '（无描述，按标题补充通用答案）'}</div>
+        </div>
+
+        {/* 驳回原因：贴在答案区上方 */}
+        {st === 'rejected' && !!q?.review_comment && (
+          <div className="kbt-reject">审核驳回：{q.review_comment}</div>
+        )}
+
+        {/* 你的答案 */}
+        <div className="kbt-card">
+          <h4 className="kbt-h">
+            你的答案
+            {!editable && <span className="who">{st === 'reviewing' ? '已提交，只读' : '只读'}</span>}
+          </h4>
+          {editable && !loading && !loadErr && (
+            <div className="kbt-bar" style={{ marginTop: 0, marginBottom: 8 }}>
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={uploading}
+                style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+              >
+                {uploading ? '上传中…' : '＋ 插入图片'}
+              </button>
+              <span style={{ fontSize: 12, color: '#94a3b8' }}>也可以直接粘贴 / 拖拽图片</span>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleUploadImages(files);
+                }}
+              />
+            </div>
+          )}
+          {loading ? (
+            <Loading text="加载中…" />
+          ) : loadErr ? (
+            <div className="kbt-empty">{loadErr}</div>
+          ) : (
+            <ArchiveReportRichEditor
+              ref={editorRef}
+              value={content}
+              onChange={setContent}
+              readOnly={!editable}
+              onUploadImages={editable ? handleUploadImages : undefined}
+            />
+          )}
+
+          {editable && (
+            <>
+              <div className="kbt-bar">
+                <Button size="small" theme="default" onClick={handleSave} loading={busy} disabled={!content.trim()}>
+                  保存草稿
+                </Button>
+                <Button size="small" theme="primary" onClick={handleSubmit} loading={busy}>
+                  提交审核
+                </Button>
+                {uploading && <span style={{ fontSize: 12, color: '#94a3b8' }}>图片上传中…</span>}
+              </div>
+              <div className="kbt-bar">
+                <button
+                  type="button"
+                  onClick={() => setShowReassign(true)}
+                  style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '6px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                >
+                  转派
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReturn(true)}
+                  style={{ border: '1px solid #fecaca', background: '#fff', borderRadius: 8, padding: '6px 12px', fontSize: 13, color: '#b91c1c', cursor: 'pointer' }}
+                >
+                  退回
+                </button>
+              </div>
+            </>
+          )}
+
+          {st === 'ticketed' && !ticket.assigned_to_name && !q?.assignee_name && (
+            <div className="kbt-note" style={{ marginTop: 12, marginBottom: 0 }}>
+              已提交自动派单，系统派到接单人后由其填写答案。
+            </div>
+          )}
+          {st === 'reviewing' && (
+            <div className="kbt-note" style={{ marginTop: 12, marginBottom: 0 }}>
+              已提交审核，审核在「知识库 → 知识补充 · 审核」里做；在此期间不能修改、转派或退回。
+            </div>
+          )}
+          {st === 'approved' && (
+            <div className="kbt-note ok" style={{ marginTop: 12, marginBottom: 0 }}>
+              审核通过，已写入知识库；本工单已自动关闭。
+            </div>
+          )}
+          {closed && st !== 'approved' && (
+            <div className="kbt-note" style={{ marginTop: 12, marginBottom: 0 }}>
+              工单已关闭。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 转派 */}
+      <Popup visible={showReassign} onClose={() => setShowReassign(false)} placement="bottom" showOverlay destroyOnClose>
+        <div className="kbt-pop">
+          <h4>转派给谁</h4>
+          <UserSelect
+            value={reassignUser?.id ?? null}
+            onChange={setReassignUser}
+            placeholder="请选择处理人"
+            title="选择处理人"
+          />
+          <div style={{ margin: '14px 0 6px', fontSize: 14 }}>
+            转派原因<span style={{ color: '#dc2626' }}> *</span>
+          </div>
+          <Textarea
+            value={reassignReason}
+            onChange={(v) => setReassignReason(String(v))}
+            placeholder="说明为什么转派（必填）"
+            autosize={{ minRows: 3, maxRows: 6 }}
+            maxlength={300}
+          />
+          <div className="kbt-bar">
+            <Button size="small" theme="default" onClick={() => setShowReassign(false)}>取消</Button>
+            <Button size="small" theme="primary" onClick={handleReassign} loading={busy}>确认转派</Button>
+          </div>
+        </div>
+      </Popup>
+
+      {/* 退回 */}
+      <Popup visible={showReturn} onClose={() => setShowReturn(false)} placement="bottom" showOverlay destroyOnClose>
+        <div className="kbt-pop">
+          <h4>退回给知识库管理员</h4>
+          <div style={{ fontSize: 12.5, color: '#94a3b8', marginBottom: 10, lineHeight: 1.6 }}>
+            退回后本工单关闭，知识点回到「待补充」由管理员重新安排。
+          </div>
+          <Textarea
+            value={returnReason}
+            onChange={(v) => setReturnReason(String(v))}
+            placeholder="说明退回原因（必填）"
+            autosize={{ minRows: 3, maxRows: 6 }}
+            maxlength={300}
+          />
+          <div className="kbt-bar">
+            <Button size="small" theme="default" onClick={() => setShowReturn(false)}>取消</Button>
+            <Button size="small" theme="danger" onClick={handleReturn} loading={busy}>确认退回</Button>
+          </div>
+        </div>
+      </Popup>
+    </div>
+  );
+}

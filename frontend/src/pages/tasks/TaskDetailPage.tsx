@@ -35,6 +35,7 @@ import { isSameUser } from '@/shared/utils/userIdentity';
 import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineString } from '@/shared/utils/deadline';
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
+import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -376,6 +377,8 @@ export default function TaskDetailPage() {
   const reportImageInputRef = useRef<HTMLInputElement | null>(null);
   // RichEditor ref：用于插入上传好的图片
   const archiveEditorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
+  // ORS-1214：解决方式弹窗富文本编辑器 ref（图片上传成功后插到光标位置）
+  const resolutionEditorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
   // ORS-1010：展开查看卡正文（问题/根因/解决）的条目
   const [expandedSimilar, setExpandedSimilar] = useState<Set<number>>(new Set());
   // 检索成功完成（retrieval_status=ok）：0 条也显示"未发现"提示，让功能存在感在；
@@ -420,6 +423,10 @@ export default function TaskDetailPage() {
     setDetailLoading(true);
     request<Ticket>(`/${detailId}?load_comments=true`, { skipCache: true })
       .then((t) => {
+        if (t.metadata_info?.kind === 'learning_question_review') {
+          navigate(`/tasks/reviews/${detailId}`, { replace: true });
+          return;
+        }
         setDetail(t);
         // 二次派单感知增强（M3）：未派到指定人时的完整话术
         setRedispatchTipDetail(t.redispatch?.result?.tip_detail || '');
@@ -802,6 +809,27 @@ export default function TaskDetailPage() {
       Toast({ message: `图片上传失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
     } finally {
       setUploadingReportImage(false);
+    }
+  };
+
+  /** ORS-1214：解决方式弹窗粘贴/拖拽文件上传——图片插图片节点，文档插 Markdown 链接（评论附件接口同通道） */
+  const handleResolutionFileUpload = async (files: File[]) => {
+    if (!files.length) return;
+    try {
+      const images: { path: string; name: string }[] = [];
+      const docs: { path: string; name: string }[] = [];
+      for (const f of files) {
+        const objectPath = await uploadCommentAttachment(f, `resolution-${Date.now()}`);
+        (f.type.startsWith('image/') ? images : docs).push({ path: objectPath, name: f.name });
+      }
+      if (images.length) resolutionEditorRef.current?.insertImages(images);
+      if (docs.length) resolutionEditorRef.current?.insertFileLinks(docs);
+      const parts: string[] = [];
+      if (images.length) parts.push(`${images.length} 张图片`);
+      if (docs.length) parts.push(`${docs.length} 个文件`);
+      Toast({ message: `已插入 ${parts.join('、')}`, theme: 'success' });
+    } catch (err) {
+      Toast({ message: `文件上传失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
     }
   };
 
@@ -1935,6 +1963,11 @@ export default function TaskDetailPage() {
   );
 
   const specDocRoles = getCurrentUserRoles();
+  // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。
+  // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
+  if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
+    return <KbSupplementTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
+  }
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;
@@ -2401,8 +2434,9 @@ export default function TaskDetailPage() {
           return (
             <div className="detail-card">
               <h4 className="detail-card__h">解决方式</h4>
-              <div className="detail-card__body detail-card__body--pre">
-                {rs}
+              {/* ORS-1214：富文本（Markdown）渲染，图片/加粗/列表正常显示 */}
+              <div className="detail-card__body">
+                <MarkdownRenderer content={rs} />
               </div>
             </div>
           );
@@ -2800,25 +2834,21 @@ export default function TaskDetailPage() {
                   <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>自动总结出错，请手动补充</span>
                 )}
               </div>
+              {/* ORS-1214：所见即所得富文本（持久化 Markdown，与 AI 生成格式一致），支持粘贴/拖拽/按钮插图 */}
               {resolve.resolutionLoading || resolve.resolutionPolling ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '20px 0', color: 'var(--muted-foreground)', fontSize: '13px', justifyContent: 'center' }}>
                   <Loading size="20px" /> 正在生成解决方式…
                 </div>
               ) : (
-                <Textarea
-                  data-testid="task-resolution-summary"
-                  value={resolve.resolutionText}
-                  onChange={(v) => resolve.setResolutionText(String(v))}
-                  placeholder={
-                    resolve.resolutionNoSolution
-                      ? '当前没有解决方案，请在此补充实际解决方式'
-                      : resolve.resolutionFailed
-                        ? 'U老师自动总结出错了，请补充解决方法'
-                        : '请填写该工单的解决方式'
-                  }
-                  autosize={{ minRows: 4, maxRows: 8 }}
-                  maxlength={10000}
-                />
+                <div data-testid="task-resolution-summary">
+                  <ArchiveReportRichEditor
+                    ref={resolutionEditorRef}
+                    variant="simple"
+                    value={resolve.resolutionText}
+                    onChange={resolve.setResolutionText}
+                    onUploadImages={handleResolutionFileUpload}
+                  />
+                </div>
               )}
             </div>
           </div>
