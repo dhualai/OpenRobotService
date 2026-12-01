@@ -12,6 +12,11 @@ const CSS = `
 .stp-modes { display: flex; gap: 8px; margin-bottom: 10px; }
 .stp-mode { flex: 1; text-align: center; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 8px; font-size: 13.5px; color: #374151; background: #fff; cursor: pointer; }
 .stp-mode.on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.stp-reward-label { font-size: 13px; color: #374151; font-weight: 600; margin: 2px 0 8px; }
+.stp-rewards { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.stp-reward { border: 1px solid #e5e7eb; border-radius: 999px; padding: 7px 12px; font-size: 13px; color: #374151; background: #fff; cursor: pointer; }
+.stp-reward.on { border-color: #f59e0b; background: #fffbeb; color: #b45309; font-weight: 600; }
+.stp-reward-input { width: 100%; box-sizing: border-box; border: 1px solid #e5e7eb; border-radius: 10px; padding: 8px 12px; font-size: 14px; outline: none; margin-bottom: 10px; }
 .stp-hint { font-size: 12.5px; color: #6b7280; line-height: 1.7; background: #f8fafc; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
 .stp-search { width: 100%; box-sizing: border-box; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 12px; font-size: 14px; outline: none; }
 .stp-list { max-height: 46vh; overflow-y: auto; margin: 10px 0 12px; }
@@ -39,12 +44,19 @@ export default function SupplementTicketPopup(props: {
   const [kw, setKw] = useState('');
   const [picked, setPicked] = useState<SimpleUser | null>(null);
   const [busy, setBusy] = useState(false);
+  // 奖励（分）：审核通过后发给接单人；默认中等（5 元）
+  const [rewardCents, setRewardCents] = useState(500);
+  const [customReward, setCustomReward] = useState(false);
+  const [customYuan, setCustomYuan] = useState('');
 
   useEffect(() => {
     if (!visible) return;
     setMode('manual');
     setKw('');
     setPicked(null);
+    setRewardCents(500);
+    setCustomReward(false);
+    setCustomYuan('');
     void fetchAssignableUsers().then(setUsers);
   }, [visible]);
 
@@ -56,19 +68,27 @@ export default function SupplementTicketPopup(props: {
       .slice(0, 200);
   }, [users, kw]);
 
-  const canSubmit = !busy && (mode === 'auto' || !!picked);
+  // 自定义时按「元」换算成分；上限 500 元
+  const effectiveReward = customReward
+    ? Math.round((Number(customYuan) || 0) * 100)
+    : rewardCents;
+  const rewardValid = effectiveReward >= 0 && effectiveReward <= 50000;
+  const canSubmit = !busy && rewardValid && (mode === 'auto' || !!picked);
 
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
     try {
-      const r = await createSupplementTicket(questionId, mode === 'manual' ? (picked?.id || '') : '');
+      const r = await createSupplementTicket(
+        questionId, mode === 'manual' ? (picked?.id || '') : '', effectiveReward,
+      );
       const who = r.assign_mode === 'auto' || (!r.assignee_name && mode === 'auto')
         ? '等待系统自动派单'
         : `指派给 ${r.assignee_name}`;
+      const money = effectiveReward > 0 ? `，奖励 ¥${(effectiveReward / 100).toFixed(2)}` : '';
       Toast({
         message: r.created
-          ? `已生成知识补充 #${r.ticket_no}，${who}`
+          ? `已生成知识补充 #${r.ticket_no}，${who}${money}`
           : `这条已有在途工单（知识补充 #${r.ticket_no}），未重复创建`,
         theme: 'success',
       });
@@ -97,6 +117,46 @@ export default function SupplementTicketPopup(props: {
             自动派单
           </button>
         </div>
+
+        <div className="stp-reward-label">完成后奖励接单人</div>
+        <div className="stp-rewards">
+          {[
+            { c: 200, t: '小知识点 ¥2' },
+            { c: 500, t: '中等知识点 ¥5' },
+            { c: 1000, t: '大知识点 ¥10' },
+          ].map((o) => (
+            <button
+              key={o.c}
+              type="button"
+              className={`stp-reward${!customReward && rewardCents === o.c ? ' on' : ''}`}
+              onClick={() => { setCustomReward(false); setRewardCents(o.c); }}
+            >
+              {o.t}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`stp-reward${customReward ? ' on' : ''}`}
+            onClick={() => setCustomReward(true)}
+          >
+            自定义
+          </button>
+        </div>
+        {customReward && (
+          <input
+            className="stp-reward-input"
+            type="number"
+            inputMode="decimal"
+            min={0}
+            max={500}
+            placeholder="输入奖励金额（元），如 8"
+            value={customYuan}
+            onChange={(e) => setCustomYuan(e.target.value)}
+          />
+        )}
+        {!rewardValid && (
+          <div style={{ color: '#dc2626', fontSize: 12, marginBottom: 8 }}>奖励金额需在 0~500 元之间</div>
+        )}
 
         {mode === 'auto' ? (
           <div className="stp-hint">
