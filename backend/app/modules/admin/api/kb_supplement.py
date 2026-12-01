@@ -2,15 +2,17 @@
 
 - 工作台「知识补充」审核台 → POST /push 推送（admin 登录）
 - 服务号「知识库 → 待补充」：列表/详情/多人草稿/AI 汇总/提交审核
-- 审核人通过后写 kb/team/chat_qa/{标题}.md（H1 + 正文），下次周入库生效
+- 审核人通过后写 kb/team/kb_supplement/{标题}.md（H1 + 正文），下次周入库生效
 
 权限：
   补充（草稿/汇总/提交审核）= 智能规划研究院部门成员（KB_SUPPLEMENT_DEPT_ID 可覆盖）
   审核（通过/驳回）          = KB_SUPPLEMENT_REVIEWERS 名单（缺省 8 人）+ admin
 """  # noqa: D205
+import hashlib
 import logging
 import os
 import re
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
@@ -423,7 +425,53 @@ async def submit_review(
 
 def _kb_file_path(title: str) -> Path:
     safe = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", title).strip(" ._")[:80] or "未命名知识点"
-    return KB_ROOT / "team" / "chat_qa" / f"{safe}.md"
+    # 补充知识单独一个目录：team 域下与 ORS/USP 并列，入库后 sub_domain=kb_supplement，
+    # 一个知识点一个 md；不再混进 chat_qa（那边是历史对话问答通道）。
+    return KB_ROOT / "team" / "kb_supplement" / f"{safe}.md"
+
+
+# 草稿正文里的评论附件图片（环境前缀可有可无：/api、/t/api、/p/api）
+_ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
+
+
+def _localize_images(content: str, media_dir: Path) -> str:
+    """把草稿里的评论附件图片落到 md 同级 media/，正文改成相对路径 media/xxx。
+
+    知识库浏览页会把相对图改写成带鉴权的 /api/admin/kb/media 代理；而裸
+    /t/api/tasks/attachments/download 直链在浏览页没有 Bearer，会 401（裂图）。
+    下载失败保留原链接，不阻断入库。
+    """
+    from app.utils.minio_client import minio_client
+
+    def _repl(m: "re.Match[str]") -> str:
+        raw = m.group(1)
+        try:
+            obj = urllib.parse.unquote(raw)
+        except Exception:
+            obj = raw
+        # 评论附件的 path 形如 "<bucket>/<object>"（见 tasks download_attachment 的拆分口径）
+        bucket, _, key = obj.partition("/")
+        if not key:
+            bucket, key = settings.COMMENT_BUCKET, obj
+        name = Path(key).name or "image.png"
+        fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
+        dest = media_dir / fname
+        try:
+            if not dest.exists():
+                resp = minio_client.client.get_object(bucket, key)
+                try:
+                    data = resp.read()
+                finally:
+                    resp.close()
+                    resp.release_conn()
+                media_dir.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+            return f"media/{fname}"
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-supplement] 图片落盘失败，保留原链接 {obj}: {e}")
+            return m.group(0)
+
+    return _ATTACH_URL_RE.sub(_repl, content)
 
 
 @kb_supplement_router.post("/{qid}/approve")
@@ -432,7 +480,7 @@ async def approve_question(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
-    """审核通过 → 写 kb/team/chat_qa/{标题}.md（H1=标题 + 汇总稿正文）。"""
+    """审核通过 → 写 kb/team/kb_supplement/{标题}.md（H1=标题 + 汇总稿正文）。"""
     user = _require_reviewer(user)
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
@@ -449,7 +497,9 @@ async def approve_question(
 
     path = _kb_file_path(q.title)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"# {q.title}\n\n{content.strip()}\n", encoding="utf-8")
+    # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
+    content = _localize_images(content.strip(), path.parent / "media")
+    path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
     q.status = "approved"
     q.review_comment = None
     # 提单制：通过即自动关单（这类单没有提单人，不需要人工确认）
