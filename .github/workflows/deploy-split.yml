@@ -705,10 +705,9 @@ jobs:
   manual-ticket-status:
     name: Read one production ticket status
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'acceptance' }}
-    # 生产凭据只允许在自托管 runner 上使用：托管 runner 会把生产 SSH 私钥解密到
-    # 第三方 VM，并从动态公网 IP 连入生产，留下无法区分来源的异地登录记录。
-    # 自托管 runner 私钥不出内网，生产侧可对固定出口 IP 做白名单。与 deploy/rollback 同模式。
-    runs-on: [self-hosted, ors-verify]
+    # 只查工单状态：走云服务器上的只读 API（HTTPS + token），
+    # CI 不再持有 SSH 私钥或数据库口令，也不需要隧道。
+    runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
       contents: read
@@ -722,8 +721,16 @@ jobs:
           TARGET_ENV: ${{ inputs.environment }}
           TARGET_REF: ${{ inputs.git_ref }}
           TICKET_INPUT: ${{ inputs.ticket_id }}
+          API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
         run: |
           set -euo pipefail
+          # 先用一句人话挡住：这个入口目前依赖尚未部署的服务，
+          # 否则报「缺 Secret」，会被当成配置故障去排查。
+          if [[ -z "${API_URL}" || -z "${API_TOKEN}" ]]; then
+            echo '::error::单工单验收功能尚未启用（需要先部署只读 API 服务并配置 TICKET_STATUS_API_URL / TICKET_STATUS_API_TOKEN）。需求恢复后会随工单一并启用。'
+            exit 1
+          fi
           if [[ "$GITHUB_REF" != 'refs/heads/test' || "$TARGET_ENV" != 'test' || -n "$TARGET_REF" ]]; then
             echo '::error::单工单验收仅支持 test 分支和 test 环境，git_ref 请留空。'
             exit 1
@@ -751,34 +758,41 @@ jobs:
           fi
           project_id=$(jq -er '.project_id | select(type == "string" and test("^[A-Za-z0-9_-]+$"))' "$dir/manifest.json")
           echo "project_id=$project_id" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Install status lookup dependencies
-        run: pip install 'pydantic>=2.8.2' 'PyMySQL[rsa]>=1.1.1'
-      - name: Read status through the existing SSH tunnel
+      - name: Read ticket status from the read-only API
         id: lookup
         env:
           TICKET_ID: ${{ steps.validate.outputs.ticket_id }}
           TICKET_PROJECT_ID: ${{ steps.promoted.outputs.project_id }}
-          PROD_TICKET_SSH_PRIVATE_KEY: ${{ secrets.PROD_TICKET_SSH_PRIVATE_KEY }}
-          PROD_TICKET_SSH_HOST: ${{ secrets.PROD_TICKET_SSH_HOST }}
-          PROD_TICKET_SSH_PORT: ${{ secrets.PROD_TICKET_SSH_PORT }}
-          PROD_TICKET_SSH_USER: ${{ secrets.PROD_TICKET_SSH_USER }}
-          PROD_TICKET_DB_USER: ${{ secrets.PROD_TICKET_DB_USER }}
-          PROD_TICKET_DB_PASSWORD: ${{ secrets.PROD_TICKET_DB_PASSWORD }}
+          TICKET_STATUS_API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          TICKET_STATUS_API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ -z "$PROD_TICKET_SSH_PRIVATE_KEY" ]]; then
-            echo '::error::Production status lookup is missing its SSH key.'
+          if [[ -z "${TICKET_STATUS_API_URL}" || -z "${TICKET_STATUS_API_TOKEN}" ]]; then
+            echo '::error::单工单验收功能尚未启用（缺少 TICKET_STATUS_API_URL / TICKET_STATUS_API_TOKEN）。'
             exit 1
           fi
-          umask 077
-          key=$(mktemp)
-          trap 'rm -f -- "$key"' EXIT
-          printf '%s\n' "$PROD_TICKET_SSH_PRIVATE_KEY" | tr -d '\r' > "$key"
-          export PROD_TICKET_SSH_KEY="$key"
-          python -m automation.src.ticket_pipeline.manual_acceptance
+          body=$(bash automation/services/ticket-status/query.sh "${TICKET_ID}") || {
+            echo '::error::工单状态查询失败（网络或服务不可用）。'
+            exit 1
+          }
+          echo "响应：${body}"
+          eligible=$(printf '%s' "${body}" | python3 -c 'import json,sys; print("true" if json.load(sys.stdin).get("eligible") else "false")')
+          status=$(printf '%s' "${body}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+          project=$(printf '%s' "${body}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("project_id",""))')
+          # 工单必须属于本次验收的项目，否则一张别的项目的已关闭工单也能让验收通过。
+          if [[ -n "${TICKET_PROJECT_ID}" && "${project}" != "${TICKET_PROJECT_ID}" ]]; then
+            echo "::error::工单 ORS-${TICKET_ID} 属于项目 '${project}'，与本次验收项目 '${TICKET_PROJECT_ID}' 不一致。"
+            exit 1
+          fi
+          # 验收是「人来确认这张单可以验」，工单没关闭就直接失败，
+          # 否则 run 会显示成功但其实什么都没跑。
+          if [[ "${eligible}" != "true" ]]; then
+            echo "::error::工单 ORS-${TICKET_ID} 当前状态为 '${status}'，不是 resolved/closed，验收中止。"
+            echo "工单 ORS-${TICKET_ID} 状态：${status}，不满足验收条件（需 resolved 或 closed）" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "eligible=${eligible}" >> "$GITHUB_OUTPUT"
+          echo "工单 ORS-${TICKET_ID} 状态：${status}，eligible=${eligible}" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------- 工单验收（部署范围，非阻断） ----------------
   # 原 ticket-gate.yml 合并而来：工单号改为从「上次成功部署点 → 本次部署点」
@@ -898,18 +912,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Prepare SSH key
-        if: ${{ inputs.action != 'acceptance' }}
-        env:
-          PROD_TICKET_SSH_PRIVATE_KEY: ${{ secrets.PROD_TICKET_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$PROD_TICKET_SSH_PRIVATE_KEY"
-          install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$PROD_TICKET_SSH_PRIVATE_KEY" | tr -d '\r' > "$HOME/.ssh/prod_ticket_key"
-          chmod 600 "$HOME/.ssh/prod_ticket_key"
-          echo "PROD_TICKET_SSH_KEY=$HOME/.ssh/prod_ticket_key" >> "$GITHUB_ENV"
-
       - name: Resolve previous deployment sha
         if: ${{ inputs.action != 'acceptance' }}
         id: prev
@@ -961,11 +963,8 @@ jobs:
           TEST_BASE_URL: "http://localhost:8400"
           TEST_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           TEST_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
-          PROD_TICKET_SSH_HOST: ${{ secrets.PROD_TICKET_SSH_HOST }}
-          PROD_TICKET_SSH_PORT: ${{ secrets.PROD_TICKET_SSH_PORT }}
-          PROD_TICKET_SSH_USER: ${{ secrets.PROD_TICKET_SSH_USER }}
-          PROD_TICKET_DB_USER: ${{ secrets.PROD_TICKET_DB_USER }}
-          PROD_TICKET_DB_PASSWORD: ${{ secrets.PROD_TICKET_DB_PASSWORD }}
+          TICKET_STATUS_API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          TICKET_STATUS_API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
         run: |
           python automation/scripts/cli-ticket-gate.py \
             --message-file commit-message.txt \
@@ -1064,6 +1063,7 @@ jobs:
       # auto = 本次由 LLM 生成；其他 = 沿用上次发行说明或人工版。
       # deploy 只在 auto 时滚存，避免把同一份内容反复写回。
       notes_source: ${{ steps.notes.outputs.source }}
+      actions_report_url: ${{ steps.test_report.outputs.actions_report_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1181,6 +1181,21 @@ jobs:
           path: _artifacts
           if-no-files-found: error
           retention-days: 7
+
+      - name: Look up the Test Gate report
+        id: test_report
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          report_sha="$(git rev-parse HEAD)"
+          if ! report_url="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/test-gate.yml/runs?head_sha=${report_sha}&per_page=1" \
+            --jq '.workflow_runs[0].html_url // empty')"; then
+            echo "::warning::无法查询提交 ${report_sha} 的 Test Gate 运行"
+            report_url=""
+          fi
+          echo "actions_report_url=${report_url}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         if: always()
@@ -1521,12 +1536,27 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "已导出 deploy.log（$(wc -c < deploy.log) 字节）到 job output"
 
+      - name: Resolve test report link
+        id: report
+        if: always()
+        continue-on-error: true
+        env:
+          REPORT_PAGE_URL: ${{ vars.TEST_REPORT_PAGE_URL }}
+          REPORT_ACTIONS_URL: ${{ needs.build.outputs.actions_report_url }}
+        run: |
+          set -uo pipefail
+          # 保留部署环境的 Pages 配置，未配置时使用构建任务查到的同提交报告。
+          url="${REPORT_PAGE_URL:-$REPORT_ACTIONS_URL}"
+          echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
+          echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
+
       - name: Notify
         if: always()
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 部署
@@ -1692,6 +1722,7 @@ jobs:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 回滚

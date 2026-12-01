@@ -87,19 +87,17 @@ function parseAltSizeForEditor(alt: string): { alt: string; width?: number | str
 // DOM 解析逻辑放在 addAttributes() 的 parseHTML 回调里，不用已废弃的 parseAttributes
 // ---------------------------------------------------------------------------
 const ReportImage = Image.extend({
-  // 开启内置 resize 能力（拖角落手柄调整图片大小）
   addOptions() {
     return {
       ...this.parent?.(),
       inline: false,
       allowBase64: false,
       HTMLAttributes: {},
-      resize: {
-        enabled: true,
-        directions: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'right', 'left'],
-        minWidth: 60,
-        alwaysPreserveAspectRatio: true,
-      },
+      // 不提供拖拽缩放手柄：这套报告/补充答案的图片从来没人调尺寸，手柄反而常被误触
+      // ——提交人提交后还能拖、只读查看者也会看到蓝框和控制点（1201 反馈）。
+      // addNodeView 在 resize.enabled=false 时返回 null，走 renderHTML 的 <img>；
+      // 历史数据里带 |宽 语法的图仍按 width attr 渲染。
+      resize: { enabled: false },
     };
   },
 
@@ -500,7 +498,16 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       editor.on('update', onTx);
       editor.on('selectionUpdate', onTx);
 
-      // 兜底：init 立即跑 + 2s 间隔轮询（覆盖 ResizableNodeView 异步 mount）
+      // 新图片节点的插入时机不固定（NodeView 异步 mount / setContent / 粘贴插图）：
+      // 用 MutationObserver 抓住 DOM 变化立刻加载，别让用户等 2s 兜底轮询。
+      let moTimer = 0;
+      const mo = new MutationObserver(() => {
+        if (moTimer) return;
+        moTimer = window.setTimeout(() => { moTimer = 0; processAll(); }, 80);
+      });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-auth-src'] });
+
+      // 兜底：init 立即跑 + 2s 间隔轮询（覆盖极端的异步 mount 场景）
       processAll();
       const iv = setInterval(() => {
         processAll();
@@ -511,6 +518,8 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
       return () => {
         cancelled = true;
         clearInterval(iv);
+        clearTimeout(moTimer);
+        mo.disconnect();
         editor.off('update', onTx);
         editor.off('selectionUpdate', onTx);
       };
@@ -538,7 +547,7 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     }), [editor]);
 
     const openImageLightbox = (e: React.MouseEvent) => {
-      if (readOnly) return; // 编辑态下双击放大预览不太需要，避免干扰
+      // 只读查看者单击、编辑者双击都能看大图；手柄/描边在只读态已由 CSS 关闭
       const img = e.target;
       if (img instanceof HTMLImageElement) {
         setPreview({ src: img.src, alt: img.alt });
@@ -572,7 +581,11 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
           </button>
         )}
         <div className="archive-report-editor-shell">
-          <EditorContent editor={editor} onDoubleClick={openImageLightbox} />
+          <EditorContent
+            editor={editor}
+            onClick={readOnly ? openImageLightbox : undefined}
+            onDoubleClick={openImageLightbox}
+          />
         </div>
         <ImageLightbox src={preview?.src} alt={preview?.alt} open={!!preview} onClose={() => setPreview(undefined)} />
       </div>

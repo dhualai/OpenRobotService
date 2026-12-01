@@ -7,11 +7,12 @@
   → AI 汇总成标准答案（is_merged 草稿）→ 提交审核 → 审核人通过
   → 写 kb/team/chat_qa/{标题}.md（H1 + 正文）→ 下次周入库生效。
 
-状态机：
-  open（待补充）→ drafting（已有草稿）→ merged（AI 已汇总）
-  → reviewing（提交审核）→ approved（通过入库）/ rejected（驳回，回 merged）
+状态机（1126 起改提单制）：
+  open（待补充）→ ticketed（已提补充工单，等接单人写）→ reviewing（提交审核）
+  → approved（通过入库）/ rejected（驳回，回 ticketed）
+  旧共创态 drafting / merged 仅存历史数据，不再流转。
 """
-from sqlalchemy import (Boolean, Column, DateTime, Integer, String, Text,
+from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Integer, String, Text,
                         UniqueConstraint, func)
 
 from app.models.base import Base
@@ -28,7 +29,14 @@ class KbSupplementQuestion(Base):
     qtype = Column(String(32), nullable=False, default="其他", comment="故障处置/操作指引/…")
     hit_count = Column(Integer, nullable=False, default=0, comment="累计出现次数（推送批次累加）")
     status = Column(String(24), nullable=False, default="open", index=True,
-                    comment="open/drafting/merged/reviewing/approved/rejected")
+                    comment="open/ticketed/reviewing/approved/rejected（drafting/merged 为共创遗留）")
+    # 提单制（ORS-1212 后续）：一条知识点同一时间最多挂一张补充工单
+    ticket_id = Column(BigInteger, nullable=True, index=True, comment="关联补充工单 tasks.id")
+    ticket_no = Column(Integer, nullable=True, comment="补充工单专属号（展示为「知识补充 #n」）")
+    assignee_id = Column(String(64), nullable=True, comment="接单人 users.id（快照）")
+    assignee_name = Column(String(128), nullable=True, comment="接单人显示名（快照）")
+    review_comment = Column(String(512), nullable=True,
+                            comment="最近一次审核意见（驳回原因，接单人在工单里可见）")
     pushed_at = Column(DateTime, nullable=True, comment="首次推送时间")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(),

@@ -244,6 +244,12 @@ export default function TicketDetailPage() {
         const dbId = dbIdMatch[1];
         const taskDetail = await request<{ comments: Comment[]; metadata_info?: { ai_summary?: string; session_id?: string; diagnosis?: AiDiagnosis }; status?: string; created_by?: string; created_by_name?: string; assigned_to?: string; assigned_to_name?: string; title?: string; description?: string; priority?: string; ticket_type?: string; customer?: string; project_name?: string; project_id?: string; created_at?: string; curr_step_endtime?: string; curr_step_id?: number | null; curr_step_name?: string | null; step_last_updated_by?: 'assigned' | 'creator' | null; step_negotiation_round?: number; step_phase_round?: number; step_neg_max_rounds?: number; curr_step_agreed?: boolean; escalate_count?: number; redispatch?: { result?: { tip_detail?: string | null; reasoning?: string | null } } | null }>(`/${dbId}?load_comments=true`, { skipCache: true });
         if (isStale()) return; // 已切换到别的工单，丢弃本次（旧工单）结果，避免覆盖
+        // 知识补充工单（提单制）：专属视图在系统任务详情里（精简模式），
+        // 从「历史工单」等入口进来的话直接切过去，不在这里渲染通用详情。
+        if ((taskDetail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
+          navigate(`/tasks/${dbId}`, { replace: true });
+          return;
+        }
         // 二次派单感知增强（M3）：完整情商话术（未派到指定人时）
         setRedispatchTipDetail(taskDetail.redispatch?.result?.tip_detail || '');
         // 二次派单感知增强：派单理由（后端对接单人/提单人/管理员返回 reasoning，非空即展示）

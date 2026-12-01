@@ -47,6 +47,7 @@ import type { OnBehalfCandidate } from '@/api/ticket';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import { toggleTaskFollow } from '@/api/taskFollow';
+import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
 
 /** 远程方式选项：默认空（无需填），可选 ToDesk / 向日葵 / 其他 */
 const REMOTE_TYPE_OPTIONS: { value: string; label: string }[] = [
@@ -60,6 +61,8 @@ interface Ticket {
   id: string; title: string; description: string; status: string; priority: string;
   ticket_type: string; project_name?: string; assignee_name?: string; reporter_name?: string;
   contact?: string; created_at: string; updated_at: string;
+  /** 扩展元数据：知识补充工单带 ticket_kind=kb_supplement / kb_no（卡片标签用） */
+  metadata_info?: Record<string, unknown>;
   created_by?: string; created_by_name?: string;
   assigned_to?: string; assigned_to_name?: string;
   /** 评论区参与讨论人员（头像堆叠；后端已按评论数→评论时间降序排好，见 participant_service） */
@@ -434,6 +437,19 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           <span className="task-card2__priority" data-priority={(t.priority || '').toLowerCase()}>
             {PRIORITY_DISPLAY_MAP[t.priority] || t.priority || '中'}
           </span>
+          {/* 知识补充工单：卡片上标明来源与专属号（进入后是精简详情视图） */}
+          {t.metadata_info?.ticket_kind === 'kb_supplement' && (
+            <span
+              title="知识补充工单"
+              style={{
+                display: 'inline-flex', alignItems: 'center', padding: '1px 7px', borderRadius: 999,
+                fontSize: 11.5, fontWeight: 600, color: '#0e7490', background: '#e0f2fe',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              知识补充{typeof t.metadata_info.kb_no === 'number' ? ` · #${t.metadata_info.kb_no}` : ''}
+            </span>
+          )}
           {/* 代他人提单：待我跟进（品牌色圆点角标，与底部导航角标同配色） */}
           {t.is_principal && t.proxy_relation_status === 'pending' && (
             <span
@@ -485,7 +501,10 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           )}
         </div>
         <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
+          {/* 知识补充单：类型（支持/问题…）对这类单没意义，卡片上只留「知识补充 · #n」标签 */}
+          {t.metadata_info?.ticket_kind !== 'kb_supplement' && (
+            <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
+          )}
           {/* 关注星标：stopPropagation 阻止冒泡到卡片 onClick（避免误开详情）；乐观更新由父层处理 */}
           {onToggleFollow && (
             <button
@@ -1949,25 +1968,7 @@ export default function TasksView() {
         }
       />
 
-      {/* 顶栏切换：工单任务 / 学习任务 */}
-      <div className="tasks-top-tabs" role="tablist" aria-label="系统任务切换">
-        <button
-          role="tab"
-          aria-selected={!location.pathname.startsWith('/tasks/learning')}
-          className={`tasks-top-tabs__item ${!location.pathname.startsWith('/tasks/learning') ? 'is-active' : ''}`}
-          onClick={() => navigate('/tasks')}
-        >
-          工单任务
-        </button>
-        <button
-          role="tab"
-          aria-selected={location.pathname.startsWith('/tasks/learning')}
-          className={`tasks-top-tabs__item ${location.pathname.startsWith('/tasks/learning') ? 'is-active' : ''}`}
-          onClick={() => navigate('/tasks/learning')}
-        >
-          学习任务
-        </button>
-      </div>
+      <TaskCategoryTabs />
 
       {/* 筛选区（搜索 + 状态 tab）：固定在滚动区外，不随列表滚动上移（对齐历史工单） */}
       <div className="tasks-view__filters">

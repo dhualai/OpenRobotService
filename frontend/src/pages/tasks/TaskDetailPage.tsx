@@ -35,6 +35,7 @@ import { isSameUser } from '@/shared/utils/userIdentity';
 import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineString } from '@/shared/utils/deadline';
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
+import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -422,6 +423,10 @@ export default function TaskDetailPage() {
     setDetailLoading(true);
     request<Ticket>(`/${detailId}?load_comments=true`, { skipCache: true })
       .then((t) => {
+        if (t.metadata_info?.kind === 'learning_question_review') {
+          navigate(`/tasks/reviews/${detailId}`, { replace: true });
+          return;
+        }
         setDetail(t);
         // 二次派单感知增强（M3）：未派到指定人时的完整话术
         setRedispatchTipDetail(t.redispatch?.result?.tip_detail || '');
@@ -1958,6 +1963,11 @@ export default function TaskDetailPage() {
   );
 
   const specDocRoles = getCurrentUserRoles();
+  // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。
+  // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
+  if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
+    return <KbSupplementTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
+  }
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;

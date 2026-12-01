@@ -4040,8 +4040,26 @@ class AiDiagnosisPlatform:
         _sec_counts: dict = {}
 
         def _sec_key(r):
+            """节 key = 源文件 + 二级标题（##）。
+
+            标题层级只用「 / 」分隔（H1 / ## / ###，见 kb_markdown 解析）。
+            「·」「>」是文档名和子项里的普通符号，不能当层级切——ORS 文档 H1
+            自带「摇人吧 · 产品功能文档（知识库版）」，旧逻辑按第一个「 · 」切
+            出「摇人吧」，整篇 60KB（几十个 chunk）都被算成同一节，同节 cap=2
+            把后文小节全挤掉：问「支持哪些工单类型」时名额被「产品总览/文档根」
+            占满，正确的 4.5 表格块命中后被 cap 丢弃（生产 11-30 实锤）。
+            """
             _t = r.title or ""
-            _sec = re.split(r" [>/·] ", _t, maxsplit=1)[0].strip() if _t else ""
+            # 用未 strip 的标题切分：FAQ 标题以「 / 」开头（首段为空），strip 后层级会错位
+            _parts = _t.split(" / ")
+            if len(_parts) >= 3:
+                # 三段及以上是「H1 / ## / ###」：取 ## 作节（FAQ 是「/ 主题 / 问题」，同样取主题）
+                _sec = _parts[1].strip()
+                # ## 自身可能带子项后缀（「2.1 机器人上线 > 2.1.1 …」「error · 8/9」）
+                _sec = re.split(r" [>·] ", _sec, maxsplit=1)[0].strip()
+            else:
+                # 一段/两段（错误码「文档 / 码」、手册「1.8 部署USP > 首次安装」）保持旧口径
+                _sec = re.split(r" [>/·] ", _t, maxsplit=1)[0].strip()
             return (r.source_file or r.sub_domain or "", _sec)
 
         _capped: List[str] = []  # 同节 cap 挤掉的候选（命中了但没进 prompt，检索问题定位用）

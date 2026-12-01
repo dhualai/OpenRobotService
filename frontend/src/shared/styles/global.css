@@ -10827,6 +10827,10 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 /* resize 中 container 状态 */
 .archive-report-rich-editor [data-resize-container][data-resize-state="true"] { user-select: none; }
 .archive-report-rich-editor .ProseMirror-selectednode { outline: 2px solid var(--brand, #266fe8); }
+/* 只读态（提单人/审核人查看）：不显示缩放手柄和选中描边——图片不可编辑，只该能点开大图 */
+.archive-report-rich-editor[contenteditable="false"] [data-resize-handle] { display: none !important; }
+.archive-report-rich-editor[contenteditable="false"] .ProseMirror-selectednode { outline: none !important; }
+.archive-report-rich-editor[contenteditable="false"] img { cursor: zoom-in; }
 .archive-report-rich-editor table { border-collapse: collapse; width: 100%; margin: 8px 0; }
 .archive-report-rich-editor th, .archive-report-rich-editor td {
   border: 1px solid var(--border); padding: 6px 10px; font-size: 13px;

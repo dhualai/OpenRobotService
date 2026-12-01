@@ -1,23 +1,20 @@
-// 知识补充 · 知识点详情（ORS-1159）—— 多人草稿 + AI 汇总 + 审核。
-// 审核通过后后端写 kb/team/chat_qa/{标题}.md，下次周入库生效。
+// 知识补充 · 知识点详情（ORS-1159）—— 提单制：提工单给专人补，答案在工单里写；
+// 这里负责「提工单」入口、历史草稿只读、以及审核（通过后写 kb/team/chat_qa/{标题}.md）。
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import {
   approveSupplement,
   fetchSupplementDetail,
-  mergeSupplementDrafts,
   rejectSupplement,
-  saveSupplementDraft,
-  submitSupplementReview,
   SUPPLEMENT_STATUS_LABEL,
   SUPPLEMENT_STATUS_TONE,
   type SupplementDraft,
   type SupplementMe,
   type SupplementQuestion,
 } from '@/api/kbSupplement';
+import SupplementTicketPopup from './SupplementTicketPopup';
 
 const CSS = `
 .ksd-page { padding: 16px 14px 60px; }
@@ -28,6 +25,9 @@ const CSS = `
 .ksd-desc { font-size: 13.5px; color: #6b7280; line-height: 1.7; margin-bottom: 14px; white-space: pre-wrap; }
 .ksd-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .ksd-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
+.ksd-chip.tk { background: #e0f2fe; color: #0e7490; }
+.ksd-chip.link { background: #eff6ff; color: #2563eb; cursor: pointer; }
+.ksd-act { border: 1px solid #2563eb; background: #fff; color: #2563eb; border-radius: 8px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
 .ksd-sec { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
 .ksd-sec h4 { margin: 0 0 10px; font-size: 14px; color: #111827; display: flex; align-items: center; gap: 8px; }
 .ksd-sec h4 .who { font-size: 12px; color: #9ca3af; font-weight: 400; }
@@ -56,12 +56,12 @@ export default function KnowledgeSupplementDetail() {
   const [q, setQ] = useState<SupplementQuestion | null>(null);
   const [drafts, setDrafts] = useState<SupplementDraft[]>([]);
   const [me, setMe] = useState<SupplementMe | null>(null);
-  const [myDraft, setMyDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [rejectReason, setRejectReason] = useState('');
   const [showReject, setShowReject] = useState(false);
   const [loadErr, setLoadErr] = useState('');
+  const [ticketOpen, setTicketOpen] = useState(false);
 
   const load = useCallback(async () => {
     const r = await fetchSupplementDetail(id);
@@ -73,8 +73,6 @@ export default function KnowledgeSupplementDetail() {
     setQ(r.data);
     setDrafts(r.drafts);
     setMe(r.me);
-    const mine = r.drafts.find((d) => !d.is_merged && d.author_id === r.me.user_id);
-    if (mine) setMyDraft(mine.content_md);
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
@@ -84,6 +82,8 @@ export default function KnowledgeSupplementDetail() {
   const canWrite = !!me?.can_write;
   const canReview = !!me?.can_review;
   const locked = q?.status === 'approved';
+  // 已提补充工单：答案改到工单里写，这里不再出补充编辑器（只保留审核区）
+  const inTicket = !!q?.ticket_id;
 
   const act = async (fn: () => Promise<void>, okMsg: string) => {
     if (busy) return;
@@ -134,22 +134,47 @@ export default function KnowledgeSupplementDetail() {
         <span className="ksd-chip">{q.qtype}</span>
         <span className="ksd-chip">出现 {q.hit_count} 次</span>
         <span className="ksd-chip">{others.length} 份草稿</span>
+        {!!q.ticket_no && (
+          <span
+            className="ksd-chip tk"
+            style={{ cursor: q.ticket_id ? 'pointer' : 'default' }}
+            onClick={() => { if (q.ticket_id) nav(`/tasks/${q.ticket_id}`); }}
+          >
+            知识补充 #{q.ticket_no}{` · ${q.assignee_name || '自动派单'}`}
+          </span>
+        )}
+        {!!me?.can_ticket && !inTicket && (q.status === 'open' || q.status === 'rejected') && (
+          <button className="ksd-act" onClick={() => setTicketOpen(true)}>提工单</button>
+        )}
       </div>
+
+      {/* 已提工单：答案在工单里写 */}
+      {inTicket && (
+        <div className="ksd-sec" style={{ background: '#f0f9ff', border: '1px solid #bae6fd' }}>
+          <div style={{ fontSize: 13.5, color: '#0e7490', lineHeight: 1.7 }}>
+            已提补充工单「知识补充 #{q.ticket_no}」，接单人 {q.assignee_name || '（等待系统自动派单）'}。
+            答案在工单里填写、提交；提交后在这里审核。
+          </div>
+          <div className="ksd-bar">
+            <button className="ksd-btn pri" onClick={() => nav(`/tasks/${q.ticket_id}`)}>去工单 →</button>
+          </div>
+        </div>
+      )}
 
       {/* AI 汇总稿 */}
       {merged && (
         <div className="ksd-sec ksd-merged">
           <h4>✨ AI 汇总稿 <span className="who">（可继续人工补充，审核通过以汇总稿为准）</span></h4>
           <div className="ksd-md">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{merged.content_md}</ReactMarkdown>
+            <MarkdownRenderer content={merged.content_md} compact />
           </div>
         </div>
       )}
 
-      {/* 其他人草稿（互相可见） */}
+      {/* 答案草稿（提单制下由接单人在工单里写；这里只读展示，供审核参考） */}
       {others.length > 0 && (
         <div className="ksd-sec">
-          <h4>成员草稿 <span className="who">{others.length} 份 · 互相可见</span></h4>
+          <h4>答案草稿 <span className="who">{others.length} 份 · 只读</span></h4>
           {others.map((d) => (
             <div key={d.id} style={{ borderTop: '1px dashed #e5e7eb', paddingTop: 10, marginTop: 10 }}>
               <div style={{ fontSize: 12.5, color: '#64748b', marginBottom: 6 }}>
@@ -158,46 +183,17 @@ export default function KnowledgeSupplementDetail() {
                 {d.updated_at ? ` · ${d.updated_at.slice(0, 16).replace('T', ' ')}` : ''}
               </div>
               <div className="ksd-md">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{d.content_md}</ReactMarkdown>
+                <MarkdownRenderer content={d.content_md} compact />
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* 我的草稿 */}
-      {canWrite && !locked && (
-        <div className="ksd-sec">
-          <h4>我的答案草稿 <span className="who">markdown，可写排查步骤/参数/注意事项</span></h4>
-          <textarea
-            className="ksd-ta"
-            value={myDraft}
-            placeholder="写下你的答案（保存后对其他成员可见）…"
-            onChange={(e) => setMyDraft(e.target.value)}
-          />
-          <div className="ksd-bar">
-            <button className="ksd-btn" disabled={busy || !myDraft.trim()}
-              onClick={() => act(async () => { await saveSupplementDraft(id, myDraft); }, '草稿已保存')}>
-              保存草稿
-            </button>
-            <button className="ksd-btn" disabled={busy}
-              onClick={() => act(async () => {
-                setMsg('AI 汇总中…');
-                const md = await mergeSupplementDrafts(id);
-                setMsg(`AI 汇总完成（${md.length} 字）`);
-              }, 'AI 汇总完成')}>
-              ✨ AI 汇总所有草稿
-            </button>
-            <button className="ksd-btn pri" disabled={busy || !drafts.length}
-              onClick={() => act(async () => { await submitSupplementReview(id); }, '已提交审核')}>
-              提交审核
-            </button>
-          </div>
-          {q.status === 'rejected' && (
-            <div className="ksd-note" style={{ marginTop: 8, color: '#dc2626' }}>
-              上次审核被驳回：修改后重新提交审核。
-            </div>
-          )}
+      {/* 共创模式已下线（改为提单制）：这里不再出补充编辑器，答案一律在补充工单里写 */}
+      {canWrite && !locked && !inTicket && (
+        <div className="ksd-note" style={{ marginTop: 4 }}>
+          共创补充已下线：请在列表点「提工单」，指派专人到工单里补充答案。
         </div>
       )}
 
@@ -239,6 +235,14 @@ export default function KnowledgeSupplementDetail() {
       )}
 
       {msg && <div className="ksd-msg">{msg}</div>}
+
+      <SupplementTicketPopup
+        visible={ticketOpen}
+        questionId={q.id}
+        questionTitle={q.title}
+        onClose={() => setTicketOpen(false)}
+        onDone={() => { setTicketOpen(false); void load(); }}
+      />
     </div>
   );
 }
