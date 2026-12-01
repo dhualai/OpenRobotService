@@ -374,11 +374,13 @@ class TicketService:
 
     @staticmethod
     async def create_ticket(db: AsyncSession, ticket_data: TicketCreate, created_by: str, comment_attachment_map: dict, token: Optional[str] = None,
-                            notify_project_label: Optional[str] = None) -> Ticket:
-        """notify_project_label：仅用于「新建工单提醒」模板里的「所属项目」展示。
+                            notify_project_label: Optional[str] = None,
+                            notify_number_label: Optional[str] = None) -> Ticket:
+        """notify_project_label / notify_number_label：仅用于「新建工单提醒」的展示。
 
-        知识补充等没有项目的专属单传「知识补充 #n」，让接单人在通知里一眼区分；
-        不传则用 ticket.project_name（为空时通知层兜底「无」）。"""
+        知识补充这类没有项目的专属单：编号位传 kb-n（模板是字符型字段，中文会被微信拒），
+        项目位传「知识补充」，让接单人在通知里一眼区分；不传则用真实 ticket.id /
+        ticket.project_name（项目为空时通知层兜底「无」）。链接始终按真实 id 打开。"""
         processed_attachments = []
         for attachment in ticket_data.attachments or []:
             # dict 附件（{object_path, filename} 结构，如远程截图）已是最终结构，直接落库；
@@ -502,6 +504,7 @@ class TicketService:
                     deadline_at=ticket.deadline_at,
                     user_names=[assigned_to_id or ticket_data.assigned_to],
                     token=token,
+                    number_label=notify_number_label,
                 )
                 logger.info(f"新建工单通知已发送: ticket_id={ticket.id}, assignee={ticket_data.assigned_to}")
             except Exception as e:

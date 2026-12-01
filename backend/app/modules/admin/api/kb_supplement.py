@@ -663,8 +663,10 @@ async def create_supplement_ticket(
             task_db, payload,
             created_by=to_user_id(_uid(user)) or _uid(user),
             comment_attachment_map={}, token=user.get("token"),
-            # 新建工单提醒里「所属项目」显示「知识补充 #n」，与常规工单区分
-            notify_project_label=f"知识补充 #{kb_no}")
+            # 新建工单提醒：编号位显示专属号 kb-n（字符型字段只能字母数字符号），
+            # 所属项目位标「知识补充」，与常规工单区分；链接仍用真实 task id
+            notify_project_label="知识补充",
+            notify_number_label=f"kb-{kb_no}")
         # 补充单不参与「阶段性处理 / 协商节点」：建单时服务按 ticket_type 自动挂了模板第一个节点，
         # 不清掉的话系统任务卡片会显示「时间节点 · 待确认」这类协商角标。
         ticket.curr_step_id = None
