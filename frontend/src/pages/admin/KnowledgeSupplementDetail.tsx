@@ -143,6 +143,11 @@ export default function KnowledgeSupplementDetail() {
             知识补充 #{q.ticket_no}{` · ${q.assignee_name || '自动派单'}`}
           </span>
         )}
+        {!!q.reward_cents && q.reward_cents > 0 && (
+          <span className="ksd-chip" style={{ background: '#fffbeb', color: '#b45309', fontWeight: 600 }}>
+            奖励 ¥{(q.reward_cents / 100).toFixed(2)}
+          </span>
+        )}
         {!!me?.can_ticket && !inTicket && (q.status === 'open' || q.status === 'rejected') && (
           <button className="ksd-act" onClick={() => setTicketOpen(true)}>提工单</button>
         )}

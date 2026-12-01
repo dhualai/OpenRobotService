@@ -95,6 +95,7 @@ PATCHES = {
         ("assignee_id", "VARCHAR(64) NULL COMMENT '接单人 users.id（快照）'", None),
         ("assignee_name", "VARCHAR(128) NULL COMMENT '接单人显示名（快照）'", None),
         ("review_comment", "VARCHAR(512) NULL COMMENT '最近一次审核意见（驳回原因）'", None),
+        ("reward_cents", "INT NOT NULL DEFAULT 0 COMMENT '补充奖励（分），0=无奖励'", None),
     ],
     # 注：project_info_node 不再需要补列兜底。2026-09 项目信息结构改造
     # （alembic 7c1e9a4b2d38）把该表整体重建为「节点定义 + 项目值」两表结构，
