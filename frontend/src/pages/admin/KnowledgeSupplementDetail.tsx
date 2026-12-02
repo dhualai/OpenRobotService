@@ -1,5 +1,5 @@
 // 知识补充 · 知识点详情（ORS-1159）—— 提单制：提工单给专人补，答案在工单里写；
-// 这里负责「提工单」入口、历史草稿只读、以及审核（通过后写 kb/team/chat_qa/{标题}.md）。
+// 这里负责「提工单」入口、历史草稿只读、以及审核（通过后写 kb/team/kb_supplement/{标题}.md 并增量入库）。
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -206,10 +206,15 @@ export default function KnowledgeSupplementDetail() {
       {/* 审核区 */}
       {canReview && !locked && (
         <div className="ksd-sec">
-          <h4>审核 <span className="who">通过后写入知识库 team/chat_qa，下次入库生效</span></h4>
+          <h4>审核 <span className="who">通过后写入知识库 team/kb_supplement，并立即生效（可直接在「我要摇人」问到）</span></h4>
           <div className="ksd-bar">
             <button className="ksd-btn pri" disabled={busy || !drafts.length}
-              onClick={() => act(async () => { const r = await approveSupplement(id); setMsg(`已入库：${r?.file || ''}`); }, '审核通过，已写入知识库')}>
+              onClick={() => act(async () => {
+                const r = await approveSupplement(id);
+                setMsg(r?.ingested
+                  ? `已入库并立即生效，现在就能在「我要摇人」里问到：${r.file || ''}`
+                  : `已写入知识库（下次入库生效）：${r?.file || ''}`);
+              }, '审核通过，已写入知识库')}>
               通过入库
             </button>
             <button className="ksd-btn warn" disabled={busy}

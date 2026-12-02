@@ -502,6 +502,20 @@ async def approve_question(
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
     content = _localize_images(content.strip(), path.parent / "media")
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
+
+
+    # 立即增量入库（只嵌这一篇、不重建集合，秒级）：审核通过后当场就能在「我要摇人」检索到。
+    # 失败不阻断审核（文件已落盘，下次 AI 重启/全量入库仍会生效），响应里带 ingested 让前端提示。
+    ingest_ok = False
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(f"{settings.AI_SERVICE_URL.rstrip('/')}/api/ai/kb/ingest/file",
+                             json={"path": f"team/kb_supplement/{path.name}"})
+            r.raise_for_status()
+            ingest_ok = True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 增量入库失败（下次入库生效） {path.name}: "
+                       f"{type(e).__name__}: {e}")
     q.status = "approved"
     q.review_comment = None
     # 奖励：审核通过后发放给接单人（记账；幂等靠 source_type+source_id 查重）。
@@ -526,7 +540,7 @@ async def approve_question(
     # 提单制：通过即自动关单（这类单没有提单人，不需要人工确认）
     await _close_supplement_ticket(q.ticket_id)
     await db.commit()
-    return {"code": 0, "file": str(path),
+    return {"code": 0, "file": str(path), "ingested": ingest_ok,
             "reviewer": str(user.get("name") or "") or _uname(user)}
 
 

@@ -145,7 +145,7 @@ export async function submitSupplementReview(id: string): Promise<void> {
   });
 }
 
-export async function approveSupplement(id: string): Promise<{ file?: string }> {
+export async function approveSupplement(id: string): Promise<{ file?: string; ingested?: boolean }> {
   return adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
   });

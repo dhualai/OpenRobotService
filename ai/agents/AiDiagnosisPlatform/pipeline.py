@@ -1698,6 +1698,13 @@ class AiDiagnosisPlatform:
         if not text or "/api/ai/media" not in text:
             return text
 
+        # 先把「绝对域名 + /api/ai/media/kb/…」归一成路径形式：LLM 偶尔给图片 URL
+        # 编个域名（生产实测 https://example.invalid/api/ai/media/kb/team/USP/faq/…），
+        # 后面的白名单校验/补 /media/ 都只认 /api/ 开头，带域名会漏过去 → 前端裂图。
+        text = re.sub(
+            r'(!\[[^\]]*\]\()https?://[^/\s)]+(/api/ai/media/kb/[^)\s]*)(\))',
+            r'\1\2\3', text)
+
         def _repair(url: str) -> str:
             # 注意：不能简单用 "/media/" in url 判断——media_url_prefix 本身
             # 就是 /api/ai/media/，含 /media/ 子串，会误判所有 URL 为"已正确"。
