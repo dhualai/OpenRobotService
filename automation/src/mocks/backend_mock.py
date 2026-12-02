@@ -244,7 +244,7 @@ class MockBackend:
         user = self._get_user_from_token(request)
         task = {"id": tid, "title": body["title"], "description": body.get("description", ""),
                 "ticket_type": ttype, "priority": body.get("priority", "medium"),
-                "status": "pending", "created_by": user["username"] if user else "system",
+                "status": "new", "created_by": user["username"] if user else "system",
                 "assigned_to": body.get("assigned_to"), "customer": body.get("customer"),
                 "project_name": body.get("project_name"), "project_id": body.get("project_id"),
                 "tags": body.get("tags", []), "metadata_info": body.get("metadata_info", {}),
@@ -312,8 +312,7 @@ class MockBackend:
         if task.get("assigned_to") and new_assignee and new_assignee != task["assigned_to"] and not is_admin:
             return httpx.Response(403, json={"detail": "Only admin can reassign tickets"})
         task["assigned_to"] = new_assignee or task.get("assigned_to")
-        if task["status"] == "pending" and new_assignee:
-            task["status"] = "in_progress"
+        # 与真实后端对齐：派单只写受理人，不改状态；首次响应后才进入处理中
         task["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
         return httpx.Response(200, json=dict(task))
 
@@ -1028,7 +1027,7 @@ class MockBackend:
         now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
         self._tasks[1] = {
             "id": 1, "title": "Default task", "description": "Seeded for tests",
-            "ticket_type": "problem", "priority": "medium", "status": "pending",
+            "ticket_type": "problem", "priority": "medium", "status": "new",
             "created_by": "system", "assigned_to": None,
             "tags": [], "metadata_info": {}, "attachments": [],
             "created_at": now, "updated_at": now,

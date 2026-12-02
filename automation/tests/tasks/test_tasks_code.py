@@ -31,7 +31,7 @@ class TestTaskCrud:
     @pytest.mark.api
     async def test_create_task_basic(self, mock_api_client, mock_auth_header):
         """正常流程：基础字段创建"""
-        r = await _api(mock_api_client, 'post', '/api/tasks', headers=mock_auth_header, json={'title': 'Error E1001', 'description': 'Robot fault'}, expected_status=200, expected_fields={'status': 'pending'})
+        r = await _api(mock_api_client, 'post', '/api/tasks', headers=mock_auth_header, json={'title': 'Error E1001', 'description': 'Robot fault'}, expected_status=200, expected_fields={'status': 'new'})
 
     @allure.story('创建工单')
     @allure.title('正常：全字段创建')
@@ -172,11 +172,11 @@ class TestTaskAssign:
         r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=mock_auth_header, json={'assigned_to': 'engineer-01'}, expected_status=200, expected_fields={'assigned_to': 'engineer-01'})
 
     @allure.story('指派工单')
-    @allure.title('正常：工程师接单')
+    @allure.title('正常：指派后状态不变（首次响应才转处理中）')
     @pytest.mark.api
-    async def test_assign_status_in_progress(self, mock_api_client, mock_auth_header):
-        """正常流程：工程师接单"""
-        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=mock_auth_header, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'assigned_to': 'engineer', 'status': 'in_progress'})
+    async def test_assign_keeps_status(self, mock_api_client, mock_auth_header):
+        """正常流程：派单只写受理人，状态保持待处理"""
+        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=mock_auth_header, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'assigned_to': 'engineer', 'status': 'new'})
 
     @allure.story('指派工单')
     @allure.title('正常：admin 转单')
@@ -197,7 +197,7 @@ class TestTaskAssign:
     @pytest.mark.api
     async def test_assign_engineer_no_conflict(self, mock_api_client, mock_auth_header):
         """正常流程：接单（mock 暂不实现冲突检测）"""
-        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=mock_auth_header, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'status': 'in_progress'})
+        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=mock_auth_header, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'status': 'new'})
 
     @allure.story('指派工单')
     @allure.title('正常：customer 接单')
@@ -205,7 +205,7 @@ class TestTaskAssign:
     async def test_assign_customer_role(self, mock_api_client, mock_auth_header):
         """正常流程：customer 接单"""
         headers = await _auth_for_role(mock_api_client, 'customer')
-        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=headers, json={'assigned_to': 'customer'}, expected_status=200, expected_fields={'assigned_to': 'customer', 'status': 'in_progress'})
+        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=headers, json={'assigned_to': 'customer'}, expected_status=200, expected_fields={'assigned_to': 'customer', 'status': 'new'})
 
     @allure.story('指派工单')
     @allure.title('正常：engineer 接单')
@@ -213,7 +213,7 @@ class TestTaskAssign:
     async def test_assign_engineer_role(self, mock_api_client, mock_auth_header):
         """正常流程：engineer 接单"""
         headers = await _auth_for_role(mock_api_client, 'engineer')
-        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=headers, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'assigned_to': 'engineer', 'status': 'in_progress'})
+        r = await _api(mock_api_client, 'patch', '/api/tasks/1/assign', headers=headers, json={'assigned_to': 'engineer'}, expected_status=200, expected_fields={'assigned_to': 'engineer', 'status': 'new'})
 
 @allure.feature('系统任务')
 class TestTaskComments:
@@ -290,7 +290,7 @@ class TestTaskFlow:
             expected_status=200,
             expected_fields={
                 'title': USP_USAGE_ISSUE, 'description': USP_USAGE_ISSUE,
-                'created_by': submitter, 'status': 'pending',
+                'created_by': submitter, 'status': 'new',
             },
             business_evidence=('incident-create', 'create'),
         )
@@ -301,9 +301,15 @@ class TestTaskFlow:
         engineer_headers = await _auth_for_role(mock_api_client, 'engineer')
         await _api(
             mock_api_client, 'patch', f'/api/tasks/{ticket_id}/assign',
-            step='接单人接收同一张工单', headers=engineer_headers,
+            step='接单人收到派单（状态仍待处理）', headers=engineer_headers,
             json={'assigned_to': engineer}, expected_status=200,
-            expected_fields={'id': ticket_id, 'assigned_to': engineer, 'status': 'in_progress'},
+            expected_fields={'id': ticket_id, 'assigned_to': engineer, 'status': 'new'},
+        )
+        await _api(
+            mock_api_client, 'post', f'/api/tasks/{ticket_id}/respond',
+            step='接单人首次响应，工单进入处理中', headers=engineer_headers,
+            json={'curr_step_id': 1}, expected_status=200,
+            expected_fields={'status': 'in_progress'},
             business_evidence=('incident-create', 'accept'),
         )
 
