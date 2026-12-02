@@ -710,6 +710,9 @@ SUMMARY_STYLE = (
     '.flow-steps details{background:#fff;border:1px solid #d8dee4;border-radius:8px;margin:8px 0}'
     '.flow-steps summary{padding:12px;cursor:pointer;font-weight:600}'
     '.flow-steps details p{padding:0 12px;color:#57606a;font-size:13px}'
+    '.step-role{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:9px;'
+    'background:#eef1f4;color:#57606a;font-size:12px;font-weight:400;white-space:nowrap}'
+    '.flow-note{color:#6e7781;font-size:12px}'
 )
 
 
@@ -919,20 +922,28 @@ def _render_summary_flows(rows, results):
             scope = "测试站页面" if scenario_id == TICKET_SCENARIO else "后台规则"
             steps = [
                 (
-                    step.role, step.action, step.expected,
+                    f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                    step.expected,
                     _scenario_actual_result(step, scenario_evidence.get((scenario_id, key), set()), scope),
                 )
                 for key, step in scenario.steps.items()
             ]
             steps.extend(
-                (step.role, step.action, step.expected, _STEP_UNVERIFIED)
+                (
+                    f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                    step.expected, _STEP_UNVERIFIED,
+                )
                 for step, _ in scenario.planned_steps
             )
             if scenario.trigger:
-                trigger = f"<p>触发条件 · {esc(scenario.trigger)}</p>"
+                trigger = f"<p>场景入口 · {esc(scenario.trigger)}</p>"
         elif scenario_id == _OVERDUE_FLOW_ID:
             steps = [
-                (*step, actual) for step, actual in zip(
+                (
+                    f'{esc(name)}<br><span class="flow-note">{esc(description)}</span>',
+                    expected, actual,
+                )
+                for (name, description, expected), actual in zip(
                     _OVERDUE_FLOW_STEPS, _overdue_actual_results(overdue_evidence), strict=True,
                 )
             ]
@@ -941,14 +952,14 @@ def _render_summary_flows(rows, results):
             continue
 
         body = "".join(
-            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
+            f'<tr><th scope="row">{number}. {step_html}</th>'
             f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}</td></tr>"
-            for number, (step, action, expected, actual) in enumerate(steps, 1)
+            for number, (step_html, expected, actual) in enumerate(steps, 1)
         )
         flows.append(
             f'<details id="flow-{esc(scenario_id)}"><summary>{esc(module)}测试流程（{len(steps)} 步）</summary>'
             f'{trigger}<div class="table-wrap"><table><thead>'
-            '<tr><th>步骤</th><th>操作</th><th>预期结果</th><th>本次结果</th></tr></thead>'
+            '<tr><th>步骤</th><th>预期结果</th><th>本次结果</th></tr></thead>'
             f"<tbody>{body}</tbody></table></div></details>"
         )
 
