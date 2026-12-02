@@ -697,77 +697,155 @@ SUMMARY_STYLE = (
     'th{background:#f0f3f6;text-align:left;padding:9px 12px;font-size:12px;color:#57606a}'
     'td{padding:10px 12px;border-top:1px solid #eaeef2}'
     '.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}'
-    '.ok{background:#e8f5ec;color:#146c2e}.bad{background:#fdeeee;color:#b3261e}'
-    '.warn{background:#fdf6e3;color:#8a6d00}'
+    '.table-wrap{overflow-x:auto}.success{background:#e8f5ec;color:#146c2e}.failure{background:#fdeeee;color:#b3261e}'
+    '.neutral{background:#fdf6e3;color:#8a6d00}'
 )
 
-
-def business_summary_page(html_text: str, *, run_label: str = "") -> str:
-    """只放四条流程与结论的摘要页：不含工单标题、接口路径和请求响应。
-
-    自带解析，不依赖其它摘要函数，避免跨分支依赖。
-    """
-    import html as _html
-    import re as _re
-
-    rows = []
-    for block in _re.findall(r'<details class="business-scenario"[\s\S]*?</summary>', html_text):
-        module = _re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
-        flow = _re.search(r"<strong>([\s\S]*?)</strong>", block)
-        status = _re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
-        coverage = _re.search(r'class="coverage">([\s\S]*?)</span>', block)
-        if not (module and flow and status):
-            continue
-        tone = status.group(1).strip()
-        rows.append(
-            f"<tr><td>{esc(_html.unescape(module.group(1)).strip())}</td>"
-            f"<td>{esc(_html.unescape(flow.group(1)).strip())}</td>"
-            f'<td><span class="badge {tone}">{esc(_html.unescape(status.group(2)).strip())}</span></td>'
-            f"<td>{esc(_html.unescape(coverage.group(1)).strip()) if coverage else '—'}</td></tr>"
-        )
-
-    verdicts = [row for row in rows]
-    overall = "未验证"
-    if rows:
-        overall = "部分验证"
-    return (
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-        f"<title>验收摘要</title><style>{SUMMARY_STYLE}</style></head><body><div class=\"wrap\">"
-        "<h1>自动化验收摘要</h1>"
-        f"<div class=\"sub\">{esc(run_label) or '本次运行'}</div>"
-        f"<p>总体结论：<b>{overall}</b>　覆盖 {len(rows)} 条业务主线</p>"
-        "<table><thead><tr><th>业务模块</th><th>功能流程</th><th>结果</th><th>覆盖级别</th></tr></thead>"
-        f"<tbody>{''.join(rows) or '<tr><td colspan=4>无数据</td></tr>'}</tbody></table>"
-        "<p style=\"color:#6e7781;font-size:12px;margin-top:16px\">"
-        "明细（接口、断言、请求响应）不下发到本页，见运行产物 test-report-business。</p>"
-        "</div></body></html>"
-    )
 
 _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summary>', re.I)
 
 
-def business_summary_markdown(html_text: str) -> str:
-    """Summarise the four business cards as markdown for the Actions run summary.
+_OVERDUE_TEST_MODULES = {"test_ticket_deadline_notification", "test_ticket_overdue_outbox"}
+_OVERDUE_FLOW_NAME = "超时工单每日通知"
+_OVERDUE_FLOW_STEPS = (
+    (
+        "准备工单",
+        "准备一张处理中的工单，设置截止时间、受理人和受理人的上级。在截止前运行扫描。",
+        "未到期工单不产生逾期提醒。",
+    ),
+    (
+        "核对首次提醒",
+        "将测试时钟推进到截止后第一个小时内，运行整点扫描。",
+        "只为受理人安排一条逾期提醒。",
+    ),
+    (
+        "核对后续每日提醒",
+        "保持工单未完成，在逾期满 24、48 小时后的首小时内分别运行扫描，并重复执行同一轮。",
+        "系统分别为受理人和上级安排一条提醒。同一轮重跑不重复，上级与受理人相同时只安排一条。",
+    ),
+    (
+        "核对工作时间投递",
+        "在收件人的工作时间运行投递任务，并用模拟微信回执返回成功。",
+        "每人只投递一次。收到成功回执后，该条提醒标记为已发送。",
+    ),
+    (
+        "核对周末顺延",
+        "用周末逾期的数据连续扫描两天，再把测试时钟推进到下一工作日的上班时间。",
+        "提醒顺延到上班后发送。同一收件人积压到同一时刻的提醒合并为一条。",
+    ),
+    (
+        "核对完结后停止提醒",
+        "工单完结后取消尚未发送的提醒，再运行扫描和投递任务。",
+        "完结工单不进入逾期扫描，已取消的提醒不再投递。",
+    ),
+)
 
-    Parses the rendered cards instead of recomputing verdicts, so the summary can
-    never disagree with the HTML report.
-    """
-    rows = []
+
+def _overdue_notification_row(results):
+    selected = (
+        result for result in results
+        if result["source"] == SOURCE_LABELS["quality-infra"]
+        and result_labels(result).get("package", "").rsplit(".", 1)[-1] in _OVERDUE_TEST_MODULES
+    )
+    counts = count_statuses(selected)
+    total = sum(counts.values())
+    if counts["failed"] or counts["broken"]:
+        status, tone = "受阻", "failure"
+    elif counts["passed"]:
+        status, tone = "部分验证", "neutral"
+    else:
+        status, tone = "未验证", "neutral"
+    coverage = f"离线自动化 {counts['passed']}/{total} 通过" if total else "本次无专项结果"
+    reason = "真实微信送达待验证。"
+    if total:
+        reason += "排程失败时，调度可能误记为成功。"
+    if counts["failed"] or counts["broken"]:
+        reason = "有专项用例失败或中断。" + reason
+    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason
+
+
+def _summary_rows(html_text: str, results=None):
     for block in _SCENARIO_CARD.findall(html_text):
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
-        flow = re.search(r'<strong>([\s\S]*?)</strong>', block)
-        status = re.search(r'class="business-status [a-z]+">([\s\S]*?)</span>', block)
+        flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
+        status = re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
         coverage = re.search(r'class="coverage">([\s\S]*?)</span>', block)
         reason = re.search(r'卡点 · ([\s\S]*?)</span>', block)
-        if not (module and flow and status):
-            continue
-        rows.append((
-            html.unescape(module.group(1)).strip(),
-            html.unescape(flow.group(1)).strip(),
-            html.unescape(status.group(1)).strip(),
-            html.unescape(coverage.group(1)).strip() if coverage else '',
-            html.unescape(reason.group(1)).strip() if reason else '',
-        ))
+        if module and flow and status:
+            yield (
+                html.unescape(module.group(1)).strip(),
+                html.unescape(flow.group(1)).strip(),
+                html.unescape(status.group(2)).strip(),
+                status.group(1),
+                html.unescape(coverage.group(1)).strip() if coverage else '—',
+                html.unescape(reason.group(1)).strip() if reason else '',
+            )
+    if results is not None:
+        yield _overdue_notification_row(results)
+
+
+def business_summary_page(
+    html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
+    run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
+) -> str:
+    """Render business verdicts and their short explanations without case payloads."""
+    rows = list(_summary_rows(html_text, results))
+    counts = collections.Counter(row[2] for row in rows)
+    overall = "未验证"
+    if counts["受阻"]:
+        overall = "有流程受阻"
+    elif rows and counts["通过"] == len(rows):
+        overall = "全部通过"
+    elif rows and any(status not in {"未验证", "本次未运行"} for status in counts):
+        overall = "部分验证"
+    outcomes = " · ".join(f"{status} {count} 条" for status, count in counts.items())
+    table = ''.join(
+        f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
+        f'<td><span class="badge {tone}">{esc(status)}</span></td>'
+        f"<td>{esc(coverage)}</td><td>{esc(reason) or '—'}</td></tr>"
+        for module, flow, status, tone, coverage, reason in rows
+    )
+    metadata = ''.join(
+        f'<meta name="{key}" content="{esc(value)}">'
+        for key, value in (
+            ("report-commit", commit), ("report-run-id", run_id), ("report-run-attempt", run_attempt)
+        )
+        if value
+    )
+    details = (
+        f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
+        if details_url else ""
+    )
+    test_flow = ""
+    if results is not None:
+        steps = "".join(
+            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
+            f"<td>{esc(expected)}</td></tr>"
+            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
+        )
+        test_flow = (
+            f'<section><h2>{_OVERDUE_FLOW_NAME}测试流程</h2><div class="table-wrap">'
+            '<table><thead><tr><th>步骤</th><th>操作</th><th>预期结果</th></tr></thead>'
+            f"<tbody>{steps}</tbody></table></div></section>"
+        )
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'{metadata}<title>自动化验收摘要</title><style>{SUMMARY_STYLE}</style></head>'
+        '<body><main class="wrap"><h1>自动化验收摘要</h1>'
+        f'<div class="sub">{esc(run_label) or "本次运行"}</div>'
+        f'<p>总体结论 <strong>{overall}</strong></p>'
+        f'<p>{esc(outcomes) if outcomes else "无业务验收结果"}</p>'
+        '<div class="table-wrap"><table><thead><tr><th>业务模块</th><th>功能流程</th>'
+        '<th>结果</th><th>覆盖级别</th><th>卡点</th></tr></thead>'
+        f"<tbody>{table or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
+        f"{test_flow}{details}</main></body></html>"
+    )
+
+
+def business_summary_markdown(html_text: str, *, results=None) -> str:
+    """Summarise the same business verdicts for the Actions run summary."""
+    rows = list(_summary_rows(html_text, results))
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [
@@ -776,8 +854,18 @@ def business_summary_markdown(html_text: str) -> str:
         '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
     ]
-    for module, flow, status, coverage, reason in rows:
+    for module, flow, status, _, coverage, reason in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
+    if results is not None:
+        lines += [
+            "", f"#### {_OVERDUE_FLOW_NAME}测试流程", "",
+            "| 步骤 | 操作 | 预期结果 |",
+            "| --- | --- | --- |",
+        ]
+        lines.extend(
+            f"| {number}. {step} | {action} | {expected} |"
+            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
+        )
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 
@@ -999,14 +1087,14 @@ def main(argv=None):
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_out.write_text(
-            business_summary_markdown('\n'.join(p)), encoding='utf-8',
+            business_summary_markdown('\n'.join(p), results=results), encoding='utf-8',
         )
         print(f'summary: {args.summary_out}')
 
     if args.summary_html_out:
         args.summary_html_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_html_out.write_text(
-            business_summary_page('\n'.join(p)), encoding='utf-8',
+            business_summary_page('\n'.join(p), results=results), encoding='utf-8',
         )
         print(f'summary page: {args.summary_html_out}')
 

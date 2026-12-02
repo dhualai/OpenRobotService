@@ -257,7 +257,11 @@ class UiPageActions:
         tag_name = locator.evaluate("(element) => element.tagName.toLowerCase()")
         if tag_name in {"input", "textarea"}:
             return locator
-        return locator.locator("input, textarea").first
+        # 容器里可能先出现隐藏的文件上传框（type=file accept=image/*），
+        # 直接取 .first 会拿到它，fill 必然超时。只挑可输入文本的控件。
+        return locator.locator(
+            'input:not([type="file"]):not([type="hidden"]), textarea'
+        ).first
 
     def _wait_for_login_success_toast(self) -> None:
         toast = self.page.get_by_text("登录成功", exact=True).last

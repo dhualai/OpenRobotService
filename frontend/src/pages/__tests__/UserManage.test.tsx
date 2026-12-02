@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import globalStyles from '@/shared/styles/global.css?raw';
 
 // 必须 hoisted：@/api/profile 在 import 期就会调一次 createRequest()，而 vi.mock 工厂
 // 会在那个时刻求值，普通顶层 const 还处在 TDZ
@@ -43,6 +44,7 @@ interface UserRow {
   department?: string | null;
   job_level?: number;
   subscribe_time?: number | null;
+  responsibility_modules?: Record<string, Record<string, string[]>>;
 }
 
 const mkUser = (over: Partial<UserRow> & { id: string; username: string }): UserRow => ({
@@ -83,6 +85,36 @@ describe('用户管理列表排序', () => {
     localStorage.clear();
     // 真 auth store：admin 权限码直通，判断逻辑与线上一致
     useAuthStore.setState({ username: 'admin', permissions: ['admin'] });
+  });
+
+  it('责任模块允许标签和长文本换行，且不影响其他标签', async () => {
+    const product = 'ProductName'.repeat(12);
+    const modules = ['用户管理', '权限配置', 'ResponsibilityModule'.repeat(12)];
+    const styleElement = document.createElement('style');
+    styleElement.textContent = globalStyles.match(/\.mac-chip\s*\{[^}]+\}|\.mac-user-card__module[^{}]*\{[^}]+\}/g)?.join('\n') ?? '';
+    document.head.appendChild(styleElement);
+
+    try {
+      setup([mkUser({
+        id: 'u1', username: 'zhang_san', name: '张三',
+        responsibility_modules: { [product]: { 后台管理: modules } },
+      })]);
+
+      const productChip = await screen.findByText(product);
+      expect(productChip).toHaveClass('mac-user-card__module');
+      expect(getComputedStyle(productChip).flexWrap).toBe('wrap');
+      for (const chip of [productChip, ...modules.map((module) => screen.getByText(module))]) {
+        const style = getComputedStyle(chip);
+        expect(style.minWidth).toBe('0');
+        expect(style.maxWidth).toBe('100%');
+        expect(style.boxSizing).toBe('border-box');
+        expect(style.whiteSpace).toBe('normal');
+        expect(style.overflowWrap).toBe('anywhere');
+      }
+      expect(getComputedStyle(screen.getByText('一线')).whiteSpace).toBe('nowrap');
+    } finally {
+      styleElement.remove();
+    }
   });
 
   it('默认按关注时间倒序：最新关注在前，无关注时间的排最后', async () => {

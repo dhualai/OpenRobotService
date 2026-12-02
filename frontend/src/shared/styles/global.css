@@ -5648,6 +5648,14 @@ html, body, #root {
 .mac-chip--dept { background: rgba(241, 244, 244, 0.8); border-radius: 13px; padding: 2px 8px; color: rgba(48, 52, 53, 0.8); }
 .mac-chip--blue { background: var(--mac-blue-soft); border-radius: 13px; padding: 2px 8px; color: var(--mac-blue-2); }
 .mac-chip--red { background: #fbecec; border-radius: 13px; padding: 2px 8px; color: #ad4545; }
+.mac-user-card__module { flex-wrap: wrap; }
+.mac-user-card__module, .mac-user-card__module .mac-chip {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .mac-user-card__duty { display: flex; gap: 6px; margin-top: 8px; font-size: 11.5px; line-height: 1.6; color: var(--mac-muted-fg); }
 .mac-user-card__duty-icon { flex-shrink: 0; margin-top: 2px; color: var(--mac-blue-2); display: inline-flex; }
 .mac-user-card__actions { display: flex; gap: 8px; margin-left: 8px; flex-shrink: 0; }
@@ -10786,6 +10794,13 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 .archive-report-rich-editor h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; }
 .archive-report-rich-editor ul, .archive-report-rich-editor ol { padding-left: 1.4em; margin: 0 0 10px; }
 .archive-report-rich-editor li { margin-bottom: 3px; }
+.archive-report-rich-editor table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13px; }
+.archive-report-rich-editor th, .archive-report-rich-editor td {
+  border: 1px solid var(--border, #e5e7eb); padding: 6px 10px; text-align: left; vertical-align: top;
+}
+.archive-report-rich-editor th { background: var(--muted, #f6f8fa); font-weight: 600; }
+.archive-report-rich-editor .tableWrapper { overflow-x: auto; }
+.archive-report-rich-editor a { color: var(--brand, #266fe8); text-decoration: underline; }
 .archive-report-rich-editor img {
   display: block; max-width: 100%; margin: 12px 0; border-radius: 8px;
   object-fit: contain; cursor: zoom-in;
