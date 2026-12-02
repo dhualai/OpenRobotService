@@ -797,6 +797,7 @@ jobs:
           template, destination, details_url, details_label = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import business_summary_page
+          from automation.src.reporting.report_data import load_results
 
           commit = os.environ["TEST_GATE_SHA"]
           run_id = os.environ["GITHUB_RUN_ID"]
@@ -811,6 +812,7 @@ jobs:
                   run_label=f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行",
                   commit=commit, run_id=run_id, run_attempt=attempt,
                   details_url=details_url, details_label=details_label,
+                  results=load_results(Path("automation/output/allure-results")),
               ),
               encoding="utf-8",
           )

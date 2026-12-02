@@ -705,7 +705,33 @@ SUMMARY_STYLE = (
 _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summary>', re.I)
 
 
-def _summary_rows(html_text: str):
+_OVERDUE_TEST_MODULES = {"test_ticket_deadline_notification", "test_ticket_overdue_outbox"}
+
+
+def _overdue_notification_row(results):
+    selected = (
+        result for result in results
+        if result["source"] == SOURCE_LABELS["quality-infra"]
+        and result_labels(result).get("package", "").rsplit(".", 1)[-1] in _OVERDUE_TEST_MODULES
+    )
+    counts = count_statuses(selected)
+    total = sum(counts.values())
+    if counts["failed"] or counts["broken"]:
+        status, tone = "受阻", "failure"
+    elif counts["passed"]:
+        status, tone = "部分验证", "neutral"
+    else:
+        status, tone = "未验证", "neutral"
+    coverage = f"离线自动化 {counts['passed']}/{total} 通过" if total else "本次无专项结果"
+    reason = "真实微信送达待验证。"
+    if total:
+        reason += "排程失败时，调度可能误记为成功。"
+    if counts["failed"] or counts["broken"]:
+        reason = "有专项用例失败或中断。" + reason
+    return "工单", "超时工单每日通知", status, tone, coverage, reason
+
+
+def _summary_rows(html_text: str, results=None):
     for block in _SCENARIO_CARD.findall(html_text):
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
         flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
@@ -721,14 +747,16 @@ def _summary_rows(html_text: str):
                 html.unescape(coverage.group(1)).strip() if coverage else '—',
                 html.unescape(reason.group(1)).strip() if reason else '',
             )
+    if results is not None:
+        yield _overdue_notification_row(results)
 
 
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
-    run_attempt: str = "", details_url: str = "", details_label: str = "",
+    run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
-    rows = list(_summary_rows(html_text))
+    rows = list(_summary_rows(html_text, results))
     counts = collections.Counter(row[2] for row in rows)
     overall = "未验证"
     if counts["受阻"]:
@@ -770,9 +798,9 @@ def business_summary_page(
     )
 
 
-def business_summary_markdown(html_text: str) -> str:
+def business_summary_markdown(html_text: str, *, results=None) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
-    rows = list(_summary_rows(html_text))
+    rows = list(_summary_rows(html_text, results))
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [
@@ -1004,14 +1032,14 @@ def main(argv=None):
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_out.write_text(
-            business_summary_markdown('\n'.join(p)), encoding='utf-8',
+            business_summary_markdown('\n'.join(p), results=results), encoding='utf-8',
         )
         print(f'summary: {args.summary_out}')
 
     if args.summary_html_out:
         args.summary_html_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_html_out.write_text(
-            business_summary_page('\n'.join(p)), encoding='utf-8',
+            business_summary_page('\n'.join(p), results=results), encoding='utf-8',
         )
         print(f'summary page: {args.summary_html_out}')
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from automation.src.reporting.business_report import business_summary_markdown
+import pytest
+
+from automation.src.reporting.business_report import business_summary_markdown, business_summary_page
+from automation.src.reporting.business_scenarios import SOURCE_LABELS
 
 CARD = (
     '<details class="business-scenario" id="scenario-service-ticket-lifecycle">'
@@ -31,3 +34,50 @@ def test_summary_unescapes_entities():
 def test_summary_without_cards_is_explicit():
     markdown = business_summary_markdown("<html><body>无卡片</body></html>")
     assert "未生成业务场景卡片" in markdown
+
+
+def test_overdue_summary_uses_only_current_framework_results_and_preserves_other_flows():
+    results = [
+        overdue_result("test_ticket_deadline_notification", "passed") for _ in range(16)
+    ] + [
+        overdue_result("test_ticket_overdue_outbox", "passed") for _ in range(3)
+    ] + [
+        overdue_result("test_ticket_overdue_outbox", "failed", source="quality-api"),
+        overdue_result("test_other_infrastructure", "failed"),
+    ]
+
+    page = business_summary_page(CARD, results=results)
+    markdown = business_summary_markdown(CARD, results=results)
+    for summary in (page, markdown):
+        assert "超时工单每日通知" in summary
+        assert "离线自动化 19/19 通过" in summary
+        assert "真实微信送达待验证" in summary
+        assert "排程失败时，调度可能误记为成功" in summary
+        assert "PRIVATE_PAYLOAD" not in summary
+    assert '<span class="badge neutral">部分验证</span></td><td>离线自动化' in page
+    assert "超时工单每日通知 | 部分验证 |" in markdown
+    assert page.count("<tr><td>") == 2
+
+
+def overdue_result(module, status, source="quality-infra"):
+    return {
+        "source": SOURCE_LABELS[source],
+        "status": status,
+        "labels": [{"name": "package", "value": f"tests.infrastructure.{module}"}],
+        "name": "PRIVATE_PAYLOAD",
+    }
+
+
+@pytest.mark.parametrize(("statuses", "verdict", "coverage"), [
+    ([], "未验证", "本次无专项结果"),
+    (["skipped"], "未验证", "0/1 通过"),
+    (["passed", "skipped"], "部分验证", "1/2 通过"),
+    (["passed", "failed"], "受阻", "1/2 通过"),
+    (["broken"], "受阻", "0/1 通过"),
+])
+def test_overdue_summary_does_not_promote_missing_or_failed_results(statuses, verdict, coverage):
+    results = [overdue_result("test_ticket_deadline_notification", status) for status in statuses]
+
+    markdown = business_summary_markdown(CARD, results=results)
+    assert f"超时工单每日通知 | {verdict} |" in markdown
+    assert coverage in markdown
