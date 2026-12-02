@@ -191,7 +191,7 @@ class KBIngestFileReq(BaseModel):
     path: str  # 相对 kb 根，如 team/kb_supplement/xxx.md
 
 
-@kb_router.post("/ingest/file", summary="增量入库单个 KB 文件（知识补充审核通过后调用）")
+@kb_router.post("/ingest/file", summary="增量入库单个 KB 文件（团队知识按篇更新）")
 async def kb_ingest_file(req: KBIngestFileReq):
     """只把这一篇的 chunk 嵌进当前活跃 team 集合：先按 source_file 删旧块，再 upsert。
 
@@ -205,8 +205,10 @@ async def kb_ingest_file(req: KBIngestFileReq):
     from qdrant_client import models as qm
 
     rel = (req.path or "").strip().lstrip("/")
-    if not rel.startswith("team/kb_supplement/") or not rel.endswith(".md"):
-        raise HTTPException(400, "只允许入库 team/kb_supplement/*.md")
+    # 允许 team 域下任意 md：知识补充（kb_supplement/）与内容修订（如 USP/faq/faq.md）
+    # 都能按篇增量更新；仍限制在 team 域、必须是 .md，防止越权写其它域。
+    if not rel.startswith("team/") or not rel.endswith(".md"):
+        raise HTTPException(400, "只允许入库 team 域下的 .md 文件")
 
     kb_dir = ai_config._KB_DIR  # noqa: SLF001
     abs_path = (kb_dir / rel).resolve()
