@@ -610,14 +610,21 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             observations.extend(
                 ('', step, f'未验证（{source}）', None) for step, source in scenario.planned_steps
             )
+        head_bits = []
+        if len(scenario.steps) <= 2 and scenario.title:
+            head_bits.append(f'说明：{esc(scenario.title)}')
+        if scenario.trigger:
+            head_bits.append(f'场景入口：{esc(scenario.trigger)}')
+        head_line = '<br>'.join(head_bits)
+        snapshot = (head_line + '<br>') if head_line else ''
+        snapshot += f'{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
         parts.append(
             f'<details class="business-scenario" id="scenario-{scenario_id}">'
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
             f'<strong>{esc(scenario.flow_title or scenario.title)}</strong>'
             f'<span class="business-status {colour}">{verdict}</span>'
             f'<span class="coverage">{esc("未验证" if verdict == "本次未运行" else scenario.coverage)}</span>'
-            f'<span class="business-snapshot">触发 · {esc(scenario.trigger)}'
-            f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
+            f'<span class="business-snapshot">{snapshot}'
             f'{f"<br>卡点 · {esc(reason)}" if reason else ""}</span>'
             '</summary><div class="business-body">'
         )
