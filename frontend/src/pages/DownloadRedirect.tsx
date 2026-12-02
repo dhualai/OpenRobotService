@@ -11,9 +11,7 @@ import API_CONFIG from '@/config/api';
  *
  * 方案：附件下载先跳到本中转页 /download?path=...&filename=...&token=...，
  *   本页是普通 SPA 页面（URL 不含敏感下载语义，微信不会拦截），
- *   加载后立即 window.location.replace 到真实下载 URL。
- *   用户在微信点「在浏览器中打开」时 WebView 地址栏是 /download?...，
- *   外部浏览器打开本页 → 本页再次 replace 到下载 URL → 触发下载。
+ *   加载后立即 fetch + Blob 触发下载（用 Authorization Header，这样 ALLOW_JWT_QUERY_PARAM=False 也能工作）。
  */
 export default function DownloadRedirect() {
   const [error, setError] = useState<string>('');
@@ -34,10 +32,27 @@ export default function DownloadRedirect() {
     }
 
     const origin = window.location.origin;
-    const downloadUrl = `${origin}${API_CONFIG.TASKS.BASE_URL}/attachments/download?path=${encodeURIComponent(path)}&filename=${encodeURIComponent(filename)}&token=${encodeURIComponent(token)}`;
+    const baseUrl = `${origin}${API_CONFIG.TASKS.BASE_URL}/attachments/download?path=${encodeURIComponent(path)}&filename=${encodeURIComponent(filename)}`;
 
-    // replace 替换当前历史记录，避免用户点「返回」又回到中转页形成死循环
-    window.location.replace(downloadUrl);
+    // fetch + Blob 下载：用 Authorization Header 替代 URL ?token=
+    fetch(baseUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(async (res) => {
+      if (!res.ok) throw new Error(`下载失败: ${res.status}`);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+      // 下载触发后，replace 到工单列表或上一页（避免微信 WebView 停在中转页）
+      window.location.replace('/p/app/tasks');
+    }).catch((err) => {
+      setError(String(err));
+    });
   }, []);
 
   if (error) {

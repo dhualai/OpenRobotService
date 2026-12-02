@@ -1,7 +1,8 @@
 """责任模块树 WebSocket —— 多人维护实时广播。
 
-端点：GET /api/admin/module-tree/ws?token=<JWT>（同 REST 前缀，协议 ws/wss）。
-鉴权：token 走 query 参数（浏览器原生 WebSocket 不支持自定义 Header，全程 wss）。
+端点：GET /api/admin/module-tree/ws（无 query token）
+鉴权：首帧鉴权 —— 连接建立后客户端先发 {type:'auth', token:'<JWT>'}，服务端校验通过
+      才进入业务循环。这样 token 不进 URL，不会落 Nginx access log / Referer。
 房间模型：全局单房间（所有责任树编辑者共享），维护连接集合 / 在线成员。
 广播事件：
   - presence             在线人员列表
@@ -12,12 +13,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from typing import Dict, Optional, Set
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.database import get_user_with_roles
 from app.core.security import decode_token
@@ -80,35 +82,67 @@ manager = ModuleTreeManager()
 
 
 @router.websocket("/ws")
-async def ws_module_tree(websocket: WebSocket, token: str = Query(None)):
-    # 1. 鉴权（query token）
-    if not token:
-        await websocket.close(code=4401)
-        return
-    payload = decode_token(token)
-    if not payload or not payload.get("sub"):
-        await websocket.close(code=4401)
-        return
-    username = payload["sub"]
-    user = get_user_with_roles(username)
-    if user is None:
-        await websocket.close(code=4404)
-        return
-    name = user.get("name") or username
-
-    # 2. 接受连接 + 加入全局房间
+async def ws_module_tree(websocket: WebSocket):
+    # 先 accept（WS 协议要求先 accept 才能收发消息）
     await websocket.accept()
+
+    # 首帧鉴权
+    username: Optional[str] = None
+    name: Optional[str] = None
+    auth_code = None
+    auth_timeout = 10
+
+    try:
+        auth_raw = await asyncio.wait_for(websocket.receive_text(), timeout=auth_timeout)
+        auth_msg = json.loads(auth_raw)
+        if auth_msg.get("type") != "auth":
+            auth_code = 4401
+            logger.warning(f"[ws-module-tree] 首帧不是 auth: got_type={auth_msg.get('type')}")
+        else:
+            token = auth_msg.get("token", "")
+            payload = decode_token(token) if token else None
+            if not payload or not payload.get("sub"):
+                auth_code = 4401
+            else:
+                username = payload["sub"]
+                user = get_user_with_roles(username)
+                if user is None:
+                    auth_code = 4404
+                else:
+                    name = user.get("name") or username
+    except asyncio.TimeoutError:
+        auth_code = 4401
+        logger.warning(f"[ws-module-tree] 首帧 auth 超时 ({auth_timeout}s)")
+    except json.JSONDecodeError:
+        auth_code = 4401
+    except WebSocketDisconnect:
+        return
+
+    if auth_code is not None:
+        try:
+            await websocket.send_json({"type": "error", "code": auth_code})
+        except Exception:
+            pass
+        await websocket.close(code=auth_code)
+        return
+
+    # 鉴权通过，发 auth_ok 确认
+    try:
+        await websocket.send_json({"type": "auth_ok"})
+    except Exception:
+        return
+
     conn = ModuleTreeConnection(websocket, username, name)
     await manager.connect(conn)
 
     try:
-        # 3. welcome
+        # welcome
         await conn.send({
             "type": "welcome",
             "you": username,
             "online": manager.online_members(),
         })
-        # 4. 接收客户端帧
+        # 接收客户端帧
         while True:
             raw = await websocket.receive_text()
             try:

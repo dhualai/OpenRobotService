@@ -30,7 +30,7 @@ def _env_backend(base: Path):
 
 env = _env_backend(BACKEND_ROOT)
 back_url = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8400").rstrip("/")
-admin_pass = sys.argv[2] if len(sys.argv) > 2 else (env.get("ADMIN_PASSWORD") or "usp2026@EP")
+admin_pass = sys.argv[2] if len(sys.argv) > 2 else env.get("ADMIN_PASSWORD", "")
 admin_user = env.get("ADMIN_USERNAME") or "admin"
 
 # --- 读取 config.yaml module_tree ---

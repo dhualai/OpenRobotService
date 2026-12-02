@@ -158,19 +158,36 @@ def init_db():
 
 
 def init_users_db():
+    """播种全局 admin 用户（仅当 admin 不存在时）。
+
+    密码来源：settings.ADMIN_PASSWORD（由 backend/.env 注入）。
+    若 ADMIN_PASSWORD 为空且 admin 用户尚不存在，则记录 CRITICAL 告警并跳过播种 ——
+    空密码的 admin 会成为所有人都能登录的后门，宁可先启服务后手动补账号。
+    """
     from app.core.security import get_password_hash
     admin_id = "user_admin"
-    admin_username = "admin"
-    admin_password = "usp2026@EP"
+    admin_username = settings.ADMIN_USERNAME or "admin"
+    admin_password = (settings.ADMIN_PASSWORD or "").strip()
     admin_permissions = ["admin", "permissions:*", "users:*"]
 
-    if not db_manager.get_user(admin_username):
-        db_manager.add_user(
-            user_id=admin_id,
-            username=admin_username,
-            hashed_password=get_password_hash(admin_password),
-            permissions=admin_permissions
+    if db_manager.get_user(admin_username):
+        return
+
+    if not admin_password:
+        import logging
+        logging.getLogger("DAS").critical(
+            "ADMIN_PASSWORD 未配置且 admin 用户不存在，跳过自动播种！"
+            " 请立即在 backend/.env 设置 ADMIN_PASSWORD 后重启服务，"
+            "或用 SQL 手工创建 admin 账号 —— 否则系统无管理员可登录。"
         )
+        return
+
+    db_manager.add_user(
+        user_id=admin_id,
+        username=admin_username,
+        hashed_password=get_password_hash(admin_password),
+        permissions=admin_permissions
+    )
 
 
 def get_projects_from_db() -> Dict[str, str]:
