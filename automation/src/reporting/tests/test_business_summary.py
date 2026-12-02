@@ -68,7 +68,7 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
         assert summary.index("3. 核对后续每日提醒") < summary.index("4. 核对工作时间投递")
         assert summary.index("4. 核对工作时间投递") < summary.index("5. 核对周末顺延")
         assert summary.index("5. 核对周末顺延") < summary.index("6. 核对完结后停止提醒")
-        assert "操作" in summary and "预期结果" in summary
+        assert 'class="step-role"' in summary and "预期结果" in summary
         assert "已取消的提醒不再投递" in summary
 
 
@@ -127,7 +127,7 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
             flow = flows[scenario_id]
             assert f"{module}测试流程（{count} 步）" in flow
             assert flow.count('<th scope="row">') == count
-            assert "<th>操作</th><th>预期结果</th><th>本次结果</th>" in flow
+            assert "<th>步骤</th><th>预期结果</th><th>本次结果</th>" in flow
             assert expected_step in flow
         assert "页面闭环待验证" in page
         assert "PRIVATE_PAYLOAD" not in page
@@ -156,7 +156,7 @@ def rule_case(tmp_path, scenario, outcomes, *, source, status="passed"):
 
 def public_flow_steps(page, scenario_id):
     flow = re.search(rf'<details id="flow-{scenario_id}">(.*?)</details>', page, re.S).group(1)
-    return re.findall(r'<tr><th scope="row">.*?</th><td>.*?</td><td>.*?</td><td>(.*?)</td></tr>', flow)
+    return re.findall(r'<tr><th scope="row">.*?</th><td>.*?</td><td>(.*?)</td></tr>', flow)
 
 
 def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
