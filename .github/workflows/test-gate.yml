@@ -17,6 +17,7 @@ on:
       - "backend/**"
       - "frontend/**"
       - "ai/**"
+      - "dags/notification_dag.py"
       - ".github/workflows/test-gate.yml"
   workflow_dispatch:
     inputs:
@@ -63,6 +64,7 @@ jobs:
       actions: read
     outputs:
       report_run_id: ${{ steps.find.outputs.run_id }}
+      report_run_attempt: ${{ steps.find.outputs.run_attempt }}
       already_notified: ${{ steps.find.outputs.already_notified }}
     steps:
       - name: Validate deployment report inputs
@@ -714,7 +716,6 @@ jobs:
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
             --summary-out automation/output/business-summary.md \
-            --summary-html-out automation/output/report-summary.html \
             "${ui_args[@]}"
 
       - name: Append business summary to the run page
@@ -754,30 +755,78 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # 补跑可能检出比当前工作流更早的业务提交。摘要模板跟随当前工作流版本。
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' && steps.business-html.outcome == 'success' }}
+        with:
+          ref: ${{ github.sha }}
+          path: .report-template
+          persist-credentials: false
+
       - name: Stage report for Pages
         id: stage-pages
-        if: ${{ !cancelled() && inputs.deployment_run_id == '' && (github.ref == 'refs/heads/test' || (steps.allure-html.outcome == 'success' && steps.business-html.outcome == 'success')) }}
+        if: ${{ !cancelled() && steps.business-html.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          ALLURE_HTML_OUTCOME: ${{ steps.allure-html.outcome }}
         run: |
           set -euo pipefail
-          summary=automation/output/report-summary.html
-          if ! test -s "$summary" || ! test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
-            echo '::error::缺少摘要页或本次 Allure 报告，已停止准备 Pages 发布'
-            exit 1
-          fi
-          # Allure 的容器可能以 root 写文件；复制到当前 runner 拥有的发布目录。
+          test "$(git rev-parse HEAD)" = "$TEST_GATE_SHA"
           stage_dir=$(mktemp -d "$RUNNER_TEMP/test-gate-pages.XXXXXX")
-          cp -R -- allure-history/. "$stage_dir/"
-          install -m 644 -- "$summary" "$stage_dir/summary.html"
-          cmp -s -- "$summary" "$stage_dir/summary.html"
+          summary="$stage_dir/reports/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/summary.html"
+          details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT#artifacts"
+          details_label='查看 Allure 和测试明细（Actions 产物）'
+          publish_latest=false
+          template_root=.
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            template_root=.report-template
+          elif [ "$ALLURE_HTML_OUTCOME" = success ] && test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
+            # Allure 的容器可能以 root 写文件；复制到 runner 拥有的目录。
+            cp -R -- allure-history/. "$stage_dir/"
+            details_url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/test-gate/$GITHUB_RUN_NUMBER/"
+            details_label='查看 Allure 用例明细'
+            publish_latest=true
+          fi
+
+          python3 - "$template_root" "$summary" "$details_url" "$details_label" <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+
+          template, destination, details_url, details_label = sys.argv[1:]
+          sys.path.insert(0, str(Path(template).resolve()))
+          from automation.src.reporting.business_report import business_summary_page
+          from automation.src.reporting.report_data import load_results
+
+          commit = os.environ["TEST_GATE_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          run_number = os.environ["GITHUB_RUN_NUMBER"]
+          source = Path("automation/output/test-report-business.html")
+          target = Path(destination)
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_text(
+              business_summary_page(
+                  source.read_text(encoding="utf-8"),
+                  run_label=f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行",
+                  commit=commit, run_id=run_id, run_attempt=attempt,
+                  details_url=details_url, details_label=details_label,
+                  results=load_results(Path("automation/output/allure-results")),
+              ),
+              encoding="utf-8",
+          )
+          PY
+          test -s "$summary"
+          if "$publish_latest"; then
+            install -m 644 -- "$summary" "$stage_dir/summary.html"
+          fi
           printf 'publish_dir=%s\n' "$stage_dir" >> "$GITHUB_OUTPUT"
 
       - name: Publish report to gh-pages
-        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
-        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
-        # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
-        # 不覆盖团队正在看的 gh-pages/test-gate 报告。
+        # 普通运行更新在线入口，部署补跑只追加本次固定摘要。
         id: publish-pages
-        if: ${{ !cancelled() && inputs.deployment_run_id == '' && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
         continue-on-error: true
         uses: peaceiris/actions-gh-pages@v3
         with:
@@ -882,6 +931,7 @@ jobs:
           DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
           DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
           REPORT_RUN_ID: ${{ needs.prepare-deployment-report.outputs.report_run_id || github.run_id }}
+          REPORT_RUN_ATTEMPT: ${{ needs.prepare-deployment-report.outputs.report_run_attempt || github.run_attempt }}
           GH_TOKEN: ${{ github.token }}
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
