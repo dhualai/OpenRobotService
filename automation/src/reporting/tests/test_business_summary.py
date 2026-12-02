@@ -211,3 +211,15 @@ def test_overdue_actuals_require_step_evidence_and_split_real_delivery():
     assert steps[3].startswith("模拟投递通过")
     assert "<br>真实微信送达本次未验证。" in steps[3]
     assert steps[4:] == ["离线断言未通过", "本次未验证"]
+
+def test_summary_page_omits_mock_only_flows():
+    """只有 Mock 证据的流程不进摘要页，但要说明它们在哪。"""
+    card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-incident-create")
+    page = business_summary_page(card)
+    assert "flow-incident-create" not in page
+    assert "Mock 车道验证的流程" in page
+    assert "提单 → 接单" in page
+
+    markdown = business_summary_markdown(card)
+    assert "incident-create" not in markdown
+    assert "我要摇人 | 提单 → 派单" not in markdown
