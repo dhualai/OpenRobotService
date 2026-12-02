@@ -58,6 +58,16 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
     assert "超时工单每日通知 | 部分验证 |" in markdown
     assert page.count("<tr><td>") == 2
 
+    for summary in (page, markdown):
+        assert "超时工单每日通知测试流程" in summary
+        assert summary.index("1. 准备工单") < summary.index("2. 核对首次提醒")
+        assert summary.index("2. 核对首次提醒") < summary.index("3. 核对后续每日提醒")
+        assert summary.index("3. 核对后续每日提醒") < summary.index("4. 核对工作时间投递")
+        assert summary.index("4. 核对工作时间投递") < summary.index("5. 核对周末顺延")
+        assert summary.index("5. 核对周末顺延") < summary.index("6. 核对完结后停止提醒")
+        assert "操作" in summary and "预期结果" in summary
+        assert "已取消的提醒不再投递" in summary
+
 
 def overdue_result(module, status, source="quality-infra"):
     return {

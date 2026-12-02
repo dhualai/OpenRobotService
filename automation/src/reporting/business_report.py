@@ -706,6 +706,39 @@ _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summar
 
 
 _OVERDUE_TEST_MODULES = {"test_ticket_deadline_notification", "test_ticket_overdue_outbox"}
+_OVERDUE_FLOW_NAME = "超时工单每日通知"
+_OVERDUE_FLOW_STEPS = (
+    (
+        "准备工单",
+        "准备一张处理中的工单，设置截止时间、受理人和受理人的上级。在截止前运行扫描。",
+        "未到期工单不产生逾期提醒。",
+    ),
+    (
+        "核对首次提醒",
+        "将测试时钟推进到截止后第一个小时内，运行整点扫描。",
+        "只为受理人安排一条逾期提醒。",
+    ),
+    (
+        "核对后续每日提醒",
+        "保持工单未完成，在逾期满 24、48 小时后的首小时内分别运行扫描，并重复执行同一轮。",
+        "系统分别为受理人和上级安排一条提醒。同一轮重跑不重复，上级与受理人相同时只安排一条。",
+    ),
+    (
+        "核对工作时间投递",
+        "在收件人的工作时间运行投递任务，并用模拟微信回执返回成功。",
+        "每人只投递一次。收到成功回执后，该条提醒标记为已发送。",
+    ),
+    (
+        "核对周末顺延",
+        "用周末逾期的数据连续扫描两天，再把测试时钟推进到下一工作日的上班时间。",
+        "提醒顺延到上班后发送。同一收件人积压到同一时刻的提醒合并为一条。",
+    ),
+    (
+        "核对完结后停止提醒",
+        "工单完结后取消尚未发送的提醒，再运行扫描和投递任务。",
+        "完结工单不进入逾期扫描，已取消的提醒不再投递。",
+    ),
+)
 
 
 def _overdue_notification_row(results):
@@ -728,7 +761,7 @@ def _overdue_notification_row(results):
         reason += "排程失败时，调度可能误记为成功。"
     if counts["failed"] or counts["broken"]:
         reason = "有专项用例失败或中断。" + reason
-    return "工单", "超时工单每日通知", status, tone, coverage, reason
+    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason
 
 
 def _summary_rows(html_text: str, results=None):
@@ -783,6 +816,18 @@ def business_summary_page(
         f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
         if details_url else ""
     )
+    test_flow = ""
+    if results is not None:
+        steps = "".join(
+            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
+            f"<td>{esc(expected)}</td></tr>"
+            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
+        )
+        test_flow = (
+            f'<section><h2>{_OVERDUE_FLOW_NAME}测试流程</h2><div class="table-wrap">'
+            '<table><thead><tr><th>步骤</th><th>操作</th><th>预期结果</th></tr></thead>'
+            f"<tbody>{steps}</tbody></table></div></section>"
+        )
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -794,7 +839,7 @@ def business_summary_page(
         '<div class="table-wrap"><table><thead><tr><th>业务模块</th><th>功能流程</th>'
         '<th>结果</th><th>覆盖级别</th><th>卡点</th></tr></thead>'
         f"<tbody>{table or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
-        f"{details}</main></body></html>"
+        f"{test_flow}{details}</main></body></html>"
     )
 
 
@@ -811,6 +856,16 @@ def business_summary_markdown(html_text: str, *, results=None) -> str:
     ]
     for module, flow, status, _, coverage, reason in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
+    if results is not None:
+        lines += [
+            "", f"#### {_OVERDUE_FLOW_NAME}测试流程", "",
+            "| 步骤 | 操作 | 预期结果 |",
+            "| --- | --- | --- |",
+        ]
+        lines.extend(
+            f"| {number}. {step} | {action} | {expected} |"
+            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
+        )
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 
