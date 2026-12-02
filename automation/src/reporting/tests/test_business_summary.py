@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -126,9 +127,87 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
             flow = flows[scenario_id]
             assert f"{module}测试流程（{count} 步）" in flow
             assert flow.count('<th scope="row">') == count
-            assert "<th>操作</th><th>预期结果</th>" in flow
+            assert "<th>操作</th><th>预期结果</th><th>本次结果</th>" in flow
             assert expected_step in flow
         assert "页面闭环待验证" in page
         assert "PRIVATE_PAYLOAD" not in page
         assert "https://example.test/private" not in page
         assert "flow-legacy" not in page
+
+
+def rule_case(tmp_path, scenario, outcomes, *, source, status="passed"):
+    attachments = []
+    for step, outcome in outcomes.items():
+        path = tmp_path / f"{scenario}-{source}-{status}-{step}-attachment.json"
+        path.write_text(json.dumps({
+            "scenario": scenario,
+            "step": step,
+            "outcome": outcome,
+            "value": "PRIVATE_PAYLOAD",
+        }), encoding="utf-8")
+        attachments.append({"name": "业务验收证据", "source": path.name})
+    return {
+        "source": SOURCE_LABELS[source], "status": status,
+        "directory": tmp_path,
+        "labels": [{"name": "businessScenario", "value": scenario}],
+        "attachments": attachments,
+    }
+
+
+def public_flow_steps(page, scenario_id):
+    flow = re.search(rf'<details id="flow-{scenario_id}">(.*?)</details>', page, re.S).group(1)
+    return re.findall(r'<tr><th scope="row">.*?</th><td>.*?</td><td>.*?</td><td>(.*?)</td></tr>', flow)
+
+
+def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
+    scenario = "service-knowledge-finance"
+    card = CARD.replace("scenario-service-ticket-lifecycle", f"scenario-{scenario}")
+    card = card.replace(
+        '<div class="business-body"></div>',
+        '<div class="business-body">历史页面实跑通过 PRIVATE_HISTORY</div>',
+    )
+    results = [
+        rule_case(tmp_path, scenario, {"content": "passed", "reject": "failed"},
+                  source="service-account-rules", status="failed"),
+        rule_case(tmp_path, scenario, {"approve": "passed"}, source="quality-api"),
+        rule_case(tmp_path, scenario, {"approve": "passed"}, source="service-account-rules", status="skipped"),
+    ]
+    for report in (business_summary_page, business_summary_markdown):
+        public = report(card + CARD, results=results)
+        steps = public_flow_steps(public, scenario)
+        assert steps == [
+            "后台规则通过 · 知识未发布，三类奖励均已进入待审核",
+            "本次未验证",
+            "后台规则未通过 · 断言未通过",
+        ]
+        assert public_flow_steps(public, "service-ticket-lifecycle") == ["本次未验证"] * 17
+        assert "PRIVATE_PAYLOAD" not in public and "PRIVATE_HISTORY" not in public
+
+
+def overdue_case(module, name, status="passed", **parameters):
+    result = overdue_result(module, status)
+    result.update(
+        fullName=f"automation.tests.infrastructure.{module}#{name}",
+        parameters=[{"name": key, "value": value} for key, value in parameters.items()],
+    )
+    return result
+
+
+def test_overdue_actuals_require_step_evidence_and_split_real_delivery():
+    dag = "test_ticket_deadline_notification"
+    outbox = "test_ticket_overdue_outbox"
+    results = [
+        overdue_case(dag, "test_does_not_schedule_outside_daily_window", seconds="-1"),
+        overdue_case(dag, "test_overdue_window_sends_occurrence_to_each_recipient", day="0", seconds="0"),
+        overdue_case(dag, "test_overdue_window_sends_occurrence_to_each_recipient", day="1", seconds="3599"),
+        overdue_case(outbox, "test_each_workday_delivers_one_reminder_per_recipient"),
+        overdue_case(outbox, "test_weekend_reminders_merge_and_wait_until_working_time"),
+        overdue_case(outbox, "test_weekend_reminders_merge_and_wait_until_working_time", status="failed"),
+        overdue_case(outbox, "test_cancelled_reminders_are_not_delivered", status="skipped"),
+    ]
+    steps = public_flow_steps(business_summary_page("", results=results), "overdue-notifications")
+    assert steps[0].startswith("模拟排程通过")
+    assert steps[1:3] == ["本次未验证"] * 2
+    assert steps[3].startswith("模拟投递通过")
+    assert "<br>真实微信送达本次未验证。" in steps[3]
+    assert steps[4:] == ["离线断言未通过", "本次未验证"]
