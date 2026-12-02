@@ -187,6 +187,69 @@ async def kb_supplement_merge(req: SupplementMergeReq):
     return {"content_md": text}
 
 
+class KBIngestFileReq(BaseModel):
+    path: str  # 相对 kb 根，如 team/kb_supplement/xxx.md
+
+
+@kb_router.post("/ingest/file", summary="增量入库单个 KB 文件（团队知识按篇更新）")
+async def kb_ingest_file(req: KBIngestFileReq):
+    """只把这一篇的 chunk 嵌进当前活跃 team 集合：先按 source_file 删旧块，再 upsert。
+
+    不重建集合、不切指针，秒级完成——用于「审核通过后立刻能在我要摇人里问到」。
+    全量重建只在换 embedding 模型/文档大改时做。
+    """
+    from ai import config as ai_config
+    from ai.config import get_active_collection_for
+    from ai.ingestion.parsers.kb_markdown import KBDomainIngester
+    from qdrant_client import QdrantClient
+    from qdrant_client import models as qm
+
+    rel = (req.path or "").strip().lstrip("/")
+    # 允许 team 域下任意 md：知识补充（kb_supplement/）与内容修订（如 USP/faq/faq.md）
+    # 都能按篇增量更新；仍限制在 team 域、必须是 .md，防止越权写其它域。
+    if not rel.startswith("team/") or not rel.endswith(".md"):
+        raise HTTPException(400, "只允许入库 team 域下的 .md 文件")
+
+    kb_dir = ai_config._KB_DIR  # noqa: SLF001
+    abs_path = (kb_dir / rel).resolve()
+    if kb_dir not in abs_path.parents or not abs_path.is_file():
+        raise HTTPException(404, "文件不存在")
+
+    col = get_active_collection_for("team")
+    if not col:
+        raise HTTPException(500, "team 域活跃集合为空，无法增量入库")
+
+    wanted = rel[len("team/"):]  # payload.source_file 是相对 kb/team 的路径
+    ing = KBDomainIngester("team", kb_root=kb_dir)
+    entries = [e for e in ing.parse() if str(e.source_file) == wanted]
+    chunks = [ing.to_chunk(e) for e in entries]
+
+    cfg = get_ai_config()
+    client = QdrantClient(host=cfg.qdrant_host, port=cfg.qdrant_port,
+                          timeout=cfg.qdrant_timeout)
+    try:
+        # 同一文件重新入库：先删旧块，避免改短后残留
+        try:
+            client.delete(
+                collection_name=col,
+                points_selector=qm.FilterSelector(filter=qm.Filter(must=[
+                    qm.FieldCondition(key="source_file", match=qm.MatchValue(value=wanted)),
+                ])),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-ingest] 删除旧块失败（继续 upsert）: {e}")
+        if chunks:
+            await ing.embed_and_upsert(chunks, col, client=client)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+    logger.info(f"[kb-ingest] {wanted} → {col}，chunks={len(chunks)}")
+    return {"code": 0, "collection": col, "chunks": len(chunks), "source_file": wanted}
+
+
 class ArchiveGenerateRequest(BaseModel):
     task_id: int
 
