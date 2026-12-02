@@ -71,7 +71,7 @@ SCENARIOS = {
                 field="title", expected_value=USP_USAGE_ISSUE,
             ),
             "accept": BusinessStep(
-                "接单人", "接收同一张工单", "工单进入处理中",
+                "接单人", "接收工单并首次响应", "工单进入处理中",
                 field="status", expected_value="in_progress",
             ),
         },
