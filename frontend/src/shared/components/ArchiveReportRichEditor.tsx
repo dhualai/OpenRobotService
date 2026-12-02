@@ -19,6 +19,7 @@ import type { JSONContent, MarkdownParseResult } from '@tiptap/core';
 import { Extension, getRenderedAttributes, mergeAttributes, ResizableNodeView } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
+import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from '@tiptap/markdown';
 import { Plugin, TextSelection } from '@tiptap/pm/state';
 import type { MarkdownToken, MarkdownParseHelpers, MarkdownRendererHelpers, RenderContext } from '@tiptap/core';
@@ -62,6 +63,34 @@ function imageAltClean(value: string): string {
   if (!value) return '';
   // 保留末尾的 |尺寸 语法；替换其余 markdown 特殊字符
   return value.replace(/[\[\]\r\n]/g, '_');
+}
+
+/**
+ * 判断一段纯文本是否像 Markdown 源码（用于粘贴时自动转富文本）。
+ *
+ * 只认「明确」的语法信号：标题/列表/代码块/表格/引用/图片块等块级标记，
+ * 或成对的加粗、行内代码、链接等行内标记。普通文字里偶发的 * _ # 不会触发，
+ * 避免把正常内容误转。
+ */
+export function looksLikeMarkdown(text: string): boolean {
+  if (!text || !text.trim() || text.length > 200_000) return false;
+  const blockPatterns = [
+    /^#{1,6}\s+\S/m,               // # 标题
+    /^\s{0,3}```/m,                // ``` 代码块
+    /^\s{0,3}[-*+]\s+\S/m,         // - 无序列表
+    /^\s{0,3}\d{1,3}[.)]\s+\S/m,   // 1. 有序列表
+    /^\s{0,3}>\s+\S/m,             // > 引用
+    /^\s*\|.*\|\s*$/m,             // | 表格行
+    /^\s*!\[[^\]]*\]\([^)\s]+\)/m, // ![图片](url)
+  ];
+  if (blockPatterns.some((re) => re.test(text))) return true;
+  const inlinePatterns = [
+    /\*\*[^*\n]+\*\*/,             // **粗体**
+    /`[^`\n]+`/,                   // `行内代码`
+    /~~[^~\n]+~~/,                 // ~~删除线~~
+    /\[[^\]\n]+\]\([^)\n]+\)/,     // [链接](url)
+  ];
+  return inlinePatterns.some((re) => re.test(text));
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +385,7 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     callbacks.current = { onChange, onUploadImages };
     const lastMd = useRef(value);
     const [preview, setPreview] = useState<{ src: string; alt: string }>();
+    const editorRef = useRef<ReturnType<typeof useEditor>>(null);
     // ORS-1214：全屏编辑模式（仅 simple 弹窗场景）——图片过大时给足编辑画布
     const [isFullscreen, setIsFullscreen] = useState(false);
     const showFullscreenBtn = variant === 'simple' && !readOnly;
@@ -365,9 +395,22 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
         StarterKit.configure({
           heading: { levels: [2, 3] },
           underline: false,
-          link: false, // 知识沉淀报告通常不需要超链接按钮
+          // 不提供超链接按钮，但保留 schema 支持：粘贴 Markdown / 网页时 [文字](url) 不丢链接
+          link: {
+            openOnClick: false,
+            isAllowedUri: (value) => {
+              try {
+                const url = new URL(value);
+                return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+              } catch {
+                return false;
+              }
+            },
+          },
         }),
         ReportImage,
+        // 表格：粘贴 Markdown 表格 / 网页表格时解析成真表格，并支持序列化回 Markdown
+        TableKit,
         Markdown.configure({ markedOptions: { gfm: true, breaks: true } }),
         Extension.create({
           name: 'archiveImagePaste',
@@ -393,11 +436,26 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
         handleDOMEvents: {
           // ORS-1214：粘贴/拖拽放行所有文件——图片走 insertImages，文档走 insertFileLinks（页面侧分流）
           paste: (view, event) => {
-            if (!view.editable || !callbacks.current.onUploadImages) return false;
-            const files = Array.from(event.clipboardData?.files || []);
-            if (!files.length) return false;
+            if (!view.editable) return false;
+            const cd = event.clipboardData;
+            if (!cd) return false;
+            // 1) 文件（图片 / 文档）→ 交给外部上传，上传完回插
+            const files = Array.from(cd.files || []);
+            if (files.length) {
+              if (!callbacks.current.onUploadImages) return false;
+              event.preventDefault();
+              callbacks.current.onUploadImages(files);
+              return true;
+            }
+            // 2) 带 HTML 的剪贴板（网页/Word/已渲染的 Markdown 预览）交给浏览器默认粘贴，保留原格式
+            if (cd.getData('text/html')) return false;
+            // 3) 纯文本但像 Markdown 源码 → 解析成富文本插入，而不是把 #、** 原样粘成文字
+            const text = cd.getData('text/plain');
+            const ed = editorRef.current;
+            if (!text || !ed || ed.isActive('codeBlock')) return false;
+            if (!looksLikeMarkdown(text)) return false;
             event.preventDefault();
-            callbacks.current.onUploadImages(files);
+            ed.commands.insertContent(text, { contentType: 'markdown' });
             return true;
           },
           drop: (view, event) => {
@@ -418,6 +476,8 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
         callbacks.current.onChange?.(md);
       },
     });
+
+    editorRef.current = editor;
 
     // readOnly 切换
     useEffect(() => {

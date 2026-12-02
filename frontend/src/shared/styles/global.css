@@ -10794,6 +10794,13 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 .archive-report-rich-editor h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; }
 .archive-report-rich-editor ul, .archive-report-rich-editor ol { padding-left: 1.4em; margin: 0 0 10px; }
 .archive-report-rich-editor li { margin-bottom: 3px; }
+.archive-report-rich-editor table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13px; }
+.archive-report-rich-editor th, .archive-report-rich-editor td {
+  border: 1px solid var(--border, #e5e7eb); padding: 6px 10px; text-align: left; vertical-align: top;
+}
+.archive-report-rich-editor th { background: var(--muted, #f6f8fa); font-weight: 600; }
+.archive-report-rich-editor .tableWrapper { overflow-x: auto; }
+.archive-report-rich-editor a { color: var(--brand, #266fe8); text-decoration: underline; }
 .archive-report-rich-editor img {
   display: block; max-width: 100%; margin: 12px 0; border-radius: 8px;
   object-fit: contain; cursor: zoom-in;
