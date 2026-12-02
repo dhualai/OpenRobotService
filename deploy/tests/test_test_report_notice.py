@@ -1,4 +1,5 @@
 import json
+from urllib.error import HTTPError
 
 import notify
 import pytest
@@ -9,8 +10,11 @@ SHA = "a" * 40
 OTHER_SHA = "b" * 40
 
 
-def run(run_id, head=SHA, title="Test Gate", status="completed"):
-    return {"id": run_id, "head_sha": head, "display_title": title, "status": status}
+def run(run_id, head=SHA, title="Test Gate", status="completed", attempt=1):
+    return {
+        "id": run_id, "head_sha": head, "display_title": title, "status": status,
+        "run_attempt": attempt,
+    }
 
 
 def artifact(name="test-report-business", expired=False):
@@ -31,10 +35,10 @@ def api_for(runs, artifacts):
 
 def test_reuses_ready_exact_commit_and_ignores_expired_wrong_and_self():
     api = api_for(
-        [run(5), run(4, head=OTHER_SHA), run(3), run(2)],
+        [run(5), run(4, head=OTHER_SHA), run(3), run(2, attempt=2)],
         {5: [artifact()], 4: [artifact()], 3: [artifact(expired=True)], 2: [artifact()]},
     )
-    assert notice.report_run_id(api, SHA, 5) == "2"
+    assert notice.find_report_run(api, SHA, 5) == ("2", "2")
 
 
 def test_pinned_report_requires_artifact_commit_marker():
@@ -46,7 +50,7 @@ def test_pinned_report_requires_artifact_commit_marker():
             3: [artifact(), artifact(f"test-report-commit-{SHA}")],
         },
     )
-    assert notice.report_run_id(api, SHA, 5) == "3"
+    assert notice.find_report_run(api, SHA, 5) == ("3", "1")
 
 
 def test_pinned_report_for_different_commit_cannot_be_reused_even_if_head_matches():
@@ -54,19 +58,19 @@ def test_pinned_report_for_different_commit_cannot_be_reused_even_if_head_matche
         [run(3, head=SHA, title=f"{notice.BACKFILL_TITLE}{OTHER_SHA} (12/1)")],
         {3: [artifact(), artifact(f"test-report-commit-{OTHER_SHA}")]},
     )
-    assert notice.report_run_id(api, SHA, 5) == ""
+    assert notice.find_report_run(api, SHA, 5) == ("", "")
 
 
 def test_waits_for_in_progress_report_then_reuses_it(monkeypatch):
     reports = {}
     api = api_for([run(3, status="in_progress")], reports)
     monkeypatch.setattr(notice.time, "sleep", lambda _delay: reports.update({3: [artifact()]}))
-    assert notice.report_run_id(api, SHA, 5) == "3"
+    assert notice.find_report_run(api, SHA, 5) == ("3", "1")
 
 
 def test_missing_report_or_wait_expiry_requests_backfill():
-    assert notice.report_run_id(api_for([run(3)], {}), SHA, 5) == ""
-    assert notice.report_run_id(api_for([run(3, status="queued")], {}), SHA, 5, timeout=0) == ""
+    assert notice.find_report_run(api_for([run(3)], {}), SHA, 5) == ("", "")
+    assert notice.find_report_run(api_for([run(3, status="queued")], {}), SHA, 5, timeout=0) == ("", "")
 
 
 def test_retry_does_not_resend_the_same_deployment_attempt():
@@ -88,11 +92,11 @@ def test_retry_does_not_resend_the_same_deployment_attempt():
 
 def test_retry_can_reuse_its_own_existing_pinned_artifact_without_waiting_for_itself():
     runs = [run(5, head=OTHER_SHA, title=f"{notice.BACKFILL_TITLE}{SHA} (12/1)", status="in_progress")]
-    assert notice.report_run_id(
+    assert notice.find_report_run(
         api_for(runs, {5: [artifact(), artifact(f"test-report-commit-{SHA}")]}),
         SHA, 5, allow_own_report=True,
-    ) == "5"
-    assert notice.report_run_id(api_for(runs, {}), SHA, 5, allow_own_report=True) == ""
+    ) == ("5", "1")
+    assert notice.find_report_run(api_for(runs, {}), SHA, 5, allow_own_report=True) == ("", "")
 
 
 def test_verifies_source_workflow_and_its_original_successful_deploy_attempt():
@@ -130,6 +134,64 @@ def test_request_must_match_its_successful_test_deployment(tmp_path):
         notice.deployment_request(request, "12", "2", SHA)
 
 
+PAGES_URL = "https://example.github.io/repo/test-gate/reports/42/2/summary.html"
+
+
+def pages_response(sha=SHA, run_id="42", attempt="2", url=PAGES_URL):
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def geturl(self):
+            return url
+
+        def read(self, size):
+            return (
+                f'<meta name="report-commit" content="{sha}">'
+                f'<meta name="report-run-id" content="{run_id}">'
+                f'<meta name="report-run-attempt" content="{attempt}"></html>'
+            ).encode()[:size]
+
+    return Response()
+
+
+def test_waits_for_pages_to_publish_the_verified_summary(monkeypatch):
+    responses = iter([None, pages_response()])
+
+    def fetch(url, timeout):
+        assert url == PAGES_URL
+        response = next(responses)
+        if response is None:
+            raise HTTPError(url, 404, "Not yet published", None, None)
+        return response
+
+    monkeypatch.setattr(notice, "urlopen", fetch)
+    monkeypatch.setattr(notice.time, "sleep", lambda _delay: None)
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2") == PAGES_URL
+
+
+@pytest.mark.parametrize("invalid", [
+    {"sha": OTHER_SHA}, {"run_id": "41"}, {"attempt": "1"},
+    {"url": "https://example.github.io/repo/test-gate/summary.html"},
+])
+def test_rejects_a_pages_summary_from_another_report(monkeypatch, invalid):
+    monkeypatch.setattr(notice, "urlopen", lambda *args, **kwargs: pages_response(**invalid))
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2", wait=0) == ""
+
+
+def test_unavailable_pages_returns_no_url(monkeypatch):
+    def fetch(url, timeout):
+        raise TimeoutError()
+
+    monkeypatch.setattr(notice, "urlopen", fetch)
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2", wait=0) == ""
+
+
 def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path, monkeypatch):
     request = tmp_path / "request.json"
     context = {
@@ -147,6 +209,7 @@ def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("REPORT_RUN_ID", raising=False)
+    monkeypatch.delenv("REPORT_RUN_ATTEMPT", raising=False)
     sent = []
 
     def send(payload):
@@ -162,6 +225,11 @@ def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path
     assert sent == [{
         **context, "test_report_url": "https://github.com/example/repo/actions/runs/42",
     }]
+
+    monkeypatch.setenv("REPORT_RUN_ATTEMPT", "2")
+    monkeypatch.setattr(notice, "urlopen", lambda *args, **kwargs: pages_response())
+    assert notice.process("send", request) == 0
+    assert sent[-1] == {**context, "test_report_url": PAGES_URL}
 
 
 @pytest.mark.parametrize(("errcode", "expected"), [(0, 0), (45009, 1)])

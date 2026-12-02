@@ -697,77 +697,82 @@ SUMMARY_STYLE = (
     'th{background:#f0f3f6;text-align:left;padding:9px 12px;font-size:12px;color:#57606a}'
     'td{padding:10px 12px;border-top:1px solid #eaeef2}'
     '.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}'
-    '.ok{background:#e8f5ec;color:#146c2e}.bad{background:#fdeeee;color:#b3261e}'
-    '.warn{background:#fdf6e3;color:#8a6d00}'
+    '.table-wrap{overflow-x:auto}.success{background:#e8f5ec;color:#146c2e}.failure{background:#fdeeee;color:#b3261e}'
+    '.neutral{background:#fdf6e3;color:#8a6d00}'
 )
 
-
-def business_summary_page(html_text: str, *, run_label: str = "") -> str:
-    """只放四条流程与结论的摘要页：不含工单标题、接口路径和请求响应。
-
-    自带解析，不依赖其它摘要函数，避免跨分支依赖。
-    """
-    import html as _html
-    import re as _re
-
-    rows = []
-    for block in _re.findall(r'<details class="business-scenario"[\s\S]*?</summary>', html_text):
-        module = _re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
-        flow = _re.search(r"<strong>([\s\S]*?)</strong>", block)
-        status = _re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
-        coverage = _re.search(r'class="coverage">([\s\S]*?)</span>', block)
-        if not (module and flow and status):
-            continue
-        tone = status.group(1).strip()
-        rows.append(
-            f"<tr><td>{esc(_html.unescape(module.group(1)).strip())}</td>"
-            f"<td>{esc(_html.unescape(flow.group(1)).strip())}</td>"
-            f'<td><span class="badge {tone}">{esc(_html.unescape(status.group(2)).strip())}</span></td>'
-            f"<td>{esc(_html.unescape(coverage.group(1)).strip()) if coverage else '—'}</td></tr>"
-        )
-
-    verdicts = [row for row in rows]
-    overall = "未验证"
-    if rows:
-        overall = "部分验证"
-    return (
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-        f"<title>验收摘要</title><style>{SUMMARY_STYLE}</style></head><body><div class=\"wrap\">"
-        "<h1>自动化验收摘要</h1>"
-        f"<div class=\"sub\">{esc(run_label) or '本次运行'}</div>"
-        f"<p>总体结论：<b>{overall}</b>　覆盖 {len(rows)} 条业务主线</p>"
-        "<table><thead><tr><th>业务模块</th><th>功能流程</th><th>结果</th><th>覆盖级别</th></tr></thead>"
-        f"<tbody>{''.join(rows) or '<tr><td colspan=4>无数据</td></tr>'}</tbody></table>"
-        "<p style=\"color:#6e7781;font-size:12px;margin-top:16px\">"
-        "明细（接口、断言、请求响应）不下发到本页，见运行产物 test-report-business。</p>"
-        "</div></body></html>"
-    )
 
 _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summary>', re.I)
 
 
-def business_summary_markdown(html_text: str) -> str:
-    """Summarise the four business cards as markdown for the Actions run summary.
-
-    Parses the rendered cards instead of recomputing verdicts, so the summary can
-    never disagree with the HTML report.
-    """
-    rows = []
+def _summary_rows(html_text: str):
     for block in _SCENARIO_CARD.findall(html_text):
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
-        flow = re.search(r'<strong>([\s\S]*?)</strong>', block)
-        status = re.search(r'class="business-status [a-z]+">([\s\S]*?)</span>', block)
+        flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
+        status = re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
         coverage = re.search(r'class="coverage">([\s\S]*?)</span>', block)
         reason = re.search(r'卡点 · ([\s\S]*?)</span>', block)
-        if not (module and flow and status):
-            continue
-        rows.append((
-            html.unescape(module.group(1)).strip(),
-            html.unescape(flow.group(1)).strip(),
-            html.unescape(status.group(1)).strip(),
-            html.unescape(coverage.group(1)).strip() if coverage else '',
-            html.unescape(reason.group(1)).strip() if reason else '',
-        ))
+        if module and flow and status:
+            yield (
+                html.unescape(module.group(1)).strip(),
+                html.unescape(flow.group(1)).strip(),
+                html.unescape(status.group(2)).strip(),
+                status.group(1),
+                html.unescape(coverage.group(1)).strip() if coverage else '—',
+                html.unescape(reason.group(1)).strip() if reason else '',
+            )
+
+
+def business_summary_page(
+    html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
+    run_attempt: str = "", details_url: str = "", details_label: str = "",
+) -> str:
+    """Render business verdicts and their short explanations without case payloads."""
+    rows = list(_summary_rows(html_text))
+    counts = collections.Counter(row[2] for row in rows)
+    overall = "未验证"
+    if counts["受阻"]:
+        overall = "有流程受阻"
+    elif rows and counts["通过"] == len(rows):
+        overall = "全部通过"
+    elif rows and any(status not in {"未验证", "本次未运行"} for status in counts):
+        overall = "部分验证"
+    outcomes = " · ".join(f"{status} {count} 条" for status, count in counts.items())
+    table = ''.join(
+        f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
+        f'<td><span class="badge {tone}">{esc(status)}</span></td>'
+        f"<td>{esc(coverage)}</td><td>{esc(reason) or '—'}</td></tr>"
+        for module, flow, status, tone, coverage, reason in rows
+    )
+    metadata = ''.join(
+        f'<meta name="{key}" content="{esc(value)}">'
+        for key, value in (
+            ("report-commit", commit), ("report-run-id", run_id), ("report-run-attempt", run_attempt)
+        )
+        if value
+    )
+    details = (
+        f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
+        if details_url else ""
+    )
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'{metadata}<title>自动化验收摘要</title><style>{SUMMARY_STYLE}</style></head>'
+        '<body><main class="wrap"><h1>自动化验收摘要</h1>'
+        f'<div class="sub">{esc(run_label) or "本次运行"}</div>'
+        f'<p>总体结论 <strong>{overall}</strong></p>'
+        f'<p>{esc(outcomes) if outcomes else "无业务验收结果"}</p>'
+        '<div class="table-wrap"><table><thead><tr><th>业务模块</th><th>功能流程</th>'
+        '<th>结果</th><th>覆盖级别</th><th>卡点</th></tr></thead>'
+        f"<tbody>{table or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
+        f"{details}</main></body></html>"
+    )
+
+
+def business_summary_markdown(html_text: str) -> str:
+    """Summarise the same business verdicts for the Actions run summary."""
+    rows = list(_summary_rows(html_text))
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [
@@ -776,7 +781,7 @@ def business_summary_markdown(html_text: str) -> str:
         '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
     ]
-    for module, flow, status, coverage, reason in rows:
+    for module, flow, status, _, coverage, reason in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'

@@ -1,5 +1,6 @@
 """Defer a successful test deployment's notification until its report exists."""
 
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -82,7 +83,7 @@ def notification_already_sent(api, sha, source_run_id, attempt, current_run_id):
     return False
 
 
-def report_run_id(api, sha, current_run_id, *, allow_own_report=False, timeout=540, poll=15):
+def find_report_run(api, sha, current_run_id, *, allow_own_report=False, timeout=540, poll=15):
     """Return an exact-commit report, waiting for an older run if it is active."""
     deadline = time.monotonic() + timeout
     while True:
@@ -112,11 +113,39 @@ def report_run_id(api, sha, current_run_id, *, allow_own_report=False, timeout=5
             if "test-report-business" in available and (
                 not pinned_run or f"test-report-commit-{sha}" in available
             ):
-                return str(run_id)
+                return str(run_id), str(run['run_attempt'])
             active = active or (run_id != current_run_id and run["status"] != "completed")
         if not active or time.monotonic() >= deadline:
-            return ""
+            return "", ""
         time.sleep(min(poll, max(0, deadline - time.monotonic())))
+
+
+def leadership_report_url(repository, sha, report_id, attempt, *, wait=120, poll=6):
+    if not ID.fullmatch(attempt):
+        return ""
+    owner, repo = repository.split("/", 1)
+    url = f"https://{owner.lower()}.github.io/{repo}/test-gate/reports/{report_id}/{attempt}/summary.html"
+    markers = [
+        f'<meta name="{key}" content="{value}">'.encode()
+        for key, value in (
+            ("report-commit", sha), ("report-run-id", report_id), ("report-run-attempt", attempt)
+        )
+    ]
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            remaining = deadline - time.monotonic()
+            with urlopen(url, timeout=min(8, max(1, remaining))) as response:
+                if response.status == 200 and response.geturl() == url:
+                    page = response.read(128 * 1024)
+                    if b"</html>" in page and all(marker in page for marker in markers):
+                        return url
+        except (OSError, HTTPException):
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ""
+        time.sleep(min(poll, remaining))
 
 
 def output(name, value):
@@ -137,8 +166,11 @@ def process(command, path):
             output("already_notified", "true")
             print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
             return 0
-        report_id = report_run_id(github_api, sha, current_run, allow_own_report=current_attempt > 1)
+        report_id, report_attempt = find_report_run(
+            github_api, sha, current_run, allow_own_report=current_attempt > 1,
+        )
         output("run_id", report_id)
+        output("run_attempt", report_attempt)
         print(f"已找到提交 {sha} 的业务报告运行 {report_id}" if report_id else f"为提交 {sha} 补跑 Test Gate")
         return 0
 
@@ -150,9 +182,14 @@ def process(command, path):
     if current_attempt > 1 and notification_already_sent(github_api, sha, run_id, attempt, current_run):
         print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
         return 0
-    context["test_report_url"] = (
-        f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
-        f"/actions/runs/{report_id}"
+    repository = os.environ["GITHUB_REPOSITORY"]
+    summary = leadership_report_url(
+        repository, sha, report_id, os.environ.get("REPORT_RUN_ATTEMPT", ""),
+    )
+    if not summary:
+        print("同版本领导版摘要暂不可用，使用本次运行的 Actions 报告")
+    context["test_report_url"] = summary or (
+        f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{report_id}"
     )
     print(f"测试报告链接: {context['test_report_url']}")
     return main(context)
