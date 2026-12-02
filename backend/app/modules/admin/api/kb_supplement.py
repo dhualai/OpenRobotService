@@ -105,21 +105,26 @@ def _require_operator(user: Dict[str, Any]) -> Dict[str, Any]:
     return user
 
 
-async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
-                           user: Dict[str, Any]) -> Dict[str, Any]:
-    """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。
-
-    在途工单时以工单上的 assigned_to 为准——转派后知识点里的接单人快照可能还没刷新。
-    """
-    uid = _uid(user)
-    if _is_admin(user):
-        return user
+async def _live_assignee(db: AsyncSession, q: KbSupplementQuestion) -> str | None:
+    """当前处理人：有在途工单时以工单 assigned_to 为准——自动派单/转派后知识点里的快照可能没刷新。"""
     assignee = q.assignee_id
     if q.ticket_id:
         t = await db.get(Ticket, int(q.ticket_id))
         if t is not None and t.assigned_to:
             assignee = t.assigned_to
-    if assignee and uid == str(to_user_id(assignee) or assignee):
+    return assignee
+
+
+def _is_assignee(uid: str, assignee: str | None) -> bool:
+    return bool(assignee and uid == str(to_user_id(assignee) or assignee))
+
+
+async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
+                           user: Dict[str, Any]) -> Dict[str, Any]:
+    """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。"""
+    if _is_admin(user):
+        return user
+    if _is_assignee(_uid(user), await _live_assignee(db, q)):
         return user
     if not q.ticket_id:
         return _require_member(user)
@@ -273,16 +278,12 @@ async def question_detail(
         select(KbSupplementDraft).where(KbSupplementDraft.question_id == qid)
         .order_by(KbSupplementDraft.is_merged.desc(), KbSupplementDraft.updated_at.desc())
     )).scalars().all()
-    # 在途工单以工单当前处理人为准（转派后快照可能还没刷新）
-    live_assignee = q.assignee_id
-    if q.ticket_id:
-        t = await db.get(Ticket, int(q.ticket_id))
-        if t is not None and t.assigned_to:
-            live_assignee = t.assigned_to
+    # 在途工单以工单当前处理人为准（转派/自动派单后快照可能还没刷新）
+    live_assignee = await _live_assignee(db, q)
     me_uid = _uid(user)
     can_write = bool(
         _is_admin(user)
-        or (live_assignee and me_uid == str(to_user_id(live_assignee) or live_assignee))
+        or _is_assignee(me_uid, live_assignee)
         or (not q.ticket_id and _is_dept_member(user))
     )
     return {
@@ -722,7 +723,7 @@ async def return_supplement_ticket(
     if not q:
         raise HTTPException(404, "知识点不存在")
     uid = _uid(user)
-    if not (_is_admin(user) or (q.assignee_id and uid == str(q.assignee_id))):
+    if not (_is_admin(user) or _is_assignee(uid, await _live_assignee(db, q))):
         raise HTTPException(403, "仅该补充任务的接单人可退回")
     if q.status not in ("ticketed", "rejected"):
         raise HTTPException(400, "只有「待填写 / 已驳回」状态可以退回")
