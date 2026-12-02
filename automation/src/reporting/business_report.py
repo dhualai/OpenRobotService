@@ -18,8 +18,8 @@ import re
 
 if __package__:
     from .business_scenarios import (
-        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SERVICE_ACCOUNT_SCENARIOS,
-        SOURCE_LABELS, describe_actual,
+        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
+        SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from .report_data import (
         STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
@@ -27,8 +27,8 @@ if __package__:
     )
 else:
     from business_scenarios import (
-        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SERVICE_ACCOUNT_SCENARIOS,
-        SOURCE_LABELS, describe_actual,
+        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
+        SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from report_data import (
         STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
@@ -62,6 +62,22 @@ BUSINESS_MODULES = {
     'service-learning': '题目生成',
     'service-challenge': '高价值问题',
 }
+# 场景来源粗分类：Mock 车道与真实链路必须能一眼区分，
+# 否则「模拟接口通过」会和「真实链路通过」被读成同一件事。
+MOCK_SOURCE_KEYS = ('quality-api', 'quality-infra')
+SOURCE_KIND_LABELS = {'mock': 'Mock 验证', 'real': '真实链路'}
+
+
+def _source_kind(source_label):
+    """按来源中文标签归类为 mock / real。"""
+    return 'mock' if source_label in {SOURCE_LABELS[key] for key in MOCK_SOURCE_KEYS} else 'real'
+
+
+def _source_tag(source_label):
+    """来源徽标：Mock 验证 / 真实链路，title 上带细分来源。"""
+    kind = _source_kind(source_label)
+    return (f'<span class="src-tag {kind}" title="{esc(source_label)}">'
+            f'{SOURCE_KIND_LABELS[kind]}</span>')
 TICKET_API_EVIDENCE = (
     ('test_call_to_ticket_close.TestCallToTicketClose#test_call_qa_to_ticket_close',
      'quality-api', ('S03', 'S04', 'S05', 'S08', 'S09', 'S10', 'S11', 'S12',
@@ -554,13 +570,13 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
     cases = collections.defaultdict(list)
     for result in results:
         scenario_id = result_labels(result).get(SCENARIO_LABEL)
-        if scenario_id in SERVICE_ACCOUNT_SCENARIOS:
+        if scenario_id in SCENARIOS:
             cases[scenario_id].append(result)
 
     priority = {'failed': 0, 'broken': 1, 'passed': 2, 'skipped': 3, 'unknown': 4}
     ticket_api = _ticket_api_evidence(results)
     parts = ['<section class="business-list"><h3>业务场景一览</h3>']
-    for scenario_id, scenario in SERVICE_ACCOUNT_SCENARIOS.items():
+    for scenario_id, scenario in SCENARIOS.items():
         learner = learner_course if scenario_id == LEARNING_SCENARIO else None
         # A Mock run can collect a real-only case and skip it. Use the designated evidence source.
         candidates = [case for case in cases[scenario_id] if case['source'] == scenario.source]
@@ -616,8 +632,10 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if scenario.trigger:
             head_bits.append(f'场景入口：{esc(scenario.trigger)}')
         head_line = '<br>'.join(head_bits)
-        snapshot = (head_line + '<br>') if head_line else ''
-        snapshot += f'{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
+        snapshot = f'{_source_tag(scenario.source)} {esc(scenario.source)}'
+        if head_line:
+            snapshot += f'<br>{head_line}'
+        snapshot += f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
         parts.append(
             f'<details class="business-scenario" id="scenario-{scenario_id}">'
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
@@ -713,6 +731,11 @@ SUMMARY_STYLE = (
     '.step-role{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:9px;'
     'background:#eef1f4;color:#57606a;font-size:12px;font-weight:400;white-space:nowrap}'
     '.flow-note{color:#6e7781;font-size:12px}'
+    '.src-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:9px;font-size:11px;'
+    'font-weight:400;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}'
+    '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}'
+    '.src-tag.real{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}'
+    '.flow-source{margin-top:-4px}'
 )
 
 
@@ -817,7 +840,7 @@ def _collect_step_evidence(results):
         labels = result_labels(result)
         source = result["source"]
         scenario_id = labels.get(SCENARIO_LABEL)
-        scenario = SERVICE_ACCOUNT_SCENARIOS.get(scenario_id)
+        scenario = SCENARIOS.get(scenario_id)
         if scenario and source == scenario.source and result["status"] in {"passed", "failed", "broken"}:
             for step_id, evidence in _business_evidence(result, scenario_id).items():
                 outcome = evidence.get("outcome")
@@ -916,10 +939,18 @@ def _render_summary_flows(rows, results):
     scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
     flows = []
     for module, _, _, _, _, _, scenario_id in rows:
-        scenario = SERVICE_ACCOUNT_SCENARIOS.get(scenario_id)
+        scenario = SCENARIOS.get(scenario_id)
         trigger = ""
+        source_badge = ""
         if scenario:
-            scope = "测试站页面" if scenario_id == TICKET_SCENARIO else "后台规则"
+            kind = _source_kind(scenario.source)
+            if scenario_id == TICKET_SCENARIO:
+                scope = "测试站页面"
+            elif scenario_id in SERVICE_ACCOUNT_SCENARIOS:
+                scope = "后台规则"  # 既有措辞保持不变
+            else:
+                scope = "模拟接口" if kind == "mock" else "真实链路"
+            source_badge = _source_tag(scenario.source)
             steps = [
                 (
                     f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
@@ -937,6 +968,10 @@ def _render_summary_flows(rows, results):
             )
             if scenario.trigger:
                 trigger = f"<p>场景入口 · {esc(scenario.trigger)}</p>"
+            trigger += (
+                f'<p class="flow-source">来源 · {SOURCE_KIND_LABELS[kind]}'
+                f' · {esc(scenario.source)}</p>'
+            )
         elif scenario_id == _OVERDUE_FLOW_ID:
             steps = [
                 (
@@ -957,7 +992,8 @@ def _render_summary_flows(rows, results):
             for number, (step_html, expected, actual) in enumerate(steps, 1)
         )
         flows.append(
-            f'<details id="flow-{esc(scenario_id)}"><summary>{esc(module)}测试流程（{len(steps)} 步）</summary>'
+            f'<details id="flow-{esc(scenario_id)}"><summary>{esc(module)}测试流程（{len(steps)} 步）'
+            f'{source_badge}</summary>'
             f'{trigger}<div class="table-wrap"><table><thead>'
             '<tr><th>步骤</th><th>预期结果</th><th>本次结果</th></tr></thead>'
             f"<tbody>{body}</tbody></table></div></details>"
@@ -1138,6 +1174,10 @@ def main(argv=None):
          'font-size:12.5px;color:#8b2222;border-radius:4px;white-space:pre-wrap;word-break:break-word}',
          '.coverage{font-size:11px;color:#57606a;border:1px solid #d1d9e0;border-radius:10px;'
          'padding:1px 7px;white-space:nowrap}',
+         '.src-tag{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;'
+         'line-height:17px;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}',
+         '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}',
+         '.src-tag.real{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}',
          '.meta{font-size:11.5px;color:#8b949e;margin-top:8px}',
          '.note{background:#fff;border-left:3px solid #d0a215;padding:11px 15px;font-size:12.5px;'
          'color:#5c4a12;border-radius:4px;margin-top:18px}',

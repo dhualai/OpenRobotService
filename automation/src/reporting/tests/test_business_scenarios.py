@@ -333,7 +333,7 @@ def test_business_overview_lists_service_account_flows_and_preserves_source_grou
     standalone_report.main(["--results", str(tmp_path), "--out", str(standalone)])
     html = business.read_text(encoding="utf-8")
     overview = html.split("业务场景一览", 1)[1].split("</section>", 1)[0]
-    assert overview.count('class="business-scenario"') == 4
+    assert overview.count('class="business-scenario"') == len(SCENARIOS)
     titles = (
         "提单 → 派单 → 处理 → 关闭",
         "知识沉淀 → 内容审核 → 财务审核 → 奖励",
@@ -350,7 +350,11 @@ def test_business_overview_lists_service_account_flows_and_preserves_source_grou
     )
     assert 'id="scenario-service-learning-progress"' not in html
     for scenario_id in ("incident-create", "work-order-pause", "admin-permissions"):
-        assert f'id="scenario-{scenario_id}"' not in html
+        assert f'id="scenario-{scenario_id}"' in html
+    assert '<span class="src-tag mock"' in _scenario_html(html, "incident-create")
+    assert 'Mock 验证' in _scenario_html(html, "admin-permissions")
+    assert '<span class="src-tag real"' in _scenario_html(html, "work-order-pause")
+    assert '真实链路' in _scenario_html(html, "work-order-pause")
     assert 'id="case-a0"' in html and 'id="case-a1"' in html
     assert "后台权限检查" in html
 
