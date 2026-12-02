@@ -75,6 +75,8 @@ SCENARIOS = {
                 field="status", expected_value="in_progress",
             ),
         },
+        flow_title="提单 → 接单",
+        trigger="提单人在「我要摇人」提交 USP 使用问题",
     ),
     "work-order-pause": BusinessScenario(
         "工单处理", "处理人请求暂停，提单人确认", SOURCE_LABELS["scenarios"],
@@ -92,6 +94,8 @@ SCENARIOS = {
                 field="status", expected_value="pending",
             ),
         },
+        flow_title="接单 → 申请暂停 → 确认暂停",
+        trigger="处理人在待办里打开工单，点「请求暂停」",
     ),
     "admin-permissions": BusinessScenario(
         "后台权限", "普通工程师访问后台用户管理时被拒绝", SOURCE_LABELS["quality-api"],
@@ -100,6 +104,8 @@ SCENARIOS = {
                 "已登录工程师", "打开后台用户列表", "系统拒绝访问", http_status=403,
             ),
         },
+        flow_title="工程师访问后台用户管理",
+        trigger="普通工程师登录后，直接打开后台用户列表",
     ),
 }
 
