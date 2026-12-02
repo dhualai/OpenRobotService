@@ -221,6 +221,9 @@ async def kb_ingest_file(req: KBIngestFileReq):
 
     wanted = rel[len("team/"):]  # payload.source_file 是相对 kb/team 的路径
     ing = KBDomainIngester("team", kb_root=kb_dir)
+    # 按篇增量：KBDomainIngester 默认 rebuild=True，embed_and_upsert 会先删掉整个集合再写，
+    # 只入库一篇却清空全库（曾把生产 team 集合清成 0 点）。这里必须关掉。
+    ing.rebuild = False
     entries = [e for e in ing.parse() if str(e.source_file) == wanted]
     chunks = [ing.to_chunk(e) for e in entries]
 
