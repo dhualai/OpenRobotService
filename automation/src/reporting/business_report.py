@@ -610,14 +610,21 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             observations.extend(
                 ('', step, f'未验证（{source}）', None) for step, source in scenario.planned_steps
             )
+        head_bits = []
+        if len(scenario.steps) <= 2 and scenario.title:
+            head_bits.append(f'说明：{esc(scenario.title)}')
+        if scenario.trigger:
+            head_bits.append(f'场景入口：{esc(scenario.trigger)}')
+        head_line = '<br>'.join(head_bits)
+        snapshot = (head_line + '<br>') if head_line else ''
+        snapshot += f'{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
         parts.append(
             f'<details class="business-scenario" id="scenario-{scenario_id}">'
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
             f'<strong>{esc(scenario.flow_title or scenario.title)}</strong>'
             f'<span class="business-status {colour}">{verdict}</span>'
             f'<span class="coverage">{esc("未验证" if verdict == "本次未运行" else scenario.coverage)}</span>'
-            f'<span class="business-snapshot">触发 · {esc(scenario.trigger)}'
-            f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
+            f'<span class="business-snapshot">{snapshot}'
             f'{f"<br>卡点 · {esc(reason)}" if reason else ""}</span>'
             '</summary><div class="business-body">'
         )
@@ -641,7 +648,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if history:
             observation_heading = '测试站实际' if history['fresh'] else '历史实际'
         parts.append(
-            '<table><thead><tr><th>角色</th><th>动作</th><th>预期结果</th>'
+            '<table><thead><tr><th>步骤</th><th>预期结果</th>'
             f'<th>{observation_heading}</th><th>相关测试</th></tr></thead><tbody>'
         )
         for key, step, actual, match in observations:
@@ -653,7 +660,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             else:
                 related = [case] if case and key else []
             parts.append(
-                f'<tr><td>{esc(step.role)}</td><td>{esc(step.action)}</td>'
+                f'<tr><td><span class="step-role">{esc(step.role)}</span>{esc(step.action)}</td>'
                 f'<td>{esc(step.expected)}</td><td class="{step_color}">{esc(actual)}</td>'
                 f'<td>{_evidence_links(related)}</td></tr>'
             )
@@ -1072,6 +1079,7 @@ def main(argv=None):
          '.business-scenario[open]>summary .module-name::before{content:"▾"}',
          '.business-scenario>summary .source{font-size:12px}',
          '.business-body{padding:0 12px 10px}.module-name,.neutral{color:#57606a}',
+          '.step-role{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:9px;background:#f0f3f6;color:#57606a;font-size:12px;font-weight:400;white-space:nowrap}',
          '.business-status{font-weight:600}.success{color:#146c2e}.failure{color:#b3261e}',
          '@media(max-width:700px){.business-scenario>summary{grid-template-columns:5em minmax(0,1fr)}',
          '.business-snapshot{grid-column:1/-1}',
