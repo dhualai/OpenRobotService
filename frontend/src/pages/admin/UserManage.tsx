@@ -775,7 +775,7 @@ export default function UserManage() {
                   {user.responsibility_modules && Object.keys(user.responsibility_modules).length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
                       {Object.entries(normalizeRm(user.responsibility_modules)).map(([product, byIface]) => (
-                        <span key={product} className="mac-chip mac-chip--outline">
+                        <span key={product} className="mac-chip mac-chip--outline mac-user-card__module">
                           {product}
                           {Object.entries(byIface).map(([iface, funcs]) =>
                             (Array.isArray(funcs) ? funcs : []).map((fn) => (
