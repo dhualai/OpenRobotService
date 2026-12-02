@@ -7,6 +7,7 @@
 #   - ui-smoke 不并入（环境重、失败隔离价值高），仍由 ui-smoke.yml 按前端路径独立触发
 #   - 所有凭据用 secrets/vars 回落，不新增明文
 name: Test Gate (push test)
+run-name: ${{ inputs.deployment_sha && format('Test Gate for deployment {0} ({1}/{2})', inputs.deployment_sha, inputs.deployment_run_id, inputs.deployment_run_attempt) || github.event.head_commit.message || 'Test Gate' }}
 
 on:
   push:
@@ -27,25 +28,89 @@ on:
         description: "学员答题实跑的 UI Regression 运行编号"
         type: string
         required: false
+      deployment_run_id:
+        description: "部署工作流交接使用的原部署运行号"
+        type: string
+        required: false
+      deployment_run_attempt:
+        description: "部署工作流交接使用的原部署尝试次数"
+        type: string
+        required: false
+      deployment_sha:
+        description: "部署工作流交接使用的完整部署提交"
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: test-gate-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ inputs.deployment_run_id && format('test-gate-notify-{0}-{1}', inputs.deployment_run_id, inputs.deployment_run_attempt) || format('test-gate-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.deployment_run_id }}
 
 env:
   PYTHON_VERSION: "3.11"
+  TEST_GATE_SHA: ${{ inputs.deployment_sha || github.sha }}
 
 jobs:
+  prepare-deployment-report:
+    name: Find the deployed commit's report
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.deployment_run_id != '' || inputs.deployment_run_attempt != '' || inputs.deployment_sha != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      report_run_id: ${{ steps.find.outputs.run_id }}
+      already_notified: ${{ steps.find.outputs.already_notified }}
+    steps:
+      - name: Validate deployment report inputs
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/test || ! "$DEPLOYMENT_RUN_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$DEPLOYMENT_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ || ! "$DEPLOYMENT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::测试部署通知要求 test 分支、完整部署提交和原部署运行编号"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download original deployment context
+        uses: actions/download-artifact@v4
+        with:
+          name: test-deploy-notification-${{ inputs.deployment_run_attempt }}
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/test-deploy-notice
+
+      - name: Find or wait for an exact-commit business report
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+        run: python3 deploy/test_report_notice.py prepare "$RUNNER_TEMP/test-deploy-notice/test-deploy-notification.json"
+
   # ---------------- 1. workflow 结构自检 ----------------
   structure-guard:
     name: Workflow structure guard
+    needs: prepare-deployment-report
+    if: ${{ !cancelled() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.report_run_id == '' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - name: Validate workflow steps structure
         run: |
@@ -69,9 +134,11 @@ jobs:
           PY
 
   # ---------------- 2. 框架库 + API mock ----------------
+  # 普通运行会跳过交接任务。各套件显式以结构检查结果为准，避免跳过状态沿依赖链传播。
   quality-gate:
     name: Automation quality gate
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -103,6 +170,9 @@ jobs:
           - "6334:6334"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -174,6 +244,7 @@ jobs:
   db-integration:
     name: DB integration (knowledge)
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -192,6 +263,9 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -231,6 +305,7 @@ jobs:
   real-smoke:
     name: Real backend smoke + contract
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -263,6 +338,9 @@ jobs:
           - "6333:6333"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -347,6 +425,7 @@ jobs:
   scenarios:
     name: Ticket functional cases
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     continue-on-error: true
@@ -384,6 +463,9 @@ jobs:
           - "6333:6333"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -478,8 +560,10 @@ jobs:
   # ---------------- 6. Allure 汇总 ----------------
   allure-report:
     name: Allure report
-    needs: [structure-guard, quality-gate, db-integration, real-smoke, scenarios]
-    if: always()
+    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios]
+    if: ${{ always() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.report_run_id == '' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
+    outputs:
+      business_artifact_id: ${{ steps.report-commit-upload.outputs.artifact-id && steps.business-upload.outputs.artifact-id }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -488,6 +572,9 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - name: Download Allure artifacts by job
         uses: actions/download-artifact@v4
@@ -535,7 +622,7 @@ jobs:
           QUALITY_JOB_RESULT: ${{ needs.quality-gate.result }}
           REAL_JOB_RESULT: ${{ needs.real-smoke.result }}
         run: |
-          python3 automation/src/reporting/gate_verdict.py \
+          GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/gate_verdict.py \
             --junit-dir automation/output/gate-junit \
             --allure-artifacts-dir automation/output/allure-artifacts \
             --quality-job "$QUALITY_JOB_RESULT" \
@@ -582,7 +669,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          python3 -m automation.src.reporting.standalone_report \
+          GITHUB_SHA="$TEST_GATE_SHA" python3 -m automation.src.reporting.standalone_report \
             --results automation/output/allure-results --summary | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build standalone HTML report
@@ -590,7 +677,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          python3 -m automation.src.reporting.standalone_report \
+          GITHUB_SHA="$TEST_GATE_SHA" python3 -m automation.src.reporting.standalone_report \
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report.html
@@ -622,7 +709,7 @@ jobs:
           else
             ui_args+=(--service-account-learner-results automation/references/acceptance-evidence)
           fi
-          python3 automation/src/reporting/business_report.py \
+          GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/business_report.py \
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
@@ -650,9 +737,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Record the deployed commit in the report
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        run: |
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$TEST_GATE_SHA"
+          printf '%s\n' "$actual_sha" > automation/output/test-report-commit.txt
+
+      - name: Upload report commit marker
+        id: report-commit-upload
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-commit-${{ env.TEST_GATE_SHA }}
+          path: automation/output/test-report-commit.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Stage report for Pages
         id: stage-pages
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/test' || (steps.allure-html.outcome == 'success' && steps.business-html.outcome == 'success')) }}
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' && (github.ref == 'refs/heads/test' || (steps.allure-html.outcome == 'success' && steps.business-html.outcome == 'success')) }}
         run: |
           set -euo pipefail
           summary=automation/output/report-summary.html
@@ -673,7 +777,7 @@ jobs:
         # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
         # 不覆盖团队正在看的 gh-pages/test-gate 报告。
         id: publish-pages
-        if: ${{ !cancelled() && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
         continue-on-error: true
         uses: peaceiris/actions-gh-pages@v3
         with:
@@ -728,3 +832,59 @@ jobs:
           esac
           echo "::error::Test Gate 未通过，请查看必跑套件判定"
           exit 1
+
+  notify-test-deployment:
+    name: Notify test deployment with its report
+    needs: [prepare-deployment-report, allure-report]
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: test
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Confirm business report availability
+        env:
+          REPORT_RUN: ${{ needs.prepare-deployment-report.outputs.report_run_id }}
+          BUSINESS_ARTIFACT: ${{ needs.allure-report.outputs.business_artifact_id }}
+        run: |
+          if [ -z "$REPORT_RUN" ] && [ -z "$BUSINESS_ARTIFACT" ]; then
+            echo "::error::同提交的业务报告未生成，部署通知未发送"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download original deployment context
+        uses: actions/download-artifact@v4
+        with:
+          name: test-deploy-notification-${{ inputs.deployment_run_attempt }}
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/test-deploy-notice
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install notification image dependency
+        continue-on-error: true
+        run: python3 -m pip install --disable-pip-version-check Pillow
+
+      - name: Send test deployment notification
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+          REPORT_RUN_ID: ${{ needs.prepare-deployment-report.outputs.report_run_id || github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
+          NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
+          NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
+        run: python3 deploy/test_report_notice.py send "$RUNNER_TEMP/test-deploy-notice/test-deploy-notification.json"
