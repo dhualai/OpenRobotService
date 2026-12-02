@@ -629,10 +629,6 @@ jobs:
             --summary-out automation/output/business-summary.md \
             --summary-html-out automation/output/report-summary.html \
             "${ui_args[@]}"
-          # 直接落到发布目录：跨步骤 cp 曾静默失败导致 Pages 上没有摘要页。
-          mkdir -p allure-history
-          cp automation/output/report-summary.html allure-history/summary.html
-          ls -l allure-history/summary.html
 
       - name: Append business summary to the run page
         if: always()
@@ -642,6 +638,49 @@ jobs:
           else
             echo 'business summary not generated' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload business report
+        id: business-upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-business
+          path: automation/output/test-report-business.html
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stage report for Pages
+        id: stage-pages
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/test' || (steps.allure-html.outcome == 'success' && steps.business-html.outcome == 'success')) }}
+        run: |
+          set -euo pipefail
+          summary=automation/output/report-summary.html
+          if ! test -s "$summary" || ! test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
+            echo '::error::缺少摘要页或本次 Allure 报告，已停止准备 Pages 发布'
+            exit 1
+          fi
+          # Allure 的容器可能以 root 写文件；复制到当前 runner 拥有的发布目录。
+          stage_dir=$(mktemp -d "$RUNNER_TEMP/test-gate-pages.XXXXXX")
+          cp -R -- allure-history/. "$stage_dir/"
+          install -m 644 -- "$summary" "$stage_dir/summary.html"
+          cmp -s -- "$summary" "$stage_dir/summary.html"
+          printf 'publish_dir=%s\n' "$stage_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Publish report to gh-pages
+        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
+        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
+        # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
+        # 不覆盖团队正在看的 gh-pages/test-gate 报告。
+        id: publish-pages
+        if: ${{ !cancelled() && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ${{ steps.stage-pages.outputs.publish_dir }}
+          destination_dir: test-gate
+          keep_files: true
 
       - name: Job summary
         if: always()
@@ -673,43 +712,6 @@ jobs:
             printf '| Pages 发布 | %s | — |\n' "${PAGES_PUBLISH:-skipped}"
             printf '\n已上传的报告可在本次运行的 Artifacts 下载。\n'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload business report
-        id: business-upload
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report-business
-          path: automation/output/test-report-business.html
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Verify summary page before publishing
-        if: ${{ always() && github.ref == 'refs/heads/test' }}
-        run: |
-          # 发布前断言：摘要页必须存在且非空，否则直接失败，不发布坏链接。
-          test -s allure-history/summary.html || {
-            echo '::error::摘要页 summary.html 未生成，发布已中止'
-            ls -l allure-history | head -20
-            exit 1
-          }
-          ls -l allure-history/summary.html
-
-      - name: Publish report to gh-pages
-        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
-        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
-        # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
-        # 不覆盖团队正在看的 gh-pages/test-gate 报告。
-        id: publish-pages
-        if: ${{ always() && github.ref == 'refs/heads/test' && steps.allure-html.outcome == 'success' }}
-        continue-on-error: true
-        uses: peaceiris/actions-gh-pages@v3
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: allure-history
-          destination_dir: test-gate
-          keep_files: true
 
       - name: Enforce Test Gate verdict
         if: always()
