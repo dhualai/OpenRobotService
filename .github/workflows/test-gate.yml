@@ -714,7 +714,8 @@ jobs:
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
             --summary-out automation/output/business-summary.md \
-            --summary-html-out automation/output/report-summary.html "${ui_args[@]}"
+            --summary-html-out automation/output/report-summary.html \
+            "${ui_args[@]}"
 
       - name: Append business summary to the run page
         if: always()
@@ -724,6 +725,66 @@ jobs:
           else
             echo 'business summary not generated' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload business report
+        id: business-upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-business
+          path: automation/output/test-report-business.html
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Record the deployed commit in the report
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        run: |
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$TEST_GATE_SHA"
+          printf '%s\n' "$actual_sha" > automation/output/test-report-commit.txt
+
+      - name: Upload report commit marker
+        id: report-commit-upload
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-commit-${{ env.TEST_GATE_SHA }}
+          path: automation/output/test-report-commit.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stage report for Pages
+        id: stage-pages
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' && (github.ref == 'refs/heads/test' || (steps.allure-html.outcome == 'success' && steps.business-html.outcome == 'success')) }}
+        run: |
+          set -euo pipefail
+          summary=automation/output/report-summary.html
+          if ! test -s "$summary" || ! test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
+            echo '::error::缺少摘要页或本次 Allure 报告，已停止准备 Pages 发布'
+            exit 1
+          fi
+          # Allure 的容器可能以 root 写文件；复制到当前 runner 拥有的发布目录。
+          stage_dir=$(mktemp -d "$RUNNER_TEMP/test-gate-pages.XXXXXX")
+          cp -R -- allure-history/. "$stage_dir/"
+          install -m 644 -- "$summary" "$stage_dir/summary.html"
+          cmp -s -- "$summary" "$stage_dir/summary.html"
+          printf 'publish_dir=%s\n' "$stage_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Publish report to gh-pages
+        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
+        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
+        # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
+        # 不覆盖团队正在看的 gh-pages/test-gate 报告。
+        id: publish-pages
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ${{ steps.stage-pages.outputs.publish_dir }}
+          destination_dir: test-gate
+          keep_files: true
 
       - name: Job summary
         if: always()
@@ -755,58 +816,6 @@ jobs:
             printf '| Pages 发布 | %s | — |\n' "${PAGES_PUBLISH:-skipped}"
             printf '\n已上传的报告可在本次运行的 Artifacts 下载。\n'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload business report
-        id: business-upload
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report-business
-          path: automation/output/test-report-business.html
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Record the deployed commit in the report
-        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
-        run: |
-          actual_sha=$(git rev-parse HEAD)
-          test "$actual_sha" = "$TEST_GATE_SHA"
-          printf '%s\n' "$actual_sha" > automation/output/test-report-commit.txt
-
-      - name: Upload report commit marker
-        id: report-commit-upload
-        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report-commit-${{ env.TEST_GATE_SHA }}
-          path: automation/output/test-report-commit.txt
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Stage business report for Pages
-        if: ${{ always() && inputs.deployment_run_id == '' && github.ref == 'refs/heads/test' }}
-        continue-on-error: true
-        run: |
-          # 领导直接点开的业务报告；和技术报告一起发布到 gh-pages/test-gate/。
-          # 只发布摘要页：不含工单标题、接口路径与请求响应。
-          cp automation/output/report-summary.html allure-history/summary.html 2>/dev/null || true
-          ls -1 allure-history | head -20
-
-      - name: Publish report to gh-pages
-        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
-        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
-        # 只在 test 分支发布：手动在功能分支触发本工作流时只产出 Artifacts，
-        # 不覆盖团队正在看的 gh-pages/test-gate 报告。
-        id: publish-pages
-        if: ${{ always() && inputs.deployment_run_id == '' && github.ref == 'refs/heads/test' && steps.allure-html.outcome == 'success' }}
-        continue-on-error: true
-        uses: peaceiris/actions-gh-pages@v3
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: allure-history
-          destination_dir: test-gate
-          keep_files: true
 
       - name: Enforce Test Gate verdict
         if: always()

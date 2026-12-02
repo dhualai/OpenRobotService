@@ -139,6 +139,8 @@ def _q_out(q: KbSupplementQuestion) -> Dict[str, Any]:
         "assignee_id": q.assignee_id or "", "assignee_name": q.assignee_name or "",
         # 最近一次审核意见（驳回原因）——接单人在补充工单里看
         "review_comment": q.review_comment or "",
+        # 奖励（分）：提单时选定，审核通过后发给接单人
+        "reward_cents": int(q.reward_cents or 0),
         "pushed_at": q.pushed_at.isoformat() if q.pushed_at else None,
         "updated_at": q.updated_at.isoformat() if q.updated_at else None,
     }
@@ -502,6 +504,25 @@ async def approve_question(
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
     q.status = "approved"
     q.review_comment = None
+    # 奖励：审核通过后发放给接单人（记账；幂等靠 source_type+source_id 查重）。
+    # 发放失败只记日志，不影响入库（奖励可人工补发）。
+    if q.reward_cents and q.assignee_id:
+        try:
+            from app.modules.wxpay.schemas import GrantRewardIn
+            from app.modules.wxpay.service import RewardService
+
+            await RewardService.grant(db, GrantRewardIn(
+                user_id=str(q.assignee_id),
+                amount=int(q.reward_cents),
+                scene_name="知识补充",
+                reward_desc=f"补充知识点「{(q.title or '')[:20]}」",
+                source_type="kb_supplement",
+                source_id=qid,
+                remark="知识补充奖励",
+            ))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-supplement] 发放奖励失败 qid={qid} "
+                           f"assignee={q.assignee_id} amount={q.reward_cents}: {e}")
     # 提单制：通过即自动关单（这类单没有提单人，不需要人工确认）
     await _close_supplement_ticket(q.ticket_id)
     await db.commit()
@@ -555,6 +576,8 @@ async def _close_supplement_ticket(ticket_id) -> None:
 
 class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
+    # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
+    reward_cents: int = 0
 
 
 @kb_supplement_router.post("/{qid}/ticket")
@@ -587,12 +610,17 @@ async def create_supplement_ticket(
     assignee = (req.assignee or "").strip()
     auto_dispatch = not assignee
 
+    reward = int(req.reward_cents or 0)
+    if reward < 0 or reward > 50000:
+        raise HTTPException(400, "奖励金额不合法（0~500 元）")
+
     # 幂等：在途单没结束就直接返回原单
     if q.ticket_id:
         t = await db.get(Ticket, int(q.ticket_id))
         if t is not None and t.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
             return {"code": 0, "created": False, "ticket_id": t.id,
-                    "ticket_no": q.ticket_no, "assignee_name": q.assignee_name or ""}
+                    "ticket_no": q.ticket_no, "assignee_name": q.assignee_name or "",
+                    "reward_cents": int(q.reward_cents or 0)}
 
     # 专属号：现有补充单最大号 + 1
     kb_no = int((await db.execute(text(
@@ -611,9 +639,11 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
+    reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
+                   if reward > 0 else "")
     desc = (f"【知识补充】{q.title}\n\n"
             f"要补充什么：\n{(q.description or '（暂无描述，按标题补充通用答案）').strip()}\n\n"
-            f"累计出现 {q.hit_count} 次 · 类型：{q.qtype}")
+            f"累计出现 {q.hit_count} 次 · 类型：{q.qtype}\n{reward_line}").strip()
     payload = TicketCreate(
         title=f"补充知识：{q.title}"[:200],
         description=desc[:2000],
@@ -624,6 +654,7 @@ async def create_supplement_ticket(
         deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
         metadata_info={"ticket_kind": "kb_supplement",
                        "supplement_question_id": qid, "kb_no": kb_no,
+                       "reward_cents": reward,
                        "assign_mode": "auto" if auto_dispatch else "manual"},
     )
     # create_ticket 内部 db.begin()：用独立会话，避免和请求会话的事务冲突
@@ -631,7 +662,11 @@ async def create_supplement_ticket(
         ticket = await TicketService.create_ticket(
             task_db, payload,
             created_by=to_user_id(_uid(user)) or _uid(user),
-            comment_attachment_map={}, token=user.get("token"))
+            comment_attachment_map={}, token=user.get("token"),
+            # 新建工单提醒：编号位显示专属号 kb-n（字符型字段只能字母数字符号），
+            # 所属项目位标「知识补充」，与常规工单区分；链接仍用真实 task id
+            notify_project_label="知识补充",
+            notify_number_label=f"kb-{kb_no}")
         # 补充单不参与「阶段性处理 / 协商节点」：建单时服务按 ticket_type 自动挂了模板第一个节点，
         # 不清掉的话系统任务卡片会显示「时间节点 · 待确认」这类协商角标。
         ticket.curr_step_id = None
@@ -648,11 +683,12 @@ async def create_supplement_ticket(
     q.status = "ticketed"
     q.assignee_id = assignee_id or None
     q.assignee_name = assignee_name or None
+    q.reward_cents = reward
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 提补充工单 #{kb_no} (task={ticket.id}) → "
-                f"{assignee_name or '自动派单'}")
+                f"{assignee_name or '自动派单'}，奖励 {reward} 分")
     return {"code": 0, "created": True, "ticket_id": ticket.id, "ticket_no": kb_no,
-            "assignee_name": assignee_name,
+            "assignee_name": assignee_name, "reward_cents": reward,
             "assign_mode": "auto" if auto_dispatch else "manual"}
 
 
@@ -687,6 +723,7 @@ async def return_supplement_ticket(
     q.assignee_id = None
     q.assignee_name = None
     q.review_comment = None   # 退回即作废上一轮审核意见
+    q.reward_cents = 0        # 奖励随单作废，重新提时再选
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
     return {"code": 0, "reason": reason}
