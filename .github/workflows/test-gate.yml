@@ -17,6 +17,7 @@ on:
       - "backend/**"
       - "frontend/**"
       - "ai/**"
+      - "dags/notification_dag.py"
       - ".github/workflows/test-gate.yml"
   workflow_dispatch:
     inputs:
