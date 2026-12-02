@@ -699,6 +699,10 @@ SUMMARY_STYLE = (
     '.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}'
     '.table-wrap{overflow-x:auto}.success{background:#e8f5ec;color:#146c2e}.failure{background:#fdeeee;color:#b3261e}'
     '.neutral{background:#fdf6e3;color:#8a6d00}'
+    '.flow-steps{margin-top:24px}.flow-steps h2{font-size:18px}'
+    '.flow-steps details{background:#fff;border:1px solid #d8dee4;border-radius:8px;margin:8px 0}'
+    '.flow-steps summary{padding:12px;cursor:pointer;font-weight:600}'
+    '.flow-steps details p{padding:0 12px;color:#57606a;font-size:13px}'
 )
 
 
@@ -706,6 +710,7 @@ _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summar
 
 
 _OVERDUE_TEST_MODULES = {"test_ticket_deadline_notification", "test_ticket_overdue_outbox"}
+_OVERDUE_FLOW_ID = "overdue-notifications"
 _OVERDUE_FLOW_NAME = "超时工单每日通知"
 _OVERDUE_FLOW_STEPS = (
     (
@@ -761,11 +766,12 @@ def _overdue_notification_row(results):
         reason += "排程失败时，调度可能误记为成功。"
     if counts["failed"] or counts["broken"]:
         reason = "有专项用例失败或中断。" + reason
-    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason
+    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason, _OVERDUE_FLOW_ID
 
 
 def _summary_rows(html_text: str, results=None):
     for block in _SCENARIO_CARD.findall(html_text):
+        scenario_id = re.match(r'<details\b[^>]*\bid="scenario-([a-z0-9-]+)"', block)
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
         flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
         status = re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
@@ -779,9 +785,42 @@ def _summary_rows(html_text: str, results=None):
                 status.group(1),
                 html.unescape(coverage.group(1)).strip() if coverage else '—',
                 html.unescape(reason.group(1)).strip() if reason else '',
+                scenario_id.group(1) if scenario_id else '',
             )
     if results is not None:
         yield _overdue_notification_row(results)
+
+
+def _render_summary_flows(rows):
+    """Expose only the static steps, keeping evidence and per-step actuals private."""
+    flows = []
+    for module, _, _, _, _, _, scenario_id in rows:
+        scenario = SERVICE_ACCOUNT_SCENARIOS.get(scenario_id)
+        trigger = ""
+        if scenario:
+            definitions = [*scenario.steps.values(), *(step for step, _ in scenario.planned_steps)]
+            steps = [(step.role, step.action, step.expected) for step in definitions]
+            if scenario.trigger:
+                trigger = f"<p>触发条件 · {esc(scenario.trigger)}</p>"
+        elif scenario_id == _OVERDUE_FLOW_ID:
+            steps = _OVERDUE_FLOW_STEPS
+            module = _OVERDUE_FLOW_NAME
+        else:
+            continue
+
+        body = "".join(
+            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
+            f"<td>{esc(expected)}</td></tr>"
+            for number, (step, action, expected) in enumerate(steps, 1)
+        )
+        flows.append(
+            f'<details id="flow-{esc(scenario_id)}"><summary>{esc(module)}测试流程（{len(steps)} 步）</summary>'
+            f'{trigger}<div class="table-wrap"><table><thead>'
+            '<tr><th>步骤</th><th>操作</th><th>预期结果</th></tr></thead>'
+            f"<tbody>{body}</tbody></table></div></details>"
+        )
+
+    return flows
 
 
 def business_summary_page(
@@ -803,7 +842,7 @@ def business_summary_page(
         f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
         f'<td><span class="badge {tone}">{esc(status)}</span></td>'
         f"<td>{esc(coverage)}</td><td>{esc(reason) or '—'}</td></tr>"
-        for module, flow, status, tone, coverage, reason in rows
+        for module, flow, status, tone, coverage, reason, _ in rows
     )
     metadata = ''.join(
         f'<meta name="{key}" content="{esc(value)}">'
@@ -816,18 +855,10 @@ def business_summary_page(
         f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
         if details_url else ""
     )
-    test_flow = ""
-    if results is not None:
-        steps = "".join(
-            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
-            f"<td>{esc(expected)}</td></tr>"
-            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
-        )
-        test_flow = (
-            f'<section><h2>{_OVERDUE_FLOW_NAME}测试流程</h2><div class="table-wrap">'
-            '<table><thead><tr><th>步骤</th><th>操作</th><th>预期结果</th></tr></thead>'
-            f"<tbody>{steps}</tbody></table></div></section>"
-        )
+    flows = _render_summary_flows(rows)
+    test_flow = (
+        f'<section class="flow-steps"><h2>测试流程</h2>{"".join(flows)}</section>' if flows else ""
+    )
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -854,18 +885,10 @@ def business_summary_markdown(html_text: str, *, results=None) -> str:
         '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
     ]
-    for module, flow, status, _, coverage, reason in rows:
+    for module, flow, status, _, coverage, reason, _ in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
-    if results is not None:
-        lines += [
-            "", f"#### {_OVERDUE_FLOW_NAME}测试流程", "",
-            "| 步骤 | 操作 | 预期结果 |",
-            "| --- | --- | --- |",
-        ]
-        lines.extend(
-            f"| {number}. {step} | {action} | {expected} |"
-            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
-        )
+    for flow in _render_summary_flows(rows):
+        lines.extend(["", flow])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 

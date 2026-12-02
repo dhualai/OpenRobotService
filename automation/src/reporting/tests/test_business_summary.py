@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from automation.src.reporting.business_report import business_summary_markdown, business_summary_page
@@ -91,3 +93,42 @@ def test_overdue_summary_does_not_promote_missing_or_failed_results(statuses, ve
     markdown = business_summary_markdown(CARD, results=results)
     assert f"超时工单每日通知 | {verdict} |" in markdown
     assert coverage in markdown
+
+
+def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence():
+    inputs = (
+        ("service-ticket-lifecycle", "我要摇人", 17, "关闭并重新打开工单"),
+        ("service-knowledge-finance", "知识库", 3, "批准归档内容"),
+        ("service-learning", "服务号学习", 5, "打开课程、答题并刷新"),
+        ("service-challenge", "服务号高价值问题", 2, "作答点赞，截止后评选"),
+        ("overdue-notifications", "超时工单每日通知", 6, "核对完结后停止提醒"),
+    )
+    cards = [
+        CARD.replace("scenario-service-ticket-lifecycle", f"scenario-{scenario_id}")
+        .replace("我要摇人", module)
+        .replace(
+            '<div class="business-body"></div>',
+            '<div class="business-body"><a href="https://example.test/private">PRIVATE_PAYLOAD</a></div>',
+        )
+        for scenario_id, module, _, _ in inputs[:-1]
+    ]
+    unknown = CARD.replace("scenario-service-ticket-lifecycle", "scenario-legacy")
+    html_text = "\n".join([*cards, unknown])
+    results = [overdue_result("test_ticket_deadline_notification", "passed")]
+
+    for page in (
+        business_summary_page(html_text, results=results),
+        business_summary_markdown(html_text, results=results),
+    ):
+        flows = dict(re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', page, re.S))
+        assert set(flows) == {scenario_id for scenario_id, *_ in inputs}
+        for scenario_id, module, count, expected_step in inputs:
+            flow = flows[scenario_id]
+            assert f"{module}测试流程（{count} 步）" in flow
+            assert flow.count('<th scope="row">') == count
+            assert "<th>操作</th><th>预期结果</th>" in flow
+            assert expected_step in flow
+        assert "页面闭环待验证" in page
+        assert "PRIVATE_PAYLOAD" not in page
+        assert "https://example.test/private" not in page
+        assert "flow-legacy" not in page
