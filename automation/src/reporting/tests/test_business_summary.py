@@ -16,7 +16,7 @@ CARD = (
     "<strong>提单 → 派单 → 处理 → 关闭</strong>"
     '<span class="business-status neutral">部分验证</span>'
     '<span class="coverage">P1 断言</span>'
-    '<span class="business-snapshot">触发 · 提单<br>本次验证 · 有接口结果<br>卡点 · 页面闭环待验证</span>'
+    '<span class="business-snapshot">场景入口：提单<br>本次验证 · 有接口结果<br>卡点 · 页面闭环待验证</span>'
     "</summary><div class=\"business-body\"></div></details>"
 )
 
