@@ -217,9 +217,20 @@ def test_summary_page_omits_mock_only_flows():
     card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-incident-create")
     page = business_summary_page(card)
     assert "flow-incident-create" not in page
-    assert "Mock 车道验证的流程" in page
+    assert "Mock 车道验证：" in page
     assert "提单 → 接单" in page
 
     markdown = business_summary_markdown(card)
     assert "incident-create" not in markdown
     assert "我要摇人 | 提单 → 派单" not in markdown
+
+def test_summary_page_omits_contract_only_flows():
+    """页面不可达的流程（暂停）同样不进摘要页，并说明原因。"""
+    card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-work-order-pause")
+    page = business_summary_page(card)
+    assert "flow-work-order-pause" not in page
+    assert "页面暂无入口（接口契约验证）" in page
+    assert "接单 → 申请暂停 → 确认暂停" in page
+
+    markdown = business_summary_markdown(card)
+    assert "work-order-pause" not in markdown

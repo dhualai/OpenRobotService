@@ -84,6 +84,20 @@ def _mock_only(scenario_id):
     """该流程是否只有 Mock 车道证据：是则不进摘要页，只留完整报告。"""
     scenario = SCENARIOS.get(scenario_id)
     return bool(scenario) and _source_kind(scenario.source) == 'mock'
+
+
+# 页面暂无入口、只能由接口触发的流程：不进摘要页，
+# 否则读者会以为页面上能这么操作。
+CONTRACT_ONLY_SCENARIOS = {
+    'work-order-pause': '页面暂无暂停入口，仅接口可触发',
+}
+
+
+def _summary_excluded(scenario_id):
+    """摘要页只收「页面可复现 + 真实链路」的流程。"""
+    return _mock_only(scenario_id) or scenario_id in CONTRACT_ONLY_SCENARIOS
+
+
 TICKET_API_EVIDENCE = (
     ('test_call_to_ticket_close.TestCallToTicketClose#test_call_qa_to_ticket_close',
      'quality-api', ('S03', 'S04', 'S05', 'S08', 'S09', 'S10', 'S11', 'S12',
@@ -654,6 +668,11 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         )
         if _source_kind(scenario.source) == 'mock':
             parts.append('<p class="meta">模拟车道验证 · 结论不计入摘要页</p>')
+        elif scenario_id in CONTRACT_ONLY_SCENARIOS:
+            parts.append(
+                f'<p class="meta">接口契约验证 · {esc(CONTRACT_ONLY_SCENARIOS[scenario_id])}'
+                ' · 结论不计入摘要页</p>'
+            )
         if case and case.get('provenance'):
             parts.append(f'<p class="meta">{_linked_text(case["provenance"], case.get("run_url", ""))}</p>')
         history = service_account_ui if scenario_id == TICKET_SCENARIO and case is None else None
@@ -948,8 +967,8 @@ def _render_summary_flows(rows, results):
     flows = []
     for module, _, _, _, _, _, scenario_id in rows:
         scenario = SCENARIOS.get(scenario_id)
-        if _mock_only(scenario_id):
-            continue  # 摘要页只收真实链路结论
+        if _summary_excluded(scenario_id):
+            continue  # 摘要页只收页面可复现的真实链路结论
         trigger = ""
         source_badge = ""
         if scenario:
@@ -1017,7 +1036,7 @@ def business_summary_page(
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
-    rows = [row for row in _summary_rows(html_text, results) if not _mock_only(row[6])]
+    rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     counts = collections.Counter(row[2] for row in rows)
     overall = "未验证"
     if counts["受阻"]:
@@ -1045,12 +1064,19 @@ def business_summary_page(
         if details_url else ""
     )
     flows = _render_summary_flows(rows, results)
-    excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
+    mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
+    contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
+    note_bits = []
+    if mock_excluded:
+        note_bits.append('Mock 车道验证：'
+                         + '、'.join(esc(s.flow_title or s.title) for s in mock_excluded))
+    if contract_excluded:
+        note_bits.append('页面暂无入口（接口契约验证）：'
+                         + '、'.join(esc(s.flow_title or s.title) for s in contract_excluded))
     excluded_note = (
-        '<p class="flow-note">Mock 车道验证的流程（'
-        + '、'.join(esc(s.flow_title or s.title) for s in excluded)
-        + '）不在本页展示，结论见完整报告。</p>'
-        if excluded else ""
+        '<p class="flow-note">' + '<br>'.join(note_bits)
+        + '<br>以上流程不在本页展示，结论见完整报告。</p>'
+        if note_bits else ""
     )
     test_flow = (
         f'<section class="flow-steps"><h2>测试流程</h2>{"".join(flows)}{excluded_note}</section>'
@@ -1073,7 +1099,7 @@ def business_summary_page(
 
 def business_summary_markdown(html_text: str, *, results=None) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
-    rows = [row for row in _summary_rows(html_text, results) if not _mock_only(row[6])]
+    rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [
