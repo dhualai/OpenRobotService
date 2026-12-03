@@ -13,6 +13,7 @@ import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
 import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, type TicketDraft, type TicketStep, type ProjectMatchItem } from '@/api/ai';
+import { detectLanguage } from '@/shared/utils/clientMode';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
@@ -2364,6 +2365,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         conversation_id: sentConvId,
         persist_user_message: true,
         client_message_id: userMessage.id,
+        // AI 按用户语言直出回答（ORS-1250）：与 qaAskStream/qaUploadStream 同一口径，
+        // 由前端按浏览器语言注入（BCP-47 主码），后端 zh/空时不注入、行为不变。
+        language: detectLanguage(),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
