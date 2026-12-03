@@ -122,6 +122,8 @@ describe('数据导入页 · 二维码导入', () => {
   it('未选择项目时点扫码只提示，不调起微信扫码', async () => {
     render(<DataImport />);
     fireEvent.click(screen.getByRole('button', { name: '二维码导入' }));
+    // 切到二维码 Tab 会预热一次签名（initWechatJsSdk），此后点扫码不再触发
+    await waitFor(() => expect(initWechatJsSdk).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: '扫描二维码' }));
 
     await waitFor(() => expect(vi.mocked(Toast)).toHaveBeenCalled());
@@ -129,7 +131,8 @@ describe('数据导入页 · 二维码导入', () => {
       message: '请先选择项目',
       theme: 'warning',
     });
-    expect(initWechatJsSdk).not.toHaveBeenCalled();
+    expect(initWechatJsSdk).toHaveBeenCalledTimes(1);
+    expect(scanQueue.length).toBe(0);
   });
 
   it('微信扫码得到 QRV1 单码：直接提交导入，成功后展示结果卡', async () => {
@@ -206,10 +209,10 @@ describe('数据导入页 · 二维码导入', () => {
     expect(vi.mocked(Toast).mock.calls[0][0]).toMatchObject({
       theme: 'warning',
     });
-    // 自动展开手动粘贴框；不调起 wx.scanQRCode / 不发签名请求；不展示「导入失败」错误卡
+    // 自动展开手动粘贴框；不调起 wx.scanQRCode；点扫码不再额外发起签名（预热已调过一次）
     expect(screen.getByPlaceholderText(/粘贴扫码得到的文本/)).toBeTruthy();
     expect(scanQueue.length).toBe(0);
-    expect(initWechatJsSdk).not.toHaveBeenCalled();
+    expect(initWechatJsSdk).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/导入失败/)).toBeNull();
   });
 
