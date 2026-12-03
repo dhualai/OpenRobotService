@@ -11,7 +11,8 @@ import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST, URGENCY_LIST } from '@/shared/constants/dashboard';
-import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
+import { canViewKbEntry } from '@/shared/constants/kbDepartment';
+import { ENV_PREFIX } from '@/config/api';
 import {
   fetchDashboardSummaryAll, syncWecomProjects,
   type TicketSummary, type ProjectMonthlySummary, type UrgencySummary, type ProjectBriefItem,
@@ -115,7 +116,8 @@ export default function Dashboard() {
   // 资源管理入口需 backend:resource:base:read 权限（隐藏「数据资源」弹层中相应入口）
   const canReadResource = hasPermission(PERMISSION_RESOURCE_READ);
   // 知识库只对「智能规划研究院」开放（admin 直通）；后端 /api/admin/kb/* 同口径拦截
-  const canViewKb = isAdmin || departmentId === KB_DEPARTMENT_ID;
+  // 知识库：生产仅部门/admin/超管名单；测试环境（/t）登录即可见（只有研发用）
+  const canViewKb = canViewKbEntry(ENV_PREFIX === '/p', isAdmin, departmentId, name, username);
   // stale-while-revalidate：优先用上次缓存的看板数据立即渲染图表（产品口径），
   // 本次 summary-all 返回后覆盖刷新；换账号/口径变化/过期则回退空态
   const filterKey = useMemo(

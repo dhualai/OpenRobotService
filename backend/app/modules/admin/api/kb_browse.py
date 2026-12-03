@@ -23,12 +23,12 @@ from fastapi.responses import FileResponse
 
 from app.core.config import settings
 from app.modules.admin.api.auth import get_current_active_user_from_token
+from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_viewer
 
 logger = logging.getLogger(__name__)
 
-# 知识库只对「智能规划研究院」开放（与知识补充同一部门配置）；admin 直通。
-# 前端入口（数据资源 → 知识库）同时按同一部门 ID 隐藏。
-KB_DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
+# 知识库可见范围见 kb_scope：生产按部门；测试/开发登录即可；超管名单恒放行。
+# 前端入口（数据资源 → 知识库）同口径。
 
 
 def _load_media_secret() -> bytes:
@@ -91,14 +91,12 @@ async def require_media_access(
     sig: str = Query(""),
     user: Optional[Dict[str, Any]] = Depends(_optional_user),
 ) -> None:
-    """媒体访问：有效签名直通；否则要求「登录用户 + 部门校验」（Header 或 ?token=）。"""
+    """媒体访问：有效签名直通；否则要求「登录用户 + 知识库可见范围」（Header 或 ?token=）。"""
     if _verify_media_sig(path, exp, sig):
         return
     if user is None:
         raise HTTPException(401, "无效的认证凭据")
-    if "admin" in (user.get("permissions") or []):
-        return
-    if str(user.get("department_id") or "") == KB_DEPT_ID:
+    if is_kb_viewer(user):
         return
     raise HTTPException(403, "仅智能规划研究院成员可查看知识库")
 
@@ -106,9 +104,7 @@ async def require_media_access(
 def require_kb_department(
     user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ) -> Dict[str, Any]:
-    if "admin" in (user.get("permissions") or []):
-        return user
-    if str(user.get("department_id") or "") == KB_DEPT_ID:
+    if is_kb_viewer(user):
         return user
     raise HTTPException(403, "仅智能规划研究院成员可查看知识库")
 

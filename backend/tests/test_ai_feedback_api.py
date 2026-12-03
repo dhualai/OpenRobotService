@@ -209,3 +209,9 @@ def test_to_supplement_creates_question(make_client, db):
     q = next(x for x in added if isinstance(x, KbSupplementQuestion))
     assert q.status == "open"
     assert "为什么车不动" in q.title
+
+
+def test_can_manage_superuser():
+    """超级名单（胡健楠/风味茄子）对问答反馈工作台全权限。"""
+    from app.modules.admin.api import ai_feedback as af
+    assert af._can_manage({"name": "风味茄子", "username": "fengweiquzi", "permissions": []})

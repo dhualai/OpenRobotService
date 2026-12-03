@@ -278,13 +278,39 @@ DEPT_USER = {"id": "u-d", "username": "d", "name": "部门同事", "permissions"
              "roles": {}, "department_id": ks.DEPT_ID}
 
 
-def test_list_requires_kb_viewer(make_client):
-    """非部门/非操作员/非审核人不能看知识补充列表。"""
+def test_list_requires_kb_viewer(make_client, monkeypatch):
+    """生产口径下非部门/非操作员/非审核人不能看知识补充列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
     resp = make_client(OTHER).get("/api/admin/kb/supplement-questions")
     assert resp.status_code == 403
 
 
-def test_list_allows_department_member(make_client, db):
+def test_list_allows_department_member(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
     db.execute.side_effect = [_Res(), _Res(), _Res()]
     body = make_client(DEPT_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+SUPER_USER = {"id": "u-super", "username": "fengweiquzi", "name": "风味茄子",
+              "permissions": [], "roles": {}, "department_id": "other-dept"}
+
+
+def test_superuser_is_operator_and_reviewer():
+    assert ks._is_operator(SUPER_USER)
+    assert ks._is_reviewer(SUPER_USER)
+
+
+def test_list_allows_superuser_in_strict(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(SUPER_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+def test_list_allows_any_user_in_open_mode(make_client, db, monkeypatch):
+    """测试环境（KB_PERMISSION_MODE=open）登录即可查看列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "open")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(OTHER).get("/api/admin/kb/supplement-questions").json()
     assert body["code"] == 0

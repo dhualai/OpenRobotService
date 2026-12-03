@@ -22,6 +22,8 @@ def make_client(tmp_path, monkeypatch):
     # 把 KB_ROOT 指到临时目录，避免依赖生产 kb 目录；测试环境给签名密钥
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
     monkeypatch.setattr(kb_browse, "_KB_MEDIA_SECRET", b"test-media-secret")
+    # 权限相关用例默认按生产口径（部门限制）
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "media").mkdir()
     (tmp_path / "a" / "media" / "p.png").write_bytes(b"\x89PNG fake")
@@ -154,3 +156,20 @@ def test_media_signing_disabled_without_secret(tmp_path, monkeypatch):
         assert resp.status_code == 401
     finally:
         client.close()
+
+
+SUPER = {"id": "u-super", "username": "fengweiquzi", "name": "风味茄子",
+         "permissions": [], "department_id": "other-dept"}
+
+
+def test_superuser_can_browse_in_strict_mode(make_client):
+    """胡健楠/风味茄子（同一人）即使不在部门，也必须能看知识库。"""
+    resp = make_client(SUPER).get("/api/admin/kb/tree")
+    assert resp.status_code == 200
+
+
+def test_open_mode_allows_any_logged_in_user(make_client, monkeypatch):
+    """测试/开发环境（KB_PERMISSION_MODE=open）不按部门限制，登录即可浏览。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "open")
+    resp = make_client(OTHER).get("/api/admin/kb/tree")
+    assert resp.status_code == 200
