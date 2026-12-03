@@ -182,6 +182,8 @@ class AssignerConfig:
         }
         # 归档审核人：领域 → users.id 列表（见 archive_review/）
         self.archive_reviewers: Dict[str, Any] = {"domains": {}, "on_empty": "fail"}
+        # 双树派单模式：disabled / shadow / primary
+        self.dual_tree_mode: str = "disabled"
         self._load_all()
 
     def _load_all(self):
@@ -260,6 +262,10 @@ class AssignerConfig:
             self.archive_reviewers = raw_ar
         else:
             self.archive_reviewers = {"domains": {}, "on_empty": "fail"}
+        # 双树派单模式
+        raw_dt = config.get("dual_tree") or {}
+        mode = str(raw_dt.get("mode", "disabled") if isinstance(raw_dt, dict) else "disabled").strip().lower()
+        self.dual_tree_mode = mode if mode in ("disabled", "shadow", "primary") else "disabled"
 
     def _load_module_from_db(self):
         """从 DB 行表 module_tree_nodes 加载模块树并派生三张匹配表。

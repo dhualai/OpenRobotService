@@ -243,3 +243,17 @@ archive_reviewers:
     实施工具: []
     售前: []
   on_empty: fail
+
+# ══════════════════════════════════════════════════════════════════
+# 12. 双树派单（Dual Tree）
+#    消费方：pipeline/dispatch_flow.py（aassign 分流层）+ dual_tree/adapter.py
+#    三种模式：
+#      - disabled：纯生产流水线（默认，当前行为不变）
+#      - shadow：生产流水线为权威 + 双树并行跑（异常不阻塞），
+#                双树结果记入 profile.dual_tree_shadow 供对比，不影响实际派单
+#      - primary：双树为权威，失败时自动降级到生产流水线
+#    影子对比写入 task_dispatch_log.profile.dual_tree_shadow：
+#      {engineer_id, engineer_name, confidence, agree: bool, domains, candidates}
+# ══════════════════════════════════════════════════════════════════
+dual_tree:
+  mode: primary

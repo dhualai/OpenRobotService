@@ -24,11 +24,15 @@ async def reload_config():
             ensure_dispatch_ready,
             invalidate_personnel_cache,
         )
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.catalog import (
+            invalidate_catalog_cache,
+        )
         flow = ensure_dispatch_ready()
         flow.reload_config()
         invalidate_personnel_cache()
-        logger.info("Assigner 模块树配置与工程师画像已热更新")
-        return {"status": "ok", "message": "assigner 模块树与画像已刷新"}
+        invalidate_catalog_cache()
+        logger.info("Assigner 模块树配置、双树目录与工程师画像已热更新")
+        return {"status": "ok", "message": "assigner 模块树、双树目录与画像已刷新"}
     except Exception as e:
         logger.exception("Assigner 配置热更新失败: %s", e)
         raise HTTPException(status_code=500, detail=f"热更新失败: {e}")
@@ -561,6 +565,15 @@ def _infer_hit_path(ctx, result, flow) -> list:
     if dt == "preferred_confirm":
         path.append({"step": "倾向人", "branch": "连续两次确认直派", "id": "preferred-twice"})
         path.append({"step": "结果", "branch": f"直派 {result.engineer_name}", "id": "done"})
+        return path
+
+    # 双树派单命中（primary 模式）
+    dt_meta = (result.profile or {}).get("dual_tree") if isinstance(result.profile, dict) else None
+    if isinstance(dt_meta, dict) and dt_meta:
+        domains_str = dt_meta.get("domains") or "-"
+        sides_str = "、".join(dt_meta.get("sides") or []) or "-"
+        path.append({"step": "双树派单", "branch": f"领域={domains_str} ({sides_str})", "id": "dual-tree-hit"})
+        path.append({"step": "结果", "branch": f"双树指派 {result.engineer_name}", "id": "done"})
         return path
 
     # Step 1

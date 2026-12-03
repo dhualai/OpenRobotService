@@ -9,17 +9,43 @@
 
 权限：登录即可（与页面上已有的 `/admin/module-tree/`、`/admin/dual-tree-trial/` 同口径）。
 """
+import asyncio
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_async_db as get_db
 from app.modules.admin.api.auth import get_current_active_user_from_token
 from app.modules.admin.schemas.response import DataResponse
 from app.modules.admin.services import resp_tree_service as svc
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["admin-resp-tree"])
+
+
+async def _notify_ai_reload() -> str:
+    """通知 AI 服务热更新双树目录与派单缓存（尽力而为，不阻塞写库）。"""
+    ai_url = (getattr(settings, "AI_SERVICE_URL", "") or "").rstrip("/")
+    if not ai_url:
+        return "skipped"
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.post(f"{ai_url}/api/ai/assigner/reload")
+            return "ok" if resp.status_code == 200 else f"http_{resp.status_code}"
+    except Exception as e:
+        logger.debug("通知 AI 双树热更新失败（可忽略）: %s", e)
+        return f"error: {e}"
+
+
+def _schedule_ai_reload() -> None:
+    try:
+        asyncio.create_task(_notify_ai_reload())
+    except RuntimeError:
+        pass
 
 
 def _ok(data: Any) -> DataResponse:
@@ -45,6 +71,13 @@ async def _run(coro):
         raise _fail(error) from error
 
 
+async def _run_write(coro):
+    """写操作封装：落库成功后异步通知 AI 刷新双树缓存。"""
+    data = await _run(coro)
+    _schedule_ai_reload()
+    return data
+
+
 # ── 树 ──────────────────────────────────────────────────────
 
 @router.get("/resp-trees", response_model=DataResponse, summary="责任双树：树列表")
@@ -67,6 +100,15 @@ async def seed_resp_trees(
                            "status": t.status, "revision": int(t.revision or 0)} for t in trees]})
 
 
+@router.post("/resp-trees/reload-ai", response_model=DataResponse,
+             summary="责任双树：通知 AI 服务热更新双树缓存")
+async def reload_resp_trees_ai(
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    status = await _notify_ai_reload()
+    return _ok({"ai_reload": status})
+
+
 @router.post("/resp-trees/import-trial", response_model=DataResponse,
              summary="责任双树：试做页 JSON 整份灌库（拆成 org/skill）")
 async def import_trial_snapshot(
@@ -76,7 +118,7 @@ async def import_trial_snapshot(
 ):
     """入参：{nodes, mounts, force?}，格式同 dualTreeTrialSnapshot。"""
     force = bool(body.get("force"))
-    return _ok(await _run(svc.import_trial_snapshot(
+    return _ok(await _run_write(svc.import_trial_snapshot(
         db, {"nodes": body.get("nodes") or [], "mounts": body.get("mounts") or []},
         force=force,
     )))
@@ -101,7 +143,7 @@ async def create_resp_node(
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
     expected = body.get("expected_revision")
-    return _ok(await _run(svc.create_node(db, body, expected)))
+    return _ok(await _run_write(svc.create_node(db, body, expected)))
 
 
 @router.patch("/resp-nodes/{node_id}", response_model=DataResponse,
@@ -114,7 +156,7 @@ async def patch_resp_node(
 ):
     expected = body.get("expected_revision")
     patch = {k: v for k, v in (body or {}).items() if k != "expected_revision"}
-    return _ok(await _run(svc.patch_node(db, node_id, patch, expected)))
+    return _ok(await _run_write(svc.patch_node(db, node_id, patch, expected)))
 
 
 @router.delete("/resp-nodes/{node_id}", response_model=DataResponse,
@@ -125,7 +167,7 @@ async def delete_resp_node(
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    return _ok(await _run(svc.delete_node(db, node_id, expected_revision)))
+    return _ok(await _run_write(svc.delete_node(db, node_id, expected_revision)))
 
 
 @router.put("/resp-nodes/{node_id}/owners", response_model=DataResponse,
@@ -139,7 +181,7 @@ async def put_resp_node_owners(
     owners = body.get("owners")
     if not isinstance(owners, list):
         raise HTTPException(status_code=400, detail="owners 必须是数组")
-    return _ok(await _run(
+    return _ok(await _run_write(
         svc.set_owners(db, node_id, owners, body.get("expected_revision"))))
 
 
@@ -154,7 +196,7 @@ async def batch_resp_nodes(
     nodes: List[Dict[str, Any]] = body.get("nodes") or []
     if not tree_id:
         raise HTTPException(status_code=400, detail="tree_id 必填")
-    return _ok(await _run(
+    return _ok(await _run_write(
         svc.batch_create_nodes(db, tree_id, nodes, body.get("expected_revision"))))
 
 
@@ -166,7 +208,7 @@ async def import_resp_tree(
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    return _ok(await _run(svc.replace_tree(
+    return _ok(await _run_write(svc.replace_tree(
         db, tree_id, body.get("nodes") or [], body.get("links") or [],
         body.get("expected_revision"))))
 
@@ -192,8 +234,8 @@ async def put_resp_links(
     """单个：{user_id, node_id, role, ...}；批量：{links: [{...}, ...]}。"""
     links = body.get("links")
     if isinstance(links, list):
-        return _ok(await _run(svc.put_links(db, links, body.get("expected_revision"))))
-    return _ok(await _run(svc.put_link(db, body, body.get("expected_revision"))))
+        return _ok(await _run_write(svc.put_links(db, links, body.get("expected_revision"))))
+    return _ok(await _run_write(svc.put_link(db, body, body.get("expected_revision"))))
 
 
 @router.delete("/resp-links", response_model=DataResponse, summary="责任双树：取消挂人")
@@ -204,4 +246,4 @@ async def delete_resp_link(
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    return _ok(await _run(svc.delete_link(db, node_id, user_id, expected_revision)))
+    return _ok(await _run_write(svc.delete_link(db, node_id, user_id, expected_revision)))
