@@ -47,12 +47,11 @@ def _verify_export_auth(
     if internal_auth:
         return None
 
-    # JWT 通道
+    # JWT 通道：只从 Authorization Header 取 —— 这个文件已有 X-API-Key Header 通道作为外部服务的替代，
+    # 不再读 URL ?token=（#10 修，防止 JWT 进浏览器历史 / Nginx access log / Referer 头）
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
-    if not token:
-        token = request.query_params.get("token", "")
     payload = decode_token(token) if token else None
     current_user = None
     if payload and payload.get("sub"):

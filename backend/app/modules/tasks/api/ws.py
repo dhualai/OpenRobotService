@@ -1,7 +1,9 @@
 """tasks 模块 WebSocket —— 评论区实时订阅（轻量 IM 模式）。
 
-端点：GET /api/tasks/{task_id}/ws?token=<JWT>
-鉴权：token 走 query 参数（浏览器原生 WebSocket 不支持自定义 Header），全程走 wss。
+端点：GET /api/tasks/{task_id}/ws  （无 query token）
+鉴权：首帧鉴权 —— 连接建立后客户端先发 {type:'auth', token:'<JWT>'}，服务端校验通过
+      才进入业务循环。这样 ALLOW_JWT_QUERY_PARAM=False 后 WS 也不用把 token 放 URL。
+      参考 Slack / Discord 的 WS 首帧鉴权模式。
 房间模型：按 task_id 分房间，维护连接集合 / 在线成员 / typing 态。
 广播事件：comment.created / comment.updated / comment.deleted / presence / typing /
          read_receipt / task.updated / pong。
@@ -17,6 +19,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -191,36 +194,72 @@ manager = ConnectionManager(hub)
 
 
 @router.websocket("/{task_id}/ws")
-async def ws_task_room(websocket: WebSocket, task_id: int, token: str = Query(None)):
-    # 1. 鉴权（query token）—— 必须在 accept 之前完成，避免 close() 失败
-    #    Starlette: accept() 前调 close() 会抛 "Need to call accept first"
-    auth_code = None
-    if not token:
-        auth_code = 4401
-    else:
-        payload = decode_token(token)
-        if not payload or not payload.get("sub"):
-            auth_code = 4401
-        else:
-            username = payload["sub"]
-            user = get_user_with_roles(username)
-            if user is None:
-                auth_code = 4404
-            else:
-                name = user.get("name") or username
-                avatar_resource_id = user.get("avatar_resource_id")
+async def ws_task_room(websocket: WebSocket, task_id: int):
+    # 先 accept（WS 协议要求先 accept 才能收发消息）
+    await websocket.accept()
 
-    # 先 accept 再 close，避免 Starlette 在未 accept 的 WS 上拒绝 close
+    # 首帧鉴权：期望客户端发 {type:'auth', token:'<JWT>'}
+    # 原来的 query token 方式已废弃 —— 那样 token 会落 Nginx access log / Referer
+    # ALLOW_JWT_QUERY_PARAM=False 后 WS 也不能用 URL 传 token
+    username: Optional[str] = None
+    name: Optional[str] = None
+    avatar_resource_id = None
+    auth_code = None
+    auth_timeout = 10  # 等首帧 10 秒，超时视为未鉴权
+
+    try:
+        auth_raw = await asyncio.wait_for(websocket.receive_text(), timeout=auth_timeout)
+        auth_msg = json.loads(auth_raw)
+        if auth_msg.get("type") != "auth":
+            auth_code = 4401
+            logger.warning(f"[ws] 首帧不是 auth: task={task_id} got_type={auth_msg.get('type')}")
+        else:
+            token = auth_msg.get("token", "")
+            payload = decode_token(token) if token else None
+            if not payload or not payload.get("sub"):
+                auth_code = 4401
+                logger.warning(f"[ws] 首帧 auth 无效 token: task={task_id}")
+            else:
+                username = payload["sub"]
+                user = get_user_with_roles(username)
+                if user is None:
+                    auth_code = 4404
+                    logger.warning(f"[ws] 用户不存在: task={task_id} username={username}")
+                else:
+                    name = user.get("name") or username
+                    avatar_resource_id = user.get("avatar_resource_id")
+    except asyncio.TimeoutError:
+        auth_code = 4401
+        logger.warning(f"[ws] 首帧 auth 超时 ({auth_timeout}s): task={task_id}")
+    except json.JSONDecodeError:
+        auth_code = 4401
+        logger.warning(f"[ws] 首帧不是有效 JSON: task={task_id}")
+    except WebSocketDisconnect:
+        return
+
+    # 鉴权后再加会议室限制检查
     if auth_code is None:
         try:
-            if await run_in_threadpool(restricted_review_room, task_id, user):
+            if await run_in_threadpool(restricted_review_room, task_id, {"username": username}):
                 auth_code = 4403
         except Exception:
             auth_code = 4503
-    await websocket.accept()
+
     if auth_code is not None:
+        # 先发 error 帧让前端知道为啥拒绝，再 close
+        try:
+            await websocket.send_json({"type": "error", "code": auth_code, "message": "鉴权失败"})
+        except Exception:
+            pass
         await websocket.close(code=auth_code)
         return
+
+    # 鉴权通过，发 auth_ok 帧确认
+    try:
+        await websocket.send_json({"type": "auth_ok"})
+    except Exception:
+        return
+
     conn = WsConnection(websocket, username, name, task_id, avatar_resource_id)
     await manager.connect(task_id, conn)
 

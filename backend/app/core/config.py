@@ -19,16 +19,29 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(default="")
     JWT_SECRET: str = Field(default="")
     ALGORITHM: str = Field(default="HS256")
+    # #11 修：JWT claims 绑定 —— 签发时写入 iss/aud，解码时校验。
+    # 目的：确保当前服务签的 token 不会被其他系统（拿到同一 SECRET_KEY）冒用。
+    JWT_ISSUER: str = Field(default="usp-backend")
+    JWT_AUDIENCE: str = Field(default="usp-clients")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7)
-    
-    BACKEND_CORS_ORIGINS: List[str] = Field(default=["*"])
+
+    # 是否允许 JWT 通过 URL query 参数（?token=）传入。
+    # 设计原因：<a href> / window.open / <img src> 等浏览器原生请求无法自定义 Authorization 头。
+    # 风险：JWT 进 URL 会落浏览器历史 / Nginx access log / Referer 头。
+    # 默认 False：所有业务端点必须从 Authorization Header 取 token；
+    # 例外：MINIO 头像下载端点（resource.py download）独立放行 query param —— 因为 <img src>
+    # 标签硬伤无法带 Header，且头像 URL 敏感度低、JWT 有效期短。
+    ALLOW_JWT_QUERY_PARAM: bool = Field(default=False)
+
+    BACKEND_CORS_ORIGINS: List[str] = Field(default=[], description="CORS 允许的源；生产环境必须显式配置，不能留空或 '*'。多个源用 JSON 数组或逗号分隔字符串（pydantic-settings 支持两种写法）。")
     FRONTEND_BASE_URL: str = Field(default="http://127.0.0.1:5173")
     
     DATABASE_URL: Optional[str] = Field(default=None)
     
     ADMIN_USERNAME: str = Field(default="admin")
-    ADMIN_PASSWORD: str = Field(default="usp2026@EP")
+    # 默认管理员密码；生产环境必须在 .env 显式设置，留空时 init_users_db 不会自动播种 admin。
+    ADMIN_PASSWORD: str = Field(default="")
     
     @property
     def DB_CONFIG(self) -> dict:
@@ -297,6 +310,13 @@ class Settings(BaseSettings):
                 errors.append("WECHAT_APP_ID is required in production")
             if not self.WECHAT_APP_SECRET:
                 errors.append("WECHAT_APP_SECRET is required in production")
+            if not self.BACKEND_CORS_ORIGINS:
+                errors.append("BACKEND_CORS_ORIGINS must be explicitly set in production (cannot be empty)")
+            if any(o == "*" for o in self.BACKEND_CORS_ORIGINS):
+                errors.append("BACKEND_CORS_ORIGINS must not contain '*' in production — list concrete origins")
+            if self.ALLOW_JWT_QUERY_PARAM:
+                # 生产环境拒绝把 JWT 放进 URL 作为默认行为 —— 先让它起不来，运维才会记得设 False
+                errors.append("ALLOW_JWT_QUERY_PARAM must be False in production (JWT in URL leaks into history / access logs / Referer)")
             if errors:
                 raise ValueError(f"Production configuration errors: {', '.join(errors)}")
         return self
