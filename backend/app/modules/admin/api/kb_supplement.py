@@ -9,9 +9,11 @@
   审核（通过/驳回）          = KB_SUPPLEMENT_REVIEWERS 名单（缺省 8 人）+ admin
 """  # noqa: D205
 import hashlib
+import ipaddress
 import logging
 import os
 import re
+import socket
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -508,6 +510,80 @@ def _kb_file_path(title: str) -> Path:
 _ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
 # 外链图片下载上限（腾讯文档/微信 CDN 等，防止超大文件卡住审核）
 _EXT_IMG_MAX_BYTES = 20 * 1024 * 1024
+# 外链图片域名白名单（后缀匹配）——只允许已知图床，避免 SSRF 到内网/元数据地址
+_EXT_IMG_HOSTS = tuple(
+    h.strip().lower() for h in os.getenv("KB_EXT_IMG_HOSTS", "qpic.cn,qlogo.cn").split(",")
+    if h.strip()
+)
+
+
+def _is_public_ip(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def _external_img_url_allowed(url: str) -> bool:
+    """外链图片 URL 准入：http/https + 域名后缀在白名单内。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:  # noqa: BLE001
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == s or host.endswith("." + s) for s in _EXT_IMG_HOSTS)
+
+
+def _host_resolves_public(host: str) -> bool:
+    """域名解析出的所有 IP 都必须是公网地址（拒绝私网/环回/链路本地 169.254.0.0/16 等）。"""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:  # noqa: BLE001
+        return False
+    ips = {info[4][0] for info in infos if info[4]}
+    return bool(ips) and all(_is_public_ip(ip) for ip in ips)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随跳转：redirect_request 返回 None 时 urllib 直接抛 HTTPError。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+def _fetch_external_image(url: str) -> tuple[bytes, str]:
+    """下载外链图片（SSRF 收口：白名单 + 公网 IP + 禁跳转 + 仅图片 + 大小上限）。
+
+    返回 (bytes, 扩展名)；不满足条件抛 ValueError，调用方保留原链接。
+    """
+    if not _external_img_url_allowed(url):
+        raise ValueError("域名不在外链图片白名单")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not _host_resolves_public(host):
+        raise ValueError("域名解析到非公网地址")
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    })
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=15) as r:
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if not ctype.startswith("image/"):
+            raise ValueError(f"非图片内容: {ctype[:40]}")
+        data = r.read(_EXT_IMG_MAX_BYTES + 1)
+    if len(data) > _EXT_IMG_MAX_BYTES:
+        raise ValueError("图片超过 20MB")
+    ext = "png"
+    for key, val in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
+                     ("gif", "gif"), ("webp", "webp")):
+        if key in ctype:
+            ext = val
+            break
+    return data, ext
 
 
 def _unwrap_markdown_fence(content: str) -> str:
@@ -580,21 +656,7 @@ def _localize_images(content: str, media_dir: Path) -> str:
             existing = next(iter(media_dir.glob(f"{prefix}.*")), None) if media_dir.is_dir() else None
             if existing is not None:
                 return f"![{alt}](media/{existing.name})"
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                              "AppleWebKit/537.36 Chrome/120 Safari/537.36",
-            })
-            with urllib.request.urlopen(req, timeout=15) as r:  # noqa: S310
-                ctype = (r.headers.get("Content-Type") or "").lower()
-                data = r.read(_EXT_IMG_MAX_BYTES + 1)
-            if len(data) > _EXT_IMG_MAX_BYTES:
-                raise ValueError("图片超过 20MB")
-            ext = "png"
-            for key, val in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
-                             ("gif", "gif"), ("webp", "webp")):
-                if key in ctype:
-                    ext = val
-                    break
+            data, ext = _fetch_external_image(url)
             fname = f"{prefix}.{ext}"
             media_dir.mkdir(parents=True, exist_ok=True)
             (media_dir / fname).write_bytes(data)

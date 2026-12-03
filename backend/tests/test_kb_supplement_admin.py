@@ -226,17 +226,9 @@ def test_unwrap_markdown_fence_keeps_code_only_doc():
 
 
 def test_localize_external_image(tmp_path):
-    """外链图片审核时下载进 media/，正文改相对路径。"""
-    class _Resp:
-        headers = {"Content-Type": "image/png"}
-        def read(self, n=-1):
-            return b"\x89PNG\r\n\x1a\nfake"
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-
-    with patch("urllib.request.urlopen", return_value=_Resp()):
+    """白名单外链图片审核时下载进 media/，正文改相对路径。"""
+    with patch.object(ks, "_fetch_external_image",
+                      return_value=(b"\x89PNG\r\n\x1a\nfake", "png")):
         out = ks._localize_images(
             "![图|997px](https://wdcdn.qpic.cn/a.png?w=1)", tmp_path)
     assert "media/ext_" in out
@@ -246,9 +238,40 @@ def test_localize_external_image(tmp_path):
 
 
 def test_localize_external_image_keeps_url_on_failure(tmp_path):
-    with patch("urllib.request.urlopen", side_effect=RuntimeError("boom")):
-        src = "![图](https://cdn.example.com/a.png)"
+    with patch.object(ks, "_fetch_external_image", side_effect=ValueError("blocked")):
+        src = "![图](https://wdcdn.qpic.cn/a.png)"
         assert ks._localize_images(src, tmp_path) == src
+
+
+def test_external_img_url_allowlist():
+    assert ks._external_img_url_allowed("https://wdcdn.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("http://mmbiz.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("https://example.com/a.png") is False
+    # 后缀匹配不能被构造域名绕过
+    assert ks._external_img_url_allowed("https://qpic.cn.evil.com/a.png") is False
+    assert ks._external_img_url_allowed("file:///etc/passwd") is False
+
+
+def test_host_resolves_public_blocks_internal():
+    def fake(ip):
+        return [(2, 1, 6, "", (ip, 0))]
+
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("169.254.169.254")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("10.0.0.5")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("8.8.8.8")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is True
+
+
+def test_fetch_external_image_blocks_non_whitelisted():
+    with pytest.raises(ValueError):
+        ks._fetch_external_image("https://169.254.169.254/latest/meta-data")
+
+
+def test_no_redirect_handler():
+    handler = ks._NoRedirect()
+    assert handler.redirect_request(None, None, 302, "", {}, "http://x") is None
 
 
 DEPT_USER = {"id": "u-d", "username": "d", "name": "部门同事", "permissions": [],
