@@ -21,6 +21,7 @@ vi.mock('@/api/learning', async (original) => ({
   generateLearning: vi.fn(), getLearningGeneration: vi.fn(), adoptLearningArticle: vi.fn(),
   confirmLearningArticle: vi.fn(), getLearningPreview: vi.fn(), answerLearningPreview: vi.fn(),
   actLearningQuestion: vi.fn(), saveLearningQuestion: vi.fn(), listLearningReviewers: vi.fn(),
+  createLearningQuestion: vi.fn(), deleteLearningQuestion: vi.fn(), submitLearningArticleReview: vi.fn(),
 }));
 vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -332,16 +333,39 @@ describe('文章编辑与候选采用', () => {
     expect(screen.getByLabelText('文章标题')).toHaveValue('尚未保存的修改');
   });
 
-  it('未完成的草稿可以先保存主题再生成，不强迫手动填完文章', async () => {
+  it.each(['保存草稿', 'AI提炼文章'])('未完成草稿可以先修改主题再%s', async (action) => {
     const draft = { ...content, summary: '', applicability: '', key_points: [], method: '', cautions: '' };
+    const saved = detail({ revision: 2, draft: { ...draft, title: '新主题' } });
     vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ draft }));
-    vi.mocked(api.saveLearningArticle).mockResolvedValue(detail({ revision: 2, draft: { ...draft, title: '新主题' } }));
-    vi.mocked(api.generateLearning).mockResolvedValue({ id: 'request-new', kind: 'article', state: 'failed', input_revision: 2, created_at: '2026-11-20T01:00:00', error: '模拟生成失败', result: null });
+    vi.mocked(api.saveLearningArticle).mockResolvedValue(saved);
+    vi.mocked(api.generateLearning).mockResolvedValue({ id: 'partial-draft', kind: 'article', state: 'succeeded',
+      input_revision: 2, created_at: '2026-12-03T01:00:00', error: null, result: { content } });
     editor();
     fireEvent.change(await screen.findByLabelText('文章标题'), { target: { value: '新主题' } });
-    fireEvent.click(screen.getByRole('button', { name: 'AI提炼文章' }));
-    await waitFor(() => expect(api.generateLearning).toHaveBeenCalledWith('article-1', expect.objectContaining({ revision: 2, kind: 'article' })));
-    expect(api.saveLearningArticle).toHaveBeenCalledWith('article-1', 1, expect.objectContaining({ title: '新主题', summary: '' }), undefined);
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await waitFor(() => expect(api.saveLearningArticle).toHaveBeenCalledWith('article-1', 1,
+      expect.objectContaining({ title: '新主题', summary: '', applicability: '', key_points: [] }), undefined));
+    if (action === 'AI提炼文章') {
+      await waitFor(() => expect(api.generateLearning).toHaveBeenCalledWith('article-1',
+        expect.objectContaining({ revision: 2, kind: 'article' })));
+      expect(vi.mocked(api.saveLearningArticle).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(api.generateLearning).mock.invocationCallOrder[0]);
+    } else expect(api.generateLearning).not.toHaveBeenCalled();
+    expect(screen.queryByText('请先补全文章中标记的字段')).not.toBeInTheDocument();
+  });
+
+  it('未完成草稿即使没有未保存修改也不能确认文章版本', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({
+      draft: { ...content, summary: '', applicability: '', key_points: [] },
+    }));
+    editor();
+    await screen.findByLabelText('文章标题');
+    fireEvent.click(screen.getByRole('button', { name: '确认文章版本' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '已核验知识准确性、来源证据、适用边界及完整脱敏结果' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认并生成不可变版本' }));
+    expect((await screen.findAllByText('请先补全文章中标记的字段')).length).toBeGreaterThan(0);
+    expect(api.confirmLearningArticle).not.toHaveBeenCalled();
+    expect(api.saveLearningArticle).not.toHaveBeenCalled();
   });
 
   it('确认文章必须先人工核验', async () => {
@@ -357,6 +381,68 @@ describe('文章编辑与候选采用', () => {
 });
 
 describe('题目审核及开卷预览', () => {
+  it('后台手动新增题目使用当前文章修订，并复用完整题目表单', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ draft: null, active_version: 1, enabled: true,
+      revision: 3, versions: [{ version: 1, content, created_at: summary.updated_at }] }));
+    vi.mocked(api.createLearningQuestion).mockResolvedValue(question);
+    const saved = vi.fn();
+    render(<QuestionEditor question={null} articleId="article-1" onClose={vi.fn()} onSaved={saved} />);
+    const dialog = within(screen.getByRole('dialog', { name: '新增题目' }));
+    await waitFor(() => expect(dialog.getByRole('button', { name: '新增题目' })).toBeEnabled());
+    fireEvent.change(dialog.getByRole('textbox', { name: '题干' }), { target: { value: question.payload.stem } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '选项1内容' }), { target: { value: '供电' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '选项2内容' }), { target: { value: '触点' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '答案解析' }), { target: { value: question.payload.explanation } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '文章依据摘录' }), { target: { value: question.payload.source_excerpt } });
+    fireEvent.mouseDown(dialog.getByRole('combobox', { name: '正确答案' }));
+    fireEvent.click(await screen.findByText('A. 供电', { selector: '.ant-select-item-option-content' }));
+    fireEvent.mouseDown(dialog.getByRole('combobox', { name: '关联知识点' }));
+    fireEvent.click(await screen.findByText(`KP1 · ${content.key_points[0].text}`, { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(dialog.getByRole('button', { name: '新增题目' }));
+    await waitFor(() => expect(api.createLearningQuestion).toHaveBeenCalledWith('article-1', 3, question.payload));
+    expect(saved).toHaveBeenCalledOnce();
+  });
+
+  it('同篇待审题目仅有一组审核按钮，并携带工单修订号整篇审核', async () => {
+    const pending = { ...question, review_status: 'pending_review' as const, review_revision: 7 };
+    vi.mocked(api.actLearningQuestion).mockResolvedValue({ ...pending, review_status: 'approved' });
+    render(<QuestionList questions={[pending, { ...pending, id: 'question-2' }]} onEdit={vi.fn()} onChanged={vi.fn()} />);
+    expect(screen.getAllByRole('button', { name: '审核通过' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '审核通过' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('checkbox'));
+    fireEvent.click(dialog.getByRole('button', { name: /确\s*认/ }));
+    await waitFor(() => expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'approve', '', undefined, 7));
+  });
+
+  it('后台删除题目需要确认，失败保留弹窗并允许重试', async () => {
+    vi.mocked(api.deleteLearningQuestion).mockRejectedValueOnce(new Error('删除暂不可用')).mockResolvedValue({ id: question.id, deleted: true });
+    const changed = vi.fn();
+    render(<QuestionList questions={[question]} onEdit={vi.fn()} onChanged={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: '删除题目' }));
+    expect(api.deleteLearningQuestion).not.toHaveBeenCalled();
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: /确\s*认/ }));
+    expect(await dialog.findByText('删除暂不可用')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: /确\s*认/ }));
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.deleteLearningQuestion).toHaveBeenLastCalledWith('question-1', 1);
+  });
+
+  it('多选改为单选时同步清理多余答案，避免显示与保存不一致', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ active_version: 1,
+      versions: [{ version: 1, content, created_at: '2026-11-20T01:00:00' }],
+    }));
+    vi.mocked(api.saveLearningQuestion).mockResolvedValue(question);
+    render(<QuestionEditor question={{ ...question, payload: { ...question.payload,
+      question_type: 'multiple_choice', correct_answer: ['A', 'B'] } }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.mouseDown(await screen.findByLabelText('题型'));
+    fireEvent.click(await screen.findByText('单选题', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿，重新审核' }));
+    await waitFor(() => expect(api.saveLearningQuestion).toHaveBeenCalledWith(question.id, 1,
+      expect.objectContaining({ question_type: 'single_choice', correct_answer: ['A'] })));
+  });
+
   it('关联题目编辑弹窗位于维护抽屉上方，保存后刷新题目且保留文章未保存修改', async () => {
     let currentQuestion = question;
     vi.mocked(api.getLearningArticle).mockImplementation(async () => detail({

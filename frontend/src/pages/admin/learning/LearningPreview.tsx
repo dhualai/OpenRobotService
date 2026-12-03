@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Empty, Modal, Spin, Tag } from 'antd';
-import { answerLearningPreview, getLearningPreview, QUESTION_TYPES, type LearningPreview, type PreviewResult, type ReadingArticle } from '@/api/learning';
+import { answerLearningPreview, getLearningPreview, type LearningPreview, type PreviewResult, type ReadingArticle } from '@/api/learning';
+import QuestionPresentation from './QuestionPresentation';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
+import './learning.css';
 
 export function ArticleReading({ article }: { article: ReadingArticle }) {
   const sections = [
@@ -57,26 +59,18 @@ export default function LearningPreviewModal({ articleId, onClose }: { articleId
       <ArticleReading article={data.article} />
       <div className="learning-preview-heading"><span>阅读完成，试着回答</span><Tag>文章 v{data.version}</Tag></div>
       {!data.questions.length && <Empty description="当前范围还没有题目，请先生成或审核题目" />}
-      {data.questions.map((question, index) => <fieldset className="learning-preview-question" key={question.id}>
-        <legend><Tag color="processing">{QUESTION_TYPES[question.question_type]}</Tag>{index + 1}. {question.stem}</legend>
-        {question.options.map((option) => <label className="learning-answer-option" key={option.key}>
-          <input type={question.question_type === 'multiple_choice' ? 'checkbox' : 'radio'} name={question.id}
-            checked={(answers[question.id] || []).includes(option.key)} onChange={(event) => {
-              const selected = question.question_type === 'multiple_choice'
-                ? event.target.checked ? [...(answers[question.id] || []), option.key] : (answers[question.id] || []).filter((key) => key !== option.key)
-                : [option.key];
-              setAnswers((current) => ({ ...current, [question.id]: selected }));
-              setResults((current) => { const next = { ...current }; delete next[question.id]; return next; });
-            }} />
-          <span>{option.key}. {option.text}</span>
-        </label>)}
+      {data.questions.map((question, index) => <QuestionPresentation key={question.id} question={question} index={index}
+        name={question.id} answers={answers[question.id] || []} onAnswer={(selected) => {
+          setAnswers((current) => ({ ...current, [question.id]: selected }));
+          setResults((current) => { const next = { ...current }; delete next[question.id]; return next; });
+        }}>
         <Button type="primary" loading={submitting === question.id} disabled={!answers[question.id]?.length || (!!submitting && submitting !== question.id)} onClick={() => submit(question.id)}>模拟提交</Button>
         {results[question.id] && <div className="learning-answer-result" role="status">
           <Tag color={results[question.id].is_correct ? 'success' : 'warning'}>{results[question.id].is_correct ? '回答正确' : '回答错误，可以查阅后重试'}</Tag>
           <p>正确答案：{results[question.id].correct_answer.join('、')}</p>
           <p>{results[question.id].explanation}</p><blockquote>{results[question.id].source_excerpt}</blockquote>
         </div>}
-      </fieldset>)}
+      </QuestionPresentation>)}
     </>}
   </Modal>;
 }
