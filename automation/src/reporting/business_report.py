@@ -71,6 +71,11 @@ BUSINESS_MODULES = {
     'service-learning': '题目生成',
     'service-challenge': '高价值问题',
 }
+SUMMARY_MODULE_ORDER = {
+    module: index for index, module in enumerate((
+        "我要摇人", "系统业务", "后台管理", "知识库", "服务号学习", "服务号高价值问题",
+    ))
+}
 SOURCE_KINDS = {
     SOURCE_LABELS['quality-api']: 'mock',
     SOURCE_LABELS['quality-infra']: 'mock',
@@ -964,7 +969,7 @@ def _overdue_notification_row(results):
         reason += "排程失败时，调度可能误记为成功。"
     if counts["failed"] or counts["broken"]:
         reason = "有专项用例失败或中断。" + reason
-    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason, _OVERDUE_FLOW_ID
+    return "系统业务", _OVERDUE_FLOW_NAME, status, tone, coverage, reason, _OVERDUE_FLOW_ID
 
 
 def _ticket_return_summary_row(evidence):
@@ -1016,7 +1021,8 @@ def _summary_rows(html_text: str, results=None, *, ticket_return_evidence=None):
         status = re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
         coverage = re.search(r'class="coverage">([\s\S]*?)</span>', block)
         reason = re.search(r'卡点 · ([\s\S]*?)</span>', block)
-        if module and flow and status:
+        flow_id = scenario_id.group(1) if scenario_id else ''
+        if module and flow and status and not _summary_excluded(flow_id):
             yield (
                 html.unescape(module.group(1)).strip(),
                 html.unescape(flow.group(1)).strip(),
@@ -1024,12 +1030,20 @@ def _summary_rows(html_text: str, results=None, *, ticket_return_evidence=None):
                 status.group(1),
                 html.unescape(coverage.group(1)).strip() if coverage else '—',
                 html.unescape(reason.group(1)).strip() if reason else '',
-                scenario_id.group(1) if scenario_id else '',
+                flow_id,
             )
     if results is not None:
         yield _overdue_notification_row(results)
     if cards or results is not None or ticket_return_evidence is not None:
         yield _ticket_return_summary_row(ticket_return_evidence)
+
+
+def _order_summary_rows(rows):
+    modules = collections.defaultdict(list)
+    for row in rows:
+        modules[row[0]].append(row)
+    order = sorted(modules, key=lambda module: SUMMARY_MODULE_ORDER.get(module, len(SUMMARY_MODULE_ORDER)))
+    return [row for module in order for row in modules[module]]
 
 
 def _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence=None):
@@ -1135,11 +1149,9 @@ def business_summary_page(
     service_account_ui=None, ticket_return_evidence=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
-    rows = [
-        row for row in _summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence)
-        if not _summary_excluded(row[6])
-    ]
+    rows = list(_summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence))
     counts = collections.Counter(row[2] for row in rows)
+    rows = _order_summary_rows(rows)
     overall = "未验证"
     if counts["受阻"]:
         overall = "有流程受阻"
@@ -1203,10 +1215,7 @@ def business_summary_markdown(
     html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None,
 ) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
-    rows = [
-        row for row in _summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence)
-        if not _summary_excluded(row[6])
-    ]
+    rows = _order_summary_rows(_summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence))
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [

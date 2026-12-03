@@ -62,6 +62,7 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
     assert page.count("<tr><td>") == 3
     assert "<td>我要摇人</td><td>工单退回闭环</td>" in page
     assert "| 我要摇人 | 工单退回闭环 | 未验证 |" in markdown
+    assert "| 系统业务 | 超时工单每日通知 |" in markdown
 
     for summary in (page, markdown):
         assert "超时工单每日通知测试流程" in summary
@@ -115,8 +116,12 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
         )
         for scenario_id, module, _, _ in inputs[:-1]
     ]
-    unknown = CARD.replace("scenario-service-ticket-lifecycle", "scenario-legacy")
-    html_text = "\n".join([*cards, unknown])
+    unknown = (
+        CARD.replace("scenario-service-ticket-lifecycle", "scenario-legacy")
+        .replace("我要摇人", "后台管理")
+        .replace("提单 → 派单 → 处理 → 关闭", "后台管理历史流程")
+    )
+    html_text = "\n".join([*reversed(cards), unknown])
     results = [overdue_result("test_ticket_deadline_notification", "passed")]
 
     for page in (
@@ -124,8 +129,17 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
         business_summary_markdown(html_text, results=results),
     ):
         flows = dict(re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', page, re.S))
-        expected_flows = (*inputs, ("p0-ticket-return", "工单退回闭环", 6, "刷新并回查工单"))
-        assert set(flows) == {scenario_id for scenario_id, *_ in expected_flows}
+        expected_flows = (
+            inputs[0], ("p0-ticket-return", "工单退回闭环", 6, "刷新并回查工单"),
+            inputs[-1], *inputs[1:-1],
+        )
+        assert list(flows) == [scenario_id for scenario_id, *_ in expected_flows]
+        summary = page.split('<details id="flow-', 1)[0]
+        titles = (
+            "工单退回闭环", "超时工单每日通知", "后台管理历史流程",
+        )
+        positions = [summary.index(title) for title in (*titles, "知识库")]
+        assert positions == sorted(positions)
         for scenario_id, module, count, expected_step in expected_flows:
             flow = flows[scenario_id]
             assert f"{module}测试流程（{count} 步）" in flow
