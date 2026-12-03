@@ -257,3 +257,20 @@ archive_reviewers:
 # ══════════════════════════════════════════════════════════════════
 dual_tree:
   mode: primary
+  # 第三路「历史相似工单」：技能树/组织树没覆盖到的人，只要旧的相似单是他结的，也进候选池，
+  # 并把相似旧单（标题+当时处理人）给裁决 LLM 当证据。检索走 history_recall 同一套（Qdrant dispatch_history）。
+  # 历史评测（299 条真实工单）里，只靠双树候选召回 38.5%，补历史相似 Top3 后明显更高。
+  history:
+    enabled: true
+    min_score: 0.5     # 聚到人的相似分门槛
+    top_n: 3           # 最多补几个「仅历史命中」的人
+    show_hits: 3       # 给裁决 LLM 看几条相似旧单
+  # 性能：LLM 调用都是 temperature=0，同样的提示词直接复用上次结果；多个领域/同一领域内互不依赖的 LLM 调用并行。
+  perf:
+    llm_cache: true
+    llm_cache_ttl_seconds: 3600
+    llm_cache_max_entries: 512
+    parallel_domains: true
+    # 判领域与叶子权重合并成一次 LLM 调用（少一轮串行往返；解析失败自动退回两步）。
+    # 299 条评测：Top1 30.4%（两步法 31.1%，差 2 条，在噪声内）；单票中位耗时 3.2s → 2.4s。
+    merge_judge_weigh: true

@@ -12,6 +12,7 @@ import { buildWsUrl } from '@/api/ws';
 import { useAuthStore } from '@/stores/auth';
 import MindmapView from '@/pages/admin/MindmapView';
 import DepartmentProfileManager from '@/pages/admin/DepartmentProfileManager';
+import DualTreeTrial from '@/pages/admin/DualTreeTrial';
 import {
   MacPlus, MacX, MacSearch,
 } from '@/shared/components/macaronIcons';
@@ -107,8 +108,15 @@ export default function ModuleTreeManage() {
 
   // 视图模式：single=单个产品编辑；overview=全产品总览（只读、全部展开）
   const [viewMode, setViewMode] = useState<'single' | 'overview'>('single');
-  // 顶层标签：tree=责任模块树；dept=部门职责画像管理（AI 派单部门分类用，与责任树互不影响）
-  const [tab, setTab] = useState<'tree' | 'dept'>('tree');
+  // 顶层标签：tree=责任模块树；dept=部门职责画像管理（AI 派单部门分类用，与责任树互不影响）；
+  // dual=责任双树（技能树 + 组织树，原 /admin/dual-tree 页面并入此处）
+  // 可通过 ?tab=tree|dept|dual 直接定位，例如 /admin/module-tree?tab=dual
+  type TopTab = 'tree' | 'dept' | 'dual';
+  const parseTopTab = (raw: string | null): TopTab =>
+    raw === 'dept' || raw === 'dual' ? raw : 'tree';
+  const [tab, setTab] = useState<TopTab>(() => parseTopTab(searchParams.get('tab')));
+  const tabParam = searchParams.get('tab');
+  useEffect(() => { setTab(parseTopTab(tabParam)); }, [tabParam]);
 
   // 新关键词/锚输入缓存
   const [kwInputs, setKwInputs] = useState<Record<string, string>>({});
@@ -568,13 +576,20 @@ export default function ModuleTreeManage() {
         background: 'rgba(255,255,255,0.95)', backdropFilter: 'blur(8px)',
         borderBottom: '1px solid var(--mac-border)',
       }}>
-        <h2 style={{ margin: 0, fontSize: 18 }}>{tab === 'dept' ? '部门职责' : '责任模块树'}</h2>
+        <h2 style={{ margin: 0, fontSize: 18 }}>
+          {tab === 'dept' ? '部门职责' : tab === 'dual' ? '责任双树' : '责任模块树'}
+        </h2>
         <div style={{ display: 'flex', gap: 8 }}>
           <button
             type="button"
             className={`mac-chip ${tab === 'tree' ? 'mac-chip--tag-blue' : 'mac-chip--soft'}`}
             onClick={() => setTab('tree')}
           >责任树</button>
+          <button
+            type="button"
+            className={`mac-chip ${tab === 'dual' ? 'mac-chip--tag-blue' : 'mac-chip--soft'}`}
+            onClick={() => setTab('dual')}
+          >责任双树</button>
           <button
             type="button"
             className={`mac-chip ${tab === 'dept' ? 'mac-chip--tag-blue' : 'mac-chip--soft'}`}
@@ -595,6 +610,11 @@ export default function ModuleTreeManage() {
       {/* ───────────── 部门职责画像管理（AI 派单部门分类用，与责任树互不影响） ───────────── */}
       {tab === 'dept' && (
         <DepartmentProfileManager request={request} />
+      )}
+
+      {/* ───────────── 责任双树（技能树 + 组织树，落库编辑；与责任树互不影响现有派单） ───────────── */}
+      {tab === 'dual' && (
+        <DualTreeTrial embedded />
       )}
 
       {/* ───────────── 单产品总览（左右对称延伸，全部功能一眼可见） ───────────── */}

@@ -236,6 +236,32 @@ def _parse_resp_modules(raw: Any) -> Dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+# ── USP 概念补强 ────────────────────────────────────────────────
+# 适配层下按厂家拆的叶子：旧关键词只有「车端对接科钛」这类界面名，工单里写「科钛」匹配不上，补短词。
+USP_ADAPTER_BRAND_KEYWORDS: Dict[str, List[str]] = {
+    "自研车适配": ["自研车", "自研车适配"],
+    # 现场工单里「科钛」和「科泰」两种写法都在用
+    "科钛适配": ["科钛", "科泰", "科钛车", "科泰车", "COTEK", "科钛适配"],
+    "睿芯行适配": ["睿芯行", "睿芯行车", "睿芯行适配"],
+    "有光适配": ["有光", "有光车", "有光适配"],
+}
+# 避障模式是地图边属性，由适配层按厂家协议翻译给车；负责人 = 各厂家适配叶子上已挂的人（数据推导，不手填）。
+USP_AVOIDANCE_LEAF = {
+    "name": "避障模式映射",
+    "description": "地图边上的避障模式（关闭、直行、减弱、自定义、库区避障等）由适配层按厂家协议翻译下发；"
+                   "车不避障、避障过敏、避障范围或宽度不对先看这里。",
+    "keywords": [
+        "避障模式", "避障档位", "避障属性", "避障宽度", "避障范围", "避障配置",
+        "直行避障", "减弱避障", "自定义避障", "随时间最小避障", "随时间减弱避障",
+        "obstacleAvoidanceMode", "不避障", "关闭避障", "避障过敏", "避障太灵敏", "避障不生效",
+    ],
+}
+# 车端感知的避障叶子：补上「传感器识别障碍物」口径的关键词，和适配层的避障模式区分开。
+USP_SENSOR_AVOIDANCE_KEYWORDS = [
+    "障碍物误检", "障碍物漏检", "误识别障碍物", "漏识别障碍物", "雷达识别障碍物", "激光避障检测",
+]
+
+
 class TreeFuser:
     def __init__(self, db, dry_run: bool = False):
         self.db = db
@@ -251,8 +277,12 @@ class TreeFuser:
             "org_links_removed": 0,
             "org_links_added": 0,
             "org_links_upgraded": 0,
+            "module_rows_fused": 0,
+            "module_rows_unmapped": 0,
         }
         self.logs: List[str] = []
+        # 未映射的 module_tree_nodes：{reason, product, iface_name, func_name, old_id}
+        self.unmapped: List[Dict[str, Any]] = []
 
         self.skill_tree = db.query(RespTree).filter(RespTree.kind == "skill").first()
         self.org_tree = db.query(RespTree).filter(RespTree.kind == "org").first()
@@ -556,12 +586,13 @@ class TreeFuser:
         all_mrows = self.db.query(ModuleTreeNode).all()
         for row in all_mrows:
             product = (row.product or "").strip()
+            func_name = (row.func_name or "").strip()
             if product == "摇人吧服务号":
                 continue  # 已在 1.3 完整建树
             domain = PRODUCT_TO_DOMAIN.get(product, "")
             if not domain:
+                self._record_unmapped(row, "unknown_product")
                 continue
-            func_name = (row.func_name or "").strip()
             if product == "调度USP":
                 target_name = DISPATCH_FUNC_TO_SKILL.get(func_name, "")
             elif product == "车端软件":
@@ -571,9 +602,11 @@ class TreeFuser:
             else:
                 target_name = ""
             if not target_name:
+                self._record_unmapped(row, "no_func_map")
                 continue
             node = self._find_node_in_domain(st_id, domain, target_name)
             if node is None:
+                self._record_unmapped(row, "skill_node_missing", target_name=target_name, domain=domain)
                 continue
 
             # 合并关键词与 anchor（拆分复合功能名中的有效子词，避免「路径规划-跨楼层」无法命中「跨楼层」）
@@ -599,6 +632,7 @@ class TreeFuser:
                 uid_s = str(uid).strip()
                 if uid_s:
                     self._upsert_link(user_id=uid_s, node=node, role="specialist", stat_prefix="skill")
+            self.stats["module_rows_fused"] += 1
 
         # 1.5 按姓名补齐显式技能挂载（含 6 位缺失的调度工程师、车端/车体工程师与统筹/负责人）
         for uname, domain, node_name, role, extra_kws in NAMED_SKILL_MOUNTS:
@@ -720,8 +754,81 @@ class TreeFuser:
                     role = "owner"
                 self._upsert_link(user_id=u.id, node=n, role=role, source="synced_from_dept", stat_prefix="org")
 
+    def _record_unmapped(
+        self,
+        row: ModuleTreeNode,
+        reason: str,
+        *,
+        target_name: str = "",
+        domain: str = "",
+    ) -> None:
+        item = {
+            "reason": reason,
+            "old_id": row.id,
+            "product": (row.product or "").strip(),
+            "iface_name": (row.iface_name or "").strip(),
+            "func_name": (row.func_name or "").strip(),
+        }
+        if domain:
+            item["domain"] = domain
+        if target_name:
+            item["target_name"] = target_name
+        self.unmapped.append(item)
+        self.stats["module_rows_unmapped"] += 1
+
+    def enrich_usp_concepts(self) -> None:
+        """按 USP 产品结构补强技能树：厂家适配的短关键词、避障模式映射、车端感知避障的口径。"""
+        st_id = self.skill_tree.id
+        # 真实层级是 调度系统 → 产品 → 接口模块(适配层) → 叶子，且调度统筹下还有同名的旧「适配层」叶子（外设适配器）。
+        # 所以不按名字找「适配层」，而是从厂家叶子反找它的父节点。
+        brand_leaves: Dict[str, RespNode] = {}
+        for leaf_name in USP_ADAPTER_BRAND_KEYWORDS:
+            found = self._find_node_in_domain(st_id, "调度系统", leaf_name)
+            if found is not None and found.parent_id is not None:
+                brand_leaves[leaf_name] = found
+        if not brand_leaves:
+            return
+        adapter_sub = self.node_by_id.get(next(iter(brand_leaves.values())).parent_id)
+        if adapter_sub is None:
+            return
+
+        owners: List[str] = []
+        for leaf_name, kws in USP_ADAPTER_BRAND_KEYWORDS.items():
+            leaf = brand_leaves.get(leaf_name)
+            if leaf is None:
+                continue
+            self._ensure_node(tree_id=st_id, parent_id=leaf.parent_id, name=leaf_name, keywords=kws)
+            for (uid, nid), link in self.links.items():
+                if (
+                    nid == leaf.id
+                    and (link.link_type or "solid") == "solid"
+                    and (link.role or "member") != "leader"
+                    and uid not in owners
+                ):
+                    owners.append(uid)
+
+        avoid_leaf = self._ensure_node(
+            tree_id=st_id,
+            parent_id=adapter_sub.id,
+            name=USP_AVOIDANCE_LEAF["name"],
+            description=USP_AVOIDANCE_LEAF["description"],
+            keywords=USP_AVOIDANCE_LEAF["keywords"],
+        )
+        for uid in owners:
+            self._upsert_link(user_id=uid, node=avoid_leaf, role="specialist")
+
+        sensor_leaf = self._find_node_in_domain(st_id, "车端软件", "感知避障")
+        if sensor_leaf is not None:
+            self._ensure_node(
+                tree_id=st_id,
+                parent_id=sensor_leaf.parent_id,
+                name=sensor_leaf.name,
+                keywords=USP_SENSOR_AVOIDANCE_KEYWORDS,
+            )
+
     def run(self) -> Dict[str, int]:
         self.fuse_skill_tree()
+        self.enrich_usp_concepts()
         self.fuse_and_clean_org_tree()
         skill_changed = any(
             self.stats[k] > 0
@@ -758,6 +865,16 @@ def main() -> int:
             print(" ", line)
         if len(fuser.logs) > 60:
             print(f"  ... (其余 {len(fuser.logs) - 60} 条省略)")
+        if fuser.unmapped:
+            print(f"未映射 module_tree 行: {len(fuser.unmapped)}")
+            for item in fuser.unmapped[:40]:
+                print(
+                    f"  [{item.get('reason')}] {item.get('product')}/"
+                    f"{item.get('iface_name')}/{item.get('func_name')}"
+                    + (f" → {item.get('target_name')}" if item.get("target_name") else "")
+                )
+            if len(fuser.unmapped) > 40:
+                print(f"  ... (其余 {len(fuser.unmapped) - 40} 条省略)")
         return 0
     finally:
         db.close()

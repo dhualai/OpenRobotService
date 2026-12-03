@@ -177,7 +177,6 @@ const RiskEdit = lazyImport(() => import('@/pages/admin/RiskEdit'));
 const ReportsAnalytics = lazyImport(() => import('@/pages/admin/ReportsAnalytics'));
 const UserManage = lazyImport(() => import('@/pages/admin/UserManage'));
 const ModuleTreeManage = lazyImport(() => import('@/pages/admin/ModuleTreeManage'));
-const DualTreeTrial = lazyImport(() => import('@/pages/admin/DualTreeTrial'));
 const OrgChart = lazyImport(() => import('@/pages/admin/OrgChart'));
 const RoleManage = lazyImport(() => import('@/pages/admin/RoleManage'));
 const AssignRole = lazyImport(() => import('@/pages/admin/AssignRole'));
@@ -301,7 +300,8 @@ const router = createBrowserRouter([
                   { path: 'reports', element: <ReportsAnalytics /> },
                   { path: 'users', element: <UserManage /> },
                   { path: 'module-tree', element: <ModuleTreeManage /> },
-                  { path: 'dual-tree', element: <DualTreeTrial /> },
+                  // 责任双树已并入「责任模块树」页的标签；保留旧地址做重定向
+                  { path: 'dual-tree', element: <Navigate to="/admin/module-tree?tab=dual" replace /> },
                   { path: 'org-chart', element: <OrgChart /> },
                   { path: 'roles', element: <RoleManage /> },
                   { path: 'assign-role', element: <AssignRole /> },

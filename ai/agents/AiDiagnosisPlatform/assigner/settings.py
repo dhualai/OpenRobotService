@@ -24,6 +24,30 @@ except ImportError:
 
 
 CLUSTER_OVERRIDE_KEYS = ("cluster_merge", "cluster_assign", "cluster_min_size")
+
+# 双树第三路：历史相似工单。
+#   enabled：总开关
+#   min_score：相似工单聚到人之后的分数门槛，低于它的人不进候选池（相似度本身还有 history_recall.sim_threshold 把关）
+#   top_n：最多把几个「树没命中、只有历史命中」的人补进候选池
+#   show_hits：给裁决 LLM 看几条相似旧单（标题 + 当时谁处理）
+DUAL_TREE_HISTORY_DEFAULTS: Dict[str, Any] = {
+    "enabled": True,
+    "min_score": 0.5,
+    "top_n": 3,
+    "show_hits": 3,
+}
+
+# 双树性能参数：
+#   llm_cache：temperature=0 的 LLM 调用按提示词全文缓存（提示词里已带目录/画像/工单，内容一变自动失效）
+#   llm_cache_ttl_seconds / llm_cache_max_entries：缓存时效与容量
+#   parallel_domains：多个领域、以及同一领域内「叶子权重」与「选部门」并行等 LLM，而不是串行
+DUAL_TREE_PERF_DEFAULTS: Dict[str, Any] = {
+    "llm_cache": True,
+    "llm_cache_ttl_seconds": 3600,
+    "llm_cache_max_entries": 512,
+    "parallel_domains": True,
+    "merge_judge_weigh": True,
+}
 _OVERRIDE_FILE = Path(__file__).parent / "config" / "runtime_overrides.yaml"
 _CONFIG_YAML = Path(__file__).parent / "config" / "config.yaml"
 
@@ -184,6 +208,9 @@ class AssignerConfig:
         self.archive_reviewers: Dict[str, Any] = {"domains": {}, "on_empty": "fail"}
         # 双树派单模式：disabled / shadow / primary
         self.dual_tree_mode: str = "disabled"
+        # 双树第三路「历史相似工单」召回参数（见 config.yaml dual_tree.history）
+        self.dual_tree_history: Dict[str, Any] = dict(DUAL_TREE_HISTORY_DEFAULTS)
+        self.dual_tree_perf: Dict[str, Any] = dict(DUAL_TREE_PERF_DEFAULTS)
         self._load_all()
 
     def _load_all(self):
@@ -266,6 +293,16 @@ class AssignerConfig:
         raw_dt = config.get("dual_tree") or {}
         mode = str(raw_dt.get("mode", "disabled") if isinstance(raw_dt, dict) else "disabled").strip().lower()
         self.dual_tree_mode = mode if mode in ("disabled", "shadow", "primary") else "disabled"
+        history_cfg = dict(DUAL_TREE_HISTORY_DEFAULTS)
+        raw_hist = raw_dt.get("history") if isinstance(raw_dt, dict) else None
+        if isinstance(raw_hist, dict):
+            history_cfg.update({k: v for k, v in raw_hist.items() if k in DUAL_TREE_HISTORY_DEFAULTS})
+        self.dual_tree_history = history_cfg
+        perf_cfg = dict(DUAL_TREE_PERF_DEFAULTS)
+        raw_perf = raw_dt.get("perf") if isinstance(raw_dt, dict) else None
+        if isinstance(raw_perf, dict):
+            perf_cfg.update({k: v for k, v in raw_perf.items() if k in DUAL_TREE_PERF_DEFAULTS})
+        self.dual_tree_perf = perf_cfg
 
     def _load_module_from_db(self):
         """从 DB 行表 module_tree_nodes 加载模块树并派生三张匹配表。

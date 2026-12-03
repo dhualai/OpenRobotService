@@ -319,7 +319,7 @@ async def debug_test_branches():
     """
     try:
         _covered_by_run_count = len(_covered_by_run)
-        branches, passed, failed = _build_branches_with_status(
+        branches, passed, failed, dual_tree_examples = _build_branches_with_status(
             _pytest_cache["passed"], _pytest_cache["failed"], _covered_by_run,
         )
         return _ok({
@@ -329,6 +329,7 @@ async def debug_test_branches():
             "covered_by_run": _covered_by_run_count,
             "pytest_ran_at": _pytest_cache["ran_at"],
             "pytest_cache_hit": _pytest_cache["ran_at"] is not None,
+            "dual_tree_examples": dual_tree_examples,
         })
     except Exception as e:
         logger.exception("获取测试分支失败: %s", e)
@@ -352,7 +353,7 @@ async def debug_test_branches_refresh():
             age = _time.time() - float(ran_at)
             if age < _pytest_cache_ttl_seconds:
                 _log.info("pytest 缓存命中 (age=%.1fs)，跳过重跑", age)
-                branches, passed, failed = _build_branches_with_status(
+                branches, passed, failed, dual_tree_examples = _build_branches_with_status(
                     _pytest_cache["passed"], _pytest_cache["failed"], _covered_by_run,
                 )
                 return _ok({
@@ -364,6 +365,7 @@ async def debug_test_branches_refresh():
                     "pytest_cache_hit": True,
                     "cache_age_seconds": round(age, 1),
                     "ttl_seconds": _pytest_cache_ttl_seconds,
+                    "dual_tree_examples": dual_tree_examples,
                 })
 
         repo_root = _find_repo_root()
@@ -391,7 +393,7 @@ async def debug_test_branches_refresh():
         _pytest_cache["failed"] = failed
         _pytest_cache["ran_at"] = _time.time()
 
-        branches, passed2, failed2 = _build_branches_with_status(
+        branches, passed2, failed2, dual_tree_examples = _build_branches_with_status(
             passed, failed, _covered_by_run,
         )
         _log.info(
@@ -407,6 +409,7 @@ async def debug_test_branches_refresh():
             "pytest_cache_hit": False,
             "cache_age_seconds": 0,
             "ttl_seconds": _pytest_cache_ttl_seconds,
+            "dual_tree_examples": dual_tree_examples,
         })
     except Exception as e:
         logger.exception("pytest 刷新失败: %s", e)
@@ -414,7 +417,9 @@ async def debug_test_branches_refresh():
 
 
 def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
-    """根据 passed/failed/covered_by_run 标记每一节点的 test_status，返回 (branches, passed, failed)。
+    """根据 passed/failed/covered_by_run 标记每一节点的 test_status。
+
+    返回 (branches, passed, failed, dual_tree_examples)。
 
     规则：
     - pytest 失败 → failed
@@ -422,6 +427,7 @@ def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
     - 都没有 → untested
     """
     from ai.agents.AiDiagnosisPlatform.assigner.debug_scenarios import (
+        build_dual_tree_verify_examples,
         build_real_profile_examples,
     )
 
@@ -436,7 +442,8 @@ def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
                 child["test_status"] = "passed"
             else:
                 child["test_status"] = pytest_status
-    return _BRANCH_TREE, passed, failed
+    # 附带双树验证例子，供开发者模式「模拟提单」预设区使用
+    return _BRANCH_TREE, passed, failed, build_dual_tree_verify_examples()
 
 
 def _compute_branch_status(test_ids, passed, failed):

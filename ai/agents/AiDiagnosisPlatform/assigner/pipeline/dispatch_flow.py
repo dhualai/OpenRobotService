@@ -330,6 +330,7 @@ class DispatchFlow:
                 prev_assignee_id=prev_assignee_id_early,
                 contact_assignee_id=contact_assignee_id,
                 creator_id=creator_id_early,
+                config=self._config,
             )
             if dt_result is not None:
                 logger.info(
@@ -356,6 +357,7 @@ class DispatchFlow:
                     prev_assignee_id=prev_assignee_id_early,
                     contact_assignee_id=contact_assignee_id,
                     creator_id=creator_id_early,
+                    config=self._config,
                 )
             )
             logger.info(f"{ltag} 双树 shadow 模式：生产流水线为权威，双树并行跑")
