@@ -11228,3 +11228,47 @@ button.dispatch-dev__rate-row { cursor: pointer; }
 .newcomer-bonus__later {
   all: unset; font-size: 13px; color: var(--muted-foreground); cursor: pointer; padding: 4px 10px;
 }
+
+/* ── 回答反馈（1203）：气泡下入口 + 反馈弹层 ───────────────────── */
+.chat-feedback-hint {
+  margin: 2px 0 0 4px;
+  border: 0; background: transparent; padding: 0;
+  font-size: 12px; color: var(--muted-foreground, #9ca3af);
+  display: inline-flex; gap: 2px; align-items: center; cursor: pointer;
+}
+.chat-feedback-hint span { color: var(--brand, #266fe8); text-decoration: underline; }
+.chat-bubble-wrap.is-right .chat-feedback-hint { margin-left: 0; margin-right: 4px; }
+
+.fb-sheet { padding: 18px 16px 22px; }
+.fb-sheet__title { font-size: 17px; font-weight: 600; color: var(--foreground); }
+.fb-sheet__sub { margin-top: 4px; font-size: 12.5px; color: var(--muted-foreground, #6b7280); }
+.fb-sheet__reasons { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.fb-sheet__reason {
+  border: 1px solid var(--border, #e5e7eb); background: var(--card, #fff);
+  color: var(--foreground); border-radius: 16px; padding: 6px 12px; font-size: 13px; cursor: pointer;
+}
+.fb-sheet__reason.is-active {
+  border-color: var(--brand, #266fe8); color: var(--brand, #266fe8); background: #eff6ff;
+}
+.fb-sheet__images { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.fb-sheet__thumb {
+  position: relative; width: 64px; height: 64px; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--border, #e5e7eb);
+}
+.fb-sheet__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fb-sheet__thumb button {
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; line-height: 16px;
+  border: 0; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; cursor: pointer;
+}
+.fb-sheet__add {
+  width: 64px; height: 64px; border-radius: 8px; border: 1px dashed var(--border, #d1d5db);
+  background: var(--muted, #f9fafb); color: var(--muted-foreground, #6b7280); font-size: 12px; cursor: pointer;
+}
+.fb-sheet__submit {
+  width: 100%; margin-top: 16px; border: 0; border-radius: 10px;
+  background: var(--brand, #266fe8); color: #fff; font-size: 15px; padding: 11px 0; cursor: pointer;
+}
+.fb-sheet__submit:disabled { opacity: .5; cursor: not-allowed; }
+.fb-sheet__note {
+  margin-top: 10px; font-size: 11.5px; color: var(--muted-foreground, #9ca3af); line-height: 1.6;
+}
