@@ -79,11 +79,48 @@ def _ser_robot(rid, data):
         "pathIdIsNone": path_id is None,
     }
 
-def _detect_ns():
+DETECT_HOW = {"how": None}
+
+def _detect_ns_gcs():
+    # 不依赖 Dashboard：list_named_actors 直接读 GCS 拿到 namespace，再 get_actor + ping 判活
+    import ray
+    from ray.util import list_named_actors
+    seen = []
+    for x in list_named_actors(all_namespaces=True):
+        if x.get("name") == DMAP and x.get("namespace") not in seen:
+            seen.append(x.get("namespace"))
+    for ns in seen:
+        try:
+            a = ray.get_actor(DMAP, namespace=ns)
+            ray.get(a.__ray_ready__.remote(), timeout=10)
+            return ns
+        except Exception:
+            continue
+    return None
+
+def _detect_ns_dashboard():
+    # 回退：依赖 Dashboard API（8265），Dashboard 未启用时会直接抛异常
     from ray.util.state import list_actors
     for a in list_actors():
         if getattr(a, "name", None) == DMAP and "ALIVE" in str(getattr(a, "state", "")):
             return getattr(a, "ray_namespace", None)
+    return None
+
+def _detect_ns():
+    try:
+        ns = _detect_ns_gcs()
+        if ns:
+            DETECT_HOW["how"] = "gcs"
+            return ns
+    except Exception:
+        pass
+    try:
+        ns = _detect_ns_dashboard()
+        if ns:
+            DETECT_HOW["how"] = "dashboard"
+            return ns
+    except Exception:
+        pass
     return None
 
 def _scan_raylets():
@@ -245,6 +282,7 @@ def main():
         "source": source,
         "ray_addr": used,
         "namespace": ns,
+        "ns_detect": DETECT_HOW["how"],
         "robot_filter": ROBOT_FILTER or None,
         "map_filter": MAP_FILTER or None,
         "robot_count": len(robots),
