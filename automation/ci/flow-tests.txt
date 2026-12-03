@@ -38,7 +38,7 @@ automation/tests/tasks/test_tasks_code.py::TestTaskStatus::test_status_transitio
 automation/tests/tasks/test_tasks_code.py::TestTaskStatus::test_status_transition_closed_invalid
 automation/tests/tasks/test_tasks_code.py::TestTaskStatus::test_status_transition_closed_reopen
 automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_engineer
-automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_status_in_progress
+automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_keeps_status
 automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_admin_transfer
 automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_clear
 automation/tests/tasks/test_tasks_code.py::TestTaskAssign::test_assign_engineer_no_conflict

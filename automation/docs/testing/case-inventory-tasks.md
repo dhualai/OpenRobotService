@@ -12,7 +12,7 @@
 | test_assign_engineer | 系统任务 | 指派工单 | 正常：指派工程师 | 正常流程 | `PATCH /api/tasks/1/assign` |
 | test_assign_engineer_no_conflict | 系统任务 | 指派工单 | 正常：接单（mock 暂不实现冲突检测） | 正常流程 | `PATCH /api/tasks/1/assign` |
 | test_assign_engineer_role | 系统任务 | 指派工单 | 正常：engineer 接单 | 正常流程 | `PATCH /api/tasks/1/assign` |
-| test_assign_status_in_progress | 系统任务 | 指派工单 | 正常：工程师接单 | 正常流程 | `PATCH /api/tasks/1/assign` |
+| test_assign_keeps_status | 系统任务 | 指派工单 | 正常：指派后状态不变 | 正常流程 | `PATCH /api/tasks/1/assign` |
 | test_comment_create | 系统任务 | 评论 | 正常：添加评论 | 正常流程 | `POST /api/tasks/1/comments` |
 | test_comment_task_not_found | 系统任务 | 评论 | 异常：评论不存在的任务 | 异常流程 | `POST /api/tasks/99999/comments` |
 | test_create_task_basic | 系统任务 | 创建工单 | 正常：基础字段创建 | 正常流程 | `POST /api/tasks` |
