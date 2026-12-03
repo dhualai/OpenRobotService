@@ -286,9 +286,15 @@ async def question_detail(
         or _is_assignee(me_uid, live_assignee)
         or (not q.ticket_id and _is_dept_member(user))
     )
+    # 在途工单截止时间（知识库管理员在详情页直接改期/撤回时展示）
+    ticket_deadline_at = None
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None and t.deadline_at:
+            ticket_deadline_at = t.deadline_at.isoformat()
     return {
         "code": 0,
-        "data": _q_out(q),
+        "data": {**_q_out(q), "ticket_deadline_at": ticket_deadline_at},
         "drafts": [_d_out(d) for d in drafts],
         "me": {
             # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
@@ -757,3 +763,67 @@ async def return_supplement_ticket(
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
     return {"code": 0, "reason": reason}
+
+
+class DeadlineReq(BaseModel):
+    deadline_at: datetime
+
+
+@kb_supplement_router.post("/{qid}/deadline")
+async def update_supplement_deadline(
+    qid: str,
+    req: DeadlineReq,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员改期：更新在途补充工单的截止时间。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单，不能改期")
+    dl = req.deadline_at
+    if dl.tzinfo is None:
+        dl = dl.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if dl <= now:
+        raise HTTPException(400, "截止时间必须晚于当前时间")
+    if dl > now + timedelta(days=180):
+        raise HTTPException(400, "截止时间不能超过 180 天")
+    t = await db.get(Ticket, int(q.ticket_id))
+    if t is None or t.status in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+        raise HTTPException(400, "工单已结束，不能改期")
+    t.deadline_at = dl
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 截止时间改为 {dl.isoformat()}"
+                f" by {user.get('name') or _uname(user)}")
+    return {"code": 0, "deadline_at": dl.isoformat()}
+
+
+@kb_supplement_router.post("/{qid}/revoke")
+async def revoke_supplement_ticket(
+    qid: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员撤回在途补充工单：工单关闭、知识点回「待补充」，可重新提。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单")
+    if q.status not in ("ticketed", "rejected"):
+        raise HTTPException(400, "只有「待填写 / 已驳回」状态可以撤回；审核中请先驳回")
+    await _close_supplement_ticket(q.ticket_id)
+    q.status = "open"
+    q.ticket_id = None
+    q.ticket_no = None        # 号随单，撤回后作废；重新提会拿新号
+    q.assignee_id = None
+    q.assignee_name = None
+    q.review_comment = None
+    q.reward_cents = 0        # 奖励随单作废，重新提时再选
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or _uname(user)} 撤回")
+    return {"code": 0}

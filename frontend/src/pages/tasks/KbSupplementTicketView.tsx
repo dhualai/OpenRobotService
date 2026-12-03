@@ -11,6 +11,7 @@ import ArchiveReportRichEditor, {
 } from '@/shared/components/ArchiveReportRichEditor';
 import UserSelect from '@/shared/components/UserSelect';
 import type { UserItem } from '@/api/users';
+import { formatDateTime } from '@/shared/utils/url';
 import { uploadCommentAttachment } from '@/api/ticket';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
@@ -73,6 +74,7 @@ export interface KbSupplementTicketLike {
   description: string;
   status: string;
   assigned_to_name?: string;
+  deadline_at?: string | null;
   metadata_info?: Record<string, unknown>;
 }
 
@@ -299,6 +301,11 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             {kbNo != null && <span className="kbt-chip tk">知识补充 #{kbNo}</span>}
             {!!q?.reward_cents && q.reward_cents > 0 && (
               <span className="kbt-reward">完成后奖励 ¥{(q.reward_cents / 100).toFixed(2)}</span>
+            )}
+            {(ticket.deadline_at || q?.ticket_deadline_at) && (
+              <span className="kbt-chip">
+                截止 {formatDateTime(String(ticket.deadline_at || q?.ticket_deadline_at))}
+              </span>
             )}
             {(ticket.assigned_to_name || q?.assignee_name) ? (
               <span className="kbt-chip">接单人 {ticket.assigned_to_name || q?.assignee_name}</span>
