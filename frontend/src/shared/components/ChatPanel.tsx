@@ -1429,6 +1429,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     answer: string;
     messageDbId?: number;
     sources?: Array<{ title?: string; url?: string }>;
+    dialogContext?: Array<{ role: string; content: string }>;
   } | null>(null);
   const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
 
@@ -1456,7 +1457,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     return ok;
   }, [isCall]);
 
-  // 打开反馈弹层：从消息序列回溯最近一条用户消息作为「问题」快照
+  // 打开反馈弹层：回溯最近一条用户消息作为「问题」，并附带前面几轮对话上下文
   const openFeedbackRef = useRef<(msg: Message) => void>(() => {});
   openFeedbackRef.current = (msg: Message) => {
     const idx = messages.findIndex((m) => m.id === msg.id);
@@ -1467,6 +1468,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         break;
       }
     }
+    // 前几轮对话：当前回答之前最近 6 条 user/assistant（各截 300 字），
+    // 供工作台判断这轮为什么没答好；工单概览等特殊气泡跳过
+    const dialogContext: Array<{ role: string; content: string }> = [];
+    for (let i = Math.max(0, idx - 1); i >= 0 && dialogContext.length < 6; i -= 1) {
+      const m = messages[i];
+      const text = (m.content || '').trim();
+      if (!text || (m.role !== 'user' && m.role !== 'assistant') || m.subtype === 'ticket_overview') continue;
+      dialogContext.unshift({ role: m.role, content: text.slice(0, 300) });
+    }
     const dbId = Number(msg.dbId || msg.id);
     setFeedbackTarget({
       msgId: msg.id,
@@ -1474,6 +1484,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       answer: msg.content,
       messageDbId: Number.isFinite(dbId) && dbId > 0 ? dbId : undefined,
       sources: (msg.vehicle_manuals || []).map((d) => ({ title: d.title, url: d.url })),
+      dialogContext,
     });
   };
   const handleOpenFeedback = useCallback((m: Message) => openFeedbackRef.current(m), []);
@@ -1489,6 +1500,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         question: feedbackTarget.question,
         answer_excerpt: feedbackTarget.answer.slice(0, 4000),
         sources: feedbackTarget.sources,
+        dialog_context: feedbackTarget.dialogContext,
         reason: payload.reason,
         content: payload.content,
         images: payload.images,

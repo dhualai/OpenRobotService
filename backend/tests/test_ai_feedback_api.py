@@ -68,6 +68,7 @@ def _row(**over):
         question="为什么车不动",
         answer_excerpt="请检查锁区",
         sources=None,
+        dialog_context=None,
         reason="unsolved",
         content="按答案操作后仍然不动",
         images=None,
@@ -138,6 +139,7 @@ def test_create_feedback_ok(make_client, db):
         "session_id": "s1",
         "question": "为什么车不动",
         "answer_excerpt": "请检查锁区",
+        "dialog_context": [{"role": "user", "content": "之前的问题"}, {"role": "assistant", "content": "之前的回答"}],
         "reason": "unsolved",
         "content": "按答案操作后仍然不动",
     }).json()
@@ -148,6 +150,8 @@ def test_create_feedback_ok(make_client, db):
     assert isinstance(row, AiAnswerFeedback)
     assert row.reason == "unsolved"
     assert row.user_id == "u-bob"
+    # 前几轮对话随反馈留档（JSON 存储）
+    assert "之前的问题" in (row.dialog_context or "")
 
 
 def test_create_feedback_dedupes_by_message(make_client, db):
@@ -167,12 +171,14 @@ def test_admin_list_requires_manager(make_client):
 
 def test_admin_list_ok(make_client, db):
     db.execute.side_effect = [
-        _Res(rows=[_row()]),
+        _Res(rows=[_row(dialog_context='[{"role": "user", "content": "之前问过的问题"}]')]),
         _Res(all_rows=[("pending", 1)]),
     ]
     body = make_client(ADMIN).get("/api/admin/ai-feedbacks").json()
     assert body["code"] == 0
     assert body["data"]["items"][0]["reason_label"] == "没解决我的问题"
+    # 前几轮对话解析成结构返回（老数据为空数组）
+    assert body["data"]["items"][0]["dialog_context"][0]["content"] == "之前问过的问题"
     assert body["data"]["counts"]["pending"] == 1
 
 

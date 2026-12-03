@@ -72,6 +72,7 @@ def _out(row: AiAnswerFeedback) -> Dict[str, Any]:
         "question": row.question or "",
         "answer_excerpt": row.answer_excerpt or "",
         "sources": _parse_json(row.sources) or [],
+        "dialog_context": _parse_json(row.dialog_context) or [],
         "reason": row.reason,
         "reason_label": REASON_LABELS.get(row.reason, row.reason),
         "content": row.content or "",

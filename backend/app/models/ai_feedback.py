@@ -27,6 +27,9 @@ class AiAnswerFeedback(Base):
     reason = Column(String(24), nullable=False, comment="unsolved/wrong/incomplete/other")
     content = Column(Text, nullable=True, comment="用户描述")
     images = Column(Text, nullable=True, comment="截图 URL 列表 JSON，≤3 张")
+    # 反馈时可附带的「前几轮对话」快照（[{role,content}]，JSON）——
+    # 只带当前这条回答之前的内容，供工作台判断上下文；老数据为空
+    dialog_context = Column(Text, nullable=True, comment="前几轮对话快照 JSON")
     status = Column(String(24), nullable=False, default="pending",
                     server_default=text("'pending'"), index=True,
                     comment="pending/accepted/rejected")

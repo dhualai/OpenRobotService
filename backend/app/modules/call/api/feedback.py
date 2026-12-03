@@ -32,6 +32,8 @@ class FeedbackCreate(BaseModel):
     question: str = Field("", max_length=2000)
     answer_excerpt: str = Field("", max_length=4000)
     sources: Optional[List[Dict[str, Any]]] = None
+    # 前几轮对话快照（可选）：只含当前回答之前的 user/assistant 轮次
+    dialog_context: Optional[List[Dict[str, str]]] = None
     reason: str = Field(..., max_length=24)
     content: str = Field("", max_length=2000)
     images: Optional[List[str]] = None
@@ -90,6 +92,10 @@ async def create_feedback(
         question=(req.question or "").strip()[:2000] or None,
         answer_excerpt=(req.answer_excerpt or "").strip()[:4000] or None,
         sources=json.dumps(req.sources, ensure_ascii=False)[:8000] if req.sources else None,
+        dialog_context=(
+            json.dumps(req.dialog_context, ensure_ascii=False)[:8000]
+            if req.dialog_context else None
+        ),
         reason=reason,
         content=(req.content or "").strip()[:2000] or None,
         images=json.dumps(images, ensure_ascii=False) if images else None,
