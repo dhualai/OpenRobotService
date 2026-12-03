@@ -112,11 +112,13 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
   return res.content_md || '';
 }
 
-/** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。 */
+/** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。
+ *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 7 天后。 */
 export async function createSupplementTicket(
   id: string,
   assignee: string,
   rewardCents = 0,
+  deadlineAt?: string,
 ): Promise<{
   created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
   reward_cents?: number; assign_mode?: 'auto' | 'manual';
@@ -126,7 +128,7 @@ export async function createSupplementTicket(
     reward_cents?: number; assign_mode?: 'auto' | 'manual';
   }>(`/kb/supplement-questions/${encodeURIComponent(id)}/ticket`, {
     method: 'POST',
-    body: JSON.stringify({ assignee, reward_cents: rewardCents }),
+    body: JSON.stringify({ assignee, reward_cents: rewardCents, deadline_at: deadlineAt ?? undefined }),
   });
   return res;
 }
