@@ -65,7 +65,8 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 
 ```bash
 sudo cp deploy/ors/supervisor-test-open-robot-kb.conf /etc/supervisor/conf.d/
-sudo sed -i 's/CHANGE_ME_[a-z_]*/<真实值>/g' /etc/supervisor/conf.d/test-open-robot-kb.conf
+# 分别替换 CHANGE_ME_user、CHANGE_ME_pw、SESSION_SECRET、TOPO_CONTENT_KEY。
+# 不要用一条替换把所有 CHANGE_ME_* 写成同一个字符串。
 supervisorctl reread && supervisorctl update
 supervisorctl status test-open-robot-kb
 curl -s 127.0.0.1:9420/api/v1/health      # 期望 {"ok":true,...}

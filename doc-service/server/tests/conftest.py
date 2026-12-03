@@ -22,7 +22,7 @@ if env_file.is_file():
         os.environ.setdefault(k.strip(), v.strip())
 
 # 单测单独用 kb_test，不碰摇人吧的 helpdesk_724。
-_live = os.environ.get("TOPO_TEST_DATABASE_URL") or "mysql+pymysql://root:123456@127.0.0.1:3306/kb_test?charset=utf8mb4"
+_live = os.environ.get("TOPO_TEST_DATABASE_URL") or "mysql+pymysql://CHANGE_ME_user:CHANGE_ME_pw@127.0.0.1:3306/kb_test?charset=utf8mb4"
 os.environ["DATABASE_URL"] = _live
 
 sys.path.insert(0, str(ROOT / "server"))
