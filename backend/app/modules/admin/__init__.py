@@ -21,6 +21,7 @@ from app.modules.admin.api.dashboard import dashboard_router
 from app.modules.admin.api.dar_report import dar_report_router
 from app.modules.admin.api.kb_browse import kb_browse_router
 from app.modules.admin.api.kb_supplement import kb_supplement_router
+from app.modules.admin.api.ai_feedback import router as ai_feedback_router
 from app.modules.admin.api.module_tree import router as module_tree_router
 from app.modules.admin.api.module_tree_ws import router as module_tree_ws_router
 from app.modules.admin.api.dispatch_dev import router as dispatch_dev_router
@@ -56,6 +57,7 @@ admin_router.include_router(dashboard_router)
 admin_router.include_router(dar_report_router)
 admin_router.include_router(kb_browse_router)
 admin_router.include_router(kb_supplement_router)
+admin_router.include_router(ai_feedback_router)
 admin_router.include_router(module_tree_router)
 admin_router.include_router(module_tree_ws_router)
 admin_router.include_router(dispatch_dev_router)
