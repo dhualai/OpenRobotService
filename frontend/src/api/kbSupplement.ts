@@ -32,6 +32,9 @@ export interface SupplementQuestion {
   assignee_name?: string;
   /** 在途工单的截止时间（详情接口返回；管理员可改期） */
   ticket_deadline_at?: string | null;
+  /** 在途工单的实时接单人（自动派单派到人后即可见；后端会顺带回填快照） */
+  ticket_assignee_id?: string | null;
+  ticket_assignee_name?: string | null;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
   /** 奖励（分）：提单时选定，审核通过后发给接单人 */

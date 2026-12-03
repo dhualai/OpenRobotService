@@ -153,7 +153,7 @@ export default function KnowledgeSupplementDetail() {
             style={{ cursor: q.ticket_id ? 'pointer' : 'default' }}
             onClick={() => { if (q.ticket_id) nav(`/tasks/${q.ticket_id}`); }}
           >
-            知识补充 #{q.ticket_no}{` · ${q.assignee_name || '自动派单'}`}
+            知识补充 #{q.ticket_no}{` · ${q.ticket_assignee_name || q.assignee_name || '自动派单'}`}
           </span>
         )}
         {!!q.reward_cents && q.reward_cents > 0 && (
@@ -170,7 +170,7 @@ export default function KnowledgeSupplementDetail() {
       {inTicket && (
         <div className="ksd-sec" style={{ background: '#f0f9ff', border: '1px solid #bae6fd' }}>
           <div style={{ fontSize: 13.5, color: '#0e7490', lineHeight: 1.7 }}>
-            已提补充工单「知识补充 #{q.ticket_no}」，接单人 {q.assignee_name || '（等待系统自动派单）'}。
+            已提补充工单「知识补充 #{q.ticket_no}」，接单人 {(q.ticket_assignee_name || q.assignee_name) || '（等待系统自动派单）'}。
             答案在工单里填写、提交；提交后在这里审核。
           </div>
           <div className="ksd-bar">
