@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from automation.src.ui_regression.cleanup import CleanupManager
 from automation.src.ui_regression.db_cleanup import (
@@ -160,3 +161,49 @@ def test_cleanup_missing_credentials_is_a_warning():
 
     assert result.ok is False
     assert [warning.resource for warning in result.warnings] == ["工单", "会话"]
+
+
+@pytest.mark.parametrize(
+    ("delete_code", "readback", "closed"),
+    [
+        (200, (200, {"id": 837, "status": "closed"}), True),
+        (404, (404, None), True),
+        (403, None, False),
+        (200, (200, {"id": 837, "status": "in_progress"}), False),
+        (200, (200, {"id": 838, "status": "closed"}), False),
+        (200, (403, None), False),
+    ],
+)
+def test_deployed_cleanup_closes_only_the_reporters_ticket(delete_code, readback, closed):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/t/api/auth/login":
+            assert json.loads(request.content)["username"] == "u1_auto"
+            return httpx.Response(200, json={"access_token": "u1-token"})
+        assert request.headers["authorization"] == "Bearer u1-token"
+        if path == "/t/api/tasks/837" and request.method == "DELETE":
+            return httpx.Response(delete_code)
+        if path == "/t/api/tasks/837" and request.method == "GET":
+            status, body = readback
+            return httpx.Response(status, json=body)
+        assert path == "/t/api/call/conversations/11" and request.method == "DELETE"
+        return httpx.Response(204)
+
+    with httpx.Client(base_url="https://test.example/t", transport=httpx.MockTransport(handler)) as client:
+        manager = CleanupManager(
+            "https://test.example/t",
+            u1_username="u1_auto",
+            u1_password="u1-pass",
+            client=client,
+        )
+        result = manager.cleanup(ticket_id=837, conversation_id=11, close_as_reporter=True)
+
+    assert result.ticket_cleaned is closed
+    assert result.ok is closed
+    expected = [("POST", "/t/api/auth/login"), ("DELETE", "/t/api/tasks/837")]
+    if readback is not None:
+        expected.append(("GET", "/t/api/tasks/837"))
+    assert calls == expected + [("DELETE", "/t/api/call/conversations/11")]

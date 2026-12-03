@@ -78,7 +78,7 @@ def test_action_buttons_follow_role(ui_regression_runtime: UiRegressionRuntime):
         pytest.skip("UI_REGRESSION_U2_DISPLAY_NAME is required")
 
     run_id = f"ui-perm-{datetime.now():%Y%m%d%H%M%S}-{secrets.token_hex(3)}"
-    title = f"权限可见性-{run_id}"
+    title = f"自动化链路验证-权限可见性-{run_id}"
     description = (
         f"[指定处理人：{assignee}]\n"
         "USP 使用问题。仅用于权限可见性验证，无现场设备。"
@@ -91,6 +91,7 @@ def test_action_buttons_follow_role(ui_regression_runtime: UiRegressionRuntime):
     reporter = UiPageActions(runtime.u1_page, runtime.gateway_url)
     handler = UiPageActions(runtime.u2_page, runtime.gateway_url)
     ticket_id = None
+    checks_passed = False
 
     try:
         with allure.step("提单人在「我要摇人」生成并提交工单"):
@@ -100,6 +101,7 @@ def test_action_buttons_follow_role(ui_regression_runtime: UiRegressionRuntime):
             reporter.ensure_ticket_draft_modal(project_name=PROJECT)
             _prepare_draft(reporter.page, title, description)
             ticket_id = reporter.confirm_ticket(title)
+            allure.attach(str(ticket_id), name="本次测试工单 ID")
 
         with allure.step("处理人在「待我处理」打开工单并接单"):
             handler.login(runtime.u2_username, runtime.u2_password)
@@ -129,6 +131,7 @@ def test_action_buttons_follow_role(ui_regression_runtime: UiRegressionRuntime):
             )
             for name in (*HANDLER_ONLY, *ADMIN_ONLY):
                 expect(_action_button(reporter.page, name)).to_have_count(0)
+        checks_passed = True
 
     finally:
         if ticket_id is not None or reporter.conversation_id is not None:
@@ -144,10 +147,13 @@ def test_action_buttons_follow_role(ui_regression_runtime: UiRegressionRuntime):
             try:
                 with allure.step("清理本次测试数据"):
                     result = cleanup.cleanup(
-                        ticket_id=None if os.getenv("UI_REGRESSION_DEPLOYED") == "1" else ticket_id,
+                        ticket_id=ticket_id,
                         conversation_id=reporter.conversation_id,
+                        close_as_reporter=os.getenv("UI_REGRESSION_DEPLOYED") == "1",
                     )
                     if result.warnings:
                         allure.attach("部分测试数据待清理", name="清理告警")
+                    if checks_passed and ticket_id is not None and not result.ticket_cleaned:
+                        pytest.fail(f"未确认测试工单 #{ticket_id} 已清理，请查看 Allure 清理结果")
             finally:
                 cleanup.client.close()

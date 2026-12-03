@@ -73,8 +73,9 @@ D3 是产品判断问题：后端目前允许 `closed → in_progress` 这类跳
 接入方式：`ui-regression.yml` 新增布尔入参 `permissions_only`，勾选后只跑这一条，
 **不改动默认回归清单**（避免新用例失败拖垮整条回归）。
 
-⚠️ 尚未实跑：本机没有 Playwright 与测试站环境，选择器需一次手动 `ui-regression`
-（`permissions_only=true`）验证。
+直连测试站时，提单账号关闭并回查本次生成的工单，回查失败会让已通过的页面用例失败。网关模式保留现有管理员清理和数据库补偿，工单标题使用「自动化链路验证-」前缀。两种模式都按本次工单 ID 清理。
+
+本地 UI 框架回归 34 条通过，权限用例可收集。真实按钮与工单关闭需使用既有测试部署执行 `ui-regression`（`permissions_only=true`、`direct_test_site=true`）验证。
 
 ### 第 2 批：真实车道越权矩阵（P0-07 的接口侧）
 
