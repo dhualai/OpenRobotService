@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.models.learning import LearningArticle, LearningAudit, LearningQuestion
 from app.models.task import Task, TaskStatus
-from app.modules.admin.api.learning import QuestionAction, SaveArticle, SaveQuestion
+from app.modules.admin.api.learning import ConfirmArticle, QuestionAction, SaveArticle, SaveQuestion
 from app.modules.admin.services import learning_service as service
 from app.modules.admin.services.learning_content import ArticleContent, QuestionContent
 from app.modules.tasks.api.learning import ReviewDecision, ReviewEdit
@@ -133,6 +133,22 @@ async def test_admin_create_update_delete_syncs_active_review(learning_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["title", "category", "summary", "applicability", "key_points"])
+async def test_review_article_edit_still_requires_complete_content(learning_db, missing):
+    article, first, second, submitted = await pending_article(learning_db)
+    task_id = int(submitted["review_task_id"])
+    before = await reviews.detail(learning_db, actor("alice"), task_id)
+    proposed = {**before["article"], missing: [{"id": "KP1", "text": "  "}] if missing == "key_points" else "  "}
+    with pytest.raises(HTTPException) as rejected:
+        await reviews.edit(learning_db, actor("alice"), task_id, ReviewEdit(
+            revision=before["revision"], article_revision=before["article_revision"], article=proposed))
+    assert rejected.value.status_code == 422
+    unchanged = await reviews.detail(learning_db, actor("alice"), task_id)
+    assert unchanged["article"] == before["article"] and unchanged["revision"] == before["revision"]
+    assert unchanged["can_review"] and len(unchanged["questions"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_article_only_five_required_fields_optional_evidence_and_blank_extra_point(learning_db):
     article = await confirmed_article(learning_db)
     draft = await service.fork(learning_db, administrator(), article["id"], article["revision"])
@@ -141,9 +157,11 @@ async def test_article_only_five_required_fields_optional_evidence_and_blank_ext
     saved = await service.save(learning_db, administrator(), article["id"],
         SaveArticle(revision=draft["revision"], content=ArticleContent(**edited)))
     assert len(saved["draft"]["key_points"]) == 1
+    partial = await service.save(learning_db, administrator(), article["id"],
+        SaveArticle(revision=saved["revision"], content=ArticleContent(**{**edited, "summary": "  "})))
     with pytest.raises(HTTPException) as missing:
-        await service.save(learning_db, administrator(), article["id"],
-            SaveArticle(revision=saved["revision"], content=ArticleContent(**{**edited, "summary": "  "})))
+        await service.confirm(learning_db, administrator(), article["id"],
+            ConfirmArticle(revision=partial["revision"], verified=True))
     assert missing.value.status_code == 422
 
 

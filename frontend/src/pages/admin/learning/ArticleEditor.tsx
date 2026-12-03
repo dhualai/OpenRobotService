@@ -110,7 +110,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const save = async (sources?: SourceInput, title?: string) => {
     if (!data) return null;
     try {
-      const content = await form.validateFields();
+      const content = form.getFieldsValue(true);
       if (title) content.title = title;
       return await mutate(() => saveLearningArticle(data.id, data.revision, content, sources));
     } catch { setError('请先补全文章中标记的字段'); return null; }
@@ -140,6 +140,8 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   };
   const confirm = async () => {
     if (!data) return;
+    try { await form.validateFields(); }
+    catch { setError('请先补全文章中标记的字段'); return; }
     const current = dirty ? await save() : data;
     if (!current) return;
     const next = await mutate(() => confirmLearningArticle(current.id, current.revision));

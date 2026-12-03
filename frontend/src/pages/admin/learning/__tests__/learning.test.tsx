@@ -333,16 +333,39 @@ describe('文章编辑与候选采用', () => {
     expect(screen.getByLabelText('文章标题')).toHaveValue('尚未保存的修改');
   });
 
-  it('文章修改缺少五项必填时阻止保存和生成并保留输入', async () => {
+  it.each(['保存草稿', 'AI提炼文章'])('未完成草稿可以先修改主题再%s', async (action) => {
     const draft = { ...content, summary: '', applicability: '', key_points: [], method: '', cautions: '' };
+    const saved = detail({ revision: 2, draft: { ...draft, title: '新主题' } });
     vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ draft }));
+    vi.mocked(api.saveLearningArticle).mockResolvedValue(saved);
+    vi.mocked(api.generateLearning).mockResolvedValue({ id: 'partial-draft', kind: 'article', state: 'succeeded',
+      input_revision: 2, created_at: '2026-12-03T01:00:00', error: null, result: { content } });
     editor();
     fireEvent.change(await screen.findByLabelText('文章标题'), { target: { value: '新主题' } });
-    fireEvent.click(screen.getByRole('button', { name: 'AI提炼文章' }));
-    expect(await screen.findByText('请先补全文章中标记的字段')).toBeInTheDocument();
-    expect(api.generateLearning).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await waitFor(() => expect(api.saveLearningArticle).toHaveBeenCalledWith('article-1', 1,
+      expect.objectContaining({ title: '新主题', summary: '', applicability: '', key_points: [] }), undefined));
+    if (action === 'AI提炼文章') {
+      await waitFor(() => expect(api.generateLearning).toHaveBeenCalledWith('article-1',
+        expect.objectContaining({ revision: 2, kind: 'article' })));
+      expect(vi.mocked(api.saveLearningArticle).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(api.generateLearning).mock.invocationCallOrder[0]);
+    } else expect(api.generateLearning).not.toHaveBeenCalled();
+    expect(screen.queryByText('请先补全文章中标记的字段')).not.toBeInTheDocument();
+  });
+
+  it('未完成草稿即使没有未保存修改也不能确认文章版本', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({
+      draft: { ...content, summary: '', applicability: '', key_points: [] },
+    }));
+    editor();
+    await screen.findByLabelText('文章标题');
+    fireEvent.click(screen.getByRole('button', { name: '确认文章版本' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '已核验知识准确性、来源证据、适用边界及完整脱敏结果' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认并生成不可变版本' }));
+    expect((await screen.findAllByText('请先补全文章中标记的字段')).length).toBeGreaterThan(0);
+    expect(api.confirmLearningArticle).not.toHaveBeenCalled();
     expect(api.saveLearningArticle).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('文章标题')).toHaveValue('新主题');
   });
 
   it('确认文章必须先人工核验', async () => {

@@ -56,6 +56,16 @@ describe('文章级审核与集合编辑', () => {
     }));
   });
 
+  it('审核文章编辑仍拒绝缺少必填字段的修改', async () => {
+    render(<ReviewContentEditor detail={detail} initialTab="article" onClose={vi.fn()} onSaved={vi.fn()} />);
+    const dialog = within(screen.getByRole('dialog', { name: '编辑审核内容' }));
+    const summary = dialog.getByRole('textbox', { name: '知识结论' });
+    fireEvent.change(summary, { target: { value: '  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(summary).toHaveAttribute('aria-invalid', 'true'));
+    expect(api.editLearningReview).not.toHaveBeenCalled();
+  });
+
   it('文章编辑只要求首条知识点，额外空知识点不阻塞保存', async () => {
     render(<ReviewContentEditor detail={detail} initialTab="article" onClose={vi.fn()} onSaved={vi.fn()} />);
     const dialog = within(screen.getByRole('dialog', { name: '编辑审核内容' }));

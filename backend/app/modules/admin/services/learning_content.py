@@ -140,7 +140,8 @@ def article_text(content):
 
 
 def validate_article(content, sources, *, confirming=True):
-    if not all(content[field].strip() for field in ("title", "category", "summary", "applicability")) or not content["key_points"]:
+    if confirming and (not all(content[field].strip() for field in ("title", "category", "summary", "applicability"))
+        or not content["key_points"]):
         raise HTTPException(422, "请补齐文章标题、分类、知识结论、适用条件和核心知识点1")
     if confirming and content["warnings"]:
         raise HTTPException(422, "请先解决并清除待核验事项")
