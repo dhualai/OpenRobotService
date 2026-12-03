@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 
 from automation.src.reporting.business_report import business_summary_markdown, business_summary_page
@@ -13,7 +16,7 @@ CARD = (
     "<strong>提单 → 派单 → 处理 → 关闭</strong>"
     '<span class="business-status neutral">部分验证</span>'
     '<span class="coverage">P1 断言</span>'
-    '<span class="business-snapshot">触发 · 提单<br>本次验证 · 有接口结果<br>卡点 · 页面闭环待验证</span>'
+    '<span class="business-snapshot">场景入口：提单<br>本次验证 · 有接口结果<br>卡点 · 页面闭环待验证</span>'
     "</summary><div class=\"business-body\"></div></details>"
 )
 
@@ -65,7 +68,7 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
         assert summary.index("3. 核对后续每日提醒") < summary.index("4. 核对工作时间投递")
         assert summary.index("4. 核对工作时间投递") < summary.index("5. 核对周末顺延")
         assert summary.index("5. 核对周末顺延") < summary.index("6. 核对完结后停止提醒")
-        assert "操作" in summary and "预期结果" in summary
+        assert 'class="step-role"' in summary and "预期结果" in summary
         assert "已取消的提醒不再投递" in summary
 
 
@@ -91,3 +94,148 @@ def test_overdue_summary_does_not_promote_missing_or_failed_results(statuses, ve
     markdown = business_summary_markdown(CARD, results=results)
     assert f"超时工单每日通知 | {verdict} |" in markdown
     assert coverage in markdown
+
+
+def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence():
+    inputs = (
+        ("service-ticket-lifecycle", "我要摇人", 17, "关闭并重新打开工单"),
+        ("service-knowledge-finance", "知识库", 3, "批准归档内容"),
+        ("service-learning", "服务号学习", 5, "打开课程、答题并刷新"),
+        ("service-challenge", "服务号高价值问题", 2, "作答点赞，截止后评选"),
+        ("overdue-notifications", "超时工单每日通知", 6, "核对完结后停止提醒"),
+    )
+    cards = [
+        CARD.replace("scenario-service-ticket-lifecycle", f"scenario-{scenario_id}")
+        .replace("我要摇人", module)
+        .replace(
+            '<div class="business-body"></div>',
+            '<div class="business-body"><a href="https://example.test/private">PRIVATE_PAYLOAD</a></div>',
+        )
+        for scenario_id, module, _, _ in inputs[:-1]
+    ]
+    unknown = CARD.replace("scenario-service-ticket-lifecycle", "scenario-legacy")
+    html_text = "\n".join([*cards, unknown])
+    results = [overdue_result("test_ticket_deadline_notification", "passed")]
+
+    for page in (
+        business_summary_page(html_text, results=results),
+        business_summary_markdown(html_text, results=results),
+    ):
+        flows = dict(re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', page, re.S))
+        assert set(flows) == {scenario_id for scenario_id, *_ in inputs}
+        for scenario_id, module, count, expected_step in inputs:
+            flow = flows[scenario_id]
+            assert f"{module}测试流程（{count} 步）" in flow
+            assert flow.count('<th scope="row">') == count
+            assert "<th>步骤</th><th>预期结果</th><th>本次结果</th>" in flow
+            assert expected_step in flow
+        assert "页面闭环待验证" in page
+        assert "PRIVATE_PAYLOAD" not in page
+        assert "https://example.test/private" not in page
+        assert "flow-legacy" not in page
+
+
+def rule_case(tmp_path, scenario, outcomes, *, source, status="passed"):
+    attachments = []
+    for step, outcome in outcomes.items():
+        path = tmp_path / f"{scenario}-{source}-{status}-{step}-attachment.json"
+        path.write_text(json.dumps({
+            "scenario": scenario,
+            "step": step,
+            "outcome": outcome,
+            "value": "PRIVATE_PAYLOAD",
+        }), encoding="utf-8")
+        attachments.append({"name": "业务验收证据", "source": path.name})
+    return {
+        "source": SOURCE_LABELS[source], "status": status,
+        "directory": tmp_path,
+        "labels": [{"name": "businessScenario", "value": scenario}],
+        "attachments": attachments,
+    }
+
+
+def public_flow_steps(page, scenario_id):
+    flow = re.search(rf'<details id="flow-{scenario_id}">(.*?)</details>', page, re.S).group(1)
+    return re.findall(r'<tr><th scope="row">.*?</th><td>.*?</td><td>(.*?)</td></tr>', flow)
+
+
+def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
+    scenario = "service-knowledge-finance"
+    card = CARD.replace("scenario-service-ticket-lifecycle", f"scenario-{scenario}")
+    card = card.replace(
+        '<div class="business-body"></div>',
+        '<div class="business-body">历史页面实跑通过 PRIVATE_HISTORY</div>',
+    )
+    results = [
+        rule_case(tmp_path, scenario, {"content": "passed", "reject": "failed"},
+                  source="service-account-rules", status="failed"),
+        rule_case(tmp_path, scenario, {"approve": "passed"}, source="quality-api"),
+        rule_case(tmp_path, scenario, {"approve": "passed"}, source="service-account-rules", status="skipped"),
+        rule_case(tmp_path, "service-ticket-lifecycle", {"S01": "passed"}, source="service-account-ui"),
+    ]
+    for report in (business_summary_page, business_summary_markdown):
+        public = report(card + CARD, results=results)
+        steps = public_flow_steps(public, scenario)
+        assert steps == [
+            "后台规则通过 · 知识未发布，三类奖励均已进入待审核",
+            "本次未验证",
+            "后台规则未通过 · 断言未通过",
+        ]
+        assert public_flow_steps(public, "service-ticket-lifecycle") == ["本次未验证"] * 17
+        assert '<p class="flow-source">来源 · 服务号测试站页面</p>' in public
+        assert '<p class="flow-source">来源 · 服务号后台规则检查（观察项）</p>' in public
+        assert "后台规则验证" in public
+        assert "测试站页面实跑" not in public
+        assert "PRIVATE_PAYLOAD" not in public and "PRIVATE_HISTORY" not in public
+
+
+def overdue_case(module, name, status="passed", **parameters):
+    result = overdue_result(module, status)
+    result.update(
+        fullName=f"automation.tests.infrastructure.{module}#{name}",
+        parameters=[{"name": key, "value": value} for key, value in parameters.items()],
+    )
+    return result
+
+
+def test_overdue_actuals_require_step_evidence_and_split_real_delivery():
+    dag = "test_ticket_deadline_notification"
+    outbox = "test_ticket_overdue_outbox"
+    results = [
+        overdue_case(dag, "test_does_not_schedule_outside_daily_window", seconds="-1"),
+        overdue_case(dag, "test_overdue_window_sends_occurrence_to_each_recipient", day="0", seconds="0"),
+        overdue_case(dag, "test_overdue_window_sends_occurrence_to_each_recipient", day="1", seconds="3599"),
+        overdue_case(outbox, "test_each_workday_delivers_one_reminder_per_recipient"),
+        overdue_case(outbox, "test_weekend_reminders_merge_and_wait_until_working_time"),
+        overdue_case(outbox, "test_weekend_reminders_merge_and_wait_until_working_time", status="failed"),
+        overdue_case(outbox, "test_cancelled_reminders_are_not_delivered", status="skipped"),
+    ]
+    steps = public_flow_steps(business_summary_page("", results=results), "overdue-notifications")
+    assert steps[0].startswith("模拟排程通过")
+    assert steps[1:3] == ["本次未验证"] * 2
+    assert steps[3].startswith("模拟投递通过")
+    assert "<br>真实微信送达本次未验证。" in steps[3]
+    assert steps[4:] == ["离线断言未通过", "本次未验证"]
+
+def test_summary_page_omits_mock_only_flows():
+    """只有 Mock 证据的流程不进摘要页，但要说明它们在哪。"""
+    card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-incident-create")
+    page = business_summary_page(card)
+    assert "flow-incident-create" not in page
+    assert "Mock 车道验证：" in page
+    assert "提单 → 接单" in page
+
+    markdown = business_summary_markdown(card)
+    assert "incident-create" not in markdown
+    assert "我要摇人 | 提单 → 派单" not in markdown
+
+def test_summary_page_omits_contract_only_flows():
+    """页面不可达的流程（暂停）同样不进摘要页，并说明原因。"""
+    card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-work-order-pause")
+    page = business_summary_page(card)
+    assert "flow-work-order-pause" not in page
+    assert "页面暂无入口（接口契约验证）" in page
+    assert "接单 → 申请暂停 → 确认暂停" in page
+
+    markdown = business_summary_markdown(card)
+    assert "work-order-pause" not in markdown
