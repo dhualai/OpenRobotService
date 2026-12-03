@@ -107,6 +107,20 @@ sudo nginx -s reload -c /data/apps/mmp/nginx/conf/nginx.conf   # 或重启 mmp n
 | 7 | `supervisorctl status test-open-robot-kb` | RUNNING |
 | 8 | 摇人吧 test 前端 `/t/app/` | 不受影响（回归） |
 
+## 历史数据
+
+这个改动只建空的 `kb_*` 表，不会读取或删除门户原来的 Postgres。
+先合代码、再切连接，中间不灌数据的话，智库页面会是空的。
+
+切换窗口里停掉 `test-open-robot-kb`，按下面的顺序做完再启动：
+
+1. `alembic upgrade head`，只在 `helpdesk_724` 里建 `kb_*` 和 `kb_alembic_version`。
+2. 从门户 Postgres 把业务表导入同名的 `kb_*` 表。`sessions` 不导入。密文原样拷贝。
+3. `TOPO_CONTENT_KEY` 用门户进程里现在那一把，不能新生成。
+4. 抽一个已知模块，确认标题和正文能解开，再把进程拉起来。
+
+门户那份 Postgres 保留到这一步核对通过。回滚时把进程停掉，连接指回原来的 Postgres 即可。不要删 `helpdesk_724` 里摇人吧自己的表。
+
 ## 回滚
 
 | 层级 | 做法 |
@@ -123,6 +137,6 @@ sudo nginx -s reload -c /data/apps/mmp/nginx/conf/nginx.conf   # 或重启 mmp n
 2. **生产环境**：把路径前缀换成 `/p/app/kb/`、supervisor 程序名换成
    `openrobot-kb`（与 prod 的 `openrobot`/`openrobotAI` 对齐）。
    生产同样写入生产库 `helpdesk_724` 的 `kb_` 表，不要再开 Postgres。
-3. **`importer/` 不在投递分支里**：灌历史数据需要另外补工具。
+3. **历史数据不在这个改动里自动搬**：切换步骤见上面的「历史数据」。门户 Postgres 保持不动，直到核对通过。
 4. **MySQL 上的完整用例**尚未在服务器实跑。本机可对库 `kb_test` 跑
    `doc-service/server` 的 pytest，不要把 `TOPO_TEST_DATABASE_URL` 指到 `helpdesk_724`。

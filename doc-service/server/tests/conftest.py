@@ -51,6 +51,17 @@ SECRET_BODY = "SECRET_MODULE_PLAINTEXT_BODY"
 PUBLIC_BODY = "public module body"
 
 
+def _require_test_database(url: str) -> None:
+    """pytest 会 drop_all。只允许库名 kb_test，避免误指 helpdesk_724 把智库表清掉。"""
+    from sqlalchemy.engine.url import make_url
+
+    name = (make_url(url).database or "").strip()
+    if not name.startswith("kb_test"):
+        raise RuntimeError(
+            f"TOPO_TEST_DATABASE_URL 的库名是 {name!r}，单测只允许 kb_test，拒绝 drop_all"
+        )
+
+
 def _ensure_mysql_database(url: str) -> None:
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine.url import make_url
@@ -88,6 +99,7 @@ def crypto():
 def db_engine():
     url = os.environ["DATABASE_URL"]
     if url.startswith("mysql"):
+        _require_test_database(url)
         try:
             _ensure_mysql_database(url)
         except Exception:
