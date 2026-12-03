@@ -28,14 +28,17 @@ HTML = """
 
 @pytest.fixture(scope="module")
 def page():
-    try:
-        browser = sync_api.sync_playwright().start().chromium.launch()
-    except Exception as exc:  # noqa: BLE001 - 没装浏览器时跳过，不阻断 CI
-        pytest.skip(f"chromium 不可用: {exc}")
-    page = browser.new_page()
-    page.set_content(HTML)
-    yield page
-    browser.close()
+    with sync_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"chromium 不可用: {exc}")
+        try:
+            page = browser.new_page()
+            page.set_content(HTML)
+            yield page
+        finally:
+            browser.close()
 
 
 def _actions(page):

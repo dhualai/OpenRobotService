@@ -178,6 +178,17 @@ export default function DataImport() {
       .catch(() => { /* 静默失败，切到各 Tab 时不强制要求项目列表已加载 */ });
   }, [canViewAll]);
 
+  // 切到二维码导入时预热微信 JS-SDK（提前加载 jweixin 脚本并完成签名）：
+  // 后端签名接口首次请求可能要刷新 access_token/jsapi_ticket（最坏近 10s），
+  // 若等用户点「扫描二维码」才走签名链路，iOS 上首次极易超时/失败调不起相机
+  // （再点一次才好）。预热把首次开销消化在切换 Tab 之后，点击扫码时签名已就绪；
+  // 即使预热失败，点击时还会走自动重试链路（见 wechatJsSdk.ts 的 doConfigWithRetry）。
+  useEffect(() => {
+    if (tab === 'qr') {
+      void initWechatJsSdk(['scanQRCode']);
+    }
+  }, [tab]);
+
   // 整页共用：项目，两个 Tab（文件导入 / JSON导入）都是提交搬运效率数据的方式
   const [project, setProject] = useState<Project | null>(null);
 

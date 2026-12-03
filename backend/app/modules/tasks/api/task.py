@@ -467,6 +467,27 @@ def _schedule_comment_desc_writeback(task_id: int, comment_id: int, img_paths: l
     asyncio.create_task(_run())
 
 
+def _kb_supplement_notify_labels(ticket) -> tuple[Optional[str], Optional[str]]:
+    """知识补充单的通知展示：编号位 kb-n，项目位「知识补充」。
+
+    自动派单的补充单建单时没有受理人、不发新建通知；派到人后由 AI 派单服务回调
+    POST /ticket-create-notification 补发。这条路径原先没带专属号，接单人收到的是
+    内部 ticket_id（生产实锤 1303/1305）——这里统一按 metadata.kb_no 还原 kb-n。
+    """
+    meta = getattr(ticket, "metadata_info", None) or {}
+    if isinstance(meta, str):
+        try:
+            import json as _json
+            meta = _json.loads(meta)
+        except Exception:
+            return None, None
+    if not isinstance(meta, dict) or meta.get("ticket_kind") != "kb_supplement":
+        return None, None
+    kb_no = meta.get("kb_no")
+    number_label = f"kb-{kb_no}" if kb_no not in (None, "") else None
+    return number_label, "知识补充"
+
+
 async def _sync_kb_supplement_assignee(db: AsyncSession, ticket, assignee: str, assignee_name: str) -> None:
     """知识补充工单转派后，同步知识点上的接单人快照（知识库列表/详情直接展示这两个字段）。
 
@@ -4184,14 +4205,18 @@ async def send_ticket_create_notification(
         user_map = await TicketService._get_user_map(None)
         operator = user_map.get(ticket.created_by, ticket.created_by)
 
+        # 知识补充单：编号位用 kb-n、项目位用「知识补充」（自动派单补发通知也一致）
+        number_label, project_label = _kb_supplement_notify_labels(ticket)
+
         result = await NotificationUtils.send_ticket_create_notification(
             ticket_id=ticket.id,
             title=ticket.title or "",
-            project_name=ticket.project_name or "",
+            project_name=project_label or ticket.project_name or "",
             operator=operator,
             deadline_at=ticket.deadline_at,
             user_names=[ticket.assigned_to],
             token=None,
+            number_label=number_label,
         )
         logger.info(f"新建工单通知已发送: task_id={body.task_id}, assignee={ticket.assigned_to}, operator={operator}")
         return result

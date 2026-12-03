@@ -8,6 +8,8 @@ import {
   approveSupplement,
   fetchSupplementDetail,
   rejectSupplement,
+  revokeSupplementTicket,
+  updateSupplementDeadline,
   SUPPLEMENT_STATUS_LABEL,
   SUPPLEMENT_STATUS_TONE,
   type SupplementDraft,
@@ -51,6 +53,12 @@ const CSS = `
 .ksd-msg { position: sticky; bottom: 12px; background: #111827; color: #fff; border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-top: 12px; }
 `;
 
+/** Date → datetime-local 输入框值（本地时区，精确到分钟） */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export default function KnowledgeSupplementDetail() {
   const { id = '' } = useParams();
   const nav = useNavigate();
@@ -63,6 +71,10 @@ export default function KnowledgeSupplementDetail() {
   const [showReject, setShowReject] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const [ticketOpen, setTicketOpen] = useState(false);
+  // 管理员撤回/改期（在途工单）
+  const [showRevoke, setShowRevoke] = useState(false);
+  const [showDeadline, setShowDeadline] = useState(false);
+  const [deadlineLocal, setDeadlineLocal] = useState('');
 
   const load = useCallback(async () => {
     const r = await fetchSupplementDetail(id);
@@ -141,7 +153,7 @@ export default function KnowledgeSupplementDetail() {
             style={{ cursor: q.ticket_id ? 'pointer' : 'default' }}
             onClick={() => { if (q.ticket_id) nav(`/tasks/${q.ticket_id}`); }}
           >
-            知识补充 #{q.ticket_no}{` · ${q.assignee_name || '自动派单'}`}
+            知识补充 #{q.ticket_no}{` · ${q.ticket_assignee_name || q.assignee_name || '自动派单'}`}
           </span>
         )}
         {!!q.reward_cents && q.reward_cents > 0 && (
@@ -158,12 +170,84 @@ export default function KnowledgeSupplementDetail() {
       {inTicket && (
         <div className="ksd-sec" style={{ background: '#f0f9ff', border: '1px solid #bae6fd' }}>
           <div style={{ fontSize: 13.5, color: '#0e7490', lineHeight: 1.7 }}>
-            已提补充工单「知识补充 #{q.ticket_no}」，接单人 {q.assignee_name || '（等待系统自动派单）'}。
+            已提补充工单「知识补充 #{q.ticket_no}」，接单人 {(q.ticket_assignee_name || q.assignee_name) || '（等待系统自动派单）'}。
             答案在工单里填写、提交；提交后在这里审核。
           </div>
           <div className="ksd-bar">
             <button className="ksd-btn pri" onClick={() => nav(`/tasks/${q.ticket_id}`)}>去工单 →</button>
+            {!!me?.can_ticket && (
+              <>
+                <button
+                  className="ksd-btn"
+                  onClick={() => {
+                    const d = q.ticket_deadline_at ? new Date(q.ticket_deadline_at) : new Date(Date.now() + 7 * 86400000);
+                    setDeadlineLocal(toLocalInput(d));
+                    setShowDeadline((v) => !v);
+                    setShowRevoke(false);
+                  }}
+                >
+                  修改截止时间
+                </button>
+                <button
+                  className="ksd-btn warn"
+                  onClick={() => { setShowRevoke((v) => !v); setShowDeadline(false); }}
+                >
+                  撤回工单
+                </button>
+              </>
+            )}
           </div>
+          {q.ticket_deadline_at && (
+            <div style={{ marginTop: 8, fontSize: 12.5, color: '#64748b' }}>
+              当前截止时间：{formatDateTime(q.ticket_deadline_at)}
+            </div>
+          )}
+          {showDeadline && me?.can_ticket && (
+            <div style={{ marginTop: 10 }}>
+              <input
+                className="ksd-ta"
+                style={{ minHeight: 0, padding: '8px 12px' }}
+                type="datetime-local"
+                value={deadlineLocal}
+                min={toLocalInput(new Date())}
+                onChange={(e) => setDeadlineLocal(e.target.value)}
+              />
+              <div className="ksd-bar">
+                <button
+                  className="ksd-btn pri"
+                  disabled={busy || !deadlineLocal}
+                  onClick={() => void act(async () => {
+                    await updateSupplementDeadline(id, new Date(deadlineLocal).toISOString());
+                    setShowDeadline(false);
+                  }, '截止时间已更新')}
+                >
+                  保存
+                </button>
+                <button className="ksd-btn" onClick={() => setShowDeadline(false)}>取消</button>
+              </div>
+            </div>
+          )}
+          {showRevoke && me?.can_ticket && (
+            <div
+              className="ksd-note"
+              style={{ marginTop: 10, background: '#fef2f2', borderColor: '#fecaca', color: '#b91c1c' }}
+            >
+              撤回后工单关闭，接单人未提交的草稿不会入库；知识点回到「待补充」，可重新提工单（新号）。
+              <div className="ksd-bar">
+                <button
+                  className="ksd-btn warn"
+                  disabled={busy}
+                  onClick={() => void act(async () => {
+                    await revokeSupplementTicket(id);
+                    setShowRevoke(false);
+                  }, '已撤回工单，知识点回到待补充')}
+                >
+                  确认撤回
+                </button>
+                <button className="ksd-btn" onClick={() => setShowRevoke(false)}>取消</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

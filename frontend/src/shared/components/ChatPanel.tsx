@@ -41,6 +41,9 @@ import shareThumbUrl from '@/shared/assets/share-thumb.png?inline';
 import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import { useInertiaScroll } from '@/shared/hooks/useInertiaScroll';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
+import AnswerFeedbackSheet, { type FeedbackPayload } from '@/shared/components/AnswerFeedbackSheet';
+import { fetchFeedbackConfig, submitAnswerFeedback } from '@/api/feedback';
+import { shouldOfferAnswerFeedback } from '@/shared/utils/feedbackGate';
 import ImageLightbox from '@/shared/components/ImageLightbox';
 import SuggestedQuestions from '@/shared/components/SuggestedQuestions';
 import { pickRandomQuestions, matchQuestions } from '@/shared/data/suggestedQuestions';
@@ -82,6 +85,10 @@ interface Message {
   percent?: number;
   failed?: boolean;
   reaction?: 'like' | 'dislike' | null;
+  // 回答反馈（1203）：本气泡是否展示「回答不满意？点此反馈」入口；
+  // 提交反馈后置 feedbackDone 隐藏入口（同一条回答只反馈一次）
+  feedbackPrompt?: boolean;
+  feedbackDone?: boolean;
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
@@ -377,7 +384,7 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 const MessageBubble = memo(function MessageBubble({
   msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc,
-  selectMode, checked, onCheck, onLongPress, selActive,
+  selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
   editingId: string | null;
@@ -385,6 +392,8 @@ const MessageBubble = memo(function MessageBubble({
   expandedDesc: boolean;
   onToggleDesc: (id: string) => void;
   onToggleReaction: (id: string, type: 'like' | 'dislike') => void;
+  // 回答反馈（1203）：点「点此反馈」或点踩时打开反馈弹层
+  onOpenFeedback?: (msg: Message) => void;
   onCopy: (content: string) => void;
   onEditStart: (id: string) => void;
   onEditChange: (id: string, value: string) => void;
@@ -738,6 +747,13 @@ const MessageBubble = memo(function MessageBubble({
         )}
       </div>
 
+      {/* 回答反馈入口（1203，概率展示）：点开反馈弹层；提交后 feedbackDone 隐藏 */}
+      {msg.role === 'assistant' && msg.feedbackPrompt && !msg.feedbackDone && (
+        <button type="button" className="chat-feedback-hint" onClick={() => onOpenFeedback?.(msg)}>
+          回答不满意？<span>点此反馈</span>
+        </button>
+      )}
+
       {/* 气泡操作行（设计稿：22px 圆形小钮 + 14px 图标，muted/70 默认色，hover 出 secondary 圆底，选中 blue-2） */}
       <div className="chat-actions">
         {msg.role === 'assistant' && (
@@ -745,7 +761,7 @@ const MessageBubble = memo(function MessageBubble({
             <button className={`chat-action ${msg.reaction === 'like' ? 'is-active' : ''}`} onClick={() => onToggleReaction(msg.id, 'like')} aria-label="点赞">
               <ThumbsUp size={14} strokeWidth={2} />
             </button>
-            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => onToggleReaction(msg.id, 'dislike')} aria-label="点踩">
+            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => { onToggleReaction(msg.id, 'dislike'); onOpenFeedback?.(msg); }} aria-label="点踩">
               <ThumbsDown size={14} strokeWidth={2} />
             </button>
             <button className="chat-action" onClick={() => onCopy(msg.content)} aria-label="复制">
@@ -1400,6 +1416,106 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 流式中断控制：切换会话/卸载时 abort 正在进行的流式请求，避免后台 setMessages 串台到新会话导致回复丢失
   const abortRef = useRef<AbortController | null>(null);
 
+  // ── 回答反馈（1203）────────────────────────────────────────────
+  // 入口展示概率/开关由后端 /api/call/feedback/config 下发（AI_FEEDBACK_RATE，默认 0.3）；
+  // 仅服务号场景（scene='call'）展示，同会话 10 分钟冷却，只对 action=answer 的定稿回答展示。
+  const [feedbackCfg, setFeedbackCfg] = useState<{ enabled: boolean; rate: number }>({ enabled: false, rate: 0 });
+  const feedbackCfgRef = useRef(feedbackCfg);
+  feedbackCfgRef.current = feedbackCfg;
+  const feedbackCooldownRef = useRef(0);
+  const [feedbackTarget, setFeedbackTarget] = useState<{
+    msgId: string;
+    question: string;
+    answer: string;
+    messageDbId?: number;
+    sources?: Array<{ title?: string; url?: string }>;
+    dialogContext?: Array<{ role: string; content: string }>;
+  } | null>(null);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isCall) return;
+    let alive = true;
+    fetchFeedbackConfig()
+      .then((cfg) => { if (alive) setFeedbackCfg(cfg); })
+      .catch(() => { /* 配置拉取失败则不展示入口，不影响正常对话 */ });
+    return () => { alive = false; };
+  }, [isCall]);
+
+  /** 是否给本轮回答展示反馈入口（概率 + 会话冷却；调用方保证每轮只调一次） */
+  const pickFeedbackOffer = useCallback((action: string): boolean => {
+    if (!isCall) return false;
+    const now = Date.now();
+    const ok = shouldOfferAnswerFeedback({
+      enabled: feedbackCfgRef.current.enabled,
+      rate: feedbackCfgRef.current.rate,
+      action,
+      lastPromptAt: feedbackCooldownRef.current,
+      now,
+    });
+    if (ok) feedbackCooldownRef.current = now;
+    return ok;
+  }, [isCall]);
+
+  // 打开反馈弹层：回溯最近一条用户消息作为「问题」，并附带前面几轮对话上下文
+  const openFeedbackRef = useRef<(msg: Message) => void>(() => {});
+  openFeedbackRef.current = (msg: Message) => {
+    const idx = messages.findIndex((m) => m.id === msg.id);
+    let question = '';
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') {
+        question = messages[i].content;
+        break;
+      }
+    }
+    // 前几轮对话：当前回答之前最近 6 条 user/assistant（各截 300 字），
+    // 供工作台判断这轮为什么没答好；工单概览等特殊气泡跳过
+    const dialogContext: Array<{ role: string; content: string }> = [];
+    for (let i = Math.max(0, idx - 1); i >= 0 && dialogContext.length < 6; i -= 1) {
+      const m = messages[i];
+      const text = (m.content || '').trim();
+      if (!text || (m.role !== 'user' && m.role !== 'assistant') || m.subtype === 'ticket_overview') continue;
+      dialogContext.unshift({ role: m.role, content: text.slice(0, 300) });
+    }
+    const dbId = Number(msg.dbId || msg.id);
+    setFeedbackTarget({
+      msgId: msg.id,
+      question: question || '（图片/附件消息）',
+      answer: msg.content,
+      messageDbId: Number.isFinite(dbId) && dbId > 0 ? dbId : undefined,
+      sources: (msg.vehicle_manuals || []).map((d) => ({ title: d.title, url: d.url })),
+      dialogContext,
+    });
+  };
+  const handleOpenFeedback = useCallback((m: Message) => openFeedbackRef.current(m), []);
+
+  const handleFeedbackSubmit = useCallback(async (payload: FeedbackPayload) => {
+    if (!feedbackTarget) return;
+    setFeedbackSubmitting(true);
+    try {
+      await submitAnswerFeedback({
+        conversation_id: convRef.current ?? undefined,
+        message_id: feedbackTarget.messageDbId,
+        session_id: sessionId || undefined,
+        question: feedbackTarget.question,
+        answer_excerpt: feedbackTarget.answer.slice(0, 4000),
+        sources: feedbackTarget.sources,
+        dialog_context: feedbackTarget.dialogContext,
+        reason: payload.reason,
+        content: payload.content,
+        images: payload.images,
+      });
+      const targetId = feedbackTarget.msgId;
+      setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, feedbackPrompt: false, feedbackDone: true } : m)));
+      setFeedbackTarget(null);
+      Toast({ message: '反馈已提交，感谢！', theme: 'success' });
+    } catch (e) {
+      Toast({ message: `提交失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  }, [feedbackTarget, sessionId]);
+
   // 滚动跟随：仅在用户贴底时自动跟随；流式中瞬时置底（behavior:'auto'）避免 smooth 动画排队抖动
   const atBottomRef = useRef(true);
   const prevCountRef = useRef(0); // 上一次消息条数：区分「新消息追加」与「内容增长」
@@ -1888,6 +2004,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let visionDone = false;
     let convId: number | null = null;
     let hasResult = false;
+    // 回答反馈（1203）：本轮 action（仅 answer 展示入口）+ 每轮只决策一次
+    let turnAction = '';
+    let feedbackDecided = false;
     let streamError = '';
     let lastFlush = 0;
     // 本轮项目题候选：前端兜底落库时随 metadata 持久化（同 send 主链路）
@@ -1981,6 +2100,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         },
         onResult: (data) => {
           hasResult = true;
+          if (typeof data.action === 'string') turnAction = data.action;
           if (data.ticket) refreshTasks();
           // 项目题（附件+文字触发提单闸门）：与纯文字路径统一挂可点按钮
           if (data.project_ask && Array.isArray(data.project_choices) && data.project_choices.length) {
@@ -2022,8 +2142,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       }
 
       const finalContent = sanitizeAiText(acc);
+      // 回答反馈入口（1203）：仅正常回答（action=answer）且按后端配置概率展示；
+      // 每轮只决策一次（概率与 10 分钟会话冷却在 pickFeedbackOffer 内）
+      let showFeedback = false;
+      if (finalContent && !feedbackDecided) {
+        feedbackDecided = true;
+        showFeedback = pickFeedbackOffer(turnAction);
+      }
       if (finalContent) {
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, streaming: false } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
         // 落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）；
         // 项目题候选/车型选项/相关手册随 metadata 持久化（切会话/刷新后按钮可恢复）
         // ⚠️ 三者合并成一个 metadata 对象：同一 key 多次展开会互相覆盖
@@ -2114,6 +2241,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 节流渲染相关变量提升到函数作用域：try 块内的 const/let 对 finally 不可见，必须外提
     let acc = '';
     let pending = '';
+    // 回答反馈（1203）：本轮 action（仅 answer 展示入口）+ 每轮只决策一次。
+    // 必须提升到函数作用域：finishDrain/finally 在 try 块外，需要可见。
+    let turnAction = '';
+    let feedbackDecided = false;
     // 本轮项目题候选（result 事件挂到气泡）：前端兜底落库时随 metadata 持久化
     // （后端 SSE 主路径自己写 metadata，这里仅老后端未接管时的兜底）
     let turnChoices: Array<{ index: number; name: string; code?: string }> | null = null;
@@ -2183,10 +2314,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (drainFinished) return;
       drainFinished = true;
       const finalDrainContent = sanitizeAiText(acc) || acc;
+      // 回答反馈入口（1203）：仅正常回答且按配置概率展示；每轮只决策一次
+      let showFeedback = false;
+      if (finalDrainContent && !feedbackDecided) {
+        feedbackDecided = true;
+        showFeedback = pickFeedbackOffer(turnAction);
+      }
       // 定稿即对账：本地乐观 AI 气泡的临时 id → DB id（与 user 消息落库后回写 id 同策略）。
       // 否则切回会话时 mergeDbMessages 按 id 匹配不上，DB 侧回复会被整段追加到尾部（幽灵重复回复）。
       // 仅在有内容时回写：无内容的空气泡仍按临时 id 走移除逻辑。
-      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalDrainContent, streaming: false, ...(assistantDbId != null && finalDrainContent ? { id: String(assistantDbId) } : {}) } : m)));
+      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalDrainContent, streaming: false, ...(assistantDbId != null && finalDrainContent ? { id: String(assistantDbId) } : {}), ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       requestAnimationFrame(() => requestAnimationFrame(scrollToBottom));
     };
     try {
@@ -2278,7 +2415,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'error' && data.error) {
             streamError = data.error;
           }
-          // AI 自动建单（对话中输入「转工单」等）：result 事件携带 ticket，标记本轮已建单
+          // 本轮 action（answer/ask/submit）：仅 answer 展示回答反馈入口
+          if (currentEvent === 'result' && typeof data.action === 'string') {
+            turnAction = data.action;
+          }
+          // 提单 Agent（对话中输入「转工单」等）：result 事件携带 ticket，标记本轮已建单
           if (currentEvent === 'result' && data.ticket) {
             ticketCreatedThisTurn = true;
           }
@@ -2479,7 +2620,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 在剩余 pending 逐字出完后触发（此时 acc 才含完整内容，streaming:false 前贴底校准一次）。
       // 否则（无内容/错误/中断/已结束）此处立即定稿，保留已接收内容（或占位提示）。
       if (!draining || drainFinished) {
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: sanitizeAiText(acc) || acc, streaming: false } : m)));
+        const finalAcc = sanitizeAiText(acc) || acc;
+        let showFeedback = false;
+        if (finalAcc && !feedbackDecided) {
+          feedbackDecided = true;
+          showFeedback = pickFeedbackOffer(turnAction);
+        }
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalAcc, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       }
     }
   };
@@ -3653,6 +3800,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             editingId={editingId}
             compact={compact}
             onToggleReaction={toggleReaction}
+            onOpenFeedback={handleOpenFeedback}
             onCopy={copyContent}
             onEditStart={setEditingId}
             onEditChange={handleEditChange}
@@ -3968,6 +4116,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             </div>
           </div>
         )}
+        {/* 回答反馈弹层（1203）：点「点此反馈」或点踩打开 */}
+        <AnswerFeedbackSheet
+          visible={!!feedbackTarget}
+          submitting={feedbackSubmitting}
+          onClose={() => { if (!feedbackSubmitting) setFeedbackTarget(null); }}
+          onSubmit={handleFeedbackSubmit}
+        />
+
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
           <div className="upload-menu">
             <button type="button" className="upload-menu__item" onClick={() => { setShowUploadMenu(false); cameraInputRef.current?.click(); }}>拍摄</button>

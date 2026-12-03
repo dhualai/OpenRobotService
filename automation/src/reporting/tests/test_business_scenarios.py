@@ -105,10 +105,13 @@ def test_service_ticket_evidence_checks_scope_and_never_counts_towards_gate(
     else:
         evidence_dir = history
     report = tmp_path / "business.html"
+    summary_html = tmp_path / "summary.html"
+    summary_markdown = tmp_path / "summary.md"
     business_report.main([
         "--results", str(tmp_path / "empty"), "--expect-gate",
         "--context", str(context), "--service-account-ui-environment", environment,
         "--service-account-ui-results", str(evidence_dir), "--out", str(report),
+        "--summary-html-out", str(summary_html), "--summary-out", str(summary_markdown),
     ])
 
     html = report.read_text(encoding="utf-8")
@@ -133,6 +136,19 @@ def test_service_ticket_evidence_checks_scope_and_never_counts_towards_gate(
     assert "Test Gate 判定：未验收" in html and "结果总数 0" in html
     assert token not in html
     assert "未验证（服务号测试站页面）" in _scenario_html(html, "service-learning")
+    current = origin in ("current", "matching_app")
+    assert 'src-tag ui" title="服务号测试站页面">测试站页面</span>' in card
+    for summary in (summary_html, summary_markdown):
+        public = summary.read_text(encoding="utf-8")
+        flow = public.split(f'id="flow-{scenario}"', 1)[1].split("</details>", 1)[0]
+        assert '<p class="flow-source">来源 · 服务号测试站页面</p>' in flow
+        assert "来源 · 本次未验证" not in flow
+        assert ("本次验证 · 测试站页面实跑" in flow) == current
+        assert ("再次打开仍显示已关闭" in flow) == (current and last_status == "passed")
+        assert ("测试站页面未通过" in flow) == (current and last_status == "failed")
+        if not current:
+            assert flow.count("<td>本次未验证</td>") == 17
+        assert token not in public
 
 
 @pytest.mark.parametrize("course_outcome", ["blocked", "progress_mismatch", "passed"])
@@ -256,8 +272,10 @@ def test_service_account_rule_artifact_shows_only_outcomes_and_keeps_source(tmp_
     assert sources[name] == SOURCE_LABELS["service-account-rules"]
     card = _scenario_html(html, scenario)
     assert "服务号后台规则检查（观察项）" in card
+    assert "后台规则验证" in card
+    assert "测试站页面实跑" not in card
     assert 'class="business-status neutral">部分验证' in card
-    assert "<th>角色</th><th>动作</th><th>预期结果</th><th>实际结果</th>" in card
+    assert "<th>步骤</th><th>预期结果</th><th>实际结果</th><th>相关测试</th>" in card
     assert 'href="#case-a0"' in card and 'id="case-a0"' in html
     assert "知识已发布，三类奖励可申领" in card
     assert token not in html
@@ -333,7 +351,7 @@ def test_business_overview_lists_service_account_flows_and_preserves_source_grou
     standalone_report.main(["--results", str(tmp_path), "--out", str(standalone)])
     html = business.read_text(encoding="utf-8")
     overview = html.split("业务场景一览", 1)[1].split("</section>", 1)[0]
-    assert overview.count('class="business-scenario"') == 4
+    assert overview.count('class="business-scenario"') == len(SCENARIOS)
     titles = (
         "提单 → 派单 → 处理 → 关闭",
         "知识沉淀 → 内容审核 → 财务审核 → 奖励",
@@ -350,7 +368,11 @@ def test_business_overview_lists_service_account_flows_and_preserves_source_grou
     )
     assert 'id="scenario-service-learning-progress"' not in html
     for scenario_id in ("incident-create", "work-order-pause", "admin-permissions"):
-        assert f'id="scenario-{scenario_id}"' not in html
+        assert f'id="scenario-{scenario_id}"' in html
+    assert '<span class="src-tag mock"' in _scenario_html(html, "incident-create")
+    assert 'Mock 验证' in _scenario_html(html, "admin-permissions")
+    assert '<span class="src-tag contract"' in _scenario_html(html, "work-order-pause")
+    assert '接口契约验证' in _scenario_html(html, "work-order-pause")
     assert 'id="case-a0"' in html and 'id="case-a1"' in html
     assert "后台权限检查" in html
 

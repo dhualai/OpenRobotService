@@ -15,7 +15,7 @@ import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -117,6 +117,43 @@ async def _live_assignee(db: AsyncSession, q: KbSupplementQuestion) -> str | Non
 
 def _is_assignee(uid: str, assignee: str | None) -> bool:
     return bool(assignee and uid == str(to_user_id(assignee) or assignee))
+
+
+async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
+    """自动派单的补充单：派完后 tasks.assigned_to 已写回，但知识点上的接单人快照可能为空。
+
+    列表/详情读取时批量回填快照（一次性），避免界面一直显示「自动派单」。
+    失败只记日志，不影响查询。
+    """
+    missing = [r for r in rows if getattr(r, "ticket_id", None) and not r.assignee_name]
+    if not missing:
+        return
+    try:
+        ids = [int(r.ticket_id) for r in missing]
+        t_rows = (await db.execute(
+            select(Ticket.id, Ticket.assigned_to).where(Ticket.id.in_(ids))
+        )).all()
+        t_map = {int(tid): assigned for tid, assigned in t_rows if assigned}
+        if not t_map:
+            return
+        name_map = {}
+        try:
+            user_map = await TicketService._get_user_map(token)  # noqa: SLF001
+            name_map = {a: user_map.get(a, a) for a in set(t_map.values())}
+        except Exception:  # noqa: BLE001
+            pass
+        changed = False
+        for r in missing:
+            a = t_map.get(int(r.ticket_id))
+            if not a:
+                continue
+            r.assignee_id = a
+            r.assignee_name = name_map.get(a, a)
+            changed = True
+        if changed:
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 回填接单人快照失败: {e}")
 
 
 async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
@@ -243,6 +280,9 @@ async def list_questions(
                          KbSupplementQuestion.updated_at.desc()).limit(500)
     rows = (await db.execute(stmt)).scalars().all()
 
+    # 自动派单已派到人的补充单：把接单人快照从 tasks.assigned_to 回填（否则界面一直显示自动派单）
+    await _fill_live_assignee_snapshots(db, rows, user.get("token") or "")
+
     counts = dict((await db.execute(
         select(KbSupplementDraft.question_id, func.count(KbSupplementDraft.id))
         .where(KbSupplementDraft.is_merged.is_(False))  # 只数人工草稿，AI 汇总稿单列
@@ -286,9 +326,35 @@ async def question_detail(
         or _is_assignee(me_uid, live_assignee)
         or (not q.ticket_id and _is_dept_member(user))
     )
+    # 在途工单截止时间 / 实时接单人（知识库管理员在详情页展示；自动派单派完即可见）
+    ticket_deadline_at = None
+    ticket_assignee_id = None
+    ticket_assignee_name = None
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None:
+            if t.deadline_at:
+                ticket_deadline_at = t.deadline_at.isoformat()
+            if t.assigned_to:
+                ticket_assignee_id = t.assigned_to
+                try:
+                    user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
+                    ticket_assignee_name = user_map.get(t.assigned_to, t.assigned_to)
+                except Exception:  # noqa: BLE001
+                    ticket_assignee_name = q.assignee_name or t.assigned_to
+                # 快照为空时回填（一次性，列表随即可见）
+                if not q.assignee_name:
+                    q.assignee_id = t.assigned_to
+                    q.assignee_name = ticket_assignee_name
+                    await db.commit()
     return {
         "code": 0,
-        "data": _q_out(q),
+        "data": {
+            **_q_out(q),
+            "ticket_deadline_at": ticket_deadline_at,
+            "ticket_assignee_id": ticket_assignee_id,
+            "ticket_assignee_name": ticket_assignee_name,
+        },
         "drafts": [_d_out(d) for d in drafts],
         "me": {
             # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
@@ -593,6 +659,8 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    deadline_at: Optional[datetime] = None
 
 
 @kb_supplement_router.post("/{qid}/ticket")
@@ -654,6 +722,19 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
+    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    now_dt = datetime.now(timezone.utc)
+    deadline = req.deadline_at
+    if deadline is not None:
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        if deadline <= now_dt:
+            raise HTTPException(400, "截止时间必须晚于当前时间")
+        if deadline > now_dt + timedelta(days=180):
+            raise HTTPException(400, "截止时间不能超过 180 天")
+    else:
+        deadline = now_dt + timedelta(days=7)
+
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")
     desc = (f"【知识补充】{q.title}\n\n"
@@ -666,7 +747,7 @@ async def create_supplement_ticket(
         priority=TicketPriority.MEDIUM,
         # 留空 → 建单为「待处理」并触发既有 AI 派单链路
         assigned_to=assignee or None,
-        deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
+        deadline_at=deadline,
         metadata_info={"ticket_kind": "kb_supplement",
                        "supplement_question_id": qid, "kb_no": kb_no,
                        "reward_cents": reward,
@@ -742,3 +823,67 @@ async def return_supplement_ticket(
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
     return {"code": 0, "reason": reason}
+
+
+class DeadlineReq(BaseModel):
+    deadline_at: datetime
+
+
+@kb_supplement_router.post("/{qid}/deadline")
+async def update_supplement_deadline(
+    qid: str,
+    req: DeadlineReq,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员改期：更新在途补充工单的截止时间。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单，不能改期")
+    dl = req.deadline_at
+    if dl.tzinfo is None:
+        dl = dl.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if dl <= now:
+        raise HTTPException(400, "截止时间必须晚于当前时间")
+    if dl > now + timedelta(days=180):
+        raise HTTPException(400, "截止时间不能超过 180 天")
+    t = await db.get(Ticket, int(q.ticket_id))
+    if t is None or t.status in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+        raise HTTPException(400, "工单已结束，不能改期")
+    t.deadline_at = dl
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 截止时间改为 {dl.isoformat()}"
+                f" by {user.get('name') or _uname(user)}")
+    return {"code": 0, "deadline_at": dl.isoformat()}
+
+
+@kb_supplement_router.post("/{qid}/revoke")
+async def revoke_supplement_ticket(
+    qid: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员撤回在途补充工单：工单关闭、知识点回「待补充」，可重新提。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单")
+    if q.status not in ("ticketed", "rejected"):
+        raise HTTPException(400, "只有「待填写 / 已驳回」状态可以撤回；审核中请先驳回")
+    await _close_supplement_ticket(q.ticket_id)
+    q.status = "open"
+    q.ticket_id = None
+    q.ticket_no = None        # 号随单，撤回后作废；重新提会拿新号
+    q.assignee_id = None
+    q.assignee_name = None
+    q.review_comment = None
+    q.reward_cents = 0        # 奖励随单作废，重新提时再选
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or _uname(user)} 撤回")
+    return {"code": 0}
