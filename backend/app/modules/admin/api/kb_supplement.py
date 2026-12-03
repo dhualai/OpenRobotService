@@ -503,6 +503,25 @@ def _kb_file_path(title: str) -> Path:
 _ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
 
 
+def _unwrap_markdown_fence(content: str) -> str:
+    """去掉「整篇 Markdown 被一个 ```markdown 代码围栏包住」的外层围栏。
+
+    接单人常从聊天/AI 工具里整篇复制文档，会把开头的 ```markdown 和结尾的 ``` 一起带进来；
+    知识浏览页会把整篇渲染成一个大代码块（黑底），检索也会变成一个大 chunk。
+    只处理「正文首个非空行是 markdown/md 围栏、最后一个非空行是 ```」的情况，其余原样返回。
+    """
+    lines = content.splitlines()
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if first is None or last is None or first == last:
+        return content
+    if not re.fullmatch(r"```(?:markdown|md)", lines[first].strip(), re.IGNORECASE):
+        return content
+    if lines[last].strip() != "```":
+        return content
+    return "\n".join(lines[first + 1:last]).strip()
+
+
 def _localize_images(content: str, media_dir: Path) -> str:
     """把草稿里的评论附件图片落到 md 同级 media/，正文改成相对路径 media/xxx。
 
@@ -566,8 +585,10 @@ async def approve_question(
 
     path = _kb_file_path(q.title)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 整篇被 ```markdown 围栏包住时先剥掉外层（否则浏览页整篇渲染成一个大代码块）
+    content = _unwrap_markdown_fence(content.strip())
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
-    content = _localize_images(content.strip(), path.parent / "media")
+    content = _localize_images(content, path.parent / "media")
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
 
 

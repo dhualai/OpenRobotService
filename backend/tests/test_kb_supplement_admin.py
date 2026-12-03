@@ -203,3 +203,23 @@ def test_fill_live_assignee_snapshots_helper():
     assert q.assignee_id == "u-x"
     assert q.assignee_name == "张三"
     fake_db.commit.assert_awaited()
+
+
+def test_unwrap_markdown_fence():
+    """整篇被 ```markdown 包住时剥外层；内层代码块保留。"""
+    wrapped = "```markdown\n# 文档标题\n\n## 1. 章节\n\n```json\n{\"a\": 1}\n```\n\n结尾说明\n```"
+    out = ks._unwrap_markdown_fence(wrapped)
+    assert out.startswith("# 文档标题")
+    assert "```json" in out
+    assert out.rstrip().endswith("结尾说明")
+    assert "```markdown" not in out
+
+
+def test_unwrap_markdown_fence_keeps_normal_content():
+    plain = "# 标题\n\n## 1. 章节\n\n正文"
+    assert ks._unwrap_markdown_fence(plain) == plain
+
+
+def test_unwrap_markdown_fence_keeps_code_only_doc():
+    code = "```python\nprint(1)\n```"
+    assert ks._unwrap_markdown_fence(code) == code
