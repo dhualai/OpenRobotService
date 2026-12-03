@@ -9,6 +9,7 @@
 """
 import hashlib
 import hmac
+import logging
 import mimetypes
 import os
 import posixpath
@@ -23,31 +24,54 @@ from fastapi.responses import FileResponse
 from app.core.config import settings
 from app.modules.admin.api.auth import get_current_active_user_from_token
 
+logger = logging.getLogger(__name__)
+
 # 知识库只对「智能规划研究院」开放（与知识补充同一部门配置）；admin 直通。
 # 前端入口（数据资源 → 知识库）同时按同一部门 ID 隐藏。
 KB_DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
 
-# 媒体图片短时签名：<img> 带不了 Authorization 头，但也不能把 JWT 拼进 URL
-# （会进 nginx 访问日志 / Referer / 浏览器历史）。这里签发仅对「路径 + 过期时间」
-# 生效的 HMAC 签名，前端图片只带 sig，不带用户凭证。
-_KB_MEDIA_SECRET = (
-    os.getenv("KB_MEDIA_SIGN_SECRET") or settings.SECRET_KEY or "kb-media-sign"
-).encode("utf-8")
+
+def _load_media_secret() -> bytes:
+    """媒体签名密钥：KB_MEDIA_SIGN_SECRET 或项目 SECRET_KEY（生产配置强制要求）。
+
+    绝不使用硬编码兜底常量——否则任何人读仓库即可伪造签名、绕过部门校验。
+    两者都缺时返回空：媒体签名停用，接口退回「登录 + 部门校验」（图片会拉不出来，
+    但不会静默放行）。
+    """
+    for name, val in (
+        ("KB_MEDIA_SIGN_SECRET", os.getenv("KB_MEDIA_SIGN_SECRET")),
+        ("SECRET_KEY", getattr(settings, "SECRET_KEY", "")),
+    ):
+        secret = (val or "").strip()
+        if secret:
+            return secret.encode("utf-8")
+    logger.warning(
+        "知识库媒体签名未配置密钥（KB_MEDIA_SIGN_SECRET / SECRET_KEY 均为空），"
+        "已停用签名下载；请配置后重启。"
+    )
+    return b""
+
+
+_KB_MEDIA_SECRET = _load_media_secret()
 _KB_MEDIA_TTL = int(os.getenv("KB_MEDIA_SIGN_TTL_SECONDS", "300"))
 
 
 def _sign_media(path: str, exp: int) -> str:
+    if not _KB_MEDIA_SECRET:
+        raise RuntimeError("媒体签名未配置密钥")
     return hmac.new(_KB_MEDIA_SECRET, f"{path}\n{exp}".encode("utf-8"),
                     hashlib.sha256).hexdigest()
 
 
 def _media_sig_query(path: str) -> str:
+    if not _KB_MEDIA_SECRET:
+        return ""
     exp = int(time.time()) + _KB_MEDIA_TTL
     return f"exp={exp}&sig={_sign_media(path, exp)}"
 
 
 def _verify_media_sig(path: str, exp: int, sig: str) -> bool:
-    if not exp or not sig or exp < int(time.time()):
+    if not _KB_MEDIA_SECRET or not exp or not sig or exp < int(time.time()):
         return False
     return hmac.compare_digest(sig, _sign_media(path, exp))
 
@@ -114,8 +138,9 @@ def _media_sigs_for(text: str, rel_path: str) -> Dict[str, str]:
         if not norm or norm.startswith("../") or norm == ".":
             continue
         virtual = _virt_rel(norm)
-        if virtual not in sigs:
-            sigs[virtual] = _media_sig_query(virtual)
+        query = _media_sig_query(virtual)
+        if query and virtual not in sigs:
+            sigs[virtual] = query
     return sigs
 
 # 目录中文名：目录结构是英文的，后台面向业务同事展示要能看懂。

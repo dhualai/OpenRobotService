@@ -19,8 +19,9 @@ ADMIN = {"id": "u-admin", "username": "admin", "name": "管理员",
 
 @pytest.fixture
 def make_client(tmp_path, monkeypatch):
-    # 把 KB_ROOT 指到临时目录，避免依赖生产 kb 目录
+    # 把 KB_ROOT 指到临时目录，避免依赖生产 kb 目录；测试环境给签名密钥
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    monkeypatch.setattr(kb_browse, "_KB_MEDIA_SECRET", b"test-media-secret")
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "media").mkdir()
     (tmp_path / "a" / "media" / "p.png").write_bytes(b"\x89PNG fake")
@@ -91,6 +92,7 @@ def _noauth_media_client(tmp_path):
 def test_media_signed_url_serves_without_login(tmp_path, monkeypatch):
     """真跑鉴权链路：不带任何 Authorization / token，仅凭签名即可取图。"""
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    monkeypatch.setattr(kb_browse, "_KB_MEDIA_SECRET", b"test-media-secret")
     (tmp_path / "a").mkdir(exist_ok=True)
     (tmp_path / "a" / "p.png").write_bytes(b"\x89PNG fake")
     client = _noauth_media_client(tmp_path)
@@ -109,6 +111,7 @@ def test_media_expired_or_tampered_sig_rejected(tmp_path, monkeypatch):
     """过期签名 / 换路径复用签名 → 走回落鉴权，无登录态则 401。"""
     import time
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    monkeypatch.setattr(kb_browse, "_KB_MEDIA_SECRET", b"test-media-secret")
     (tmp_path / "a").mkdir(exist_ok=True)
     (tmp_path / "a" / "p.png").write_bytes(b"\x89PNG fake")
     client = _noauth_media_client(tmp_path)
@@ -128,5 +131,26 @@ def test_media_expired_or_tampered_sig_rejected(tmp_path, monkeypatch):
             "sig": sig_s.split("=")[1],
         })
         assert resp2.status_code in (401, 403, 404)
+    finally:
+        client.close()
+
+
+def test_media_signing_disabled_without_secret(tmp_path, monkeypatch):
+    """缺密钥时拒绝签发签名（绝不使用硬编码兜底），媒体回落登录+部门校验。"""
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    monkeypatch.setattr(kb_browse, "_KB_MEDIA_SECRET", b"")
+    (tmp_path / "a").mkdir(exist_ok=True)
+    (tmp_path / "a" / "x.md").write_text("![p](media/p.png)\n", encoding="utf-8")
+    (tmp_path / "a" / "media").mkdir(exist_ok=True)
+    (tmp_path / "a" / "media" / "p.png").write_bytes(b"\x89PNG fake")
+
+    assert kb_browse._media_sig_query("a/media/p.png") == ""
+    assert kb_browse._media_sigs_for("![p](media/p.png)", "a/x.md") == {}
+    assert kb_browse._verify_media_sig("a/media/p.png", 9999999999, "whatever") is False
+
+    client = _noauth_media_client(tmp_path)
+    try:
+        resp = client.get("/api/admin/kb/media", params={"path": "a/media/p.png"})
+        assert resp.status_code == 401
     finally:
         client.close()
