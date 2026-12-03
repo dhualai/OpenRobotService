@@ -182,6 +182,8 @@ def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
             "后台规则未通过 · 断言未通过",
         ]
         assert public_flow_steps(public, "service-ticket-lifecycle") == ["本次未验证"] * 17
+        assert '<p class="flow-source">来源 · 服务号测试站页面</p>' in public
+        assert '<p class="flow-source">来源 · 服务号后台规则检查（观察项）</p>' in public
         assert "后台规则验证" in public
         assert "测试站页面实跑" not in public
         assert "PRIVATE_PAYLOAD" not in public and "PRIVATE_HISTORY" not in public

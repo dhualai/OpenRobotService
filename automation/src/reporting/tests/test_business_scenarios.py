@@ -137,11 +137,13 @@ def test_service_ticket_evidence_checks_scope_and_never_counts_towards_gate(
     assert token not in html
     assert "未验证（服务号测试站页面）" in _scenario_html(html, "service-learning")
     current = origin in ("current", "matching_app")
-    assert ('src-tag ui"' in card) == current
+    assert 'src-tag ui" title="服务号测试站页面">测试站页面</span>' in card
     for summary in (summary_html, summary_markdown):
         public = summary.read_text(encoding="utf-8")
         flow = public.split(f'id="flow-{scenario}"', 1)[1].split("</details>", 1)[0]
-        assert ("测试站页面实跑" in flow) == current
+        assert '<p class="flow-source">来源 · 服务号测试站页面</p>' in flow
+        assert "来源 · 本次未验证" not in flow
+        assert ("本次验证 · 测试站页面实跑" in flow) == current
         assert ("再次打开仍显示已关闭" in flow) == (current and last_status == "passed")
         assert ("测试站页面未通过" in flow) == (current and last_status == "failed")
         if not current:

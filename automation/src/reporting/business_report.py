@@ -67,13 +67,13 @@ SOURCE_KINDS = {
     SOURCE_LABELS['quality-infra']: 'mock',
     SOURCE_LABELS['scenarios']: 'contract',
     SOURCE_LABELS['service-account-rules']: 'rules',
+    SOURCE_LABELS['service-account-ui']: 'ui',
 }
 SOURCE_KIND_LABELS = {
     'mock': 'Mock 验证',
     'contract': '接口契约验证',
     'rules': '后台规则验证',
-    'ui': '测试站页面实跑',
-    'unverified': '本次未验证',
+    'ui': '测试站页面',
 }
 
 
@@ -86,15 +86,14 @@ def _current_ticket_evidence(ui_run):
     }
 
 
-def _source_kind(source_label, ticket_evidence=None):
-    if source_label == SOURCE_LABELS['service-account-ui'] and ticket_evidence:
-        return 'ui'
-    return SOURCE_KINDS.get(source_label, 'unverified')
+def _source_kind(source_label):
+    return SOURCE_KINDS.get(source_label, 'other')
 
 
 def _source_tag(source_label, kind):
+    label = SOURCE_KIND_LABELS.get(kind, source_label)
     return (f'<span class="src-tag {kind}" title="{esc(source_label)}">'
-            f'{SOURCE_KIND_LABELS[kind]}</span>')
+            f'{esc(label)}</span>')
 
 
 def _mock_only(scenario_id):
@@ -670,7 +669,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if scenario.trigger:
             head_bits.append(f'场景入口：{esc(scenario.trigger)}')
         head_line = '<br>'.join(head_bits)
-        kind = _source_kind(scenario.source, ticket_evidence)
+        kind = _source_kind(scenario.source)
         snapshot = f'{_source_tag(scenario.source, kind)} {esc(scenario.source)}'
         if head_line:
             snapshot += f'<br>{head_line}'
@@ -780,7 +779,7 @@ SUMMARY_STYLE = (
     '.src-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:9px;font-size:11px;'
     'font-weight:400;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}'
     '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}'
-    '.src-tag.ui{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}'
+    '.src-tag.ui{background:#edf4ff;border-color:#b4cdf0;color:#1d4f86}'
     '.flow-source{margin-top:-4px}'
 )
 
@@ -995,7 +994,7 @@ def _render_summary_flows(rows, results, service_account_ui):
         trigger = ""
         source_badge = ""
         if scenario:
-            kind = _source_kind(scenario.source, ticket_evidence)
+            kind = _source_kind(scenario.source)
             scope = {
                 'mock': '模拟接口',
                 'contract': '接口契约',
@@ -1020,10 +1019,9 @@ def _render_summary_flows(rows, results, service_account_ui):
             )
             if scenario.trigger:
                 trigger = f"<p>场景入口 · {esc(scenario.trigger)}</p>"
-            trigger += (
-                f'<p class="flow-source">来源 · {SOURCE_KIND_LABELS[kind]}'
-                f' · {esc(scenario.source)}</p>'
-            )
+            trigger += f'<p class="flow-source">来源 · {esc(scenario.source)}</p>'
+            if scenario_id == TICKET_SCENARIO and ticket_evidence:
+                trigger += '<p class="flow-source">本次验证 · 测试站页面实跑</p>'
         elif scenario_id == _OVERDUE_FLOW_ID:
             steps = [
                 (
@@ -1245,7 +1243,7 @@ def main(argv=None):
          '.src-tag{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;'
          'line-height:17px;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}',
          '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}',
-         '.src-tag.ui{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}',
+         '.src-tag.ui{background:#edf4ff;border-color:#b4cdf0;color:#1d4f86}',
          '.meta{font-size:11.5px;color:#8b949e;margin-top:8px}',
          '.note{background:#fff;border-left:3px solid #d0a215;padding:11px 15px;font-size:12.5px;'
          'color:#5c4a12;border-radius:4px;margin-top:18px}',
