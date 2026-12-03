@@ -22,7 +22,9 @@ def make_client(tmp_path, monkeypatch):
     # 把 KB_ROOT 指到临时目录，避免依赖生产 kb 目录
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
     (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "x.md").write_text("# x\n", encoding="utf-8")
+    (tmp_path / "a" / "media").mkdir()
+    (tmp_path / "a" / "media" / "p.png").write_bytes(b"\x89PNG fake")
+    (tmp_path / "a" / "x.md").write_text("# x\n\n![p](media/p.png)\n", encoding="utf-8")
 
     clients = []
 
@@ -30,6 +32,7 @@ def make_client(tmp_path, monkeypatch):
         app = FastAPI()
         app.include_router(kb_browse.kb_browse_router, prefix="/api/admin")
         app.dependency_overrides[kb_browse.get_current_active_user_from_token] = lambda: user
+        app.dependency_overrides[kb_browse._optional_user] = lambda: user
         clients.append(TestClient(app))
         return clients[-1]
 
@@ -68,3 +71,62 @@ def test_department_member_can_browse(make_client):
 def test_admin_can_browse(make_client):
     resp = make_client(ADMIN).get("/api/admin/kb/tree")
     assert resp.status_code == 200
+
+
+def test_kb_file_returns_signed_media(make_client):
+    """kb_file 给库内图片附短时签名（前端拼到媒体 URL，不再用 JWT）。"""
+    body = make_client(DEPT).get("/api/admin/kb/file", params={"path": "a/x.md"}).json()
+    sigs = body["data"]["media_sigs"]
+    assert "a/media/p.png" in sigs
+    assert sigs["a/media/p.png"].startswith("exp=")
+    assert "sig=" in sigs["a/media/p.png"]
+
+
+def _noauth_media_client(tmp_path):
+    app = FastAPI()
+    app.include_router(kb_browse.kb_browse_router, prefix="/api/admin")
+    return TestClient(app)
+
+
+def test_media_signed_url_serves_without_login(tmp_path, monkeypatch):
+    """真跑鉴权链路：不带任何 Authorization / token，仅凭签名即可取图。"""
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    (tmp_path / "a").mkdir(exist_ok=True)
+    (tmp_path / "a" / "p.png").write_bytes(b"\x89PNG fake")
+    client = _noauth_media_client(tmp_path)
+    try:
+        q = kb_browse._media_sig_query("a/p.png")
+        exp, sig = q.split("&")
+        resp = client.get("/api/admin/kb/media", params={
+            "path": "a/p.png", "exp": exp.split("=")[1], "sig": sig.split("=")[1],
+        })
+        assert resp.status_code == 200, resp.text
+    finally:
+        client.close()
+
+
+def test_media_expired_or_tampered_sig_rejected(tmp_path, monkeypatch):
+    """过期签名 / 换路径复用签名 → 走回落鉴权，无登录态则 401。"""
+    import time
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    (tmp_path / "a").mkdir(exist_ok=True)
+    (tmp_path / "a" / "p.png").write_bytes(b"\x89PNG fake")
+    client = _noauth_media_client(tmp_path)
+    try:
+        exp = int(time.time()) - 10
+        sig = kb_browse._sign_media("a/p.png", exp)
+        resp = client.get("/api/admin/kb/media", params={
+            "path": "a/p.png", "exp": exp, "sig": sig,
+        })
+        assert resp.status_code in (401, 403)
+
+        q = kb_browse._media_sig_query("a/p.png")
+        exp_s, sig_s = q.split("&")
+        resp2 = client.get("/api/admin/kb/media", params={
+            "path": "a/other.png",
+            "exp": exp_s.split("=")[1],
+            "sig": sig_s.split("=")[1],
+        })
+        assert resp2.status_code in (401, 403, 404)
+    finally:
+        client.close()

@@ -7,20 +7,76 @@
 图片不走鉴权外的直链：前端把 md 里的相对图片路径改写成 /api/admin/kb/media?path=...，
 这样手机端预览时图片和接口同一个域、同一个登录态，不会 401。
 """
+import hashlib
+import hmac
 import mimetypes
 import os
+import posixpath
 import re
+import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from app.core.config import settings
 from app.modules.admin.api.auth import get_current_active_user_from_token
 
 # 知识库只对「智能规划研究院」开放（与知识补充同一部门配置）；admin 直通。
 # 前端入口（数据资源 → 知识库）同时按同一部门 ID 隐藏。
 KB_DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
+
+# 媒体图片短时签名：<img> 带不了 Authorization 头，但也不能把 JWT 拼进 URL
+# （会进 nginx 访问日志 / Referer / 浏览器历史）。这里签发仅对「路径 + 过期时间」
+# 生效的 HMAC 签名，前端图片只带 sig，不带用户凭证。
+_KB_MEDIA_SECRET = (
+    os.getenv("KB_MEDIA_SIGN_SECRET") or settings.SECRET_KEY or "kb-media-sign"
+).encode("utf-8")
+_KB_MEDIA_TTL = int(os.getenv("KB_MEDIA_SIGN_TTL_SECONDS", "300"))
+
+
+def _sign_media(path: str, exp: int) -> str:
+    return hmac.new(_KB_MEDIA_SECRET, f"{path}\n{exp}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+def _media_sig_query(path: str) -> str:
+    exp = int(time.time()) + _KB_MEDIA_TTL
+    return f"exp={exp}&sig={_sign_media(path, exp)}"
+
+
+def _verify_media_sig(path: str, exp: int, sig: str) -> bool:
+    if not exp or not sig or exp < int(time.time()):
+        return False
+    return hmac.compare_digest(sig, _sign_media(path, exp))
+
+
+async def _optional_user(request: Request) -> Optional[Dict[str, Any]]:
+    """尽力识别登录用户（无/无效 token 返回 None），供媒体接口「签名或登录」二选一。"""
+    try:
+        return await get_current_active_user_from_token(request)
+    except HTTPException:
+        return None
+
+
+async def require_media_access(
+    request: Request,
+    path: str = Query(..., description="相对 kb 根的路径"),
+    exp: int = Query(0),
+    sig: str = Query(""),
+    user: Optional[Dict[str, Any]] = Depends(_optional_user),
+) -> None:
+    """媒体访问：有效签名直通；否则要求「登录用户 + 部门校验」（Header 或 ?token=）。"""
+    if _verify_media_sig(path, exp, sig):
+        return
+    if user is None:
+        raise HTTPException(401, "无效的认证凭据")
+    if "admin" in (user.get("permissions") or []):
+        return
+    if str(user.get("department_id") or "") == KB_DEPT_ID:
+        return
+    raise HTTPException(403, "仅智能规划研究院成员可查看知识库")
 
 
 def require_kb_department(
@@ -34,12 +90,33 @@ def require_kb_department(
 
 
 kb_browse_router = APIRouter(
-    prefix="/kb", tags=["admin-kb"], dependencies=[Depends(require_kb_department)],
+    prefix="/kb", tags=["admin-kb"],
 )
 
 KB_ROOT = Path(os.getenv("KB_DIR") or "/data/apps/OpenRobotService-Data/kb").resolve()
 
 _TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".csv"}
+
+# md 里的图片引用（Markdown 语法 / HTML img），用于给 kb_file 响应附带短时签名
+_IMG_REF_RE = re.compile(
+    r"!\[[^\]]*\]\(([^)\s]+)\)|<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
+
+
+def _media_sigs_for(text: str, rel_path: str) -> Dict[str, str]:
+    """为一篇 md 里引用的库内相对图片签发短时访问 query（前端拼到媒体 URL 上）。"""
+    base = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+    sigs: Dict[str, str] = {}
+    for m in _IMG_REF_RE.finditer(text or ""):
+        src = (m.group(1) or m.group(2) or "").strip()
+        if not src or src.startswith(("http://", "https://", "//", "data:", "#")):
+            continue
+        norm = posixpath.normpath(posixpath.join(base, src)).lstrip("/")
+        if not norm or norm.startswith("../") or norm == ".":
+            continue
+        virtual = _virt_rel(norm)
+        if virtual not in sigs:
+            sigs[virtual] = _media_sig_query(virtual)
+    return sigs
 
 # 目录中文名：目录结构是英文的，后台面向业务同事展示要能看懂。
 # 车型/品牌名保留原样（XQE、XFL201、VDA5050 这类不翻译）。
@@ -247,7 +324,7 @@ def _count_md(d: Path) -> int:
     return n
 
 
-@kb_browse_router.get("", summary="知识库根信息")
+@kb_browse_router.get("", summary="知识库根信息", dependencies=[Depends(require_kb_department)])
 def kb_root_info() -> Dict[str, Any]:
     if not KB_ROOT.exists():
         raise HTTPException(status_code=500, detail=f"知识库目录不存在: {KB_ROOT}")
@@ -264,7 +341,8 @@ def _crumbs(rel: str) -> List[Dict[str, str]]:
     return out
 
 
-@kb_browse_router.get("/tree", summary="目录树（只看目录与 md）")
+@kb_browse_router.get("/tree", summary="目录树（只看目录与 md）",
+                      dependencies=[Depends(require_kb_department)])
 def kb_tree(path: str = Query("", description="相对 kb 根的目录路径")) -> Dict[str, Any]:
     d = _resolve(path)
     if not d.exists():
@@ -311,7 +389,8 @@ def kb_tree(path: str = Query("", description="相对 kb 根的目录路径")) -
                                 "dirs": dirs, "files": files}}
 
 
-@kb_browse_router.get("/file", summary="读取 md 原文")
+@kb_browse_router.get("/file", summary="读取 md 原文",
+                      dependencies=[Depends(require_kb_department)])
 def kb_file(path: str = Query(..., description="md 相对路径")) -> Dict[str, Any]:
     p = _resolve(path)
     if not p.exists() or not p.is_file():
@@ -328,10 +407,13 @@ def kb_file(path: str = Query(..., description="md 相对路径")) -> Dict[str, 
         "label": _label(p.name),
         "size": p.stat().st_size,
         "content": text,
+        # 库内图片短时签名（<img> 带不了 Authorization 头，且不能把 JWT 拼进 URL）
+        "media_sigs": _media_sigs_for(text, p.relative_to(KB_ROOT).as_posix()),
     }}
 
 
-@kb_browse_router.get("/media", summary="读取 kb 目录内图片/附件")
+@kb_browse_router.get("/media", summary="读取 kb 目录内图片/附件",
+                      dependencies=[Depends(require_media_access)])
 def kb_media(path: str = Query(..., description="相对 kb 根的路径")):
     p = _resolve(path)
     if not p.exists() or not p.is_file():

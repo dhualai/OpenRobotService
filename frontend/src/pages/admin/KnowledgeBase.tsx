@@ -92,7 +92,7 @@ export default function KnowledgeBase() {
             components={{
               img: ({ src, alt }) => (
                 <img
-                  src={kbImgSrc(doc.path, String(src || ''))}
+                  src={kbImgSrc(doc.path, String(src || ''), doc.media_sigs)}
                   alt={alt || ''}
                   loading="lazy"
                 />
