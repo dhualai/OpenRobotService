@@ -103,9 +103,12 @@ def test_return_evidence_ignores_stale_or_unscoped_runs(artifact, report_sha, ch
 
     loaded = load_ticket_return_evidence(path, commit=report_sha)
     assert loaded is None
-    assert 'id="flow-p0-ticket-return"' not in business_summary_page(
-        "", ticket_return_evidence=loaded,
-    )
+    for render in (business_summary_page, business_summary_markdown):
+        report = render("", results=[], ticket_return_evidence=loaded)
+        flow = report.split('id="flow-p0-ticket-return"', 1)[1].split("</details>", 1)[0]
+        assert flow.count("<td>本次未验证</td>") == 6
+        assert "本次无对应版本的实跑证据" in report
+        assert "测试工单 #456" not in report and RUN_URL not in report
 
 
 def test_report_cli_can_append_scoped_evidence(artifact, monkeypatch):

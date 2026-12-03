@@ -59,7 +59,7 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
         assert "PRIVATE_PAYLOAD" not in summary
     assert '<span class="badge neutral">部分验证</span></td><td>离线自动化' in page
     assert "超时工单每日通知 | 部分验证 |" in markdown
-    assert page.count("<tr><td>") == 2
+    assert page.count("<tr><td>") == 3
 
     for summary in (page, markdown):
         assert "超时工单每日通知测试流程" in summary
@@ -122,8 +122,9 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
         business_summary_markdown(html_text, results=results),
     ):
         flows = dict(re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', page, re.S))
-        assert set(flows) == {scenario_id for scenario_id, *_ in inputs}
-        for scenario_id, module, count, expected_step in inputs:
+        expected_flows = (*inputs, ("p0-ticket-return", "工单退回闭环", 6, "刷新并回查工单"))
+        assert set(flows) == {scenario_id for scenario_id, *_ in expected_flows}
+        for scenario_id, module, count, expected_step in expected_flows:
             flow = flows[scenario_id]
             assert f"{module}测试流程（{count} 步）" in flow
             assert flow.count('<th scope="row">') == count

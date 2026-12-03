@@ -968,6 +968,11 @@ def _overdue_notification_row(results):
 
 
 def _ticket_return_summary_row(evidence):
+    if evidence is None:
+        return (
+            "系统任务", TICKET_RETURN_FLOW, "未验证", "neutral",
+            "P0 页面回归", "本次无对应版本的实跑证据。", TICKET_RETURN_ID,
+        )
     status, tone, reason = "未验证", "neutral", "本次未取得步骤证据。"
     passed = sum(result.outcome == "passed" for result in evidence.steps.values())
     for key, result in evidence.steps.items():
@@ -1002,7 +1007,8 @@ def _ticket_return_actual(step, result):
 
 
 def _summary_rows(html_text: str, results=None, *, ticket_return_evidence=None):
-    for block in _SCENARIO_CARD.findall(html_text):
+    cards = _SCENARIO_CARD.findall(html_text)
+    for block in cards:
         scenario_id = re.match(r'<details\b[^>]*\bid="scenario-([a-z0-9-]+)"', block)
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
         flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
@@ -1021,7 +1027,7 @@ def _summary_rows(html_text: str, results=None, *, ticket_return_evidence=None):
             )
     if results is not None:
         yield _overdue_notification_row(results)
-    if ticket_return_evidence is not None:
+    if cards or results is not None or ticket_return_evidence is not None:
         yield _ticket_return_summary_row(ticket_return_evidence)
 
 
@@ -1067,28 +1073,31 @@ def _render_summary_flows(rows, results, service_account_ui, ticket_return_evide
             trigger += f'<p class="flow-source">来源 · {esc(scenario.source)}</p>'
             if scenario_id == TICKET_SCENARIO and ticket_evidence:
                 trigger += '<p class="flow-source">本次验证 · 测试站页面实跑</p>'
-        elif scenario_id == TICKET_RETURN_ID and ticket_return_evidence is not None:
+        elif scenario_id == TICKET_RETURN_ID:
             evidence = ticket_return_evidence
+            outcomes = evidence.steps if evidence else {}
             module = TICKET_RETURN_FLOW
             source = SOURCE_LABELS["service-account-ui"]
             source_badge = _source_tag(source, _source_kind(source))
+            trigger = f'<p class="flow-source">来源 · {esc(source)}</p>'
             steps = [
                 (
                     f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
-                    step.expected, _ticket_return_actual(step, evidence.steps.get(key)),
+                    step.expected, _ticket_return_actual(step, outcomes.get(key)),
                 )
                 for key, step in TICKET_RETURN_STEPS.items()
             ]
-            run_link = _linked_text(f"UI 实跑 #{evidence.run_id}", evidence.run_url)
-            trigger = (
-                f'<p class="flow-source">测试站版本 {esc(evidence.deployment_commit[:12])} · {run_link}</p>'
-            )
-            if evidence.ticket_id is not None:
-                trigger += f'<p class="flow-note">测试工单 #{evidence.ticket_id}</p>'
-            if evidence.status_before_cleanup:
-                trigger += f'<p class="flow-note">清理前回查 · {esc(evidence.status_before_cleanup)}</p>'
-            if evidence.cleanup:
-                trigger += f'<p class="flow-note">测试数据清理 · {CLEANUP_RESULTS[evidence.cleanup]}</p>'
+            if evidence:
+                run_link = _linked_text(f"UI 实跑 #{evidence.run_id}", evidence.run_url)
+                trigger += (
+                    f'<p class="flow-source">测试站版本 {esc(evidence.deployment_commit[:12])} · {run_link}</p>'
+                )
+                if evidence.ticket_id is not None:
+                    trigger += f'<p class="flow-note">测试工单 #{evidence.ticket_id}</p>'
+                if evidence.status_before_cleanup:
+                    trigger += f'<p class="flow-note">清理前回查 · {esc(evidence.status_before_cleanup)}</p>'
+                if evidence.cleanup:
+                    trigger += f'<p class="flow-note">测试数据清理 · {CLEANUP_RESULTS[evidence.cleanup]}</p>'
         elif scenario_id == _OVERDUE_FLOW_ID:
             steps = [
                 (
