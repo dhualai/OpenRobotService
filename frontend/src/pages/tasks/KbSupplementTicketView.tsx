@@ -10,6 +10,7 @@ import ArchiveReportRichEditor, {
   type ArchiveReportRichEditorHandle,
 } from '@/shared/components/ArchiveReportRichEditor';
 import UserSelect from '@/shared/components/UserSelect';
+import DispatchFold from '@/shared/components/DispatchFold';
 import type { UserItem } from '@/api/users';
 import { formatDateTime } from '@/shared/utils/url';
 import { uploadCommentAttachment } from '@/api/ticket';
@@ -75,6 +76,11 @@ export interface KbSupplementTicketLike {
   status: string;
   assigned_to_name?: string;
   deadline_at?: string | null;
+  // 派单原因 / 转派原因（与常规工单同一数据源，后端已按角色过滤）
+  redispatch?: {
+    reassign_reason?: string | null;
+    result?: { reasoning?: string | null } | null;
+  } | null;
   metadata_info?: Record<string, unknown>;
 }
 
@@ -322,6 +328,25 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           <h4 className="kbt-h">要补充什么</h4>
           <div className="kbt-body">{descBody || '（无描述，按标题补充通用答案）'}</div>
         </div>
+
+        {/* 派单说明（与常规工单同源）：为什么派给我 / 最近一次转派原因。
+            数据取 ticket.redispatch，后端已按「接单人 / 提单人 / 管理员」过滤。 */}
+        {(() => {
+          const dispatchReason = (ticket.redispatch?.result?.reasoning || '').trim();
+          const reassignReason = (ticket.redispatch?.reassign_reason || '').trim();
+          if (!dispatchReason && !reassignReason) return null;
+          return (
+            <div className="kbt-card">
+              <h4 className="kbt-h">派单说明</h4>
+              {dispatchReason && (
+                <DispatchFold label="派单原因" text={dispatchReason} variant="reason" />
+              )}
+              {reassignReason && (
+                <DispatchFold label="转派原因" text={reassignReason} variant="reason" />
+              )}
+            </div>
+          );
+        })()}
 
         {/* 驳回原因：贴在答案区上方 */}
         {st === 'rejected' && !!q?.review_comment && (
