@@ -20,6 +20,10 @@ on:
         description: "只读回查已确认测试课程的学习进度"
         type: boolean
         default: false
+      ticket_return_only:
+        description: "只在现有测试站验收提单、接单、退回和关闭"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -69,6 +73,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Require the deployed test site for the ticket return flow
+        if: ${{ inputs.ticket_return_only && (!inputs.direct_test_site || inputs.learner_only || inputs.learner_readback_only) }}
+        run: |
+          echo '::error::The ticket return flow requires direct_test_site and runs by itself.'
+          exit 1
 
       - name: Validate required configuration
         env:
@@ -173,6 +183,7 @@ jobs:
       - name: Run UI regression
         env:
           UI_REGRESSION_DEPLOYED: ${{ inputs.direct_test_site && '1' || '0' }}
+          UI_TICKET_RETURN_RESULT: ${{ inputs.ticket_return_only && 'automation/output/p0-ticket-return-result.json' || '' }}
           UI_COURSE_PROBE_OUTPUT: automation/output/ui-business-evidence/course-source.json
           UI_COURSE_PROBE_ID: ${{ inputs.direct_test_site && inputs.learner_readback_only && '1bf21e0f66a14c2db18d18a7cbf3ce6c' || '' }}
           UI_LEARNER_EVIDENCE_OUTPUT: ${{ inputs.direct_test_site && inputs.learner_only && !inputs.learner_readback_only && 'automation/output/ui-business-evidence/learner-course-run.json' || '' }}
@@ -193,6 +204,9 @@ jobs:
             cases=(automation/tests/ui/test_service_account_course_source.py "${cases[@]}")
           else
             cases+=(automation/tests/ui/test_real_safe_api_smoke.py)
+          fi
+          if [ -n "$UI_TICKET_RETURN_RESULT" ]; then
+            cases=(automation/tests/ui/test_service_account_ticket_return.py)
           fi
           pytest \
             "${cases[@]}" \
@@ -231,6 +245,13 @@ jobs:
                       application_trees_match=os.environ["APP_TREES_MATCH"] == "true" and not deployment_drift,
                       deployment_drift=deployment_drift)
           export_service_account_ui(root, out, meta)
+          ticket_return_file = Path("automation/output/p0-ticket-return-result.json")
+          if ticket_return_file.is_file():
+              out.mkdir(parents=True, exist_ok=True)
+              flow = read_object(ticket_return_file)
+              (out / "p0-ticket-return-evidence.json").write_text(
+                  json.dumps({"run": meta, "flow": flow}, ensure_ascii=False), encoding="utf-8",
+              )
           learner_file = out / "learner-course-run.json"
           if learner_file.is_file():
               learner = read_object(learner_file)
@@ -249,6 +270,7 @@ jobs:
             automation/output/ui-business-evidence/service-account-ui-run.json
             automation/output/ui-business-evidence/course-source.json
             automation/output/ui-business-evidence/learner-course-run.json
+            automation/output/ui-business-evidence/p0-ticket-return-evidence.json
           if-no-files-found: warn
           overwrite: true
 
