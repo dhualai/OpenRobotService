@@ -11,6 +11,7 @@ import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST, URGENCY_LIST } from '@/shared/constants/dashboard';
+import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
 import {
   fetchDashboardSummaryAll, syncWecomProjects,
   type TicketSummary, type ProjectMonthlySummary, type UrgencySummary, type ProjectBriefItem,
@@ -38,6 +39,7 @@ import { PERM_LEARNING } from '@/api/learning';
 import { POLL_INTERVAL_MS } from '@/config/poll';
 import { setShareMeta, shareImageUrl } from '@/shared/utils/shareMeta';
 import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { MORE_FUNCTION_ENTRIES, type MoreEntryIconKind } from './moreEntries';
 
 /** 更多功能入口图标：与 macaron admin 页的 lucide 图标同款线条 */
@@ -97,7 +99,7 @@ function MoreEntryIcon({ kind }: { kind: MoreEntryIconKind }) {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const { hasPermission, projectIds, username, name, avatarResourceId } = useAuthStore();
+  const { hasPermission, projectIds, username, name, avatarResourceId, departmentId, isAdmin } = useAuthStore();
 
   // 转发卡片（ORS-1086）：后台首页也预置标题与描述，企微读 head、微信走 JS-SDK。
   useEffect(() => {
@@ -112,6 +114,8 @@ export default function Dashboard() {
   const canViewAll = hasPermission(PERMISSION_VIEW_ALL);
   // 资源管理入口需 backend:resource:base:read 权限（隐藏「数据资源」弹层中相应入口）
   const canReadResource = hasPermission(PERMISSION_RESOURCE_READ);
+  // 知识库只对「智能规划研究院」开放（admin 直通）；后端 /api/admin/kb/* 同口径拦截
+  const canViewKb = isAdmin || departmentId === KB_DEPARTMENT_ID;
   // stale-while-revalidate：优先用上次缓存的看板数据立即渲染图表（产品口径），
   // 本次 summary-all 返回后覆盖刷新；换账号/口径变化/过期则回退空态
   const filterKey = useMemo(
@@ -233,6 +237,8 @@ export default function Dashboard() {
         </div>
 
         {/* ============ 奖励汇总卡：待提现 / 累计已到账；点击整张卡进入 /rewards ============ */}
+        {/* 提现走微信商家转账，网页版（浏览器）隐藏整块入口（ORS-1250/E13） */}
+        {getClientMode() === 'wechat' && (<>
         <SectionTitle title="我的奖励" moreText="奖励记录" onMore={() => navigate('/rewards')} />
         <section
           className="mac-card mac-card--pad"
@@ -277,6 +283,7 @@ export default function Dashboard() {
             </span>
           </div>
         </section>
+        </>)}
 
         <SectionTitle title="知识贡献榜"><Link className="mac-section-title__more" style={{ textDecoration: 'none' }} to="/admin/knowledge">详细榜单 <MacChevronRight size={14} aria-hidden /></Link></SectionTitle>
         <KnowledgeContributionCard key={username} />
@@ -413,14 +420,16 @@ export default function Dashboard() {
               <span style={{ fontSize: 18 }}>📥</span>
               <span style={{ fontSize: 15 }}>数据导入</span>
             </div>
-            {/* 知识库浏览（ORS-716）：服务器 kb 目录的目录树 + md 预览 */}
-            <div
-              onClick={() => { setDataResourceSheetVisible(false); navigate('/admin/kb'); }}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', borderBottom: '1px solid #f0f0f0', cursor: 'pointer' }}
-            >
-              <span style={{ fontSize: 18 }}>📚</span>
-              <span style={{ fontSize: 15 }}>知识库</span>
-            </div>
+            {/* 知识库浏览（ORS-716）：服务器 kb 目录的目录树 + md 预览；仅智能规划研究院可见 */}
+            {canViewKb && (
+              <div
+                onClick={() => { setDataResourceSheetVisible(false); navigate('/admin/kb'); }}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', borderBottom: '1px solid #f0f0f0', cursor: 'pointer' }}
+              >
+                <span style={{ fontSize: 18 }}>📚</span>
+                <span style={{ fontSize: 15 }}>知识库</span>
+              </div>
+            )}
             <div
               onClick={() => setDataResourceSheetVisible(false)}
               style={{ textAlign: 'center', padding: '14px 0', color: '#999', fontSize: 15, cursor: 'pointer' }}
