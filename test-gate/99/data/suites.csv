@@ -1,0 +1,5 @@
+"DESCRIPTION","DURATION IN MS","NAME","PARENT SUITE","START TIME","STATUS","STOP TIME","SUB SUITE","SUITE","TEST CLASS","TEST METHOD"
+"","115","test_task_create_and_get","单接口用例","2026-12-03","passed","2026-12-03","","test_real_backend_smoke","",""
+"Run a bounded, positive Schemathesis smoke against safe paths.","1769","test_openapi_contract_smoke","单接口用例","2026-12-03","passed","2026-12-03","","test_openapi_contract","",""
+"","32","test_admin_login_and_me","单接口用例","2026-12-03","passed","2026-12-03","","test_real_backend_smoke","",""
+"","6","test_health","单接口用例","2026-12-03","passed","2026-12-03","","test_real_backend_smoke","",""

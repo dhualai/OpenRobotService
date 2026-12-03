@@ -1,0 +1,1 @@
+[{"values":["test"],"name":"Git.Branch"},{"values":["04b5389966bbb1b4977c133b6b8884a96ce32352"],"name":"Git.Commit"},{"values":["47025656304"],"name":"Actions.Run"},{"values":["1"],"name":"Actions.Attempt"},{"values":["接口契约检查, 真实后端冒烟检查"],"name":"Report.Sources"}]
