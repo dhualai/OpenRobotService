@@ -103,12 +103,10 @@ describe('MyRewards', () => {
     await waitFor(() => expect(screen.getByText('邀新活动')).toBeInTheDocument());
     expect(screen.getByText('¥12.50')).toBeInTheDocument();
     expect(screen.getByText('¥30.00')).toBeInTheDocument();
-    // 汇总卡：待提现 ¥50.00 + 累计已到账 ¥70.00
-    expect(screen.getByText('¥50.00')).toBeInTheDocument();
+    // 汇总卡：待提现 = pending_amount(¥99.00) + withdrawing_amount(¥50.00) = ¥149.00
+    expect(screen.getByText('¥149.00')).toBeInTheDocument();
     expect(screen.getByText('¥70.00')).toBeInTheDocument();
-    expect(screen.getByText('1 笔可提')).toBeInTheDocument();
-    expect(screen.queryByText('¥99.00')).not.toBeInTheDocument();
-    expect(screen.queryByText('9 笔可提')).not.toBeInTheDocument();
+    expect(screen.getByText('10 笔可提')).toBeInTheDocument();
     expect(screen.getByText(/有效期至 2026-11-05/)).toBeInTheDocument();
   });
 
@@ -225,37 +223,35 @@ describe('MyRewards', () => {
 
   it('切换状态筛选时按 status 重新拉取', async () => {
     mockFetchRewards.mockImplementation(({ status }) => Promise.resolve({
-      total: status === 'withdrawing' ? 1 : REWARDS.length,
+      total: status === 'pending,withdrawing' ? 1 : REWARDS.length,
       page: 1, size: 20,
-      items: status === 'withdrawing'
+      items: status === 'pending,withdrawing'
         ? [{ ...REWARDS[0], id: 'r3', scene_name: '待确认奖励', status: 'withdrawing' }]
         : REWARDS,
     }));
     renderView();
-    await waitFor(() => expect(screen.getByTestId('reward-tab-withdrawing')).toBeInTheDocument());
-    expect(screen.queryByTestId('reward-tab-pending')).not.toBeInTheDocument();
-    expect(screen.getByTestId('reward-tab-withdrawing')).toHaveTextContent('待提现');
+    await waitFor(() => expect(screen.getByTestId('reward-tab-pending,withdrawing')).toBeInTheDocument());
+    expect(screen.getByTestId('reward-tab-pending,withdrawing')).toHaveTextContent('待提现');
     expect(screen.queryByRole('button', { name: '提现中' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('reward-tab-withdrawing'));
+    fireEvent.click(screen.getByTestId('reward-tab-pending,withdrawing'));
 
     await waitFor(() =>
-      expect(mockFetchRewards).toHaveBeenCalledWith(expect.objectContaining({ status: 'withdrawing' })),
+      expect(mockFetchRewards).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending,withdrawing' })),
     );
     expect(await screen.findByText('待确认奖励')).toBeInTheDocument();
     expect(screen.queryByText('邀新活动')).not.toBeInTheDocument();
     expect(screen.queryByText('签到奖励')).not.toBeInTheDocument();
   });
 
-  it('没有原提现中奖励时不把其他待领取金额计入汇总', async () => {
+  it('待提现汇总 = pending + withdrawing，仅 pending 也计入', async () => {
     mockFetchStats.mockResolvedValue({
       pending_amount: 9900, pending_count: 9,
       withdrawing_amount: 0, withdrawing_count: 0, withdrawn_amount: 7000,
     });
     renderView();
     await screen.findByText('邀新活动');
-    expect(screen.getByText('¥0.00')).toBeInTheDocument();
-    expect(screen.getByText('0 笔可提')).toBeInTheDocument();
-    expect(screen.queryByText('¥99.00')).not.toBeInTheDocument();
+    expect(screen.getByText('¥99.00')).toBeInTheDocument();
+    expect(screen.getByText('9 笔可提')).toBeInTheDocument();
   });
 
   it('原提现中奖励显示为待提现，继续确认仍使用原提现流程', async () => {
