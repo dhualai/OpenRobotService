@@ -968,9 +968,10 @@ def _overdue_notification_row(results):
 
 
 def _ticket_return_summary_row(evidence):
+    module = SCENARIOS[TICKET_SCENARIO].module
     if evidence is None:
         return (
-            "系统任务", TICKET_RETURN_FLOW, "未验证", "neutral",
+            module, TICKET_RETURN_FLOW, "未验证", "neutral",
             "P0 页面回归", "本次无对应版本的实跑证据。", TICKET_RETURN_ID,
         )
     status, tone, reason = "未验证", "neutral", "本次未取得步骤证据。"
@@ -992,7 +993,7 @@ def _ticket_return_summary_row(evidence):
         elif passed:
             status, tone, reason = "部分验证", "neutral", "后续步骤本次未验证。"
     coverage = f"P0 页面实跑 {passed}/{len(TICKET_RETURN_STEPS)} 步通过"
-    return "系统任务", TICKET_RETURN_FLOW, status, tone, coverage, reason, TICKET_RETURN_ID
+    return module, TICKET_RETURN_FLOW, status, tone, coverage, reason, TICKET_RETURN_ID
 
 
 def _ticket_return_actual(step, result):

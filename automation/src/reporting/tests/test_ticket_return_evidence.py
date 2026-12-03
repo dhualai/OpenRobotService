@@ -76,6 +76,7 @@ def test_rejected_return_does_not_mark_cleanup_or_later_steps_as_passed(artifact
     loaded = load_ticket_return_evidence(path, commit=RUN_SHA)
     assert loaded is not None
     report = business_summary_page("", ticket_return_evidence=loaded)
+    assert "<td>我要摇人</td><td>工单退回闭环</td>" in report
     assert "P0 页面实跑 2/6 步通过" in report
     assert "退回返回 HTTP 403" in report
     assert report.count("<td>本次未验证</td>") == 3

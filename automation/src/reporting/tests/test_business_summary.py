@@ -60,6 +60,8 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
     assert '<span class="badge neutral">部分验证</span></td><td>离线自动化' in page
     assert "超时工单每日通知 | 部分验证 |" in markdown
     assert page.count("<tr><td>") == 3
+    assert "<td>我要摇人</td><td>工单退回闭环</td>" in page
+    assert "| 我要摇人 | 工单退回闭环 | 未验证 |" in markdown
 
     for summary in (page, markdown):
         assert "超时工单每日通知测试流程" in summary
