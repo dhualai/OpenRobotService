@@ -101,9 +101,10 @@ def test_service_account_ticket_rework(ui_regression_runtime: UiRegressionRuntim
             manager.client.close()
 
     try:
-        with resolved_ticket(runtime, step=initial_step, on_cleanup=clean_test_data) as (
-            reporter, handler, ticket_id,
-        ):
+        with resolved_ticket(
+            runtime, step=initial_step, on_cleanup=clean_test_data,
+            problem="USP 使用问题，仅用于测试，无现场设备。",
+        ) as (reporter, handler, ticket_id):
             with _record_step(evidence, "reopen", "提单人在同一工单上标记未解决") as step:
                 response = reporter.reopen_ticket(ticket_id, REWORK_STAGE, default_end_time(4))
                 step["http_status"] = response.status

@@ -70,18 +70,16 @@ def _reopen(user, ticket_id):
 
 
 @contextmanager
-def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None):
+def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
     """Run the shared page journey until the reporter can verify first resolution."""
     assignee = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
     if not assignee:
         pytest.skip("UI_REGRESSION_U2_DISPLAY_NAME is required")
     run_id = f"ui-{datetime.now():%Y%m%d%H%M%S}-{secrets.token_hex(3)}"
     title = f"自动化链路验证-{run_id}"
-    description = (
-        f"[指定处理人：{assignee}]\n"
-        "USP 使用问题。模拟机器人无法启动，故障码 E1001，已尝试重启仍无效。"
-        "仅用于测试，无现场设备。"
-    )
+    if problem is None:
+        problem = "USP 使用问题。模拟机器人无法启动，故障码 E1001，已尝试重启仍无效。仅用于测试，无现场设备。"
+    description = f"[指定处理人：{assignee}]\n{problem}"
     question = (
         f"请为项目 Leo_test（{PROJECT}）生成报障（problem）工单草稿。"
         f"标题：{title}。{description} 请直接生成工单草稿。"
