@@ -33,6 +33,8 @@ from ai.core.vision_prompts import (
     CHAT_UPLOAD_VISION_SYSTEM,
     build_chat_upload_vision_user_prompt,
 )
+# 看图前小图放大（VLM 对输入分辨率敏感；实测小图放大后路网细节可读性明显提升）
+from ai.core.vision_image import upscale_data_uris
 from ai.config import get_ai_config
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     get_diagnosis_platform, AiDiagnosisPlatform, DiagnosisRequest,
@@ -1025,6 +1027,11 @@ async def _upload_events(
             llm = await get_llm_client()
             names = ", ".join(n for n, _ in data_uris)
             uris = [u for _, u in data_uris]
+            # 小图放大后再送 VLM：实测 242×527 的调度地图截图，原图只能读出「蓝线/绿线/红点」；
+            # 放大到约 2K 长边后能读出路径走向、禁用节点与直连通路判断。落库/展示仍用原图。
+            vision_uris = await run_in_threadpool(upscale_data_uris, uris)
+            if any(v != u for v, u in zip(vision_uris, uris)):
+                logger.info(f"[upload] 小图已放大后送 VLM: images={len(uris)}")
             logger.info(
                 f"[upload] 开始VLM调用: session={session_id[:12]}, "
                 f"image_count={len(data_uris)}, names={names}"
@@ -1052,7 +1059,7 @@ async def _upload_events(
             try:
                 async for tok in llm.stream_vision(
                     prompt=prompt,
-                    images=uris,
+                    images=vision_uris,
                     system_prompt=CHAT_UPLOAD_VISION_SYSTEM,
                     max_tokens=900,
                     temperature=0.3,

@@ -41,6 +41,20 @@ def test_prompt_without_context():
         assert scene in prompt
 
 
+def test_prompt_network_reading_rules():
+    """地图类截图需要路网判读指引（1203：用户反馈绕路问题只看得出「蓝线绿线」）。"""
+    prompt = build_chat_upload_vision_user_prompt(image_name="shot.png")
+    assert "【路网判读】" in prompt
+    assert "禁用节点" in prompt
+    assert "方向箭头" in prompt
+    assert "本可直连" in prompt
+    # 证据不足时必须明说，而不是猜
+    assert "画面不足以判断" in prompt
+    # 分辨率不足时的处理：明确标注 + 请用户补原图/框选
+    assert "分辨率不足" in prompt
+    assert "上传原图" in prompt and "框选" in prompt
+
+
 def test_prompt_with_dialog_context():
     ctx = "用户：两台车在通道交汇处互相等待\nAI：需要看区域配置"
     prompt = build_chat_upload_vision_user_prompt(
