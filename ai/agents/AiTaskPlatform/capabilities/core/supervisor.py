@@ -64,6 +64,11 @@ _CAP_SNIPPET_BUDGET: dict[str, int] = {
     "discussion_read": 400,
     "memory_recall": 400,
     "memory_store": 400,
+    # 现场取证：证据块前部是「命中概览 + 注意事项（含未覆盖来源）」，追规最需要看的正是这段，
+    # 原文节选排在后面，被截掉也不丢「哪些没查到」的结论。
+    "usp_log_window": 1500,
+    "usp_vehicle_state": 1000,
+    "usp_ray_status": 800,
 }
 
 
@@ -136,6 +141,11 @@ _PLAN_TOOL = {
                                 "description": "本步要等哪些能力先跑完（可选）",
                             },
                             "window_minutes": {"type": "integer"},
+                            "params": {
+                                "type": "object",
+                                "description": "该能力的结构化入参（可选）。具体字段见各能力描述里的 params 说明，如现场取证的 at/vehicles/sources",
+                                "additionalProperties": True,
+                            },
                         },
                         "required": ["capability"],
                     },
@@ -854,6 +864,7 @@ class Supervisor:
             except Exception as e:
                 result = {"ok": False, "error": f"{type(e).__name__}: {e}", "text": ""}
             res_dict = result.to_dict() if hasattr(result, "to_dict") else (result if isinstance(result, dict) else {"text": str(result), "ok": True})
+            self._absorb_artifacts(res_dict)
             todo.mark_done(todo_item.id, result=str(res_dict.get("text", ""))[:80])
             if emit is not None:
                 emit("done", {"id": todo_item.id, "description": todo_item.description, "status": "completed", "capability": cap_name})
@@ -881,6 +892,27 @@ class Supervisor:
             if _result_terminated(res):
                 break
         return results
+
+    def _absorb_artifacts(self, res_dict: dict) -> None:
+        """能力产出的临时日志文件并入运行上下文，后续能力（如 log_analyze）可接着读。
+
+        约定：能力把产物放在 `meta.artifacts = {"log_paths": [...], "tmp_dirs": [...]}`。
+        能力拿到的 kwargs 是运行上下文的拷贝，直接改它不会回到上下文，所以由调度器统一合并。
+        tmp_dirs 并进 `_tmp_dirs`，由入口在收尾时统一清理（与附件解压目录同一套）。
+        """
+        try:
+            art = ((res_dict.get("meta") or {}).get("artifacts")) or {}
+            ctx = self._runtime_ctx
+            paths = [p for p in (art.get("log_paths") or []) if p]
+            if paths:
+                have = list(ctx.get("log_paths") or [])
+                ctx["log_paths"] = have + [p for p in paths if p not in have]
+            dirs = [d for d in (art.get("tmp_dirs") or []) if d]
+            if dirs:
+                bag = ctx.setdefault("_tmp_dirs", [])
+                bag.extend(d for d in dirs if d not in bag)
+        except Exception as e:  # noqa: BLE001 — 合并失败不影响本次结果
+            logger.warning(f"[supervisor] 合并能力产物失败: {type(e).__name__}: {e}")
 
     async def _consume_injects(self, todo: TodoList, emit: Optional[Callable] = None) -> None:
         """能力边界读取「插入本轮」邮箱：不中断当前步骤，只纳入后续能力/最终答复。"""

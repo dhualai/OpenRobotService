@@ -1,0 +1,70 @@
+"""discuss_flow 与现场取证能力的接线测试。
+
+discuss() 是个超大方法，没法整体单测；沿用仓库已有做法（regression/test_replay_cases.py）：
+用源码结构断言钉住关键接线，用纯函数测试钉住规则内容。
+"""
+from __future__ import annotations
+
+import inspect
+import re
+
+from ai.agents.AiTaskPlatform.handlers import discuss_flow as D
+
+SRC = inspect.getsource(D.DiscussFlow.discuss)
+
+
+def test_forensic_caps_constant_matches_registered_capabilities():
+    from ai.agents.AiTaskPlatform.capabilities.core.registry import CapabilityRegistry
+    import ai.agents.AiTaskPlatform.capabilities  # noqa: F401  触发注册
+    for c in D._USP_FORENSIC_CAPS:
+        assert CapabilityRegistry.get(c) is not None
+
+
+def test_resource_guard_gates_forensics_on_selected_env():
+    guard = SRC[SRC.index("_RESOURCE_GUARD = {"):]
+    guard = guard[:guard.index("}\n")]
+    assert "_USP_FORENSIC_CAPS" in guard and "usp_env_id is not None" in guard
+
+
+def test_env_id_is_injected_under_dedicated_key_not_usp_env_id():
+    # 提前注入 usp_env_id 会让 log_analyze 对上传的日志包做 SSH 补拉：必须走专用键
+    m = re.search(r'runtime_ctx\["usp_ssh_env_id"\]\s*=\s*usp_env_id', SRC)
+    assert m
+    first_usp_env_inject = SRC.find('runtime_ctx["usp_env_id"]')
+    assert first_usp_env_inject == -1 or first_usp_env_inject > m.start()
+    # 专用键在资源守卫之前就位
+    assert m.start() < SRC.index("_RESOURCE_GUARD = {")
+    # 且 usp_env_id 的注入仍然只发生在拉包成功之后（原语义不变）
+    inject = SRC.index('runtime_ctx["usp_env_id"] = usp_env_id')
+    assert inject > SRC.index("pull_recent_usp_logs")
+
+
+def test_forensics_rules_are_injected_before_supervisor_runs():
+    rules_pos = SRC.index("_usp_forensics_rules(")
+    assert rules_pos < SRC.index("await supervisor.run(")
+    assert "task_ctx_for_plan +=" in SRC[rules_pos - 120:rules_pos]
+
+
+def test_forensic_results_have_labels_and_failures_are_surfaced_to_the_answer():
+    for label in ("现场日志取证", "现场车态", "现场Ray服务状态"):
+        assert label in SRC
+    assert "[现场取证失败说明]" in SRC
+    assert "没取到不等于现场没发生" in SRC
+
+
+def test_rules_text_covers_time_semantics_and_single_dispatch():
+    text = D._usp_forensics_rules("2026-12-03 22:20:00")
+    assert "必须带日期" in text and "CST" in text
+    assert "2026-12-03 22:20:00" in text                      # 已知发生时间要给调度器
+    assert "不写 at" in text and "同一能力一轮只派一次" in text
+    # 评测发现：模型偶尔写 complexity=simple 却带了 plan，护栏会清空 plan → 取证静默不发生
+    assert "complexity 必须与 plan 一致" in text
+    assert "必须派 usp_ray_status" in text and "历史日志优先于实时快照" in text
+    assert "ask_user=true" in text                            # 没时间不许猜
+    assert "命中为 0 不等于没发生" in text
+    for c in D._USP_FORENSIC_CAPS:
+        assert c in text
+
+
+def test_rules_text_without_known_time_says_so():
+    assert "尚未确定故障发生时间" in D._usp_forensics_rules("")

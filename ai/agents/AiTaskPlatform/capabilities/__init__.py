@@ -22,6 +22,7 @@
   - LogAnalyzeCapability                       # from ...capabilities.tools.log_analyze
   - RetrieveHistoryCapability / CodeSearchCapability / ImageAnalyzeCapability
   - RetrieveTroubleshootingCapability / AttachmentParseCapability / TicketRefCapability
+  - UspLogWindowCapability / UspVehicleStateCapability / UspRayStatusCapability（现场取证，SSH 只读）
 """
 
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
@@ -39,6 +40,11 @@ from ai.agents.AiTaskPlatform.capabilities.tools.attachment_parse import Attachm
 from ai.agents.AiTaskPlatform.capabilities.tools.ticket_ref import TicketRefCapability
 from ai.agents.AiTaskPlatform.capabilities.tools.project_info import ProjectInfoCapability
 from ai.agents.AiTaskPlatform.capabilities.tools.discussion_read import DiscussionReadCapability
+from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import (
+    UspLogWindowCapability,
+    UspRayStatusCapability,
+    UspVehicleStateCapability,
+)
 
 # 长期记忆能力：生产若未同步 memory_store/memory_recall 文件，不应拖垮整个 @U老师 讨论入口
 try:
@@ -69,6 +75,9 @@ __all__ = [
     "TicketRefCapability",
     "ProjectInfoCapability",
     "DiscussionReadCapability",
+    "UspLogWindowCapability",
+    "UspVehicleStateCapability",
+    "UspRayStatusCapability",
     "MemoryStoreCapability",
     "MemoryRecallCapability",
 ]

@@ -7,6 +7,7 @@ discuss = 针对性：按 query 关键词触发日志/图片/代码/历史，组
 import asyncio
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 from ai.core.logging import get_logger
@@ -27,6 +28,36 @@ from ai.agents.AiTaskPlatform.contexts.history_compact import fit_ticket_history
 from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
 
 logger = get_logger("TASK_AGENT")
+
+
+# USP 现场取证能力（SSH 只读）：选了现场环境才暴露给调度器
+_USP_FORENSIC_CAPS = ("usp_log_window", "usp_vehicle_state", "usp_ray_status")
+
+
+def _usp_forensics_rules(occurred_at: str = "") -> str:
+    """选了现场环境时追加给调度器的取证规则。
+
+    schema 只能约束 params 是对象，字段含义与何时用哪个能力写在这里与各能力 description 里。
+    """
+    now = datetime.now()
+    wd = "一二三四五六日"[now.weekday()]
+    known = f"已知故障发生时间：{occurred_at}。" if occurred_at else "尚未确定故障发生时间。"
+    return (
+        "\n【现场取证规则】已选 USP 现场环境，可 SSH 只读取证（usp_log_window / usp_vehicle_state / usp_ray_status）：\n"
+        "- 用户描述某车/某任务在某个时间点前后出问题 → 派 usp_log_window，**params 必填 at（完整日期时间）与 vehicles（车号数组）**，"
+        "不要只把时间和车号写进 goal；已知故障发生时间时，**历史日志优先于实时快照**，先取日志。"
+        "已有日志附件时优先 log_analyze。\n"
+        "- 问「现在」车是什么状态 → usp_vehicle_state，**不写 at**；问「当时」车态 → 同一能力，params.at 写那个时间点。\n"
+        "- 问某个算法服务/actor（动态地图、TMS、任务管理…）是否还活着、正不正常、有没有反应，或怀疑服务挂了/规划无响应"
+        " → **必须派 usp_ray_status**，哪怕问得很简短也不要判成 simple。三者互不依赖，需要时可并行。\n"
+        "- **complexity 必须与 plan 一致**：只要要派任何取证能力，complexity 至少写 medium；"
+        "写了 simple 程序会清空 plan，取证就不会发生。\\n"
+        "- **同一能力一轮只派一次**：多个车号/多个来源写进同一个 params 的数组，不要拆成多步。\n"
+        f"- 时间一律用现场容器本地时间（CST）写成 YYYY-MM-DD HH:MM[:SS]，**必须带日期**。"
+        f"当前时间 {now:%Y-%m-%d %H:%M}（周{wd}）；用户只说「昨晚」「刚才」时据此换算。{known}\n"
+        "- 时间点既不在材料里、也无法由当前时间推出 → 不要猜，设 ask_user=true 问清楚发生时间。\n"
+        "- 取证结果的「注意事项」（截断/未读/未覆盖来源/命中为0）必须如实带进结论；命中为 0 不等于没发生。\n"
+    )
 
 
 def _bind_runtime_logs(runtime_ctx: dict, log_paths, tmp_dirs=None, query: str = "", extra: str = "", prefer_map_id: str = "") -> None:
@@ -503,6 +534,10 @@ class DiscussFlow:
         except (TypeError, ValueError):
             usp_env_id = None
 
+        if usp_env_id is not None:
+            # 取证能力专用键；不提前注入 usp_env_id（log_analyze 看到它会对上传包做 SSH 补拉）
+            runtime_ctx["usp_ssh_env_id"] = usp_env_id
+
         # 3.0b 大脑重读决策（确定性走廊 + 记忆）：
         #   - 新增附件必读（记忆判断，already in new_atts）
         #   - 历史图片：不重读（解读结论相对稳定，用摘要即可，除非用户明确要重看）
@@ -562,6 +597,7 @@ class DiscussFlow:
             "attachment_parse": _has_non_image,            # 需非图片附件（日志/文档）
             "image_analyze": bool(_has_image or _img_paths),  # 需图片附件
             "project_info": bool(getattr(ctx, "project_id", "")),  # 需工单关联项目
+            **{c: usp_env_id is not None for c in _USP_FORENSIC_CAPS},  # 需选中现场环境才能 SSH 取证
         }
         available_caps = [
             c for c in available_caps
@@ -1063,6 +1099,9 @@ class DiscussFlow:
                         "对话记录.md 只是附属材料，不是唯一材料。\n"
                     )
 
+            if usp_env_id is not None and any(c in available_caps for c in _USP_FORENSIC_CAPS):
+                task_ctx_for_plan += _usp_forensics_rules(runtime_ctx.get("occurred_at") or "")
+
             # 把进度回调注入运行时上下文，供子 Agent（如 LogSubAgent）内部上报子步骤
             runtime_ctx["progress_emitter"] = _emit_progress
 
@@ -1084,6 +1123,9 @@ class DiscussFlow:
                             "retrieve_kb": "知识库参考",
                             "retrieve_troubleshooting": "排查树",
                             "project_info": "项目现场信息",
+                            "usp_log_window": "现场日志取证",
+                            "usp_vehicle_state": "现场车态",
+                            "usp_ray_status": "现场Ray服务状态",
                         }.get(cap_name, cap_name)
                         facultative += f"\n[{label}]\n{res['text']}\n"
                     elif isinstance(res, dict) and (res.get("meta") or {}).get("blocked") == "quota":
@@ -1094,6 +1136,14 @@ class DiscussFlow:
                     elif isinstance(res, dict) and not res.get("ok"):
                         # 真失败：记录告警（无发生时间的日志提示已内嵌在结果文本里，不再单独阻断）
                         logger.warning(f"[discuss] 能力 {cap_name} 失败: {res.get('error')}")
+                        if cap_name in _USP_FORENSIC_CAPS:
+                            _need_time = (res.get('meta') or {}).get('need') == 'time'
+                            facultative += (
+                                f"\n[现场取证失败说明]\n{cap_name} 没有取到现场数据：{res.get('error') or '未知错误'}。"
+                                "**没取到不等于现场没发生**，不要据此下「无异常/无记录」的结论；如实告诉用户现场证据缺失及原因。"
+                                + ("需要向用户确认故障发生的具体时间（完整日期时间）后才能取证。" if _need_time else "")
+                                + "\n"
+                            )
                         if cap_name == "log_analyze" and runtime_ctx.get("log_path"):
                             _enames = [Path(p).name for p in (runtime_ctx.get("log_paths") or [runtime_ctx["log_path"]])]
                             facultative += (

@@ -408,6 +408,54 @@ B 的默认顺序不变、C 不影响成功的、E 保留关键词兜底、D 回
 测试 `attachments/test_vision_prompt.py`（9 例，mock VLM）。**未做真图实测**——需在有 VLM 额度的环境用真实工单截图
 对比新旧输出，重点看「未显示」是否被如实使用、是否仍有编造字段。
 
+## 2026-12-04 现场取证接入调度器：三个能力 + 一路踩出来的坑（#29）
+
+**做了什么**：把「SSH 进现场容器只读取证」接成 task_agent 的三个能力，共用一层服务（[server_pull/usp_ops.py](server_pull/usp_ops.py)）：
+`usp_log_window`（时间窗 × 车号/任务号 × 来源）、`usp_vehicle_state`（给 `at` 还原历史车态，不给读实时）、
+`usp_ray_status`（算法层 actor 存活）。能力在 [capabilities/tools/usp_forensics.py](capabilities/tools/usp_forensics.py)，
+只在入口选了现场环境时才暴露给调度器（`discuss_flow._RESOURCE_GUARD`）。回灌前统一脱敏（[server_pull/redact.py](server_pull/redact.py)），
+证据文本固定「命中概览 → 注意事项（截断/未读/未覆盖来源/命中为 0）→ 原文节选」，完整命中落临时文件、经 `meta.artifacts`
+由调度器并进 `log_paths`/`_tmp_dirs`。
+
+**真踩过的坑**（按「差点没发现」的程度排）：
+
+| 坑 | 表现 | 处理 |
+|---|---|---|
+| 每文件命中数上限会**静默提前停读** | 真实现场十分钟窗口只读到第一分钟（TASK-MANAGER 命中 5000 就停），没有任何提示 | 一直扫到窗口末，只保留头+尾，返回总数与省略数；故障点通常在窗口末尾，所以尾部必须留 |
+| `_PLAN_TOOL` schema **没有 `params`** | supervisor 早就会把步骤里的 `params` 注入能力 kwargs，但原生工具调用的 schema 里没这个字段，模型根本传不进来 | schema 补 `params`（对象）；能力描述里写清字段 |
+| `complexity=simple` 会让护栏**清空 plan** | LLM 评测里 1/8 的轮次：理由写「直接派 usp_ray_status」，complexity 却写 simple → 取证静默不发生 | 不改护栏（防过度设计的机制）；取证规则里写明「派能力则 complexity 至少 medium」。评测 60/60 |
+| 模型常把时间/车号写进 `goal` 而不填 `params` | 评测里只有 31/48 轮自己填了 params | 能力层从 `goal`/工单发生时间做确定性兜底（完整时间、车号形态）；评测衡量「实际生效入参」并长期统计填写率 |
+| 提前注入 `usp_env_id` 会改变 `log_analyze` | 它一看到 `usp_env_id` 就对上传的日志包做 SSH 补拉 | 取证用独立键 `usp_ssh_env_id`，`usp_env_id` 仍只在拉包成功后才有 |
+| 同一能力在同一波里派两次，结果会被覆盖 | supervisor 的 results 以能力名为键 | 规则要求「同一能力一轮只派一次」，多车号/多来源合进同一个 params 数组（评测覆盖） |
+| 取证失败不进回答 | discuss 对失败的能力只记日志，模型会把「没取到」说成「没发生」 | 失败时给回答补 `[现场取证失败说明]`；文本里「命中为 0」也明说不代表没发生 |
+| 现场环境的真实形态 | 备份目录（`base-bak` 2294 个文件）、`.gz/.zst` 压缩轮转、历史在 `log_archive` 的 tar.gz | discover 标「未登记」；压缩文件列为「未读」；窗口早于在线保留期给归档指针（本次不读取） |
+| SSH 超时抛裸 `TimeoutError` | 服务层若不接，会冒到调度器 | `run_remote` 一律返回 `{"ok": False, ...}`，服务层/能力层不抛 |
+| Ray Dashboard 基本不启用 | 想走 Dashboard API 查 actor 不可用 | 走 GCS（`list_named_actors` + `__ray_ready__` ping）；`ray` CLI 的 shebang 指向别的解释器，必须用算法环境的 python |
+
+**时间口径**：现场日志是容器本地时间（CST），库里是 UTC。能力文本与规则里都写明「CST、必须带日期」；
+**没有**自动换算（调用方给什么就按什么查）。
+
+**没做（有意）**：
+- `diagnose_flow` 不接（暂不动诊断侧）。discuss 里既有的 export_logs 自动拉包与「路径规划中」实时探测**保留**，
+  新能力是并行的另一条路，两边的取舍等有真实使用数据再合。
+- supervisor 的 stderr 日志**没有时间戳**，无法按窗口过滤，被列为「未读」，没做。
+- `taskId` ↔ `task_node_id` 的映射没验证；按任务号取证只做字符串命中。
+- 归档 tar.gz 只给指针不解压。
+- `LogSubAgent` 里的「自己去现场拉」动作（WP7）没做：日志子 Agent 仍只读已有文件，取证结果通过 `log_paths` 交给它。
+- `resolve_env_config` 的真实 HTTP 路径（后端 `/api/usp-envs/{id}/ssh-config`）没在联调中走过（当时后端没起，用进程内解密验证）；
+  env 2（`usp_beiqu`）没验。
+- 脱敏词表与 `project_info._SECRET_NAME_WORDS` 是两份（口径对齐，不共用）：新的敏感叫法要两边都补。
+
+**验证方式**：单测（`server_pull/`、`capabilities/tools/test_usp_forensics.py`、`handlers/test_discuss_usp_wiring.py`，假 runner，不连 SSH）；
+本地容器端到端（`server_pull/test_usp_local_container_e2e.py`，经 `wsl docker exec`，容器不可用自动跳过，窄窗口 6 秒）；
+真实现场只读验证（discover / 窗口 / 历史车态 / Ray，env 1）；LLM 调度稳定性
+`python -m ai.agents.AiTaskPlatform.regression.llm_plan_eval --runs 6`（10 场景 × 6 轮 = 60/60；**不进 CI**，改了取证描述/规则后手跑）。
+注意：本地模拟车的 MQTT 日志单条约 56KB，宽窗口会读上百 MB（30 分钟窗口约 50 秒）——这是本地数据量问题，真实现场十分钟窗口 0.9 秒；90 秒扫描预算兜住最坏情况并如实报「未读」。
+
+**教训**：评测比单测值钱的地方是它会**用模型真实的偷懒方式**去撞你的设计：模型不填 params、complexity 写矛盾、
+把「现在」说成历史——这些在假模型的单测里一个都不会出现。另外「静默」是这类取证最大的敌人：
+截断、没读、没覆盖、命中为 0，每一种都必须在文本里说出来，否则回答的模型会把它当成「没发生」。
+
 ## 工具链与协作约定（#11–#14，全是本仓真实踩过的）
 
 | # | 坑 | 现象 | 正确做法 |
