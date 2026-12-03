@@ -223,3 +223,29 @@ def test_unwrap_markdown_fence_keeps_normal_content():
 def test_unwrap_markdown_fence_keeps_code_only_doc():
     code = "```python\nprint(1)\n```"
     assert ks._unwrap_markdown_fence(code) == code
+
+
+def test_localize_external_image(tmp_path):
+    """外链图片审核时下载进 media/，正文改相对路径。"""
+    class _Resp:
+        headers = {"Content-Type": "image/png"}
+        def read(self, n=-1):
+            return b"\x89PNG\r\n\x1a\nfake"
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    with patch("urllib.request.urlopen", return_value=_Resp()):
+        out = ks._localize_images(
+            "![图|997px](https://wdcdn.qpic.cn/a.png?w=1)", tmp_path)
+    assert "media/ext_" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert (tmp_path / fname).exists()
+    assert "wdcdn" not in out
+
+
+def test_localize_external_image_keeps_url_on_failure(tmp_path):
+    with patch("urllib.request.urlopen", side_effect=RuntimeError("boom")):
+        src = "![图](https://cdn.example.com/a.png)"
+        assert ks._localize_images(src, tmp_path) == src

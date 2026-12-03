@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
@@ -501,6 +503,8 @@ def _kb_file_path(title: str) -> Path:
 
 # 草稿正文里的评论附件图片（环境前缀可有可无：/api、/t/api、/p/api）
 _ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
+# 外链图片下载上限（腾讯文档/微信 CDN 等，防止超大文件卡住审核）
+_EXT_IMG_MAX_BYTES = 20 * 1024 * 1024
 
 
 def _unwrap_markdown_fence(content: str) -> str:
@@ -559,7 +563,44 @@ def _localize_images(content: str, media_dir: Path) -> str:
             logger.warning(f"[kb-supplement] 图片落盘失败，保留原链接 {obj}: {e}")
             return m.group(0)
 
-    return _ATTACH_URL_RE.sub(_repl, content)
+    content = _ATTACH_URL_RE.sub(_repl, content)
+
+    # 外链图片（腾讯文档 / 微信 CDN 等）：下载到 media/ 落成相对路径。
+    # 这些链接常带签名/有效期，且知识浏览页会把外链当库内相对路径走代理 → 裂图；
+    # 本地化后浏览页与 AI 回答都不再依赖第三方 CDN。失败保留原链接，不阻断入库。
+    _ext_img_re = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
+
+    def _repl_ext(m: "re.Match[str]") -> str:
+        alt, url = m.group(1), m.group(2)
+        try:
+            prefix = f"ext_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:8]}"
+            existing = next(iter(media_dir.glob(f"{prefix}.*")), None) if media_dir.is_dir() else None
+            if existing is not None:
+                return f"![{alt}](media/{existing.name})"
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                              "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+            })
+            with urllib.request.urlopen(req, timeout=15) as r:  # noqa: S310
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                data = r.read(_EXT_IMG_MAX_BYTES + 1)
+            if len(data) > _EXT_IMG_MAX_BYTES:
+                raise ValueError("图片超过 20MB")
+            ext = "png"
+            for key, val in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
+                             ("gif", "gif"), ("webp", "webp")):
+                if key in ctype:
+                    ext = val
+                    break
+            fname = f"{prefix}.{ext}"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            (media_dir / fname).write_bytes(data)
+            return f"![{alt}](media/{fname})"
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-supplement] 外链图片本地化失败，保留原链接 {url}: {e}")
+            return m.group(0)
+
+    return _ext_img_re.sub(_repl_ext, content)
 
 
 @kb_supplement_router.post("/{qid}/approve")
@@ -588,7 +629,8 @@ async def approve_question(
     # 整篇被 ```markdown 围栏包住时先剥掉外层（否则浏览页整篇渲染成一个大代码块）
     content = _unwrap_markdown_fence(content.strip())
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
-    content = _localize_images(content, path.parent / "media")
+    # 外链图片下载是阻塞网络 IO，放线程池避免卡住审核请求
+    content = await run_in_threadpool(_localize_images, content, path.parent / "media")
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
 
 

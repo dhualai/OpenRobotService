@@ -78,3 +78,12 @@ export function resolveKbMedia(mdPath: string, src: string): string {
 export function kbMediaUrl(path: string): string {
   return `${API_CONFIG.ADMIN.BASE_URL}/kb/media?path=${encodeURIComponent(path)}`;
 }
+
+/** 知识库 md 里的图片 → 浏览器可直接加载的 URL。
+ *  外链（腾讯文档 CDN 等）与 data: 原样直显——走库内代理会被当成相对路径 → 404 裂图；
+ *  库内相对路径（./media/x.png）→ 后台同域媒体代理（带登录态）。 */
+export function kbImgSrc(mdPath: string, src: string): string {
+  const resolved = resolveKbMedia(mdPath, src);
+  if (/^(https?:)?\/\//i.test(resolved) || resolved.startsWith('data:')) return resolved;
+  return kbMediaUrl(resolved);
+}
