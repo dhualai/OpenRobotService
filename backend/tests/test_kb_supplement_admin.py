@@ -7,9 +7,10 @@
 
 一律不连真库：conftest 已把 app.core.database 换成 MagicMock；这里 override get_db 与鉴权。
 """
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -169,3 +170,36 @@ def test_detail_returns_ticket_deadline(make_client, db):
     db.get.side_effect = get
     body = make_client(OPERATOR).get("/api/admin/kb/supplement-questions/q1").json()
     assert body["data"]["ticket_deadline_at"] == "2026-12-20T08:00:00"
+
+
+def test_detail_returns_live_assignee(make_client, db):
+    """自动派单派完之后，详情直接显示实时接单人（并把快照回填）。"""
+    q = _q(assignee_id=None, assignee_name=None)
+    t = _ticket(assigned_to="u-x")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})):
+        body = make_client(OPERATOR).get("/api/admin/kb/supplement-questions/q1").json()
+    assert body["data"]["ticket_assignee_id"] == "u-x"
+    assert body["data"]["ticket_assignee_name"] == "张三"
+    # 快照被回填（列表随即可见，不再显示「自动派单」）
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+    db.commit.assert_awaited()
+
+
+def test_fill_live_assignee_snapshots_helper():
+    q = _q(assignee_id=None, assignee_name=None)
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(return_value=_Res(rows=[(5, "u-x")]))
+    fake_db.commit = AsyncMock()
+    with patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})):
+        asyncio.run(ks._fill_live_assignee_snapshots(fake_db, [q], ""))
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+    fake_db.commit.assert_awaited()

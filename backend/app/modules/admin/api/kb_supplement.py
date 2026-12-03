@@ -119,6 +119,43 @@ def _is_assignee(uid: str, assignee: str | None) -> bool:
     return bool(assignee and uid == str(to_user_id(assignee) or assignee))
 
 
+async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
+    """自动派单的补充单：派完后 tasks.assigned_to 已写回，但知识点上的接单人快照可能为空。
+
+    列表/详情读取时批量回填快照（一次性），避免界面一直显示「自动派单」。
+    失败只记日志，不影响查询。
+    """
+    missing = [r for r in rows if getattr(r, "ticket_id", None) and not r.assignee_name]
+    if not missing:
+        return
+    try:
+        ids = [int(r.ticket_id) for r in missing]
+        t_rows = (await db.execute(
+            select(Ticket.id, Ticket.assigned_to).where(Ticket.id.in_(ids))
+        )).all()
+        t_map = {int(tid): assigned for tid, assigned in t_rows if assigned}
+        if not t_map:
+            return
+        name_map = {}
+        try:
+            user_map = await TicketService._get_user_map(token)  # noqa: SLF001
+            name_map = {a: user_map.get(a, a) for a in set(t_map.values())}
+        except Exception:  # noqa: BLE001
+            pass
+        changed = False
+        for r in missing:
+            a = t_map.get(int(r.ticket_id))
+            if not a:
+                continue
+            r.assignee_id = a
+            r.assignee_name = name_map.get(a, a)
+            changed = True
+        if changed:
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 回填接单人快照失败: {e}")
+
+
 async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
                            user: Dict[str, Any]) -> Dict[str, Any]:
     """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。"""
@@ -243,6 +280,9 @@ async def list_questions(
                          KbSupplementQuestion.updated_at.desc()).limit(500)
     rows = (await db.execute(stmt)).scalars().all()
 
+    # 自动派单已派到人的补充单：把接单人快照从 tasks.assigned_to 回填（否则界面一直显示自动派单）
+    await _fill_live_assignee_snapshots(db, rows, user.get("token") or "")
+
     counts = dict((await db.execute(
         select(KbSupplementDraft.question_id, func.count(KbSupplementDraft.id))
         .where(KbSupplementDraft.is_merged.is_(False))  # 只数人工草稿，AI 汇总稿单列
@@ -286,15 +326,35 @@ async def question_detail(
         or _is_assignee(me_uid, live_assignee)
         or (not q.ticket_id and _is_dept_member(user))
     )
-    # 在途工单截止时间（知识库管理员在详情页直接改期/撤回时展示）
+    # 在途工单截止时间 / 实时接单人（知识库管理员在详情页展示；自动派单派完即可见）
     ticket_deadline_at = None
+    ticket_assignee_id = None
+    ticket_assignee_name = None
     if q.ticket_id:
         t = await db.get(Ticket, int(q.ticket_id))
-        if t is not None and t.deadline_at:
-            ticket_deadline_at = t.deadline_at.isoformat()
+        if t is not None:
+            if t.deadline_at:
+                ticket_deadline_at = t.deadline_at.isoformat()
+            if t.assigned_to:
+                ticket_assignee_id = t.assigned_to
+                try:
+                    user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
+                    ticket_assignee_name = user_map.get(t.assigned_to, t.assigned_to)
+                except Exception:  # noqa: BLE001
+                    ticket_assignee_name = q.assignee_name or t.assigned_to
+                # 快照为空时回填（一次性，列表随即可见）
+                if not q.assignee_name:
+                    q.assignee_id = t.assigned_to
+                    q.assignee_name = ticket_assignee_name
+                    await db.commit()
     return {
         "code": 0,
-        "data": {**_q_out(q), "ticket_deadline_at": ticket_deadline_at},
+        "data": {
+            **_q_out(q),
+            "ticket_deadline_at": ticket_deadline_at,
+            "ticket_assignee_id": ticket_assignee_id,
+            "ticket_assignee_name": ticket_assignee_name,
+        },
         "drafts": [_d_out(d) for d in drafts],
         "me": {
             # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
