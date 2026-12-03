@@ -26,6 +26,8 @@ export interface FeedbackSubmitBody {
   question?: string;
   answer_excerpt?: string;
   sources?: Array<{ title?: string; url?: string }>;
+  /** 前几轮对话快照（当前回答之前最近 6 条，各截 300 字） */
+  dialog_context?: Array<{ role: string; content: string }>;
   reason: FeedbackReason;
   content?: string;
   images?: string[];
@@ -42,6 +44,8 @@ export interface AdminFeedback {
   question: string;
   answer_excerpt: string;
   sources: Array<{ title?: string; url?: string }>;
+  /** 前几轮对话快照（老数据为空数组） */
+  dialog_context: Array<{ role: string; content: string }>;
   reason: FeedbackReason;
   reason_label: string;
   content: string;

@@ -25,6 +25,15 @@ const CSS = `
 .af-q { font-size: 15px; font-weight: 600; color: #111827; line-height: 1.5; }
 .af-answer { font-size: 12.5px; color: #6b7280; background: #f8fafc; border-radius: 8px; padding: 8px 10px; margin-top: 8px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .af-content { font-size: 13.5px; color: #1f2937; margin-top: 8px; line-height: 1.7; white-space: pre-wrap; }
+.af-context { margin-top: 8px; font-size: 12.5px; }
+.af-context summary { cursor: pointer; color: #2563eb; }
+.af-context__list { margin-top: 6px; background: #f8fafc; border-radius: 8px; padding: 8px 10px; }
+.af-ct { display: flex; gap: 6px; margin-bottom: 6px; line-height: 1.6; }
+.af-ct:last-child { margin-bottom: 0; }
+.af-ct__role { flex-shrink: 0; color: #64748b; font-weight: 600; }
+.af-ct__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.af-ct.is-user .af-ct__text { color: #1f2937; }
+.af-ct.is-ai .af-ct__text { color: #475569; }
 .af-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .af-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
 .af-chip.reason { background: #fef3c7; color: #92400e; }
@@ -123,6 +132,19 @@ export default function AnswerFeedback() {
         <div key={it.id} className="af-card">
           <div className="af-q">{it.question || '（无问题快照）'}</div>
           {it.answer_excerpt && <div className="af-answer">{it.answer_excerpt}</div>}
+          {!!it.dialog_context.length && (
+            <details className="af-context">
+              <summary>前几轮对话（{it.dialog_context.length} 条，点击展开）</summary>
+              <div className="af-context__list">
+                {it.dialog_context.map((m, i) => (
+                  <div key={`${it.id}-ctx-${i}`} className={`af-ct ${m.role === 'user' ? 'is-user' : 'is-ai'}`}>
+                    <span className="af-ct__role">{m.role === 'user' ? '用户' : 'AI'}</span>
+                    <span className="af-ct__text">{m.content}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
           {it.content && <div className="af-content">{it.content}</div>}
           {!!it.images.length && (
             <div className="af-imgs">
