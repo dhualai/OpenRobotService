@@ -824,10 +824,12 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
     },
 
     // ---- 代码块 ----
+    // notranslate：代码/命令/编号（设备号、错误码）不参与浏览器自动翻译，
+    // 防止机翻破坏原义（ORS-1250）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     pre({ children, ...props }: any) {
       return (
-        <pre className="md-code-block" {...props}>
+        <pre className="md-code-block notranslate" translate="no" {...props}>
           {children}
         </pre>
       );
@@ -838,7 +840,8 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
       const isInline = !className;
       return (
         <code
-          className={`${className || ''}${isInline ? ' md-inline-code' : ''}`}
+          className={`${className || ''}${isInline ? ' md-inline-code' : ''} notranslate`}
+          translate="no"
           {...props}
         >
           {children}

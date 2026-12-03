@@ -451,7 +451,7 @@ const MessageBubble = memo(function MessageBubble({
   return (
     <div
       ref={wrapRef}
-      className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}`}
+      className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}${msg.streaming ? ' notranslate' : ''}`}
       data-msg-id={msg.id}
       onPointerDown={canLongPress && !selectMode ? (e) => {
         // 仅主键/触摸；移动指针滑出取消

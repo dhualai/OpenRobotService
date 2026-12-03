@@ -8,6 +8,7 @@ import { useAuthStore, isManualLogout } from '@/stores/auth';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { WECHAT_CONFIG } from '@/config/wechat';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
 
 /* ---------- 图标 ---------- */
@@ -61,6 +62,8 @@ export default function Login() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
   // debug=true 时强制显示账密登录表单（便于后台人员登录）；否则走微信登录
   const debugMode = params.get('debug') === 'true';
+  // 客户端形态（ORS-1250）：微信内自动跳 OAuth；浏览器（网页版）直接展示账密表单
+  const isWechat = getClientMode() === 'wechat';
   // reason=logout：来自「退出登录」，停留在登录页由用户手动重新登录
   const reason = params.get('reason');
 
@@ -75,12 +78,14 @@ export default function Login() {
     }
     // 登出后停留在登录页，由用户手动重新登录，避免自动跳微信 OAuth 导致「登出后又被自动登录」跳回原页面
     if (reason === 'logout' || isManualLogout()) return;
-    if (WECHAT_CONFIG.loginEnabled && !debugMode) {
+    // 微信内才自动跳 OAuth；浏览器打开（网页版）停留在账密表单，
+    // 避免非微信环境被整页带去微信授权页卡死（与 authGuard 的分流口径一致）。
+    if (WECHAT_CONFIG.loginEnabled && !debugMode && isWechat) {
       // 携带完整来源地址（含部署前缀）的 base64url state，后端解码后原样回跳
       const state = buildStateFromPath(from);
       window.location.href = buildWechatAuthUrl(state);
     }
-  }, [isLoggedIn, debugMode, from, navigate, reason]);
+  }, [isLoggedIn, debugMode, isWechat, from, navigate, reason]);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -158,7 +163,7 @@ export default function Login() {
           {loading ? <span className="login-btn__spinner" /> : '登录'}
         </button>
 
-        {WECHAT_CONFIG.loginEnabled && (
+        {WECHAT_CONFIG.loginEnabled && isWechat && (
           <button
             type="button"
             className="login-btn"
@@ -173,7 +178,11 @@ export default function Login() {
         )}
       </form>
 
-        <p className="login-card__foot">© OpenRobotService · 服务号 H5</p>
+        {/* 网页版（浏览器）提示：公众号用户的正确入口是微信菜单（ORS-1250/E7 缓解） */}
+        {!isWechat && WECHAT_CONFIG.loginEnabled && (
+          <p className="login-card__hint">公众号用户请在微信内打开本页，可自动登录</p>
+        )}
+        <p className="login-card__foot">© OpenRobotService · {isWechat ? '服务号 H5' : 'Web'}</p>
       </div>
     </div>
   );

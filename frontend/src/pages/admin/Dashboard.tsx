@@ -38,6 +38,7 @@ import { PERM_LEARNING } from '@/api/learning';
 import { POLL_INTERVAL_MS } from '@/config/poll';
 import { setShareMeta, shareImageUrl } from '@/shared/utils/shareMeta';
 import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { MORE_FUNCTION_ENTRIES, type MoreEntryIconKind } from './moreEntries';
 
 /** 更多功能入口图标：与 macaron admin 页的 lucide 图标同款线条 */
@@ -233,6 +234,8 @@ export default function Dashboard() {
         </div>
 
         {/* ============ 奖励汇总卡：待提现 / 累计已到账；点击整张卡进入 /rewards ============ */}
+        {/* 提现走微信商家转账，网页版（浏览器）隐藏整块入口（ORS-1250/E13） */}
+        {getClientMode() === 'wechat' && (<>
         <SectionTitle title="我的奖励" moreText="奖励记录" onMore={() => navigate('/rewards')} />
         <section
           className="mac-card mac-card--pad"
@@ -277,6 +280,7 @@ export default function Dashboard() {
             </span>
           </div>
         </section>
+        </>)}
 
         <SectionTitle title="知识贡献榜"><Link className="mac-section-title__more" style={{ textDecoration: 'none' }} to="/admin/knowledge">详细榜单 <MacChevronRight size={14} aria-hidden /></Link></SectionTitle>
         <KnowledgeContributionCard key={username} />

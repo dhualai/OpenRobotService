@@ -100,6 +100,36 @@ class DiagnosisRequest:
     rewritten_query: Optional[str] = None
     skip_retrieval: bool = False  # 测试用：跳过 KB 检索
     created_by: str = ""  # 提单人用户名，由 API 层从 Bearer token 解析后传入
+    # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时主 LLM 按该语言直出回答。
+    # 由 API 层从请求体读取；空/zh → 中文（旧行为），旧前端不传 → 完全向后兼容。
+    language: str = ""
+
+
+# 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
+_LANGUAGE_DISPLAY = {
+    "en": "English", "ja": "日语", "ko": "韩语", "de": "德语", "fr": "法语",
+    "es": "西班牙语", "ru": "俄语", "pt": "葡萄牙语", "it": "意大利语",
+    "th": "泰语", "vi": "越南语", "ar": "阿拉伯语",
+}
+
+
+def _language_directive(language: str) -> str:
+    """非中文语言直出指令（ORS-1250）：返回追加到主问答 system_prompt 的规则文本。
+
+    - 空 / zh* → 返回空串（不注入，中文默认行为不变，旧前端不传该字段也走这里）；
+    - 其他码 → 注入「全程用该语言回答」+ 界面名称/参数值/错误码保留中文原文并括注译文
+      （用户实际面对的是中文界面，纯译名会找不到入口）。
+    """
+    lang = (language or "").strip().lower()
+    if not lang or lang.startswith("zh"):
+        return ""
+    name = _LANGUAGE_DISPLAY.get(lang, lang)
+    return (
+        f"\n- 🔴 语言要求：全程用{name}回答（用户使用非中文界面）。"
+        "知识库资料为中文时，把内容翻译成该语言作答；资料中的界面名称、菜单/按钮名、"
+        "参数值、错误码必须保留中文原文并在其后括注该语言译文"
+        "（如「系统设置 (System Settings)」），否则用户在中文界面上找不到对应入口\n"
+    )
 
 
 @dataclass
@@ -3212,6 +3242,9 @@ class AiDiagnosisPlatform:
             "再给结论，直接给用户要的结论和内容\n"
             "- 用户明确表达提单诉求时，自然引导：「可以说“转工单”，我来帮你提单」\n"
         )
+        # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
+        # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
+        system_prompt += _language_directive(request.language)
         if reference_docs and reference_docs != "（跳过检索）":
             user_msg = (
                 f"知识库检索结果：\n{reference_docs}\n\n"

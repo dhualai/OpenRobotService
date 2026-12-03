@@ -7,6 +7,7 @@
 import API_CONFIG from '@/config/api';
 import { useAuthStore } from '@/stores/auth';
 import { kickToLogin } from '@/shared/utils/session';
+import { detectLanguage } from '@/shared/utils/clientMode';
 
 const BASE = API_CONFIG.AI.BASE_URL; // '/api/ai'
 
@@ -86,13 +87,16 @@ export interface QAAskRequest {
   session_id: string;
   query: string;
   skip_retrieval?: boolean;
+  /** 用户语言偏好（BCP-47 主码，如 en/zh）；AI 据此直出回答语言；缺省由 qaAskStream 自动注入 */
+  language?: string;
 }
 
 /** 流式问答（SSE）—— 返回 fetch Response，调用方自行读取 ReadableStream */
 export const qaAskStream = (body: QAAskRequest): Promise<Response> =>
   fetchWithAuth(`${BASE}/qa/ask/stream`, {
     method: 'POST',
-    body: JSON.stringify(body),
+    // 自动注入浏览器语言偏好，AI 按该语言直出回答（ORS-1250）；调用方显式传 language 可覆盖
+    body: JSON.stringify({ language: detectLanguage(), ...body }),
   });
 
 /** @U老师 讨论流式请求体 */
@@ -615,6 +619,8 @@ export const qaUploadStream = async (
   const doStream = async (tok: string | null): Promise<boolean> => {
     const formData = new FormData();
     formData.append('session_id', sessionId);
+    // AI 按用户语言直出回答（ORS-1250），与 qaAskStream 同一口径
+    formData.append('language', detectLanguage());
     if (message.trim()) formData.append('message', message.trim());
     files.forEach((f) => formData.append('files', f));
 

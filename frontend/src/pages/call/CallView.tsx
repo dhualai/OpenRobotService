@@ -19,6 +19,7 @@ import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
 import { setShareMeta, shareImageUrl } from '@/shared/utils/shareMeta';
 import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
+import { getClientMode } from '@/shared/utils/clientMode';
 
 /** 新人红包弹窗「已提示」标记：同一浏览器只弹一次（后端也会按「已领取」拦第二次） */
 const BONUS_PROMPT_KEY = 'ors1086_newcomer_bonus_prompted';
@@ -90,6 +91,8 @@ export default function CallView() {
     (async () => {
       try {
         if (window.localStorage.getItem(BONUS_PROMPT_KEY)) return;
+        // 网页版（浏览器）不弹新人红包：提现走微信商家转账，仅微信内可用（ORS-1250/E13）
+        if (getClientMode() !== 'wechat') return;
         const status = await fetchNewcomerBonusStatus();
         if (!status?.eligible || status.claimed) return;
         setBonusStatus(status);

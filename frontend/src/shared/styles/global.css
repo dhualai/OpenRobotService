@@ -7031,6 +7031,15 @@ html, body, #root {
   letter-spacing: 0.5px;
 }
 
+/* 登录页提示（网页版）：引导公众号用户回微信内打开（ORS-1250） */
+.login-card__hint {
+  text-align: center;
+  color: #9aa3af;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 14px;
+}
+
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
 /* 描述（设计稿：两行截断，12.5px/24px muted） */
 .history-row__summary {

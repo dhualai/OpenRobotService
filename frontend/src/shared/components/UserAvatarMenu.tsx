@@ -10,6 +10,7 @@ import AvatarImg from '@/shared/components/AvatarImg';
 import { UserCircleIcon, CameraIcon, LogoutIcon, EditIcon, CheckIcon, CloseIcon } from 'tdesign-icons-react';
 import { useAuthStore } from '@/stores/auth';
 import { getMyProfile, updateMyProfile, uploadAvatar, avatarUrl } from '@/api/profile';
+import { getClientMode } from '@/shared/utils/clientMode';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const MAX_SIZE = 5 * 1024 * 1024; // 5MB
@@ -209,18 +210,21 @@ export default function UserAvatarMenu() {
             {uploading ? '头像上传中…' : '点击头像可更换'}
           </div>
 
-          <Button
-            block
-            theme="primary"
-            variant="outline"
-            style={{ marginBottom: 8 }}
-            onClick={() => {
-              setVisible(false);
-              navigate('/rewards');
-            }}
-          >
-            我的奖励
-          </Button>
+          {/* 我的奖励（微信商家转账提现）仅微信内展示；网页版隐藏入口（ORS-1250/E13） */}
+          {getClientMode() === 'wechat' && (
+            <Button
+              block
+              theme="primary"
+              variant="outline"
+              style={{ marginBottom: 8 }}
+              onClick={() => {
+                setVisible(false);
+                navigate('/rewards');
+              }}
+            >
+              我的奖励
+            </Button>
+          )}
 
           <Button
             block
