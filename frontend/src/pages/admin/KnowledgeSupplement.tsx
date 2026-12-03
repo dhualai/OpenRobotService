@@ -71,6 +71,12 @@ export default function KnowledgeSupplement() {
       <div className="ks-head">
         <button onClick={() => nav('/admin/kb')}>← 知识库</button>
         <span className="t">待补充知识点</span>
+        <span
+          style={{ fontSize: 12.5, color: '#2563eb', cursor: 'pointer' }}
+          onClick={() => nav('/admin/kb/feedback')}
+        >
+          问答反馈 →
+        </span>
         <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 'auto' }}>共 {total} 条</span>
       </div>
       <div className="ks-stat">

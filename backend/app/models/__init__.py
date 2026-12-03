@@ -150,6 +150,9 @@ from app.models.knowledge_challenge import (
 from app.models.dar_report import DarWeeklyReport
 from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
 
+# AI 回答反馈（1203：服务号「我要摇人」回答后的不满意反馈）
+from app.models.ai_feedback import AiAnswerFeedback
+
 # 微信支付（奖励记录 + 转账单 + 回调流水）
 from app.models.wxpay import (
     RewardRecord,
@@ -224,6 +227,7 @@ __all__ = [
     "DarWeeklyReport",
     # kb supplement (ORS-1159)
     "KbSupplementQuestion", "KbSupplementDraft",
+    "AiAnswerFeedback",
     # wxpay
     "RewardRecord", "RewardStatus", "TransferBill", "TransferBillState",
     "WxpayNotifyLog", "derive_reward_status",

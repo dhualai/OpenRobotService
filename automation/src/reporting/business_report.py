@@ -18,8 +18,8 @@ import re
 
 if __package__:
     from .business_scenarios import (
-        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SERVICE_ACCOUNT_SCENARIOS,
-        SOURCE_LABELS, describe_actual,
+        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
+        SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from .report_data import (
         STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
@@ -27,8 +27,8 @@ if __package__:
     )
 else:
     from business_scenarios import (
-        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SERVICE_ACCOUNT_SCENARIOS,
-        SOURCE_LABELS, describe_actual,
+        BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
+        SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from report_data import (
         STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
@@ -62,6 +62,58 @@ BUSINESS_MODULES = {
     'service-learning': '题目生成',
     'service-challenge': '高价值问题',
 }
+SOURCE_KINDS = {
+    SOURCE_LABELS['quality-api']: 'mock',
+    SOURCE_LABELS['quality-infra']: 'mock',
+    SOURCE_LABELS['scenarios']: 'contract',
+    SOURCE_LABELS['service-account-rules']: 'rules',
+    SOURCE_LABELS['service-account-ui']: 'ui',
+}
+SOURCE_KIND_LABELS = {
+    'mock': 'Mock 验证',
+    'contract': '接口契约验证',
+    'rules': '后台规则验证',
+    'ui': '测试站页面',
+}
+
+
+def _current_ticket_evidence(ui_run):
+    if not ui_run or not ui_run['current']:
+        return {}
+    return {
+        key: evidence for key, evidence in ui_run['evidence'].items()
+        if evidence['outcome'] in {'passed', 'failed', 'broken'}
+    }
+
+
+def _source_kind(source_label):
+    return SOURCE_KINDS.get(source_label, 'other')
+
+
+def _source_tag(source_label, kind):
+    label = SOURCE_KIND_LABELS.get(kind, source_label)
+    return (f'<span class="src-tag {kind}" title="{esc(source_label)}">'
+            f'{esc(label)}</span>')
+
+
+def _mock_only(scenario_id):
+    """该流程是否只有 Mock 车道证据：是则不进摘要页，只留完整报告。"""
+    scenario = SCENARIOS.get(scenario_id)
+    return bool(scenario) and _source_kind(scenario.source) == 'mock'
+
+
+# 页面暂无入口、只能由接口触发的流程：不进摘要页，
+# 否则读者会以为页面上能这么操作。
+CONTRACT_ONLY_SCENARIOS = {
+    'work-order-pause': '页面暂无暂停入口，仅接口可触发',
+}
+
+
+def _summary_excluded(scenario_id):
+    """Mock 和仅有接口契约的场景留在完整报告。"""
+    return _mock_only(scenario_id) or scenario_id in CONTRACT_ONLY_SCENARIOS
+
+
 TICKET_API_EVIDENCE = (
     ('test_call_to_ticket_close.TestCallToTicketClose#test_call_qa_to_ticket_close',
      'quality-api', ('S03', 'S04', 'S05', 'S08', 'S09', 'S10', 'S11', 'S12',
@@ -554,20 +606,21 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
     cases = collections.defaultdict(list)
     for result in results:
         scenario_id = result_labels(result).get(SCENARIO_LABEL)
-        if scenario_id in SERVICE_ACCOUNT_SCENARIOS:
+        if scenario_id in SCENARIOS:
             cases[scenario_id].append(result)
 
     priority = {'failed': 0, 'broken': 1, 'passed': 2, 'skipped': 3, 'unknown': 4}
     ticket_api = _ticket_api_evidence(results)
+    ticket_evidence = _current_ticket_evidence(service_account_ui)
     parts = ['<section class="business-list"><h3>业务场景一览</h3>']
-    for scenario_id, scenario in SERVICE_ACCOUNT_SCENARIOS.items():
+    for scenario_id, scenario in SCENARIOS.items():
         learner = learner_course if scenario_id == LEARNING_SCENARIO else None
         # A Mock run can collect a real-only case and skip it. Use the designated evidence source.
         candidates = [case for case in cases[scenario_id] if case['source'] == scenario.source]
         case = min(candidates, key=lambda record: priority[record['status']], default=None)
-        if scenario_id == TICKET_SCENARIO and service_account_ui and service_account_ui['current']:
-            case = service_account_ui
-            evidence = case['evidence']
+        if scenario_id == TICKET_SCENARIO:
+            case = service_account_ui if service_account_ui and service_account_ui['current'] else None
+            evidence = ticket_evidence
         else:
             evidence = _business_evidence(case, scenario_id) if case else {}
         observations = [
@@ -610,17 +663,34 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             observations.extend(
                 ('', step, f'未验证（{source}）', None) for step, source in scenario.planned_steps
             )
+        head_bits = []
+        if len(scenario.steps) <= 2 and scenario.title:
+            head_bits.append(f'说明：{esc(scenario.title)}')
+        if scenario.trigger:
+            head_bits.append(f'场景入口：{esc(scenario.trigger)}')
+        head_line = '<br>'.join(head_bits)
+        kind = _source_kind(scenario.source)
+        snapshot = f'{_source_tag(scenario.source, kind)} {esc(scenario.source)}'
+        if head_line:
+            snapshot += f'<br>{head_line}'
+        snapshot += f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
         parts.append(
             f'<details class="business-scenario" id="scenario-{scenario_id}">'
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
             f'<strong>{esc(scenario.flow_title or scenario.title)}</strong>'
             f'<span class="business-status {colour}">{verdict}</span>'
             f'<span class="coverage">{esc("未验证" if verdict == "本次未运行" else scenario.coverage)}</span>'
-            f'<span class="business-snapshot">触发 · {esc(scenario.trigger)}'
-            f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
+            f'<span class="business-snapshot">{snapshot}'
             f'{f"<br>卡点 · {esc(reason)}" if reason else ""}</span>'
             '</summary><div class="business-body">'
         )
+        if kind == 'mock':
+            parts.append('<p class="meta">模拟车道验证 · 结论不计入摘要页</p>')
+        elif scenario_id in CONTRACT_ONLY_SCENARIOS:
+            parts.append(
+                f'<p class="meta">接口契约验证 · {esc(CONTRACT_ONLY_SCENARIOS[scenario_id])}'
+                ' · 结论不计入摘要页</p>'
+            )
         if case and case.get('provenance'):
             parts.append(f'<p class="meta">{_linked_text(case["provenance"], case.get("run_url", ""))}</p>')
         history = service_account_ui if scenario_id == TICKET_SCENARIO and case is None else None
@@ -641,7 +711,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if history:
             observation_heading = '测试站实际' if history['fresh'] else '历史实际'
         parts.append(
-            '<table><thead><tr><th>角色</th><th>动作</th><th>预期结果</th>'
+            '<table><thead><tr><th>步骤</th><th>预期结果</th>'
             f'<th>{observation_heading}</th><th>相关测试</th></tr></thead><tbody>'
         )
         for key, step, actual, match in observations:
@@ -653,7 +723,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             else:
                 related = [case] if case and key else []
             parts.append(
-                f'<tr><td>{esc(step.role)}</td><td>{esc(step.action)}</td>'
+                f'<tr><td><span class="step-role">{esc(step.role)}</span>{esc(step.action)}</td>'
                 f'<td>{esc(step.expected)}</td><td class="{step_color}">{esc(actual)}</td>'
                 f'<td>{_evidence_links(related)}</td></tr>'
             )
@@ -699,13 +769,29 @@ SUMMARY_STYLE = (
     '.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}'
     '.table-wrap{overflow-x:auto}.success{background:#e8f5ec;color:#146c2e}.failure{background:#fdeeee;color:#b3261e}'
     '.neutral{background:#fdf6e3;color:#8a6d00}'
+    '.flow-steps{margin-top:24px}.flow-steps h2{font-size:18px}'
+    '.flow-steps details{background:#fff;border:1px solid #d8dee4;border-radius:8px;margin:8px 0}'
+    '.flow-steps summary{padding:12px;cursor:pointer;font-weight:600}'
+    '.flow-steps details p{padding:0 12px;color:#57606a;font-size:13px}'
+    '.step-role{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:9px;'
+    'background:#eef1f4;color:#57606a;font-size:12px;font-weight:400;white-space:nowrap}'
+    '.flow-note{color:#6e7781;font-size:12px}'
+    '.src-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:9px;font-size:11px;'
+    'font-weight:400;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}'
+    '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}'
+    '.src-tag.ui{background:#edf4ff;border-color:#b4cdf0;color:#1d4f86}'
+    '.flow-source{margin-top:-4px}'
 )
 
 
 _SCENARIO_CARD = re.compile(r'<details class="business-scenario"[\s\S]*?</summary>', re.I)
 
 
-_OVERDUE_TEST_MODULES = {"test_ticket_deadline_notification", "test_ticket_overdue_outbox"}
+_OVERDUE_DAG_MODULE = "test_ticket_deadline_notification"
+_OVERDUE_OUTBOX_MODULE = "test_ticket_overdue_outbox"
+_OVERDUE_TEST_MODULES = {_OVERDUE_DAG_MODULE, _OVERDUE_OUTBOX_MODULE}
+_STEP_UNVERIFIED = "本次未验证"
+_OVERDUE_FLOW_ID = "overdue-notifications"
 _OVERDUE_FLOW_NAME = "超时工单每日通知"
 _OVERDUE_FLOW_STEPS = (
     (
@@ -741,6 +827,114 @@ _OVERDUE_FLOW_STEPS = (
 )
 
 
+def _case_key(module, name, parameters=()):
+    return module, name, tuple(sorted(parameters))
+
+
+_OVERDUE_IN_WINDOW = "test_overdue_window_sends_occurrence_to_each_recipient"
+_OVERDUE_DEDUPLICATE = "test_overdue_escalation_deduplicates_recipient"
+_OVERDUE_DAILY_DELIVERY = _case_key(
+    _OVERDUE_OUTBOX_MODULE, "test_each_workday_delivers_one_reminder_per_recipient",
+)
+_OVERDUE_STEP_EVIDENCE = (
+    (
+        (_case_key(_OVERDUE_DAG_MODULE, "test_does_not_schedule_outside_daily_window", (("seconds", "-1"),)),),
+        "模拟排程通过 · 截止前扫描没有提交逾期提醒。",
+    ),
+    (
+        (
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_IN_WINDOW, (("day", "0"), ("seconds", "0"))),
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_IN_WINDOW, (("day", "0"), ("seconds", "3599"))),
+            _OVERDUE_DAILY_DELIVERY,
+        ),
+        "模拟排程通过 · 首次扫描只为受理人排程，测试库生成一条待发记录。",
+    ),
+    (
+        (
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_IN_WINDOW, (("day", "1"), ("seconds", "86400"))),
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_IN_WINDOW, (("day", "1"), ("seconds", "89999"))),
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_IN_WINDOW, (("day", "2"), ("seconds", "172800"))),
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_DEDUPLICATE, (("supervisor", "None"),)),
+            _case_key(_OVERDUE_DAG_MODULE, _OVERDUE_DEDUPLICATE, (("supervisor", "'test-assignee'"),)),
+            _OVERDUE_DAILY_DELIVERY,
+        ),
+        "模拟排程通过 · 第 1、2 天分别请求通知受理人和上级，同一收件人去重。首日重复排程复用原记录。",
+    ),
+    (
+        (_OVERDUE_DAILY_DELIVERY,),
+        "模拟投递通过 · 每人投递一次，模拟微信回执成功后标记已发送。\n真实微信送达本次未验证。",
+    ),
+    (
+        (_case_key(_OVERDUE_OUTBOX_MODULE, "test_weekend_reminders_merge_and_wait_until_working_time"),),
+        "模拟顺延通过 · 周末积压提醒合并，下一工作日上班后才触发模拟投递。\n真实微信送达本次未验证。",
+    ),
+    (
+        (
+            _case_key(_OVERDUE_DAG_MODULE, "test_fetches_only_active_statuses_across_pages"),
+            _case_key(_OVERDUE_OUTBOX_MODULE, "test_cancelled_reminders_are_not_delivered"),
+        ),
+        "离线验证通过 · 扫描只查询活跃工单，测试库两条提醒取消后未触发模拟投递。",
+    ),
+)
+
+
+def _collect_step_evidence(results):
+    scenario_outcomes = collections.defaultdict(set)
+    overdue_outcomes = collections.defaultdict(set)
+    for result in results:
+        labels = result_labels(result)
+        source = result["source"]
+        scenario_id = labels.get(SCENARIO_LABEL)
+        scenario = SCENARIOS.get(scenario_id)
+        if (scenario and scenario_id != TICKET_SCENARIO and source == scenario.source
+                and result["status"] in {"passed", "failed", "broken"}):
+            for step_id, evidence in _business_evidence(result, scenario_id).items():
+                outcome = evidence.get("outcome")
+                if step_id in scenario.steps and isinstance(outcome, str):
+                    scenario_outcomes[scenario_id, step_id].add(outcome)
+
+        package = labels.get("package", "").rsplit(".", 1)[-1]
+        full_name = result.get("fullName")
+        if source != SOURCE_LABELS["quality-infra"] or package not in _OVERDUE_TEST_MODULES:
+            continue
+        if not isinstance(full_name, str):
+            continue
+        module, _, name = full_name.partition("#")
+        if module.rsplit(".", 1)[-1] != package or not name:
+            continue
+        raw_parameters = result.get("parameters")
+        parameters = tuple(
+            (param["name"], param["value"])
+            for param in (raw_parameters if isinstance(raw_parameters, list) else ())
+            if isinstance(param, dict) and isinstance(param.get("name"), str)
+            and isinstance(param.get("value"), str)
+        )
+        overdue_outcomes[_case_key(package, name, parameters)].add(result["status"])
+
+    return scenario_outcomes, overdue_outcomes
+
+
+def _scenario_actual_result(step, outcomes, scope):
+    for outcome, label in (("failed", "未通过"), ("broken", "中断"), ("passed", "通过")):
+        if outcome in outcomes:
+            actual, _ = describe_actual(step, {"outcome": outcome})
+            return f"{scope}{label} · {actual}"
+    return _STEP_UNVERIFIED
+
+
+def _overdue_actual_results(evidence):
+    for required, passed_result in _OVERDUE_STEP_EVIDENCE:
+        outcomes = [evidence.get(key, set()) for key in required]
+        if any("failed" in outcome for outcome in outcomes):
+            yield "离线断言未通过"
+        elif any("broken" in outcome for outcome in outcomes):
+            yield "离线检查中断"
+        elif all("passed" in outcome for outcome in outcomes):
+            yield passed_result
+        else:
+            yield _STEP_UNVERIFIED
+
+
 def _overdue_notification_row(results):
     selected = (
         result for result in results
@@ -761,11 +955,12 @@ def _overdue_notification_row(results):
         reason += "排程失败时，调度可能误记为成功。"
     if counts["failed"] or counts["broken"]:
         reason = "有专项用例失败或中断。" + reason
-    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason
+    return "工单", _OVERDUE_FLOW_NAME, status, tone, coverage, reason, _OVERDUE_FLOW_ID
 
 
 def _summary_rows(html_text: str, results=None):
     for block in _SCENARIO_CARD.findall(html_text):
+        scenario_id = re.match(r'<details\b[^>]*\bid="scenario-([a-z0-9-]+)"', block)
         module = re.search(r'<span class="module-name">([\s\S]*?)</span>', block)
         flow = re.search(r"<strong>([\s\S]*?)</strong>", block)
         status = re.search(r'class="business-status ([a-z]+)">([\s\S]*?)</span>', block)
@@ -779,17 +974,91 @@ def _summary_rows(html_text: str, results=None):
                 status.group(1),
                 html.unescape(coverage.group(1)).strip() if coverage else '—',
                 html.unescape(reason.group(1)).strip() if reason else '',
+                scenario_id.group(1) if scenario_id else '',
             )
     if results is not None:
         yield _overdue_notification_row(results)
 
 
+def _render_summary_flows(rows, results, service_account_ui):
+    """Render public, allowlisted outcomes from this run alongside the step definitions."""
+    scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
+    ticket_evidence = _current_ticket_evidence(service_account_ui)
+    for key, evidence in ticket_evidence.items():
+        scenario_evidence[TICKET_SCENARIO, key].add(evidence['outcome'])
+    flows = []
+    for module, _, _, _, _, _, scenario_id in rows:
+        scenario = SCENARIOS.get(scenario_id)
+        if _summary_excluded(scenario_id):
+            continue
+        trigger = ""
+        source_badge = ""
+        if scenario:
+            kind = _source_kind(scenario.source)
+            scope = {
+                'mock': '模拟接口',
+                'contract': '接口契约',
+                'rules': '后台规则',
+                'ui': '测试站页面',
+            }.get(kind, '')
+            source_badge = _source_tag(scenario.source, kind)
+            steps = [
+                (
+                    f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                    step.expected,
+                    _scenario_actual_result(step, scenario_evidence.get((scenario_id, key), set()), scope),
+                )
+                for key, step in scenario.steps.items()
+            ]
+            steps.extend(
+                (
+                    f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                    step.expected, _STEP_UNVERIFIED,
+                )
+                for step, _ in scenario.planned_steps
+            )
+            if scenario.trigger:
+                trigger = f"<p>场景入口 · {esc(scenario.trigger)}</p>"
+            trigger += f'<p class="flow-source">来源 · {esc(scenario.source)}</p>'
+            if scenario_id == TICKET_SCENARIO and ticket_evidence:
+                trigger += '<p class="flow-source">本次验证 · 测试站页面实跑</p>'
+        elif scenario_id == _OVERDUE_FLOW_ID:
+            steps = [
+                (
+                    f'{esc(name)}<br><span class="flow-note">{esc(description)}</span>',
+                    expected, actual,
+                )
+                for (name, description, expected), actual in zip(
+                    _OVERDUE_FLOW_STEPS, _overdue_actual_results(overdue_evidence), strict=True,
+                )
+            ]
+            module = _OVERDUE_FLOW_NAME
+        else:
+            continue
+
+        body = "".join(
+            f'<tr><th scope="row">{number}. {step_html}</th>'
+            f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}</td></tr>"
+            for number, (step_html, expected, actual) in enumerate(steps, 1)
+        )
+        flows.append(
+            f'<details id="flow-{esc(scenario_id)}"><summary>{esc(module)}测试流程（{len(steps)} 步）'
+            f'{source_badge}</summary>'
+            f'{trigger}<div class="table-wrap"><table><thead>'
+            '<tr><th>步骤</th><th>预期结果</th><th>本次结果</th></tr></thead>'
+            f"<tbody>{body}</tbody></table></div></details>"
+        )
+
+    return flows
+
+
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
+    service_account_ui=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
-    rows = list(_summary_rows(html_text, results))
+    rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     counts = collections.Counter(row[2] for row in rows)
     overall = "未验证"
     if counts["受阻"]:
@@ -803,7 +1072,7 @@ def business_summary_page(
         f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
         f'<td><span class="badge {tone}">{esc(status)}</span></td>'
         f"<td>{esc(coverage)}</td><td>{esc(reason) or '—'}</td></tr>"
-        for module, flow, status, tone, coverage, reason in rows
+        for module, flow, status, tone, coverage, reason, _ in rows
     )
     metadata = ''.join(
         f'<meta name="{key}" content="{esc(value)}">'
@@ -816,18 +1085,25 @@ def business_summary_page(
         f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
         if details_url else ""
     )
-    test_flow = ""
-    if results is not None:
-        steps = "".join(
-            f'<tr><th scope="row">{number}. {esc(step)}</th><td>{esc(action)}</td>'
-            f"<td>{esc(expected)}</td></tr>"
-            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
-        )
-        test_flow = (
-            f'<section><h2>{_OVERDUE_FLOW_NAME}测试流程</h2><div class="table-wrap">'
-            '<table><thead><tr><th>步骤</th><th>操作</th><th>预期结果</th></tr></thead>'
-            f"<tbody>{steps}</tbody></table></div></section>"
-        )
+    flows = _render_summary_flows(rows, results, service_account_ui)
+    mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
+    contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
+    note_bits = []
+    if mock_excluded:
+        note_bits.append('Mock 车道验证：'
+                         + '、'.join(esc(s.flow_title or s.title) for s in mock_excluded))
+    if contract_excluded:
+        note_bits.append('页面暂无入口（接口契约验证）：'
+                         + '、'.join(esc(s.flow_title or s.title) for s in contract_excluded))
+    excluded_note = (
+        '<p class="flow-note">' + '<br>'.join(note_bits)
+        + '<br>以上流程不在本页展示，结论见完整报告。</p>'
+        if note_bits else ""
+    )
+    test_flow = (
+        f'<section class="flow-steps"><h2>测试流程</h2>{"".join(flows)}{excluded_note}</section>'
+        if flows or excluded_note else ""
+    )
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -843,9 +1119,9 @@ def business_summary_page(
     )
 
 
-def business_summary_markdown(html_text: str, *, results=None) -> str:
+def business_summary_markdown(html_text: str, *, results=None, service_account_ui=None) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
-    rows = list(_summary_rows(html_text, results))
+    rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
     lines = [
@@ -854,18 +1130,10 @@ def business_summary_markdown(html_text: str, *, results=None) -> str:
         '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
     ]
-    for module, flow, status, _, coverage, reason in rows:
+    for module, flow, status, _, coverage, reason, _ in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
-    if results is not None:
-        lines += [
-            "", f"#### {_OVERDUE_FLOW_NAME}测试流程", "",
-            "| 步骤 | 操作 | 预期结果 |",
-            "| --- | --- | --- |",
-        ]
-        lines.extend(
-            f"| {number}. {step} | {action} | {expected} |"
-            for number, (step, action, expected) in enumerate(_OVERDUE_FLOW_STEPS, 1)
-        )
+    for flow in _render_summary_flows(rows, results, service_account_ui):
+        lines.extend(["", flow])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 
@@ -924,6 +1192,7 @@ def main(argv=None):
          '.business-scenario[open]>summary .module-name::before{content:"▾"}',
          '.business-scenario>summary .source{font-size:12px}',
          '.business-body{padding:0 12px 10px}.module-name,.neutral{color:#57606a}',
+          '.step-role{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:9px;background:#f0f3f6;color:#57606a;font-size:12px;font-weight:400;white-space:nowrap}',
          '.business-status{font-weight:600}.success{color:#146c2e}.failure{color:#b3261e}',
          '@media(max-width:700px){.business-scenario>summary{grid-template-columns:5em minmax(0,1fr)}',
          '.business-snapshot{grid-column:1/-1}',
@@ -971,6 +1240,10 @@ def main(argv=None):
          'font-size:12.5px;color:#8b2222;border-radius:4px;white-space:pre-wrap;word-break:break-word}',
          '.coverage{font-size:11px;color:#57606a;border:1px solid #d1d9e0;border-radius:10px;'
          'padding:1px 7px;white-space:nowrap}',
+         '.src-tag{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;'
+         'line-height:17px;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}',
+         '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}',
+         '.src-tag.ui{background:#edf4ff;border-color:#b4cdf0;color:#1d4f86}',
          '.meta{font-size:11.5px;color:#8b949e;margin-top:8px}',
          '.note{background:#fff;border-left:3px solid #d0a215;padding:11px 15px;font-size:12.5px;'
          'color:#5c4a12;border-radius:4px;margin-top:18px}',
@@ -1087,14 +1360,16 @@ def main(argv=None):
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_out.write_text(
-            business_summary_markdown('\n'.join(p), results=results), encoding='utf-8',
+            business_summary_markdown('\n'.join(p), results=results, service_account_ui=ui_run),
+            encoding='utf-8',
         )
         print(f'summary: {args.summary_out}')
 
     if args.summary_html_out:
         args.summary_html_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_html_out.write_text(
-            business_summary_page('\n'.join(p), results=results), encoding='utf-8',
+            business_summary_page('\n'.join(p), results=results, service_account_ui=ui_run),
+            encoding='utf-8',
         )
         print(f'summary page: {args.summary_html_out}')
 

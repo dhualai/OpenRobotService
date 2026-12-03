@@ -28,6 +28,11 @@ from ai.core.logging import get_logger
 logger = get_logger()
 
 from ai.core import get_llm_client, get_memory_manager
+# 正式对话上传看图 prompt（Vision 2.0）统一在 ai.core.vision_prompts 维护
+from ai.core.vision_prompts import (
+    CHAT_UPLOAD_VISION_SYSTEM,
+    build_chat_upload_vision_user_prompt,
+)
 from ai.config import get_ai_config
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     get_diagnosis_platform, AiDiagnosisPlatform, DiagnosisRequest,
@@ -1025,7 +1030,8 @@ async def _upload_events(
                 f"image_count={len(data_uris)}, names={names}"
             )
             # 拉取最近对话上下文，让 VLM 知道图片是在什么排查场景下截的。
-            # 正式上传保持这段原文。开发者模式的图鉴对照是试验，确认更好之前不要改这里。
+            # 提示词本身在 ai/core/vision_prompts.py（Vision 2.0：允许受约束判读 +
+            # 按画面类型抽字段 + 图-only 给方向），开发模式对照页共用同一份。
             vlm_context = ""
             try:
                 mgr = await get_memory_manager()
@@ -1037,40 +1043,18 @@ async def _upload_events(
                         role = "用户" if t["role"] == "user" else "AI"
                         c = t.get("content", "")[:200]
                         lines.append(f"{role}：{c}")
-                    vlm_context = "以下是最近的对话记录，供你理解图片背景：\n" + "\n".join(lines) + "\n"
+                    vlm_context = "\n".join(lines)
             except Exception:
                 pass
             yield {"event": "vision_start", "names": names}
-            prompt = (
-                f"分析图片 {names}。\n"
-                f"{vlm_context}"
-                f"⚠️ 上面的对话记录只用于理解图片的排查场景；画面要点以**图片上真实可见**"
-                f"的内容为准——可见的内容必须写（哪怕与对话重复），图片上没有的禁止补全。\n"
-                f"请用**结构化要点**输出，总字数 ≤ 200 字：\n"
-                f"- 画面类型：调度界面截图 / 聊天对话截图 / 设备现场照 / 文档表格 / 其他"
-                f"（五选一；禁止附加任何用途推断或「这是XX操作页面」式的定性）\n"
-                f"- 画面上可见的关键内容：可见的文字/按钮/列表项**逐字原样抄录**"
-                f"（含错误码、机器人ID），看不清的写「（模糊）」，禁止推测补全，"
-                f"禁止总结画面用途\n"
-                f"- 仅当画面上有明确的错误提示/告警标识时，原样转述该提示文字；画面正常就写「画面无报错提示」\n"
-                f"要点之后另起一行写「【回应】」加一句话（≤40 字）：\n"
-                f"- 对话背景里用户已明确表达意图（报错/要求提单/补充信息）→ 只确认收到，"
-                f"如「截图已看到，问题已记录」，🚫 禁止反问用户意图\n"
-                f"- 确实看不出用户目的 → 一句话问清意图（要查图上的报错，还是问这个界面怎么操作）\n"
-                f"要点部分禁止推测故障原因和界面用途；回应部分不要给排查步骤、不要下诊断结论。"
-            )
+            prompt = build_chat_upload_vision_user_prompt(
+                image_name=names, dialog_context=vlm_context)
             try:
                 async for tok in llm.stream_vision(
                     prompt=prompt,
                     images=uris,
-                    system_prompt=(
-                        "你是 AGV/AMR 调度系统的图片转述员，只做客观转述、不做分析判断："
-                        "把画面上真实可见的内容（文字、数值、状态、错误码）逐字抄录成要点，"
-                        "总字数 ≤ 200 字。看不清的注明「（模糊）」，禁止编造画面上没有的信息，"
-                        "禁止推测故障原因，禁止对界面用途下定性结论（只抄看到的，不定性这是"
-                        "「什么操作页面」）。最后按 prompt 要求在「【回应】」行用一句话回应用户。"
-                    ),
-                    max_tokens=600,
+                    system_prompt=CHAT_UPLOAD_VISION_SYSTEM,
+                    max_tokens=900,
                     temperature=0.3,
                 ):
                     image_desc += tok

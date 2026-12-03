@@ -1,8 +1,8 @@
 """开发者模式的看图对照试验。
 
-正式对话上传的 VLM 文案在 ai/api/router.py，不要从这里改。
-这里只复刻那段原文，给对照的左边当「当前正式效果」。
-右边的逐框确认、删无依据解释都是试验；模式确定之前不要写回 router.py。
+正式对话上传的 VLM 文案在 ai/core/vision_prompts.py（单一出处），
+这里与对照左栏共用同一份 prompt，保证「当前正式效果」不走样。
+右边的逐框确认、删无依据解释都是试验；模式确定之前不要写回正式链路。
 """
 
 from __future__ import annotations
@@ -16,16 +16,13 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ai.core.logging import get_logger
+# 正式上传的看图文案与对照左栏共用同一出处（Vision 2.0）
+from ai.core.vision_prompts import (
+    CHAT_UPLOAD_VISION_SYSTEM,
+    build_chat_upload_vision_user_prompt,
+)
 
 logger = get_logger("VISION_CHAT")
-
-# 与 router.py 正式上传一致，只给对照左边复刻。试验不要改这段。
-CHAT_UPLOAD_VISION_SYSTEM = (
-    "你是 AGV/AMR 调度系统的图片转述员，只做客观转述、不做分析判断："
-    "把画面上真实可见的内容（文字、数值、状态、错误码）逐字抄录成要点，"
-    "总字数 ≤ 200 字。看不清的注明「（模糊）」，禁止编造画面上没有的信息，"
-    "禁止推测故障原因。最后按 prompt 要求在「【回应】」行用一句话回应用户。"
-)
 
 # 第二遍：一块框一次，只回答有或无。不重写转述。
 ATLAS_MATCH_SYSTEM = (
@@ -39,35 +36,6 @@ _MEANING_WORDS = (
     "缩放比例", "高亮区域", "当前位置", "小黄标", "完成率",
     "电量", "缩放", "高亮", "进度", "负载", "电池",
 )
-
-
-def build_chat_upload_vision_user_prompt(
-    image_name: str = "user_shot.png",
-    dialog_context: str = "",
-    atlas_block: str = "",
-) -> str:
-    """复刻正式上传的用户 prompt。atlas_block 仅开发者试验可传，正式上传不传。"""
-    vlm_context = ""
-    ctx = (dialog_context or "").strip()
-    if ctx:
-        vlm_context = f"以下是最近的对话记录，供你理解图片背景：\n{ctx}\n"
-    atlas = (atlas_block or "").strip()
-    atlas_part = f"{atlas}\n" if atlas else ""
-    return (
-        f"分析图片 {image_name}。这是 AGV/AMR 调度系统的现场照片或界面截图。\n"
-        f"{vlm_context}"
-        f"{atlas_part}"
-        f"请用**结构化要点**输出，总字数 ≤ 200 字：\n"
-        f"- 画面类型（调度界面截图 / 设备现场照 / 文档表格 / 其他）\n"
-        f"- 画面上可见的关键内容：界面名称/页面元素、文字标签、数值（含错误码、机器人ID）、"
-        f"指示灯/设备状态——**逐字原样抄录，禁止推测补全**，看不清的写「（模糊）」\n"
-        f"- 仅当画面上有明确的错误提示/告警标识时，原样转述该提示文字；画面正常就写「画面无报错提示」\n"
-        f"要点之后另起一行写「【回应】」加一句话（≤40 字），结合画面要点和上面的对话背景：\n"
-        f"- 背景已明确在排查什么 → 自然接话（如「这个数值确实不对，先记下了」）\n"
-        f"- 看不出用户目的 → 一句话问清意图（要查图上的报错，还是问这个界面怎么操作，还是其他情况）\n"
-        f"- 画面无报错且没有对话背景 → 问「这是遇到什么问题了，还是想了解这个界面的配置？」\n"
-        f"要点部分禁止推测故障原因；回应部分不要给排查步骤、不要下诊断结论。"
-    )
 
 
 def _answered_regions(regions: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
