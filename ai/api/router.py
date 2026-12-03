@@ -115,6 +115,9 @@ class QAAskRequest(BaseModel):
     # 旧前端不传此标志 → 行为完全不变（兼容灰度期新旧版本混跑）。
     persist_user_message: bool = Field(default=False, description="True=后端确保 user 消息已落库（幂等复用优先，缺失则代建）")
     client_message_id: Optional[str] = Field(default=None, max_length=64, description="本轮消息幂等键（前端本地乐观气泡 id）")
+    # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时 AI 按该语言直出回答。
+    # 旧前端不传 → 空 → 中文（行为不变），完全向后兼容。
+    language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
 
 
 class QASubmitRequest(BaseModel):
@@ -364,7 +367,8 @@ async def ask_question_stream(
 
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           language=(qa_req.language or "").strip())
         first = False
         _sse_trace: list[str] = []
         _sse_token_count = 0
@@ -1199,6 +1203,7 @@ async def upload_files(
     session_id: str = Form(..., description="会话 ID"),
     files: List[UploadFile] = File(..., description="附件文件"),
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
+    language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1235,6 +1240,7 @@ async def upload_files(
             session_id=session_id,
             query=message.strip(),
             created_by=username,
+            language=(language or "").strip(),
         )
         async for event in pipeline.run_stream(request):
             yield event
