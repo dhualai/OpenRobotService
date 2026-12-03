@@ -261,6 +261,36 @@ async def kb_ingest_file(req: KBIngestFileReq):
     return {"code": 0, "collection": col, "chunks": len(chunks), "source_file": wanted}
 
 
+@kb_router.post("/convert-document", summary="知识补充：上传文档 → Markdown（原件留底）")
+async def kb_convert_document(
+    http_req: Request,
+    file: UploadFile = File(..., description="docx / pdf / txt / md，≤30MB"),
+):
+    """把接单人上传的文档转成 Markdown 插入答案编辑器。
+
+    - docx 用 pandoc 转 GFM，内嵌图片抽出来传附件桶并改写为附件链接；
+    - pdf 用 pdfplumber 抽文本（扫描版明确报错）；
+    - 原件存附件桶留底，返回 object_path（审核通过时一并转存到知识库 media/）。
+    仅登录用户可调用；转换是阻塞 IO，放线程池跑。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.core.doc_convert import MAX_DOC_BYTES, DocConvertError, convert_document
+
+    data = await file.read(MAX_DOC_BYTES + 1)
+    if len(data) > MAX_DOC_BYTES:
+        raise HTTPException(status_code=413, detail="文件不能超过 30MB")
+    try:
+        out = await run_in_threadpool(convert_document, file.filename or "", data)
+    except DocConvertError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-doc] 文档转换失败 {file.filename}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="文档转换失败，请换一个文件重试")
+    return {"code": 0, "data": out}
+
+
 class ArchiveGenerateRequest(BaseModel):
     task_id: int
 

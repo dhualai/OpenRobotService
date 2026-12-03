@@ -9,6 +9,7 @@ import { Navbar, Button, Popup, Textarea, Toast, Loading } from 'tdesign-mobile-
 import ArchiveReportRichEditor, {
   type ArchiveReportRichEditorHandle,
 } from '@/shared/components/ArchiveReportRichEditor';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import UserSelect from '@/shared/components/UserSelect';
 import DispatchFold from '@/shared/components/DispatchFold';
 import type { UserItem } from '@/api/users';
@@ -17,6 +18,7 @@ import { uploadCommentAttachment } from '@/api/ticket';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import {
+  convertSupplementDocument,
   fetchSupplementDetail,
   returnSupplementTicket,
   saveSupplementDraft,
@@ -38,6 +40,8 @@ const CSS = `
 .kbt-h { font-size: 14px; font-weight: 700; color: #111827; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
 .kbt-h .who { font-size: 12px; font-weight: 400; color: #9ca3af; }
 .kbt-body { font-size: 14px; line-height: 1.75; color: #1f2937; white-space: pre-wrap; overflow-wrap: break-word; }
+.kbt-preview { border: 1px solid #eef2f7; background: #fff; border-radius: 10px; padding: 12px 12px 2px; font-size: 14px; line-height: 1.75; overflow-wrap: break-word; }
+.kbt-preview img { max-width: 100%; height: auto; border-radius: 8px; }
 .kbt-reject { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; white-space: pre-wrap; }
 .kbt-note { background: #f0f9ff; border: 1px solid #bae6fd; color: #0e7490; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; }
 .kbt-note.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
@@ -103,10 +107,15 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // 上传文档 → AI 转换成 Markdown（docx/pdf/txt/md）
+  const [converting, setConverting] = useState(false);
+  // 编辑 / 预览切换：预览用与知识库浏览页同源的 MarkdownRenderer，提前看最终展示效果
+  const [previewMode, setPreviewMode] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const loadedOnce = useRef(false);
   const editorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showReassign, setShowReassign] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
@@ -212,6 +221,45 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
       Toast({ message: `图片上传失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
     } finally {
       setUploading(false);
+    }
+  };
+
+  // 上传文档（docx/pdf/txt/md）：AI 转成 Markdown 插入答案，原件留底为附件链接。
+  // 转换接口：POST /api/ai/kb/convert-document（登录即可用；docx 走 pandoc，内嵌图片落桶）。
+  const handleUploadDoc = async (file: File | null) => {
+    if (!file || converting) return;
+    const MAX_BYTES = 30 * 1024 * 1024;
+    if (file.size > MAX_BYTES) {
+      Toast({ message: '文档不能超过 30MB', theme: 'warning' });
+      return;
+    }
+    setConverting(true);
+    try {
+      const doc = await convertSupplementDocument(file);
+      if (!doc?.markdown) throw new Error('转换结果为空');
+      const enc = encodeURIComponent(doc.object_path)
+        .replace(/\(/g, '%28').replace(/\)/g, '%29');
+      const origLink = doc.object_path
+        ? `\n\n原件：[${file.name}](/api/tasks/attachments/download?path=${enc})\n`
+        : '\n';
+      const text = `## 文档：${file.name}\n\n${doc.markdown}${origLink}`;
+      if (editorRef.current) {
+        editorRef.current.insertMarkdown(text);
+      } else {
+        setContent((prev) => `${prev || ''}${prev?.trim() ? '\n\n' : ''}${text}`);
+      }
+      const bits = [`已插入「${file.name}」`];
+      if (doc.images > 0) bits.push(`含 ${doc.images} 张图片`);
+      if (doc.truncated) bits.push('内容较长，已截断');
+      Toast({ message: bits.join('，'), theme: 'success' });
+      if (!doc.object_path) {
+        Toast({ message: '原件留底失败，正文已插入（建议另存原件）', theme: 'warning' });
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      Toast({ message: `文档转换失败：${msg || '请换一个文件重试'}`, theme: 'error' });
+    } finally {
+      setConverting(false);
     }
   };
 
@@ -359,17 +407,44 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             你的答案
             {!editable && <span className="who">{st === 'reviewing' ? '已提交，只读' : '只读'}</span>}
           </h4>
-          {editable && !loading && !loadErr && (
+          {!loading && !loadErr && (
             <div className="kbt-bar" style={{ marginTop: 0, marginBottom: 8 }}>
+              {editable && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={uploading || converting}
+                    style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                  >
+                    {uploading ? '上传中…' : '＋ 插入图片'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => docInputRef.current?.click()}
+                    disabled={uploading || converting}
+                    style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                  >
+                    {converting ? '转换中…' : '＋ 上传文档'}
+                  </button>
+                  <span style={{ fontSize: 12, color: '#94a3b8' }}>
+                    文档支持 docx / pdf / txt / md（≤30MB），转换后插入正文，原件留底
+                  </span>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => imageInputRef.current?.click()}
-                disabled={uploading}
-                style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                onClick={() => setPreviewMode((v) => !v)}
+                disabled={!content.trim()}
+                style={{
+                  marginLeft: 'auto',
+                  border: '1px solid #bfdbfe', background: previewMode ? '#2563eb' : '#eff6ff',
+                  color: previewMode ? '#fff' : '#1d4ed8', borderRadius: 8,
+                  padding: '5px 12px', fontSize: 13, cursor: 'pointer',
+                }}
               >
-                {uploading ? '上传中…' : '＋ 插入图片'}
+                {previewMode ? '← 返回编辑' : '预览效果'}
               </button>
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>也可以直接粘贴 / 拖拽图片</span>
               <input
                 ref={imageInputRef}
                 type="file"
@@ -382,6 +457,17 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
                   void handleUploadImages(files);
                 }}
               />
+              <input
+                ref={docInputRef}
+                type="file"
+                accept=".docx,.pdf,.txt,.md,.markdown"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = (e.target.files || [])[0] || null;
+                  e.target.value = '';
+                  void handleUploadDoc(file);
+                }}
+              />
             </div>
           )}
           {loading ? (
@@ -389,13 +475,25 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           ) : loadErr ? (
             <div className="kbt-empty">{loadErr}</div>
           ) : (
-            <ArchiveReportRichEditor
-              ref={editorRef}
-              value={content}
-              onChange={setContent}
-              readOnly={!editable}
-              onUploadImages={editable ? handleUploadImages : undefined}
-            />
+            <>
+              {/* 编辑器保持挂载（预览时隐藏），切回编辑不丢光标与撤销栈 */}
+              <div style={{ display: previewMode ? 'none' : undefined }}>
+                <ArchiveReportRichEditor
+                  ref={editorRef}
+                  value={content}
+                  onChange={setContent}
+                  readOnly={!editable}
+                  onUploadImages={editable ? handleUploadImages : undefined}
+                />
+              </div>
+              {previewMode && (
+                <div className="kbt-preview">
+                  {content.trim()
+                    ? <MarkdownRenderer content={content} />
+                    : <div className="kbt-empty">还没有内容</div>}
+                </div>
+              )}
+            </>
           )}
 
           {editable && (

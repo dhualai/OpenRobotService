@@ -6,6 +6,7 @@ import { getUsers } from '@/api/users';
 import API_CONFIG from '@/config/api';
 
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
+const aiRequest = createRequest(API_CONFIG.AI.BASE_URL, 'AI');
 
 export type SupplementStatus =
   | 'open'
@@ -169,6 +170,28 @@ export async function submitSupplementReview(id: string): Promise<void> {
   await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/submit-review`, {
     method: 'POST',
   });
+}
+
+/** 知识补充答案编辑器「上传文档」：docx/pdf/txt/md → Markdown（原件留底到附件桶）。
+ *  AI 服务端转换：docx 走 pandoc（内嵌图片一并落桶），pdf 抽文本。 */
+export interface ConvertedDocument {
+  filename: string;
+  markdown: string;
+  chars: number;
+  images: number;
+  truncated: boolean;
+  /** 原件在附件桶的 object_path；空 = 留底失败（正文仍可用） */
+  object_path: string;
+}
+
+export async function convertSupplementDocument(file: File): Promise<ConvertedDocument> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const res = await aiRequest<{ code: number; data: ConvertedDocument }>(
+    '/kb/convert-document',
+    { method: 'POST', body: fd, timeout: 180_000 },
+  );
+  return res.data;
 }
 
 export async function approveSupplement(id: string): Promise<{ file?: string; ingested?: boolean }> {
