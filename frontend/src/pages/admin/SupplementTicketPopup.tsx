@@ -31,6 +31,22 @@ const CSS = `
 
 type Mode = 'manual' | 'auto';
 
+const DEADLINE_DAYS = 7;
+
+/** Date → datetime-local 输入框值（本地时区，精确到分钟） */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 默认截止时间：7 天后 18:00（本地时间），可按接单人时间调整 */
+function defaultDeadline(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + DEADLINE_DAYS);
+  d.setHours(18, 0, 0, 0);
+  return toLocalInput(d);
+}
+
 export default function SupplementTicketPopup(props: {
   visible: boolean;
   questionId: string;
@@ -48,6 +64,8 @@ export default function SupplementTicketPopup(props: {
   const [rewardCents, setRewardCents] = useState(500);
   const [customReward, setCustomReward] = useState(false);
   const [customYuan, setCustomYuan] = useState('');
+  // 截止时间（本地 datetime-local）：默认 7 天后，提单人可按接单人时间调整
+  const [deadlineLocal, setDeadlineLocal] = useState('');
 
   useEffect(() => {
     if (!visible) return;
@@ -57,6 +75,7 @@ export default function SupplementTicketPopup(props: {
     setRewardCents(500);
     setCustomReward(false);
     setCustomYuan('');
+    setDeadlineLocal(defaultDeadline());
     void fetchAssignableUsers().then(setUsers);
   }, [visible]);
 
@@ -73,14 +92,17 @@ export default function SupplementTicketPopup(props: {
     ? Math.round((Number(customYuan) || 0) * 100)
     : rewardCents;
   const rewardValid = effectiveReward >= 0 && effectiveReward <= 50000;
-  const canSubmit = !busy && rewardValid && (mode === 'auto' || !!picked);
+  const deadlineValid = !deadlineLocal || new Date(deadlineLocal).getTime() > Date.now();
+  const canSubmit = !busy && rewardValid && deadlineValid && (mode === 'auto' || !!picked);
 
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
     try {
+      // datetime-local 是本地时间：转 UTC ISO 再交给后端（系统入库口径为 UTC）
+      const deadlineAt = deadlineLocal ? new Date(deadlineLocal).toISOString() : undefined;
       const r = await createSupplementTicket(
-        questionId, mode === 'manual' ? (picked?.id || '') : '', effectiveReward,
+        questionId, mode === 'manual' ? (picked?.id || '') : '', effectiveReward, deadlineAt,
       );
       const who = r.assign_mode === 'auto' || (!r.assignee_name && mode === 'auto')
         ? '等待系统自动派单'
@@ -106,7 +128,7 @@ export default function SupplementTicketPopup(props: {
         <style>{CSS}</style>
         <div className="stp-title">提补充工单</div>
         <div className="stp-sub">
-          {questionTitle ? `知识点：${questionTitle}` : '截止时间自动设为 7 天后'}
+          {questionTitle ? `知识点：${questionTitle}` : '选择接单方式、截止时间与奖励'}
         </div>
 
         <div className="stp-modes">
@@ -158,10 +180,22 @@ export default function SupplementTicketPopup(props: {
           <div style={{ color: '#dc2626', fontSize: 12, marginBottom: 8 }}>奖励金额需在 0~500 元之间</div>
         )}
 
+        <div className="stp-reward-label" style={{ marginTop: 12 }}>截止时间</div>
+        <input
+          className="stp-reward-input"
+          type="datetime-local"
+          value={deadlineLocal}
+          min={toLocalInput(new Date())}
+          onChange={(e) => setDeadlineLocal(e.target.value)}
+        />
+        {!deadlineValid && (
+          <div style={{ color: '#dc2626', fontSize: 12, marginBottom: 8 }}>截止时间必须晚于当前时间</div>
+        )}
+
         {mode === 'auto' ? (
           <div className="stp-hint">
             交给系统按派单规则自动选人：建单为「待处理」，派到后接单人在「系统任务」里补充答案。
-            截止时间同样 +7 天。
+            截止时间按上方设置。
           </div>
         ) : (
           <>

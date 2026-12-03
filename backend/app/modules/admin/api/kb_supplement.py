@@ -15,7 +15,7 @@ import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -593,6 +593,8 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    deadline_at: Optional[datetime] = None
 
 
 @kb_supplement_router.post("/{qid}/ticket")
@@ -654,6 +656,19 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
+    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    now_dt = datetime.now(timezone.utc)
+    deadline = req.deadline_at
+    if deadline is not None:
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        if deadline <= now_dt:
+            raise HTTPException(400, "截止时间必须晚于当前时间")
+        if deadline > now_dt + timedelta(days=180):
+            raise HTTPException(400, "截止时间不能超过 180 天")
+    else:
+        deadline = now_dt + timedelta(days=7)
+
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")
     desc = (f"【知识补充】{q.title}\n\n"
@@ -666,7 +681,7 @@ async def create_supplement_ticket(
         priority=TicketPriority.MEDIUM,
         # 留空 → 建单为「待处理」并触发既有 AI 派单链路
         assigned_to=assignee or None,
-        deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
+        deadline_at=deadline,
         metadata_info={"ticket_kind": "kb_supplement",
                        "supplement_question_id": qid, "kb_no": kb_no,
                        "reward_cents": reward,
