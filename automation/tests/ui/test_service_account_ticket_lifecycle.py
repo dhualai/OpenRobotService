@@ -69,10 +69,9 @@ def _reopen(user, ticket_id):
     expect(user.page.get_by_test_id("task-status")).to_be_visible(timeout=20_000)
 
 
-@allure.feature("摇人吧服务号")
-@allure.title("测试环境双角色工单闭环")
-def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRuntime):
-    runtime = ui_regression_runtime
+@contextmanager
+def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None):
+    """Run the shared page journey until the reporter can verify first resolution."""
     assignee = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
     if not assignee:
         pytest.skip("UI_REGRESSION_U2_DISPLAY_NAME is required")
@@ -93,74 +92,73 @@ def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRun
     ticket_id = None
 
     try:
-        with _step("S01"):
+        with step("S01"):
             reporter.login(runtime.u1_username, runtime.u1_password)
             expect(reporter.page.get_by_test_id("nav-item-tasks")).to_be_visible()
-        with _step("S02"):
+        with step("S02"):
             reporter.start_new_conversation()
             expect(reporter.page.get_by_test_id("chat-send").first).to_be_disabled()
-        with _step("S03"):
+        with step("S03"):
             reporter.send_question(question)
             assert reporter.conversation_id is not None
-        with _step("S04"):
+        with step("S04"):
             reporter.ensure_ticket_draft_modal(project_name=PROJECT)
             _prepare_draft(reporter.page, title, description)
-        with _step("S05"):
+        with step("S05"):
             ticket_id = reporter.confirm_ticket(title)
             overview = reporter.page.get_by_test_id(f"chat-ticket-overview-{ticket_id}")
             expect(overview).to_be_visible(timeout=20_000)
-        with _step("S06"):
+        with step("S06"):
             expect(overview.get_by_text(f"已派单 · {assignee}", exact=True)).to_be_visible(
                 timeout=90_000,
             )
-        with _step("S07"):
+        with step("S07"):
             handler.login(runtime.u2_username, runtime.u2_password)
             handler.open_system_tasks()
             handler.page.get_by_role("button", name=re.compile(r"^待我处理(?:\s*\d+)?$")).click()
-        with _step("S08"):
+        with step("S08"):
             handler.search_ticket(ticket_id, timeout_ms=45_000)
-        with _step("S09"):
+        with step("S09"):
             handler.open_ticket(ticket_id)
             expect(handler.page.get_by_test_id("task-assignee")).to_have_text(assignee)
             _expect_status(handler, "new")
             _expect_stage(handler, "初步诊断", "待你确认")
-        with _step("S10"):
+        with step("S10"):
             handler.accept_current_step()
             _expect_status(handler, "in_progress")
             _expect_stage(handler, "初步诊断", "已达成一致")
-        with _step("S11"):
+        with step("S11"):
             handler.complete_current_step(next_step_name="临时解决", end_time=default_end_time(2))
             _expect_stage(handler, "临时解决", "待对方确认")
-        with _step("S12"):
+        with step("S12"):
             _reopen(reporter, ticket_id)
             _expect_stage(reporter, "临时解决", "待你确认")
             reporter.accept_current_step()
             _expect_stage(reporter, "临时解决", "已达成一致")
-        with _step("S13"):
+        with step("S13"):
             _reopen(handler, ticket_id)
             _expect_stage(handler, "临时解决", "已达成一致")
             handler.complete_current_step(next_step_name="最终解决", end_time=default_end_time(3))
             _expect_stage(handler, "最终解决", "待对方确认")
-        with _step("S14"):
+        with step("S14"):
             _reopen(reporter, ticket_id)
             _expect_stage(reporter, "最终解决", "待你确认")
             reporter.accept_current_step()
             _expect_stage(reporter, "最终解决", "已达成一致")
-        with _step("S15"):
+        with step("S15"):
             _reopen(handler, ticket_id)
             _expect_stage(handler, "最终解决", "已达成一致")
             handler.resolve_ticket(resolution)
             _expect_status(handler, "resolved")
-        with _step("S16"):
+        with step("S16"):
             _reopen(reporter, ticket_id)
             _expect_status(reporter, "resolved")
             expect(reporter.page.get_by_text(resolution, exact=True).first).to_be_visible()
-        with _step("S17"):
-            reporter.close_ticket()
-            _reopen(reporter, ticket_id)
-            _expect_status(reporter, "closed")
+        yield reporter, handler, ticket_id
     finally:
-        if ticket_id is not None or reporter.conversation_id is not None:
+        if on_cleanup is not None:
+            on_cleanup(reporter, ticket_id, title)
+        elif ticket_id is not None or reporter.conversation_id is not None:
             cleanup = CleanupManager(
                 runtime.backend_url,
                 admin_username=runtime.cleanup_username,
@@ -179,3 +177,13 @@ def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRun
                         allure.attach("部分测试数据待清理", name="清理告警")
             finally:
                 cleanup.client.close()
+
+
+@allure.feature("摇人吧服务号")
+@allure.title("测试环境双角色工单闭环")
+def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRuntime):
+    with resolved_ticket(ui_regression_runtime) as (reporter, _, ticket_id):
+        with _step("S17"):
+            reporter.close_ticket()
+            _reopen(reporter, ticket_id)
+            _expect_status(reporter, "closed")
