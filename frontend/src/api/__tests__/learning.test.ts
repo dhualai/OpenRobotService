@@ -8,6 +8,18 @@ vi.mock('@/api/client', () => ({ createRequest: vi.fn(() => mocks.request) }));
 beforeEach(() => { mocks.request.mockReset(); mocks.request.mockResolvedValue({}); });
 
 describe('知识点与题库API协议', () => {
+  it('支持手动新增、逻辑删除题目及按文章提交审核', async () => {
+    const content = { question_type: 'true_false' as const, stem: '检查供电是否正确？',
+      options: [{ key: 'T', text: '正确' }, { key: 'F', text: '错误' }], correct_answer: ['T'],
+      explanation: '先检查供电', point_ids: ['KP1'], source_excerpt: '先检查供电', difficulty: 'easy' as const };
+    await learning.createLearningQuestion('article-1', 3, content);
+    await learning.deleteLearningQuestion('question-1', 2);
+    await learning.submitLearningArticleReview('article-1', 3, 'alice');
+    expect(mocks.request.mock.calls[0]).toEqual(['/learning/articles/article-1/questions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3, content }) })]);
+    expect(mocks.request.mock.calls[1]).toEqual(['/learning/questions/question-1', expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ revision: 2 }) })]);
+    expect(mocks.request.mock.calls[2]).toEqual(['/learning/articles/article-1/review', expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3, reviewer_id: 'alice' }) })]);
+  });
+
   it('复用后台基址，搜索编码且绕过缓存', async () => {
     const { createRequest } = await import('@/api/client');
     await learning.listLearningArticles('充电 & 排查', 'draft', 2);

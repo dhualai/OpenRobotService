@@ -10,8 +10,8 @@ from typing import Literal
 class KnowledgePoint(BaseModel):
     id: str = Field(pattern=r"^KP[1-9][0-9]*$")
     text: str = Field(min_length=1, max_length=2000)
-    source_markers: list[str] = Field(min_length=1, max_length=10)
-    source_excerpt: str = Field(min_length=1, max_length=2000)
+    source_markers: list[str] = Field(default_factory=list, max_length=10)
+    source_excerpt: str = Field(default="", max_length=2000)
 
 
 class ArticleContent(BaseModel):
@@ -25,6 +25,14 @@ class ArticleContent(BaseModel):
     cautions: str = Field(default="", max_length=4000)
     example: str = Field(default="", max_length=4000)
     warnings: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="before")
+    @classmethod
+    def omit_empty_points(cls, value):
+        if isinstance(value, dict) and isinstance(value.get("key_points"), list):
+            value = {**value, "key_points": [point for point in value["key_points"]
+                if not isinstance(point, dict) or str(point.get("text", "")).strip()]}
+        return value
 
 
 class QuestionOption(BaseModel):
@@ -131,10 +139,10 @@ def article_text(content):
         + [point["text"] for point in content.get("key_points", [])])
 
 
-def validate_article(content, sources):
-    if not content["summary"].strip() or not content["applicability"].strip() or not content["key_points"]:
-        raise HTTPException(422, "请补齐知识结论、适用条件和核心知识点")
-    if content["warnings"]:
+def validate_article(content, sources, *, confirming=True):
+    if not all(content[field].strip() for field in ("title", "category", "summary", "applicability")) or not content["key_points"]:
+        raise HTTPException(422, "请补齐文章标题、分类、知识结论、适用条件和核心知识点1")
+    if confirming and content["warnings"]:
         raise HTTPException(422, "请先解决并清除待核验事项")
     points = content["key_points"]
     if len({point["id"] for point in points}) != len(points):
@@ -143,8 +151,8 @@ def validate_article(content, sources):
     for point in points:
         if not point["text"].strip() or not set(point["source_markers"]).issubset(material):
             raise HTTPException(422, "知识点必须关联有效来源标记")
-        if not normalize(point["source_excerpt"]) or not any(
-            normalize(point["source_excerpt"]) in normalize(material[marker]) for marker in point["source_markers"]
+        if point["source_excerpt"].strip() and not any(
+            normalize(point["source_excerpt"]) in normalize(material[marker]) for marker in (point["source_markers"] or material)
         ):
             raise HTTPException(422, "知识点依据摘录必须来自所选脱敏材料")
 

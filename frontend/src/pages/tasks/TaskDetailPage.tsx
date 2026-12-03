@@ -1,4 +1,5 @@
 import { Fragment, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { learningReviewLink } from './learningReviewLink';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { Navbar, Button, Textarea, Toast, Loading, Tag, Popup, Dialog, Form, FormItem } from 'tdesign-mobile-react';
 import AppButton from '@/shared/components/AppButton';
@@ -423,8 +424,9 @@ export default function TaskDetailPage() {
     setDetailLoading(true);
     request<Ticket>(`/${detailId}?load_comments=true`, { skipCache: true })
       .then((t) => {
-        if (t.metadata_info?.kind === 'learning_question_review') {
-          navigate(`/tasks/reviews/${detailId}`, { replace: true });
+        const reviewLink = learningReviewLink(detailId, t.metadata_info?.kind);
+        if (reviewLink) {
+          navigate(reviewLink, { replace: true });
           return;
         }
         setDetail(t);

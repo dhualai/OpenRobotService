@@ -30,31 +30,40 @@ class ReviewDecision(BaseModel):
 
 class ReviewPoint(BaseModel):
     id: str = Field(pattern=r"^KP[1-9][0-9]*$")
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(default="", max_length=2000)
 
 
 class ReviewArticle(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     category: str = Field(min_length=1, max_length=80)
-    tags: list[str] = Field(max_length=10)
+    tags: list[str] = Field(default_factory=list, max_length=10)
     summary: str = Field(min_length=1, max_length=4000)
     applicability: str = Field(min_length=1, max_length=4000)
     key_points: list[ReviewPoint] = Field(min_length=1, max_length=5)
-    method: str = Field(max_length=6000)
-    cautions: str = Field(max_length=4000)
-    example: str = Field(max_length=4000)
+    method: str = Field(default="", max_length=6000)
+    cautions: str = Field(default="", max_length=4000)
+    example: str = Field(default="", max_length=4000)
+
+
+class ReviewQuestion(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=32)
+    revision: int | None = Field(default=None, ge=1)
+    content: QuestionContent
 
 
 class ReviewEdit(BaseModel):
     revision: int = Field(ge=1)
     article_revision: int = Field(ge=1)
     question: QuestionContent | None = None
+    questions: list[ReviewQuestion] | None = Field(default=None, max_length=100)
     article: ReviewArticle | None = None
 
     @model_validator(mode="after")
     def has_content(self):
-        if self.question is None and self.article is None:
+        if self.question is None and self.questions is None and self.article is None:
             raise ValueError("请提供需要修改的题目或文章")
+        if self.question is not None and self.questions is not None:
+            raise ValueError("不能同时提供单题和题目集合")
         return self
 
 

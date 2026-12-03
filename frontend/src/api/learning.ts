@@ -64,6 +64,8 @@ export interface LearningQuestion {
   article_title?: string;
   current_version?: number;
   article_enabled?: boolean;
+  review_task_id?: string;
+  review_revision?: number;
 }
 
 export interface Generation {
@@ -147,9 +149,16 @@ export const listLearningQuestions = (keyword = '', state = '', page = 1) =>
 export const listLearningReviewers = () => request<{ items: LearningReviewer[] }>('/reviewers');
 export const saveLearningQuestion = (id: string, revision: number, content: QuestionContent) =>
   write<LearningQuestion>(`/questions/${id}`, { revision, content }, 'PUT');
-export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '', reviewerId?: string) =>
+export const createLearningQuestion = (articleId: string, revision: number, content: QuestionContent) =>
+  write<LearningQuestion>(`/articles/${encodeURIComponent(articleId)}/questions`, { revision, content });
+export const deleteLearningQuestion = (id: string, revision: number) =>
+  write<{ id: string; deleted: boolean }>(`/questions/${encodeURIComponent(id)}`, { revision }, 'DELETE');
+export const submitLearningArticleReview = (articleId: string, revision: number, reviewerId?: string) =>
+  write<{ review_task_id: string; review_revision: number; question_count: number }>(`/articles/${encodeURIComponent(articleId)}/review`, { revision, reviewer_id: reviewerId ?? null });
+export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '', reviewerId?: string, reviewRevision?: number) =>
   write<LearningQuestion & { review_task_id?: string }>(`/questions/${id}/actions`, {
     revision, action, reason, verified: action === 'approve', ...(action === 'submit' ? { reviewer_id: reviewerId ?? null } : {}),
+    ...(reviewRevision !== undefined ? { review_revision: reviewRevision } : {}),
   });
 export const getLearningPreview = (id: string, availableOnly = false) =>
   request<LearningPreview>(`/articles/${id}/preview?available_only=${availableOnly}`);

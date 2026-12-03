@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Input, Space, Spin, Tag } from 'antd';
-import { decideLearningReview, getLearningReview, type LearningReviewDetail as ReviewDetail } from '@/api/learningReviews';
+import { decideLearningReview, getLearningReview, reviewQuestions, type LearningReviewDetail as ReviewDetail } from '@/api/learningReviews';
 import LearningTheme from '@/pages/admin/learning/LearningTheme';
-import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
+import { ArticleReading } from '@/pages/admin/learning/LearningPreview';
+import QuestionPresentation, { QuestionAnswers } from '@/pages/admin/learning/QuestionPresentation';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
 import { useTaskCounts } from '@/shared/components/TaskCountsContext';
 import ReviewContentEditor from './ReviewContentEditor';
@@ -48,21 +49,21 @@ export default function LearningReviewDetail() {
       <Tag>{reviewStatus(detail)}</Tag><h2>{detail.title}</h2>
       {detail.stale && <Alert type="warning" message="文章已停用或题目版本已变更，本次内容不能审核，请联系提交人重新提交。" />}
       {detail.reason && <Alert type="info" message={`审核意见：${detail.reason}`} />}
-      {detail.article && <article className="learner-review-card"><h2>{detail.article.title}</h2><p>{detail.article.summary}</p>
-        <p>{detail.article.applicability}</p><ul>{detail.article.key_points.map((point, index) => <li key={index}>{point.text}</li>)}</ul>
-        <MarkdownRenderer content={detail.article.method} /><p>{detail.article.cautions}</p><p>{detail.article.example}</p>
-      </article>}
-      {detail.question && <article className="learner-review-card"><h2>待审核题目</h2><h3>{detail.question.stem}</h3>
-        {detail.question.options.map((option) => <p key={option.key}>{option.key}：{option.text}</p>)}
-        <p>正确答案：{detail.question.correct_answer.join('、')}</p><p>解析：{detail.question.explanation}</p>
-        <blockquote>文章依据：{detail.question.source_excerpt}</blockquote>
+      {detail.merged_into && <Alert type="info" message="本工单已按文章合并" action={<Button onClick={() => navigate(`/tasks/reviews/${detail.merged_into}`)}>查看合并后的审核工单</Button>} />}
+      {detail.article && <article className="learner-review-card"><ArticleReading article={detail.article} /></article>}
+      {!!reviewQuestions(detail).length && <article className="learner-review-card"><h2>待审核题目</h2>
+        <p className="learning-muted">本篇共 {reviewQuestions(detail).length} 道待审题目，统一审核。</p>
+        {reviewQuestions(detail).map((question, index) => <QuestionPresentation key={question.id || index}
+          question={question.payload} index={index} name={`review-${question.id || index}`}>
+          <QuestionAnswers question={question.payload} />
+        </QuestionPresentation>)}
       </article>}
       {detail.can_review && <section className="learner-review-card" aria-label="审核操作">
         <Space wrap>
-          <Button type="primary" disabled={saving || !detail.question || !detail.article} onClick={() => setEditing('question')}>编辑题目</Button>
-          <Button type="primary" disabled={saving || !detail.question || !detail.article} onClick={() => setEditing('article')}>编辑文章</Button>
+          <Button type="primary" disabled={saving || !detail.article} onClick={() => setEditing('article')}>编辑文章</Button>
+          <Button type="primary" disabled={saving || !detail.article} onClick={() => setEditing('question')}>编辑题目</Button>
         </Space>
-        <p>可直接通过，也可先编辑并保存。点击审核通过即确认已核对题目、文章依据与脱敏结果；通过后仍需在后台启用题目。</p>
+        <p>可直接整篇通过，也可先编辑文章及增删题目并保存。点击审核通过即确认已核对全部题目、文章依据与脱敏结果；通过后仍需在后台启用题目。</p>
         <Input.TextArea aria-label="审核意见" placeholder="驳回时必填，请说明需要修改的问题" maxLength={2000} rows={3} value={reason} disabled={saving} onChange={(event) => setReason(event.target.value)} />
         <Space><Button type="primary" disabled={saving || !!editing} loading={saving} onClick={() => void decide('approve')}>审核通过</Button>
           <Button danger disabled={!reason.trim() || saving || !!editing} onClick={() => void decide('reject')}>驳回题目</Button></Space>
