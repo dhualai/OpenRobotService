@@ -758,6 +758,7 @@ def render_att(att):
 
 
 
+SUMMARY_TITLE = '业务报告'
 SUMMARY_STYLE = (
     'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;'
     'padding:28px 20px;color:#1f2328;background:#f6f8fa}'
@@ -1107,8 +1108,8 @@ def business_summary_page(
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'{metadata}<title>自动化验收摘要</title><style>{SUMMARY_STYLE}</style></head>'
-        '<body><main class="wrap"><h1>自动化验收摘要</h1>'
+        f'{metadata}<title>{SUMMARY_TITLE}</title><style>{SUMMARY_STYLE}</style></head>'
+        f'<body><main class="wrap"><h1>{SUMMARY_TITLE}</h1>'
         f'<div class="sub">{esc(run_label) or "本次运行"}</div>'
         f'<p>总体结论 <strong>{overall}</strong></p>'
         f'<p>{esc(outcomes) if outcomes else "无业务验收结果"}</p>'
@@ -1123,9 +1124,9 @@ def business_summary_markdown(html_text: str, *, results=None, service_account_u
     """Summarise the same business verdicts for the Actions run summary."""
     rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     if not rows:
-        return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
+        return f'### {SUMMARY_TITLE}\n\n未生成业务场景卡片。\n'
     lines = [
-        '### 业务验收摘要',
+        f'### {SUMMARY_TITLE}',
         '',
         '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
