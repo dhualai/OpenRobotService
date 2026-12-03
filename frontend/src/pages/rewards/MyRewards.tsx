@@ -63,7 +63,7 @@ function fmtDate(iso?: string | null): string {
 export default function MyRewards() {
   const navigate = useNavigate();
 
-  const [status, setStatus] = useState<RewardStatus | ''>('');
+  const [status, setStatus] = useState<string>('');
   const [pages, setPages] = useState(1); // 已加载页数；每次按 PAGE_SIZE*pages 拉取，翻页不丢已看内容
   const [items, setItems] = useState<RewardItem[]>([]);
   const [total, setTotal] = useState(0);
