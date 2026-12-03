@@ -171,6 +171,7 @@ def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
                   source="service-account-rules", status="failed"),
         rule_case(tmp_path, scenario, {"approve": "passed"}, source="quality-api"),
         rule_case(tmp_path, scenario, {"approve": "passed"}, source="service-account-rules", status="skipped"),
+        rule_case(tmp_path, "service-ticket-lifecycle", {"S01": "passed"}, source="service-account-ui"),
     ]
     for report in (business_summary_page, business_summary_markdown):
         public = report(card + CARD, results=results)
@@ -181,6 +182,8 @@ def test_step_actuals_require_same_run_attachment_and_right_source(tmp_path):
             "后台规则未通过 · 断言未通过",
         ]
         assert public_flow_steps(public, "service-ticket-lifecycle") == ["本次未验证"] * 17
+        assert "后台规则验证" in public
+        assert "测试站页面实跑" not in public
         assert "PRIVATE_PAYLOAD" not in public and "PRIVATE_HISTORY" not in public
 
 

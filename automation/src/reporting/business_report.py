@@ -62,20 +62,37 @@ BUSINESS_MODULES = {
     'service-learning': '题目生成',
     'service-challenge': '高价值问题',
 }
-# 场景来源粗分类：Mock 车道与真实链路必须能一眼区分，
-# 否则「模拟接口通过」会和「真实链路通过」被读成同一件事。
-MOCK_SOURCE_KEYS = ('quality-api', 'quality-infra')
-SOURCE_KIND_LABELS = {'mock': 'Mock 验证', 'real': '真实链路'}
+SOURCE_KINDS = {
+    SOURCE_LABELS['quality-api']: 'mock',
+    SOURCE_LABELS['quality-infra']: 'mock',
+    SOURCE_LABELS['scenarios']: 'contract',
+    SOURCE_LABELS['service-account-rules']: 'rules',
+}
+SOURCE_KIND_LABELS = {
+    'mock': 'Mock 验证',
+    'contract': '接口契约验证',
+    'rules': '后台规则验证',
+    'ui': '测试站页面实跑',
+    'unverified': '本次未验证',
+}
 
 
-def _source_kind(source_label):
-    """按来源中文标签归类为 mock / real。"""
-    return 'mock' if source_label in {SOURCE_LABELS[key] for key in MOCK_SOURCE_KEYS} else 'real'
+def _current_ticket_evidence(ui_run):
+    if not ui_run or not ui_run['current']:
+        return {}
+    return {
+        key: evidence for key, evidence in ui_run['evidence'].items()
+        if evidence['outcome'] in {'passed', 'failed', 'broken'}
+    }
 
 
-def _source_tag(source_label):
-    """来源徽标：Mock 验证 / 真实链路，title 上带细分来源。"""
-    kind = _source_kind(source_label)
+def _source_kind(source_label, ticket_evidence=None):
+    if source_label == SOURCE_LABELS['service-account-ui'] and ticket_evidence:
+        return 'ui'
+    return SOURCE_KINDS.get(source_label, 'unverified')
+
+
+def _source_tag(source_label, kind):
     return (f'<span class="src-tag {kind}" title="{esc(source_label)}">'
             f'{SOURCE_KIND_LABELS[kind]}</span>')
 
@@ -94,7 +111,7 @@ CONTRACT_ONLY_SCENARIOS = {
 
 
 def _summary_excluded(scenario_id):
-    """摘要页只收「页面可复现 + 真实链路」的流程。"""
+    """Mock 和仅有接口契约的场景留在完整报告。"""
     return _mock_only(scenario_id) or scenario_id in CONTRACT_ONLY_SCENARIOS
 
 
@@ -595,15 +612,16 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
 
     priority = {'failed': 0, 'broken': 1, 'passed': 2, 'skipped': 3, 'unknown': 4}
     ticket_api = _ticket_api_evidence(results)
+    ticket_evidence = _current_ticket_evidence(service_account_ui)
     parts = ['<section class="business-list"><h3>业务场景一览</h3>']
     for scenario_id, scenario in SCENARIOS.items():
         learner = learner_course if scenario_id == LEARNING_SCENARIO else None
         # A Mock run can collect a real-only case and skip it. Use the designated evidence source.
         candidates = [case for case in cases[scenario_id] if case['source'] == scenario.source]
         case = min(candidates, key=lambda record: priority[record['status']], default=None)
-        if scenario_id == TICKET_SCENARIO and service_account_ui and service_account_ui['current']:
-            case = service_account_ui
-            evidence = case['evidence']
+        if scenario_id == TICKET_SCENARIO:
+            case = service_account_ui if service_account_ui and service_account_ui['current'] else None
+            evidence = ticket_evidence
         else:
             evidence = _business_evidence(case, scenario_id) if case else {}
         observations = [
@@ -652,7 +670,8 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if scenario.trigger:
             head_bits.append(f'场景入口：{esc(scenario.trigger)}')
         head_line = '<br>'.join(head_bits)
-        snapshot = f'{_source_tag(scenario.source)} {esc(scenario.source)}'
+        kind = _source_kind(scenario.source, ticket_evidence)
+        snapshot = f'{_source_tag(scenario.source, kind)} {esc(scenario.source)}'
         if head_line:
             snapshot += f'<br>{head_line}'
         snapshot += f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
@@ -666,7 +685,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             f'{f"<br>卡点 · {esc(reason)}" if reason else ""}</span>'
             '</summary><div class="business-body">'
         )
-        if _source_kind(scenario.source) == 'mock':
+        if kind == 'mock':
             parts.append('<p class="meta">模拟车道验证 · 结论不计入摘要页</p>')
         elif scenario_id in CONTRACT_ONLY_SCENARIOS:
             parts.append(
@@ -761,7 +780,7 @@ SUMMARY_STYLE = (
     '.src-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:9px;font-size:11px;'
     'font-weight:400;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}'
     '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}'
-    '.src-tag.real{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}'
+    '.src-tag.ui{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}'
     '.flow-source{margin-top:-4px}'
 )
 
@@ -868,7 +887,8 @@ def _collect_step_evidence(results):
         source = result["source"]
         scenario_id = labels.get(SCENARIO_LABEL)
         scenario = SCENARIOS.get(scenario_id)
-        if scenario and source == scenario.source and result["status"] in {"passed", "failed", "broken"}:
+        if (scenario and scenario_id != TICKET_SCENARIO and source == scenario.source
+                and result["status"] in {"passed", "failed", "broken"}):
             for step_id, evidence in _business_evidence(result, scenario_id).items():
                 outcome = evidence.get("outcome")
                 if step_id in scenario.steps and isinstance(outcome, str):
@@ -961,25 +981,28 @@ def _summary_rows(html_text: str, results=None):
         yield _overdue_notification_row(results)
 
 
-def _render_summary_flows(rows, results):
+def _render_summary_flows(rows, results, service_account_ui):
     """Render public, allowlisted outcomes from this run alongside the step definitions."""
     scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
+    ticket_evidence = _current_ticket_evidence(service_account_ui)
+    for key, evidence in ticket_evidence.items():
+        scenario_evidence[TICKET_SCENARIO, key].add(evidence['outcome'])
     flows = []
     for module, _, _, _, _, _, scenario_id in rows:
         scenario = SCENARIOS.get(scenario_id)
         if _summary_excluded(scenario_id):
-            continue  # 摘要页只收页面可复现的真实链路结论
+            continue
         trigger = ""
         source_badge = ""
         if scenario:
-            kind = _source_kind(scenario.source)
-            if scenario_id == TICKET_SCENARIO:
-                scope = "测试站页面"
-            elif scenario_id in SERVICE_ACCOUNT_SCENARIOS:
-                scope = "后台规则"  # 既有措辞保持不变
-            else:
-                scope = "模拟接口" if kind == "mock" else "真实链路"
-            source_badge = _source_tag(scenario.source)
+            kind = _source_kind(scenario.source, ticket_evidence)
+            scope = {
+                'mock': '模拟接口',
+                'contract': '接口契约',
+                'rules': '后台规则',
+                'ui': '测试站页面',
+            }.get(kind, '')
+            source_badge = _source_tag(scenario.source, kind)
             steps = [
                 (
                     f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
@@ -1034,6 +1057,7 @@ def _render_summary_flows(rows, results):
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
+    service_account_ui=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
@@ -1063,7 +1087,7 @@ def business_summary_page(
         f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
         if details_url else ""
     )
-    flows = _render_summary_flows(rows, results)
+    flows = _render_summary_flows(rows, results, service_account_ui)
     mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
     contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
     note_bits = []
@@ -1097,7 +1121,7 @@ def business_summary_page(
     )
 
 
-def business_summary_markdown(html_text: str, *, results=None) -> str:
+def business_summary_markdown(html_text: str, *, results=None, service_account_ui=None) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
     rows = [row for row in _summary_rows(html_text, results) if not _summary_excluded(row[6])]
     if not rows:
@@ -1110,7 +1134,7 @@ def business_summary_markdown(html_text: str, *, results=None) -> str:
     ]
     for module, flow, status, _, coverage, reason, _ in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
-    for flow in _render_summary_flows(rows, results):
+    for flow in _render_summary_flows(rows, results, service_account_ui):
         lines.extend(["", flow])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
@@ -1221,7 +1245,7 @@ def main(argv=None):
          '.src-tag{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;'
          'line-height:17px;border:1px solid #d1d9e0;background:#f6f8fa;color:#57606a;white-space:nowrap}',
          '.src-tag.mock{background:#fff8e6;border-color:#e6c98a;color:#8a5b00}',
-         '.src-tag.real{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}',
+         '.src-tag.ui{background:#eefaf1;border-color:#a8d5b5;color:#0a5c2e}',
          '.meta{font-size:11.5px;color:#8b949e;margin-top:8px}',
          '.note{background:#fff;border-left:3px solid #d0a215;padding:11px 15px;font-size:12.5px;'
          'color:#5c4a12;border-radius:4px;margin-top:18px}',
@@ -1338,14 +1362,16 @@ def main(argv=None):
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_out.write_text(
-            business_summary_markdown('\n'.join(p), results=results), encoding='utf-8',
+            business_summary_markdown('\n'.join(p), results=results, service_account_ui=ui_run),
+            encoding='utf-8',
         )
         print(f'summary: {args.summary_out}')
 
     if args.summary_html_out:
         args.summary_html_out.parent.mkdir(parents=True, exist_ok=True)
         args.summary_html_out.write_text(
-            business_summary_page('\n'.join(p), results=results), encoding='utf-8',
+            business_summary_page('\n'.join(p), results=results, service_account_ui=ui_run),
+            encoding='utf-8',
         )
         print(f'summary page: {args.summary_html_out}')
 

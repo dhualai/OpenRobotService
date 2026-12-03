@@ -796,14 +796,18 @@ jobs:
 
           template, destination, details_url, details_label = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
-          from automation.src.reporting.business_report import business_summary_page
+          from automation.src.reporting.business_report import business_summary_page, load_service_account_ui
           from automation.src.reporting.report_data import load_results
 
           commit = os.environ["TEST_GATE_SHA"]
           run_id = os.environ["GITHUB_RUN_ID"]
           attempt = os.environ["GITHUB_RUN_ATTEMPT"]
           run_number = os.environ["GITHUB_RUN_NUMBER"]
-          source = Path("automation/output/test-report-business.html")
+          output = Path("automation/output")
+          source = output / "test-report-business.html"
+          ui_run = load_service_account_ui(
+              output / "ui-business-evidence", commit=commit, environment="service-account-test",
+          )
           target = Path(destination)
           target.parent.mkdir(parents=True, exist_ok=True)
           target.write_text(
@@ -812,7 +816,7 @@ jobs:
                   run_label=f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行",
                   commit=commit, run_id=run_id, run_attempt=attempt,
                   details_url=details_url, details_label=details_label,
-                  results=load_results(Path("automation/output/allure-results")),
+                  results=load_results(output / "allure-results"), service_account_ui=ui_run,
               ),
               encoding="utf-8",
           )
