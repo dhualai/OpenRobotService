@@ -34,8 +34,6 @@ const CSS = `
 const FILTERS: { key: string; label: string }[] = [
   { key: 'open', label: '待补充' },
   { key: 'ticketed', label: '已提工单' },
-  { key: 'drafting', label: '补充中' },
-  { key: 'merged', label: '已汇总' },
   { key: 'reviewing', label: '待审核' },
   { key: 'approved', label: '已入库' },
   { key: 'rejected', label: '已驳回' },
