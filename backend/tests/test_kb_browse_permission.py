@@ -1,0 +1,70 @@
+"""知识库浏览权限：仅智能规划研究院（或 admin）可见（1203）。
+
+被测：backend/app/modules/admin/api/kb_browse.py 的 router 级依赖
+`require_kb_department` —— 非部门成员访问 tree/file/media 一律 403。
+"""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.modules.admin.api import kb_browse
+
+DEPT = {"id": "u-dept", "username": "dept", "name": "部门同事",
+        "permissions": [], "department_id": kb_browse.KB_DEPT_ID}
+OTHER = {"id": "u-other", "username": "other", "name": "路人",
+         "permissions": [], "department_id": "some-other-dept"}
+ADMIN = {"id": "u-admin", "username": "admin", "name": "管理员",
+         "permissions": ["admin"], "department_id": "some-other-dept"}
+
+
+@pytest.fixture
+def make_client(tmp_path, monkeypatch):
+    # 把 KB_ROOT 指到临时目录，避免依赖生产 kb 目录
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "x.md").write_text("# x\n", encoding="utf-8")
+
+    clients = []
+
+    def _make(user):
+        app = FastAPI()
+        app.include_router(kb_browse.kb_browse_router, prefix="/api/admin")
+        app.dependency_overrides[kb_browse.get_current_active_user_from_token] = lambda: user
+        clients.append(TestClient(app))
+        return clients[-1]
+
+    yield _make
+    for c in clients:
+        c.close()
+
+
+def test_tree_rejects_other_department(make_client):
+    resp = make_client(OTHER).get("/api/admin/kb/tree")
+    assert resp.status_code == 403
+
+
+def test_file_rejects_other_department(make_client):
+    resp = make_client(OTHER).get("/api/admin/kb/file", params={"path": "a/x.md"})
+    assert resp.status_code == 403
+
+
+def test_media_rejects_other_department(make_client):
+    resp = make_client(OTHER).get("/api/admin/kb/media", params={"path": "a/x.md"})
+    assert resp.status_code == 403
+
+
+def test_department_member_can_browse(make_client):
+    client = make_client(DEPT)
+    root = client.get("/api/admin/kb/tree").json()
+    assert root["code"] == 0
+    assert any(d["name"] == "a" for d in root["data"]["dirs"])
+    sub = client.get("/api/admin/kb/tree", params={"path": "a"}).json()
+    names = [f["name"] for f in sub["data"]["files"]]
+    assert "x.md" in names
+    media = client.get("/api/admin/kb/media", params={"path": "a/x.md"})
+    assert media.status_code == 200
+
+
+def test_admin_can_browse(make_client):
+    resp = make_client(ADMIN).get("/api/admin/kb/tree")
+    assert resp.status_code == 200

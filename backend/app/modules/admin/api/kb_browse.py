@@ -13,10 +13,29 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-kb_browse_router = APIRouter(prefix="/kb", tags=["admin-kb"])
+from app.modules.admin.api.auth import get_current_active_user_from_token
+
+# 知识库只对「智能规划研究院」开放（与知识补充同一部门配置）；admin 直通。
+# 前端入口（数据资源 → 知识库）同时按同一部门 ID 隐藏。
+KB_DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
+
+
+def require_kb_department(
+    user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+) -> Dict[str, Any]:
+    if "admin" in (user.get("permissions") or []):
+        return user
+    if str(user.get("department_id") or "") == KB_DEPT_ID:
+        return user
+    raise HTTPException(403, "仅智能规划研究院成员可查看知识库")
+
+
+kb_browse_router = APIRouter(
+    prefix="/kb", tags=["admin-kb"], dependencies=[Depends(require_kb_department)],
+)
 
 KB_ROOT = Path(os.getenv("KB_DIR") or "/data/apps/OpenRobotService-Data/kb").resolve()
 

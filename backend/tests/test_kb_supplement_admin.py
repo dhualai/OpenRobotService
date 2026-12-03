@@ -249,3 +249,19 @@ def test_localize_external_image_keeps_url_on_failure(tmp_path):
     with patch("urllib.request.urlopen", side_effect=RuntimeError("boom")):
         src = "![图](https://cdn.example.com/a.png)"
         assert ks._localize_images(src, tmp_path) == src
+
+
+DEPT_USER = {"id": "u-d", "username": "d", "name": "部门同事", "permissions": [],
+             "roles": {}, "department_id": ks.DEPT_ID}
+
+
+def test_list_requires_kb_viewer(make_client):
+    """非部门/非操作员/非审核人不能看知识补充列表。"""
+    resp = make_client(OTHER).get("/api/admin/kb/supplement-questions")
+    assert resp.status_code == 403
+
+
+def test_list_allows_department_member(make_client, db):
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(DEPT_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0

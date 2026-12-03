@@ -80,6 +80,8 @@ export interface AuthState {
   token: string | null;
   isLoading: boolean;
   isAdmin: boolean;
+  /** 当前用户所属部门 ID（用于「知识库」等按部门开放的入口） */
+  departmentId: string;
   canViewKnowledgeContribution: boolean;
   canManageKnowledgeChallenges: boolean;
   roles: Record<string, string[]> | null;
@@ -107,6 +109,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
   isLoading: true,
   isAdmin: false,
+  departmentId: '',
   canViewKnowledgeContribution: false,
   canManageKnowledgeChallenges: false,
   roles: null,
@@ -227,7 +230,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '用户中心');
     try {
       setApiToken(authToken);
-      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
+      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, department_id?: string | null, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
         `/users/${encodeURIComponent(user)}/detail`,
         { skipCache: true },
       );
@@ -242,6 +245,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set((state) => ({
         roles: (userData.roles as Record<string, string[]>) || null,
         isAdmin: hasAdminRole,
+        departmentId: userData.department_id || '',
         canViewKnowledgeContribution: state.isLoggedIn && state.username === user
           ? userData.can_view_knowledge_contribution === true : state.canViewKnowledgeContribution,
         canManageKnowledgeChallenges: state.isLoggedIn && state.username === user

@@ -268,6 +268,9 @@ async def list_questions(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
+    # 知识补充列表仅「智能规划研究院 / 操作员 / 审核人 / admin」可见（与知识库浏览同口径）
+    if not (_is_admin(user) or _is_operator(user) or _is_reviewer(user) or _is_dept_member(user)):
+        raise HTTPException(403, "仅智能规划研究院成员可查看知识补充")
     stmt = select(KbSupplementQuestion)
     if status:
         stmt = stmt.where(KbSupplementQuestion.status == status)
