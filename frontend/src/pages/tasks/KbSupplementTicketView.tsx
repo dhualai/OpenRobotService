@@ -103,6 +103,8 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   const [showReassign, setShowReassign] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
   const [reassignReason, setReassignReason] = useState('');
+  // 转派类型与常规工单保持一致：派错了（进入派单学习）/ 阶段转派 / 其它
+  const [reassignKind, setReassignKind] = useState<'misassign' | 'stage' | 'other' | ''>('');
   const [showReturn, setShowReturn] = useState(false);
   const [returnReason, setReturnReason] = useState('');
 
@@ -205,15 +207,26 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
     }
   };
 
+  const resetReassign = () => {
+    setShowReassign(false);
+    setReassignUser(null);
+    setReassignReason('');
+    setReassignKind('');
+  };
+
+  // 与常规工单（TicketDetailPage）完全一致的转派链路：
+  // 处理人 + 转派类型（必选）+ 选填原因；填写原因时同步留一条公开评论。
   const handleReassign = async () => {
     if (!reassignUser) {
-      Toast({ message: '请选择转派给谁', theme: 'warning' });
+      Toast({ message: '请选择处理人', theme: 'warning' });
       return;
     }
-    if (!reassignReason.trim()) {
-      Toast({ message: '转派原因必填', theme: 'warning' });
+    if (!reassignKind) {
+      Toast({ message: '请选择转派类型', theme: 'warning' });
       return;
     }
+    const target = reassignUser.name || reassignUser.username;
+    const remark = reassignReason.trim();
     setBusy(true);
     try {
       await request(`/${ticket.id}`, {
@@ -221,18 +234,24 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
         body: JSON.stringify({
           assigned_to: reassignUser.id || reassignUser.username,
           operation_type: 'reassign',
-          reassign_kind: 'other',
-          reassign_reason: reassignReason.trim(),
+          reassign_kind: reassignKind,
+          reassign_reason: remark || undefined,
         }),
       });
-      Toast({ message: `已转派给 ${reassignUser.name || reassignUser.username}`, theme: 'success' });
-      setShowReassign(false);
-      setReassignUser(null);
-      setReassignReason('');
+      if (remark) {
+        try {
+          await request(`/${ticket.id}/comments`, {
+            method: 'POST',
+            body: JSON.stringify({ content: `重新指派原因：${remark}`, is_public: true }),
+          });
+        } catch { /* 评论写入失败不阻断主流程 */ }
+      }
+      Toast({ message: `已重新指派给 ${target}`, theme: 'success' });
+      resetReassign();
       onRefresh();
       await load();
     } catch (e) {
-      Toast({ message: `转派失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      Toast({ message: `重新指派失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
     } finally {
       setBusy(false);
     }
@@ -400,29 +419,66 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
         </div>
       </div>
 
-      {/* 转派 */}
-      <Popup visible={showReassign} onClose={() => setShowReassign(false)} placement="bottom" showOverlay destroyOnClose>
+      {/* 重新指派（与常规工单同一条链路：处理人 + 转派类型 + 选填原因） */}
+      <Popup visible={showReassign} onClose={resetReassign} placement="bottom" showOverlay destroyOnClose>
         <div className="kbt-pop">
-          <h4>转派给谁</h4>
+          <h4>重新指派</h4>
+          <p style={{ color: '#6b7280', fontSize: 13, margin: '0 0 12px' }}>选择新的处理人</p>
           <UserSelect
             value={reassignUser?.id ?? null}
             onChange={setReassignUser}
             placeholder="请选择处理人"
             title="选择处理人"
           />
-          <div style={{ margin: '14px 0 6px', fontSize: 14 }}>
-            转派原因<span style={{ color: '#dc2626' }}> *</span>
+          <div style={{ margin: '12px 0 8px', fontSize: 14 }}>
+            转派类型<span style={{ color: '#dc2626' }}> *</span>
           </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+            {([
+              { id: 'misassign' as const, label: '派错了', hint: '不该派给当前处理人，同类单会学习' },
+              { id: 'stage' as const, label: '阶段转派', hint: '做到这个阶段该换人，不进入学习' },
+              { id: 'other' as const, label: '其它', hint: '太忙、请假等，不进入学习' },
+            ]).map((opt) => {
+              const on = reassignKind === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setReassignKind(opt.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: on ? '1px solid #2563eb' : '1px solid #e5e7eb',
+                    background: on ? '#eff6ff' : '#fff',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 600, color: '#111827' }}>{opt.label}</div>
+                  <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>{opt.hint}</div>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ margin: '0 0 6px', fontSize: 14 }}>变更原因</div>
           <Textarea
             value={reassignReason}
             onChange={(v) => setReassignReason(String(v))}
-            placeholder="说明为什么转派（必填）"
+            placeholder="选填，补充说明（派错了时写上更有助于下次派准）"
             autosize={{ minRows: 3, maxRows: 6 }}
-            maxlength={300}
+            maxlength={500}
           />
           <div className="kbt-bar">
-            <Button size="small" theme="default" onClick={() => setShowReassign(false)}>取消</Button>
-            <Button size="small" theme="primary" onClick={handleReassign} loading={busy}>确认转派</Button>
+            <Button size="small" theme="default" onClick={resetReassign}>取消</Button>
+            <Button
+              size="small"
+              theme="primary"
+              onClick={handleReassign}
+              loading={busy}
+              disabled={!reassignUser || !reassignKind}
+            >
+              确认指派
+            </Button>
           </div>
         </div>
       </Popup>
