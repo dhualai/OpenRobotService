@@ -30,6 +30,8 @@ export interface SupplementQuestion {
   ticket_no?: number | null;
   assignee_id?: string;
   assignee_name?: string;
+  /** 在途工单的截止时间（详情接口返回；管理员可改期） */
+  ticket_deadline_at?: string | null;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
   /** 奖励（分）：提单时选定，审核通过后发给接单人 */
@@ -139,6 +141,25 @@ export async function returnSupplementTicket(id: string, reason: string): Promis
     method: 'POST',
     body: JSON.stringify({ reason }),
   });
+}
+
+/** 知识库管理员撤回在途补充工单：工单关闭、知识点回「待补充」 */
+export async function revokeSupplementTicket(id: string): Promise<void> {
+  await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+  });
+}
+
+/** 知识库管理员修改在途补充工单的截止时间（UTC ISO） */
+export async function updateSupplementDeadline(
+  id: string,
+  deadlineAt: string,
+): Promise<{ deadline_at: string }> {
+  const res = await adminRequest<{ code: number; deadline_at: string }>(
+    `/kb/supplement-questions/${encodeURIComponent(id)}/deadline`,
+    { method: 'POST', body: JSON.stringify({ deadline_at: deadlineAt }) },
+  );
+  return res;
 }
 
 export async function submitSupplementReview(id: string): Promise<void> {
