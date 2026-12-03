@@ -758,7 +758,7 @@ def render_att(att):
 
 
 
-SUMMARY_TITLE = '业务报告'
+SUMMARY_TITLE = '自动化验收报告'
 SUMMARY_STYLE = (
     'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;'
     'padding:28px 20px;color:#1f2328;background:#f6f8fa}'

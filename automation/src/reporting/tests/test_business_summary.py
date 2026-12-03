@@ -23,7 +23,7 @@ CARD = (
 
 def test_summary_lists_each_business_card():
     markdown = business_summary_markdown(CARD)
-    assert markdown.startswith("### 业务报告\n")
+    assert markdown.startswith("### 自动化验收报告\n")
     assert "| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |" in markdown
     assert "| 我要摇人 | 提单 → 派单 → 处理 → 关闭 | 部分验证 | P1 断言 | 页面闭环待验证 |" in markdown
     assert "test-report-business" in markdown
@@ -37,10 +37,10 @@ def test_summary_unescapes_entities():
 
 def test_summary_without_cards_is_explicit():
     markdown = business_summary_markdown("<html><body>无卡片</body></html>")
-    assert markdown == "### 业务报告\n\n未生成业务场景卡片。\n"
+    assert markdown == "### 自动化验收报告\n\n未生成业务场景卡片。\n"
     page = business_summary_page("")
-    assert "<title>业务报告</title>" in page
-    assert "<h1>业务报告</h1>" in page
+    assert "<title>自动化验收报告</title>" in page
+    assert "<h1>自动化验收报告</h1>" in page
 
 
 def test_overdue_summary_uses_only_current_framework_results_and_preserves_other_flows():
