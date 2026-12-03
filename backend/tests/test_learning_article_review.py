@@ -171,21 +171,26 @@ async def test_legacy_migration_preview_apply_and_idempotency(learning_db, assig
     first, first_task = await legacy_task(learning_db, article, "alice" if assigned else None, "存量一")
     second, second_task = await legacy_task(learning_db, article, None, "存量二")
     preview = await migrate_reviews(learning_db, administrator())
-    assert preview["articles"][0]["action"] == ("reject" if assigned else "merge")
+    assert preview["articles"][0]["action"] == "reject"
+    assert "primary_task_id" not in preview["articles"][0]
     assert first_task.status in reviews.ACTIVE_STATES and second_task.status in reviews.ACTIVE_STATES
     await migrate_reviews(learning_db, administrator(), apply=True)
     for row in (first, second):
         await learning_db.refresh(row)
-        assert row.review_status == ("rejected" if assigned else "pending_review")
-    if assigned:
-        for task in (first_task, second_task):
-            await learning_db.refresh(task)
-            assert task.status == TaskStatus.CLOSED and task.metadata_info["outcome"] == "rejected"
-    else:
-        await learning_db.refresh(second_task)
-        assert second_task.metadata_info["merged_into"] == str(first_task.id)
-        detail = await reviews.detail(learning_db, administrator(), first_task.id)
-        assert {item["id"] for item in detail["questions"]} == {first.id, second.id}
+        assert row.review_status == "rejected" and not row.enabled
+    for task, row in ((first_task, first), (second_task, second)):
+        await learning_db.refresh(task)
+        assert task.status == TaskStatus.CLOSED and task.metadata_info["outcome"] == "rejected"
+        assert task.metadata_info["migration_processed"]
+        assert "存量待处理题目统一驳回" in task.metadata_info["reason"]
+        assert "merged_into" not in task.metadata_info and "merged_task_ids" not in task.metadata_info
+        assert task.metadata_info.get("schema_version") != 2
+        detail = await reviews.detail(learning_db, administrator(), task.id)
+        assert not detail["can_review"] and detail["questions"][0]["id"] == row.id
+    assert first_task.assigned_to == ("alice" if assigned else None)
+    assert learning_db.session.scalar(select(func.count()).select_from(Task)) == 2
+    assert learning_db.session.scalar(select(func.count()).select_from(LearningAudit).where(
+        LearningAudit.action == "article.review_snapshot")) == 0
     count = learning_db.session.scalar(select(func.count()).select_from(LearningAudit))
     assert (await migrate_reviews(learning_db, administrator(), apply=True))["articles"] == []
     assert learning_db.session.scalar(select(func.count()).select_from(LearningAudit)) == count
@@ -247,18 +252,19 @@ async def test_migration_preserves_completed_and_other_articles_and_new_workflow
     pending, pending_task = await legacy_task(learning_db, article, None)
     new_article, first, second, submitted = await pending_article(learning_db)
     result = await migrate_reviews(learning_db, administrator(), apply=True)
-    assert result["articles"][0]["action"] == "merge"
+    assert result["articles"][0]["action"] == "reject"
     await learning_db.refresh(completed)
     assert completed.review_status == "approved"
     assert (await reviews.detail(learning_db, actor("alice"), int(submitted["review_task_id"])))["can_review"]
 
 
 @pytest.mark.asyncio
-async def test_migration_rolls_back_entire_article_on_log_failure(learning_db, monkeypatch):
+@pytest.mark.parametrize("assigned", [False, True])
+async def test_migration_rolls_back_entire_article_on_log_failure(learning_db, monkeypatch, assigned):
     from app.services.learning_review_migration import migrate_reviews
 
     article = await confirmed_article(learning_db)
-    first, first_task = await legacy_task(learning_db, article, "alice")
+    first, first_task = await legacy_task(learning_db, article, "alice" if assigned else None)
     second, second_task = await legacy_task(learning_db, article)
     identifiers = [first.id, second.id]
     task_ids = [first_task.id, second_task.id]
@@ -274,11 +280,12 @@ async def test_migration_rolls_back_entire_article_on_log_failure(learning_db, m
 
 
 @pytest.mark.asyncio
-async def test_assigned_legacy_article_rejects_all_pending_questions_even_without_task(learning_db):
+@pytest.mark.parametrize("assigned", [False, True])
+async def test_legacy_article_rejects_all_pending_questions_even_without_task(learning_db, assigned):
     from app.services.learning_review_migration import migrate_reviews
 
     article = await confirmed_article(learning_db)
-    assigned, task = await legacy_task(learning_db, article, "alice")
+    original, task = await legacy_task(learning_db, article, "alice" if assigned else None)
     orphan = await add_question(learning_db, article, "无活动工单的旧待审题目", "pending_review")
     preview = await migrate_reviews(learning_db, administrator())
     assert orphan.id in preview["articles"][0]["question_ids"]
@@ -286,8 +293,42 @@ async def test_assigned_legacy_article_rejects_all_pending_questions_even_withou
     assert orphan.review_status == "pending_review"
     await migrate_reviews(learning_db, administrator(), apply=True)
     await learning_db.refresh(orphan)
-    await learning_db.refresh(assigned)
-    assert orphan.review_status == assigned.review_status == "rejected"
+    await learning_db.refresh(original)
+    assert orphan.review_status == original.review_status == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_legacy_rejection_includes_stale_versions_but_preserves_drafts(learning_db):
+    from app.services.learning_review_migration import migrate_reviews
+
+    article = await confirmed_article(learning_db)
+    pending, task = await legacy_task(learning_db, article)
+    stale = await add_question(learning_db, article, "旧版本待审", "pending_review")
+    stale.article_version = 0
+    draft = await add_question(learning_db, article, "不参与清理的草稿")
+    await migrate_reviews(learning_db, administrator(), apply=True)
+    await learning_db.refresh(stale)
+    await learning_db.refresh(draft)
+    assert stale.review_status == "rejected" and stale.revision == 2
+    assert draft.review_status == "draft" and draft.revision == 1
+
+
+@pytest.mark.asyncio
+async def test_resubmitting_after_legacy_rejection_creates_new_article_task(learning_db):
+    from app.services.learning_review_migration import migrate_reviews
+
+    article = await confirmed_article(learning_db)
+    first, first_task = await legacy_task(learning_db, article)
+    second, second_task = await legacy_task(learning_db, article)
+    await migrate_reviews(learning_db, administrator(), apply=True)
+    await learning_db.refresh(first)
+    submitted = await service.question_action(learning_db, administrator(), first.id,
+        QuestionAction(revision=first.revision, action="submit", reviewer_id="alice"))
+    assert submitted["review_task_id"] not in {str(first_task.id), str(second_task.id)}
+    detail = await reviews.detail(learning_db, actor("alice"), int(submitted["review_task_id"]))
+    assert detail["can_review"] and {item["id"] for item in detail["questions"]} == {first.id, second.id}
+    assert (await learning_db.get(Task, first_task.id)).status == TaskStatus.CLOSED
+    assert (await learning_db.get(Task, second_task.id)).status == TaskStatus.CLOSED
 
 
 @pytest.mark.asyncio

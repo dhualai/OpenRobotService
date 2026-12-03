@@ -40,9 +40,9 @@ async def run(operator, apply):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="将旧单题审核工单迁移到文章审核；默认仅预演，不写入数据。")
+    parser = argparse.ArgumentParser(description="统一驳回旧版待处理审核工单，修改后按文章重新提交；默认仅预演，不写入数据。")
     parser.add_argument("--operator", required=True, help="真实操作人用户名或用户ID，需在职且有题目维护权限")
-    parser.add_argument("--apply", action="store_true", help="实际执行存量整篇驳回和未派单工单合并")
+    parser.add_argument("--apply", action="store_true", help="实际驳回全部旧版待处理审核工单及待审题目，不合并或复用旧工单")
     arguments = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     asyncio.run(run(arguments.operator, arguments.apply))

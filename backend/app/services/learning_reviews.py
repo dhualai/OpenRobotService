@@ -93,7 +93,7 @@ async def active_review(db, article_id):
         Task.metadata_info["article_id"].as_string() == article_id).order_by(Task.created_at, Task.id)
         .with_for_update().execution_options(populate_existing=True))).scalars().all()
     if any((task.metadata_info or {}).get("schema_version") != 2 for task in tasks):
-        raise HTTPException(409, "该文章仍有旧版题目审核工单，请先执行存量审核迁移")
+        raise HTTPException(409, "该文章仍有旧版待处理审核工单，请先统一驳回旧工单，再按文章重新提交审核")
     if len(tasks) > 1:
         raise HTTPException(409, "该文章存在重复活动审核工单，请先处理后重试")
     return tasks[0] if tasks else None

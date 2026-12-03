@@ -12,17 +12,17 @@
 
 ## Global Constraints
 
-- 已派单文章的全部旧待审统一驳回；未派单旧待审按文章合并；已完成历史不动。
+- 所有旧版待处理工单不分派单状态统一驳回，不合并或复用；修改后按文章重提创建新单，已完成历史不动（2026-12-03最终确认）。
 - 新流程派单不触发存量驳回；整单审核，通过不自动启用。
 - 仅五项文章必填；核心知识点可增删；题目逻辑删除不破坏历史。
-- 不新增依赖或测试框架，不执行线上迁移，不提交 Git。
+- 不新增依赖或测试框架；真实数据库操作需确认目标库和审计操作人，Git提交需用户授权。
 
 ### Task 1: 后端行为测试
 
 **Files:** backend/tests/test_learning_review.py, backend/tests/test_learning.py
 
 - [x] 补文章聚合、整单审核、知识点增删、题目增删改、权限和修订冲突测试。
-- [x] 补已派单整篇驳回、未派单合并、预演、幂等和回滚测试。
+- [x] 补已派单及未派单统一驳回、不复用旧单、预演、幂等和回滚测试。
 - [x] 定向运行新增 `test_learning_article_review.py`，确认文章聚合等新用例在旧实现失败。
 
 ### Task 2: 共享审核与内容服务
@@ -42,7 +42,7 @@
 
 **Interfaces:** `migrate_reviews(db, actor, apply=False)` 返回预演/处理报告，默认不写入。
 
-- [x] 以文章为事务边界实现已派单整篇驳回与未派单合并，保留日志和合并去向。
+- [x] 以文章为事务边界统一驳回所有旧待处理工单，不合并或复用，保留历史快照及真实日志。
 - [x] CLI 默认预演，明确 `--apply` 才写入；测试幂等与回滚，不连接线上。
 
 ### Task 4: 前端共享展示与编辑
@@ -70,3 +70,11 @@
 - `backend/tests/test_knowledge.py` 额外回归：51 passed、1 failed；旧月结用例使用真实日期导致2026-12-02不再抛出“11月尚未结束”，相关业务和测试未修改。
 - 追加回归捕获并修复：同秒快照须按集合修订选择、已派单旧文章中无活动单待审题目也需驳回、多选转单选答案同步、CLI导入期DDL/预演写入保护。
 - 浏览器仅合成数据，无真实端到端保存；未连接MySQL做真实并发压测，未执行真实数据库预演或迁移，未提交Git。
+
+## 存量规则修订验证 — 2026-12-03
+
+- 已派单、未派单旧待处理工单均驳回并关闭，不合并、不保留活动主单、不复用；待审题目退回待修改，重提创建新的文章级工单。
+- 保留原工单、审核人、内容快照及审计日志，已完成历史、新版审核和正常草稿不受影响。
+- `.venv/Scripts/python.exe -m pytest backend/tests/test_learning_article_review.py backend/tests/test_learning_review.py backend/tests/test_learning.py backend/tests/test_learning_review_migration_cli.py -q --disable-warnings --tb=short`：121 passed。
+- 迁移CLI的 `--help` 验证通过，明确默认预演、显式 `--apply` 才写入；`git diff --check` 通过。
+- 本次仅修改后端、测试和规则文档；用户已授权本次代码提交，目标数据库和真实审计操作人尚未确认，未执行真实数据库预演或清理。

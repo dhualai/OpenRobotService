@@ -19,7 +19,7 @@
 - `learning_reviews.py` 使用 `kind=learning_article_review`、`schema_version=2` 和 `question_revisions/review_revision` 管理文章级活动工单；文章锁内聚合当前版本待审题目，整单决定、追加成员和集合编辑复用同一服务。题目及答案快照仍仅存受限 `learning_audits`，旧单题历史保持兼容，不新增表或字段。
 - 后台新增文章提交审核、手动新增题目和逻辑删除接口；后台修改待审题目同步原工单，不丢失指派。文章改版在整单校验后重绑全部成员，仅本单外旧题失效；通过不自动启用。
 - 审核详情与后台共用 `ArticleReading`、`QuestionPresentation`、`ArticleFields`、`QuestionFields`；文章在前，文章五项必填，知识点和题目可手动增删，题库按文章展示审核操作。通用工单详情兼容新旧 `kind` 并转向专用审核路由。
-- 显式存量服务为 `backend/app/services/learning_review_migration.py`，CLI为 `backend/scripts/migrate_learning_reviews.py`，默认预演、`--apply` 才写入。同篇任意旧待审已派单则整篇驳回，其余有效未派单题目合并至最早有效单，保留历史和合并去向；逐篇事务、幂等、失败回滚。未对真实数据库执行。
+- 显式存量服务为 `backend/app/services/learning_review_migration.py`，CLI为 `backend/scripts/migrate_learning_reviews.py`，默认预演、`--apply` 才写入。2026-12-03修订：所有旧版待处理工单不分派单状态统一驳回，旧待审题目退回待修改，不合并或复用旧单；重新按文章提交时创建新单。保留历史记录及审计，逐篇事务、幂等、失败回滚；未对真实数据库执行。
 - 回归新增 `backend/tests/test_learning_article_review.py`、`backend/tests/test_learning_review_migration_cli.py`、`frontend/src/pages/learning/__tests__/LearningArticleReview.test.tsx` 和任务审核路由测试，并扩展原有学习模块测试。详细设计、验收和部署顺序见 `docs/PRODUCT/出题功能.md` 第17节。
 
 ### 2026-11-27 增量：题目审核工单接入学习任务
