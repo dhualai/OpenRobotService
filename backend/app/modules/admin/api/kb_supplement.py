@@ -31,6 +31,7 @@ from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id
+from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
@@ -82,7 +83,7 @@ def _is_dept_member(user: Dict[str, Any]) -> bool:
 
 def _is_reviewer(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & REVIEWERS)
+    return is_kb_superuser(user) or bool(names & REVIEWERS)
 
 
 def _require_member(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -99,7 +100,7 @@ def _require_reviewer(user: Dict[str, Any]) -> Dict[str, Any]:
 
 def _is_operator(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & OPERATORS)
+    return is_kb_superuser(user) or bool(names & OPERATORS)
 
 
 def _require_operator(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -163,7 +164,7 @@ async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "")
 async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
                            user: Dict[str, Any]) -> Dict[str, Any]:
     """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。"""
-    if _is_admin(user):
+    if _is_admin(user) or is_kb_superuser(user):
         return user
     if _is_assignee(_uid(user), await _live_assignee(db, q)):
         return user
@@ -270,8 +271,8 @@ async def list_questions(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
-    # 知识补充列表仅「智能规划研究院 / 操作员 / 审核人 / admin」可见（与知识库浏览同口径）
-    if not (_is_admin(user) or _is_operator(user) or _is_reviewer(user) or _is_dept_member(user)):
+    # 知识补充列表：生产仅部门/操作员/审核人/admin；测试环境登录即可（只有研发可见）
+    if not (is_kb_viewer(user) or _is_operator(user) or _is_reviewer(user)):
         raise HTTPException(403, "仅智能规划研究院成员可查看知识补充")
     stmt = select(KbSupplementQuestion)
     if status:
