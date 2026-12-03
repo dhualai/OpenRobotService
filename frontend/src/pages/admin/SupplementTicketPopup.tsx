@@ -6,7 +6,11 @@ import { Popup, Toast } from 'tdesign-mobile-react';
 import { createSupplementTicket, fetchAssignableUsers, type SimpleUser } from '@/api/kbSupplement';
 
 const CSS = `
-.stp-box { padding: 14px 16px 20px; background: #fff; border-radius: 14px 14px 0 0; }
+.stp-box { background: #fff; border-radius: 14px 14px 0 0; max-height: 88vh; display: flex; flex-direction: column; }
+/* 内容区独立滚动：指定接单人的列表再长也不会把底部按钮挤出屏幕 */
+.stp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 16px 4px; -webkit-overflow-scrolling: touch; }
+/* 底部按钮固定（不随内容滚动），含 iPhone 安全区 */
+.stp-footer { flex-shrink: 0; padding: 10px 16px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid #f1f5f9; background: #fff; }
 .stp-title { font-size: 16px; font-weight: 700; color: #111827; margin-bottom: 4px; }
 .stp-sub { font-size: 12.5px; color: #6b7280; margin-bottom: 10px; }
 .stp-modes { display: flex; gap: 8px; margin-bottom: 10px; }
@@ -19,7 +23,7 @@ const CSS = `
 .stp-reward-input { width: 100%; box-sizing: border-box; border: 1px solid #e5e7eb; border-radius: 10px; padding: 8px 12px; font-size: 14px; outline: none; margin-bottom: 10px; }
 .stp-hint { font-size: 12.5px; color: #6b7280; line-height: 1.7; background: #f8fafc; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
 .stp-search { width: 100%; box-sizing: border-box; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 12px; font-size: 14px; outline: none; }
-.stp-list { max-height: 46vh; overflow-y: auto; margin: 10px 0 12px; }
+.stp-list { margin: 10px 0 12px; }
 .stp-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px; border-radius: 10px; cursor: pointer; }
 .stp-item:active { background: #f8fafc; }
 .stp-item.on { background: #eff6ff; }
@@ -126,6 +130,7 @@ export default function SupplementTicketPopup(props: {
     <Popup visible={visible} placement="bottom" onVisibleChange={(v) => { if (!v) onClose(); }}>
       <div className="stp-box">
         <style>{CSS}</style>
+        <div className="stp-scroll">
         <div className="stp-title">提补充工单</div>
         <div className="stp-sub">
           {questionTitle ? `知识点：${questionTitle}` : '选择接单方式、截止时间与奖励'}
@@ -212,6 +217,8 @@ export default function SupplementTicketPopup(props: {
           </>
         )}
 
+        </div>
+        <div className="stp-footer">
         <button className="stp-ok" disabled={!canSubmit} onClick={() => void submit()}>
           {busy
             ? '提交中…'
@@ -221,6 +228,7 @@ export default function SupplementTicketPopup(props: {
                 ? `确认指派给 ${picked.name || picked.username}`
                 : '请选择接单人'}
         </button>
+        </div>
       </div>
     </Popup>
   );
