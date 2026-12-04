@@ -37,7 +37,8 @@ describe('文章级审核与集合编辑', () => {
     expect(await screen.findByText('第二道题', { exact: false })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '知识结论' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '适用条件' })).toBeInTheDocument();
-    expect(screen.getAllByRole('group')).toHaveLength(2);
+    const questions = within(screen.getByRole('heading', { name: '待审核题目' }).closest('article')!);
+    expect(questions.getAllByRole('group')).toHaveLength(2);
     const actions = within(screen.getByRole('region', { name: '审核操作' }));
     expect(actions.getByRole('button', { name: '编辑文章' }).compareDocumentPosition(actions.getByRole('button', { name: '编辑题目' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

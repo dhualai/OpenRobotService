@@ -19,7 +19,7 @@
 - 整篇题目提交入口增加 `reward_amount`（整数分，默认0），存储在现有 `tasks.metadata_info`，追加题目不覆盖奖金；无新增表、字段或数据迁移。
 - `learning_reviews.py` 在审核通过的同一事务中调用 `RewardService.grant_batch(auto_commit=False)`，奖励来源为 `learning_review`、来源ID为工单号、角色为 `assignee`，支付身份使用最终接单人的有效微信OpenID。复用奖励唯一索引、全局财务策略和提现规则，驳回/取消不发奖金，旧单不追溯。
 - 新增登录可用且受当前接单人权限保护的 `GET /api/tasks/learning/reviews/{task_id}/reviewers` 和 `POST /api/tasks/learning/reviews/{task_id}/reassign`；转派复用审核行锁和修订校验，保留奖金并刷新快照。通用工单编辑/改派接口禁止改动审核接单人。
-- 提交对话框以元配置奖金，专用审核详情展示金额、实际奖励状态和转派入口；奖励管理增加「题目审核奖励」来源及工单/收款人展示。回归见 `backend/tests/test_learning_review_bonus.py` 和相关 learning / reward 前端测试。
+- 提交对话框以元配置奖金，专用审核详情的奖金区域仅展示金额，顶部提供「转派工单」入口；实际奖励状态统一在奖励管理查看，该页支持「题目审核奖励」来源及工单/收款人展示。回归见 `backend/tests/test_learning_review_bonus.py` 和相关 learning / reward 前端测试。
 - 支付服务仅对 `learning_review` 在新建支付单前重新解析用户绑定OpenID，调度器允许此来源的旧空OpenID记录进入同一校验；未绑定不支付，之后绑定可以领取，已有有效支付单复用及其他奖励来源逻辑保持不变。
 
 ### 2026-12-02 增量：按文章整单审核与题目集合维护
