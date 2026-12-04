@@ -4080,6 +4080,21 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           ))}
         </div>
       )}
+      {isCall && !selectMode && (
+        <div className="chat-websearch-bar">
+          <button
+            type="button"
+            className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
+            onClick={() => setWebSearch((v) => !v)}
+            title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
+            aria-label="联网搜索"
+            aria-pressed={webSearch}
+          >
+            <Globe size={13} strokeWidth={2} />
+            <span>联网搜索</span>
+          </button>
+        </div>
+      )}
       <div
         className={`chat-input-bar${selectMode ? ' is-select-disabled' : ''}`}
         onKeyDown={(e) => {
@@ -4142,18 +4157,6 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             <button className="chat-input-btn chat-input-btn--secondary" onClick={() => setShowUploadMenu(true)} title="上传" aria-label="上传文件或拍照">
               <Plus size={16} strokeWidth={2} />
             </button>
-            {isCall && (
-              <button
-                type="button"
-                className={`chat-input-btn chat-input-btn--websearch${webSearch ? ' is-on' : ''}`}
-                onClick={() => setWebSearch((v) => !v)}
-                title={webSearch ? '联网搜索已开启' : '联网搜索已关闭'}
-                aria-label="联网搜索"
-                aria-pressed={webSearch}
-              >
-                <Globe size={16} strokeWidth={2} />
-              </button>
-            )}
             <div ref={textareaContainerRef} className="chat-input-bar__textarea" onPaste={handlePaste}>
               <Textarea
                 data-testid="chat-input"
