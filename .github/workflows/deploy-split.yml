@@ -603,6 +603,11 @@ jobs:
           python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
 
       - name: Start backend
+        env:
+          # 一次性 CI 空库：显式给 ADMIN_PASSWORD，让启动时的 init_users_db 播种 admin。
+          # PR #618 起该配置默认为空（生产必须在 .env 显式设置），不补此项则
+          # admin 根本不存在，登录用例稳定 401。取值须与下方 REAL_ADMIN_PASSWORD 一致。
+          ADMIN_PASSWORD: usp2026@EP
         run: |
           cd backend
           nohup python -m uvicorn app:app --host 0.0.0.0 --port 8400 > backend.log 2>&1 &
@@ -871,6 +876,10 @@ jobs:
           python backend/scripts/seed_automation_env.py
 
       - name: Start backend
+        env:
+          # 同 real-smoke：一次性 CI 空库需显式 ADMIN_PASSWORD 才会播种 admin
+          # （PR #618 起默认为空）。取值与下方用例 REAL_U1_PASSWORD 同链。
+          ADMIN_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
         run: |
           cd backend
           nohup python -m uvicorn app:app --host 0.0.0.0 --port 8400 > backend.log 2>&1 &
