@@ -377,11 +377,34 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Start backend
         run: |
@@ -405,9 +428,8 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_ADMIN_USERNAME: admin
-          REAL_ADMIN_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
         run: |
-          pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results/real --junitxml=automation/output/junit-real.xml
+          REAL_ADMIN_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results/real --junitxml=automation/output/junit-real.xml
 
       - name: Run OpenAPI contract smoke
         env:
@@ -502,11 +524,34 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Seed automation environment
         env:
@@ -538,13 +583,12 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_U1_USERNAME: admin
-          REAL_U1_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
           REAL_U2_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           REAL_U2_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
           REAL_U3_USERNAME: ${{ env.SEED_PLAIN_USERNAME }}
           REAL_U3_PASSWORD: ${{ secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
         run: |
-          pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+          REAL_U1_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
 
       - name: Run service account business rules
         if: ${{ !cancelled() }}
