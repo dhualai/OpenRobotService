@@ -59,7 +59,7 @@ env:
 
 jobs:
   prepare-deployment-report:
-    name: Find the deployed commit's report
+    name: Validate the successful test deployment
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.deployment_run_id != '' || inputs.deployment_run_attempt != '' || inputs.deployment_sha != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -67,9 +67,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      report_run_id: ${{ steps.find.outputs.run_id }}
-      report_run_attempt: ${{ steps.find.outputs.run_attempt }}
-      already_notified: ${{ steps.find.outputs.already_notified }}
+      already_notified: ${{ steps.prepare.outputs.already_notified }}
     steps:
       - name: Validate deployment report inputs
         env:
@@ -96,8 +94,8 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/test-deploy-notice
 
-      - name: Find or wait for an exact-commit business report
-        id: find
+      - name: Verify deployment origin and notification state
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
@@ -105,11 +103,31 @@ jobs:
           DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
         run: python3 deploy/test_report_notice.py prepare "$RUNNER_TEMP/test-deploy-notice/test-deploy-notification.json"
 
+  test-site-ui:
+    name: Test-site acceptance
+    needs: prepare-deployment-report
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
+    uses: ./.github/workflows/ui-regression.yml
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    with:
+      deployment_commit: ${{ inputs.deployment_sha }}
+      deployment_run_id: ${{ inputs.deployment_run_id }}
+      deployment_run_attempt: ${{ inputs.deployment_run_attempt }}
+      direct_test_site: true
+      report_suite: true
+    secrets:
+      REAL_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+      REAL_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
+      UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
+
   # ---------------- 1. workflow 结构自检 ----------------
   structure-guard:
     name: Workflow structure guard
     needs: prepare-deployment-report
-    if: ${{ !cancelled() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.report_run_id == '' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
+    if: ${{ !cancelled() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -630,10 +648,11 @@ jobs:
   # ---------------- 6. Allure 汇总 ----------------
   allure-report:
     name: Allure report
-    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios]
-    if: ${{ always() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.report_run_id == '' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
+    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios, test-site-ui]
+    if: ${{ always() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
     outputs:
       business_artifact_id: ${{ steps.report-commit-upload.outputs.artifact-id && steps.business-upload.outputs.artifact-id }}
+      report_attempt: ${{ steps.report-identity.outputs.attempt }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -664,8 +683,32 @@ jobs:
           merge-multiple: true
           path: automation/output/gate-junit
 
+      # 用工作流版本的渲染器核验证据，实际测试仍使用部署提交的源码。
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        with:
+          ref: ${{ github.sha }}
+          path: .report-template
+          persist-credentials: false
+
+      - name: Download this deployment's browser results
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence-${{ github.run_attempt }}
+          path: automation/output/ui-deployment-evidence
+
+      - name: Accept UI evidence for this deployment and report attempt
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: python3 -P -m automation.src.reporting.deployment_ui_evidence
+
       - name: Download approved UI run evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.ui_evidence_run_id != '' }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.ui_evidence_run_id != '' }}
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -675,7 +718,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download learner UI run evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.learner_evidence_run_id != '' }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.learner_evidence_run_id != '' }}
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -685,7 +728,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download ticket return UI run evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.ticket_return_evidence_run_id != '' }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.ticket_return_evidence_run_id != '' }}
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -779,20 +822,32 @@ jobs:
         id: business-html
         if: always()
         continue-on-error: true
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
         run: |
-          ui_args=(--service-account-ui-environment service-account-test)
+          renderer=automation/src/reporting/business_report.py
+          transfer_reference=automation/references/acceptance-evidence/p0-ticket-transfer-960.json
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            renderer=.report-template/$renderer
+            transfer_reference=.report-template/$transfer_reference
+          fi
+          ui_args=(--service-account-ui-environment service-account-test
+                   --show-ticket-transfer --ticket-transfer-reference "$transfer_reference")
           if [ -f automation/output/ui-business-evidence/service-account-ui-run.json ]; then
             ui_args+=(--service-account-ui-results automation/output/ui-business-evidence)
           fi
           if [ -f automation/output/ui-learner-evidence/learner-course-run.json ]; then
             ui_args+=(--service-account-learner-results automation/output/ui-learner-evidence)
-          else
+          elif [ -z "$DEPLOYMENT_RUN_ID" ]; then
             ui_args+=(--service-account-learner-results automation/references/acceptance-evidence)
           fi
           if [ -f automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json ]; then
             ui_args+=(--ticket-return-evidence automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json)
           fi
-          GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/business_report.py \
+          if [ -f automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json ]; then
+            ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
+          fi
+          GITHUB_SHA="$TEST_GATE_SHA" python3 "$renderer" \
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
             --out automation/output/test-report-business.html \
@@ -816,6 +871,7 @@ jobs:
         with:
           name: test-report-business
           path: automation/output/test-report-business.html
+          overwrite: true
           if-no-files-found: warn
           retention-days: 14
 
@@ -833,16 +889,14 @@ jobs:
         with:
           name: test-report-commit-${{ env.TEST_GATE_SHA }}
           path: automation/output/test-report-commit.txt
+          overwrite: true
           if-no-files-found: error
           retention-days: 14
 
-      # 补跑可能检出比当前工作流更早的业务提交。摘要模板跟随当前工作流版本。
-      - uses: actions/checkout@v4
-        if: ${{ !cancelled() && inputs.deployment_run_id != '' && steps.business-html.outcome == 'success' }}
-        with:
-          ref: ${{ github.sha }}
-          path: .report-template
-          persist-credentials: false
+      - name: Identify the report attempt
+        id: report-identity
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' && steps.report-commit-upload.outcome == 'success' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Stage report for Pages
         id: stage-pages
@@ -850,6 +904,8 @@ jobs:
         continue-on-error: true
         env:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_JOB_RESULT: ${{ needs.test-site-ui.result }}
           ALLURE_HTML_OUTCOME: ${{ steps.allure-html.outcome }}
         run: |
           set -euo pipefail
@@ -878,7 +934,8 @@ jobs:
           template, destination, details_url, details_label = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import (
-              business_summary_page, load_service_account_ui, load_ticket_return_evidence,
+              business_summary_page, load_current_learner_course, load_service_account_ui, load_ticket_return_evidence,
+              load_ticket_transfer_evidence, load_ticket_transfer_reference,
           )
           from automation.src.reporting.report_data import load_results
 
@@ -894,16 +951,31 @@ jobs:
           ticket_return = load_ticket_return_evidence(
               output / "ui-ticket-return-evidence/p0-ticket-return-evidence.json", commit=commit,
           )
+          ticket_transfer = load_ticket_transfer_evidence(
+              output / "ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json", commit=commit,
+          )
+          transfer_reference = load_ticket_transfer_reference(
+              Path(template) / "automation/references/acceptance-evidence/p0-ticket-transfer-960.json",
+          )
+          learner = load_current_learner_course(output / "ui-learner-evidence", commit=commit)
+          deployment_run = os.environ["DEPLOYMENT_RUN_ID"]
+          label = f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行"
+          if deployment_run and os.environ["UI_JOB_RESULT"] != "success":
+              label += " · 页面回归有未通过或未完成的步骤，详见本次结果"
           target = Path(destination)
           target.parent.mkdir(parents=True, exist_ok=True)
           target.write_text(
               business_summary_page(
                   source.read_text(encoding="utf-8"),
-                  run_label=f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行",
+                  run_label=label,
                   commit=commit, run_id=run_id, run_attempt=attempt,
                   details_url=details_url, details_label=details_label,
                   results=load_results(output / "allure-results"), service_account_ui=ui_run,
-                  ticket_return_evidence=ticket_return,
+                  ticket_return_evidence=ticket_return, learner_course=learner,
+                  ticket_transfer_evidence=ticket_transfer, ticket_transfer_reference=transfer_reference,
+                  show_ticket_transfer=True,
+                  deployment_run_id=deployment_run,
+                  deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
               ),
               encoding="utf-8",
           )
@@ -988,11 +1060,11 @@ jobs:
     steps:
       - name: Confirm business report availability
         env:
-          REPORT_RUN: ${{ needs.prepare-deployment-report.outputs.report_run_id }}
           BUSINESS_ARTIFACT: ${{ needs.allure-report.outputs.business_artifact_id }}
+          BUSINESS_REPORT_ATTEMPT: ${{ needs.allure-report.outputs.report_attempt }}
         run: |
-          if [ -z "$REPORT_RUN" ] && [ -z "$BUSINESS_ARTIFACT" ]; then
-            echo "::error::同提交的业务报告未生成，部署通知未发送"
+          if [ -z "$BUSINESS_ARTIFACT" ] || [ "$BUSINESS_REPORT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::本次验收运行的业务报告未生成，部署通知未发送"
             exit 1
           fi
 
@@ -1021,8 +1093,8 @@ jobs:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
           DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
-          REPORT_RUN_ID: ${{ needs.prepare-deployment-report.outputs.report_run_id || github.run_id }}
-          REPORT_RUN_ATTEMPT: ${{ needs.prepare-deployment-report.outputs.report_run_attempt || github.run_attempt }}
+          REPORT_RUN_ID: ${{ github.run_id }}
+          REPORT_RUN_ATTEMPT: ${{ github.run_attempt }}
           GH_TOKEN: ${{ github.token }}
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}

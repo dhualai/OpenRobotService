@@ -70,8 +70,8 @@ def _reopen(user, ticket_id):
 
 
 @contextmanager
-def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
-    """Run the shared page journey until the reporter can verify first resolution."""
+def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
+    """Create a ticket and yield after the original handler completes acceptance."""
     assignee = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
     if not assignee:
         pytest.skip("UI_REGRESSION_U2_DISPLAY_NAME is required")
@@ -84,7 +84,6 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
         f"请为项目 Leo_test（{PROJECT}）生成报障（problem）工单草稿。"
         f"标题：{title}。{description} 请直接生成工单草稿。"
     )
-    resolution = "测试环境双角色回归，模拟故障已解决。"
     reporter = UiPageActions(runtime.u1_page, runtime.gateway_url)
     handler = UiPageActions(runtime.u2_page, runtime.gateway_url)
     ticket_id = None
@@ -125,33 +124,6 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
             handler.accept_current_step()
             _expect_status(handler, "in_progress")
             _expect_stage(handler, "初步诊断", "已达成一致")
-        with step("S11"):
-            handler.complete_current_step(next_step_name="临时解决", end_time=default_end_time(2))
-            _expect_stage(handler, "临时解决", "待对方确认")
-        with step("S12"):
-            _reopen(reporter, ticket_id)
-            _expect_stage(reporter, "临时解决", "待你确认")
-            reporter.accept_current_step()
-            _expect_stage(reporter, "临时解决", "已达成一致")
-        with step("S13"):
-            _reopen(handler, ticket_id)
-            _expect_stage(handler, "临时解决", "已达成一致")
-            handler.complete_current_step(next_step_name="最终解决", end_time=default_end_time(3))
-            _expect_stage(handler, "最终解决", "待对方确认")
-        with step("S14"):
-            _reopen(reporter, ticket_id)
-            _expect_stage(reporter, "最终解决", "待你确认")
-            reporter.accept_current_step()
-            _expect_stage(reporter, "最终解决", "已达成一致")
-        with step("S15"):
-            _reopen(handler, ticket_id)
-            _expect_stage(handler, "最终解决", "已达成一致")
-            handler.resolve_ticket(resolution)
-            _expect_status(handler, "resolved")
-        with step("S16"):
-            _reopen(reporter, ticket_id)
-            _expect_status(reporter, "resolved")
-            expect(reporter.page.get_by_text(resolution, exact=True).first).to_be_visible()
         yield reporter, handler, ticket_id
     finally:
         if on_cleanup is not None:
@@ -167,6 +139,10 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
             )
             try:
                 with allure.step("清理本次测试数据"):
+                    if os.getenv("UI_DEPLOYMENT_REPORT_SUITE") == "1" and ticket_id is not None:
+                        close = cleanup.close_created_ticket(ticket_id, title)
+                        if close.outcome != "closed":
+                            allure.attach("本次创建的测试工单未能确认关闭", name="清理告警")
                     result = cleanup.cleanup(
                         ticket_id=None if os.getenv("UI_REGRESSION_DEPLOYED") == "1" else ticket_id,
                         conversation_id=reporter.conversation_id,
@@ -177,8 +153,48 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
                 cleanup.client.close()
 
 
+def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_step):
+    """Complete the agreed stages and verify the resolution as the reporter."""
+    with step("S11"):
+        handler.complete_current_step(next_step_name="临时解决", end_time=default_end_time(2))
+        _expect_stage(handler, "临时解决", "待对方确认")
+    with step("S12"):
+        _reopen(reporter, ticket_id)
+        _expect_stage(reporter, "临时解决", "待你确认")
+        reporter.accept_current_step()
+        _expect_stage(reporter, "临时解决", "已达成一致")
+    with step("S13"):
+        _reopen(handler, ticket_id)
+        _expect_stage(handler, "临时解决", "已达成一致")
+        handler.complete_current_step(next_step_name="最终解决", end_time=default_end_time(3))
+        _expect_stage(handler, "最终解决", "待对方确认")
+    with step("S14"):
+        _reopen(reporter, ticket_id)
+        _expect_stage(reporter, "最终解决", "待你确认")
+        reporter.accept_current_step()
+        _expect_stage(reporter, "最终解决", "已达成一致")
+    with step("S15"):
+        _reopen(handler, ticket_id)
+        _expect_stage(handler, "最终解决", "已达成一致")
+        handler.resolve_ticket(resolution)
+        _expect_status(handler, "resolved")
+    with step("S16"):
+        _reopen(reporter, ticket_id)
+        _expect_status(reporter, "resolved")
+        expect(reporter.page.get_by_text(resolution, exact=True).first).to_be_visible()
+
+
+@contextmanager
+def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
+    """Run the shared page journey until the reporter can verify first resolution."""
+    with accepted_ticket(runtime, step=step, on_cleanup=on_cleanup, problem=problem) as ticket:
+        resolve_accepted_ticket(*ticket, "测试环境双角色回归，模拟故障已解决。", step=step)
+        yield ticket
+
+
 @allure.feature("摇人吧服务号")
 @allure.title("测试环境双角色工单闭环")
+@pytest.mark.deployment_acceptance
 def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRuntime):
     with resolved_ticket(ui_regression_runtime) as (reporter, _, ticket_id):
         with _step("S17"):

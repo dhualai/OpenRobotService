@@ -33,6 +33,7 @@ def _data(response):
     return payload.get("data", payload)
 
 
+@pytest.mark.deployment_acceptance
 def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime):
     output = os.getenv("UI_LEARNER_EVIDENCE_OUTPUT")
     if os.getenv("UI_REGRESSION_DEPLOYED") != "1" or not output:
@@ -63,11 +64,14 @@ def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime)
 
         for index, question in enumerate(questions):
             page.locator(".learner-progress-dot").nth(index).click()
+            submit = page.locator(".learner-quiz__submit")
+            expect(submit).to_be_disabled()
             option = page.locator(".learner-option").first
             selected = option.locator(".learner-option__key").inner_text().strip()
             option.click()
+            expect(submit).to_be_enabled()
             with _capture(page, origin, f"{article_route}/answer", "POST") as captured:
-                page.locator(".learner-quiz__submit").click()
+                submit.click()
             evidence["submit_http_status"] = captured.value.status
             result = _data(captured.value)
             evidence["submitted"] += 1
@@ -83,6 +87,7 @@ def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime)
             evidence["scored"] += 1
             evidence["correct"] += int(correct)
 
+        evidence["list_progress"] = "failed"
         with _capture(page, origin, ARTICLE_LIST) as captured:
             page.goto(landing, wait_until="domcontentloaded")
         items = _data(captured.value)["items"]
@@ -96,6 +101,7 @@ def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime)
         assert course["correct_count"] == evidence["correct"]
         evidence["list_progress"] = "passed"
 
+        evidence["detail_progress"] = "failed"
         with _capture(page, origin, article_route) as captured:
             page.goto(course_url, wait_until="domcontentloaded")
         reopened = _data(captured.value)
@@ -106,7 +112,6 @@ def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime)
         shown = re.fullmatch(r"(\d+)\s*/\s*(\d+)", footer.inner_text().strip())
         if shown:
             evidence["detail_answered"] = int(shown[1])
-        evidence["detail_progress"] = "failed"
         expect(footer).to_contain_text(f'{evidence["total"]} / {evidence["total"]}')
         evidence["detail_progress"] = "passed"
         evidence["outcome"] = "passed"

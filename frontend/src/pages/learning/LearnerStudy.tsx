@@ -56,14 +56,18 @@ export default function LearnerStudy() {
   }, [currentIndex]);
 
   const toggleOption = useCallback((key: string) => {
-    if (!question || showResult || isAnswered) return;
+    if (!question || submitting) return;
+    if (showResult) {
+      setShowResult(false);
+      setLastResult(null);
+    }
     const isMultiple = question.question_type === 'multiple_choice';
     if (isMultiple) {
       setSelected((prev) => prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]);
     } else {
       setSelected([key]);
     }
-  }, [question, showResult, isAnswered]);
+  }, [question, showResult, submitting]);
 
   const handleSubmit = useCallback(async () => {
     if (!question || selected.length === 0 || submitting) return;
