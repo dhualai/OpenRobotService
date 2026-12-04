@@ -61,6 +61,12 @@ def test_rules_text_covers_time_semantics_and_single_dispatch():
     assert "complexity 必须与 plan 一致" in text
     assert "必须派 usp_ray_status" in text and "历史日志优先于实时快照" in text
     assert "ask_user=true" in text                            # 没时间不许猜
+    # 没有时间点的问法（最后日志 / 有没有心跳）：走最新模式与同义词关键词，不许因为没时间就放弃
+    assert "params.mode=latest" in text and "params.keywords 填关键词" in text
+    assert "/state]" in text and "ALIVE" in text and "update_robot_states" in text  # 心跳按对象区分，且不把平台内部循环当心跳
+    assert "动态地图没有 ALIVE 行" in text
+    assert "taskNodeId" in text and "不要因此反问用户" in text
+    assert "只问「最新 / 最后一条 / 有没有心跳」" in text
     assert "命中为 0 不等于没发生" in text
     for c in D._USP_FORENSIC_CAPS:
         assert c in text

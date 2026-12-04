@@ -8,6 +8,9 @@
   窗口模式  --start "YYYY-MM-DD HH:MM[:SS]" --end "..." [--vehicle V ...] [--task T ...] [--sources a,b]
   快照模式  --snapshot-at "YYYY-MM-DD HH:MM[:SS]" --vehicle V [--lookback-min 10]
             还原「出事那一刻」车辆的状态（最近一条车态消息），不依赖当前接口。
+  最新模式  --latest [--sources ...] [--vehicle/--task/--keyword ...]
+            不需要时间点：每个服务（来源组）最新一个日志文件的末尾，给出最后一行日志与最后命中的时间。
+            窗口模式可加 --keyword（子串、不分大小写，多个为或）与 --anchor（报告时间点前后最近一次命中）。
   盘点模式  --discover
             只读列出 USP 下各模块的日志文件、时间戳格式（bare / bracket / none）与首尾时间，
             并核对 supervisor 登记情况。真实现场的平台清单以它的结果为准。
@@ -451,7 +454,7 @@ def _seek_to_start(fh, size: int, start: str) -> None:
 
 
 def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, max_hits: int,
-              keep_full: bool = False, deadline: float = 0.0):
+              keep_full: bool = False, deadline: float = 0.0, must: list = None, anchor: str = None):
     """按「条目」扫描：一条 = 一行时间戳开头 + 其后的续行（traceback 等）。
 
     普通文件先二分定位到 start，越过 end 即停止读取，不读完 512MB 轮转文件。
@@ -462,7 +465,9 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
 
     keep_full：不截断条目文本（快照要整条解析 JSON）；默认每条按 ENTRY_CHAR_CAP 截断，限制内存。
     deadline：epoch 秒，到点停止扫描并标 info["deadline_hit"]；0 表示不限。
-    返回 (hits, info)，hits = [(ts, 文本)]，info 含 hits_total / omitted。
+    must：关键词，任一命中即可；与 matchers（车号 / 任务号）之间是「且」。
+    anchor：规整后的时间点。记录窗口内离它最近的命中（nearest_before / nearest_after），精确统计，不受头尾截断影响。
+    返回 (hits, info)，hits = [(ts, 文本)]，info 含 hits_total / omitted / nearest_*。
     """
     fh, proc = _open(path)
     head_n = max(1, max_hits // 2)
@@ -471,6 +476,7 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
     total = [0]
     info = {"lines_scanned": 0, "first_ts": None, "last_ts": None, "limit_hit": False,
             "hits_total": 0, "omitted": 0, "deadline_hit": False}
+    near = {"before": None, "after": None}
     cur: list = []
     cur_ts = None
 
@@ -482,6 +488,13 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
             return
         if matchers and not any(m.search(text) for m in matchers):
             return
+        if must and not any(m.search(text) for m in must):
+            return
+        if anchor is not None:
+            if ts <= anchor and (near["before"] is None or ts > near["before"]):
+                near["before"] = ts
+            if ts >= anchor and (near["after"] is None or ts < near["after"]):
+                near["after"] = ts
         total[0] += 1
         item = (ts, text if keep_full else cap_entry(text))
         if len(head) < head_n:
@@ -521,6 +534,7 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
     info["hits_total"] = total[0]
     info["omitted"] = total[0] - len(hits)
     info["limit_hit"] = info["omitted"] > 0
+    info["nearest_before"], info["nearest_after"] = near["before"], near["after"]
     return hits, info
 
 
@@ -559,6 +573,11 @@ def build_matchers(vehicles: list, tasks: list) -> list:
     return out
 
 
+def build_keyword_matchers(keywords) -> list:
+    """关键词：大小写不敏感的子串，多个之间是「或」（同义词，如 心跳 / heartbeat）。"""
+    return [re.compile(re.escape(k), re.I) for k in (keywords or []) if k]
+
+
 def cap_entry(text: str) -> str:
     if len(text) <= ENTRY_CHAR_CAP:
         return text
@@ -571,6 +590,8 @@ def run_window(a) -> dict:
     start, end = norm_ts(a.start), norm_ts(a.end, is_end=True)
     se, ee = to_epoch(start), to_epoch(end)
     matchers = build_matchers(a.vehicle, a.task)
+    must = build_keyword_matchers(getattr(a, "keyword", None))
+    anchor = norm_ts(a.anchor) if getattr(a, "anchor", None) else None
     excludes = [] if a.raw else [re.compile(x) for x in DEFAULT_EXCLUDES + list(a.exclude or [])]
     names = plan_sources(a.sources)
 
@@ -594,6 +615,7 @@ def run_window(a) -> dict:
             continue
         all_hits = []
         src_total, src_deadline = 0, False  # 该来源的总命中（含每文件中间被省略的）/ 是否因时间预算被截断
+        src_near = {"before": None, "after": None}  # 窗口内离时间点最近的命中（跨文件取最近）
         scanned_n, after_n = 0, 0  # 扫描过的文件数 / 其中「整个文件都晚于窗口结束」的数
         for mt, label, path in files:
             if path.endswith(UNSUPPORTED_COMPRESSED):
@@ -606,10 +628,14 @@ def run_window(a) -> dict:
                 untimestamped.append({"source": name, "file": path})
                 continue
             hits, info = scan_file(path, start, end, matchers, excludes, a.max_hits_per_file,
-                                   deadline=t_start + time_budget)
+                                   deadline=t_start + time_budget, must=must, anchor=anchor)
             scanned_n += 1
             src_total += info["hits_total"]
             src_deadline = src_deadline or info["deadline_hit"]
+            if info["nearest_before"] and (src_near["before"] is None or info["nearest_before"] > src_near["before"]):
+                src_near["before"] = info["nearest_before"]
+            if info["nearest_after"] and (src_near["after"] is None or info["nearest_after"] < src_near["after"]):
+                src_near["after"] = info["nearest_after"]
             if info["first_ts"] is not None and info["first_ts"] > end:
                 after_n += 1
             if info["first_ts"] is None or info["first_ts"] > end or info["last_ts"] < start:
@@ -653,12 +679,15 @@ def run_window(a) -> dict:
                          "truncated": omitted_total > 0 or src_deadline,
                          "deadline_hit": src_deadline,
                          "entries": entries}
+        if anchor:
+            sources[name].update(nearest_before=src_near["before"], nearest_after=src_near["after"])
 
     return {
         "ok": True,
         "mode": "window",
         "window": {"start": start, "end": end},
-        "selectors": {"vehicle": a.vehicle, "task": a.task},
+        "anchor": anchor,
+        "selectors": {"vehicle": a.vehicle, "task": a.task, "keyword": list(getattr(a, "keyword", None) or [])},
         "excludes": [x.pattern for x in excludes],
         "sources_requested": names,
         "missing_sources": missing,
@@ -725,6 +754,102 @@ def run_snapshot(a) -> dict:
     }
 
 
+# ───────────────────────── 最新模式（不需要时间点） ─────────────────────────
+
+LATEST_TAIL_BYTES = 2 << 20      # 每个服务只看最新一个文件的末尾 2MB：要「最后一条」够用，不整文件读
+LATEST_KEEP = 8                  # 每个服务回传的最后命中条数
+
+
+def _latest_group_key(label: str, path: str) -> str:
+    """同一个服务归一组：算法层按服务目录（algo:DYNAMIC_MAP 等），其它来源按来源名。"""
+    if label == "algo" or label.startswith("algo:"):
+        prefix = os.path.basename(os.path.dirname(path)).split("-USPA-LOGS-")[0]
+        return f"algo:{prefix}"
+    return label
+
+
+def _tail_entries(path: str, nbytes: int = LATEST_TAIL_BYTES) -> tuple:
+    """读文件末尾 nbytes 切成 [(ts, 文本)]（只读）。返回 (条目, 是否只读了末尾)。
+    没有时间戳的续行并入前一条；开头没有时间戳的残段丢弃。"""
+    size = os.path.getsize(path)
+    partial = size > nbytes
+    with open(path, "rb") as f:
+        if partial:
+            f.seek(size - nbytes)
+            f.readline()  # 丢弃被切断的半行，此后的位置一定是行首
+        data = f.read()
+    entries: list = []
+    cur: list = []
+    cur_ts = None
+    for raw in data.decode("utf-8", "replace").splitlines():
+        m = TS_RE.match(raw)
+        if m:
+            if cur:
+                entries.append((cur_ts, "\n".join(cur)))
+            cur, cur_ts = [raw], m.group(1)
+        elif cur:
+            cur.append(raw)
+    if cur:
+        entries.append((cur_ts, "\n".join(cur)))
+    return entries, partial
+
+
+def run_latest(a) -> dict:
+    """每个服务（来源组）最新一个日志文件的末尾：最后一行日志是什么时候的、最后一次命中（车号 / 任务号 / 关键词）是什么时候。
+
+    不需要时间点，用于「服务是不是还在写日志」「某平台最后一条日志是什么时候」「最近有没有心跳」这类问题。
+    最后一行统计不受排除规则影响（它反映的是文件还在不在写）；命中才受排除与选择器约束。
+    """
+    names = plan_sources(a.sources)
+    now = datetime.now()
+    matchers = build_matchers(a.vehicle, a.task)
+    must = build_keyword_matchers(getattr(a, "keyword", None))
+    excludes = [] if a.raw else [re.compile(x) for x in DEFAULT_EXCLUDES + list(a.exclude or [])]
+    groups: dict = {}
+    missing, unsupported = [], []
+    for name in names:
+        cands = candidate_files(name)
+        if not cands:
+            missing.append(name)
+        for label, path in cands:
+            if not os.path.isfile(path) or path.endswith(SKIP_LOG_SUFFIXES):
+                continue
+            if path.endswith(UNSUPPORTED_COMPRESSED + (".zst",)):
+                unsupported.append({"source": name, "file": path})  # 压缩文件不做末尾读取，列出来说明没看
+                continue
+            groups.setdefault(_latest_group_key(label, path), []).append((os.path.getmtime(path), path))
+    out: dict = {}
+    for key, files in sorted(groups.items()):
+        mt, path = max(files)  # 每组只看最新一个文件
+        entries, partial = _tail_entries(path)
+        line_ts = [ts for ts, _ in entries]
+        hits = []
+        for ts, text in entries:
+            if excludes and any(x.search(text) for x in excludes):
+                continue
+            if matchers and not any(m.search(text) for m in matchers):
+                continue
+            if must and not any(m.search(text) for m in must):
+                continue
+            hits.append((ts, text))
+        out[key] = {
+            "file": path,
+            "mtime": fmt_epoch(mt),
+            "age_s": max(0, round(now.timestamp() - mt)),
+            "last_line_ts": line_ts[-1] if line_ts else None,
+            "untimestamped": not line_ts,
+            "hits_in_tail": len(hits),
+            "last_hit_ts": hits[-1][0] if hits else None,
+            "partial": partial,
+            "entries": [cap_entry(text) for _, text in hits[-LATEST_KEEP:]],
+        }
+    return {"ok": True, "mode": "latest", "now": now.strftime(TS_FMT), "groups": out,
+            "missing_sources": missing, "unsupported_files": unsupported,
+            "selectors": {"vehicle": a.vehicle, "task": a.task, "keyword": list(getattr(a, "keyword", None) or [])},
+            "excludes": [x.pattern for x in excludes], "sources_requested": names,
+            "tail_bytes": LATEST_TAIL_BYTES}
+
+
 # ───────────────────────── 入口 ─────────────────────────
 
 def main(argv=None) -> int:
@@ -744,13 +869,19 @@ def main(argv=None) -> int:
     p.add_argument("--max-hits-per-file", type=int, default=DEFAULT_MAX_HITS_PER_FILE)
     p.add_argument("--time-budget-s", type=float, default=DEFAULT_TIME_BUDGET_S,
                    help="扫描时间预算（秒），用尽后剩余文件不再读，列入 unscanned_files")
+    p.add_argument("--keyword", action="append", default=[],
+                   help="关键词（子串、不分大小写），可重复；多个之间是或，与车号 / 任务号之间是且")
+    p.add_argument("--anchor", help="窗口模式：时间点 YYYY-MM-DD HH:MM[:SS]，报告窗口内离它最近的命中")
+    p.add_argument("--latest", action="store_true", help="最新模式：不需要时间点，看每个服务最后一行日志与最后命中")
     p.add_argument("--discover", action="store_true",
                    help="只读盘点：列出 USP 下所有模块的日志文件、时间戳格式与首尾时间（真实现场用它建平台清单）")
     a = p.parse_args(argv)
 
     t0 = time.time()
     try:
-        if a.discover:
+        if a.latest:
+            res = run_latest(a)
+        elif a.discover:
             res = discover_inventory()
         elif a.snapshot_at:
             if not a.vehicle:

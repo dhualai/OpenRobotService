@@ -35,10 +35,17 @@ def build_remote_args(
     lookback_min: Optional[int] = None,
     max_bytes: Optional[int] = None,
     time_budget_s: Optional[float] = None,
+    keywords: Sequence[str] = (),
+    anchor: Optional[str] = None,
+    latest: bool = False,
 ) -> List[str]:
-    """组装传给 remote_window_extract.py 的参数列表（窗口模式 / 快照模式二选一）。"""
+    """组装传给 remote_window_extract.py 的参数列表（最新模式 / 窗口模式 / 快照模式三选一）。"""
     args: List[str] = []
-    if snapshot_at:
+    if latest:
+        args.append("--latest")
+        if sources:
+            args += ["--sources", sources]
+    elif snapshot_at:
         args += ["--snapshot-at", snapshot_at]
         if lookback_min is not None:
             args += ["--lookback-min", str(lookback_min)]
@@ -48,17 +55,21 @@ def build_remote_args(
         args += ["--start", start, "--end", end]
         if sources:
             args += ["--sources", sources]
+        if anchor:
+            args += ["--anchor", anchor]
     for v in vehicles:
         args += ["--vehicle", v]
-    for t in tasks:
-        args += ["--task", t]
+    for t_ in tasks:
+        args += ["--task", t_]
+    for k in keywords:
+        args += ["--keyword", k]
     for x in excludes:
         args += ["--exclude", x]
     if raw:
         args.append("--raw")
     if max_bytes:
         args += ["--max-bytes", str(max_bytes)]
-    if time_budget_s and not snapshot_at:
+    if time_budget_s and not snapshot_at and not latest:
         args += ["--time-budget-s", str(time_budget_s)]
     return args
 

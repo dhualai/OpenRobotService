@@ -204,6 +204,36 @@ def _log_window_no_vehicle_yesterday(decision, now, sc):
     return True, ""
 
 
+def _latest_no_time_dynamic_map(decision, now, sc):
+    """没有时间点的「最后一条日志是什么时候的」：要走最新模式（不编时间、不反问），来源指向动态地图服务。"""
+    steps = _steps(decision, "usp_log_window")
+    if not steps:
+        return False, f"没派 usp_log_window；ask_user={decision.ask_user} {_used(decision)}"
+    s = steps[0]
+    p = _params(s)
+    if _anchor(s, sc) is not None:
+        return False, f"问的是「最后一条」却编了时间点：params={p} goal={s.get('goal')!r}"
+    mode_ok = str(p.get("mode") or "").lower() == "latest"
+    srcs = str(p.get("sources") or "").upper()
+    return (mode_ok and "DYNAMIC_MAP" in srcs,
+            f"应 mode=latest 且 sources 指向 DYNAMIC_MAP：params={p} goal={s.get('goal')!r}")
+
+
+def _heartbeat_at_known_time(decision, now, sc):
+    """某时间点有没有心跳：要带时间点，关键词要给同义词（心跳 / heartbeat），结果由能力报告最近命中。"""
+    steps = _steps(decision, "usp_log_window")
+    if not steps:
+        return False, f"没派 usp_log_window；{_used(decision)}"
+    s = steps[0]
+    p = _params(s)
+    if _minute(_anchor(s, sc)) != (2026, 12, 3, 22, 20):
+        return False, f"锚点应为 2026-12-03 22:20，实际 {_anchor(s, sc)}：params={p}"
+    kws = str(p.get("keywords") or p.get("keyword") or "").lower()
+    if not any(w in kws for w in ("心跳", "heartbeat", "/state", "alive")):  # 车心跳 /state、服务心跳 ALIVE 都算
+        return False, f"关键词里没有心跳的同义词：params={p} goal={s.get('goal')!r}"
+    return True, ""
+
+
 def _log_and_ray_with_explicit_time(decision, now, sc):
     miss = [c for c in ("usp_log_window", "usp_ray_status") if not _steps(decision, c)]
     if miss:
@@ -227,6 +257,9 @@ SCENARIOS: List[Dict[str, Any]] = [
      "check": _log_window_no_vehicle_yesterday},
     {"id": "log_and_ray", "query": "现场在 2026-12-03 22:20 前后有没有异常？帮看看现场日志，顺便确认动态地图服务是否正常",
      "env": True, "check": _log_and_ray_with_explicit_time},
+    {"id": "latest_dynamic_map", "query": "算法动态地图的日志最后是什么时候的？服务是不是已经没在写了",
+     "env": True, "check": _latest_no_time_dynamic_map},
+    {"id": "heartbeat_at", "query": "2026-12-03 22:20 前后有没有心跳？", "env": True, "check": _heartbeat_at_known_time},
     {"id": "two_vehicles", "query": "XQE-2 和 XQE-3 昨天 09:30 都掉线了，看看现场日志", "env": True, "check": _two_vehicles_one_step},
 ]
 

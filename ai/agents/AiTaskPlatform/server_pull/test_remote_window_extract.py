@@ -386,3 +386,125 @@ def _args(**over):
                 exclude=[], sources="device,base.task", max_bytes=1_500_000, max_hits_per_file=5000)
     base.update(over)
     return argparse.Namespace(**base)
+
+
+# ───────────────────────── 关键词 / 时间点最近命中 / 最新模式（不需要时间点） ─────────────────────────
+
+_HB = [
+    "2026-12-03 10:00:00 [INFO] heartbeat from XQE-2",
+    "2026-12-03 10:00:10 [INFO] 心跳 from XQE-2",
+    "2026-12-03 10:00:20 [INFO] heartbeat from XQE-3",
+    "2026-12-03 10:00:30 [INFO] nothing interesting XQE-2",
+    "2026-12-03 10:05:00 [INFO] HEARTBEAT again",
+]
+
+
+def test_keyword_matches_any_synonym_case_insensitively(tmp_path):
+    p = tmp_path / "hb.log"
+    p.write_text("\n".join(_HB) + "\n", encoding="utf-8")
+    must = X.build_keyword_matchers(["心跳", "heartbeat"])
+    hits, _ = X.scan_file(str(p), "2026-12-03 10:00:00", "2026-12-03 10:10:00", [], [], 100, must=must)
+    assert [ts for ts, _ in hits] == ["2026-12-03 10:00:00", "2026-12-03 10:00:10",
+                                      "2026-12-03 10:00:20", "2026-12-03 10:05:00"]
+
+
+def test_keyword_is_anded_with_vehicle_selector(tmp_path):
+    p = tmp_path / "hb.log"
+    p.write_text("\n".join(_HB) + "\n", encoding="utf-8")
+    must = X.build_keyword_matchers(["心跳", "heartbeat"])
+    hits, _ = X.scan_file(str(p), "2026-12-03 10:00:00", "2026-12-03 10:10:00",
+                          X.build_matchers(["XQE-2"], []), [], 100, must=must)
+    assert [ts for ts, _ in hits] == ["2026-12-03 10:00:00", "2026-12-03 10:00:10"]  # XQE-3 的心跳不算
+
+
+def test_anchor_reports_exact_nearest_hit_before_and_after(tmp_path):
+    p = tmp_path / "hb.log"
+    p.write_text("\n".join(_HB) + "\n", encoding="utf-8")
+    must = X.build_keyword_matchers(["心跳", "heartbeat"])
+    _, info = X.scan_file(str(p), "2026-12-03 10:00:00", "2026-12-03 10:10:00", [], [], 100,
+                          must=must, anchor="2026-12-03 10:00:15")
+    assert info["nearest_before"] == "2026-12-03 10:00:10"
+    assert info["nearest_after"] == "2026-12-03 10:00:20"
+    _, info2 = X.scan_file(str(p), "2026-12-03 10:00:00", "2026-12-03 10:10:00", [], [], 100,
+                           must=must, anchor="2026-12-03 10:06:00")
+    assert info2["nearest_before"] == "2026-12-03 10:05:00" and info2["nearest_after"] is None
+
+
+def test_run_window_with_anchor_reports_per_source_nearest(tmp_path, monkeypatch):
+    d = tmp_path / "fooPlatform" / "logs"
+    d.mkdir(parents=True)
+    (d / "foo.log").write_text("\n".join(_HB) + "\n", encoding="utf-8")
+    monkeypatch.setattr(X, "discover_modules", lambda root=None: {"fooPlatform": [str(d)]})
+    res = X.run_window(_args(sources="mod:fooPlatform", start="2026-12-03 10:00:00", end="2026-12-03 10:10:00",
+                             keyword=["心跳", "heartbeat"], anchor="2026-12-03 10:00:15"))
+    s = res["sources"]["mod:fooPlatform"]
+    assert res["anchor"] == "2026-12-03 10:00:15" and res["selectors"]["keyword"] == ["心跳", "heartbeat"]
+    assert s["count"] == 4 and s["nearest_before"] == "2026-12-03 10:00:10" and s["nearest_after"] == "2026-12-03 10:00:20"
+
+
+def test_run_window_without_anchor_has_no_nearest_fields(tmp_path, monkeypatch):
+    d = tmp_path / "fooPlatform" / "logs"
+    d.mkdir(parents=True)
+    (d / "foo.log").write_text("\n".join(_HB) + "\n", encoding="utf-8")
+    monkeypatch.setattr(X, "discover_modules", lambda root=None: {"fooPlatform": [str(d)]})
+    res = X.run_window(_args(sources="mod:fooPlatform", start="2026-12-03 10:00:00", end="2026-12-03 10:10:00"))
+    assert "nearest_before" not in res["sources"]["mod:fooPlatform"] and res["anchor"] is None
+
+
+def _algo_tree(root):
+    dyn = root / "DYNAMIC_MAP-USPA-LOGS-1"
+    tms = root / "TMS-USPA-LOGS-2"
+    dyn.mkdir(parents=True)
+    tms.mkdir(parents=True)
+    (dyn / "debug_logs.log").write_text(
+        "2026-12-03 09:00:00 [INFO] 心跳 ok\n2026-12-03 09:00:30 [INFO] plan tick\n", encoding="utf-8")
+    (tms / "debug_logs.log").write_text("2026-12-03 08:00:00 [INFO] tms tick\n", encoding="utf-8")
+
+
+def test_latest_reports_last_line_and_last_hit_per_service(tmp_path, monkeypatch):
+    _algo_tree(tmp_path)
+    monkeypatch.setattr(X, "ALGO_ROOT", str(tmp_path))
+    res = X.run_latest(_args(sources="algo", keyword=["心跳", "heartbeat"]))
+    assert res["mode"] == "latest" and set(res["groups"]) == {"algo:DYNAMIC_MAP", "algo:TMS"}
+    dyn = res["groups"]["algo:DYNAMIC_MAP"]
+    assert dyn["last_line_ts"] == "2026-12-03 09:00:30"     # 最后一行：文件还在写到这里
+    assert dyn["last_hit_ts"] == "2026-12-03 09:00:00" and dyn["hits_in_tail"] == 1
+    tms = res["groups"]["algo:TMS"]
+    assert tms["last_line_ts"] == "2026-12-03 08:00:00" and tms["last_hit_ts"] is None  # 没命中 ≠ 没在写
+    assert tms["untimestamped"] is False and isinstance(tms["age_s"], int)
+
+
+def test_latest_without_selectors_last_hit_is_last_line(tmp_path, monkeypatch):
+    _algo_tree(tmp_path)
+    monkeypatch.setattr(X, "ALGO_ROOT", str(tmp_path))
+    res = X.run_latest(_args(sources="algo:DYNAMIC_MAP"))
+    g = res["groups"]["algo:DYNAMIC_MAP"]
+    assert list(res["groups"]) == ["algo:DYNAMIC_MAP"] and g["last_hit_ts"] == g["last_line_ts"] == "2026-12-03 09:00:30"
+
+
+def test_latest_tail_reads_only_end_and_drops_broken_first_line(tmp_path, monkeypatch):
+    p = tmp_path / "t.log"
+    p.write_text("".join(f"2026-12-03 09:00:{i:02d} [INFO] alpha-line-{i:02d}-padding\n" for i in range(10)),
+                 encoding="utf-8")
+    entries, partial = X._tail_entries(str(p), nbytes=120)
+    assert partial is True
+    assert entries[-1][0] == "2026-12-03 09:00:09"
+    assert all(text.startswith("2026-12-03 ") for _, text in entries)  # 被切断的半行不会冒充条目
+    entries_all, partial_all = X._tail_entries(str(p), nbytes=10_000)
+    assert partial_all is False and len(entries_all) == 10
+
+
+def test_latest_untimestamped_file_reports_mtime_only(tmp_path, monkeypatch):
+    d = tmp_path / "fooPlatform" / "logs"
+    d.mkdir(parents=True)
+    (d / "foo.log").write_text("no timestamp here\nstill none\n", encoding="utf-8")
+    monkeypatch.setattr(X, "discover_modules", lambda root=None: {"fooPlatform": [str(d)]})
+    res = X.run_latest(_args(sources="mod:fooPlatform"))
+    g = res["groups"]["mod:fooPlatform"]
+    assert g["untimestamped"] is True and g["last_line_ts"] is None and g["mtime"]
+
+
+def test_latest_group_key_collapses_algo_by_service_dir():
+    assert X._latest_group_key("algo", "/x/DYNAMIC_MAP-USPA-LOGS-3/debug_logs.log") == "algo:DYNAMIC_MAP"
+    assert X._latest_group_key("algo:TMS", "/x/TMS-USPA-LOGS-1/debug_logs.log") == "algo:TMS"
+    assert X._latest_group_key("base.task", "/x/task.debug.log") == "base.task"

@@ -121,15 +121,31 @@ async def pull_window(
     raw: bool = False,
     max_bytes: Optional[int] = None,
     timeout: float = DEFAULT_OP_TIMEOUT_S,
+    keywords: Sequence[str] = (),
+    anchor: Optional[str] = None,
 ) -> Dict[str, Any]:
     try:
         args = build_remote_args(
             start=start, end=end, vehicles=vehicles, tasks=tasks, sources=sources,
-            excludes=excludes, raw=raw, max_bytes=max_bytes,
+            excludes=excludes, raw=raw, max_bytes=max_bytes, keywords=keywords, anchor=anchor,
             time_budget_s=max(10.0, timeout - _BUDGET_MARGIN_S),
         )
     except ValueError as e:
         return _fail(f"bad_args: {e}")
+    return await execute(target, args, timeout=timeout)
+
+
+async def latest(
+    target: Target,
+    *,
+    vehicles: Sequence[str] = (),
+    tasks: Sequence[str] = (),
+    keywords: Sequence[str] = (),
+    sources: str = DEFAULT_SOURCES,
+    timeout: float = DEFAULT_OP_TIMEOUT_S,
+) -> Dict[str, Any]:
+    """最新模式：不需要时间点，每个服务最新文件末尾的最后一行与最后命中。"""
+    args = build_remote_args(latest=True, sources=sources, vehicles=vehicles, tasks=tasks, keywords=keywords)
     return await execute(target, args, timeout=timeout)
 
 

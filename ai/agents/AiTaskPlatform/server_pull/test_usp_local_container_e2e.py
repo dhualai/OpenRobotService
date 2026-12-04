@@ -74,7 +74,7 @@ def test_window_pull_returns_structured_result_and_ssh_lock_released():
     assert "sources" in res and "window" in res and res.get("elapsed_ms") is not None
     # 同一事件循环里再来一次不死锁（锁已释放）
     res2 = run(usp_ops.discover(1, timeout=100))
-    assert res2["ok"] is True
+    assert res2["ok"] is True, res2.get("error")
 
 
 def test_log_window_capability_end_to_end():
@@ -92,7 +92,8 @@ def test_log_window_capability_end_to_end():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_missing_time_never_touches_the_container():
+def test_missing_time_goes_to_latest_mode_read_only():
+    # 旧契约是「没有时间点就不碰容器」；现在没有时间点 = 看最新记录（只读末尾），不是失败
     from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import UspLogWindowCapability
     calls = []
 
@@ -103,8 +104,8 @@ def test_missing_time_never_touches_the_container():
 
     usp_ops.set_runner_factory(lambda t: (Spy(), CFG))
     r = run(UspLogWindowCapability()(usp_env_id=1, query="车卡住了", params={}))
-    assert not r.ok and not calls
-
+    assert r.ok and r.meta.get("mode") == "latest"
+    assert calls and all("--latest" in c and "--snapshot-at" not in c for c in calls)
 
 def test_ray_status_end_to_end_returns_a_result_either_way():
     """本地容器里不一定起了 Ray：成功就验证渲染，失败就验证是轻量失败而不是异常。"""
@@ -114,3 +115,15 @@ def test_ray_status_end_to_end_returns_a_result_either_way():
         assert "Ray actor 存活" in r.text and "此刻状态" in r.text
     else:
         assert "Ray 查询失败" in r.error
+
+
+def test_latest_mode_runs_in_container_and_reports_last_lines_per_service():
+    # 最新模式不需要时间点：只读每个服务最新文件的末尾，同样走 base64 脚本投递 + docker exec 的真实路径
+    res = run(usp_ops.latest(1, sources="base.task", keywords=["心跳", "heartbeat"]))
+    assert res["ok"] is True and res["mode"] == "latest" and res.get("now")
+    g = res["groups"].get("base.task")
+    assert g is not None and g["file"] and g["mtime"] and isinstance(g["age_s"], int)
+    assert g["partial"] is True  # 本地模拟车的 task 日志远大于 2MB：只读了末尾，且要如实标出
+    assert g["last_line_ts"] is not None  # 末尾能解析出时间戳
+    # 关键词没命中也要回报 None，而不是报错或编造
+    assert g["last_hit_ts"] is None or g["last_hit_ts"] <= g["last_line_ts"]

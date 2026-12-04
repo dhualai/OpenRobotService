@@ -94,9 +94,32 @@ def _fmt(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
+_FULL_TS_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?")
+_TIME_ONLY_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$")
+
+
 def _to_dt(raw: Any) -> Optional[datetime]:
+    """解析时间。**保留秒**：共享的 parse_occurred_at 会把 `HH:MM:SS` 截成分钟（时间点前后的「0 秒」就是这么错的），
+    这里先按完整格式解析；共享解析器本身不改（log_analyze 也在用），问题记在 issues.md。"""
+    if not raw:
+        return None
+    text = str(raw)
+    m = _FULL_TS_RE.search(text)
+    if m:
+        y, mo, d, h, mi, s = m.groups()
+        try:
+            return datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0))
+        except ValueError:
+            return None
+    m = _TIME_ONLY_RE.match(text)
+    if m:  # 只有时分秒：按今天处理（与共享解析器口径一致，但保留秒）
+        h, mi, s = m.groups()
+        try:
+            return datetime.now().replace(hour=int(h), minute=int(mi), second=int(s or 0), microsecond=0)
+        except ValueError:
+            return None
     from ai.agents.AiTaskPlatform.log_analyzer.log_window import parse_occurred_at
-    return parse_occurred_at(str(raw)) if raw else None
+    return parse_occurred_at(text)
 
 
 def _has_date(raw: Any) -> bool:
@@ -162,10 +185,20 @@ def _plausible_vehicle(s: str) -> bool:
     return prefix not in _NOT_VEHICLE_PREFIX
 
 
+def _merge_alias(p: Dict[str, Any], keys: Sequence[str]) -> List[str]:
+    """同一概念在不同平台 / 不同模型输出里有多个叫法：把所有给出的别名合并去重（不是只取第一个）。"""
+    out: List[str] = []
+    for k in keys:
+        for v in _as_list(p.get(k)):
+            if v not in out:
+                out.append(v)
+    return out
+
+
 def resolve_vehicles(kwargs: Dict[str, Any]) -> List[str]:
     """车号：params 里给的最权威；没给才从问题 / 工单里按「字母-数字」形态提取。"""
     p = _params(kwargs)
-    given = _as_list(_first(p.get("vehicles"), p.get("vehicle"), p.get("robot"), p.get("robots")))
+    given = _merge_alias(p, ("vehicles", "vehicle", "robot", "robots", "robot_id", "robotId", "agv", "车号"))
     if not given:
         try:
             from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import _extract_robot_ids
@@ -179,7 +212,9 @@ def resolve_vehicles(kwargs: Dict[str, Any]) -> List[str]:
 
 def resolve_tasks(kwargs: Dict[str, Any]) -> List[str]:
     p = _params(kwargs)
-    given = _as_list(_first(p.get("tasks"), p.get("task"), p.get("task_ids"), p.get("task_id")))
+    # 原子任务编号在不同平台叫 taskNodeId / task_node_id / 子任务号 等：都归到 tasks，按字符串命中
+    given = _merge_alias(p, ("tasks", "task", "task_ids", "task_id", "taskId", "taskNodeId", "task_node_id",
+                             "atomic_task_id", "subtask_id", "原子任务号"))
     return [t for t in given if _ID_RE.match(t)][:MAX_SELECTORS]
 
 
@@ -187,6 +222,45 @@ def resolve_sources(kwargs: Dict[str, Any]) -> str:
     from ai.agents.AiTaskPlatform.server_pull.remote_exec import DEFAULT_SOURCES
     given = [s for s in _as_list(_params(kwargs).get("sources")) if _SRC_RE.match(s)]
     return ",".join(given) if given else DEFAULT_SOURCES
+
+
+_KW_MAX = 6
+_KW_SPLIT = re.compile(r"[,，;；、]+")
+
+
+def resolve_keywords(kwargs: Dict[str, Any]) -> List[str]:
+    """关键词（子串、不分大小写，多个之间是「或」，如心跳 → 心跳 / heartbeat）。
+    字符串按逗号 / 顿号切分，**不按空格**（短语里可能有空格）。"""
+    p = _params(kwargs)
+    raw = _first(p.get("keywords"), p.get("keyword"), p.get("关键词"))
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = _KW_SPLIT.split(raw)
+    else:
+        items = [str(x) for x in (raw if isinstance(raw, (list, tuple, set)) else [raw])]
+    out: List[str] = []
+    for k in (x.strip() for x in items):
+        if k and len(k) <= 40 and not any(ord(c) < 32 for c in k) and k not in out:
+            out.append(k)
+    return out[:_KW_MAX]
+
+
+def _explicit_window(kwargs: Dict[str, Any]) -> bool:
+    p = _params(kwargs)
+    return bool(_first(p.get("start")) and _first(p.get("end")))
+
+
+def wants_latest(kwargs: Dict[str, Any]) -> bool:
+    """没有时间点（且没给显式窗口）→ 看最新记录（不需要时间点）；params.mode=latest 时总是看最新。
+
+    注意：工单发生时间也算时间点——「最后一条日志是什么时候」这类问法要显式给 mode=latest。
+    """
+    if str(_params(kwargs).get("mode") or "").strip().lower() == "latest":
+        return True
+    if _explicit_window(kwargs):
+        return False
+    return _anchor_raw(kwargs) is None
 
 
 def _emit(kwargs: Dict[str, Any], pid: str, desc: str, status: str) -> None:
@@ -236,6 +310,19 @@ def _uncovered_line(requested: str, inv: Optional[Dict[str, Any]]) -> str:
             "需要时用 params.sources=mod:<模块名> 指定")
 
 
+def _near_text(s: Dict[str, Any], anchor: Optional[str]) -> str:
+    """「时间点前后最近一次命中」——精确值（远端在扫描时算的），只在窗口内统计。"""
+    def gap(ts: str) -> str:
+        if not anchor:
+            return "?"
+        d = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") - datetime.strptime(anchor, "%Y-%m-%d %H:%M:%S")
+        return f"{abs(int(d.total_seconds()))} 秒"
+    b, a = s.get("nearest_before"), s.get("nearest_after")
+    bt = f"{b}（早 {gap(b)}）" if b else "无"
+    at = f"{a}（晚 {gap(a)}）" if a else "无"
+    return f"；时间点前最近命中 {bt}，之后最近命中 {at}"
+
+
 def render_window_evidence(
     res: Dict[str, Any],
     *,
@@ -247,6 +334,7 @@ def render_window_evidence(
     extra_notes: Sequence[str] = (),
     redacted: int = 0,
     inventory: Optional[Dict[str, Any]] = None,
+    keywords: Sequence[str] = (),
     evidence_chars: int = EVIDENCE_CHARS,
 ) -> str:
     """窗口取证的证据块：概览 → 注意事项（含未覆盖）→ 原文节选。条目本身应已脱敏。"""
@@ -256,13 +344,14 @@ def render_window_evidence(
     out = [f"【USP 现场日志取证】环境 #{env_id}｜{anchor}",
            f"时间窗 {w.get('start')} ~ {w.get('end')}（现场容器本地时间 CST）",
            f"选择器：车号 {', '.join(vehicles) or '未指定'}；任务号 {', '.join(tasks) or '未指定'}；"
-           f"来源 {requested_sources}"]
+           f"来源 {requested_sources}" + (f"；关键词 {' / '.join(keywords)}" if keywords else "")]
     total = sum(int(s.get("count") or 0) for s in srcs.values())
     out.append("")
     out.append("## 命中概览")
     for name, s in srcs.items():
         extra = "（已截断）" if s.get("truncated") else ""
-        out.append(f"- {name}：命中 {s.get('count')} 条，回传 {s.get('returned')} 条{extra}")
+        near = _near_text(s, res.get("anchor")) if "nearest_before" in s else ""
+        out.append(f"- {name}：命中 {s.get('count')} 条，回传 {s.get('returned')} 条{extra}{near}")
     if not srcs:
         out.append("- （没有任何来源有日志文件落在该窗口）")
 
@@ -285,6 +374,77 @@ def render_window_evidence(
         for name, s in nonempty:
             clipped, omitted = _clip_entries(s["entries"], per)
             out.append(f"### {name}")
+            out.extend(clipped)
+    return "\n".join(out)
+
+
+LATEST_STALE_S = 600  # 超过 10 分钟没有新写入：提示「可能已停止写日志」（是否真故障要结合服务状态判断）
+
+
+def _age_text(s: int) -> str:
+    if s < 120:
+        return f"{s} 秒"
+    if s < 7200:
+        return f"{s // 60} 分钟"
+    return f"{s // 3600} 小时"
+
+
+def render_latest_evidence(res: Dict[str, Any], *, env_id: int, vehicles: Sequence[str], tasks: Sequence[str],
+                           keywords: Sequence[str], requested_sources: str, redacted: int = 0,
+                           inventory: Optional[Dict[str, Any]] = None) -> str:
+    """最新模式证据：每个服务的最后一行 / 最后命中（相对查询时刻的新旧）→ 注意事项 → 最后命中原文。"""
+    groups = res.get("groups") or {}
+    sel = []
+    if vehicles:
+        sel.append("车号 " + ", ".join(vehicles))
+    if tasks:
+        sel.append("任务号 " + ", ".join(tasks))
+    if keywords:
+        sel.append("关键词 " + " / ".join(keywords))
+    out = [f"【USP 现场日志最新记录】环境 #{env_id}｜查询时刻 {res.get('now')}"
+           "（现场容器本地时间 CST；未给时间点，看的是最新）",
+           f"选择器：{'；'.join(sel) or '无（看全部日志）'}；来源 {requested_sources}", "", "## 各服务 / 来源的最新记录"]
+    if not groups:
+        out.append("- （没有任何来源有日志文件）")
+    filtered = bool(vehicles or tasks or keywords)
+    fresh = [(k, g) for k, g in groups.items() if int(g.get("age_s") or 0) <= LATEST_STALE_S]
+    stale = [(k, g) for k, g in groups.items() if int(g.get("age_s") or 0) > LATEST_STALE_S]
+    for key, g in fresh:
+        parts = [f"最后一行日志 {g.get('last_line_ts') or '无时间戳'}",
+                 f"文件修改于 {g.get('mtime')}（距现在 {_age_text(int(g.get('age_s') or 0))}）"]
+        if filtered:
+            parts.append("最后命中 " + (g.get("last_hit_ts") or "无（最新文件末尾内未命中）"))
+        out.append(f"- {key}：" + "；".join(parts))
+    if stale:
+        # 没在跑的服务很多（真实现场常有几十个），逐条列会淹没活跃的服务：合并成一行，带上各自最后一次的时间
+        when = (lambda g: g.get("last_hit_ts") if filtered and g.get("last_hit_ts") else g.get("last_line_ts"))
+        items = [f"{k}（{(when(g) or '无时间戳')[:10]}）" for k, g in stale]
+        head = "、".join(items[:25]) + (f" 等 {len(items)} 个" if len(items) > 25 else "")
+        out.append(f"- 超过 10 分钟没有新写入的来源（{len(stale)} 个，多为未在运行的模块；括号内为最后一次"
+                   f"{'命中' if filtered else '写入'}的日期）：{head}")
+
+    out += ["", "## 注意事项（判断前必读）"]
+    notes = ["只看了每个服务最新一个文件的末尾约 2MB：更早的日志不在本结果中；要更早的时间点请给 params.at"]
+    if stale:
+        notes.append("陈旧来源可能已停止写日志、也可能本来就没在运行，需结合 usp_ray_status 等判断，"
+                     "**不能据此直接断定服务挂了**")
+    if keywords and groups and not any(g.get("last_hit_ts") for g in groups.values()):
+        notes.append("末尾范围内没有任何关键词命中：**不代表没有**（写法可能不同，可换同义词再查）")
+    if redacted:
+        notes.append(f"已对口令 / token / 手机号等脱敏 {redacted} 处")
+    unsupported = res.get("unsupported_files") or []
+    if unsupported:
+        notes.append(f"压缩文件 {len(unsupported)} 个未读（不做末尾读取）")
+    notes.append(_uncovered_line(requested_sources, inventory))
+    out.extend(f"- {n}" for n in notes)
+
+    shown = [(k, g) for k, g in groups.items() if g.get("entries")]
+    if shown:
+        out += ["", "## 最后命中原文（每个服务至多 8 条，时间顺序）"]
+        per = max(600, EVIDENCE_CHARS // len(shown))
+        for k, g in shown:
+            clipped, _ = _clip_entries(g["entries"], per)
+            out.append(f"### {k}")
             out.extend(clipped)
     return "\n".join(out)
 
@@ -355,17 +515,21 @@ def _fail(msg: str, **meta: Any) -> CapabilityResult:
 class UspLogWindowCapability(BaseCapability):
     name = "usp_log_window"
     description = (
-        "USP 现场日志取证（SSH 只读，直接到现场服务器容器里按时间窗取日志）："
-        "按「时间窗 × 车号/任务号 × 来源」取 base（任务/车/MQTT）、算法层及其它平台日志命中。\n"
-        "适用：用户说某车/某任务在某个时间点前后出了问题，需要看现场当时发生了什么；"
-        "没有日志附件、但选了现场环境时优先用它。\n"
-        "不适用：已有日志附件（用 log_analyze）；问「现在」车/服务是否正常（用 usp_vehicle_state / usp_ray_status）；"
-        "完全没有时间点（先问用户）。\n"
-        "params（对象）：**at 请务必填写**；有车号就填 vehicles，没有车号也可以（不带车号 = 取该时间窗全部日志）；其余可选："
-        "at=完整时间 YYYY-MM-DD HH:MM[:SS]（现场 CST，必须带日期）；window_minutes=取 at 之前多少分钟（默认15，上限180）；"
-        "after_minutes=at 之后多少分钟；start/end=显式窗口（替代 at）；vehicles=车号数组；tasks=任务号数组；"
-        "sources=来源，默认 base.task,base.robot,base.mqtt,algo，其它平台写 mod:<模块名>。\n"
-        "输出：命中概览 + 注意事项（截断/未读/未覆盖来源）+ 日志原文节选。"
+        "USP 现场日志取证（SSH 只读，直接到现场服务器容器里取日志）。两种用法：\n"
+        "① 时间窗取证（给了时间点）：某时间点前后，按车号 / 任务号 / 关键词 × 来源取命中；"
+        "输出命中概览、时间点前后最近一次命中的时间、原文节选。\n"
+        "② 最新记录（params.mode=latest，或完全没有时间点）：每个服务最新日志文件末尾的最后一行时间、最后命中时间；"
+        "不需要时间点，也不需要车号。\n"
+        "适用：某车 / 某任务在某时刻出了问题；服务挂了后问「最后一条日志是什么时候的」；"
+        "问某时间点有没有心跳、某服务还在不在写日志。\n"
+        "不适用：已有日志附件（用 log_analyze）；问「现在」车 / 服务是否正常（用 usp_vehicle_state / usp_ray_status）。\n"
+        "params（对象）：mode=latest 只看最新；at=完整时间 YYYY-MM-DD HH:MM[:SS]（现场 CST，必须带日期）；"
+        "window_minutes=取 at 之前多少分钟（默认15，上限180）；after_minutes=at 之后多少分钟；"
+        "start/end=显式窗口（替代 at）；vehicles=车号数组（可选，不给 = 不限车）；"
+        "tasks=任务号 / 原子任务编号数组（可选；各平台叫 taskId / taskNodeId / 子任务号 等，统一写这里，按字符串命中）；"
+        "keywords=关键词数组（可选，子串、不分大小写，多个为或，如心跳写 [\"心跳\",\"heartbeat\"]，与车号 / 任务号为且）；"
+        "sources=来源，默认 base.task,base.robot,base.mqtt,algo；算法某服务写 algo:DYNAMIC_MAP；其它平台写 mod:<模块名>。\n"
+        "输出：命中概览 + 注意事项（截断 / 未读 / 未覆盖来源）+ 原文节选。**没有命中 ≠ 没发生**。"
     )
     tags = ["log", "usp", "现场", "取证"]
     max_usage_per_session = 3
@@ -374,11 +538,15 @@ class UspLogWindowCapability(BaseCapability):
         env_id = _env_id(kwargs)
         if env_id is None:
             return _fail("未选择 USP 现场环境（usp_env_id），无法现场取证；需要用户先选环境")
+        vehicles, tasks, sources = resolve_vehicles(kwargs), resolve_tasks(kwargs), resolve_sources(kwargs)
+        keywords = resolve_keywords(kwargs)
+        if wants_latest(kwargs):
+            return await self._run_latest(kwargs, env_id, vehicles, tasks, sources, keywords)
         try:
             start, end, anchor, wnotes = resolve_window(kwargs)
         except ValueError as e:
             return _fail(str(e), need="time")
-        vehicles, tasks, sources = resolve_vehicles(kwargs), resolve_tasks(kwargs), resolve_sources(kwargs)
+        at = None if _explicit_window(kwargs) else resolve_anchor(kwargs)  # 时间点前后最近命中要以它为准
 
         from ai.agents.AiTaskPlatform.server_pull import usp_ops
         from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
@@ -387,7 +555,8 @@ class UspLogWindowCapability(BaseCapability):
         _emit(kwargs, pid, f"SSH 现场取证：{_fmt(start)} ~ {_fmt(end)}"
                            + (f"（{', '.join(vehicles)}）" if vehicles else ""), "in_progress")
         res = await usp_ops.pull_window(env_id, start=_fmt(start), end=_fmt(end),
-                                        vehicles=vehicles, tasks=tasks, sources=sources)
+                                        vehicles=vehicles, tasks=tasks, sources=sources,
+                                        keywords=keywords, anchor=(_fmt(at) if at else None))
         if not res.get("ok"):
             _emit(kwargs, pid, f"现场取证失败：{str(res.get('error'))[:80]}", "completed")
             return _fail(f"现场取证失败：{res.get('error')}", env_id=env_id)
@@ -403,7 +572,7 @@ class UspLogWindowCapability(BaseCapability):
         paths, tmp_dirs = _materialize(res.get("sources") or {})
         text = render_window_evidence(
             res, env_id=env_id, anchor=anchor, vehicles=vehicles, tasks=tasks,
-            requested_sources=sources, extra_notes=wnotes, redacted=redacted,
+            requested_sources=sources, extra_notes=wnotes, redacted=redacted, keywords=keywords,
             inventory=usp_ops.peek_inventory(env_id),
         )
         hits = {n: int(s.get("count") or 0) for n, s in (res.get("sources") or {}).items()}
@@ -417,6 +586,40 @@ class UspLogWindowCapability(BaseCapability):
                 "redacted": redacted,
                 "artifacts": {"log_paths": paths, "tmp_dirs": tmp_dirs},
             },
+        )
+
+
+    async def _run_latest(self, kwargs: Dict[str, Any], env_id: int, vehicles: List[str], tasks: List[str],
+                          sources: str, keywords: List[str]) -> CapabilityResult:
+        from ai.agents.AiTaskPlatform.server_pull import usp_ops
+        from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
+
+        pid = f"{self.name}.pull"
+        _emit(kwargs, pid, "现场最新日志记录（不限时间点）" + (f"：{' / '.join(keywords)}" if keywords else ""),
+              "in_progress")
+        res = await usp_ops.latest(env_id, vehicles=vehicles, tasks=tasks, keywords=keywords, sources=sources)
+        if not res.get("ok"):
+            _emit(kwargs, pid, f"现场最新日志读取失败：{str(res.get('error'))[:80]}", "completed")
+            return _fail(f"现场最新日志读取失败：{res.get('error')}", env_id=env_id)
+
+        redacted = 0
+        groups = res.get("groups") or {}
+        for g in groups.values():
+            clean = []
+            for line in g.get("entries") or []:
+                t_, n = redact_text(line)
+                clean.append(t_)
+                redacted += n
+            g["entries"] = clean
+        text = render_latest_evidence(res, env_id=env_id, vehicles=vehicles, tasks=tasks, keywords=keywords,
+                                      requested_sources=sources, redacted=redacted,
+                                      inventory=usp_ops.peek_inventory(env_id))
+        _emit(kwargs, pid, f"现场最新记录：{len(groups)} 个服务 / 来源", "completed")
+        return CapabilityResult(
+            text=text,
+            meta={"env_id": env_id, "mode": "latest", "now": res.get("now"), "redacted": redacted,
+                  "groups": {k: {"last_line_ts": g.get("last_line_ts"), "last_hit_ts": g.get("last_hit_ts"),
+                                 "age_s": g.get("age_s")} for k, g in groups.items()}},
         )
 
 

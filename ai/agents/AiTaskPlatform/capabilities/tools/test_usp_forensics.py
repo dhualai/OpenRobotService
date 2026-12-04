@@ -172,12 +172,6 @@ def test_env_id_prefers_dedicated_key_and_tolerates_garbage():
     assert F._env_id({}) is None
 
 
-def test_log_window_missing_time_fails_lightly_without_ssh():
-    runner = _use(_window_payload())
-    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="车卡住了")
-    assert not r.ok and r.meta.get("need") == "time" and not runner.cmds
-
-
 def test_log_window_builds_evidence_with_overview_notes_and_excerpt():
     runner = _use(_window_payload({
         "base.task": _src(["2026-12-03 22:06:00 task 34156 下发", "2026-12-03 22:07:00 task 34156 完成"]),
@@ -294,7 +288,7 @@ def test_rules_and_description_do_not_make_vehicle_mandatory():
     from ai.agents.AiTaskPlatform.handlers import discuss_flow as D
     rules = D._usp_forensics_rules("")
     assert "没有车号也照样派" in rules and "不要因为缺车号就反问用户" in rules
-    assert "没有车号也可以" in F.UspLogWindowCapability.description
+    assert "不给 = 不限车" in F.UspLogWindowCapability.description
 
 
 def test_log_window_without_vehicle_pulls_the_whole_window():
@@ -409,3 +403,118 @@ def test_plan_tool_schema_exposes_params():
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import _PLAN_TOOL
     item = _PLAN_TOOL["function"]["parameters"]["properties"]["plan"]["items"]["properties"]
     assert item["params"]["type"] == "object"
+
+
+# ───────────────────────── 不需要时间点的问法：最新记录 / 关键词 / 时间点前后最近命中 ─────────────────────────
+
+def _latest_payload(groups, **extra):
+    return {"ok": True, "mode": "latest", "now": "2026-12-04 09:00:00", "elapsed_ms": 3,
+            "groups": groups, "missing_sources": [], "unsupported_files": [], **extra}
+
+
+def _group(last_line=None, mtime="2026-12-04 08:59:00", age=60, last_hit=None, entries=()):
+    return {"file": "/x", "mtime": mtime, "age_s": age, "last_line_ts": last_line, "untimestamped": last_line is None,
+            "hits_in_tail": len(entries), "last_hit_ts": last_hit, "partial": True, "entries": list(entries)}
+
+
+def test_no_time_goes_to_latest_mode_instead_of_failing():
+    runner = _use(_latest_payload({"base.task": _group("2026-12-04 08:59:00")}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="车卡住了，看看现场日志")
+    assert r.ok and "最新" in r.text and "--latest" in runner.cmds[0]
+
+
+def test_latest_mode_is_forced_by_params_even_when_ticket_has_a_time():
+    runner = _use(_latest_payload({"algo:DYNAMIC_MAP": _group("2026-12-04 08:59:00")}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="算法动态地图日志最后是什么时候的",
+            occurred_at="2026-12-03 22:20", params={"mode": "latest", "sources": "algo:DYNAMIC_MAP"})
+    assert r.ok and r.meta["mode"] == "latest" and "--latest" in runner.cmds[0] and "algo:DYNAMIC_MAP" in runner.cmds[0]
+
+
+def test_ticket_time_alone_keeps_window_mode_unless_latest_is_asked():
+    assert F.wants_latest({"query": "x", "occurred_at": "2026-12-03 22:20"}) is False
+    assert F.wants_latest({"query": "x", "params": {"mode": "latest"}, "occurred_at": "2026-12-03 22:20"}) is True
+    assert F.wants_latest({"query": "x", "params": {"start": "2026-12-03 22:00", "end": "2026-12-03 22:10"}}) is False
+    assert F.wants_latest({"query": "x"}) is True
+
+
+def test_latest_renders_last_line_age_and_stale_warning():
+    runner = _use(_latest_payload({"algo:DYNAMIC_MAP": _group("2026-12-03 10:00:00", mtime="2026-12-03 10:00:01",
+                                                             age=82800)}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="算法动态地图的日志是什么时候的",
+            params={"mode": "latest", "sources": "algo:DYNAMIC_MAP"})
+    assert r.ok
+    assert "超过 10 分钟没有新写入的来源（1 个" in r.text and "algo:DYNAMIC_MAP（2026-12-03）" in r.text
+    assert "不能据此直接断定服务挂了" in r.text
+    assert "只看了每个服务最新一个文件的末尾" in r.text
+
+
+def test_latest_keyword_no_hit_never_claims_absence():
+    _use(_latest_payload({"base.task": _group("2026-12-04 08:59:00", last_hit=None)}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="最近有没有心跳", params={"mode": "latest", "keywords": ["心跳", "heartbeat"]})
+    assert r.ok and "最后命中 无（最新文件末尾内未命中）" in r.text and "不代表没有" in r.text
+
+
+def test_latest_passes_keywords_and_vehicles_to_remote():
+    runner = _use(_latest_payload({"base.task": _group("2026-12-04 08:59:00", last_hit="2026-12-04 08:58:00",
+                                                       entries=["2026-12-04 08:58:00 心跳 XQE-2"])}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="最近有没有心跳", params={"mode": "latest", "keywords": "心跳，heartbeat"})
+    cmd = runner.cmds[0]
+    assert r.ok and "--keyword" in cmd and "--vehicle" not in cmd  # 关键词按逗号切分，不按空格
+    assert "最后命中原文" in r.text and "心跳 XQE-2" in r.text
+
+
+def test_keywords_split_on_commas_not_spaces_and_are_bounded():
+    assert F.resolve_keywords({"params": {"keywords": "heart beat, 心跳；心跳"}}) == ["heart beat", "心跳"]
+    assert F.resolve_keywords({"params": {"keyword": ["心跳", "", "x" * 50, "ok\x01bad"]}}) == ["心跳"]
+    assert len(F.resolve_keywords({"params": {"keywords": [f"k{i}" for i in range(20)]}})) == F._KW_MAX
+    assert F.resolve_keywords({}) == []
+
+
+def test_task_and_vehicle_aliases_from_other_platform_names():
+    assert F.resolve_tasks({"params": {"taskNodeId": "TN-9"}}) == ["TN-9"]
+    assert F.resolve_tasks({"params": {"task_node_id": "TN-10", "subtask_id": "S-1"}}) == ["TN-10", "S-1"]
+    assert sorted(F.resolve_tasks({"params": {"taskId": "T-1", "taskNodeId": "T-1", "tasks": ["T-2"]}})) == ["T-1", "T-2"]
+    assert F.resolve_tasks({"params": {"原子任务号": "AT-3"}}) == ["AT-3"]
+    assert F.resolve_vehicles({"params": {"agv": "XQE-5"}, "query": ""}) == ["XQE-5"]
+    assert F.resolve_vehicles({"params": {"robotId": "XQE-6"}, "query": ""}) == ["XQE-6"]
+
+
+def test_window_sends_keywords_and_anchor_and_renders_nearest_hits():
+    s = _src(["2026-12-03 22:19:50 [INFO] 心跳 ok"])
+    s["nearest_before"] = "2026-12-03 22:19:50"
+    s["nearest_after"] = None
+    runner = _use(_window_payload({"base.task": s}, anchor="2026-12-03 22:20:00"))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="22:20 有没有心跳",
+            params={"at": "2026-12-03 22:20", "keywords": ["心跳", "heartbeat"]})
+    cmd = runner.cmds[0]
+    assert "--anchor" in cmd and "--keyword" in cmd
+    assert "时间点前最近命中 2026-12-03 22:19:50（早 10 秒），之后最近命中 无（" not in r.text  # 之后无命中的写法见下
+    assert "时间点前最近命中 2026-12-03 22:19:50（早 10 秒）" in r.text and "之后最近命中 无" in r.text
+    assert "关键词 心跳 / heartbeat" in r.text
+
+
+def test_window_without_anchor_keeps_old_text_no_nearest_clause():
+    runner = _use(_window_payload({"base.task": _src(["2026-12-03 22:10:00 [INFO] x XQE-2"])}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="XQE-2 22:20 卡住", params={"at": "2026-12-03 22:20"})
+    assert r.ok and "时间点前最近命中" not in r.text and "--anchor" in runner.cmds[0]
+
+
+def test_fresh_sources_listed_individually_and_stale_collapsed():
+    groups = {"algo:DYNAMIC_MAP": _group("2026-12-04 08:59:59", age=1),
+              "algo:TMS-MAP-2": _group("2026-01-26 09:36:07", age=26955648),
+              "algo:TMS-MAP-3": _group("2025-10-31 10:19:07", age=34469867)}
+    _use(_latest_payload(groups))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="服务还在写吗", params={"mode": "latest"})
+    assert "- algo:DYNAMIC_MAP：最后一行日志 2026-12-04 08:59:59" in r.text          # 活跃的逐条列
+    assert "- algo:TMS-MAP-2：" not in r.text                                        # 陈旧的不逐条列
+    assert "（2 个，多为未在运行的模块" in r.text and "algo:TMS-MAP-2（2026-01-26）" in r.text
+
+
+def test_anchor_keeps_seconds_for_nearest_hit_precision():
+    # 共享解析器会把 HH:MM:SS 截成分钟；能力层必须保留秒，否则「离时间点最近」会差出整整几十秒
+    assert F._to_dt("2026-12-04 09:17:48") == datetime(2026, 12, 4, 9, 17, 48)
+    assert F._to_dt("2026-12-04 09:17") == datetime(2026, 12, 4, 9, 17, 0)
+    assert F._to_dt("2026-12-4T9:05:07") == datetime(2026, 12, 4, 9, 5, 7)
+    runner = _use(_window_payload({"base.mqtt": _src(["x"])}, anchor="2026-12-03 22:20:48"))
+    run(F.UspLogWindowCapability(), usp_env_id=1, query="x", params={"at": "2026-12-03 22:20:48", "keywords": ["/state]"]})
+    assert "--anchor" in runner.cmds[0] and "2026-12-03 22:20:48" in runner.cmds[0]
