@@ -735,20 +735,52 @@ def _apply_step_update_meta(ticket, current_user, username: str) -> Dict[str, An
     }
 
 
+async def _resolve_create_task_auth(
+    request: Request,
+    key: str,
+) -> tuple[Dict[str, Any], bool]:
+    """创建工单接口双通道鉴权，返回 (current_user, is_key_auth)。
+
+    通道 A（URL ?key=）：key 匹配 settings.TASK_CREATE_API_KEY，
+      跳过 JWT 鉴权，返回占位用户 is_key_auth=True。
+    通道 B（JWT）：沿用 get_current_active_user_from_token。
+
+    两个通道都不通过时抛 HTTPException。
+    """
+    expected_key = settings.TASK_CREATE_API_KEY
+    if key and expected_key and key == expected_key:
+        return {"username": "api_key", "name": "API Key"}, True
+
+    # 通道 B：JWT
+    try:
+        current_user = await get_current_active_user_from_token(request)
+    except HTTPException as e:
+        if key and not expected_key:
+            raise HTTPException(
+                status_code=401,
+                detail="TASK_CREATE_API_KEY 未配置，key 通道不可用；请走 JWT 鉴权",
+            )
+        raise e
+
+    return current_user, False
+
+
 @router.post("/", response_model=TicketResponse)
 async def create_task(
     ticket_data: TicketCreate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)
+    key: str = Query(default="", description="对外 API Key，匹配 TASK_CREATE_API_KEY 时跳过 JWT 鉴权"),
 ):
     import logging
     logger = logging.getLogger(__name__)
-    
+
     try:
+        current_user, is_key_auth = await _resolve_create_task_auth(request, key)
         username = actor_username(current_user) if current_user else "system"
         creator_id = to_user_id(current_user.get("id") if isinstance(current_user, dict) else None) or to_user_id(username) or username
         token = current_user.get('token') if isinstance(current_user, dict) else getattr(current_user, "token", None)
-        logger.info(f"开始创建任务: title={ticket_data.title[:50] if ticket_data.title else '无标题'}, ticket_type={ticket_data.ticket_type}, created_by={creator_id}")
+        logger.info(f"开始创建任务: title={ticket_data.title[:50] if ticket_data.title else '无标题'}, ticket_type={ticket_data.ticket_type}, created_by={creator_id}, auth={'key' if is_key_auth else 'jwt'}")
         
         ticket = await TicketService.create_ticket(db, ticket_data, creator_id, comment_attachment_map, token)
         logger.info(f"创建任务成功: task_id={ticket.id}, title={ticket.title[:50] if ticket.title else '无标题'}")
