@@ -442,8 +442,10 @@ B 的默认顺序不变、C 不影响成功的、E 保留关键词兜底、D 回
 - `taskId` ↔ `task_node_id` 的映射没验证；按任务号取证只做字符串命中。
 - 归档 tar.gz 只给指针不解压。
 - `LogSubAgent` 里的「自己去现场拉」动作（WP7）没做：日志子 Agent 仍只读已有文件，取证结果通过 `log_paths` 交给它。
-- `resolve_env_config` 的真实 HTTP 路径（后端 `/api/usp-envs/{id}/ssh-config`）没在联调中走过（当时后端没起，用进程内解密验证）；
-  env 2（`usp_beiqu`）没验。
+- 上线当晚 `resolve_env_config` 的真实 HTTP 路径与 env 2（`usp_beiqu`）还没验；**12-04 早已补验**：起本地后端走
+  `/api/usp-envs/{id}/ssh-config`，env 1、env 2 的 discover / 窗口 / Ray 与整套能力均只读通过。
+- 新发现：不带车号的宽泛窗口，`base.task` 的心跳行（`update_robot_states cost`、`refresh unallocated tasks,taskIds:[]`）
+  会占满证据节选预算；带车号时被选择器滤掉，不受影响。尚未加进默认排除表（会改变默认输出，待定）。
 - 脱敏词表与 `project_info._SECRET_NAME_WORDS` 是两份（口径对齐，不共用）：新的敏感叫法要两边都补。
 
 **验证方式**：单测（`server_pull/`、`capabilities/tools/test_usp_forensics.py`、`handlers/test_discuss_usp_wiring.py`，假 runner，不连 SSH）；
