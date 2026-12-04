@@ -40,7 +40,8 @@ name: Deploy (split build/deploy)
 #   渲染，视觉上像两条链都汇入 Deploy。实际判定拓扑只有两条，改后如下：
 #     部署准入：plan → [pytest + vitest + build 并行] → deploy
 #     观测报告：plan → [automation + real-smoke + ai-tests + ticket-acceptance] → allure-report
-#   观测类 job 不进 deploy 的 needs、不拦部署；名字统一带 (non-blocking) 后缀。
+#   观测类 job 不进 deploy 的 needs、不拦部署；名字统一带 (non-blocking) 后缀，
+#   且带 job 级 continue-on-error，失败不把 run 总状态染红（仅 job 自身显示红 X）。
 
 on:
   workflow_dispatch:
@@ -477,6 +478,9 @@ jobs:
     name: Automation tests (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X 如实反映），
+    # 与 ai-tests 同口径。run 结论只由准入链（plan/pytest/vitest/build/deploy）决定。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -562,6 +566,10 @@ jobs:
     name: Real backend smoke (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X）。
+    # 2026-12-04 前 run 曾因本 job 失败整体显示 Failure，被误读为「部署失败」，
+    # 实际部署照常成功（本 job 不在 deploy needs）。与 ai-tests 同口径。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
