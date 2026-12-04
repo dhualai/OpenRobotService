@@ -5,8 +5,11 @@ import uuid
 import traceback
 import time
 import logging
+import secrets
 from sqlalchemy import text
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("admin")
 
@@ -1728,5 +1731,111 @@ async def auto_hook_subordinates_to_manager(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"自动挂靠失败: {str(e)}"
         )
+    finally:
+        db.close()
+
+
+# ── 邀请码管理（ORS-1250 网页版邀请码注册）────────────────────────────
+
+class InviteCreateRequest(BaseModel):
+    """批量生成邀请码。max_uses>1 适合「一个客户公司一个码给多人用」。"""
+    count: int = Field(1, ge=1, le=20, description="一次生成几张")
+    max_uses: int = Field(1, ge=1, le=100, description="每张码最多使用次数")
+    expires_days: Optional[int] = Field(None, ge=1, le=365, description="有效期（天，空=永不过期）")
+    project_id: Optional[str] = Field(None, max_length=64, description="注册后自动加入的项目（可空）")
+    note: str = Field("", max_length=255, description="备注（发给谁）")
+
+
+def _gen_invite_code() -> str:
+    """ORS-XXXX-XXXX：Crockford 风格字母数字（去 0O1IL），8 位随机约 2^40 组合。"""
+    alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+    raw = "".join(secrets.choice(alphabet) for _ in range(8))
+    return f"ORS-{raw[:4]}-{raw[4:]}"
+
+
+@router.get("/invites", summary="邀请码列表")
+def list_invites(current_user: Dict[str, Any] = require_permission("backend:user:base:read")):
+    from app.core.db import SessionLocal
+    from app.models.identity import RegisterInvite
+    db = SessionLocal()
+    try:
+        rows = db.query(RegisterInvite).order_by(RegisterInvite.id.desc()).limit(200).all()
+        now = datetime.utcnow()
+        return [
+            {
+                "id": r.id,
+                "code": r.code,
+                "note": r.note,
+                "project_id": r.project_id,
+                "max_uses": r.max_uses,
+                "used_count": r.used_count,
+                "expires_at": r.expires_at.isoformat() if r.expires_at else None,
+                "is_active": bool(r.is_active),
+                "status": ("停用" if not r.is_active else ("已过期" if (r.expires_at and r.expires_at < now) else ("已用尽" if r.used_count >= r.max_uses else "有效"))),
+                "created_by": r.created_by,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+    finally:
+        db.close()
+
+
+@router.post("/invites", summary="批量生成邀请码")
+def create_invites(
+    req: InviteCreateRequest,
+    current_user: Dict[str, Any] = require_permission("backend:user:base:write"),
+):
+    from app.core.db import SessionLocal
+    from app.models.identity import RegisterInvite
+    db = SessionLocal()
+    codes: List[str] = []
+    try:
+        expires_at = None
+        if req.expires_days:
+            expires_at = datetime.utcnow() + timedelta(days=req.expires_days)
+        creator = current_user.get("username") or current_user.get("id") or ""
+        for _ in range(req.count):
+            code = _gen_invite_code()
+            while db.query(RegisterInvite).filter(RegisterInvite.code == code).first():
+                code = _gen_invite_code()
+            db.add(RegisterInvite(
+                code=code, note=req.note or None, project_id=req.project_id or None,
+                max_uses=req.max_uses, expires_at=expires_at, created_by=creator,
+                created_at=datetime.utcnow(), is_active=1,
+            ))
+            codes.append(code)
+        db.commit()
+        logger.info(f"[invites] {creator} 生成 {len(codes)} 张邀请码 project={req.project_id!r} max_uses={req.max_uses}")
+        return {"code": 200, "message": "已生成", "codes": codes}
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"[invites] 生成失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="生成失败，请稍后再试")
+    finally:
+        db.close()
+
+
+@router.delete("/invites/{invite_id}", summary="停用邀请码（软删留审计）")
+def deactivate_invite(
+    invite_id: int,
+    current_user: Dict[str, Any] = require_permission("backend:user:base:write"),
+):
+    from app.core.db import SessionLocal
+    from app.models.identity import RegisterInvite
+    db = SessionLocal()
+    try:
+        updated = (
+            db.query(RegisterInvite)
+            .filter(RegisterInvite.id == invite_id, RegisterInvite.is_active == 1)
+            .update({"is_active": 0}, synchronize_session=False)
+        )
+        db.commit()
+        if updated == 0:
+            raise HTTPException(status_code=404, detail="邀请码不存在或已停用")
+        return {"code": 200, "message": "已停用"}
     finally:
         db.close()
