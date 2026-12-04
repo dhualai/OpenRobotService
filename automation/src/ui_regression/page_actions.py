@@ -253,15 +253,17 @@ class UiPageActions:
     def _select_date(self, target: Locator, value: str) -> None:
         target.click()
 
-        popup = self.page.locator(".ant-picker-dropdown:visible").last
-        expect(popup).to_be_visible(timeout=10_000)
+        days = self.page.locator("td.ant-picker-cell[title]")
+        popup = self.page.locator(".ant-picker-dropdown:visible").filter(has=days).last
+        day_cells = popup.locator("td.ant-picker-cell[title]")
 
         target_date = datetime.strptime(value, "%Y-%m-%d %H:%M").date()
         date_cell = popup.locator(f'td[title="{target_date.isoformat()}"]')
         for _ in range(24):
+            expect(day_cells.first).to_be_visible(timeout=10_000)
             if date_cell.count():
                 break
-            visible_dates = popup.locator("td[title]").evaluate_all(
+            visible_dates = day_cells.evaluate_all(
                 r"(cells) => cells.map(cell => cell.title).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))"
             )
             if not visible_dates:

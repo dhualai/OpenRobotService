@@ -9,3 +9,5 @@
 关联记录 [部署 #226](https://github.com/dhualai/OpenRobotService/actions/runs/47292952994) · [验收运行](https://github.com/dhualai/OpenRobotService/actions/runs/47293584184)
 
 测试站提交 `16997d208` 的首次复跑停在登录后等待工作台导航。页面就绪时间沿用页面回归的 20 秒等待，并在工作台错误页出现时记录页面提示。
+
+第二次复跑通过前 12 步，第 13 步在日期面板显示但日期格未就绪时中断。页面用例现等待可见日期格。直连测试站的手动回归也会在退出时按工单 ID 和标题关闭本轮测试工单。

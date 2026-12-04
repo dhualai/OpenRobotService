@@ -145,7 +145,7 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
             )
             try:
                 with allure.step("清理本次测试数据"):
-                    if os.getenv("UI_DEPLOYMENT_REPORT_SUITE") == "1" and ticket_id is not None:
+                    if os.getenv("UI_REGRESSION_DEPLOYED") == "1" and ticket_id is not None:
                         close = cleanup.close_created_ticket(ticket_id, title)
                         if close.outcome != "closed":
                             allure.attach("本次创建的测试工单未能确认关闭", name="清理告警")

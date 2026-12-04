@@ -53,3 +53,41 @@ def test_draft_modal_wait_ignores_hidden_dom_before_project_choice():
             assert page.locator("#project").is_disabled()
         finally:
             browser.close()
+
+
+def test_date_picker_waits_for_calendar_cells():
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except PlaywrightError as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        try:
+            page = browser.new_page()
+            page.set_content("""
+                <button id="open">选择日期</button>
+                <div id="popup" class="ant-picker-dropdown" hidden>
+                    <table><tbody id="days"></tbody></table>
+                    <div class="ant-picker-ok"><button disabled>确定</button></div>
+                </div>
+                <script>
+                    document.querySelector('#open').onclick = () => {
+                        document.querySelector('#popup').hidden = false;
+                        setTimeout(() => {
+                            const cell = document.querySelector('#days').insertRow().insertCell();
+                            cell.className = 'ant-picker-cell';
+                            cell.title = '2026-12-07';
+                            cell.textContent = '7';
+                            cell.onclick = () => {
+                                document.querySelector('.ant-picker-ok button').disabled = false;
+                            };
+                        }, 350);
+                    };
+                    document.querySelector('.ant-picker-ok button').onclick = () => {
+                        document.querySelector('#popup').hidden = true;
+                    };
+                </script>
+            """)
+            UiPageActions(page, "http://localhost")._select_date(page.locator("#open"), "2026-12-07 12:00")
+            assert page.locator("#popup").is_hidden()
+        finally:
+            browser.close()
