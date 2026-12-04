@@ -22,11 +22,13 @@ def test_only_this_deployment_and_attempt_can_contribute_ui_evidence(tmp_path):
     write("service-account-ui-run.json")
     write("learner-course-run.json", deployment_run_attempt="1")
     write("p0-ticket-return-evidence.json", attempt="4")
+    write("p0-ticket-transfer-evidence.json", deployment_run_id="14")
 
     assert stage_deployment_ui_results(tmp_path, **identity) == ["service-account-ui-run.json"]
     assert (tmp_path / "ui-business-evidence/service-account-ui-run.json").is_file()
     assert not (tmp_path / "ui-learner-evidence").exists()
     assert not (tmp_path / "ui-ticket-return-evidence").exists()
+    assert not (tmp_path / "ui-ticket-transfer-evidence").exists()
 
     write("learner-course-run.json", deployment_drift=True)
     write("p0-ticket-return-evidence.json", deployment_commit="b" * 40)
@@ -34,8 +36,10 @@ def test_only_this_deployment_and_attempt_can_contribute_ui_evidence(tmp_path):
 
     write("learner-course-run.json")
     write("p0-ticket-return-evidence.json")
+    write("p0-ticket-transfer-evidence.json")
     assert set(stage_deployment_ui_results(tmp_path, **identity)) == {
         "service-account-ui-run.json", "learner-course-run.json", "p0-ticket-return-evidence.json",
+        "p0-ticket-transfer-evidence.json",
     }
 
 
@@ -72,6 +76,12 @@ def test_deployment_report_workflow_waits_for_browser_evidence_and_upload():
     assert steps["Download this deployment's browser results"] < steps[
         "Accept UI evidence for this deployment and report attempt"
     ] < steps["Build business report"] < steps["Stage report for Pages"]
+
+    build_report = report["steps"][steps["Build business report"]]["run"]
+    stage_report = report["steps"][steps["Stage report for Pages"]]["run"]
+    assert "--ticket-transfer-reference" in build_report and "--ticket-transfer-evidence" in build_report
+    assert "ticket_transfer_reference=transfer_reference" in stage_report
+    assert "ticket_transfer_evidence=ticket_transfer" in stage_report
 
     notify = gate["notify-test-deployment"]
     assert notify["needs"] == ["prepare-deployment-report", "allure-report"]

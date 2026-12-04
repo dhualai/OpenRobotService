@@ -36,6 +36,10 @@ on:
         description: "直连已部署测试站，核对部署源码后运行"
         type: boolean
         default: false
+      ticket_transfer_only:
+        description: "只验证同一张工单转派、新处理人解决及提单人关闭"
+        type: boolean
+        default: false
       ticket_rework_only:
         description: "只运行工单验收打回、再次解决及关闭"
         type: boolean
@@ -133,6 +137,12 @@ jobs:
           if [ "${{ inputs.ticket_rework_only }}" = true ] &&
              { [ "$UI_REGRESSION_DEPLOYED" != 1 ] || [ "${{ inputs.learner_only || inputs.learner_readback_only }}" = true ]; }; then
             echo '::error::Ticket rework needs the deployed test site and runs by itself.'
+            exit 1
+          fi
+          if [ "${{ inputs.ticket_transfer_only }}" = true ] &&
+             { [ "$UI_REGRESSION_DEPLOYED" != 1 ] ||
+               [ "${{ inputs.ticket_return_only || inputs.ticket_rework_only || inputs.learner_only || inputs.learner_readback_only }}" = true ]; }; then
+            echo '::error::Ticket transfer needs the deployed test site and runs by itself.'
             exit 1
           fi
           missing=0
@@ -256,6 +266,7 @@ jobs:
           echo "deployment_id=$deployment_id" >> "$GITHUB_OUTPUT"
 
       - name: Run UI regression
+        if: ${{ !inputs.ticket_transfer_only }}
         env:
           UI_REGRESSION_DEPLOYED: ${{ inputs.direct_test_site && '1' || '0' }}
           UI_DEPLOYMENT_REPORT_SUITE: ${{ inputs.report_suite && '1' || '0' }}
@@ -297,6 +308,39 @@ jobs:
             -q --no-trace --allure-no-capture \
             --alluredir=automation/output/allure-results-ui-regression-combined \
             --junitxml=automation/output/junit-ui-regression.xml
+
+      # Run after the regular suite so the temporary ordinary account only exists
+      # for the transfer case and errors in either lane keep the other's evidence.
+      - name: Run ticket transfer UI regression
+        if: ${{ !cancelled() && steps.verify-deployment.outcome == 'success' && (inputs.report_suite || inputs.ticket_transfer_only) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
+          UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_EXPECTED_DEPLOYMENT_ID: ${{ steps.verify-deployment.outputs.deployment_id }}
+          UI_REGRESSION_DEPLOYED: "1"
+          UI_TICKET_TRANSFER_RESULT: automation/output/p0-ticket-transfer-result.json
+          UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+          UI_REGRESSION_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
+          UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          case_file=automation/tests/ui/test_service_account_ticket_transfer.py
+          if [ ! -f "$case_file" ]; then
+            echo '::error::The deployed revision does not contain the ticket transfer regression.'
+            exit 1
+          fi
+          deployment_id=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          if [[ "$deployment_id" != "$UI_EXPECTED_DEPLOYMENT_ID" ]]; then
+            echo '::error::The test deployment changed before the transfer suite.'
+            exit 1
+          fi
+          unset GH_TOKEN
+          python -m automation.src.ui_regression.transfer_actor pytest "$case_file" \
+            -m e2e -q --no-trace --allure-no-capture \
+            --alluredir=automation/output/allure-results-ui-regression-combined \
+            --junitxml=automation/output/junit-ticket-transfer.xml
 
       - name: Recheck the active test deployment before accepting evidence
         id: recheck-deployment
@@ -375,6 +419,15 @@ jobs:
               (out / "p0-ticket-rework-evidence.json").write_text(
                   json.dumps({"run": meta, "flow": read_object(rework_file)}, ensure_ascii=False), encoding="utf-8",
               )
+          transfer_file = Path("automation/output/p0-ticket-transfer-result.json")
+          actor_file = transfer_file.with_name("p0-ticket-transfer-actor-status.json")
+          if transfer_file.is_file() or actor_file.is_file():
+              out.mkdir(parents=True, exist_ok=True)
+              (out / "p0-ticket-transfer-evidence.json").write_text(
+                  json.dumps({"run": meta, "flow": read_object(transfer_file),
+                              "account": read_object(actor_file)}, ensure_ascii=False),
+                  encoding="utf-8",
+              )
           PY
 
       - name: Upload business UI results
@@ -383,6 +436,7 @@ jobs:
         with:
           name: ${{ inputs.report_suite && format('service-account-ui-evidence-{0}', github.run_attempt) || 'service-account-ui-evidence' }}
           path: |
+            automation/output/ui-business-evidence/p0-ticket-transfer-evidence.json
             automation/output/ui-business-evidence/p0-ticket-rework-evidence.json
             automation/output/ui-business-evidence/service-account-ui-run.json
             automation/output/ui-business-evidence/course-source.json
@@ -414,9 +468,11 @@ jobs:
       - name: Build result summary
         if: always()
         id: summary
+        env:
+          UI_JUNIT: ${{ inputs.ticket_transfer_only && 'automation/output/junit-ticket-transfer.xml' || 'automation/output/junit-ui-regression.xml' }}
         run: |
           set -euo pipefail
-          junit="automation/output/junit-ui-regression.xml"
+          junit="$UI_JUNIT"
           tests="unknown"
           failures="unknown"
           errors="unknown"

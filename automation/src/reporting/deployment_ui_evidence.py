@@ -13,6 +13,7 @@ REPORT_FILES = {
     "service-account-ui-run.json": "ui-business-evidence",
     "learner-course-run.json": "ui-learner-evidence",
     "p0-ticket-return-evidence.json": "ui-ticket-return-evidence",
+    "p0-ticket-transfer-evidence.json": "ui-ticket-transfer-evidence",
 }
 
 

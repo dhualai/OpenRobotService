@@ -826,10 +826,13 @@ jobs:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
         run: |
           renderer=automation/src/reporting/business_report.py
+          transfer_reference=automation/references/acceptance-evidence/p0-ticket-transfer-960.json
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             renderer=.report-template/$renderer
+            transfer_reference=.report-template/$transfer_reference
           fi
-          ui_args=(--service-account-ui-environment service-account-test)
+          ui_args=(--service-account-ui-environment service-account-test
+                   --show-ticket-transfer --ticket-transfer-reference "$transfer_reference")
           if [ -f automation/output/ui-business-evidence/service-account-ui-run.json ]; then
             ui_args+=(--service-account-ui-results automation/output/ui-business-evidence)
           fi
@@ -840,6 +843,9 @@ jobs:
           fi
           if [ -f automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json ]; then
             ui_args+=(--ticket-return-evidence automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json)
+          fi
+          if [ -f automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json ]; then
+            ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
           fi
           GITHUB_SHA="$TEST_GATE_SHA" python3 "$renderer" \
             --results automation/output/allure-results \
@@ -929,6 +935,7 @@ jobs:
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import (
               business_summary_page, load_current_learner_course, load_service_account_ui, load_ticket_return_evidence,
+              load_ticket_transfer_evidence, load_ticket_transfer_reference,
           )
           from automation.src.reporting.report_data import load_results
 
@@ -943,6 +950,12 @@ jobs:
           )
           ticket_return = load_ticket_return_evidence(
               output / "ui-ticket-return-evidence/p0-ticket-return-evidence.json", commit=commit,
+          )
+          ticket_transfer = load_ticket_transfer_evidence(
+              output / "ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json", commit=commit,
+          )
+          transfer_reference = load_ticket_transfer_reference(
+              Path(template) / "automation/references/acceptance-evidence/p0-ticket-transfer-960.json",
           )
           learner = load_current_learner_course(output / "ui-learner-evidence", commit=commit)
           deployment_run = os.environ["DEPLOYMENT_RUN_ID"]
@@ -959,6 +972,8 @@ jobs:
                   details_url=details_url, details_label=details_label,
                   results=load_results(output / "allure-results"), service_account_ui=ui_run,
                   ticket_return_evidence=ticket_return, learner_course=learner,
+                  ticket_transfer_evidence=ticket_transfer, ticket_transfer_reference=transfer_reference,
+                  show_ticket_transfer=True,
                   deployment_run_id=deployment_run,
                   deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
               ),
