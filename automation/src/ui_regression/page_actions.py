@@ -76,7 +76,7 @@ class UiPageActions:
         )
 
     def ensure_ticket_draft_modal(self, *, project_name: str | None = None) -> None:
-        modal = self.page.get_by_test_id("chat-ticket-draft-modal")
+        modal = self.page.locator('[data-testid="chat-ticket-draft-modal"]:visible')
         spinner = self.page.locator(".chat-send-btn__spinner:visible")
         expect(spinner).to_be_hidden(timeout=60_000)
         try:
@@ -87,7 +87,7 @@ class UiPageActions:
         transfer = self.page.get_by_test_id("chat-transfer-ticket")
         transfer.click()
         if project_name:
-            choice = self.page.locator("button.chat-proj-choices__btn:enabled").filter(
+            choice = self.page.locator("button.chat-proj-choices__btn:enabled:visible").filter(
                 has=self.page.get_by_text(project_name, exact=True),
             ).last
             expect(modal.or_(choice).first).to_be_visible(timeout=35_000)
