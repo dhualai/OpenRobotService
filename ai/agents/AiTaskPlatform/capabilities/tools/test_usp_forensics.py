@@ -263,6 +263,46 @@ def test_log_window_mentions_other_platforms_when_inventory_is_cached():
     assert "mod:devicePlatform" in r.text and "old-bak" not in r.text
 
 
+def test_stale_tmp_dirs_are_swept_but_fresh_and_foreign_ones_are_kept(tmp_path, monkeypatch):
+    import tempfile
+    import time
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    old, fresh, foreign = tmp_path / "usp_win_old", tmp_path / "usp_win_fresh", tmp_path / "other_old"
+    for d in (old, fresh, foreign):
+        d.mkdir()
+    long_ago = time.time() - F.STALE_TMP_AGE_S - 60
+    os.utime(old, (long_ago, long_ago))
+    os.utime(foreign, (long_ago, long_ago))
+    assert F._sweep_stale_tmp() == 1
+    assert not old.exists() and fresh.exists() and foreign.exists()  # 只动自己前缀、且确实过期的目录
+
+
+def test_materialize_sweeps_before_creating(tmp_path, monkeypatch):
+    import tempfile
+    import time
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    stale = tmp_path / "usp_win_leaked"
+    stale.mkdir()
+    long_ago = time.time() - F.STALE_TMP_AGE_S - 60
+    os.utime(stale, (long_ago, long_ago))
+    paths, dirs = F._materialize({"base.task": {"entries": ["l1"]}})
+    assert not stale.exists() and len(paths) == 1 and os.path.isdir(dirs[0])
+
+
+def test_rules_and_description_do_not_make_vehicle_mandatory():
+    # 评测发现：把「必填 vehicles」写死，模型会因为没点名车号而反问用户 / 放弃取证
+    from ai.agents.AiTaskPlatform.handlers import discuss_flow as D
+    rules = D._usp_forensics_rules("")
+    assert "没有车号也照样派" in rules and "不要因为缺车号就反问用户" in rules
+    assert "没有车号也可以" in F.UspLogWindowCapability.description
+
+
+def test_log_window_without_vehicle_pulls_the_whole_window():
+    runner = _use(_window_payload({"base.task": _src(["l"])}))
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, query="看看现场日志", params={"at": "2026-12-03 22:20"})
+    assert r.ok and "--vehicle" not in runner.cmds[0] and "车号 未指定" in r.text
+
+
 # ───────────────────────── usp_vehicle_state ─────────────────────────
 
 def _snapshot(found_mqtt=True):

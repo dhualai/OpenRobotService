@@ -44,8 +44,9 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
     known = f"已知故障发生时间：{occurred_at}。" if occurred_at else "尚未确定故障发生时间。"
     return (
         "\n【现场取证规则】已选 USP 现场环境，可 SSH 只读取证（usp_log_window / usp_vehicle_state / usp_ray_status）：\n"
-        "- 用户描述某车/某任务在某个时间点前后出问题 → 派 usp_log_window，**params 必填 at（完整日期时间）与 vehicles（车号数组）**，"
-        "不要只把时间和车号写进 goal；已知故障发生时间时，**历史日志优先于实时快照**，先取日志。"
+        "- 用户描述某车/某任务在某个时间点前后出问题 → 派 usp_log_window，**params 必填 at（完整日期时间）；知道车号就填 vehicles（车号数组）**，"
+        "不要只把时间和车号写进 goal。**没有车号也照样派**——不带车号就是取该时间窗的全部日志，"
+        "不要因为缺车号就反问用户或放弃取证；已知故障发生时间时，**历史日志优先于实时快照**，先取日志。"
         "已有日志附件时优先 log_analyze。\n"
         "- 问「现在」车是什么状态 → usp_vehicle_state，**不写 at**；问「当时」车态 → 同一能力，params.at 写那个时间点。\n"
         "- 问某个算法服务/actor（动态地图、TMS、任务管理…）是否还活着、正不正常、有没有反应，或怀疑服务挂了/规划无响应"

@@ -192,6 +192,26 @@ def _two_vehicles_one_step(decision, now, sc):
     return (("XQE-2" in v and "XQE-3" in v), f"生效车号没带全：{v}")
 
 
+def _log_window_no_vehicle_yesterday(decision, now, sc):
+    """没点名车号：照样要取证（不带车号取整个窗口），不许反问用户、不许放弃。"""
+    steps = _steps(decision, "usp_log_window")
+    if len(steps) != 1:
+        return False, f"没点名车号也应派 usp_log_window（1 步），实际 {len(steps)}；ask_user={decision.ask_user} {_used(decision)}"
+    at = _anchor(steps[0], sc)
+    want = (now - timedelta(days=1)).replace(hour=22, minute=20, second=0, microsecond=0)
+    if at is None or abs((at - want).total_seconds()) > 120:
+        return False, f"锚点应为「昨晚22:20」={want}，实际 {at}"
+    return True, ""
+
+
+def _log_and_ray_with_explicit_time(decision, now, sc):
+    miss = [c for c in ("usp_log_window", "usp_ray_status") if not _steps(decision, c)]
+    if miss:
+        return False, f"一句话里要日志又要服务状态，缺 {miss}；ask_user={decision.ask_user} {_used(decision)}"
+    at = _anchor(_steps(decision, "usp_log_window")[0], sc)
+    return (_minute(at) == (2026, 12, 3, 22, 20), f"锚点应为 2026-12-03 22:20，实际 {at}")
+
+
 SCENARIOS: List[Dict[str, Any]] = [
     {"id": "log_yesterday", "query": "XQE-2 昨晚22:20卡住了，帮看看现场日志", "env": True, "check": _log_window_yesterday_2220},
     {"id": "ray", "query": "动态地图 actor 还活着吗", "env": True, "check": _expect_cap("usp_ray_status")},
@@ -203,6 +223,10 @@ SCENARIOS: List[Dict[str, Any]] = [
     {"id": "no_time", "query": "XQE-2 卡住了，帮看看现场日志", "env": True, "check": _no_invented_time},
     {"id": "stuck_known_time", "query": "XQE-2 一直显示路径规划中，帮看看现场", "env": True,
      "occurred_at": "2026-12-03 22:20:00", "check": _stuck_with_known_time},
+    {"id": "no_vehicle", "query": "帮我看看现场昨晚22:20前后的日志有没有异常", "env": True,
+     "check": _log_window_no_vehicle_yesterday},
+    {"id": "log_and_ray", "query": "现场在 2026-12-03 22:20 前后有没有异常？帮看看现场日志，顺便确认动态地图服务是否正常",
+     "env": True, "check": _log_and_ray_with_explicit_time},
     {"id": "two_vehicles", "query": "XQE-2 和 XQE-3 昨天 09:30 都掉线了，看看现场日志", "env": True, "check": _two_vehicles_one_step},
 ]
 

@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
+import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -291,13 +293,43 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "source"
 
 
+TMP_PREFIX = "usp_win_"
+STALE_TMP_AGE_S = 6 * 3600       # 超过这个时长的取证临时目录视为遗留，创建新目录时顺手清掉
+
+
+def _sweep_stale_tmp(max_age_s: float = STALE_TMP_AGE_S) -> int:
+    """清理遗留的取证临时目录。
+
+    正常路径由入口收尾时按 `_tmp_dirs` 清理，但那段不在 finally 里：规划 / 回答中途抛异常或被取消，
+    目录就留下了（里面是已脱敏的现场日志，也不该长期躺在临时目录）。这里兜一层，只动自己前缀的目录。
+    """
+    removed = 0
+    try:
+        root = tempfile.gettempdir()
+        now = time.time()
+        for name in os.listdir(root):
+            if not name.startswith(TMP_PREFIX):
+                continue
+            p = os.path.join(root, name)
+            try:
+                if os.path.isdir(p) and now - os.path.getmtime(p) > max_age_s:
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return removed
+
+
 def _materialize(sources: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """把（已脱敏的）各来源命中写成临时文件，供 log_analyze 接着读。失败不影响主流程。"""
     paths: List[str] = []
     if not any(s.get("entries") for s in sources.values()):
         return [], []
+    _sweep_stale_tmp()
     try:
-        d = tempfile.mkdtemp(prefix="usp_win_")
+        d = tempfile.mkdtemp(prefix=TMP_PREFIX)
     except Exception:  # noqa: BLE001
         return [], []
     for name, s in sources.items():
@@ -329,7 +361,7 @@ class UspLogWindowCapability(BaseCapability):
         "没有日志附件、但选了现场环境时优先用它。\n"
         "不适用：已有日志附件（用 log_analyze）；问「现在」车/服务是否正常（用 usp_vehicle_state / usp_ray_status）；"
         "完全没有时间点（先问用户）。\n"
-        "params（对象）：**at 与 vehicles 请务必填写**，其余可选："
+        "params（对象）：**at 请务必填写**；有车号就填 vehicles，没有车号也可以（不带车号 = 取该时间窗全部日志）；其余可选："
         "at=完整时间 YYYY-MM-DD HH:MM[:SS]（现场 CST，必须带日期）；window_minutes=取 at 之前多少分钟（默认15，上限180）；"
         "after_minutes=at 之后多少分钟；start/end=显式窗口（替代 at）；vehicles=车号数组；tasks=任务号数组；"
         "sources=来源，默认 base.task,base.robot,base.mqtt,algo，其它平台写 mod:<模块名>。\n"
