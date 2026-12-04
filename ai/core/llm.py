@@ -419,6 +419,7 @@ class LLMClient:
             httpx.TimeoutException,
             httpx.ConnectError,
             httpx.RemoteProtocolError,
+            httpx.ReadError,  # 读响应途中断开：瞬时网络错误，和 RemoteProtocolError 同类
         )),
         reraise=True,
     )

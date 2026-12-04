@@ -24,11 +24,15 @@ async def reload_config():
             ensure_dispatch_ready,
             invalidate_personnel_cache,
         )
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.catalog import (
+            invalidate_catalog_cache,
+        )
         flow = ensure_dispatch_ready()
         flow.reload_config()
         invalidate_personnel_cache()
-        logger.info("Assigner 模块树配置与工程师画像已热更新")
-        return {"status": "ok", "message": "assigner 模块树与画像已刷新"}
+        invalidate_catalog_cache()
+        logger.info("Assigner 模块树配置、双树目录与工程师画像已热更新")
+        return {"status": "ok", "message": "assigner 模块树、双树目录与画像已刷新"}
     except Exception as e:
         logger.exception("Assigner 配置热更新失败: %s", e)
         raise HTTPException(status_code=500, detail=f"热更新失败: {e}")
@@ -315,7 +319,7 @@ async def debug_test_branches():
     """
     try:
         _covered_by_run_count = len(_covered_by_run)
-        branches, passed, failed = _build_branches_with_status(
+        branches, passed, failed, dual_tree_examples = _build_branches_with_status(
             _pytest_cache["passed"], _pytest_cache["failed"], _covered_by_run,
         )
         return _ok({
@@ -325,6 +329,7 @@ async def debug_test_branches():
             "covered_by_run": _covered_by_run_count,
             "pytest_ran_at": _pytest_cache["ran_at"],
             "pytest_cache_hit": _pytest_cache["ran_at"] is not None,
+            "dual_tree_examples": dual_tree_examples,
         })
     except Exception as e:
         logger.exception("获取测试分支失败: %s", e)
@@ -348,7 +353,7 @@ async def debug_test_branches_refresh():
             age = _time.time() - float(ran_at)
             if age < _pytest_cache_ttl_seconds:
                 _log.info("pytest 缓存命中 (age=%.1fs)，跳过重跑", age)
-                branches, passed, failed = _build_branches_with_status(
+                branches, passed, failed, dual_tree_examples = _build_branches_with_status(
                     _pytest_cache["passed"], _pytest_cache["failed"], _covered_by_run,
                 )
                 return _ok({
@@ -360,6 +365,7 @@ async def debug_test_branches_refresh():
                     "pytest_cache_hit": True,
                     "cache_age_seconds": round(age, 1),
                     "ttl_seconds": _pytest_cache_ttl_seconds,
+                    "dual_tree_examples": dual_tree_examples,
                 })
 
         repo_root = _find_repo_root()
@@ -387,7 +393,7 @@ async def debug_test_branches_refresh():
         _pytest_cache["failed"] = failed
         _pytest_cache["ran_at"] = _time.time()
 
-        branches, passed2, failed2 = _build_branches_with_status(
+        branches, passed2, failed2, dual_tree_examples = _build_branches_with_status(
             passed, failed, _covered_by_run,
         )
         _log.info(
@@ -403,6 +409,7 @@ async def debug_test_branches_refresh():
             "pytest_cache_hit": False,
             "cache_age_seconds": 0,
             "ttl_seconds": _pytest_cache_ttl_seconds,
+            "dual_tree_examples": dual_tree_examples,
         })
     except Exception as e:
         logger.exception("pytest 刷新失败: %s", e)
@@ -410,7 +417,9 @@ async def debug_test_branches_refresh():
 
 
 def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
-    """根据 passed/failed/covered_by_run 标记每一节点的 test_status，返回 (branches, passed, failed)。
+    """根据 passed/failed/covered_by_run 标记每一节点的 test_status。
+
+    返回 (branches, passed, failed, dual_tree_examples)。
 
     规则：
     - pytest 失败 → failed
@@ -418,6 +427,7 @@ def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
     - 都没有 → untested
     """
     from ai.agents.AiDiagnosisPlatform.assigner.debug_scenarios import (
+        build_dual_tree_verify_examples,
         build_real_profile_examples,
     )
 
@@ -432,7 +442,8 @@ def _build_branches_with_status(passed: set, failed: set, covered_by_run: set):
                 child["test_status"] = "passed"
             else:
                 child["test_status"] = pytest_status
-    return _BRANCH_TREE, passed, failed
+    # 附带双树验证例子，供开发者模式「模拟提单」预设区使用
+    return _BRANCH_TREE, passed, failed, build_dual_tree_verify_examples()
 
 
 def _compute_branch_status(test_ids, passed, failed):
@@ -561,6 +572,15 @@ def _infer_hit_path(ctx, result, flow) -> list:
     if dt == "preferred_confirm":
         path.append({"step": "倾向人", "branch": "连续两次确认直派", "id": "preferred-twice"})
         path.append({"step": "结果", "branch": f"直派 {result.engineer_name}", "id": "done"})
+        return path
+
+    # 双树派单命中（primary 模式）
+    dt_meta = (result.profile or {}).get("dual_tree") if isinstance(result.profile, dict) else None
+    if isinstance(dt_meta, dict) and dt_meta:
+        domains_str = dt_meta.get("domains") or "-"
+        sides_str = "、".join(dt_meta.get("sides") or []) or "-"
+        path.append({"step": "双树派单", "branch": f"领域={domains_str} ({sides_str})", "id": "dual-tree-hit"})
+        path.append({"step": "结果", "branch": f"双树指派 {result.engineer_name}", "id": "done"})
         return path
 
     # Step 1

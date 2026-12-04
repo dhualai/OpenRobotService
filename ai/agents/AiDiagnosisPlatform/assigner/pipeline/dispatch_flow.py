@@ -206,6 +206,7 @@ class DispatchFlow:
         self._llm_decision = LlmDecision(config=self._config)
         self._fallback_decision = FallbackDecision(config=self._config)
         self._last_tighten: Optional[TightenResult] = None
+        self._dt_shadow_task: Optional[asyncio.Task] = None
 
     @property
     def last_tighten(self) -> Optional[TightenResult]:
@@ -305,6 +306,62 @@ class DispatchFlow:
                         f"（上次 preferred_id={prev_pref or '-'}）"
                     )
 
+        # ── Step 0.5: 双树派单分流（disabled / shadow / primary）──
+        # Step0（提单人指定/倾向人连续确认）是用户明确意图，双树不绕过；
+        # 模糊强信号（dispatch_hint=severe）直接走 Step7 兜底，同样不交给双树瞎猜。
+        # 其余场景根据 dual_tree_mode 决定：
+        #   - disabled：走旧生产流水线
+        #   - shadow：旧流水线为权威 + 双树并行跑（异常不阻塞），结果记入 profile.dual_tree_shadow
+        #   - primary：双树为权威，失败/无人时自动降级到旧生产流水线
+        self._dt_shadow_task = None
+        dt_mode = getattr(self._config, "dual_tree_mode", "disabled")
+        creator_id_early = self._resolve_creator_id(ticket_context)
+        prev_assignee_id_early = self._resolve_prev_assignee_id(ticket_context)
+        is_severe_vague = match_vague_strong_signal(ticket_context, self._config)
+
+        if dt_mode == "primary" and not is_severe_vague:
+            from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import (
+                run_dual_tree,
+            )
+            dt_result = await run_dual_tree(
+                ticket_context,
+                engineer_profiles,
+                preferred_assignee_id=preferred_assignee_id,
+                prev_assignee_id=prev_assignee_id_early,
+                contact_assignee_id=contact_assignee_id,
+                creator_id=creator_id_early,
+                config=self._config,
+            )
+            if dt_result is not None:
+                logger.info(
+                    f"{ltag} 双树 primary → {dt_result.engineer_name}"
+                    f"({dt_result.engineer_id}) 置信={dt_result.confidence_score:.2f}"
+                )
+                return await self._finalize_assignment(
+                    ticket_context, dt_result, engineer_profiles, {},
+                    "双树派单", ltag, specified_unresolved, engineer_profiles,
+                    pref_incomplete_first_guard=pref_incomplete_first_guard,
+                )
+            logger.info(f"{ltag} 双树 primary 未出结果，降级旧生产流水线")
+
+        elif dt_mode == "shadow" and not is_severe_vague:
+            # 启动双树并行 Task（不阻塞生产流水线），结果在 _finalize_assignment 里收
+            from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import (
+                run_dual_tree,
+            )
+            self._dt_shadow_task = asyncio.ensure_future(
+                run_dual_tree(
+                    ticket_context,
+                    engineer_profiles,
+                    preferred_assignee_id=preferred_assignee_id,
+                    prev_assignee_id=prev_assignee_id_early,
+                    contact_assignee_id=contact_assignee_id,
+                    creator_id=creator_id_early,
+                    config=self._config,
+                )
+            )
+            logger.info(f"{ltag} 双树 shadow 模式：生产流水线为权威，双树并行跑")
+
         # ── Step 1: 候选收紧（部门 → 产品 → 模块）──
         tighten: TightenResult = await self._tightener.tighten(
             ticket=ticket_context, engineers=engineer_profiles, dialogue=dialogue,
@@ -354,7 +411,7 @@ class DispatchFlow:
                 ticket_context, contact_assignee_id, contact_name,
                 engineer_profiles, REASON_VAGUE, ltag,
             )
-            return self._finalize_assignment(
+            return await self._finalize_assignment(
                 ticket_context, result, candidates, {},
                 "Step7兜底", ltag, specified_unresolved, engineer_profiles,
                 pref_incomplete_first_guard=pref_incomplete_first_guard,
@@ -514,7 +571,7 @@ class DispatchFlow:
             )
             decision_source = "Step7兜底"
 
-        return self._finalize_assignment(
+        return await self._finalize_assignment(
             ticket_context, result, candidates, ranked_scores,
             decision_source, ltag, specified_unresolved, engineer_profiles,
             pref_incomplete_first_guard=pref_incomplete_first_guard,
@@ -556,7 +613,7 @@ class DispatchFlow:
         )
         return result
 
-    def _finalize_assignment(
+    async def _finalize_assignment(
         self, ticket, result, candidates, ranked_scores, source, ltag,
         specified_unresolved, engineer_profiles,
         pref_incomplete_first_guard: bool = False,
@@ -573,8 +630,14 @@ class DispatchFlow:
                     (e for e in engineer_profiles if e.id == result.engineer_id), None,
                 )
         if winner is not None:
-            result.profile = _engineer_profile_dict(winner)
-            result.candidates = _candidates_snapshot(ranked_scores, candidates, topk=10)
+            existing_prof = dict(result.profile or {})
+            merged_prof = _engineer_profile_dict(winner)
+            if "dual_tree" in existing_prof:
+                merged_prof["dual_tree"] = existing_prof["dual_tree"]
+            result.profile = merged_prof
+            # 双树主链已自带完整候选快照时予以保留；旧流水线则由精排结果生成
+            if not result.candidates or ranked_scores:
+                result.candidates = _candidates_snapshot(ranked_scores, candidates, topk=10)
         pref = (getattr(ticket, "preferred_assignee", "") or "").strip()
         if pref:
             try:
@@ -596,6 +659,38 @@ class DispatchFlow:
             prof = dict(result.profile or {})
             prof["no_dept_profile"] = True
             result.profile = prof
+
+        # ── shadow 模式：收集双树并行结果，写入 profile.dual_tree_shadow ──
+        if self._dt_shadow_task is not None:
+            try:
+                dt_result = await asyncio.wait_for(
+                    asyncio.shield(self._dt_shadow_task), timeout=10.0,
+                )
+                if dt_result is not None:
+                    prof = dict(result.profile or {})
+                    prof["dual_tree_shadow"] = {
+                        "engineer_id": dt_result.engineer_id,
+                        "engineer_name": dt_result.engineer_name,
+                        "confidence": dt_result.confidence_score,
+                        "reasoning": (dt_result.reasoning or "")[:300],
+                        "agree": bool(
+                            result.engineer_id
+                            and result.engineer_id == dt_result.engineer_id
+                        ),
+                    }
+                    result.profile = prof
+                    agree_str = "一致" if prof["dual_tree_shadow"]["agree"] else "不一致"
+                    logger.info(
+                        f"{ltag} 双树 shadow 完成 → {dt_result.engineer_name}"
+                        f"({dt_result.engineer_id}) 与生产{agree_str}"
+                    )
+            except asyncio.TimeoutError:
+                logger.warning(f"{ltag} 双树 shadow 超时(10s)，跳过影子记录")
+            except Exception as e:
+                logger.warning(f"{ltag} 双树 shadow 收集失败: {e}")
+            finally:
+                self._dt_shadow_task = None
+
         return self._stamp_yaorenba_field_entry(ticket, result)
 
     def _stamp_yaorenba_field_entry(self, ticket, result):

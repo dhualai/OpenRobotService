@@ -365,6 +365,7 @@ function unwrap<T>(raw: unknown): T {
 // ── 派单测试面板 ──
 
 interface TestScenario {
+  id?: string;
   label?: string;
   title: string;
   desc?: string;
@@ -379,6 +380,8 @@ interface TestScenario {
   creator?: string;
   repeat?: number;
   expected_branch?: string;
+  expect_domain?: string;
+  expect_skill?: string;
   note?: string;
 }
 interface BranchChild {
@@ -406,6 +409,7 @@ interface BranchTreeData {
   pytest_cache_hit?: boolean;
   cache_age_seconds?: number;
   ttl_seconds?: number;
+  dual_tree_examples?: TestScenario[];
 }
 interface HitPathNode {
   step: string;
@@ -445,6 +449,102 @@ const PRESET_TICKETS: TestScenario[] = [
   { label: '模糊(severe)', title: '坏了', desc: '不知道啥情况', dispatch_hint: 'severe' },
   { label: '故障码', title: '车辆报错', desc: '车辆无法启动', fault_code: 'E1001' },
   { label: '车型+故障', title: 'S20 车辆故障', desc: '车停了不动', robot_type: 'S20', fault_code: 'E2002' },
+];
+
+const CUSTOM_EXAMPLES_KEY = 'dispatch-dev:custom-examples:v1';
+const CUSTOM_EXAMPLES_MAX = 30;
+
+interface CustomExample extends TestScenario {
+  id: string;
+  saved_at: number;
+  last_engineer?: string;
+}
+
+function loadCustomExamples(): CustomExample[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_EXAMPLES_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? (list as CustomExample[]).filter((x) => x && x.id && x.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomExamples(list: CustomExample[]) {
+  try {
+    window.localStorage.setItem(CUSTOM_EXAMPLES_KEY, JSON.stringify(list));
+  } catch {
+    // 存储满/被禁用时静默跳过，不影响跑派单
+  }
+}
+
+function customExampleKey(p: Record<string, string>): string {
+  return [
+    p.title, p.problem_description, p.robot_type, p.fault_code, p.dispatch_hint,
+    p.preferred_assignee, p.preferred_assignee_remark, p.prev_assignee, p.contact, p.creator,
+  ].map((v) => (v || '').trim()).join('\u0001');
+}
+
+/** 接口暂不可用时的双树验证兜底；文案与 ai/.../debug_scenarios.build_dual_tree_verify_examples 对齐 */
+const DUAL_TREE_PRESET_FALLBACK: TestScenario[] = [
+  {
+    id: 'dual-usp-cotek',
+    label: '双树·科钛适配',
+    title: '科钛车任务下发失败',
+    desc: '现场科钛车连不上调度，车端对接科钛适配器报错，任务一直不下发。',
+    expect_domain: '调度系统',
+    expect_skill: '科钛适配',
+  },
+  {
+    id: 'dual-usp-cross-floor',
+    label: '双树·跨楼层路径',
+    title: '跨楼层路径规划异常',
+    desc: '多楼层任务路径规划-跨楼层一直在转圈，电梯口卡住不下发路径。',
+    expect_domain: '调度系统',
+    expect_skill: '跨楼层行为',
+  },
+  {
+    id: 'dual-usp-slot',
+    label: '双树·库位地图',
+    title: '库位可视化编辑异常',
+    desc: '地图编辑里库位管理-可视化编辑保存失败，库区尺寸对不上。',
+    expect_domain: '调度系统',
+    expect_skill: '库位与尺寸',
+  },
+  {
+    id: 'dual-yaoren',
+    label: '双树·摇人吧',
+    title: '摇人吧服务号后台打不开',
+    desc: '摇人吧服务号后台管理页面白屏，工单列表进不去，需要平台同学看。',
+    robot_type: '摇人吧服务号',
+    expect_domain: '摇人吧',
+    expect_skill: '后台管理',
+  },
+  {
+    id: 'dual-sw-obstacle',
+    label: '双树·车端避障',
+    title: '车端感知避障误检',
+    desc: '车端软件感知避障经常误识别障碍物，雷达识别障碍物后停住不走。',
+    expect_domain: '车端软件',
+    expect_skill: '感知避障',
+  },
+  {
+    id: 'dual-sw-localize',
+    label: '双树·车端定位',
+    title: '定位漂移重定位失败',
+    desc: '车端定位2模块频繁定位漂移，重定位失败需要下车端软件看。',
+    expect_domain: '车端软件',
+    expect_skill: '定位导航',
+  },
+  {
+    id: 'dual-hw-elec',
+    label: '双树·车体电气',
+    title: '车体电气电源异常',
+    desc: '车体硬件电气电源跳闸，整车上不了电，需要硬件同事排查。',
+    expect_domain: '车体硬件',
+    expect_skill: '电气电源',
+  },
 ];
 
 // 一键跑全部场景：覆盖所有派单分支
@@ -497,6 +597,67 @@ function DispatchTestPanel() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; label: string }>({ current: 0, total: 0, label: '' });
+  const [activeExpect, setActiveExpect] = useState<{ domain?: string; skill?: string; note?: string } | null>(null);
+
+  const [customExamples, setCustomExamples] = useState<CustomExample[]>(() => loadCustomExamples());
+
+  const rememberCustomExample = (payload: Record<string, string>, data: TestRunData | null) => {
+    if (!payload.title?.trim()) return;
+    const key = customExampleKey(payload);
+    const engineer = data?.result?.engineer_name || '';
+    setCustomExamples((prev) => {
+      const rest = prev.filter((x) => customExampleKey({
+        title: x.title,
+        problem_description: x.problem_description || x.desc || '',
+        robot_type: x.robot_type || '',
+        fault_code: x.fault_code || '',
+        dispatch_hint: x.dispatch_hint || '',
+        preferred_assignee: x.preferred_assignee || '',
+        preferred_assignee_remark: x.preferred_assignee_remark || '',
+        prev_assignee: x.prev_assignee || '',
+        contact: x.contact || '',
+        creator: x.creator || '',
+      }) !== key);
+      const title = payload.title.trim();
+      const entry: CustomExample = {
+        id: `custom-${Date.now()}`,
+        label: `我的·${title.length > 14 ? `${title.slice(0, 14)}…` : title}`,
+        title,
+        problem_description: payload.problem_description || '',
+        robot_type: payload.robot_type,
+        fault_code: payload.fault_code,
+        dispatch_hint: payload.dispatch_hint,
+        preferred_assignee: payload.preferred_assignee,
+        preferred_assignee_remark: payload.preferred_assignee_remark,
+        prev_assignee: payload.prev_assignee,
+        contact: payload.contact,
+        creator: payload.creator,
+        saved_at: Date.now(),
+        last_engineer: engineer || undefined,
+      };
+      const next = [entry, ...rest].slice(0, CUSTOM_EXAMPLES_MAX);
+      saveCustomExamples(next);
+      return next;
+    });
+  };
+
+  const removeCustomExample = (id: string) => {
+    setCustomExamples((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      saveCustomExamples(next);
+      return next;
+    });
+  };
+
+  const clearCustomExamples = () => {
+    setCustomExamples([]);
+    saveCustomExamples([]);
+  };
+
+  const dualTreePresets = useMemo(() => {
+    const fromApi = branches?.dual_tree_examples;
+    return fromApi && fromApi.length ? fromApi : DUAL_TREE_PRESET_FALLBACK;
+  }, [branches]);
 
   const loadBranches = useCallback(async () => {
     setBranchesLoading(true);
@@ -544,6 +705,15 @@ function DispatchTestPanel() {
     setPrevAssignee(preset.prev_assignee || '');
     setContact(preset.contact || '');
     setCreator(preset.creator || '');
+    if (preset.expect_domain || preset.expect_skill || preset.note) {
+      setActiveExpect({
+        domain: preset.expect_domain,
+        skill: preset.expect_skill,
+        note: preset.note,
+      });
+    } else {
+      setActiveExpect(null);
+    }
   };
 
   const payloadFromScenario = (scenario: TestScenario): Record<string, string> => {
@@ -592,8 +762,11 @@ function DispatchTestPanel() {
     setRunError('');
     setRunResult(null);
     try {
-      const data = await runPayload(currentPayload());
+      const payload = currentPayload();
+      const data = await runPayload(payload);
       if (data) setRunResult(data);
+      // 手动模拟提单成功后，自动沉淀进「我的例子」（可删除）
+      rememberCustomExample(payload, data);
       // 跑完自动刷新分支覆盖树
       loadBranches();
     } catch (e) {
@@ -783,6 +956,77 @@ function DispatchTestPanel() {
             </button>
           ))}
         </div>
+        <p className="dispatch-dev__hint" style={{ marginTop: 12 }}>
+          双树验证（灌数后点例子再「跑派单」，对照期望域/技能；不依赖真实工单）
+        </p>
+        <div className="dispatch-test__presets">
+          {dualTreePresets.map((p) => (
+            <button
+              key={p.id || p.label}
+              type="button"
+              className="dispatch-dev__btn dispatch-dev__btn--ghost"
+              onClick={() => applyPreset(p)}
+              title={[p.expect_domain, p.expect_skill].filter(Boolean).join(' / ') || p.note || ''}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="dispatch-dev__head" style={{ marginTop: 12 }}>
+          <span className="dispatch-dev__hint" style={{ margin: 0 }}>
+            我的例子（手动跑派单成功后自动加入，仅保存在本浏览器）
+          </span>
+          {customExamples.length ? (
+            <button
+              type="button"
+              className="dispatch-dev__btn dispatch-dev__btn--ghost"
+              onClick={clearCustomExamples}
+            >
+              清空
+            </button>
+          ) : null}
+        </div>
+        {customExamples.length ? (
+          <div className="dispatch-test__presets">
+            {customExamples.map((p) => (
+              <span
+                key={p.id}
+                style={{ display: 'inline-flex', alignItems: 'stretch', gap: 2 }}
+              >
+                <button
+                  type="button"
+                  className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                  onClick={() => applyPreset(p)}
+                  title={[p.title, p.last_engineer ? `上次派给：${p.last_engineer}` : ''].filter(Boolean).join('\n')}
+                >
+                  {p.label}
+                </button>
+                <button
+                  type="button"
+                  className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                  aria-label={`删除例子 ${p.title}`}
+                  title="删除这个例子"
+                  onClick={() => removeCustomExample(p.id)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="dispatch-dev__hint" style={{ marginTop: 6 }}>
+            还没有。填写工单并点「跑派单」成功后，会自动出现在这里。
+          </p>
+        )}
+        {activeExpect ? (
+          <p className="dispatch-dev__hint">
+            期望对照：
+            {activeExpect.domain ? `域「${activeExpect.domain}」` : ''}
+            {activeExpect.domain && activeExpect.skill ? ' · ' : ''}
+            {activeExpect.skill ? `技能「${activeExpect.skill}」` : ''}
+            {activeExpect.note ? `（${activeExpect.note}）` : ''}
+          </p>
+        ) : null}
         <div className="dispatch-test__form">
           <label>
             <span>标题</span>
@@ -877,6 +1121,15 @@ function DispatchTestPanel() {
               ))}
             </div>
           </div>
+          {activeExpect?.domain || activeExpect?.skill ? (
+            <p className="dispatch-dev__hint" style={{ marginTop: 8 }}>
+              期望对照：
+              {activeExpect.domain ? `域「${activeExpect.domain}」` : ''}
+              {activeExpect.domain && activeExpect.skill ? ' · ' : ''}
+              {activeExpect.skill ? `技能「${activeExpect.skill}」` : ''}
+              （仅提示，不自动判定对错）
+            </p>
+          ) : null}
           {/* 结果详情 */}
           <div className="dispatch-test__result">
             <div className="dispatch-test__result-row">
