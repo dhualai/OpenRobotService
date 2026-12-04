@@ -78,6 +78,8 @@ def _out(row: AiAnswerFeedback) -> Dict[str, Any]:
         "dialog_context": _parse_json(row.dialog_context) or [],
         "reason": row.reason,
         "reason_label": REASON_LABELS.get(row.reason, row.reason),
+        # 1204：👍 占位行 reason='like'；其余（点踩占位/详细反馈）一律 dislike
+        "sentiment": "like" if row.reason == "like" else "dislike",
         "content": row.content or "",
         "images": _parse_json(row.images) or [],
         "status": row.status,
@@ -98,7 +100,10 @@ async def list_feedbacks(
     user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
     _require_manager(user)
-    stmt = select(AiAnswerFeedback).order_by(AiAnswerFeedback.created_at.desc())
+    # 1204：纯 👍/👎 反应行（status=reaction）只做态度统计，不改动现有反馈工作台
+    stmt = (select(AiAnswerFeedback)
+            .where(AiAnswerFeedback.status != "reaction")
+            .order_by(AiAnswerFeedback.created_at.desc()))
     if status:
         if status not in STATUSES:
             raise HTTPException(400, "状态不合法")
@@ -107,6 +112,7 @@ async def list_feedbacks(
 
     counts = dict((await db.execute(
         select(AiAnswerFeedback.status, func.count())
+        .where(AiAnswerFeedback.status != "reaction")
         .group_by(AiAnswerFeedback.status))).all())
     return {
         "code": 0,

@@ -43,7 +43,13 @@ import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import { useInertiaScroll } from '@/shared/hooks/useInertiaScroll';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import AnswerFeedbackSheet, { type FeedbackPayload } from '@/shared/components/AnswerFeedbackSheet';
-import { fetchFeedbackConfig, submitAnswerFeedback } from '@/api/feedback';
+import {
+  fetchFeedbackConfig,
+  fetchMyReactions,
+  submitAnswerFeedback,
+  submitReaction,
+  type ReactionSentiment,
+} from '@/api/feedback';
 import {
   getFeedbackPromptState,
   markFeedbackDone,
@@ -349,6 +355,16 @@ const mapDbMessages = (
   return mapped.filter((m) => m.role !== 'assistant' || m.subtype === 'ticket_overview' || m.content.trim().length > 0 || m.streaming);
 };
 
+/** 回填本会话的 👍/👎 状态（消息 id 优先用 dbId，DB 快照消息 id 即 DB id）。 */
+const applyReactions = (
+  msgs: Message[],
+  reactions: Record<string, ReactionSentiment>,
+): Message[] => msgs.map((m) => {
+  if (m.role !== 'assistant') return m;
+  const s = reactions[String(m.dbId || m.id)];
+  return s === 'like' || s === 'dislike' ? { ...m, reaction: s } : m;
+});
+
 /** 增量合并：以本地 prev 的顺序/身份为基准并入 DB 快照 fresh，永不整体覆盖（根治
  *  「刷新/轮询拿 DB 顺序整体替换 → 回答跳到问题上方/乐观气泡丢失」一类问题）。
  *  - id 命中 → 用 DB 版本更新内容/状态（React key 不变，不闪动）；
@@ -384,9 +400,11 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     // 本地独有状态（项目题候选按钮）DB 快照没有：以 DB 版为主体但保留，
     // 否则任何 merge 触发（切回校正/producer 轮询/首轮同步）都会把按钮替换掉
     const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
-    // 回答反馈入口：本地刚决策出、DB 快照还没恢复时保留，别被 merge 打掉
-    if (m.feedbackPrompt && !base.feedbackPrompt) return { ...base, feedbackPrompt: true };
-    return base;
+    // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
+    let out = base;
+    if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
+    if (m.reaction && !out.reaction) out = { ...out, reaction: m.reaction };
+    return out;
   });
   fresh.forEach((f, i) => { if (!used.has(i)) merged.push(f); });
   return merged;
@@ -777,7 +795,7 @@ const MessageBubble = memo(function MessageBubble({
             <button className={`chat-action ${msg.reaction === 'like' ? 'is-active' : ''}`} onClick={() => onToggleReaction(msg.id, 'like')} aria-label="点赞">
               <ThumbsUp size={14} strokeWidth={2} />
             </button>
-            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => { onToggleReaction(msg.id, 'dislike'); onOpenFeedback?.(msg); }} aria-label="点踩">
+            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => { const willDislike = msg.reaction !== 'dislike'; onToggleReaction(msg.id, 'dislike'); if (willDislike) onOpenFeedback?.(msg); }} aria-label="点踩">
               <ThumbsDown size={14} strokeWidth={2} />
             </button>
             <button className="chat-action" onClick={() => onCopy(msg.content)} aria-label="复制">
@@ -1524,7 +1542,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const targetId = feedbackTarget.msgId;
       // 已提交也要跨挂载持久化：否则切系统任务/刷新重建消息后入口会再次出现
       markFeedbackDone(feedbackTarget.messageDbId != null ? String(feedbackTarget.messageDbId) : targetId);
-      setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, feedbackPrompt: false, feedbackDone: true } : m)));
+      // 提交详细反馈 = 明确不满意：同步点亮 👎
+      setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, reaction: 'dislike', feedbackPrompt: false, feedbackDone: true } : m)));
       setFeedbackTarget(null);
       Toast({ message: '反馈已提交，感谢！', theme: 'success' });
     } catch (e) {
@@ -1686,10 +1705,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 仅当 DB 条数更多（有新落库的消息）才覆盖：appendMessage 是 fire-and-forget，
       // 切回瞬间 DB 可能还少于缓存（乐观用户消息 / AI 回复尚未落库），双向不等会把这些
       // 未落库消息覆盖丢失。会话消息只增不改，条数相同即一致，无需回滚。
-      getConversation(conversationId).then((full) => {
+      getConversation(conversationId).then(async (full) => {
         if (convRef.current !== conversationId) return; // 校正期间又切走了，丢弃
         selfHealVehicleBadge(full);
-        const fresh = mapDbMessages(full);
+        // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
+        const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
+        if (convRef.current !== conversationId) return;
+        const fresh = applyReactions(mapDbMessages(full), reactions);
         // 增量合并（不再整体覆盖）：以本地顺序/身份为基准并入 DB 快照——既同步派单状态
         // （切走期间已派单/重新派单换人 → DB assigned_to_name 为准），又绝不丢未落库的
         // 乐观消息、绝不因 DB 行序异常打乱本地已验证的显示顺序。
@@ -1709,10 +1731,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       try {
         const full = await getConversation(conversationId);
         if (cancelled) return;
+        // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
+        const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
+        if (cancelled) return;
         convRef.current = full.id;
         selfHealVehicleBadge(full);
         // mapDbMessages 统一做：附件恢复 + AI 文本清洗（带 }/JSON 残留）+ 空白 AI 气泡过滤
-        const restored: Message[] = mapDbMessages(full);
+        const restored: Message[] = applyReactions(mapDbMessages(full), reactions);
         // 增量合并而非整体替换：首轮问答完成触发会话定位（conversationId 从 null
         // 变化）会重进本 effect，此时乐观消息已在屏上——整体替换会丢本地独有状态
         // （项目题候选按钮 choices 一秒后消失的根因）；merge 以本地为基准并入 DB
@@ -3702,8 +3727,38 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   };
 
   const toggleReaction = useCallback((id: string, type: 'like' | 'dislike') => {
-    setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, reaction: m.reaction === type ? null : type } : m)));
-  }, []);
+    const msg = messagesRef.current.find((m) => m.id === id);
+    if (!msg) return;
+    const next: 'like' | 'dislike' | null = msg.reaction === type ? null : type;
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== id) return m;
+      // 点👍 也视为已反馈：顺手隐藏「不满意？点此反馈」入口
+      return next === 'like'
+        ? { ...m, reaction: next, feedbackPrompt: false, feedbackDone: true }
+        : { ...m, reaction: next };
+    }));
+    if (next === 'like') {
+      Toast({ message: '感谢您的反馈！', theme: 'success' });
+      markFeedbackDone(String(msg.dbId || msg.id));
+    }
+    // 落库（未落库的乐观气泡没有 DB id，跳过；态度记录失败不阻断对话）
+    const mid = Number(msg.dbId || msg.id);
+    if (!Number.isFinite(mid) || mid <= 0) return;
+    void submitReaction({
+      message_id: mid,
+      conversation_id: convRef.current ?? undefined,
+      session_id: sessionId || undefined,
+      sentiment: next ?? '',
+      answer_excerpt: (msg.content || '').slice(0, 4000),
+    }).then((res) => {
+      if (!res) return;
+      const actual = res.sentiment ?? null;
+      if (actual !== next) {
+        // 已有详细反馈时，「点赞」无法覆盖点踩语义 → 按服务端回正
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, reaction: actual } : m)));
+      }
+    });
+  }, [sessionId]);
 
   const copyContent = useCallback((content: string) => {
     // Clipboard API（安全上下文可用），否则降级 execCommand
