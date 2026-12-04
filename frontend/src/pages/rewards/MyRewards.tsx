@@ -26,9 +26,9 @@ import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
 
 const PAGE_SIZE = 20;
 
-const STATUS_TABS: { key: RewardStatus | ''; label: string }[] = [
+const STATUS_TABS: { key: string; label: string }[] = [
   { key: '', label: '全部' },
-  { key: 'withdrawing', label: '待提现' },
+  { key: 'pending,withdrawing', label: '待提现' },
   { key: 'success', label: '已到账' },
   { key: 'expired', label: '已失效' },
 ];
@@ -63,7 +63,7 @@ function fmtDate(iso?: string | null): string {
 export default function MyRewards() {
   const navigate = useNavigate();
 
-  const [status, setStatus] = useState<RewardStatus | ''>('');
+  const [status, setStatus] = useState<string>('');
   const [pages, setPages] = useState(1); // 已加载页数；每次按 PAGE_SIZE*pages 拉取，翻页不丢已看内容
   const [items, setItems] = useState<RewardItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -203,7 +203,7 @@ export default function MyRewards() {
       <Navbar title="我的奖励" fixed leftArrow onLeftClick={() => navigate(-1)} />
 
       <div className="page-container" style={{ paddingTop: 16, paddingBottom: 24 }}>
-        {/* 汇总：待提现 / 累计已到账 */}
+        {/* 汇总：待提现（pending + withdrawing） / 累计已到账 */}
         <div
           style={{
             background: 'var(--card)',
@@ -216,11 +216,11 @@ export default function MyRewards() {
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
             <span style={{ fontSize: 12, color: '#8a8f92' }}>待提现（元）</span>
             <span style={{ fontSize: 12, color: '#8a8f92', marginLeft: 'auto' }}>
-              {stats?.withdrawing_count ?? 0} 笔可提
+              {(stats?.pending_count ?? 0) + (stats?.withdrawing_count ?? 0)} 笔可提
             </span>
           </div>
           <div style={{ fontSize: 28, fontWeight: 700, color: '#227197', lineHeight: 1.3 }}>
-            ¥{fenToYuan(stats?.withdrawing_amount ?? 0)}
+            ¥{fenToYuan((stats?.pending_amount ?? 0) + (stats?.withdrawing_amount ?? 0))}
           </div>
           <div
             style={{

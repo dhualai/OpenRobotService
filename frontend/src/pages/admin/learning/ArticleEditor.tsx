@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Collapse, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Spin, Tabs, Tag } from 'antd';
-import { Eye, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Eye, Sparkles } from 'lucide-react';
 import { adoptLearningArticle, confirmLearningArticle, DIFFICULTIES, forkLearningArticle, generateLearning,
   getLearningArticle, getLearningGeneration, QUESTION_TYPES, saveLearningArticle, toggleLearningArticle,
   type ArticleContent, type ArticleDetail, type Generation, type LearningQuestion, type QuestionType, type SourceInput } from '@/api/learning';
@@ -8,6 +8,7 @@ import { ArticleReading } from './LearningPreview';
 import QuestionList from './QuestionList';
 import QuestionEditor from './QuestionEditor';
 import SourceModal from './SourceModal';
+import ArticleFields from './ArticleFields';
 
 const failure = (cause: unknown) => cause instanceof Error ? cause.message : '操作失败，请稍后重试';
 const AUDIT_LABELS: Record<string, string> = {
@@ -35,6 +36,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const [pending, setPending] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<Generation | null>(null);
   const [editingQuestion, setEditingQuestion] = useState<LearningQuestion | null>(null);
+  const [creatingQuestion, setCreatingQuestion] = useState(false);
   const [count, setCount] = useState(5);
   const [types, setTypes] = useState<QuestionType[]>(['single_choice', 'multiple_choice', 'true_false']);
   const [difficulty, setDifficulty] = useState<keyof typeof DIFFICULTIES>('medium');
@@ -53,6 +55,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
 
   useEffect(() => {
     setEditingQuestion(null);
+    setCreatingQuestion(false);
     if (!articleId) return;
     let active = true;
     setLoading(true); setData(null); setError(''); setCandidate(null); setPending(null); setDirty(false);
@@ -107,7 +110,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const save = async (sources?: SourceInput, title?: string) => {
     if (!data) return null;
     try {
-      const content = await form.validateFields();
+      const content = form.getFieldsValue(true);
       if (title) content.title = title;
       return await mutate(() => saveLearningArticle(data.id, data.revision, content, sources));
     } catch { setError('请先补全文章中标记的字段'); return null; }
@@ -137,6 +140,8 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   };
   const confirm = async () => {
     if (!data) return;
+    try { await form.validateFields(); }
+    catch { setError('请先补全文章中标记的字段'); return; }
     const current = dirty ? await save() : data;
     if (!current) return;
     const next = await mutate(() => confirmLearningArticle(current.id, current.revision));
@@ -176,28 +181,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
                 <Button type="primary" icon={<Eye size={15} />} disabled={!latestArticleCandidate} onClick={() => setCandidate(latestArticleCandidate || null)}>查看候选内容</Button>
               </Space></div>
               <Form name="learning-article" form={form} layout="vertical" disabled={disabled} onValuesChange={() => setDirty(true)}>
-                <div className="learning-form-grid"><Form.Item name="title" label="文章标题" rules={[{ required: true, whitespace: true }]}><Input maxLength={255} /></Form.Item>
-                  <Form.Item name="category" label="知识分类" rules={[{ required: true, whitespace: true }]}><Input maxLength={80} /></Form.Item></div>
-                <Form.Item name="tags" label="标签"><Select mode="tags" placeholder="输入标签后按回车" /></Form.Item>
-                <Form.Item name="summary" label="知识概述"><Input.TextArea rows={3} maxLength={4000} /></Form.Item>
-                <Form.Item name="applicability" label="适用条件与边界"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
-                <Form.List name="key_points">{(fields, { add, remove }) => <div className="learning-point-editor"><h3>核心知识点与证据</h3>
-                  {fields.map((field) => <div className="learning-point-card" key={field.key}>
-                    <div className="learning-form-grid"><Form.Item name={[field.name, 'id']} label="知识点标识" rules={[{ required: true }]}><Input placeholder="KP1" maxLength={12} /></Form.Item>
-                      <Form.Item name={[field.name, 'source_markers']} label="来源编号" rules={[{ required: true, type: 'array', min: 1 }]}><Select mode="multiple" options={data.sources.map((source) => ({ value: source.marker, label: source.marker }))} /></Form.Item></div>
-                    <Form.Item name={[field.name, 'text']} label="知识点内容" rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
-                    <Form.Item name={[field.name, 'source_excerpt']} label="来源依据摘录（仅后台）" rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={2} maxLength={2000} placeholder="逐字摘录脱敏来源中的支持内容" /></Form.Item>
-                    <Button danger type="text" disabled={disabled} icon={<Trash2 size={15} />} onClick={() => remove(field.name)}>移除知识点</Button>
-                  </div>)}
-                  <Button type="dashed" disabled={disabled || fields.length >= 5} icon={<Plus size={15} />} onClick={() => {
-                    const existing = new Set((form.getFieldValue('key_points') || []).map((point: { id: string }) => point.id));
-                    const id = Array.from({ length: 99 }, (_, index) => `KP${index + 1}`).find((value) => !existing.has(value));
-                    add({ id, text: '', source_markers: [], source_excerpt: '' }); setDirty(true);
-                  }}>添加知识点</Button>
-                </div>}</Form.List>
-                <Form.Item name="method" label="通用判断方法"><Input.TextArea rows={3} maxLength={6000} /></Form.Item>
-                <Form.Item name="cautions" label="注意事项"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
-                <Form.Item name="example" label="简短示例"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
+                <ArticleFields form={form} sources={data.sources} />
                 <Form.Item name="warnings" label="待核实事项" extra="存在待核实事项时不能确认文章。请先核实并修正内容，再移除对应事项。"><Select mode="tags" placeholder="无待核实事项时留空" /></Form.Item>
               </Form>
             </> : <><div className="learning-section-heading"><h3>当前生效文章 · v{data.active_version}</h3><Button type="primary" disabled={disabled} onClick={() => mutate(() => forkLearningArticle(data.id, data.revision))}>创建修改草稿</Button></div>
@@ -214,6 +198,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
               <label>题型<Select aria-label="生成题型" mode="multiple" value={types} onChange={setTypes} options={Object.entries(QUESTION_TYPES).map(([value, label]) => ({ value, label }))} /></label>
               <label>难度<Select aria-label="生成难度" value={difficulty} onChange={setDifficulty} options={Object.entries(DIFFICULTIES).map(([value, label]) => ({ value, label }))} /></label></div>
               <Button type="primary" icon={<Sparkles size={15} />} disabled={disabled || !data.active_version || !data.enabled || !types.length || dirty} loading={busy} onClick={() => generate('questions')}>AI生成题目</Button>
+              <Button disabled={disabled || !data.active_version || dirty} onClick={() => setCreatingQuestion(true)}>新增题目</Button>
               {(!data.active_version || !data.enabled) && <span className="learning-muted">请先确认并启用文章。</span>}
               {data.draft && !!data.active_version && <span className="learning-muted">依据已确认 v{data.active_version} 出题，不使用未确认草稿。</span>}
             </div>
@@ -228,7 +213,8 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
           </> },
         ]} />
       </>}
-      {editingQuestion && <QuestionEditor question={editingQuestion} onClose={() => setEditingQuestion(null)} onSaved={onChanged} />}
+      {(editingQuestion || creatingQuestion) && <QuestionEditor question={editingQuestion} articleId={creatingQuestion ? articleId || undefined : undefined}
+        onClose={() => { setEditingQuestion(null); setCreatingQuestion(false); }} onSaved={onChanged} />}
     </Drawer>
     <SourceModal open={sourceOpen} replacing initialTitle={data?.draft?.title || data?.title} initialSources={data?.sources} onClose={() => setSourceOpen(false)}
       onSubmit={async (title, sources) => { const next = await save(sources, title); if (next) setSourceOpen(false); else throw new Error('保存失败，请查看文章编辑区的提示'); }} />

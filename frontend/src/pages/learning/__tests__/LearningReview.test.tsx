@@ -6,7 +6,7 @@ import LearningReviewDetail from '../LearningReviewDetail';
 import LearningReviewInbox from '../LearningReviewInbox';
 import { TaskCountsContext } from '@/shared/components/TaskCountsContext';
 
-vi.mock('@/api/learningReviews', () => ({ listLearningReviews: vi.fn(), getLearningReview: vi.fn(), decideLearningReview: vi.fn(), editLearningReview: vi.fn() }));
+vi.mock('@/api/learningReviews', async (original) => ({ ...await original<typeof import('@/api/learningReviews')>(), listLearningReviews: vi.fn(), getLearningReview: vi.fn(), decideLearningReview: vi.fn(), editLearningReview: vi.fn() }));
 vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <p>{content}</p> }));
 
 const detail: api.LearningReviewDetail = {

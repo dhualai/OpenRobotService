@@ -38,6 +38,7 @@ async def test_submit_creates_real_review_task_with_optional_assignee_and_no_dup
     assert task.assigned_to == reviewer_id
     assert task.status == (TaskStatus.IN_PROGRESS if reviewer_id else TaskStatus.NEW)
     assert task.created_by == "reviewer"
+    assert 0 < len(task.external_id) <= Task.__table__.c.external_id.type.length
     assert task.metadata_info["question_revision"] == pending["revision"]
     assert task.metadata_info["article_id"] == article["id"]
     assert "correct_answer" not in str(task.metadata_info)
@@ -137,6 +138,10 @@ async def test_automatic_assignment_uses_current_task_assignee_and_reject_requir
     revised = await service.question_action(learning_db, administrator(), pending["id"],
         QuestionAction(revision=pending["revision"] + 1, action="submit", reviewer_id="bob"))
     assert revised["review_task_id"] != str(task.id)
+    revised_task = await learning_db.get(Task, int(revised["review_task_id"]))
+    assert 0 < len(revised_task.external_id) <= Task.__table__.c.external_id.type.length
+    assert revised_task.external_id != task.external_id
+    assert revised_task.metadata_info["article_id"] == article["id"]
 
 
 @pytest.mark.asyncio
@@ -153,8 +158,12 @@ async def test_question_or_article_edit_invalidates_old_review(learning_db, monk
         await service.confirm(learning_db, administrator(), article["id"],
             ConfirmArticle(revision=saved["revision"], verified=True))
     result = await reviews.detail(learning_db, actor("alice"), task.id)
-    assert result["status"] == "canceled" and not result["can_review"]
-    assert result["question"]["stem"] == pending["payload"]["stem"]
+    if change == "question":
+        assert result["status"] == "in_progress" and result["can_review"]
+        assert result["question"]["stem"] == "首先应检查哪个部位？"
+    else:
+        assert result["status"] == "canceled" and not result["can_review"]
+        assert result["question"]["stem"] == pending["payload"]["stem"]
     with pytest.raises(HTTPException) as stale:
         await reviews.decide(learning_db, actor("alice"), task.id,
             ReviewDecision(revision=pending["revision"], action="approve", verified=True))
@@ -284,7 +293,7 @@ async def test_assigned_reviewer_can_edit_question_and_approve_same_task(learnin
 
 
 @pytest.mark.asyncio
-async def test_article_review_edit_keeps_current_task_and_invalidates_other_questions(learning_db, monkeypatch):
+async def test_article_review_edit_keeps_current_task_and_all_pending_questions(learning_db, monkeypatch):
     article, pending, task = await submit(learning_db, monkeypatch)
     sibling = LearningQuestion(article_id=article["id"], article_version=1, payload=question(),
         review_status="draft", enabled=False, revision=1, created_at=reviews.utcnow(), updated_at=reviews.utcnow())
@@ -294,14 +303,15 @@ async def test_article_review_edit_keeps_current_task_and_invalidates_other_ques
         QuestionAction(revision=1, action="submit", reviewer_id="bob"))
     before = await reviews.detail(learning_db, actor("alice"), task.id)
     saved = await reviews.edit(learning_db, actor("alice"), task.id, ReviewEdit(
-        revision=pending["revision"], article_revision=before["article_revision"],
+        revision=before["revision"], article_revision=before["article_revision"],
         article={**before["article"], "title": "审核修订后的充电检查规范", "method": "断电后逐项检查。"}))
     assert saved["article"]["title"] == "审核修订后的充电检查规范"
     assert saved["can_review"] and saved["article_revision"] == before["article_revision"] + 1
     assert task.metadata_info["article_version"] == 2 and task.status == TaskStatus.IN_PROGRESS
     await learning_db.refresh(sibling)
-    assert sibling.review_status == "draft" and not sibling.enabled
-    assert (await learning_db.get(Task, int(other["review_task_id"]))).status == TaskStatus.CANCELED
+    assert sibling.review_status == "pending_review" and not sibling.enabled and sibling.article_version == 2
+    assert other["review_task_id"] == str(task.id)
+    assert len(saved["questions"]) == 2
     version = learning_db.session.scalar(select(LearningArticleVersion).where(
         LearningArticleVersion.article_id == article["id"], LearningArticleVersion.version == 1))
     assert version.snapshot["content"]["title"] == content().title

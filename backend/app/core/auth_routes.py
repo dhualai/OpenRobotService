@@ -21,8 +21,21 @@ async def get_current_active_user_from_token(request: Request) -> Dict[str, Any]
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
-    elif not token:
+    elif not token and settings.ALLOW_JWT_QUERY_PARAM:
+        # #10 修：仅当 config 开关打开时才从 URL 回退。
+        # 回退用在 <a href> / window.open / <img src> 等无法自定义 Header 的场景；
+        # 但 JWT 进 URL 会落浏览器历史 / Nginx access log / Referer，这里每次都打 WARNING 以便定位依赖路由。
         token = request.query_params.get("token", "")
+        if token:
+            import logging as _logging
+            _logging.getLogger("DAS").warning(
+                "[jwt] 通过 URL ?token= 回退（ALLOW_JWT_QUERY_PARAM=True）—— "
+                f"path={request.url.path} client={request.client.host if request.client else '-'} "
+                "生产请设 ALLOW_JWT_QUERY_PARAM=False 并用显式依赖替代"
+            )
+    elif not token and not settings.ALLOW_JWT_QUERY_PARAM:
+        # 生产模式：直接拒绝 URL 回退，让依赖它的路由 401
+        pass
     
     if not token:
         raise HTTPException(

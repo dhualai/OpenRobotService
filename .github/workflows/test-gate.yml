@@ -29,6 +29,10 @@ on:
         description: "学员答题实跑的 UI Regression 运行编号"
         type: string
         required: false
+      ticket_return_evidence_run_id:
+        description: "提单至退回关闭的 UI Regression 运行编号"
+        type: string
+        required: false
       deployment_run_id:
         description: "部署工作流交接使用的原部署运行号"
         type: string
@@ -636,6 +640,16 @@ jobs:
           run-id: ${{ inputs.learner_evidence_run_id }}
           github-token: ${{ github.token }}
 
+      - name: Download ticket return UI run evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.ticket_return_evidence_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence
+          path: automation/output/ui-ticket-return-evidence
+          run-id: ${{ inputs.ticket_return_evidence_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Evaluate required suites
         id: gate-verdict
         if: always()
@@ -731,6 +745,9 @@ jobs:
           else
             ui_args+=(--service-account-learner-results automation/references/acceptance-evidence)
           fi
+          if [ -f automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json ]; then
+            ui_args+=(--ticket-return-evidence automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json)
+          fi
           GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/business_report.py \
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
@@ -816,7 +833,9 @@ jobs:
 
           template, destination, details_url, details_label = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
-          from automation.src.reporting.business_report import business_summary_page, load_service_account_ui
+          from automation.src.reporting.business_report import (
+              business_summary_page, load_service_account_ui, load_ticket_return_evidence,
+          )
           from automation.src.reporting.report_data import load_results
 
           commit = os.environ["TEST_GATE_SHA"]
@@ -828,6 +847,9 @@ jobs:
           ui_run = load_service_account_ui(
               output / "ui-business-evidence", commit=commit, environment="service-account-test",
           )
+          ticket_return = load_ticket_return_evidence(
+              output / "ui-ticket-return-evidence/p0-ticket-return-evidence.json", commit=commit,
+          )
           target = Path(destination)
           target.parent.mkdir(parents=True, exist_ok=True)
           target.write_text(
@@ -837,6 +859,7 @@ jobs:
                   commit=commit, run_id=run_id, run_attempt=attempt,
                   details_url=details_url, details_label=details_label,
                   results=load_results(output / "allure-results"), service_account_ui=ui_run,
+                  ticket_return_evidence=ticket_return,
               ),
               encoding="utf-8",
           )

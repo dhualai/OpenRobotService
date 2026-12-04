@@ -9,10 +9,13 @@
   审核（通过/驳回）          = KB_SUPPLEMENT_REVIEWERS 名单（缺省 8 人）+ admin
 """  # noqa: D205
 import hashlib
+import ipaddress
 import logging
 import os
 import re
+import socket
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,11 +25,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id
+from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
@@ -78,7 +83,7 @@ def _is_dept_member(user: Dict[str, Any]) -> bool:
 
 def _is_reviewer(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & REVIEWERS)
+    return is_kb_superuser(user) or bool(names & REVIEWERS)
 
 
 def _require_member(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,7 +100,7 @@ def _require_reviewer(user: Dict[str, Any]) -> Dict[str, Any]:
 
 def _is_operator(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & OPERATORS)
+    return is_kb_superuser(user) or bool(names & OPERATORS)
 
 
 def _require_operator(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -159,7 +164,7 @@ async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "")
 async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
                            user: Dict[str, Any]) -> Dict[str, Any]:
     """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。"""
-    if _is_admin(user):
+    if _is_admin(user) or is_kb_superuser(user):
         return user
     if _is_assignee(_uid(user), await _live_assignee(db, q)):
         return user
@@ -266,6 +271,9 @@ async def list_questions(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
+    # 知识补充列表：生产仅部门/操作员/审核人/admin；测试环境登录即可（只有研发可见）
+    if not (is_kb_viewer(user) or _is_operator(user) or _is_reviewer(user)):
+        raise HTTPException(403, "仅智能规划研究院成员可查看知识补充")
     stmt = select(KbSupplementQuestion)
     if status:
         stmt = stmt.where(KbSupplementQuestion.status == status)
@@ -501,6 +509,101 @@ def _kb_file_path(title: str) -> Path:
 
 # 草稿正文里的评论附件图片（环境前缀可有可无：/api、/t/api、/p/api）
 _ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
+# 外链图片下载上限（腾讯文档/微信 CDN 等，防止超大文件卡住审核）
+_EXT_IMG_MAX_BYTES = 20 * 1024 * 1024
+# 外链图片域名白名单（后缀匹配）——只允许已知图床，避免 SSRF 到内网/元数据地址
+_EXT_IMG_HOSTS = tuple(
+    h.strip().lower() for h in os.getenv("KB_EXT_IMG_HOSTS", "qpic.cn,qlogo.cn").split(",")
+    if h.strip()
+)
+
+
+def _is_public_ip(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def _external_img_url_allowed(url: str) -> bool:
+    """外链图片 URL 准入：http/https + 域名后缀在白名单内。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:  # noqa: BLE001
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == s or host.endswith("." + s) for s in _EXT_IMG_HOSTS)
+
+
+def _host_resolves_public(host: str) -> bool:
+    """域名解析出的所有 IP 都必须是公网地址（拒绝私网/环回/链路本地 169.254.0.0/16 等）。"""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:  # noqa: BLE001
+        return False
+    ips = {info[4][0] for info in infos if info[4]}
+    return bool(ips) and all(_is_public_ip(ip) for ip in ips)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随跳转：redirect_request 返回 None 时 urllib 直接抛 HTTPError。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+def _fetch_external_image(url: str) -> tuple[bytes, str]:
+    """下载外链图片（SSRF 收口：白名单 + 公网 IP + 禁跳转 + 仅图片 + 大小上限）。
+
+    返回 (bytes, 扩展名)；不满足条件抛 ValueError，调用方保留原链接。
+    """
+    if not _external_img_url_allowed(url):
+        raise ValueError("域名不在外链图片白名单")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not _host_resolves_public(host):
+        raise ValueError("域名解析到非公网地址")
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    })
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=15) as r:
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if not ctype.startswith("image/"):
+            raise ValueError(f"非图片内容: {ctype[:40]}")
+        data = r.read(_EXT_IMG_MAX_BYTES + 1)
+    if len(data) > _EXT_IMG_MAX_BYTES:
+        raise ValueError("图片超过 20MB")
+    ext = "png"
+    for key, val in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
+                     ("gif", "gif"), ("webp", "webp")):
+        if key in ctype:
+            ext = val
+            break
+    return data, ext
+
+
+def _unwrap_markdown_fence(content: str) -> str:
+    """去掉「整篇 Markdown 被一个 ```markdown 代码围栏包住」的外层围栏。
+
+    接单人常从聊天/AI 工具里整篇复制文档，会把开头的 ```markdown 和结尾的 ``` 一起带进来；
+    知识浏览页会把整篇渲染成一个大代码块（黑底），检索也会变成一个大 chunk。
+    只处理「正文首个非空行是 markdown/md 围栏、最后一个非空行是 ```」的情况，其余原样返回。
+    """
+    lines = content.splitlines()
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if first is None or last is None or first == last:
+        return content
+    if not re.fullmatch(r"```(?:markdown|md)", lines[first].strip(), re.IGNORECASE):
+        return content
+    if lines[last].strip() != "```":
+        return content
+    return "\n".join(lines[first + 1:last]).strip()
 
 
 def _localize_images(content: str, media_dir: Path) -> str:
@@ -523,6 +626,9 @@ def _localize_images(content: str, media_dir: Path) -> str:
         if not key:
             bucket, key = settings.COMMENT_BUCKET, obj
         name = Path(key).name or "image.png"
+        # markdown 链接/图片语法在空格和括号处会截断：文件名里的这些字符统一换掉
+        # （知识补充已支持上传 docx/pdf 等原件，用户文件名常带空格与括号）。
+        name = re.sub(r"[()\s%#?]+", "_", name) or "attachment"
         fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
         dest = media_dir / fname
         try:
@@ -540,7 +646,30 @@ def _localize_images(content: str, media_dir: Path) -> str:
             logger.warning(f"[kb-supplement] 图片落盘失败，保留原链接 {obj}: {e}")
             return m.group(0)
 
-    return _ATTACH_URL_RE.sub(_repl, content)
+    content = _ATTACH_URL_RE.sub(_repl, content)
+
+    # 外链图片（腾讯文档 / 微信 CDN 等）：下载到 media/ 落成相对路径。
+    # 这些链接常带签名/有效期，且知识浏览页会把外链当库内相对路径走代理 → 裂图；
+    # 本地化后浏览页与 AI 回答都不再依赖第三方 CDN。失败保留原链接，不阻断入库。
+    _ext_img_re = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
+
+    def _repl_ext(m: "re.Match[str]") -> str:
+        alt, url = m.group(1), m.group(2)
+        try:
+            prefix = f"ext_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:8]}"
+            existing = next(iter(media_dir.glob(f"{prefix}.*")), None) if media_dir.is_dir() else None
+            if existing is not None:
+                return f"![{alt}](media/{existing.name})"
+            data, ext = _fetch_external_image(url)
+            fname = f"{prefix}.{ext}"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            (media_dir / fname).write_bytes(data)
+            return f"![{alt}](media/{fname})"
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-supplement] 外链图片本地化失败，保留原链接 {url}: {e}")
+            return m.group(0)
+
+    return _ext_img_re.sub(_repl_ext, content)
 
 
 @kb_supplement_router.post("/{qid}/approve")
@@ -566,8 +695,11 @@ async def approve_question(
 
     path = _kb_file_path(q.title)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 整篇被 ```markdown 围栏包住时先剥掉外层（否则浏览页整篇渲染成一个大代码块）
+    content = _unwrap_markdown_fence(content.strip())
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
-    content = _localize_images(content.strip(), path.parent / "media")
+    # 外链图片下载是阻塞网络 IO，放线程池避免卡住审核请求
+    content = await run_in_threadpool(_localize_images, content, path.parent / "media")
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
 
 

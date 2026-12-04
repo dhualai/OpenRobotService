@@ -19,6 +19,7 @@ from app.core.database import get_async_db as get_db
 from app.models.ai_feedback import AiAnswerFeedback
 from app.models.kb_supplement import KbSupplementQuestion
 from app.modules.admin.api.auth import get_current_active_user_from_token
+from app.modules.admin.api.kb_scope import is_kb_superuser
 
 router = APIRouter(prefix="/ai-feedbacks", tags=["admin-ai-feedback"])
 
@@ -40,6 +41,8 @@ REASON_LABELS = {
 
 def _can_manage(user: Dict[str, Any]) -> bool:
     if "admin" in (user.get("permissions") or []):
+        return True
+    if is_kb_superuser(user):
         return True
     names = {str(user.get("name") or ""), str(user.get("username") or "")}
     return bool(names & (OPERATORS | REVIEWERS))

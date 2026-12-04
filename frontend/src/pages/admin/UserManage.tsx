@@ -679,7 +679,7 @@ export default function UserManage() {
           type="button"
           className="mac-btn mac-btn--outline"
           style={{ fontWeight: 400 }}
-          onClick={() => navigate('/admin/dual-tree')}
+          onClick={() => navigate('/admin/module-tree?tab=dual')}
         >
           责任双树
         </button>

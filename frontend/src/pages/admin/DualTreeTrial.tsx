@@ -118,7 +118,12 @@ function NodeFacts({
   );
 }
 
-export default function DualTreeTrial() {
+interface DualTreeTrialProps {
+  /** 嵌入到「责任模块树」页的标签里时为 true：隐藏自身顶栏（标题 / 返回），由外层页面负责 */
+  embedded?: boolean;
+}
+
+export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps = {}) {
   const navigate = useNavigate();
   const request = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin'), []);
   const [loading, setLoading] = useState(true);
@@ -129,6 +134,7 @@ export default function DualTreeTrial() {
   const [mounts, setMounts] = useState<Mount[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  const [branchOpen, setBranchOpen] = useState<Record<string, boolean>>({});
   const [catalog, setCatalog] = useState<ProfileFieldOptions | null>(null);
   const [orgPick, setOrgPick] = useState<null | { domainId: number; parentId: number }>(null);
   const [orgKeyword, setOrgKeyword] = useState('');
@@ -657,16 +663,14 @@ export default function DualTreeTrial() {
                   ⋮⋮
                 </span>
               )}
-              {kids ? (
-                <button
-                  type="button"
-                  className="dt-twist"
-                  aria-label={open ? '收起' : '展开'}
-                  onClick={() => setExpanded((prev) => ({ ...prev, [n.id]: !open }))}
-                >
-                  {open ? '▾' : '▸'}
-                </button>
-              ) : <span className="dt-twist" />}
+              <button
+                type="button"
+                className="dt-twist"
+                aria-label={open ? '收起' : '展开'}
+                onClick={() => setExpanded((prev) => ({ ...prev, [n.id]: !open }))}
+              >
+                {open ? '▾' : '▸'}
+              </button>
               <button
                 type="button"
                 className="dt-name"
@@ -682,7 +686,7 @@ export default function DualTreeTrial() {
                 </span>
               )}
             </div>
-            <NodeFacts node={n} mounts={mounts} personName={personName} />
+            {open && <NodeFacts node={n} mounts={mounts} personName={personName} />}
           </div>
           {kids && open && (
             <ul>{renderNodes(n.id, kind)}</ul>
@@ -715,7 +719,9 @@ export default function DualTreeTrial() {
               <span className="dt-label">{domain.name || '未命名'}</span>
             </button>
           </div>
-          <NodeFacts node={domain} mounts={mounts} personName={(id) => personById.get(id)?.name || id} />
+          {domainOpen && (
+            <NodeFacts node={domain} mounts={mounts} personName={(id) => personById.get(id)?.name || id} />
+          )}
         </div>
         {domainOpen && (
           <ul>
@@ -738,6 +744,17 @@ export default function DualTreeTrial() {
                   setDropTargetId(null);
                 }}
               >
+                <button
+                  type="button"
+                  className="dt-twist"
+                  aria-label={branchOpen[`org-${domain.id}`] !== false ? '收起' : '展开'}
+                  onClick={() => setBranchOpen((prev) => ({
+                    ...prev,
+                    [`org-${domain.id}`]: prev[`org-${domain.id}`] === false,
+                  }))}
+                >
+                  {branchOpen[`org-${domain.id}`] !== false ? '▾' : '▸'}
+                </button>
                 <span className="dt-branch-mark dt-branch-mark--org" />
                 <span className="dt-branch-title">组织树</span>
                 <span className="dt-meta">
@@ -746,10 +763,23 @@ export default function DualTreeTrial() {
                   </button>
                 </span>
               </div>
-              <ul>{renderNodes(domain.id, 'org')}</ul>
+              {branchOpen[`org-${domain.id}`] !== false && (
+                <ul>{renderNodes(domain.id, 'org')}</ul>
+              )}
             </li>
             <li>
               <div className="dt-row dt-row--branch">
+                <button
+                  type="button"
+                  className="dt-twist"
+                  aria-label={branchOpen[`skill-${domain.id}`] !== false ? '收起' : '展开'}
+                  onClick={() => setBranchOpen((prev) => ({
+                    ...prev,
+                    [`skill-${domain.id}`]: prev[`skill-${domain.id}`] === false,
+                  }))}
+                >
+                  {branchOpen[`skill-${domain.id}`] !== false ? '▾' : '▸'}
+                </button>
                 <span className="dt-branch-mark dt-branch-mark--skill" />
                 <span className="dt-branch-title">技能树</span>
                 <span className="dt-meta">
@@ -758,7 +788,9 @@ export default function DualTreeTrial() {
                   </button>
                 </span>
               </div>
-              <ul>{renderNodes(domain.id, 'skill')}</ul>
+              {branchOpen[`skill-${domain.id}`] !== false && (
+                <ul>{renderNodes(domain.id, 'skill')}</ul>
+              )}
             </li>
           </ul>
         )}
@@ -786,18 +818,23 @@ export default function DualTreeTrial() {
   const roleChoices = selected?.kind === 'org' ? orgRoles : skillRoles;
 
   return (
-    <div className="mac-page" style={{ paddingBottom: 32 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <button type="button" className="mac-btn mac-btn--outline" onClick={() => navigate('/admin/users')}>
-          返回
-        </button>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600 }}>责任双树{busy ? ' · 保存中…' : ''}</div>
-          <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
-            改动直接写入数据库（节点级 CRUD + revision 乐观锁）。不再写浏览器 localStorage。
+    <div className={embedded ? undefined : 'mac-page'} style={{ paddingBottom: 32 }}>
+      {!embedded && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button type="button" className="mac-btn mac-btn--outline" onClick={() => navigate('/admin/users')}>
+            返回
+          </button>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600 }}>责任双树{busy ? ' · 保存中…' : ''}</div>
+            <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
+              改动直接写入数据库（节点级 CRUD + revision 乐观锁）。不再写浏览器 localStorage。
+            </div>
           </div>
         </div>
-      </div>
+      )}
+      {embedded && busy && (
+        <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>保存中…</div>
+      )}
 
       <style>{`
         .dt-split {

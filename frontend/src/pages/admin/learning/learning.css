@@ -85,6 +85,13 @@
 .learning-preview-question legend { width: auto; max-width: 100%; float: none; padding: 0 8px; font-size: 14px; font-weight: 500; }
 .learning-answer-option { display: flex; align-items: baseline; gap: 10px; padding: 12px; margin-bottom: 8px; border-radius: 8px; background: var(--mac-blue-soft); cursor: pointer; }
 .learning-answer-option input { flex-shrink: 0; accent-color: var(--mac-blue-2); }
+.learning-answer-option span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.learning-answer-option.is-readonly { cursor: default; }
+.learning-preview-question legend { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.8; }
+.learning-article-question-group + .learning-article-question-group { margin-top: 28px; }
+.learning-review-question-editor { margin-top: 16px; }
+.learner-review-card > .learning-reading { margin: 0; }
+.learner-review-card .learning-preview-question:last-child { margin-bottom: 0; }
 .learning-preview-question > .ant-btn { margin-top: 8px; }
 .learning-answer-result { margin-top: 16px; padding: 16px; background: var(--mac-blue-soft); border-radius: 8px; }
 .learning-answer-result blockquote, .learning-question-card blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid var(--mac-blue-4); color: var(--gray); }

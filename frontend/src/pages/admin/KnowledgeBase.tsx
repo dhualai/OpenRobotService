@@ -8,8 +8,8 @@ import remarkGfm from 'remark-gfm';
 import {
   fetchKbFile,
   fetchKbTree,
-  kbMediaUrl,
-  resolveKbMedia,
+  kbHref,
+  kbImgSrc,
   type KbDoc,
   type KbTree,
 } from '@/api/kb';
@@ -93,13 +93,14 @@ export default function KnowledgeBase() {
             components={{
               img: ({ src, alt }) => (
                 <img
-                  src={kbMediaUrl(resolveKbMedia(doc.path, String(src || '')))}
+                  src={kbImgSrc(doc.path, String(src || ''), doc.media_sigs)}
                   alt={alt || ''}
                   loading="lazy"
                 />
               ),
               a: ({ href, children }) => (
-                <a href={href} target="_blank" rel="noreferrer">{children}</a>
+                <a href={kbHref(doc.path, String(href || ''), doc.media_sigs)}
+                   target="_blank" rel="noreferrer">{children}</a>
               ),
             }}
           >

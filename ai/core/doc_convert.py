@@ -1,0 +1,224 @@
+"""文档 → Markdown（知识补充答案编辑器用，P1）。
+
+支持：
+  - docx：pandoc 转 GFM，内嵌图片抽出来上传到附件桶，引用改写为
+    `/api/tasks/attachments/download?path=...`（与编辑器插图同一格式，
+    审核通过时由 `_localize_images` 一并转存到知识库 media/）。
+  - pdf：pdfplumber 逐页抽文本（扫描版无文本时明确报错）。
+  - txt / md：按 utf-8 → gb18030 → utf-16 解码。
+
+原件留底：转换成功后把上传的原文件存到 COMMENT_BUCKET
+`kb-supplement-doc/{docid}/original/{filename}`，返回 object_path 供正文引用。
+
+边界：30MB / 200 页 / 20 万字符；转换在临时目录、不联网；失败抛 DocConvertError。
+"""
+from __future__ import annotations
+
+import io
+import mimetypes
+import os
+import re
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Dict, Tuple
+from urllib.parse import quote
+
+MAX_DOC_BYTES = 30 * 1024 * 1024
+MAX_MD_CHARS = 200_000
+MAX_PDF_PAGES = 200
+
+# 附件统一放 helpdesk-comment 桶（与 backend settings.COMMENT_BUCKET /
+# ai/core/chat_snapshot.py 口径一致；AI 进程读不到 backend settings）。
+COMMENT_BUCKET = os.getenv("COMMENT_BUCKET", "helpdesk-comment")
+
+_MD_IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+_HTML_IMG_RE = re.compile(r"<img\s+[^>]*src=\"([^\"]+)\"[^>]*>", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^(#{1,6})(\s+.*)$", re.MULTILINE)
+
+
+class DocConvertError(Exception):
+    """转换失败（格式不支持/无可提取内容/文件过大等），消息可直接展示给用户。"""
+
+
+def _decode_text(data: bytes) -> str:
+    for enc in ("utf-8", "gb18030", "utf-16"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _safe_name(filename: str) -> str:
+    """object key / 本地文件名：去掉路径分隔符与控制字符，保留中文。"""
+    name = Path(str(filename or "")).name
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip(" ._")
+    return name[:120] or "文档"
+
+
+def _md_escape_url(url: str) -> str:
+    """markdown 链接里的 object_path：保留 / 转义括号，避免链接在 ) 处截断。"""
+    return quote(url, safe="/").replace("(", "%28").replace(")", "%29")
+
+
+def _upload_bytes(data: bytes, object_path: str, content_type: str) -> str:
+    """上传到附件桶；成功返回 object_path，失败抛 DocConvertError。"""
+    from ai.core.minio_client import minio_client
+
+    ok = minio_client.upload_bytes(
+        data, object_path, content_type=content_type, raise_on_error=False)
+    if not ok:
+        raise DocConvertError("文件上传失败")
+    return object_path
+
+
+def _attachment_url(object_path: str) -> str:
+    return f"/api/tasks/attachments/download?path={_md_escape_url(object_path)}"
+
+
+def _rewrite_images(md: str, media_root: Path, docid: str) -> Tuple[str, int]:
+    """把 pandoc 抽出的本地图片引用上传后改写；返回 (新 md, 图片数)。"""
+    count = 0
+
+    def _upload(src: str) -> str:
+        p = Path(src)
+        if not p.is_absolute():
+            p = (media_root / src).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(src)
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        obj = _upload_bytes(p.read_bytes(),
+                            f"{COMMENT_BUCKET}/kb-supplement-doc/{docid}/media/{p.name}",
+                            ctype)
+        return _attachment_url(obj)
+
+    def _md_repl(m: "re.Match[str]") -> str:
+        nonlocal count
+        alt, src = m.group(1), m.group(2)
+        if src.startswith(("http://", "https://", "data:")):
+            return m.group(0)
+        try:
+            link = _upload(src)
+            count += 1
+            return f"![{alt}]({link})"
+        except Exception:  # noqa: BLE001
+            return m.group(0)
+
+    def _html_repl(m: "re.Match[str]") -> str:
+        nonlocal count
+        src = m.group(1)
+        if src.startswith(("http://", "https://", "data:")):
+            return m.group(0)
+        try:
+            link = _upload(src)
+            count += 1
+            return f"![]({link})"
+        except Exception:  # noqa: BLE001
+            return m.group(0)
+
+    md = _MD_IMG_RE.sub(_md_repl, md)
+    md = _HTML_IMG_RE.sub(_html_repl, md)
+    return md, count
+
+
+def _normalize_headings(md: str) -> str:
+    """编辑器只支持 H2/H3：文档标题降为 H2，其余最多 H3，避免标题变普通段落。"""
+    def _repl(m: "re.Match[str]") -> str:
+        level = min(len(m.group(1)) + 1, 3)
+        return "#" * level + m.group(2)
+    return _HEADING_RE.sub(_repl, md)
+
+
+def _convert_docx(data: bytes, docid: str) -> Tuple[str, int]:
+    with tempfile.TemporaryDirectory(prefix="kb-doc-") as td:
+        root = Path(td)
+        src = root / "input.docx"
+        src.write_bytes(data)
+        media_dir = root / "media"
+        try:
+            r = subprocess.run(
+                ["pandoc", "-f", "docx", "-t", "gfm", "--wrap=none",
+                 f"--extract-media={media_dir}", str(src)],
+                cwd=td, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=120,
+            )
+        except FileNotFoundError as e:
+            raise DocConvertError("服务器缺少文档转换组件（pandoc）") from e
+        except subprocess.TimeoutExpired as e:
+            raise DocConvertError("文档转换超时，请拆分后重试") from e
+        if r.returncode != 0:
+            raise DocConvertError(f"文档解析失败：{(r.stderr or '')[:120]}")
+        md = (r.stdout or "").strip()
+        if not md:
+            raise DocConvertError("文档没有可提取的文字内容")
+        return _rewrite_images(md, root, docid)
+
+
+def _convert_pdf(data: bytes) -> Tuple[str, int]:
+    try:
+        import pdfplumber
+    except ImportError as e:
+        raise DocConvertError("服务器缺少 PDF 解析组件") from e
+    parts = []
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for page in pdf.pages[:MAX_PDF_PAGES]:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    parts.append(txt)
+    except Exception as e:  # noqa: BLE001
+        raise DocConvertError(f"PDF 解析失败：{str(e)[:120]}") from e
+    md = "\n\n".join(parts).strip()
+    if len(md) < 20:
+        raise DocConvertError("未提取到文字（可能是扫描版 PDF），建议上传原文档或截图")
+    return md, 0
+
+
+def convert_document(filename: str, data: bytes) -> Dict[str, object]:
+    """把文档转成 Markdown，并把原件存到附件桶留底。
+
+    返回：filename / markdown / chars / images / truncated / object_path。
+    object_path 为空表示原件留底失败（正文仍可用）。
+    """
+    if not data:
+        raise DocConvertError("文件为空")
+    if len(data) > MAX_DOC_BYTES:
+        raise DocConvertError("文件不能超过 30MB")
+    suffix = Path(filename or "").suffix.lower()
+    docid = uuid.uuid4().hex[:12]
+    if suffix == ".docx":
+        md, images = _convert_docx(data, docid)
+    elif suffix == ".pdf":
+        md, images = _convert_pdf(data)
+    elif suffix in (".md", ".markdown", ".txt"):
+        md, images = _decode_text(data), 0
+    else:
+        raise DocConvertError("暂不支持该格式，请上传 docx / pdf / txt / md")
+
+    md = _normalize_headings(md.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if not md:
+        raise DocConvertError("文件没有可提取的文字内容")
+    truncated = len(md) > MAX_MD_CHARS
+    if truncated:
+        md = md[:MAX_MD_CHARS] + "\n\n…（文档较长，已截断）"
+
+    # 原件留底：放附件桶（知识补充审核通过时会一并转存到知识库 media/）。
+    object_path = ""
+    try:
+        name = _safe_name(filename)
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        object_path = _upload_bytes(
+            data, f"{COMMENT_BUCKET}/kb-supplement-doc/{docid}/original/{name}", ctype)
+    except Exception:  # noqa: BLE001
+        object_path = ""
+
+    return {
+        "filename": filename or "",
+        "markdown": md,
+        "chars": len(md),
+        "images": images,
+        "truncated": truncated,
+        "object_path": object_path,
+    }

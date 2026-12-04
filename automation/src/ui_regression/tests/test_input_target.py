@@ -20,6 +20,10 @@ HTML = """
     <input type="hidden" name="token" value="x">
     <div class="editor"><textarea placeholder="处理说明"></textarea></div>
   </div>
+  <div data-testid="rich-resolution-summary">
+    <input type="file" multiple hidden>
+    <div class="tiptap ProseMirror" contenteditable="true"></div>
+  </div>
   <div data-testid="chat-input"><textarea></textarea></div>
   <div data-testid="task-step-endtime"><input type="text"></div>
 </body></html>
@@ -56,6 +60,13 @@ def test_can_fill_the_resolved_summary(page):
     actions = _actions(page)
     actions._fill_test_id("task-resolution-summary", "已远程处理完成")
     assert actions._input_target("task-resolution-summary").input_value() == "已远程处理完成"
+
+
+def test_can_fill_the_rich_text_summary(page):
+    actions = _actions(page)
+    actions._fill_test_id("rich-resolution-summary", "已重新排查并处理")
+    editor = page.get_by_test_id("rich-resolution-summary").locator('[contenteditable="true"]')
+    assert editor.inner_text() == "已重新排查并处理"
 
 
 def test_legacy_selector_would_pick_the_file_input(page):

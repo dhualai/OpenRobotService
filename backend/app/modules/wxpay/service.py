@@ -269,7 +269,11 @@ class RewardService:
     ) -> Tuple[List[RewardRecord], int]:
         conds = [RewardRecord.user_id == user_id]
         if status:
-            conds.append(RewardRecord.status == status)
+            values = [s.strip() for s in status.split(",") if s.strip()]
+            if len(values) == 1:
+                conds.append(RewardRecord.status == values[0])
+            elif len(values) > 1:
+                conds.append(RewardRecord.status.in_(values))
 
         total = (
             await db.execute(select(func.count(RewardRecord.id)).where(*conds))

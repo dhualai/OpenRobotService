@@ -13,18 +13,18 @@ depends_on = None
 def upgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
-    if "users" not in set(insp.get_table_names()):
+    if "kb_users" not in set(insp.get_table_names()):
         return
-    cols = {c["name"] for c in insp.get_columns("users")}
+    cols = {c["name"] for c in insp.get_columns("kb_users")}
     if "display_name" not in cols:
-        op.add_column("users", sa.Column("display_name", sa.String(32), nullable=True))
+        op.add_column("kb_users", sa.Column("display_name", sa.String(32), nullable=True))
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
-    if "users" not in set(insp.get_table_names()):
+    if "kb_users" not in set(insp.get_table_names()):
         return
-    cols = {c["name"] for c in insp.get_columns("users")}
+    cols = {c["name"] for c in insp.get_columns("kb_users")}
     if "display_name" in cols:
-        op.drop_column("users", "display_name")
+        op.drop_column("kb_users", "display_name")

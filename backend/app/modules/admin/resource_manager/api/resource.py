@@ -1,9 +1,10 @@
-from fastapi import APIRouter, HTTPException, Depends, Query, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Depends, Query, Request, UploadFile, File, Form, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional, Dict, Any
 from app.core.config import settings
-from app.core.database import get_async_db as get_db
+from app.core.database import get_async_db as get_db, get_user_with_roles
+from app.core.security import decode_token
 from app.modules.admin.resource_manager.schemas.resource import SyncBuildDeployRequest, ResourceResponse, ResourceUpdate, ResourceStats
 from app.modules.admin.resource_manager.services.resource_service import ResourceService
 from app.modules.admin.resource_manager.models.resource import Resource, ResourceType, StorageType
@@ -213,15 +214,55 @@ async def download_resource(
 @router.get("/{resource_id}/download")
 async def proxy_download_resource(
     resource_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
+    # 先查资源类型，再决定鉴权方式（Depends 会在路由前执行，无法先查 resource）
     resource = await ResourceService.get_resource_by_id(db, resource_id)
     if not resource:
         raise HTTPException(status_code=404, detail="资源未找到")
 
     if not resource.is_available:
         raise HTTPException(status_code=403, detail="资源不可用")
+
+    # 鉴权策略（#10 修：ALLOW_JWT_QUERY_PARAM=False 后 download 端点仍可用）：
+    # - OSS（文件浏览构建产物）：严格遵守全局开关；前端已改成 fetch + Authorization Header
+    # - MINIO（头像、普通文档）：放行 query param 回退 —— 因为 <img src> / window.open 等
+    #   浏览器原生请求无法带自定义 Header，头像 URL 带 token 的敏感度低可接受
+    token = request.headers.get("Authorization", "")
+    if token.startswith("Bearer "):
+        token = token[7:]
+    elif not token:
+        allow_query = (
+            resource.storage_type != StorageType.OSS   # MINIO 独立放行（头像/普通资源）
+            or settings.ALLOW_JWT_QUERY_PARAM           # 全局开关（dev 默认 True）
+        )
+        if allow_query:
+            token = request.query_params.get("token", "")
+            if token and resource.storage_type == StorageType.MINIO:
+                import logging as _logging
+                _logging.getLogger("DAS").debug(
+                    "[download] MINIO 资源通过 URL ?token= 回退（头像/普通资源场景）"
+                    f" path={request.url.path} client={request.client.host if request.client else '-'}"
+                )
+
+    payload = decode_token(token) if token else None
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的认证凭据",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    username: str = payload.get("sub")
+    if username is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的认证凭据",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    current_user = get_user_with_roles(username)
+    if current_user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
 
     # 仅 OSS 资源（文件浏览页的构建产物）需要 download 权限；头像、项目文档等
     # MINIO 普通资源登录用户即可获取

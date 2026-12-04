@@ -203,3 +203,145 @@ def test_fill_live_assignee_snapshots_helper():
     assert q.assignee_id == "u-x"
     assert q.assignee_name == "张三"
     fake_db.commit.assert_awaited()
+
+
+def test_unwrap_markdown_fence():
+    """整篇被 ```markdown 包住时剥外层；内层代码块保留。"""
+    wrapped = "```markdown\n# 文档标题\n\n## 1. 章节\n\n```json\n{\"a\": 1}\n```\n\n结尾说明\n```"
+    out = ks._unwrap_markdown_fence(wrapped)
+    assert out.startswith("# 文档标题")
+    assert "```json" in out
+    assert out.rstrip().endswith("结尾说明")
+    assert "```markdown" not in out
+
+
+def test_unwrap_markdown_fence_keeps_normal_content():
+    plain = "# 标题\n\n## 1. 章节\n\n正文"
+    assert ks._unwrap_markdown_fence(plain) == plain
+
+
+def test_unwrap_markdown_fence_keeps_code_only_doc():
+    code = "```python\nprint(1)\n```"
+    assert ks._unwrap_markdown_fence(code) == code
+
+
+def test_localize_external_image(tmp_path):
+    """白名单外链图片审核时下载进 media/，正文改相对路径。"""
+    with patch.object(ks, "_fetch_external_image",
+                      return_value=(b"\x89PNG\r\n\x1a\nfake", "png")):
+        out = ks._localize_images(
+            "![图|997px](https://wdcdn.qpic.cn/a.png?w=1)", tmp_path)
+    assert "media/ext_" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert (tmp_path / fname).exists()
+    assert "wdcdn" not in out
+
+
+def test_localize_external_image_keeps_url_on_failure(tmp_path):
+    with patch.object(ks, "_fetch_external_image", side_effect=ValueError("blocked")):
+        src = "![图](https://wdcdn.qpic.cn/a.png)"
+        assert ks._localize_images(src, tmp_path) == src
+
+
+def test_localize_attachment_link_sanitizes_filename(tmp_path):
+    """上传文档的原件链接：审核时落 media/；文件名里的空格/括号换成下划线
+    （markdown 链接会在空格和 ) 处截断，知识库页就点不开了）。"""
+    class _Resp:
+        def read(self):
+            return b"PK fake docx"
+
+        def close(self):
+            pass
+
+        def release_conn(self):
+            pass
+
+    fake_minio = SimpleNamespace(
+        client=SimpleNamespace(get_object=lambda bucket, key: _Resp()))
+    fake_module = SimpleNamespace(minio_client=fake_minio)
+    with patch.dict("sys.modules", {"app.utils.minio_client": fake_module}):
+        # 前端用 encodeURIComponent 编码括号/空格（未编码的 ) 会截断 markdown 链接）
+        out = ks._localize_images(
+            "[原件](/api/tasks/attachments/download?path=helpdesk-comment"
+            "%2Fkb-supplement-doc%2Fa%2F%E6%89%8B%E5%86%8C%20%28v2%29.docx)",
+            tmp_path,
+        )
+    assert "attachments/download" not in out
+    assert "media/" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert " " not in fname and "(" not in fname and ")" not in fname
+    assert fname.endswith(".docx")
+    assert (tmp_path / fname).exists()
+
+
+def test_external_img_url_allowlist():
+    assert ks._external_img_url_allowed("https://wdcdn.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("http://mmbiz.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("https://example.com/a.png") is False
+    # 后缀匹配不能被构造域名绕过
+    assert ks._external_img_url_allowed("https://qpic.cn.evil.com/a.png") is False
+    assert ks._external_img_url_allowed("file:///etc/passwd") is False
+
+
+def test_host_resolves_public_blocks_internal():
+    def fake(ip):
+        return [(2, 1, 6, "", (ip, 0))]
+
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("169.254.169.254")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("10.0.0.5")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("8.8.8.8")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is True
+
+
+def test_fetch_external_image_blocks_non_whitelisted():
+    with pytest.raises(ValueError):
+        ks._fetch_external_image("https://169.254.169.254/latest/meta-data")
+
+
+def test_no_redirect_handler():
+    handler = ks._NoRedirect()
+    assert handler.redirect_request(None, None, 302, "", {}, "http://x") is None
+
+
+DEPT_USER = {"id": "u-d", "username": "d", "name": "部门同事", "permissions": [],
+             "roles": {}, "department_id": ks.DEPT_ID}
+
+
+def test_list_requires_kb_viewer(make_client, monkeypatch):
+    """生产口径下非部门/非操作员/非审核人不能看知识补充列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    resp = make_client(OTHER).get("/api/admin/kb/supplement-questions")
+    assert resp.status_code == 403
+
+
+def test_list_allows_department_member(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(DEPT_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+SUPER_USER = {"id": "u-super", "username": "fengweiquzi", "name": "风味茄子",
+              "permissions": [], "roles": {}, "department_id": "other-dept"}
+
+
+def test_superuser_is_operator_and_reviewer():
+    assert ks._is_operator(SUPER_USER)
+    assert ks._is_reviewer(SUPER_USER)
+
+
+def test_list_allows_superuser_in_strict(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(SUPER_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+def test_list_allows_any_user_in_open_mode(make_client, db, monkeypatch):
+    """测试环境（KB_PERMISSION_MODE=open）登录即可查看列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "open")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(OTHER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0

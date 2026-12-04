@@ -115,6 +115,9 @@ class QAAskRequest(BaseModel):
     # 旧前端不传此标志 → 行为完全不变（兼容灰度期新旧版本混跑）。
     persist_user_message: bool = Field(default=False, description="True=后端确保 user 消息已落库（幂等复用优先，缺失则代建）")
     client_message_id: Optional[str] = Field(default=None, max_length=64, description="本轮消息幂等键（前端本地乐观气泡 id）")
+    # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时 AI 按该语言直出回答。
+    # 旧前端不传 → 空 → 中文（行为不变），完全向后兼容。
+    language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
 
 
 class QASubmitRequest(BaseModel):
@@ -258,6 +261,36 @@ async def kb_ingest_file(req: KBIngestFileReq):
     return {"code": 0, "collection": col, "chunks": len(chunks), "source_file": wanted}
 
 
+@kb_router.post("/convert-document", summary="知识补充：上传文档 → Markdown（原件留底）")
+async def kb_convert_document(
+    http_req: Request,
+    file: UploadFile = File(..., description="docx / pdf / txt / md，≤30MB"),
+):
+    """把接单人上传的文档转成 Markdown 插入答案编辑器。
+
+    - docx 用 pandoc 转 GFM，内嵌图片抽出来传附件桶并改写为附件链接；
+    - pdf 用 pdfplumber 抽文本（扫描版明确报错）；
+    - 原件存附件桶留底，返回 object_path（审核通过时一并转存到知识库 media/）。
+    仅登录用户可调用；转换是阻塞 IO，放线程池跑。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.core.doc_convert import MAX_DOC_BYTES, DocConvertError, convert_document
+
+    data = await file.read(MAX_DOC_BYTES + 1)
+    if len(data) > MAX_DOC_BYTES:
+        raise HTTPException(status_code=413, detail="文件不能超过 30MB")
+    try:
+        out = await run_in_threadpool(convert_document, file.filename or "", data)
+    except DocConvertError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-doc] 文档转换失败 {file.filename}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="文档转换失败，请换一个文件重试")
+    return {"code": 0, "data": out}
+
+
 class ArchiveGenerateRequest(BaseModel):
     task_id: int
 
@@ -364,7 +397,8 @@ async def ask_question_stream(
 
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           language=(qa_req.language or "").strip())
         first = False
         _sse_trace: list[str] = []
         _sse_token_count = 0
@@ -1199,6 +1233,7 @@ async def upload_files(
     session_id: str = Form(..., description="会话 ID"),
     files: List[UploadFile] = File(..., description="附件文件"),
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
+    language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1235,6 +1270,7 @@ async def upload_files(
             session_id=session_id,
             query=message.strip(),
             created_by=username,
+            language=(language or "").strip(),
         )
         async for event in pipeline.run_stream(request):
             yield event

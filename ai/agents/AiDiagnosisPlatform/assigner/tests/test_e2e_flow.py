@@ -217,10 +217,10 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="auto",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "LLM决策", "[派单:t-e2e]",
             specified_unresolved=None, engineer_profiles=engs,
-        )
+        ))
         assert out.profile is not None
         assert out.profile["dept"] == "智能规划研究院"
         assert out.candidates is not None
@@ -237,10 +237,10 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="auto",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "test", "[派单:t-e2e]",
             specified_unresolved=None, engineer_profiles=engs,
-        )
+        ))
         assert out.matched_pref is True
 
     def test_preferred_not_matched_flag(self):
@@ -254,10 +254,10 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="auto",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "test", "[派单:t-e2e]",
             specified_unresolved=None, engineer_profiles=engs,
-        )
+        ))
         assert out.matched_pref is False
 
     def test_no_preferred_assignee_no_flag(self):
@@ -271,10 +271,10 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="auto",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "test", "[派单:t-e2e]",
             specified_unresolved=None, engineer_profiles=engs,
-        )
+        ))
         assert out.matched_pref is None
 
     def test_specified_unresolved_in_profile(self):
@@ -288,10 +288,10 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="fallback",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "Step7兜底", "[派单:t-e2e]",
             specified_unresolved="王五", engineer_profiles=engs,
-        )
+        ))
         assert out.profile.get("specified_name") == "王五"
 
     def test_pref_incomplete_guard_in_profile(self):
@@ -305,9 +305,9 @@ class TestFinalizeAssignment:
             confidence_score=0.9, reasoning="ok", decision_type="fallback",
         )
 
-        out = flow._finalize_assignment(
+        out = asyncio.run(flow._finalize_assignment(
             ticket, result, engs, {}, "Step7兜底", "[派单:t-e2e]",
             specified_unresolved=None, engineer_profiles=engs,
             pref_incomplete_first_guard=True,
-        )
+        ))
         assert out.profile.get("pref_incomplete_first_guard") is True

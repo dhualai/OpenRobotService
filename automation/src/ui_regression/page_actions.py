@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 from playwright.sync_api import (
     Error as PlaywrightError,
     Locator,
     Page,
+    Response,
     TimeoutError as PlaywrightTimeoutError,
     expect,
 )
@@ -206,6 +209,27 @@ class UiPageActions:
                 f"提交已解决失败: HTTP {response_info.value.status}"
             )
 
+    def reopen_ticket(self, ticket_id: int, stage: str, end_time: str) -> Response:
+        self.page.get_by_role("button", name="未解决", exact=True).click()
+        popup = self.page.locator(".ticket-edit").filter(
+            has=self.page.get_by_role("heading", name="标记未解决", exact=True),
+        )
+        expect(popup).to_be_visible(timeout=20_000)
+        stages = popup.get_by_role("combobox")
+        option = stages.locator("option").filter(has_text=re.compile(rf"·\s*{re.escape(stage)}$"))
+        expect(option).to_have_count(1)
+        value = option.get_attribute("value")
+        assert value, f"打回阶段「{stage}」没有可选值"
+        stages.select_option(value=value)
+        self._select_date(popup.get_by_placeholder("点击选择节点结束时间"), end_time)
+
+        with self.page.expect_response(
+            lambda response: response.request.method == "POST"
+            and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}/reopen-step"),
+        ) as result:
+            popup.get_by_role("button", name="确认打回", exact=True).click()
+        return result.value
+
     def close_ticket(self) -> None:
         with self.page.expect_response(
             lambda response: "/status" in response.url
@@ -224,7 +248,9 @@ class UiPageActions:
         target.fill(value)
 
     def _fill_date_picker(self, test_id: str, value: str) -> None:
-        target = self._input_target(test_id)
+        self._select_date(self._input_target(test_id), value)
+
+    def _select_date(self, target: Locator, value: str) -> None:
         target.click()
 
         popup = self.page.locator(".ant-picker-dropdown:visible").last
@@ -254,13 +280,15 @@ class UiPageActions:
 
     def _input_target(self, test_id: str) -> Locator:
         locator = self.page.get_by_test_id(test_id).first
-        tag_name = locator.evaluate("(element) => element.tagName.toLowerCase()")
-        if tag_name in {"input", "textarea"}:
+        is_text_control = locator.evaluate(
+            '(element) => ["INPUT", "TEXTAREA"].includes(element.tagName) || element.isContentEditable'
+        )
+        if is_text_control:
             return locator
-        # 容器里可能先出现隐藏的文件上传框（type=file accept=image/*），
-        # 直接取 .first 会拿到它，fill 必然超时。只挑可输入文本的控件。
+        # 解决方式的富文本编辑器与旧文本框共用容器标识，容器也可能含隐藏上传框。
         return locator.locator(
-            'input:not([type="file"]):not([type="hidden"]), textarea'
+            'input:not([type="file"]):not([type="hidden"]):visible, textarea:visible, '
+            '[contenteditable="true"]:visible, [contenteditable="plaintext-only"]:visible'
         ).first
 
     def _wait_for_login_success_toast(self) -> None:
