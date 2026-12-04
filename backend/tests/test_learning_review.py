@@ -38,6 +38,7 @@ async def test_submit_creates_real_review_task_with_optional_assignee_and_no_dup
     assert task.assigned_to == reviewer_id
     assert task.status == (TaskStatus.IN_PROGRESS if reviewer_id else TaskStatus.NEW)
     assert task.created_by == "reviewer"
+    assert 0 < len(task.external_id) <= Task.__table__.c.external_id.type.length
     assert task.metadata_info["question_revision"] == pending["revision"]
     assert task.metadata_info["article_id"] == article["id"]
     assert "correct_answer" not in str(task.metadata_info)
@@ -137,6 +138,10 @@ async def test_automatic_assignment_uses_current_task_assignee_and_reject_requir
     revised = await service.question_action(learning_db, administrator(), pending["id"],
         QuestionAction(revision=pending["revision"] + 1, action="submit", reviewer_id="bob"))
     assert revised["review_task_id"] != str(task.id)
+    revised_task = await learning_db.get(Task, int(revised["review_task_id"]))
+    assert 0 < len(revised_task.external_id) <= Task.__table__.c.external_id.type.length
+    assert revised_task.external_id != task.external_id
+    assert revised_task.metadata_info["article_id"] == article["id"]
 
 
 @pytest.mark.asyncio
