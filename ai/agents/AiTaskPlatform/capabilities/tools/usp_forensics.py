@@ -98,8 +98,29 @@ _FULL_TS_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(
 _TIME_ONLY_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$")
 
 
+CST_OFFSET_H = 8                 # 现场容器本地时间 = CST（UTC+8）；库里是 UTC
+_TZ_TAIL_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})\s*$", re.I)
+
+
+def _tz_offset(raw: Any) -> Optional[timedelta]:
+    """时间串末尾显式带的时区偏移（Z / UTC / GMT / ±hh[:]mm）；没有则 None。"""
+    m = _TZ_TAIL_RE.search(str(raw or ""))
+    if not m:
+        return None
+    tz = m.group(1).upper()
+    if tz in ("Z", "UTC", "GMT"):
+        return timedelta(0)
+    sign = 1 if tz[0] == "+" else -1
+    digits = tz[1:].replace(":", "")
+    return sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+
+
 def _to_dt(raw: Any) -> Optional[datetime]:
-    """解析时间。共享的 parse_occurred_at 已保留秒；这里额外接受 `T` 分隔的完整格式，并兜住时分秒。"""
+    """解析时间，统一成现场 CST（naive）。
+
+    共享的 parse_occurred_at 已保留秒；这里额外接受 `T` 分隔的完整格式，并兜住时分秒。
+    带显式时区（Z / UTC / +00:00 之类）的，按偏移换算成 CST，不能把 UTC 当成 CST 直接用。
+    """
     if not raw:
         return None
     text = str(raw)
@@ -107,9 +128,13 @@ def _to_dt(raw: Any) -> Optional[datetime]:
     if m:
         y, mo, d, h, mi, s = m.groups()
         try:
-            return datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0))
+            dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0))
         except ValueError:
             return None
+        off = _tz_offset(text)
+        if off is not None:
+            dt = dt - off + timedelta(hours=CST_OFFSET_H)
+        return dt
     m = _TIME_ONLY_RE.match(text)
     if m:  # 只有时分秒：按今天处理（与共享解析器口径一致，但保留秒）
         h, mi, s = m.groups()
@@ -157,12 +182,16 @@ def resolve_window(kwargs: Dict[str, Any]) -> Tuple[datetime, datetime, str, Lis
             raise ValueError("params.start/end 无法解析，请用 YYYY-MM-DD HH:MM[:SS]")
         if e < s:
             s, e = e, s
+        if _tz_offset(s_raw) is not None or _tz_offset(e_raw) is not None:
+            notes.append(f"窗口时间带时区，已换算为现场 CST：{_fmt(s)} ~ {_fmt(e)}")
         anchor = f"{_fmt(s)} ~ {_fmt(e)}"
     else:
         raw = _anchor_raw(kwargs)
         at = _to_dt(raw)
         if at is None:
             raise ValueError("缺少时间锚点：需要故障/问题发生的具体时间（完整日期时间），请先向用户确认")
+        if _tz_offset(raw) is not None:
+            notes.append(f"给定时间 `{raw}` 带时区，已换算为现场 CST（{_fmt(at)}）")
         if not _has_date(raw):
             notes.append(f"给定时间 `{raw}` 不含日期，按今天处理；若不是今天，请带完整日期重查")
         before = _int(_first(p.get("before_minutes"), p.get("window_minutes"),
@@ -509,6 +538,37 @@ def _fail(msg: str, **meta: Any) -> CapabilityResult:
     return CapabilityResult(text="", meta=meta, ok=False, error=msg)
 
 
+# ───────────────────────── 任务号扩展（任务号 ↔ 原子任务号） ─────────────────────────
+# 日志里任务号（taskId，如 408880）与原子任务号（taskNodeId，如 611016）是两套号段，
+# 同一件事在不同来源里只带其中一个（例如 mqtt 订单通道只写 orderId=原子任务号）。
+# 只按字面命中会漏掉这些行，所以第一轮命中后，从同一行里把另一套号捞出来再查一次。
+MAX_EXPANDED_IDS = 4
+_NUM_KEY_RE = re.compile(
+    r"(?:task_node_id|TaskNodeId|taskNodeId|task_id|TaskId|taskId)[\"']?\s*[:=]\s*[\"']?(\d{3,})", re.I
+)
+
+
+def expand_task_ids(res: Dict[str, Any], task_ids: Sequence[str], cap: int = MAX_EXPANDED_IDS) -> List[str]:
+    """从已命中的日志行里找出与给定任务号同行出现的其它号（任务号 / 原子任务号），去重，最多 cap 个。"""
+    want = [str(t).strip() for t in task_ids if str(t).strip()]
+    if not want:
+        return []
+    pat = re.compile(r"(?<!\d)(?:%s)(?!\d)" % "|".join(re.escape(w) for w in sorted(set(want), key=len, reverse=True)))
+    found: List[str] = []
+    for s in (res.get("sources") or {}).values():
+        for line in s.get("entries") or []:
+            if not pat.search(line):
+                continue
+            for m in _NUM_KEY_RE.finditer(line):
+                nid = m.group(1)
+                if nid in want or nid in found:
+                    continue
+                found.append(nid)
+                if len(found) >= cap:
+                    return found
+    return found
+
+
 # ───────────────────────── 能力 ─────────────────────────
 
 class UspLogWindowCapability(BaseCapability):
@@ -559,6 +619,22 @@ class UspLogWindowCapability(BaseCapability):
         if not res.get("ok"):
             _emit(kwargs, pid, f"现场取证失败：{str(res.get('error'))[:80]}", "completed")
             return _fail(f"现场取证失败：{res.get('error')}", env_id=env_id)
+
+        # 任务号扩展：第一轮命中后，把同行出现的另一套号（任务号 ↔ 原子任务号）一起再查一次
+        expanded = expand_task_ids(res, tasks) if tasks else []
+        if expanded:
+            _emit(kwargs, pid, f"按同一任务的另一套号扩展检索：{', '.join(expanded)}", "in_progress")
+            res2 = await usp_ops.pull_window(env_id, start=_fmt(start), end=_fmt(end),
+                                             vehicles=vehicles, tasks=tasks + expanded, sources=sources,
+                                             keywords=keywords, anchor=(_fmt(at) if at else None))
+            if res2.get("ok"):
+                res = res2
+                wnotes = list(wnotes) + [
+                    f"任务号与原子任务号是两套号段，已把同一行里出现的 {', '.join(expanded)} 一并检索；"
+                    "只按字面查任务号会漏掉只带原子任务号的行（如 mqtt 订单通道）"
+                ]
+            else:
+                wnotes = list(wnotes) + [f"扩展检索失败，仅以原始任务号结果为准：{str(res2.get('error'))[:120]}"]
 
         redacted = 0
         for s in (res.get("sources") or {}).values():

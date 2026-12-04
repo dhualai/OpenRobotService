@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -518,3 +518,147 @@ def test_anchor_keeps_seconds_for_nearest_hit_precision():
     runner = _use(_window_payload({"base.mqtt": _src(["x"])}, anchor="2026-12-03 22:20:48"))
     run(F.UspLogWindowCapability(), usp_env_id=1, query="x", params={"at": "2026-12-03 22:20:48", "keywords": ["/state]"]})
     assert "--anchor" in runner.cmds[0] and "2026-12-03 22:20:48" in runner.cmds[0]
+
+
+def test_utc_suffix_converted_to_cst():
+    # 库里是 UTC：带 UTC / Z / +00:00 的时间必须换算成现场 CST（+8），不能原样当 CST 用
+    assert F._to_dt("2026-12-04 01:20:00 UTC") == datetime(2026, 12, 4, 9, 20, 0)
+    assert F._to_dt("2026-12-04T01:20:00Z") == datetime(2026, 12, 4, 9, 20, 0)
+    assert F._to_dt("2026-12-04 01:20:30+00:00") == datetime(2026, 12, 4, 9, 20, 30)
+
+
+def test_explicit_cst_offset_is_kept_as_cst():
+    assert F._to_dt("2026-12-04 09:20:00 +08:00") == datetime(2026, 12, 4, 9, 20, 0)
+    assert F._to_dt("2026-12-04 09:20 +0800") == datetime(2026, 12, 4, 9, 20, 0)
+
+
+def test_naive_time_unchanged_and_no_tz_note_without_tz():
+    assert F._to_dt("2026-12-04 09:20:15") == datetime(2026, 12, 4, 9, 20, 15)
+    s, e, _anchor, notes = F.resolve_window({"params": {"at": "2026-12-04 09:20:15"}})
+    assert e - s == timedelta(minutes=F.DEFAULT_WINDOW_MIN)
+    assert not any("换算" in n for n in notes)
+
+
+def test_resolve_window_converts_utc_anchor_and_notes_it():
+    s, e, anchor, notes = F.resolve_window({"params": {"at": "2026-12-04 01:20:00 UTC", "before_minutes": 5, "after_minutes": 0}})
+    assert anchor.startswith("锚点 2026-12-04 09:20:00")
+    assert e == datetime(2026, 12, 4, 9, 20, 0)
+    assert any("已换算为现场 CST" in n for n in notes)
+
+
+# ───────────────────────── 任务号 ↔ 原子任务号扩展 ─────────────────────────
+
+def test_expand_task_ids_pulls_node_ids_from_same_line_only():
+    res = {"sources": {"base.task": {"entries": [
+        "2026-12-04 09:58:36,181 Enqueued task node status change event: taskId=408667, taskNodeId=610802, status=CANCELED",
+        "2026-12-04 09:58:37,000 unrelated taskNodeId=699999 without the task",
+    ]}}}
+    assert F.expand_task_ids(res, ["408667"]) == ["610802"]
+
+
+def test_expand_task_ids_skips_wanted_ids_and_respects_cap():
+    res = {"sources": {"s": {"entries": [
+        "taskId=408667 taskNodeId=610801 task_node_id=610802 taskNodeId=610803 taskNodeId=610804 taskNodeId=610805",
+    ]}}}
+    got = F.expand_task_ids(res, ["408667", "610801"])
+    assert "408667" not in got and "610801" not in got
+    assert got == ["610802", "610803", "610804", "610805"][: F.MAX_EXPANDED_IDS]
+
+
+def test_expand_task_ids_does_not_match_inside_longer_numbers():
+    res = {"sources": {"s": {"entries": ["taskId=4086671 taskNodeId=610802"]}}}
+    assert F.expand_task_ids(res, ["408667"]) == []
+
+
+def test_window_run_repulls_with_node_ids_found_on_task_lines(monkeypatch):
+    calls = []
+
+    async def fake_pull(env_id, **kw):
+        calls.append(sorted(kw.get("tasks") or []))
+        if len(calls) == 1:
+            entries = ["2026-12-04 09:58:36,181 taskId=408667, taskNodeId=610802, status=CANCELED"]
+        else:  # 第二轮应当把原子任务号也带进去
+            entries = ["2026-12-04 09:58:40,642 [order] id:610802,content:{...}"]
+        return {"ok": True, "window": {"start": "x", "end": "y"}, "sources": {
+            "base.task": {"count": len(entries), "entries": entries, "returned": len(entries)}},
+            "missing_sources": [], "zero_selector_hits": [], "untimestamped_files": [],
+            "unsupported_files": [], "unscanned_files": [], "archive_hints": [], "manifest": []}
+
+    monkeypatch.setattr("ai.agents.AiTaskPlatform.server_pull.usp_ops.pull_window", fake_pull)
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, params={"at": "2026-12-04 09:58:36", "tasks": ["408667"]})
+    assert r.ok
+    assert calls == [["408667"], ["408667", "610802"]]
+    assert "610802" in r.text and "两套号段" in r.text
+
+
+def test_window_run_without_task_does_not_repull(monkeypatch):
+    calls = []
+
+    async def fake_pull(env_id, **kw):
+        calls.append(1)
+        return {"ok": True, "window": {}, "sources": {"s": {"count": 1, "entries": ["taskNodeId=610802 x"]}},
+                "missing_sources": [], "zero_selector_hits": [], "untimestamped_files": [],
+                "unsupported_files": [], "unscanned_files": [], "archive_hints": [], "manifest": []}
+
+    monkeypatch.setattr("ai.agents.AiTaskPlatform.server_pull.usp_ops.pull_window", fake_pull)
+    run(F.UspLogWindowCapability(), usp_env_id=1, params={"at": "2026-12-04 09:58:36", "vehicle": "XQE-3"})
+    assert len(calls) == 1
+
+
+# ───────────────────────── 任务号 ↔ 原子任务号扩展 ─────────────────────────
+
+def test_expand_task_ids_pulls_node_ids_from_same_line_only():
+    res = {"sources": {"base.task": {"entries": [
+        "2026-12-04 09:58:36,181 Enqueued task node status change event: taskId=408667, taskNodeId=610802, status=CANCELED",
+        "2026-12-04 09:58:37,000 unrelated taskNodeId=699999 without the task",
+    ]}}}
+    assert F.expand_task_ids(res, ["408667"]) == ["610802"]
+
+
+def test_expand_task_ids_skips_wanted_ids_and_respects_cap():
+    res = {"sources": {"s": {"entries": [
+        "taskId=408667 taskNodeId=610801 task_node_id=610802 taskNodeId=610803 taskNodeId=610804 taskNodeId=610805",
+    ]}}}
+    got = F.expand_task_ids(res, ["408667", "610801"])
+    assert "408667" not in got and "610801" not in got
+    assert got == ["610802", "610803", "610804", "610805"][: F.MAX_EXPANDED_IDS]
+
+
+def test_expand_task_ids_does_not_match_inside_longer_numbers():
+    res = {"sources": {"s": {"entries": ["taskId=4086671 taskNodeId=610802"]}}}
+    assert F.expand_task_ids(res, ["408667"]) == []
+
+
+def test_window_run_repulls_with_node_ids_found_on_task_lines(monkeypatch):
+    calls = []
+
+    async def fake_pull(env_id, **kw):
+        calls.append(sorted(kw.get("tasks") or []))
+        if len(calls) == 1:
+            entries = ["2026-12-04 09:58:36,181 taskId=408667, taskNodeId=610802, status=CANCELED"]
+        else:  # 第二轮应当把原子任务号也带进去
+            entries = ["2026-12-04 09:58:40,642 [order] id:610802,content:{...}"]
+        return {"ok": True, "window": {"start": "x", "end": "y"}, "sources": {
+            "base.task": {"count": len(entries), "entries": entries, "returned": len(entries)}},
+            "missing_sources": [], "zero_selector_hits": [], "untimestamped_files": [],
+            "unsupported_files": [], "unscanned_files": [], "archive_hints": [], "manifest": []}
+
+    monkeypatch.setattr("ai.agents.AiTaskPlatform.server_pull.usp_ops.pull_window", fake_pull)
+    r = run(F.UspLogWindowCapability(), usp_env_id=1, params={"at": "2026-12-04 09:58:36", "tasks": ["408667"]})
+    assert r.ok
+    assert calls == [["408667"], ["408667", "610802"]]
+    assert "610802" in r.text and "两套号段" in r.text
+
+
+def test_window_run_without_task_does_not_repull(monkeypatch):
+    calls = []
+
+    async def fake_pull(env_id, **kw):
+        calls.append(1)
+        return {"ok": True, "window": {}, "sources": {"s": {"count": 1, "entries": ["taskNodeId=610802 x"]}},
+                "missing_sources": [], "zero_selector_hits": [], "untimestamped_files": [],
+                "unsupported_files": [], "unscanned_files": [], "archive_hints": [], "manifest": []}
+
+    monkeypatch.setattr("ai.agents.AiTaskPlatform.server_pull.usp_ops.pull_window", fake_pull)
+    run(F.UspLogWindowCapability(), usp_env_id=1, params={"at": "2026-12-04 09:58:36", "vehicle": "XQE-3"})
+    assert len(calls) == 1

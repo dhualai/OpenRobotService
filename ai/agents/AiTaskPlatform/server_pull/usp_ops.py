@@ -21,6 +21,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple, Union
 
 from ai.core.logging import get_logger
+from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for_cfg
 from ai.agents.AiTaskPlatform.server_pull.remote_exec import (
     DEFAULT_SOURCES,
     CommandRunner,
@@ -40,7 +41,6 @@ INVENTORY_TTL_S = 3600.0
 
 # 测试 / 本地联调注入点：fn(target) -> (runner, cfg)，可同步或 async。生产路径不设置。
 _runner_factory: Optional[Callable[[Target], Any]] = None
-_locks: Dict[Tuple[int, str, int], asyncio.Lock] = {}
 _inventory_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
@@ -70,15 +70,6 @@ async def _prepare(target: Target) -> Tuple[CommandRunner, Dict[str, Any]]:
     return SshRunner(cfg), cfg
 
 
-def _lock_for(cfg: Dict[str, Any]) -> asyncio.Lock:
-    # asyncio.Lock 绑定事件循环：按 (循环, 主机, 端口) 取，换循环（如测试里多次 asyncio.run）不会串
-    key = (id(asyncio.get_running_loop()), str(cfg.get("host") or ""), int(cfg.get("port") or 22))
-    lock = _locks.get(key)
-    if lock is None:
-        lock = _locks[key] = asyncio.Lock()
-    return lock
-
-
 async def execute(
     target: Target,
     args: Sequence[str],
@@ -94,7 +85,7 @@ async def execute(
     except Exception as e:  # noqa: BLE001 — 取不到配置也是失败结果，调度器据此降级
         return _fail(f"env_config_failed: {type(e).__name__}: {str(e)[:200]}")
     try:
-        async with _lock_for(cfg):
+        async with lock_for_cfg(cfg):
             res = await asyncio.to_thread(
                 run_remote, runner, args,
                 docker_container=cfg.get("docker_container", "") or "",

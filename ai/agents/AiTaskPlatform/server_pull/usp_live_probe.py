@@ -5,12 +5,14 @@ taskId / taskNodeId / pathId / mapId / canMove / cur_node。
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.server_pull.env_client import fetch_usp_env_ssh_config
+from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for
 from ai.agents.AiTaskPlatform.server_pull.ssh_client import SshClient
 
 logger = get_logger("TASK_AGENT")
@@ -478,43 +480,48 @@ async def probe_usp_robot_live(
             robot_id=robot_id,
             map_id=map_id,
         )
-        with SshClient(
-            host=host,
-            port=int(cfg.get("ssh_port") or 22),
-            username=user,
-            password=password,
-            private_key_path=key_path,
-            connect_timeout=timeout,
-        ) as ssh:
-            logger.info(
-                f"[usp_probe] env={env_id} robot={robot_id or '-'} "
-                f"docker={docker_container or '-'} map={map_id or '-'}"
-            )
-            code, out, err = ssh.run(cmd, timeout=120.0)
-            blob = f"{out}\n{err}"
-            try:
-                raw = _parse_probe_stdout(blob)
-            except Exception as parse_e:
-                return {
-                    "ok": False,
-                    "error": f"parse_failed code={code}: {parse_e}; stderr={err[:300]}",
-                    "notes": [f"现场探测解析失败 code={code}"],
-                    "stdout_tail": (out or "")[-400:],
-                }
-            summary = summarize_probe(raw, robot_id=robot_id)
-            summary["raw_ok"] = bool(raw.get("ok"))
-            summary["ray_addr"] = raw.get("ray_addr")
-            summary["namespace"] = raw.get("namespace")
-            if code != 0 and summary.get("ok"):
-                # 脚本可能用备用 python 成功后仍有非 0（前几个 python 失败）
-                pass
-            logger.info(
-                f"[usp_probe] env={env_id} ok={summary.get('ok')} "
-                f"robot={summary.get('robot_id')} map={summary.get('map_id')} "
-                f"path_none={summary.get('path_id_none')} "
-                f"task={summary.get('task_id')} node={summary.get('task_node_id')}"
-            )
-            return summary
+        port = int(cfg.get("ssh_port") or 22)
+
+        def _run_ssh() -> Tuple[int, str, str]:
+            # 同步 paramiko 调用只能在线程里跑，否则会阻塞整个事件循环
+            with SshClient(
+                host=host,
+                port=port,
+                username=user,
+                password=password,
+                private_key_path=key_path,
+                connect_timeout=timeout,
+            ) as ssh:
+                return ssh.run(cmd, timeout=120.0)
+
+        logger.info(
+            f"[usp_probe] env={env_id} robot={robot_id or '-'} "
+            f"docker={docker_container or '-'} map={map_id or '-'}"
+        )
+        # 与 usp_ops 共用同一把主机锁：同一台现场机同一时间只开一条 SSH 会话
+        async with lock_for(host, port):
+            code, out, err = await asyncio.to_thread(_run_ssh)
+        blob = f"{out}\n{err}"
+        try:
+            raw = _parse_probe_stdout(blob)
+        except Exception as parse_e:
+            return {
+                "ok": False,
+                "error": f"parse_failed code={code}: {parse_e}; stderr={err[:300]}",
+                "notes": [f"现场探测解析失败 code={code}"],
+                "stdout_tail": (out or "")[-400:],
+            }
+        summary = summarize_probe(raw, robot_id=robot_id)
+        summary["raw_ok"] = bool(raw.get("ok"))
+        summary["ray_addr"] = raw.get("ray_addr")
+        summary["namespace"] = raw.get("namespace")
+        logger.info(
+            f"[usp_probe] env={env_id} ok={summary.get('ok')} "
+            f"robot={summary.get('robot_id')} map={summary.get('map_id')} "
+            f"path_none={summary.get('path_id_none')} "
+            f"task={summary.get('task_id')} node={summary.get('task_node_id')}"
+        )
+        return summary
     except Exception as e:
         logger.warning(f"[usp_probe] env={env_id} 异常: {e}")
         return {
