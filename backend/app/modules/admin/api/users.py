@@ -1028,6 +1028,9 @@ async def get_user_detail(
         avatar_resource_id=user.get('avatar_resource_id'),
         company=user.get('company'),
         department=user.get('department'),
+        # 1204：知识库入口按部门可见，前端靠 detail 的 department_id 判定；
+        # 之前漏传导致除 admin/超管外所有人都看不到「数据资源 → 知识库」。
+        department_id=user.get('department_id'),
         responsibility_modules=user.get('responsibility_modules', {}),
         job_level=user.get('job_level', 1),
         duty_text=user.get('duty_text'),
