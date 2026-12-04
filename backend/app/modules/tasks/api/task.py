@@ -3702,6 +3702,8 @@ async def assign_task(
         # _add_system_comment 的 commit 会使 ticket 的 comments 关系过期，
         # 需重新查询以避免 FastAPI 序列化时触发异步外的懒加载（MissingGreenlet）
         return await _reload_ticket_with_comments(db, task_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"分配任务失败: {str(e)}")
 
@@ -4646,7 +4648,7 @@ async def _sync_duplicate_status(
 
     targets: Dict[int, Task] = {}
     for rel, t in result.unique().all():
-        if t and t.id != source_task_id:
+        if t and t.id != source_task_id and t.source != "learning_review":
             targets[t.id] = t
 
     if not targets:

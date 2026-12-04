@@ -153,11 +153,11 @@ export const createLearningQuestion = (articleId: string, revision: number, cont
   write<LearningQuestion>(`/articles/${encodeURIComponent(articleId)}/questions`, { revision, content });
 export const deleteLearningQuestion = (id: string, revision: number) =>
   write<{ id: string; deleted: boolean }>(`/questions/${encodeURIComponent(id)}`, { revision }, 'DELETE');
-export const submitLearningArticleReview = (articleId: string, revision: number, reviewerId?: string) =>
-  write<{ review_task_id: string; review_revision: number; question_count: number }>(`/articles/${encodeURIComponent(articleId)}/review`, { revision, reviewer_id: reviewerId ?? null });
-export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '', reviewerId?: string, reviewRevision?: number) =>
+export const submitLearningArticleReview = (articleId: string, revision: number, reviewerId?: string, rewardAmount = 0) =>
+  write<{ review_task_id: string; review_revision: number; question_count: number }>(`/articles/${encodeURIComponent(articleId)}/review`, { revision, reviewer_id: reviewerId ?? null, reward_amount: rewardAmount });
+export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '', reviewerId?: string, reviewRevision?: number, rewardAmount = 0) =>
   write<LearningQuestion & { review_task_id?: string }>(`/questions/${id}/actions`, {
-    revision, action, reason, verified: action === 'approve', ...(action === 'submit' ? { reviewer_id: reviewerId ?? null } : {}),
+    revision, action, reason, verified: action === 'approve', ...(action === 'submit' ? { reviewer_id: reviewerId ?? null, reward_amount: rewardAmount } : {}),
     ...(reviewRevision !== undefined ? { review_revision: reviewRevision } : {}),
   });
 export const getLearningPreview = (id: string, availableOnly = false) =>

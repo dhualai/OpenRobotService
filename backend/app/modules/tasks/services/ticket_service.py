@@ -1370,10 +1370,10 @@ class TicketService:
             exclude={'operation_type', 'reassign_kind', 'reassign_reason'},
         )
 
-        if ticket.source == "learning_review" and {"status", "metadata_info", "ticket_type"}.intersection(update_data):
+        if ticket.source == "learning_review" and {"status", "metadata_info", "ticket_type", "assigned_to"}.intersection(update_data):
             from fastapi import HTTPException
 
-            raise HTTPException(422, "题目审核的状态和关联内容只能通过工单任务中的审核详情修改")
+            raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
         for field, value in update_data.items():
             if field == "deadline_at":
@@ -1806,6 +1806,10 @@ class TicketService:
         ticket = await TicketService.get_ticket_by_id(db, ticket_id)
         if not ticket:
             return None
+        if ticket.source == "learning_review":
+            from fastapi import HTTPException
+
+            raise HTTPException(422, "请在题目审核详情中转派，审核奖金随工单保留")
 
         # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
         ticket.assigned_to = to_user_id(user_id) or user_id

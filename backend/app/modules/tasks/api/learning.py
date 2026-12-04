@@ -4,7 +4,7 @@
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.auth_routes import get_current_active_user_from_token
@@ -26,6 +26,11 @@ class ReviewDecision(BaseModel):
     action: Literal["approve", "reject"]
     verified: bool = False
     reason: str = Field(default="", max_length=2000)
+
+
+class ReviewReassign(BaseModel):
+    revision: int = Field(ge=1)
+    reviewer_id: str = Field(min_length=1, max_length=64)
 
 
 class ReviewPoint(BaseModel):
@@ -82,6 +87,21 @@ async def review_detail(task_id: int, db=Depends(get_async_db), actor=Depends(ge
 async def review_decision(task_id: int, body: ReviewDecision, db=Depends(get_async_db),
                           actor=Depends(get_current_active_user_from_token)):
     return await reviews.decide(db, actor, task_id, body)
+
+
+@router.get("/reviews/{task_id}/reviewers")
+async def review_reassign_users(task_id: int, db=Depends(get_async_db),
+                                actor=Depends(get_current_active_user_from_token)):
+    task, identities = await reviews.visible_task(db, actor, task_id)
+    if task.assigned_to not in identities or task.status not in reviews.ACTIVE_STATES:
+        raise HTTPException(403, "只有当前工单的审核人可以转派")
+    return await reviews.reviewers(db)
+
+
+@router.post("/reviews/{task_id}/reassign")
+async def review_reassign(task_id: int, body: ReviewReassign, db=Depends(get_async_db),
+                          actor=Depends(get_current_active_user_from_token)):
+    return await reviews.reassign(db, actor, task_id, body)
 
 
 @router.put("/reviews/{task_id}/content")
