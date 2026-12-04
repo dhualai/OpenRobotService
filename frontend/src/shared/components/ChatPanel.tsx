@@ -5,12 +5,12 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2 } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
-import API_CONFIG from '@/config/api';
+import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
 import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, type TicketDraft, type TicketStep, type ProjectMatchItem } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
@@ -936,6 +936,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 图片预览：点击用户气泡图片 → 全屏遮罩放大查看
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  // 联网搜索开关（1204）：默认关，按浏览器记住；key 带环境前缀，测试/生产不串
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    try { return localStorage.getItem(`${ENV_PREFIX}ors_web_search_on`) === '1'; } catch { return false; }
+  });
+  const webSearchRef = useRef(webSearch);
+  webSearchRef.current = webSearch;
+  useEffect(() => {
+    try { localStorage.setItem(`${ENV_PREFIX}ors_web_search_on`, webSearch ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+  }, [webSearch]);
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -2173,7 +2182,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onError: (msg) => {
           streamError = msg;
         },
-      });
+      }, webSearchRef.current);
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2423,6 +2432,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // AI 按用户语言直出回答（ORS-1250）：与 qaAskStream/qaUploadStream 同一口径，
         // 由前端按浏览器语言注入（BCP-47 主码），后端 zh/空时不注入、行为不变。
         language: detectLanguage(),
+        // 联网搜索开关（1204）：后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网
+        web_search: webSearchRef.current,
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
@@ -4131,6 +4142,18 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             <button className="chat-input-btn chat-input-btn--secondary" onClick={() => setShowUploadMenu(true)} title="上传" aria-label="上传文件或拍照">
               <Plus size={16} strokeWidth={2} />
             </button>
+            {isCall && (
+              <button
+                type="button"
+                className={`chat-input-btn chat-input-btn--websearch${webSearch ? ' is-on' : ''}`}
+                onClick={() => setWebSearch((v) => !v)}
+                title={webSearch ? '联网搜索已开启' : '联网搜索已关闭'}
+                aria-label="联网搜索"
+                aria-pressed={webSearch}
+              >
+                <Globe size={16} strokeWidth={2} />
+              </button>
+            )}
             <div ref={textareaContainerRef} className="chat-input-bar__textarea" onPaste={handlePaste}>
               <Textarea
                 data-testid="chat-input"

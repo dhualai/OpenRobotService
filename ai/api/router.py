@@ -118,6 +118,8 @@ class QAAskRequest(BaseModel):
     # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时 AI 按该语言直出回答。
     # 旧前端不传 → 空 → 中文（行为不变），完全向后兼容。
     language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
+    # 用户本轮是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网。
+    web_search: bool = Field(default=False, description="联网搜索开关（用户输入框按钮）")
 
 
 class QASubmitRequest(BaseModel):
@@ -369,7 +371,8 @@ async def ask_question(
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           web_search=qa_req.web_search)
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -398,7 +401,8 @@ async def ask_question_stream(
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
                            skip_retrieval=qa_req.skip_retrieval, created_by=username,
-                           language=(qa_req.language or "").strip())
+                           language=(qa_req.language or "").strip(),
+                           web_search=qa_req.web_search)
         first = False
         _sse_trace: list[str] = []
         _sse_token_count = 0
@@ -931,6 +935,7 @@ async def _upload_events(
     files: List[UploadFile],
     message: str,
     authorization: str,
+    web_search: bool = False,
 ):
     """上传核心流水线，逐步产出内部事件（供 SSE / JSON 两种传输复用）。
 
@@ -1234,6 +1239,7 @@ async def upload_files(
     files: List[UploadFile] = File(..., description="附件文件"),
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
     language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
+    web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1242,6 +1248,7 @@ async def upload_files(
     合并自原 /upload 与 /upload/stream。
     """
     wants_stream = "text/event-stream" in accept
+    web_search_on = (web_search or "").strip().lower() in ("1", "true", "yes", "on")
 
     # ── 鉴权前置：在开启 SSE 流之前先校验 token ──
     # 若在此处校验失败，可直接返回真正的 401；若放到流开始之后再抛 HTTPException，
@@ -1271,6 +1278,7 @@ async def upload_files(
             query=message.strip(),
             created_by=username,
             language=(language or "").strip(),
+            web_search=web_search,
         )
         async for event in pipeline.run_stream(request):
             yield event
@@ -1278,7 +1286,7 @@ async def upload_files(
     async def sse():
         try:
             ack = None
-            async for ev in _heartbeat_agen(_upload_events(session_id, files, message, authorization)):
+            async for ev in _heartbeat_agen(_upload_events(session_id, files, message, authorization, web_search=web_search_on)):
                 if ev is None:
                     yield _HEARTBEAT_SSE
                     continue
@@ -1344,7 +1352,7 @@ async def upload_files(
     ack_message = ""
     ai_response = None
     try:
-        async for ev in _upload_events(session_id, files, message, authorization):
+        async for ev in _upload_events(session_id, files, message, authorization, web_search=web_search_on):
             if ev["event"] == "file_saved":
                 saved.extend(ev["saved"])  # 逐文件回执，需累积（不能覆盖）
             elif ev["event"] == "memory_written":
