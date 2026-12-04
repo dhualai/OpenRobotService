@@ -44,6 +44,11 @@ import { useInertiaScroll } from '@/shared/hooks/useInertiaScroll';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import AnswerFeedbackSheet, { type FeedbackPayload } from '@/shared/components/AnswerFeedbackSheet';
 import { fetchFeedbackConfig, submitAnswerFeedback } from '@/api/feedback';
+import {
+  getFeedbackPromptState,
+  markFeedbackDone,
+  markFeedbackPrompt,
+} from '@/shared/utils/feedbackPromptStore';
 import { shouldOfferAnswerFeedback } from '@/shared/utils/feedbackGate';
 import ImageLightbox from '@/shared/components/ImageLightbox';
 import SuggestedQuestions from '@/shared/components/SuggestedQuestions';
@@ -296,6 +301,13 @@ const mapDbMessages = (
       if (meta?.vehicle_opening) msg.vehicleOpening = true;
       if (meta?.vehicle_guide) msg.vehicleGuide = true;
       if (meta?.vehicle_confirm) msg.vehicleConfirm = true;
+      // 回答反馈入口恢复（1204）：入口是前端概率决定、后端不落库；
+      // 切系统任务/刷新重建消息后按 DB id 从 localStorage 恢复，避免入口消失。
+      if (m.role === 'assistant') {
+        const fs = getFeedbackPromptState(msg.id);
+        if (fs === 'prompt') msg.feedbackPrompt = true;
+        else if (fs === 'done') msg.feedbackDone = true;
+      }
       const extraMsgs: Message[] = [];
       if (m.file_urls) {
         try {
@@ -371,7 +383,10 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     }
     // 本地独有状态（项目题候选按钮）DB 快照没有：以 DB 版为主体但保留，
     // 否则任何 merge 触发（切回校正/producer 轮询/首轮同步）都会把按钮替换掉
-    return m.project_choices ? { ...f, project_choices: m.project_choices } : f;
+    const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
+    // 回答反馈入口：本地刚决策出、DB 快照还没恢复时保留，别被 merge 打掉
+    if (m.feedbackPrompt && !base.feedbackPrompt) return { ...base, feedbackPrompt: true };
+    return base;
   });
   fresh.forEach((f, i) => { if (!used.has(i)) merged.push(f); });
   return merged;
@@ -1507,6 +1522,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         images: payload.images,
       });
       const targetId = feedbackTarget.msgId;
+      // 已提交也要跨挂载持久化：否则切系统任务/刷新重建消息后入口会再次出现
+      markFeedbackDone(feedbackTarget.messageDbId != null ? String(feedbackTarget.messageDbId) : targetId);
       setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, feedbackPrompt: false, feedbackDone: true } : m)));
       setFeedbackTarget(null);
       Toast({ message: '反馈已提交，感谢！', theme: 'success' });
@@ -2008,6 +2025,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 回答反馈（1203）：本轮 action（仅 answer 展示入口）+ 每轮只决策一次
     let turnAction = '';
     let feedbackDecided = false;
+    // 本轮是否真的展示了入口（拿到 DB id 后持久化到 localStorage）
+    let feedbackShown = false;
     let streamError = '';
     let lastFlush = 0;
     // 本轮项目题候选：前端兜底落库时随 metadata 持久化（同 send 主链路）
@@ -2149,6 +2168,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (finalContent && !feedbackDecided) {
         feedbackDecided = true;
         showFeedback = pickFeedbackOffer(turnAction);
+        if (showFeedback) feedbackShown = true;
       }
       if (finalContent) {
         setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
@@ -2163,7 +2183,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
           appendMessage(convId, 'assistant', finalContent,
             Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
-          ).then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); }).catch(() => {});
+          ).then((dbMsg) => { if (dbMsg?.id) { if (feedbackShown) markFeedbackPrompt(String(dbMsg.id)); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } }).catch(() => {});
         }
       } else if (!hasResult) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
@@ -2246,6 +2266,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 必须提升到函数作用域：finishDrain/finally 在 try 块外，需要可见。
     let turnAction = '';
     let feedbackDecided = false;
+    // 本轮是否真的展示了入口（拿到 DB id 后持久化到 localStorage，
+    // 保证切系统任务/刷新重建消息后入口不消失）
+    let feedbackShown = false;
+    // 本轮 assistant 消息的 DB id（message_created 或前端兜底落库回传），
+    // 入口状态按它持久化；与 assistantDbId 分开是因为兜底落库的 id 也要记。
+    let feedbackDbId: string | null = null;
     // 本轮项目题候选（result 事件挂到气泡）：前端兜底落库时随 metadata 持久化
     // （后端 SSE 主路径自己写 metadata，这里仅老后端未接管时的兜底）
     let turnChoices: Array<{ index: number; name: string; code?: string }> | null = null;
@@ -2320,6 +2346,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (finalDrainContent && !feedbackDecided) {
         feedbackDecided = true;
         showFeedback = pickFeedbackOffer(turnAction);
+        if (showFeedback) {
+          feedbackShown = true;
+          markFeedbackPrompt(feedbackDbId);
+        }
       }
       // 定稿即对账：本地乐观 AI 气泡的临时 id → DB id（与 user 消息落库后回写 id 同策略）。
       // 否则切回会话时 mergeDbMessages 按 id 匹配不上，DB 侧回复会被整段追加到尾部（幽灵重复回复）。
@@ -2399,6 +2429,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'message_created' && data.message_id) {
             assistantDbId = data.message_id;
             const dbMsgId = String(data.message_id);
+            feedbackDbId = dbMsgId;
+            // 入口已展示但决策时还不知道 DB id（极端时序）→ 这里补记
+            if (feedbackShown) markFeedbackPrompt(dbMsgId);
             setMessages((prev) => prev.map((m) => (m.id === assistantId && !m.dbId ? { ...m, dbId: dbMsgId } : m)));
           }
           // 后端代建/复用的 user 消息 id（前端写入失败时由后端按幂等键代建）：对账乐观气泡 id。
@@ -2558,7 +2591,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         appendMessage(sentConvId, 'assistant', fullText,
           Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
         )
-          .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+          .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
           .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
       }
       // 首轮问答完成 → 同步会话到列表、定位到新会话。
@@ -2590,7 +2623,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (assistantDbId == null && sentConvId) {
             // 兜底落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）
             appendMessage(sentConvId, 'assistant', finalAcc)
-              .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+              .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
               .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
           }
         } else {
@@ -2604,7 +2637,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (assistantDbId == null && sentConvId) {
             // 兜底落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）
             appendMessage(sentConvId, 'assistant', finalAcc)
-              .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+              .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
               .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
           }
         } else {
@@ -2629,6 +2662,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (finalAcc && !feedbackDecided) {
           feedbackDecided = true;
           showFeedback = pickFeedbackOffer(turnAction);
+          if (showFeedback) {
+            feedbackShown = true;
+            markFeedbackPrompt(feedbackDbId);
+          }
         }
         setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalAcc, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       }
