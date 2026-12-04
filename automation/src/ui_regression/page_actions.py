@@ -76,7 +76,7 @@ class UiPageActions:
         )
 
     def ensure_ticket_draft_modal(self, *, project_name: str | None = None) -> None:
-        modal = self.page.get_by_test_id("chat-ticket-draft-modal")
+        modal = self.page.locator('[data-testid="chat-ticket-draft-modal"]:visible')
         spinner = self.page.locator(".chat-send-btn__spinner:visible")
         expect(spinner).to_be_hidden(timeout=60_000)
         try:
@@ -87,10 +87,13 @@ class UiPageActions:
         transfer = self.page.get_by_test_id("chat-transfer-ticket")
         transfer.click()
         if project_name:
-            choice = self.page.locator("button.chat-proj-choices__btn:enabled").filter(
+            choice = self.page.locator("button.chat-proj-choices__btn:enabled:visible").filter(
                 has=self.page.get_by_text(project_name, exact=True),
             ).last
-            expect(modal.or_(choice).first).to_be_visible(timeout=35_000)
+            missing_info = self.page.locator(".chat-ticket-missing:visible")
+            expect(modal.or_(choice).or_(missing_info).first).to_be_visible(timeout=35_000)
+            if not modal.is_visible() and not choice.is_visible() and missing_info.is_visible():
+                raise AssertionError("转工单后页面提示工单信息不足，未生成草稿")
             if not modal.is_visible() and choice.is_visible():
                 choice.click()
                 expect(spinner).to_be_hidden(timeout=60_000)
@@ -253,15 +256,17 @@ class UiPageActions:
     def _select_date(self, target: Locator, value: str) -> None:
         target.click()
 
-        popup = self.page.locator(".ant-picker-dropdown:visible").last
-        expect(popup).to_be_visible(timeout=10_000)
+        days = self.page.locator("td.ant-picker-cell[title]")
+        popup = self.page.locator(".ant-picker-dropdown:visible").filter(has=days).last
+        day_cells = popup.locator("td.ant-picker-cell[title]")
 
         target_date = datetime.strptime(value, "%Y-%m-%d %H:%M").date()
         date_cell = popup.locator(f'td[title="{target_date.isoformat()}"]')
         for _ in range(24):
+            expect(day_cells.first).to_be_visible(timeout=10_000)
             if date_cell.count():
                 break
-            visible_dates = popup.locator("td[title]").evaluate_all(
+            visible_dates = day_cells.evaluate_all(
                 r"(cells) => cells.map(cell => cell.title).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))"
             )
             if not visible_dates:

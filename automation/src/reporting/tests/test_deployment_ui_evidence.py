@@ -1,5 +1,6 @@
 import json
 
+from automation.src.reporting.business_report import load_service_account_ui
 from automation.src.reporting.deployment_ui_evidence import stage_deployment_ui_results
 
 
@@ -19,13 +20,23 @@ def test_only_this_deployment_and_attempt_can_contribute_ui_evidence(tmp_path):
     write = lambda filename, **changes: (source / filename).write_text(
         json.dumps({"run": {**metadata, **changes}}), encoding="utf-8",
     )
-    write("service-account-ui-run.json")
+    lifecycle = source / "service-account-ui-run.json"
+    case = {
+        "fullName": "tests.ui.test_service_account_ticket_lifecycle#test_service_account_ticket_lifecycle",
+        "status": "failed",
+        "evidence": {"S03": {"outcome": "passed"}, "S04": {"outcome": "failed"}},
+    }
+    lifecycle.write_text(json.dumps({**metadata, "case": case}), encoding="utf-8")
     write("learner-course-run.json", deployment_run_attempt="1")
     write("p0-ticket-return-evidence.json", attempt="4")
     write("p0-ticket-transfer-evidence.json", deployment_run_id="14")
 
     assert stage_deployment_ui_results(tmp_path, **identity) == ["service-account-ui-run.json"]
-    assert (tmp_path / "ui-business-evidence/service-account-ui-run.json").is_file()
+    staged = load_service_account_ui(
+        tmp_path / "ui-business-evidence", commit=identity["commit"], environment="service-account-test",
+    )
+    assert staged["current"] is True
+    assert staged["evidence"] == case["evidence"]
     assert not (tmp_path / "ui-learner-evidence").exists()
     assert not (tmp_path / "ui-ticket-return-evidence").exists()
     assert not (tmp_path / "ui-ticket-transfer-evidence").exists()
@@ -34,6 +45,11 @@ def test_only_this_deployment_and_attempt_can_contribute_ui_evidence(tmp_path):
     write("p0-ticket-return-evidence.json", deployment_commit="b" * 40)
     assert stage_deployment_ui_results(tmp_path, **identity) == ["service-account-ui-run.json"]
 
+    lifecycle.write_text(
+        json.dumps({**metadata, "deployment_run_attempt": "1", "case": case}), encoding="utf-8",
+    )
+    assert stage_deployment_ui_results(tmp_path, **identity) == []
+    lifecycle.write_text(json.dumps({**metadata, "case": case}), encoding="utf-8")
     write("learner-course-run.json")
     write("p0-ticket-return-evidence.json")
     write("p0-ticket-transfer-evidence.json")
