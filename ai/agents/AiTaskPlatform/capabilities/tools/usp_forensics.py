@@ -99,8 +99,7 @@ _TIME_ONLY_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$")
 
 
 def _to_dt(raw: Any) -> Optional[datetime]:
-    """解析时间。**保留秒**：共享的 parse_occurred_at 会把 `HH:MM:SS` 截成分钟（时间点前后的「0 秒」就是这么错的），
-    这里先按完整格式解析；共享解析器本身不改（log_analyze 也在用），问题记在 issues.md。"""
+    """解析时间。共享的 parse_occurred_at 已保留秒；这里额外接受 `T` 分隔的完整格式，并兜住时分秒。"""
     if not raw:
         return None
     text = str(raw)

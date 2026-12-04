@@ -29,13 +29,14 @@ _MAX_NO_TS_LINES = 200
 
 
 def _parse_ts(ts_str: str) -> Optional[datetime]:
+    # 先按带秒解析：原先先试 %H:%M，会把 HH:MM:SS 截成分钟（窗口边界最多偏 59 秒）
     ts = ts_str.strip()
     try:
-        return datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
+        return datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
     except Exception:
         pass
     try:
-        return datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
+        return datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
     except Exception:
         pass
     return None
@@ -50,11 +51,13 @@ def parse_occurred_at(raw: Optional[str]) -> Optional[datetime]:
     ts_str = m.group(1) if m else raw
     if "-" in ts_str[:11]:
         return _parse_ts(ts_str)
+    m_hms = re.match(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?", ts_str)  # 只有时分（可带秒）：按今天处理
+    if not m_hms:
+        return None
     try:
-        hm = ts_str[:5]
-        dt = datetime.strptime(hm, "%H:%M")
-        return datetime.now().replace(hour=dt.hour, minute=dt.minute, second=0, microsecond=0)
-    except Exception:
+        return datetime.now().replace(hour=int(m_hms.group(1)), minute=int(m_hms.group(2)),
+                                      second=int(m_hms.group(3) or 0), microsecond=0)
+    except ValueError:
         return None
 
 
