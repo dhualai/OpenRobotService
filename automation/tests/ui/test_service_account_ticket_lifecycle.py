@@ -91,7 +91,13 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
     try:
         with step("S01"):
             reporter.login(runtime.u1_username, runtime.u1_password)
-            expect(reporter.page.get_by_test_id("nav-item-tasks")).to_be_visible()
+            try:
+                expect(reporter.page.get_by_test_id("nav-item-tasks")).to_be_visible(timeout=20_000)
+            except AssertionError:
+                for message in ("页面版本已更新", "页面出错了"):
+                    if reporter.page.get_by_text(message, exact=True).is_visible():
+                        raise AssertionError(f"登录后工作台显示：{message}") from None
+                raise
         with step("S02"):
             reporter.start_new_conversation()
             expect(reporter.page.get_by_test_id("chat-send").first).to_be_disabled()

@@ -7,3 +7,5 @@
 回归覆盖隐藏草稿与可见项目选项同时存在的情况，以及部署标识匹配时保留已通过和失败的步骤。构造过期部署尝试，确认收集器拒绝该证据。
 
 关联记录 [部署 #226](https://github.com/dhualai/OpenRobotService/actions/runs/47292952994) · [验收运行](https://github.com/dhualai/OpenRobotService/actions/runs/47293584184)
+
+测试站提交 `16997d208` 的首次复跑停在登录后等待工作台导航。页面就绪时间沿用页面回归的 20 秒等待，并在工作台错误页出现时记录页面提示。
