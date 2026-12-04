@@ -102,7 +102,7 @@ async def active_review(db, article_id):
 async def create_review(db, actor, article, question, revision, reviewer_id):
     now = utcnow()
     task = Task(title=f"题目审核：{article.title}"[:255], description="请按文章审核全部待审题目。", source=SOURCE,
-        external_id=f"article:{article.id}:{uuid4().hex}", task_type=TaskType.OTHER,
+        external_id=f"article:{uuid4().hex}", task_type=TaskType.OTHER,
         status=TaskStatus.IN_PROGRESS if reviewer_id else TaskStatus.NEW, priority=TaskPriority.MEDIUM,
         created_by=await actor_id(db, actor), assigned_to=reviewer_id,
         tags=["学习审核", "题目审核"], deadline_at=now + timedelta(days=7),
