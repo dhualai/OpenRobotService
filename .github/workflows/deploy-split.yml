@@ -604,11 +604,18 @@ jobs:
 
       - name: Start backend
         env:
-          # 一次性 CI 空库：显式给 ADMIN_PASSWORD，让启动时的 init_users_db 播种 admin。
-          # PR #618 起该配置默认为空（生产必须在 .env 显式设置），不补此项则
-          # admin 根本不存在，登录用例稳定 401。取值须与下方 REAL_ADMIN_PASSWORD 一致。
-          ADMIN_PASSWORD: usp2026@EP
+          # 一次性 CI 空库（hosted runner + create_all 空库 + localhost 后端，不接触
+          # 任何真实数据库）：显式注入 ADMIN_PASSWORD 让启动时的 init_users_db 播种
+          # admin（PR #618 起该配置默认为空，不注入则登录用例稳定 401）。
+          # 密码一律走 secret、不在仓库写字面量（避免固定密码模板被复制成后门）；
+          # 取 REAL_U1_PASSWORD（主仓已配置，语义即 U1=admin 登录密码），播种与
+          # 用例登录严格同源。未配置时下方显式失败，不做静默兜底。
+          ADMIN_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
         run: |
+          if [ -z "$ADMIN_PASSWORD" ]; then
+            echo "::error::secret REAL_U1_PASSWORD 未配置，拒绝以空密码播种 admin（PR #618 安全要求）"
+            exit 1
+          fi
           cd backend
           nohup python -m uvicorn app:app --host 0.0.0.0 --port 8400 > backend.log 2>&1 &
           for i in $(seq 1 30); do
@@ -629,7 +636,8 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_ADMIN_USERNAME: admin
-          REAL_ADMIN_PASSWORD: usp2026@EP
+          # 与上方播种同一 secret，保证「种的密码 = 登的密码」
+          REAL_ADMIN_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
         run: |
           pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-real.xml
 
@@ -878,9 +886,14 @@ jobs:
       - name: Start backend
         env:
           # 同 real-smoke：一次性 CI 空库需显式 ADMIN_PASSWORD 才会播种 admin
-          # （PR #618 起默认为空）。取值与下方用例 REAL_U1_PASSWORD 同链。
-          ADMIN_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
+          # （PR #618 起默认为空）。取 REAL_U1_PASSWORD secret，与下方用例
+          # REAL_U1_PASSWORD 严格同源；未配置时显式失败，不做静默兜底。
+          ADMIN_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
         run: |
+          if [ -z "$ADMIN_PASSWORD" ]; then
+            echo "::error::secret REAL_U1_PASSWORD 未配置，拒绝以空密码播种 admin（PR #618 安全要求）"
+            exit 1
+          fi
           cd backend
           nohup python -m uvicorn app:app --host 0.0.0.0 --port 8400 > backend.log 2>&1 &
           for i in $(seq 1 30); do
@@ -902,7 +915,8 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_U1_USERNAME: admin
-          REAL_U1_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
+          # 与上方播种同一 secret，保证「种的密码 = 登的密码」
+          REAL_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
           REAL_U2_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           REAL_U2_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
           REAL_U3_USERNAME: ${{ env.SEED_PLAIN_USERNAME }}
