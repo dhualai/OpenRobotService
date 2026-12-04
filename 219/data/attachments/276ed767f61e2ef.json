@@ -1,0 +1,15 @@
+{
+  "status_code": 401,
+  "url": "http://localhost:8400/api/auth/login",
+  "reason": "Unauthorized",
+  "headers": {
+    "date": "Fri, 04 Dec 2026 01:52:26 GMT",
+    "server": "uvicorn",
+    "content-length": "37",
+    "content-type": "application/json",
+    "vary": "Origin"
+  },
+  "body": {
+    "detail": "用户名或密码错误"
+  }
+}
