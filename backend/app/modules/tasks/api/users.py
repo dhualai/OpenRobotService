@@ -5,13 +5,14 @@
 - 本接口面向"业务选人"（升级/派单/指派），仅需登录即可访问，
   且字段最小化（id/username/name/status），不返回任何凭据，避免敏感信息随管理接口演进而泄露。
 """
-from fastapi import APIRouter, Depends, Query, HTTPException, status
+from fastapi import APIRouter, Depends, Query, HTTPException, Request, status
 from typing import List, Optional, Dict, Any
 
 from pydantic import BaseModel
 
 from app.core.database import db_manager, UserDB
 from app.modules.admin.api.auth import get_current_active_user_from_token
+from app.modules.tasks.api.task import _resolve_task_api_auth
 
 router = APIRouter(tags=["tasks"])
 
@@ -60,11 +61,13 @@ def _modules_to_flat(modules) -> List[str]:
 
 @router.get("/assignable-users", response_model=List[AssignableUser], summary="可指派人员列表（升级/派单选人）")
 async def list_assignable_users(
+    request: Request,
     keyword: Optional[str] = Query(None, description="按姓名/账号模糊搜索"),
     skip: int = Query(0, ge=0, description="跳过的记录数"),
     limit: int = Query(1000, ge=1, le=2000, description="返回的最大记录数"),
-    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+    key: str = Query(default="", description="对外 API Key，匹配 TASK_API_KEY 时跳过 JWT 鉴权"),
 ):
+    await _resolve_task_api_auth(request, key)
     db = db_manager.get_db()
     try:
         query = db.query(UserDB)
