@@ -7,7 +7,13 @@ import re
 
 import pytest
 
-from automation.src.reporting.business_report import business_summary_markdown, business_summary_page
+from automation.src.reporting.business_report import (
+    business_summary_markdown,
+    business_summary_page,
+    load_current_learner_course,
+    load_learner_course,
+    render_business_scenarios,
+)
 from automation.src.reporting.business_scenarios import SOURCE_LABELS
 
 CARD = (
@@ -256,3 +262,66 @@ def test_summary_page_omits_contract_only_flows():
 
     markdown = business_summary_markdown(card)
     assert "work-order-pause" not in markdown
+
+
+@pytest.mark.parametrize(("course_changes", "expected"), [
+    ({}, ["测试站页面通过"] * 3),
+    ({"submitted": 1, "scored": 1, "persisted": 0, "submit_http_status": 403,
+      "list_progress": "unknown", "detail_progress": "unknown"},
+     ["测试站页面未通过", "本次未验证", "本次未验证"]),
+    ({"scored": 1, "persisted": 0, "list_progress": "unknown", "detail_progress": "unknown"},
+     ["测试站页面通过", "测试站页面未通过", "本次未验证"]),
+    ({"persisted": 0, "list_progress": "failed", "detail_progress": "unknown"},
+     ["测试站页面通过", "测试站页面通过", "测试站页面未通过"]),
+])
+def test_current_learner_evidence_renders_submission_score_and_progress(tmp_path, course_changes, expected):
+    commit = "a" * 40
+    saved = {
+        "run": {
+            "commit": commit, "deployment_commit": commit, "run_id": "123",
+            "environment": "service-account-test", "application_trees_match": True,
+            "deployment_drift": False, "run_url": "https://github.com/dhualai/OpenRobotService/actions/runs/123",
+        },
+        "course": {
+            "course_title": "教材 PRIVATE_TEST_RECORD", "course_version": 1, "total": 2, "submitted": 2,
+            "scored": 2, "correct": 1, "persisted": 2, "detail_answered": 2,
+            "list_progress": "passed", "detail_progress": "passed", "submit_http_status": 200,
+            **course_changes,
+        },
+    }
+    (tmp_path / "learner-course-run.json").write_text(json.dumps(saved), encoding="utf-8")
+    evidence = load_current_learner_course(tmp_path, commit=commit)
+    assert evidence is not None
+    assert load_current_learner_course(tmp_path, commit="b" * 40) is None
+    card = CARD.replace("scenario-service-ticket-lifecycle", "scenario-service-learning")
+    for render in (business_summary_page, business_summary_markdown):
+        report = render(card, learner_course=evidence)
+        assert [cell.split(" · ")[0] for cell in public_flow_steps(report, "service-learning")[-3:]] == expected
+        assert "PRIVATE_TEST_RECORD" not in report
+    page = business_summary_page(card, commit=commit, deployment_run_id="456", deployment_run_attempt="2")
+    assert '<h1>自动化验收报告</h1>' in page
+    assert '<meta name="report-deployment-run-id" content="456">' in page
+    assert '<meta name="report-deployment-run-attempt" content="2">' in page
+
+
+def test_historical_learner_does_not_set_current_report_verdict_or_steps(tmp_path):
+    saved = {
+        "run": {
+            "commit": "a" * 40, "deployment_commit": "a" * 40, "run_id": "123",
+            "environment": "service-account-test", "application_trees_match": True,
+            "deployment_drift": False, "run_url": "https://github.com/dhualai/OpenRobotService/actions/runs/123",
+        },
+        "course": {
+            "course_title": "隔离课程", "course_version": 1, "total": 2, "submitted": 0,
+            "scored": 0, "correct": 0, "persisted": 0, "list_progress": "unknown",
+            "detail_progress": "unknown", "submit_http_status": 403,
+        },
+    }
+    (tmp_path / "learner-course-run.json").write_text(json.dumps(saved), encoding="utf-8")
+    old = load_learner_course(tmp_path, environment="service-account-test", commit="b" * 40)
+    html = render_business_scenarios([], learner_course=old)
+    assert "独立实跑参考" in html
+    for render in (business_summary_page, business_summary_markdown):
+        report = render(html, learner_course=old)
+        assert "提交答案受阻" not in report
+        assert public_flow_steps(report, "service-learning")[-1] == "本次未验证"

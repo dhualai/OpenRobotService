@@ -516,7 +516,7 @@ def _evidence_links(cases):
     return '<br>'.join(links)
 
 
-def load_learner_course(root, *, environment=''):
+def load_learner_course(root, *, environment='', commit=''):
     data = read_object(root / LEARNER_RUN_FILE)
     run, course = data.get('run'), data.get('course')
     if (
@@ -549,7 +549,12 @@ def load_learner_course(root, *, environment=''):
         detail_text = f'重新打开后的页面显示 {detail_answered}/{total} 题'
     elif detail_progress == 'passed':
         detail_text = f'重新打开后的页面显示 {total}/{total} 题'
-    outcome = None if detail_progress == 'unknown' else detail_progress == 'passed' and list_progress
+    if course.get('list_progress') == 'failed' or detail_progress == 'failed':
+        outcome = False
+    else:
+        outcome = (list_progress and detail_answered in (None, total)) if detail_progress == 'passed' else None
+    submit_outcome = bool(total and submitted == total and not rejected)
+    score_outcome = False if scored < submitted else True if total and scored == total else None
     run_url = run.get('run_url', '')
     if not isinstance(run_url, str) or not re.fullmatch(
         rf'https://[\w.-]+/[\w.-]+/[\w.-]+/actions/runs/{run_id}', run_url,
@@ -561,6 +566,7 @@ def load_learner_course(root, *, environment=''):
         and run.get('application_trees_match') is True and run.get('deployment_drift') is False
         and run_url == f'https://github.com/dhualai/OpenRobotService/actions/runs/{run_id}'
     )
+    current = bool(commit and verified_deployment and deployment == commit)
     progress = f'课程列表回查 {persisted}/{total} 题，显示已完成。' if list_progress else ''
     readback = read_object(root / LEARNER_READBACK_FILE)
     check, check_run = readback.get('course_progress'), readback.get('run')
@@ -592,6 +598,8 @@ def load_learner_course(root, *, environment=''):
         ) else '普通学员页面证据待补全'
     if outcome is False:
         reason = '重新打开课程后，答题进度显示不一致'
+    elif score_outcome is False:
+        reason = '学员页面评分反馈核对未通过'
     if total and submitted < total:
         reason = f'提交答案受阻（HTTP {http_status}）' if rejected else '答题提交未完成，评分与进度保存未验证'
     return {
@@ -601,17 +609,23 @@ def load_learner_course(root, *, environment=''):
         'readback_link': readback_link,
         'summary': f'学员提交 {submitted}/{total} 题，评分反馈核对 {scored}/{total} 题' if total else '学员侧实跑未完成',
         'reason': reason,
-        'blocked': rejected or outcome is False,
+        'blocked': rejected or outcome is False or (current and (not submit_outcome or score_outcome is False)),
+        'current': current,
         'steps': [
             ('', BusinessStep('学员', '打开课程并提交答案', '课程接收本次提交'),
-             submit_text, bool(total and submitted == total)),
+             submit_text, submit_outcome),
             ('', BusinessStep('学员', '查看评分和答题反馈', '页面反馈与提交后返回的评分一致'),
              f'核对 {scored}/{total} 题，实际答对 {correct} 题' if scored else '未完成评分核对',
-             bool(total and scored == total) if submitted else None),
+             score_outcome),
             ('', BusinessStep('学员', '返回学习中心并重新打开课程', '课程列表和答题页均能回查进度'),
              progress + detail_text, outcome),
         ],
     }
+
+
+def load_current_learner_course(root, *, commit, environment='service-account-test'):
+    learner = load_learner_course(root, environment=environment, commit=commit)
+    return learner if learner and learner['current'] else None
 
 
 def render_business_scenarios(results, *, service_account_ui=None, learner_course=None, scenario_notes=None):
@@ -658,6 +672,14 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
                     reason = f'{phase}步骤断言未通过' if target is False else f'{phase}步骤缺少验证证据'
         if scenario_id in PAGE_GAPS and colour == 'success':
             verdict, colour, reason = '部分验证', 'neutral', PAGE_GAPS[scenario_id]
+        summary_attrs = ''
+        if learner and not learner['current']:
+            # The detailed report retains independent real-site observations, but
+            # their verdict cannot replace this deployment's verification outcome.
+            summary_attrs = (
+                f' data-summary-status="{esc(verdict)}" data-summary-colour="{esc(colour)}"'
+                f' data-summary-reason="{esc(reason)}"'
+            )
         if learner and colour != 'failure':
             verdict, colour = ('受阻', 'failure') if learner['blocked'] else ('部分验证', 'neutral')
             reason = learner['reason']
@@ -689,7 +711,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             snapshot += f'<br>{head_line}'
         snapshot += f'<br>{"测试站独立实跑" if learner else "本次验证"} · {esc(checked)}'
         parts.append(
-            f'<details class="business-scenario" id="scenario-{scenario_id}">'
+            f'<details class="business-scenario" id="scenario-{scenario_id}"{summary_attrs}>'
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
             f'<strong>{esc(scenario.flow_title or scenario.title)}</strong>'
             f'<span class="business-status {colour}">{verdict}</span>'
@@ -711,7 +733,10 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if history:
             parts.append(f'<p class="meta">{_linked_text(history["provenance"], history["run_url"])}</p>')
         if learner:
-            parts.append(f'<p class="meta">{_linked_text(learner["provenance"], learner["run_url"])}</p>')
+            provenance = learner['provenance']
+            if not learner['current']:
+                provenance += ' · 独立实跑参考'
+            parts.append(f'<p class="meta">{_linked_text(provenance, learner["run_url"])}</p>')
             if learner['readback_link']:
                 parts.append(f'<p class="meta">{learner["readback_link"]}</p>')
         notes = scenario_notes.get(scenario_id)
@@ -1023,13 +1048,15 @@ def _summary_rows(html_text: str, results=None, *, ticket_return_evidence=None):
         reason = re.search(r'卡点 · ([\s\S]*?)</span>', block)
         flow_id = scenario_id.group(1) if scenario_id else ''
         if module and flow and status and not _summary_excluded(flow_id):
+            opening = block.split('>', 1)[0]
+            overrides = dict(re.findall(r' data-summary-(status|colour|reason)="([^"]*)"', opening))
             yield (
                 html.unescape(module.group(1)).strip(),
                 html.unescape(flow.group(1)).strip(),
-                html.unescape(status.group(2)).strip(),
-                status.group(1),
+                html.unescape(overrides.get('status', status.group(2))).strip(),
+                overrides.get('colour', status.group(1)),
                 html.unescape(coverage.group(1)).strip() if coverage else '—',
-                html.unescape(reason.group(1)).strip() if reason else '',
+                html.unescape(overrides.get('reason', reason.group(1) if reason else '')).strip(),
                 flow_id,
             )
     if results is not None:
@@ -1046,7 +1073,7 @@ def _order_summary_rows(rows):
     return [row for module in order for row in modules[module]]
 
 
-def _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence=None):
+def _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence=None, learner_course=None):
     """Render public, allowlisted outcomes from this run alongside the step definitions."""
     scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
     ticket_evidence = _current_ticket_evidence(service_account_ui)
@@ -1076,18 +1103,37 @@ def _render_summary_flows(rows, results, service_account_ui, ticket_return_evide
                 )
                 for key, step in scenario.steps.items()
             ]
-            steps.extend(
-                (
-                    f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
-                    step.expected, _STEP_UNVERIFIED,
-                )
-                for step, _ in scenario.planned_steps
+            learner = (
+                learner_course if scenario_id == LEARNING_SCENARIO
+                and learner_course and learner_course['current'] else None
             )
+            if learner:
+                for _, step, actual, outcome in learner['steps']:
+                    if outcome is None:
+                        actual = _STEP_UNVERIFIED
+                    else:
+                        prefix = '测试站页面通过' if outcome else '测试站页面未通过'
+                        actual = f'{prefix} · {actual}'
+                    steps.append((
+                        f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                        step.expected, actual,
+                    ))
+            else:
+                steps.extend(
+                    (
+                        f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
+                        step.expected, _STEP_UNVERIFIED,
+                    )
+                    for step, _ in scenario.planned_steps
+                )
             if scenario.trigger:
                 trigger = f"<p>场景入口 · {esc(scenario.trigger)}</p>"
             trigger += f'<p class="flow-source">来源 · {esc(scenario.source)}</p>'
             if scenario_id == TICKET_SCENARIO and ticket_evidence:
                 trigger += '<p class="flow-source">本次验证 · 测试站页面实跑</p>'
+            if learner:
+                run_link = _linked_text('查看本次学员页面实跑', learner['run_url'])
+                trigger += f'<p class="flow-source">本次验证 · {run_link}</p>'
         elif scenario_id == TICKET_RETURN_ID:
             evidence = ticket_return_evidence
             outcomes = evidence.steps if evidence else {}
@@ -1146,7 +1192,8 @@ def _render_summary_flows(rows, results, service_account_ui, ticket_return_evide
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
-    service_account_ui=None, ticket_return_evidence=None,
+    service_account_ui=None, ticket_return_evidence=None, learner_course=None,
+    deployment_run_id: str = "", deployment_run_attempt: str = "",
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = list(_summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence))
@@ -1169,7 +1216,9 @@ def business_summary_page(
     metadata = ''.join(
         f'<meta name="{key}" content="{esc(value)}">'
         for key, value in (
-            ("report-commit", commit), ("report-run-id", run_id), ("report-run-attempt", run_attempt)
+            ("report-commit", commit), ("report-run-id", run_id), ("report-run-attempt", run_attempt),
+            ("report-deployment-run-id", deployment_run_id),
+            ("report-deployment-run-attempt", deployment_run_attempt),
         )
         if value
     )
@@ -1177,7 +1226,8 @@ def business_summary_page(
         f'<p><a href="{esc(details_url)}">{esc(details_label)}</a></p>'
         if details_url else ""
     )
-    flows = _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence)
+    flows = _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence, learner_course)
+    title = '自动化验收报告' if deployment_run_id and deployment_run_attempt else '自动化验收摘要'
     mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
     contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
     note_bits = []
@@ -1199,8 +1249,8 @@ def business_summary_page(
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'{metadata}<title>自动化验收摘要</title><style>{SUMMARY_STYLE}</style></head>'
-        '<body><main class="wrap"><h1>自动化验收摘要</h1>'
+        f'{metadata}<title>{title}</title><style>{SUMMARY_STYLE}</style></head>'
+        f'<body><main class="wrap"><h1>{title}</h1>'
         f'<div class="sub">{esc(run_label) or "本次运行"}</div>'
         f'<p>总体结论 <strong>{overall}</strong></p>'
         f'<p>{esc(outcomes) if outcomes else "无业务验收结果"}</p>'
@@ -1212,7 +1262,7 @@ def business_summary_page(
 
 
 def business_summary_markdown(
-    html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None,
+    html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None, learner_course=None,
 ) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
     rows = _order_summary_rows(_summary_rows(html_text, results, ticket_return_evidence=ticket_return_evidence))
@@ -1226,7 +1276,7 @@ def business_summary_markdown(
     ]
     for module, flow, status, _, coverage, reason, _ in rows:
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
-    for flow in _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence):
+    for flow in _render_summary_flows(rows, results, service_account_ui, ticket_return_evidence, learner_course):
         lines.extend(["", flow])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
@@ -1354,7 +1404,10 @@ def main(argv=None):
         if args.service_account_ui_results else None
     )
     learner_root = args.service_account_learner_results or args.service_account_ui_results
-    learner_course = load_learner_course(learner_root, environment=args.service_account_ui_environment) if learner_root else None
+    learner_course = (
+        load_learner_course(learner_root, environment=args.service_account_ui_environment, commit=commit)
+        if learner_root else None
+    )
     p.append(render_business_scenarios(
         results, service_account_ui=ui_run, learner_course=learner_course,
         scenario_notes=context.get('scenario_notes'),
@@ -1465,7 +1518,7 @@ def main(argv=None):
         args.summary_out.write_text(
             business_summary_markdown(
                 '\n'.join(p), results=results, service_account_ui=ui_run,
-                ticket_return_evidence=return_evidence,
+                ticket_return_evidence=return_evidence, learner_course=learner_course,
             ),
             encoding='utf-8',
         )
@@ -1476,7 +1529,7 @@ def main(argv=None):
         args.summary_html_out.write_text(
             business_summary_page(
                 '\n'.join(p), results=results, service_account_ui=ui_run,
-                ticket_return_evidence=return_evidence,
+                ticket_return_evidence=return_evidence, learner_course=learner_course,
             ),
             encoding='utf-8',
         )
