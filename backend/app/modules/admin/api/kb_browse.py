@@ -120,16 +120,22 @@ _TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".csv"}
 # md 里的图片引用（Markdown 语法 / HTML img），用于给 kb_file 响应附带短时签名
 _IMG_REF_RE = re.compile(
     r"!\[[^\]]*\]\(([^)\s]+)\)|<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
+# 普通链接（如知识补充附录的原件 [文件](media/xxx.docx)）；负向后行忽略图片语法。
+_LINK_REF_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
 
 
 def _media_sigs_for(text: str, rel_path: str) -> Dict[str, str]:
-    """为一篇 md 里引用的库内相对图片签发短时访问 query（前端拼到媒体 URL 上）。"""
+    """为一篇 md 里引用的库内相对图片/附件签发短时访问 query（前端拼到媒体 URL 上）。"""
     base = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
     sigs: Dict[str, str] = {}
-    for m in _IMG_REF_RE.finditer(text or ""):
-        src = (m.group(1) or m.group(2) or "").strip()
-        if not src or src.startswith(("http://", "https://", "//", "data:", "#")):
+    refs = [m.group(1) or m.group(2) or "" for m in _IMG_REF_RE.finditer(text or "")]
+    refs += [m.group(1) or "" for m in _LINK_REF_RE.finditer(text or "")]
+    for src in refs:
+        src = (src or "").strip().strip("<>")
+        if not src or src.startswith(("http://", "https://", "//", "data:", "#", "mailto:")):
             continue
+        if ":" in src.split("/", 1)[0]:
+            continue  # 其它 scheme（clipboard: 等）不签
         norm = posixpath.normpath(posixpath.join(base, src)).lstrip("/")
         if not norm or norm.startswith("../") or norm == ".":
             continue

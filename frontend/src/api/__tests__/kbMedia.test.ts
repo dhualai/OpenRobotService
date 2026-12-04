@@ -31,3 +31,30 @@ describe('kbImgSrc（知识库图片 URL）', () => {
     expect(kbImgSrc(mdPath, 'data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
   });
 });
+
+import { kbHref } from '../kb';
+
+describe('kbHref（知识库链接 URL）', () => {
+  const mdPath = 'kb_supplement/x.md';
+  const sig = 'exp=1799999999&sig=def456';
+
+  it('库内相对链接（上传文档原件）→ 带签名的媒体代理', () => {
+    const out = kbHref(mdPath, 'media/手册_v2.docx', {
+      'kb_supplement/media/手册_v2.docx': sig,
+    });
+    expect(out).toBe(kbMediaUrl('kb_supplement/media/手册_v2.docx', sig));
+  });
+
+  it('外链 / 锚点 / clipboard 原样返回', () => {
+    expect(kbHref(mdPath, 'https://example.com/a.docx')).toBe('https://example.com/a.docx');
+    expect(kbHref(mdPath, '#top')).toBe('#top');
+    expect(kbHref(mdPath, 'clipboard:abc.txt')).toBe('clipboard:abc.txt');
+  });
+
+  it('服务端绝对路径不拼成库内相对路径', () => {
+    expect(kbHref(mdPath, '/api/tasks/attachments/download?path=a')).toContain(
+      '/api/tasks/attachments/download?path=a',
+    );
+    expect(kbImgSrc(mdPath, '/api/ai/media/x.png')).not.toContain('/kb/media?path=api%2F');
+  });
+});

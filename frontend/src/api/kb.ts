@@ -2,7 +2,7 @@
 // 读的是服务器上的 kb 目录，接口见 backend/app/modules/admin/api/kb_browse.py。
 
 import { createRequest } from '@/api/client';
-import API_CONFIG from '@/config/api';
+import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
 
@@ -65,6 +65,8 @@ export async function fetchKbFile(path: string): Promise<KbDoc | null> {
 export function resolveKbMedia(mdPath: string, src: string): string {
   if (!src) return src;
   if (/^(https?:)?\/\//i.test(src) || src.startsWith('data:')) return src;
+  // 服务端绝对路径（/api/...、/t/api/...）不是库内相对路径，原样保留，别拼到 md 目录上
+  if (src.startsWith('/') || src.startsWith('#')) return src;
   const dir = mdPath.includes('/') ? mdPath.slice(0, mdPath.lastIndexOf('/')) : '';
   const parts = (dir ? dir.split('/') : []).concat(src.split('/'));
   const out: string[] = [];
@@ -94,5 +96,25 @@ export function kbImgSrc(
 ): string {
   const resolved = resolveKbMedia(mdPath, src);
   if (/^(https?:)?\/\//i.test(resolved) || resolved.startsWith('data:')) return resolved;
+  // 服务端绝对路径：补部署前缀后原样交给 <img>（通常带签名或本身免鉴权）
+  if (resolved.startsWith('/')) return `${ENV_PREFIX}${resolved}`;
+  return kbMediaUrl(resolved, mediaSigs?.[resolved]);
+}
+
+/** 知识库 md 里的普通链接 → 可点击 URL。
+ *  知识补充上传的「原件」审核时落到 media/，正文里是相对链接；这里转成带短时签名的
+ *  媒体代理地址（浏览器新开页签不会带 Authorization，只能靠签名）。 */
+export function kbHref(
+  mdPath: string,
+  href: string,
+  mediaSigs?: Record<string, string>,
+): string {
+  if (!href) return href;
+  if (/^(https?:)?\/\//i.test(href) || href.startsWith('data:')
+      || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('clipboard:')) {
+    return href;
+  }
+  if (href.startsWith('/')) return `${ENV_PREFIX}${href}`;
+  const resolved = resolveKbMedia(mdPath, href);
   return kbMediaUrl(resolved, mediaSigs?.[resolved]);
 }

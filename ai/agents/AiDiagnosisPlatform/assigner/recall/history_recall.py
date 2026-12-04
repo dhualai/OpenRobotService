@@ -193,15 +193,24 @@ class HistoryRecall:
 
         feedback 若传入，写入 confirmed / rejected（派错纠正样本）。
         """
+        his, _hits = await self.arecall_with_hits(ticket, feedback)
+        return his
+
+    async def arecall_with_hits(
+        self,
+        ticket: TicketContext,
+        feedback: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> Tuple[Dict[str, float], List[dict]]:
+        """同 arecall，另外返回过阈值的原始命中（含标题、处理人、相似度），供双树裁决给 LLM 看证据。"""
         retriever = await self._get_retriever()
         q = self._build_query_text(ticket)
         if not q.strip():
-            return {}
+            return {}, []
 
         hits = await retriever.retrieve_dispatch_history(q, top_k=self._retrieve_top_k)
         if not hits:
             logger.debug(f"[派单:{ticket.id}] Step3 相似工单: 无检索命中")
-            return {}
+            return {}, []
 
         extra_pairs = []
         try:
@@ -237,4 +246,5 @@ class HistoryRecall:
             f"(过阈值{sum(1 for h in hits if float(h.get('score',0)) >= self._sim_threshold)}) "
             f"聚人={len(his)}人{extra}"
         )
-        return his
+        passed = [h for h in hits if float(h.get("score", 0.0)) >= self._sim_threshold]
+        return his, passed

@@ -118,7 +118,12 @@ function NodeFacts({
   );
 }
 
-export default function DualTreeTrial() {
+interface DualTreeTrialProps {
+  /** 嵌入到「责任模块树」页的标签里时为 true：隐藏自身顶栏（标题 / 返回），由外层页面负责 */
+  embedded?: boolean;
+}
+
+export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps = {}) {
   const navigate = useNavigate();
   const request = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin'), []);
   const [loading, setLoading] = useState(true);
@@ -786,18 +791,23 @@ export default function DualTreeTrial() {
   const roleChoices = selected?.kind === 'org' ? orgRoles : skillRoles;
 
   return (
-    <div className="mac-page" style={{ paddingBottom: 32 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <button type="button" className="mac-btn mac-btn--outline" onClick={() => navigate('/admin/users')}>
-          返回
-        </button>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600 }}>责任双树{busy ? ' · 保存中…' : ''}</div>
-          <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
-            改动直接写入数据库（节点级 CRUD + revision 乐观锁）。不再写浏览器 localStorage。
+    <div className={embedded ? undefined : 'mac-page'} style={{ paddingBottom: 32 }}>
+      {!embedded && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button type="button" className="mac-btn mac-btn--outline" onClick={() => navigate('/admin/users')}>
+            返回
+          </button>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600 }}>责任双树{busy ? ' · 保存中…' : ''}</div>
+            <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
+              改动直接写入数据库（节点级 CRUD + revision 乐观锁）。不再写浏览器 localStorage。
+            </div>
           </div>
         </div>
-      </div>
+      )}
+      {embedded && busy && (
+        <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>保存中…</div>
+      )}
 
       <style>{`
         .dt-split {

@@ -108,6 +108,7 @@ class AssignmentWorker:
         self._inflight_lock = asyncio.Lock()
         # 增量索引水位：首次扫描向前看 2 小时，之后与 interval 重叠，防重启漏单。
         self._index_since: Optional[datetime] = None
+        self._warm_task: Optional[asyncio.Task] = None
 
     async def run(self):
         """启动：订阅通道 + 定时扫描 并行"""
@@ -124,6 +125,10 @@ class AssignmentWorker:
             ensure_dispatch_ready()
         except Exception as e:
             logger.warning(f"派单流水线预热失败（将随首单懒加载）: {e}")
+        # 向量模型 + 问题簇后台预热：不阻塞监听，首单不再背冷启动
+        from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
+
+        self._warm_task = asyncio.ensure_future(warm_dispatch_caches())
 
         # 两路并行：事件驱动 + 定时兜底
         await asyncio.gather(

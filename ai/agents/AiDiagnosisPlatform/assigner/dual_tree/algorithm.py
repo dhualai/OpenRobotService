@@ -1,7 +1,19 @@
-"""实验用双树派单。不进入 DispatchFlow，不写 task_dispatch_log，不改工单。"""
+"""双树派单核心算法。
+
+按领域在技能树与组织树两棵树上搜索并留下可校验的游走痕迹（WalkEvent），
+再按「双路命中 > 仅技能 > 仅组织」汇合产出候选人列表（PersonHit）。
+
+- 实验模式（默认）：保留最简实验口径（不自动语义提名、单部门仍走模型），兼容既有实验单测。
+- 生产模式（adapter 调用，开启 semantic_skill_fallback + auto_select_single_dept）：
+  - 自动接入 catalog.vehicle_map（组织树车型锚点）
+  - 关键词未命中时自动切换为本领域技能树语义提名 + 加权
+  - 本领域仅 1 个有效组织节点时直接选定，减少无效 LLM 调用
+  - 严格只取实线挂载（solid），同一节点优先非 leader 角色
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -12,15 +24,51 @@ from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.catalog import (
     OrgNode,
     SkillLeaf,
 )
-from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import USP_DISPATCH_BRIEF
+from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import (
+    USP_DISPATCH_BRIEF,
+    USP_PRODUCT_KNOWLEDGE,
+)
+
+
+# 领域判定专用的精简简介：带上相邻领域的边界，避免被截断，也避免把长篇停站链路塞进判定 prompt。
+DOMAIN_JUDGE_BRIEFS = {
+    "调度系统": (
+        "USP 地面调度平台：任务分配、路径规划、交通锁区、地图、库位、外设（电梯门）对接、"
+        "适配层（把订单翻译给不同厂家的车，含自研车、科钛/科泰、睿芯行、有光各家适配；"
+        "避障模式、避障宽度或范围、车型参数、货叉动作下发）、监控运维、"
+        "USP 自己的对外接口（任务创建、改优先级、强制完成、回调、任务模板接口）。"
+        "现象虽在车上，但涉及货叉动作、取放货、复位、识别取货、急停、车停在半路时，"
+        "先由这里的适配层查下发日志，判断是调度下发错还是车自己的问题。"
+        "不含：上游 WMS/DAS 的任务拆分分发，车上控制器、定位、感知本身。"
+    ),
+    "车端软件": (
+        "车上的控制器、定位、感知和车载通信。定位漂移、雷达无数据、控制器报错、"
+        "传感器识别障碍物误检漏检，且有明确的车上证据时归这里。"
+        "避障模式或宽度的配置、避障过敏、各厂家车适配、货叉动作下发、取放货和复位异常"
+        "属于调度系统的适配层，先由适配层排查，不直接归这里。"
+    ),
+    "车体硬件": (
+        "车体结构、机械和电气：轮子、电池、电机、货叉机械卡滞或异响、车体碰撞。"
+        "必须有明确的机械或电气故障描述才归这里；货叉动作下发、复位、不下降先归调度系统。"
+        "不同厂家、不同车型由不同部门负责。"
+    ),
+    "上游对接": (
+        "与客户上位系统对接：WMS、MES、DAS（任务分发系统，在 WMS 与调度系统之间，"
+        "负责任务拆分、排队、优先级、批次分发）。接口联调、任务没传到调度之前的问题归这里。"
+        "USP 自己的接口报错（任务模板接口、改优先级、回调失败）归调度系统，不归这里。"
+    ),
+}
+DOMAIN_JUDGE_BRIEF_LIMIT = 400
 
 
 DOMAIN_BRIEFS = {
-    "调度系统": USP_DISPATCH_BRIEF,
-    "车体硬件": "车体结构、机械和电气。轮子、电池、电机、货叉、车体碰撞这一类。不同部门负责不同车型。",
+    "调度系统": USP_DISPATCH_BRIEF + "\n" + USP_PRODUCT_KNOWLEDGE,
+    "车体硬件": "车体结构、机械和电气。轮子、电池、电机、货叉机械卡滞或异响、车体碰撞这一类。不同部门负责不同车型。货叉动作下发和复位先归调度系统适配层。",
     "车端软件": "车上的控制器、定位、感知和车载通信。定位漂移、雷达无数据、控制器报错归这里。",
-    "摇人吧": "摇人吧服务号里的小程序、后台、AI 和子界面，不是车上软件，也不是地面调度。",
+    "网络通信": "网络连接、通信中断、丢包、延迟、协议对接问题。车载网络和调度网络的通信故障。",
+    "摇人吧": "摇人吧服务号里的小程序、后台、AI、工单系统、智能派单和子界面，不是车上软件，也不是地面调度。",
     "上游对接": "与客户上位系统、仓储或产线系统的对接。",
+    "现场环境": "现场环境因素：地面、通道、充电桩、货架等物理环境导致的异常。",
     "实施工具": "现场实施、部署和调试用的工具与流程。",
     "售前": "方案、选型、报价，以及交付前的咨询。",
 }
@@ -44,6 +92,10 @@ class PersonHit:
     name: str
     sides: list[str]
     nodes: list[str]
+    skill_weight: float = 0.0
+    roles: list[str] = field(default_factory=list)
+    # 第三路：历史相似工单（谁结过像这张单的旧单）。0 表示没命中，不属于技能/组织任何一侧。
+    history_score: float = 0.0
 
 
 @dataclass
@@ -96,25 +148,65 @@ def _loads(raw: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _ticket_blob(ticket: dict) -> str:
+    """组装供领域判定与技能匹配的工单文本（保留项目/车型/故障码强线索）。"""
+    parts = [
+        str(ticket.get("title") or "").strip(),
+        str(ticket.get("problem_description") or "").strip(),
+    ]
+    meta_bits = []
+    project = str(ticket.get("project_name") or "").strip()
+    if project:
+        meta_bits.append(f"所属项目：{project}")
+    robot = str(ticket.get("robot_type") or "").strip()
+    if robot:
+        meta_bits.append(f"车型：{robot}")
+    fault = str(ticket.get("fault_code") or "").strip()
+    if fault:
+        meta_bits.append(f"故障码：{fault}")
+    if meta_bits:
+        parts.append("；".join(meta_bits))
+    return "\n".join(p for p in parts if p)
+
+
 def nominate(leaves: list[SkillLeaf], text: str) -> list[SkillLeaf]:
-    """正文对上关键词、功能名或锚文本的叶子。历史叶子记忆尚未接入。"""
+    """正文对上关键词、功能名或锚文本的叶子（英文/型号不区分大小写）。"""
     blob = text or ""
-    found: list[SkillLeaf] = []
+    blob_low = blob.lower()
+    scored: list[tuple[int, int, SkillLeaf]] = []
     seen: set[str] = set()
-    for leaf in leaves:
+    for idx, leaf in enumerate(leaves):
         tokens = [leaf.name, leaf.anchor, *leaf.keywords]
-        if any(token and token in blob for token in tokens):
-            if leaf.id not in seen:
-                found.append(leaf)
-                seen.add(leaf.id)
-    return found
+        hits = 0
+        for token in tokens:
+            t = (token or "").strip()
+            if not t:
+                continue
+            if t in blob or t.lower() in blob_low:
+                hits += 1
+        if hits > 0 and leaf.id not in seen:
+            seen.add(leaf.id)
+            scored.append((hits, idx, leaf))
+    # 保持原顺序，但过多时优先保留命中词更多且挂有工程师的叶子
+    if len(scored) > 15:
+        scored.sort(
+            key=lambda item: (
+                1 if item[2].effective_engineer_ids() else 0,
+                item[0],
+                -item[1],
+            ),
+            reverse=True,
+        )
+        scored = scored[:15]
+        scored.sort(key=lambda item: item[1])
+    return [item[2] for item in scored]
 
 
 def light_skill(
     nominated: list[SkillLeaf],
     weights: dict[str, float],
 ) -> tuple[list[SkillLeaf], list[tuple[str, str]], list[SkillLeaf]]:
-    """点亮主站和同一界面下的相邻站。返回 (点亮, 连通节点, 相邻)。"""
+    """点亮主站和同一父节点下的相邻站。返回 (点亮, 连通节点, 相邻)。"""
     scored = [(leaf, float(weights.get(leaf.id) or 0.0)) for leaf in nominated]
     scored = [(leaf, weight) for leaf, weight in scored if weight > 0]
     if not scored:
@@ -145,10 +237,20 @@ def merge_people(
     skill: dict[str, list[str]],
     org: dict[str, list[str]],
     names: dict[str, str],
+    skill_weights: dict[str, float] | None = None,
+    skill_roles: dict[str, list[str]] | None = None,
 ) -> list[PersonHit]:
-    """两边都有的人在前，其次仅技能，再次仅组织。"""
-    both = [uid for uid in skill if uid in org]
-    skill_only = [uid for uid in skill if uid not in org]
+    """两边都有的人在前，其次仅技能，再次仅组织；同档内按最高技能权重降序。"""
+    w_map = skill_weights or {}
+    r_map = skill_roles or {}
+
+    def _sort_tier(uids: list[str]) -> list[str]:
+        if not w_map:
+            return uids
+        return sorted(uids, key=lambda uid: w_map.get(uid, 0.0), reverse=True)
+
+    both = _sort_tier([uid for uid in skill if uid in org])
+    skill_only = _sort_tier([uid for uid in skill if uid not in org])
     org_only = [uid for uid in org if uid not in skill]
     ordered = both + skill_only + org_only
     hits = []
@@ -166,6 +268,8 @@ def merge_people(
             name=names.get(uid) or uid,
             sides=sides,
             nodes=nodes,
+            skill_weight=float(w_map.get(uid, 0.0)),
+            roles=list(r_map.get(uid) or []),
         ))
     return hits
 
@@ -197,42 +301,136 @@ def check_trace(events: list[WalkEvent]) -> list[str]:
 
 
 def match_vehicle(robot_type: str, vehicle_map: dict[str, str]) -> str:
-    text = (robot_type or "").strip()
+    """车型锚点匹配（大小写不敏感）。"""
+    text = (robot_type or "").strip().lower()
     if not text:
         return ""
     for key, dept_id in vehicle_map.items():
-        if key and (key in text or text in key):
+        k = (key or "").strip().lower()
+        if k and (k in text or text in k):
             return dept_id
     return ""
+
+
+def _parse_domain_picks(data: dict) -> list[dict]:
+    """把判领域 JSON 解析成 [{name, weight, reason, primary}]：只留名单内的领域，最多两个。"""
+    picked = []
+    for item in (data or {}).get("domains") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if name not in DOMAINS:
+            continue
+        try:
+            weight = float(item.get("weight") or 0)
+        except (TypeError, ValueError):
+            weight = 0
+        picked.append({
+            "name": name,
+            "weight": weight,
+            "reason": str(item.get("reason") or "").strip(),
+        })
+    picked.sort(key=lambda item: item["weight"], reverse=True)
+    picked = picked[:2]
+    if len(picked) == 2 and picked[1]["weight"] < 0.35:
+        picked = picked[:1]
+    for idx, item in enumerate(picked):
+        item["primary"] = idx == 0
+    return picked
+
+
+def _emit_domain_events(picked: list[dict], events: list[WalkEvent]) -> None:
+    """判领域的游走痕迹（与合并/两步两种方式共用）。"""
+    for item in picked:
+        events.append(WalkEvent(
+            action="判定领域",
+            tree="入口",
+            node_id=item["name"],
+            node_name=item["name"],
+            parent_name="",
+            state="点亮",
+            detail=("主判断。" if item["primary"] else "次判断。") + item["reason"],
+        ))
+    if not picked:
+        events.append(WalkEvent(
+            action="判定领域",
+            tree="入口",
+            node_id="",
+            node_name="",
+            parent_name="",
+            state="这一侧为空",
+            detail="模型没有给出名单内的领域。",
+        ))
 
 
 class DualTreeExperiment:
     """按领域分别搜索两棵树，留下游走痕迹。"""
 
-    def __init__(self, catalog: Catalog, vehicle_map: dict[str, str] | None = None):
+    def __init__(
+        self,
+        catalog: Catalog,
+        vehicle_map: dict[str, str] | None = None,
+        *,
+        semantic_skill_fallback: bool = False,
+        auto_select_single_dept: bool = False,
+        parallel_domains: bool = True,
+        merge_judge_weigh: bool = False,
+    ):
+        self.parallel_domains = parallel_domains
+        # True：判领域与各领域叶子权重合并进一次 LLM 调用（少一轮串行往返）；解析失败自动退回两步
+        self.merge_judge_weigh = merge_judge_weigh
         self.catalog = catalog
-        self.vehicle_map = vehicle_map or {}
+        merged_vmap = dict(getattr(catalog, "vehicle_map", None) or {})
+        if vehicle_map:
+            merged_vmap.update(vehicle_map)
+        self.vehicle_map = merged_vmap
+        self.semantic_skill_fallback = semantic_skill_fallback
+        self.auto_select_single_dept = auto_select_single_dept
 
     async def run(self, ticket: dict, llm) -> ExperimentResult:
         events: list[WalkEvent] = []
-        text = f"{ticket.get('title') or ''}\n{ticket.get('problem_description') or ''}"
-        domains = await self._judge_domains(text, llm, events)
+        text = _ticket_blob(ticket)
+        pre: dict[str, tuple[list[SkillLeaf], dict[str, float]]] = {}
+        if self.merge_judge_weigh:
+            domains, pre = await self._judge_and_weigh(text, llm, events, ticket=ticket)
+        else:
+            domains = await self._judge_domains(text, llm, events, ticket=ticket)
         skill_people: dict[str, list[str]] = {}
+        skill_weights: dict[str, float] = {}
+        skill_roles: dict[str, list[str]] = {}
         org_people: dict[str, list[str]] = {}
-        for item in domains:
+
+        # 各领域的 LLM 调用（叶子权重 / 语义提名 / 选部门）互不依赖，先并行取回，
+        # 再按领域顺序回放成游走痕迹，保证事件顺序和结果与串行完全一致。
+        if self.parallel_domains and len(domains) > 1:
+            prepared = await asyncio.gather(
+                *[self._prepare_domain(item["name"], text, ticket, llm, pre=pre.get(item["name"]))
+                  for item in domains]
+            )
+        else:
+            prepared = [
+                await self._prepare_domain(item["name"], text, ticket, llm, pre=pre.get(item["name"]))
+                for item in domains
+            ]
+
+        for item, (nominated, weights, semantic_mode, org_id) in zip(domains, prepared):
             domain = item["name"]
-            leaves = self.catalog.leaves_in(domain)
-            nominated = nominate(leaves, text)
-            weights = {}
-            if nominated:
-                weights = await weigh_leaves(llm, domain, text, nominated)
-            org_id = ""
-            departments = self.catalog.departments_in(domain)
-            if departments and not match_vehicle(str(ticket.get("robot_type") or ""), self.vehicle_map):
-                org_id = await choose_department(llm, domain, text, departments)
-            self._search_skill(domain, text, weights, events, skill_people)
+            domain_w = float(item.get("weight") or 1.0)
+
+            self._search_skill(
+                domain, text, nominated, weights, events, skill_people,
+                skill_weights=skill_weights,
+                skill_roles=skill_roles,
+                domain_weight=domain_w,
+                semantic_mode=semantic_mode,
+            )
             self._search_org(domain, ticket, org_id, events, org_people)
-        people = merge_people(skill_people, org_people, self.catalog.names)
+
+        people = merge_people(
+            skill_people, org_people, self.catalog.names,
+            skill_weights=skill_weights,
+            skill_roles=skill_roles,
+        )
         if people:
             both = [p for p in people if len(p.sides) == 2]
             skill_only = [p for p in people if p.sides == ["技能"]]
@@ -257,7 +455,7 @@ class DualTreeExperiment:
                 node_name="",
                 parent_name="",
                 state="这一侧为空",
-                detail="两路都没有人，实验不走生产兜底。",
+                detail="两路都没有人。",
             ))
         return ExperimentResult(
             events=events,
@@ -266,61 +464,167 @@ class DualTreeExperiment:
             issues=check_trace(events),
         )
 
-    async def _judge_domains(self, text: str, llm, events: list[WalkEvent]) -> list[dict]:
+    async def _prepare_domain(
+        self, domain: str, text: str, ticket: dict, llm,
+        *, pre: tuple[list[SkillLeaf], dict[str, float]] | None = None,
+    ) -> tuple[list[SkillLeaf], dict[str, float], bool, str]:
+        """一个领域要的 LLM 结果：(提名叶子, 叶子权重, 是否语义模式, 选定部门id)。不产生事件。
+
+        pre：合并判领域时已经拿到的 (提名叶子, 叶子权重)，有则不再单独调用权重。
+        技能树这条链（权重 → 可能的语义补漏）和组织树选部门互不依赖，并行等。
+        """
+        leaves = self.catalog.leaves_in(domain)
+        departments = self.catalog.departments_in(domain)
+        anchored = match_vehicle(str(ticket.get("robot_type") or ""), self.vehicle_map)
+        by_dept_id = {d.id: d for d in departments}
+
+        async def skill_chain() -> tuple[list[SkillLeaf], dict[str, float], bool]:
+            if pre is not None:
+                nominated, weights = list(pre[0]), dict(pre[1])
+            else:
+                nominated = nominate(leaves, text)
+                weights = await weigh_leaves(llm, domain, text, nominated) if nominated else {}
+            semantic_mode = False
+            if nominated:
+                # 生产模式下，若关键词提名的叶子被模型全部判低分（<0.6，说明关键词误触），
+                # 自动触发本领域技能树语义提名补漏。
+                if self.semantic_skill_fallback and (not weights or max(weights.values()) < 0.6):
+                    actionable = [leaf for leaf in leaves if leaf.effective_engineer_ids()]
+                    if actionable:
+                        sem_weights = await semantic_nominate_and_weigh(
+                            llm, domain, text, actionable,
+                        )
+                        if sem_weights and max(sem_weights.values()) > (max(weights.values()) if weights else 0.0):
+                            nominated = [leaf for leaf in actionable if leaf.id in sem_weights]
+                            weights = sem_weights
+                            semantic_mode = True
+            elif self.semantic_skill_fallback:
+                # 关键词未命中时，把本领域有实线挂人的技能节点交给 LLM 语义提名+打权
+                actionable = [leaf for leaf in leaves if leaf.effective_engineer_ids()]
+                if actionable:
+                    sem_weights = await semantic_nominate_and_weigh(
+                        llm, domain, text, actionable,
+                    )
+                    if sem_weights:
+                        nominated = [leaf for leaf in actionable if leaf.id in sem_weights]
+                        weights = sem_weights
+                        semantic_mode = True
+            return nominated, weights, semantic_mode
+
+        async def org_choice() -> str:
+            if departments and not (anchored and anchored in by_dept_id):
+                if self.auto_select_single_dept and len(departments) == 1:
+                    return departments[0].id
+                return await choose_department(llm, domain, text, departments)
+            return ""
+
+        if self.parallel_domains:
+            (nominated, weights, semantic_mode), org_id = await asyncio.gather(skill_chain(), org_choice())
+        else:
+            nominated, weights, semantic_mode = await skill_chain()
+            org_id = await org_choice()
+        return nominated, weights, semantic_mode, org_id
+
+    async def _judge_domains(
+        self,
+        text: str,
+        llm,
+        events: list[WalkEvent],
+        *,
+        ticket: dict | None = None,
+    ) -> list[dict]:
         lines = ["判断这张单落在哪一个问题领域。只能从下面的名单里选，不要自造领域。"]
         for name in DOMAINS:
-            lines.append(f"- {name}：{DOMAIN_BRIEFS[name][:180]}")
+            brief = DOMAIN_JUDGE_BRIEFS.get(name) or DOMAIN_BRIEFS[name]
+            lines.append(f"- {name}：{brief[:DOMAIN_JUDGE_BRIEF_LIMIT]}")
+        project = str((ticket or {}).get("project_name") or "").strip()
+        if "摇人吧服务号" in project.replace(" ", ""):
+            lines.append("强提示：工单所属项目为「摇人吧服务号」，通常属于「摇人吧」领域，除非正文明确反映地面调度/车端故障。")
         lines.append("输出 JSON：{\"domains\":[{\"name\":\"调度系统\",\"weight\":0.8,\"reason\":\"一句话\"}]}")
         lines.append("最多两个。weight 取 0 到 1。")
         lines.append(text[:2000])
         raw = await llm.complete("\n".join(lines), max_tokens=500, temperature=0.0)
         data = _loads(raw)
-        picked = []
-        for item in data.get("domains") or []:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name") or "").strip()
-            if name not in DOMAINS:
-                continue
-            try:
-                weight = float(item.get("weight") or 0)
-            except (TypeError, ValueError):
-                weight = 0
-            picked.append({
-                "name": name,
-                "weight": weight,
-                "reason": str(item.get("reason") or "").strip(),
-            })
-        picked.sort(key=lambda item: item["weight"], reverse=True)
-        picked = picked[:2]
-        if len(picked) == 2 and picked[1]["weight"] < 0.35:
-            picked = picked[:1]
-        for idx, item in enumerate(picked):
-            item["primary"] = idx == 0
-            events.append(WalkEvent(
-                action="判定领域",
-                tree="入口",
-                node_id=item["name"],
-                node_name=item["name"],
-                parent_name="",
-                state="点亮",
-                detail=("主判断。" if item["primary"] else "次判断。") + item["reason"],
-            ))
-        if not picked:
-            events.append(WalkEvent(
-                action="判定领域",
-                tree="入口",
-                node_id="",
-                node_name="",
-                parent_name="",
-                state="这一侧为空",
-                detail="模型没有给出名单内的领域。",
-            ))
+        picked = _parse_domain_picks(data)
+        _emit_domain_events(picked, events)
         return picked
 
-    def _search_skill(self, domain, text, preset_weights, events, people):
-        leaves = self.catalog.leaves_in(domain)
-        nominated = nominate(leaves, text)
+    async def _judge_and_weigh(
+        self,
+        text: str,
+        llm,
+        events: list[WalkEvent],
+        *,
+        ticket: dict | None = None,
+    ) -> tuple[list[dict], dict[str, tuple[list[SkillLeaf], dict[str, float]]]]:
+        """合并判领域 + 叶子权重：一次调用同时给出领域名单和各领域关键词提名叶子的权重。
+
+        返回 (领域列表, {领域: (提名叶子, 叶子权重)})。只有被选中的领域会出现在第二项里。
+        解析不出结果（非 JSON 或调用异常）时退回两步法，保证行为不会比原来差。
+        """
+        nominated_by_domain: dict[str, list[SkillLeaf]] = {
+            name: nominate(self.catalog.leaves_in(name), text) for name in DOMAINS
+        }
+        lines = ["判断这张单落在哪一个问题领域，并给出各领域下最相关的技能节点权重。只能从下面的名单里选，不要自造领域或节点。"]
+        for name in DOMAINS:
+            brief = DOMAIN_JUDGE_BRIEFS.get(name) or DOMAIN_BRIEFS[name]
+            lines.append(f"- {name}：{brief[:DOMAIN_JUDGE_BRIEF_LIMIT]}")
+            for leaf in nominated_by_domain[name]:
+                desc = (leaf.description or leaf.anchor or "")[:100].replace("\n", " ")
+                lines.append(f"  · id={leaf.id} 名称={leaf.name} 路径={leaf.path or leaf.iface} 说明={desc}")
+        project = str((ticket or {}).get("project_name") or "").strip()
+        if "摇人吧服务号" in project.replace(" ", ""):
+            lines.append("强提示：工单所属项目为「摇人吧服务号」，通常属于「摇人吧」领域，除非正文明确反映地面调度/车端故障。")
+        lines.append(
+            "输出 JSON：{\"domains\":[{\"name\":\"调度系统\",\"weight\":0.8,\"reason\":\"一句话\"}],"
+            "\"leaves\":[{\"id\":\"节点id\",\"weight\":0.8}]}"
+        )
+        lines.append("domains 最多两个，weight 取 0 到 1。leaves 只能从上面以「· id=」开头的节点里选，不相关的不列；weight 同样 0 到 1。")
+        lines.append(text[:2000])
+        try:
+            raw = await llm.complete("\n".join(lines), max_tokens=900, temperature=0.0)
+        except Exception:
+            return await self._judge_domains(text, llm, events, ticket=ticket), {}
+        data = _loads(raw)
+        if not data:
+            return await self._judge_domains(text, llm, events, ticket=ticket), {}
+
+        picked = _parse_domain_picks(data)
+        _emit_domain_events(picked, events)
+        raw_weights: dict[str, float] = {}
+        for item in data.get("leaves") or []:
+            if not isinstance(item, dict):
+                continue
+            lid = str(item.get("id") or "").strip()
+            try:
+                w = float(item.get("weight") or 0)
+            except (TypeError, ValueError):
+                continue
+            if w > 0:
+                raw_weights[lid] = min(1.0, w)
+
+        pre: dict[str, tuple[list[SkillLeaf], dict[str, float]]] = {}
+        for item in picked:
+            name = item["name"]
+            nominated = nominated_by_domain[name]
+            weights = {leaf.id: raw_weights[leaf.id] for leaf in nominated if leaf.id in raw_weights}
+            pre[name] = (nominated, weights)
+        return picked, pre
+
+    def _search_skill(
+        self,
+        domain: str,
+        text: str,
+        nominated: list[SkillLeaf],
+        preset_weights: dict[str, float],
+        events: list[WalkEvent],
+        people: dict[str, list[str]],
+        *,
+        skill_weights: dict[str, float] | None = None,
+        skill_roles: dict[str, list[str]] | None = None,
+        domain_weight: float = 1.0,
+        semantic_mode: bool = False,
+    ):
         if not nominated:
             events.append(WalkEvent(
                 action="这一侧为空",
@@ -332,7 +636,7 @@ class DualTreeExperiment:
                 detail="没有关键词提名。尚无叶子记忆。不把全部叶子交给模型。",
             ))
             return
-        note = "尚无叶子记忆，只使用正文提名。"
+        note = "关键词未命中，改为语义查看本领域技能树。" if semantic_mode else "使用正文关键词提名。"
         for idx, leaf in enumerate(nominated):
             events.append(WalkEvent(
                 action="提名",
@@ -341,7 +645,7 @@ class DualTreeExperiment:
                 node_name=leaf.name,
                 parent_name=leaf.parent_name,
                 state="提名",
-                detail=(note if idx == 0 else "") + f"产品 {leaf.product}，界面 {leaf.iface or '无'}。",
+                detail=(note if idx == 0 else "") + f"路径 {leaf.path or leaf.product}。",
             ))
         weights = {leaf.id: float(preset_weights.get(leaf.id) or 0) for leaf in nominated}
         if not any(weights.values()):
@@ -378,9 +682,14 @@ class DualTreeExperiment:
                 state="点亮",
                 detail=role,
             ))
+            eng_ids = leaf.effective_engineer_ids()
             taken = [
-                {"user_id": uid, "name": self.catalog.name_of(uid)}
-                for uid in leaf.engineer_ids
+                {
+                    "user_id": uid,
+                    "name": self.catalog.name_of(uid),
+                    "role": leaf.role_by_user.get(uid, "specialist"),
+                }
+                for uid in eng_ids
             ]
             events.append(WalkEvent(
                 action="取人",
@@ -392,10 +701,19 @@ class DualTreeExperiment:
                 detail="实线挂载。" if taken else "这个叶子没有实线挂载。",
                 people=taken,
             ))
-            for uid in leaf.engineer_ids:
+            eff_w = weights[leaf.id] * domain_weight
+            for uid in eng_ids:
                 people.setdefault(uid, [])
-                if leaf.name not in people[uid]:
-                    people[uid].append(leaf.name)
+                label = leaf.name
+                if label not in people[uid]:
+                    people[uid].append(label)
+                if skill_weights is not None:
+                    skill_weights[uid] = max(skill_weights.get(uid, 0.0), eff_w)
+                if skill_roles is not None:
+                    r = leaf.role_by_user.get(uid, "specialist")
+                    skill_roles.setdefault(uid, [])
+                    if r not in skill_roles[uid]:
+                        skill_roles[uid].append(r)
         for name, parent in bridges:
             events.append(WalkEvent(
                 action="连通",
@@ -461,6 +779,11 @@ class DualTreeExperiment:
                     state="看过",
                     detail="没有被选中。",
                 ))
+            detail = (
+                "本领域唯一组织节点，直接选定。"
+                if len(nodes) == 1 and self.auto_select_single_dept
+                else "没有固定锚点，在本领域已有部门里选定。"
+            )
             events.append(WalkEvent(
                 action="看过",
                 tree="组织",
@@ -468,7 +791,7 @@ class DualTreeExperiment:
                 node_name=node.name,
                 parent_name=domain,
                 state="看过",
-                detail="没有固定锚点，在本领域已有部门里选定。",
+                detail=detail,
             ))
         else:
             events.append(WalkEvent(
@@ -478,7 +801,7 @@ class DualTreeExperiment:
                 node_name=domain,
                 parent_name="",
                 state="这一侧为空",
-                detail="没有车型或项目锚点，也没有选定部门。尚无组织结案记忆。",
+                detail="没有车型或项目锚点，也没有选定部门。",
             ))
             return
         node = by_id[chosen]
@@ -489,7 +812,7 @@ class DualTreeExperiment:
             node_name=node.name,
             parent_name=domain,
             state="点亮",
-            detail="没有下级组，人从该部门的实线成员里取。",
+            detail="人从该组织节点的实线成员里取。",
         ))
         taken = [
             {"user_id": uid, "name": self.catalog.name_of(uid)}
@@ -513,12 +836,13 @@ class DualTreeExperiment:
 
 async def weigh_leaves(llm, domain: str, text: str, nominated: list[SkillLeaf]) -> dict[str, float]:
     lines = [
-        f"领域是{domain}。只给下面这些已经提名的叶子打权重，不要新增叶子。",
+        f"领域是{domain}。只给下面这些已经提名的技能节点打权重，不要新增节点。",
         DOMAIN_BRIEFS.get(domain, ""),
-        "weight 取 0 到 1。输出 JSON：{\"leaves\":[{\"id\":\"叶子id\",\"weight\":0.8,\"reason\":\"一句话\"}]}",
+        "weight 取 0 到 1（越精准越高；不相关的打 0）。输出 JSON：{\"leaves\":[{\"id\":\"节点id\",\"weight\":0.8,\"reason\":\"一句话\"}]}",
     ]
     for leaf in nominated:
-        lines.append(f"- id={leaf.id} 名称={leaf.name} 界面={leaf.iface} 说明={leaf.anchor[:80]}")
+        desc = (leaf.description or leaf.anchor or "")[:100].replace("\n", " ")
+        lines.append(f"- id={leaf.id} 名称={leaf.name} 路径={leaf.path or leaf.iface} 说明={desc}")
     lines.append(text[:2000])
     raw = await llm.complete("\n".join(lines), max_tokens=800, temperature=0.0)
     data = _loads(raw)
@@ -531,9 +855,53 @@ async def weigh_leaves(llm, domain: str, text: str, nominated: list[SkillLeaf]) 
         if lid not in allowed:
             continue
         try:
-            weights[lid] = float(item.get("weight") or 0)
+            w = float(item.get("weight") or 0)
         except (TypeError, ValueError):
             continue
+        if w > 0:
+            weights[lid] = min(1.0, w)
+    return weights
+
+
+async def semantic_nominate_and_weigh(
+    llm,
+    domain: str,
+    text: str,
+    leaves: list[SkillLeaf],
+) -> dict[str, float]:
+    """当正文未命中关键词时，由 LLM 在本领域已挂人的技能节点中语义挑选 1~4 个并打权。"""
+    if not leaves:
+        return {}
+    lines = [
+        f"领域是{domain}。请从下面本领域的技能树节点里，挑出与工单最相关的 1~4 个节点并打权重（0~1）。",
+        "只能从下列 id 中选，不要自造 id；常规技术问题优先选具体叶子节点，非跨部门/战略决策不要选「统筹」节点。",
+        DOMAIN_BRIEFS.get(domain, ""),
+        "输出 JSON：{\"leaves\":[{\"id\":\"节点id\",\"weight\":0.85,\"reason\":\"一句话\"}]}",
+    ]
+    for leaf in leaves[:60]:
+        desc = (leaf.description or leaf.anchor or "")[:80].replace("\n", " ")
+        lines.append(f"- id={leaf.id} 路径={leaf.path or leaf.name} 说明={desc}")
+    lines.append("\n【工单内容】\n" + text[:2000])
+    raw = await llm.complete("\n".join(lines), max_tokens=800, temperature=0.0)
+    data = _loads(raw)
+    allowed = {leaf.id for leaf in leaves}
+    weights: dict[str, float] = {}
+    for item in data.get("leaves") or []:
+        if not isinstance(item, dict):
+            continue
+        lid = str(item.get("id") or "").strip()
+        if lid not in allowed:
+            continue
+        try:
+            w = float(item.get("weight") or 0)
+        except (TypeError, ValueError):
+            continue
+        if w > 0:
+            weights[lid] = min(1.0, w)
+    # 最多保留前 4 个高权重节点
+    if len(weights) > 4:
+        top4 = sorted(weights.items(), key=lambda kv: kv[1], reverse=True)[:4]
+        weights = dict(top4)
     return weights
 
 
@@ -541,12 +909,14 @@ async def choose_department(llm, domain: str, text: str, nodes: list[OrgNode]) -
     if not nodes:
         return ""
     lines = [
-        f"领域是{domain}。没有车型锚点。只能从下面这些部门里选一个，不要自造部门。",
+        f"领域是{domain}。没有车型锚点。只能从下面这些组织部门里选一个，不要自造部门。",
         "输出 JSON：{\"department_id\":\"部门id\",\"reason\":\"一句话\"}",
     ]
     for node in nodes:
-        brief = (node.profile_text or "")[:160]
-        lines.append(f"- id={node.id} 名称={node.name} {brief}")
+        brief = (node.profile_text or "")[:160].replace("\n", " ")
+        vms = f" 负责车型={','.join(node.vehicle_models)}" if node.vehicle_models else ""
+        comp = f" 公司={node.company_name}" if node.company_name else ""
+        lines.append(f"- id={node.id} 名称={node.name}{comp}{vms} 成员={len(node.member_ids)}人 {brief}")
     lines.append(text[:2000])
     raw = await llm.complete("\n".join(lines), max_tokens=300, temperature=0.0)
     data = _loads(raw)

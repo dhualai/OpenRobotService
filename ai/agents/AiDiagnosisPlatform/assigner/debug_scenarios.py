@@ -3,7 +3,7 @@
 这里属于 assigner AI 模块，不依赖前端，也不放业务后端。
 前端只负责展示/载入/触发；backend 只做权限和代理；AI 模块负责理解真实画像和派单分支。
 """
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from ai.core.logging import get_logger
 from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import load_engineers
@@ -79,6 +79,80 @@ def build_real_profile_examples() -> Dict[str, Dict[str, Any]]:
         "step7-config-pm": ex("配置项目经理兜底测试", "信息严重不足且本单没有项目经理时走全局配置兜底。", dispatch_hint="severe", expected_branch="step7-config-pm", note=difficult_note),
         "step7-unassignable": ex("无法指派测试", "信息严重不足，且没有对接人、项目经理或全局兜底配置。", dispatch_hint="severe", expected_branch="step7-unassignable", note=difficult_note),
     }
+
+
+def build_dual_tree_verify_examples() -> List[Dict[str, Any]]:
+    """开发者模式「模拟提单」：双树灌数后的可点验证例子。
+
+    文案尽量用责任模块树/技能树真实会出现的关键词，方便灌数后对照域与技能叶命中。
+    不依赖真实工单；expect_* 仅供 UI 对照，不做硬断言。
+    """
+    return [
+        {
+            "id": "dual-usp-cotek",
+            "label": "双树·科钛适配",
+            "title": "科钛车任务下发失败",
+            "desc": "现场科钛车连不上调度，车端对接科钛适配器报错，任务一直不下发。",
+            "expect_domain": "调度系统",
+            "expect_skill": "科钛适配",
+            "note": "应对齐到调度系统 → 科钛适配（融合后关键词含科钛/科泰）。",
+        },
+        {
+            "id": "dual-usp-cross-floor",
+            "label": "双树·跨楼层路径",
+            "title": "跨楼层路径规划异常",
+            "desc": "多楼层任务路径规划-跨楼层一直在转圈，电梯口卡住不下发路径。",
+            "expect_domain": "调度系统",
+            "expect_skill": "跨楼层行为",
+            "note": "应对齐到调度系统 → 跨楼层行为。",
+        },
+        {
+            "id": "dual-usp-slot",
+            "label": "双树·库位地图",
+            "title": "库位可视化编辑异常",
+            "desc": "地图编辑里库位管理-可视化编辑保存失败，库区尺寸对不上。",
+            "expect_domain": "调度系统",
+            "expect_skill": "库位与尺寸",
+            "note": "应对齐到调度系统 → 库位与尺寸。",
+        },
+        {
+            "id": "dual-yaoren",
+            "label": "双树·摇人吧",
+            "title": "摇人吧服务号后台打不开",
+            "desc": "摇人吧服务号后台管理页面白屏，工单列表进不去，需要平台同学看。",
+            "robot_type": "摇人吧服务号",
+            "expect_domain": "摇人吧",
+            "expect_skill": "后台管理",
+            "note": "应对齐到摇人吧域（服务号/后台管理）。",
+        },
+        {
+            "id": "dual-sw-obstacle",
+            "label": "双树·车端避障",
+            "title": "车端感知避障误检",
+            "desc": "车端软件感知避障经常误识别障碍物，雷达识别障碍物后停住不走。",
+            "expect_domain": "车端软件",
+            "expect_skill": "感知避障",
+            "note": "应对齐到车端软件 → 感知避障。",
+        },
+        {
+            "id": "dual-sw-localize",
+            "label": "双树·车端定位",
+            "title": "定位漂移重定位失败",
+            "desc": "车端定位2模块频繁定位漂移，重定位失败需要下车端软件看。",
+            "expect_domain": "车端软件",
+            "expect_skill": "定位导航",
+            "note": "应对齐到车端软件 → 定位导航。",
+        },
+        {
+            "id": "dual-hw-elec",
+            "label": "双树·车体电气",
+            "title": "车体电气电源异常",
+            "desc": "车体硬件电气电源跳闸，整车上不了电，需要硬件同事排查。",
+            "expect_domain": "车体硬件",
+            "expect_skill": "电气电源",
+            "note": "应对齐到车体硬件 → 电气电源。",
+        },
+    ]
 
 
 def _complete(engineer: Any) -> bool:
