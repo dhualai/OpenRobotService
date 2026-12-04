@@ -1,0 +1,133 @@
+"""知识补充「上传文档」转换（P1）：ai/core/doc_convert.py。
+
+覆盖：编码兜底、标题降级、格式/大小/空文件边界、原件留底、docx 图片改写。
+docx/pdf 用例依赖 pandoc / pdfplumber，缺依赖时跳过（服务器上都有）。
+"""
+import io
+import shutil
+
+import pytest
+
+from ai.core import doc_convert as dc
+
+
+def _fake_upload(monkeypatch, calls):
+    def _up(data, object_path, content_type):
+        calls.append((object_path, content_type, data))
+        return object_path
+
+    monkeypatch.setattr(dc, "_upload_bytes", _up)
+
+
+def test_txt_utf8_and_original_kept(monkeypatch):
+    calls = []
+    _fake_upload(monkeypatch, calls)
+    out = dc.convert_document("说明.txt", "# 一级标题\n\n正文".encode("utf-8"))
+    assert out["markdown"].startswith("## 一级标题")
+    assert out["images"] == 0
+    assert out["object_path"].startswith("helpdesk-comment/kb-supplement-doc/")
+    assert "/original/说明.txt" in out["object_path"]
+    assert len(calls) == 1
+
+
+def test_txt_gb18030_decoded():
+    text = "调度系统常见问题"
+    out = dc.convert_document("a.txt", text.encode("gb18030"))
+    assert out["markdown"] == text
+
+
+def test_md_heading_levels_clamped():
+    md = "# A\n\n## B\n\n### C\n\n#### D\n\n##### E"
+    out = dc.convert_document("a.md", md.encode("utf-8"))
+    lines = out["markdown"].splitlines()
+    assert lines[0] == "## A"
+    assert lines[2] == "### B"
+    assert lines[4] == "### C"
+    assert lines[6] == "### D"
+    assert lines[8] == "### E"
+
+
+def test_unsupported_suffix():
+    with pytest.raises(dc.DocConvertError):
+        dc.convert_document("a.xlsx", b"123")
+
+
+def test_empty_file():
+    with pytest.raises(dc.DocConvertError):
+        dc.convert_document("a.txt", b"")
+
+
+def test_oversize_rejected(monkeypatch):
+    monkeypatch.setattr(dc, "MAX_DOC_BYTES", 4)
+    with pytest.raises(dc.DocConvertError):
+        dc.convert_document("a.txt", b"12345")
+
+
+def test_long_doc_truncated(monkeypatch):
+    monkeypatch.setattr(dc, "MAX_MD_CHARS", 10)
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document("a.md", ("字" * 50).encode("utf-8"))
+    assert out["truncated"] is True
+    assert len(out["markdown"]) < 50
+
+
+def test_original_upload_failure_keeps_markdown(monkeypatch):
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: (_ for _ in ()).throw(
+        dc.DocConvertError("文件上传失败")))
+    out = dc.convert_document("a.txt", "你好".encode("utf-8"))
+    assert out["markdown"] == "你好"
+    assert out["object_path"] == ""
+
+
+def test_rewrite_images_uploads_and_links(tmp_path, monkeypatch):
+    calls = []
+    _fake_upload(monkeypatch, calls)
+    # pandoc --extract-media=<root>/media 会写成 <root>/media/media/image1.png
+    img = tmp_path / "media" / "media" / "image1.png"
+    img.parent.mkdir(parents=True)
+    img.write_bytes(b"\x89PNG fake")
+    md = "前言\n\n![图](media/media/image1.png)\n\n结尾"
+    out, count = dc._rewrite_images(md, tmp_path, "doc1234")
+    assert count == 1
+    assert "/api/tasks/attachments/download?path=helpdesk-comment/kb-supplement-doc/doc1234/media/image1.png" in out
+    assert "media/media/image1.png" not in out
+    assert len(calls) == 1
+
+
+def test_rewrite_images_keeps_external_urls():
+    md = "![x](https://example.com/a.png)"
+    out, count = dc._rewrite_images(md, None, "d")
+    assert out == md and count == 0
+
+
+pytestmark_pandoc = pytest.mark.skipif(
+    not shutil.which("pandoc"), reason="本机没有 pandoc（服务器有）")
+
+
+@pytestmark_pandoc
+def test_docx_conversion(monkeypatch):
+    docx = pytest.importorskip("docx")  # python-docx
+    calls = []
+    _fake_upload(monkeypatch, calls)
+    buf = io.BytesIO()
+    doc = docx.Document()
+    doc.add_heading("文档标题", level=1)
+    doc.add_paragraph("这是正文")
+    doc.save(buf)
+    out = dc.convert_document("手册.docx", buf.getvalue())
+    assert "## 文档标题" in out["markdown"]
+    assert "这是正文" in out["markdown"]
+    assert out["object_path"].endswith("/original/手册.docx")
+
+
+def test_pdf_without_text_rejected(monkeypatch):
+    pytest.importorskip("pdfplumber")
+    # 最小 PDF：一页空白（无文字）
+    minimal = (
+        b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n"
+        b"trailer<</Root 1 0 R>>\n%%EOF"
+    )
+    with pytest.raises(dc.DocConvertError):
+        dc.convert_document("a.pdf", minimal)

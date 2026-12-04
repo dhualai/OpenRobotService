@@ -173,3 +173,23 @@ def test_open_mode_allows_any_logged_in_user(make_client, monkeypatch):
     monkeypatch.setenv("KB_PERMISSION_MODE", "open")
     resp = make_client(OTHER).get("/api/admin/kb/tree")
     assert resp.status_code == 200
+
+
+def test_kb_file_signs_relative_links(make_client, tmp_path):
+    """知识补充文档的原件是 [名称](media/xxx.docx) 相对链接：
+    kb_file 也要给它签短时 query，否则新开页签下载 401。"""
+    (tmp_path / "a" / "link.md").write_text(
+        "# x\n\n[原件](media/手册_v2.docx)\n", encoding="utf-8")
+    body = make_client(DEPT).get(
+        "/api/admin/kb/file", params={"path": "a/link.md"}).json()
+    sigs = body["data"]["media_sigs"]
+    assert "a/media/手册_v2.docx" in sigs
+    assert sigs["a/media/手册_v2.docx"].startswith("exp=")
+
+
+def test_media_sigs_skip_external_and_anchor_links(make_client, tmp_path):
+    (tmp_path / "a" / "link2.md").write_text(
+        "# x\n\n[外链](https://example.com/a.docx) [锚点](#top)\n", encoding="utf-8")
+    body = make_client(DEPT).get(
+        "/api/admin/kb/file", params={"path": "a/link2.md"}).json()
+    assert body["data"]["media_sigs"] is None or body["data"]["media_sigs"] == {}

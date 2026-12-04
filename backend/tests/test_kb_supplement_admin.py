@@ -243,6 +243,37 @@ def test_localize_external_image_keeps_url_on_failure(tmp_path):
         assert ks._localize_images(src, tmp_path) == src
 
 
+def test_localize_attachment_link_sanitizes_filename(tmp_path):
+    """上传文档的原件链接：审核时落 media/；文件名里的空格/括号换成下划线
+    （markdown 链接会在空格和 ) 处截断，知识库页就点不开了）。"""
+    class _Resp:
+        def read(self):
+            return b"PK fake docx"
+
+        def close(self):
+            pass
+
+        def release_conn(self):
+            pass
+
+    fake_minio = SimpleNamespace(
+        client=SimpleNamespace(get_object=lambda bucket, key: _Resp()))
+    fake_module = SimpleNamespace(minio_client=fake_minio)
+    with patch.dict("sys.modules", {"app.utils.minio_client": fake_module}):
+        # 前端用 encodeURIComponent 编码括号/空格（未编码的 ) 会截断 markdown 链接）
+        out = ks._localize_images(
+            "[原件](/api/tasks/attachments/download?path=helpdesk-comment"
+            "%2Fkb-supplement-doc%2Fa%2F%E6%89%8B%E5%86%8C%20%28v2%29.docx)",
+            tmp_path,
+        )
+    assert "attachments/download" not in out
+    assert "media/" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert " " not in fname and "(" not in fname and ")" not in fname
+    assert fname.endswith(".docx")
+    assert (tmp_path / fname).exists()
+
+
 def test_external_img_url_allowlist():
     assert ks._external_img_url_allowed("https://wdcdn.qpic.cn/a.png") is True
     assert ks._external_img_url_allowed("http://mmbiz.qpic.cn/a.png") is True

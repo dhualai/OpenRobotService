@@ -626,6 +626,9 @@ def _localize_images(content: str, media_dir: Path) -> str:
         if not key:
             bucket, key = settings.COMMENT_BUCKET, obj
         name = Path(key).name or "image.png"
+        # markdown 链接/图片语法在空格和括号处会截断：文件名里的这些字符统一换掉
+        # （知识补充已支持上传 docx/pdf 等原件，用户文件名常带空格与括号）。
+        name = re.sub(r"[()\s%#?]+", "_", name) or "attachment"
         fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
         dest = media_dir / fname
         try:

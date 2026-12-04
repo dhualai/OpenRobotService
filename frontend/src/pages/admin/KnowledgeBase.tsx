@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import {
   fetchKbFile,
   fetchKbTree,
+  kbHref,
   kbImgSrc,
   type KbDoc,
   type KbTree,
@@ -98,7 +99,8 @@ export default function KnowledgeBase() {
                 />
               ),
               a: ({ href, children }) => (
-                <a href={href} target="_blank" rel="noreferrer">{children}</a>
+                <a href={kbHref(doc.path, String(href || ''), doc.media_sigs)}
+                   target="_blank" rel="noreferrer">{children}</a>
               ),
             }}
           >

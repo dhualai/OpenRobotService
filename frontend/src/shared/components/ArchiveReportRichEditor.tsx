@@ -364,6 +364,8 @@ export interface ArchiveReportRichEditorHandle {
   insertImages: (items: ArchiveImageRefItem[]) => void;
   /** 外部上传成功后，把非图片附件以 Markdown 链接插入当前光标位置 */
   insertFileLinks: (items: ArchiveImageRefItem[]) => void;
+  /** 插入一段 Markdown（上传文档转换结果用）：按富文本解析后落在当前光标位置 */
+  insertMarkdown: (text: string) => void;
 }
 
 interface Props {
@@ -603,6 +605,10 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
           const text = `[${name || '附件'}](/api/tasks/attachments/download?path=${encodeURIComponent(path)})`;
           editor.commands.insertContent(text);
         });
+      },
+      insertMarkdown: (text) => {
+        if (!editor || editor.isDestroyed || !text) return;
+        editor.commands.insertContent(text, { contentType: 'markdown' });
       },
     }), [editor]);
 
