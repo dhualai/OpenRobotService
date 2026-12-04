@@ -89,6 +89,8 @@ export interface QAAskRequest {
   skip_retrieval?: boolean;
   /** 用户语言偏好（BCP-47 主码，如 en/zh）；AI 据此直出回答语言；缺省由 qaAskStream 自动注入 */
   language?: string;
+  /** 用户是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网 */
+  web_search?: boolean;
 }
 
 /** 流式问答（SSE）—— 返回 fetch Response，调用方自行读取 ReadableStream */
@@ -601,6 +603,7 @@ export const qaUploadStream = async (
   files: File[],
   message: string,
   cb: UploadStreamCallbacks,
+  webSearch = false,
 ): Promise<void> => {
   // 安全包装：回调在 SSE 读流循环内被调用，任何回调抛错都会中断整个流，
   // 导致"后端成功却前台显示失败"。这里统一吞掉回调异常，让流正常读完。
@@ -621,6 +624,8 @@ export const qaUploadStream = async (
     formData.append('session_id', sessionId);
     // AI 按用户语言直出回答（ORS-1250），与 qaAskStream 同一口径
     formData.append('language', detectLanguage());
+    // 联网搜索开关（1204）
+    formData.append('web_search', webSearch ? '1' : '0');
     if (message.trim()) formData.append('message', message.trim());
     files.forEach((f) => formData.append('files', f));
 

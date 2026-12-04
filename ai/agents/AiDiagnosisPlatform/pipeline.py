@@ -103,6 +103,10 @@ class DiagnosisRequest:
     # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时主 LLM 按该语言直出回答。
     # 由 API 层从请求体读取；空/zh → 中文（旧行为），旧前端不传 → 完全向后兼容。
     language: str = ""
+    # 用户本轮是否打开了「联网搜索」开关（1204）：True 时在知识库检索之外补一次
+    # 外部搜索（provider 见 ai/core/web_search.py）；是否真的启用还受
+    # AI_WEB_SEARCH_ENABLED 灰度开关控制。旧前端不传 → False，行为不变。
+    web_search: bool = False
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -3671,6 +3675,34 @@ class AiDiagnosisPlatform:
         if not retrieval_task.done():
             retrieval_task.cancel()
 
+    async def _web_search_reference(self, query: str, session_id: str = "") -> str:
+        """联网搜索并格式化为 prompt 片段（1204）。
+
+        用户开了「联网搜索」开关才会走到这里；AI_WEB_SEARCH_ENABLED 未开、
+        provider 未配置、搜索失败或无结果 → 返回空串（降级为不联网，不阻断回答）。
+        """
+        try:
+            from ai.core.web_search import (
+                format_web_results, search_web, web_search_enabled)
+        except Exception:  # noqa: BLE001
+            return ""
+        if not web_search_enabled():
+            logger.info(f"[web_search] 灰度开关未开（AI_WEB_SEARCH_ENABLED），跳过: "
+                        f"session={session_id}")
+            return ""
+        try:
+            results = await search_web(query)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[web_search] 搜索失败，降级不联网: session={session_id} "
+                           f"err={type(e).__name__}: {e}")
+            return ""
+        if not results:
+            logger.info(f"[web_search] 无结果: session={session_id} query={query[:50]}")
+            return ""
+        logger.info(f"[web_search] 命中 {len(results)} 条: session={session_id} "
+                    f"query={query[:50]}")
+        return format_web_results(results)
+
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
                                       query_override: str = "") -> str:
@@ -6085,18 +6117,32 @@ class AiDiagnosisPlatform:
 
             async def _get_reference_docs() -> str:
                 """diagnosis 轮资料来源：plan-execute 开 = 执行规划工具（并行）；
-                关 = 等乐观检索任务（原路径，超时降级空）。"""
-                if _plan_task is not None:
-                    _pi, _ptools = await _plan_task
-                    return await self._execute_plan_tools(
-                        request.session_id, state, _ptools, request.created_by,
-                        query=request.query)
-                try:
-                    return await asyncio.wait_for(_retrieval_task, timeout=20.0)
-                except asyncio.TimeoutError:
-                    logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
-                                   f"session={request.session_id}")
-                    return ""
+                关 = 等乐观检索任务（原路径，超时降级空）。
+                用户开了「联网搜索」→ 与知识库检索并行补一次外部搜索（1204），
+                结果追加在知识库内容后面；联网失败/无结果不影响知识库回答。
+                """
+                async def _kb_docs() -> str:
+                    if _plan_task is not None:
+                        _pi, _ptools = await _plan_task
+                        return await self._execute_plan_tools(
+                            request.session_id, state, _ptools, request.created_by,
+                            query=request.query)
+                    try:
+                        return await asyncio.wait_for(_retrieval_task, timeout=20.0)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
+                                       f"session={request.session_id}")
+                        return ""
+
+                if not getattr(request, "web_search", False):
+                    return await _kb_docs()
+                kb_docs, web_docs = await asyncio.gather(
+                    _kb_docs(),
+                    self._web_search_reference(request.query, request.session_id),
+                )
+                if web_docs:
+                    return f"{kb_docs}\n\n{web_docs}" if kb_docs else web_docs
+                return kb_docs
 
             def _cancel_prefetch() -> None:
                 """ticket/courtesy/工具循环等直达分支：停掉不再需要的预取任务。"""
@@ -6231,6 +6277,10 @@ class AiDiagnosisPlatform:
                         reference_docs = ""
                         logger.info(f"[stream] 意图判 diagnosis_nokb，取消检索直接单轮: session={request.session_id}")
                         _cancel_prefetch()
+                        # 本轮不查知识库，但用户开了联网搜索 → 只补外部资料
+                        if getattr(request, "web_search", False):
+                            reference_docs = await self._web_search_reference(
+                                request.query, request.session_id)
                     async for ev in self._diagnosis_oneshot_branch(
                             request, state, memory, reference_docs, fill_problem_summary=True):
                         yield ev

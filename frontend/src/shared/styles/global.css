@@ -3024,6 +3024,9 @@ html, body, #root {
   color: var(--blue-2);
 }
 .chat-input-btn--blue:active { background: var(--blue-5); color: var(--blue-2); }
+/* 联网搜索开关（1204）：关闭灰色图标，开启蓝底高亮 */
+.chat-input-btn--websearch.is-on { background: var(--blue-soft); color: var(--blue-2); }
+.chat-input-btn--websearch.is-on:active { background: var(--blue-5); color: var(--blue-2); }
 .chat-input-btn.is-recording {
   color: var(--destructive);
   position: relative;
