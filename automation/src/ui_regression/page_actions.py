@@ -90,7 +90,10 @@ class UiPageActions:
             choice = self.page.locator("button.chat-proj-choices__btn:enabled:visible").filter(
                 has=self.page.get_by_text(project_name, exact=True),
             ).last
-            expect(modal.or_(choice).first).to_be_visible(timeout=35_000)
+            missing_info = self.page.locator(".chat-ticket-missing:visible")
+            expect(modal.or_(choice).or_(missing_info).first).to_be_visible(timeout=35_000)
+            if not modal.is_visible() and not choice.is_visible() and missing_info.is_visible():
+                raise AssertionError("转工单后页面提示工单信息不足，未生成草稿")
             if not modal.is_visible() and choice.is_visible():
                 choice.click()
                 expect(spinner).to_be_hidden(timeout=60_000)

@@ -80,9 +80,13 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
     if problem is None:
         problem = "USP 使用问题。模拟机器人无法启动，故障码 E1001，已尝试重启仍无效。仅用于测试，无现场设备。"
     description = f"[指定处理人：{assignee}]\n{problem}"
+    # Keep the chat request focused on creating the draft. The full problem details
+    # are entered in the draft form, where the scenario verifies the ticket fields.
     question = (
-        f"请为项目 Leo_test（{PROJECT}）生成报障（problem）工单草稿。"
-        f"标题：{title}。{description} 请直接生成工单草稿。"
+        f"我要在项目 Leo_test（{PROJECT}）提一个报障（problem）工单。"
+        f"标题：{title}。描述：[指定处理人：{assignee}]"
+        "USP 使用问题，仅用于测试，无现场设备。"
+        "请直接生成工单草稿。"
     )
     reporter = UiPageActions(runtime.u1_page, runtime.gateway_url)
     handler = UiPageActions(runtime.u2_page, runtime.gateway_url)
