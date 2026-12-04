@@ -173,3 +173,9 @@ push 到 test
 
 **下一步**：第一批——新建 `test-gate.yml` 主线（structure-guard + quality-gate + db-integration + real-smoke + scenarios + allure-report），
 结构级校验后 push test 实测。
+
+## 测试部署后的验收报告
+
+成功的正常 test 部署另开一次 Test Gate。GitHub 临时环境回归和测试站页面回归分别运行，报告等两边完成后汇总。同一提交再次部署时生成新的报告，企微通知只引用本次部署的报告。页面测试失败或部署被新版本替换时，报告保留已验证的步骤，将缺失证据的步骤标为未验证。
+
+新增测试站流程时，在 UI 用例加 `@pytest.mark.deployment_acceptance` 并接入报告步骤证据。用例应允许重复执行，使用测试账号，按实际创建的工单编号清理。Test Gate 自动收集已标记的用例，无需为每个 UI 用例再加一条工作流命令。模拟通知和后台财务规则仍在 GitHub 临时环境验证。

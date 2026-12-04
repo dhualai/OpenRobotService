@@ -50,6 +50,7 @@ markers = [
     "mock: Tests using mock services",
     "judge: Tests that invoke the LLM judge (L3, higher cost)",
     "flow: Main-flow cases listed in automation/ci/flow-tests.txt (blocking at the Test Gate)",
+    "deployment_acceptance: Service-account browser flows included in the report after test deployment",
 ]
 addopts = "-ra --strict-markers"
 

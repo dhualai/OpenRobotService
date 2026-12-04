@@ -183,6 +183,7 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
 
 @allure.feature("摇人吧服务号")
 @allure.title("测试环境双角色工单闭环")
+@pytest.mark.deployment_acceptance
 def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRuntime):
     with resolved_ticket(ui_regression_runtime) as (reporter, _, ticket_id):
         with _step("S17"):

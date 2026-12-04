@@ -33,6 +33,7 @@ def _data(response):
     return payload.get("data", payload)
 
 
+@pytest.mark.deployment_acceptance
 def test_confirmed_course_submission_scoring_and_progress(ui_regression_runtime):
     output = os.getenv("UI_LEARNER_EVIDENCE_OUTPUT")
     if os.getenv("UI_REGRESSION_DEPLOYED") != "1" or not output:

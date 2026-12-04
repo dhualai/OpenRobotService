@@ -78,6 +78,7 @@ def _write_evidence(path, evidence):
 
 @allure.feature("摇人吧服务号")
 @allure.title("P0：提单 → 接单 → 退回 → 提单人关闭 → 刷新回查")
+@pytest.mark.deployment_acceptance
 def test_service_account_ticket_return(ui_regression_runtime: UiRegressionRuntime):
     runtime = ui_regression_runtime
     if os.getenv("UI_REGRESSION_DEPLOYED") != "1":
