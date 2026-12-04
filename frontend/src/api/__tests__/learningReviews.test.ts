@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import API_CONFIG from '@/config/api';
-import { decideLearningReview, editLearningReview, getLearningReview, listLearningReviews } from '../learningReviews';
+import { decideLearningReview, editLearningReview, getLearningReview, listLearningReviews, listLearningReviewAssignees, reassignLearningReview } from '../learningReviews';
 import { getLearningQuestionCount } from '../learner';
 
 const mocks = vi.hoisted(() => ({ request: vi.fn() }));
@@ -8,6 +8,12 @@ vi.mock('@/api/client', () => ({ createRequest: vi.fn(() => mocks.request) }));
 beforeEach(() => { mocks.request.mockReset(); mocks.request.mockResolvedValue({}); });
 
 describe('学习审核接口', () => {
+  it('转派使用工单专用的登录接口并携带当前修订，不修改奖金', async () => {
+    await listLearningReviewAssignees('123');
+    await reassignLearningReview('123', 3, 'bob');
+    expect(mocks.request.mock.calls[0]).toEqual(['/learning/reviews/123/reviewers', { skipCache: true }]);
+    expect(mocks.request.mock.calls[1]).toEqual(['/learning/reviews/123/reassign', { skipCache: true, method: 'POST', body: JSON.stringify({ revision: 3, reviewer_id: 'bob' }) }]);
+  });
   it('使用登录用户的任务接口，保留字符串工单号并携带修订号', async () => {
     const { createRequest } = await import('@/api/client');
     const body = { revision: 2, action: 'reject' as const, verified: false, reason: '请补充依据' };

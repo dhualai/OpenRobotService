@@ -11,6 +11,7 @@ from app.models.identity import UserDB
 from app.models.learning import LearningArticle, LearningArticleVersion, LearningAudit, LearningQuestion
 from app.models.organization import Department
 from app.models.task import OperationType, Task, TaskOperationLog, TaskPriority, TaskStatus, TaskType
+from app.models.wxpay import RewardRecord
 from app.modules.admin.services.knowledge_service import actor_id, actor_identities
 from app.modules.admin.services.learning_content import ArticleContent, reading_article, sanitize, validate_article, validate_question
 
@@ -162,6 +163,7 @@ async def submit_article(db, actor, article, body, question=None):
     if created:
         first = question or rows[0]
         task = await create_review(db, actor, article, first, first.revision + 1, reviewer_id)
+        task.metadata_info = {**task.metadata_info, "reward_amount": body.reward_amount}
     changed = created or any(row.id not in existing for row in rows)
     for row, payload in zip(rows, payloads):
         if row.id in existing:
@@ -219,6 +221,7 @@ def summary(task, identities):
         "assigned_to": task.assigned_to, "created_at": task.created_at.isoformat(),
         "outcome": (task.metadata_info or {}).get("outcome"), "reason": (task.metadata_info or {}).get("reason", ""),
         "merged_into": (task.metadata_info or {}).get("merged_into"),
+        "reward_amount": (task.metadata_info or {}).get("reward_amount", 0),
         "can_review": task.assigned_to in identities and task.status in ACTIVE_STATES}
 
 
@@ -283,7 +286,10 @@ async def detail(db, actor, task_id):
             .order_by(LearningAudit.created_at.desc()).limit(1))).scalar_one_or_none()
         questions = [{"id": metadata.get("question_id"), "revision": metadata.get("question_revision"),
             "payload": submitted.snapshot["payload"]}] if submitted else []
+    reward = (await db.execute(select(RewardRecord).where(RewardRecord.source_type == SOURCE,
+        RewardRecord.source_id == str(task.id), RewardRecord.role == "assignee"))).scalar_one_or_none()
     return {**summary(task, identities), "can_review": task.assigned_to in identities and task.status in ACTIVE_STATES and current,
+        "reward": {"id": reward.id, "user_id": reward.user_id, "amount": reward.amount, "status": reward.status} if reward else None,
         "stale": task.status in ACTIVE_STATES and not current, "revision": review_revision(task),
         "article_revision": article.revision if article else None, "questions": questions,
         "question": questions[0]["payload"] if questions else None,
@@ -341,10 +347,62 @@ async def decide(db, actor, task_id, body, *, administrative=False):
     task.closed_at = task.updated_at = utcnow()
     task.metadata_info = {**task.metadata_info, "outcome": "approved" if body.action == "approve" else "rejected", "reason": reason}
     log_operation(db, task, actor, OperationType.STATUS_CHANGE, "整篇题目审核通过" if body.action == "approve" else "整篇题目审核驳回")
-    await db.commit()
+    try:
+        if body.action == "approve":
+            await grant_review_reward(db, task)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
     if administrative:
         return task
     return await detail(db, actor, task_id)
+
+
+async def grant_review_reward(db, task):
+    from app.modules.wxpay.newcomer_bonus import resolve_openid
+    from app.modules.wxpay.schemas import GrantRewardIn
+    from app.modules.wxpay.service import RewardService
+
+    amount = (task.metadata_info or {}).get("reward_amount", 0)
+    if not amount:
+        return
+    if not isinstance(amount, int) or isinstance(amount, bool) or not 0 < amount <= 2147483647:
+        raise HTTPException(422, "审核奖金金额无效，请联系管理员")
+    if not task.assigned_to:
+        raise HTTPException(422, "有奖金的审核工单必须先指定有效接单人")
+    user_id = await validate_reviewer(db, task.assigned_to)
+    openid = resolve_openid(await db.get(UserDB, user_id))
+    policy = await RewardService.resolve_config(db, "audit_policy")
+    count, records = await RewardService.grant_batch(db, [GrantRewardIn(user_id=user_id, openid=openid, amount=amount,
+        scene_name="题目审核奖励", reward_desc=task.title[:128], source_type=SOURCE, source_id=str(task.id))],
+        role="assignee", audit_policy=policy, auto_commit=False)
+    if count != 1:
+        raise HTTPException(409, "该审核工单已有奖励记录，请勿重复发奖")
+    for reward in records:
+        reward.openid = openid
+
+
+async def reassign(db, actor, task_id, body):
+    task, article, rows = await locked_review(db, actor, task_id, body.revision)
+    reviewer_id = await validate_reviewer(db, body.reviewer_id)
+    if reviewer_id == task.assigned_to:
+        raise HTTPException(422, "请选择其他接单人")
+    previous = task.assigned_to
+    task.assigned_to = reviewer_id
+    task.status = TaskStatus.IN_PROGRESS
+    set_members(task, article, rows, review_revision(task) + 1)
+    snapshot(db, actor, task, article, rows)
+    log_operation(db, task, actor, OperationType.REASSIGN, f"题目审核工单从 {previous} 转派给 {reviewer_id}，保留原审核奖金")
+    await db.commit()
+    from app.modules.tasks.services.ticket_service import _cancel_reminders_safely
+
+    _cancel_reminders_safely(task.id)
+    try:
+        await notify_review(task)
+    except Exception:
+        logger.exception("题目审核转派通知失败 task_id=%s", task.id)
+    return summary(task, await actor_identities(db, actor))
 
 
 async def refresh_review(db, actor, article, task, *, include=None):

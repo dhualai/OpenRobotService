@@ -17,19 +17,26 @@ export default function QuestionList({ questions, onEdit, onChanged, onArticle }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [reviewerId, setReviewerId] = useState<string>();
+  const [rewardYuan, setRewardYuan] = useState('0');
+  const rewardParts = rewardYuan.trim().split('.');
+  const rewardAmount = /^\d+(\.\d{1,2})?$/.test(rewardYuan.trim())
+    ? Number(rewardParts[0]) * 100 + Number((rewardParts[1] || '').padEnd(2, '0')) : NaN;
+  const validReward = Number.isSafeInteger(rewardAmount) && rewardAmount >= 0 && rewardAmount <= 2147483647;
   const groups = Object.values(questions.reduce<Record<string, LearningQuestion[]>>((result, question) => {
     (result[question.article_id] ??= []).push(question);
     return result;
   }, {}));
   const choose = (question: LearningQuestion, action: Action) => {
     setSelection({ question, action }); setReason(''); setVerified(false); setError(''); setReviewerId(undefined);
+    setRewardYuan('0');
   };
   const submit = async () => {
     if (!selection || saving) return;
+    if (selection.action === 'submit' && !validReward) return;
     setSaving(true); setError('');
     try {
       if (selection.action === 'delete') await deleteLearningQuestion(selection.question.id, selection.question.revision);
-      else if (selection.action === 'submit') await actLearningQuestion(selection.question.id, selection.question.revision, selection.action, reason, reviewerId);
+      else if (selection.action === 'submit') await actLearningQuestion(selection.question.id, selection.question.revision, selection.action, reason, reviewerId, undefined, rewardAmount);
       else if (selection.question.review_revision !== undefined && ['approve', 'reject'].includes(selection.action)) {
         await actLearningQuestion(selection.question.id, selection.question.revision, selection.action, reason, undefined, selection.question.review_revision);
       } else await actLearningQuestion(selection.question.id, selection.question.revision, selection.action, reason);
@@ -73,10 +80,17 @@ export default function QuestionList({ questions, onEdit, onChanged, onArticle }
     <Modal open={!!selection} title={selection ? `${ACTION_LABELS[selection.action]}${['submit', 'approve', 'reject'].includes(selection.action) ? '整篇题目' : '题目'}` : ''}
       onCancel={() => { if (!saving) setSelection(null); }} onOk={submit} confirmLoading={saving} okText="确认" cancelText="取消"
       closable={!saving} maskClosable={!saving} keyboard={!saving}
-      okButtonProps={{ disabled: selection?.action === 'approve' ? !verified : selection?.action === 'reject' ? !reason.trim() : false }}>
+      okButtonProps={{ disabled: selection?.action === 'approve' ? !verified : selection?.action === 'reject' ? !reason.trim() : selection?.action === 'submit' ? !validReward : false }}>
       <p>{selection?.question.article_title || selection?.question.payload.stem}</p>
       {selection && ['submit', 'approve', 'reject'].includes(selection.action) && <Alert type="info" message="操作作用于该篇全部待审题目，包括分页或筛选未显示的题目。请先查阅整篇文章及全部题目。" />}
-      {selection?.action === 'submit' && <ReviewAssignment key={selection.question.article_id} value={reviewerId} onChange={setReviewerId} disabled={saving} />}
+      {selection?.action === 'submit' && <Space direction="vertical" style={{ width: '100%' }}>
+        <ReviewAssignment key={selection.question.article_id} value={reviewerId} onChange={setReviewerId} disabled={saving} />
+        <label htmlFor="learning-review-reward">审核奖金（元）</label>
+        <Input id="learning-review-reward" aria-label="审核奖金（元）" inputMode="decimal" value={rewardYuan}
+          disabled={saving} maxLength={16} status={validReward ? undefined : 'error'} onChange={(event) => setRewardYuan(event.target.value)} />
+        {!validReward && <Alert type="error" message="请输入 0 至 21474836.47 元，最多两位小数" />}
+        <p className="learning-muted">0 元表示不发奖金。审核通过后发给最终接单人，驳回或取消不发放；转派保留奖金，奖励按现有财务审核与提现规则处理。追加到已有审核工单时保留原审核人和奖金。</p>
+      </Space>}
       {selection?.action === 'approve' && <Checkbox checked={verified} onChange={(event) => setVerified(event.target.checked)}>已核对本篇全部题干、选项、答案、解析和文章依据，且没有敏感信息</Checkbox>}
       {selection?.action === 'reject' && <Input.TextArea aria-label="驳回原因" rows={3} maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="请说明需要修改的问题" />}
       {selection?.action === 'delete' && <Alert type="warning" message="删除后题目不再展示或用于学习，历史审核和答题记录保留。若这是最后一道待审题目，本次审核工单将取消。" />}

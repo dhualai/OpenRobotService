@@ -6,7 +6,7 @@ import LearningReviewDetail from '../LearningReviewDetail';
 import LearningReviewInbox from '../LearningReviewInbox';
 import { TaskCountsContext } from '@/shared/components/TaskCountsContext';
 
-vi.mock('@/api/learningReviews', async (original) => ({ ...await original<typeof import('@/api/learningReviews')>(), listLearningReviews: vi.fn(), getLearningReview: vi.fn(), decideLearningReview: vi.fn(), editLearningReview: vi.fn() }));
+vi.mock('@/api/learningReviews', async (original) => ({ ...await original<typeof import('@/api/learningReviews')>(), listLearningReviews: vi.fn(), getLearningReview: vi.fn(), decideLearningReview: vi.fn(), editLearningReview: vi.fn(), listLearningReviewAssignees: vi.fn(), reassignLearningReview: vi.fn() }));
 vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <p>{content}</p> }));
 
 const detail: api.LearningReviewDetail = {
@@ -38,6 +38,39 @@ beforeEach(() => {
 });
 
 describe('工单任务中的题目审核工单', () => {
+  it('展示奖金及实际记账状态，已完成工单不能转派', async () => {
+    vi.mocked(api.getLearningReview).mockResolvedValue({ ...detail, reward_amount: 1250, outcome: 'approved', can_review: false,
+      reward: { id: 'r1', amount: 1250, user_id: 'alice', status: 'pending_audit' } });
+    renderDetail();
+    expect(await screen.findByText('审核奖金：¥12.50')).toBeInTheDocument();
+    expect(screen.getByText(/奖励状态：待财务审核/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '转派工单' })).not.toBeInTheDocument();
+  });
+
+  it('转派保留奖金，失败可重试，成功后离开原工单并刷新计数', async () => {
+    vi.mocked(api.getLearningReview).mockResolvedValue({ ...detail, reward_amount: 1250 });
+    vi.mocked(api.listLearningReviewAssignees).mockResolvedValue({ items: [
+      { id: 'bob', username: 'bob', name: '鲍勃', department: '研发部', department_id: 'rd' },
+    ] });
+    vi.mocked(api.reassignLearningReview).mockRejectedValueOnce(new Error('转派暂不可用')).mockResolvedValue({ ...detail, assigned_to: 'bob', can_review: false });
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: '转派工单' }));
+    const dialog = within(screen.getByRole('dialog', { name: '转派审核工单' }));
+    expect(dialog.getByRole('button', { name: '确认转派' })).toBeDisabled();
+    await waitFor(() => expect(dialog.getByRole('combobox', { name: '审核人' })).not.toBeDisabled());
+    const selector = dialog.getByRole('combobox', { name: '审核人' }).closest('.ant-select')!.querySelector('.ant-select-selector')!;
+    fireEvent.mouseDown(selector);
+    fireEvent.click(await screen.findByText('鲍勃（bob） · 研发部', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(dialog.getByRole('button', { name: '确认转派' }));
+    expect(await dialog.findByText('转派暂不可用')).toBeInTheDocument();
+    expect(api.listLearningReviewAssignees).toHaveBeenCalledWith('123');
+    fireEvent.click(dialog.getByRole('button', { name: '确认转派' }));
+    expect(await screen.findByText('已返回工单任务')).toBeInTheDocument();
+    expect(api.reassignLearningReview).toHaveBeenLastCalledWith('123', 2, 'bob');
+    expect(refreshCounts).toHaveBeenCalledOnce();
+    expect(api.decideLearningReview).not.toHaveBeenCalled();
+  });
+
   it('审核入口进入工单详情而不是学习任务', async () => {
     vi.mocked(api.listLearningReviews).mockResolvedValue({ items: [detail, { ...detail, id: '124', assigned_to: null, can_review: false }], total: 2 });
     render(<MemoryRouter><Routes><Route path="/" element={<LearningReviewInbox />} />

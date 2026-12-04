@@ -574,6 +574,12 @@ class WithdrawService:
         auto_commit: bool = True,
     ) -> WithdrawOut:
         """发起转账（必须先落占位单，保证回调到达时能定位到 reward）。"""
+        if reward.source_type == "learning_review":
+            from app.models.identity import UserDB
+            from app.modules.wxpay.newcomer_bonus import resolve_openid
+
+            user = await db.get(UserDB, reward.user_id)
+            reward.openid = resolve_openid(user) if user else ""
         # 前置校验：reward.openid 为空 → 用户未绑微信，不能提现
         if not (reward.openid or "").strip():
             return WithdrawOut(

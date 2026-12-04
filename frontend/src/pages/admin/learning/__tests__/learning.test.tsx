@@ -565,10 +565,12 @@ describe('题目审核及开卷预览', () => {
     openSelect('审核人');
     fireEvent.click(await screen.findByText('爱丽丝（alice） · 研发部', { selector: '.ant-select-item-option-content' }));
     const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ });
+    fireEvent.change(screen.getByLabelText('审核奖金（元）'), { target: { value: '12.34' } });
     fireEvent.click(confirm);
     expect(await screen.findByText('提交暂不可用')).toBeInTheDocument();
     expect(screen.getByText('将直接指派给所选审核人。', { exact: false })).toBeInTheDocument();
-    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', 'alice');
+    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', 'alice', undefined, 1234);
+    expect(screen.getByLabelText('审核奖金（元）')).toHaveValue('12.34');
     fireEvent.click(confirm);
     await waitFor(() => expect(changed).toHaveBeenCalledOnce());
     expect(api.actLearningQuestion).toHaveBeenCalledTimes(2);
@@ -586,7 +588,25 @@ describe('题目审核及开卷预览', () => {
     fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ }));
     await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', undefined);
+    expect(api.actLearningQuestion).toHaveBeenCalledWith('question-1', 1, 'submit', '', undefined, undefined, 0);
+  });
+
+  it('奖金不接受负数、超额和超过两位小数，重新打开恢复零元', async () => {
+    render(<QuestionList questions={[question]} onEdit={vi.fn()} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    const input = screen.getByLabelText('审核奖金（元）');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '审核人' })).not.toBeDisabled());
+    for (const value of ['-1', '1.001', '21474836.48', 'abc']) {
+      fireEvent.change(input, { target: { value } });
+      expect(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ })).toBeDisabled();
+    }
+    expect(api.actLearningQuestion).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '0.01' } });
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: /确\s*认/ })).toBeEnabled();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /取\s*消/ }));
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    expect(screen.getByLabelText('审核奖金（元）')).toHaveValue('0');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '审核人' })).not.toBeDisabled());
   });
 
   it('审核通过前需要人工核验，默认不直接启用', async () => {
