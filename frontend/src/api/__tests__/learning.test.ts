@@ -17,7 +17,7 @@ describe('知识点与题库API协议', () => {
     await learning.submitLearningArticleReview('article-1', 3, 'alice');
     expect(mocks.request.mock.calls[0]).toEqual(['/learning/articles/article-1/questions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3, content }) })]);
     expect(mocks.request.mock.calls[1]).toEqual(['/learning/questions/question-1', expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ revision: 2 }) })]);
-    expect(mocks.request.mock.calls[2]).toEqual(['/learning/articles/article-1/review', expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3, reviewer_id: 'alice' }) })]);
+    expect(mocks.request.mock.calls[2]).toEqual(['/learning/articles/article-1/review', expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3, reviewer_id: 'alice', reward_amount: 0 }) })]);
   });
 
   it('复用后台基址，搜索编码且绕过缓存', async () => {
@@ -56,8 +56,15 @@ describe('知识点与题库API协议', () => {
     await learning.actLearningQuestion('question-1', 1, 'submit', '', 'alice');
     await learning.actLearningQuestion('question-1', 1, 'submit');
     expect(mocks.request.mock.calls[0]).toEqual(['/learning/reviewers', { skipCache: true }]);
-    expect(JSON.parse(mocks.request.mock.calls[1][1].body)).toEqual({ revision: 1, action: 'submit', reason: '', verified: false, reviewer_id: 'alice' });
+    expect(JSON.parse(mocks.request.mock.calls[1][1].body)).toEqual({ revision: 1, action: 'submit', reason: '', verified: false, reviewer_id: 'alice', reward_amount: 0 });
     expect(JSON.parse(mocks.request.mock.calls[2][1].body).reviewer_id).toBeNull();
+  });
+
+  it('两个审核提交入口均以整数分传递奖金', async () => {
+    await learning.actLearningQuestion('question-1', 1, 'submit', '', 'alice', undefined, 1234);
+    await learning.submitLearningArticleReview('article-1', 3, 'bob', 2345);
+    expect(JSON.parse(mocks.request.mock.calls[0][1].body).reward_amount).toBe(1234);
+    expect(JSON.parse(mocks.request.mock.calls[1][1].body).reward_amount).toBe(2345);
   });
 
   it('预览不提交真实学习记录，仅调用后台模拟接口', async () => {

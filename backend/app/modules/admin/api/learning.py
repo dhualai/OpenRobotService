@@ -68,6 +68,7 @@ class SaveQuestion(Revision):
 
 class SubmitArticle(Revision):
     reviewer_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reward_amount: int = Field(default=0, ge=0, le=2147483647, strict=True)
 
 
 class QuestionAction(Revision):
@@ -76,6 +77,7 @@ class QuestionAction(Revision):
     reason: str = Field(default="", max_length=2000)
     reviewer_id: str | None = Field(default=None, min_length=1, max_length=64)
     review_revision: int | None = Field(default=None, ge=1)
+    reward_amount: int = Field(default=0, ge=0, le=2147483647, strict=True)
 
 
 @router.get("/reviewers")

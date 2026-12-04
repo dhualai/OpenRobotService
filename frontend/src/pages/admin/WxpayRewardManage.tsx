@@ -89,6 +89,7 @@ const REWARD_ROLE_LABELS: Record<string, string> = {
 };
 
 const REWARD_SOURCE_TYPE_LABELS: Record<string, string> = {
+  learning_review: '题目审核奖励',
   task_archive: '工单闭环财务审核',
   task: '工单',
   task_like: '工单点赞',
@@ -1066,6 +1067,7 @@ export default function WxpayRewardManage() {
             ))}
           </select>
           <select
+            aria-label="奖励来源"
             value={rewardSourceType}
             onChange={(e) => {
               setRewardSourceType(e.target.value);
@@ -1141,9 +1143,12 @@ export default function WxpayRewardManage() {
                     {r.scene_name}｜{r.openid || '无 openid'}｜{fmtTime(r.created_at)}
                   </div>
                   <div style={{ color: '#aaa', marginTop: 2 }}>
-                    user {r.user_id.slice(0, 8)}
+                    {r.source_type === 'learning_review' ? `接单人 ${r.user_id}` : `user ${r.user_id.slice(0, 8)}`}
                     {r.out_bill_no ? `｜${r.out_bill_no}` : ''}
                   </div>
+                  {r.source_type === 'learning_review' && <div style={{ color: '#888', marginTop: 2 }}>
+                    题目审核奖励｜工单 {r.source_id}｜{r.reward_desc}
+                  </div>}
                 </div>
                 <Button
                   size="extra-small"
