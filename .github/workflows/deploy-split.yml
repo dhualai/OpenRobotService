@@ -34,6 +34,14 @@ name: Deploy (split build/deploy)
 #   2. 失败信息不隐藏：gate 把两步 outcome 作为 job output 传给 deploy，摘要与企微
 #      通知的「测试门禁」栏显示「有失败用例（非阻塞放行）」，不谎报「已通过」。
 #      真正的硬失败（如「分支缺少流水线参数」校验）仍是硬拦，不受此改动影响。
+#
+# 2026-12-04 图形可读性修正（依据同日 run 47246932284 被误读为「观测链也拦部署」）：
+#   Actions 的 job 图会把「同层并行、互不依赖」的 job 画进同一张卡片，出线为合并
+#   渲染，视觉上像两条链都汇入 Deploy。实际判定拓扑只有两条，改后如下：
+#     部署准入：plan → [pytest + vitest + build 并行] → deploy
+#     观测报告：plan → [automation + real-smoke + ai-tests + ticket-acceptance] → allure-report
+#   观测类 job 不进 deploy 的 needs、不拦部署；名字统一带 (non-blocking) 后缀，
+#   且带 job 级 continue-on-error，失败不把 run 总状态染红（仅 job 自身显示红 X）。
 
 on:
   workflow_dispatch:
@@ -465,9 +473,14 @@ jobs:
   # 原 test.yml 的 test-infra + test-api 合并而来；与 build 并行，非阻断
   #（沿用 gate 哲学：结果写入 Summary，不拦部署）。
   quality-gate:
-    name: Automation quality gate
+    # 观测性质：不在 deploy needs、不拦部署，结果只进 Allure 报告。
+    # 历史名「Automation quality gate」带 gate 字样易误读为部署门禁，故去 gate 化。
+    name: Automation tests (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X 如实反映），
+    # 与 ai-tests 同口径。run 结论只由准入链（plan/pytest/vitest/build/deploy）决定。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -549,9 +562,14 @@ jobs:
   # ---------------- 真实后端冒烟 + 契约冒烟 ----------------
   # 原 test.yml 的 test-real 合并而来；非阻断。
   real-smoke:
-    name: Real backend smoke + contract
+    # 观测性质：结果只进 Allure 报告，不拦部署。
+    name: Real backend smoke (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X）。
+    # 2026-12-04 前 run 曾因本 job 失败整体显示 Failure，被误读为「部署失败」，
+    # 实际部署照常成功（本 job 不在 deploy needs）。与 ai-tests 同口径。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1011,7 +1029,9 @@ jobs:
   allure-report:
     name: Allure report
     if: ${{ always() && needs.plan.result == 'success' }}
-    needs: [plan, quality-gate, real-smoke]
+    # needs 收全四条观测链：job 图上观测线全部汇入本报告卡片（而非 Deploy），
+    # 避免观测链与部署准入链在图上混淆。报告收集范围仍以 allure-results-* 为准。
+    needs: [plan, quality-gate, real-smoke, ai-tests, ticket-acceptance]
     runs-on: ubuntu-latest
     permissions:
       # Pages 发布需要写权限（推送 gh-pages 分支）
