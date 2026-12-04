@@ -735,54 +735,20 @@ def _apply_step_update_meta(ticket, current_user, username: str) -> Dict[str, An
     }
 
 
-async def _resolve_task_api_auth(
-    request: Request,
-    key: str,
-) -> tuple[Dict[str, Any], bool]:
-    """tasks 模块对外接口双通道鉴权（POST /tasks/、GET /tasks/、GET /tasks/{id} 等共用）。
-
-    返回 (current_user, is_key_auth)。
-
-    通道 A（URL ?key=）：key 匹配 settings.TASK_API_KEY，
-      跳过 JWT 鉴权，返回占位用户 is_key_auth=True。
-    通道 B（JWT）：沿用 get_current_active_user_from_token。
-
-    两个通道都不通过时抛 HTTPException。
-    """
-    expected_key = settings.TASK_API_KEY
-    if key and expected_key and key == expected_key:
-        return {"username": "api_key", "name": "API Key"}, True
-
-    # 通道 B：JWT
-    try:
-        current_user = await get_current_active_user_from_token(request)
-    except HTTPException as e:
-        if key and not expected_key:
-            raise HTTPException(
-                status_code=401,
-                detail="TASK_API_KEY 未配置，key 通道不可用；请走 JWT 鉴权",
-            )
-        raise e
-
-    return current_user, False
-
-
 @router.post("/", response_model=TicketResponse)
 async def create_task(
     ticket_data: TicketCreate,
-    request: Request,
     db: AsyncSession = Depends(get_db),
-    key: str = Query(default="", description="对外 API Key，匹配 TASK_CREATE_API_KEY 时跳过 JWT 鉴权"),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)
 ):
     import logging
     logger = logging.getLogger(__name__)
-
+    
     try:
-        current_user, is_key_auth = await _resolve_task_api_auth(request, key)
         username = actor_username(current_user) if current_user else "system"
         creator_id = to_user_id(current_user.get("id") if isinstance(current_user, dict) else None) or to_user_id(username) or username
         token = current_user.get('token') if isinstance(current_user, dict) else getattr(current_user, "token", None)
-        logger.info(f"开始创建任务: title={ticket_data.title[:50] if ticket_data.title else '无标题'}, ticket_type={ticket_data.ticket_type}, created_by={creator_id}, auth={'key' if is_key_auth else 'jwt'}")
+        logger.info(f"开始创建任务: title={ticket_data.title[:50] if ticket_data.title else '无标题'}, ticket_type={ticket_data.ticket_type}, created_by={creator_id}")
         
         ticket = await TicketService.create_ticket(db, ticket_data, creator_id, comment_attachment_map, token)
         logger.info(f"创建任务成功: task_id={ticket.id}, title={ticket.title[:50] if ticket.title else '无标题'}")
@@ -859,14 +825,13 @@ async def get_tasks(
     deadline_at_end: Optional[datetime] = Query(None, description="截止时间结束"),
     with_relations: bool = Query(False, description="是否同时返回关联工单完整数据（解决父子工单跨页问题）"),
     db: AsyncSession = Depends(get_db),
-    key: str = Query(default="", description="对外 API Key，匹配 TASK_API_KEY 时跳过 JWT 鉴权"),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
     import logging
     logger = logging.getLogger(__name__)
     
     try:
-        current_user, is_key_auth = await _resolve_task_api_auth(request, key)
-        logger.info(f"开始获取任务列表, page={page}, size={size}, status={status}, keyword={keyword}, ticket_type={ticket_type}, priority={priority}, auth={'key' if is_key_auth else 'jwt'}")
+        logger.info(f"开始获取任务列表, page={page}, size={size}, status={status}, keyword={keyword}, ticket_type={ticket_type}, priority={priority}")
         
         priority_enum = TicketPriority(priority) if priority else None
         ticket_type_enum = TicketType(ticket_type) if ticket_type else None
@@ -1141,20 +1106,16 @@ async def get_task(
     request: Request,
     task_id: int,
     load_comments: bool = Query(False, description="是否加载评论"),
-    db: AsyncSession = Depends(get_db),
-    key: str = Query(default="", description="对外 API Key，匹配 TASK_API_KEY 时跳过 JWT 鉴权"),
+    db: AsyncSession = Depends(get_db)
 ):
     import logging
     logger = logging.getLogger(__name__)
-
-    # 鉴权：key 通道跳过 JWT；token 通道仍从 Header 取
-    _, is_key_auth = await _resolve_task_api_auth(request, key)
     
     auth_header = request.headers.get("Authorization")
     token = auth_header[7:] if auth_header and auth_header.startswith("Bearer ") else None
 
     try:
-        logger.info(f"开始获取任务详情: task_id={task_id}, load_comments={load_comments}, auth={'key' if is_key_auth else 'jwt'}")
+        logger.info(f"开始获取任务详情: task_id={task_id}, load_comments={load_comments}")
         
         ticket = await TicketService.get_ticket_by_id(db, task_id, load_comments, token)
         if not ticket:
