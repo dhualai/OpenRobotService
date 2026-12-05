@@ -55,9 +55,19 @@ class Skill:
     name: str = ""
     description: str = ""
     priority: int = 100
+    # 执行期间前端过程提示文案（规划器选中后由 pipeline 以 SSE status 下发）
+    status_label: str = "调用工具中…"
 
-    def matches(self, context: SkillContext) -> bool:
-        return False
+    def available(self, context: SkillContext) -> bool:
+        """当前上下文是否具备调用前置条件（如已上传可转换的附件）。
+
+        只判断"能不能用"，不判断"该不该用"——意图由 LLM 规划器决定。
+        """
+        return True
+
+    def planner_tool_schema(self) -> dict[str, Any] | None:
+        """给 LLM 规划器的工具说明书；返回 None 表示不暴露给规划器。"""
+        return None
 
     async def run(self, context: SkillContext) -> SkillResult:
         raise NotImplementedError

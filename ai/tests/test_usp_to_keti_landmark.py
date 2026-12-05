@@ -96,17 +96,24 @@ def test_convert_rejects_invalid_source(source, message):
     assert message in str(error.value)
 
 
-def test_skill_match_requires_intent_json_and_owner():
+def test_skill_available_requires_json_and_owner():
+    """1204：技能只判断前置条件（本人 .json 附件）；是否调用由 LLM 规划器决定。"""
     skill = UspToKetiLandmarkSkill()
     attachment = {"filename": "1.json", "object_path": "helpdesk/sess/1.json", "uploaded_by": "alice"}
-    assert skill.matches(SkillContext("s", "alice", "帮我把地图转换为科钛二维码地图", [attachment]))
-    assert skill.matches(SkillContext("s", "alice", "处理一下科钛二维码地图", [attachment]))
-    assert skill.matches(SkillContext("s", "alice", "科钛的二维码地图怎么转换", [attachment]))
-    assert not skill.matches(SkillContext("s", "alice", "只说了科钛", [attachment]))
-    assert not skill.matches(SkillContext("s", "alice", "只说了二维码地图", [attachment]))
-    assert not skill.matches(SkillContext("s", "alice", "你好", [attachment]))
-    assert not skill.matches(SkillContext("s", "alice", "转换地图", [{"filename": "a.txt", "object_path": "helpdesk/a.txt"}]))
-    assert not skill.matches(SkillContext("s", "bob", "转换地图", [attachment]))
+    assert skill.available(SkillContext("s", "alice", "随便说点什么", [attachment]))
+    assert skill.available(SkillContext("s", "alice", "", [attachment]))
+    assert not skill.available(SkillContext("s", "alice", "转换地图", []))
+    assert not skill.available(SkillContext("s", "alice", "转换地图", [{"filename": "a.txt", "object_path": "helpdesk/a.txt"}]))
+    assert not skill.available(SkillContext("s", "bob", "转换地图", [attachment]))
+
+
+def test_skill_exposes_planner_tool_schema():
+    schema = UspToKetiLandmarkSkill().planner_tool_schema()
+    assert schema and schema["type"] == "function"
+    fn = schema["function"]
+    assert fn["name"] == "usp_to_keti_landmark"
+    assert "转换" in fn["description"]
+    assert fn["parameters"]["required"] == []
 
 
 class _FakeResponse:
@@ -180,24 +187,67 @@ async def test_skill_run_generates_downloadable_artifact(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_registry_returns_none_when_no_skill_matches():
+async def test_registry_planner_tools_filters_by_availability():
+    """规划器工具列表只暴露前置条件满足的技能（1204）。"""
     registry = SkillRegistry()
     registry.register(UspToKetiLandmarkSkill())
-    result = await registry.dispatch(SkillContext("s", "alice", "你好", []))
-    assert result is None
+    no_attachment = SkillContext("s", "alice", "转换地图", [])
+    assert registry.planner_tools(no_attachment) == []
+    attachment = {"filename": "1.json", "object_path": "helpdesk/sess/1.json", "uploaded_by": "alice"}
+    tools = registry.planner_tools(SkillContext("s", "alice", "转换地图", [attachment]))
+    assert [t["function"]["name"] for t in tools] == ["usp_to_keti_landmark"]
+    assert registry.get("usp_to_keti_landmark") is not None
+    assert registry.names() == {"usp_to_keti_landmark"}
 
 
 @pytest.mark.asyncio
-async def test_pipeline_skill_branch_emits_artifacts(monkeypatch):
-    from ai.agents.AiDiagnosisPlatform.pipeline import (
-        AgentState,
-        AiDiagnosisPlatform,
-        DiagnosisRequest,
-    )
+async def test_plan_tools_exposes_skill_only_when_attachment_present(monkeypatch):
+    """规划器工具目录按附件前置条件动态包含技能；LLM 选中后 plan 带技能名。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+
+    captured: dict = {}
+
+    class _FakeLLM:
+        async def complete_with_tools(self, tools=None, prompt=None,
+                                      system_prompt=None, **kwargs):
+            captured["tools"] = tools or []
+            return {"tool_calls": [
+                {"name": "route", "arguments": {"intent": "diagnosis"}},
+                {"name": "usp_to_keti_landmark", "arguments": {}},
+            ]}
+
+    async def _fake_get_intent_client():
+        return _FakeLLM()
+
+    import ai.core as ai_core
+    monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
+    pipe = object.__new__(pm.AiDiagnosisPlatform)
+    req = pm.DiagnosisRequest(session_id="s", query="帮我把这个地图转成科钛格式", created_by="alice")
+    state = pm.AgentState(session_id="s")
+
+    mem = SimpleNamespace(turns=[], metadata={"agent_state": {"attachments": []}})
+    await pipe._plan_tools(req, state, mem)
+    names = [t["function"]["name"] for t in captured["tools"]]
+    assert "usp_to_keti_landmark" not in names
+
+    attachment = {"filename": "1.json", "object_path": "helpdesk/sess/1.json", "uploaded_by": "alice"}
+    mem2 = SimpleNamespace(turns=[], metadata={"agent_state": {"attachments": [attachment]}})
+    intent, plan = await pipe._plan_tools(req, state, mem2)
+    names = [t["function"]["name"] for t in captured["tools"]]
+    assert "usp_to_keti_landmark" in names
+    assert intent == "diagnosis"
+    assert any(n == "usp_to_keti_landmark" for n, _a in plan)
+    assert pm._TOOL_STATUS_LABELS["usp_to_keti_landmark"] == "地图转换中…"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_runs_skill_selected_by_planner(monkeypatch):
+    """规划器选中技能 → 执行技能、发过程状态、带 artifacts 收尾（1204）。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+    from ai.agents.AiDiagnosisPlatform.skills import skill_registry
 
     memory = SimpleNamespace(
-        session_id="sess_1",
-        turns=[],
+        session_id="sess_1", turns=[],
         metadata={"agent_state": {"attachments": []}},
     )
 
@@ -207,33 +257,136 @@ async def test_pipeline_skill_branch_emits_artifacts(monkeypatch):
         async def add_turn(self, session_id, role, content):
             return memory
 
-    pipeline = object.__new__(AiDiagnosisPlatform)
+    artifact = Artifact(
+        id="a" * 32, name="landmark.json", content_type="application/json",
+        size=10, sha256="b" * 64, skill="usp_to_keti_landmark",
+    )
+
+    class _FakeSkill:
+        name = "usp_to_keti_landmark"
+        status_label = "地图转换中…"
+
+        async def run(self, context):
+            return SkillResult(message="转换完成", artifacts=[artifact])
+
+    fake_skill = _FakeSkill()
+    monkeypatch.setattr(skill_registry, "get",
+                        lambda name: fake_skill if name == fake_skill.name else None)
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
     pipeline._memory_manager = _MemoryManager()
+
+    async def _fake_plan(request, state, mem):
+        return "diagnosis", [("usp_to_keti_landmark", {})]
+
+    pipeline._plan_tools = _fake_plan
 
     async def _finalize(session_id, state, thinking, action, message, streaming=False):
         return {"action": action, "message": message, "title": ""}
 
     pipeline._finalize_diagnosis = _finalize
-    artifact = Artifact(
-        id="a" * 32,
-        name="landmark.json",
-        content_type="application/json",
-        size=10,
-        sha256="b" * 64,
-        skill="usp_to_keti_landmark",
-    )
 
-    async def _dispatch(context):
-        return SkillResult(message="转换完成", artifacts=[artifact])
-
-    monkeypatch.setattr(
-        "ai.agents.AiDiagnosisPlatform.skills.skill_registry.dispatch",
-        _dispatch,
-    )
-    request = DiagnosisRequest(session_id="sess_1", query="转换地图", created_by="alice")
-    state = AgentState(session_id="sess_1")
+    request = pm.DiagnosisRequest(session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
+    state = pm.AgentState(session_id="sess_1")
     events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
-    assert events[0]["event"] == "status"
-    assert events[1] == {"event": "token", "data": "转换完成"}
+    statuses = [e for e in events if e["event"] == "status"]
+    skill_status = [e for e in statuses if e["data"].get("stage") == "tool_running"]
+    assert skill_status and skill_status[0]["data"]["label"] == "地图转换中…"
+    assert {"event": "token", "data": "转换完成"} in events
     assert events[-1]["event"] == "result"
     assert events[-1]["data"]["artifacts"][0]["id"] == artifact.id
+
+
+@pytest.mark.asyncio
+async def test_pipeline_real_skill_generates_artifact(monkeypatch):
+    """真实技能接入 pipeline：附件→转换→status→result.artifacts 全链路。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+    from ai.config import get_ai_config
+
+    source = _source([{"qrCodeId": 3001, "x": 0, "y": 0}])
+    raw = json.dumps(source).encode("utf-8")
+    fake = _FakeMinio(raw)
+    monkeypatch.setattr(
+        "ai.agents.AiDiagnosisPlatform.skills.usp_to_keti_landmark.minio_client",
+        fake,
+    )
+    bucket = get_ai_config().minio_bucket
+    attachment = {
+        "filename": "1.json",
+        "object_path": f"{bucket}/sess/1.json",
+        "uploaded_by": "alice",
+        "size": len(raw),
+    }
+    memory = SimpleNamespace(
+        session_id="sess_1", turns=[],
+        metadata={"agent_state": {"attachments": [attachment]}},
+    )
+
+    class _MemoryManager:
+        max_turns = 10
+
+        async def add_turn(self, session_id, role, content):
+            return memory
+
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
+    pipeline._memory_manager = _MemoryManager()
+
+    async def _fake_plan(request, state, mem):
+        return "diagnosis", [("usp_to_keti_landmark", {})]
+
+    pipeline._plan_tools = _fake_plan
+
+    async def _finalize(session_id, state, thinking, action, message, streaming=False):
+        return {"action": action, "message": message, "title": ""}
+
+    pipeline._finalize_diagnosis = _finalize
+    request = pm.DiagnosisRequest(
+        session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
+    state = pm.AgentState(session_id="sess_1")
+    events = [e async for e in pipeline._agent_think_stream(request, state, memory)]
+    result = events[-1]["data"]
+    assert result["artifacts"][0]["name"] == "landmark.json"
+    assert result["artifacts"][0]["skill"] == "usp_to_keti_landmark"
+    assert result["landmark_count"] == 1
+    assert fake.uploaded and fake.uploaded[0][1].startswith(f"{bucket}/artifacts/qr_map/")
+    assert any(e["event"] == "status" and e["data"].get("label") == "地图转换中…" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_skill_without_attachment_returns_friendly_error(monkeypatch):
+    """规划器误选/附件缺失：返回可读提示，不抛异常、不产生 artifact。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+
+    memory = SimpleNamespace(
+        session_id="sess_1", turns=[],
+        metadata={"agent_state": {"attachments": []}},
+    )
+
+    class _MemoryManager:
+        max_turns = 10
+
+        async def add_turn(self, session_id, role, content):
+            return memory
+
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
+    pipeline._memory_manager = _MemoryManager()
+
+    async def _fake_plan(request, state, mem):
+        return "diagnosis", [("usp_to_keti_landmark", {})]
+
+    pipeline._plan_tools = _fake_plan
+
+    async def _finalize(session_id, state, thinking, action, message, streaming=False):
+        return {"action": action, "message": message, "title": ""}
+
+    pipeline._finalize_diagnosis = _finalize
+    request = pm.DiagnosisRequest(
+        session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
+    state = pm.AgentState(session_id="sess_1")
+    events = [e async for e in pipeline._agent_think_stream(request, state, memory)]
+    result = events[-1]["data"]
+    assert "请先上传" in result["message"]
+    assert not result.get("artifacts")

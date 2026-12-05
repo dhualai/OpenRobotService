@@ -184,4 +184,61 @@ describe('ChatPanel Skill 生成文件', () => {
     expect(mockDownloadArtifact).toHaveBeenCalledWith('55', ARTIFACT);
     await flush();
   });
+
+  it('status 事件 → 依次显示「联网搜索中…」「思考中…」再出答案', async () => {
+    let release: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const chunks = [
+      `event: message_created
+data: {"message_id":55}
+
+`,
+      `event: status
+data: {"stage":"web_searching","tool":"web_search","label":"联网搜索中…"}
+
+`,
+      `event: status
+data: {"stage":"analyzing"}
+
+`,
+      `data: {"token":"最终答案"}
+
+`,
+      `event: result
+data: {"action":"answer","message":"最终答案"}
+
+`,
+      `event: done
+data: {}
+
+`,
+    ];
+    const encoder = new TextEncoder();
+    let step = 0;
+    mockAskStream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (step === 2) await gate;
+            if (step >= chunks.length) return { done: true, value: undefined };
+            const value = encoder.encode(chunks[step]);
+            step += 1;
+            return { done: false, value };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('帮我查一下最新的行业标准');
+
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 联网搜索中…')).toBeTruthy());
+    await act(async () => { release?.(); await Promise.resolve(); });
+    await waitFor(() => expect(within(view.container).getByText('最终答案')).toBeTruthy());
+    await flush();
+  });
 });
