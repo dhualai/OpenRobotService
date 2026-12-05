@@ -5912,6 +5912,42 @@ class AiDiagnosisPlatform:
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
+        # ---- 本地 Skills：确定性文件转换优先于诊断/提单链路 ----
+        # Skill 只消费服务端已保存的附件，不让 LLM 生成文件内容或拼下载地址。
+        from ai.agents.AiDiagnosisPlatform.skills import (
+            SkillContext, SkillError, SkillResult, skill_registry,
+        )
+        _skill_context = SkillContext(
+            session_id=request.session_id,
+            username=request.created_by or "",
+            query=request.query,
+            attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+        )
+        try:
+            _skill_result = await skill_registry.dispatch(_skill_context)
+        except SkillError as exc:
+            _skill_result = SkillResult(message=str(exc))
+        except Exception as exc:
+            logger.exception("[skill] 执行失败: session=%s", request.session_id)
+            _skill_result = SkillResult(message="文件转换失败，请稍后重试。")
+        if _skill_result is not None:
+            state.diagnosis_rounds += 1
+            state.phase = "diagnosing"
+            yield {"event": "status", "data": {"stage": "generating_file", "round": state.diagnosis_rounds}}
+            yield {"event": "token", "data": _skill_result.message}
+            _skill_final = await self._finalize_diagnosis(
+                request.session_id, state,
+                thinking="", action="answer", message=_skill_result.message,
+                streaming=True,
+            )
+            if _skill_result.artifacts:
+                _skill_final["artifacts"] = [item.to_public() for item in _skill_result.artifacts]
+            _skill_final.update(_skill_result.data)
+            if _skill_final.get("title"):
+                yield {"event": "title", "data": {"title": _skill_final["title"]}}
+            yield {"event": "result", "data": _skill_final}
+            return
+
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
         # 不写关键词表：用户这句话是「补充说明」还是「不想提单了」还是「新问题」，
         # 全部由 LLM 看完整上下文判断（工具循环的 system prompt 有对应规则）。

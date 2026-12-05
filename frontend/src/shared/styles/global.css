@@ -1123,6 +1123,57 @@ html, body, #root {
 .chat-veh-manuals__chip:active {
   color: #1a5cc8;
 }
+/* Skill 生成文件：回答气泡下方的下载卡片 */
+.chat-artifacts {
+  margin: 10px 0 2px;
+  padding-top: 8px;
+  border-top: 1px dashed #e6ebf3;
+}
+.chat-artifacts__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5a6478;
+  letter-spacing: 0.2px;
+  margin-bottom: 6px;
+}
+.chat-artifacts__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-artifacts__item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #e6ebf3;
+  border-radius: 8px;
+  background: #fff;
+  color: #45536b;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-artifacts__item:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.chat-artifacts__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-artifacts__size {
+  flex: none;
+  color: #8a94a6;
+  font-size: 11.5px;
+}
 /* SOP 在线查看抽屉：全屏遮罩 + 白面板（头部固定 + 正文滚动） */
 .chat-veh-sop-viewer {
   position: fixed;

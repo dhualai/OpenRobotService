@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
@@ -22,6 +22,7 @@ import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
 import TicketShareDocSetting from '@/shared/components/TicketShareDocSetting';
 import { createTicket, reDispatchTicket, uploadCommentAttachment, fetchRedispatch, type RedispatchCandidate } from '@/api/ticket';
+import { downloadCallArtifact, parseChatArtifacts, type ChatArtifact } from '@/api/callArtifacts';
 
 /** 远程方式选项（摇人→转工单确认弹窗 与 系统任务新建弹窗 共用）：
  *  默认空（无需远程，存 metadata_info.remote_type=null），可选 ToDesk / 向日葵 / 其他。
@@ -120,6 +121,8 @@ interface Message {
   vehicle_collapsed?: Array<string> | null;
   // 本轮检索命中的操作手册（ORS-1082）：气泡下方渲染手册入口，点击在线看全文
   vehicle_manuals?: Array<{ title: string; url: string }> | null;
+  // Skill 生成文件（如科钛二维码地图）：气泡下方渲染下载卡片
+  artifacts?: ChatArtifact[] | null;
   // 开场大方向引导题标记：题面大字渲染（区别于追问条的普通题面）
   vehicleOpening?: boolean;
   // 车型资料引导条标记（1012）：题面走普通渲染、不显示「其他情况」提示语
@@ -304,6 +307,8 @@ const mapDbMessages = (
       if (Array.isArray(vman) && vman.length > 0) {
         msg.vehicle_manuals = vman as NonNullable<Message['vehicle_manuals']>;
       }
+      const artifacts = parseChatArtifacts(meta?.artifacts);
+      if (artifacts) msg.artifacts = artifacts;
       if (meta?.vehicle_opening) msg.vehicleOpening = true;
       if (meta?.vehicle_guide) msg.vehicleGuide = true;
       if (meta?.vehicle_confirm) msg.vehicleConfirm = true;
@@ -402,6 +407,7 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
     // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
     let out = base;
+    if (m.artifacts?.length && !out.artifacts?.length) out = { ...out, artifacts: m.artifacts };
     if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
     if (m.reaction && !out.reaction) out = { ...out, reaction: m.reaction };
     return out;
@@ -417,7 +423,7 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const MessageBubble = memo(function MessageBubble({
-  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc,
+  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
@@ -450,6 +456,8 @@ const MessageBubble = memo(function MessageBubble({
   onToggleVehicleExpand?: (msgId: string) => void;
   // 相关操作手册（ORS-1082）：点击手册入口 → 在线查看全文（复用 SOP 抽屉）
   onOpenSopDoc?: (doc: { title: string; url: string }) => void;
+  // Skill 生成文件：点击下载卡片 → 鉴权下载
+  onDownloadArtifact?: (messageId: string, artifact: ChatArtifact) => void;
   // 转发多选（0911）：多选模式下点击整条切换勾选；长按唤起操作菜单（复制/多选，微信式）
   selectMode?: boolean;
   checked?: boolean;
@@ -776,6 +784,35 @@ const MessageBubble = memo(function MessageBubble({
                   {d.title}
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+        {msg.artifacts && msg.artifacts.length > 0 && (
+          <div className="chat-artifacts" aria-label="Skill 生成文件">
+            <div className="chat-artifacts__title">生成文件</div>
+            <div className="chat-artifacts__list">
+              {msg.artifacts.map((artifact) => {
+                const canDownload = /^\d+$/.test(msg.id);
+                return (
+                  <button
+                    key={artifact.id}
+                    type="button"
+                    className="chat-artifacts__item"
+                    disabled={!canDownload}
+                    aria-label={`下载 ${artifact.name}`}
+                    onClick={() => onDownloadArtifact?.(msg.id, artifact)}
+                  >
+                    <FileText size={16} aria-hidden />
+                    <span className="chat-artifacts__name">{artifact.name}</span>
+                    <span className="chat-artifacts__size">
+                      {artifact.size >= 1024 * 1024
+                        ? `${(artifact.size / 1024 / 1024).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(artifact.size / 1024))} KB`}
+                    </span>
+                    <Download size={14} aria-hidden />
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -2068,6 +2105,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化（切会话/刷新后入口仍在）
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     const FLUSH_MS = 90;
     const paint = () => setMessages((prev) => prev.map((m) => {
       if (m.id !== assistantId) return m;
@@ -2174,6 +2212,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
           }
+          const artifacts = parseChatArtifacts(data.artifacts);
+          if (artifacts) {
+            turnArtifacts = artifacts;
+            setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+          }
           if (!acc && typeof data.message === 'string' && data.message) {
             acc = data.message;
             paint();
@@ -2215,6 +2258,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (turnChoices) _meta.project_choices = turnChoices;
           if (turnVChoices) _meta.vehicle_choices = turnVChoices;
           if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+          if (turnArtifacts) _meta.artifacts = turnArtifacts;
           appendMessage(convId, 'assistant', finalContent,
             Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
           ).then((dbMsg) => { if (dbMsg?.id) { if (feedbackShown) markFeedbackPrompt(String(dbMsg.id)); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } }).catch(() => {});
@@ -2312,6 +2356,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     let typeTimer: ReturnType<typeof setInterval> | null = null;
     // 伪流式（打字机缓冲）：token 先入 pending 队列，定时器按积压规模渐进出字到 acc。
     // 上游（中转站）token 是突发块+真空期交替，直接上屏就是「卡一下出一坨」；
@@ -2521,6 +2566,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
           }
+          if (currentEvent === 'result') {
+            const artifacts = parseChatArtifacts(data.artifacts);
+            if (artifacts) {
+              turnArtifacts = artifacts;
+              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+            }
+          }
           // 第2轮 AI 生成会话标题：更新当前标题 + 刷新左侧列表（DB 已由后端同步）
           if (currentEvent === 'title' && data.title) {
             setConversationTitle(data.title);
@@ -2624,6 +2676,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (turnChoices) _meta.project_choices = turnChoices;
         if (turnVChoices) _meta.vehicle_choices = turnVChoices;
         if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+        if (turnArtifacts) _meta.artifacts = turnArtifacts;
         appendMessage(sentConvId, 'assistant', fullText,
           Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
         )
@@ -2737,6 +2790,22 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickVehicleChoiceRef = useRef(pickVehicleChoice);
   pickVehicleChoiceRef.current = pickVehicleChoice;
   const handleVehicleChoice = useCallback((msgId: string, choice: string) => pickVehicleChoiceRef.current(msgId, choice), []);
+  const [downloadingArtifact, setDownloadingArtifact] = useState<string | null>(null);
+  const handleDownloadArtifact = useCallback(async (messageId: string, artifact: ChatArtifact) => {
+    if (!/^\d+$/.test(messageId)) {
+      Toast({ message: '文件正在保存，请稍后再下载', theme: 'warning' });
+      return;
+    }
+    if (downloadingArtifact) return;
+    setDownloadingArtifact(artifact.id);
+    try {
+      await downloadCallArtifact(messageId, artifact);
+    } catch (error) {
+      Toast({ message: `下载失败：${error instanceof Error ? error.message : '请稍后重试'}`, theme: 'error' });
+    } finally {
+      setDownloadingArtifact(null);
+    }
+  }, [downloadingArtifact]);
   // SOP 文档在线查看（0930）：拉 md 正文 → 全屏抽屉渲染
   const [sopLoading, setSopLoading] = useState(false);
   const openSopDoc = async (d: { title: string; url: string }) => {
@@ -3925,6 +3994,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             vehicleExpanded={expandedVehicleIds.has(msg.id)}
             onToggleVehicleExpand={toggleVehicleExpanded}
             onOpenSopDoc={(d) => void openSopDoc(d)}
+            onDownloadArtifact={(messageId, artifact) => void handleDownloadArtifact(messageId, artifact)}
             expandedDesc={expandedMsgIds.has(msg.id)}
             onToggleDesc={toggleMsgExpanded}
             selectMode={isCall && selectMode}
