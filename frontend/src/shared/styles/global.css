@@ -198,6 +198,8 @@ html, body, #root {
   .tabbar-shell__content .chat-view__empty,
   .tabbar-shell__content .chat-input-bar,
   .tabbar-shell__content .suggested-questions,
+  .tabbar-shell__content .chat-skills-panel,
+  .tabbar-shell__content .chat-websearch-bar,
   .tabbar-shell__content .tasks-view__filters,
   .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
@@ -3075,8 +3077,14 @@ html, body, #root {
   color: var(--blue-2);
 }
 .chat-input-btn--blue:active { background: var(--blue-5); color: var(--blue-2); }
-/* 联网搜索开关（1204）：输入框上方胶囊按钮，避免挤压输入框导致占位文案换行 */
-.chat-websearch-bar { display: flex; align-items: center; padding: 0 2px 6px; }
+/* 联网搜索 / Skills 工具行（1204+1323）：输入框上方胶囊按钮，避免挤压输入框导致占位文案换行 */
+.chat-websearch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 2px 6px;
+}
 .chat-websearch-chip {
   display: inline-flex;
   align-items: center;
@@ -3097,6 +3105,57 @@ html, body, #root {
   border-color: var(--blue-2);
   color: var(--blue-2);
   font-weight: 600;
+}
+/* Skill 选择器面板：贴工具行下方，卡片式列表；移动端全宽，PC 由工具行统一收进居中容器 */
+.chat-skills-panel {
+  margin: 0 2px 8px;
+  padding: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 8%);
+}
+.chat-skills-panel__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-bottom: 8px;
+}
+.chat-skills-panel__empty {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  padding: 6px 0;
+}
+.chat-skills-panel__list {
+  display: grid;
+  gap: 8px;
+}
+.chat-skills-panel__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  background: color-mix(in oklab, var(--muted) 38%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-skills-panel__item.is-selected {
+  border-color: var(--blue-2);
+  background: var(--blue-soft);
+}
+.chat-skills-panel__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.chat-skills-panel__desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
 }
 .chat-input-btn.is-recording {
   color: var(--destructive);
@@ -9368,6 +9427,8 @@ html, body, #root {
   .tabbar-shell__content .chat-view__empty,
   .tabbar-shell__content .chat-input-bar,
   .tabbar-shell__content .suggested-questions,
+  .tabbar-shell__content .chat-skills-panel,
+  .tabbar-shell__content .chat-websearch-bar,
   .tabbar-shell__content .tasks-view__filters,
   .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
@@ -9388,7 +9449,8 @@ html, body, #root {
     padding-right: 12px;
   }
   .tabbar-shell__content .chat-input-bar,
-  .tabbar-shell__content .suggested-questions {
+  .tabbar-shell__content .suggested-questions,
+  .tabbar-shell__content .chat-skills-panel {
     width: calc(100% - 24px);
   }
 }

@@ -120,6 +120,11 @@ class QAAskRequest(BaseModel):
     language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
     # 用户本轮是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网。
     web_search: bool = Field(default=False, description="联网搜索开关（用户输入框按钮）")
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = Field(default="", max_length=128, description="显式调用的 Skill ID")
+    # 用户显式指定的源附件路径（可选）；必须能在服务端会话 attachments 中找到。
+    attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
 
 
 class QASubmitRequest(BaseModel):
@@ -360,6 +365,22 @@ def _current_user_from_header(authorization: str) -> tuple[str, bool]:
     return username, is_admin
 
 
+@qa_router.get("/skills", summary="我要摇人可用 Skill 能力列表")
+async def list_qa_skills(http_req: Request) -> dict:
+    """输出前端 Skill 选择器可展示的公开能力清单。
+
+    这里只返回展示与调用引导所需字段，不暴露 object_path、内部实现或配置。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.agents.AiDiagnosisPlatform.skills import skill_registry
+    return {
+        "code": 0,
+        "data": {"skills": skill_registry.list_manifests(scene="call", enabled_only=True)},
+    }
+
+
 @qa_router.post("/ask", summary="统一问答（含诊断追问与提单）")
 async def ask_question(
     qa_req: QAAskRequest,
@@ -372,7 +393,9 @@ async def ask_question(
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
                            skip_retrieval=qa_req.skip_retrieval, created_by=username,
-                           web_search=qa_req.web_search)
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -402,7 +425,9 @@ async def ask_question_stream(
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
                            skip_retrieval=qa_req.skip_retrieval, created_by=username,
                            language=(qa_req.language or "").strip(),
-                           web_search=qa_req.web_search)
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
         first = False
         _sse_trace: list[str] = []
         _sse_token_count = 0
@@ -938,6 +963,8 @@ async def _upload_events(
     message: str,
     authorization: str,
     web_search: bool = False,
+    skill_id: str = "",
+    attachment_object_path: str = "",
 ):
     """上传核心流水线，逐步产出内部事件（供 SSE / JSON 两种传输复用）。
 
@@ -1244,6 +1271,8 @@ async def upload_files(
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
     language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
     web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
+    skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
+    attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1283,6 +1312,8 @@ async def upload_files(
             created_by=username,
             language=(language or "").strip(),
             web_search=web_search,
+            skill_id=(skill_id or "").strip(),
+            attachment_object_path=(attachment_object_path or "").strip(),
         )
         async for event in pipeline.run_stream(request):
             yield event
@@ -1290,7 +1321,12 @@ async def upload_files(
     async def sse():
         try:
             ack = None
-            async for ev in _heartbeat_agen(_upload_events(session_id, files, message, authorization, web_search=web_search_on)):
+            async for ev in _heartbeat_agen(_upload_events(
+                session_id, files, message, authorization,
+                web_search=web_search_on,
+                skill_id=skill_id,
+                attachment_object_path=attachment_object_path,
+            )):
                 if ev is None:
                     yield _HEARTBEAT_SSE
                     continue
@@ -1356,7 +1392,12 @@ async def upload_files(
     ack_message = ""
     ai_response = None
     try:
-        async for ev in _upload_events(session_id, files, message, authorization, web_search=web_search_on):
+        async for ev in _upload_events(
+            session_id, files, message, authorization,
+            web_search=web_search_on,
+            skill_id=skill_id,
+            attachment_object_path=attachment_object_path,
+        ):
             if ev["event"] == "file_saved":
                 saved.extend(ev["saved"])  # 逐文件回执，需累积（不能覆盖）
             elif ev["event"] == "memory_written":

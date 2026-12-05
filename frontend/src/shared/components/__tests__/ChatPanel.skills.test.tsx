@@ -1,0 +1,216 @@
+// ChatPanel Skill 选择器：能力列表、显式 skill_id 调用与无 JSON 源引导。
+import { useSyncExternalStore } from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, act, waitFor, fireEvent, cleanup, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+const listeners = new Set<() => void>();
+const authState = { token: 'tok', name: '测试', username: 'tester' };
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: Object.assign(
+    (sel?: (s: typeof authState) => unknown) => (typeof sel === 'function' ? sel(authState) : authState),
+    { getState: () => authState },
+  ),
+}));
+
+interface WbState {
+  chatContext: unknown;
+  consumeChatContext: () => unknown;
+  refreshTasks: () => void;
+  tasksRefreshKey: number;
+  conversationId: number | null;
+  setConversationId: (id: number | null) => void;
+  setConversationTitle: (t: string) => void;
+  renameConversation: (id: number, t: string) => void;
+  refreshConversations: () => Promise<void>;
+  requestNewConversation: () => void;
+  vehicleContext: unknown;
+  consumeVehicleContext: () => unknown;
+  conversations: unknown[];
+  pendingNewConversation: boolean;
+}
+
+let wbState: WbState;
+let storeRef: { getState: () => WbState; setState: (patch: Partial<WbState>) => void };
+
+vi.mock('@/stores/workbench', () => ({
+  useWorkbenchStore: Object.assign(
+    (sel?: (s: WbState) => unknown) =>
+      useSyncExternalStore(
+        (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        () => (typeof sel === 'function' ? sel(wbState) : wbState),
+      ),
+    {
+      getState: () => wbState,
+      setState: (patch: Partial<WbState>) => {
+        wbState = { ...wbState, ...patch };
+        listeners.forEach((listener) => listener());
+      },
+    },
+  ),
+}));
+
+import ChatPanel from '../ChatPanel';
+import { useWorkbenchStore } from '@/stores/workbench';
+
+const mockAskStream = vi.fn();
+const mockGetConversation = vi.fn();
+const mockCreateConversation = vi.fn();
+const mockAppendMessage = vi.fn();
+const mockListSkills = vi.fn();
+
+vi.mock('@/api/ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/ai')>();
+  return {
+    ...actual,
+    fetchWithAuth: (path: string, init: RequestInit) => mockAskStream(path, init),
+    listAiSkills: () => mockListSkills(),
+  };
+});
+
+vi.mock('@/api/conversation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/conversation')>();
+  return {
+    ...actual,
+    getConversation: (id: number) => mockGetConversation(id),
+    createConversation: (payload: { title: string; scene: string; aiSessionId?: string }) => mockCreateConversation(payload),
+    appendMessage: (cid: number, role: string, content: string, opts?: unknown) => mockAppendMessage(cid, role, content, opts),
+    updateMessageContent: vi.fn().mockResolvedValue(undefined),
+    updateConversationMeta: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+const SKILL = {
+  id: 'usp_to_keti_landmark',
+  title: 'USP 地图转科钛二维码地图',
+  description: '上传 USP 地图 JSON，生成 landmark.json',
+  scene: 'call',
+  icon: 'map',
+  enabled: true,
+  requires_attachment: true,
+  accepted_extensions: ['.json'],
+  max_file_size: 10 * 1024 * 1024,
+  prompt_example: '帮我把这个地图转换为科钛车端的二维码地图',
+  version: '1',
+};
+
+function sseResponse(events: Array<[string, unknown]>) {
+  const parts: string[] = [];
+  for (const [event, data] of events) {
+    if (event === 'token') parts.push(`data: ${JSON.stringify({ token: data })}\n\n`);
+    else parts.push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+  const bytes = new TextEncoder().encode(parts.join(''));
+  let done = false;
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (done) return { done: true, value: undefined };
+          done = true;
+          return { done: false, value: bytes };
+        },
+        releaseLock: () => {},
+      }),
+    },
+  };
+}
+
+const renderPanel = () => render(
+  <MemoryRouter>
+    <ChatPanel scene="call" />
+  </MemoryRouter>,
+);
+
+const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
+
+describe('ChatPanel Skill 选择器', () => {
+  beforeEach(() => {
+    cleanup();
+    document.body.innerHTML = '';
+    listeners.clear();
+    mockAskStream.mockReset();
+    mockGetConversation.mockReset();
+    mockCreateConversation.mockReset();
+    mockAppendMessage.mockReset();
+    mockListSkills.mockReset();
+
+    wbState = {
+      chatContext: null,
+      consumeChatContext: vi.fn(() => null),
+      refreshTasks: vi.fn(),
+      tasksRefreshKey: 0,
+      conversationId: 7,
+      setConversationId: (id) => storeRef.setState({ conversationId: id }),
+      setConversationTitle: vi.fn(),
+      renameConversation: vi.fn(),
+      refreshConversations: vi.fn().mockResolvedValue(undefined),
+      requestNewConversation: vi.fn(),
+      vehicleContext: null,
+      consumeVehicleContext: vi.fn(() => null),
+      conversations: [],
+      pendingNewConversation: false,
+    };
+    mockGetConversation.mockResolvedValue({
+      id: 7,
+      title: '会话',
+      metadata_: null,
+      messages: [{
+        id: 8,
+        role: 'user',
+        content: '',
+        metadata_: null,
+        created_at: new Date().toISOString(),
+        file_urls: JSON.stringify([{ filename: '1.json', object_path: 'helpdesk/s/1.json', size: 100, isImage: false }]),
+      }],
+    });
+    mockCreateConversation.mockResolvedValue({ id: 99, title: '新会话', metadata_: null });
+    mockAppendMessage.mockResolvedValue({ id: 1 });
+    mockListSkills.mockResolvedValue([SKILL]);
+  });
+
+  it('点击 Skills 展示能力列表，选中后发送显式 skill_id', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '已开始转换。'],
+      ['result', { action: 'answer', message: '已开始转换。' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    expect(within(panel).getByText('USP 地图转科钛二维码地图')).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-usp_to_keti_landmark')); });
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '转换当前地图' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalled());
+    const [path, init] = mockAskStream.mock.calls[0];
+    expect(path).toContain('/qa/ask/stream');
+    const body = JSON.parse(String(init.body));
+    expect(body.skill_id).toBe('usp_to_keti_landmark');
+    expect(view).toBeTruthy();
+    await flush();
+  });
+
+  it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {
+    mockListSkills.mockRejectedValue(new Error('network down'));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByText('暂无可用 Skills')).toBeTruthy();
+    expect(view).toBeTruthy();
+  });
+});
