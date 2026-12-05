@@ -107,6 +107,12 @@ class DiagnosisRequest:
     # 外部搜索（provider 见 ai/core/web_search.py）；是否真的启用还受
     # AI_WEB_SEARCH_ENABLED 灰度开关控制。旧前端不传 → False，行为不变。
     web_search: bool = False
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = ""
+    # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
+    # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
+    attachment_object_path: str = ""
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -5922,15 +5928,28 @@ class AiDiagnosisPlatform:
             username=request.created_by or "",
             query=request.query,
             attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+            skill_id=(getattr(request, "skill_id", "") or "").strip(),
+            attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
+            invocation_source="selector" if (getattr(request, "skill_id", "") or "").strip() else "keyword",
         )
         try:
-            _skill_result = await skill_registry.dispatch(_skill_context)
+            if _skill_context.skill_id:
+                _skill_result = await skill_registry.dispatch_explicit(_skill_context)
+            else:
+                _skill_result = await skill_registry.dispatch(_skill_context)
         except SkillError as exc:
             _skill_result = SkillResult(message=str(exc))
         except Exception as exc:
             logger.exception("[skill] 执行失败: session=%s", request.session_id)
             _skill_result = SkillResult(message="文件转换失败，请稍后重试。")
         if _skill_result is not None:
+            logger.info(
+                "[skill] dispatch: source=%s, skill=%s, artifacts=%d, session=%s",
+                _skill_context.invocation_source,
+                _skill_context.skill_id or "auto",
+                len(_skill_result.artifacts),
+                request.session_id,
+            )
             state.diagnosis_rounds += 1
             state.phase = "diagnosing"
             yield {"event": "status", "data": {"stage": "generating_file", "round": state.diagnosis_rounds}}

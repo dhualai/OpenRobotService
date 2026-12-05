@@ -107,6 +107,94 @@ def test_skill_match_requires_intent_json_and_owner():
     assert not skill.matches(SkillContext("s", "alice", "你好", [attachment]))
     assert not skill.matches(SkillContext("s", "alice", "转换地图", [{"filename": "a.txt", "object_path": "helpdesk/a.txt"}]))
     assert not skill.matches(SkillContext("s", "bob", "转换地图", [attachment]))
+    # 选择器显式指定 skill_id 时，不要求 query 命中关键词
+    assert skill.matches(SkillContext("s", "alice", "", [attachment], skill_id="usp_to_keti_landmark"))
+
+
+def test_explicit_attachment_path_selects_exact_file():
+    skill = UspToKetiLandmarkSkill()
+    attachments = [
+        {"filename": "old.json", "object_path": "helpdesk/s/old.json", "size": 10, "uploaded_by": "alice"},
+        {"filename": "1.json", "object_path": "helpdesk/s/1.json", "size": 20, "uploaded_by": "alice"},
+    ]
+    context = SkillContext(
+        "s", "alice", "", attachments,
+        skill_id="usp_to_keti_landmark",
+        attachment_object_path="helpdesk/s/1.json",
+    )
+    assert skill._select_attachment(context)["object_path"] == "helpdesk/s/1.json"
+
+    invalid = SkillContext(
+        "s", "alice", "", attachments,
+        skill_id="usp_to_keti_landmark",
+        attachment_object_path="helpdesk/s/missing.json",
+    )
+    with pytest.raises(SkillError, match="指定的地图附件不可用"):
+        skill._select_attachment(invalid)
+
+
+def test_registry_manifest_exposes_selector_metadata():
+    skill = UspToKetiLandmarkSkill()
+    manifest = skill.manifest()
+    assert manifest.id == "usp_to_keti_landmark"
+    assert manifest.title == "USP 地图转科钛二维码地图"
+    assert manifest.scene == "call"
+    assert manifest.enabled is True
+    assert manifest.requires_attachment is True
+    assert manifest.accepted_extensions == (".json",)
+    assert manifest.max_file_size == 10 * 1024 * 1024
+    assert manifest.prompt_example
+
+    registry = SkillRegistry()
+    registry.register(skill)
+    manifests = registry.list_manifests(scene="call")
+    assert manifests == [manifest.to_public()]
+
+
+@pytest.mark.asyncio
+async def test_registry_dispatch_explicit_uses_skill_id():
+    class _Skill(UspToKetiLandmarkSkill):
+        async def run(self, context):
+            return SkillResult(message=f"selected:{context.skill_id}:{context.invocation_source}")
+
+    registry = SkillRegistry()
+    skill = _Skill()
+    registry.register(skill)
+    result = await registry.dispatch_explicit(SkillContext(
+        "s", "alice", "普通文本", [],
+        skill_id="usp_to_keti_landmark",
+        invocation_source="selector",
+    ))
+    assert result is not None
+    assert result.message == "selected:usp_to_keti_landmark:selector"
+
+    with pytest.raises(SkillError, match="不存在或已下线"):
+        await registry.dispatch_explicit(SkillContext("s", "alice", "", [], skill_id="missing"))
+
+
+@pytest.mark.asyncio
+async def test_qa_skills_endpoint_returns_public_manifests(monkeypatch):
+    from ai.api import router as ai_router
+
+    monkeypatch.setattr(ai_router, "_current_user", lambda request: ("alice", False))
+    result = await ai_router.list_qa_skills(SimpleNamespace(headers={}))
+    assert result["code"] == 0
+    skills = result["data"]["skills"]
+    assert len(skills) == 1
+    assert skills[0]["id"] == "usp_to_keti_landmark"
+    assert "object_path" not in skills[0]
+    assert "max_file_size" in skills[0]
+
+
+@pytest.mark.asyncio
+async def test_qa_skills_endpoint_requires_login(monkeypatch):
+    from ai.api import router as ai_router
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(ai_router, "_current_user", lambda request: ("", False))
+    with pytest.raises(HTTPException) as error:
+        await ai_router.list_qa_skills(SimpleNamespace(headers={}))
+    assert error.value.status_code == 401
 
 
 class _FakeResponse:
