@@ -537,7 +537,7 @@ async def ask_question_stream(
                         # 出题轮 metadata 全部写入失败即此因。
                         _meta_payload = {}
                         for _meta_key in ("project_choices", "vehicle_choices",
-                                          "vehicle_sop_docs"):
+                                         "vehicle_sop_docs", "artifacts"):
                             _meta_vals = (event.get('data') or {}).get(_meta_key)
                             if isinstance(_meta_vals, list) and _meta_vals:
                                 _meta_payload[_meta_key] = _meta_vals
@@ -561,6 +561,8 @@ async def ask_question_stream(
                             _meta_task = asyncio.create_task(_persist_choices_meta())
                             _persist_tasks.add(_meta_task)
                             _meta_task.add_done_callback(_persist_tasks.discard)
+                        if _meta_payload.get("artifacts") and persist_msg_id is not None:
+                            await _meta_task
                     await queue.put(event)
                 # 流结束：先排空后台节流任务再写终态。
                 # 0825 事故（补充轮只剩单字「已」）：pipeline 兜底路径逐字符 yield，
@@ -948,6 +950,7 @@ async def _upload_events(
     from ai.core import get_llm_client
     import base64
 
+    upload_username, _ = _current_user_from_header(authorization)
     _bucket = get_ai_config().minio_bucket
     t_upload_start = time.perf_counter()
     logger.info(
@@ -1171,7 +1174,8 @@ async def _upload_events(
         # 「附件与本单问题是否相关」的唯一内容信号。多图批次共享同一段摘要。
         if image_desc:
             _new = [{**s, "desc": image_desc[:160]} for s in _new]
-        _new = [{**s, "uploaded_at": _uploaded_at, "upload_message": upload_message}
+        _new = [{**s, "uploaded_by": upload_username, "uploaded_at": _uploaded_at,
+                 "upload_message": upload_message}
                 for s in _new]
         state["attachments"] = existing + _new
         if image_desc:
@@ -1377,6 +1381,7 @@ async def upload_files(
                 "action": result_payload.get("action", ""),
                 "thinking": result_payload.get("thinking", ""),
                 "ticket": result_payload.get("ticket"),
+                "artifacts": result_payload.get("artifacts") or [],
             }
         except Exception as e:
             logger.error(f"上传附带文字诊断失败: {e}", exc_info=True)
