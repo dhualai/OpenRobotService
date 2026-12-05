@@ -1589,9 +1589,26 @@ _PLANNER_SYSTEM = (
     "- 用户消息里出现具体项目名/简称（如「本川项目」「摇人吧界面」）→ mention_project"
     "（记录跨轮记忆，与 route 并列输出；没提项目名就不调）\n"
     "- 🔴 拿不准要不要查知识库、或消息包含任何具体故障/错误码/操作疑问 → 调用 search_kb"
-    "（宁多勿漏，错误码含义必须查）\n\n"
+    "（宁多勿漏，错误码含义必须查）\n"
+    "- 工具列表里若有本地技能（如地图文件转换）：仅当用户**明确要求**该技能对应的"
+    "转换/导出，且已满足工具描述里的前提条件时才调用；只是上传了文件、或询问/解释"
+    "文件内容时不要调用\n\n"
     "route 每轮必调；只输出工具调用，不要输出任何解释文字。"
 )
+
+
+# 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
+# 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
+_TOOL_STATUS_LABELS = {
+    "search_kb": "查询知识库中…",
+    "lookup_ticket": "查询工单中…",
+    "search_history_tickets": "查询历史工单中…",
+    "list_user_projects": "查询项目中…",
+    "project_disambiguate": "确认项目中…",
+    "web_search": "联网搜索中…",
+    "usp_to_keti_landmark": "地图转换中…",
+}
+
 
 
 # ============================================================
@@ -3410,6 +3427,23 @@ class AiDiagnosisPlatform:
         行为等价老路径的超时兜底 diagnosis + 原话检索。
         上下文带最近提交的工单号，让「我的工单怎么样」这类无号指代可判。
         """
+        # 本地 Skill 工具（1204）：只把「前置条件满足」的技能暴露给规划器
+        # （如科钛转换要求会话里有本人上传的 .json 附件），减少无关工具与 token。
+        # 是否调用仍由 LLM 决定，不做关键词匹配。
+        from ai.agents.AiDiagnosisPlatform.skills import SkillContext, skill_registry
+        _skill_context = SkillContext(
+            session_id=request.session_id,
+            username=request.created_by or "",
+            query=request.query,
+            attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+        )
+        try:
+            _skill_tools = skill_registry.planner_tools(_skill_context)
+            _skill_names = skill_registry.names()
+        except Exception as e:  # noqa: BLE001 技能异常不能拖垮整轮规划
+            logger.warning(f"[plan] 技能工具加载失败（忽略）: {type(e).__name__}: {e}")
+            _skill_tools, _skill_names = [], set()
+        _tools = list(_PLANNER_TOOLS) + _skill_tools
         _ctx = ""
         lines = []
         for t in memory.turns[-4:]:
@@ -3428,7 +3462,7 @@ class AiDiagnosisPlatform:
             from ai.core import get_intent_client
             _llm = await get_intent_client()
             resp = await asyncio.wait_for(_llm.complete_with_tools(
-                tools=_PLANNER_TOOLS, prompt=_ctx,
+                tools=_tools, prompt=_ctx,
                 system_prompt=_PLANNER_SYSTEM,
                 max_tokens=250, temperature=0.0, thinking=False,
             ), timeout=6.0)
@@ -3449,6 +3483,9 @@ class AiDiagnosisPlatform:
                     mention_raw = str(tc["arguments"].get("project_name") or "").strip()
                 elif name in ("search_kb", "lookup_ticket", "search_history_tickets",
                               "list_user_projects"):
+                    plan.append((name, tc["arguments"]))
+                elif name in _skill_names:
+                    # LLM 规划器选中的本地技能（1204）：由 run_stream 确定性执行
                     plan.append((name, tc["arguments"]))
             logger.info(f"[plan] 规划结果: session={request.session_id}, "
                         f"intent={intent} tools={plan}"
@@ -5918,53 +5955,61 @@ class AiDiagnosisPlatform:
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
-        # ---- 本地 Skills：确定性文件转换优先于诊断/提单链路 ----
-        # Skill 只消费服务端已保存的附件，不让 LLM 生成文件内容或拼下载地址。
-        from ai.agents.AiDiagnosisPlatform.skills import (
-            SkillContext, SkillError, SkillResult, skill_registry,
-        )
-        _skill_context = SkillContext(
-            session_id=request.session_id,
-            username=request.created_by or "",
-            query=request.query,
-            attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
-            skill_id=(getattr(request, "skill_id", "") or "").strip(),
-            attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
-            invocation_source="selector" if (getattr(request, "skill_id", "") or "").strip() else "keyword",
-        )
-        try:
-            if _skill_context.skill_id:
-                _skill_result = await skill_registry.dispatch_explicit(_skill_context)
+        # ---- 前端 Skill 选择器：显式 skill_id 优先，直接短路到确定性执行 ----
+        # 自然语言场景继续走 origin/test 的 LLM 规划器；选择器不需要 LLM 再判意图。
+        if (getattr(request, "skill_id", "") or "").strip():
+            from ai.agents.AiDiagnosisPlatform.skills import (
+                SkillContext as _SelectorSkillContext,
+                SkillError as _SelectorSkillError,
+                SkillResult as _SelectorSkillResult,
+                skill_registry as _selector_skill_registry,
+            )
+            _selector_skill_id = (request.skill_id or "").strip()
+            _selector_skill = _selector_skill_registry.get(_selector_skill_id)
+            _selector_ctx = _SelectorSkillContext(
+                session_id=request.session_id,
+                username=request.created_by or "",
+                query=request.query,
+                attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                skill_id=_selector_skill_id,
+                attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
+                invocation_source="selector",
+            )
+            if _selector_skill is None:
+                _selector_result = _SelectorSkillResult(message="Skill 不存在或已下线")
             else:
-                _skill_result = await skill_registry.dispatch(_skill_context)
-        except SkillError as exc:
-            _skill_result = SkillResult(message=str(exc))
-        except Exception as exc:
-            logger.exception("[skill] 执行失败: session=%s", request.session_id)
-            _skill_result = SkillResult(message="文件转换失败，请稍后重试。")
-        if _skill_result is not None:
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _selector_skill_id,
+                    "label": getattr(_selector_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _selector_result = await _selector_skill_registry.dispatch_explicit(_selector_ctx)
+                except _SelectorSkillError as exc:
+                    _selector_result = _SelectorSkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 显式执行失败: session=%s, skill=%s",
+                                     request.session_id, _selector_skill_id)
+                    _selector_result = _SelectorSkillResult(message="文件转换失败，请稍后重试。")
+
             logger.info(
-                "[skill] dispatch: source=%s, skill=%s, artifacts=%d, session=%s",
-                _skill_context.invocation_source,
-                _skill_context.skill_id or "auto",
-                len(_skill_result.artifacts),
+                "[skill] dispatch: source=selector, skill=%s, artifacts=%d, session=%s",
+                _selector_skill_id,
+                len(_selector_result.artifacts),
                 request.session_id,
             )
             state.diagnosis_rounds += 1
             state.phase = "diagnosing"
-            yield {"event": "status", "data": {"stage": "generating_file", "round": state.diagnosis_rounds}}
-            yield {"event": "token", "data": _skill_result.message}
-            _skill_final = await self._finalize_diagnosis(
+            yield {"event": "token", "data": _selector_result.message}
+            _selector_final = await self._finalize_diagnosis(
                 request.session_id, state,
-                thinking="", action="answer", message=_skill_result.message,
+                thinking="", action="answer", message=_selector_result.message,
                 streaming=True,
             )
-            if _skill_result.artifacts:
-                _skill_final["artifacts"] = [item.to_public() for item in _skill_result.artifacts]
-            _skill_final.update(_skill_result.data)
-            if _skill_final.get("title"):
-                yield {"event": "title", "data": {"title": _skill_final["title"]}}
-            yield {"event": "result", "data": _skill_final}
+            if _selector_result.artifacts:
+                _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
+            _selector_final.update(_selector_result.data)
+            if _selector_final.get("title"):
+                yield {"event": "title", "data": {"title": _selector_final["title"]}}
+            yield {"event": "result", "data": _selector_final}
             return
 
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
@@ -6090,8 +6135,9 @@ class AiDiagnosisPlatform:
             return
 
         # ---- 诊断路径 ----
-        # 立刻发状态，别让用户干等
-        yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
+        # 立刻发状态，别让用户干等；纯问候不显示「检索资料中」（后续也不检索）
+        if not _is_greeting:
+            yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
 
         # decide 字段复核预跑（意图判定后启动，见下方 intent==ticket 分支）：
         # 在此预先声明变量，保证后续所有分支引用安全
@@ -6221,6 +6267,71 @@ class AiDiagnosisPlatform:
             t_stream["intent"] = round((time.perf_counter() - _intent_t0) * 1000)
             logger.info(f"[stream] 意图={_intent} intent_ms={t_stream['intent']}"
                         + ("（合并规划）" if _plan is not None else ""))
+
+            # ---- 规划器选中本地 Skill → 确定性执行，短路检索/回答链路（1204） ----
+            # 是否调用由 LLM 规划器决定（工具说明书见 skills/*.py）；这里只负责执行。
+            try:
+                from ai.agents.AiDiagnosisPlatform.skills import (
+                    SkillContext as _SkillContext, SkillError as _SkillError,
+                    SkillResult as _SkillResult, skill_registry as _skill_registry,
+                )
+                _skill_calls = [
+                    (n, a) for n, a in ((_plan[1] if _plan else []) or [])
+                    if _skill_registry.get(n) is not None
+                ]
+            except Exception as e:  # noqa: BLE001 技能模块异常不阻断原链路
+                logger.warning(f"[skill] 模块加载失败（忽略）: {type(e).__name__}: {e}")
+                _skill_calls = []
+            if _skill_calls:
+                _skill_name = _skill_calls[0][0]
+                _skill = _skill_registry.get(_skill_name)
+                _skill_ctx = _SkillContext(
+                    session_id=request.session_id,
+                    username=request.created_by or "",
+                    query=request.query,
+                    attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                )
+                _cancel_prefetch()
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _skill_name,
+                    "label": getattr(_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _skill_result = await _skill.run(_skill_ctx)
+                except _SkillError as exc:
+                    _skill_result = _SkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 执行失败: session=%s", request.session_id)
+                    _skill_result = _SkillResult(message="文件转换失败，请稍后重试。")
+                state.diagnosis_rounds += 1
+                state.phase = "diagnosing"
+                yield {"event": "token", "data": _skill_result.message}
+                _skill_final = await self._finalize_diagnosis(
+                    request.session_id, state,
+                    thinking="", action="answer", message=_skill_result.message,
+                    streaming=True,
+                )
+                if _skill_result.artifacts:
+                    _skill_final["artifacts"] = [
+                        item.to_public() for item in _skill_result.artifacts]
+                _skill_final.update(_skill_result.data)
+                if _skill_final.get("title"):
+                    yield {"event": "title", "data": {"title": _skill_final["title"]}}
+                yield {"event": "result", "data": _skill_final}
+                return
+
+            # ---- 工具执行过程提示（1204）：联网搜索优先展示，其次规划器选中的资料工具 ----
+            if _intent == "diagnosis" and getattr(request, "web_search", False):
+                yield {"event": "status", "data": {
+                    "stage": "web_searching", "tool": "web_search",
+                    "label": _TOOL_STATUS_LABELS["web_search"]}}
+            else:
+                _first_tool = next(
+                    (n for n, _a in ((_plan[1] if _plan else []) or [])
+                     if n in _TOOL_STATUS_LABELS), "")
+                if _first_tool and _intent in ("diagnosis", "ticket"):
+                    yield {"event": "status", "data": {
+                        "stage": "tool_running", "tool": _first_tool,
+                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
 
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、

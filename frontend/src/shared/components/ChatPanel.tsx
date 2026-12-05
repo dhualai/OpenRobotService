@@ -102,6 +102,9 @@ interface Message {
   // 提交反馈后置 feedbackDone 隐藏入口（同一条回答只反馈一次）
   feedbackPrompt?: boolean;
   feedbackDone?: boolean;
+  // 过程提示（1204）：联网搜索/工具执行等阶段文案，来自 SSE status 事件；
+  // 有内容后不再展示（占位块只在 content 为空时渲染）
+  statusText?: string;
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
@@ -408,6 +411,7 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
     let out = base;
     if (m.artifacts?.length && !out.artifacts?.length) out = { ...out, artifacts: m.artifacts };
+    if (m.statusText && !out.statusText) out = { ...out, statusText: m.statusText };
     if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
     if (m.reaction && !out.reaction) out = { ...out, reaction: m.reaction };
     return out;
@@ -586,9 +590,9 @@ const MessageBubble = memo(function MessageBubble({
           msg.phase ? (
             // 附件上传后的动态占位（同纯文字「思考中」打字动画）：phase 决定文案
             (() => {
-              const text = msg.phase === 'thinking' ? '思考中'
+              const text = msg.statusText || (msg.phase === 'thinking' ? '思考中…'
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
-                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件');
+                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件'));
               return (
                 <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
                   <Loading size="small" />
@@ -756,12 +760,17 @@ const MessageBubble = memo(function MessageBubble({
               <MarkdownRenderer content={msg.content} compact={compact} />
             )
           ) : (
-            <div className="chat-bubble__typing" aria-label="AI 正在分析">
-              <Loading size="small" />
-              <span className="chat-bubble__typing-char">思</span>
-              <span className="chat-bubble__typing-char">考</span>
-              <span className="chat-bubble__typing-char">中</span>
-            </div>
+            (() => {
+              const text = msg.statusText || '思考中…';
+              return (
+                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                  <Loading size="small" />
+                  {Array.from(text).map((ch, i) => (
+                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                  ))}
+                </div>
+              );
+            })()
           )
         ) : (
           <div className="chat-bubble__text">{msg.content}</div>
@@ -792,7 +801,10 @@ const MessageBubble = memo(function MessageBubble({
             <div className="chat-artifacts__title">生成文件</div>
             <div className="chat-artifacts__list">
               {msg.artifacts.map((artifact) => {
-                const canDownload = /^\d+$/.test(msg.id);
+                // 优先用后端回传的 DB id（message_created），本地气泡 id 未替换前也能下载
+                const downloadId = /^\d+$/.test(String(msg.dbId || ''))
+                  ? String(msg.dbId) : msg.id;
+                const canDownload = /^\d+$/.test(downloadId);
                 return (
                   <button
                     key={artifact.id}
@@ -800,7 +812,7 @@ const MessageBubble = memo(function MessageBubble({
                     className="chat-artifacts__item"
                     disabled={!canDownload}
                     aria-label={`下载 ${artifact.name}`}
-                    onClick={() => onDownloadArtifact?.(msg.id, artifact)}
+                    onClick={() => onDownloadArtifact?.(downloadId, artifact)}
                   >
                     <FileText size={16} aria-hidden />
                     <span className="chat-artifacts__name">{artifact.name}</span>
@@ -2255,6 +2267,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             paint();
           }
         },
+        onStatus: (st) => {
+          const stage = String(st.stage || '');
+          const label = typeof st.label === 'string' ? st.label.trim() : '';
+          if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label } : m
+            )));
+          } else if (stage === 'retrieving') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+            )));
+          } else if (stage === 'analyzing') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+            )));
+          }
+        },
         onError: (msg) => {
           streamError = msg;
         },
@@ -2669,6 +2698,24 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             void loadTicketSteps(String((data.draft as TicketDraft | undefined)?.type ?? ''));
             // ORS-713：对话路径弹窗同样拉智能项目匹配
             void loadProjectMatch(sessionId);
+          }
+          // 过程提示（1204）：联网搜索 / 工具执行 / 思考中——更新当前气泡的占位文案
+          if (currentEvent === 'status') {
+            const stage = String(data.stage || '');
+            const label = typeof data.label === 'string' ? data.label.trim() : '';
+            if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label } : m
+              )));
+            } else if (stage === 'retrieving') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+              )));
+            } else if (stage === 'analyzing') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+              )));
+            }
           }
         } catch { /* JSON 行解析出错则跳过 */ }
       };

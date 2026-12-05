@@ -614,6 +614,8 @@ export interface UploadStreamCallbacks {
   onToken?: (token: string) => void;
   /** VLM 图片分析完成（desc 为完整描述） */
   onVisionDone?: (desc: string) => void;
+  /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204） */
+  onStatus?: (data: { stage?: string; label?: string; tool?: string }) => void;
   /** 最终结果（不含附带文字时 = 确认回执；含文字时 = 诊断结果 {action, thinking, ticket}） */
   onResult?: (data: Record<string, unknown>) => void;
   /** 流结束 */
@@ -715,6 +717,8 @@ export const qaUploadStream = async (
             safe(cb.onToken)(String(data.token));
           } else if (currentEvent === 'vision_done' && typeof data.desc === 'string') {
             safe(cb.onVisionDone)(data.desc);
+          } else if (currentEvent === 'status') {
+            safe(cb.onStatus)(data as { stage?: string; label?: string; tool?: string });
           } else if (currentEvent === 'result') {
             safe(cb.onResult)(data);
           } else if (currentEvent === 'done') {

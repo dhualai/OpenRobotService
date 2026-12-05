@@ -18,11 +18,6 @@ MAX_INPUT_BYTES = 10 * 1024 * 1024
 MAX_MAPS = 1000
 MAX_POINTS = 100_000
 _ARTIFACT_PREFIX = "artifacts/qr_map"
-_INTENT_RE = re.compile(
-    r"(?:转换|转化|生成|导出|整理|处理).{0,24}(?:二维码|科钛|landmark)"
-    r"|(?:二维码|科钛|landmark).{0,24}(?:转换|转化|生成|导出|整理|处理)",
-    re.IGNORECASE,
-)
 
 
 def _is_number(value: object) -> bool:
@@ -119,23 +114,34 @@ class UspToKetiLandmarkSkill(Skill):
     max_file_size = MAX_INPUT_BYTES
     prompt_example = "帮我把这个地图转换为科钛车端的二维码地图"
     version = "1"
+    status_label = "地图转换中…"
 
-    def matches(self, context: SkillContext) -> bool:
-        if context.skill_id == self.name:
-            return any(
-                not item.get("uploaded_by") or item.get("uploaded_by") == context.username
-                for item in self._attachment_candidates(context.attachments, context.query)
-            )
-        query = context.query or ""
-        has_intent = bool(_INTENT_RE.search(query)) or (
-            "科钛" in query and "二维码地图" in query
-        )
-        if not has_intent:
-            return False
+    def available(self, context: SkillContext) -> bool:
+        """前置条件：会话里有本人上传的 .json 附件。
+
+        自然语言场景是否真的要转换由 LLM 规划器判断；
+        选择器显式调用时由 dispatch_explicit 再调用本方法校验前置条件。
+        """
         return any(
             not item.get("uploaded_by") or item.get("uploaded_by") == context.username
             for item in self._attachment_candidates(context.attachments, context.query)
         )
+
+    def planner_tool_schema(self) -> dict[str, Any] | None:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": (
+                    "把用户已上传的 USP 拓扑地图 JSON 转换为科钛车端二维码地图 "
+                    "landmark.json，生成可下载文件。仅当用户明确要求把地图文件"
+                    "转换成科钛/二维码地图（或导出 landmark、给车端用）时调用；"
+                    "只是查询、解释或修改地图内容时不要调用。"
+                    "调用前提：当前会话里有用户上传的 .json 地图文件。"
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        }
 
     @staticmethod
     def _attachment_candidates(attachments: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
