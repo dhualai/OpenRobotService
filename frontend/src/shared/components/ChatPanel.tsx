@@ -1036,6 +1036,33 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   useEffect(() => {
     if (!skillsOpen) setSkillsQuery('');
   }, [skillsOpen]);
+  // 手机端半屏工具面板：键盘弹出时用 visualViewport 把面板抬到键盘上方
+  useEffect(() => {
+    if (!skillsOpen || typeof window === 'undefined') return;
+    const isMobile = window.matchMedia?.('(max-width: 767px)').matches;
+    if (!isMobile) {
+      document.documentElement.style.removeProperty('--tool-sheet-bottom');
+      return;
+    }
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const update = () => {
+      const layoutH = window.innerHeight || 0;
+      const visibleH = vv ? vv.offsetTop + vv.height : layoutH;
+      const bottom = Math.max(0, layoutH - visibleH);
+      root.style.setProperty('--tool-sheet-bottom', `${bottom + 8}px`);
+    };
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      root.style.removeProperty('--tool-sheet-bottom');
+    };
+  }, [skillsOpen]);
   const skillFilter = skillsQuery.trim().toLowerCase();
   const filteredSkills = skillFilter
     ? skills.filter((skill) => (
