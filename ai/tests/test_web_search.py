@@ -119,6 +119,124 @@ def test_empty_query():
     assert _run(ws.search_web("   ")) == []
 
 
+def test_filter_drops_noisy_product_results():
+    results = [
+        {"title": "UPS 不间断电源", "url": "https://ups.example/a",
+         "snippet": "UPS 电源 充电", "site": "ups.example"},
+        {"title": "USPEX Release notes", "url": "https://uspex-team.org/x",
+         "snippet": "USPEX release", "site": "uspex-team.org"},
+        {"title": "USP 调度系统", "url": "https://b.com/usp",
+         "snippet": "USP 跨楼层自动充电", "site": "b.com"},
+    ]
+    out = ws._filter_results("USP 跨楼层自动充电", results)
+    assert [r["url"] for r in out] == ["https://b.com/usp"]
+
+
+def test_filter_version_anchor_uses_word_boundary():
+    results = [
+        {"title": "USB 版本更新说明", "url": "https://a.com/1",
+         "snippet": "12.10.30 版本", "site": "a.com"},
+        {"title": "USP 2.10.3 更新", "url": "https://b.com/2",
+         "snippet": "USP 2.10.3 修复", "site": "b.com"},
+    ]
+    out = ws._filter_results("USP 2.10.3 版本更新", results)
+    assert [r["url"] for r in out] == ["https://b.com/2"]
+
+
+def test_filter_requires_two_strong_anchors():
+    results = [
+        {"title": "USP电源技术", "url": "https://a.com/1",
+         "snippet": "USP电源 充电", "site": "a.com"},
+        {"title": "USP 跨楼层自动充电", "url": "https://b.com/2",
+         "snippet": "跨楼层自动充电", "site": "b.com"},
+    ]
+    out = ws._filter_results("USP 跨楼层自动充电", results)
+    assert [r["url"] for r in out] == ["https://b.com/2"]
+
+
+def test_default_blocked_domains():
+    results = [
+        {"title": "AGV 充电桩", "url": "https://x.11467.com/1",
+         "snippet": "AGV 充电桩", "site": "11467.com"},
+        {"title": "AGV 充电桩", "url": "https://m.mfcad.com/2",
+         "snippet": "AGV 充电桩", "site": "mfcad.com"},
+        {"title": "AGV 充电桩", "url": "https://ok.com/3",
+         "snippet": "AGV 充电桩", "site": "ok.com"},
+    ]
+    out = ws._filter_results("AGV 充电桩", results)
+    assert [r["url"] for r in out] == ["https://ok.com/3"]
+
+
+def test_filter_dedupes_similar_titles():
+    results = [
+        {"title": "AGV自动充电系统的安全要求-电子发烧友网",
+         "url": "https://a.com/1", "snippet": "AGV 充电桩", "site": "a.com"},
+        {"title": "AGV自动充电系统的安全要求_电池_过充_保护",
+         "url": "https://b.com/2", "snippet": "AGV 充电桩", "site": "b.com"},
+    ]
+    out = ws._filter_results("AGV 充电桩", results)
+    assert len(out) == 1
+
+
+def test_filter_dedup_and_domain_cap():
+    results = [
+        {"title": "AGV 充电桩 A", "url": "https://a.com/x?utm=1",
+         "snippet": "AGV 充电桩", "site": "a.com"},
+        {"title": "AGV 充电桩 A2", "url": "https://a.com/x#frag",
+         "snippet": "AGV 充电桩", "site": "a.com"},
+        {"title": "AGV 充电桩 B", "url": "https://a.com/y",
+         "snippet": "AGV 充电桩", "site": "a.com"},
+        {"title": "AGV 充电桩 C", "url": "https://a.com/z",
+         "snippet": "AGV 充电桩", "site": "a.com"},
+        {"title": "AGV 充电桩 D", "url": "https://b.com/d",
+         "snippet": "AGV 充电桩", "site": "b.com"},
+    ]
+    out = ws._filter_results("AGV 充电桩", results)
+    urls = [r["url"] for r in out]
+    assert "https://a.com/x?utm=1" in urls
+    assert "https://a.com/x#frag" not in urls
+    assert len(out) == 3  # a.com 最多 2 条 + b.com 1 条
+
+
+def test_filter_blocked_domains(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_BLOCKED_DOMAINS", "doc88.com,11467.com")
+    results = [
+        {"title": "AGV 充电桩 文档", "url": "https://www.doc88.com/a",
+         "snippet": "AGV 充电桩", "site": "doc88.com"},
+        {"title": "AGV 充电桩 企业", "url": "https://x.11467.com/b",
+         "snippet": "AGV 充电桩", "site": "11467.com"},
+        {"title": "AGV 充电桩 技术", "url": "https://ok.com/c",
+         "snippet": "AGV 充电桩", "site": "ok.com"},
+    ]
+    out = ws._filter_results("AGV 充电桩", results)
+    assert [r["url"] for r in out] == ["https://ok.com/c"]
+
+
+def test_filter_no_anchor_keeps_generic_results():
+    results = [
+        {"title": "今天天气", "url": "https://weather.com/a",
+         "snippet": "晴转多云", "site": "weather.com"},
+    ]
+    assert len(ws._filter_results("今天天气", results)) == 1
+
+
+def test_search_web_applies_filter(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "bocha")
+    monkeypatch.setenv("BOCHA_API_KEY", "k")
+
+    async def fake_bocha(query, count, timeout):
+        return [
+            {"title": "UPS 电源", "url": "https://ups.example/a",
+             "snippet": "UPS 电源", "site": "ups.example", "date": ""},
+            {"title": "USP 跨楼层", "url": "https://b.com/usp",
+             "snippet": "USP 跨楼层自动充电", "site": "b.com", "date": ""},
+        ]
+
+    monkeypatch.setattr(ws, "_bocha_results", fake_bocha)
+    out = _run(ws.search_web("USP 跨楼层自动充电"))
+    assert [r["url"] for r in out] == ["https://b.com/usp"]
+
+
 def test_request_plumbing_accepts_flag():
     from ai.agents.AiDiagnosisPlatform.pipeline import DiagnosisRequest
     req = DiagnosisRequest(session_id="s", query="q", web_search=True)
