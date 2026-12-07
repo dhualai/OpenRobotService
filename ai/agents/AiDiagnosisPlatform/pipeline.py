@@ -3569,7 +3569,8 @@ class AiDiagnosisPlatform:
 
     async def _execute_plan_tools(self, session_id: str, state: AgentState,
                                   plan: list, created_by: str = "",
-                                  query: str = "") -> str:
+                                  query: str = "",
+                                  context_turns: Optional[List[dict]] = None) -> str:
         """并行执行规划工具，拼成回答轮资料块（检索结果 + 工单内容）。
 
         lookup_ticket 命中后挂 state.ticket_ref_context（@# 预查挂过同号则复用），
@@ -3590,7 +3591,8 @@ class AiDiagnosisPlatform:
                     if not q:
                         return name, ""
                     docs = await self._retrieve_with_context(
-                        session_id, state, query_override=q)
+                        session_id, state, context_turns=context_turns,
+                        query_override=q)
                     return name, docs
                 if name == "lookup_ticket":
                     raw_no = args.get("ticket_no")
@@ -3739,6 +3741,33 @@ class AiDiagnosisPlatform:
         logger.info(f"[web_search] 命中 {len(results)} 条: session={session_id} "
                     f"query={query[:50]}")
         return format_web_results(results)
+
+    async def _version_reference_block(self, query: str, session_id: str,
+                                       context_turns: Optional[List[dict]] = None) -> str:
+        """always-on 版本参考块：本地 JSON 匹配，无强匹配返回空串。
+
+        放在检索结果之后注入，让主 LLM 同时看到「排查资料 + 版本事实」；
+        不改变任何路由，也不短路回答链路。
+        """
+        try:
+            from ai.agents.AiDiagnosisPlatform.skills.usp_version_lookup import (
+                build_reference_block,
+            )
+            return await asyncio.to_thread(
+                build_reference_block, query, session_id, context_turns or [])
+        except Exception as e:  # noqa: BLE001 版本增强失败不能影响正常回答
+            logger.debug("[version] 版本参考生成失败: %s", e)
+            return ""
+
+    async def _with_version_reference(self, result: str, state: AgentState,
+                                      session_id: str,
+                                      context_turns: Optional[List[dict]] = None) -> str:
+        """给检索结果追加 always-on 版本参考；已有标记则不重复。"""
+        block = await self._version_reference_block(
+            state.original_query, session_id, context_turns)
+        if block and "【版本参考】" not in result:
+            return f"{result}\n\n{block}"
+        return result
 
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
@@ -4004,7 +4033,8 @@ class AiDiagnosisPlatform:
         cached = self._retrieval_cache.get(cache_key)
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
-            return cached["result"]
+            return await self._with_version_reference(
+                cached["result"], state, session_id, context_turns)
 
         logger.info(f"[retrieve] 三路域检索: query={search_query[:60]}...")
         # 车辆定制模式（XQE 试点）：注册 vehicle_mode 的会话检索域换成车型域
@@ -4274,7 +4304,10 @@ class AiDiagnosisPlatform:
             oldest = min(self._retrieval_cache, key=lambda k: self._retrieval_cache[k]["ts"])
             del self._retrieval_cache[oldest]
         logger.debug(f"[retrieve] total: {(time.perf_counter() - t0) * 1000:.0f}ms")
-        return result
+        # always-on 版本参考：放在检索缓存之后追加，不把版本块写进缓存
+        # （同一 query 复用时仍按当前会话上下文重新判断）。
+        return await self._with_version_reference(
+            result, state, session_id, context_turns)
 
     # ================================================================
     # 工单生成
@@ -6164,7 +6197,7 @@ class AiDiagnosisPlatform:
                         _pi, _ptools = await _plan_task
                         return await self._execute_plan_tools(
                             request.session_id, state, _ptools, request.created_by,
-                            query=request.query)
+                            query=request.query, context_turns=memory.turns[-4:])
                     try:
                         return await asyncio.wait_for(_retrieval_task, timeout=20.0)
                     except asyncio.TimeoutError:
@@ -6173,14 +6206,19 @@ class AiDiagnosisPlatform:
                         return ""
 
                 if not getattr(request, "web_search", False):
-                    return await _kb_docs()
-                kb_docs, web_docs = await asyncio.gather(
-                    _kb_docs(),
-                    self._web_search_reference(request.query, request.session_id),
-                )
-                if web_docs:
-                    return f"{kb_docs}\n\n{web_docs}" if kb_docs else web_docs
-                return kb_docs
+                    docs = await _kb_docs()
+                else:
+                    kb_docs, web_docs = await asyncio.gather(
+                        _kb_docs(),
+                        self._web_search_reference(request.query, request.session_id),
+                    )
+                    docs = f"{kb_docs}\n\n{web_docs}" if web_docs else kb_docs
+                # always-on 版本参考（规划器没选 search_kb 的轮次也要有）
+                _vblock = await self._version_reference_block(
+                    request.query, request.session_id, memory.turns[-4:])
+                if _vblock and "【版本参考】" not in docs:
+                    docs = f"{docs}\n\n{_vblock}" if docs else _vblock
+                return docs
 
             def _cancel_prefetch() -> None:
                 """ticket/courtesy/工具循环等直达分支：停掉不再需要的预取任务。"""
@@ -6227,6 +6265,7 @@ class AiDiagnosisPlatform:
                     username=request.created_by or "",
                     query=request.query,
                     attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                    tool_args=_skill_calls[0][1] if isinstance(_skill_calls[0][1], dict) else {},
                 )
                 _cancel_prefetch()
                 yield {"event": "status", "data": {
@@ -6239,22 +6278,29 @@ class AiDiagnosisPlatform:
                 except Exception:
                     logger.exception("[skill] 执行失败: session=%s", request.session_id)
                     _skill_result = _SkillResult(message="文件转换失败，请稍后重试。")
-                state.diagnosis_rounds += 1
-                state.phase = "diagnosing"
-                yield {"event": "token", "data": _skill_result.message}
-                _skill_final = await self._finalize_diagnosis(
-                    request.session_id, state,
-                    thinking="", action="answer", message=_skill_result.message,
-                    streaming=True,
-                )
-                if _skill_result.artifacts:
-                    _skill_final["artifacts"] = [
-                        item.to_public() for item in _skill_result.artifacts]
-                _skill_final.update(_skill_result.data)
-                if _skill_final.get("title"):
-                    yield {"event": "title", "data": {"title": _skill_final["title"]}}
-                yield {"event": "result", "data": _skill_final}
-                return
+                if _skill_result.data.get("fallback"):
+                    # 检索型 Skill 没匹配到明确条目：不短路，继续走常规
+                    # 检索/回答链路（规划器同时选的 search_kb 仍然有效）。
+                    logger.info(
+                        "[skill] %s 无匹配，回落常规链路: session=%s",
+                        _skill_name, request.session_id)
+                else:
+                    state.diagnosis_rounds += 1
+                    state.phase = "diagnosing"
+                    yield {"event": "token", "data": _skill_result.message}
+                    _skill_final = await self._finalize_diagnosis(
+                        request.session_id, state,
+                        thinking="", action="answer", message=_skill_result.message,
+                        streaming=True,
+                    )
+                    if _skill_result.artifacts:
+                        _skill_final["artifacts"] = [
+                            item.to_public() for item in _skill_result.artifacts]
+                    _skill_final.update(_skill_result.data)
+                    if _skill_final.get("title"):
+                        yield {"event": "title", "data": {"title": _skill_final["title"]}}
+                    yield {"event": "result", "data": _skill_final}
+                    return
 
             # ---- 工具执行过程提示（1204）：联网搜索优先展示，其次规划器选中的资料工具 ----
             if _intent == "diagnosis" and getattr(request, "web_search", False):
