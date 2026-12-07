@@ -172,7 +172,7 @@ describe('ChatPanel Skill 选择器', () => {
     mockListSkills.mockResolvedValue([SKILL]);
   });
 
-  it('点击 Skills 展示能力列表，选中后发送显式 skill_id', async () => {
+  it('点击工具展示能力列表，选中后发送显式 skill_id', async () => {
     mockAskStream.mockResolvedValue(sseResponse([
       ['message_created', { message_id: 66 }],
       ['token', '已开始转换。'],
@@ -199,8 +199,68 @@ describe('ChatPanel Skill 选择器', () => {
     expect(path).toContain('/qa/ask/stream');
     const body = JSON.parse(String(init.body));
     expect(body.skill_id).toBe('usp_to_keti_landmark');
+    // 工具选择按本轮生效：发送后选中态应清除
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
     expect(view).toBeTruthy();
     await flush();
+  });
+
+  it('工具与联网搜索互斥', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    const web = screen.getByLabelText('联网搜索');
+    await act(async () => { fireEvent.click(web); });
+    expect(web.className).toContain('is-on');
+
+    // 打开工具面板 → 自动关闭联网搜索
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(web.className).not.toContain('is-on');
+
+    // 选中工具 → 开联网搜索 → 工具选中态清除
+    await act(async () => { fireEvent.click(screen.getByTestId('skill-usp_to_keti_landmark')); });
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await act(async () => { fireEvent.click(web); });
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
+    expect(web.className).toContain('is-on');
+  });
+
+  it('未上传 JSON 时地图工具置灰且不可选中', async () => {
+    // 用新的会话 id，避开模块级 convMessagesCache 里上一用例带 JSON 的历史消息
+    mockGetConversation.mockResolvedValue({
+      id: 8,
+      title: '空会话',
+      metadata_: null,
+      messages: [],
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    storeRef.setState({ conversationId: 8 });
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    const item = within(panel).getByTestId('skill-usp_to_keti_landmark');
+    expect(item.className).toContain('is-disabled');
+    await act(async () => { fireEvent.click(item); });
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
+  });
+
+  it('点面板外部或按 Esc 关闭工具面板', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.pointerDown(document.body); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
   });
 
   it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {
@@ -210,7 +270,7 @@ describe('ChatPanel Skill 选择器', () => {
     await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
 
     await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
-    expect(await screen.findByText('暂无可用 Skills')).toBeTruthy();
+    expect(await screen.findByText('暂无可用工具')).toBeTruthy();
     expect(view).toBeTruthy();
   });
 });
