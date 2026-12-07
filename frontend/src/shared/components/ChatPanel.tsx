@@ -4350,6 +4350,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   value={skillsQuery}
                   onChange={(e) => setSkillsQuery(e.target.value)}
                 />
+                <button
+                  type="button"
+                  className="chat-skills-panel__close"
+                  onClick={() => setSkillsOpen(false)}
+                  aria-label="关闭工具面板"
+                  data-testid="skills-close"
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
               </div>
               {skillsLoading ? (
                 <div className="chat-skills-panel__empty">正在加载工具…</div>

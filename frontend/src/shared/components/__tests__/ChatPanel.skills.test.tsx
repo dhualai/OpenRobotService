@@ -338,6 +338,17 @@ describe('ChatPanel Skill 选择器', () => {
     expect((within(reopened).getByTestId('skills-search') as HTMLInputElement).value).toBe('');
   });
 
+  it('工具面板关闭按钮可收起面板', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-close')); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+  });
+
   it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {
     mockListSkills.mockRejectedValue(new Error('network down'));
     storeRef = useWorkbenchStore as unknown as typeof storeRef;
