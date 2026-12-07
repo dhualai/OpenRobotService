@@ -5988,8 +5988,13 @@ class AiDiagnosisPlatform:
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
-        # ---- 前端 Skill 选择器：显式 skill_id 优先，直接短路到确定性执行 ----
-        # 自然语言场景继续走 origin/test 的 LLM 规划器；选择器不需要 LLM 再判意图。
+        # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
+        # 转换型技能仍直接短路返回产物。
+        _pre_skill_reference = ""
+
+        # ---- 前端 Skill 选择器：显式 skill_id 优先 ----
+        # 查询型技能：执行后直接进主回复器（不走规划器）；转换型技能：短路返回产物。
+        # 自然语言场景继续走规划器。
         if (getattr(request, "skill_id", "") or "").strip():
             from ai.agents.AiDiagnosisPlatform.skills import (
                 SkillContext as _SelectorSkillContext,
@@ -6035,6 +6040,19 @@ class AiDiagnosisPlatform:
                 logger.info(
                     "[skill] selector 无匹配，回落正常对话: skill=%s, session=%s",
                     _selector_skill_id, request.session_id)
+            elif _selector_skill is not None and getattr(
+                    _selector_skill, "augment_only", False):
+                # 查询型工具：结果直接交给主回复器组织，不走规划器。
+                _skill_ref = (
+                    "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                    + _selector_result.message)
+                logger.info(
+                    "[skill] selector augment -> main responder: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+                async for _ev in self._diagnosis_oneshot_branch(
+                        request, state, memory, _skill_ref):
+                    yield _ev
+                return
             else:
                 state.diagnosis_rounds += 1
                 state.phase = "diagnosing"
@@ -6283,11 +6301,16 @@ class AiDiagnosisPlatform:
                         self._web_search_reference(request.query, request.session_id),
                     )
                     docs = f"{kb_docs}\n\n{web_docs}" if web_docs else kb_docs
-                # always-on 版本参考（规划器没选 search_kb 的轮次也要有）
-                _vblock = await self._version_reference_block(
-                    request.query, request.session_id, memory.turns[-4:])
-                if _vblock and "【版本参考】" not in docs:
-                    docs = f"{docs}\n\n{_vblock}" if docs else _vblock
+                # 查询型工具结果优先；有它就不再重复注入 always-on 版本块
+                if _pre_skill_reference:
+                    if "【工具查询结果】" not in docs:
+                        docs = (f"{docs}\n\n{_pre_skill_reference}"
+                                if docs else _pre_skill_reference)
+                else:
+                    _vblock = await self._version_reference_block(
+                        request.query, request.session_id, memory.turns[-4:])
+                    if _vblock and "【版本参考】" not in docs:
+                        docs = f"{docs}\n\n{_vblock}" if docs else _vblock
                 return docs
 
             def _cancel_prefetch() -> None:
@@ -6353,6 +6376,14 @@ class AiDiagnosisPlatform:
                     # 检索/回答链路（规划器同时选的 search_kb 仍然有效）。
                     logger.info(
                         "[skill] %s 无匹配，回落常规链路: session=%s",
+                        _skill_name, request.session_id)
+                elif _skill is not None and getattr(_skill, "augment_only", False):
+                    # 查询型工具：结果作为资料交给主回复器，不直接模板短路。
+                    _pre_skill_reference = (
+                        "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                        + _skill_result.message)
+                    logger.info(
+                        "[skill] %s augment -> main responder: session=%s",
                         _skill_name, request.session_id)
                 else:
                     state.diagnosis_rounds += 1
