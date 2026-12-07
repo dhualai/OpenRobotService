@@ -57,7 +57,14 @@ def load_ticket_return_evidence(
     path: Path, *, commit: str = "", environment: str = "service-account-test",
 ) -> TicketReturnEvidence | None:
     """Accept evidence tied to both the report revision and the test deployment."""
-    payload = read_object(path)
+    return parse_ticket_flow_evidence(
+        read_object(path), TICKET_RETURN_STEPS, commit=commit, environment=environment,
+    )
+
+
+def parse_ticket_flow_evidence(
+    payload: dict, step_keys, *, commit: str, environment: str,
+) -> TicketReturnEvidence | None:
     run, flow = payload.get("run"), payload.get("flow")
     if not isinstance(run, dict) or not isinstance(flow, dict):
         return None
@@ -85,7 +92,7 @@ def load_ticket_return_evidence(
         ticket_id = None
     raw_steps = flow.get("steps")
     steps = {}
-    for key in TICKET_RETURN_STEPS:
+    for key in step_keys:
         result = raw_steps.get(key) if isinstance(raw_steps, dict) else None
         if not isinstance(result, dict) or result.get("outcome") not in STEP_OUTCOMES:
             break

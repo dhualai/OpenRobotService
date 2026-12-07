@@ -118,6 +118,13 @@ class QAAskRequest(BaseModel):
     # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时 AI 按该语言直出回答。
     # 旧前端不传 → 空 → 中文（行为不变），完全向后兼容。
     language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
+    # 用户本轮是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网。
+    web_search: bool = Field(default=False, description="联网搜索开关（用户输入框按钮）")
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = Field(default="", max_length=128, description="显式调用的 Skill ID")
+    # 用户显式指定的源附件路径（可选）；必须能在服务端会话 attachments 中找到。
+    attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
 
 
 class QASubmitRequest(BaseModel):
@@ -358,6 +365,22 @@ def _current_user_from_header(authorization: str) -> tuple[str, bool]:
     return username, is_admin
 
 
+@qa_router.get("/skills", summary="我要摇人可用 Skill 能力列表")
+async def list_qa_skills(http_req: Request) -> dict:
+    """输出前端 Skill 选择器可展示的公开能力清单。
+
+    这里只返回展示与调用引导所需字段，不暴露 object_path、内部实现或配置。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.agents.AiDiagnosisPlatform.skills import skill_registry
+    return {
+        "code": 0,
+        "data": {"skills": skill_registry.list_manifests(scene="call", enabled_only=True)},
+    }
+
+
 @qa_router.post("/ask", summary="统一问答（含诊断追问与提单）")
 async def ask_question(
     qa_req: QAAskRequest,
@@ -369,7 +392,10 @@ async def ask_question(
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -398,7 +424,10 @@ async def ask_question_stream(
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
                            skip_retrieval=qa_req.skip_retrieval, created_by=username,
-                           language=(qa_req.language or "").strip())
+                           language=(qa_req.language or "").strip(),
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
         first = False
         _sse_trace: list[str] = []
         _sse_token_count = 0
@@ -533,7 +562,7 @@ async def ask_question_stream(
                         # 出题轮 metadata 全部写入失败即此因。
                         _meta_payload = {}
                         for _meta_key in ("project_choices", "vehicle_choices",
-                                          "vehicle_sop_docs"):
+                                         "vehicle_sop_docs", "artifacts"):
                             _meta_vals = (event.get('data') or {}).get(_meta_key)
                             if isinstance(_meta_vals, list) and _meta_vals:
                                 _meta_payload[_meta_key] = _meta_vals
@@ -557,6 +586,8 @@ async def ask_question_stream(
                             _meta_task = asyncio.create_task(_persist_choices_meta())
                             _persist_tasks.add(_meta_task)
                             _meta_task.add_done_callback(_persist_tasks.discard)
+                        if _meta_payload.get("artifacts") and persist_msg_id is not None:
+                            await _meta_task
                     await queue.put(event)
                 # 流结束：先排空后台节流任务再写终态。
                 # 0825 事故（补充轮只剩单字「已」）：pipeline 兜底路径逐字符 yield，
@@ -931,6 +962,9 @@ async def _upload_events(
     files: List[UploadFile],
     message: str,
     authorization: str,
+    web_search: bool = False,
+    skill_id: str = "",
+    attachment_object_path: str = "",
 ):
     """上传核心流水线，逐步产出内部事件（供 SSE / JSON 两种传输复用）。
 
@@ -943,6 +977,7 @@ async def _upload_events(
     from ai.core import get_llm_client
     import base64
 
+    upload_username, _ = _current_user_from_header(authorization)
     _bucket = get_ai_config().minio_bucket
     t_upload_start = time.perf_counter()
     logger.info(
@@ -1166,7 +1201,8 @@ async def _upload_events(
         # 「附件与本单问题是否相关」的唯一内容信号。多图批次共享同一段摘要。
         if image_desc:
             _new = [{**s, "desc": image_desc[:160]} for s in _new]
-        _new = [{**s, "uploaded_at": _uploaded_at, "upload_message": upload_message}
+        _new = [{**s, "uploaded_by": upload_username, "uploaded_at": _uploaded_at,
+                 "upload_message": upload_message}
                 for s in _new]
         state["attachments"] = existing + _new
         if image_desc:
@@ -1234,6 +1270,9 @@ async def upload_files(
     files: List[UploadFile] = File(..., description="附件文件"),
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
     language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
+    web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
+    skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
+    attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1242,6 +1281,7 @@ async def upload_files(
     合并自原 /upload 与 /upload/stream。
     """
     wants_stream = "text/event-stream" in accept
+    web_search_on = (web_search or "").strip().lower() in ("1", "true", "yes", "on")
 
     # ── 鉴权前置：在开启 SSE 流之前先校验 token ──
     # 若在此处校验失败，可直接返回真正的 401；若放到流开始之后再抛 HTTPException，
@@ -1271,6 +1311,9 @@ async def upload_files(
             query=message.strip(),
             created_by=username,
             language=(language or "").strip(),
+            web_search=web_search,
+            skill_id=(skill_id or "").strip(),
+            attachment_object_path=(attachment_object_path or "").strip(),
         )
         async for event in pipeline.run_stream(request):
             yield event
@@ -1278,7 +1321,12 @@ async def upload_files(
     async def sse():
         try:
             ack = None
-            async for ev in _heartbeat_agen(_upload_events(session_id, files, message, authorization)):
+            async for ev in _heartbeat_agen(_upload_events(
+                session_id, files, message, authorization,
+                web_search=web_search_on,
+                skill_id=skill_id,
+                attachment_object_path=attachment_object_path,
+            )):
                 if ev is None:
                     yield _HEARTBEAT_SSE
                     continue
@@ -1344,7 +1392,12 @@ async def upload_files(
     ack_message = ""
     ai_response = None
     try:
-        async for ev in _upload_events(session_id, files, message, authorization):
+        async for ev in _upload_events(
+            session_id, files, message, authorization,
+            web_search=web_search_on,
+            skill_id=skill_id,
+            attachment_object_path=attachment_object_path,
+        ):
             if ev["event"] == "file_saved":
                 saved.extend(ev["saved"])  # 逐文件回执，需累积（不能覆盖）
             elif ev["event"] == "memory_written":
@@ -1369,6 +1422,7 @@ async def upload_files(
                 "action": result_payload.get("action", ""),
                 "thinking": result_payload.get("thinking", ""),
                 "ticket": result_payload.get("ticket"),
+                "artifacts": result_payload.get("artifacts") or [],
             }
         except Exception as e:
             logger.error(f"上传附带文字诊断失败: {e}", exc_info=True)

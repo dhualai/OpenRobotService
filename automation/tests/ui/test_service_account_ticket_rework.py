@@ -64,11 +64,12 @@ def _write_evidence(path, evidence):
 
 @allure.feature("摇人吧服务号")
 @allure.title("P0：提单 → 首次解决 → 验收打回 → 再次解决 → 关闭回查")
+@pytest.mark.deployment_acceptance
 def test_service_account_ticket_rework(ui_regression_runtime: UiRegressionRuntime):
     runtime = ui_regression_runtime
     output = os.getenv("UI_TICKET_REWORK_RESULT")
     if os.getenv("UI_REGRESSION_DEPLOYED") != "1" or not output:
-        pytest.skip("验收打回需要直连已部署的测试站并启用专项证据")
+        pytest.skip("验收打回需要直连已部署的测试站并启用证据输出")
 
     evidence = {"steps": {}, "cleanup": "not_created"}
 

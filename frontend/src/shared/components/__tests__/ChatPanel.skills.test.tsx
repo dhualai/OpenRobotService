@@ -1,0 +1,362 @@
+// ChatPanel Skill 选择器：能力列表、显式 skill_id 调用与无 JSON 源引导。
+import { useSyncExternalStore } from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, act, waitFor, fireEvent, cleanup, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+const listeners = new Set<() => void>();
+const authState = { token: 'tok', name: '测试', username: 'tester' };
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: Object.assign(
+    (sel?: (s: typeof authState) => unknown) => (typeof sel === 'function' ? sel(authState) : authState),
+    { getState: () => authState },
+  ),
+}));
+
+interface WbState {
+  chatContext: unknown;
+  consumeChatContext: () => unknown;
+  refreshTasks: () => void;
+  tasksRefreshKey: number;
+  conversationId: number | null;
+  setConversationId: (id: number | null) => void;
+  setConversationTitle: (t: string) => void;
+  renameConversation: (id: number, t: string) => void;
+  refreshConversations: () => Promise<void>;
+  requestNewConversation: () => void;
+  vehicleContext: unknown;
+  consumeVehicleContext: () => unknown;
+  conversations: unknown[];
+  pendingNewConversation: boolean;
+}
+
+let wbState: WbState;
+let storeRef: { getState: () => WbState; setState: (patch: Partial<WbState>) => void };
+
+vi.mock('@/stores/workbench', () => ({
+  useWorkbenchStore: Object.assign(
+    (sel?: (s: WbState) => unknown) =>
+      useSyncExternalStore(
+        (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        () => (typeof sel === 'function' ? sel(wbState) : wbState),
+      ),
+    {
+      getState: () => wbState,
+      setState: (patch: Partial<WbState>) => {
+        wbState = { ...wbState, ...patch };
+        listeners.forEach((listener) => listener());
+      },
+    },
+  ),
+}));
+
+import ChatPanel from '../ChatPanel';
+import { useWorkbenchStore } from '@/stores/workbench';
+
+const mockAskStream = vi.fn();
+const mockGetConversation = vi.fn();
+const mockCreateConversation = vi.fn();
+const mockAppendMessage = vi.fn();
+const mockListSkills = vi.fn();
+
+vi.mock('@/api/ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/ai')>();
+  return {
+    ...actual,
+    fetchWithAuth: (path: string, init: RequestInit) => mockAskStream(path, init),
+    listAiSkills: () => mockListSkills(),
+  };
+});
+
+vi.mock('@/api/conversation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/conversation')>();
+  return {
+    ...actual,
+    getConversation: (id: number) => mockGetConversation(id),
+    createConversation: (payload: { title: string; scene: string; aiSessionId?: string }) => mockCreateConversation(payload),
+    appendMessage: (cid: number, role: string, content: string, opts?: unknown) => mockAppendMessage(cid, role, content, opts),
+    updateMessageContent: vi.fn().mockResolvedValue(undefined),
+    updateConversationMeta: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+const SKILL = {
+  id: 'usp_to_keti_landmark',
+  title: 'USP 地图转科钛二维码地图',
+  description: '上传 USP 地图 JSON，生成 landmark.json',
+  scene: 'call',
+  icon: 'map',
+  enabled: true,
+  requires_attachment: true,
+  accepted_extensions: ['.json'],
+  max_file_size: 10 * 1024 * 1024,
+  prompt_example: '帮我把这个地图转换为科钛车端的二维码地图',
+  version: '1',
+};
+
+const VERSION_SKILL = {
+  id: 'usp_version_lookup',
+  title: 'USP 版本查询',
+  description: '查询功能首次支持版本与 Bug 修复版本',
+  scene: 'call',
+  icon: 'history',
+  enabled: true,
+  requires_attachment: false,
+  accepted_extensions: [],
+  max_file_size: 10 * 1024 * 1024,
+  prompt_example: '跨楼层自动休息是哪个版本开始支持的？',
+  version: '1',
+};
+
+function sseResponse(events: Array<[string, unknown]>) {
+  const parts: string[] = [];
+  for (const [event, data] of events) {
+    if (event === 'token') parts.push(`data: ${JSON.stringify({ token: data })}\n\n`);
+    else parts.push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+  const bytes = new TextEncoder().encode(parts.join(''));
+  let done = false;
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (done) return { done: true, value: undefined };
+          done = true;
+          return { done: false, value: bytes };
+        },
+        releaseLock: () => {},
+      }),
+    },
+  };
+}
+
+const renderPanel = () => render(
+  <MemoryRouter>
+    <ChatPanel scene="call" />
+  </MemoryRouter>,
+);
+
+const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
+
+describe('ChatPanel Skill 选择器', () => {
+  beforeEach(() => {
+    cleanup();
+    document.body.innerHTML = '';
+    listeners.clear();
+    mockAskStream.mockReset();
+    mockGetConversation.mockReset();
+    mockCreateConversation.mockReset();
+    mockAppendMessage.mockReset();
+    mockListSkills.mockReset();
+
+    wbState = {
+      chatContext: null,
+      consumeChatContext: vi.fn(() => null),
+      refreshTasks: vi.fn(),
+      tasksRefreshKey: 0,
+      conversationId: 7,
+      setConversationId: (id) => storeRef.setState({ conversationId: id }),
+      setConversationTitle: vi.fn(),
+      renameConversation: vi.fn(),
+      refreshConversations: vi.fn().mockResolvedValue(undefined),
+      requestNewConversation: vi.fn(),
+      vehicleContext: null,
+      consumeVehicleContext: vi.fn(() => null),
+      conversations: [],
+      pendingNewConversation: false,
+    };
+    mockGetConversation.mockResolvedValue({
+      id: 7,
+      title: '会话',
+      metadata_: null,
+      messages: [{
+        id: 8,
+        role: 'user',
+        content: '',
+        metadata_: null,
+        created_at: new Date().toISOString(),
+        file_urls: JSON.stringify([{ filename: '1.json', object_path: 'helpdesk/s/1.json', size: 100, isImage: false }]),
+      }],
+    });
+    mockCreateConversation.mockResolvedValue({ id: 99, title: '新会话', metadata_: null });
+    mockAppendMessage.mockResolvedValue({ id: 1 });
+    mockListSkills.mockResolvedValue([SKILL]);
+  });
+
+  it('点击工具展示能力列表，选中后发送显式 skill_id', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '已开始转换。'],
+      ['result', { action: 'answer', message: '已开始转换。' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    expect(within(panel).getByText('USP 地图转科钛二维码地图')).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-usp_to_keti_landmark')); });
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '转换当前地图' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalled());
+    const [path, init] = mockAskStream.mock.calls[0];
+    expect(path).toContain('/qa/ask/stream');
+    const body = JSON.parse(String(init.body));
+    expect(body.skill_id).toBe('usp_to_keti_landmark');
+    // 产物型工具（地图转换）发送后选中态应清除
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
+    expect(view).toBeTruthy();
+    await flush();
+  });
+
+  it('工具与联网搜索互斥', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    const web = screen.getByLabelText('联网搜索');
+    await act(async () => { fireEvent.click(web); });
+    expect(web.className).toContain('is-on');
+
+    // 打开工具面板 → 自动关闭联网搜索
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(web.className).not.toContain('is-on');
+
+    // 选中工具 → 开联网搜索 → 工具选中态清除
+    await act(async () => { fireEvent.click(screen.getByTestId('skill-usp_to_keti_landmark')); });
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await act(async () => { fireEvent.click(web); });
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
+    expect(web.className).toContain('is-on');
+  });
+
+  it('未上传 JSON 时地图工具置灰且不可选中', async () => {
+    // 用新的会话 id，避开模块级 convMessagesCache 里上一用例带 JSON 的历史消息
+    mockGetConversation.mockResolvedValue({
+      id: 8,
+      title: '空会话',
+      metadata_: null,
+      messages: [],
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    storeRef.setState({ conversationId: 8 });
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    const item = within(panel).getByTestId('skill-usp_to_keti_landmark');
+    expect(item.className).toContain('is-disabled');
+    await act(async () => { fireEvent.click(item); });
+    expect(screen.queryByTestId('selected-skill')).toBeNull();
+  });
+
+  it('点面板外部或按 Esc 关闭工具面板', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.pointerDown(document.body); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+  });
+
+  it('版本查询工具保持选中，可连续追问，且不自动填充输入框', async () => {
+    mockListSkills.mockResolvedValue([VERSION_SKILL]);
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '这个版本不支持。'],
+      ['result', { action: 'answer', message: '这个版本不支持。' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-usp_version_lookup')); });
+
+    const input = screen.getByTestId('chat-input') as HTMLInputElement;
+    // 查询型工具不自动填示例句
+    expect(input.value).toBe('');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+
+    await act(async () => { fireEvent.change(input, { target: { value: '2.10.0支持跨楼层休息吗' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(mockAskStream.mock.calls[0][1].body)).skill_id).toBe('usp_version_lookup');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await flush();
+
+    await act(async () => { fireEvent.change(input, { target: { value: '好的' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(mockAskStream.mock.calls[1][1].body)).skill_id).toBe('usp_version_lookup');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await flush();
+  });
+
+  it('工具面板支持按名称/描述搜索，关闭后清空', async () => {
+    mockListSkills.mockResolvedValue([SKILL, VERSION_SKILL]);
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    expect(within(panel).getByText('USP 版本查询')).toBeTruthy();
+    const search = within(panel).getByTestId('skills-search') as HTMLInputElement;
+
+    await act(async () => { fireEvent.change(search, { target: { value: '版本' } }); });
+    expect(within(panel).getByText('USP 版本查询')).toBeTruthy();
+    expect(within(panel).queryByText('USP 地图转科钛二维码地图')).toBeNull();
+
+    await act(async () => { fireEvent.change(search, { target: { value: '不存在' } }); });
+    expect(within(panel).getByText('没有匹配的工具')).toBeTruthy();
+
+    // 关闭再打开，搜索词应清空
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const reopened = await screen.findByTestId('skills-panel');
+    expect((within(reopened).getByTestId('skills-search') as HTMLInputElement).value).toBe('');
+  });
+
+  it('工具面板关闭按钮可收起面板', async () => {
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByTestId('skills-panel')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-close')); });
+    await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+  });
+
+  it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {
+    mockListSkills.mockRejectedValue(new Error('network down'));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    expect(await screen.findByText('暂无可用工具')).toBeTruthy();
+    expect(view).toBeTruthy();
+  });
+});

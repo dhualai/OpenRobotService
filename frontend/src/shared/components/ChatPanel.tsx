@@ -5,14 +5,14 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2 } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
-import API_CONFIG from '@/config/api';
+import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, type TicketDraft, type TicketStep, type ProjectMatchItem } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
@@ -22,6 +22,7 @@ import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
 import TicketShareDocSetting from '@/shared/components/TicketShareDocSetting';
 import { createTicket, reDispatchTicket, uploadCommentAttachment, fetchRedispatch, type RedispatchCandidate } from '@/api/ticket';
+import { downloadCallArtifact, parseChatArtifacts, type ChatArtifact } from '@/api/callArtifacts';
 
 /** 远程方式选项（摇人→转工单确认弹窗 与 系统任务新建弹窗 共用）：
  *  默认空（无需远程，存 metadata_info.remote_type=null），可选 ToDesk / 向日葵 / 其他。
@@ -101,6 +102,9 @@ interface Message {
   // 提交反馈后置 feedbackDone 隐藏入口（同一条回答只反馈一次）
   feedbackPrompt?: boolean;
   feedbackDone?: boolean;
+  // 过程提示（1204）：联网搜索/工具执行等阶段文案，来自 SSE status 事件；
+  // 有内容后不再展示（占位块只在 content 为空时渲染）
+  statusText?: string;
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
@@ -120,6 +124,8 @@ interface Message {
   vehicle_collapsed?: Array<string> | null;
   // 本轮检索命中的操作手册（ORS-1082）：气泡下方渲染手册入口，点击在线看全文
   vehicle_manuals?: Array<{ title: string; url: string }> | null;
+  // Skill 生成文件（如科钛二维码地图）：气泡下方渲染下载卡片
+  artifacts?: ChatArtifact[] | null;
   // 开场大方向引导题标记：题面大字渲染（区别于追问条的普通题面）
   vehicleOpening?: boolean;
   // 车型资料引导条标记（1012）：题面走普通渲染、不显示「其他情况」提示语
@@ -304,6 +310,8 @@ const mapDbMessages = (
       if (Array.isArray(vman) && vman.length > 0) {
         msg.vehicle_manuals = vman as NonNullable<Message['vehicle_manuals']>;
       }
+      const artifacts = parseChatArtifacts(meta?.artifacts);
+      if (artifacts) msg.artifacts = artifacts;
       if (meta?.vehicle_opening) msg.vehicleOpening = true;
       if (meta?.vehicle_guide) msg.vehicleGuide = true;
       if (meta?.vehicle_confirm) msg.vehicleConfirm = true;
@@ -402,6 +410,8 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
     // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
     let out = base;
+    if (m.artifacts?.length && !out.artifacts?.length) out = { ...out, artifacts: m.artifacts };
+    if (m.statusText && !out.statusText) out = { ...out, statusText: m.statusText };
     if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
     if (m.reaction && !out.reaction) out = { ...out, reaction: m.reaction };
     return out;
@@ -417,7 +427,7 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const MessageBubble = memo(function MessageBubble({
-  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc,
+  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
@@ -450,6 +460,8 @@ const MessageBubble = memo(function MessageBubble({
   onToggleVehicleExpand?: (msgId: string) => void;
   // 相关操作手册（ORS-1082）：点击手册入口 → 在线查看全文（复用 SOP 抽屉）
   onOpenSopDoc?: (doc: { title: string; url: string }) => void;
+  // Skill 生成文件：点击下载卡片 → 鉴权下载
+  onDownloadArtifact?: (messageId: string, artifact: ChatArtifact) => void;
   // 转发多选（0911）：多选模式下点击整条切换勾选；长按唤起操作菜单（复制/多选，微信式）
   selectMode?: boolean;
   checked?: boolean;
@@ -578,9 +590,9 @@ const MessageBubble = memo(function MessageBubble({
           msg.phase ? (
             // 附件上传后的动态占位（同纯文字「思考中」打字动画）：phase 决定文案
             (() => {
-              const text = msg.phase === 'thinking' ? '思考中'
+              const text = msg.statusText || (msg.phase === 'thinking' ? '思考中…'
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
-                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件');
+                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件'));
               return (
                 <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
                   <Loading size="small" />
@@ -748,12 +760,17 @@ const MessageBubble = memo(function MessageBubble({
               <MarkdownRenderer content={msg.content} compact={compact} />
             )
           ) : (
-            <div className="chat-bubble__typing" aria-label="AI 正在分析">
-              <Loading size="small" />
-              <span className="chat-bubble__typing-char">思</span>
-              <span className="chat-bubble__typing-char">考</span>
-              <span className="chat-bubble__typing-char">中</span>
-            </div>
+            (() => {
+              const text = msg.statusText || '思考中…';
+              return (
+                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                  <Loading size="small" />
+                  {Array.from(text).map((ch, i) => (
+                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                  ))}
+                </div>
+              );
+            })()
           )
         ) : (
           <div className="chat-bubble__text">{msg.content}</div>
@@ -776,6 +793,38 @@ const MessageBubble = memo(function MessageBubble({
                   {d.title}
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+        {msg.artifacts && msg.artifacts.length > 0 && (
+          <div className="chat-artifacts" aria-label="Skill 生成文件">
+            <div className="chat-artifacts__title">生成文件</div>
+            <div className="chat-artifacts__list">
+              {msg.artifacts.map((artifact) => {
+                // 优先用后端回传的 DB id（message_created），本地气泡 id 未替换前也能下载
+                const downloadId = /^\d+$/.test(String(msg.dbId || ''))
+                  ? String(msg.dbId) : msg.id;
+                const canDownload = /^\d+$/.test(downloadId);
+                return (
+                  <button
+                    key={artifact.id}
+                    type="button"
+                    className="chat-artifacts__item"
+                    disabled={!canDownload}
+                    aria-label={`下载 ${artifact.name}`}
+                    onClick={() => onDownloadArtifact?.(downloadId, artifact)}
+                  >
+                    <FileText size={16} aria-hidden />
+                    <span className="chat-artifacts__name">{artifact.name}</span>
+                    <span className="chat-artifacts__size">
+                      {artifact.size >= 1024 * 1024
+                        ? `${(artifact.size / 1024 / 1024).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(artifact.size / 1024))} KB`}
+                    </span>
+                    <Download size={14} aria-hidden />
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -936,6 +985,104 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 图片预览：点击用户气泡图片 → 全屏遮罩放大查看
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  // 联网搜索开关（1204）：默认关，按浏览器记住；key 带环境前缀，测试/生产不串
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    try { return localStorage.getItem(`${ENV_PREFIX}ors_web_search_on`) === '1'; } catch { return false; }
+  });
+  const webSearchRef = useRef(webSearch);
+  webSearchRef.current = webSearch;
+  useEffect(() => {
+    try { localStorage.setItem(`${ENV_PREFIX}ors_web_search_on`, webSearch ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+  }, [webSearch]);
+  // Skill 选择器（ORS-1323）：能力列表来自 AI 服务；选中后下一轮显式携带 skill_id。
+  const [skills, setSkills] = useState<AiSkill[]>([]);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsQuery, setSkillsQuery] = useState('');
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
+  const selectedSkillRef = useRef(selectedSkill);
+  selectedSkillRef.current = selectedSkill;
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!isCall || !token) return;
+    let cancelled = false;
+    setSkillsLoading(true);
+    listAiSkills()
+      .then((items) => { if (!cancelled) setSkills(items); })
+      .catch((error) => { console.warn('[ChatPanel] Skill 列表加载失败:', error); })
+      .finally(() => { if (!cancelled) setSkillsLoading(false); });
+    return () => { cancelled = true; };
+  }, [isCall, token]);
+  // 工具面板：点面板外部 / Esc 关闭，避免只能再点一次入口才能收起
+  useEffect(() => {
+    if (!skillsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (toolsRef.current && target && !toolsRef.current.contains(target)) {
+        setSkillsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSkillsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [skillsOpen]);
+  // 面板关闭时清空搜索词，下次打开回到完整列表
+  useEffect(() => {
+    if (!skillsOpen) setSkillsQuery('');
+  }, [skillsOpen]);
+  // 手机端半屏工具面板：键盘弹出时用 visualViewport 把面板抬到键盘上方
+  useEffect(() => {
+    if (!skillsOpen || typeof window === 'undefined') return;
+    const isMobile = window.matchMedia?.('(max-width: 767px)').matches;
+    if (!isMobile) {
+      document.documentElement.style.removeProperty('--tool-sheet-bottom');
+      return;
+    }
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const update = () => {
+      const layoutH = window.innerHeight || 0;
+      const visibleH = vv ? vv.offsetTop + vv.height : layoutH;
+      const bottom = Math.max(0, layoutH - visibleH);
+      root.style.setProperty('--tool-sheet-bottom', `${bottom + 8}px`);
+    };
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      root.style.removeProperty('--tool-sheet-bottom');
+    };
+  }, [skillsOpen]);
+  const skillFilter = skillsQuery.trim().toLowerCase();
+  const filteredSkills = skillFilter
+    ? skills.filter((skill) => (
+      `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
+    ))
+    : skills;
+  const selectSkill = (skill: AiSkill) => {
+    if (skill.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
+    }
+    // 工具与联网搜索互斥：选工具时关闭联网搜索
+    setWebSearch(false);
+    setSelectedSkill(skill);
+    setSkillsOpen(false);
+    // 仅产物型工具（如地图转换）自动填示例；查询型工具让用户自己问
+    if (skill.requires_attachment && !input.trim() && skill.prompt_example) {
+      setInput(skill.prompt_example);
+    }
+  };
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -1434,6 +1581,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 待发送附件：file 与预览 url 绑定为同一对象，彻底消除「双 state + index 对齐」导致的
   // 预览图与实际 File 错位问题（#384：粘贴图片预览正确但发送成另一张）。
   const [pendingItems, setPendingItems] = useState<Array<{ file: File; url?: string }>>([]);
+  // 工具前置条件：地图转换需要一个可用的 JSON 源（本轮待传或历史附件）
+  const hasJsonSource = pendingItems.some((item) => item.file.name.toLowerCase().endsWith('.json'))
+    || messages.some((message) => (
+      message.role === 'user' && (message.attachment?.name || '').toLowerCase().endsWith('.json')
+    ));
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   // 语音 tap/hold 双模式 + 真实音量可视化
   const voiceInteractionModeRef = useRef<'tap' | 'hold' | null>(null);
@@ -2006,7 +2158,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   /** 带附件发送：文件(可附文字)一起上传 /qa/upload（SSE 流式），逐步推送 VLM 分析 + 诊断。
    * 方案一（乐观渲染）：点发送即插入用户气泡（附件+文字，内嵌上传进度遮罩）+ AI 分析占位气泡，
    * 上传进度实时更新到用户气泡，完成后遮罩消失、AI 回复填入占位气泡。文件名不拼进文字上下文。 */
-  const sendWithFile = async (items: Array<{ file: File; url?: string }>, content: string) => {
+  const sendWithFile = async (
+    items: Array<{ file: File; url?: string }>,
+    content: string,
+    skill: AiSkill | null = null,
+  ) => {
     const files = items.map((it) => it.file);
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
@@ -2059,6 +2215,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化（切会话/刷新后入口仍在）
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     const FLUSH_MS = 90;
     const paint = () => setMessages((prev) => prev.map((m) => {
       if (m.id !== assistantId) return m;
@@ -2083,7 +2240,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 扫码进入的车型定制模式：确认时已注册（ref 已清）则跳过；异常未注册才在此兜底
       if (pendingVehicleModeRef.current) await registerVehicleModeNow(pendingVehicleModeRef.current, sid);
 
-      await qaUploadStream(sid, files, content, {
+      await qaUploadStream(
+        sid,
+        files,
+        content,
+        {
         onFileSaved: async (d) => {
           try {
             // 逐文件回执：d.saved 为本次完成的单个文件（档1改造后逐文件 yield）
@@ -2165,15 +2326,40 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
           }
+          const artifacts = parseChatArtifacts(data.artifacts);
+          if (artifacts) {
+            turnArtifacts = artifacts;
+            setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+          }
           if (!acc && typeof data.message === 'string' && data.message) {
             acc = data.message;
             paint();
           }
         },
+        onStatus: (st) => {
+          const stage = String(st.stage || '');
+          const label = typeof st.label === 'string' ? st.label.trim() : '';
+          if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label } : m
+            )));
+          } else if (stage === 'retrieving') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+            )));
+          } else if (stage === 'analyzing') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+            )));
+          }
+        },
         onError: (msg) => {
           streamError = msg;
         },
-      });
+      },
+      webSearchRef.current,
+      { skillId: skill?.id },
+      );
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2206,6 +2392,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (turnChoices) _meta.project_choices = turnChoices;
           if (turnVChoices) _meta.vehicle_choices = turnVChoices;
           if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+          if (turnArtifacts) _meta.artifacts = turnArtifacts;
           appendMessage(convId, 'assistant', finalContent,
             Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
           ).then((dbMsg) => { if (dbMsg?.id) { if (feedbackShown) markFeedbackPrompt(String(dbMsg.id)); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } }).catch(() => {});
@@ -2255,8 +2442,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       Toast({ message: '单条消息上限 500 字，请精简或转为附件上传', theme: 'warning' });
       return;
     }
+    // 显式工具（ORS-1323）：发送前校验 JSON 源；当前会话中的历史 JSON 附件也可复用。
+    const activeSkill = selectedSkillRef.current;
+    if (activeSkill?.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
+    }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
+    // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
+    if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
     resumeFollowBottom();
     // 用户开始补充信息：清掉待补充清单卡片（新一轮对话后再 prepare 会重新给出最新缺口）
@@ -2265,7 +2460,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 带附件：走 /qa/upload（SSE 流式），由 sendWithFile 流式渲染 VLM 分析 + 诊断
     if (files.length > 0) {
       try {
-        await sendWithFile(pendingItems, content);
+        await sendWithFile(pendingItems, content, activeSkill);
       } finally {
         sendingRef.current = false;
       }
@@ -2303,6 +2498,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     let typeTimer: ReturnType<typeof setInterval> | null = null;
     // 伪流式（打字机缓冲）：token 先入 pending 队列，定时器按积压规模渐进出字到 acc。
     // 上游（中转站）token 是突发块+真空期交替，直接上屏就是「卡一下出一坨」；
@@ -2423,6 +2619,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // AI 按用户语言直出回答（ORS-1250）：与 qaAskStream/qaUploadStream 同一口径，
         // 由前端按浏览器语言注入（BCP-47 主码），后端 zh/空时不注入、行为不变。
         language: detectLanguage(),
+        // 联网搜索开关（1204）：后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网
+        web_search: webSearchRef.current,
+        // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
+        ...(activeSkill ? { skill_id: activeSkill.id } : {}),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
@@ -2510,6 +2710,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
           }
+          if (currentEvent === 'result') {
+            const artifacts = parseChatArtifacts(data.artifacts);
+            if (artifacts) {
+              turnArtifacts = artifacts;
+              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+            }
+          }
           // 第2轮 AI 生成会话标题：更新当前标题 + 刷新左侧列表（DB 已由后端同步）
           if (currentEvent === 'title' && data.title) {
             setConversationTitle(data.title);
@@ -2555,6 +2762,24 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             void loadTicketSteps(String((data.draft as TicketDraft | undefined)?.type ?? ''));
             // ORS-713：对话路径弹窗同样拉智能项目匹配
             void loadProjectMatch(sessionId);
+          }
+          // 过程提示（1204）：联网搜索 / 工具执行 / 思考中——更新当前气泡的占位文案
+          if (currentEvent === 'status') {
+            const stage = String(data.stage || '');
+            const label = typeof data.label === 'string' ? data.label.trim() : '';
+            if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label } : m
+              )));
+            } else if (stage === 'retrieving') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+              )));
+            } else if (stage === 'analyzing') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+              )));
+            }
           }
         } catch { /* JSON 行解析出错则跳过 */ }
       };
@@ -2613,6 +2838,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (turnChoices) _meta.project_choices = turnChoices;
         if (turnVChoices) _meta.vehicle_choices = turnVChoices;
         if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+        if (turnArtifacts) _meta.artifacts = turnArtifacts;
         appendMessage(sentConvId, 'assistant', fullText,
           Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
         )
@@ -2726,6 +2952,22 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickVehicleChoiceRef = useRef(pickVehicleChoice);
   pickVehicleChoiceRef.current = pickVehicleChoice;
   const handleVehicleChoice = useCallback((msgId: string, choice: string) => pickVehicleChoiceRef.current(msgId, choice), []);
+  const [downloadingArtifact, setDownloadingArtifact] = useState<string | null>(null);
+  const handleDownloadArtifact = useCallback(async (messageId: string, artifact: ChatArtifact) => {
+    if (!/^\d+$/.test(messageId)) {
+      Toast({ message: '文件正在保存，请稍后再下载', theme: 'warning' });
+      return;
+    }
+    if (downloadingArtifact) return;
+    setDownloadingArtifact(artifact.id);
+    try {
+      await downloadCallArtifact(messageId, artifact);
+    } catch (error) {
+      Toast({ message: `下载失败：${error instanceof Error ? error.message : '请稍后重试'}`, theme: 'error' });
+    } finally {
+      setDownloadingArtifact(null);
+    }
+  }, [downloadingArtifact]);
   // SOP 文档在线查看（0930）：拉 md 正文 → 全屏抽屉渲染
   const [sopLoading, setSopLoading] = useState(false);
   const openSopDoc = async (d: { title: string; url: string }) => {
@@ -3914,6 +4156,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             vehicleExpanded={expandedVehicleIds.has(msg.id)}
             onToggleVehicleExpand={toggleVehicleExpanded}
             onOpenSopDoc={(d) => void openSopDoc(d)}
+            onDownloadArtifact={(messageId, artifact) => void handleDownloadArtifact(messageId, artifact)}
             expandedDesc={expandedMsgIds.has(msg.id)}
             onToggleDesc={toggleMsgExpanded}
             selectMode={isCall && selectMode}
@@ -4067,6 +4310,115 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             <button key={d.url} type="button" className="chat-veh-sop-chip"
               onClick={() => void openSopDoc(d)}>{d.title}</button>
           ))}
+        </div>
+      )}
+      {isCall && !selectMode && (
+        <div className="chat-tools-wrap" ref={toolsRef}>
+          <div className="chat-websearch-bar chat-toolbar-bar">
+            <button
+              type="button"
+              className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
+              onClick={() => {
+                const next = !skillsOpen;
+                setSkillsOpen(next);
+                if (next) setWebSearch(false); // 工具与联网搜索互斥
+              }}
+              aria-expanded={skillsOpen}
+              aria-controls="chat-skills-panel"
+              aria-label="工具"
+              data-testid="skills-entry"
+            >
+              <Wrench size={13} strokeWidth={2} />
+              <span>工具</span>
+            </button>
+            {selectedSkill && (
+              <button
+                type="button"
+                className="chat-websearch-chip is-on"
+                onClick={() => setSelectedSkill(null)}
+                title="点击取消已选工具"
+                aria-label={`取消选择工具 ${selectedSkill.title}`}
+                data-testid="selected-skill"
+              >
+                <span>{selectedSkill.title}</span>
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
+              onClick={() => {
+                const next = !webSearch;
+                setWebSearch(next);
+                if (next) {
+                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具
+                  setSelectedSkill(null);
+                  setSkillsOpen(false);
+                }
+              }}
+              title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
+              aria-label="联网搜索"
+              aria-pressed={webSearch}
+            >
+              <Globe size={13} strokeWidth={2} />
+              <span>联网搜索</span>
+            </button>
+          </div>
+          {skillsOpen && (
+            <div className="chat-skills-panel" id="chat-skills-panel" data-testid="skills-panel">
+              <div className="chat-skills-panel__head">
+                <div className="chat-skills-panel__title">可用工具</div>
+                <input
+                  type="search"
+                  className="chat-skills-panel__search"
+                  placeholder="搜索工具"
+                  aria-label="搜索工具"
+                  data-testid="skills-search"
+                  value={skillsQuery}
+                  onChange={(e) => setSkillsQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="chat-skills-panel__close"
+                  onClick={() => setSkillsOpen(false)}
+                  aria-label="关闭工具面板"
+                  data-testid="skills-close"
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
+              </div>
+              {skillsLoading ? (
+                <div className="chat-skills-panel__empty">正在加载工具…</div>
+              ) : skills.length === 0 ? (
+                <div className="chat-skills-panel__empty">暂无可用工具</div>
+              ) : filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">没有匹配的工具</div>
+              ) : (
+                <div className="chat-skills-panel__list">
+                  {filteredSkills.map((skill) => {
+                    const unavailable = skill.requires_attachment && !hasJsonSource;
+                    return (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
+                        onClick={() => selectSkill(skill)}
+                        aria-disabled={unavailable}
+                        aria-label={`${unavailable ? '需先上传 JSON，' : ''}选择 ${skill.title}`}
+                        data-testid={`skill-${skill.id}`}
+                      >
+                        <span className="chat-skills-panel__name">{skill.title}</span>
+                        <span className="chat-skills-panel__desc">{skill.description}</span>
+                        {unavailable && (
+                          <span className="chat-skills-panel__hint">需先上传 .json 文件</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div
@@ -4670,7 +5022,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     userSelect: 'text', WebkitUserSelect: 'text', WebkitTouchCallout: 'default',
                   }}
                 >
-                  <MarkdownRenderer content={m.content} compact={compact} />
+                  <MarkdownRenderer content={m.content} compact={compact} breaks={m.role === 'user'} />
                 </div>
                 <div
                   style={{

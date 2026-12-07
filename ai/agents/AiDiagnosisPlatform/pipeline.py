@@ -103,6 +103,16 @@ class DiagnosisRequest:
     # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时主 LLM 按该语言直出回答。
     # 由 API 层从请求体读取；空/zh → 中文（旧行为），旧前端不传 → 完全向后兼容。
     language: str = ""
+    # 用户本轮是否打开了「联网搜索」开关（1204）：True 时在知识库检索之外补一次
+    # 外部搜索（provider 见 ai/core/web_search.py）；是否真的启用还受
+    # AI_WEB_SEARCH_ENABLED 灰度开关控制。旧前端不传 → False，行为不变。
+    web_search: bool = False
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = ""
+    # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
+    # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
+    attachment_object_path: str = ""
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -1579,9 +1589,26 @@ _PLANNER_SYSTEM = (
     "- 用户消息里出现具体项目名/简称（如「本川项目」「摇人吧界面」）→ mention_project"
     "（记录跨轮记忆，与 route 并列输出；没提项目名就不调）\n"
     "- 🔴 拿不准要不要查知识库、或消息包含任何具体故障/错误码/操作疑问 → 调用 search_kb"
-    "（宁多勿漏，错误码含义必须查）\n\n"
+    "（宁多勿漏，错误码含义必须查）\n"
+    "- 工具列表里若有本地技能（如地图文件转换）：仅当用户**明确要求**该技能对应的"
+    "转换/导出，且已满足工具描述里的前提条件时才调用；只是上传了文件、或询问/解释"
+    "文件内容时不要调用\n\n"
     "route 每轮必调；只输出工具调用，不要输出任何解释文字。"
 )
+
+
+# 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
+# 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
+_TOOL_STATUS_LABELS = {
+    "search_kb": "查询知识库中…",
+    "lookup_ticket": "查询工单中…",
+    "search_history_tickets": "查询历史工单中…",
+    "list_user_projects": "查询项目中…",
+    "project_disambiguate": "确认项目中…",
+    "web_search": "联网搜索中…",
+    "usp_to_keti_landmark": "地图转换中…",
+}
+
 
 
 # ============================================================
@@ -3400,6 +3427,23 @@ class AiDiagnosisPlatform:
         行为等价老路径的超时兜底 diagnosis + 原话检索。
         上下文带最近提交的工单号，让「我的工单怎么样」这类无号指代可判。
         """
+        # 本地 Skill 工具（1204）：只把「前置条件满足」的技能暴露给规划器
+        # （如科钛转换要求会话里有本人上传的 .json 附件），减少无关工具与 token。
+        # 是否调用仍由 LLM 决定，不做关键词匹配。
+        from ai.agents.AiDiagnosisPlatform.skills import SkillContext, skill_registry
+        _skill_context = SkillContext(
+            session_id=request.session_id,
+            username=request.created_by or "",
+            query=request.query,
+            attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+        )
+        try:
+            _skill_tools = skill_registry.planner_tools(_skill_context)
+            _skill_names = skill_registry.names()
+        except Exception as e:  # noqa: BLE001 技能异常不能拖垮整轮规划
+            logger.warning(f"[plan] 技能工具加载失败（忽略）: {type(e).__name__}: {e}")
+            _skill_tools, _skill_names = [], set()
+        _tools = list(_PLANNER_TOOLS) + _skill_tools
         _ctx = ""
         lines = []
         for t in memory.turns[-4:]:
@@ -3418,7 +3462,7 @@ class AiDiagnosisPlatform:
             from ai.core import get_intent_client
             _llm = await get_intent_client()
             resp = await asyncio.wait_for(_llm.complete_with_tools(
-                tools=_PLANNER_TOOLS, prompt=_ctx,
+                tools=_tools, prompt=_ctx,
                 system_prompt=_PLANNER_SYSTEM,
                 max_tokens=250, temperature=0.0, thinking=False,
             ), timeout=6.0)
@@ -3439,6 +3483,9 @@ class AiDiagnosisPlatform:
                     mention_raw = str(tc["arguments"].get("project_name") or "").strip()
                 elif name in ("search_kb", "lookup_ticket", "search_history_tickets",
                               "list_user_projects"):
+                    plan.append((name, tc["arguments"]))
+                elif name in _skill_names:
+                    # LLM 规划器选中的本地技能（1204）：由 run_stream 确定性执行
                     plan.append((name, tc["arguments"]))
             logger.info(f"[plan] 规划结果: session={request.session_id}, "
                         f"intent={intent} tools={plan}"
@@ -3528,7 +3575,8 @@ class AiDiagnosisPlatform:
 
     async def _execute_plan_tools(self, session_id: str, state: AgentState,
                                   plan: list, created_by: str = "",
-                                  query: str = "") -> str:
+                                  query: str = "",
+                                  context_turns: Optional[List[dict]] = None) -> str:
         """并行执行规划工具，拼成回答轮资料块（检索结果 + 工单内容）。
 
         lookup_ticket 命中后挂 state.ticket_ref_context（@# 预查挂过同号则复用），
@@ -3549,7 +3597,8 @@ class AiDiagnosisPlatform:
                     if not q:
                         return name, ""
                     docs = await self._retrieve_with_context(
-                        session_id, state, query_override=q)
+                        session_id, state, context_turns=context_turns,
+                        query_override=q)
                     return name, docs
                 if name == "lookup_ticket":
                     raw_no = args.get("ticket_no")
@@ -3670,6 +3719,61 @@ class AiDiagnosisPlatform:
             return
         if not retrieval_task.done():
             retrieval_task.cancel()
+
+    async def _web_search_reference(self, query: str, session_id: str = "") -> str:
+        """联网搜索并格式化为 prompt 片段（1204）。
+
+        用户开了「联网搜索」开关才会走到这里；AI_WEB_SEARCH_ENABLED 未开、
+        provider 未配置、搜索失败或无结果 → 返回空串（降级为不联网，不阻断回答）。
+        """
+        try:
+            from ai.core.web_search import (
+                format_web_results, search_web, web_search_enabled)
+        except Exception:  # noqa: BLE001
+            return ""
+        if not web_search_enabled():
+            logger.info(f"[web_search] 灰度开关未开（AI_WEB_SEARCH_ENABLED），跳过: "
+                        f"session={session_id}")
+            return ""
+        try:
+            results = await search_web(query)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[web_search] 搜索失败，降级不联网: session={session_id} "
+                           f"err={type(e).__name__}: {e}")
+            return ""
+        if not results:
+            logger.info(f"[web_search] 无结果: session={session_id} query={query[:50]}")
+            return ""
+        logger.info(f"[web_search] 命中 {len(results)} 条: session={session_id} "
+                    f"query={query[:50]}")
+        return format_web_results(results)
+
+    async def _version_reference_block(self, query: str, session_id: str,
+                                       context_turns: Optional[List[dict]] = None) -> str:
+        """always-on 版本参考块：本地 JSON 匹配，无强匹配返回空串。
+
+        放在检索结果之后注入，让主 LLM 同时看到「排查资料 + 版本事实」；
+        不改变任何路由，也不短路回答链路。
+        """
+        try:
+            from ai.agents.AiDiagnosisPlatform.skills.usp_version_lookup import (
+                build_reference_block,
+            )
+            return await asyncio.to_thread(
+                build_reference_block, query, session_id, context_turns or [])
+        except Exception as e:  # noqa: BLE001 版本增强失败不能影响正常回答
+            logger.debug("[version] 版本参考生成失败: %s", e)
+            return ""
+
+    async def _with_version_reference(self, result: str, state: AgentState,
+                                      session_id: str,
+                                      context_turns: Optional[List[dict]] = None) -> str:
+        """给检索结果追加 always-on 版本参考；已有标记则不重复。"""
+        block = await self._version_reference_block(
+            state.original_query, session_id, context_turns)
+        if block and "【版本参考】" not in result:
+            return f"{result}\n\n{block}"
+        return result
 
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
@@ -3935,7 +4039,8 @@ class AiDiagnosisPlatform:
         cached = self._retrieval_cache.get(cache_key)
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
-            return cached["result"]
+            return await self._with_version_reference(
+                cached["result"], state, session_id, context_turns)
 
         logger.info(f"[retrieve] 三路域检索: query={search_query[:60]}...")
         # 车辆定制模式（XQE 试点）：注册 vehicle_mode 的会话检索域换成车型域
@@ -4205,7 +4310,10 @@ class AiDiagnosisPlatform:
             oldest = min(self._retrieval_cache, key=lambda k: self._retrieval_cache[k]["ts"])
             del self._retrieval_cache[oldest]
         logger.debug(f"[retrieve] total: {(time.perf_counter() - t0) * 1000:.0f}ms")
-        return result
+        # always-on 版本参考：放在检索缓存之后追加，不把版本块写进缓存
+        # （同一 query 复用时仍按当前会话上下文重新判断）。
+        return await self._with_version_reference(
+            result, state, session_id, context_turns)
 
     # ================================================================
     # 工单生成
@@ -5880,6 +5988,88 @@ class AiDiagnosisPlatform:
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
+        # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
+        # 转换型技能仍直接短路返回产物。
+        _pre_skill_reference = ""
+
+        # ---- 前端 Skill 选择器：显式 skill_id 优先 ----
+        # 查询型技能：执行后直接进主回复器（不走规划器）；转换型技能：短路返回产物。
+        # 自然语言场景继续走规划器。
+        if (getattr(request, "skill_id", "") or "").strip():
+            from ai.agents.AiDiagnosisPlatform.skills import (
+                SkillContext as _SelectorSkillContext,
+                SkillError as _SelectorSkillError,
+                SkillResult as _SelectorSkillResult,
+                skill_registry as _selector_skill_registry,
+            )
+            _selector_skill_id = (request.skill_id or "").strip()
+            _selector_skill = _selector_skill_registry.get(_selector_skill_id)
+            _selector_ctx = _SelectorSkillContext(
+                session_id=request.session_id,
+                username=request.created_by or "",
+                query=request.query,
+                attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                skill_id=_selector_skill_id,
+                attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
+                invocation_source="selector",
+            )
+            if _selector_skill is None:
+                _selector_result = _SelectorSkillResult(message="Skill 不存在或已下线")
+            else:
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _selector_skill_id,
+                    "label": getattr(_selector_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _selector_result = await _selector_skill_registry.dispatch_explicit(_selector_ctx)
+                except _SelectorSkillError as exc:
+                    _selector_result = _SelectorSkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 显式执行失败: session=%s, skill=%s",
+                                     request.session_id, _selector_skill_id)
+                    _selector_result = _SelectorSkillResult(message="文件转换失败，请稍后重试。")
+
+            logger.info(
+                "[skill] dispatch: source=selector, skill=%s, artifacts=%d, session=%s",
+                _selector_skill_id,
+                len(_selector_result.artifacts),
+                request.session_id,
+            )
+            if _selector_result.data.get("fallback"):
+                # 显式选中 Skill 但本轮没匹配到内容（如用户只回「好的」）：
+                # 不短路，继续走正常规划/回答链路，避免把模板句当 AI 回答。
+                logger.info(
+                    "[skill] selector 无匹配，回落正常对话: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+            elif _selector_skill is not None and getattr(
+                    _selector_skill, "augment_only", False):
+                # 查询型工具：结果直接交给主回复器组织，不走规划器。
+                _skill_ref = (
+                    "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                    + _selector_result.message)
+                logger.info(
+                    "[skill] selector augment -> main responder: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+                async for _ev in self._diagnosis_oneshot_branch(
+                        request, state, memory, _skill_ref):
+                    yield _ev
+                return
+            else:
+                state.diagnosis_rounds += 1
+                state.phase = "diagnosing"
+                yield {"event": "token", "data": _selector_result.message}
+                _selector_final = await self._finalize_diagnosis(
+                    request.session_id, state,
+                    thinking="", action="answer", message=_selector_result.message,
+                    streaming=True,
+                )
+                if _selector_result.artifacts:
+                    _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
+                _selector_final.update(_selector_result.data)
+                if _selector_final.get("title"):
+                    yield {"event": "title", "data": {"title": _selector_final["title"]}}
+                yield {"event": "result", "data": _selector_final}
+                return
+
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
         # 不写关键词表：用户这句话是「补充说明」还是「不想提单了」还是「新问题」，
         # 全部由 LLM 看完整上下文判断（工具循环的 system prompt 有对应规则）。
@@ -6003,8 +6193,9 @@ class AiDiagnosisPlatform:
             return
 
         # ---- 诊断路径 ----
-        # 立刻发状态，别让用户干等
-        yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
+        # 立刻发状态，别让用户干等；纯问候不显示「检索资料中」（后续也不检索）
+        if not _is_greeting:
+            yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
 
         # decide 字段复核预跑（意图判定后启动，见下方 intent==ticket 分支）：
         # 在此预先声明变量，保证后续所有分支引用安全
@@ -6085,18 +6276,42 @@ class AiDiagnosisPlatform:
 
             async def _get_reference_docs() -> str:
                 """diagnosis 轮资料来源：plan-execute 开 = 执行规划工具（并行）；
-                关 = 等乐观检索任务（原路径，超时降级空）。"""
-                if _plan_task is not None:
-                    _pi, _ptools = await _plan_task
-                    return await self._execute_plan_tools(
-                        request.session_id, state, _ptools, request.created_by,
-                        query=request.query)
-                try:
-                    return await asyncio.wait_for(_retrieval_task, timeout=20.0)
-                except asyncio.TimeoutError:
-                    logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
-                                   f"session={request.session_id}")
-                    return ""
+                关 = 等乐观检索任务（原路径，超时降级空）。
+                用户开了「联网搜索」→ 与知识库检索并行补一次外部搜索（1204），
+                结果追加在知识库内容后面；联网失败/无结果不影响知识库回答。
+                """
+                async def _kb_docs() -> str:
+                    if _plan_task is not None:
+                        _pi, _ptools = await _plan_task
+                        return await self._execute_plan_tools(
+                            request.session_id, state, _ptools, request.created_by,
+                            query=request.query, context_turns=memory.turns[-4:])
+                    try:
+                        return await asyncio.wait_for(_retrieval_task, timeout=20.0)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
+                                       f"session={request.session_id}")
+                        return ""
+
+                if not getattr(request, "web_search", False):
+                    docs = await _kb_docs()
+                else:
+                    kb_docs, web_docs = await asyncio.gather(
+                        _kb_docs(),
+                        self._web_search_reference(request.query, request.session_id),
+                    )
+                    docs = f"{kb_docs}\n\n{web_docs}" if web_docs else kb_docs
+                # 查询型工具结果优先；有它就不再重复注入 always-on 版本块
+                if _pre_skill_reference:
+                    if "【工具查询结果】" not in docs:
+                        docs = (f"{docs}\n\n{_pre_skill_reference}"
+                                if docs else _pre_skill_reference)
+                else:
+                    _vblock = await self._version_reference_block(
+                        request.query, request.session_id, memory.turns[-4:])
+                    if _vblock and "【版本参考】" not in docs:
+                        docs = f"{docs}\n\n{_vblock}" if docs else _vblock
+                return docs
 
             def _cancel_prefetch() -> None:
                 """ticket/courtesy/工具循环等直达分支：停掉不再需要的预取任务。"""
@@ -6120,6 +6335,87 @@ class AiDiagnosisPlatform:
             t_stream["intent"] = round((time.perf_counter() - _intent_t0) * 1000)
             logger.info(f"[stream] 意图={_intent} intent_ms={t_stream['intent']}"
                         + ("（合并规划）" if _plan is not None else ""))
+
+            # ---- 规划器选中本地 Skill → 确定性执行，短路检索/回答链路（1204） ----
+            # 是否调用由 LLM 规划器决定（工具说明书见 skills/*.py）；这里只负责执行。
+            try:
+                from ai.agents.AiDiagnosisPlatform.skills import (
+                    SkillContext as _SkillContext, SkillError as _SkillError,
+                    SkillResult as _SkillResult, skill_registry as _skill_registry,
+                )
+                _skill_calls = [
+                    (n, a) for n, a in ((_plan[1] if _plan else []) or [])
+                    if _skill_registry.get(n) is not None
+                ]
+            except Exception as e:  # noqa: BLE001 技能模块异常不阻断原链路
+                logger.warning(f"[skill] 模块加载失败（忽略）: {type(e).__name__}: {e}")
+                _skill_calls = []
+            if _skill_calls:
+                _skill_name = _skill_calls[0][0]
+                _skill = _skill_registry.get(_skill_name)
+                _skill_ctx = _SkillContext(
+                    session_id=request.session_id,
+                    username=request.created_by or "",
+                    query=request.query,
+                    attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                    tool_args=_skill_calls[0][1] if isinstance(_skill_calls[0][1], dict) else {},
+                )
+                _cancel_prefetch()
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _skill_name,
+                    "label": getattr(_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _skill_result = await _skill.run(_skill_ctx)
+                except _SkillError as exc:
+                    _skill_result = _SkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 执行失败: session=%s", request.session_id)
+                    _skill_result = _SkillResult(message="文件转换失败，请稍后重试。")
+                if _skill_result.data.get("fallback"):
+                    # 检索型 Skill 没匹配到明确条目：不短路，继续走常规
+                    # 检索/回答链路（规划器同时选的 search_kb 仍然有效）。
+                    logger.info(
+                        "[skill] %s 无匹配，回落常规链路: session=%s",
+                        _skill_name, request.session_id)
+                elif _skill is not None and getattr(_skill, "augment_only", False):
+                    # 查询型工具：结果作为资料交给主回复器，不直接模板短路。
+                    _pre_skill_reference = (
+                        "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                        + _skill_result.message)
+                    logger.info(
+                        "[skill] %s augment -> main responder: session=%s",
+                        _skill_name, request.session_id)
+                else:
+                    state.diagnosis_rounds += 1
+                    state.phase = "diagnosing"
+                    yield {"event": "token", "data": _skill_result.message}
+                    _skill_final = await self._finalize_diagnosis(
+                        request.session_id, state,
+                        thinking="", action="answer", message=_skill_result.message,
+                        streaming=True,
+                    )
+                    if _skill_result.artifacts:
+                        _skill_final["artifacts"] = [
+                            item.to_public() for item in _skill_result.artifacts]
+                    _skill_final.update(_skill_result.data)
+                    if _skill_final.get("title"):
+                        yield {"event": "title", "data": {"title": _skill_final["title"]}}
+                    yield {"event": "result", "data": _skill_final}
+                    return
+
+            # ---- 工具执行过程提示（1204）：联网搜索优先展示，其次规划器选中的资料工具 ----
+            if _intent == "diagnosis" and getattr(request, "web_search", False):
+                yield {"event": "status", "data": {
+                    "stage": "web_searching", "tool": "web_search",
+                    "label": _TOOL_STATUS_LABELS["web_search"]}}
+            else:
+                _first_tool = next(
+                    (n for n, _a in ((_plan[1] if _plan else []) or [])
+                     if n in _TOOL_STATUS_LABELS), "")
+                if _first_tool and _intent in ("diagnosis", "ticket"):
+                    yield {"event": "status", "data": {
+                        "stage": "tool_running", "tool": _first_tool,
+                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
 
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、
@@ -6231,6 +6527,10 @@ class AiDiagnosisPlatform:
                         reference_docs = ""
                         logger.info(f"[stream] 意图判 diagnosis_nokb，取消检索直接单轮: session={request.session_id}")
                         _cancel_prefetch()
+                        # 本轮不查知识库，但用户开了联网搜索 → 只补外部资料
+                        if getattr(request, "web_search", False):
+                            reference_docs = await self._web_search_reference(
+                                request.query, request.session_id)
                     async for ev in self._diagnosis_oneshot_branch(
                             request, state, memory, reference_docs, fill_problem_summary=True):
                         yield ev
