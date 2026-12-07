@@ -38,7 +38,9 @@ def stage_deployment_ui_results(
         path = output / "ui-deployment-evidence" / filename
         if not path.is_file():
             continue
-        metadata = read_object(path).get("run")
+        payload = read_object(path)
+        # The lifecycle exporter puts run metadata at the top level.
+        metadata = payload if filename == "service-account-ui-run.json" else payload.get("run")
         if not isinstance(metadata, dict) or not all(
             type(metadata.get(key)) is type(value) and metadata[key] == value
             for key, value in identity.items()
