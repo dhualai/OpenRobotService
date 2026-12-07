@@ -284,3 +284,20 @@ def test_ordinary_user_card_visibility_does_not_grant_management_permissions(ses
     assert user['can_manage_knowledge_challenges'] is False
     assert set(user['permissions']) == {'user'}
     assert PermissionService.get_user_with_roles('unknown-user') is None
+
+
+def test_user_detail_returns_department_id(monkeypatch):
+    """知识库入口按部门可见：detail 必须带 department_id（1204 修复）。"""
+    user = {
+        'id': 'leader', 'username': 'leader', 'permissions': [], 'roles': {},
+        'department_id': '34555bff-3321-4628-9a21-31d3beb5a0d0',
+        'department': '智能规划研究院',
+    }
+    monkeypatch.setattr(users_api, 'get_user_with_roles', MagicMock(return_value=user))
+    app = FastAPI()
+    app.include_router(users_api.router)
+    app.dependency_overrides[users_api.get_current_active_user_from_token] = lambda: user
+    with TestClient(app) as client:
+        body = client.get('/users/leader/detail').json()
+    assert body['department_id'] == '34555bff-3321-4628-9a21-31d3beb5a0d0'
+    assert body['department'] == '智能规划研究院'

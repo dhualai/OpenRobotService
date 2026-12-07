@@ -107,6 +107,12 @@ class DiagnosisRequest:
     # 外部搜索（provider 见 ai/core/web_search.py）；是否真的启用还受
     # AI_WEB_SEARCH_ENABLED 灰度开关控制。旧前端不传 → False，行为不变。
     web_search: bool = False
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = ""
+    # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
+    # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
+    attachment_object_path: str = ""
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -5981,6 +5987,63 @@ class AiDiagnosisPlatform:
                     f"round={state.diagnosis_rounds}, turns={turn_count}, "
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
+
+        # ---- 前端 Skill 选择器：显式 skill_id 优先，直接短路到确定性执行 ----
+        # 自然语言场景继续走 origin/test 的 LLM 规划器；选择器不需要 LLM 再判意图。
+        if (getattr(request, "skill_id", "") or "").strip():
+            from ai.agents.AiDiagnosisPlatform.skills import (
+                SkillContext as _SelectorSkillContext,
+                SkillError as _SelectorSkillError,
+                SkillResult as _SelectorSkillResult,
+                skill_registry as _selector_skill_registry,
+            )
+            _selector_skill_id = (request.skill_id or "").strip()
+            _selector_skill = _selector_skill_registry.get(_selector_skill_id)
+            _selector_ctx = _SelectorSkillContext(
+                session_id=request.session_id,
+                username=request.created_by or "",
+                query=request.query,
+                attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                skill_id=_selector_skill_id,
+                attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
+                invocation_source="selector",
+            )
+            if _selector_skill is None:
+                _selector_result = _SelectorSkillResult(message="Skill 不存在或已下线")
+            else:
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _selector_skill_id,
+                    "label": getattr(_selector_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _selector_result = await _selector_skill_registry.dispatch_explicit(_selector_ctx)
+                except _SelectorSkillError as exc:
+                    _selector_result = _SelectorSkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 显式执行失败: session=%s, skill=%s",
+                                     request.session_id, _selector_skill_id)
+                    _selector_result = _SelectorSkillResult(message="文件转换失败，请稍后重试。")
+
+            logger.info(
+                "[skill] dispatch: source=selector, skill=%s, artifacts=%d, session=%s",
+                _selector_skill_id,
+                len(_selector_result.artifacts),
+                request.session_id,
+            )
+            state.diagnosis_rounds += 1
+            state.phase = "diagnosing"
+            yield {"event": "token", "data": _selector_result.message}
+            _selector_final = await self._finalize_diagnosis(
+                request.session_id, state,
+                thinking="", action="answer", message=_selector_result.message,
+                streaming=True,
+            )
+            if _selector_result.artifacts:
+                _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
+            _selector_final.update(_selector_result.data)
+            if _selector_final.get("title"):
+                yield {"event": "title", "data": {"title": _selector_final["title"]}}
+            yield {"event": "result", "data": _selector_final}
+            return
 
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
         # 不写关键词表：用户这句话是「补充说明」还是「不想提单了」还是「新问题」，
