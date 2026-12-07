@@ -311,7 +311,7 @@ def lookup(query: str, version: str = "", kind: str = "auto",
         return LookupResult(
             query=query, user_version=user_version, kind=kind,
             generated=data.get("generated", ""), summary=summary,
-            no_match=not summary, fallback=not user_version,
+            no_match=not summary, fallback=not summary,
             version_only=version_only,
         )
 
@@ -365,7 +365,7 @@ def lookup(query: str, version: str = "", kind: str = "auto",
         return LookupResult(
             query=query, user_version=user_version, kind=kind,
             generated=data.get("generated", ""), summary=summary,
-            no_match=not summary, fallback=not user_version,
+            no_match=not summary, fallback=not summary,
             version_only=version_only,
         )
 
@@ -497,6 +497,7 @@ class UspVersionLookupSkill(Skill):
     description = "查询 USP 功能首次支持版本、Bug 修复版本，判断某版本是否支持/已修复"
     priority = 20
     status_label = "查询版本历史中…"
+    augment_only = True  # 查询结果交主回复 LLM 组织，不直接模板短路
     scene = "call"
     icon = "history"
     prompt_example = "跨楼层自动休息是哪个版本开始支持的？"

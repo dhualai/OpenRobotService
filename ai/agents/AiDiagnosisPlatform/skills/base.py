@@ -108,6 +108,9 @@ class Skill:
     max_file_size: int = 10 * 1024 * 1024
     prompt_example: str = ""
     version: str = "1"
+    # True = 查询型技能：结果作为资料交给主回复 LLM，不直接短路成最终回答；
+    # False = 转换型技能：直接返回技能结果/产物（如地图转换）。
+    augment_only: bool = False
 
     def available(self, context: SkillContext) -> bool:
         """当前上下文是否具备调用前置条件（如已上传可转换的附件）。
