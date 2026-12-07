@@ -104,14 +104,23 @@ def convert_usp_map_to_landmark(source: object) -> tuple[dict[str, Any], int]:
 
 class UspToKetiLandmarkSkill(Skill):
     name = "usp_to_keti_landmark"
-    description = "将 USP 地图 JSON 转换为科钛车端二维码地图 landmark.json"
+    title = "USP 地图转科钛二维码地图"
+    description = "上传 USP 地图 JSON，筛选二维码点位并生成科钛车端 landmark.json"
     priority = 10
+    scene = "call"
+    icon = "map"
+    requires_attachment = True
+    accepted_extensions = (".json",)
+    max_file_size = MAX_INPUT_BYTES
+    prompt_example = "帮我把这个地图转换为科钛车端的二维码地图"
+    version = "1"
     status_label = "地图转换中…"
 
     def available(self, context: SkillContext) -> bool:
         """前置条件：会话里有本人上传的 .json 附件。
 
-        是否真的要转换由 LLM 规划器判断（1204 起不再用关键词匹配）。
+        自然语言场景是否真的要转换由 LLM 规划器判断；
+        选择器显式调用时由 dispatch_explicit 再调用本方法校验前置条件。
         """
         return any(
             not item.get("uploaded_by") or item.get("uploaded_by") == context.username
@@ -156,6 +165,14 @@ class UspToKetiLandmarkSkill(Skill):
         candidates = UspToKetiLandmarkSkill._attachment_candidates(
             context.attachments, context.query
         )
+        requested_path = (context.attachment_object_path or "").strip()
+        if requested_path:
+            candidates = [
+                item for item in candidates
+                if str(item.get("object_path") or "") == requested_path
+            ]
+            if not candidates:
+                raise SkillError("指定的地图附件不可用，请重新上传")
         owned = [
             item for item in candidates
             if not item.get("uploaded_by") or item.get("uploaded_by") == context.username

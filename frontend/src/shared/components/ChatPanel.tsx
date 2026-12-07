@@ -5,14 +5,14 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, type TicketDraft, type TicketStep, type ProjectMatchItem } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
@@ -994,6 +994,31 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   useEffect(() => {
     try { localStorage.setItem(`${ENV_PREFIX}ors_web_search_on`, webSearch ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
   }, [webSearch]);
+  // Skill 选择器（ORS-1323）：能力列表来自 AI 服务；选中后下一轮显式携带 skill_id。
+  const [skills, setSkills] = useState<AiSkill[]>([]);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
+  const selectedSkillRef = useRef(selectedSkill);
+  selectedSkillRef.current = selectedSkill;
+  useEffect(() => {
+    if (!isCall || !token) return;
+    let cancelled = false;
+    setSkillsLoading(true);
+    listAiSkills()
+      .then((items) => { if (!cancelled) setSkills(items); })
+      .catch((error) => { console.warn('[ChatPanel] Skill 列表加载失败:', error); })
+      .finally(() => { if (!cancelled) setSkillsLoading(false); });
+    return () => { cancelled = true; };
+  }, [isCall, token]);
+  const selectSkill = (skill: AiSkill) => {
+    setSelectedSkill(skill);
+    setSkillsOpen(false);
+    if (skill.requires_attachment && !pendingItems.some((item) => item.file.name.toLowerCase().endsWith('.json'))) {
+      Toast({ message: '请先上传 USP 地图 JSON，再发送转换请求', theme: 'warning' });
+    }
+    if (!input.trim() && skill.prompt_example) setInput(skill.prompt_example);
+  };
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -2064,7 +2089,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   /** 带附件发送：文件(可附文字)一起上传 /qa/upload（SSE 流式），逐步推送 VLM 分析 + 诊断。
    * 方案一（乐观渲染）：点发送即插入用户气泡（附件+文字，内嵌上传进度遮罩）+ AI 分析占位气泡，
    * 上传进度实时更新到用户气泡，完成后遮罩消失、AI 回复填入占位气泡。文件名不拼进文字上下文。 */
-  const sendWithFile = async (items: Array<{ file: File; url?: string }>, content: string) => {
+  const sendWithFile = async (
+    items: Array<{ file: File; url?: string }>,
+    content: string,
+    skill: AiSkill | null = null,
+  ) => {
     const files = items.map((it) => it.file);
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
@@ -2142,7 +2171,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 扫码进入的车型定制模式：确认时已注册（ref 已清）则跳过；异常未注册才在此兜底
       if (pendingVehicleModeRef.current) await registerVehicleModeNow(pendingVehicleModeRef.current, sid);
 
-      await qaUploadStream(sid, files, content, {
+      await qaUploadStream(
+        sid,
+        files,
+        content,
+        {
         onFileSaved: async (d) => {
           try {
             // 逐文件回执：d.saved 为本次完成的单个文件（档1改造后逐文件 yield）
@@ -2254,7 +2287,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onError: (msg) => {
           streamError = msg;
         },
-      }, webSearchRef.current);
+      },
+      webSearchRef.current,
+      { skillId: skill?.id },
+      );
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2337,6 +2373,19 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       Toast({ message: '单条消息上限 500 字，请精简或转为附件上传', theme: 'warning' });
       return;
     }
+    // 显式 Skill（ORS-1323）：发送前校验 JSON 源；当前会话中的历史 JSON 附件也可复用。
+    const activeSkill = selectedSkillRef.current;
+    if (activeSkill?.requires_attachment) {
+      const hasPendingJson = files.some((file) => file.name.toLowerCase().endsWith('.json'));
+      const hasHistoryJson = messages.some((message) => (
+        message.role === 'user' && message.attachment?.name.toLowerCase().endsWith('.json')
+      ));
+      if (!hasPendingJson && !hasHistoryJson) {
+        Toast({ message: '请先上传 USP 地图 JSON，再使用该 Skill', theme: 'warning' });
+        return;
+      }
+      setSelectedSkill(null);
+    }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
@@ -2347,7 +2396,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 带附件：走 /qa/upload（SSE 流式），由 sendWithFile 流式渲染 VLM 分析 + 诊断
     if (files.length > 0) {
       try {
-        await sendWithFile(pendingItems, content);
+        await sendWithFile(pendingItems, content, activeSkill);
       } finally {
         sendingRef.current = false;
       }
@@ -2508,6 +2557,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         language: detectLanguage(),
         // 联网搜索开关（1204）：后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网
         web_search: webSearchRef.current,
+        // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
+        ...(activeSkill ? { skill_id: activeSkill.id } : {}),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
@@ -4198,19 +4249,72 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         </div>
       )}
       {isCall && !selectMode && (
-        <div className="chat-websearch-bar">
-          <button
-            type="button"
-            className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
-            onClick={() => setWebSearch((v) => !v)}
-            title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
-            aria-label="联网搜索"
-            aria-pressed={webSearch}
-          >
-            <Globe size={13} strokeWidth={2} />
-            <span>联网搜索</span>
-          </button>
-        </div>
+        <>
+          <div className="chat-websearch-bar chat-toolbar-bar">
+            <button
+              type="button"
+              className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
+              onClick={() => setSkillsOpen((v) => !v)}
+              aria-expanded={skillsOpen}
+              aria-controls="chat-skills-panel"
+              aria-label="Skills"
+              data-testid="skills-entry"
+            >
+              <Wrench size={13} strokeWidth={2} />
+              <span>Skills</span>
+            </button>
+            {selectedSkill && (
+              <button
+                type="button"
+                className="chat-websearch-chip is-on"
+                onClick={() => setSelectedSkill(null)}
+                title="点击取消已选 Skill"
+                aria-label={`取消选择 ${selectedSkill.title}`}
+                data-testid="selected-skill"
+              >
+                <span>{selectedSkill.title}</span>
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
+              onClick={() => setWebSearch((v) => !v)}
+              title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
+              aria-label="联网搜索"
+              aria-pressed={webSearch}
+            >
+              <Globe size={13} strokeWidth={2} />
+              <span>联网搜索</span>
+            </button>
+          </div>
+          {skillsOpen && (
+            <div className="chat-skills-panel" id="chat-skills-panel" data-testid="skills-panel">
+              <div className="chat-skills-panel__title">可用 Skills</div>
+              {skillsLoading ? (
+                <div className="chat-skills-panel__empty">正在加载 Skills…</div>
+              ) : skills.length === 0 ? (
+                <div className="chat-skills-panel__empty">暂无可用 Skills</div>
+              ) : (
+                <div className="chat-skills-panel__list">
+                  {skills.map((skill) => (
+                    <button
+                      key={skill.id}
+                      type="button"
+                      className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}`}
+                      onClick={() => selectSkill(skill)}
+                      aria-label={`选择 ${skill.title}`}
+                      data-testid={`skill-${skill.id}`}
+                    >
+                      <span className="chat-skills-panel__name">{skill.title}</span>
+                      <span className="chat-skills-panel__desc">{skill.description}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
       <div
         className={`chat-input-bar${selectMode ? ' is-select-disabled' : ''}`}

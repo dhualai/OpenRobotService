@@ -116,6 +116,104 @@ def test_skill_exposes_planner_tool_schema():
     assert fn["parameters"]["required"] == []
 
 
+def test_explicit_attachment_path_selects_exact_file():
+    """选择器指定附件路径时，必须精确使用该附件，不能回退到最后一个候选。"""
+    skill = UspToKetiLandmarkSkill()
+    attachments = [
+        {"filename": "old.json", "object_path": "helpdesk/s/old.json", "size": 10, "uploaded_by": "alice"},
+        {"filename": "1.json", "object_path": "helpdesk/s/1.json", "size": 20, "uploaded_by": "alice"},
+    ]
+    context = SkillContext(
+        "s", "alice", "", attachments,
+        skill_id="usp_to_keti_landmark",
+        attachment_object_path="helpdesk/s/1.json",
+    )
+    assert skill._select_attachment(context)["object_path"] == "helpdesk/s/1.json"
+
+    invalid = SkillContext(
+        "s", "alice", "", attachments,
+        skill_id="usp_to_keti_landmark",
+        attachment_object_path="helpdesk/s/missing.json",
+    )
+    with pytest.raises(SkillError, match="指定的地图附件不可用"):
+        skill._select_attachment(invalid)
+
+
+def test_registry_manifest_exposes_selector_metadata():
+    """能力列表 API 依赖 manifest 暴露选择器展示与前置校验所需元数据。"""
+    skill = UspToKetiLandmarkSkill()
+    manifest = skill.manifest()
+    assert manifest.id == "usp_to_keti_landmark"
+    assert manifest.title == "USP 地图转科钛二维码地图"
+    assert manifest.scene == "call"
+    assert manifest.enabled is True
+    assert manifest.requires_attachment is True
+    assert manifest.accepted_extensions == (".json",)
+    assert manifest.max_file_size == 10 * 1024 * 1024
+    assert manifest.prompt_example
+
+    registry = SkillRegistry()
+    registry.register(skill)
+    manifests = registry.list_manifests(scene="call")
+    assert manifests == [manifest.to_public()]
+
+
+@pytest.mark.asyncio
+async def test_registry_dispatch_explicit_checks_availability_and_runs():
+    """显式调度仍必须满足前置条件；满足时按 selector 来源执行。"""
+    class _Skill(UspToKetiLandmarkSkill):
+        async def run(self, context):
+            return SkillResult(message=f"selected:{context.skill_id}:{context.invocation_source}")
+
+    registry = SkillRegistry()
+    skill = _Skill()
+    registry.register(skill)
+
+    attachment = {"filename": "1.json", "object_path": "helpdesk/s/1.json", "uploaded_by": "alice"}
+    result = await registry.dispatch_explicit(SkillContext(
+        "s", "alice", "普通文本", [attachment],
+        skill_id="usp_to_keti_landmark",
+        invocation_source="selector",
+    ))
+    assert result is not None
+    assert result.message == "selected:usp_to_keti_landmark:selector"
+
+    with pytest.raises(SkillError, match="该 Skill 当前不可用"):
+        await registry.dispatch_explicit(SkillContext(
+            "s", "alice", "普通文本", [],
+            skill_id="usp_to_keti_landmark",
+            invocation_source="selector",
+        ))
+
+    with pytest.raises(SkillError, match="不存在或已下线"):
+        await registry.dispatch_explicit(SkillContext("s", "alice", "", [], skill_id="missing"))
+
+
+@pytest.mark.asyncio
+async def test_qa_skills_endpoint_returns_public_manifests(monkeypatch):
+    from ai.api import router as ai_router
+
+    monkeypatch.setattr(ai_router, "_current_user", lambda request: ("alice", False))
+    result = await ai_router.list_qa_skills(SimpleNamespace(headers={}))
+    assert result["code"] == 0
+    skills = result["data"]["skills"]
+    assert len(skills) == 1
+    assert skills[0]["id"] == "usp_to_keti_landmark"
+    assert "object_path" not in skills[0]
+    assert "max_file_size" in skills[0]
+
+
+@pytest.mark.asyncio
+async def test_qa_skills_endpoint_requires_login(monkeypatch):
+    from ai.api import router as ai_router
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(ai_router, "_current_user", lambda request: ("", False))
+    with pytest.raises(HTTPException) as error:
+        await ai_router.list_qa_skills(SimpleNamespace(headers={}))
+    assert error.value.status_code == 401
+
+
 class _FakeResponse:
     def __init__(self, data: bytes):
         self.data = data
@@ -294,6 +392,67 @@ async def test_pipeline_runs_skill_selected_by_planner(monkeypatch):
     skill_status = [e for e in statuses if e["data"].get("stage") == "tool_running"]
     assert skill_status and skill_status[0]["data"]["label"] == "地图转换中…"
     assert {"event": "token", "data": "转换完成"} in events
+    assert events[-1]["event"] == "result"
+    assert events[-1]["data"]["artifacts"][0]["id"] == artifact.id
+
+
+@pytest.mark.asyncio
+async def test_pipeline_runs_explicit_selector_skill_without_planner(monkeypatch):
+    """前端选择器 skill_id → 直接显式执行，不进入 LLM 规划器。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+    from ai.agents.AiDiagnosisPlatform.skills import skill_registry
+
+    memory = SimpleNamespace(
+        session_id="sess_1", turns=[],
+        metadata={"agent_state": {"attachments": []}},
+    )
+
+    class _MemoryManager:
+        max_turns = 10
+
+        async def add_turn(self, session_id, role, content):
+            return memory
+
+    artifact = Artifact(
+        id="c" * 32, name="landmark.json", content_type="application/json",
+        size=10, sha256="d" * 64, skill="usp_to_keti_landmark",
+    )
+
+    class _FakeSkill:
+        name = "usp_to_keti_landmark"
+        status_label = "地图转换中…"
+
+        def is_available(self, context):
+            return True
+
+        async def run(self, context):
+            return SkillResult(message="选择器转换完成", artifacts=[artifact])
+
+    fake_skill = _FakeSkill()
+    monkeypatch.setattr(skill_registry, "get",
+                        lambda name: fake_skill if name == fake_skill.name else None)
+
+    async def _unexpected_plan(request, state, mem):
+        raise AssertionError("显式选择器调用不应进入规划器")
+
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
+    pipeline._memory_manager = _MemoryManager()
+    pipeline._plan_tools = _unexpected_plan
+
+    async def _finalize(session_id, state, thinking, action, message, streaming=False):
+        return {"action": action, "message": message, "title": ""}
+
+    pipeline._finalize_diagnosis = _finalize
+    request = pm.DiagnosisRequest(
+        session_id="sess_1", query="转换地图", created_by="alice",
+        skill_id="usp_to_keti_landmark",
+        attachment_object_path="helpdesk/sess_1/1.json",
+    )
+    state = pm.AgentState(session_id="sess_1")
+    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    statuses = [e for e in events if e["event"] == "status"]
+    assert statuses and statuses[0]["data"]["label"] == "地图转换中…"
+    assert {"event": "token", "data": "选择器转换完成"} in events
     assert events[-1]["event"] == "result"
     assert events[-1]["data"]["artifacts"][0]["id"] == artifact.id
 
