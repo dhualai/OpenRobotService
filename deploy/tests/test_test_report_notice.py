@@ -148,19 +148,35 @@ def pages_response(
     return Response()
 
 
-def test_waits_for_pages_to_publish_the_verified_summary(monkeypatch):
-    responses = iter([None, pages_response()])
+@pytest.fixture
+def pages_clock(monkeypatch):
+    elapsed = 0
 
+    def monotonic():
+        return elapsed
+
+    def sleep(delay):
+        nonlocal elapsed
+        assert delay > 0
+        elapsed += delay
+
+    monkeypatch.setattr(notice.time, "monotonic", monotonic)
+    monkeypatch.setattr(notice.time, "sleep", sleep)
+    return monotonic
+
+
+def test_waits_for_correct_pages_summary_beyond_the_old_budget(monkeypatch, pages_clock):
     def fetch(url, timeout):
         assert url == PAGES_URL
-        response = next(responses)
-        if response is None:
+        if pages_clock() < 130:
             raise HTTPError(url, 404, "Not yet published", None, None)
-        return response
+        if pages_clock() < 150:
+            return pages_response(deployment_run_attempt="2")
+        return pages_response()
 
     monkeypatch.setattr(notice, "urlopen", fetch)
-    monkeypatch.setattr(notice.time, "sleep", lambda _delay: None)
     assert notice.leadership_report_url("example/repo", SHA, "42", "2", **DEPLOYMENT) == PAGES_URL
+    assert pages_clock() == 150
 
 
 @pytest.mark.parametrize("invalid", [
@@ -182,7 +198,7 @@ def test_unavailable_pages_returns_no_url(monkeypatch):
     assert notice.leadership_report_url("example/repo", SHA, "42", "2", **DEPLOYMENT, wait=0) == ""
 
 
-def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path, monkeypatch):
+def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path, monkeypatch, pages_clock):
     request = tmp_path / "request.json"
     context = {
         "env_name": "test", "ok": True, "sha": SHA[:8],
@@ -221,10 +237,15 @@ def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path
     assert sent == []
     monkeypatch.setenv("REPORT_RUN_ATTEMPT", "2")
     monkeypatch.setattr(notice, "notification_already_sent", lambda *args: False)
-    monkeypatch.setattr(notice, "leadership_report_url", lambda *args, **kwargs: "")
+    def wrong_summary(url, timeout):
+        assert sent == []
+        return pages_response(sha=OTHER_SHA)
+
+    monkeypatch.setattr(notice, "urlopen", wrong_summary)
     assert notice.process("send", request) == 0
+    assert pages_clock() == 600
     assert sent == [{
-        **context, "test_report_url": "https://github.com/example/repo/actions/runs/42",
+        **context, "test_report_url": "https://github.com/example/repo/actions/runs/42/attempts/2#artifacts",
     }]
 
     def pages(repository, sha, report_id, attempt, **deployment):
