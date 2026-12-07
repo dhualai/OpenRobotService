@@ -14,6 +14,15 @@
 
 ## 一、项目定位
 
+### 2026-12-07 增量：USP 产品页面
+
+- 后台跨项目看板的底部增加 USP 调度产品入口，替换紧急度卡片；月度统计、同步及四项指标不变，不新增 ORS 服务号页面。
+- 真实路由注册于 `frontend/src/main.tsx` 的 `/admin/usp`。`UspProduct.tsx` 和 `components/UspTopology.tsx`、`components/UspMembers.tsx` 分别负责版本总览、只读功能拓扑及版本人员配置。
+- `frontend/src/api/usp.ts` 通过 `VITE_KB_PORTAL_URL` 调用 doc-service 的 USP `releases`、`releases/{id}`、`requirements`、`graph`；复用现有 Token 刷新客户端。开发代理由 `VITE_DEV_KB_TARGET` 指定，默认 `http://127.0.0.1:8767`。需求文档暂无版本关联，页面明确展示 USP 全部需求文档；拓扑展示实时结构，不声称为所选发布版本快照。
+- 工单、开发进度、自动化测试与通知、技术方案及 Bug 文档保持空态；定制分支和版本 tip 本次不接入。参考原型目录不参与 TypeScript 编译、Vitest 或 ESLint，不修改其内容及依赖。
+- 新表 `usp_version_members` 保存版本/角色/用户关系及最后配置人；API 为 `GET /api/admin/usp/member-options`、`GET/PUT /api/admin/usp/versions/{version_id}/members`。读取需登录，写入复用智库编辑或管理员权限；选人和保存均限智能规划研究院的在职用户。迁移 `b7d4f0a91c62` 位于 `a3f7c21b9e04` 之后，发布前执行对应 Alembic 升级；本次未连接或迁移任何实际数据库。
+- 测试：`backend/tests/test_usp_version_members.py`、`frontend/src/pages/__tests__/UspProduct.test.tsx`、`frontend/src/api/__tests__/usp.test.ts`，并补充看板入口和真实路由回归。
+
 ### 2026-12-04 增量：题目审核工单奖金
 
 - 整篇题目提交入口增加 `reward_amount`（整数分，默认0），存储在现有 `tasks.metadata_info`，追加题目不覆盖奖金；无新增表、字段或数据迁移。

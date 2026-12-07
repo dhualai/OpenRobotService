@@ -10,12 +10,14 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getTicketStatusCount, TICKET_STATUS_LIST, URGENCY_LIST } from '@/shared/constants/dashboard';
+import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
+import { Cpu } from 'lucide-react';
+import '@/shared/styles/usp-product.css';
 import { canViewKbEntry } from '@/shared/constants/kbDepartment';
 import { ENV_PREFIX } from '@/config/api';
 import {
   fetchDashboardSummaryAll, syncWecomProjects,
-  type TicketSummary, type ProjectMonthlySummary, type UrgencySummary, type ProjectBriefItem,
+  type TicketSummary, type ProjectMonthlySummary, type ProjectBriefItem,
 } from '@/api/dashboard';
 import UserAvatarMenu from '@/shared/components/UserAvatarMenu';
 import AvatarImg from '@/shared/components/AvatarImg';
@@ -129,7 +131,6 @@ export default function Dashboard() {
   );
   const [ticketSummary, setTicketSummary] = useState<TicketSummary | null>(cachedRef.current?.tickets ?? null);
   const [monthlySummary, setMonthlySummary] = useState<ProjectMonthlySummary | null>(cachedRef.current?.monthly ?? null);
-  const [urgencySummary, setUrgencySummary] = useState<UrgencySummary | null>(cachedRef.current?.urgency ?? null);
   const [projects, setProjects] = useState<ProjectBriefItem[]>(cachedRef.current?.projects_brief ?? []);
   const [syncing, setSyncing] = useState(false);
   const [dataResourceSheetVisible, setDataResourceSheetVisible] = useState(false);
@@ -146,7 +147,6 @@ export default function Dashboard() {
       .then((all) => {
         setTicketSummary(all.tickets);
         setMonthlySummary(all.monthly);
-        setUrgencySummary(all.urgency);
         setProjects(all.projects_brief ?? []);
         // 缓存整包（含工单监测/类型分布/响应时间）：本页只消费部分字段，
         // 「工单数据看板」页读同一份缓存，两页首屏都能先渲染上次快照
@@ -362,20 +362,8 @@ export default function Dashboard() {
             <MacStat value={projects.filter((p) => !p.contact_person).length} label="对接人缺省" tone="blue-4" onClick={() => navigate('/admin/project-progress?filter=no_contact')} />
           </div>
 
-          <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>项目紧急度看板</h3>
-          <div className="mac-urgency-grid">
-            {URGENCY_LIST.map((u) => (
-              <div
-                key={u.key}
-                className="mac-urgency-card"
-                data-tone={u.tone}
-                onClick={() => navigate(`/admin/dashboard/projects/urgency/${u.key}`)}
-              >
-                <div className="mac-urgency-card__value">{urgencySummary?.by_urgency[u.key] ?? 0}</div>
-                <div className="mac-urgency-card__label">{u.label}</div>
-              </div>
-            ))}
-          </div>
+          <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
+          <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
         </section>
 
         {/* ============ 下：更多功能 ============ */}
