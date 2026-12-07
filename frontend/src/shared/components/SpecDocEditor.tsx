@@ -13,6 +13,7 @@ import { Loading, Popup, Toast } from 'tdesign-mobile-react';
 import MDEditor, { type RefMDEditor } from '@uiw/react-md-editor';
 import '@uiw/react-md-editor/markdown-editor.css';
 import '@uiw/react-markdown-preview/markdown.css';
+import remarkBreaks from 'remark-breaks';
 import {
   externalizeInlineImages,
   foldHugeInlineImages,
@@ -304,7 +305,9 @@ export default function SpecDocEditor({
             // 预览渲染统一走 appUrlTransform：md 正文里的图片只存裸 /api/... 代理路径
             // （后端返回即入库），test/prod 网关只路由带环境前缀的 /t|/p/api/，
             // 不补前缀则预览 Tab 裂图（附件代理接口免登录，img 直连即可）。
-            previewOptions={{ urlTransform: appUrlTransform }}
+            // remark-breaks：单换行即换行——编辑 Tab 的 textarea 每个回车都显示换行，
+            // 标准 Markdown 会把单换行并成一段，导致「编辑/预览不一致」（知乎式口径）。
+            previewOptions={{ urlTransform: appUrlTransform, remarkPlugins: [remarkBreaks] }}
             textareaProps={{
               onPaste: handlePaste,
               onDrop: handleDrop,

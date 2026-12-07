@@ -10,8 +10,12 @@ vi.mock('tdesign-mobile-react', () => ({
     (visible ? <div>{children}</div> : null),
 }));
 
-// markdown 渲染 / 编辑器弹层：桩掉，避免拖进重依赖
-vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: () => <div data-testid="md-render" /> }));
+// markdown 渲染 / 编辑器弹层：桩掉，避免拖进重依赖（透出 breaks prop 供断言）
+vi.mock('@/shared/components/MarkdownRenderer', () => ({
+  default: (props: { breaks?: boolean }) => (
+    <div data-testid="md-render" data-breaks={props.breaks ? 'true' : 'false'} />
+  ),
+}));
 vi.mock('@/shared/components/SpecDocEditor', () => ({ default: () => null }));
 
 // 讨论区评论（GET /{task_id}/comments；接口按时间倒序返回，组件内转正序）
@@ -94,6 +98,13 @@ describe('详细问题文档入口（工单详情，标题行按钮 + 弹窗，A
     expect(await screen.findByTestId('md-render')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'AI 汇总讨论内容' })).toBeNull();
     expect(screen.queryByRole('button', { name: '编辑补充' })).toBeNull();
+  });
+
+  it('正文渲染开启「回车即换行」（与编辑器预览同口径）', async () => {
+    render(<SpecDocCard taskId={9527} canEdit={false} />);
+
+    await openSheet();
+    expect(await screen.findByTestId('md-render')).toHaveAttribute('data-breaks', 'true');
   });
 
   it('无文档但可编辑：入口仍在，弹窗内是「编写」与空态文案', async () => {

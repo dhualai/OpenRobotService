@@ -4917,7 +4917,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     userSelect: 'text', WebkitUserSelect: 'text', WebkitTouchCallout: 'default',
                   }}
                 >
-                  <MarkdownRenderer content={m.content} compact={compact} />
+                  <MarkdownRenderer content={m.content} compact={compact} breaks={m.role === 'user'} />
                 </div>
                 <div
                   style={{
