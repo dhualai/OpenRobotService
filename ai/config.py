@@ -218,6 +218,9 @@ class AIConfig(BaseModel):
 
     # ========== 诊断服务 ==========
     diagnosis_scan_interval: int = Field(default=60, description="诊断服务扫描新工单间隔（秒）")
+    diagnosis_new_grace_minutes: int = Field(default=5, description="AI 来源新工单在 new 状态等待多少分钟后开始诊断（给编辑/去重留时间）")
+    diagnosis_min_chars: int = Field(default=20, description="标题+描述的最小字数，过短的新工单不自动诊断")
+    diagnosis_new_max_age_hours: int = Field(default=24, description="new 状态 AI 工单的最大补诊断年龄（小时），避免上线时批量唤醒陈年旧单")
 
     # ========== 知识沉淀 Worker ==========
     enable_knowledge_sink: bool = Field(default=False, description="知识沉淀 Worker 总开关：默认关，测试环境验证 LLM 提炼质量后再开")
@@ -448,6 +451,9 @@ def get_ai_config() -> AIConfig:
         # 派单
         # 诊断服务
         diagnosis_scan_interval=int(os.getenv("DIAGNOSIS_SCAN_INTERVAL", "60")),
+        diagnosis_new_grace_minutes=int(os.getenv("DIAGNOSIS_NEW_GRACE_MINUTES", "5")),
+        diagnosis_min_chars=int(os.getenv("DIAGNOSIS_MIN_CHARS", "20")),
+        diagnosis_new_max_age_hours=int(os.getenv("DIAGNOSIS_NEW_MAX_AGE_HOURS", "24")),
         enable_knowledge_sink=os.getenv("ENABLE_KNOWLEDGE_SINK", "0").strip().lower() in ("1", "true", "yes", "on"),
         # 工单 Agent 状态（开关 + 两个可调参数）。⚠️ 这里是**启动快照**（本函数被
         # @lru_cache 包着）。运行时判断请用 agent_state_enabled() / agent_state_raw_window()
