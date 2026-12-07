@@ -14,6 +14,7 @@ REPORT_FILES = {
     "learner-course-run.json": "ui-learner-evidence",
     "p0-ticket-return-evidence.json": "ui-ticket-return-evidence",
     "p0-ticket-transfer-evidence.json": "ui-ticket-transfer-evidence",
+    "p0-ticket-rework-evidence.json": "ui-ticket-rework-evidence",
 }
 
 
