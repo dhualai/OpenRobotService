@@ -213,7 +213,7 @@ describe('ChatPanel Skill 选择器', () => {
     expect(path).toContain('/qa/ask/stream');
     const body = JSON.parse(String(init.body));
     expect(body.skill_id).toBe('usp_to_keti_landmark');
-    // 工具选择按本轮生效：发送后选中态应清除
+    // 产物型工具（地图转换）发送后选中态应清除
     expect(screen.queryByTestId('selected-skill')).toBeNull();
     expect(view).toBeTruthy();
     await flush();
@@ -275,6 +275,42 @@ describe('ChatPanel Skill 选择器', () => {
     expect(await screen.findByTestId('skills-panel')).toBeTruthy();
     await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
     await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+  });
+
+  it('版本查询工具保持选中，可连续追问，且不自动填充输入框', async () => {
+    mockListSkills.mockResolvedValue([VERSION_SKILL]);
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '这个版本不支持。'],
+      ['result', { action: 'answer', message: '这个版本不支持。' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-usp_version_lookup')); });
+
+    const input = screen.getByTestId('chat-input') as HTMLInputElement;
+    // 查询型工具不自动填示例句
+    expect(input.value).toBe('');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+
+    await act(async () => { fireEvent.change(input, { target: { value: '2.10.0支持跨楼层休息吗' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(mockAskStream.mock.calls[0][1].body)).skill_id).toBe('usp_version_lookup');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await flush();
+
+    await act(async () => { fireEvent.change(input, { target: { value: '好的' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(mockAskStream.mock.calls[1][1].body)).skill_id).toBe('usp_version_lookup');
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+    await flush();
   });
 
   it('工具面板支持按名称/描述搜索，关闭后清空', async () => {

@@ -1051,7 +1051,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     setWebSearch(false);
     setSelectedSkill(skill);
     setSkillsOpen(false);
-    if (!input.trim() && skill.prompt_example) setInput(skill.prompt_example);
+    // 仅产物型工具（如地图转换）自动填示例；查询型工具让用户自己问
+    if (skill.requires_attachment && !input.trim() && skill.prompt_example) {
+      setInput(skill.prompt_example);
+    }
   };
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
@@ -2420,8 +2423,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
-    // 工具选择按「本轮」生效：发送后立即取消选中，下一句「好的」不会被再次送进工具
-    if (activeSkill) setSelectedSkill(null);
+    // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
+    if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
     resumeFollowBottom();
     // 用户开始补充信息：清掉待补充清单卡片（新一轮对话后再 prepare 会重新给出最新缺口）
