@@ -7,6 +7,19 @@
 
 ## 0. 数据来源与口径
 
+### 2026-12-07 增量：USP 版本参与人员
+
+新增关系表 `usp_version_members`，ORM 定义于 `backend/app/models/usp_version.py`，迁移为 `b7d4f0a91c62`。本次未在任何真实环境执行建表，不能视为已部署结构。
+
+| 列 | 类型 | 约束与含义 |
+|---|---|---|
+| `version_id` | varchar(100) | 联合主键；doc-service 中 USP 发布版本的真实 ID，跨服务逻辑关联 |
+| `role` | varchar(16) | 联合主键；负责人、产品经理、研发、测试 |
+| `user_id` | varchar(64) | 联合主键；逻辑关联 `users.id`，只允许智能规划研究院在职人员 |
+| `updated_by` | varchar(64) | 非空；最后保存配置的登录用户 ID（兼容缺少 ID 时记录账号） |
+
+同一用户可担任多个角色，每个角色可配置多人。整版配置在同一事务内替换，非法人员或重复关系不覆盖旧配置；无 doc-service 的物理外键，不涉及工单类型及关联表。
+
 | 项 | 说明 |
 |---|---|
 | ORM 唯一定义点 | `backend/app/models/`（`base.py` 单一 `declarative_base()`，Alembic 导入本包即注册全部模型） |

@@ -138,6 +138,7 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 
 # 可达 USP 内网环境
 from app.models.usp_env import UspEnv
+from app.models.usp_version import UspVersionMember
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -164,6 +165,7 @@ from app.models.wxpay import (
 )
 
 __all__ = [
+    "UspVersionMember",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",

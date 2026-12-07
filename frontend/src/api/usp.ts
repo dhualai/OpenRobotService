@@ -1,0 +1,64 @@
+import { createRequest } from '@/api/client';
+import API_CONFIG from '@/config/api';
+import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+
+export const USP_MEMBER_ROLES = ['负责人', '产品经理', '研发', '测试'] as const;
+export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
+export type UspMemberBinding = { role: UspMemberRole; user_id: string };
+export type UspMember = UspMemberBinding & { name: string; username: string };
+export type UspMembersResponse = { items: UspMember[]; can_edit: boolean };
+export type UspMemberOption = { id: string; name: string; username: string };
+export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
+export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
+export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
+export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
+export type UspRequirement = { id: string; title: string; status?: string };
+export type UspGraphNode = {
+  id: string; title: string; x: number; y: number; w?: number; h?: number;
+  version?: string; band?: string; kind?: string; nested_board?: string | null;
+};
+export type UspGraphGroup = { id: string; title?: string; x: number; y: number; w: number; h: number };
+export type UspGraphEdge = { from: string; to: string; from_side?: string; to_side?: string; from_t?: number; to_t?: number };
+export type UspGraph = {
+  board: string; node_w: number; node_h: number; nodes: UspGraphNode[];
+  groups: UspGraphGroup[]; edges: UspGraphEdge[];
+  domains?: { id: string; title: string; rel_path: string }[];
+};
+
+export function uspPortalUrl(resource = 'usp'): string {
+  return `${KB_PORTAL_URL.replace(/\/+$/, '')}/${resource.replace(/^\/+/, '')}`;
+}
+
+const docsRequest = createRequest(uspPortalUrl('api/v1/products/usp'), 'USP 智库');
+const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'USP 产品');
+
+export function fetchUspVersions(): Promise<UspVersions> {
+  return docsRequest('/releases', { skipCache: true });
+}
+
+export function fetchUspRelease(versionId: string): Promise<UspRelease> {
+  return docsRequest(`/releases/${encodeURIComponent(versionId)}`, { skipCache: true });
+}
+
+export async function fetchUspRequirements(): Promise<UspRequirement[]> {
+  const response = await docsRequest<{ items: UspRequirement[] }>('/requirements', { skipCache: true });
+  return response.items;
+}
+
+export function fetchUspGraph(board?: string): Promise<UspGraph> {
+  return docsRequest(`/graph${board ? `?board=${encodeURIComponent(board)}` : ''}`, { skipCache: true });
+}
+
+export function fetchUspMembers(versionId: string): Promise<UspMembersResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, { skipCache: true });
+}
+
+export function fetchUspMemberOptions(): Promise<UspMemberOptions> {
+  return adminRequest('/usp/member-options', { skipCache: true });
+}
+
+export function saveUspMembers(versionId: string, items: UspMemberBinding[]): Promise<UspMembersResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, {
+    method: 'PUT', body: JSON.stringify({ items: items.map(({ role, user_id }) => ({ role, user_id })) }),
+  });
+}

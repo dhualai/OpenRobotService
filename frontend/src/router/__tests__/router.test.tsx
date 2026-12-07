@@ -133,6 +133,11 @@ const resolvesInRealRouter = (url: string) =>
   REAL_ROUTE_PATHS.some((p) => matchPath(`/${p}`, url) !== null || matchPath(`/${p}`, url.replace(/^\/admin/, '')) !== null);
 
 describe('真实路由表（src/main.tsx）', () => {
+  it('USP 产品页挂在真实后台路由', () => {
+    expect(resolvesInRealRouter('/admin/usp')).toBe(true);
+    expect(MAIN_SRC).toContain("import('@/pages/admin/UspProduct')");
+    expect(MAIN_SRC).toContain("{ path: 'usp', element: <UspProduct /> }");
+  });
   it('题目审核工单归入工单任务，并兼容历史详情链接', () => {
     expect(resolvesInRealRouter('/tasks/reviews/9007199254740993')).toBe(true);
     expect(resolvesInRealRouter('/tasks/learning/reviews/9007199254740993')).toBe(true);

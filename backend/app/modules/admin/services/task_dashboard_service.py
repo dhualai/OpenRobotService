@@ -249,9 +249,7 @@ class TaskDashboardService:
         companies 字段供公司下拉框选项（全部公司，按名称排序）。
         """
         # 公司下拉选项 + 公司名映射（一条轻量查询）
-        company_rows = (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()
-        companies = [{"id": cid, "name": name} for cid, name in company_rows]
-        company_names = {cid: name for cid, name in company_rows}
+        companies, company_names = await TaskDashboardService.load_companies(db)
         dimension = "department" if company_id else "company"
 
         if project_ids is not None and len(project_ids) == 0:
@@ -264,16 +262,54 @@ class TaskDashboardService:
         creator_rows = (await db.execute(creator_query)).all()
         tickets_by_creator = {uid: cnt for uid, cnt in creator_rows if uid}
 
-        # 2) 批量取提单人的公司/部门归属（一条 SQL，避免循环内逐行查库）
-        user_org: Dict[str, tuple] = {}
-        if tickets_by_creator:
-            org_rows = (await db.execute(
-                select(UserDB.id, UserDB.company_id, UserDB.department_id)
-                .where(UserDB.id.in_(list(tickets_by_creator)))
-            )).all()
-            user_org = {uid: (cid, did) for uid, cid, did in org_rows}
+        # 2) 提单人 → 组织标签（None = 不在所选公司内，不计）
+        creator_labels = await TaskDashboardService.resolve_creator_org_labels(
+            db, list(tickets_by_creator), company_id, company_names,
+        )
 
-        # 3) 部门维度需 部门id → 名称 映射（只取该公司下的部门）
+        org_counter: Counter = Counter()
+        for uid, ticket_count in tickets_by_creator.items():
+            label = creator_labels.get(uid)
+            if label is None:
+                continue
+            org_counter[label] += ticket_count
+
+        return {
+            "dimension": dimension,
+            "companies": companies,
+            "by_org": TaskDashboardService.top_orgs(org_counter),
+        }
+
+    @staticmethod
+    async def load_companies(db: AsyncSession):
+        """公司下拉选项 + 公司 id→名称 映射（一条轻量查询，组织分布/周期统计共用）。"""
+        company_rows = (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()
+        companies = [{"id": cid, "name": name} for cid, name in company_rows]
+        company_names = {cid: name for cid, name in company_rows}
+        return companies, company_names
+
+    @staticmethod
+    async def resolve_creator_org_labels(
+        db: AsyncSession,
+        creator_ids: List[str],
+        company_id: Optional[str],
+        company_names: Dict[str, str],
+    ) -> Dict[str, Optional[str]]:
+        """批量把提单人 id 映射为组织标签（与 get_creator_org_analysis 同口径）。
+
+        - 不传 company_id：标签 = 公司名，无公司归「未分配公司」；
+        - 传 company_id：仅该公司提单人有标签（部门名 / 「未分配部门」），
+          其余返回 None 表示不计入。
+        两条 SQL（users 归属 + 该公司部门名），避免循环内逐行查库。
+        """
+        if not creator_ids:
+            return {}
+        org_rows = (await db.execute(
+            select(UserDB.id, UserDB.company_id, UserDB.department_id)
+            .where(UserDB.id.in_(creator_ids))
+        )).all()
+        user_org = {uid: (cid, did) for uid, cid, did in org_rows}
+
         dept_names: Dict[str, str] = {}
         if company_id:
             dept_rows = (await db.execute(
@@ -281,26 +317,25 @@ class TaskDashboardService:
             )).all()
             dept_names = {did: name for did, name in dept_rows}
 
-        org_counter: Counter = Counter()
-        for uid, ticket_count in tickets_by_creator.items():
+        labels: Dict[str, Optional[str]] = {}
+        for uid in creator_ids:
             cid, did = user_org.get(uid, (None, None))
             if company_id:
                 # 选择公司后仅统计该公司提单人的工单
-                if cid != company_id:
-                    continue
-                label = dept_names.get(did or "", "未分配部门")
+                labels[uid] = dept_names.get(did or "", "未分配部门") if cid == company_id else None
             else:
-                label = company_names.get(cid or "", "未分配公司")
-            org_counter[label] += ticket_count
+                labels[uid] = company_names.get(cid or "", "未分配公司")
+        return labels
 
-        # 只展示 Top N，其余并入「其他」，避免饼图图例过长
+    @staticmethod
+    def top_orgs(org_counter: Counter) -> List[Dict[str, Any]]:
+        """只展示 Top N 组织，其余并入「其他」，避免饼图图例过长。"""
         top = org_counter.most_common(TaskDashboardService.ORG_DISPLAY_LIMIT - 1)
         rest_count = sum(org_counter.values()) - sum(c for _, c in top)
         by_org = [{"label": name, "count": c} for name, c in top]
         if rest_count > 0:
             by_org.append({"label": "其他", "count": rest_count})
-
-        return {"dimension": dimension, "companies": companies, "by_org": by_org}
+        return by_org
 
     # 接单人响应时间分桶（秒）：≤15分钟 / ≤1小时 / ≤4小时 / 其他（>4小时）
     RESPONSE_BUCKETS = {
@@ -372,16 +407,38 @@ class TaskDashboardService:
             (time.monotonic() - t1) * 1000,
         )
 
-        # 2b) 预建操作人/处理人身份映射：一次批量查 users 表拿 id/username，
-        #     热循环不再逐行调 same_identity（该函数字符串不等时会同步查库 2 次，
-        #     曾导致 5870 行日志 Python 计算耗时 35s+）
+        # 2b) 预建操作人/处理人身份映射 + 3) Python 侧取每单处理人最早一次查看
+        t2 = time.monotonic()
+        response_seconds = await TaskDashboardService.resolve_response_seconds(db, view_rows)
+        by_bucket = TaskDashboardService.bucket_response_seconds(response_seconds.values())
+        logger.info(
+            "[dashboard response-time] Python 计算/分桶耗时 %.0fms, responded=%d",
+            (time.monotonic() - t2) * 1000,
+            len(response_seconds),
+        )
+
+        return {
+            "total": total,
+            "responded": len(response_seconds),
+            "by_bucket": by_bucket,
+        }
+
+    @staticmethod
+    async def resolve_response_seconds(db: AsyncSession, view_rows) -> Dict[int, float]:
+        """由 VIEW 日志原始行算出每单「处理人首次点开 - 创建」的响应秒数。
+
+        view_rows 每行为 (task_id, operator, viewed_at, assigned_to, task_created_at)。
+        仅处理人本人的查看参与；未指派 / 处理人从未点开的工单不出现在结果中。
+        """
+        # 预建操作人/处理人身份映射：一次批量查 users 表拿 id/username，
+        # 热循环不再逐行调 same_identity（该函数字符串不等时会同步查库 2 次，
+        # 曾导致 5870 行日志 Python 计算耗时 35s+）
         t1b = time.monotonic()
         operators = {row[1] for row in view_rows if row[1]}
         assignees = {row[3] for row in view_rows if row[3]}
         identity_values = operators | assignees
         identity_map: Dict[str, Set[str]] = {}
         if identity_values:
-            from app.models.identity import UserDB
             values = list(identity_values)
             user_rows = (
                 await db.execute(
@@ -403,8 +460,7 @@ class TaskDashboardService:
             (time.monotonic() - t1b) * 1000,
         )
 
-        # 3) Python 侧计算：只保留处理人本人的查看，取每单最早一条
-        t2 = time.monotonic()
+        # 只保留处理人本人的查看，取每单最早一条
         first_view: Dict[int, datetime] = {}
         created_map: Dict[int, datetime] = {}
         for task_id, operator, viewed_at, assignee, task_created in view_rows:
@@ -420,32 +476,25 @@ class TaskDashboardService:
                 first_view[task_id] = viewed_at
                 created_map[task_id] = task_created
 
+        return {
+            task_id: max((viewed_at - created_map[task_id]).total_seconds(), 0)
+            for task_id, viewed_at in first_view.items()
+            if created_map.get(task_id) is not None
+        }
+
+    @staticmethod
+    def bucket_response_seconds(seconds_iter) -> List[Dict[str, Any]]:
+        """响应秒数按 RESPONSE_BUCKETS 分桶，返回前端环图用的 by_bucket 列表。"""
         bucket_counts: Dict[str, int] = {key: 0 for key in TaskDashboardService.RESPONSE_BUCKETS}
-        for task_id, viewed_at in first_view.items():
-            created = created_map.get(task_id)
-            if created is None:
-                continue
-            elapsed = max((viewed_at - created).total_seconds(), 0)
+        for elapsed in seconds_iter:
             for key, (_lo, hi, _label) in TaskDashboardService.RESPONSE_BUCKETS.items():
                 if hi is None or elapsed <= hi:
                     bucket_counts[key] += 1
                     break
-
-        by_bucket = [
+        return [
             {"key": key, "label": label, "count": bucket_counts[key]}
             for key, (_lo, _hi, label) in TaskDashboardService.RESPONSE_BUCKETS.items()
         ]
-        logger.info(
-            "[dashboard response-time] Python 计算/分桶耗时 %.0fms, responded=%d",
-            (time.monotonic() - t2) * 1000,
-            len(first_view),
-        )
-
-        return {
-            "total": total,
-            "responded": len(first_view),
-            "by_bucket": by_bucket,
-        }
 
     @staticmethod
     async def get_avg_close_time_analysis(

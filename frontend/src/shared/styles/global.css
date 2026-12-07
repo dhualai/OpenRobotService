@@ -3578,6 +3578,122 @@ html, body, #root {
     column-gap: 12px;
   }
 }
+
+/* ===== 工单数据看板：时间窗切换（全部/日/周/月/季/年）+ 周期导航 + 同比角标 ===== */
+.mac-period-bar { padding-top: 10px; padding-bottom: 10px; }
+.mac-period-bar__seg {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(241, 244, 244, 0.8);
+}
+.mac-period-bar__btn {
+  padding: 6px 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mac-muted-fg);
+  transition: color 0.2s, background 0.2s, box-shadow 0.2s;
+}
+.mac-period-bar__btn.is-active {
+  background: #fff;
+  color: var(--mac-blue-2);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.mac-period-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.mac-period-nav__arrow {
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(232, 234, 234, 0.9);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--mac-fg);
+}
+.mac-period-nav__arrow:disabled { color: rgba(136, 141, 143, 0.4); cursor: not-allowed; }
+.mac-period-nav__title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mac-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mac-period-nav__loading {
+  margin-left: 6px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 400;
+  color: var(--mac-muted-fg);
+}
+.mac-period-nav__reset {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--mac-blue-soft);
+  color: var(--mac-blue-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mac-period-bar__hint {
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--mac-muted-fg);
+  text-align: center;
+}
+/* 卡片标题下的本期 / 去年同期对照行 */
+.mac-period-compare {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 10px;
+  font-size: 11.5px;
+  color: var(--mac-muted-fg);
+}
+.mac-period-compare > b {
+  font-size: 15px;
+  color: var(--mac-fg);
+  font-variant-numeric: tabular-nums;
+}
+.mac-period-compare__prev { font-variant-numeric: tabular-nums; }
+/* 同比角标：图例行 / 对照行尾部，涨红跌绿（工单增多非好事，只做方向区分不做褒贬） */
+.mac-yoy {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 15px;
+  vertical-align: 1px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: rgba(241, 244, 244, 0.9);
+  color: var(--mac-muted-fg);
+}
+.mac-yoy--up { background: #fbecec; color: #ad4545; }
+.mac-yoy--down { background: #e6f5ee; color: #2a8a5a; }
 /* 平均完单耗时横向条形图：标签 + 轨道 + 耗时数值 */
 .mac-avgclose-bar {
   display: flex;
