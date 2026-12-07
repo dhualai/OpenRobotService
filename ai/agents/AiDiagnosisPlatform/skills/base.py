@@ -21,6 +21,9 @@ class SkillContext:
     attachment_object_path: str = ""
     # selector=前端能力选择器；planner=LLM 规划器触发。用于调用来源统计。
     invocation_source: str = "planner"
+    # 规划器调用时传入的工具参数（如版本查询的 query/version/kind）。
+    # 显式选择器与无参技能为空 dict。
+    tool_args: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
