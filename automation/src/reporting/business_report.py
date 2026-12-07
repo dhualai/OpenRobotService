@@ -29,6 +29,9 @@ if __package__:
         CLEANUP_RESULTS, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
         load_ticket_return_evidence,
     )
+    from .ticket_rework_evidence import (
+        TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
+    )
     from .ticket_transfer_evidence import (
         TEMPORARY_ACTOR_RESULTS, TICKET_TRANSFER_ID, TICKET_TRANSFER_STEPS, TICKET_TRANSFER_TITLE,
         load_ticket_transfer_evidence, load_ticket_transfer_reference,
@@ -46,6 +49,9 @@ else:
     from ticket_return_evidence import (
         CLEANUP_RESULTS, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
         load_ticket_return_evidence,
+    )
+    from ticket_rework_evidence import (
+        TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
     )
     from ticket_transfer_evidence import (
         TEMPORARY_ACTOR_RESULTS, TICKET_TRANSFER_ID, TICKET_TRANSFER_STEPS, TICKET_TRANSFER_TITLE,
@@ -1052,7 +1058,7 @@ def _ticket_flow_actual(step, result, *, show_http=False):
 
 def _summary_rows(
     html_text: str, results=None, *, ticket_return_evidence=None, ticket_transfer_evidence=None,
-    show_ticket_transfer=False,
+    show_ticket_transfer=False, ticket_rework_evidence=None, show_ticket_rework=False,
 ):
     cards = _SCENARIO_CARD.findall(html_text)
     for block in cards:
@@ -1084,6 +1090,10 @@ def _summary_rows(
     if show_ticket_transfer or ticket_transfer_evidence is not None:
         yield _ticket_flow_summary_row(
             ticket_transfer_evidence, TICKET_TRANSFER_ID, TICKET_TRANSFER_TITLE, TICKET_TRANSFER_STEPS,
+        )
+    if show_ticket_rework or ticket_rework_evidence is not None:
+        yield _ticket_flow_summary_row(
+            ticket_rework_evidence, TICKET_REWORK_ID, TICKET_REWORK_TITLE, TICKET_REWORK_STEPS,
         )
 
 
@@ -1154,7 +1164,7 @@ def _transfer_reference_card(evidence):
 
 def _render_summary_flows(
     rows, results, service_account_ui, ticket_return_evidence=None, learner_course=None,
-    ticket_transfer_evidence=None,
+    ticket_transfer_evidence=None, ticket_rework_evidence=None,
 ):
     """Render public, allowlisted outcomes from this run alongside the step definitions."""
     scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
@@ -1216,15 +1226,16 @@ def _render_summary_flows(
             if learner:
                 run_link = _linked_text('查看本次学员页面实跑', learner['run_url'])
                 trigger += f'<p class="flow-source">本次验证 · {run_link}</p>'
-        elif scenario_id in (TICKET_RETURN_ID, TICKET_TRANSFER_ID):
-            transfer = scenario_id == TICKET_TRANSFER_ID
-            evidence = ticket_transfer_evidence if transfer else ticket_return_evidence
-            module = TICKET_TRANSFER_TITLE if transfer else TICKET_RETURN_FLOW
-            definitions = TICKET_TRANSFER_STEPS if transfer else TICKET_RETURN_STEPS
+        elif scenario_id in (TICKET_RETURN_ID, TICKET_TRANSFER_ID, TICKET_REWORK_ID):
+            module, definitions, evidence = {
+                TICKET_RETURN_ID: (TICKET_RETURN_FLOW, TICKET_RETURN_STEPS, ticket_return_evidence),
+                TICKET_TRANSFER_ID: (TICKET_TRANSFER_TITLE, TICKET_TRANSFER_STEPS, ticket_transfer_evidence),
+                TICKET_REWORK_ID: (TICKET_REWORK_TITLE, TICKET_REWORK_STEPS, ticket_rework_evidence),
+            }[scenario_id]
             source = SOURCE_LABELS["service-account-ui"]
             source_badge = _source_tag(source, _source_kind(source))
             trigger = f'<p class="flow-source">来源 · {esc(source)}</p>' + _ticket_flow_notes(evidence)
-            steps = _ticket_flow_steps(definitions, evidence, show_http=transfer)
+            steps = _ticket_flow_steps(definitions, evidence, show_http=scenario_id != TICKET_RETURN_ID)
         elif scenario_id == _OVERDUE_FLOW_ID:
             steps = [
                 (
@@ -1252,12 +1263,14 @@ def business_summary_page(
     service_account_ui=None, ticket_return_evidence=None, learner_course=None,
     deployment_run_id: str = "", deployment_run_attempt: str = "",
     ticket_transfer_evidence=None, ticket_transfer_reference=None, show_ticket_transfer=False,
+    ticket_rework_evidence=None, show_ticket_rework=False,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = list(_summary_rows(
         html_text, results, ticket_return_evidence=ticket_return_evidence,
         ticket_transfer_evidence=ticket_transfer_evidence,
         show_ticket_transfer=show_ticket_transfer or ticket_transfer_reference is not None,
+        ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
     counts = collections.Counter(row[2] for row in rows)
     rows = _order_summary_rows(rows)
@@ -1290,6 +1303,7 @@ def business_summary_page(
     )
     flows = _render_summary_flows(
         rows, results, service_account_ui, ticket_return_evidence, learner_course, ticket_transfer_evidence,
+        ticket_rework_evidence,
     )
     transfer_history = _transfer_reference_card(ticket_transfer_reference)
     title = '自动化验收报告' if deployment_run_id and deployment_run_attempt else '自动化验收摘要'
@@ -1329,12 +1343,14 @@ def business_summary_page(
 def business_summary_markdown(
     html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None, learner_course=None,
     ticket_transfer_evidence=None, ticket_transfer_reference=None, show_ticket_transfer=False,
+    ticket_rework_evidence=None, show_ticket_rework=False,
 ) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
     rows = _order_summary_rows(_summary_rows(
         html_text, results, ticket_return_evidence=ticket_return_evidence,
         ticket_transfer_evidence=ticket_transfer_evidence,
         show_ticket_transfer=show_ticket_transfer or ticket_transfer_reference is not None,
+        ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
     if not rows:
         return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
@@ -1348,6 +1364,7 @@ def business_summary_markdown(
         lines.append(f'| {module} | {flow} | {status} | {coverage or "—"} | {reason or "—"} |')
     for flow in _render_summary_flows(
         rows, results, service_account_ui, ticket_return_evidence, learner_course, ticket_transfer_evidence,
+        ticket_rework_evidence,
     ):
         lines.extend(["", flow])
     if ticket_transfer_reference is not None:
@@ -1380,6 +1397,10 @@ def main(argv=None):
                         help='转派闭环的本次部署证据 JSON')
     parser.add_argument('--ticket-transfer-reference', type=pathlib.Path,
                         help='独立转派实跑的历史证据 JSON')
+    parser.add_argument('--ticket-rework-evidence', type=pathlib.Path,
+                        help='本次部署的验收打回工单页面实跑证据')
+    parser.add_argument('--show-ticket-rework', action='store_true',
+                        help='在部署报告展示验收打回流程')
     parser.add_argument('--show-ticket-transfer', action='store_true',
                         help='展示本次转派闭环，缺少证据时显示未验证')
     args = parser.parse_args(argv)
@@ -1589,6 +1610,13 @@ def main(argv=None):
         )
         if args.ticket_transfer_evidence else None
     )
+    rework_evidence = (
+        load_ticket_rework_evidence(
+            args.ticket_rework_evidence, commit=commit,
+            environment=args.service_account_ui_environment or 'service-account-test',
+        )
+        if args.ticket_rework_evidence else None
+    )
     transfer_reference = (
         load_ticket_transfer_reference(args.ticket_transfer_reference) if args.ticket_transfer_reference else None
     )
@@ -1601,6 +1629,13 @@ def main(argv=None):
         ))
         if transfer_reference:
             p.append(_transfer_reference_card(transfer_reference))
+    if args.show_ticket_rework or rework_evidence is not None:
+        rework_row = _ticket_flow_summary_row(
+            rework_evidence, TICKET_REWORK_ID, TICKET_REWORK_TITLE, TICKET_REWORK_STEPS,
+        )
+        p.extend(_render_summary_flows(
+            [rework_row], results, ui_run, ticket_rework_evidence=rework_evidence,
+        ))
 
     p.append('<div class="note"><b>怎么看这份报告：</b>每个「场景」= 一次完整的功能验证。'
              '展开场景可看到执行了哪几步（✓ 成功 / ✗ 失败），每步可再展开查看'
@@ -1621,6 +1656,7 @@ def main(argv=None):
                 ticket_return_evidence=return_evidence, learner_course=learner_course,
                 ticket_transfer_evidence=transfer_evidence, ticket_transfer_reference=transfer_reference,
                 show_ticket_transfer=args.show_ticket_transfer,
+                ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
             ),
             encoding='utf-8',
         )
@@ -1634,6 +1670,7 @@ def main(argv=None):
                 ticket_return_evidence=return_evidence, learner_course=learner_course,
                 ticket_transfer_evidence=transfer_evidence, ticket_transfer_reference=transfer_reference,
                 show_ticket_transfer=args.show_ticket_transfer,
+                ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
             ),
             encoding='utf-8',
         )

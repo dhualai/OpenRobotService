@@ -274,7 +274,7 @@ jobs:
           UI_COURSE_PROBE_OUTPUT: automation/output/ui-business-evidence/course-source.json
           UI_COURSE_PROBE_ID: ${{ inputs.direct_test_site && inputs.learner_readback_only && '1bf21e0f66a14c2db18d18a7cbf3ce6c' || '' }}
           UI_LEARNER_EVIDENCE_OUTPUT: ${{ inputs.direct_test_site && (inputs.report_suite || (inputs.learner_only && !inputs.learner_readback_only)) && 'automation/output/ui-business-evidence/learner-course-run.json' || '' }}
-          UI_TICKET_REWORK_RESULT: ${{ inputs.ticket_rework_only && 'automation/output/p0-ticket-rework-result.json' || '' }}
+          UI_TICKET_REWORK_RESULT: ${{ (inputs.report_suite || inputs.ticket_rework_only) && 'automation/output/p0-ticket-rework-result.json' || '' }}
           UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
           UI_REGRESSION_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
           UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
@@ -287,7 +287,7 @@ jobs:
           if [ -n "$UI_LEARNER_EVIDENCE_OUTPUT" ]; then
             cases=(automation/tests/ui/test_service_account_learning_answer.py)
           fi
-          if [ -n "$UI_TICKET_REWORK_RESULT" ]; then
+          if [ "${{ inputs.ticket_rework_only }}" = true ]; then
             cases=(automation/tests/ui/test_service_account_ticket_rework.py)
           elif [ -n "$UI_COURSE_PROBE_ID" ]; then
             cases=(automation/tests/ui/test_service_account_course_source.py)

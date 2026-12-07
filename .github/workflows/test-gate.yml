@@ -847,6 +847,13 @@ jobs:
           if [ -f automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json ]; then
             ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
           fi
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            ui_args+=(--show-ticket-rework)
+            rework=automation/output/ui-ticket-rework-evidence/p0-ticket-rework-evidence.json
+            if [ -f "$rework" ]; then
+              ui_args+=(--ticket-rework-evidence "$rework")
+            fi
+          fi
           GITHUB_SHA="$TEST_GATE_SHA" python3 "$renderer" \
             --results automation/output/allure-results \
             --context automation/output/test-gate-report.json --expect-gate \
@@ -935,7 +942,7 @@ jobs:
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import (
               business_summary_page, load_current_learner_course, load_service_account_ui, load_ticket_return_evidence,
-              load_ticket_transfer_evidence, load_ticket_transfer_reference,
+              load_ticket_transfer_evidence, load_ticket_transfer_reference, load_ticket_rework_evidence,
           )
           from automation.src.reporting.report_data import load_results
 
@@ -953,6 +960,9 @@ jobs:
           )
           ticket_transfer = load_ticket_transfer_evidence(
               output / "ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json", commit=commit,
+          )
+          ticket_rework = load_ticket_rework_evidence(
+              output / "ui-ticket-rework-evidence/p0-ticket-rework-evidence.json", commit=commit,
           )
           transfer_reference = load_ticket_transfer_reference(
               Path(template) / "automation/references/acceptance-evidence/p0-ticket-transfer-960.json",
@@ -974,6 +984,7 @@ jobs:
                   ticket_return_evidence=ticket_return, learner_course=learner,
                   ticket_transfer_evidence=ticket_transfer, ticket_transfer_reference=transfer_reference,
                   show_ticket_transfer=True,
+                  ticket_rework_evidence=ticket_rework, show_ticket_rework=bool(deployment_run),
                   deployment_run_id=deployment_run,
                   deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
               ),

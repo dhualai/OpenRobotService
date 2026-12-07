@@ -80,9 +80,13 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
     if problem is None:
         problem = "USP 使用问题。模拟机器人无法启动，故障码 E1001，已尝试重启仍无效。仅用于测试，无现场设备。"
     description = f"[指定处理人：{assignee}]\n{problem}"
+    # Keep the chat request focused on creating the draft. The full problem details
+    # are entered in the draft form, where the scenario verifies the ticket fields.
     question = (
-        f"请为项目 Leo_test（{PROJECT}）生成报障（problem）工单草稿。"
-        f"标题：{title}。{description} 请直接生成工单草稿。"
+        f"我要在项目 Leo_test（{PROJECT}）提一个报障（problem）工单。"
+        f"标题：{title}。描述：[指定处理人：{assignee}]"
+        "USP 使用问题，仅用于测试，无现场设备。"
+        "请直接生成工单草稿。"
     )
     reporter = UiPageActions(runtime.u1_page, runtime.gateway_url)
     handler = UiPageActions(runtime.u2_page, runtime.gateway_url)
@@ -91,7 +95,13 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
     try:
         with step("S01"):
             reporter.login(runtime.u1_username, runtime.u1_password)
-            expect(reporter.page.get_by_test_id("nav-item-tasks")).to_be_visible()
+            try:
+                expect(reporter.page.get_by_test_id("nav-item-tasks")).to_be_visible(timeout=20_000)
+            except AssertionError:
+                for message in ("页面版本已更新", "页面出错了"):
+                    if reporter.page.get_by_text(message, exact=True).is_visible():
+                        raise AssertionError(f"登录后工作台显示：{message}") from None
+                raise
         with step("S02"):
             reporter.start_new_conversation()
             expect(reporter.page.get_by_test_id("chat-send").first).to_be_disabled()
@@ -139,7 +149,7 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
             )
             try:
                 with allure.step("清理本次测试数据"):
-                    if os.getenv("UI_DEPLOYMENT_REPORT_SUITE") == "1" and ticket_id is not None:
+                    if os.getenv("UI_REGRESSION_DEPLOYED") == "1" and ticket_id is not None:
                         close = cleanup.close_created_ticket(ticket_id, title)
                         if close.outcome != "closed":
                             allure.attach("本次创建的测试工单未能确认关闭", name="清理告警")
