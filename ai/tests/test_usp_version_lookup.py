@@ -126,10 +126,74 @@ async def test_no_match_falls_back_for_general_query():
 
 
 @pytest.mark.asyncio
-async def test_no_match_with_version_does_not_fall_back():
+async def test_no_match_with_version_also_falls_back():
     skill = UspVersionLookupSkill()
     result = await skill.run(_ctx("9.9.9 有没有量子纠缠功能", version="9.9.9"))
-    assert result.data.get("fallback") is False
+    assert result.data.get("fallback") is True
+
+
+@pytest.mark.asyncio
+async def test_explicit_selector_no_match_falls_back(monkeypatch):
+    """前端选中 Skill 后用户只回「好的」：不能把「暂未找到」模板句当回答。"""
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+
+    memory = SimpleNamespace(
+        session_id="sess_selector_fallback",
+        turns=[
+            {"role": "user", "content": "2.10.0支持跨楼层休息吗"},
+            {"role": "assistant", "content": "您当前的 2.10.0 不支持跨楼层自动休息，需升级到 v2.11.0 或更高。"},
+        ],
+        metadata={"agent_state": {"attachments": []}},
+    )
+
+    class _MemoryManager:
+        max_turns = 20
+
+        async def add_turn(self, session_id, role, content):
+            memory.turns.append({"role": role, "content": content})
+            return memory
+
+        async def get_memory(self, session_id):
+            return memory
+
+        async def save_memory(self, memory):
+            return None
+
+    captured: dict = {}
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
+    pipeline._memory_manager = _MemoryManager()
+    pipeline._kb_image_allowlist = {}
+    pipeline._vehicle_manuals = {}
+    pipeline._retrieval_cache = {}
+
+    async def _fake_plan(request, state, mem):
+        return "diagnosis", []
+
+    pipeline._plan_tools = _fake_plan
+
+    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
+        captured["docs"] = reference_docs
+        yield {"event": "token", "data": "好的，升级后有问题随时找我。"}
+        yield {"event": "result", "data": {"message": "好的，升级后有问题随时找我。"}}
+
+    pipeline._diagnosis_oneshot_branch = _fake_oneshot
+
+    async def _fake_finalize(session_id, state, thinking, action, message,
+                             streaming=False, vehicle_choices=None):
+        return {"action": action, "message": message, "title": ""}
+
+    pipeline._finalize_diagnosis = _fake_finalize
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+
+    request = pm.DiagnosisRequest(
+        session_id="sess_selector_fallback", query="好的", created_by="alice",
+        skill_id="usp_version_lookup")
+    state = pm.AgentState(session_id="sess_selector_fallback")
+    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    tokens = [str(e["data"]) for e in events if e["event"] == "token"]
+    assert not any("暂未" in t for t in tokens)
+    assert any("好的" in t for t in tokens)
+    assert events[-1]["event"] == "result"
 
 
 @pytest.mark.asyncio

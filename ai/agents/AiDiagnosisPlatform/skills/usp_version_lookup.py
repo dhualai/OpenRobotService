@@ -311,7 +311,7 @@ def lookup(query: str, version: str = "", kind: str = "auto",
         return LookupResult(
             query=query, user_version=user_version, kind=kind,
             generated=data.get("generated", ""), summary=summary,
-            no_match=not summary, fallback=not user_version,
+            no_match=not summary, fallback=not summary,
             version_only=version_only,
         )
 
@@ -365,7 +365,7 @@ def lookup(query: str, version: str = "", kind: str = "auto",
         return LookupResult(
             query=query, user_version=user_version, kind=kind,
             generated=data.get("generated", ""), summary=summary,
-            no_match=not summary, fallback=not user_version,
+            no_match=not summary, fallback=not summary,
             version_only=version_only,
         )
 

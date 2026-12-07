@@ -6029,21 +6029,28 @@ class AiDiagnosisPlatform:
                 len(_selector_result.artifacts),
                 request.session_id,
             )
-            state.diagnosis_rounds += 1
-            state.phase = "diagnosing"
-            yield {"event": "token", "data": _selector_result.message}
-            _selector_final = await self._finalize_diagnosis(
-                request.session_id, state,
-                thinking="", action="answer", message=_selector_result.message,
-                streaming=True,
-            )
-            if _selector_result.artifacts:
-                _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
-            _selector_final.update(_selector_result.data)
-            if _selector_final.get("title"):
-                yield {"event": "title", "data": {"title": _selector_final["title"]}}
-            yield {"event": "result", "data": _selector_final}
-            return
+            if _selector_result.data.get("fallback"):
+                # 显式选中 Skill 但本轮没匹配到内容（如用户只回「好的」）：
+                # 不短路，继续走正常规划/回答链路，避免把模板句当 AI 回答。
+                logger.info(
+                    "[skill] selector 无匹配，回落正常对话: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+            else:
+                state.diagnosis_rounds += 1
+                state.phase = "diagnosing"
+                yield {"event": "token", "data": _selector_result.message}
+                _selector_final = await self._finalize_diagnosis(
+                    request.session_id, state,
+                    thinking="", action="answer", message=_selector_result.message,
+                    streaming=True,
+                )
+                if _selector_result.artifacts:
+                    _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
+                _selector_final.update(_selector_result.data)
+                if _selector_final.get("title"):
+                    yield {"event": "title", "data": {"title": _selector_final["title"]}}
+                yield {"event": "result", "data": _selector_final}
+                return
 
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
         # 不写关键词表：用户这句话是「补充说明」还是「不想提单了」还是「新问题」，
