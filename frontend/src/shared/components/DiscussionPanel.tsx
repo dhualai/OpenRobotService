@@ -1493,7 +1493,7 @@ export default function DiscussionPanel({
                             });
                           }}
                         >
-                          <MarkdownRenderer content={replaceWechatEmoji(c.content)} compact />
+                          <MarkdownRenderer content={replaceWechatEmoji(c.content)} compact breaks />
                         </ClipboardRefContext.Provider>
                       );
                     })()}
