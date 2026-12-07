@@ -197,10 +197,11 @@ async def test_qa_skills_endpoint_returns_public_manifests(monkeypatch):
     result = await ai_router.list_qa_skills(SimpleNamespace(headers={}))
     assert result["code"] == 0
     skills = result["data"]["skills"]
-    assert len(skills) == 1
-    assert skills[0]["id"] == "usp_to_keti_landmark"
-    assert "object_path" not in skills[0]
-    assert "max_file_size" in skills[0]
+    ids = {item["id"] for item in skills}
+    assert {"usp_to_keti_landmark", "usp_version_lookup"} <= ids
+    landmark = next(item for item in skills if item["id"] == "usp_to_keti_landmark")
+    assert "object_path" not in landmark
+    assert "max_file_size" in landmark
 
 
 @pytest.mark.asyncio
