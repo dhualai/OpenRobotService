@@ -997,10 +997,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // Skill 选择器（ORS-1323）：能力列表来自 AI 服务；选中后下一轮显式携带 skill_id。
   const [skills, setSkills] = useState<AiSkill[]>([]);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsQuery, setSkillsQuery] = useState('');
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
   const selectedSkillRef = useRef(selectedSkill);
   selectedSkillRef.current = selectedSkill;
+  const toolsRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!isCall || !token) return;
     let cancelled = false;
@@ -1011,13 +1013,48 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       .finally(() => { if (!cancelled) setSkillsLoading(false); });
     return () => { cancelled = true; };
   }, [isCall, token]);
+  // 工具面板：点面板外部 / Esc 关闭，避免只能再点一次入口才能收起
+  useEffect(() => {
+    if (!skillsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (toolsRef.current && target && !toolsRef.current.contains(target)) {
+        setSkillsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSkillsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [skillsOpen]);
+  // 面板关闭时清空搜索词，下次打开回到完整列表
+  useEffect(() => {
+    if (!skillsOpen) setSkillsQuery('');
+  }, [skillsOpen]);
+  const skillFilter = skillsQuery.trim().toLowerCase();
+  const filteredSkills = skillFilter
+    ? skills.filter((skill) => (
+      `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
+    ))
+    : skills;
   const selectSkill = (skill: AiSkill) => {
+    if (skill.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
+    }
+    // 工具与联网搜索互斥：选工具时关闭联网搜索
+    setWebSearch(false);
     setSelectedSkill(skill);
     setSkillsOpen(false);
-    if (skill.requires_attachment && !pendingItems.some((item) => item.file.name.toLowerCase().endsWith('.json'))) {
-      Toast({ message: '请先上传 USP 地图 JSON，再发送转换请求', theme: 'warning' });
+    // 仅产物型工具（如地图转换）自动填示例；查询型工具让用户自己问
+    if (skill.requires_attachment && !input.trim() && skill.prompt_example) {
+      setInput(skill.prompt_example);
     }
-    if (!input.trim() && skill.prompt_example) setInput(skill.prompt_example);
   };
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
@@ -1517,6 +1554,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 待发送附件：file 与预览 url 绑定为同一对象，彻底消除「双 state + index 对齐」导致的
   // 预览图与实际 File 错位问题（#384：粘贴图片预览正确但发送成另一张）。
   const [pendingItems, setPendingItems] = useState<Array<{ file: File; url?: string }>>([]);
+  // 工具前置条件：地图转换需要一个可用的 JSON 源（本轮待传或历史附件）
+  const hasJsonSource = pendingItems.some((item) => item.file.name.toLowerCase().endsWith('.json'))
+    || messages.some((message) => (
+      message.role === 'user' && (message.attachment?.name || '').toLowerCase().endsWith('.json')
+    ));
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   // 语音 tap/hold 双模式 + 真实音量可视化
   const voiceInteractionModeRef = useRef<'tap' | 'hold' | null>(null);
@@ -2373,21 +2415,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       Toast({ message: '单条消息上限 500 字，请精简或转为附件上传', theme: 'warning' });
       return;
     }
-    // 显式 Skill（ORS-1323）：发送前校验 JSON 源；当前会话中的历史 JSON 附件也可复用。
+    // 显式工具（ORS-1323）：发送前校验 JSON 源；当前会话中的历史 JSON 附件也可复用。
     const activeSkill = selectedSkillRef.current;
-    if (activeSkill?.requires_attachment) {
-      const hasPendingJson = files.some((file) => file.name.toLowerCase().endsWith('.json'));
-      const hasHistoryJson = messages.some((message) => (
-        message.role === 'user' && message.attachment?.name.toLowerCase().endsWith('.json')
-      ));
-      if (!hasPendingJson && !hasHistoryJson) {
-        Toast({ message: '请先上传 USP 地图 JSON，再使用该 Skill', theme: 'warning' });
-        return;
-      }
-      setSelectedSkill(null);
+    if (activeSkill?.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
     }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
+    // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
+    if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
     resumeFollowBottom();
     // 用户开始补充信息：清掉待补充清单卡片（新一轮对话后再 prepare 会重新给出最新缺口）
@@ -4249,27 +4286,31 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         </div>
       )}
       {isCall && !selectMode && (
-        <>
+        <div className="chat-tools-wrap" ref={toolsRef}>
           <div className="chat-websearch-bar chat-toolbar-bar">
             <button
               type="button"
               className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
-              onClick={() => setSkillsOpen((v) => !v)}
+              onClick={() => {
+                const next = !skillsOpen;
+                setSkillsOpen(next);
+                if (next) setWebSearch(false); // 工具与联网搜索互斥
+              }}
               aria-expanded={skillsOpen}
               aria-controls="chat-skills-panel"
-              aria-label="Skills"
+              aria-label="工具"
               data-testid="skills-entry"
             >
               <Wrench size={13} strokeWidth={2} />
-              <span>Skills</span>
+              <span>工具</span>
             </button>
             {selectedSkill && (
               <button
                 type="button"
                 className="chat-websearch-chip is-on"
                 onClick={() => setSelectedSkill(null)}
-                title="点击取消已选 Skill"
-                aria-label={`取消选择 ${selectedSkill.title}`}
+                title="点击取消已选工具"
+                aria-label={`取消选择工具 ${selectedSkill.title}`}
                 data-testid="selected-skill"
               >
                 <span>{selectedSkill.title}</span>
@@ -4279,7 +4320,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             <button
               type="button"
               className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
-              onClick={() => setWebSearch((v) => !v)}
+              onClick={() => {
+                const next = !webSearch;
+                setWebSearch(next);
+                if (next) {
+                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具
+                  setSelectedSkill(null);
+                  setSkillsOpen(false);
+                }
+              }}
               title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
               aria-label="联网搜索"
               aria-pressed={webSearch}
@@ -4290,31 +4339,51 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           </div>
           {skillsOpen && (
             <div className="chat-skills-panel" id="chat-skills-panel" data-testid="skills-panel">
-              <div className="chat-skills-panel__title">可用 Skills</div>
+              <div className="chat-skills-panel__head">
+                <div className="chat-skills-panel__title">可用工具</div>
+                <input
+                  type="search"
+                  className="chat-skills-panel__search"
+                  placeholder="搜索工具"
+                  aria-label="搜索工具"
+                  data-testid="skills-search"
+                  value={skillsQuery}
+                  onChange={(e) => setSkillsQuery(e.target.value)}
+                />
+              </div>
               {skillsLoading ? (
-                <div className="chat-skills-panel__empty">正在加载 Skills…</div>
+                <div className="chat-skills-panel__empty">正在加载工具…</div>
               ) : skills.length === 0 ? (
-                <div className="chat-skills-panel__empty">暂无可用 Skills</div>
+                <div className="chat-skills-panel__empty">暂无可用工具</div>
+              ) : filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">没有匹配的工具</div>
               ) : (
                 <div className="chat-skills-panel__list">
-                  {skills.map((skill) => (
-                    <button
-                      key={skill.id}
-                      type="button"
-                      className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}`}
-                      onClick={() => selectSkill(skill)}
-                      aria-label={`选择 ${skill.title}`}
-                      data-testid={`skill-${skill.id}`}
-                    >
-                      <span className="chat-skills-panel__name">{skill.title}</span>
-                      <span className="chat-skills-panel__desc">{skill.description}</span>
-                    </button>
-                  ))}
+                  {filteredSkills.map((skill) => {
+                    const unavailable = skill.requires_attachment && !hasJsonSource;
+                    return (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
+                        onClick={() => selectSkill(skill)}
+                        aria-disabled={unavailable}
+                        aria-label={`${unavailable ? '需先上传 JSON，' : ''}选择 ${skill.title}`}
+                        data-testid={`skill-${skill.id}`}
+                      >
+                        <span className="chat-skills-panel__name">{skill.title}</span>
+                        <span className="chat-skills-panel__desc">{skill.description}</span>
+                        {unavailable && (
+                          <span className="chat-skills-panel__hint">需先上传 .json 文件</span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
           )}
-        </>
+        </div>
       )}
       <div
         className={`chat-input-bar${selectMode ? ' is-select-disabled' : ''}`}
