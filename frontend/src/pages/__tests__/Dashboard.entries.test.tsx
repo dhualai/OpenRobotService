@@ -32,6 +32,7 @@ function renderDashboard() {
         <Route path="/admin/entries" element={<AdminEntries />} />
         <Route path="/admin/entries/:category" element={<AdminEntries />} />
         <Route path="/admin/question-generation" element={<p>题目生成页面</p>} />
+        <Route path="/admin/usp" element={<p>USP 产品详情</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -43,6 +44,15 @@ describe('后台首页其他入口权限', () => {
       username: 'entries-test', projectIds: [], permissions: [], isAdmin: false,
       canViewKnowledgeContribution: false, canManageKnowledgeChallenges: false,
     });
+  });
+
+  it('跨项目看板显示 USP 入口，不显示 ORS 或紧急度卡片', async () => {
+    await act(async () => { renderDashboard(); });
+    expect(screen.getByText('产品页面')).toBeInTheDocument();
+    expect(screen.queryByText('ORS 服务号')).not.toBeInTheDocument();
+    expect(screen.queryByText('项目紧急度看板')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: /USP 调度产品/ }));
+    expect(screen.getByText('USP 产品详情')).toBeInTheDocument();
   });
 
   it.each([
