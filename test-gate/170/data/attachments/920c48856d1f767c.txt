@@ -1,0 +1,2 @@
+INFO     app.services.notification_outbox_service:notification_outbox_service.py:340 [Outbox] 已送达 工单1501 type=6 → test-assignee (计划 2026-12-07 01:00:00)
+INFO     app.services.notification_outbox_service:notification_outbox_service.py:340 [Outbox] 已送达 工单1501 type=6 → test-supervisor (计划 2026-12-07 01:00:00)
