@@ -95,6 +95,20 @@ const SKILL = {
   version: '1',
 };
 
+const VERSION_SKILL = {
+  id: 'usp_version_lookup',
+  title: 'USP 版本查询',
+  description: '查询功能首次支持版本与 Bug 修复版本',
+  scene: 'call',
+  icon: 'history',
+  enabled: true,
+  requires_attachment: false,
+  accepted_extensions: [],
+  max_file_size: 10 * 1024 * 1024,
+  prompt_example: '跨楼层自动休息是哪个版本开始支持的？',
+  version: '1',
+};
+
 function sseResponse(events: Array<[string, unknown]>) {
   const parts: string[] = [];
   for (const [event, data] of events) {
@@ -261,6 +275,31 @@ describe('ChatPanel Skill 选择器', () => {
     expect(await screen.findByTestId('skills-panel')).toBeTruthy();
     await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
     await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
+  });
+
+  it('工具面板支持按名称/描述搜索，关闭后清空', async () => {
+    mockListSkills.mockResolvedValue([SKILL, VERSION_SKILL]);
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    expect(within(panel).getByText('USP 版本查询')).toBeTruthy();
+    const search = within(panel).getByTestId('skills-search') as HTMLInputElement;
+
+    await act(async () => { fireEvent.change(search, { target: { value: '版本' } }); });
+    expect(within(panel).getByText('USP 版本查询')).toBeTruthy();
+    expect(within(panel).queryByText('USP 地图转科钛二维码地图')).toBeNull();
+
+    await act(async () => { fireEvent.change(search, { target: { value: '不存在' } }); });
+    expect(within(panel).getByText('没有匹配的工具')).toBeTruthy();
+
+    // 关闭再打开，搜索词应清空
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const reopened = await screen.findByTestId('skills-panel');
+    expect((within(reopened).getByTestId('skills-search') as HTMLInputElement).value).toBe('');
   });
 
   it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {

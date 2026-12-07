@@ -3124,11 +3124,34 @@ html, body, #root {
   border-radius: var(--radius-xl);
   box-shadow: 0 8px 24px rgb(15 23 42 / 8%);
 }
+.chat-skills-panel__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .chat-skills-panel__title {
   font-size: 12px;
   font-weight: 600;
   color: var(--muted-foreground);
-  margin-bottom: 8px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+.chat-skills-panel__search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 38%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+.chat-skills-panel__search:focus {
+  border-color: var(--blue-2);
+  background: #fff;
 }
 .chat-skills-panel__empty {
   font-size: 12px;

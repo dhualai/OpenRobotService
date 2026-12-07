@@ -997,6 +997,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // Skill 选择器（ORS-1323）：能力列表来自 AI 服务；选中后下一轮显式携带 skill_id。
   const [skills, setSkills] = useState<AiSkill[]>([]);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsQuery, setSkillsQuery] = useState('');
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
   const selectedSkillRef = useRef(selectedSkill);
@@ -1031,6 +1032,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [skillsOpen]);
+  // 面板关闭时清空搜索词，下次打开回到完整列表
+  useEffect(() => {
+    if (!skillsOpen) setSkillsQuery('');
+  }, [skillsOpen]);
+  const skillFilter = skillsQuery.trim().toLowerCase();
+  const filteredSkills = skillFilter
+    ? skills.filter((skill) => (
+      `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
+    ))
+    : skills;
   const selectSkill = (skill: AiSkill) => {
     if (skill.requires_attachment && !hasJsonSource) {
       Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
@@ -4325,14 +4336,27 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           </div>
           {skillsOpen && (
             <div className="chat-skills-panel" id="chat-skills-panel" data-testid="skills-panel">
-              <div className="chat-skills-panel__title">可用工具</div>
+              <div className="chat-skills-panel__head">
+                <div className="chat-skills-panel__title">可用工具</div>
+                <input
+                  type="search"
+                  className="chat-skills-panel__search"
+                  placeholder="搜索工具"
+                  aria-label="搜索工具"
+                  data-testid="skills-search"
+                  value={skillsQuery}
+                  onChange={(e) => setSkillsQuery(e.target.value)}
+                />
+              </div>
               {skillsLoading ? (
                 <div className="chat-skills-panel__empty">正在加载工具…</div>
               ) : skills.length === 0 ? (
                 <div className="chat-skills-panel__empty">暂无可用工具</div>
+              ) : filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">没有匹配的工具</div>
               ) : (
                 <div className="chat-skills-panel__list">
-                  {skills.map((skill) => {
+                  {filteredSkills.map((skill) => {
                     const unavailable = skill.requires_attachment && !hasJsonSource;
                     return (
                       <button
