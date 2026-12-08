@@ -128,6 +128,44 @@ async def test_planner_emits_quick_ticket(monkeypatch, make_state):
     assert args["summary"] == "支持跨楼层自动充电"
 
 
+@pytest.mark.asyncio
+async def test_planner_quick_project_hint(monkeypatch, make_state):
+    """规划器同轮捕捉到项目简称 → plan 带 quick_project_hint，快速分支可跳过项目题。"""
+    class _FakeLLM:
+        async def complete_with_tools(self, **kwargs):
+            return {"tool_calls": [
+                {"name": "route", "arguments": {"intent": "ticket"}},
+                {"name": "quick_ticket",
+                 "arguments": {"ticket_type": "bug", "summary": "现场车不动"}},
+                {"name": "mention_project", "arguments": {"project_name": "东昇"}},
+            ]}
+
+    async def _fake_get_intent_client():
+        return _FakeLLM()
+
+    import ai.core as ai_core
+    monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
+    platform = pipeline_mod.AiDiagnosisPlatform.__new__(pipeline_mod.AiDiagnosisPlatform)
+    monkeypatch.setattr(
+        platform, "_get_user_projects",
+        AsyncMock(return_value=[{
+            "name": "河南郑州东昇汽配厂潜伏车项目", "code": "7"}]))
+    monkeypatch.setattr(
+        platform, "_get_all_project_names",
+        AsyncMock(return_value=["河南郑州东昇汽配厂潜伏车项目"]))
+    state = make_state()
+    from ai.core.memory import SessionMemory
+    memory = SessionMemory(session_id=state.session_id, turns=[], metadata={})
+    request = pipeline_mod.DiagnosisRequest(
+        session_id=state.session_id, query="提个bug，东昇现场车不动")
+
+    intent, plan = await platform._plan_tools(request, state, memory)
+    assert intent == "ticket"
+    assert "quick_project_hint" in [n for n, _ in plan]
+    hint = dict(plan)["quick_project_hint"]
+    assert hint["name"] == "河南郑州东昇汽配厂潜伏车项目"
+
+
 # ================================================================
 # 快速分支
 # ================================================================
@@ -308,6 +346,28 @@ async def test_quick_branch_usp_alias_skips_project_ask(
     assert result["version_ask"] is True
     assert state.quick_project == {"name": "USP产品", "code": "000"}
     assert result["quick_ticket"]["project"] == "USP产品"
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_planner_hint_skips_project_ask(
+        platform, make_state, make_request):
+    """规划器已捕捉到项目（简称唯一命中）→ 快速分支直接用，不再弹项目题。"""
+    state = make_state()
+    request = make_request(
+        query="提个bug，东昇现场车不动", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory,
+        {"ticket_type": "bug", "summary": "现场车不动"},
+        {"name": "河南郑州东昇汽配厂潜伏车项目", "code": "7"})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "project_ask" not in result
+    assert not result.get("version_ask")  # 非 USP → 直接普通草稿
+    review = next(e["data"] for e in events
+                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    assert review["draft"]["project"] == "河南郑州东昇汽配厂潜伏车项目"
+    assert review["draft"]["project_id"] == "7"
 
 
 # ================================================================

@@ -3755,6 +3755,7 @@ class AiDiagnosisPlatform:
             intent = "diagnosis"
             plan = []
             mention_raw = ""
+            mention_hit: Optional[dict] = None
             quick_args: Optional[dict] = None
             for tc in resp.get("tool_calls") or []:
                 name = tc.get("name")
@@ -3800,6 +3801,7 @@ class AiDiagnosisPlatform:
                         state.mentioned_project = {
                             "name": _lt_name,
                             "code": str(_lt.get("project_id") or "")}
+                        mention_hit = state.mentioned_project
                         logger.info(f"[mention] 规划器捕捉上单项目指代: {_lt_name}")
                     else:
                         logger.info('[mention] 指代 last 但上单无项目记录，忽略')
@@ -3834,6 +3836,7 @@ class AiDiagnosisPlatform:
                         if _hit:
                             state.mentioned_project = _hit
                             state.ambiguous_project_candidates = []
+                            mention_hit = _hit
                             logger.info(f"[mention] 规划器捕捉项目提及: "
                                         f"{mention_raw!r} → {_hit['name']}")
                         elif state.ambiguous_project_candidates:
@@ -3846,6 +3849,7 @@ class AiDiagnosisPlatform:
                             if _conf:
                                 state.mentioned_project = _conf
                                 state.ambiguous_project_candidates = []
+                                mention_hit = _conf
                                 logger.info(f"[mention] 歧义确认: {mention_raw!r} "
                                             f"→ {_conf['name']}")
                             else:
@@ -3863,9 +3867,15 @@ class AiDiagnosisPlatform:
                 # 快速提单优先：即使规划器 route 漏判 ticket，也按提单处理
                 intent = "ticket"
                 plan.insert(0, ("quick_ticket", quick_args))
+                # 同轮 planner 捕捉到的项目（含简称唯一命中/上单指代）→ 快速
+                # 分支直接用，跳过项目题（与普通提单的提及预填同一套校验）。
+                if mention_hit:
+                    plan.append(("quick_project_hint", mention_hit))
                 logger.info(f"[plan] 快速提单: session={request.session_id}, "
                             f"type={quick_args.get('ticket_type')!r}, "
-                            f"summary={str(quick_args.get('summary') or '')[:40]!r}")
+                            f"summary={str(quick_args.get('summary') or '')[:40]!r}"
+                            + (f", project_hint={mention_hit.get('name')!r}"
+                               if mention_hit else ""))
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
@@ -5703,7 +5713,8 @@ class AiDiagnosisPlatform:
     # ================================================================
 
     async def _quick_ticket_branch(self, request, state: AgentState, memory,
-                                   quick_call: Optional[dict] = None):
+                                   quick_call: Optional[dict] = None,
+                                   project_hint: Optional[dict] = None):
         """快速提单分支（SSE）：一句话 → 选项目 →（USP产品）选版本 → 弹窗。
 
         与普通提单的边界：
@@ -5788,6 +5799,26 @@ class AiDiagnosisPlatform:
             return
 
         qt = state.quick_ticket
+
+        # 规划器同轮捕捉到的项目（简称唯一命中/上单指代）→ 直接用，跳过项目题。
+        # 数据来自 planner mention 的服务端校验（_match_project_mention），
+        # 与普通提单的提及预填同一套防幻觉闸门。
+        if project_hint and not state.quick_project:
+            _h = project_hint if isinstance(project_hint, dict) else {}
+            _hn = str(_h.get("name") or "").strip()
+            if _hn:
+                state.quick_project = {
+                    "name": _hn,
+                    "code": str(_h.get("code") or "").strip(),
+                }
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                logger.info(f"[quick_ticket] 规划器项目提及直接采用: "
+                            f"{_hn}({state.quick_project['code']}), "
+                            f"session={request.session_id}")
 
         # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
         project = state.quick_project
@@ -7042,6 +7073,9 @@ class AiDiagnosisPlatform:
             _quick_args = next(
                 (a for n, a in ((_plan[1] if _plan else []) or [])
                  if n == "quick_ticket"), None)
+            _quick_hint = next(
+                (a for n, a in ((_plan[1] if _plan else []) or [])
+                 if n == "quick_project_hint"), None)
             if _quick_args and not _normalize_quick_type(
                     _quick_args.get("ticket_type")):
                 # 类型非法：不进入快速分支（否则无事件返回=用户空等），
@@ -7072,7 +7106,7 @@ class AiDiagnosisPlatform:
                 logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
                             f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
                 async for ev in self._quick_ticket_branch(
-                        request, state, memory, _quick_args):
+                        request, state, memory, _quick_args, _quick_hint):
                     yield ev
                 return
 
