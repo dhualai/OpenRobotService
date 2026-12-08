@@ -426,6 +426,11 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+// 鼠标主环境（hover + 精细指针，与 global.css 放开正文拖选的媒体查询同口径）：
+// 右键弹操作菜单、且长按链不生效的环境。触屏（含触屏笔）仍走长按交互。
+const IS_MOUSE_PRIMARY = typeof window !== 'undefined'
+  && !!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
+
 const MessageBubble = memo(function MessageBubble({
   msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
@@ -466,7 +471,7 @@ const MessageBubble = memo(function MessageBubble({
   selectMode?: boolean;
   checked?: boolean;
   onCheck?: (id: string) => void;
-  onLongPress?: (id: string, rect: DOMRect) => void;
+  onLongPress?: (id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => void;
   // 长按就地全选（0922 微信式）：本气泡进入选择态（全选高亮+父层手柄）
   selActive?: boolean;
 }) {
@@ -500,6 +505,9 @@ const MessageBubble = memo(function MessageBubble({
       className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}${msg.streaming ? ' notranslate' : ''}`}
       data-msg-id={msg.id}
       onPointerDown={canLongPress && !selectMode ? (e) => {
+        // 鼠标不走长按链：PC 上按住 500ms 会误触发「就地全选+菜单」（截图选中全文的
+        // 根因），且原生拖选已由 CSS 在 hover+精指针环境放开，右键弹同款菜单（下方）
+        if (e.pointerType === 'mouse') return;
         // 仅主键/触摸；移动指针滑出取消
         if (e.button !== 0) return;
         clearPress();
@@ -509,8 +517,18 @@ const MessageBubble = memo(function MessageBubble({
             ?? wrapRef.current)?.getBoundingClientRect();
           if (rect) onLongPress?.(msg.id, rect);
           if (navigator.vibrate) navigator.vibrate(15);
-          if (navigator.vibrate) navigator.vibrate(15);
         }, 500);
+      } : undefined}
+      onContextMenu={canLongPress && !selectMode ? (e) => {
+        // PC 右键 = 同款操作菜单（复制/多选，微信 PC 版习惯）：不触发就地全选，
+        // 局部复制由原生拖选完成（右键前已选中的区段=「复制跟随选区」）。
+        // 触屏长按也会派发 contextmenu——非鼠标环境直接放行，冒泡到消息区
+        // 容器统一 preventDefault，避免与长按菜单重复弹出。
+        if (!IS_MOUSE_PRIMARY) return;
+        e.preventDefault();
+        const rect = (wrapRef.current?.querySelector(':scope > .chat-bubble')
+          ?? wrapRef.current)?.getBoundingClientRect();
+        if (rect) onLongPress?.(msg.id, rect, { selectAll: false });
       } : undefined}
       onPointerUp={clearPress}
       onPointerLeave={clearPress}
@@ -1122,9 +1140,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 就地选中的消息 id（安卓；fixed 手柄坐标已随自绘手柄一并移除）
   const [selMsgId, setSelMsgId] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const openPressMenu = useCallback((id: string, rect: DOMRect) => {
+  const openPressMenu = useCallback((id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => {
     setPressMenu({ id, rect });
-    setSelMsgId(id);   // 长按同时就地全选该消息（MessageBubble 内 effect 执行）
+    // 长按同时就地全选该消息（MessageBubble 内 effect 执行）；PC 右键不全选，
+    // 选区交给原生拖选（复制跟随当前选区，无选区=整条）
+    if (opts?.selectAll !== false) setSelMsgId(id);
   }, []);
   const closePressMenu = useCallback(() => setPressMenu(null), []);
   // pressMenu 关闭（外点/复制/多选）→ 统一清选区与手柄
