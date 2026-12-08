@@ -74,6 +74,10 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
 # ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
 # 弹窗、不在对话里逐项收集字段。
 _USP_PRODUCT_NAME = "USP产品"
+# 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
+# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
+# 普通提单仍按原项目名规则，不扩大匹配面。
+_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
 _QUICK_TICKET_TYPES = ("bug", "feature")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
@@ -3004,6 +3008,12 @@ class AiDiagnosisPlatform:
         hits = [p for p in pool
                 if str(p.get("name") or "").strip()
                 and str(p["name"]).strip() in q]
+        # 「usp的bug」「usp产品」这类产品简称：只在快速提单里落 USP产品
+        # （USP产品 不在 user_project_roles，用户常用简称；词边界避免 USPEX）
+        if _USP_PRODUCT_ALIAS_RE.search(q):
+            usp = next((p for p in pool if _is_usp_product_project(p)), None)
+            if usp and all(p.get("name") != usp.get("name") for p in hits):
+                hits.append(usp)
         if len(hits) == 1:
             return hits[0]
         return None

@@ -37,6 +37,24 @@ def test_quick_type_whitelist():
     assert _normalize_quick_type("") == ""
 
 
+def test_quick_project_usp_alias():
+    pool = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "客户A", "code": "1"},
+        {"name": "河北沧州恩硕USP多品牌混行展厅项目", "code": "2"},
+    ]
+    # 「usp的bug」→ USP产品（项目名精确匹配不到）
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "提个bug，编辑外设事件前端会卡住，usp的bug", pool) == {
+        "name": "USP产品", "code": "000"}
+    # 词边界：USPEX 不命中
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "USPEX 的 bug", pool) is None
+    # 同时说了具体 USP 项目 → 歧义，不臆断
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "河北沧州恩硕USP多品牌混行展厅项目里 usp 的bug", pool) is None
+
+
 def test_usp_version_normalize_and_text_parse():
     assert _normalize_usp_version({"id": "usp_v2103", "semver": "v2.10.3"}) == {
         "id": "usp_v2103", "semver": "v2.10.3"}
@@ -264,6 +282,32 @@ async def test_quick_branch_description_turn_then_asks_project(
     assert result["project_ask"] is True
     assert state.quick_ticket["summary"] == "车在二楼不动，按了任务也不走"
     assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_usp_alias_skips_project_ask(
+        platform, make_state, make_request, monkeypatch):
+    """用户说「usp的bug」→ 直接落 USP产品，不再弹项目题，直接出选版本。"""
+    state = make_state()
+    request = make_request(
+        query="提个bug，编辑外设事件前端会卡住，usp的bug",
+        session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates",
+        AsyncMock(return_value=[{"name": "客户A", "code": "1"}]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory,
+        {"ticket_type": "bug", "summary": "编辑外设事件前端会卡住"})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "project_ask" not in result
+    assert result["version_ask"] is True
+    assert state.quick_project == {"name": "USP产品", "code": "000"}
+    assert result["quick_ticket"]["project"] == "USP产品"
 
 
 # ================================================================
