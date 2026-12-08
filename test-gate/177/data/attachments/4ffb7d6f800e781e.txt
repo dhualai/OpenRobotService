@@ -1,0 +1,4 @@
+written: /tmp/pytest-of-runner/pytest-0/test_report_cli_can_append_sco0/complete.html (18982 bytes)
+modules=0 scenes=0 failed=0
+summary: /tmp/pytest-of-runner/pytest-0/test_report_cli_can_append_sco0/summary.md
+summary page: /tmp/pytest-of-runner/pytest-0/test_report_cli_can_append_sco0/summary.html
