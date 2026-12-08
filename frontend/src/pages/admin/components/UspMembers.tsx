@@ -7,8 +7,8 @@ import {
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
-function MemberEditor({ versionId, members, onClose, onSaved }: {
-  versionId: string; members: UspMember[]; onClose: () => void; onSaved: (response: UspMembersResponse) => void;
+function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }: {
+  versionId: string; members: UspMember[]; legacyUnverified: boolean; onClose: () => void; onSaved: (response: UspMembersResponse) => void;
 }) {
   const options = useUspResource(fetchUspMemberOptions);
   const [draft, setDraft] = useState<UspMemberBinding[]>(() => members.map(({ role, user_id }) => ({ role, user_id })));
@@ -16,6 +16,7 @@ function MemberEditor({ versionId, members, onClose, onSaved }: {
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [overwriteConfirmed, setOverwriteConfirmed] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const available = options.data?.items || [];
   const needle = search.trim().toLocaleLowerCase();
@@ -71,6 +72,7 @@ function MemberEditor({ versionId, members, onClose, onSaved }: {
       <div className="usp-editor" ref={dialogRef} role="dialog" aria-modal="true" aria-label="配置版本参与人员" tabIndex={-1} onKeyDown={handleKeys}>
         <div className="usp-card__header"><h2>配置版本参与人员</h2><button className="usp-icon-button" type="button" aria-label="关闭人员配置" disabled={saving} onClick={onClose}><X size={18} /></button></div>
         <p className="usp-hint">仅可选择智能规划研究院在职人员</p>
+        {legacyUnverified && <div className="usp-legacy-warning" role="alert"><p>旧版参与人员可能未完整加载。建议先重试发布版本；继续保存将以当前选择覆盖此版本的人员配置。</p><label><input type="checkbox" disabled={saving} checked={overwriteConfirmed} onChange={(event) => setOverwriteConfirmed(event.target.checked)} />我已了解，按当前选择覆盖人员配置</label></div>}
         <div className="usp-editor__filters">
           <label>配置角色<select aria-label="配置角色" value={role} disabled={saving} onChange={(event) => setRole(event.target.value as UspMemberRole)}>{USP_MEMBER_ROLES.map((item) => <option key={item}>{item}</option>)}</select></label>
           <label>搜索人员<input aria-label="搜索人员" value={search} disabled={saving} onChange={(event) => setSearch(event.target.value)} placeholder="搜索姓名或账号" /></label>
@@ -97,27 +99,30 @@ function MemberEditor({ versionId, members, onClose, onSaved }: {
         </div>
         {unavailable.length > 0 && <p className="usp-error" role="alert">部分已配置人员不在当前可选名单中，请先移除后保存。</p>}
         {error && <p className="usp-error" role="alert">{error}</p>}
-        <div className="usp-editor__actions"><button className="usp-button" type="button" disabled={saving} onClick={onClose}>取消</button><button className="usp-button usp-button--primary" type="button" disabled={saving || !options.data || Boolean(options.error) || unavailable.length > 0} onClick={save}>{saving ? '正在保存…' : '保存配置'}</button></div>
+        <div className="usp-editor__actions"><button className="usp-button" type="button" disabled={saving} onClick={onClose}>取消</button><button className="usp-button usp-button--primary" type="button" disabled={saving || !options.data || Boolean(options.error) || unavailable.length > 0 || (legacyUnverified && !overwriteConfirmed)} onClick={save}>{saving ? '正在保存…' : '保存配置'}</button></div>
       </div>
     </div>
   );
 }
 
-export default function UspMembers({ versionId }: { versionId: string }) {
+export default function UspMembers({ versionId, fallbackVersionId, legacyUnverified = false, onRetryVersions, onEdit }: {
+  versionId: string; fallbackVersionId?: string; legacyUnverified?: boolean; onRetryVersions?: () => void; onEdit?: () => void;
+}) {
   const [editing, setEditing] = useState(false);
-  const load = useCallback(() => versionId ? fetchUspMembers(versionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId]);
+  const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId]);
   const resource = useUspResource(load);
 
   return (
-    <UspCard title="版本参与人员" action={versionId && resource.data?.can_edit ? <button className="usp-button" type="button" aria-label="编辑参与人员" onClick={() => setEditing(true)}><Pencil size={14} />编辑</button> : undefined}>
+    <UspCard title="版本参与人员" action={versionId && resource.data?.can_edit ? <button className="usp-button" type="button" aria-label="编辑参与人员" onClick={() => { onEdit?.(); setEditing(true); }}><Pencil size={14} />编辑</button> : undefined}>
       {versionId ? <>
+        {legacyUnverified && <div className="usp-legacy-warning"><p>发布版本列表加载失败，旧版人员配置可能未完整读取，暂不能确认未配置的角色。</p><button className="usp-button" type="button" onClick={onRetryVersions}>重试人员版本映射</button></div>}
         <UspResourceState {...resource} label="参与人员" />
         {resource.data && <div className="usp-members">{USP_MEMBER_ROLES.map((role) => {
           const people = resource.data!.items.filter((person) => person.role === role);
-          return <div className="usp-member-row" key={role}><span className="usp-member-row__role">{role}</span><div className="usp-member-row__people">{people.length ? people.map((person) => <span className="usp-member-chip" key={person.user_id}>{person.name}</span>) : <span className="usp-muted">未配置</span>}</div></div>;
+          return <div className="usp-member-row" key={role}><span className="usp-member-row__role">{role}</span><div className="usp-member-row__people">{people.length ? people.map((person) => <span className="usp-member-chip" key={person.user_id}>{person.name}</span>) : <span className="usp-muted">{legacyUnverified ? '配置待确认' : '未配置'}</span>}</div></div>;
         })}</div>}
       </> : <p className="usp-empty">请先选择发布版本，再配置参与人员</p>}
-      {editing && resource.data && <MemberEditor versionId={versionId} members={resource.data.items} onClose={() => setEditing(false)} onSaved={(response) => { resource.setState({ data: response, loading: false, error: '' }); setEditing(false); }} />}
+      {editing && resource.data && <MemberEditor versionId={versionId} members={resource.data.items} legacyUnverified={legacyUnverified} onClose={() => setEditing(false)} onSaved={(response) => { resource.setState({ data: response, loading: false, error: '' }); setEditing(false); }} />}
     </UspCard>
   );
 }

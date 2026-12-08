@@ -19,6 +19,14 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .usp-product button:focus-visible, .usp-product a:focus-visible, .usp-product select:focus-visible, .usp-editor :focus-visible { outline: 2px solid #4badd4; outline-offset: 3px; }
 .usp-version-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 18px 20px; background: linear-gradient(105deg, #dfedf4 0%, #eff7f9 60%, #fff 100%); }
 .usp-version-banner__number { margin: 5px 0; font-size: 22px; font-weight: 700; color: #2c526b; }
+.usp-version-progress { margin: 8px 0 0; max-width: 340px; }
+.usp-version-progress__summary { display: flex; justify-content: space-between; gap: 20px; font-size: 12px; color: #477d9f; margin-bottom: 6px; }
+.usp-version-progress__track { height: 8px; min-width: 180px; border-radius: 8px; overflow: hidden; background: #dceaf1; }
+.usp-version-progress__fill { height: 100%; border-radius: inherit; background: #55acd2; }
+.usp-document-search { display: flex; flex-direction: column; gap: 7px; font-size: 12px; margin: 14px 0; }
+.usp-legacy-warning { margin-bottom: 14px; padding: 12px; border: 1px solid var(--mac-border, #e8eef1); border-radius: 12px; background: var(--butter-soft, #fff9e8); color: var(--mac-fg, #303435); font-size: 12px; line-height: 1.6; }
+.usp-legacy-warning p { margin: 0 0 8px; }
+.usp-legacy-warning label { display: flex; align-items: flex-start; gap: 6px; }
 .usp-version-banner__selector { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .usp-version-banner__selector select { max-width: 250px; }
 .usp-badge { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 14px; color: #3192b9; background: #e3f6fc; font-size: 11px; white-space: nowrap; }
