@@ -8951,6 +8951,8 @@ html, body, #root {
 .quick-version-sheet__item:active { border-color: var(--primary); background: var(--blue-soft); }
 .quick-version-sheet__item:disabled { opacity: .6; }
 .quick-version-sheet__item--other { background: transparent; border-style: dashed; }
+.quick-version-sheet__item--pending { background: var(--apricot-soft); border-color: color-mix(in oklab, var(--apricot) 45%, var(--border)); }
+.quick-version-sheet__item--pending .quick-version-sheet__semver { color: var(--apricot); }
 .quick-version-sheet__semver { font-size: 14px; font-weight: 600; }
 .quick-version-sheet__tag { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .quick-version-sheet__all { display: flex; flex-direction: column; gap: 8px; }

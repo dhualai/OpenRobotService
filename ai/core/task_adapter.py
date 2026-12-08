@@ -194,6 +194,10 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
         _vsv = str(_usp_ver.get("semver") or "").strip()
         if _vid and _vsv:
             meta["usp_version"] = {"id": _vid, "semver": _vsv}
+    # 版本待定（ORS-1332）：提单时不知道版本，先落标记；后续确认版本后
+    # 在工单里关联（metadata_info.usp_version + 清掉 pending）。
+    if not meta.get("usp_version") and ticket.get("usp_version_pending"):
+        meta["usp_version_pending"] = True
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]

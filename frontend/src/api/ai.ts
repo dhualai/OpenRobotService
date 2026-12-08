@@ -355,6 +355,9 @@ export interface TicketDraft {
   /** USP 产品版本（ORS-1332 快速提单）：{id: 后台版本 id, semver: 版本号}。
    *  仅 USP产品 项目带此字段；普通项目单不出现。 */
   usp_version?: { id: string; semver: string } | null;
+  /** USP 版本待定（提单人暂不知道版本）：落 metadata_info.usp_version_pending，
+   *  后续确认后在工单里关联。 */
+  usp_version_pending?: boolean;
   /** 快速提单标记（一句话提 bug/需求）：前端可据此使用简化表单 */
   quick_intake?: boolean;
   [k: string]: unknown;
@@ -406,6 +409,8 @@ export interface QuickTicketPrepareBody {
   project: string;
   project_id?: string;
   usp_version?: { id: string; semver: string } | null;
+  /** 版本待定：USP产品 不传 usp_version，传 true */
+  usp_version_pending?: boolean;
 }
 
 export const qaPrepareQuickTicket = (body: QuickTicketPrepareBody) =>

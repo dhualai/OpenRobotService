@@ -3533,11 +3533,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     const ask = quickVersionAsk;
     if (!ask) return;
     try {
+      const quickBody = version.kind === 'pending'
+        ? { usp_version: null, usp_version_pending: true }
+        : { usp_version: { id: version.id, semver: version.semver } };
       const res = await qaPrepareQuickTicket({
         session_id: ask.sessionId,
         project: ask.project,
         project_id: ask.projectId,
-        usp_version: version,
+        ...quickBody,
       });
       if (res?.code !== 0 || !res?.data?.draft) {
         Toast({ message: res?.message || '生成工单草稿失败，请重试', theme: 'error' });

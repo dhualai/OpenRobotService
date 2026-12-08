@@ -145,14 +145,15 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
     """
     kind = "bug" if ticket_type == "bug" else "需求"
     return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
-            "当前版本、最近两个历史版本，或点「其他版本」从完整列表中选择；"
+            "当前版本、最近两个历史版本、版本待定，或点「以往版本」从完整列表中选择；"
             "也可以直接回复版本号。")
 
 
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
                               project: Dict[str, str],
                               version: Optional[Dict[str, str]] = None,
-                              attachments: Optional[list] = None) -> dict:
+                              attachments: Optional[list] = None,
+                              version_pending: bool = False) -> dict:
     """快速提单草稿（确定性构造，不调 LLM）。
 
     弹窗是字段填写的主入口，草稿只负责把用户已经给出的信息（类型、概述、
@@ -197,6 +198,12 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         draft["metadata_info"] = {"usp_version": dict(version)}
         if ticket_type == "bug":
             draft["version"] = version.get("semver", "")
+    elif version_pending:
+        # 版本待定：先落单；后续在工单里确认版本后关联（metadata_info.usp_version）
+        draft["usp_version_pending"] = True
+        draft["metadata_info"] = {"usp_version_pending": True}
+        if ticket_type == "bug":
+            draft["version"] = "待定"
     return draft
 
 
@@ -5944,19 +5951,22 @@ class AiDiagnosisPlatform:
 
     def _quick_draft_for_state(self, session_id: str, state: AgentState, memory,
                                project: Dict[str, str],
-                               version: Optional[Dict[str, str]] = None) -> dict:
+                               version: Optional[Dict[str, str]] = None,
+                               version_pending: bool = False) -> dict:
         """构造快速单草稿：项目/版本已定，附件用本会话当前累积列表。"""
         attachments = (memory.metadata.get("agent_state") or {}).get(
             "attachments") or []
         draft = _build_quick_ticket_draft(
             session_id, state, project, version=version,
-            attachments=[a for a in attachments if isinstance(a, dict)])
+            attachments=[a for a in attachments if isinstance(a, dict)],
+            version_pending=version_pending)
         draft["ticket_seq"] = state.ticket_seq + 1
         return draft
 
     async def prepare_quick_ticket(self, session_id: str, project_name: str,
                                    project_id: str = "",
                                    usp_version=None,
+                                   usp_version_pending: bool = False,
                                    created_by: str = "") -> dict:
         """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
 
@@ -5987,15 +5997,22 @@ class AiDiagnosisPlatform:
             if not project:
                 return {"code": 1, "message": "项目不在你的项目列表中，请在弹窗中重新选择"}
         version = None
+        version_pending = False
         if _is_usp_product_project(project):
-            version = _normalize_usp_version(usp_version)
-            if not version:
-                return {"code": 1, "message": "USP产品的工单需要选择版本"}
+            if usp_version_pending:
+                version_pending = True
+            else:
+                version = _normalize_usp_version(usp_version)
+                if not version:
+                    return {"code": 1,
+                            "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
         state.ticket_type = ttype
-        draft = self._quick_draft_for_state(session_id, state, memory, project, version)
+        draft = self._quick_draft_for_state(
+            session_id, state, memory, project, version,
+            version_pending=version_pending)
         check = _check_required_fields(draft)
         draft["missing_fields"] = check["missing"]
         memory.metadata["ticket_draft"] = draft
@@ -6012,7 +6029,7 @@ class AiDiagnosisPlatform:
         await self._memory_manager.save_memory(memory)
         logger.info(f"[quick_ticket] 版本面板生成草稿: session={session_id}, "
                     f"type={ttype}, project={project['name']}, "
-                    f"version={(version or {}).get('semver', '-')}")
+                    f"version={(version or {}).get('semver', '待定' if version_pending else '-')}")
         return {
             "code": 0,
             "stage": "draft_ready" if check["ok"] else "need_fields",

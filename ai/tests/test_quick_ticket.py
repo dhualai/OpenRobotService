@@ -93,6 +93,18 @@ def test_build_quick_draft_feature_without_version():
     assert "metadata_info" not in draft
 
 
+def test_build_quick_draft_version_pending():
+    state = AgentState(session_id="s1")
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    draft = _build_quick_ticket_draft(
+        "s1", state, {"name": "USP产品", "code": "000"},
+        version_pending=True)
+    assert draft["usp_version_pending"] is True
+    assert "usp_version" not in draft
+    assert draft["metadata_info"] == {"usp_version_pending": True}
+    assert draft["version"] == "待定"
+
+
 # ================================================================
 # 规划器解析
 # ================================================================
@@ -424,6 +436,28 @@ async def test_prepare_quick_ticket_usp_requires_version(
 
 
 @pytest.mark.asyncio
+async def test_prepare_quick_ticket_usp_pending(
+        platform, make_state, monkeypatch):
+    """版本待定：不带 usp_version，草稿落 usp_version_pending。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    result = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000",
+        usp_version=None, usp_version_pending=True, created_by="tester")
+    assert result["code"] == 0
+    draft = result["draft"]
+    assert draft["usp_version_pending"] is True
+    assert "usp_version" not in draft
+    assert draft["version"] == "待定"
+    assert draft["metadata_info"] == {"usp_version_pending": True}
+
+
+@pytest.mark.asyncio
 async def test_prepare_quick_ticket_rejects_unowned_project(
         platform, make_state, monkeypatch):
     state = make_state()
@@ -493,5 +527,11 @@ def test_task_fields_store_usp_version(monkeypatch):
         assert fields["metadata_info"]["usp_version"] == {
             "id": "usp_v2103", "semver": "2.10.3"}
         assert fields["metadata_info"]["version"] == "2.10.3"
+        # 版本待定：只落 pending 标记，不写 usp_version
+        pending = dict(ticket, usp_version=None, usp_version_pending=True,
+                       version="待定")
+        pfields = ticket_dict_to_task_fields(pending, created_by="tester")
+        assert pfields["metadata_info"]["usp_version_pending"] is True
+        assert "usp_version" not in pfields["metadata_info"]
     finally:
         sys.modules.pop("ai.core.task_adapter", None)
