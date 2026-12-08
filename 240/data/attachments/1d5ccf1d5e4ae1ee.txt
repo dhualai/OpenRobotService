@@ -1,0 +1,2 @@
+INFO     httpx:_client.py:1025 HTTP Request: POST http://backend.test/api/auth/login "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: DELETE http://backend.test/api/tasks/837 "HTTP/1.1 500 Internal Server Error"
