@@ -1,0 +1,1 @@
+2026-12-08 05:24:35 | [32mINFO | httpx | HTTP Request: GET http://localhost:6333 "HTTP/1.1 200 OK"
