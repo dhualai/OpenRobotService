@@ -13,9 +13,12 @@ legacy tickets 表，本模块让 AI 改为读写 tasks 表，与 backend 工单
 2. (source, external_id) 唯一约束 → 同 session 重复 submit 走 upsert。
 """
 import hashlib
+import logging
+
+logger = logging.getLogger("AI.task_adapter")
 
 from app.core.db import SessionLocal
-from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep
+from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep, TaskParticipant
 from app.core.database import db_manager
 
 
@@ -208,6 +211,10 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
         ext_id = f"{ext_id}#{ticket['ticket_seq']}"
     from app.core.user_identity import to_user_id
     created_by_id = to_user_id(created_by) or created_by or ""
+    # 快速提单需求单：弹窗里「指派给谁」选定的用户 → tasks.assigned_to。
+    # 已预指派的任务不会被 AI 派单 Worker 重新派（Worker 只扫 assigned_to 为空的 new 单）。
+    _assigned_raw = str(ticket.get("assigned_to") or "").strip()
+    _assigned_to = (to_user_id(_assigned_raw) or _assigned_raw) if _assigned_raw else None
 
     # 协商阶段（当前步骤）：提单弹窗必填，前端传 curr_step_id；step_name 由后端
     # 按 id 反查 task_steps 模板补齐（防前端传名被篡改/与模板不一致）。
@@ -233,6 +240,7 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
         "priority": _priority_to_enum(ticket.get("priority")),
         "status": TaskStatus.NEW,
         "created_by": created_by_id,
+        "assigned_to": _assigned_to,
         "source": AI_SOURCE,
         "project_name": ticket.get("project", "") or "",
     "project_id": ticket.get("project_id", "") or "",
@@ -319,6 +327,38 @@ def task_to_dict(task: Task) -> dict:
     }
 
 
+def _sync_task_participants(db, task_id: int, participants) -> None:
+    """需求单「相关参与人」落 task_participants（幂等追加，不清除已有）。
+
+    入参兼容 username 字符串或 {id, username, name} 字典；表里存 username
+    （与评论端点写入口径一致）。失败由调用方吞掉，不阻塞提单。
+    """
+    if not participants:
+        return
+    usernames = []
+    for p in participants:
+        if isinstance(p, dict):
+            u = str(p.get("username") or p.get("id") or "").strip()
+        else:
+            u = str(p or "").strip()
+        if u and u not in usernames:
+            usernames.append(u)
+    if not usernames:
+        return
+    for u in usernames:
+        exists = db.query(TaskParticipant).filter(
+            TaskParticipant.task_id == task_id,
+            TaskParticipant.username == u,
+        ).first()
+        if not exists:
+            db.add(TaskParticipant(task_id=task_id, username=u))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def upsert_task(ticket: dict, created_by: str = "") -> Task:
     """按 (source='ai', external_id) 幂等写入 task。
 
@@ -347,6 +387,9 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
             existing.curr_step_name = fields.get("curr_step_name")
             if fields.get("curr_step_endtime") is not None:
                 existing.curr_step_endtime = fields["curr_step_endtime"]
+            # 需求单指派：已指定处理人时写回（空值不清除，避免补充轮误清）
+            if fields.get("assigned_to"):
+                existing.assigned_to = fields["assigned_to"]
             # 如果传入的 created_by 非空且比已有值更准确（非 system/unknown），则更新
             if created_by and existing.created_by in ("system", "unknown", ""):
                 from app.core.user_identity import to_user_id
@@ -355,6 +398,11 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
             db.refresh(existing)
             # 问题文档：不存在则创建（已存在不覆盖，保护接单人的补充）
             _create_spec_doc_if_absent(db, existing.id, ticket.get("spec_doc"), created_by)
+            try:
+                _sync_task_participants(db, existing.id, ticket.get("participants"))
+            except Exception:
+                logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
+                               existing.id, exc_info=True)
             db.expunge(existing)  # 脱离 session，避免返回后 DetachedInstanceError
             return existing
         rec = Task(**fields)
@@ -365,6 +413,11 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
         _log_task_creation(db, rec, created_by)
         # 问题文档落库（提单时上传/在线编写的完整问题文档）
         _create_spec_doc_if_absent(db, rec.id, ticket.get("spec_doc"), created_by)
+        try:
+            _sync_task_participants(db, rec.id, ticket.get("participants"))
+        except Exception:
+            logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
+                           rec.id, exc_info=True)
         # _log_task_creation 内部的 commit 会过期 rec 的属性，需先 refresh 再 expunge，
         # 否则返回后调用方访问 record.id 会触发 DetachedInstanceError（首次提单报错、二次成功）
         db.refresh(rec)

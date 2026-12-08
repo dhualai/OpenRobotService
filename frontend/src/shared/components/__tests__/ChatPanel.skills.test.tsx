@@ -385,7 +385,7 @@ describe('ChatPanel Skill 选择器', () => {
         missing_fields: [],
         draft: {
           type: 'bug', title: '车在二楼不动', description: '车在二楼不动',
-          project: 'USP产品', project_id: '000',
+          project: 'USP产品', project_id: '000', quick_intake: true,
           usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
         },
       },
@@ -421,6 +421,12 @@ describe('ChatPanel Skill 选择器', () => {
       project_id: '000',
       usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
     });
-    await waitFor(() => expect(screen.getByTestId('chat-ticket-draft-modal')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('quick-ticket-confirm-modal')).toBeTruthy());
+    // 关闭弹窗并等 Popup 过渡结束，避免 react-transition-group 定时器在测试环境销毁后触发
+    const modal = screen.getByTestId('quick-ticket-confirm-modal');
+    await act(async () => {
+      fireEvent.click(within(modal).getByLabelText('关闭'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
   });
 });
