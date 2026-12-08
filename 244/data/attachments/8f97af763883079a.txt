@@ -1,0 +1,5 @@
+INFO     httpx:_client.py:1025 HTTP Request: POST https://test.example/t/api/auth/login "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: POST https://test.example/t/api/admin/users/ "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET https://test.example/t/api/admin/users/ui_transfer_0700c47c5f/detail "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: PUT https://test.example/t/api/admin/users/ui_transfer_0700c47c5f "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET https://test.example/t/api/admin/users/ui_transfer_0700c47c5f/detail "HTTP/1.1 200 OK"
