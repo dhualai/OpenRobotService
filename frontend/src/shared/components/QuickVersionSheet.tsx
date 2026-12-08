@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Popup } from 'tdesign-mobile-react';
+import { fetchUspVersions, type UspVersion } from '@/api/usp';
+import { uspVersionForDate } from '@/shared/utils/uspVersion';
+
+export type QuickVersionPick = { id: string; semver: string };
+
+type Props = {
+  visible: boolean;
+  /** 版本面板选定后回调：父组件调 /qa/ticket/quick 生成草稿并打开确认弹窗 */
+  onConfirm: (version: QuickVersionPick) => Promise<void> | void;
+  onClose: () => void;
+};
+
+function semverParts(value: string): number[] {
+  return String(value || '').replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+}
+
+function compareSemverDesc(a: UspVersion, b: UspVersion): number {
+  const pa = semverParts(a.semver);
+  const pb = semverParts(b.semver);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pb[i] || 0) - (pa[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function versionText(value: string): string {
+  return /^v/i.test(value) ? value : `v${value}`;
+}
+
+function tagLabel(version: UspVersion): string {
+  const tags = version.tags || (version.tag ? [version.tag] : []);
+  if (tags.includes('latest')) return '当前版本（在测）';
+  if (tags.includes('stable')) return '稳定版';
+  if (tags.includes('dev')) return '开发中';
+  return version.published ? '已发布' : '未发布';
+}
+
+export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [versions, setVersions] = useState<UspVersion[]>([]);
+  const [showAll, setShowAll] = useState(false);
+  const [picking, setPicking] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchUspVersions();
+      setVersions(Array.isArray(data?.versions) ? data.versions : []);
+    } catch {
+      setError('版本列表加载失败，请重试');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    setShowAll(false);
+    setPicking('');
+    void load();
+  }, [visible, load]);
+
+  const sorted = useMemo(
+    () => [...versions].sort(compareSemverDesc),
+    [versions],
+  );
+  // 常用选项只用已发布版本：开发中/计划中的版本放「其他版本」里的完整列表，
+  // 避免把未发布版本当成「历史版本」推给用户。
+  const released = useMemo(
+    () => sorted.filter((v) => v.published && !(v.tags || []).includes('dev')),
+    [sorted],
+  );
+  const current = useMemo(
+    () => {
+      // 与 USP 产品页的「当前查看版本」口径一致：按日历周版本号优先匹配，
+      // 匹配不到再退 tags.latest / stable / 最高已发布版本。
+      const calendarCurrent = uspVersionForDate(new Date());
+      return sorted.find((v) => v.semver.replace(/^v/i, '') === calendarCurrent)
+        || sorted.find((v) => (v.tags || []).includes('latest'))
+        || released.find((v) => (v.tags || []).includes('stable'))
+        || released[0];
+    },
+    [sorted, released],
+  );
+  const quickPicks = useMemo(() => {
+    if (!current) return [] as UspVersion[];
+    const pool = released.length ? released : sorted;
+    const rest = pool.filter((v) => v.id !== current.id).slice(0, 2);
+    return [current, ...rest];
+  }, [sorted, released, current]);
+
+  const choose = async (version: UspVersion) => {
+    if (picking) return;
+    setPicking(version.id);
+    try {
+      await onConfirm({ id: version.id, semver: version.semver });
+    } finally {
+      setPicking('');
+    }
+  };
+
+  return (
+    <Popup
+      visible={visible}
+      onClose={onClose}
+      placement="bottom"
+      showOverlay
+      closeOnOverlayClick={false}
+    >
+      <div className="quick-version-sheet" data-testid="quick-version-sheet">
+        <div className="quick-version-sheet__head">
+          <div>
+            <h4 className="quick-version-sheet__title">选择 USP 版本</h4>
+            <p className="quick-version-sheet__hint">
+              这张 USP 产品工单要关联哪个版本？选择后直接打开工单确认弹窗。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="quick-version-sheet__close"
+            aria-label="关闭"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+
+        {loading && <div className="quick-version-sheet__status">版本加载中…</div>}
+        {!loading && error && (
+          <div className="quick-version-sheet__status">
+            {error}
+            <button type="button" className="quick-version-sheet__retry" onClick={() => void load()}>
+              重试
+            </button>
+          </div>
+        )}
+        {!loading && !error && !sorted.length && (
+          <div className="quick-version-sheet__status">暂无可选版本，请稍后再试</div>
+        )}
+
+        {!loading && !error && !showAll && !!quickPicks.length && (
+          <div className="quick-version-sheet__list">
+            {quickPicks.map((version, index) => (
+              <button
+                key={version.id}
+                type="button"
+                className="quick-version-sheet__item"
+                disabled={!!picking}
+                onClick={() => void choose(version)}
+              >
+                <span className="quick-version-sheet__semver">{versionText(version.semver)}</span>
+                <span className="quick-version-sheet__tag">
+                  {index === 0 ? '当前版本（在测）' : '历史版本'}
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className="quick-version-sheet__item quick-version-sheet__item--other"
+              onClick={() => setShowAll(true)}
+            >
+              <span className="quick-version-sheet__semver">其他版本…</span>
+              <span className="quick-version-sheet__tag">查看完整版本列表</span>
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && showAll && (
+          <div className="quick-version-sheet__all">
+            <button
+              type="button"
+              className="quick-version-sheet__back"
+              onClick={() => setShowAll(false)}
+            >
+              ← 返回常用版本
+            </button>
+            <div className="quick-version-sheet__list quick-version-sheet__list--scroll">
+              {sorted.map((version) => (
+                <button
+                  key={version.id}
+                  type="button"
+                  className="quick-version-sheet__item"
+                  disabled={!!picking}
+                  onClick={() => void choose(version)}
+                >
+                  <span className="quick-version-sheet__semver">{versionText(version.semver)}</span>
+                  <span className="quick-version-sheet__tag">{tagLabel(version)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Popup>
+  );
+}

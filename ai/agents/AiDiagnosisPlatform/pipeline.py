@@ -27,6 +27,10 @@ logger = get_logger("AI")
 # 仅服务提单工具循环的项目预填，TTL 5 分钟，见 AiDiagnosisPlatform._get_user_projects
 _USER_PROJECTS_CACHE: Dict[str, tuple] = {}
 _ALL_PROJECT_NAMES_CACHE: list = []  # [expires_at, names] 两元素（1012 修读写契约）
+# USP产品 项目（ORS-1332）：该项目在 project 表存在但 user_project_roles 无
+# 角色行（实测 0 条），名下项目查询拿不到；快速提单需要固定把它放进候选。
+# 结构 [expires_at, {"name","code"} | None]。
+_USP_PRODUCT_CACHE: list = []
 # 最近提单项目缓存（项目选择题候选）：结构与 _USER_PROJECTS_CACHE 相同，
 # 见 AiDiagnosisPlatform._get_recent_ticket_projects
 _RECENT_TICKET_PROJECTS_CACHE: Dict[str, tuple] = {}
@@ -60,6 +64,136 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
                 f"点击下方按钮确认，或回复【1】；{fallback}")
     return (f"出单前确认一下关联项目——这次要关联哪个项目？"
             f"点击下方按钮选择，或直接回复【序号】；{fallback}")
+
+
+# ============================================================
+# 快速提单（ORS-1332）——一句话提 bug/需求
+# ============================================================
+# 与普通提单的区别：用户首句已给出工单类型（bug/需求）和内容概述，其他信息
+# 在确认弹窗里填。AI 只负责：①让用户选项目；②USP产品 再让用户选版本；
+# ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
+# 弹窗、不在对话里逐项收集字段。
+_USP_PRODUCT_NAME = "USP产品"
+_QUICK_TICKET_TYPES = ("bug", "feature")
+_QUICK_SUMMARY_MAX = 120
+_QUICK_TITLE_MAX = 50
+
+
+def _normalize_quick_type(value: str) -> str:
+    """规划器/接口传入的工单类型白名单归一；非法值返回空串。"""
+    v = str(value or "").strip().lower()
+    return v if v in _QUICK_TICKET_TYPES else ""
+
+
+def _is_usp_product_project(project: Optional[Dict[str, str]]) -> bool:
+    """USP产品 项目识别（用户拍板：项目名精确匹配，不做模糊匹配）。"""
+    return str((project or {}).get("name") or "").strip() == _USP_PRODUCT_NAME
+
+
+def _normalize_usp_version(value) -> Optional[Dict[str, str]]:
+    """USP 版本入参归一：{id, semver}，两者都非空才有效；semver 允许 v 前缀。"""
+    if not isinstance(value, dict):
+        return None
+    vid = str(value.get("id") or "").strip()
+    semver = str(value.get("semver") or "").strip()
+    if not vid or not semver:
+        return None
+    if len(vid) > 100 or len(semver) > 40:
+        return None
+    if not re.fullmatch(r"v?\d+(?:\.\d+){1,2}", semver):
+        return None
+    return {"id": vid, "semver": semver}
+
+
+def _parse_usp_version_text(text: str) -> Optional[Dict[str, str]]:
+    """从用户原话里识别版本号（如「2.10.3」「v2.10.3」）。
+
+    版本面板是主路径（带后台版本 id）；这里只服务用户在对话里直接打版本号的
+    兜底——拿不到后台 id 时用 semver 占位，业务展示以 semver 为准。
+    """
+    m = re.search(r"(?<![\d.])v?(\d+\.\d+(?:\.\d+)?)(?![\d.])", text or "",
+                  re.IGNORECASE)
+    if not m:
+        return None
+    semver = m.group(1)
+    return {"id": semver, "semver": semver}
+
+
+def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
+    """快速提单的项目题话术：不复用普通项目题的「最近提交过某项目」措辞
+    （快速提单候选固定包含 USP产品，未必是用户提单史）。"""
+    return ("这张单要关联哪个项目？点击下方按钮选择，或直接回复序号。"
+            "列表里没有的项目，稍后可在工单弹窗里搜索选择。")
+
+
+def _build_quick_summary_ask(ticket_type: str) -> str:
+    """快速提单：用户只说「我要提bug/提需求」时的补描述追问。"""
+    if ticket_type == "feature":
+        return "好的，请描述一下这个需求：使用场景是什么，希望达到什么效果？"
+    return ("好的，请描述一下这个 bug 的具体现象：什么设备或场景、做了什么操作，"
+            "期望结果和实际结果分别是什么？")
+
+
+def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
+    """快速提单的 USP 版本题话术（版本选项由前端从后台版本接口拉取后渲染）。
+
+    兼容旧前端：版本面板未上线时用户仍可直接回复版本号（后端分支接受纯版本号）。
+    """
+    kind = "bug" if ticket_type == "bug" else "需求"
+    return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
+            "当前版本、最近两个历史版本，或点「其他版本」从完整列表中选择；"
+            "也可以直接回复版本号。")
+
+
+def _build_quick_ticket_draft(session_id: str, state: AgentState,
+                              project: Dict[str, str],
+                              version: Optional[Dict[str, str]] = None,
+                              attachments: Optional[list] = None) -> dict:
+    """快速提单草稿（确定性构造，不调 LLM）。
+
+    弹窗是字段填写的主入口，草稿只负责把用户已经给出的信息（类型、概述、
+    项目、版本）带进去；不生成/推测用户没说的字段。required_fields 由调用方
+    置 None（快速模式不在对话里判缺）。
+    """
+    quick = state.quick_ticket or {}
+    ticket_type = _normalize_quick_type(quick.get("ticket_type")) or "bug"
+    summary = str(quick.get("summary") or state.problem_summary or "").strip()
+    summary = summary[:_QUICK_SUMMARY_MAX]
+    title = summary[:_QUICK_TITLE_MAX] or "快速工单"
+    project_name = str((project or {}).get("name") or "").strip()
+    project_code = str((project or {}).get("code") or "").strip()
+    draft = {
+        "ticket_id": f"AI-{session_id[-6:]}-{int(time.time()) % 100000}",
+        "session_id": session_id,
+        "type": ticket_type,
+        "title": title,
+        "description": summary,
+        "priority": "中",
+        "status": "pending",
+        "contact": str((getattr(state, "user_profile", None) or {}).get("name") or ""),
+        "project": project_name,
+        "project_id": project_code,
+        "diagnosis": {
+            "problem_summary": summary,
+            "hypotheses": [],
+            "ruled_out": [],
+            "collected_info": {},
+            "rounds": 0,
+        },
+        "created_at": int(time.time()),
+        "source": "ai_agent",
+        "attachments": list(attachments or []),
+        # 快速模式标记：confirm_submit 不按 required_fields 二次判缺；
+        # 前端弹窗可据此使用简化表单。
+        "quick_intake": True,
+    }
+    if version:
+        # 版本双写：usp_version 供业务读取；version 供既有 Bug 字段/检索使用
+        draft["usp_version"] = dict(version)
+        draft["metadata_info"] = {"usp_version": dict(version)}
+        if ticket_type == "bug":
+            draft["version"] = version.get("semver", "")
+    return draft
 
 
 def _extract_json_object(raw: str) -> dict:
@@ -219,6 +353,15 @@ class AgentState:
     # 三套 prompt 注入【用户】块让 LLM 结合岗位/职责回答；空 = 未解析或查无
     # 此人（对话照常，AI 不知用户身份）。
     user_profile: dict = field(default_factory=dict)
+    # 快速提单（ORS-1332）：用户一句话提 bug/需求时，规划器 quick_ticket 工具
+    # 给出的 {ticket_type: bug|feature, summary: 用户原话概述}。非空期间下一轮
+    # 优先走快速提单分支（选项目 → USP 产品选版本 → 弹窗），不经过主 LLM 收集。
+    quick_ticket: Optional[Dict[str, str]] = None
+    # 快速提单已确认的项目 {name, code}（项目题还原后落此，选择版本/建草稿用）
+    quick_project: Optional[Dict[str, str]] = None
+    # 快速提单已选 USP 版本 {id, semver}（仅 USP产品 项目；前端版本面板选定后
+    # 由 /ticket/quick 接口写入并生成草稿）
+    quick_version: Optional[Dict[str, str]] = None
 
 
 # ============================================================
@@ -276,6 +419,12 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         ambiguous_project_candidates=[c for c in (s.get("ambiguous_project_candidates") or [])
                                       if isinstance(c, dict)],
         user_profile=dict(s.get("user_profile") or {}),
+        quick_ticket=s.get("quick_ticket")
+        if isinstance(s.get("quick_ticket"), dict) else None,
+        quick_project=s.get("quick_project")
+        if isinstance(s.get("quick_project"), dict) else None,
+        quick_version=s.get("quick_version")
+        if isinstance(s.get("quick_version"), dict) else None,
     )
 
 
@@ -315,6 +464,9 @@ def _save_agent_state(memory, state: AgentState) -> None:
         "mentioned_project": state.mentioned_project,
         "ambiguous_project_candidates": state.ambiguous_project_candidates,
         "user_profile": state.user_profile,
+        "quick_ticket": state.quick_ticket,
+        "quick_project": state.quick_project,
+        "quick_version": state.quick_version,
         "attachments": existing.get("attachments", []),  # 保留上传的附件
     }
 
@@ -748,6 +900,10 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     agent_state.project_via_dialog = False   # ORS-985：弹窗自选标记随单重置（下一单重新问）
     agent_state.mentioned_project = None     # 项目提及随单清空（0828 治本：下一单重新捕捉）
     agent_state.ambiguous_project_candidates = []  # 歧义反问随单清空（0829：下一单重新捕捉）
+    # 快速提单（ORS-1332）状态随单清空：下一单重新由规划器识别
+    agent_state.quick_ticket = None
+    agent_state.quick_project = None
+    agent_state.quick_version = None
     # 附件随单消费：本单已把累积附件带进 tasks.attachments（upsert_task 已入库），
     # 清空防止下一单误带——提单后又发图问问题、再换话题提新单时，那张诊断图
     # 不该混进新单。写 raw dict：下方 _save_agent_state 的 existing 透传会把
@@ -1514,6 +1670,31 @@ _PLANNER_TOOLS = [
                        "问别人的项目清单时不要调用。",
         "parameters": {"type": "object", "properties": {}, "required": []},
     }},
+    # 快速提单（ORS-1332）：用户一句话直接提 bug/需求时调用。只提取类型和
+    # 内容概述，后续项目/版本/字段由服务端快速提单分支和确认弹窗完成——
+    # 规划器不追问、不补全字段。与普通「转工单」严格区分：对话诊断后让转单
+    # 不调用本工具（那走普通提单流程，信息需要收集）。
+    {"type": "function", "function": {
+        "name": "quick_ticket",
+        "description": "快速提单：用户表达要提交 bug 或功能需求时调用，包括两种形态："
+                       "①一句话直接给出内容（如「提bug：……」「提需求：……」"
+                       "「帮我记个bug，……」「这个算需求：……」）；"
+                       "②只表达提单意图、还没说具体内容（如「我要提bug」「帮我提个需求」）——"
+                       "此时也调用，ticket_type 照常给，summary 留空，服务端会先追问一句具体描述。"
+                       "本工具只抽取工单类型和用户描述的内容概述，服务端会直接进入选项目/选版本/"
+                       "填单弹窗流程，**不要**追问字段、不要调用其他资料工具。"
+                       "🔴 不适用：用户说「帮我转工单/提单/派单」但内容是前面的诊断"
+                       "结论（没有自己给出 bug/需求类型与概述）；咨询/报障讨论中；"
+                       "只是问「怎么提bug」。这些走普通 ticket 流程。",
+        "parameters": {"type": "object", "properties": {
+            "ticket_type": {"type": "string", "enum": ["bug", "feature"],
+                            "description": "bug=缺陷/故障；feature=功能需求"},
+            "summary": {"type": "string",
+                        "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
+                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）。"
+                                       "用户只表达提单意图、还没描述内容时不传或传空串"},
+        }, "required": ["ticket_type"]},
+    }},
     # 项目提及捕捉（0828 治本）：咨询轮 oneshot 纯文本无协议可挂，规划器每轮
     # 必跑且本轮消息必在 prompt——搭便车捕捉，零额外 LLM 调用。服务端唯一
     # 子串匹配后跨轮持久，修复多轮后提单时历史窗口截断导致项目识别不到。
@@ -1566,6 +1747,12 @@ _PLANNER_SYSTEM = (
     "（如 AGV卡住、报错码、怎么办、工单流转流程是怎样的）；"
     "承接上文排查的追问、反馈（如「好的我试试」「还是不行」「这个呢」）也属于 diagnosis\n\n"
     "【资料工具（并行调用，按需组合）】\n"
+    "- 用户表达要提交 bug 或功能需求 → quick_ticket（ticket_type 选 bug/feature，"
+    "summary 概述用户已说的内容；用户只说「我要提bug」还没描述内容时 summary 留空）；"
+    "同时 route 判 ticket。快速提单轮只调 quick_ticket + route，不调 search_kb，"
+    "不要追问补充字段——项目/版本/字段由服务端后续流程和弹窗完成\n"
+    "- 用户只是说「帮我转工单/提单」、内容来自前面的诊断结论 → 不要调 quick_ticket，"
+    "走普通 ticket 流程\n"
     "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（把用户问题转成10-25字检索词，"
     "保留错误码/车型/专有名词）\n"
     "- 用户描述设备故障/异常现象（车不动、报错、通信断、任务失败等）想知道原因或解法 → "
@@ -2732,6 +2919,95 @@ class AiDiagnosisPlatform:
                 break
         return out
 
+    async def _get_usp_product_project(self) -> Optional[Dict[str, str]]:
+        """查 USP产品 项目（ORS-1332）：name 精确匹配，返回 {name, code}。
+
+        USP产品 是产品型项目（code=000），不是客户现场项目；它在
+        user_project_roles 里没有任何角色行，普通「名下项目」查询永远拿不到。
+        快速提单必须让它对所有提单人可见，所以单独按项目表精确取名。
+        失败返回 None（快速提单退化为普通项目候选，不阻断）。
+        """
+        now = time.time()
+        if _USP_PRODUCT_CACHE and now < _USP_PRODUCT_CACHE[0]:
+            return _USP_PRODUCT_CACHE[1]
+        from ai.core.database import SessionLocal
+        from sqlalchemy import text
+        loop = asyncio.get_running_loop()
+
+        def _query():
+            session = SessionLocal()
+            try:
+                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                row = session.execute(text(
+                    f"SELECT name, code FROM {db}.project "
+                    f"WHERE name = :n LIMIT 1"
+                ), {"n": _USP_PRODUCT_NAME}).fetchone()
+                if not row:
+                    return None
+                return {"name": str(row[0]).strip(),
+                        "code": str(row[1] or "").strip()}
+            finally:
+                session.close()
+
+        try:
+            project = await asyncio.wait_for(
+                loop.run_in_executor(None, _query), timeout=1.0)
+        except Exception as e:
+            logger.warning(f"[usp_product] 查询失败(降级): {e}")
+            _USP_PRODUCT_CACHE[:] = [now + 60, None]
+            return None
+        _USP_PRODUCT_CACHE[:] = [now + 300, project]
+        if project:
+            logger.info(f"[usp_product] 命中: {project}")
+        else:
+            logger.warning(f"[usp_product] 项目表中未找到「{_USP_PRODUCT_NAME}」")
+        return project
+
+    async def _quick_project_pool(self, username: str) -> List[Dict[str, str]]:
+        """快速提单项目候选池 = USP产品（固定在前）+ 普通项目候选（票史+名下）。
+
+        普通候选复用 _get_project_candidates（与项目选择题同一口径），这样快速
+        提单选项目和普通提单的项目环看到的是同一份名单，不会出现「普通提单能
+        选、快速提单选不到」的割裂。
+        """
+        usp, base = await asyncio.gather(
+            self._get_usp_product_project(),
+            self._get_project_candidates(username))
+        out, seen = [], set()
+        for p in [*([usp] if usp else []), *base]:
+            nm = str(p.get("name") or "").strip()
+            if not nm or nm in seen:
+                continue
+            seen.add(nm)
+            out.append({"name": nm, "code": str(p.get("code") or "")})
+        return out
+
+    @staticmethod
+    def _match_quick_project(raw: str, pool: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
+        """快速提单的选项目还原：纯序号 / 精确名称或编号 / 原话唯一包含项目名。
+
+        与普通提单不同，这里必须容忍原话是一整句（「USP产品，2.10.3 上……」），
+        所以支持「项目名出现在原话里」。但同时命中 ≥2 个项目视为歧义，返回
+        None 让服务端重新出题——宁可多问一次，不猜错项目。
+        """
+        q = (raw or "").strip()
+        if not q or not pool:
+            return None
+        handled, picked = _resolve_seq_choice(q, pool)
+        if handled:
+            return picked
+        exact = [p for p in pool
+                 if q == str(p.get("name") or "").strip()
+                 or (p.get("code") and q == str(p["code"]).strip())]
+        if len(exact) == 1:
+            return exact[0]
+        hits = [p for p in pool
+                if str(p.get("name") or "").strip()
+                and str(p["name"]).strip() in q]
+        if len(hits) == 1:
+            return hits[0]
+        return None
+
     @staticmethod
     def _match_project_choice(choice: str, user_projects: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
         """LLM 的 project_choice → 用户项目列表内的严格匹配。
@@ -3469,6 +3745,7 @@ class AiDiagnosisPlatform:
             intent = "diagnosis"
             plan = []
             mention_raw = ""
+            quick_args: Optional[dict] = None
             for tc in resp.get("tool_calls") or []:
                 name = tc.get("name")
                 if not isinstance(tc.get("arguments"), dict):
@@ -3477,6 +3754,10 @@ class AiDiagnosisPlatform:
                     v = str(tc["arguments"].get("intent") or "").strip().lower()
                     if v in ("courtesy", "ticket"):
                         intent = v
+                elif name == "quick_ticket":
+                    # 快速提单（ORS-1332）：只记录参数；路由在 quick 分支统一处理，
+                    # 不在这里改写 intent（规划器偶发漏 route=ticket 时仍要能进快速单）。
+                    quick_args = dict(tc["arguments"])
                 elif name == "mention_project":
                     # 项目提及捕捉（0828 治本）：咨询轮 oneshot 无协议可挂，
                     # 规划器搭便车。校验与持久化在下方统一做。
@@ -3568,6 +3849,13 @@ class AiDiagnosisPlatform:
                     n == "project_disambiguate" for n, _ in plan):
                 plan.append(("project_disambiguate",
                              {"candidates": state.ambiguous_project_candidates}))
+            if quick_args:
+                # 快速提单优先：即使规划器 route 漏判 ticket，也按提单处理
+                intent = "ticket"
+                plan.insert(0, ("quick_ticket", quick_args))
+                logger.info(f"[plan] 快速提单: session={request.session_id}, "
+                            f"type={quick_args.get('ticket_type')!r}, "
+                            f"summary={str(quick_args.get('summary') or '')[:40]!r}")
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
@@ -5400,6 +5688,299 @@ class AiDiagnosisPlatform:
                if _pf else {}),
         }
 
+    # ================================================================
+    # 快速提单（ORS-1332）：一句话提 bug/需求
+    # ================================================================
+
+    async def _quick_ticket_branch(self, request, state: AgentState, memory,
+                                   quick_call: Optional[dict] = None):
+        """快速提单分支（SSE）：一句话 → 选项目 →（USP产品）选版本 → 弹窗。
+
+        与普通提单的边界：
+          - 只在规划器调用 quick_ticket（新触发）或快速状态等待描述/项目/版本回答时进入；
+          - 用户只说「我要提bug/提需求」、还没描述内容 → 先追问一句具体现象，
+            下一轮回答成为概述，再继续选项目/版本；
+          - 不调主 LLM、不 decide 字段、不判缺——类型和概述来自用户首句，
+            其他字段由确认弹窗收集；
+          - 非 USP产品：草稿直接进「普通单」确认弹窗（弹窗自带协商阶段）；
+          - USP产品：先出 `version_ask`，前端版本面板选定后调
+            POST /api/ai/qa/ticket/quick 生成带版本的草稿并弹窗。
+        """
+        # ---- 1. 触发/补描述：新触发初始化；只表达意图没内容时先追问一句 ----
+        qt = state.quick_ticket or {}
+        prev_type = _normalize_quick_type(qt.get("ticket_type"))
+        prev_summary = str(qt.get("summary") or "").strip()
+        awaiting_summary = bool(prev_type and not prev_summary
+                                and not state.quick_project)
+        ttype = prev_type
+        summary = prev_summary
+        if quick_call:
+            call_type = _normalize_quick_type(quick_call.get("ticket_type"))
+            if not call_type:
+                # 类型非法：不强行进入快速流程，交回普通对话链路
+                logger.info(f"[quick_ticket] 类型非法，回落普通链路: "
+                            f"type={quick_call.get('ticket_type')!r}")
+                return
+            call_summary = str(quick_call.get("summary") or "").strip()
+            if awaiting_summary:
+                # 补描述轮：规划器把用户这轮描述提炼成 summary 就用它；
+                # 仍为空说明用户只是重复提单意图（「我要提bug」）→ 继续追问
+                ttype = call_type or prev_type
+                summary = call_summary
+            else:
+                # 新触发/换单：覆盖旧状态（含旧草稿）
+                if state.quick_ticket or memory.metadata.get("ticket_draft"):
+                    logger.info(f"[quick_ticket] 新快速单覆盖旧状态: session={request.session_id}")
+                memory.metadata.pop("ticket_draft", None)
+                ttype = call_type
+                summary = call_summary
+                state.quick_project = None
+                state.quick_version = None
+                state.required_fields = None      # 快速模式不在对话里判缺
+                state.ticket_collecting = []
+                state.collected_info = {}
+                state.project_asked = False
+                state.project_candidates = []
+                state.project_ask_user_replied = False
+                state.project_via_dialog = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                state.ambiguous_project_candidates = []
+                logger.info(f"[quick_ticket] 触发: session={request.session_id}, "
+                            f"type={ttype}, summary={summary[:50]!r}")
+        elif awaiting_summary:
+            # 等待补描述轮（规划器没调用 quick_ticket）：本轮用户回答就是概述
+            ttype = prev_type
+            summary = str(request.query or "").strip()
+
+        if not ttype:
+            logger.info(f"[quick_ticket] 无有效快速单状态，跳过: session={request.session_id}")
+            return
+        summary = summary[:_QUICK_SUMMARY_MAX]
+        state.quick_ticket = {"ticket_type": ttype, "summary": summary}
+        state.ticket_type = ttype
+        state.problem_summary = summary
+        if not summary:
+            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
+            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）
+            state.quick_project = None
+            state.quick_version = None
+            _save_agent_state(memory, state)
+            await self._memory_manager.save_memory(memory)
+            text = _build_quick_summary_ask(ttype)
+            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
+                        f"session={request.session_id}, type={ttype}")
+            data = await self._finalize_diagnosis(
+                request.session_id, state, "", "ask", text, streaming=True)
+            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
+            yield {"event": "token", "data": text}
+            yield {"event": "result", "data": data}
+            return
+
+        qt = state.quick_ticket
+
+        # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
+        project = state.quick_project
+        if not project:
+            pool = state.project_candidates or await self._quick_project_pool(
+                request.created_by)
+            project = self._match_quick_project(request.query, pool)
+            if project:
+                state.quick_project = project
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                logger.info(f"[quick_ticket] 项目还原: {project['name']}"
+                            f"({project['code']}), session={request.session_id}")
+            else:
+                if not pool:
+                    # 一个项目都查不到：不猜，提示走弹窗/联系管理员；清快速状态
+                    state.quick_ticket = None
+                    state.quick_project = None
+                    state.quick_version = None
+                    state.project_candidates = []
+                    state.project_asked = False
+                    text = ("没有查到可关联的项目，暂时不能直接出单。"
+                            "请稍后在「转工单」弹窗里搜索选择项目，或联系管理员配置项目权限。")
+                    data = await self._finalize_diagnosis(
+                        request.session_id, state, "", "ask", text, streaming=True)
+                    yield {"event": "token", "data": text}
+                    yield {"event": "result", "data": data}
+                    return
+                state.project_asked = True
+                state.project_candidates = pool
+                state.project_ask_user_replied = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                text = _build_quick_project_ask(pool)
+                logger.info(f"[quick_ticket] 项目出题({len(pool)}个): "
+                            f"session={request.session_id}")
+                data = await self._finalize_diagnosis(
+                    request.session_id, state, "", "ask", text, streaming=True)
+                data["project_ask"] = True
+                data["project_choices"] = [
+                    {"index": i, "name": str(c.get("name") or "").strip(),
+                     "code": str(c.get("code") or "").strip()}
+                    for i, c in enumerate(pool, 1)
+                ]
+                data["quick_ticket"] = {
+                    "ticket_type": qt.get("ticket_type"),
+                    "summary": qt.get("summary"),
+                    "stage": "project",
+                }
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
+
+        # ---- 3. USP产品：版本必选（前端版本面板；对话里直接报版本号也接受） ----
+        version: Optional[Dict[str, str]] = None
+        if _is_usp_product_project(project):
+            version = _normalize_usp_version(state.quick_version)
+            if not version:
+                version = _parse_usp_version_text(request.query)
+            if version:
+                state.quick_version = version
+            else:
+                state.project_candidates = []
+                state.project_asked = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                text = _build_quick_version_ask(
+                    _normalize_quick_type(qt.get("ticket_type")) or "bug",
+                    _USP_PRODUCT_NAME)
+                logger.info(f"[quick_ticket] 版本出题: session={request.session_id}, "
+                            f"project={project['name']}")
+                data = await self._finalize_diagnosis(
+                    request.session_id, state, "", "ask", text, streaming=True)
+                data["version_ask"] = True
+                data["quick_ticket"] = {
+                    "ticket_type": qt.get("ticket_type"),
+                    "summary": qt.get("summary"),
+                    "project": project["name"],
+                    "project_id": project["code"],
+                    "stage": "version",
+                }
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
+
+        # ---- 4. 生成草稿 → review 弹窗（非 USP 在这里直接弹；USP 版本已定也走这里） ----
+        draft = self._quick_draft_for_state(request.session_id, state, memory,
+                                            project, version)
+        check = _check_required_fields(draft)
+        draft["missing_fields"] = check["missing"]
+        memory.metadata["ticket_draft"] = draft
+        state.required_fields = None
+        state.ticket_collecting = []
+        state.collect_rounds = 0
+        # 快速单已落到草稿：清掉流程状态，后续补充/确认走普通草稿链路
+        state.quick_ticket = None
+        state.quick_project = None
+        state.quick_version = None
+        state.project_candidates = []
+        state.project_asked = False
+        state.project_ask_user_replied = False
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(f"[quick_ticket] 草稿就绪: session={request.session_id}, "
+                    f"type={draft.get('type')}, project={draft.get('project')}, "
+                    f"version={(draft.get('usp_version') or {}).get('semver', '-')}")
+        yield {"event": "status", "data": {
+            "stage": "review",
+            "draft": draft,
+            "missing_fields": check["missing"],
+            "force_submit": False,
+        }}
+        msg = "工单草稿已生成，请在弹窗中填写信息并提交。"
+        yield {"event": "token", "data": msg}
+        data = await self._finalize_diagnosis(
+            request.session_id, state, "", "answer", msg, streaming=True)
+        if data.get("title"):
+            yield {"event": "title", "data": {"title": data["title"]}}
+        yield {"event": "result", "data": data}
+
+    def _quick_draft_for_state(self, session_id: str, state: AgentState, memory,
+                               project: Dict[str, str],
+                               version: Optional[Dict[str, str]] = None) -> dict:
+        """构造快速单草稿：项目/版本已定，附件用本会话当前累积列表。"""
+        attachments = (memory.metadata.get("agent_state") or {}).get(
+            "attachments") or []
+        draft = _build_quick_ticket_draft(
+            session_id, state, project, version=version,
+            attachments=[a for a in attachments if isinstance(a, dict)])
+        draft["ticket_seq"] = state.ticket_seq + 1
+        return draft
+
+    async def prepare_quick_ticket(self, session_id: str, project_name: str,
+                                   project_id: str = "",
+                                   usp_version=None,
+                                   created_by: str = "") -> dict:
+        """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
+
+        请求来自前端版本面板：此时 state.quick_ticket/quick_project 已由
+        `_quick_ticket_branch` 落盘。服务端复核项目（USP产品 固定放行；其他项目
+        必须在该用户名下项目列表里），USP产品 必须带合法版本；生成草稿后返回
+        `stage=draft_ready`，前端直接打开确认弹窗。
+        """
+        await self._ensure_clients()
+        memory = await self._memory_manager.get_memory(session_id)
+        state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
+        qt = state.quick_ticket or {}
+        ttype = _normalize_quick_type(qt.get("ticket_type"))
+        if not ttype or not str(qt.get("summary") or "").strip():
+            return {"code": 1, "message": "没有待补全的快速提单，请重新发起提单"}
+        name = (project_name or "").strip()
+        if not name:
+            return {"code": 1, "message": "请选择关联项目"}
+        # 项目复核：USP产品 是产品型项目（无角色行），固定放行；其他项目必须是
+        # 该用户名下项目，防止接口被用来绑定任意项目。
+        if name == _USP_PRODUCT_NAME:
+            usp = await self._get_usp_product_project()
+            project = usp or {"name": _USP_PRODUCT_NAME, "code": str(project_id or "").strip()}
+        else:
+            # 与项目选择题同一份候选（票史+名下），避免「题里能选、接口拒收」
+            owned = await self._get_project_candidates(created_by)
+            project = self._match_project_choice(name, owned)
+            if not project:
+                return {"code": 1, "message": "项目不在你的项目列表中，请在弹窗中重新选择"}
+        version = None
+        if _is_usp_product_project(project):
+            version = _normalize_usp_version(usp_version)
+            if not version:
+                return {"code": 1, "message": "USP产品的工单需要选择版本"}
+        state.quick_project = project
+        state.quick_version = version
+        state.problem_summary = str(qt.get("summary") or state.problem_summary)
+        state.ticket_type = ttype
+        draft = self._quick_draft_for_state(session_id, state, memory, project, version)
+        check = _check_required_fields(draft)
+        draft["missing_fields"] = check["missing"]
+        memory.metadata["ticket_draft"] = draft
+        state.required_fields = None
+        state.ticket_collecting = []
+        state.collect_rounds = 0
+        # 草稿已生成：清快速流程状态，后续确认/补充走普通草稿链路
+        state.quick_ticket = None
+        state.quick_project = None
+        state.quick_version = None
+        state.project_candidates = []
+        state.project_asked = False
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(f"[quick_ticket] 版本面板生成草稿: session={session_id}, "
+                    f"type={ttype}, project={project['name']}, "
+                    f"version={(version or {}).get('semver', '-')}")
+        return {
+            "code": 0,
+            "stage": "draft_ready" if check["ok"] else "need_fields",
+            "draft": draft,
+            "missing_fields": check["missing"],
+            "prompt": check["prompt"],
+            "ticket_ready": True,
+        }
+
     async def confirm_submit(self, session_id: str, overrides: dict = None, created_by: str = "") -> dict:
         """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。"""
         await self._ensure_clients()
@@ -5584,6 +6165,21 @@ class AiDiagnosisPlatform:
         真正放弃 = 用户在对话里显式说「不转工单了/放弃/清除草稿」→ LLM 判取消
         （工具循环取消分支 / 旧状态机 ticket_cancel）→ 才清状态 + 写 cancelled 标记。"""
         await self._ensure_clients()
+        # 快速提单（ORS-1332）中途取消（版本面板关闭）：没有草稿时清掉快速流程
+        # 状态，防止残留的 quick_project/project_candidates 在后续轮误接项目回答。
+        # 有草稿时不动——弹窗取消只是关窗，草稿与后续补充链路保持不变。
+        memory = await self._memory_manager.get_memory(session_id)
+        if not memory.metadata.get("ticket_draft"):
+            state = _load_agent_state(memory.metadata)
+            if state and (state.quick_ticket or state.quick_project):
+                state.quick_ticket = None
+                state.quick_project = None
+                state.quick_version = None
+                state.project_candidates = []
+                state.project_asked = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                logger.info(f"[quick_ticket] 取消快速提单，状态已清理: session={session_id}")
         return {"code": 0, "message": "已取消待确认工单"}
 
     async def _push_to_dispatch(self, ticket: dict) -> bool:
@@ -6428,6 +7024,48 @@ class AiDiagnosisPlatform:
             elif _plan is not None:
                 _needs_kb = any(n == "search_kb" for n, _a in _plan[1])
 
+            # ---- 快速提单（ORS-1332）：新触发 或 等待项目/版本回答 ----
+            # 规划器本轮的 quick_ticket 参数优先；等待回答的轮次即使规划器判成
+            # diagnosis/courtesy 也要接住（项目名/序号/版本号是快速流程的答案，
+            # 不能让主对话分支把状态吞掉）。只认「能还原出项目/版本」的回答，
+            # 用户问别的问题时不劫持，走正常链路（快速状态保留）。
+            _quick_args = next(
+                (a for n, a in ((_plan[1] if _plan else []) or [])
+                 if n == "quick_ticket"), None)
+            if _quick_args and not _normalize_quick_type(
+                    _quick_args.get("ticket_type")):
+                # 类型非法：不进入快速分支（否则无事件返回=用户空等），
+                # 回落普通 ticket 流程
+                logger.info(f"[stream] quick_ticket 类型非法，回落普通流程: {_quick_args}")
+                _quick_args = None
+            _quick_active = bool(state.quick_ticket)
+            _quick_awaiting_summary = bool(
+                state.quick_ticket
+                and _normalize_quick_type(
+                    (state.quick_ticket or {}).get("ticket_type"))
+                and not str((state.quick_ticket or {}).get("summary") or "").strip()
+                and not state.quick_project)
+            _quick_answer = False
+            if _quick_active and not state.quick_project:
+                _qpool = state.project_candidates or []
+                _quick_answer = bool(
+                    _qpool and self._match_quick_project(request.query, _qpool))
+            elif (_quick_active
+                  and _is_usp_product_project(state.quick_project)
+                  and not _normalize_usp_version(state.quick_version)):
+                _quick_answer = _parse_usp_version_text(request.query) is not None
+            # 补描述轮：上一轮只说了「我要提bug/提需求」，本轮回答作为概述。
+            # courtesy（算了/谢谢）不劫持，交给正常寒暄/取消链路。
+            _quick_capture = _quick_awaiting_summary and _intent != "courtesy"
+            if _quick_args or _quick_answer or _quick_capture:
+                _cancel_prefetch()
+                logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
+                            f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
+                async for ev in self._quick_ticket_branch(
+                        request, state, memory, _quick_args):
+                    yield ev
+                return
+
             # 项目题挂着未答（编号候选在 state，题面文字不带列表）：答「1」这类
             # 序号轮必须走主协议（_proj_pick_block/会话状态块注入候选才有还原
             # 通道）。oneshot 纯文本分支既无协议也无候选，flash 拿着不带列表的
@@ -7128,6 +7766,10 @@ class AiDiagnosisPlatform:
             state.project_candidates = []
             state.mentioned_project = None    # 项目提及随取消清空（重提走闸门）
             state.ambiguous_project_candidates = []  # 歧义反问随取消清空（0829）
+            # 快速提单（ORS-1332）随取消清空：防残留 quick 状态劫持后续项目回答
+            state.quick_ticket = None
+            state.quick_project = None
+            state.quick_version = None
             state.problem_summary = ""
             state.ticket_type = ""
             memory.metadata.pop("ticket_draft", None)

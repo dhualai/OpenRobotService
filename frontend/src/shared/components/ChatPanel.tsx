@@ -12,11 +12,12 @@ import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
+import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList';
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
@@ -1484,6 +1485,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     dualTicket: boolean;      // 兜底双工单：项目不在项目集时勾选，生成申请单派给项目负责人
     projectOwner: UserItem | null;  // 双工单场景下选中的项目负责人
   }>({ visible: false, draft: null, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
+  // 快速提单（ORS-1332）：USP产品 项目选定后，AI 发 version_ask → 本面板选版本
+  // → /qa/ticket/quick 生成带版本的草稿 → 复用 ticketConfirm 弹窗。
+  const [quickVersionAsk, setQuickVersionAsk] = useState<{
+    visible: boolean;
+    sessionId: string;
+    project: string;
+    projectId: string;
+  } | null>(null);
   // 代他人提单（代理提单）：本弹窗内的被代理人。
   // 弹窗打开时按 AI 草稿的 on_behalf_of_name 预填（AI 只给姓名，精确到 users.id 由人确认），
   // 提交时以 id 透传 overrides.on_behalf_of。见 ai/core/task_adapter.py 的降级策略。
@@ -2314,6 +2323,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnChoices = choices;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板
+          if (data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：附件+文字路径与纯文字路径统一挂可点按钮
           if (Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
             const vchoices = data.vehicle_choices as Array<string>;
@@ -2339,6 +2358,26 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onStatus: (st) => {
           const stage = String(st.stage || '');
           const label = typeof st.label === 'string' ? st.label.trim() : '';
+          // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
+          if (stage === 'review' && st.draft) {
+            const draft = st.draft as TicketDraft;
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, phase: undefined } : m
+            )));
+            setQuickVersionAsk(null);  // 版本面板尚未关闭时（用户直接打字答版本）兜底收起
+            setTicketConfirm({
+              visible: true,
+              draft,
+              overrides: {},
+              submitting: false,
+              force_submit: !!st.force_submit,
+              dualTicket: false,
+              projectOwner: null,
+            });
+            void loadTicketSteps(String(draft.type ?? ''));
+            void loadProjectMatch(sid);
+            return;
+          }
           if ((stage === 'web_searching' || stage === 'tool_running') && label) {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: label } : m
@@ -2695,6 +2734,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
             }
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板（版本列表由面板拉取）
+          if (currentEvent === 'result' && data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：result 携带 vehicle_choices → 挂到本轮 assistant
           // 气泡渲染可点按钮（点击=发送选项全文）。题面 token 已流式上屏，按钮随定稿出现
           if (currentEvent === 'result' && Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
@@ -2746,6 +2795,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined } : m
             )));
+            // 版本面板尚未关闭时（用户直接打字答版本号）兜底收起
+            setQuickVersionAsk(null);
             setTicketConfirm((s) => {
               if (s.visible) return s;
               return {
@@ -3476,6 +3527,42 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       setProjectMatch([]);
     }
   }, []);
+
+  /** 快速提单（ORS-1332）：版本面板选定 → 生成带版本的草稿 → 复用确认弹窗 */
+  const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
+    const ask = quickVersionAsk;
+    if (!ask) return;
+    try {
+      const res = await qaPrepareQuickTicket({
+        session_id: ask.sessionId,
+        project: ask.project,
+        project_id: ask.projectId,
+        usp_version: version,
+      });
+      if (res?.code !== 0 || !res?.data?.draft) {
+        Toast({ message: res?.message || '生成工单草稿失败，请重试', theme: 'error' });
+        return;
+      }
+      const draft = res.data.draft as TicketDraft;
+      setTicketConfirm({
+        visible: true,
+        draft,
+        overrides: {},
+        submitting: false,
+        force_submit: false,
+        dualTicket: false,
+        projectOwner: null,
+      });
+      void loadTicketSteps(String(draft.type ?? ''));
+      void loadProjectMatch(ask.sessionId);
+      setQuickVersionAsk(null);
+    } catch (e) {
+      Toast({
+        message: e instanceof Error ? e.message : '生成工单草稿失败，请重试',
+        theme: 'error',
+      });
+    }
+  }, [quickVersionAsk, loadTicketSteps, loadProjectMatch]);
 
   // ── 工单概览气泡 + 派单轮询 ──────────────────────────────────
   const tasksReq = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
@@ -4570,6 +4657,19 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           submitting={feedbackSubmitting}
           onClose={() => { if (!feedbackSubmitting) setFeedbackTarget(null); }}
           onSubmit={handleFeedbackSubmit}
+        />
+
+        {/* 快速提单（ORS-1332）：USP产品 版本选择面板 */}
+        <QuickVersionSheet
+          visible={!!quickVersionAsk?.visible}
+          onClose={() => {
+            const ask = quickVersionAsk;
+            setQuickVersionAsk(null);
+            // 取消版本选择 = 放弃本次快速提单：清后端快速状态（无草稿时才清，
+            // 有草稿的弹窗取消走 handleCancelTicketConfirm 的既有路径）
+            if (ask?.sessionId) qaClearDraft(String(ask.sessionId)).catch(() => {});
+          }}
+          onConfirm={handleQuickVersionConfirm}
         />
 
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
