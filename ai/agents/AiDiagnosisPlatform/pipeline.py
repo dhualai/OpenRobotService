@@ -126,6 +126,14 @@ def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
             "列表里没有的项目，稍后可在工单弹窗里搜索选择。")
 
 
+def _build_quick_summary_ask(ticket_type: str) -> str:
+    """快速提单：用户只说「我要提bug/提需求」时的补描述追问。"""
+    if ticket_type == "feature":
+        return "好的，请描述一下这个需求：使用场景是什么，希望达到什么效果？"
+    return ("好的，请描述一下这个 bug 的具体现象：什么设备或场景、做了什么操作，"
+            "期望结果和实际结果分别是什么？")
+
+
 def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
     """快速提单的 USP 版本题话术（版本选项由前端从后台版本接口拉取后渲染）。
 
@@ -1668,10 +1676,12 @@ _PLANNER_TOOLS = [
     # 不调用本工具（那走普通提单流程，信息需要收集）。
     {"type": "function", "function": {
         "name": "quick_ticket",
-        "description": "快速提单：用户用自己的话**一次性**提交 bug 或功能需求，"
-                       "且已明确是 bug/需求单时调用（如「提bug：……」「提需求：……」"
-                       "「帮我记个bug，……」「这个算需求：……」）。本工具只抽取"
-                       "工单类型和用户描述的内容概述，服务端会直接进入选项目/选版本/"
+        "description": "快速提单：用户表达要提交 bug 或功能需求时调用，包括两种形态："
+                       "①一句话直接给出内容（如「提bug：……」「提需求：……」"
+                       "「帮我记个bug，……」「这个算需求：……」）；"
+                       "②只表达提单意图、还没说具体内容（如「我要提bug」「帮我提个需求」）——"
+                       "此时也调用，ticket_type 照常给，summary 留空，服务端会先追问一句具体描述。"
+                       "本工具只抽取工单类型和用户描述的内容概述，服务端会直接进入选项目/选版本/"
                        "填单弹窗流程，**不要**追问字段、不要调用其他资料工具。"
                        "🔴 不适用：用户说「帮我转工单/提单/派单」但内容是前面的诊断"
                        "结论（没有自己给出 bug/需求类型与概述）；咨询/报障讨论中；"
@@ -1680,9 +1690,10 @@ _PLANNER_TOOLS = [
             "ticket_type": {"type": "string", "enum": ["bug", "feature"],
                             "description": "bug=缺陷/故障；feature=功能需求"},
             "summary": {"type": "string",
-                        "description": "用户描述的内容概述（≤60字，去掉「提bug/提需求」"
-                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）"},
-        }, "required": ["ticket_type", "summary"]},
+                        "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
+                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）。"
+                                       "用户只表达提单意图、还没描述内容时不传或传空串"},
+        }, "required": ["ticket_type"]},
     }},
     # 项目提及捕捉（0828 治本）：咨询轮 oneshot 纯文本无协议可挂，规划器每轮
     # 必跑且本轮消息必在 prompt——搭便车捕捉，零额外 LLM 调用。服务端唯一
@@ -1736,8 +1747,8 @@ _PLANNER_SYSTEM = (
     "（如 AGV卡住、报错码、怎么办、工单流转流程是怎样的）；"
     "承接上文排查的追问、反馈（如「好的我试试」「还是不行」「这个呢」）也属于 diagnosis\n\n"
     "【资料工具（并行调用，按需组合）】\n"
-    "- 用户**一次性直接提交** bug 或功能需求（自己说明了是 bug/需求，并给出内容概述）→ "
-    "quick_ticket（ticket_type 选 bug/feature，summary 概述用户说的内容）；"
+    "- 用户表达要提交 bug 或功能需求 → quick_ticket（ticket_type 选 bug/feature，"
+    "summary 概述用户已说的内容；用户只说「我要提bug」还没描述内容时 summary 留空）；"
     "同时 route 判 ticket。快速提单轮只调 quick_ticket + route，不调 search_kb，"
     "不要追问补充字段——项目/版本/字段由服务端后续流程和弹窗完成\n"
     "- 用户只是说「帮我转工单/提单」、内容来自前面的诊断结论 → 不要调 quick_ticket，"
@@ -5686,48 +5697,87 @@ class AiDiagnosisPlatform:
         """快速提单分支（SSE）：一句话 → 选项目 →（USP产品）选版本 → 弹窗。
 
         与普通提单的边界：
-          - 只在规划器调用 quick_ticket（新触发）或快速状态等待项目/版本回答时进入；
+          - 只在规划器调用 quick_ticket（新触发）或快速状态等待描述/项目/版本回答时进入；
+          - 用户只说「我要提bug/提需求」、还没描述内容 → 先追问一句具体现象，
+            下一轮回答成为概述，再继续选项目/版本；
           - 不调主 LLM、不 decide 字段、不判缺——类型和概述来自用户首句，
             其他字段由确认弹窗收集；
           - 非 USP产品：草稿直接进「普通单」确认弹窗（弹窗自带协商阶段）；
           - USP产品：先出 `version_ask`，前端版本面板选定后调
             POST /api/ai/qa/ticket/quick 生成带版本的草稿并弹窗。
         """
-        # ---- 1. 新触发：用规划器参数初始化快速状态（覆盖旧单残留） ----
-        if quick_call:
-            ttype = _normalize_quick_type(quick_call.get("ticket_type"))
-            summary = str(quick_call.get("summary") or "").strip()
-            if not ttype or not summary:
-                # 规划器参数残缺：不强行进入快速流程，交回普通对话链路
-                logger.info(f"[quick_ticket] 参数残缺，回落普通链路: "
-                            f"type={quick_call.get('ticket_type')!r}, "
-                            f"summary={summary[:30]!r}")
-                return
-            if state.quick_ticket or memory.metadata.get("ticket_draft"):
-                logger.info(f"[quick_ticket] 新快速单覆盖旧状态: session={request.session_id}")
-            memory.metadata.pop("ticket_draft", None)
-            state.quick_ticket = {"ticket_type": ttype, "summary": summary[:_QUICK_SUMMARY_MAX]}
-            state.quick_project = None
-            state.quick_version = None
-            state.ticket_type = ttype
-            state.problem_summary = summary[:_QUICK_SUMMARY_MAX]
-            state.required_fields = None      # 快速模式不在对话里判缺
-            state.ticket_collecting = []
-            state.collected_info = {}
-            state.project_asked = False
-            state.project_candidates = []
-            state.project_ask_user_replied = False
-            state.project_via_dialog = False
-            state.pending_prefill_project = None
-            state.mentioned_project = None
-            state.ambiguous_project_candidates = []
-            logger.info(f"[quick_ticket] 触发: session={request.session_id}, "
-                        f"type={ttype}, summary={summary[:50]!r}")
-
+        # ---- 1. 触发/补描述：新触发初始化；只表达意图没内容时先追问一句 ----
         qt = state.quick_ticket or {}
-        if not _normalize_quick_type(qt.get("ticket_type")):
+        prev_type = _normalize_quick_type(qt.get("ticket_type"))
+        prev_summary = str(qt.get("summary") or "").strip()
+        awaiting_summary = bool(prev_type and not prev_summary
+                                and not state.quick_project)
+        ttype = prev_type
+        summary = prev_summary
+        if quick_call:
+            call_type = _normalize_quick_type(quick_call.get("ticket_type"))
+            if not call_type:
+                # 类型非法：不强行进入快速流程，交回普通对话链路
+                logger.info(f"[quick_ticket] 类型非法，回落普通链路: "
+                            f"type={quick_call.get('ticket_type')!r}")
+                return
+            call_summary = str(quick_call.get("summary") or "").strip()
+            if awaiting_summary:
+                # 补描述轮：规划器把用户这轮描述提炼成 summary 就用它；
+                # 仍为空说明用户只是重复提单意图（「我要提bug」）→ 继续追问
+                ttype = call_type or prev_type
+                summary = call_summary
+            else:
+                # 新触发/换单：覆盖旧状态（含旧草稿）
+                if state.quick_ticket or memory.metadata.get("ticket_draft"):
+                    logger.info(f"[quick_ticket] 新快速单覆盖旧状态: session={request.session_id}")
+                memory.metadata.pop("ticket_draft", None)
+                ttype = call_type
+                summary = call_summary
+                state.quick_project = None
+                state.quick_version = None
+                state.required_fields = None      # 快速模式不在对话里判缺
+                state.ticket_collecting = []
+                state.collected_info = {}
+                state.project_asked = False
+                state.project_candidates = []
+                state.project_ask_user_replied = False
+                state.project_via_dialog = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                state.ambiguous_project_candidates = []
+                logger.info(f"[quick_ticket] 触发: session={request.session_id}, "
+                            f"type={ttype}, summary={summary[:50]!r}")
+        elif awaiting_summary:
+            # 等待补描述轮（规划器没调用 quick_ticket）：本轮用户回答就是概述
+            ttype = prev_type
+            summary = str(request.query or "").strip()
+
+        if not ttype:
             logger.info(f"[quick_ticket] 无有效快速单状态，跳过: session={request.session_id}")
             return
+        summary = summary[:_QUICK_SUMMARY_MAX]
+        state.quick_ticket = {"ticket_type": ttype, "summary": summary}
+        state.ticket_type = ttype
+        state.problem_summary = summary
+        if not summary:
+            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
+            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）
+            state.quick_project = None
+            state.quick_version = None
+            _save_agent_state(memory, state)
+            await self._memory_manager.save_memory(memory)
+            text = _build_quick_summary_ask(ttype)
+            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
+                        f"session={request.session_id}, type={ttype}")
+            data = await self._finalize_diagnosis(
+                request.session_id, state, "", "ask", text, streaming=True)
+            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
+            yield {"event": "token", "data": text}
+            yield {"event": "result", "data": data}
+            return
+
+        qt = state.quick_ticket
 
         # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
         project = state.quick_project
@@ -6982,14 +7032,19 @@ class AiDiagnosisPlatform:
             _quick_args = next(
                 (a for n, a in ((_plan[1] if _plan else []) or [])
                  if n == "quick_ticket"), None)
-            if _quick_args and (
-                    not _normalize_quick_type(_quick_args.get("ticket_type"))
-                    or not str(_quick_args.get("summary") or "").strip()):
-                # 规划器参数残缺：不进入快速分支（否则无事件返回=用户空等），
+            if _quick_args and not _normalize_quick_type(
+                    _quick_args.get("ticket_type")):
+                # 类型非法：不进入快速分支（否则无事件返回=用户空等），
                 # 回落普通 ticket 流程
-                logger.info(f"[stream] quick_ticket 参数残缺，回落普通流程: {_quick_args}")
+                logger.info(f"[stream] quick_ticket 类型非法，回落普通流程: {_quick_args}")
                 _quick_args = None
             _quick_active = bool(state.quick_ticket)
+            _quick_awaiting_summary = bool(
+                state.quick_ticket
+                and _normalize_quick_type(
+                    (state.quick_ticket or {}).get("ticket_type"))
+                and not str((state.quick_ticket or {}).get("summary") or "").strip()
+                and not state.quick_project)
             _quick_answer = False
             if _quick_active and not state.quick_project:
                 _qpool = state.project_candidates or []
@@ -6999,10 +7054,13 @@ class AiDiagnosisPlatform:
                   and _is_usp_product_project(state.quick_project)
                   and not _normalize_usp_version(state.quick_version)):
                 _quick_answer = _parse_usp_version_text(request.query) is not None
-            if _quick_args or _quick_answer:
+            # 补描述轮：上一轮只说了「我要提bug/提需求」，本轮回答作为概述。
+            # courtesy（算了/谢谢）不劫持，交给正常寒暄/取消链路。
+            _quick_capture = _quick_awaiting_summary and _intent != "courtesy"
+            if _quick_args or _quick_answer or _quick_capture:
                 _cancel_prefetch()
                 logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
-                            f"trigger={'planner' if _quick_args else 'answer'}")
+                            f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
                 async for ev in self._quick_ticket_branch(
                         request, state, memory, _quick_args):
                     yield ev

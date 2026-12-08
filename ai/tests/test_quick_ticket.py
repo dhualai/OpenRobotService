@@ -226,6 +226,46 @@ async def test_stream_quick_trigger_enters_branch(
     assert "ticket_draft" not in memory.metadata
 
 
+@pytest.mark.asyncio
+async def test_quick_branch_intent_only_asks_description(
+        platform, make_state, make_request):
+    """只说「我要提bug」：先追问具体描述，不直接出项目题。"""
+    state = make_state()
+    request = make_request(query="我要提bug", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory, {"ticket_type": "bug"})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["quick_ticket"] == {"ticket_type": "bug", "stage": "summary"}
+    assert "project_ask" not in result
+    assert "具体现象" in result["message"]
+    assert state.quick_ticket == {"ticket_type": "bug", "summary": ""}
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_description_turn_then_asks_project(
+        platform, make_state, make_request, monkeypatch):
+    """补描述轮：用户回答自动成为概述，然后继续项目题。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": ""}
+    request = make_request(query="车在二楼不动，按了任务也不走",
+                           session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates", AsyncMock(return_value=[]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["project_ask"] is True
+    assert state.quick_ticket["summary"] == "车在二楼不动，按了任务也不走"
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
+
+
 # ================================================================
 # 版本面板回调
 # ================================================================
