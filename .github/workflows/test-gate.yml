@@ -848,7 +848,7 @@ jobs:
             ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
           fi
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
-            ui_args+=(--show-ticket-rework)
+            ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
             rework=automation/output/ui-ticket-rework-evidence/p0-ticket-rework-evidence.json
             if [ -f "$rework" ]; then
               ui_args+=(--ticket-rework-evidence "$rework")
@@ -1061,7 +1061,8 @@ jobs:
     needs: [prepare-deployment-report, allure-report]
     if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Allow the Pages publication window plus job setup and webhook delivery.
+    timeout-minutes: 15
     environment:
       name: test
       deployment: false

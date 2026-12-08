@@ -1,5 +1,6 @@
 """Playwright acceptance case based on the service account's tested workflow."""
 
+import json
 import os
 import re
 import secrets
@@ -10,7 +11,7 @@ import allure
 import pytest
 from playwright.sync_api import expect
 
-from automation.src.reporting.business_scenarios import SCENARIOS, record_check_outcome
+from automation.src.reporting.business_scenarios import SCENARIOS, TICKET_TRACE_ATTACHMENT, record_check_outcome
 from automation.src.ui_regression.cleanup import CleanupManager
 from automation.src.ui_regression.db_cleanup import DatabaseCleanup
 from automation.src.ui_regression.page_actions import UiPageActions, default_end_time
@@ -70,7 +71,9 @@ def _reopen(user, ticket_id):
 
 
 @contextmanager
-def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
+def accepted_ticket(
+    runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None, trace=None,
+):
     """Create a ticket and yield after the original handler completes acceptance."""
     assignee = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
     if not assignee:
@@ -113,6 +116,8 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
             _prepare_draft(reporter.page, title, description)
         with step("S05"):
             ticket_id = reporter.confirm_ticket(title)
+            if trace is not None:
+                trace.update(ticket_id=ticket_id, cleanup="failed")
             overview = reporter.page.get_by_test_id(f"chat-ticket-overview-{ticket_id}")
             expect(overview).to_be_visible(timeout=20_000)
         with step("S06"):
@@ -151,6 +156,10 @@ def accepted_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
                 with allure.step("清理本次测试数据"):
                     if os.getenv("UI_REGRESSION_DEPLOYED") == "1" and ticket_id is not None:
                         close = cleanup.close_created_ticket(ticket_id, title)
+                        if trace is not None:
+                            trace["status_before_cleanup"] = close.previous_status
+                            already_closed = close.previous_status == close.outcome == "closed"
+                            trace["cleanup"] = "not_needed" if already_closed else close.outcome
                         if close.outcome != "closed":
                             allure.attach("本次创建的测试工单未能确认关闭", name="清理告警")
                     result = cleanup.cleanup(
@@ -195,9 +204,11 @@ def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_s
 
 
 @contextmanager
-def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None):
+def resolved_ticket(
+    runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None, trace=None,
+):
     """Run the shared page journey until the reporter can verify first resolution."""
-    with accepted_ticket(runtime, step=step, on_cleanup=on_cleanup, problem=problem) as ticket:
+    with accepted_ticket(runtime, step=step, on_cleanup=on_cleanup, problem=problem, trace=trace) as ticket:
         resolve_accepted_ticket(*ticket, "测试环境双角色回归，模拟故障已解决。", step=step)
         yield ticket
 
@@ -206,8 +217,13 @@ def resolved_ticket(runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None
 @allure.title("测试环境双角色工单闭环")
 @pytest.mark.deployment_acceptance
 def test_service_account_ticket_lifecycle(ui_regression_runtime: UiRegressionRuntime):
-    with resolved_ticket(ui_regression_runtime) as (reporter, _, ticket_id):
-        with _step("S17"):
-            reporter.close_ticket()
-            _reopen(reporter, ticket_id)
-            _expect_status(reporter, "closed")
+    trace = {"cleanup": "not_created"} if os.getenv("UI_REGRESSION_DEPLOYED") == "1" else None
+    try:
+        with resolved_ticket(ui_regression_runtime, trace=trace) as (reporter, _, ticket_id):
+            with _step("S17"):
+                reporter.close_ticket()
+                _reopen(reporter, ticket_id)
+                _expect_status(reporter, "closed")
+    finally:
+        if trace is not None:
+            allure.attach(json.dumps(trace), name=TICKET_TRACE_ATTACHMENT, attachment_type=allure.attachment_type.JSON)
