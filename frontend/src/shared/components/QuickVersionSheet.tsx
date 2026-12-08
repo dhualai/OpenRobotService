@@ -3,7 +3,9 @@ import { Popup } from 'tdesign-mobile-react';
 import { fetchUspVersions, type UspVersion } from '@/api/usp';
 import { uspVersionForDate } from '@/shared/utils/uspVersion';
 
-export type QuickVersionPick = { id: string; semver: string };
+export type QuickVersionPick =
+  | { kind: 'version'; id: string; semver: string }
+  | { kind: 'pending' };
 
 type Props = {
   visible: boolean;
@@ -14,6 +16,17 @@ type Props = {
 
 function semverParts(value: string): number[] {
   return String(value || '').replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+}
+
+/** a 是否严格小于 b（按数字段比较，2.10.2 > 2.9.0） */
+function semverLess(a: string, b: string): boolean {
+  const pa = semverParts(a);
+  const pb = semverParts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d < 0;
+  }
+  return false;
 }
 
 function compareSemverDesc(a: UspVersion, b: UspVersion): number {
@@ -69,36 +82,48 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     () => [...versions].sort(compareSemverDesc),
     [versions],
   );
-  // 常用选项只用已发布版本：开发中/计划中的版本放「其他版本」里的完整列表，
-  // 避免把未发布版本当成「历史版本」推给用户。
-  const released = useMemo(
-    () => sorted.filter((v) => v.published && !(v.tags || []).includes('dev')),
-    [sorted],
-  );
-  const current = useMemo(
-    () => {
-      // 与 USP 产品页的「当前查看版本」口径一致：按日历周版本号优先匹配，
-      // 匹配不到再退 tags.latest / stable / 最高已发布版本。
-      const calendarCurrent = uspVersionForDate(new Date());
-      return sorted.find((v) => v.semver.replace(/^v/i, '') === calendarCurrent)
-        || sorted.find((v) => (v.tags || []).includes('latest'))
-        || released.find((v) => (v.tags || []).includes('stable'))
-        || released[0];
-    },
-    [sorted, released],
-  );
+  // 当前版本 = 本周日历版本（与 USP 产品页「当前查看版本」同一口径）。
+  // 后台 release 表可能还没建本周版本（例如本周 2.11.1 尚未发布/建构建），
+  // 此时**不能**退到 tags.latest（会显示成 2.10.x）；用日历版本合成一个
+  // 选项，id 暂用 semver，后续后台建了 release 可按版本号对上。
+  const current = useMemo<UspVersion>(() => {
+    const calendarCurrent = uspVersionForDate(new Date());
+    return sorted.find(
+      (v) => v.semver.replace(/^v/i, '') === calendarCurrent,
+    ) || {
+      id: calendarCurrent,
+      semver: calendarCurrent,
+      tags: ['latest'],
+      published: false,
+    };
+  }, [sorted]);
   const quickPicks = useMemo(() => {
     if (!current) return [] as UspVersion[];
-    const pool = released.length ? released : sorted;
-    const rest = pool.filter((v) => v.id !== current.id).slice(0, 2);
-    return [current, ...rest];
-  }, [sorted, released, current]);
+    // 历史两个 = 按版本号紧邻当前版本的前两个（不按 published/dev 过滤）：
+    // 2.10.3 的历史必须是 2.10.2、2.10.1，哪怕其中某个在 portal 里还没发布
+    // 或被标成 dev；按 published 过滤会跳到 2.9.x，用户实测已踩过。
+    const history = sorted
+      .filter((v) => v.id !== current.id && semverLess(v.semver, current.semver))
+      .slice(0, 2);
+    return [current, ...history];
+  }, [sorted, current]);
 
   const choose = async (version: UspVersion) => {
     if (picking) return;
     setPicking(version.id);
     try {
-      await onConfirm({ id: version.id, semver: version.semver });
+      await onConfirm({ kind: 'version', id: version.id, semver: version.semver });
+    } finally {
+      setPicking('');
+    }
+  };
+
+  /** 版本待定：提单人暂不知道版本，先落单，后续在工单里关联 */
+  const choosePending = async () => {
+    if (picking) return;
+    setPicking('__pending__');
+    try {
+      await onConfirm({ kind: 'pending' });
     } finally {
       setPicking('');
     }
@@ -161,10 +186,19 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             ))}
             <button
               type="button"
+              className="quick-version-sheet__item quick-version-sheet__item--pending"
+              disabled={!!picking}
+              onClick={() => void choosePending()}
+            >
+              <span className="quick-version-sheet__semver">版本待定</span>
+              <span className="quick-version-sheet__tag">后续确认后再关联</span>
+            </button>
+            <button
+              type="button"
               className="quick-version-sheet__item quick-version-sheet__item--other"
               onClick={() => setShowAll(true)}
             >
-              <span className="quick-version-sheet__semver">其他版本…</span>
+              <span className="quick-version-sheet__semver">以往版本…</span>
               <span className="quick-version-sheet__tag">查看完整版本列表</span>
             </button>
           </div>

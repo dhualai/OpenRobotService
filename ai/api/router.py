@@ -150,7 +150,9 @@ class QuickTicketPrepareRequest(BaseModel):
     project: str = Field(..., min_length=1, max_length=255, description="项目名称")
     project_id: str = Field(default="", max_length=255, description="项目编码（可空，服务端复核）")
     usp_version: Optional[dict] = Field(
-        default=None, description="USP 版本 {id, semver}；USP产品 必填，其他项目忽略")
+        default=None, description="USP 版本 {id, semver}；USP产品 必填（或 usp_version_pending=true）")
+    usp_version_pending: bool = Field(
+        default=False, description="USP 版本待定：提单人暂不知道版本，后续在工单里关联")
     username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
 
 
@@ -883,6 +885,7 @@ async def prepare_quick_ticket(
             project_name=body.project,
             project_id=body.project_id,
             usp_version=body.usp_version,
+            usp_version_pending=body.usp_version_pending,
             created_by=username,
         )
         # 业务错误（无快速单状态/项目不在名下/缺版本）直接返回 code=1，

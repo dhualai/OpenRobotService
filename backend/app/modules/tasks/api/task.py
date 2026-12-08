@@ -1882,6 +1882,68 @@ async def get_task_project_members(
         raise HTTPException(status_code=500, detail=f"获取项目成员失败: {str(e)}")
 
 
+class UspVersionUpdate(BaseModel):
+    """USP 产品版本关联（ORS-1332）：快速提单时选了「版本待定」的工单，后续确认后补。"""
+    usp_version: Optional[Dict[str, Any]] = Field(
+        None, description="版本 {id, semver}；为空且 pending=true 表示改回待定")
+    pending: bool = Field(False, description="true=版本待定（清除已关联版本）")
+
+
+@router.patch("/{task_id}/usp-version", summary="关联/更新 USP 产品版本")
+async def update_task_usp_version(
+    task_id: int,
+    body: UspVersionUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """USP 产品工单版本关联：版本待定 → 已确定，或改回待定。
+
+    权限与工单更新一致：创建者/处理人/被代理人等「与工单相关」的人，或
+    backend:tasks:operate 管理员。只改 metadata_info，不影响状态/派单。
+    """
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="任务未找到")
+    can_operate = has_permission_code(current_user, "backend:tasks:operate")
+    roles = await get_ticket_roles(db, ticket, current_user)
+    if not can_operate and not (roles and roles.is_related):
+        raise HTTPException(status_code=403, detail="无权限关联此工单的版本")
+
+    meta = dict(ticket.metadata_info or {})
+    if body.pending or not body.usp_version:
+        meta.pop("usp_version", None)
+        meta["usp_version_pending"] = True
+        _tt = getattr(ticket.task_type, "value", ticket.task_type)
+        if str(_tt) == "bug":
+            meta["version"] = "待定"
+    else:
+        vid = str(body.usp_version.get("id") or "").strip()
+        semver = str(body.usp_version.get("semver") or "").strip()
+        if not vid or not semver:
+            raise HTTPException(status_code=400, detail="版本格式不正确")
+        meta["usp_version"] = {"id": vid, "semver": semver}
+        meta.pop("usp_version_pending", None)
+        # bug 单的既有 version 字段同步，详情/检索口径一致
+        _tt = getattr(ticket.task_type, "value", ticket.task_type)
+        if str(_tt) == "bug":
+            meta["version"] = semver
+    ticket.metadata_info = meta
+    await db.commit()
+    await db.refresh(ticket)
+    try:
+        await ws_broadcast_task_updated(task_id, ticket)
+    except Exception:
+        pass
+    logger.info(
+        f"[usp_version] task={task_id} 版本关联更新: "
+        f"usp_version={meta.get('usp_version')} pending={bool(meta.get('usp_version_pending'))}")
+    return {"code": 0, "data": {
+        "task_id": task_id,
+        "usp_version": meta.get("usp_version"),
+        "usp_version_pending": bool(meta.get("usp_version_pending")),
+    }}
+
+
 @router.put("/{task_id}")
 async def update_task(
     task_id: int,

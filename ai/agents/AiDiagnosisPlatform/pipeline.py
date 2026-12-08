@@ -74,6 +74,10 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
 # ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
 # 弹窗、不在对话里逐项收集字段。
 _USP_PRODUCT_NAME = "USP产品"
+# 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
+# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
+# 普通提单仍按原项目名规则，不扩大匹配面。
+_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
 _QUICK_TICKET_TYPES = ("bug", "feature")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
@@ -141,14 +145,15 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
     """
     kind = "bug" if ticket_type == "bug" else "需求"
     return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
-            "当前版本、最近两个历史版本，或点「其他版本」从完整列表中选择；"
+            "当前版本、最近两个历史版本、版本待定，或点「以往版本」从完整列表中选择；"
             "也可以直接回复版本号。")
 
 
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
                               project: Dict[str, str],
                               version: Optional[Dict[str, str]] = None,
-                              attachments: Optional[list] = None) -> dict:
+                              attachments: Optional[list] = None,
+                              version_pending: bool = False) -> dict:
     """快速提单草稿（确定性构造，不调 LLM）。
 
     弹窗是字段填写的主入口，草稿只负责把用户已经给出的信息（类型、概述、
@@ -193,6 +198,12 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         draft["metadata_info"] = {"usp_version": dict(version)}
         if ticket_type == "bug":
             draft["version"] = version.get("semver", "")
+    elif version_pending:
+        # 版本待定：先落单；后续在工单里确认版本后关联（metadata_info.usp_version）
+        draft["usp_version_pending"] = True
+        draft["metadata_info"] = {"usp_version_pending": True}
+        if ticket_type == "bug":
+            draft["version"] = "待定"
     return draft
 
 
@@ -3004,6 +3015,12 @@ class AiDiagnosisPlatform:
         hits = [p for p in pool
                 if str(p.get("name") or "").strip()
                 and str(p["name"]).strip() in q]
+        # 「usp的bug」「usp产品」这类产品简称：只在快速提单里落 USP产品
+        # （USP产品 不在 user_project_roles，用户常用简称；词边界避免 USPEX）
+        if _USP_PRODUCT_ALIAS_RE.search(q):
+            usp = next((p for p in pool if _is_usp_product_project(p)), None)
+            if usp and all(p.get("name") != usp.get("name") for p in hits):
+                hits.append(usp)
         if len(hits) == 1:
             return hits[0]
         return None
@@ -3745,6 +3762,7 @@ class AiDiagnosisPlatform:
             intent = "diagnosis"
             plan = []
             mention_raw = ""
+            mention_hit: Optional[dict] = None
             quick_args: Optional[dict] = None
             for tc in resp.get("tool_calls") or []:
                 name = tc.get("name")
@@ -3790,6 +3808,7 @@ class AiDiagnosisPlatform:
                         state.mentioned_project = {
                             "name": _lt_name,
                             "code": str(_lt.get("project_id") or "")}
+                        mention_hit = state.mentioned_project
                         logger.info(f"[mention] 规划器捕捉上单项目指代: {_lt_name}")
                     else:
                         logger.info('[mention] 指代 last 但上单无项目记录，忽略')
@@ -3824,6 +3843,7 @@ class AiDiagnosisPlatform:
                         if _hit:
                             state.mentioned_project = _hit
                             state.ambiguous_project_candidates = []
+                            mention_hit = _hit
                             logger.info(f"[mention] 规划器捕捉项目提及: "
                                         f"{mention_raw!r} → {_hit['name']}")
                         elif state.ambiguous_project_candidates:
@@ -3836,6 +3856,7 @@ class AiDiagnosisPlatform:
                             if _conf:
                                 state.mentioned_project = _conf
                                 state.ambiguous_project_candidates = []
+                                mention_hit = _conf
                                 logger.info(f"[mention] 歧义确认: {mention_raw!r} "
                                             f"→ {_conf['name']}")
                             else:
@@ -3853,9 +3874,15 @@ class AiDiagnosisPlatform:
                 # 快速提单优先：即使规划器 route 漏判 ticket，也按提单处理
                 intent = "ticket"
                 plan.insert(0, ("quick_ticket", quick_args))
+                # 同轮 planner 捕捉到的项目（含简称唯一命中/上单指代）→ 快速
+                # 分支直接用，跳过项目题（与普通提单的提及预填同一套校验）。
+                if mention_hit:
+                    plan.append(("quick_project_hint", mention_hit))
                 logger.info(f"[plan] 快速提单: session={request.session_id}, "
                             f"type={quick_args.get('ticket_type')!r}, "
-                            f"summary={str(quick_args.get('summary') or '')[:40]!r}")
+                            f"summary={str(quick_args.get('summary') or '')[:40]!r}"
+                            + (f", project_hint={mention_hit.get('name')!r}"
+                               if mention_hit else ""))
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
@@ -5693,7 +5720,8 @@ class AiDiagnosisPlatform:
     # ================================================================
 
     async def _quick_ticket_branch(self, request, state: AgentState, memory,
-                                   quick_call: Optional[dict] = None):
+                                   quick_call: Optional[dict] = None,
+                                   project_hint: Optional[dict] = None):
         """快速提单分支（SSE）：一句话 → 选项目 →（USP产品）选版本 → 弹窗。
 
         与普通提单的边界：
@@ -5778,6 +5806,26 @@ class AiDiagnosisPlatform:
             return
 
         qt = state.quick_ticket
+
+        # 规划器同轮捕捉到的项目（简称唯一命中/上单指代）→ 直接用，跳过项目题。
+        # 数据来自 planner mention 的服务端校验（_match_project_mention），
+        # 与普通提单的提及预填同一套防幻觉闸门。
+        if project_hint and not state.quick_project:
+            _h = project_hint if isinstance(project_hint, dict) else {}
+            _hn = str(_h.get("name") or "").strip()
+            if _hn:
+                state.quick_project = {
+                    "name": _hn,
+                    "code": str(_h.get("code") or "").strip(),
+                }
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                logger.info(f"[quick_ticket] 规划器项目提及直接采用: "
+                            f"{_hn}({state.quick_project['code']}), "
+                            f"session={request.session_id}")
 
         # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
         project = state.quick_project
@@ -5903,19 +5951,22 @@ class AiDiagnosisPlatform:
 
     def _quick_draft_for_state(self, session_id: str, state: AgentState, memory,
                                project: Dict[str, str],
-                               version: Optional[Dict[str, str]] = None) -> dict:
+                               version: Optional[Dict[str, str]] = None,
+                               version_pending: bool = False) -> dict:
         """构造快速单草稿：项目/版本已定，附件用本会话当前累积列表。"""
         attachments = (memory.metadata.get("agent_state") or {}).get(
             "attachments") or []
         draft = _build_quick_ticket_draft(
             session_id, state, project, version=version,
-            attachments=[a for a in attachments if isinstance(a, dict)])
+            attachments=[a for a in attachments if isinstance(a, dict)],
+            version_pending=version_pending)
         draft["ticket_seq"] = state.ticket_seq + 1
         return draft
 
     async def prepare_quick_ticket(self, session_id: str, project_name: str,
                                    project_id: str = "",
                                    usp_version=None,
+                                   usp_version_pending: bool = False,
                                    created_by: str = "") -> dict:
         """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
 
@@ -5946,15 +5997,22 @@ class AiDiagnosisPlatform:
             if not project:
                 return {"code": 1, "message": "项目不在你的项目列表中，请在弹窗中重新选择"}
         version = None
+        version_pending = False
         if _is_usp_product_project(project):
-            version = _normalize_usp_version(usp_version)
-            if not version:
-                return {"code": 1, "message": "USP产品的工单需要选择版本"}
+            if usp_version_pending:
+                version_pending = True
+            else:
+                version = _normalize_usp_version(usp_version)
+                if not version:
+                    return {"code": 1,
+                            "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
         state.ticket_type = ttype
-        draft = self._quick_draft_for_state(session_id, state, memory, project, version)
+        draft = self._quick_draft_for_state(
+            session_id, state, memory, project, version,
+            version_pending=version_pending)
         check = _check_required_fields(draft)
         draft["missing_fields"] = check["missing"]
         memory.metadata["ticket_draft"] = draft
@@ -5971,7 +6029,7 @@ class AiDiagnosisPlatform:
         await self._memory_manager.save_memory(memory)
         logger.info(f"[quick_ticket] 版本面板生成草稿: session={session_id}, "
                     f"type={ttype}, project={project['name']}, "
-                    f"version={(version or {}).get('semver', '-')}")
+                    f"version={(version or {}).get('semver', '待定' if version_pending else '-')}")
         return {
             "code": 0,
             "stage": "draft_ready" if check["ok"] else "need_fields",
@@ -7032,6 +7090,9 @@ class AiDiagnosisPlatform:
             _quick_args = next(
                 (a for n, a in ((_plan[1] if _plan else []) or [])
                  if n == "quick_ticket"), None)
+            _quick_hint = next(
+                (a for n, a in ((_plan[1] if _plan else []) or [])
+                 if n == "quick_project_hint"), None)
             if _quick_args and not _normalize_quick_type(
                     _quick_args.get("ticket_type")):
                 # 类型非法：不进入快速分支（否则无事件返回=用户空等），
@@ -7062,7 +7123,7 @@ class AiDiagnosisPlatform:
                 logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
                             f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
                 async for ev in self._quick_ticket_branch(
-                        request, state, memory, _quick_args):
+                        request, state, memory, _quick_args, _quick_hint):
                     yield ev
                 return
 

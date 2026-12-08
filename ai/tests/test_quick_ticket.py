@@ -37,6 +37,24 @@ def test_quick_type_whitelist():
     assert _normalize_quick_type("") == ""
 
 
+def test_quick_project_usp_alias():
+    pool = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "客户A", "code": "1"},
+        {"name": "河北沧州恩硕USP多品牌混行展厅项目", "code": "2"},
+    ]
+    # 「usp的bug」→ USP产品（项目名精确匹配不到）
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "提个bug，编辑外设事件前端会卡住，usp的bug", pool) == {
+        "name": "USP产品", "code": "000"}
+    # 词边界：USPEX 不命中
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "USPEX 的 bug", pool) is None
+    # 同时说了具体 USP 项目 → 歧义，不臆断
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "河北沧州恩硕USP多品牌混行展厅项目里 usp 的bug", pool) is None
+
+
 def test_usp_version_normalize_and_text_parse():
     assert _normalize_usp_version({"id": "usp_v2103", "semver": "v2.10.3"}) == {
         "id": "usp_v2103", "semver": "v2.10.3"}
@@ -75,6 +93,18 @@ def test_build_quick_draft_feature_without_version():
     assert "metadata_info" not in draft
 
 
+def test_build_quick_draft_version_pending():
+    state = AgentState(session_id="s1")
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    draft = _build_quick_ticket_draft(
+        "s1", state, {"name": "USP产品", "code": "000"},
+        version_pending=True)
+    assert draft["usp_version_pending"] is True
+    assert "usp_version" not in draft
+    assert draft["metadata_info"] == {"usp_version_pending": True}
+    assert draft["version"] == "待定"
+
+
 # ================================================================
 # 规划器解析
 # ================================================================
@@ -108,6 +138,44 @@ async def test_planner_emits_quick_ticket(monkeypatch, make_state):
     args = dict(plan)["quick_ticket"]
     assert args["ticket_type"] == "feature"
     assert args["summary"] == "支持跨楼层自动充电"
+
+
+@pytest.mark.asyncio
+async def test_planner_quick_project_hint(monkeypatch, make_state):
+    """规划器同轮捕捉到项目简称 → plan 带 quick_project_hint，快速分支可跳过项目题。"""
+    class _FakeLLM:
+        async def complete_with_tools(self, **kwargs):
+            return {"tool_calls": [
+                {"name": "route", "arguments": {"intent": "ticket"}},
+                {"name": "quick_ticket",
+                 "arguments": {"ticket_type": "bug", "summary": "现场车不动"}},
+                {"name": "mention_project", "arguments": {"project_name": "东昇"}},
+            ]}
+
+    async def _fake_get_intent_client():
+        return _FakeLLM()
+
+    import ai.core as ai_core
+    monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
+    platform = pipeline_mod.AiDiagnosisPlatform.__new__(pipeline_mod.AiDiagnosisPlatform)
+    monkeypatch.setattr(
+        platform, "_get_user_projects",
+        AsyncMock(return_value=[{
+            "name": "河南郑州东昇汽配厂潜伏车项目", "code": "7"}]))
+    monkeypatch.setattr(
+        platform, "_get_all_project_names",
+        AsyncMock(return_value=["河南郑州东昇汽配厂潜伏车项目"]))
+    state = make_state()
+    from ai.core.memory import SessionMemory
+    memory = SessionMemory(session_id=state.session_id, turns=[], metadata={})
+    request = pipeline_mod.DiagnosisRequest(
+        session_id=state.session_id, query="提个bug，东昇现场车不动")
+
+    intent, plan = await platform._plan_tools(request, state, memory)
+    assert intent == "ticket"
+    assert "quick_project_hint" in [n for n, _ in plan]
+    hint = dict(plan)["quick_project_hint"]
+    assert hint["name"] == "河南郑州东昇汽配厂潜伏车项目"
 
 
 # ================================================================
@@ -266,6 +334,54 @@ async def test_quick_branch_description_turn_then_asks_project(
     assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
 
 
+@pytest.mark.asyncio
+async def test_quick_branch_usp_alias_skips_project_ask(
+        platform, make_state, make_request, monkeypatch):
+    """用户说「usp的bug」→ 直接落 USP产品，不再弹项目题，直接出选版本。"""
+    state = make_state()
+    request = make_request(
+        query="提个bug，编辑外设事件前端会卡住，usp的bug",
+        session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates",
+        AsyncMock(return_value=[{"name": "客户A", "code": "1"}]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory,
+        {"ticket_type": "bug", "summary": "编辑外设事件前端会卡住"})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "project_ask" not in result
+    assert result["version_ask"] is True
+    assert state.quick_project == {"name": "USP产品", "code": "000"}
+    assert result["quick_ticket"]["project"] == "USP产品"
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_planner_hint_skips_project_ask(
+        platform, make_state, make_request):
+    """规划器已捕捉到项目（简称唯一命中）→ 快速分支直接用，不再弹项目题。"""
+    state = make_state()
+    request = make_request(
+        query="提个bug，东昇现场车不动", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory,
+        {"ticket_type": "bug", "summary": "现场车不动"},
+        {"name": "河南郑州东昇汽配厂潜伏车项目", "code": "7"})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "project_ask" not in result
+    assert not result.get("version_ask")  # 非 USP → 直接普通草稿
+    review = next(e["data"] for e in events
+                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    assert review["draft"]["project"] == "河南郑州东昇汽配厂潜伏车项目"
+    assert review["draft"]["project_id"] == "7"
+
+
 # ================================================================
 # 版本面板回调
 # ================================================================
@@ -317,6 +433,28 @@ async def test_prepare_quick_ticket_usp_requires_version(
         state.session_id, "USP产品", "000", None, created_by="tester")
     assert result["code"] == 1
     assert "版本" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_prepare_quick_ticket_usp_pending(
+        platform, make_state, monkeypatch):
+    """版本待定：不带 usp_version，草稿落 usp_version_pending。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    result = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000",
+        usp_version=None, usp_version_pending=True, created_by="tester")
+    assert result["code"] == 0
+    draft = result["draft"]
+    assert draft["usp_version_pending"] is True
+    assert "usp_version" not in draft
+    assert draft["version"] == "待定"
+    assert draft["metadata_info"] == {"usp_version_pending": True}
 
 
 @pytest.mark.asyncio
@@ -389,5 +527,11 @@ def test_task_fields_store_usp_version(monkeypatch):
         assert fields["metadata_info"]["usp_version"] == {
             "id": "usp_v2103", "semver": "2.10.3"}
         assert fields["metadata_info"]["version"] == "2.10.3"
+        # 版本待定：只落 pending 标记，不写 usp_version
+        pending = dict(ticket, usp_version=None, usp_version_pending=True,
+                       version="待定")
+        pfields = ticket_dict_to_task_fields(pending, created_by="tester")
+        assert pfields["metadata_info"]["usp_version_pending"] is True
+        assert "usp_version" not in pfields["metadata_info"]
     finally:
         sys.modules.pop("ai.core.task_adapter", None)
