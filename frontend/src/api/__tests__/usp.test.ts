@@ -5,7 +5,7 @@ vi.mock('@/api/client', () => ({
   createRequest: (base: string) => base.endsWith('/api/v1/products/usp') ? requests.docs : requests.admin,
 }));
 
-import { fetchUspGraph, fetchUspMemberOptions, fetchUspRelease, fetchUspRequirements, fetchUspVersions, saveUspMembers, uspPortalUrl } from '../usp';
+import { fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
 
 describe('USP API', () => {
   beforeEach(() => { vi.clearAllMocks(); });
@@ -41,5 +41,19 @@ describe('USP API', () => {
     expect(requests.admin).toHaveBeenCalledWith('/usp/versions/release-1/members', {
       method: 'PUT', body: JSON.stringify({ items: [{ role: '负责人', user_id: 'u1' }] }),
     });
+  });
+
+  it('日期版本读取和保存独立的文档 ID 配置', async () => {
+    await fetchUspDocuments('2.11.0');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.0/documents', { skipCache: true });
+    await saveUspDocuments('2.11.0', ['req-2']);
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.0/documents', {
+      method: 'PUT', body: JSON.stringify({ document_ids: ['req-2'] }),
+    });
+  });
+
+  it('可兼容读取旧 Release ID 下的人员，参数必须编码', async () => {
+    await fetchUspMembers('2.11.0', 'release/legacy');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.0/members?fallback_version_id=release%2Flegacy', { skipCache: true });
   });
 });

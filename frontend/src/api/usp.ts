@@ -7,6 +7,7 @@ export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
 export type UspMemberBinding = { role: UspMemberRole; user_id: string };
 export type UspMember = UspMemberBinding & { name: string; username: string };
 export type UspMembersResponse = { items: UspMember[]; can_edit: boolean };
+export type UspDocumentsResponse = { document_ids: string[]; can_edit: boolean };
 export type UspMemberOption = { id: string; name: string; username: string };
 export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
 export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
@@ -49,8 +50,19 @@ export function fetchUspGraph(board?: string): Promise<UspGraph> {
   return docsRequest(`/graph${board ? `?board=${encodeURIComponent(board)}` : ''}`, { skipCache: true });
 }
 
-export function fetchUspMembers(versionId: string): Promise<UspMembersResponse> {
-  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, { skipCache: true });
+export function fetchUspMembers(versionId: string, fallbackVersionId?: string): Promise<UspMembersResponse> {
+  const query = fallbackVersionId ? `?fallback_version_id=${encodeURIComponent(fallbackVersionId)}` : '';
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members${query}`, { skipCache: true });
+}
+
+export function fetchUspDocuments(versionId: string): Promise<UspDocumentsResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/documents`, { skipCache: true });
+}
+
+export function saveUspDocuments(versionId: string, documentIds: string[]): Promise<UspDocumentsResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/documents`, {
+    method: 'PUT', body: JSON.stringify({ document_ids: documentIds }),
+  });
 }
 
 export function fetchUspMemberOptions(): Promise<UspMemberOptions> {

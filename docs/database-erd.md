@@ -13,12 +13,23 @@
 
 | 列 | 类型 | 约束与含义 |
 |---|---|---|
-| `version_id` | varchar(100) | 联合主键；doc-service 中 USP 发布版本的真实 ID，跨服务逻辑关联 |
+| `version_id` | varchar(100) | 联合主键；新配置使用日期版本号，如 `2.11.0`；兼容原 doc-service Release ID |
 | `role` | varchar(16) | 联合主键；负责人、产品经理、研发、测试 |
 | `user_id` | varchar(64) | 联合主键；逻辑关联 `users.id`，只允许智能规划研究院在职人员 |
 | `updated_by` | varchar(64) | 非空；最后保存配置的登录用户 ID（兼容缺少 ID 时记录账号） |
 
 同一用户可担任多个角色，每个角色可配置多人。整版配置在同一事务内替换，非法人员或重复关系不覆盖旧配置；无 doc-service 的物理外键，不涉及工单类型及关联表。
+
+日期版本配置表 `usp_version_settings` 由迁移 `c2f8a7d04193` 创建，接续 `b7d4f0a91c62`，同样未在实际数据库执行。
+
+| 列 | 类型 | 约束与含义 |
+|---|---|---|
+| `version_id` | varchar(100) | 主键；日期版本号，与人员配置逻辑关联 |
+| `document_ids` | json | 非空；按选择顺序保存拓扑平台 USP 需求文档 ID 列表，空数组表示未选择 |
+| `members_configured` | boolean | 非空、默认 false；日期版本已明确保存人员时为 true，清空后也不得回退旧 Release 配置 |
+| `updated_by` | varchar(64) | 非空；最后保存配置的登录用户 ID，兼容记录账号 |
+
+文档与人员配置独立更新；文档 ID 为跨服务逻辑引用，不保存客户端标题、URL 或权限声明，不建立物理外键。
 
 | 项 | 说明 |
 |---|---|
