@@ -7949,6 +7949,25 @@ html, body, #root {
   user-select: text !important;
 }
 
+/* PC 鼠标环境（hover + 精细指针）：气泡正文恢复原生拖选/双击选词。
+   长按菜单链为触屏设计（ChatPanel 已对 pointerType==='mouse' 关闭长按、
+   改右键弹菜单），消息区容器的禁选在此局部放开；只放正文——
+   按钮/头像/图片仍禁选，避免 UI 文字被拖蓝 */
+@media (hover: hover) and (pointer: fine) {
+  .chat-bubble .chat-bubble__text,
+  .chat-bubble .markdown-body,
+  .chat-bubble .markdown-body * {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  /* 正文放开后，气泡内操作按钮与图片仍不参与选择 */
+  .chat-bubble .chat-action,
+  .chat-bubble .chat-bubble__img {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 
 /* 气泡删除按钮（仅自己消息，hover/长按显示） */
 .detail-chat-bubble__del {
