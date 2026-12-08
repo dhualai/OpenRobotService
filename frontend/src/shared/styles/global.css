@@ -8937,6 +8937,25 @@ html, body, #root {
 }
 
 /* ===== 转工单二次确认弹窗 ===== */
+/* 快速提单版本面板（ORS-1332）：USP产品 工单选版本，选中后直接打开工单弹窗 */
+.quick-version-sheet { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; max-height: 72vh; }
+.quick-version-sheet__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.quick-version-sheet__title { margin: 0; font-size: 16px; font-weight: 600; color: var(--foreground); }
+.quick-version-sheet__hint { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
+.quick-version-sheet__close { flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); font-size: 15px; }
+.quick-version-sheet__status { padding: 16px 0; text-align: center; font-size: 13px; color: var(--muted-foreground); }
+.quick-version-sheet__retry { margin-left: 8px; border: 0; background: transparent; color: var(--primary); font-size: 13px; }
+.quick-version-sheet__list { display: flex; flex-direction: column; gap: 8px; }
+.quick-version-sheet__list--scroll { max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+.quick-version-sheet__item { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 12px 14px; text-align: left; background: color-mix(in oklab, var(--muted) 38%, transparent); border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--foreground); }
+.quick-version-sheet__item:active { border-color: var(--primary); background: var(--blue-soft); }
+.quick-version-sheet__item:disabled { opacity: .6; }
+.quick-version-sheet__item--other { background: transparent; border-style: dashed; }
+.quick-version-sheet__semver { font-size: 14px; font-weight: 600; }
+.quick-version-sheet__tag { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.quick-version-sheet__all { display: flex; flex-direction: column; gap: 8px; }
+.quick-version-sheet__back { align-self: flex-start; border: 0; background: transparent; color: var(--primary); font-size: 13px; padding: 0; }
+
 .ticket-confirm { padding: 16px; max-height: 80vh; overflow-y: auto; }
 .ticket-confirm__title { margin: 0 0 12px; font-size: 16px; font-weight: 600; color: var(--foreground); }
 .ticket-confirm__body { display: flex; flex-direction: column; gap: 4px; }

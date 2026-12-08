@@ -1,0 +1,353 @@
+"""快速提单（ORS-1332）：一句话提 bug/需求 → 选项目 → USP产品选版本 → 弹窗。
+
+覆盖：
+  - 规划器 quick_ticket 工具解析
+  - 项目题（USP产品 固定进候选）
+  - USP产品 版本题 / 非 USP 直接出草稿
+  - 版本面板回调 prepare_quick_ticket（项目/版本复核、草稿落盘）
+  - metadata_info.usp_version 落库映射
+"""
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ai.agents.AiDiagnosisPlatform import pipeline as pipeline_mod
+from ai.agents.AiDiagnosisPlatform.pipeline import (
+    AgentState,
+    _build_quick_ticket_draft,
+    _normalize_quick_type,
+    _normalize_usp_version,
+    _parse_usp_version_text,
+)
+
+
+def _events(events):
+    return list(events)
+
+
+# ================================================================
+# 纯函数
+# ================================================================
+
+def test_quick_type_whitelist():
+    assert _normalize_quick_type("bug") == "bug"
+    assert _normalize_quick_type("FEATURE") == "feature"
+    assert _normalize_quick_type("problem") == ""
+    assert _normalize_quick_type("") == ""
+
+
+def test_usp_version_normalize_and_text_parse():
+    assert _normalize_usp_version({"id": "usp_v2103", "semver": "v2.10.3"}) == {
+        "id": "usp_v2103", "semver": "v2.10.3"}
+    assert _normalize_usp_version({"id": "", "semver": "2.10.3"}) is None
+    assert _normalize_usp_version({"id": "x", "semver": "abc"}) is None
+    assert _parse_usp_version_text("2.10.3 上出现的") == {
+        "id": "2.10.3", "semver": "2.10.3"}
+    assert _parse_usp_version_text("没有版本号") is None
+
+
+def test_build_quick_draft_bug_with_version():
+    state = AgentState(session_id="s1", problem_summary="车不动")
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车在二楼不动"}
+    state.user_profile = {"name": "张三"}
+    draft = _build_quick_ticket_draft(
+        "s1", state, {"name": "USP产品", "code": "000"},
+        version={"id": "usp_v2103", "semver": "2.10.3"})
+    assert draft["type"] == "bug"
+    assert draft["title"] == "车在二楼不动"
+    assert draft["description"] == "车在二楼不动"
+    assert draft["project"] == "USP产品" and draft["project_id"] == "000"
+    assert draft["contact"] == "张三"
+    assert draft["usp_version"] == {"id": "usp_v2103", "semver": "2.10.3"}
+    assert draft["metadata_info"]["usp_version"]["semver"] == "2.10.3"
+    assert draft["version"] == "2.10.3"
+    assert draft["quick_intake"] is True
+
+
+def test_build_quick_draft_feature_without_version():
+    state = AgentState(session_id="s1")
+    state.quick_ticket = {"ticket_type": "feature", "summary": "希望支持夜间模式"}
+    draft = _build_quick_ticket_draft(
+        "s1", state, {"name": "客户A", "code": "1"})
+    assert draft["type"] == "feature"
+    assert "usp_version" not in draft
+    assert "metadata_info" not in draft
+
+
+# ================================================================
+# 规划器解析
+# ================================================================
+
+@pytest.mark.asyncio
+async def test_planner_emits_quick_ticket(monkeypatch, make_state):
+    class _FakeLLM:
+        async def complete_with_tools(self, **kwargs):
+            return {"tool_calls": [
+                {"name": "route", "arguments": {"intent": "ticket"}},
+                {"name": "quick_ticket",
+                 "arguments": {"ticket_type": "feature", "summary": "支持跨楼层自动充电"}},
+            ]}
+
+    async def _fake_get_intent_client():
+        return _FakeLLM()
+
+    import ai.core as ai_core
+    monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
+    platform = pipeline_mod.AiDiagnosisPlatform.__new__(pipeline_mod.AiDiagnosisPlatform)
+    state = make_state()
+    from ai.core.memory import SessionMemory
+    memory = SessionMemory(session_id=state.session_id, turns=[], metadata={})
+    request = pipeline_mod.DiagnosisRequest(
+        session_id=state.session_id, query="提需求：支持跨楼层自动充电")
+
+    intent, plan = await platform._plan_tools(request, state, memory)
+    assert intent == "ticket"
+    names = [n for n, _ in plan]
+    assert "quick_ticket" in names
+    args = dict(plan)["quick_ticket"]
+    assert args["ticket_type"] == "feature"
+    assert args["summary"] == "支持跨楼层自动充电"
+
+
+# ================================================================
+# 快速分支
+# ================================================================
+
+@pytest.mark.asyncio
+async def test_quick_branch_asks_project_with_usp_first(
+        platform, make_state, make_request, monkeypatch):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    request = make_request(query="提bug：车不动", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates",
+        AsyncMock(return_value=[{"name": "客户A", "code": "1"}]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["project_ask"] is True
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "客户A"]
+    assert result["quick_ticket"]["stage"] == "project"
+    assert state.project_candidates[0]["name"] == "USP产品"
+    assert "ticket_draft" not in memory.metadata
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_seq_answer_resolves_project(
+        platform, make_state, make_request):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.project_candidates = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "客户A", "code": "1"},
+    ]
+    request = make_request(query="2", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    # 序号 2 = 客户A（非 USP）→ 直接出草稿弹窗
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    review = next(e["data"] for e in events
+                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    assert review["draft"]["project"] == "客户A"
+    assert review["draft"]["type"] == "bug"
+    assert "usp_version" not in review["draft"]
+    assert memory.metadata["ticket_draft"]["project"] == "客户A"
+    assert state.quick_ticket is None and state.quick_project is None
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_usp_asks_version(
+        platform, make_state, make_request):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    request = make_request(query="1", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["version_ask"] is True
+    assert result["quick_ticket"]["stage"] == "version"
+    assert result["quick_ticket"]["project"] == "USP产品"
+    assert "ticket_draft" not in memory.metadata
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_version_in_text_builds_draft(
+        platform, make_state, make_request):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    request = make_request(query="2.10.3", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    review = next(e["data"] for e in events
+                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    assert review["draft"]["usp_version"] == {"id": "2.10.3", "semver": "2.10.3"}
+    assert review["draft"]["metadata_info"]["usp_version"]["semver"] == "2.10.3"
+
+
+@pytest.mark.asyncio
+async def test_stream_quick_trigger_enters_branch(
+        platform, make_state, make_request, monkeypatch):
+    """规划器 quick_ticket → 流式入口直接进快速分支出项目题（不落主 LLM）。"""
+    state = make_state()
+    request = make_request(query="提bug：车在二楼不动", session_id=state.session_id,
+                           skip_retrieval=False)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    monkeypatch.setattr(
+        platform, "_plan_tools",
+        AsyncMock(return_value=("ticket", [(
+            "quick_ticket",
+            {"ticket_type": "bug", "summary": "车在二楼不动"})])))
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates", AsyncMock(return_value=[]))
+
+    events = _events([
+        e async for e in platform._agent_think_stream(request, state, memory)])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result.get("project_ask") is True
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
+    assert "ticket_draft" not in memory.metadata
+
+
+# ================================================================
+# 版本面板回调
+# ================================================================
+
+async def _seed_quick_state(platform, state):
+    from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    await platform._memory_manager.save_memory(memory)
+    return memory
+
+
+@pytest.mark.asyncio
+async def test_prepare_quick_ticket_usp_builds_versioned_draft(
+        platform, make_state, monkeypatch):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    memory = await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    result = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000",
+        {"id": "usp_v2103", "semver": "2.10.3"}, created_by="tester")
+
+    assert result["code"] == 0
+    assert result["stage"] == "draft_ready"
+    draft = result["draft"]
+    assert draft["project"] == "USP产品" and draft["project_id"] == "000"
+    assert draft["usp_version"] == {"id": "usp_v2103", "semver": "2.10.3"}
+    assert memory.metadata["ticket_draft"]["usp_version"]["semver"] == "2.10.3"
+    from ai.agents.AiDiagnosisPlatform.pipeline import _load_agent_state
+    assert _load_agent_state(memory.metadata).quick_ticket is None
+
+
+@pytest.mark.asyncio
+async def test_prepare_quick_ticket_usp_requires_version(
+        platform, make_state, monkeypatch):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+    await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    result = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000", None, created_by="tester")
+    assert result["code"] == 1
+    assert "版本" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_prepare_quick_ticket_rejects_unowned_project(
+        platform, make_state, monkeypatch):
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
+    await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_project_candidates", AsyncMock(return_value=[]))
+
+    result = await platform.prepare_quick_ticket(
+        state.session_id, "不属于我的项目", "", None, created_by="tester")
+    assert result["code"] == 1
+    assert "项目" in result["message"]
+
+
+# ================================================================
+# 入库映射
+# ================================================================
+
+def test_task_fields_store_usp_version(monkeypatch):
+    """metadata_info.usp_version 映射（隔离 backend DB：task_adapter 模块级
+    import app.core.db 会执行 create_all 连库，单测用桩模块替换）。"""
+    import sys
+    import types
+
+    class _TaskType:
+        PROBLEM, BUG, FEATURE, SUPPORT, OTHER = (
+            "problem", "bug", "feature", "support", "other")
+
+    class _TaskPriority:
+        URGENT, HIGH, MEDIUM, LOW = ("urgent", "high", "medium", "low")
+
+    class _TaskStatus:
+        NEW = "new"
+
+    db_mod = types.ModuleType("app.core.db")
+    db_mod.SessionLocal = lambda: None
+    monkeypatch.setitem(sys.modules, "app.core.db", db_mod)
+
+    task_mod = types.ModuleType("app.models.task")
+    task_mod.Task = object
+    task_mod.TaskStatus = _TaskStatus
+    task_mod.TaskPriority = _TaskPriority
+    task_mod.TaskType = _TaskType
+    task_mod.TaskOperationLog = object
+    task_mod.OperationType = object
+    task_mod.TaskStep = object
+    monkeypatch.setitem(sys.modules, "app.models.task", task_mod)
+
+    database_mod = types.ModuleType("app.core.database")
+    database_mod.db_manager = types.SimpleNamespace(get_user=lambda u: None)
+    monkeypatch.setitem(sys.modules, "app.core.database", database_mod)
+
+    identity_mod = types.ModuleType("app.core.user_identity")
+    identity_mod.to_user_id = lambda raw: (raw or "").strip() or None
+    monkeypatch.setitem(sys.modules, "app.core.user_identity", identity_mod)
+
+    sys.modules.pop("ai.core.task_adapter", None)
+    try:
+        from ai.core.task_adapter import ticket_dict_to_task_fields
+        ticket = {
+            "session_id": "s1", "type": "bug", "title": "t", "description": "d",
+            "project": "USP产品", "project_id": "000",
+            "usp_version": {"id": "usp_v2103", "semver": "2.10.3"},
+            "version": "2.10.3",
+        }
+        fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+        assert fields["metadata_info"]["usp_version"] == {
+            "id": "usp_v2103", "semver": "2.10.3"}
+        assert fields["metadata_info"]["version"] == "2.10.3"
+    finally:
+        sys.modules.pop("ai.core.task_adapter", None)

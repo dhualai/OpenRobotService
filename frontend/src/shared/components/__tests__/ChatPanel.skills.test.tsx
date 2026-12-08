@@ -59,6 +59,12 @@ const mockGetConversation = vi.fn();
 const mockCreateConversation = vi.fn();
 const mockAppendMessage = vi.fn();
 const mockListSkills = vi.fn();
+const mockFetchUspVersions = vi.fn();
+const mockPrepareQuick = vi.fn();
+
+vi.mock('@/api/usp', () => ({
+  fetchUspVersions: () => mockFetchUspVersions(),
+}));
 
 vi.mock('@/api/ai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/ai')>();
@@ -66,6 +72,7 @@ vi.mock('@/api/ai', async (importOriginal) => {
     ...actual,
     fetchWithAuth: (path: string, init: RequestInit) => mockAskStream(path, init),
     listAiSkills: () => mockListSkills(),
+    qaPrepareQuickTicket: (body: Record<string, unknown>) => mockPrepareQuick(body),
   };
 });
 
@@ -151,6 +158,16 @@ describe('ChatPanel Skill 选择器', () => {
     mockCreateConversation.mockReset();
     mockAppendMessage.mockReset();
     mockListSkills.mockReset();
+    mockPrepareQuick.mockReset();
+    mockFetchUspVersions.mockReset();
+    mockFetchUspVersions.mockResolvedValue({
+      versions: [
+        { id: 'usp_v2101', semver: '2.10.1', tags: [], published: true },
+        { id: 'usp_v2102', semver: '2.10.2', tags: [], published: true },
+        { id: 'usp_v2103', semver: 'v2.10.3', tags: ['latest'], published: true },
+      ],
+      tags: {},
+    });
 
     wbState = {
       chatContext: null,
@@ -358,5 +375,52 @@ describe('ChatPanel Skill 选择器', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
     expect(await screen.findByText('暂无可用工具')).toBeTruthy();
     expect(view).toBeTruthy();
+  });
+
+  it('快速提单 USP 版本题：弹版本面板，选定后生成草稿并打开确认弹窗', async () => {
+    mockPrepareQuick.mockResolvedValue({
+      code: 0,
+      data: {
+        stage: 'draft_ready',
+        missing_fields: [],
+        draft: {
+          type: 'bug', title: '车在二楼不动', description: '车在二楼不动',
+          project: 'USP产品', project_id: '000',
+          usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
+        },
+      },
+    });
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '请选择对应的 USP 版本。'],
+      ['result', {
+        action: 'ask', message: '请选择对应的 USP 版本。',
+        version_ask: true,
+        quick_ticket: {
+          ticket_type: 'bug', summary: '车在二楼不动',
+          project: 'USP产品', project_id: '000', stage: 'version',
+        },
+      }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '提bug：车在二楼不动' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    const sheet = await screen.findByTestId('quick-version-sheet');
+    expect(within(sheet).getByText('v2.10.3')).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(sheet).getByText('v2.10.3')); });
+    await waitFor(() => expect(mockPrepareQuick).toHaveBeenCalled());
+    expect(mockPrepareQuick.mock.calls[0][0]).toMatchObject({
+      project: 'USP产品',
+      project_id: '000',
+      usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
+    });
+    await waitFor(() => expect(screen.getByTestId('chat-ticket-draft-modal')).toBeTruthy());
   });
 });

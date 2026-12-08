@@ -186,6 +186,14 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     # → ticket_dict_to_task_fields 落库。值约定：todesk / sunflower / other / ''。
     if ticket.get("remote_type"):
         meta["remote_type"] = ticket["remote_type"]
+    # USP 产品版本（ORS-1332）：快速提单选定的版本 {id, semver}，供详情页展示/
+    # 版本维度筛选。只收结构化对象，格式不对不落库（防止前端传任意值）。
+    _usp_ver = ticket.get("usp_version")
+    if isinstance(_usp_ver, dict):
+        _vid = str(_usp_ver.get("id") or "").strip()
+        _vsv = str(_usp_ver.get("semver") or "").strip()
+        if _vid and _vsv:
+            meta["usp_version"] = {"id": _vid, "semver": _vsv}
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
