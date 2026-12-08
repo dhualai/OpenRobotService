@@ -16,6 +16,17 @@ function semverParts(value: string): number[] {
   return String(value || '').replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
 }
 
+/** a 是否严格小于 b（按数字段比较，2.10.2 > 2.9.0） */
+function semverLess(a: string, b: string): boolean {
+  const pa = semverParts(a);
+  const pb = semverParts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d < 0;
+  }
+  return false;
+}
+
 function compareSemverDesc(a: UspVersion, b: UspVersion): number {
   const pa = semverParts(a.semver);
   const pb = semverParts(b.semver);
@@ -89,10 +100,14 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   );
   const quickPicks = useMemo(() => {
     if (!current) return [] as UspVersion[];
-    const pool = released.length ? released : sorted;
-    const rest = pool.filter((v) => v.id !== current.id).slice(0, 2);
-    return [current, ...rest];
-  }, [sorted, released, current]);
+    // 历史两个 = 按版本号紧邻当前版本的前两个（不按 published/dev 过滤）：
+    // 2.10.3 的历史必须是 2.10.2、2.10.1，哪怕其中某个在 portal 里还没发布
+    // 或被标成 dev；按 published 过滤会跳到 2.9.x，用户实测已踩过。
+    const history = sorted
+      .filter((v) => v.id !== current.id && semverLess(v.semver, current.semver))
+      .slice(0, 2);
+    return [current, ...history];
+  }, [sorted, current]);
 
   const choose = async (version: UspVersion) => {
     if (picking) return;
