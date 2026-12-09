@@ -14,6 +14,13 @@
 
 ## 一、项目定位
 
+### 2026-12-09 增量：同篇生成去重与人工媒体
+
+- `learning_content.py` 增加核心知识点内容去重及可选 `media` 结构；`learning_service.py` 出题携带同篇历史题干，生成结果在文章行锁内过滤同篇历史/本批重复，保留原题及人工媒体，不跨文章检索去重。
+- 新增 `learning_media.py` 复用MinIO，按文章隔离存储，校验文件头/大小/引用归属，经维护权限、审核工单权限或已发布文章权限校验后提供临时地址；接口挂在登录可用的 `/api/tasks/learning/articles/{article_id}/media`。
+- `ArticleMedia.tsx` 提供人工上传、说明、排序、移除及共用图片/视频展示；接入后台编辑/预览、审核编辑/详情和学习阅读。媒体引用随现有草稿/版本JSON保存，不新增数据库迁移，历史媒体不物理删除。
+- 回归见 `backend/tests/test_learning_dedup.py`、`backend/tests/test_learning_media.py` 及前端 `ArticleMedia.test.tsx`、文章维护/API协议测试。
+
 ### 2026-12-07 增量：USP 产品页面
 
 - 后台跨项目看板的底部增加 USP 调度产品入口，替换紧急度卡片；月度统计、同步及四项指标不变，不新增 ORS 服务号页面。

@@ -22,6 +22,7 @@ vi.mock('@/api/learning', async (original) => ({
   confirmLearningArticle: vi.fn(), getLearningPreview: vi.fn(), answerLearningPreview: vi.fn(),
   actLearningQuestion: vi.fn(), saveLearningQuestion: vi.fn(), listLearningReviewers: vi.fn(),
   createLearningQuestion: vi.fn(), deleteLearningQuestion: vi.fn(), submitLearningArticleReview: vi.fn(),
+  uploadLearningMedia: vi.fn(), getLearningMediaUrl: vi.fn(),
 }));
 vi.mock('@/shared/components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <p>{content}</p> }));
 
@@ -239,6 +240,26 @@ describe('来源工单摘要与相似推荐', () => {
 
 describe('文章编辑与候选采用', () => {
   const editor = () => wrap(<LearningTheme><ArticleEditor articleId="article-1" refreshKey={0} onClose={vi.fn()} onChanged={vi.fn()} onPreview={vi.fn()} /></LearningTheme>);
+
+  it('人工上传期间禁止保存，上传后媒体与正文一起保存为草稿', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:article-image');
+    URL.revokeObjectURL = vi.fn();
+    const image: api.ArticleMedia = { id: `${'a'.repeat(32)}.png`, kind: 'image', name: '示意图.png', caption: '' };
+    let completeUpload!: (value: api.ArticleMedia) => void;
+    vi.mocked(api.uploadLearningMedia).mockReturnValue(new Promise((resolve) => { completeUpload = resolve; }));
+    vi.mocked(api.saveLearningArticle).mockResolvedValue(detail({ revision: 2, draft: { ...content, media: [image] } }));
+    vi.mocked(api.getLearningMediaUrl).mockResolvedValue({ url: 'https://storage.example/signed' });
+    editor();
+    await screen.findByLabelText('文章标题');
+    fireEvent.change(screen.getByLabelText('上传图片或视频'), { target: { files: [new File(['x'], '示意图.png')] } });
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    await act(async () => { completeUpload(image); });
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(api.saveLearningArticle).toHaveBeenCalledWith('article-1', 1,
+      expect.objectContaining({ title: content.title, media: [image] }), undefined));
+    await waitFor(() => expect(screen.getByText('内容已保存 · 修订 2')).toBeInTheDocument());
+  });
 
   it('AI提炼文章按钮使用蓝底白字的主按钮并加粗文字', async () => {
     editor();

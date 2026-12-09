@@ -16,6 +16,7 @@ export default function ReviewContentEditor({ detail, initialTab, onClose, onSav
   const [dirty, setDirty] = useState(false);
   const [changed, setChanged] = useState({ questions: false, article: false });
   const [saving, setSaving] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
   const [error, setError] = useState('');
   const points = Form.useWatch(['article', 'key_points'], form) || detail.article?.key_points || [];
   useEffect(() => {
@@ -23,7 +24,7 @@ export default function ReviewContentEditor({ detail, initialTab, onClose, onSav
       questions: reviewQuestions(detail).map((item) => ({ ...(item.id ? { id: item.id, revision: item.revision } : {}), content: item.payload })) }));
   }, [detail, form]);
   const close = () => {
-    if (saving) return;
+    if (saving || mediaBusy) return;
     if (!dirty) { onClose(); return; }
     modal.confirm({ title: '放弃未保存的审核修改？', okText: '放弃修改', cancelText: '继续编辑', onOk: onClose });
   };
@@ -42,7 +43,7 @@ export default function ReviewContentEditor({ detail, initialTab, onClose, onSav
     finally { setSaving(false); }
   };
   const save = async () => {
-    if (saving) return;
+    if (saving || mediaBusy) return;
     setError('');
     try {
       const values = await form.validateFields();
@@ -54,15 +55,17 @@ export default function ReviewContentEditor({ detail, initialTab, onClose, onSav
     } catch (cause) { if (cause instanceof Error) setError(cause.message); }
   };
   return <Modal open title="编辑审核内容" width={820} onCancel={close} onOk={() => void save()}
-    okText="保存修改" cancelText="取消" confirmLoading={saving} closable={!saving} maskClosable={!saving} keyboard={!saving}>
+    okText="保存修改" cancelText="取消" confirmLoading={saving} okButtonProps={{ disabled: mediaBusy }}
+    cancelButtonProps={{ disabled: mediaBusy }} closable={!saving && !mediaBusy} maskClosable={!saving && !mediaBusy} keyboard={!saving && !mediaBusy}>
     {modalContext}
     <Alert type="info" showIcon message="保存后仍在本工单整篇审核，不会自动通过。文章修改生成新版本，请同步核对全部题目的知识点和文章依据。" />
     {error && <Alert type="error" role="alert" showIcon message={error} />}
-    <Form form={form} name="learning-review-content" layout="vertical" disabled={saving} onValuesChange={(values: Partial<ReviewForm>) => {
+    <Form form={form} name="learning-review-content" layout="vertical" disabled={saving || mediaBusy} onValuesChange={(values: Partial<ReviewForm>) => {
       setDirty(true); setChanged((current) => ({ questions: current.questions || !!values.questions, article: current.article || !!values.article }));
     }}>
       <Tabs activeKey={tab} onChange={(key) => setTab(key as 'question' | 'article')} items={[
-        { key: 'article', label: '知识点文章', forceRender: true, children: <ArticleFields form={form} prefix={['article']} /> },
+        { key: 'article', label: '知识点文章', forceRender: true, children: <ArticleFields form={form} prefix={['article']}
+          articleId={detail.article_id} reviewId={detail.id} onMediaBusyChange={setMediaBusy} mediaDisabled={saving || mediaBusy} /> },
         { key: 'question', label: '题目内容', forceRender: true, children: <Form.List name="questions">{(fields, { add, remove }) => <>
           {fields.map((field) => <section className="learning-point-card learning-review-question-editor" key={field.key}>
             <div className="learning-section-heading"><h3>题目 {field.name + 1}</h3>

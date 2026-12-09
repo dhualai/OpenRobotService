@@ -28,6 +28,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const [formContent, setFormContent] = useState<ArticleContent | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -56,6 +57,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   useEffect(() => {
     setEditingQuestion(null);
     setCreatingQuestion(false);
+    setMediaBusy(false);
     if (!articleId) return;
     let active = true;
     setLoading(true); setData(null); setError(''); setCandidate(null); setPending(null); setDirty(false);
@@ -97,7 +99,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   }, [dirty, pending]);
 
   const close = () => {
-    if (busy) return;
+    if (busy || mediaBusy) return;
     if (!dirty) { onClose(); return; }
     modal.confirm({ title: '放弃未保存的文章修改？', content: '已保存的草稿和后台生成记录会保留。', okText: '放弃修改', cancelText: '继续编辑', onOk: onClose });
   };
@@ -148,7 +150,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
     if (next) { setConfirmOpen(false); setVerified(false); }
   };
   const current = data?.versions.find((version) => version.version === data.active_version);
-  const disabled = busy || !!pending;
+  const disabled = busy || mediaBusy || !!pending;
   const jobs = data?.generations || [];
   const latestArticleCandidate = jobs.find((job) => job.kind === 'article' && job.state === 'succeeded' && job.result?.content);
 
@@ -156,7 +158,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
     {modalContext}
     <Drawer open={!!articleId} title="知识点与题目维护" width="min(100vw, 1040px)" onClose={close} destroyOnHidden
       footer={data && <div className="learning-editor-footer"><span>{dirty ? '有未保存修改' : '内容已保存'} · 修订 {data.revision}</span><Space wrap>
-        <Button disabled={busy} onClick={close}>关闭</Button>
+        <Button disabled={busy || mediaBusy} onClick={close}>关闭</Button>
         {data.draft && <><Button type="primary" disabled={disabled} loading={busy} onClick={() => save()}>保存草稿</Button>
           <Button type="primary" disabled={disabled} onClick={() => { setVerified(false); setConfirmOpen(true); }}>确认文章版本</Button></>}
       </Space></div>}>
@@ -181,11 +183,11 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
                 <Button type="primary" icon={<Eye size={15} />} disabled={!latestArticleCandidate} onClick={() => setCandidate(latestArticleCandidate || null)}>查看候选内容</Button>
               </Space></div>
               <Form name="learning-article" form={form} layout="vertical" disabled={disabled} onValuesChange={() => setDirty(true)}>
-                <ArticleFields form={form} sources={data.sources} />
+                <ArticleFields form={form} sources={data.sources} articleId={data.id} onMediaBusyChange={setMediaBusy} mediaDisabled={disabled} />
                 <Form.Item name="warnings" label="待核实事项" extra="存在待核实事项时不能确认文章。请先核实并修正内容，再移除对应事项。"><Select mode="tags" placeholder="无待核实事项时留空" /></Form.Item>
               </Form>
             </> : <><div className="learning-section-heading"><h3>当前生效文章 · v{data.active_version}</h3><Button type="primary" disabled={disabled} onClick={() => mutate(() => forkLearningArticle(data.id, data.revision))}>创建修改草稿</Button></div>
-              {current && <ArticleReading article={current.content} />}</>}
+              {current && <ArticleReading article={current.content} articleId={data.id} />}</>}
             {!!jobs.length && <section className="learning-generation-records"><h3>最近生成记录</h3>{jobs.map((job) => <div key={job.id} className="learning-generation-record"><div><Tag color={job.state === 'failed' ? 'error' : job.state === 'succeeded' ? 'success' : 'processing'}>{job.state === 'running' ? '生成中' : job.state === 'succeeded' ? '已完成' : '失败'}</Tag>
               {job.kind === 'article' ? '知识点文章' : `题目生成${job.result?.saved_count !== undefined ? ` · 已保存 ${job.result.saved_count} 题` : ''}`}<small>{new Date(`${job.created_at}Z`).toLocaleString()}</small>
               {job.error && <p className="learning-error-text">{job.error}</p>}{!!job.result?.errors?.length && <p className="learning-error-text">{job.result.errors.join('；')}</p>}
@@ -207,7 +209,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
           </> },
           { key: 'history', label: '版本与操作记录', children: <>
             {!data.versions.length && <Empty description="还没有已确认版本" />}
-            <Collapse items={data.versions.map((version) => ({ key: version.version, label: `文章 v${version.version}${version.version === data.active_version ? ' · 当前版本' : ' · 历史快照'}`, children: <ArticleReading article={version.content} /> }))} />
+            <Collapse items={data.versions.map((version) => ({ key: version.version, label: `文章 v${version.version}${version.version === data.active_version ? ' · 当前版本' : ' · 历史快照'}`, children: <ArticleReading article={version.content} articleId={data.id} /> }))} />
             <h3>最近操作</h3><div className="learning-audits">{data.audits.map((record, index) => <div key={index}><div><b>{AUDIT_LABELS[record.action] || record.action}</b>
               {typeof record.snapshot.reason === 'string' && record.snapshot.reason && <p>原因：{record.snapshot.reason}</p>}</div><span>{new Date(`${record.created_at}Z`).toLocaleString()} · 操作人 {record.operator_id}</span></div>)}</div>
           </> },
@@ -232,7 +234,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
       <Alert type="info" message="采用只替换编辑草稿，不自动确认文章、不影响当前已确认版本。" />
       {(dirty || candidate?.input_revision !== data?.revision) && <Alert type="warning" message="草稿已变更，此候选不能直接覆盖。请核对后手动整合，或保存草稿后重新生成。" />}
       {!!candidate?.result?.content?.warnings.length && <Alert type="warning" message={candidate.result.content.warnings.join('；')} />}
-      {candidate?.result?.content && <ArticleReading article={candidate.result.content} />}
+      {candidate?.result?.content && <ArticleReading article={candidate.result.content} articleId={data?.id} />}
     </Modal>
   </>;
 }
