@@ -1,0 +1,14 @@
+{
+  "deleted": [],
+  "database_deleted_rows": {},
+  "warnings": [
+    {
+      "resource": "工单",
+      "message": "删除失败: HTTP 500"
+    },
+    {
+      "resource": "工单",
+      "message": "数据库补偿未匹配到可清理工单"
+    }
+  ]
+}
