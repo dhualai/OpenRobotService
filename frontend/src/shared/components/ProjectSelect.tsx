@@ -26,9 +26,6 @@ interface Props {
   allowCustom?: boolean;
   /** 选中新项目条目时回调（拿到用户输入的项目名）；调用方负责落草稿字段并勾选兜底双工单 */
   onCustomPick?: (name: string) => void;
-  /** 显式「没有我的项目」入口（1329）：选中后由调用方勾选兜底双工单并展示项目负责人 */
-  allowNone?: boolean;
-  onNonePick?: () => void;
 }
 
 // 库里遗留的英文状态（列默认值）映射为中文；中文生命周期状态原样透传
@@ -61,8 +58,6 @@ export default function ProjectSelect({
   matched = null,
   allowCustom = false,
   onCustomPick,
-  allowNone = false,
-  onNonePick,
 }: Props) {
   const [visible, setVisible] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>(projectCache || []);
@@ -215,11 +210,6 @@ export default function ProjectSelect({
     setVisible(false);
     setKeyword('');
   };
-  const handleNonePick = () => {
-    onNonePick?.();
-    setVisible(false);
-    setKeyword('');
-  };
 
   return (
     <div className="user-select">
@@ -254,24 +244,10 @@ export default function ProjectSelect({
                 <div className="user-select__empty">加载中…</div>
               ) : error ? (
                 <div className="user-select__empty">{error}</div>
-              ) : filtered.length === 0 && !showCustomItem && !allowNone ? (
+              ) : filtered.length === 0 && !showCustomItem ? (
                 <div className="user-select__empty">未找到匹配项目</div>
               ) : (
                 <>
-                  {allowNone && (
-                    <div
-                      data-testid="project-select-none"
-                      className="user-select__item user-select__item--none"
-                      onClick={handleNonePick}
-                    >
-                      <div className="user-select__item-name">没有我的项目</div>
-                      <div className="user-select__item-meta">
-                        <span className="user-select__status user-select__status--info">
-                          走兜底双工单：主工单归「摇人吧服务号提单」，同时向项目负责人发送申请工单
-                        </span>
-                      </div>
-                    </div>
-                  )}
                   {showCustomItem && (
                     <div
                       data-testid="project-select-create"

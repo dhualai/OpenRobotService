@@ -1364,6 +1364,9 @@ html, body, #root {
   background: var(--muted-foreground);
   color: #fff;
 }
+/* 1329：项目题「没有我的项目」显式入口 */
+.chat-proj-choices__btn--none { border-style: dashed; }
+.chat-proj-choices__btn--none .chat-proj-choices__name { color: var(--primary); }
 .chat-proj-choices__btn:disabled {
   pointer-events: none;
 }
@@ -9070,10 +9073,6 @@ html, body, #root {
 .user-select__item--create { border: 1px dashed var(--primary); border-radius: var(--radius-sm); margin: 4px 8px; }
 .user-select__item--create .user-select__item-name { color: var(--primary); }
 .user-select__item--create .user-select__item-meta { display: flex; }
-/* 1329：项目下拉显式「没有我的项目」入口 */
-.user-select__item--none { border: 1px solid var(--primary); border-radius: var(--radius-sm); margin: 4px 8px; background: var(--blue-soft); }
-.user-select__item--none .user-select__item-name { color: var(--primary); font-weight: 600; }
-.user-select__item--none .user-select__item-meta { display: flex; }
 
 /* 转工单确认弹窗：远程方式截图上传区（与 TasksView 新建弹窗 .tasks-create-modal__remote* 对齐） */
 .ticket-confirm__remote {

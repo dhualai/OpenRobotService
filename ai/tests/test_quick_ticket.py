@@ -58,6 +58,14 @@ def test_last_ticket_reference_repeat_guard():
     assert _is_last_ticket_reference_submission(state, "再提一单") is False
 
 
+def test_none_project_text():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _is_none_project_text
+    assert _is_none_project_text("没有我的项目") is True
+    assert _is_none_project_text("列表里没有我的项目") is True
+    assert _is_none_project_text("客户A") is False
+    assert _is_none_project_text("") is False
+
+
 def test_quick_type_whitelist():
     assert _normalize_quick_type("bug") == "bug"
     assert _normalize_quick_type("FEATURE") == "feature"
@@ -229,7 +237,7 @@ async def test_quick_branch_asks_project_with_usp_first(
         request, state, memory)])
     result = next(e["data"] for e in events if e["event"] == "result")
     assert result["project_ask"] is True
-    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "客户A", "列表里没有我的项目"]
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "客户A"]
     assert result["quick_ticket"]["stage"] == "project"
     assert state.project_candidates[0]["name"] == "USP产品"
     assert "ticket_draft" not in memory.metadata
@@ -318,7 +326,7 @@ async def test_stream_quick_trigger_enters_branch(
         e async for e in platform._agent_think_stream(request, state, memory)])
     result = next(e["data"] for e in events if e["event"] == "result")
     assert result.get("project_ask") is True
-    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "列表里没有我的项目"]
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
     assert "ticket_draft" not in memory.metadata
 
 
@@ -359,7 +367,7 @@ async def test_quick_branch_description_turn_then_asks_project(
     result = next(e["data"] for e in events if e["event"] == "result")
     assert result["project_ask"] is True
     assert state.quick_ticket["summary"] == "车在二楼不动，按了任务也不走"
-    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "列表里没有我的项目"]
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
 
 
 @pytest.mark.asyncio
@@ -497,16 +505,13 @@ async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
 
 
 @pytest.mark.asyncio
-async def test_quick_branch_none_project_falls_back_to_full_popup(
+async def test_quick_branch_none_project_text_builds_no_project_draft(
         platform, make_state, make_request):
-    """选「列表里没有我的项目」→ 无项目草稿，转普通弹窗全量搜索（不预勾兜底）。"""
+    """聊天题发「没有我的项目」→ 无项目草稿，转普通弹窗全量搜索（不预勾兜底）。"""
     state = make_state()
     state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
-    state.project_candidates = [
-        {"name": "客户A", "code": "1"},
-        {"name": "列表里没有我的项目", "code": "__none__"},
-    ]
-    request = make_request(query="2", session_id=state.session_id)
+    state.project_candidates = [{"name": "客户A", "code": "1"}]
+    request = make_request(query="没有我的项目", session_id=state.session_id)
     memory = await platform._memory_manager.get_memory(state.session_id)
 
     events = _events([e async for e in platform._quick_ticket_branch(

@@ -435,7 +435,7 @@ const IS_MOUSE_PRIMARY = typeof window !== 'undefined'
   && !!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
 
 const MessageBubble = memo(function MessageBubble({
-  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
+  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, onProjectNone, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
@@ -455,6 +455,8 @@ const MessageBubble = memo(function MessageBubble({
   onOpenTicket: (dbId: number) => void;
   onRedispatch?: (msgId: string, ov: NonNullable<Message['ticket_overview']>) => void;
   onProjectChoice?: (msgId: string, index: number) => void;
+  /** 项目题显式「没有我的项目」：等价于用户直接发这句话（1329） */
+  onProjectNone?: (msgId: string) => void;
   // 项目题派生态（由消息序列计算，不持久化）：answered=题后已有用户消息（按钮整组
   // 禁用防重复发序号）；selectedChoice=答复序号对应按钮（加深显示）
   answered?: boolean;
@@ -722,6 +724,17 @@ const MessageBubble = memo(function MessageBubble({
                           <span className="chat-proj-choices__name">{c.name}</span>
                         </button>
                       ))}
+                      {/* 1329：显式「没有我的项目」——等价于用户发这句话，
+                          继续走弹窗全量搜索（是否勾选兜底由弹窗决定） */}
+                      <button
+                        type="button"
+                        data-testid="chat-proj-none"
+                        className="chat-proj-choices__btn chat-proj-choices__btn--none"
+                        disabled={answered}
+                        onClick={() => onProjectNone?.(msg.id)}
+                      >
+                        <span className="chat-proj-choices__name">没有我的项目</span>
+                      </button>
                     </div>
                     {tail && <MarkdownRenderer content={tail} compact={compact} streaming={msg.streaming} />}
                   </>
@@ -3040,6 +3053,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickProjectChoiceRef = useRef(pickProjectChoice);
   pickProjectChoiceRef.current = pickProjectChoice;
   const handleProjectChoice = useCallback((msgId: string, index: number) => pickProjectChoiceRef.current(msgId, index), []);
+  // 1329：显式「没有我的项目」= 直接发这句话（与用户手打等价，AI 跳项目追问）
+  const pickProjectNone = (_msgId: string) => {
+    if (sendingRef.current) return;
+    send('没有我的项目');
+  };
+  const pickProjectNoneRef = useRef(pickProjectNone);
+  pickProjectNoneRef.current = pickProjectNone;
+  const handleProjectNone = useCallback((msgId: string) => pickProjectNoneRef.current(msgId), []);
   // 车型选项按钮点击（0930）：发送选项全文（自描述且源自知识库，下轮检索
   // query 质量更好）。ref 转发同项目题；发送锁占用时忽略，等流式结束再点。
   const pickVehicleChoice = (msgId: string, choice: string) => {
@@ -4343,6 +4364,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             onOpenTicket={handleOpenTicket}
             onRedispatch={openRedispatch}
             onProjectChoice={handleProjectChoice}
+            onProjectNone={handleProjectNone}
             answered={answered}
             selectedChoice={selectedChoice}
             onVehicleChoice={handleVehicleChoice}
@@ -4971,17 +4993,6 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   nameHint={draftField('project') || null}
                   matched={projectMatch.length ? projectMatch : null}
                   allowCustom
-                  allowNone
-                  onNonePick={() => {
-                    // 1329：项目下拉里显式选「没有我的项目」→ 清项目字段，
-                    // 勾选兜底双工单，展示项目负责人选择器（提交时主单归
-                    // 「摇人吧服务号提单」，另发一张申请单给项目负责人）。
-                    setNewProjectName('');
-                    setNewProjectInfo({ code: '', customer: '', region: '' });
-                    setDraftField('project', '没有我的项目');
-                    setDraftField('project_id', '');
-                    setTicketConfirm((s) => ({ ...s, dualTicket: true, projectOwner: null }));
-                  }}
                   onCustomPick={(name) => {
                     // ORS-1023：选了列表外的新项目 → 落自定义名、清 project_id、自动勾选兜底双工单
                     setNewProjectName(name);
@@ -4999,9 +5010,6 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     setDraftField('project_id', p.project_code);
                   }}
                 />
-                <span className="ticket-confirm__hint">
-                  找不到项目？先在弹窗里搜索全部项目；确实没有项目，再选「没有我的项目」走兜底双工单。
-                </span>
                 {!draftField('project_id').trim() && !ticketConfirm.dualTicket && (
                   <span className="ticket-confirm__hint">项目为必选项，未绑定项目无法提交</span>
                 )}

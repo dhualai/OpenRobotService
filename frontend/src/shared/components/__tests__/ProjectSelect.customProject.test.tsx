@@ -86,18 +86,4 @@ describe('ProjectSelect：列表外新项目条目（ORS-1023）', () => {
     expect(screen.queryByTestId('project-select-create')).toBeNull();
     expect(onCustomPick).not.toHaveBeenCalled();
   });
-
-  it('allowNone：下拉显式「没有我的项目」入口，点击回调并关闭（1329）', async () => {
-    const onNonePick = vi.fn();
-    render(<ProjectSelect allowNone onNonePick={onNonePick} />);
-    await openPanel();
-    const noneItem = await screen.findByTestId('project-select-none');
-    expect(noneItem.textContent).toContain('没有我的项目');
-    expect(noneItem.textContent).toContain('兜底双工单');
-    await act(async () => {
-      fireEvent.click(noneItem);
-    });
-    expect(onNonePick).toHaveBeenCalledTimes(1);
-    expect(screen.queryByPlaceholderText('搜索项目名称 / 编码…')).toBeNull();
-  });
 });

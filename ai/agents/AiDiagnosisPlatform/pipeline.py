@@ -56,8 +56,8 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
     数据源是 state.project_candidates（_proj_pick_block 注入 + 服务端
     code 匹配），题面只是展示，两端解耦。注意保持单段（无空行）——
     前端按第一个空行切分插按钮，无空行时按钮自然落在话术下方。"""
-    fallback = ("列表里没有你的项目？点「列表里没有我的项目」，到工单弹窗里"
-                "搜索全部项目；确实没有项目，再选「没有我的项目」走兜底双工单。")
+    fallback = ("列表里没有你的项目？点下方「没有我的项目」，到工单弹窗里"
+                "搜索全部项目（确实没有项目，再勾选弹窗里的兜底双工单）。")
     if len(candidates) == 1:
         return (f"出单前确认一下关联项目——看到你最近提交过 "
                 f"{_format_project_display(candidates[0])} 的工单，还是这个项目吗？"
@@ -74,28 +74,14 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
 # ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
 # 弹窗、不在对话里逐项收集字段。
 _USP_PRODUCT_NAME = "USP产品"
-# 项目选择题的显式兜底项（1329）：不是真实项目，选中后只在确认弹窗里打开
-# **全量项目搜索**，不自动勾选「没有我的项目」兜底——用户想选的项目可能
-# 存在、只是不在本次编号候选（候选有数量上限/只列名下+票史）里。
-_NO_PROJECT_CODE = "__none__"
-_NO_PROJECT_NAME = "列表里没有我的项目"
-
-
-def _with_none_project_choice(candidates: List[Dict[str, str]]) -> List[Dict[str, str]]:
-    """在项目候选末尾追加「没有我的项目」显式入口（去重）。"""
-    out = list(candidates or [])
-    if not any(str(c.get("code") or "") == _NO_PROJECT_CODE for c in out):
-        out.append({"name": _NO_PROJECT_NAME, "code": _NO_PROJECT_CODE})
-    return out
-
-
-def _is_none_project_choice(choice: Optional[Dict[str, str]]) -> bool:
-    return str((choice or {}).get("code") or "") == _NO_PROJECT_CODE
+# 项目选择题的显式兜底项（1329）：聊天题里点「没有我的项目」等价于用户
+# 直接输入这句话，由 AI 跳过项目追问、进入弹窗全量搜索；不预勾弹窗里的
+# 兜底勾选项（是否真的没有项目由用户在弹窗里决定）。
+_NO_PROJECT_NAMES = ("没有我的项目", "列表里没有我的项目")
 
 
 def _is_none_project_text(value: str) -> bool:
-    v = str(value or "").strip()
-    return v in (_NO_PROJECT_NAME, "没有我的项目", _NO_PROJECT_CODE)
+    return str(value or "").strip() in _NO_PROJECT_NAMES
 
 # 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
 # 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
@@ -150,7 +136,7 @@ def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
     """快速提单的项目题话术：不复用普通项目题的「最近提交过某项目」措辞
     （快速提单候选固定包含 USP产品，未必是用户提单史）。"""
     return ("这张单要关联哪个项目？点击下方按钮选择，或直接回复序号。"
-            "列表里没有？点「列表里没有我的项目」到工单弹窗里搜索全部项目。")
+            "列表里没有？点下方「没有我的项目」继续，到工单弹窗里搜索全部项目。")
 
 
 def _build_quick_summary_ask(ticket_type: str) -> str:
@@ -5637,8 +5623,6 @@ class AiDiagnosisPlatform:
                 logger.info(f"[prepare] 项目候选为空，降级走字段校验: "
                             f"created_by={created_by or '(空)'!r}")
             if _gate_cands:
-                # 1329：项目题末尾追加「列表里没有我的项目」显式入口
-                _gate_cands = _with_none_project_choice(_gate_cands)
                 if agent_state.required_fields is None:
                     await self._decide_ticket_fields(session_id, agent_state, memory)
                 _, _ask_missing = _assess_ticket_readiness(agent_state)
@@ -5881,25 +5865,19 @@ class AiDiagnosisPlatform:
         if not project:
             pool = state.project_candidates or await self._quick_project_pool(
                 request.created_by)
-            if pool:
-                # 1329：项目题也带「列表里没有我的项目」入口
-                pool = _with_none_project_choice(pool)
             project = self._match_quick_project(request.query, pool)
-            if _is_none_project_choice(project):
-                # 用户说列表里没有：不在对话里继续问，直接生成无项目草稿 →
-                # 普通确认弹窗里搜索全量项目；不预勾「没有我的项目」兜底
-                # （项目可能只是不在本次编号候选里）。
+            if not project and _is_none_project_text(request.query):
+                # 1329：聊天题/按钮发「没有我的项目」→ 不再追问项目，
+                # 生成无项目草稿，打开确认弹窗全量搜索（不预勾兜底）。
                 state.project_via_dialog = True
-                state.quick_project = None
-                state.quick_version = None
                 state.project_candidates = []
                 state.project_asked = False
                 state.project_ask_user_replied = False
                 state.pending_prefill_project = None
                 project = {"name": "", "code": ""}
-                logger.info(f"[quick_ticket] 选「列表里没有我的项目」→ "
+                logger.info(f"[quick_ticket] 用户选「没有我的项目」→ "
                             f"转普通弹窗全量搜索: session={request.session_id}")
-            elif project:
+            if project:
                 state.quick_project = project
                 state.project_candidates = []
                 state.project_asked = False
@@ -7198,7 +7176,8 @@ class AiDiagnosisPlatform:
             if _quick_active and not state.quick_project:
                 _qpool = state.project_candidates or []
                 _quick_answer = bool(
-                    _qpool and self._match_quick_project(request.query, _qpool))
+                    _qpool and self._match_quick_project(request.query, _qpool)
+                ) or _is_none_project_text(request.query)
             elif (_quick_active
                   and _is_usp_product_project(state.quick_project)
                   and not _normalize_usp_version(state.quick_version)):
@@ -7611,19 +7590,7 @@ class AiDiagnosisPlatform:
             _handled, _seq_choice = _resolve_seq_choice(
                 request.query, state.project_candidates)
             if _handled:
-                if _seq_choice is not None and _is_none_project_choice(_seq_choice):
-                    # 1329：用户选「列表里没有我的项目」→ 不在对话里继续追问，
-                    # 打开确认弹窗让他搜索全部项目；不预勾「没有我的项目」兜底
-                    # （项目可能只是不在本次编号候选里）。
-                    parsed["project_choice"] = ""
-                    state.project_via_dialog = True
-                    state.project_asked = False
-                    state.project_candidates = []
-                    state.project_ask_user_replied = False
-                    state.ambiguous_project_candidates = []
-                    state.pending_prefill_project = None
-                    logger.info("[stream] 项目题选「列表里没有我的项目」→ 转弹窗全量搜索")
-                elif _seq_choice is not None:
+                if _seq_choice is not None:
                     parsed["project_choice"] = _seq_choice.get("name") or ""
                     logger.info(f"[stream] 答编号轮服务端定序: 序号命中 "
                                 f"{_seq_choice.get('name')!r}（覆盖 LLM 输出）")
@@ -7635,7 +7602,7 @@ class AiDiagnosisPlatform:
         if str(parsed.get("project_choice") or "").strip():
             _choice_raw = str(parsed.get("project_choice")).strip()
             if _is_none_project_text(_choice_raw):
-                # 1329：LLM 把「列表里没有我的项目」照抄成 project_choice，
+                # 1329：LLM 把「没有我的项目」照抄成 project_choice，
                 # 与序号入口同义：转弹窗全量搜索，不预勾兜底。
                 parsed["project_choice"] = ""
                 state.project_via_dialog = True
@@ -7871,8 +7838,6 @@ class AiDiagnosisPlatform:
                 except Exception:
                     _gate_cands = []
             if _gate_cands:
-                # 1329：项目题末尾追加「列表里没有我的项目」显式入口
-                _gate_cands = _with_none_project_choice(_gate_cands)
                 _gate_orig_action = parsed["action"]
                 state.project_asked = True
                 state.project_candidates = _gate_cands

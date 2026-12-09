@@ -400,6 +400,37 @@ describe('ChatPanel Skill 选择器', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
   };
 
+  it('项目题「没有我的项目」按钮发送该文本（1329）', async () => {
+    mockAskStream
+      .mockResolvedValueOnce(sseResponse([
+        ['message_created', { message_id: 66 }],
+        ['token', '这次要关联哪个项目？'],
+        ['result', {
+          action: 'ask', message: '这次要关联哪个项目？',
+          project_ask: true,
+          project_choices: [{ index: 1, name: '客户A', code: '1' }],
+        }],
+        ['done', {}],
+      ]))
+      .mockResolvedValueOnce(sseResponse([
+        ['message_created', { message_id: 67 }],
+        ['token', '好的'],
+        ['result', { action: 'answer', message: '好的' }],
+        ['done', {}],
+      ]));
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '提单' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    const noneBtn = await screen.findByTestId('chat-proj-none');
+    await act(async () => { fireEvent.click(noneBtn); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    const body = JSON.parse(String(mockAskStream.mock.calls[1][1].body));
+    expect(body.query).toBe('没有我的项目');
+  });
+
   it('普通提单草稿 → 走现有完整弹窗，不误用快速弹窗', async () => {
     await sendReviewDraft({
       type: 'problem', title: '普通提单', project: '客户A', project_id: '1',
