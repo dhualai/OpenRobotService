@@ -8977,9 +8977,10 @@ html, body, #root {
 .quick-version-sheet__all { display: flex; flex-direction: column; gap: 8px; }
 .quick-version-sheet__back { align-self: flex-start; border: 0; background: transparent; color: var(--primary); font-size: 13px; padding: 0; }
 
-/* 快速提单简化确认弹窗（ORS-1332）：USP产品 Bug 文档字段 / 需求指派+参与人 */
-.quick-ticket-confirm { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 82vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-.quick-ticket-confirm__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+/* 快速提单简化确认弹窗（ORS-1332）：固定头/尾，中间表单区独立滚动（手机可从任意字段区下滑） */
+.quick-ticket-confirm { display: flex; flex-direction: column; max-height: 85vh; overflow: hidden; padding: 0; }
+.quick-ticket-confirm__head { flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 16px 16px 8px; background: var(--card); }
+.quick-ticket-confirm__scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 12px; }
 .quick-ticket-confirm__title { margin: 0; font-size: 16px; font-weight: 600; color: var(--foreground); }
 .quick-ticket-confirm__hint { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .quick-ticket-confirm__close { flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); font-size: 15px; }
@@ -8989,9 +8990,9 @@ html, body, #root {
 .quick-ticket-confirm__label { font-size: 13px; color: var(--muted-foreground); }
 .quick-ticket-confirm__readonly { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: color-mix(in oklab, var(--muted) 38%, transparent); font-size: 13px; color: var(--foreground); }
 .quick-ticket-confirm__select, .quick-ticket-confirm__textarea { width: 100%; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card); color: var(--foreground); font-size: 13px; padding: 9px 12px; box-sizing: border-box; }
-.quick-ticket-confirm__textarea { min-height: 72px; resize: vertical; line-height: 1.5; }
+.quick-ticket-confirm__textarea { min-height: 72px; resize: vertical; line-height: 1.5; touch-action: pan-y; }
 .quick-ticket-confirm__note { margin: 0; font-size: 11px; color: var(--muted-foreground); }
-.quick-ticket-confirm__actions { display: flex; gap: 10px; margin-top: 4px; }
+.quick-ticket-confirm__actions { flex-shrink: 0; display: flex; gap: 10px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
 .quick-ticket-confirm__btn { flex: 1; height: 42px; border-radius: var(--radius-md); font-size: 14px; font-weight: 600; }
 .quick-ticket-confirm__btn--ghost { border: 1px solid var(--border); background: var(--card); color: var(--foreground); }
 .quick-ticket-confirm__btn--primary { border: 0; background: var(--primary); color: #fff; }

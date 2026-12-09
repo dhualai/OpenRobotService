@@ -382,6 +382,92 @@ async def test_quick_branch_planner_hint_skips_project_ask(
     assert review["draft"]["project_id"] == "7"
 
 
+@pytest.mark.asyncio
+async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
+        platform, make_state, monkeypatch):
+    """弹窗改类型/改版本：confirm 按最终类型清字段，版本待定/具体版本互斥。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = None
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "bug", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+        "steps_to_reproduce": "s", "expected_result": "e", "actual_result": "a",
+        "severity": "严重", "frequency": "必现",
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    captured = {}
+
+    class _FakeRec:
+        id = 999
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by=""):
+        captured.update(ticket)
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+    monkeypatch.setattr(platform._memory_manager, "publish_new_ticket",
+                        AsyncMock())
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", _noop)
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={
+        "type": "feature",
+        "description": "希望支持夜间模式",
+        "priority": "高",
+        "assigned_to": "user_1",
+        "participants": ["tester"],
+        "usp_version": {"id": "usp_v2103", "semver": "v2.10.3"},
+        "usp_version_pending": False,
+    }, created_by="tester")
+
+    assert res["code"] == 0
+    assert captured["type"] == "feature"
+    assert captured["description"] == "希望支持夜间模式"
+    assert "steps_to_reproduce" not in captured
+    assert "severity" not in captured
+    assert captured["assigned_to"] == "user_1"
+    assert captured["participants"] == ["tester"]
+    assert captured["usp_version"] == {"id": "usp_v2103", "semver": "v2.10.3"}
+    assert captured["usp_version_pending"] is False
+
+    # 改回待定：清具体版本，Bug 的 version 写「待定」
+    memory.metadata["ticket_draft"] = {
+        "type": "bug", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+    }
+    await platform._memory_manager.save_memory(memory)
+    captured.clear()
+    res2 = await real_confirm(state.session_id, overrides={
+        "usp_version": None,
+        "usp_version_pending": True,
+    }, created_by="tester")
+    assert res2["code"] == 0
+    assert captured["usp_version"] is None
+    assert captured["usp_version_pending"] is True
+    assert captured["version"] == "待定"
+
+
 # ================================================================
 # 版本面板回调
 # ================================================================

@@ -1,14 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
-import SpecDocField, { type SpecDocDraft } from '@/shared/components/SpecDocField';
 import UserSelect from '@/shared/components/UserSelect';
 import MultiUserSelect from '@/shared/components/MultiUserSelect';
+import { fetchUspVersions, type UspVersion } from '@/api/usp';
+import { buildUspVersionOptions } from '@/shared/utils/uspVersionOptions';
 import type { UserItem } from '@/api/users';
 import type { TicketDraft } from '@/api/ai';
 
+const TYPE_OPTIONS = [
+  { value: 'bug', label: 'Bug（缺陷）' },
+  { value: 'feature', label: '需求' },
+] as const;
 const PRIORITY_OPTIONS = ['紧急', '高', '中', '低'];
-const SEVERITY_OPTIONS = ['阻塞', '主要', '次要', '轻微'];
+// 与禅道 bug 严重程度口径一致（zt_bug.severity 1-4）
+const SEVERITY_OPTIONS = ['致命', '严重', '一般', '轻微'];
 const FREQUENCY_OPTIONS = ['必现', '偶现', '不确定', '其他'];
+// 兼容旧草稿里的非禅道口径（阻塞/主要/次要）→ 禅道四档
+const LEGACY_SEVERITY: Record<string, string> = {
+  阻塞: '致命', 主要: '严重', 次要: '一般',
+};
+
+type VersionPick =
+  | { pending: true }
+  | { pending: false; id: string; semver: string };
 
 type Props = {
   visible: boolean;
@@ -22,69 +36,107 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-function buildBugDoc(input: {
-  version: string;
-  steps: string;
-  expected: string;
-  actual: string;
-  severity: string;
-  frequency: string;
-}): string {
-  return [
-    '## Bug 信息',
-    '',
-    `- 当前版本：${input.version || '待定'}`,
-    `- 严重程度：${input.severity}`,
-    `- 出现频率：${input.frequency}`,
-    '',
-    '## 复现步骤',
-    input.steps,
-    '',
-    '## 预期结果',
-    input.expected,
-    '',
-    '## 实际结果',
-    input.actual,
-  ].join('\n');
+function versionText(semver: string): string {
+  return /^v/i.test(semver) ? semver : `v${semver}`;
 }
 
-/** USP产品快速提单的简化确认弹窗：Bug 填文档字段，需求选指派/参与人 + 可选文档。 */
+/** USP产品快速提单的简化确认弹窗：Bug/需求共用一套表单，类型可切换，版本可改。 */
 export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onClose }: Props) {
-  const type = draft?.type === 'feature' ? 'feature' : 'bug';
-  const version = useMemo(() => {
-    const v = draft?.usp_version;
-    if (v?.semver) return v.semver;
-    if (draft?.usp_version_pending) return '待定';
-    return str(draft?.version) || '未关联';
-  }, [draft]);
-
+  const [type, setType] = useState<'bug' | 'feature'>('bug');
   const [priority, setPriority] = useState('中');
+  const [versionPick, setVersionPick] = useState<VersionPick>({ pending: true });
+  const [versions, setVersions] = useState<UspVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
   const [steps, setSteps] = useState('');
   const [expected, setExpected] = useState('');
   const [actual, setActual] = useState('');
-  const [severity, setSeverity] = useState('主要');
+  const [severity, setSeverity] = useState('一般');
   const [frequency, setFrequency] = useState('必现');
+  const [requirementDetail, setRequirementDetail] = useState('');
+  const [extraInfo, setExtraInfo] = useState('');
   const [assignee, setAssignee] = useState<UserItem | null>(null);
   const [participants, setParticipants] = useState<UserItem[]>([]);
-  const [specDoc, setSpecDoc] = useState<SpecDocDraft | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // 每次打开按当前草稿重置；弹窗关闭不清（重新打开仍可继续）
+  // 每次打开按当前草稿重置；版本在弹窗内仍可改
   useEffect(() => {
     if (!visible || !draft) return;
+    setType(draft.type === 'feature' ? 'feature' : 'bug');
     setPriority(str(draft.priority) || '中');
+    if (draft.usp_version?.semver) {
+      setVersionPick({
+        pending: false,
+        id: draft.usp_version.id || draft.usp_version.semver,
+        semver: draft.usp_version.semver,
+      });
+    } else if (draft.usp_version_pending) {
+      setVersionPick({ pending: true });
+    } else if (str(draft.version)) {
+      setVersionPick({ pending: false, id: str(draft.version), semver: str(draft.version) });
+    } else {
+      setVersionPick({ pending: true });
+    }
     setSteps(str(draft.steps_to_reproduce));
     setExpected(str(draft.expected_result));
     setActual(str(draft.actual_result));
-    setSeverity(str(draft.severity) || '主要');
+    const _rawSeverity = str(draft.severity);
+    setSeverity(
+      LEGACY_SEVERITY[_rawSeverity]
+      || (SEVERITY_OPTIONS.includes(_rawSeverity) ? _rawSeverity : '一般'),
+    );
     setFrequency(str(draft.frequency) || '必现');
+    setRequirementDetail(str(draft.description));
+    setExtraInfo(str(draft.special_notes));
     setAssignee(null);
     setParticipants([]);
-    setSpecDoc(null);
     setSubmitting(false);
   }, [visible, draft]);
 
+  // 版本列表：弹窗里允许重新选（当前/历史/以往/待定）
+  useEffect(() => {
+    if (!visible) return;
+    setVersionsLoading(true);
+    fetchUspVersions()
+      .then((data) => setVersions(Array.isArray(data?.versions) ? data.versions : []))
+      .catch(() => setVersions([]))
+      .finally(() => setVersionsLoading(false));
+  }, [visible]);
+
+  const versionOptions = useMemo(() => {
+    const opts = buildUspVersionOptions(versions);
+    if (!versionPick.pending && versionPick.semver) {
+      const exists = opts.some(
+        (o) => o.id === versionPick.id || o.semver === versionPick.semver,
+      );
+      if (!exists) {
+        opts.unshift({
+          id: versionPick.id,
+          semver: versionPick.semver,
+          label: '当前选择',
+          group: 'recommended',
+          kind: 'current',
+        });
+      }
+    }
+    return opts;
+  }, [versions, versionPick]);
+
+  const currentVersionValue = versionPick.pending
+    ? '__pending__'
+    : versionPick.id || versionPick.semver;
+
+  const handleVersionChange = (value: string) => {
+    if (value === '__pending__') {
+      setVersionPick({ pending: true });
+      return;
+    }
+    const hit = versionOptions.find((o) => o.id === value)
+      || versionOptions.find((o) => o.semver === value);
+    if (hit) setVersionPick({ pending: false, id: hit.id, semver: hit.semver });
+  };
+
   const validate = (): string => {
+    if (!priority) return '请选择优先级';
     if (type === 'bug') {
       if (!steps.trim()) return '请填写复现步骤';
       if (!expected.trim()) return '请填写预期结果';
@@ -92,9 +144,9 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
       if (!severity) return '请选择严重程度';
       if (!frequency) return '请选择出现频率';
     } else {
+      if (!requirementDetail.trim()) return '请填写需求具体描述';
       if (!assignee) return '请选择需求指派给谁';
     }
-    if (!priority) return '请选择优先级';
     return '';
   };
 
@@ -107,7 +159,18 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
     const overrides: Partial<TicketDraft> = {
       type,
       priority,
+      ...(extraInfo.trim() ? { special_notes: extraInfo.trim() } : {}),
     };
+    if (versionPick.pending) {
+      Object.assign(overrides, { usp_version: null, usp_version_pending: true });
+      if (type === 'bug') Object.assign(overrides, { version: '待定' });
+    } else {
+      Object.assign(overrides, {
+        usp_version: { id: versionPick.id, semver: versionPick.semver },
+        usp_version_pending: false,
+      });
+      if (type === 'bug') Object.assign(overrides, { version: versionPick.semver });
+    }
     if (type === 'bug') {
       Object.assign(overrides, {
         steps_to_reproduce: steps.trim(),
@@ -115,25 +178,12 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
         actual_result: actual.trim(),
         severity,
         frequency,
-        version: version === '待定' ? '待定' : version,
-        spec_doc: {
-          content: buildBugDoc({
-            version: version === '未关联' ? '' : version,
-            steps: steps.trim(),
-            expected: expected.trim(),
-            actual: actual.trim(),
-            severity,
-            frequency,
-          }),
-          source: 'inline' as const,
-          source_files: [],
-        },
       });
     } else {
       Object.assign(overrides, {
+        description: requirementDetail.trim(),
         assigned_to: assignee?.id,
         participants: participants.map((u) => u.username),
-        ...(specDoc ? { spec_doc: specDoc } : {}),
       });
     }
     setSubmitting(true);
@@ -147,6 +197,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
 
   if (!draft) return null;
 
+  const versionLabel = versionPick.pending ? '待定' : versionText(versionPick.semver);
+
   return (
     <Popup
       visible={visible}
@@ -158,9 +210,11 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
       <div className="quick-ticket-confirm" data-testid="quick-ticket-confirm-modal">
         <div className="quick-ticket-confirm__head">
           <div>
-            <h4 className="quick-ticket-confirm__title">确认{type === 'bug' ? ' Bug ' : '需求'}工单</h4>
+            <h4 className="quick-ticket-confirm__title">
+              确认{type === 'bug' ? ' Bug ' : '需求'}工单
+            </h4>
             <p className="quick-ticket-confirm__hint">
-              {str(draft.title) || str(draft.description) || '按你刚才的描述生成'}
+              {str(draft.title) || '按你刚才的描述生成'}
             </p>
           </div>
           <button type="button" className="quick-ticket-confirm__close" aria-label="关闭" onClick={onClose}>
@@ -168,103 +222,150 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
           </button>
         </div>
 
-        <div className="quick-ticket-confirm__meta">
-          <span>项目：{str(draft.project) || 'USP产品'}</span>
-          <span>版本：{version}</span>
-        </div>
+        <div className="quick-ticket-confirm__scroll">
+          <div className="quick-ticket-confirm__meta">
+            <span>项目：{str(draft.project) || 'USP产品'}</span>
+            <span>版本：{versionLabel}</span>
+          </div>
 
-        <div className="quick-ticket-confirm__field">
-          <label className="quick-ticket-confirm__label">工单类型</label>
-          <div className="quick-ticket-confirm__readonly">{type === 'bug' ? 'Bug（缺陷）' : '需求'}</div>
-        </div>
+          <div className="quick-ticket-confirm__field">
+            <label className="quick-ticket-confirm__label">工单类型</label>
+            <select
+              className="quick-ticket-confirm__select"
+              value={type}
+              onChange={(e) => setType(e.target.value === 'feature' ? 'feature' : 'bug')}
+            >
+              {TYPE_OPTIONS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+          </div>
 
-        <div className="quick-ticket-confirm__field">
-          <label className="quick-ticket-confirm__label">优先级</label>
-          <select
-            className="quick-ticket-confirm__select"
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-          >
-            {PRIORITY_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-        </div>
+          <div className="quick-ticket-confirm__field">
+            <label className="quick-ticket-confirm__label">当前版本</label>
+            <select
+              className="quick-ticket-confirm__select"
+              value={currentVersionValue}
+              onChange={(e) => handleVersionChange(e.target.value)}
+            >
+              {versionOptions.filter((o) => o.group === 'recommended').map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.kind === 'current'
+                    ? `${versionText(o.semver)}（当前/在测）`
+                    : `${versionText(o.semver)}（${o.label}）`}
+                </option>
+              ))}
+              <option value="__pending__">版本待定（后续确认后再关联）</option>
+              {versionOptions.filter((o) => o.group === 'older').map((o) => (
+                <option key={o.id} value={o.id}>
+                  {versionText(o.semver)}（{o.label}）
+                </option>
+              ))}
+            </select>
+            {versionsLoading && <span className="quick-ticket-confirm__note">版本加载中…</span>}
+          </div>
 
-        {type === 'bug' ? (
-          <>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">复现步骤</label>
-              <textarea
-                className="quick-ticket-confirm__textarea"
-                value={steps}
-                onChange={(e) => setSteps(e.target.value)}
-                placeholder="在什么设备/场景下，按什么步骤操作会触发"
-              />
-            </div>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">预期结果</label>
-              <textarea
-                className="quick-ticket-confirm__textarea"
-                value={expected}
-                onChange={(e) => setExpected(e.target.value)}
-                placeholder="期望看到的结果"
-              />
-            </div>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">实际结果</label>
-              <textarea
-                className="quick-ticket-confirm__textarea"
-                value={actual}
-                onChange={(e) => setActual(e.target.value)}
-                placeholder="实际看到的结果"
-              />
-            </div>
-            <div className="quick-ticket-confirm__row">
+          <div className="quick-ticket-confirm__field">
+            <label className="quick-ticket-confirm__label">优先级</label>
+            <select
+              className="quick-ticket-confirm__select"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+            >
+              {PRIORITY_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </div>
+
+          {type === 'bug' ? (
+            <>
               <div className="quick-ticket-confirm__field">
-                <label className="quick-ticket-confirm__label">严重程度</label>
-                <select
-                  className="quick-ticket-confirm__select"
-                  value={severity}
-                  onChange={(e) => setSeverity(e.target.value)}
-                >
-                  {SEVERITY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                <label className="quick-ticket-confirm__label">复现步骤</label>
+                <textarea
+                  className="quick-ticket-confirm__textarea"
+                  value={steps}
+                  onChange={(e) => setSteps(e.target.value)}
+                  placeholder="在什么设备/场景下，按什么步骤操作会触发"
+                />
               </div>
               <div className="quick-ticket-confirm__field">
-                <label className="quick-ticket-confirm__label">出现频率</label>
-                <select
-                  className="quick-ticket-confirm__select"
-                  value={frequency}
-                  onChange={(e) => setFrequency(e.target.value)}
-                >
-                  {FREQUENCY_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
-                </select>
+                <label className="quick-ticket-confirm__label">预期结果</label>
+                <textarea
+                  className="quick-ticket-confirm__textarea"
+                  value={expected}
+                  onChange={(e) => setExpected(e.target.value)}
+                  placeholder="期望看到的结果"
+                />
               </div>
-            </div>
-            <p className="quick-ticket-confirm__note">
-              解决版本由处理人在关闭工单时填写。
-            </p>
-          </>
-        ) : (
-          <>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">需求指派给谁</label>
-              <UserSelect
-                value={assignee?.id || ''}
-                onChange={setAssignee}
-                placeholder="请选择需求处理人"
-                title="选择需求处理人"
-              />
-            </div>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">相关参与人</label>
-              <MultiUserSelect value={participants} onChange={setParticipants} />
-            </div>
-            <div className="quick-ticket-confirm__field">
-              <label className="quick-ticket-confirm__label">需求文档（选填）</label>
-              <SpecDocField value={specDoc} onChange={setSpecDoc} disabled={submitting} />
-            </div>
-          </>
-        )}
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">实际结果</label>
+                <textarea
+                  className="quick-ticket-confirm__textarea"
+                  value={actual}
+                  onChange={(e) => setActual(e.target.value)}
+                  placeholder="实际看到的结果"
+                />
+              </div>
+              <div className="quick-ticket-confirm__row">
+                <div className="quick-ticket-confirm__field">
+                  <label className="quick-ticket-confirm__label">严重程度</label>
+                  <select
+                    className="quick-ticket-confirm__select"
+                    value={severity}
+                    onChange={(e) => setSeverity(e.target.value)}
+                  >
+                    {SEVERITY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div className="quick-ticket-confirm__field">
+                  <label className="quick-ticket-confirm__label">出现频率</label>
+                  <select
+                    className="quick-ticket-confirm__select"
+                    value={frequency}
+                    onChange={(e) => setFrequency(e.target.value)}
+                  >
+                    {FREQUENCY_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </div>
+              </div>
+              <p className="quick-ticket-confirm__note">
+                解决版本由处理人在关闭工单时填写。
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">需求具体描述</label>
+                <textarea
+                  className="quick-ticket-confirm__textarea"
+                  value={requirementDetail}
+                  onChange={(e) => setRequirementDetail(e.target.value)}
+                  placeholder="请描述这个需求的使用场景、希望达到的效果"
+                />
+              </div>
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">需求指派给谁</label>
+                <UserSelect
+                  value={assignee?.id || ''}
+                  onChange={setAssignee}
+                  placeholder="请选择需求处理人"
+                  title="选择需求处理人"
+                />
+              </div>
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">相关参与人</label>
+                <MultiUserSelect value={participants} onChange={setParticipants} />
+              </div>
+            </>
+          )}
+
+          <div className="quick-ticket-confirm__field">
+            <label className="quick-ticket-confirm__label">其他待补充信息</label>
+            <textarea
+              className="quick-ticket-confirm__textarea"
+              value={extraInfo}
+              onChange={(e) => setExtraInfo(e.target.value)}
+              placeholder="选填；补充说明、现场信息、期望处理方式等"
+            />
+          </div>
+        </div>
 
         <div className="quick-ticket-confirm__actions">
           <button

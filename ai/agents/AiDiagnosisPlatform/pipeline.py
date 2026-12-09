@@ -5048,7 +5048,7 @@ class AiDiagnosisPlatform:
             f'"project":"固定为空字符串——项目由用户在确认弹窗搜索选择，不要从对话提取",'
             f'"fault_code":"仅type=problem时填，故障码","special_notes":"所有类型可用，特殊说明（用户指名处理人、额外备注等）",'
             f'"steps_to_reproduce":"仅type=bug时填","expected_result":"仅type=bug时填",'
-            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:阻塞/主要/次要/轻微",'
+            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:致命/严重/一般/轻微",'
             f'"version":"仅type=bug时填","scenario":"仅type=feature时填，需求场景",'
             f'"expected_effect":"仅type=feature时填","source":"仅type=feature时填:客户提出/内部发现/竞品对标",'
             f'"support_type":"仅type=support时填","preferred_response":"仅type=support时填:电话/现场/线上",'
@@ -6061,7 +6061,10 @@ class AiDiagnosisPlatform:
                 # deadline_at 允许空值（用户在弹窗里清除截止时间）；其余字段空值跳过。
                 # 协商阶段字段（curr_step_id/curr_step_endtime）必填非空，正常走 v 真值分支；
                 # curr_step_id 可能是 0 哨兵/数字，单独放行避免被真值判断漏掉。
-                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime"):
+                # usp_version/usp_version_pending 允许显式空值/false：弹窗里把
+                # 「版本待定」改成具体版本、或改回待定，要能清掉另一个状态。
+                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime",
+                              "usp_version", "usp_version_pending"):
                     # attachments 特殊处理：合并而非覆盖。overrides 里的远程截图（dict 数组）
                     # 追加到 draft 里会话累积的诊断图附件（dict 数组），二者都要保留。
                     # 后续 upsert_task 的 _dedup_attachments 会按 (object_path, filename) 统一去重。
@@ -6071,6 +6074,25 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
+        # 弹窗里可以改工单类型（bug ↔ feature）：按最终类型清掉另一类型的字段，
+        # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
+        _final_type = str(ticket.get("type") or "").strip()
+        if _final_type == "feature":
+            for _k in ("steps_to_reproduce", "expected_result", "actual_result",
+                       "severity", "frequency", "version", "fault_code",
+                       "location", "robot_type"):
+                ticket.pop(_k, None)
+        elif _final_type == "bug":
+            for _k in ("scenario", "expected_effect", "support_type", "preferred_response"):
+                ticket.pop(_k, None)
+        # 版本状态互斥：待定 → 清具体版本；选了具体版本 → 清 pending。
+        if "usp_version_pending" in (overrides or {}) or "usp_version" in (overrides or {}):
+            if ticket.get("usp_version_pending"):
+                ticket["usp_version"] = None
+                if _final_type == "bug":
+                    ticket["version"] = "待定"
+            elif ticket.get("usp_version"):
+                ticket["usp_version_pending"] = False
         # 项目一致性护栏（预填引入）：project 名被 overrides 改成与草稿不同的值、
         # 而 overrides 未携带非空 project_id 时（双工单兜底名 project_id=''、
         # 直调 API 只传名），清掉草稿预填残留的旧 code——否则任务会以

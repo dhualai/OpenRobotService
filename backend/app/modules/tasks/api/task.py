@@ -1123,6 +1123,15 @@ async def get_task(
             raise HTTPException(status_code=404, detail="任务未找到")
         logger.info(f"获取任务详情成功: task_id={task_id}, load_comments={load_comments}")
 
+        # 相关参与人：列表接口会批量回填，详情接口也要回填（否则详情页看不到参与人）
+        try:
+            from app.modules.tasks import participant_service
+            _pmap = await run_in_threadpool(
+                participant_service.fetch_participants_map, [ticket.id], None)
+            setattr(ticket, "participants", _pmap.get(ticket.id, []))
+        except Exception as participant_err:
+            logger.warning(f"参与人回填失败 task_id={task_id}: {participant_err}")
+
         # 代他人提单（代理提单）：详情接口回填代理关系字段（口径与列表一致：
         # 视角标记按 token 身份判定，姓名仅参与人可见）——
         # 作为详情页「关系横幅」独立接口的兜底，也让代理关系在全链路可审计。

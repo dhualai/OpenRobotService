@@ -201,6 +201,9 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     # 在工单里关联（metadata_info.usp_version + 清掉 pending）。
     if not meta.get("usp_version") and ticket.get("usp_version_pending"):
         meta["usp_version_pending"] = True
+    # USP产品快速提单标记：详情页据此走专属精简界面（无协商节点）
+    if ticket.get("quick_intake"):
+        meta["quick_intake"] = True
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
