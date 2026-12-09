@@ -504,6 +504,7 @@ def test_task_fields_store_usp_version(monkeypatch):
     task_mod.TaskOperationLog = object
     task_mod.OperationType = object
     task_mod.TaskStep = object
+    task_mod.TaskParticipant = object
     monkeypatch.setitem(sys.modules, "app.models.task", task_mod)
 
     database_mod = types.ModuleType("app.core.database")
@@ -527,6 +528,10 @@ def test_task_fields_store_usp_version(monkeypatch):
         assert fields["metadata_info"]["usp_version"] == {
             "id": "usp_v2103", "semver": "2.10.3"}
         assert fields["metadata_info"]["version"] == "2.10.3"
+        # 需求单指派：assigned_to 透传到 tasks.assigned_to
+        assigned = dict(ticket, assigned_to="user_123")
+        afields = ticket_dict_to_task_fields(assigned, created_by="tester")
+        assert afields["assigned_to"] == "user_123"
         # 版本待定：只落 pending 标记，不写 usp_version
         pending = dict(ticket, usp_version=None, usp_version_pending=True,
                        version="待定")

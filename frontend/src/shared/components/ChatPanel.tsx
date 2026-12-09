@@ -14,10 +14,12 @@ import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
 import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
+import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
+import QuickTicketConfirmModal from '@/shared/components/QuickTicketConfirmModal';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList';
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
@@ -969,6 +971,8 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
+/** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
+
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
 // ①行为纠正——先描述问题再转工单（有用户上来就说转工单，没描述没法提准）；
 // ②功能引导——查工单/查项目/描述现象/指定处理人。仅 call 场景轮播，其他场景静态文案。
@@ -1512,6 +1516,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     sessionId: string;
     project: string;
     projectId: string;
+  } | null>(null);
+  // 快速提单 USP产品 的简化确认弹窗（与 ticketConfirm 大弹窗并行，互斥打开）
+  const [quickConfirm, setQuickConfirm] = useState<{
+    visible: boolean;
+    sessionId: string;
+    draft: TicketDraft | null;
   } | null>(null);
   // 代他人提单（代理提单）：本弹窗内的被代理人。
   // 弹窗打开时按 AI 草稿的 on_behalf_of_name 预填（AI 只给姓名，精确到 users.id 由人确认），
@@ -2385,6 +2395,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               m.id === assistantId ? { ...m, phase: undefined } : m
             )));
             setQuickVersionAsk(null);  // 版本面板尚未关闭时（用户直接打字答版本）兜底收起
+            if (isQuickUspDraft(draft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft });
+              return;
+            }
             setTicketConfirm({
               visible: true,
               draft,
@@ -2817,6 +2831,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             )));
             // 版本面板尚未关闭时（用户直接打字答版本号）兜底收起
             setQuickVersionAsk(null);
+            const _reviewDraft = data.draft as TicketDraft;
+            if (isQuickUspDraft(_reviewDraft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft: _reviewDraft });
+              return;
+            }
             setTicketConfirm((s) => {
               if (s.visible) return s;
               return {
@@ -3465,6 +3484,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const { draft, missing_fields } = data;
       // 打开确认弹窗，让用户核对/编辑/补字段
       setTicketMissing(null); // 已就绪，清掉待补充清单
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId, draft });
+        return;
+      }
       setTicketConfirm({ visible: true, draft, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
       // 按 AI 识别的工单类型拉取处理阶段列表，并回填默认阶段完成时间
       void loadTicketSteps(String(draft.type ?? ''));
@@ -3548,7 +3571,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
   }, []);
 
-  /** 快速提单（ORS-1332）：版本面板选定 → 生成带版本的草稿 → 复用确认弹窗 */
+  /** 快速提单（ORS-1332）：版本面板选定 → 生成带版本的草稿 → 打开简化确认弹窗 */
   const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
     const ask = quickVersionAsk;
     if (!ask) return;
@@ -3567,6 +3590,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         return;
       }
       const draft = res.data.draft as TicketDraft;
+      setQuickVersionAsk(null);
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
+        return;
+      }
       setTicketConfirm({
         visible: true,
         draft,
@@ -3578,7 +3606,6 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       });
       void loadTicketSteps(String(draft.type ?? ''));
       void loadProjectMatch(ask.sessionId);
-      setQuickVersionAsk(null);
     } catch (e) {
       Toast({
         message: e instanceof Error ? e.message : '生成工单草稿失败，请重试',
@@ -3643,6 +3670,57 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     pollingRef.current.add(msgId);
     pollDispatch(msgId, dbId, ov, 0);
   }, [pollDispatch]);
+
+  /** 快速提单简化弹窗提交：confirm → 落库概览气泡 → 派单轮询 */
+  const handleQuickSubmit = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides);
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '提交工单失败', theme: 'error' });
+        return false;
+      }
+      const ticket = res.data?.ticket as Record<string, unknown> | undefined;
+      const ov: NonNullable<Message['ticket_overview']> = {
+        db_id: (res.data?.db_id as number) ?? 0,
+        ticket_id: (ticket?.ticket_id as string) || q.draft.ticket_id || '',
+        title: (ticket?.title as string) || q.draft.title || '工单',
+        type: (ticket?.type as string) || q.draft.type,
+        priority: (ticket?.priority as string) || q.draft.priority,
+        project: (ticket?.project as string) || q.draft.project || 'USP产品',
+        description: (ticket?.description as string) || q.draft.description,
+        created_at: new Date().toISOString(),
+      };
+      let dbMsgId: number | null = null;
+      if (convRef.current) {
+        try {
+          const saved = await appendMessage(convRef.current, 'assistant', JSON.stringify(ov), {
+            messageType: 'text',
+            metadata: JSON.stringify({ kind: 'ticket_overview' }),
+          });
+          dbMsgId = saved.id;
+        } catch { /* 概览落库失败不阻塞 */ }
+      }
+      const ovMsg: Message = {
+        id: dbMsgId != null ? String(dbMsgId) : uid(),
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        subtype: 'ticket_overview',
+        ticket_overview: ov,
+      };
+      setMessages((prev) => [...prev, ovMsg]);
+      if (ov.db_id) startDispatchPoll(ovMsg.id, ov.db_id, ov);
+      refreshTasks();
+      Toast({ message: '工单已生成', theme: 'success' });
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `提交工单失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, startDispatchPoll, refreshTasks]);
 
   // 对话内工单概览气泡「重新派单」：确认 → 调 re-dispatch → 清空 assigned_to_name 回到「派单中」→ 重新轮询显示新接单人
   const handleRedispatchConfirm = useCallback(async () => {
@@ -4693,6 +4771,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             if (ask?.sessionId) qaClearDraft(String(ask.sessionId)).catch(() => {});
           }}
           onConfirm={handleQuickVersionConfirm}
+        />
+
+        {/* 快速提单 USP产品 简化确认弹窗（Bug 文档字段 / 需求指派+参与人） */}
+        <QuickTicketConfirmModal
+          visible={!!quickConfirm?.visible}
+          draft={quickConfirm?.draft ?? null}
+          onSubmit={handleQuickSubmit}
+          onClose={() => setQuickConfirm(null)}
         />
 
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
