@@ -3769,6 +3769,26 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
   }, [quickConfirm, startDispatchPoll, refreshTasks]);
 
+  /** 快速提单：保存草稿（DRAFT 落库，进「待我处理」；不派单/不生成概览气泡） */
+  const handleQuickSaveDraft = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides, { saveDraft: true });
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '保存草稿失败', theme: 'error' });
+        return false;
+      }
+      Toast({ message: '草稿已保存，可在「待我处理」中继续填写', theme: 'success' });
+      refreshTasks();
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `保存草稿失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, refreshTasks]);
+
   // 对话内工单概览气泡「重新派单」：确认 → 调 re-dispatch → 清空 assigned_to_name 回到「派单中」→ 重新轮询显示新接单人
   const handleRedispatchConfirm = useCallback(async () => {
     if (!redispatchOv?.db_id || !redispatchMsgId) { Toast({ message: '工单号缺失', theme: 'warning' }); return; }
@@ -4826,6 +4846,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           visible={!!quickConfirm?.visible}
           draft={quickConfirm?.draft ?? null}
           onSubmit={handleQuickSubmit}
+          onSaveDraft={handleQuickSaveDraft}
           onClose={() => setQuickConfirm(null)}
         />
 

@@ -505,6 +505,65 @@ async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
 
 
 @pytest.mark.asyncio
+async def test_confirm_submit_save_draft_skips_validation_and_publishes_nothing(
+        platform, make_state, monkeypatch):
+    """保存草稿：跳过必填/readiness，落 DRAFT，且不派单、不 pop 后残留会话草稿。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = ["reproduce_steps"]  # 正式提交会因 readiness 被拦
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "feature", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "assigned_to": "u9",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    captured = {}
+
+    class _FakeRec:
+        id = 1001
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by="", status=None, draft=False):
+        captured.update(ticket)
+        captured["_draft"] = draft
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+    published = AsyncMock()
+    monkeypatch.setattr(platform._memory_manager, "publish_new_ticket", published)
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", _noop)
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={"priority": "高"},
+                             created_by="tester", save_draft=True)
+
+    assert res["code"] == 0
+    assert res["data"]["saved_as_draft"] is True
+    assert captured["_draft"] is True
+    assert captured["assigned_to"] == "u9"  # 目标处理人仍随草稿保存，正式提交时写回
+    published.assert_not_awaited()
+    assert "ticket_draft" not in memory.metadata
+
+
+@pytest.mark.asyncio
 async def test_quick_branch_none_project_text_builds_no_project_draft(
         platform, make_state, make_request):
     """聊天题发「没有我的项目」→ 无项目草稿，转普通弹窗全量搜索（不预勾兜底）。"""
@@ -635,6 +694,7 @@ def test_task_fields_store_usp_version(monkeypatch):
 
     class _TaskStatus:
         NEW = "new"
+        DRAFT = "draft"
 
     db_mod = types.ModuleType("app.core.db")
     db_mod.SessionLocal = lambda: None
@@ -682,5 +742,65 @@ def test_task_fields_store_usp_version(monkeypatch):
         pfields = ticket_dict_to_task_fields(pending, created_by="tester")
         assert pfields["metadata_info"]["usp_version_pending"] is True
         assert "usp_version" not in pfields["metadata_info"]
+    finally:
+        sys.modules.pop("ai.core.task_adapter", None)
+
+
+def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch):
+    """保存草稿：assigned_to 移到 metadata.draft_assigned_to，清协商节点/截止时间。"""
+    import sys
+    import types
+
+    class _TaskType:
+        PROBLEM, BUG, FEATURE, SUPPORT, OTHER = (
+            "problem", "bug", "feature", "support", "other")
+
+    class _TaskPriority:
+        URGENT, HIGH, MEDIUM, LOW = ("urgent", "high", "medium", "low")
+
+    class _TaskStatus:
+        NEW = "new"
+        DRAFT = "draft"
+
+    db_mod = types.ModuleType("app.core.db")
+    db_mod.SessionLocal = lambda: None
+    monkeypatch.setitem(sys.modules, "app.core.db", db_mod)
+
+    task_mod = types.ModuleType("app.models.task")
+    task_mod.Task = object
+    task_mod.TaskStatus = _TaskStatus
+    task_mod.TaskPriority = _TaskPriority
+    task_mod.TaskType = _TaskType
+    task_mod.TaskOperationLog = object
+    task_mod.OperationType = object
+    task_mod.TaskStep = object
+    task_mod.TaskParticipant = object
+    monkeypatch.setitem(sys.modules, "app.models.task", task_mod)
+
+    database_mod = types.ModuleType("app.core.database")
+    database_mod.db_manager = types.SimpleNamespace(get_user=lambda u: None)
+    monkeypatch.setitem(sys.modules, "app.core.database", database_mod)
+
+    identity_mod = types.ModuleType("app.core.user_identity")
+    identity_mod.to_user_id = lambda raw: (raw or "").strip() or None
+    monkeypatch.setitem(sys.modules, "app.core.user_identity", identity_mod)
+
+    sys.modules.pop("ai.core.task_adapter", None)
+    try:
+        import ai.core.task_adapter as ta
+        monkeypatch.setattr(ta, "_resolve_step_name", lambda sid: "步骤")
+        fields = ta.ticket_dict_to_task_fields({
+            "session_id": "s1", "type": "feature", "title": "t", "description": "d",
+            "project": "USP产品", "project_id": "000", "quick_intake": True,
+            "assigned_to": "u9", "curr_step_id": 3,
+            "curr_step_endtime": "2026-12-10T10:00:00",
+        }, created_by="tester", status=_TaskStatus.DRAFT)
+        assert fields["status"] == "draft"
+        assert fields["assigned_to"] is None
+        assert fields["metadata_info"]["draft_assigned_to"] == "u9"
+        assert fields["curr_step_id"] is None
+        assert fields["curr_step_name"] is None
+        assert fields["curr_step_endtime"] is None
+        assert fields["deadline_at"] is None
     finally:
         sys.modules.pop("ai.core.task_adapter", None)

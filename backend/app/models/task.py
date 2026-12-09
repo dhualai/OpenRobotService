@@ -26,6 +26,9 @@ from app.models.base import Base
 
 class TaskStatus(str, enum.Enum):
     NEW = "new"
+    # 草稿：快速提单「保存草稿」落库后的状态。仅创建人可见/可改；
+    # 正式提交后转 NEW（无指派人）或 IN_PROGRESS（已指定处理人）。
+    DRAFT = "draft"
     IN_PROGRESS = "in_progress"
     PENDING_REQUESTED = "pending_requested"  # 处理人请求暂停 → 待提单人确认
     PENDING = "pending"

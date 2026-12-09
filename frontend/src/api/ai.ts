@@ -360,6 +360,10 @@ export interface TicketDraft {
   usp_version_pending?: boolean;
   /** 快速提单标记（一句话提 bug/需求）：前端可据此使用简化表单 */
   quick_intake?: boolean;
+  /** 需求单：指派给谁（users.id） */
+  assigned_to?: string;
+  /** 需求单：相关参与人（username 列表） */
+  participants?: string[];
   [k: string]: unknown;
 }
 
@@ -420,14 +424,20 @@ export const qaPrepareQuickTicket = (body: QuickTicketPrepareBody) =>
     message?: string;
   }>('/qa/ticket/quick', { ...body, username: useAuthStore.getState().username });
 
-/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户） */
-export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraft>) =>
+/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户）。
+ *  opts.saveDraft=true 时只保存草稿（DRAFT 状态），不正式提交/不派单。 */
+export const qaConfirmTicket = (
+  sessionId: string,
+  overrides: Partial<TicketDraft>,
+  opts?: { saveDraft?: boolean },
+) =>
   aiPost<{
     code: number;
     data?: {
       ticket: TicketDraft;
       db_id: number;
       notice: string;
+      saved_as_draft?: boolean;
       /** 代他人提单：关系建立结果（未勾选代提时为 null） */
       proxy_relation?: {
         relation_id: number;
@@ -442,7 +452,12 @@ export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraf
     };
     message?: string;
     missing_fields?: string[];
-  }>('/qa/ticket/confirm', { session_id: sessionId, overrides, username: useAuthStore.getState().username });
+  }>('/qa/ticket/confirm', {
+    session_id: sessionId,
+    overrides,
+    username: useAuthStore.getState().username,
+    save_draft: Boolean(opts?.saveDraft),
+  });
 
 /** 获取待确认草稿（前端轮询兜底，如 SSE 中断后恢复） */
 export const qaGetDraft = (sessionId: string) =>

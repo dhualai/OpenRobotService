@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
 import UspQuickTicketView from '../UspQuickTicketView';
+import { useAuthStore } from '@/stores/auth';
 
 const BASE = {
   id: '1300',
@@ -51,6 +52,26 @@ describe('UspQuickTicketView', () => {
     expect(screen.getByText('现场必现')).toBeTruthy();
     expect(screen.getByText('测试同学')).toBeTruthy();
     expect(screen.queryByText(/协商/)).toBeNull();
+  });
+
+  it('草稿：创建人看到「继续填写并提交」，不显示处理完成/讨论区', () => {
+    useAuthStore.setState({ userId: 'u1', username: 'u1' });
+    render(
+      <UspQuickTicketView
+        ticket={{
+          ...BASE,
+          status: 'draft',
+          created_by: 'u1',
+          metadata_info: { usp_version_pending: true },
+        }}
+        onBack={vi.fn()}
+        onRefresh={vi.fn()}
+        discussion={<div>共享讨论区</div>}
+      />,
+    );
+    expect(screen.getByText('继续填写并提交')).toBeTruthy();
+    expect(screen.queryByText('处理完成')).toBeNull();
+    expect(screen.queryByText('共享讨论区')).toBeNull();
   });
 
   it('讨论区复用 DiscussionPanel 插槽，不再自绘沟通记录', () => {

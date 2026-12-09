@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # 状态进度序号：合并时取 max（INTEGRATION_DESIGN.md §4.2）。
 # PENDING（暂停/挂起）与 IN_PROGRESS 同级，不视作前进，避免互相回退。
 STATUS_ORD = {
+    TaskStatus.DRAFT: -1,
     TaskStatus.NEW: 0,
     TaskStatus.IN_PROGRESS: 1,
     TaskStatus.PENDING: 1,

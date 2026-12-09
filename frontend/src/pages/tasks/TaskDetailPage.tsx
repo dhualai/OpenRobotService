@@ -49,6 +49,7 @@ import { appUrlTransform } from '@/shared/utils/markdown';
 
 // 状态文字色（设计稿 statusText 蓝阶：待处理 blue-3 / 处理中·进行中 blue-2 / 已解决 blue-1 / 关闭·取消 muted）
 const STATUS_TEXT_COLOR_MAP: Record<string, string> = {
+  draft: '#8b5cf6',
   new: 'var(--blue-3)',
   in_progress: 'var(--blue-2)',
   pending: 'var(--blue-2)',
