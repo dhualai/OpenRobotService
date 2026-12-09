@@ -442,6 +442,35 @@ describe('ChatPanel Skill 选择器', () => {
     });
   });
 
+  it('弹窗打开时收到不同草稿 → 替换为最新草稿（1224）', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['status', { stage: 'review', missing_fields: [], draft: {
+        ticket_id: 'AI-old', title: '旧草稿', type: 'problem',
+        project: '客户A', project_id: '1',
+      } }],
+      ['status', { stage: 'review', missing_fields: [], draft: {
+        ticket_id: 'AI-new', title: '新草稿', type: 'bug',
+        project: 'USP产品', project_id: '000',
+      } }],
+      ['result', { action: 'answer', message: '工单草稿已生成' }],
+      ['done', {}],
+    ]));
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '提单' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    const modal = await screen.findByTestId('chat-ticket-draft-modal');
+    await waitFor(() => expect(within(modal).getByDisplayValue('新草稿')).toBeTruthy());
+    expect(within(modal).queryByDisplayValue('旧草稿')).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(modal).getByText('取消'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+  });
+
   it('快速提单 USP 版本题：弹版本面板，选定后生成草稿并打开确认弹窗', async () => {
     mockPrepareQuick.mockResolvedValue({
       code: 0,

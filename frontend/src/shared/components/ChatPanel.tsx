@@ -2837,10 +2837,17 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               return;
             }
             setTicketConfirm((s) => {
-              if (s.visible) return s;
+              // 同一版草稿重复发 review → 保留用户正在编辑的 overrides；
+              // 不同草稿（1224：重复提单时后端重建了一版）→ 必须替换，不能
+              // 因为弹窗开着就把新草稿丢掉、继续显示上一版内容。
+              const _incoming = data.draft as TicketDraft;
+              if (s.visible && s.draft?.ticket_id
+                      && s.draft.ticket_id === _incoming.ticket_id) {
+                return s;
+              }
               return {
                 visible: true,
-                draft: data.draft as TicketDraft,
+                draft: _incoming,
                 overrides: {},
                 submitting: false,
                 force_submit: !!data.force_submit,
@@ -4964,6 +4971,17 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   nameHint={draftField('project') || null}
                   matched={projectMatch.length ? projectMatch : null}
                   allowCustom
+                  allowNone
+                  onNonePick={() => {
+                    // 1329：项目下拉里显式选「没有我的项目」→ 清项目字段，
+                    // 勾选兜底双工单，展示项目负责人选择器（提交时主单归
+                    // 「摇人吧服务号提单」，另发一张申请单给项目负责人）。
+                    setNewProjectName('');
+                    setNewProjectInfo({ code: '', customer: '', region: '' });
+                    setDraftField('project', '没有我的项目');
+                    setDraftField('project_id', '');
+                    setTicketConfirm((s) => ({ ...s, dualTicket: true, projectOwner: null }));
+                  }}
                   onCustomPick={(name) => {
                     // ORS-1023：选了列表外的新项目 → 落自定义名、清 project_id、自动勾选兜底双工单
                     setNewProjectName(name);
@@ -4981,6 +4999,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     setDraftField('project_id', p.project_code);
                   }}
                 />
+                <span className="ticket-confirm__hint">
+                  找不到所属项目？可在下拉里选「没有我的项目」，走兜底双工单。
+                </span>
                 {!draftField('project_id').trim() && !ticketConfirm.dualTicket && (
                   <span className="ticket-confirm__hint">项目为必选项，未绑定项目无法提交</span>
                 )}

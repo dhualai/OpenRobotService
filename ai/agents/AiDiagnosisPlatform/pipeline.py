@@ -506,6 +506,30 @@ def _file_in_allow(r, allow_map: Dict[str, List[str]]) -> bool:
     return (r.source_file or "").rsplit("/", 1)[-1] in allow
 
 
+def _is_last_ticket_reference_submission(state: AgentState, query: str,
+                                         reset_ticket: bool = False) -> bool:
+    """1224 生产实锤：用户引用上一张已提交工单的号、且本轮主题没变时，
+    即使 LLM 误判提单意图，也不能再生成一版“看起来像上一张”的新草稿。"""
+    last = state.last_submitted_ticket or {}
+    last_no = str(last.get("ticket_id") or "").strip()
+    last_topic = str(last.get("topic") or "").strip()
+    cur_topic = str(state.problem_summary or "").strip()
+    if not last_no or last_no == "cancelled" or reset_ticket:
+        return False
+    q = query or ""
+    has_last = (
+        f"#{last_no}" in q
+        or f"工单{last_no}" in q
+        or (len(last_no) >= 3 and last_no in q)
+    )
+    same_topic = bool(
+        last_topic and cur_topic and (
+            last_topic == cur_topic
+            or last_topic in cur_topic
+            or cur_topic in last_topic))
+    return has_last and same_topic
+
+
 def _can_submit(state: AgentState) -> tuple[bool, str]:
     """闭环保护：防「提交后用户一句话没说」的机器性重复提单。
 
@@ -1594,7 +1618,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 - `ticket_cancel`：本轮用户**明确表示不想提单**（"不用转工单""我没说转工单""算了"）→ true；其余 → false
 - `project_none`：系统此前出过项目选择题、本轮用户表示**候选列表里没有他要的项目**（"我的项目不在里面""列表里没有""都不是我的项目"）→ true；正常答序号/报项目名/没在讨论项目 → false
 - `reset_ticket`：对话里已有工单草稿，但用户本轮要提的是**另一个新问题**的单（话题已切换，旧草稿是别的问题的）→ true，服务端会清掉旧草稿和旧字段重新收集；给旧草稿补充信息、或没有旧草稿时一律 false
-- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容
+- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容。🔴 如果用户引用的是**已经提交过**的工单号、只是在查询/要求处理/指派该单，并没有描述新的问题，不要 action=submit、不要生成新工单；只有明确说明「这是新问题/新需求」并给出内容时才提单。
 🔴 **能力边界**：你没有任何系统操作能力——不能注册/创建/重置账号、不能改平台配置、不能发通知、不能操作车辆或工单状态。知识库描述的平台功能（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**：用户发出这类指令时，只解释平台会怎么处理、引导用户走正确入口，**绝不声称「已完成/已注册/已创建/已提交」**——你的话不产生任何系统动作，唯一能做的真实动作是生成工单草稿（且需用户确认）
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
@@ -7663,6 +7687,27 @@ class AiDiagnosisPlatform:
             bool(state.collected_info)
             and state.collected_info != _collected_before_turn
         )
+
+        # ---- 引用上一单的重复提单机械闸门（1224 生产实锤）----
+        # 用户消息明确引用「上一张已提交工单的号」、且本轮 problem_summary 仍是
+        # 该单主题（没有描述新问题）时，即使 LLM 误判 ticket_intent/action=submit，
+        # 也不再生成新草稿——只回答该单事项。否则会拿旧问题上下文重建一版
+        # 「看起来像第一张草稿」的新草稿，用户点悬浮球又复用同一版。
+        if (_is_last_ticket_reference_submission(
+                state, request.query, bool(parsed.get("reset_ticket", False)))
+                and (parsed.get("ticket_intent")
+                     or parsed.get("action") == "submit")):
+            _last_no = str((state.last_submitted_ticket or {}).get("ticket_id") or "")
+            logger.info(f"[stream] 引用上一单 #{_last_no} 且未描述新问题，"
+                        f"拦截重复提单: session={request.session_id}")
+            parsed["action"] = "answer"
+            parsed["ticket_intent"] = False
+            parsed["message"] = (
+                f"这是上一张单 #{_last_no} 的事项，我先不重复提单。"
+                "如果要针对新问题再提一单，请直接描述新的问题。")
+            state.ticket_collecting = []
+            state.ticket_ready = False
+            memory.metadata.pop("ticket_draft", None)
 
         # ---- 跨单引用兜底（自然语言指代「上次提的单里有」；@#N 显式语法已在本轮
         #      预查注入）：主 LLM 输出 referenced_ticket → 查单挂 state，下轮注入 ----

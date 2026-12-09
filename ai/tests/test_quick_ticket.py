@@ -30,6 +30,34 @@ def _events(events):
 # 纯函数
 # ================================================================
 
+def test_last_ticket_reference_repeat_guard():
+    """1224：引用上一单且主题未变 → 拦截重复提单；新话题/无引用放行。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        _is_last_ticket_reference_submission,
+    )
+    state = AgentState(session_id="s1")
+    state.last_submitted_ticket = {
+        "ticket_id": "1223",
+        "topic": "打开地图编辑时预处理接口报错",
+    }
+    state.problem_summary = "打开地图编辑时预处理接口报错"
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223自动派单给姜钦阳，提单") is True
+    assert _is_last_ticket_reference_submission(
+        state, "#1223 这个单给姜钦阳", reset_ticket=False) is True
+    # 明确是新话题 → 放行
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223那个问题；另外新问题：重复提单草稿不刷新",
+        reset_ticket=True) is False
+    # 主题变了 → 放行
+    state.problem_summary = "重复提单时草稿不刷新"
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223那个问题，新问题重复提单草稿不刷新") is False
+    # 没引用单号 → 放行
+    state.problem_summary = "打开地图编辑时预处理接口报错"
+    assert _is_last_ticket_reference_submission(state, "再提一单") is False
+
+
 def test_quick_type_whitelist():
     assert _normalize_quick_type("bug") == "bug"
     assert _normalize_quick_type("FEATURE") == "feature"
