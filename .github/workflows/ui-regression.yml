@@ -1,0 +1,47 @@
+name: UI Regression
+
+# GitHub shows Run workflow when this file is on the default branch.
+# Selecting test in the branch menu runs the implementation from that branch.
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_commit:
+        description: "完整提交号，取自测试站此次部署记录"
+        type: string
+        required: false
+      direct_test_site:
+        description: "直连已部署测试站，核对部署源码后运行"
+        type: boolean
+        default: false
+      ticket_transfer_only:
+        description: "只验证同一张工单转派、新处理人解决及提单人关闭"
+        type: boolean
+        default: false
+      ticket_rework_only:
+        description: "只运行工单验收打回、再次解决及关闭"
+        type: boolean
+        default: false
+      learner_only:
+        description: "只验证已确认测试课程的答题、评分和进度"
+        type: boolean
+        default: false
+      learner_readback_only:
+        description: "只读回查已确认测试课程的学习进度"
+        type: boolean
+        default: false
+      ticket_return_only:
+        description: "只在现有测试站验收提单、接单、退回和关闭"
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  select-test-branch:
+    name: Select the test branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain how to run UI Regression
+        run: |
+          echo "::error::请在 Run workflow 的分支下拉框选择 test，然后重新运行 UI Regression。"
+          exit 1
