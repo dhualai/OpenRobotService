@@ -171,8 +171,13 @@ def _resolve_step_name(step_id) -> "str | None":
         db.close()
 
 
-def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
-    """ticket dict → 可 Task(**fields) 的字段字典（不含 id / 时间戳，交给 server_default）。"""
+def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
+                               status: TaskStatus = TaskStatus.NEW) -> dict:
+    """ticket dict → 可 Task(**fields) 的字段字典（不含 id / 时间戳，交给 server_default）。
+
+    ``status`` 默认 NEW；快速提单「保存草稿」传 DRAFT。
+    """
+    is_draft = status == TaskStatus.DRAFT
     meta = {
         "session_id": ticket.get("session_id", ""),
         "ticket_ai_id": ticket.get("ticket_id", ""),
@@ -218,6 +223,12 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     # 已预指派的任务不会被 AI 派单 Worker 重新派（Worker 只扫 assigned_to 为空的 new 单）。
     _assigned_raw = str(ticket.get("assigned_to") or "").strip()
     _assigned_to = (to_user_id(_assigned_raw) or _assigned_raw) if _assigned_raw else None
+    if is_draft:
+        # 草稿不写 tasks.assigned_to：否则会出现在被指派人的「待我处理」。
+        # 目标处理人存 metadata.draft_assigned_to，正式提交时再写回。
+        if _assigned_to:
+            meta["draft_assigned_to"] = _assigned_to
+        _assigned_to = None
 
     # 协商阶段（当前步骤）：提单弹窗必填，前端传 curr_step_id；step_name 由后端
     # 按 id 反查 task_steps 模板补齐（防前端传名被篡改/与模板不一致）。
@@ -235,13 +246,19 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     curr_step_endtime = _parse_naive_utc(ticket.get("curr_step_endtime"))
     # deadline_at 对用户不可见，镜像 curr_step_endtime（阶段截止时间）；显式传了 deadline_at 则优先。
     deadline = _parse_naive_utc(ticket.get("deadline_at")) or curr_step_endtime
+    if is_draft:
+        # 草稿没有正式提单的协商节点/截止时间，避免列表出现「时间节点待确认」
+        curr_step_id = None
+        curr_step_name = None
+        curr_step_endtime = None
+        deadline = None
 
     return {
         "title": ticket.get("title", "") or "",
         "description": ticket.get("description", "") or "",
         "task_type": _type_to_enum(ticket.get("type")),
         "priority": _priority_to_enum(ticket.get("priority")),
-        "status": TaskStatus.NEW,
+        "status": status,
         "created_by": created_by_id,
         "assigned_to": _assigned_to,
         "source": AI_SOURCE,
@@ -362,13 +379,19 @@ def _sync_task_participants(db, task_id: int, participants) -> None:
         raise
 
 
-def upsert_task(ticket: dict, created_by: str = "") -> Task:
+def upsert_task(ticket: dict, created_by: str = "",
+                status: TaskStatus | None = None, draft: bool = False) -> Task:
     """按 (source='ai', external_id) 幂等写入 task。
 
     同一 session_id 重复 submit 只更新同一行（修复重复提单）；不存在则新建。
     metadata_info 整体替换以保证 SQLAlchemy JSON 列感知变更。
+
+    ``draft=True`` 时新建草稿（DRAFT），已有行也只允许草稿更新；
+    ``status`` 为 None 时沿用旧行为（新建 NEW、已有行不改状态）。
     """
-    fields = ticket_dict_to_task_fields(ticket, created_by)
+    target_status = TaskStatus.DRAFT if draft else (
+        status if status is not None else TaskStatus.NEW)
+    fields = ticket_dict_to_task_fields(ticket, created_by, target_status)
     db = SessionLocal()
     try:
         existing = db.query(Task).filter(
@@ -406,6 +429,10 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
             except Exception:
                 logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                                existing.id, exc_info=True)
+            # _sync_task_participants 内部 commit 会过期 existing 的属性，先 refresh 再
+            # expunge，否则调用方访问 record.id 触发 DetachedInstanceError
+            # （重复提单/保存草稿且带参与人时必现）。
+            db.refresh(existing)
             db.expunge(existing)  # 脱离 session，避免返回后 DetachedInstanceError
             return existing
         rec = Task(**fields)

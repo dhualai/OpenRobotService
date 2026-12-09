@@ -896,32 +896,37 @@ def _check_required_fields(ticket: dict) -> dict:
     }
 
 
-def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_id) -> None:
+def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_id,
+                              draft: bool = False) -> None:
     """提单成功后的统一状态收尾（对话路径 submit / 按钮路径 confirm_submit 共用）。
 
     记录上一个工单、清空诊断状态、归档旧对话切片。两条提单路径必须走同一份
     收尾逻辑，避免改一处漏一处导致状态漂移（如"对话提了单、按钮还能再提"）。
     注意：只更新 memory 里的 agent_state（_save_agent_state），不调 save_memory——
     由调用方在完成各自的额外操作（如弹窗路径 pop ticket_draft）后再持久化。
+
+    ``draft=True``（保存草稿）：同样清空状态防止重复提单，但不记「上一单已提交」、
+    不往对话里追加「工单已提交」收尾轮——草稿还没有真正提交。
     """
     agent_state.phase = "resolved"
     # 上一单的动态字段 + 最终描述：供下一单收集时解析「车型还是上次的」这类指代。
     # 不做字段白名单——collected_info 是上一单 LLM 自己决定的字段和用户原话，
     # description 是最终提交版（含弹窗编辑），能否被指代引用由收集轮 LLM 判断。
-    agent_state.last_submitted_ticket = {
-        "ticket_id": ticket.get("ticket_id", ""),
-        "db_id": db_id,
-        "title": ticket.get("title", ""),
-        "topic": agent_state.problem_summary,
-        "submitted_at": int(time.time()),
-        # 上单项目（0828 指代预填）：用户下单说「项目还是上次提单的项目」时，
-        # LLM 输出 project_choice="last" → 服务端从这里取，数据来自真实提交
-        # 记录无需校验池。上单未绑项目时为空 → 指代按未命中走闸门出题兜底。
-        "project": str(ticket.get("project") or ""),
-        "project_id": str(ticket.get("project_id") or ""),
-        "collected_info": dict(agent_state.collected_info),
-        "description": str(ticket.get("description") or "")[:400],
-    }
+    if not draft:
+        agent_state.last_submitted_ticket = {
+            "ticket_id": ticket.get("ticket_id", ""),
+            "db_id": db_id,
+            "title": ticket.get("title", ""),
+            "topic": agent_state.problem_summary,
+            "submitted_at": int(time.time()),
+            # 上单项目（0828 指代预填）：用户下单说「项目还是上次提单的项目」时，
+            # LLM 输出 project_choice="last" → 服务端从这里取，数据来自真实提交
+            # 记录无需校验池。上单未绑项目时为空 → 指代按未命中走闸门出题兜底。
+            "project": str(ticket.get("project") or ""),
+            "project_id": str(ticket.get("project_id") or ""),
+            "collected_info": dict(agent_state.collected_info),
+            "description": str(ticket.get("description") or "")[:400],
+        }
     # 清空诊断状态——下一轮自动开始新诊断
     agent_state.problem_summary = ""
     agent_state.user_spoke_after_submit = False  # 闸门重新武装：防同轮/狂点重复触发
@@ -969,18 +974,21 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     # 前端事件——两条路径提交都对 turns 无痕，主 LLM 下轮看不到"已提交"，
     # 把提单痕迹历史读成流程延续（0831 PDA 误判）。append 在锚点捕获之后 →
     # 落在归档线下方成为新对话第一条，LLM 与用户回看都可见。
-    memory.turns.append({
-        "role": "assistant",
-        "content": "工单已提交，已进入自动派单。有新问题随时告诉我。"})
+    # 保存草稿不算真正提交，不追加这句，避免下一轮 LLM 误以为草稿已派单。
+    if not draft:
+        memory.turns.append({
+            "role": "assistant",
+            "content": "工单已提交，已进入自动派单。有新问题随时告诉我。"})
     # 0922 上下文切分：收尾轮之后即下一单的对话起点——草稿/描述生成从
     # context_start 切片，上一单的对话不再进入下一单的提炼视野（修 872 实锤
     # 「有历史对话的会话提炼跑偏」）。收集轮/看图的中间态照旧由各自逻辑管理。
     agent_state.context_start = len(memory.turns)
     # 聊天记录附件的工单分割锚点：下次提单的附件只带此刻之后的对话。
-    agent_state.last_ticket_submitted_at = int(time.time())
+    if not draft:
+        agent_state.last_ticket_submitted_at = int(time.time())
     _save_agent_state(memory, agent_state)
     # 提单后状态可见性：has_last_ticket=True + problem_summary 空 → 下一轮/按钮 _can_submit 拦截
-    _log_ticket_state(agent_state, "submit_done")
+    _log_ticket_state(agent_state, "draft_saved" if draft else "submit_done")
 
 
 # ============================================================
@@ -6083,8 +6091,12 @@ class AiDiagnosisPlatform:
             "ticket_ready": True,
         }
 
-    async def confirm_submit(self, session_id: str, overrides: dict = None, created_by: str = "") -> dict:
-        """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。"""
+    async def confirm_submit(self, session_id: str, overrides: dict = None,
+                             created_by: str = "", save_draft: bool = False) -> dict:
+        """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。
+
+        ``save_draft=True``：不校验必填、不派单/通知，落一条 status=DRAFT 的草稿工单。
+        """
         await self._ensure_clients()
         memory = await self._memory_manager.get_memory(session_id)
         draft = memory.metadata.get("ticket_draft")
@@ -6146,34 +6158,35 @@ class AiDiagnosisPlatform:
         _ov_pid = str((overrides or {}).get("project_id") or "").strip()
         if _ov_project and not _ov_pid and _ov_project != str(draft.get("project") or "").strip():
             ticket["project_id"] = ""
-        check = _check_required_fields(ticket)
-        if not check["ok"]:
-            return {"code": 1, "message": check["prompt"], "missing_fields": check["missing"]}
-
         agent_state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
-        # 服务端兜底：字段清单已锁定（prepare/工具循环判齐后才弹的窗）时，用同一份
-        # 清单复核 collected_info。⚠️ 不回填（backfill）：同 prepare_ticket 的理由
-        # ——backfill 幻觉填字段会让「用户没答过的字段」被判定为已收集，只认主
-        # LLM 真实收集的值。
-        # 0902 生产实锤修复：清单为 None（状态丢失/直调 API）时**不再重新 decide**
-        # ——重新 decide 会发明一套新字段 key（同输入不同轮也会漂移），collected_info
-        # 里旧 key 的值永远对不上 →「弹窗让提交、提交被拦」死循环（同一张草稿三次
-        # decide 出三套字段名，用户被拦两次后问「怎么无法提交」）。弹窗所见即所得：
-        # 草稿存在即当时判齐过，放行（与 force_submit 豁免同理）。
-        if not _fs and agent_state.required_fields is not None:
-            ready, missing = _assess_ticket_readiness(agent_state)
-            if not ready:
-                logger.info(f"[confirm] 信息不足拦截: session={session_id}, missing={missing}")
-                # 与 prepare_ticket 拦截同构：生成 LLM 追问写进 memory + 返回同一条
-                # message（此前固定文案与 memory 版并存，附件拼接成段重复的源头）
-                chat_msg = await self._generate_missing_ask(missing, agent_state, memory,
-                                                            via_button=True)
-                memory.turns.append({"role": "assistant", "content": chat_msg})
-                agent_state.ticket_collecting = missing
-                _save_agent_state(memory, agent_state)
-                await self._memory_manager.save_memory(memory)
-                return {"code": 1, "stage": "not_ready", "missing_info": missing,
-                        "message": chat_msg}
+        if not save_draft:
+            check = _check_required_fields(ticket)
+            if not check["ok"]:
+                return {"code": 1, "message": check["prompt"], "missing_fields": check["missing"]}
+
+            # 服务端兜底：字段清单已锁定（prepare/工具循环判齐后才弹的窗）时，用同一份
+            # 清单复核 collected_info。⚠️ 不回填（backfill）：同 prepare_ticket 的理由
+            # ——backfill 幻觉填字段会让「用户没答过的字段」被判定为已收集，只认主
+            # LLM 真实收集的值。
+            # 0902 生产实锤修复：清单为 None（状态丢失/直调 API）时**不再重新 decide**
+            # ——重新 decide 会发明一套新字段 key（同输入不同轮也会漂移），collected_info
+            # 里旧 key 的值永远对不上 →「弹窗让提交、提交被拦」死循环（同一张草稿三次
+            # decide 出三套字段名，用户被拦两次后问「怎么无法提交」）。弹窗所见即所得：
+            # 草稿存在即当时判齐过，放行（与 force_submit 豁免同理）。
+            if not _fs and agent_state.required_fields is not None:
+                ready, missing = _assess_ticket_readiness(agent_state)
+                if not ready:
+                    logger.info(f"[confirm] 信息不足拦截: session={session_id}, missing={missing}")
+                    # 与 prepare_ticket 拦截同构：生成 LLM 追问写进 memory + 返回同一条
+                    # message（此前固定文案与 memory 版并存，附件拼接成段重复的源头）
+                    chat_msg = await self._generate_missing_ask(missing, agent_state, memory,
+                                                                via_button=True)
+                    memory.turns.append({"role": "assistant", "content": chat_msg})
+                    agent_state.ticket_collecting = missing
+                    _save_agent_state(memory, agent_state)
+                    await self._memory_manager.save_memory(memory)
+                    return {"code": 1, "stage": "not_ready", "missing_info": missing,
+                            "message": chat_msg}
 
         # 弹窗里选的项目 → 归一为项目库全名 + code（弹窗 ProjectSelect 已传全名，
         # 这里是防旧前端/直调 API 传简称的兜底）
@@ -6189,6 +6202,20 @@ class AiDiagnosisPlatform:
 
         # 对话记录截图附加（入库前：失败静默降级，不阻塞提单）
         await self._attach_chat_snapshot(ticket, memory)
+
+        if save_draft:
+            # 保存草稿：落一条真实 tasks 行（status=DRAFT），不派单、不发通知、
+            # 不建代提关系；会话草稿消费掉并递增 seq，避免下次提单覆盖这一行。
+            record = upsert_task(ticket, created_by=created_by, draft=True)
+            agent_state.ticket_seq += 1
+            _reset_state_after_submit(agent_state, memory, ticket, record.id, draft=True)
+            memory.metadata.pop("ticket_draft", None)
+            await self._memory_manager.save_memory(memory)
+            logger.info(f"[confirm] 草稿已保存: session={session_id}, db_id={record.id}")
+            return {"code": 0, "data": {
+                "ticket": ticket, "db_id": record.id, "saved_as_draft": True,
+                "notice": "草稿已保存，可在「待我处理」中继续填写并提交。",
+            }}
 
         record = upsert_task(ticket, created_by=created_by)
 

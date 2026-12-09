@@ -107,7 +107,8 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
       viewer?: string; followed?: boolean;
     } = {};
     if (statusFilter) f.status = statusFilter;
-    else f.exclude_status = 'closed';
+    // 历史工单默认排除已关闭；草稿是个人未完成单，只在「待我处理」出现，不混进历史
+    else f.exclude_status = 'closed,draft';
     // 用户可能输入 #123 来表示工单编号，需先去掉 # 前缀再传给后端
     if (search.trim()) f.keyword = search.trim().replace(/^#/, '');
     if (!isAdmin && username) f.username = username;

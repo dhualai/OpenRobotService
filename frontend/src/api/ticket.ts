@@ -84,6 +84,19 @@ export const cancelTicket = (ticketId: number | string) =>
     body: JSON.stringify({ status: 'canceled' }),
   });
 
+/** 快速提单草稿：更新提单字段（仅 DRAFT 状态、仅创建人）。 */
+export const updateTicketDraft = (ticketId: number | string, body: Record<string, unknown>) =>
+  request(`/${Number(ticketId)}/draft`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+
+/** 快速提单草稿：正式提交（DRAFT → 待处理/进行中，触发派单或通知）。 */
+export const submitTicketDraft = (ticketId: number | string) =>
+  request(`/${Number(ticketId)}/submit-draft`, {
+    method: 'POST',
+  });
+
 /** 重新派单：强制工单回到待派单状态并触发 AI 智能派单重新推荐处理人。
  *  preferredAssignee 为用户倾向的派单人（users.id，必填）；remark 为可选备注。 */
 export const reDispatchTicket = (

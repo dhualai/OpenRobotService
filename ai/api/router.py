@@ -142,6 +142,7 @@ class TicketConfirmRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
     overrides: dict = Field(default_factory=dict, description="用户修改后的字段")
     username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
+    save_draft: bool = Field(False, description="True=保存草稿（DRAFT 状态），不正式提交")
 
 
 class QuickTicketPrepareRequest(BaseModel):
@@ -911,7 +912,8 @@ async def confirm_ticket(
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     try:
         return await pipeline.confirm_submit(
-            session_id=body.session_id, overrides=body.overrides, created_by=username,
+            session_id=body.session_id, overrides=body.overrides,
+            created_by=username, save_draft=body.save_draft,
         )
     except Exception as e:
         logger.error(f"confirm_ticket 异常: {e}", exc_info=True)
