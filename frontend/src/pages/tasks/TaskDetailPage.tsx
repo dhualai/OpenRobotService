@@ -15,6 +15,7 @@ import API_CONFIG from '@/config/api';
 import { readStored } from '@/stores/authStorage';
 import SafeHtml from '@/shared/components/SafeHtml';
 import DiscussionPanel from '@/shared/components/DiscussionPanel';
+import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import SpecDocCard from '@/shared/components/SpecDocCard';
@@ -2574,9 +2575,15 @@ export default function TaskDetailPage() {
           onTaskUpdated={handleWsTaskUpdated}
           onMessagesClick={handleOpenReport}
           headerRight={
-            <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
-              帮我分析
-            </Button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <ProjectDispatchBadge
+                projectId={detail?.project_id}
+                contactName={detail?.project_contact_person_name}
+              />
+              <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
+                帮我分析
+              </Button>
+            </div>
           }
           focusCommentId={focusDiscussion ? focusCommentId : null}
           focusAuthor={focusDiscussion ? focusAuthor : null}
