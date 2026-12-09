@@ -1,4 +1,5 @@
 import pytest
+from datetime import datetime, timezone
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, select, text
@@ -19,7 +20,7 @@ def client():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64))"))
-        connection.execute(text("CREATE TABLE usp_version_settings (version_id VARCHAR(100) PRIMARY KEY, document_ids JSON NOT NULL, members_configured BOOLEAN NOT NULL DEFAULT 0, updated_by VARCHAR(64) NOT NULL, members JSON NULL)"))
+        connection.execute(text("CREATE TABLE usp_version_settings (version_id VARCHAR(100) PRIMARY KEY, document_ids JSON NOT NULL, members_configured BOOLEAN NOT NULL DEFAULT 0, updated_by VARCHAR(64) NOT NULL, members JSON NULL, version_meta JSON NULL)"))
         connection.execute(text("CREATE TABLE usp_version_members (version_id VARCHAR(100), role VARCHAR(16), user_id VARCHAR(64), updated_by VARCHAR(64) NOT NULL, PRIMARY KEY (version_id, role, user_id))"))
         connection.execute(text("INSERT INTO users VALUES ('u1','alice','张工','active',:dept),('u2','bob','李工','active',:dept),('u3','other','其他部门','active','other-dept'),('u4','inactive','停用人员','inactive',:dept)"), {"dept": DEPARTMENT_ID})
     application = FastAPI()
@@ -251,7 +252,7 @@ def test_document_version_aliases_share_settings_without_changing_members(client
         assert [(item.version_id, item.document_ids, item.members_configured) for item in settings] == [("2.11.1", ["req-1"], True)]
 
 
-@pytest.mark.parametrize("version_id", ["0.0.0", "v0.1.4", "1.1.3", "2.11.4"])
+@pytest.mark.parametrize("version_id", ["0.0.0", "v0.1.4", "1.1.3", "2.11.4", "1.1.8", "2.11.8"])
 def test_calendar_boundary_versions_allow_zero_and_leap_years(client, version_id):
     create_test_version(client, version_id)
     response = client.put(f"/api/admin/usp/versions/{version_id}/members", json={"items": [{"role": "测试", "user_id": "u1"}]})
@@ -260,7 +261,7 @@ def test_calendar_boundary_versions_allow_zero_and_leap_years(client, version_id
 
 
 @pytest.mark.parametrize("resource,payload", [("members", {"items": [{"role": "研发", "user_id": "u1"}]}), ("documents", {"document_ids": ["req-1"]})])
-@pytest.mark.parametrize("version_id", ["release-1", "2.12.0", "2.11.5", "1.1.4", "-1.0.0", "2.-1.0", "2.11.-1", "v2.11", "2.11.1-extra", "２.１１.１"])
+@pytest.mark.parametrize("version_id", ["release-1", "2.12.0", "-1.0.0", "2.-1.0", "2.11.-1", "v2.11", "2.11.1-extra", "２.１１.１"])
 def test_invalid_version_writes_preserve_existing_configuration(client, resource, payload, version_id):
     create_test_version(client, "2.11.1")
     canonical_url = f"/api/admin/usp/versions/2.11.1/{resource}"
@@ -338,7 +339,129 @@ def test_member_endpoints_require_authentication(client):
 def test_managed_versions_start_empty_without_generated_calendar_entries(client):
     response = client.get("/api/admin/usp/versions")
     assert response.status_code == 200
-    assert response.json() == {"items": [], "current_version_id": None, "can_edit": True}
+    assert response.json()["items"] == []
+    assert response.json()["current_version_id"] is None
+    assert response.json()["can_edit"] is True
+    assert response.json()["next_refresh_at"].endswith("09:00:00+08:00")
+
+
+def test_scheduled_list_defaults_to_current_week_not_the_greatest_future_version(client, monkeypatch, tmp_path):
+    from app.modules.admin.services import usp_version_schedule as schedule
+    now = datetime(2026, 12, 9, 4, tzinfo=timezone.utc)
+    monkeypatch.setattr(schedule, "utcnow", lambda: now)
+    with Session(client.engine) as session:
+        schedule.sync_versions(session, now, tmp_path)
+        session.commit()
+        before = set(session.scalars(select(UspVersion.version_id)))
+    response = client.get("/api/admin/usp/versions")
+    assert response.status_code == 200
+    assert response.json()["current_version_id"] == "2.11.0"
+    assert response.json()["next_refresh_at"] == "2026-12-14T09:00:00+08:00"
+    assert any(item["status"] == "计划中" for item in response.json()["items"])
+    with Session(client.engine) as session:
+        assert set(session.scalars(select(UspVersion.version_id))) == before
+
+
+def test_knowledge_release_is_read_from_the_associated_file(client, monkeypatch, tmp_path):
+    from app.modules.admin.api import kb_browse
+    folder = tmp_path / "team" / "USP" / "release_notes" / "版本历史"
+    folder.mkdir(parents=True)
+    path = folder / "2026-12-04 v2.11.1 功能与问题.md"
+    path.write_text("# 知识库 Release\n\n真实知识库内容", encoding="utf-8")
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    with Session(client.engine) as session:
+        session.add(UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"release": {"path": path.relative_to(tmp_path).as_posix(), "date": "2026-12-04", "title": "版本说明"}}))
+        session.commit()
+    response = client.get("/api/admin/usp/versions/2.11.1/release")
+    assert response.status_code == 200
+    assert "真实知识库内容" in response.json()["content"]
+    assert response.json()["date"] == "2026-12-04"
+    assert client.get("/api/admin/usp/versions/2.11.2/release").json()["content"] is None
+    monkeypatch.setattr(kb_browse, "is_kb_viewer", lambda actor: False)
+    assert client.get("/api/admin/usp/versions/2.11.1/release").status_code == 403
+
+
+def test_release_metadata_cannot_read_arbitrary_knowledge_files(client, monkeypatch, tmp_path):
+    from app.modules.admin.api import kb_browse
+    monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
+    with Session(client.engine) as session:
+        session.add(UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"release": {"path": "../private.md"}}))
+        session.commit()
+    assert client.get("/api/admin/usp/versions/2.11.1/release").status_code == 400
+
+
+def test_manual_rename_preserves_schedule_release_and_suppresses_previous_number(client):
+    meta = {"origin": "knowledge", "development_start": "2026-12-07T09:00:00+08:00", "release": {"path": "team/USP/release_notes/版本历史/2026-12-11 v2.11.2.md", "date": "2026-12-11"}}
+    with Session(client.engine) as session:
+        session.add(UspVersion(version_id="2.11.2", document_ids=["req-keep"], updated_by="seed", version_meta=meta))
+        session.commit()
+    response = client.patch("/api/admin/usp/versions/2.11.2", json={"version_id": "2.11.8"})
+    assert response.status_code == 200
+    with Session(client.engine) as session:
+        row = session.get(UspVersion, "2.11.8")
+        assert row.version_meta["origin"] == "manual"
+        assert row.version_meta["development_start"] == meta["development_start"]
+        assert row.version_meta["release"] == meta["release"]
+        assert "2.11.2" in row.version_meta["previous_ids"]
+        assert row.document_ids == ["req-keep"]
+
+
+def test_manual_rename_can_replace_only_an_unconfigured_automatic_placeholder(client):
+    with Session(client.engine) as session:
+        session.add_all([
+            UspVersion(version_id="2.11.1", document_ids=["req-keep"], updated_by="editor", version_meta={"origin": "manual", "development_start": "2026-12-07T09:00:00+08:00"}),
+            UspVersion(version_id="2.11.3", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-21T09:00:00+08:00"}),
+        ])
+        session.commit()
+    response = client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"})
+    assert response.status_code == 200
+    with Session(client.engine) as session:
+        row = session.get(UspVersion, "2.11.3")
+        assert row.document_ids == ["req-keep"]
+        assert row.version_meta["development_start"] == "2026-12-07T09:00:00+08:00"
+
+
+def test_automatic_placeholder_with_legacy_member_alias_cannot_be_replaced(client):
+    with Session(client.engine) as session:
+        add_stored_version(session, version_id="2.11.0", document_ids=[], updated_by="source", members=[{"role": "研发", "user_id": "u1", "updated_by": "source"}], members_configured=True)
+        session.add(UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-14T09:00:00+08:00"}))
+        session.execute(text("INSERT INTO usp_version_members VALUES ('v2.11.1', '测试', 'u2', 'legacy-editor')"))
+        session.commit()
+    response = client.patch("/api/admin/usp/versions/2.11.0", json={"version_id": "2.11.1"})
+    assert response.status_code == 409
+    assert [member["user_id"] for member in client.get("/api/admin/usp/versions/2.11.1/members").json()["items"]] == ["u2"]
+    assert [member["user_id"] for member in client.get("/api/admin/usp/versions/2.11.0/members").json()["items"]] == ["u1"]
+
+
+@pytest.mark.parametrize("operation", ["create", "rename"])
+@pytest.mark.parametrize("previous_id", ["2.11.0", "v02.011.00"])
+def test_previous_number_owned_by_another_version_cannot_be_reused(client, operation, previous_id):
+    with Session(client.engine) as session:
+        session.add_all([
+            UspVersion(version_id="2.11.8", document_ids=[], updated_by="editor", version_meta={"origin": "manual", "development_start": "2026-12-07T09:00:00+08:00", "previous_ids": [previous_id]}),
+            UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-14T09:00:00+08:00"}),
+        ])
+        session.commit()
+    response = client.post("/api/admin/usp/versions", json={"version_id": "2.11.0"}) if operation == "create" else client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.0"})
+    assert response.status_code == 409
+    with Session(client.engine) as session:
+        assert session.get(UspVersion, "2.11.0") is None
+        assert session.get(UspVersion, "2.11.8").version_meta["previous_ids"] == [previous_id]
+
+
+def test_manual_rename_can_restore_its_own_previous_number(client):
+    release = {"version_id": "2.11.0", "path": "team/USP/release_notes/release.md", "date": "2026-12-11"}
+    with Session(client.engine) as session:
+        session.add(UspVersion(version_id="2.11.8", document_ids=["req-keep"], updated_by="editor", version_meta={"origin": "manual", "development_start": "2026-12-07T09:00:00+08:00", "previous_ids": ["v2.11.0"], "release": release}))
+        session.commit()
+    response = client.patch("/api/admin/usp/versions/2.11.8", json={"version_id": "2.11.0"})
+    assert response.status_code == 200
+    with Session(client.engine) as session:
+        row = session.get(UspVersion, "2.11.0")
+        assert row.document_ids == ["req-keep"]
+        assert row.version_meta["release"] == release
+        assert row.version_meta["previous_ids"] == ["2.11.8"]
+        assert session.get(UspVersion, "2.11.8") is None
 
 
 def test_managed_versions_include_configuration_and_deduplicate_aliases(client):
@@ -351,7 +474,7 @@ def test_managed_versions_include_configuration_and_deduplicate_aliases(client):
         ])
         session.commit()
     response = client.get("/api/admin/usp/versions").json()
-    assert response["items"] == [{"version_id": "2.10.0"}, {"version_id": "2.9.1"}]
+    assert [item["version_id"] for item in response["items"]] == ["2.10.0", "2.9.1"]
     assert response["current_version_id"] == "2.10.0"
 
 
@@ -359,7 +482,7 @@ def test_create_managed_version_can_skip_numbers_and_records_actual_editor(clien
     for version in ["2.11.1", "v02.011.03"]:
         assert client.post("/api/admin/usp/versions", json={"version_id": version}).status_code == 200
     versions = client.get("/api/admin/usp/versions").json()
-    assert versions["items"] == [{"version_id": "2.11.3"}, {"version_id": "2.11.1"}]
+    assert [item["version_id"] for item in versions["items"]] == ["2.11.3", "2.11.1"]
     assert versions["current_version_id"] == "2.11.3"
     with Session(client.engine) as session:
         settings = session.get(UspVersion, "2.11.3")
@@ -368,7 +491,7 @@ def test_create_managed_version_can_skip_numbers_and_records_actual_editor(clien
         assert settings.members_configured is False
 
 
-@pytest.mark.parametrize("version", ["release-1", "2.12.0", "2.11.5", "", "-1.0.0"])
+@pytest.mark.parametrize("version", ["release-1", "2.12.0", "", "-1.0.0"])
 def test_managed_version_rejects_invalid_numbers(client, version):
     assert client.post("/api/admin/usp/versions", json={"version_id": version}).status_code == 422
 
@@ -384,7 +507,7 @@ def test_rename_version_moves_configuration_and_removes_source_aliases(client):
     response = client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "v02.011.03"})
     assert response.status_code == 200
     assert response.json()["version_id"] == "2.11.3"
-    assert response.json()["items"] == [{"version_id": "2.11.3"}]
+    assert [item["version_id"] for item in response.json()["items"]] == ["2.11.3"]
     assert client.get("/api/admin/usp/versions/2.11.3/documents").json()["document_ids"] == ["req-1"]
     assert client.get("/api/admin/usp/versions/2.11.3/members").json()["items"][0]["user_id"] == "u1"
     with Session(client.engine) as session:
@@ -477,7 +600,7 @@ def test_late_configuration_save_cannot_recreate_renamed_version(client, resourc
     assert client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"}).status_code == 200
     response = client.put(f"/api/admin/usp/versions/2.11.1/{resource}", json=payload)
     assert response.status_code == 404
-    assert client.get("/api/admin/usp/versions").json()["items"] == [{"version_id": "2.11.3"}]
+    assert [item["version_id"] for item in client.get("/api/admin/usp/versions").json()["items"]] == ["2.11.3"]
 
 
 def test_member_configuration_uses_existing_settings_and_keeps_rollback_rows(client):
@@ -496,8 +619,8 @@ def test_member_configuration_uses_existing_settings_and_keeps_rollback_rows(cli
 def test_old_member_only_version_is_readable_and_consolidated_without_bulk_migration(client):
     with client.engine.begin() as connection:
         connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
-        connection.execute(text("INSERT INTO usp_version_settings VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
-    assert client.get("/api/admin/usp/versions").json()["items"] == [{"version_id": "2.11.1"}]
+        connection.execute(text("INSERT INTO usp_version_settings (version_id, document_ids, members_configured, updated_by, members) VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
+    assert [item["version_id"] for item in client.get("/api/admin/usp/versions").json()["items"]] == ["2.11.1"]
     url = "/api/admin/usp/versions/2.11.1"
     assert [member["user_id"] for member in client.get(f"{url}/members").json()["items"]] == ["u1"]
     assert client.get(f"{url}/documents").json()["document_ids"] == ["req-keep"]
@@ -530,10 +653,10 @@ def test_old_writer_changes_after_code_rollback_do_not_resurrect_stale_json(clie
 def test_rename_member_only_version_moves_settings_and_compatibility_rows_together(client):
     with client.engine.begin() as connection:
         connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
-        connection.execute(text("INSERT INTO usp_version_settings VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
+        connection.execute(text("INSERT INTO usp_version_settings (version_id, document_ids, members_configured, updated_by, members) VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
     response = client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"})
     assert response.status_code == 200
-    assert response.json()["items"] == [{"version_id": "2.11.3"}]
+    assert [item["version_id"] for item in response.json()["items"]] == ["2.11.3"]
     with Session(client.engine) as session:
         settings = session.get(UspVersion, "2.11.3")
         assert settings.document_ids == ["req-keep"]

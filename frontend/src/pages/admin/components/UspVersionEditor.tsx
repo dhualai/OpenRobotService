@@ -54,8 +54,8 @@ export default function UspVersionEditor({ versionId, fallbackVersionId, onClose
   return <div className="usp-editor-backdrop">
     <div className="usp-editor" ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={handleKeys}>
       <h2>{title}</h2>
-      <p className="usp-hint">版本号使用零基年.月.周格式，允许跳过版本；日期仅作为新增建议，不会自动生成或切换版本。</p>
-      {versionId && <p className="usp-hint">将 v{versionId} 的参与人员和文档配置一起迁移，不修改外部 Release；目标版本已存在时不能覆盖。</p>}
+      <p className="usp-hint">每周一 09:00（北京时间）切换开发版本，人工编号优先，允许跳号；新增版本作为本周开发版本。</p>
+      {versionId && <p className="usp-hint">将 v{versionId} 的参与人员、文档、Release 关联和开发周一起保留，原编号不会被自动恢复；只能替换尚未配置的自动计划版本。</p>}
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="usp-document-search">版本号<input aria-label="版本号" value={draft} maxLength={100} disabled={saving} onChange={(event) => { setDraft(event.target.value); setError(''); }} placeholder="例如 2.11.3" /></label>
         {error && <p className="usp-error" role="alert">{error}</p>}

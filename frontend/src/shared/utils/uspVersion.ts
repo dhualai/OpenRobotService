@@ -10,8 +10,25 @@ function calendarDate(date: Date) {
   return { year: Number(parts.get('year')), month: Number(parts.get('month')) - 1, day: Number(parts.get('day')) };
 }
 
+const CHINA_OFFSET = 8 * 60 * 60 * 1000;
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+
+function developmentStart(date: Date): Date {
+  const local = new Date(date.getTime() + CHINA_OFFSET);
+  const monday = new Date(local);
+  monday.setUTCDate(local.getUTCDate() - (local.getUTCDay() + 6) % 7);
+  monday.setUTCHours(9, 0, 0, 0);
+  if (monday.getTime() > local.getTime()) monday.setUTCDate(monday.getUTCDate() - 7);
+  return new Date(monday.getTime() - CHINA_OFFSET);
+}
+
+export function nextUspVersionRefresh(date: Date): Date {
+  return new Date(developmentStart(date).getTime() + WEEK);
+}
+
 export function uspVersionForDate(date: Date): string {
-  const { year, month, day } = calendarDate(date);
+  const { year, month, day } = calendarDate(developmentStart(date));
+  if (year < USP_BASE_YEAR) return '0.0.0';
   return `${year - USP_BASE_YEAR}.${month}.${Math.floor((day - 1) / 7)}`;
 }
 
@@ -26,25 +43,18 @@ export function uspVersionStatus(version: string, today: Date): UspCalendarVersi
 
 export function listUspVersions(today: Date): UspCalendarVersion[] {
   const current = uspVersionForDate(today);
-  const { year, month, day } = calendarDate(today);
+  const start = developmentStart(today);
+  const { year, month, day } = calendarDate(start);
   const nextMonth = new Date(Date.UTC(year, month + 1, 1));
   const endYear = nextMonth.getUTCFullYear();
   const endMonth = nextMonth.getUTCMonth();
   const endDay = Math.min(day, new Date(Date.UTC(endYear, endMonth + 1, 0)).getUTCDate());
-  const end = Date.UTC(endYear, endMonth, endDay);
-  const now = Date.UTC(year, month, day);
+  const end = Date.UTC(endYear, endMonth, endDay, 1);
   const versions: UspCalendarVersion[] = [];
 
-  for (let versionYear = USP_BASE_YEAR; versionYear <= endYear; versionYear += 1) {
-    for (let versionMonth = 0; versionMonth < 12; versionMonth += 1) {
-      const days = new Date(Date.UTC(versionYear, versionMonth + 1, 0)).getUTCDate();
-      for (let firstDay = 1; firstDay <= days; firstDay += 7) {
-        const start = Date.UTC(versionYear, versionMonth, firstDay);
-        if (start > end) continue;
-        const version = `${versionYear - USP_BASE_YEAR}.${versionMonth}.${Math.floor((firstDay - 1) / 7)}`;
-        versions.push({ version, status: version === current ? '当前' : start > now ? '计划中' : '历史' });
-      }
-    }
+  for (let cursor = Date.UTC(USP_BASE_YEAR, 0, 1, 1); cursor <= end; cursor += WEEK) {
+    const version = uspVersionForDate(new Date(cursor));
+    versions.push({ version, status: version === current ? '当前' : cursor > start.getTime() ? '计划中' : '历史' });
   }
   return versions.reverse();
 }

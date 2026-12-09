@@ -5,10 +5,18 @@ vi.mock('@/api/client', () => ({
   createRequest: (base: string) => base.endsWith('/api/v1/products/usp') ? requests.docs : requests.admin,
 }));
 
-import { createUspVersion, fetchUspManagedVersions, renameUspVersion, fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
+import { createUspVersion, fetchUspManagedVersions, renameUspVersion, fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspKnowledgeRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
 
 describe('USP API', () => {
   beforeEach(() => { vi.clearAllMocks(); });
+
+  it('版本 Release 从业务接口读取知识库关联，版本号参数编码', async () => {
+    await fetchUspKnowledgeRelease('2.11.1');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.1/release', { skipCache: true });
+    await fetchUspKnowledgeRelease('legacy/version');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/legacy%2Fversion/release', { skipCache: true });
+    expect(requests.docs).not.toHaveBeenCalled();
+  });
 
   it('人工版本列表、新增和改号使用业务接口，不修改外部 Release', async () => {
     await fetchUspManagedVersions();
