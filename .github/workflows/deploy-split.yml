@@ -151,7 +151,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # fetch-depth 0（完整历史）：Resolve release window 要用
+          # `git rev-list 上次部署点..分支` 生成拓扑窗口的提交 sha 集合，
+          # 浅克隆拿不到上次部署点的祖先链。
+          fetch-depth: 0
 
       - name: Validate and resolve
         id: resolve
@@ -309,7 +312,7 @@ jobs:
           mkdir -p release_prs
           fetch_prs() {
             gh pr list --repo "$GITHUB_REPOSITORY" --base "$1" --state merged \
-              --limit 200 --json number,title,body,url,mergedAt,labels,headRefName
+              --limit 200 --json number,title,body,url,mergedAt,labels,headRefName,mergeCommit
           }
           for base in test dev; do
             file="release_prs/$base.json"
@@ -343,15 +346,18 @@ jobs:
           DEPLOY_ENV: ${{ steps.resolve.outputs.environment }}
         run: |
           set -uo pipefail
-          # 起点：最近一次成功的同环境部署
+          # 起点：最近一次成功的同环境部署（时间戳只做展示/兜底，拓扑窗口用 sha）
           since=""
+          prev_sha=""
           for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=$DEPLOY_ENV&per_page=8" \
                         --jq '.[].id' 2>/dev/null || true); do
             ok=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" \
                    --jq '[.[] | select(.state == "success")] | length' 2>/dev/null || echo 0)
             if [ "${ok:-0}" != "0" ]; then
-              since=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" \
-                        --jq '.created_at' 2>/dev/null || true)
+              prev=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" \
+                       --jq '{created_at: .created_at, sha: .sha}' 2>/dev/null || true)
+              since=$(printf '%s' "$prev" | jq -r '.created_at // empty' 2>/dev/null || true)
+              prev_sha=$(printf '%s' "$prev" | jq -r '.sha // empty' 2>/dev/null || true)
               break
             fi
           done
@@ -361,6 +367,21 @@ jobs:
                     --jq '.commit.committer.date' 2>/dev/null || true)
           echo "since=$since" >> "$GITHUB_OUTPUT"
           echo "until=$until" >> "$GITHUB_OUTPUT"
+          # 拓扑窗口：部署分支较上次部署点新增的提交 sha 集合。判据是「PR 的
+          # merge commit 是否在本次部署的代码里」，不依赖合并时间戳——GitHub
+          # 标记 PR merged 比创建 merge commit 晚 1~2 秒，「合并后马上部署」时
+          # 最后一条 PR 会被时间窗口闭区间上界排除（run 48207702923 实证）。
+          # 文件生成不了就不留，脚本读不到自动退回时间窗口，绝不阻断部署。
+          if [ -n "$prev_sha" ]; then
+            if git rev-list "$prev_sha..origin/$GIT_REF" > release_prs/ancestor_shas.txt 2>/dev/null; then
+              echo "拓扑窗口：较上次部署点 ${prev_sha:0:8} 新增 $(wc -l < release_prs/ancestor_shas.txt) 个提交"
+            else
+              rm -f release_prs/ancestor_shas.txt
+              echo "::warning::rev-list 拓扑窗口生成失败，发行说明退回时间窗口"
+            fi
+          else
+            echo "::warning::没取到上次 $DEPLOY_ENV 成功部署的 sha，发行说明退回时间窗口"
+          fi
           if [ -n "$since" ]; then
             echo "上次 $DEPLOY_ENV 发布：$since（本次只统计此后的 PR）"
           else
@@ -377,7 +398,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.resolve.outputs.pr_artifact_name }}
-          path: release_prs/release_prs.json
+          # 整个目录：release_prs.json 之外还有拓扑窗口的 ancestor_shas.txt
+          # （可能不存在——rev-list 失败/冷启动时不生成，脚本自动退回时间窗口）
+          path: release_prs
           if-no-files-found: warn
           retention-days: 1
 
@@ -1227,7 +1250,8 @@ jobs:
                --prs _release_prs/release_prs.json \
                --out _artifacts/deploy/RELEASE_NOTES.auto.md \
                --since "${{ needs.plan.outputs.release_since }}" \
-               --until "${{ needs.plan.outputs.release_until }}"; then
+               --until "${{ needs.plan.outputs.release_until }}" \
+               --ancestor-shas _release_prs/ancestor_shas.txt; then
             mv _artifacts/deploy/RELEASE_NOTES.auto.md _artifacts/deploy/RELEASE_NOTES.md
             echo "source=auto" >> "$GITHUB_OUTPUT"
             echo "已用自动生成的发行说明覆盖兜底内容（部署成功后会滚存为下次的兜底）"
@@ -1724,6 +1748,9 @@ jobs:
       - name: Record deployment
         # 为「下次部署」的工单验收提供范围起点：ticket-acceptance 用
         # Deployments API 找最近一次 success 部署的 sha。失败不阻断部署。
+        # ref 一律传本次部署的确切 sha：传分支名时 API 会解析成「创建请求那一刻
+        # 的分支 HEAD」，部署进行中若有新合并，sha 会漂移到没部署过的提交上，
+        # 下次的拓扑窗口/工单验收范围起点就错了。
         if: ${{ steps.apply.outcome == 'success' }}
         continue-on-error: true
         uses: actions/github-script@v7
@@ -1732,7 +1759,7 @@ jobs:
             await github.rest.repos.createDeployment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              ref: '${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}',
+              ref: '${{ needs.plan.outputs.git_sha }}',
               environment: '${{ needs.plan.outputs.environment }}',
               auto_merge: false,
               required_contexts: [],
