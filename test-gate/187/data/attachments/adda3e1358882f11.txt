@@ -1,0 +1,2 @@
+2026-12-09 01:47:53 | [32mINFO | automation.clients.RedisClient | Connected to Redis: localhost:6379/0
+2026-12-09 01:47:53 | [32mINFO | automation.clients.RedisClient | Redis client disconnected
