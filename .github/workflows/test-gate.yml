@@ -1,0 +1,43 @@
+name: Test Gate (push test)
+
+# GitHub shows Run workflow when this file is on the default branch.
+# Selecting test in the branch menu runs the implementation from that branch.
+on:
+  workflow_dispatch:
+    inputs:
+      ui_evidence_run_id:
+        description: "同一提交的 UI Regression 运行编号，用于关联页面证据"
+        type: string
+        required: false
+      learner_evidence_run_id:
+        description: "学员答题实跑的 UI Regression 运行编号"
+        type: string
+        required: false
+      ticket_return_evidence_run_id:
+        description: "提单至退回关闭的 UI Regression 运行编号"
+        type: string
+        required: false
+      deployment_run_id:
+        description: "部署工作流交接使用的原部署运行号"
+        type: string
+        required: false
+      deployment_run_attempt:
+        description: "部署工作流交接使用的原部署尝试次数"
+        type: string
+        required: false
+      deployment_sha:
+        description: "部署工作流交接使用的完整部署提交"
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  select-test-branch:
+    name: Select the test branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain how to run Test Gate
+        run: |
+          echo "::error::请在 Run workflow 的分支下拉框选择 test，然后重新运行 Test Gate。"
+          exit 1
