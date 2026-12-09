@@ -14,6 +14,7 @@ import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
 import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
+import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
@@ -970,11 +971,7 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
-/** 快速提单的 USP产品 草稿：用简化弹窗（Bug 文档字段 / 需求指派+参与人），
- *  非 USP 的快速单仍走现有完整弹窗（有协商阶段）。 */
-function isQuickUspDraft(draft?: TicketDraft | null): boolean {
-  return !!draft?.quick_intake && (!!draft.usp_version || !!draft.usp_version_pending);
-}
+/** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
 
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
 // ①行为纠正——先描述问题再转工单（有用户上来就说转工单，没描述没法提准）；
