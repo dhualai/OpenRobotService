@@ -9,6 +9,7 @@ import contextvars
 import logging
 import asyncio
 import os
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ from app.core.ticket_roles import (
 from app.modules.tasks.services.operation_log_service import OperationLogService, get_role_prefix
 from app.models.task import (
     OperationType, TaskStep, TaskFollower, TaskParticipant, Task, TaskRelation,
-    TaskStatus,
+    TaskStatus, TaskPriority, TaskType,
 )
 from app.modules.tasks.services.task_policy_service import get_all_policies
 from app.modules.tasks.api.ws import (
@@ -91,6 +92,7 @@ logger_task = logging.getLogger(__name__)
 
 # 状态中文映射（用于操作日志描述）
 STATUS_LABEL = {
+    "draft": "草稿",
     "new": "待处理",
     "in_progress": "处理中",
     "pending_requested": "暂停请求中",
@@ -1964,6 +1966,13 @@ async def update_task(
     if not ticket:
         raise HTTPException(status_code=404, detail="任务未找到")
 
+    # 草稿只能由「保存草稿」创建、由 submit-draft 正式提交；禁止通过通用更新接口
+    # 把其他状态改成 DRAFT，或把草稿直接改成别的状态绕过校验/派单通知。
+    if ticket_update.status == TicketStatus.DRAFT:
+        raise HTTPException(status_code=400, detail="草稿状态只能通过保存草稿创建")
+    if ticket.status == TicketStatus.DRAFT and ticket_update.status:
+        raise HTTPException(status_code=400, detail="草稿请通过提交草稿接口正式提交")
+
     username = actor_username(current_user)
     user_name = (current_user.get('name', username) if isinstance(current_user, dict) else getattr(current_user, "name", username))
 
@@ -2136,6 +2145,194 @@ async def update_task(
         logger = logging.getLogger(__name__)
         logger.error(f"Error updating task {task_id}: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"更新任务失败: {str(e)}")
+
+
+_DRAFT_PRIORITY_MAP = {
+    "低": TaskPriority.LOW, "中": TaskPriority.MEDIUM,
+    "高": TaskPriority.HIGH, "紧急": TaskPriority.URGENT,
+    "low": TaskPriority.LOW, "medium": TaskPriority.MEDIUM,
+    "high": TaskPriority.HIGH, "urgent": TaskPriority.URGENT,
+}
+
+_DRAFT_META_FIELDS = (
+    "steps_to_reproduce", "expected_result", "actual_result",
+    "severity", "frequency", "special_notes", "version",
+)
+
+
+class TicketDraftUpdate(BaseModel):
+    """快速提单草稿编辑：只允许改提单字段，不允许改状态。"""
+    type: Optional[str] = None
+    priority: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    assigned_to: Optional[str] = None
+    participants: Optional[List[str]] = None
+    usp_version: Optional[Dict[str, Any]] = None
+    usp_version_pending: Optional[bool] = None
+    steps_to_reproduce: Optional[str] = None
+    expected_result: Optional[str] = None
+    actual_result: Optional[str] = None
+    severity: Optional[str] = None
+    frequency: Optional[str] = None
+    special_notes: Optional[str] = None
+    version: Optional[str] = None
+
+
+async def _load_own_draft(db: AsyncSession, task_id: int, current_user: Dict[str, Any]):
+    """草稿编辑/提交的公共校验：必须是 DRAFT，且只有创建人或 operate 可操作。"""
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="任务未找到")
+    if ticket.status != TicketStatus.DRAFT:
+        raise HTTPException(status_code=400, detail="仅草稿可执行此操作")
+    if not (user_matches(current_user, ticket.created_by)
+            or has_permission_code(current_user, "backend:tasks:operate")):
+        raise HTTPException(status_code=403, detail="仅草稿创建人可操作")
+    return ticket
+
+
+@router.put("/{task_id}/draft")
+async def update_ticket_draft(
+    task_id: int,
+    body: TicketDraftUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """编辑快速提单草稿（仅 DRAFT 状态，不改状态/不触发派单）。"""
+    ticket = await _load_own_draft(db, task_id, current_user)
+    meta = dict(ticket.metadata_info or {})
+
+    if body.title is not None and body.title.strip():
+        ticket.title = body.title.strip()[:200]
+    if body.description is not None:
+        ticket.description = body.description
+    if body.type in ("bug", "feature"):
+        ticket.task_type = TaskType(body.type)
+    if body.priority:
+        ticket.priority = _DRAFT_PRIORITY_MAP.get(body.priority.strip(), ticket.priority)
+
+    for field in _DRAFT_META_FIELDS:
+        value = getattr(body, field)
+        if value is not None:
+            meta[field] = value
+
+    # USP 版本互斥：待定 ↔ 具体版本
+    if body.usp_version_pending is True:
+        meta.pop("usp_version", None)
+        meta["usp_version_pending"] = True
+        if ticket.task_type == TaskType.BUG:
+            meta["version"] = "待定"
+    elif body.usp_version is not None:
+        vid = str((body.usp_version or {}).get("id") or "").strip()
+        semver = str((body.usp_version or {}).get("semver") or "").strip()
+        if vid and semver and re.fullmatch(r"v?\d+(?:\.\d+){1,2}", semver):
+            meta["usp_version"] = {"id": vid, "semver": semver}
+            meta.pop("usp_version_pending", None)
+            if ticket.task_type == TaskType.BUG:
+                meta["version"] = semver
+
+    # 需求单目标处理人只存 metadata，草稿本身不 assigned_to（避免进对方待办）
+    if body.assigned_to is not None:
+        raw = body.assigned_to.strip()
+        if raw:
+            meta["draft_assigned_to"] = to_user_id(raw) or raw
+        else:
+            meta.pop("draft_assigned_to", None)
+    ticket.assigned_to = None
+
+    # 参与人：草稿编辑是「整组替换」，不能沿用评论写入的追加语义
+    if body.participants is not None:
+        await db.execute(delete(TaskParticipant).where(TaskParticipant.task_id == task_id))
+        seen = set()
+        for raw in body.participants:
+            uname = str(raw or "").strip()
+            if uname and uname not in seen:
+                seen.add(uname)
+                db.add(TaskParticipant(task_id=task_id, username=uname))
+
+    ticket.metadata_info = meta
+    ticket.updated_at = func.now()
+    await db.commit()
+    await db.refresh(ticket)
+    try:
+        await ws_broadcast_task_updated(task_id, ticket)
+    except Exception:
+        pass
+    return {"code": 0}
+
+
+@router.post("/{task_id}/submit-draft")
+async def submit_ticket_draft(
+    task_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
+    ticket = await _load_own_draft(db, task_id, current_user)
+    meta = dict(ticket.metadata_info or {})
+
+    if ticket.task_type == TaskType.BUG:
+        missing = [k for k in ("steps_to_reproduce", "expected_result", "actual_result")
+                   if not str(meta.get(k) or "").strip()]
+        if missing:
+            raise HTTPException(status_code=400, detail="请先填写复现步骤、预期结果和实际结果")
+    elif ticket.task_type == TaskType.FEATURE:
+        if not str(ticket.description or "").strip():
+            raise HTTPException(status_code=400, detail="请先填写需求具体描述")
+        if not str(meta.get("draft_assigned_to") or "").strip():
+            raise HTTPException(status_code=400, detail="请先选择需求指派给谁")
+
+    assignee = str(meta.pop("draft_assigned_to", "") or "").strip()
+    if assignee:
+        ticket.assigned_to = to_user_id(assignee) or assignee
+        ticket.status = TicketStatus.IN_PROGRESS
+    else:
+        ticket.assigned_to = None
+        ticket.status = TicketStatus.NEW
+    ticket.metadata_info = meta
+    ticket.updated_at = func.now()
+    await db.commit()
+    await db.refresh(ticket)
+
+    username = actor_username(current_user)
+    user_name = current_user.get("name", username) if isinstance(current_user, dict) else username
+    token = request.headers.get("Authorization", "").replace("Bearer ", "") if request else ""
+
+    if ticket.assigned_to:
+        try:
+            await NotificationUtils.send_ticket_create_notification(
+                ticket_id=ticket.id, title=ticket.title or "",
+                project_name=ticket.project_name or "", operator=user_name,
+                deadline_at=ticket.deadline_at, user_names=[ticket.assigned_to],
+                token=token or None,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"草稿提交通知发送失败 ticket_id={ticket.id}: {e}")
+    else:
+        try:
+            from app.modules.tasks.services.ticket_service import _publish_new_ticket_to_assigner
+            await _publish_new_ticket_to_assigner(ticket.id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"草稿提交发布派单失败 ticket_id={ticket.id}: {e}")
+
+    try:
+        await OperationLogService.log(
+            db=db, task_id=task_id, op_type=OperationType.STATUS_CHANGE,
+            operator=username, operator_name=user_name,
+            to_status=ticket.status.value,
+            detail={"from": "draft", "to": ticket.status.value},
+            description=f"{user_name} 提交草稿，工单状态变更为「{STATUS_LABEL[ticket.status.value]}」",
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"草稿提交日志写入失败 ticket_id={ticket.id}: {e}")
+
+    try:
+        await ws_broadcast_task_updated(task_id, ticket)
+    except Exception:
+        pass
+    return {"code": 0, "data": {"id": ticket.id, "status": ticket.status.value}}
 
 
 @router.delete("/{task_id}")
@@ -2549,6 +2746,8 @@ async def update_task_status(
 
     try:
         status_enum = TicketStatus(status)
+        if status_enum == TicketStatus.DRAFT:
+            raise HTTPException(status_code=400, detail="草稿状态只能通过保存草稿创建")
 
         # ── 撤回（→ canceled）权限收窄：仅提单人(created_by) 或 有 operate 权限可撤回 ──
         # 业务规则：撤回是提单人防止「派错单/误提」的特权，处理人应走「退回/暂停」而非替提单人撤回。

@@ -137,4 +137,34 @@ describe('QuickTicketConfirmModal', () => {
     expect(ov.usp_version).toEqual({ id: 'usp_v2103', semver: 'v2.10.3' });
     expect(ov.version).toBe('v2.10.3');
   });
+
+  it('保存草稿：不跑完整必填校验，直接把当前表单交给 onSaveDraft', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    const onSaveDraft = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={BUG_DRAFT}
+        onSubmit={onSubmit}
+        onSaveDraft={onSaveDraft}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(mockFetchVersions).toHaveBeenCalled());
+    // 不填复现/预期/实际也能保存草稿
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalled());
+    expect(onSubmit).not.toHaveBeenCalled();
+    const ov = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
+    expect(ov.type).toBe('bug');
+    expect(ov.priority).toBe('中');
+  });
+
+  it('未传 onSaveDraft 时不显示「保存草稿」', async () => {
+    render(
+      <QuickTicketConfirmModal visible draft={BUG_DRAFT} onSubmit={vi.fn()} onClose={() => {}} />,
+    );
+    await waitFor(() => expect(mockFetchVersions).toHaveBeenCalled());
+    expect(screen.queryByText('保存草稿')).toBeNull();
+  });
 });

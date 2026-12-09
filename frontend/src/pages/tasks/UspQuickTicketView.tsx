@@ -7,6 +7,10 @@ import { Navbar, Button, Textarea, Toast, Popup } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { formatDateTime } from '@/shared/utils/url';
+import QuickTicketConfirmModal from '@/shared/components/QuickTicketConfirmModal';
+import { submitTicketDraft, updateTicketDraft } from '@/api/ticket';
+import type { TicketDraft } from '@/api/ai';
+import { useAuthStore } from '@/stores/auth';
 import {
   PRIORITY_DISPLAY_MAP,
   STATUS_DISPLAY_MAP,
@@ -48,7 +52,9 @@ export interface UspQuickTicketLike {
   ticket_type: string;
   project_name?: string;
   project_id?: string;
+  created_by?: string;
   created_by_name?: string;
+  assigned_to?: string | null;
   assigned_to_name?: string;
   created_at: string;
   metadata_info?: Record<string, unknown>;
@@ -76,11 +82,20 @@ function versionLabel(meta: Record<string, unknown>): string {
 }
 
 export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussion }: Props) {
-  const meta = ticket.metadata_info || {};
+  const meta = useMemo(
+    () => (ticket.metadata_info || {}) as Record<string, unknown>,
+    [ticket.metadata_info],
+  );
   const request = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
+  const { userId, username } = useAuthStore();
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolution, setResolution] = useState('');
   const [resolving, setResolving] = useState(false);
+  const [draftOpen, setDraftOpen] = useState(false);
+
+  const isDraft = String(ticket.status || '').toLowerCase() === 'draft';
+  const canEditDraft = isDraft && !!ticket.created_by
+    && (ticket.created_by === userId || ticket.created_by === username);
 
   const isFeature = ticket.ticket_type === 'feature';
   const bugFields = {
@@ -93,6 +108,84 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
   };
   const version = versionLabel(meta);
   const participants = (ticket.participants || []).filter((p) => p && p.username);
+
+  /** 草稿任务 → 确认弹窗的 TicketDraft（预填提单字段） */
+  const draftModel = useMemo<TicketDraft | null>(() => {
+    if (!isDraft) return null;
+    const rawPriority = String(ticket.priority || '');
+    const priority = PRIORITY_DISPLAY_MAP[rawPriority.toLowerCase()]
+      || (['紧急', '高', '中', '低'].includes(rawPriority) ? rawPriority : '中');
+    return {
+      type: isFeature ? 'feature' : 'bug',
+      title: ticket.title,
+      description: ticket.description,
+      priority,
+      project: ticket.project_name || 'USP产品',
+      project_id: ticket.project_id || '000',
+      usp_version: (meta.usp_version as { id: string; semver: string } | undefined) || null,
+      usp_version_pending: Boolean(meta.usp_version_pending),
+      steps_to_reproduce: bugFields.steps,
+      expected_result: bugFields.expected,
+      actual_result: bugFields.actual,
+      severity: bugFields.severity,
+      frequency: bugFields.frequency,
+      special_notes: bugFields.special,
+      version: str(meta.version),
+      assigned_to: str(meta.draft_assigned_to) || ticket.assigned_to || '',
+      participants: (ticket.participants || []).map((p) => p.username),
+    };
+  }, [
+    isDraft, isFeature, ticket.title, ticket.description, ticket.priority, ticket.project_name,
+    ticket.project_id, ticket.assigned_to, ticket.participants, meta,
+    bugFields.steps, bugFields.expected, bugFields.actual, bugFields.severity,
+    bugFields.frequency, bugFields.special,
+  ]);
+
+  const draftBody = (o: Partial<TicketDraft>) => ({
+    type: o.type,
+    priority: o.priority,
+    description: o.description,
+    assigned_to: o.assigned_to,
+    participants: o.participants,
+    usp_version: o.usp_version,
+    usp_version_pending: o.usp_version_pending,
+    steps_to_reproduce: o.steps_to_reproduce,
+    expected_result: o.expected_result,
+    actual_result: o.actual_result,
+    severity: o.severity,
+    frequency: o.frequency,
+    special_notes: o.special_notes,
+    version: o.version,
+  });
+
+  const handleDraftSave = async (o: Partial<TicketDraft>): Promise<boolean> => {
+    try {
+      await updateTicketDraft(ticket.id, draftBody(o));
+      Toast({ message: '草稿已保存', theme: 'success' });
+      onRefresh();
+      return true;
+    } catch (e) {
+      Toast({ message: `保存草稿失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      return false;
+    }
+  };
+
+  const handleDraftSubmit = async (o: Partial<TicketDraft>): Promise<boolean> => {
+    try {
+      await updateTicketDraft(ticket.id, draftBody(o));
+      const res = await submitTicketDraft(ticket.id) as { code?: number; message?: string };
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '提交工单失败', theme: 'error' });
+        return false;
+      }
+      Toast({ message: '工单已提交', theme: 'success' });
+      onRefresh();
+      return true;
+    } catch (e) {
+      Toast({ message: `提交工单失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      return false;
+    }
+  };
 
   const handleResolve = async () => {
     const text = resolution.trim();
@@ -117,7 +210,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
     }
   };
 
-  const canResolve = !['resolved', 'closed', 'canceled'].includes(
+  const canResolve = !isDraft && !['resolved', 'closed', 'canceled'].includes(
     String(ticket.status || '').toLowerCase(),
   );
 
@@ -185,7 +278,19 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
         <div className="uspq-body">{bugFields.special || <span className="uspq-empty">无</span>}</div>
       </div>
 
-      {discussion}
+      {!isDraft && discussion}
+
+      {isDraft && (
+        <div className="uspq-card">
+          {canEditDraft ? (
+            <Button theme="primary" style={{ width: '100%' }} onClick={() => setDraftOpen(true)}>
+              继续填写并提交
+            </Button>
+          ) : (
+            <div className="uspq-empty">草稿仅创建人可编辑提交</div>
+          )}
+        </div>
+      )}
 
       {canResolve && (
         <div className="uspq-card">
@@ -217,6 +322,16 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
           </div>
         </div>
       </Popup>
+
+      {draftModel && (
+        <QuickTicketConfirmModal
+          visible={draftOpen}
+          draft={draftModel}
+          onSubmit={handleDraftSubmit}
+          onSaveDraft={handleDraftSave}
+          onClose={() => setDraftOpen(false)}
+        />
+      )}
     </div>
   );
 }

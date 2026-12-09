@@ -4,7 +4,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import MultiUserSelect from '@/shared/components/MultiUserSelect';
 import { fetchUspVersions, type UspVersion } from '@/api/usp';
 import { buildUspVersionOptions } from '@/shared/utils/uspVersionOptions';
-import type { UserItem } from '@/api/users';
+import { getUsers, type UserItem } from '@/api/users';
 import type { TicketDraft } from '@/api/ai';
 
 const TYPE_OPTIONS = [
@@ -29,6 +29,8 @@ type Props = {
   draft: TicketDraft | null;
   /** 父组件负责调 confirm 接口、落库提示气泡；返回 true 表示成功，弹窗关闭 */
   onSubmit: (overrides: Partial<TicketDraft>) => Promise<boolean>;
+  /** 保存草稿（不跑完整必填校验）；不传则不显示「保存草稿」按钮 */
+  onSaveDraft?: (overrides: Partial<TicketDraft>) => Promise<boolean>;
   onClose: () => void;
 };
 
@@ -41,7 +43,7 @@ function versionText(semver: string): string {
 }
 
 /** USP产品快速提单的简化确认弹窗：Bug/需求共用一套表单，类型可切换，版本可改。 */
-export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onClose }: Props) {
+export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSaveDraft, onClose }: Props) {
   const [type, setType] = useState<'bug' | 'feature'>('bug');
   const [priority, setPriority] = useState('中');
   const [versionPick, setVersionPick] = useState<VersionPick>({ pending: true });
@@ -57,6 +59,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
   const [assignee, setAssignee] = useState<UserItem | null>(null);
   const [participants, setParticipants] = useState<UserItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
 
   // 每次打开按当前草稿重置；版本在弹窗内仍可改
   useEffect(() => {
@@ -90,6 +93,35 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
     setAssignee(null);
     setParticipants([]);
     setSubmitting(false);
+    setSavingDraft(false);
+  }, [visible, draft]);
+
+  // 编辑草稿：把 assigned_to / participants（username 列表）解析成 UserItem 预填。
+  // 新建草稿没有这两个字段，不会发请求。
+  useEffect(() => {
+    if (!visible || !draft) return;
+    const assigneeKey = str(draft.assigned_to);
+    const partNames = Array.isArray(draft.participants)
+      ? draft.participants.map((v) => String(v)).filter(Boolean)
+      : [];
+    if (!assigneeKey && !partNames.length) return;
+    let cancelled = false;
+    getUsers()
+      .then((list) => {
+        if (cancelled) return;
+        if (assigneeKey) {
+          const hit = list.find((u) => u.id === assigneeKey || u.username === assigneeKey);
+          if (hit) setAssignee(hit);
+        }
+        if (partNames.length) {
+          const hits = partNames
+            .map((name) => list.find((u) => u.username === name || u.id === name))
+            .filter((u): u is UserItem => Boolean(u));
+          setParticipants(hits);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, [visible, draft]);
 
   // 版本列表：弹窗里允许重新选（当前/历史/以往/待定）
@@ -150,16 +182,12 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
     return '';
   };
 
-  const handleSubmit = async () => {
-    const err = validate();
-    if (err) {
-      Toast({ message: err, theme: 'warning' });
-      return;
-    }
+  /** 弹窗当前表单 → confirm/草稿接口的 overrides */
+  const buildOverrides = (): Partial<TicketDraft> => {
     const overrides: Partial<TicketDraft> = {
       type,
       priority,
-      ...(extraInfo.trim() ? { special_notes: extraInfo.trim() } : {}),
+      special_notes: extraInfo.trim(),
     };
     if (versionPick.pending) {
       Object.assign(overrides, { usp_version: null, usp_version_pending: true });
@@ -186,12 +214,33 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
         participants: participants.map((u) => u.username),
       });
     }
+    return overrides;
+  };
+
+  const handleSubmit = async () => {
+    const err = validate();
+    if (err) {
+      Toast({ message: err, theme: 'warning' });
+      return;
+    }
     setSubmitting(true);
     try {
-      const ok = await onSubmit(overrides);
+      const ok = await onSubmit(buildOverrides());
       if (ok) onClose();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  /** 保存草稿：不跑完整必填校验（允许写一半），只把当前表单落库 */
+  const handleSaveDraft = async () => {
+    if (!onSaveDraft || savingDraft) return;
+    setSavingDraft(true);
+    try {
+      const ok = await onSaveDraft(buildOverrides());
+      if (ok) onClose();
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -372,15 +421,25 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
             type="button"
             className="quick-ticket-confirm__btn quick-ticket-confirm__btn--ghost"
             onClick={onClose}
-            disabled={submitting}
+            disabled={submitting || savingDraft}
           >
             取消
           </button>
+          {onSaveDraft && (
+            <button
+              type="button"
+              className="quick-ticket-confirm__btn quick-ticket-confirm__btn--ghost"
+              onClick={() => void handleSaveDraft()}
+              disabled={submitting || savingDraft}
+            >
+              {savingDraft ? '保存中…' : '保存草稿'}
+            </button>
+          )}
           <button
             type="button"
             className="quick-ticket-confirm__btn quick-ticket-confirm__btn--primary"
             onClick={() => void handleSubmit()}
-            disabled={submitting}
+            disabled={submitting || savingDraft}
           >
             {submitting ? '提交中…' : '提交工单'}
           </button>
