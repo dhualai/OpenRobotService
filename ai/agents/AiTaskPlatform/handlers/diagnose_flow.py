@@ -819,7 +819,22 @@ class DiagnoseFlow:
         else:
             missing_info_text = "（信息较充分，无需补充建议）"
 
+        # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程
+        from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_context
+        _investigation = build_investigation_context(
+            context,
+            query=self._build_query(context),
+            attachment_paths=[
+                str(a.get("filename") or a.get("object_path") or a.get("path") or "")
+                for a in (context.attachments or [])
+                if isinstance(a, dict)
+            ],
+            ssh_env_id=None,  # 诊断入口不带现场环境；现场取证由 discuss 侧按选择的环境进行
+            has_discussion=bool((user_discussion or "").strip()),
+        )
+
         prompt = DIAGNOSE_USER_TEMPLATE.format(
+            investigation_context=_investigation.render(),
             title=context.title or "",
             description=context.description or "",
             task_type=context.task_type or "problem",

@@ -683,6 +683,20 @@ class DiscussFlow:
                 f" attachments={att_names[:8]} kinds={sorted(_kinds)} log_path={bool(runtime_ctx.get('log_path'))}"
             )
 
+        # 需求工单不派取证能力：先判工单性质（正文明确是需求且无故障词时纠正提单类型）
+        from ai.agents.AiTaskPlatform.troubleshoot.resolver import classify_kind as _classify_kind
+        _ticket_kind, _ticket_kind_reason = _classify_kind(
+            getattr(ctx, "task_type", "") or "", ctx.title or "", ctx.description or "",
+        )
+        if _ticket_kind == "feature":
+            _forensic_like = ("log_analyze",) + _USP_FORENSIC_CAPS
+            _removed_for_feature = [c for c in available_caps if c in _forensic_like]
+            if _removed_for_feature:
+                available_caps = [c for c in available_caps if c not in _forensic_like]
+                logger.info(
+                    f"[discuss] 需求工单（{_ticket_kind_reason}），剔除取证能力: {_removed_for_feature}"
+                )
+
         cap_hint = ", ".join(available_caps) or "（无可用能力）"
         has_att = bool(ctx.attachments)
         has_logs = bool(runtime_ctx.get("log_path"))
@@ -797,8 +811,26 @@ class DiscussFlow:
         if not is_pure_chat:
             description_for_prompt, discussion_history = await _fit_history(for_plan=True)
 
+            # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程。
+            # 角色问句已短路，不进 Supervisor，不做项目档案读取。
+            _investigation = None
+            if not _role_q:
+                from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_context
+                _investigation = build_investigation_context(
+                    ctx,
+                    query=query or "",
+                    attachment_paths=[
+                        str(a.get("filename") or a.get("object_path") or a.get("path") or "")
+                        for a in (ctx.attachments or [])
+                        if isinstance(a, dict)
+                    ],
+                    ssh_env_id=usp_env_id,
+                    has_discussion=bool(discussion_lines),
+                )
+
             task_ctx_for_plan = (
-                f"工单: {ctx.title or ''}\n"
+                (_investigation.render() + "\n\n" if _investigation is not None else "")
+                + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
