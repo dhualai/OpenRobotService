@@ -5000,7 +5000,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   }}
                 />
                 <span className="ticket-confirm__hint">
-                  找不到所属项目？可在下拉里选「没有我的项目」，走兜底双工单。
+                  找不到项目？先在弹窗里搜索全部项目；确实没有项目，再选「没有我的项目」走兜底双工单。
                 </span>
                 {!draftField('project_id').trim() && !ticketConfirm.dualTicket && (
                   <span className="ticket-confirm__hint">项目为必选项，未绑定项目无法提交</span>
