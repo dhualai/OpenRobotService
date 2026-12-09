@@ -1,7 +1,7 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -19,7 +19,8 @@ def client():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64))"))
-        UspVersion.__table__.create(connection)
+        connection.execute(text("CREATE TABLE usp_version_settings (version_id VARCHAR(100) PRIMARY KEY, document_ids JSON NOT NULL, members_configured BOOLEAN NOT NULL DEFAULT 0, updated_by VARCHAR(64) NOT NULL, members JSON NULL)"))
+        connection.execute(text("CREATE TABLE usp_version_members (version_id VARCHAR(100), role VARCHAR(16), user_id VARCHAR(64), updated_by VARCHAR(64) NOT NULL, PRIMARY KEY (version_id, role, user_id))"))
         connection.execute(text("INSERT INTO users VALUES ('u1','alice','张工','active',:dept),('u2','bob','李工','active',:dept),('u3','other','其他部门','active','other-dept'),('u4','inactive','停用人员','inactive',:dept)"), {"dept": DEPARTMENT_ID})
     application = FastAPI()
     application.include_router(admin_router, prefix="/api")
@@ -31,7 +32,7 @@ def client():
             yield session
 
     application.dependency_overrides[get_db] = database
-    with TestClient(application) as test_client:
+    with TestClient(application, raise_server_exceptions=False) as test_client:
         test_client.actor = actor
         test_client.engine = engine
         yield test_client
@@ -40,6 +41,12 @@ def client():
 
 def create_test_version(client, version_id="2.11.0"):
     assert client.post("/api/admin/usp/versions", json={"version_id": version_id}).status_code == 200
+
+
+def add_stored_version(session, **values):
+    session.add(UspVersion(**values))
+    for member in values.get("members") or []:
+        session.execute(text("INSERT INTO usp_version_members (version_id, role, user_id, updated_by) VALUES (:version_id, :role, :user_id, :updated_by)"), {"version_id": values["version_id"], **member})
 
 
 def test_options_only_expose_active_institute_users(client):
@@ -119,7 +126,7 @@ def test_calendar_members_can_read_legacy_release_without_resurrecting_cleared_m
     create_test_version(client)
     legacy_url = "/api/admin/usp/versions/release-1/members"
     with Session(client.engine) as session:
-        session.add(UspVersion(version_id="release-1", members=[{"role": "研发", "user_id": "u1", "updated_by": "old-editor"}], members_configured=True, updated_by="old-editor"))
+        add_stored_version(session, version_id="release-1", members=[{"role": "研发", "user_id": "u1", "updated_by": "old-editor"}], members_configured=True, updated_by="old-editor")
         session.commit()
     url = f"/api/admin/usp/versions/{version_id}/members?fallback_version_id=release-1"
     documents_url = "/api/admin/usp/versions/2.11.0/documents"
@@ -268,7 +275,7 @@ def test_invalid_version_writes_preserve_existing_configuration(client, resource
 def persist_historical_alias(client, version_id, document_ids, *, has_member=True):
     with Session(client.engine) as session:
         members = [{"role": "研发", "user_id": "u1", "updated_by": "old-editor"}] if has_member else []
-        session.add(UspVersion(version_id=version_id, members=members, document_ids=document_ids, members_configured=True, updated_by="old-editor"))
+        add_stored_version(session, version_id=version_id, members=members, document_ids=document_ids, members_configured=True, updated_by="old-editor")
         session.commit()
 
 
@@ -291,7 +298,7 @@ def test_historical_alias_configuration_is_readable_and_preserved_on_member_save
 def test_document_save_preserves_historical_alias_members_and_clear_state(client, has_member):
     persist_historical_alias(client, "v2.11.1", ["req-1"], has_member=has_member)
     with Session(client.engine) as session:
-        session.add(UspVersion(version_id="release-1", members=[{"role": "测试", "user_id": "u2", "updated_by": "old-editor"}], members_configured=True, updated_by="old-editor"))
+        add_stored_version(session, version_id="release-1", members=[{"role": "测试", "user_id": "u2", "updated_by": "old-editor"}], members_configured=True, updated_by="old-editor")
         session.commit()
     url = "/api/admin/usp/versions/2.11.1"
     members_url = f"{url}/members?fallback_version_id=release-1"
@@ -393,7 +400,7 @@ def test_rename_preserves_member_clear_or_migrates_legacy_release_fallback(clien
     create_test_version(client, "2.11.1")
     client.put("/api/admin/usp/versions/2.11.1/documents", json={"document_ids": ["req-1"]})
     with Session(client.engine) as session:
-        session.add(UspVersion(version_id="release-1", members=[{"role": "测试", "user_id": "u2", "updated_by": "old"}], members_configured=True, updated_by="old"))
+        add_stored_version(session, version_id="release-1", members=[{"role": "测试", "user_id": "u2", "updated_by": "old"}], members_configured=True, updated_by="old")
         session.commit()
     if not has_member:
         client.put("/api/admin/usp/versions/2.11.1/members", json={"items": []})
@@ -455,7 +462,7 @@ def test_rename_rolls_back_when_alias_configuration_conflicts(client):
 def test_rename_unconfigured_version_does_not_turn_it_into_an_explicit_clear(client):
     assert client.post("/api/admin/usp/versions", json={"version_id": "2.11.1"}).status_code == 200
     with Session(client.engine) as session:
-        session.add(UspVersion(version_id="release-1", members=[{"role": "研发", "user_id": "u1", "updated_by": "old"}], members_configured=True, updated_by="old"))
+        add_stored_version(session, version_id="release-1", members=[{"role": "研发", "user_id": "u1", "updated_by": "old"}], members_configured=True, updated_by="old")
         session.commit()
     assert client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"}).status_code == 200
     with Session(client.engine) as session:
@@ -471,3 +478,77 @@ def test_late_configuration_save_cannot_recreate_renamed_version(client, resourc
     response = client.put(f"/api/admin/usp/versions/2.11.1/{resource}", json=payload)
     assert response.status_code == 404
     assert client.get("/api/admin/usp/versions").json()["items"] == [{"version_id": "2.11.3"}]
+
+
+def test_member_configuration_uses_existing_settings_and_keeps_rollback_rows(client):
+    create_test_version(client, "2.11.1")
+    url = "/api/admin/usp/versions/2.11.1"
+    assert client.put(f"{url}/members", json={"items": [{"role": "研发", "user_id": "u1"}]}).status_code == 200
+    assert client.put(f"{url}/documents", json={"document_ids": ["req-1"]}).status_code == 200
+    with Session(client.engine) as session:
+        settings = session.get(UspVersion, "2.11.1")
+        assert settings.members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert settings.document_ids == ["req-1"]
+        assert session.execute(text("SELECT role, user_id, updated_by FROM usp_version_members WHERE version_id = '2.11.1'")).all() == [("研发", "u1", "editor")]
+    assert "usp_versions" not in inspect(client.engine).get_table_names()
+
+
+def test_old_member_only_version_is_readable_and_consolidated_without_bulk_migration(client):
+    with client.engine.begin() as connection:
+        connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
+        connection.execute(text("INSERT INTO usp_version_settings VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
+    assert client.get("/api/admin/usp/versions").json()["items"] == [{"version_id": "2.11.1"}]
+    url = "/api/admin/usp/versions/2.11.1"
+    assert [member["user_id"] for member in client.get(f"{url}/members").json()["items"]] == ["u1"]
+    assert client.get(f"{url}/documents").json()["document_ids"] == ["req-keep"]
+    with client.engine.connect() as connection:
+        assert connection.execute(text("SELECT members FROM usp_version_settings WHERE version_id = 'v2.11.1'")).scalar_one() is None
+        assert connection.execute(text("SELECT COUNT(*) FROM usp_version_settings")).scalar_one() == 1
+    assert client.put(f"{url}/members", json={"items": [{"role": "测试", "user_id": "u2"}]}).status_code == 200
+    with Session(client.engine) as session:
+        settings = session.get(UspVersion, "2.11.1")
+        assert settings.document_ids == ["req-keep"]
+        assert settings.members == [{"role": "测试", "user_id": "u2", "updated_by": "editor"}]
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_old_writer_changes_after_code_rollback_do_not_resurrect_stale_json(client, clear):
+    create_test_version(client, "2.11.1")
+    url = "/api/admin/usp/versions/2.11.1"
+    assert client.put(f"{url}/members", json={"items": [{"role": "研发", "user_id": "u1"}]}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("DELETE FROM usp_version_members WHERE version_id = '2.11.1'"))
+        if not clear:
+            connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '测试', 'u2', 'rollback-editor')"))
+        connection.execute(text("UPDATE usp_version_settings SET members_configured = 1, updated_by = 'rollback-editor' WHERE version_id = '2.11.1'"))
+    assert [member["user_id"] for member in client.get(f"{url}/members?fallback_version_id=release-1").json()["items"]] == ([] if clear else ["u2"])
+    assert client.put(f"{url}/documents", json={"document_ids": ["req-new"]}).status_code == 200
+    with Session(client.engine) as session:
+        assert session.get(UspVersion, "2.11.1").members == ([] if clear else [{"role": "测试", "user_id": "u2", "updated_by": "rollback-editor"}])
+
+
+def test_rename_member_only_version_moves_settings_and_compatibility_rows_together(client):
+    with client.engine.begin() as connection:
+        connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
+        connection.execute(text("INSERT INTO usp_version_settings VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
+    response = client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"})
+    assert response.status_code == 200
+    assert response.json()["items"] == [{"version_id": "2.11.3"}]
+    with Session(client.engine) as session:
+        settings = session.get(UspVersion, "2.11.3")
+        assert settings.document_ids == ["req-keep"]
+        assert settings.members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert session.execute(text("SELECT version_id, user_id FROM usp_version_members")).all() == [("2.11.3", "u1")]
+        assert session.execute(text("SELECT version_id FROM usp_version_settings")).scalars().all() == ["2.11.3"]
+
+
+def test_compatibility_write_failure_rolls_back_members_and_settings(client):
+    create_test_version(client, "2.11.1")
+    url = "/api/admin/usp/versions/2.11.1/members"
+    assert client.put(url, json={"items": [{"role": "研发", "user_id": "u1"}]}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("CREATE TRIGGER reject_compatibility_write BEFORE INSERT ON usp_version_members BEGIN SELECT RAISE(ABORT, 'compatibility write failed'); END"))
+    assert client.put(url, json={"items": [{"role": "测试", "user_id": "u2"}]}).status_code == 409
+    with Session(client.engine) as session:
+        assert session.get(UspVersion, "2.11.1").members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert session.execute(text("SELECT user_id FROM usp_version_members")).scalars().all() == ["u1"]

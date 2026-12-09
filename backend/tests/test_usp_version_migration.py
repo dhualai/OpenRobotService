@@ -1,10 +1,12 @@
 import importlib.util
 from pathlib import Path
+import runpy
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Boolean, Column, JSON, MetaData, String, Table, create_engine, inspect, select
+from sqlalchemy.dialects import mysql
 
 
 MIGRATION_PATH = Path(__file__).parents[1] / "alembic" / "versions" / "d6e9b2c47a10_merge_usp_versions.py"
@@ -27,12 +29,11 @@ def migration_db():
     metadata.create_all(engine)
     with engine.begin() as connection:
         connection.execute(settings.insert(), [
-            {"version_id": "2.11.1", "document_ids": ["req-2", "req-1"], "members_configured": True, "updated_by": "doc-editor"},
-            {"version_id": "v2.11.3", "document_ids": [], "members_configured": True, "updated_by": "clear-editor"},
+            {"version_id": "v2.11.1", "document_ids": ["req-keep"], "members_configured": True, "updated_by": "doc-editor"},
+            {"version_id": "2.11.3", "document_ids": [], "members_configured": True, "updated_by": "clear-editor"},
         ])
         connection.execute(members.insert(), [
             {"version_id": "2.11.1", "role": "研发", "user_id": "u1", "updated_by": "member-editor"},
-            {"version_id": "2.11.1", "role": "测试", "user_id": "u1", "updated_by": "another-editor"},
             {"version_id": "release-legacy", "role": "负责人", "user_id": "deleted-user", "updated_by": "legacy-editor"},
         ])
         yield connection, settings, members
@@ -40,123 +41,91 @@ def migration_db():
 
 
 def run_migration(connection, direction):
-    spec = importlib.util.spec_from_file_location("usp_version_merge_migration", MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("usp_version_settings_migration", MIGRATION_PATH)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with Operations.context(MigrationContext.configure(connection)):
         getattr(migration, direction)()
 
 
-def test_merge_preserves_all_versions_members_editors_and_clear_markers(migration_db):
+def test_upgrade_only_adds_nullable_members_without_new_tables_or_bulk_backfill(migration_db):
     connection, settings, members = migration_db
     original_settings = connection.execute(select(settings)).mappings().all()
     original_members = connection.execute(select(members)).mappings().all()
     run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    rows = {row["version_id"]: row for row in connection.execute(select(versions)).mappings()}
-    assert set(rows) == {"2.11.1", "2.11.3", "release-legacy"}
-    assert rows["2.11.1"]["document_ids"] == ["req-2", "req-1"]
-    assert rows["2.11.1"]["updated_by"] == "doc-editor"
-    assert sorted(rows["2.11.1"]["members"], key=lambda member: member["updated_by"]) == [
-        {"role": "测试", "user_id": "u1", "updated_by": "another-editor"},
-        {"role": "研发", "user_id": "u1", "updated_by": "member-editor"},
-    ]
-    assert rows["2.11.3"]["members"] == []
-    assert rows["2.11.3"]["members_configured"] is True
-    assert rows["release-legacy"]["members"][0]["user_id"] == "deleted-user"
+    assert set(inspect(connection).get_table_names()) == {"usp_version_settings", "usp_version_members"}
+    columns = {column["name"]: column for column in inspect(connection).get_columns("usp_version_settings")}
+    assert columns["members"]["nullable"] is True
     assert connection.execute(select(settings)).mappings().all() == original_settings
     assert connection.execute(select(members)).mappings().all() == original_members
+    extended = Table("usp_version_settings", MetaData(), autoload_with=connection)
+    assert connection.execute(select(extended.c.members)).scalars().all() == [None, None]
     run_migration(connection, "upgrade")
-    assert len(connection.execute(select(versions)).all()) == 3
+    assert connection.execute(select(settings)).mappings().all() == original_settings
 
 
-def test_merge_never_overwrites_conflicting_preexisting_target(migration_db):
-    connection, _, _ = migration_db
-    run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    connection.execute(versions.update().where(versions.c.version_id == "2.11.1").values(document_ids=["do-not-overwrite"]))
-    with pytest.raises(RuntimeError, match="2.11.1"):
-        run_migration(connection, "upgrade")
-    assert connection.execute(select(versions.c.document_ids).where(versions.c.version_id == "2.11.1")).scalar_one() == ["do-not-overwrite"]
+def test_existing_schema_gate_reports_members_as_an_automatic_additive_column():
+    from app.models.usp_version import UspVersion
+
+    sync = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "schema_sync.py"))
+    metadata = MetaData()
+    UspVersion.__table__.to_metadata(metadata)
+    expected = sync["build_expected"](metadata, mysql.dialect())
+    actual = {"usp_version_settings": {"columns": {
+        "version_id": {"type": "varchar(100)"},
+        "document_ids": {"type": "json"},
+        "members_configured": {"type": "bool"},
+        "updated_by": {"type": "varchar(64)"},
+    }, "indexes": {}}}
+    result = sync["diff_structure"](expected, actual)
+    assert [(item["table"], item["column"], item["classification"]) for item in result["missing_columns"]] == [("usp_version_settings", "members", "AUTOMATIC")]
 
 
-def test_downgrade_restores_latest_edits_and_renames_not_stale_backups(migration_db):
+def test_downgrade_preserves_tables_and_latest_aggregate_data(migration_db):
     connection, settings, members = migration_db
     run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    connection.execute(versions.update().where(versions.c.version_id == "2.11.1").values(
-        version_id="2.11.4", document_ids=["req-new"], members=[], members_configured=True, updated_by="latest-editor"))
+    extended = Table("usp_version_settings", MetaData(), autoload_with=connection)
+    connection.execute(extended.update().where(extended.c.version_id == "2.11.3").values(
+        members=[{"role": "测试", "user_id": "u2", "updated_by": "latest-editor"}],
+        document_ids=["req-latest"], updated_by="latest-editor"))
+    original_settings = connection.execute(select(extended)).mappings().all()
+    original_members = connection.execute(select(members)).mappings().all()
     run_migration(connection, "downgrade")
-    assert "usp_versions" not in inspect(connection).get_table_names()
-    restored = {row["version_id"]: row for row in connection.execute(select(settings)).mappings()}
-    assert "2.11.1" not in restored
-    assert restored["2.11.4"]["document_ids"] == ["req-new"]
-    assert restored["2.11.4"]["members_configured"] is True
-    assert restored["2.11.4"]["updated_by"] == "latest-editor"
-    assert {row.version_id for row in connection.execute(select(members))} == {"release-legacy"}
+    assert set(inspect(connection).get_table_names()) == {"usp_version_settings", "usp_version_members"}
+    assert connection.execute(select(extended)).mappings().all() == original_settings
+    assert connection.execute(select(members)).mappings().all() == original_members
 
 
-def test_member_only_canonical_key_inherits_real_alias_documents_through_rename_and_rollback(migration_db):
-    from sqlalchemy.orm import Session
-    from app.modules.admin.api.usp import VersionRename, rename_version
-
+def test_previously_created_usp_versions_requires_manual_reconciliation(migration_db):
     connection, settings, members = migration_db
-    connection.execute(settings.delete())
-    connection.execute(members.delete())
-    connection.execute(settings.insert(), {"version_id": "v2.11.1", "document_ids": ["req-keep"], "members_configured": True, "updated_by": "doc-editor"})
-    connection.execute(members.insert(), {"version_id": "2.11.1", "role": "研发", "user_id": "u1", "updated_by": "member-editor"})
-    Table("users", MetaData(), Column("id", String(64), primary_key=True), Column("name", String(128)), Column("username", String(64))).create(connection)
-    run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    row = connection.execute(select(versions).where(versions.c.version_id == "2.11.1")).mappings().one()
-    assert row["document_ids"] == ["req-keep"]
-    assert row["members"][0]["user_id"] == "u1"
-    with Session(connection) as session:
-        response = rename_version("2.11.1", VersionRename(version_id="2.11.3"), db=session, actor={"id": "editor", "permissions": ["admin"]})
-        assert response["version_id"] == "2.11.3"
-    run_migration(connection, "downgrade")
-    row = connection.execute(select(settings).where(settings.c.version_id == "2.11.3")).mappings().one()
-    assert row["document_ids"] == ["req-keep"]
-    assert connection.execute(select(members.c.user_id).where(members.c.version_id == "2.11.3")).scalars().all() == ["u1"]
-
-
-@pytest.mark.parametrize("conflict", ["documents", "members"])
-def test_conflicting_aliases_stop_migration_without_overwriting_sources(migration_db, conflict):
-    connection, settings, members = migration_db
-    connection.execute(settings.delete())
-    connection.execute(members.delete())
-    connection.execute(settings.insert(), [
-        {"version_id": "v2.11.1", "document_ids": ["req-1"], "members_configured": True, "updated_by": "first-editor"},
-        {"version_id": "02.011.01", "document_ids": ["req-2"] if conflict == "documents" else ["req-1"], "members_configured": True, "updated_by": "second-editor"},
-    ])
-    if conflict == "members":
-        connection.execute(members.insert(), {"version_id": "v2.11.1", "role": "研发", "user_id": "u1", "updated_by": "first-editor"})
-    original = connection.execute(select(settings)).mappings().all()
-    with pytest.raises(RuntimeError, match="2.11.1"):
+    Table("usp_versions", MetaData(), Column("version_id", String(100), primary_key=True)).create(connection)
+    original_settings = connection.execute(select(settings)).mappings().all()
+    with pytest.raises(RuntimeError, match="usp_versions"):
         run_migration(connection, "upgrade")
-    assert connection.execute(select(settings)).mappings().all() == original
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    assert connection.execute(select(versions)).all() == []
+    assert connection.execute(select(settings)).mappings().all() == original_settings
+    assert "members" not in {column["name"] for column in inspect(connection).get_columns("usp_version_settings")}
 
 
-def test_canonical_clear_takes_precedence_over_old_alias_members_and_documents(migration_db):
-    connection, settings, members = migration_db
-    connection.execute(settings.insert(), {"version_id": "v2.11.1", "document_ids": ["req-outdated"], "members_configured": True, "updated_by": "outdated"})
-    connection.execute(members.insert(), {"version_id": "v2.11.3", "role": "研发", "user_id": "u1", "updated_by": "outdated"})
-    connection.execute(settings.insert(), {"version_id": "2.11.3", "document_ids": [], "members_configured": True, "updated_by": "clear-editor"})
-    run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    rows = {row["version_id"]: row for row in connection.execute(select(versions)).mappings()}
-    assert rows["2.11.1"]["document_ids"] == ["req-2", "req-1"]
-    assert rows["2.11.3"]["members"] == []
-    assert rows["2.11.3"]["members_configured"] is True
+def test_additive_migration_requires_existing_settings_instead_of_creating_empty_tables():
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            with pytest.raises(RuntimeError, match="usp_version_settings"):
+                run_migration(connection, "upgrade")
+            assert inspect(connection).get_table_names() == []
+    finally:
+        engine.dispose()
 
 
-def test_rerunning_import_after_rename_cannot_resurrect_old_version_from_backup(migration_db):
-    connection, _, _ = migration_db
-    run_migration(connection, "upgrade")
-    versions = Table("usp_versions", MetaData(), autoload_with=connection)
-    connection.execute(versions.update().where(versions.c.version_id == "2.11.1").values(version_id="2.11.4"))
-    with pytest.raises(RuntimeError, match="renamed|changed"):
-        run_migration(connection, "upgrade")
-    assert set(connection.execute(select(versions.c.version_id)).scalars()) == {"2.11.4", "2.11.3", "release-legacy"}
+@pytest.mark.parametrize("members_column_exists", [False, True])
+def test_deployment_gate_blocks_retired_merge_table_before_code_upload(members_column_exists):
+    sync = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "schema_sync.py"))
+    expected = {"usp_version_settings": {"columns": {"members": {
+        "ddl": "members JSON", "type": "json", "classification": "AUTOMATIC", "reason": "",
+    }}, "indexes": {}}}
+    actual = {
+        "usp_version_settings": {"columns": {"members": {"type": "json"}} if members_column_exists else {}, "indexes": {}},
+        "usp_versions": {"columns": {"version_id": {"type": "varchar(100)"}}, "indexes": {}},
+    }
+    with pytest.raises(RuntimeError, match="usp_versions"):
+        sync["diff_structure"](expected, actual)

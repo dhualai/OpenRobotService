@@ -1,5 +1,6 @@
 import re
 from calendar import monthrange
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.models.identity import UserDB
-from app.models.usp_version import UspVersion
+from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
@@ -50,6 +51,12 @@ class VersionRename(VersionCreate):
     fallback_version_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
+@dataclass(frozen=True)
+class MemberConfiguration:
+    members: list[dict[str, str]]
+    members_configured: bool
+
+
 def normalize_version_id(version_id: str, *, allow_legacy: bool = False) -> str:
     match = re.fullmatch(r"[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)", version_id)
     if match:
@@ -67,8 +74,12 @@ def can_edit_members(actor: dict[str, Any]) -> bool:
     return has_permission_code(actor, PERM_KB_WRITE) or has_permission_code(actor, PERM_KB_ADMIN)
 
 
+def stored_version_ids(db: Session) -> set[str]:
+    return set(db.scalars(select(UspVersion.version_id).union(select(UspVersionMember.version_id))))
+
+
 def version_alias_ids(db: Session, version_id: str) -> list[str]:
-    stored_ids = db.scalars(select(UspVersion.version_id))
+    stored_ids = stored_version_ids(db)
     return sorted(alias for alias in stored_ids if alias != version_id and normalize_version_id(alias, allow_legacy=True) == version_id)
 
 
@@ -86,11 +97,29 @@ def document_settings(db: Session, version_id: str) -> UspVersion | None:
     return settings
 
 
+def stored_member_configuration(db: Session, version_id: str) -> MemberConfiguration | None:
+    settings = db.get(UspVersion, version_id)
+    members = [
+        {"role": row.role, "user_id": row.user_id, "updated_by": row.updated_by}
+        for row in db.execute(select(UspVersionMember.role, UspVersionMember.user_id, UspVersionMember.updated_by)
+                              .where(UspVersionMember.version_id == version_id)
+                              .order_by(UspVersionMember.role, UspVersionMember.user_id))
+    ]
+    if settings is None and not members:
+        return None
+    return MemberConfiguration(members=members, members_configured=bool(settings and settings.members_configured))
+
+
+def replace_compatibility_members(db: Session, version_id: str, members: list[dict[str, str]]) -> None:
+    db.execute(delete(UspVersionMember).where(UspVersionMember.version_id == version_id))
+    db.add_all(UspVersionMember(version_id=version_id, **member) for member in members)
+
+
 def legacy_member_version_id(db: Session, version_id: str) -> str | None:
     selected_id = None
     selected_bindings = None
     for alias in version_alias_ids(db, version_id):
-        settings = db.get(UspVersion, alias)
+        settings = stored_member_configuration(db, alias)
         members = settings.members if settings else []
         if not members and (settings is None or not settings.members_configured):
             continue
@@ -106,9 +135,10 @@ def legacy_member_version_id(db: Session, version_id: str) -> str | None:
 def editable_settings(db: Session, version_id: str, actor: dict[str, Any], *, preserve_documents: bool = True) -> UspVersion:
     settings = db.scalar(select(UspVersion).where(UspVersion.version_id == version_id).with_for_update())
     if settings is None:
-        aliases = version_alias_ids(db, version_id)
-        existing = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(aliases)).with_for_update()).all() if aliases else []
-        if not existing:
+        source_ids = [version_id, *version_alias_ids(db, version_id)]
+        existing = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(source_ids)).with_for_update()).all()
+        existing_members = db.scalars(select(UspVersionMember).where(UspVersionMember.version_id.in_(source_ids)).with_for_update()).all()
+        if not existing and not existing_members:
             raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
         previous = document_settings(db, version_id) if preserve_documents else None
         settings = UspVersion(version_id=version_id, members=[], document_ids=list(previous.document_ids) if previous else [], members_configured=False)
@@ -117,14 +147,14 @@ def editable_settings(db: Session, version_id: str, actor: dict[str, Any], *, pr
     return settings
 
 
-def member_settings(db: Session, version_id: str, fallback_version_id: str | None = None) -> UspVersion | None:
-    settings = db.get(UspVersion, version_id)
+def member_settings(db: Session, version_id: str, fallback_version_id: str | None = None) -> MemberConfiguration | None:
+    settings = stored_member_configuration(db, version_id)
     members = settings.members if settings else []
     if not members:
         if settings is None or not settings.members_configured:
             alias = legacy_member_version_id(db, version_id)
             if alias is not None:
-                return db.get(UspVersion, alias)
+                return stored_member_configuration(db, alias)
             if fallback_version_id and fallback_version_id != version_id:
                 return member_settings(db, fallback_version_id)
     return settings
@@ -146,7 +176,7 @@ def member_response(db: Session, version_id: str, actor: dict[str, Any], fallbac
 
 
 def managed_version_ids(db: Session) -> list[str]:
-    stored_ids = db.scalars(select(UspVersion.version_id))
+    stored_ids = stored_version_ids(db)
     versions = set()
     for stored_id in stored_ids:
         try:
@@ -205,7 +235,8 @@ def rename_version(
     try:
         source_ids = [version_id, *version_alias_ids(db, version_id)]
         source_rows = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(source_ids)).with_for_update()).all()
-        if not source_rows:
+        source_members = db.scalars(select(UspVersionMember).where(UspVersionMember.version_id.in_(source_ids)).with_for_update()).all()
+        if not source_rows and not source_members:
             raise HTTPException(404, detail="原版本不存在，请刷新后重试")
         if target_id in managed_version_ids(db):
             raise HTTPException(409, detail="目标版本已存在，不能覆盖已有配置")
@@ -218,6 +249,9 @@ def rename_version(
         bindings = [{"role": member["role"], "user_id": member["user_id"], "updated_by": updated_by} for member in members]
         db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by))
         db.flush()
+        replace_compatibility_members(db, target_id, bindings)
+        db.flush()
+        db.execute(delete(UspVersionMember).where(UspVersionMember.version_id.in_(source_ids)))
         db.execute(delete(UspVersion).where(UspVersion.version_id.in_(source_ids)))
         db.commit()
     except HTTPException:
@@ -283,6 +317,7 @@ def put_members(
         settings = editable_settings(db, version_id, actor)
         settings.members_configured = True
         settings.members = [{"role": member.role, "user_id": member.user_id, "updated_by": actor.get("id") or actor["username"]} for member in body.items]
+        replace_compatibility_members(db, version_id, settings.members)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -314,7 +349,11 @@ def put_documents(
     if len(set(body.document_ids)) != len(body.document_ids):
         raise HTTPException(400, detail="不能重复选择同一需求文档")
     try:
-        editable_settings(db, version_id, actor, preserve_documents=False).document_ids = list(body.document_ids)
+        settings = editable_settings(db, version_id, actor, preserve_documents=False)
+        members = stored_member_configuration(db, version_id)
+        settings.document_ids = list(body.document_ids)
+        if members is not None:
+            settings.members = list(members.members)
         db.commit()
     except IntegrityError:
         db.rollback()
