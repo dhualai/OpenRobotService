@@ -53,6 +53,20 @@ describe('UspQuickTicketView', () => {
     expect(screen.queryByText(/协商/)).toBeNull();
   });
 
+  it('讨论区复用 DiscussionPanel 插槽，不再自绘沟通记录', () => {
+    render(
+      <UspQuickTicketView
+        ticket={{ ...BASE, metadata_info: { usp_version_pending: true } }}
+        onBack={vi.fn()}
+        onRefresh={vi.fn()}
+        discussion={<div data-testid="discussion-slot">共享讨论区</div>}
+      />,
+    );
+    expect(screen.getByTestId('discussion-slot')).toBeTruthy();
+    expect(screen.queryByText('沟通记录')).toBeNull();
+    expect(screen.queryByPlaceholderText('补充说明或回复处理人…')).toBeNull();
+  });
+
   it('需求：展示需求具体描述/指派处理人/参与人', () => {
     render(
       <UspQuickTicketView

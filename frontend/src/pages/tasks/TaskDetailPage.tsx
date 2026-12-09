@@ -1972,7 +1972,32 @@ export default function TaskDetailPage() {
   {
     const _uspMeta = (detail.metadata_info || {}) as Record<string, unknown>;
     if (_uspMeta.usp_version || _uspMeta.usp_version_pending) {
-      return <UspQuickTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
+      // 评论区复用普通工单详情同一个 DiscussionPanel（评论/附件/引用/删除/WS/@提及），
+      // 不再在 USP 专属视图里自绘一套简易评论。
+      const discussion = (
+        <DiscussionPanel
+          comments={detail.comments || []}
+          onSend={handleSendComment}
+          onDeleteComment={handleDeleteComment}
+          sending={submittingComment}
+          enableAttach
+          enableAI
+          mentionUsers={projectMembers}
+          mentionAllUsers={allUsers}
+          taskId={detail.id}
+          onTaskUpdated={handleWsTaskUpdated}
+          focusCommentId={focusDiscussion ? focusCommentId : null}
+          focusAuthor={focusDiscussion ? focusAuthor : null}
+        />
+      );
+      return (
+        <UspQuickTicketView
+          ticket={detail}
+          onBack={handleBack}
+          onRefresh={loadDetail}
+          discussion={discussion}
+        />
+      );
     }
   }
   // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。

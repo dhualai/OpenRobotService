@@ -2,7 +2,7 @@
 //
 // 入口：TaskDetailPage 发现 metadata_info.quick_intake && (usp_version || usp_version_pending)
 // 时早退到这里。这类单没有协商机制，只展示提单时填写的字段 + 沟通记录。
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Navbar, Button, Textarea, Toast, Popup } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
@@ -31,11 +31,6 @@ const CSS = `
 .uspq-tags { display: flex; flex-wrap: wrap; gap: 8px; }
 .uspq-tag { font-size: 12px; border-radius: 999px; padding: 3px 10px; background: #f1f5f9; color: #475569; }
 .uspq-tag--warn { background: #fffbeb; color: #b45309; }
-.uspq-comment { border-top: 1px solid #f1f5f9; padding: 10px 0; }
-.uspq-comment:first-of-type { border-top: 0; }
-.uspq-comment__meta { font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
-.uspq-comment__body { font-size: 14px; line-height: 1.7; color: #1f2937; white-space: pre-wrap; overflow-wrap: break-word; }
-.uspq-comment-box { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .uspq-resolve { padding: 18px 16px 28px; display: flex; flex-direction: column; gap: 10px; }
 .uspq-resolve h4 { margin: 0; font-size: 15px; }
 .uspq-resolve__btns { display: flex; gap: 10px; }
@@ -43,7 +38,6 @@ const CSS = `
 `;
 
 type Participant = { username: string; name?: string | null };
-type CommentItem = { id: string | number; content: string; created_by_name?: string; created_at: string };
 
 export interface UspQuickTicketLike {
   id: string;
@@ -59,13 +53,15 @@ export interface UspQuickTicketLike {
   created_at: string;
   metadata_info?: Record<string, unknown>;
   participants?: Participant[];
-  comments?: CommentItem[];
+  comments?: unknown[];
 }
 
 interface Props {
   ticket: UspQuickTicketLike;
   onBack: () => void;
   onRefresh: () => void;
+  /** 复用普通工单详情的 DiscussionPanel（TaskDetailPage 注入） */
+  discussion?: ReactNode;
 }
 
 function str(v: unknown): string {
@@ -79,11 +75,9 @@ function versionLabel(meta: Record<string, unknown>): string {
   return '—';
 }
 
-export default function UspQuickTicketView({ ticket, onBack, onRefresh }: Props) {
+export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussion }: Props) {
   const meta = ticket.metadata_info || {};
   const request = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
-  const [comment, setComment] = useState('');
-  const [posting, setPosting] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolution, setResolution] = useState('');
   const [resolving, setResolving] = useState(false);
@@ -99,26 +93,6 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh }: Props)
   };
   const version = versionLabel(meta);
   const participants = (ticket.participants || []).filter((p) => p && p.username);
-  const comments = ticket.comments || [];
-
-  const handleComment = async () => {
-    const content = comment.trim();
-    if (!content) return;
-    setPosting(true);
-    try {
-      await request(`/${ticket.id}/comments`, {
-        method: 'POST',
-        body: JSON.stringify({ content, is_public: true }),
-      });
-      setComment('');
-      Toast({ message: '已发送', theme: 'success' });
-      onRefresh();
-    } catch (e) {
-      Toast({ message: `发送失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
-    } finally {
-      setPosting(false);
-    }
-  };
 
   const handleResolve = async () => {
     const text = resolution.trim();
@@ -211,27 +185,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh }: Props)
         <div className="uspq-body">{bugFields.special || <span className="uspq-empty">无</span>}</div>
       </div>
 
-      <div className="uspq-card">
-        <h4 className="uspq-h">沟通记录</h4>
-        {comments.length ? comments.map((c) => (
-          <div className="uspq-comment" key={c.id}>
-            <div className="uspq-comment__meta">{c.created_by_name || '—'} · {formatDateTime(c.created_at)}</div>
-            <div className="uspq-comment__body">{c.content}</div>
-          </div>
-        )) : <div className="uspq-empty">暂无沟通记录</div>}
-        <div className="uspq-comment-box">
-          <Textarea
-            value={comment}
-            onChange={(v) => setComment(String(v))}
-            placeholder="补充说明或回复处理人…"
-            maxlength={1000}
-            autosize={{ minRows: 2, maxRows: 5 }}
-          />
-          <Button theme="primary" size="small" loading={posting} onClick={() => void handleComment()}>
-            发送
-          </Button>
-        </div>
-      </div>
+      {discussion}
 
       {canResolve && (
         <div className="uspq-card">
