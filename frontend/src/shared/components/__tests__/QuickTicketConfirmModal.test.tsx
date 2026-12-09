@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 
 const mockFetchVersions = vi.fn();
 vi.mock('@/api/usp', () => ({
-  fetchUspVersions: () => mockFetchVersions(),
+  fetchUspManagedVersions: () => mockFetchVersions(),
 }));
 
 import QuickTicketConfirmModal from '../QuickTicketConfirmModal';
@@ -37,12 +37,9 @@ describe('QuickTicketConfirmModal', () => {
     cleanup();
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue({
-      versions: [
-        { id: 'usp_v2111', semver: 'v2.11.1', tags: ['latest'], published: true },
-        { id: 'usp_v2103', semver: 'v2.10.3', tags: [], published: true },
-        { id: 'usp_v2102', semver: 'v2.10.2', tags: [], published: false },
-      ],
-      tags: {},
+      items: [{ version_id: '2.11.1' }, { version_id: '2.10.3' }, { version_id: '2.10.2' }],
+      current_version_id: '2.11.1',
+      can_edit: true,
     });
   });
 
@@ -128,13 +125,13 @@ describe('QuickTicketConfirmModal', () => {
     );
     await waitFor(() => expect(mockFetchVersions).toHaveBeenCalled());
     const versionSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
-    fireEvent.change(versionSelect, { target: { value: 'usp_v2103' } });
+    fireEvent.change(versionSelect, { target: { value: '2.10.3' } });
     expect(screen.getByText('版本：v2.10.3')).toBeTruthy();
     fillBugFields();
     fireEvent.click(screen.getByText('提交工单'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const ov = onSubmit.mock.calls[0][0] as Record<string, unknown>;
-    expect(ov.usp_version).toEqual({ id: 'usp_v2103', semver: 'v2.10.3' });
-    expect(ov.version).toBe('v2.10.3');
+    expect(ov.usp_version).toEqual({ id: '2.10.3', semver: '2.10.3' });
+    expect(ov.version).toBe('2.10.3');
   });
 });

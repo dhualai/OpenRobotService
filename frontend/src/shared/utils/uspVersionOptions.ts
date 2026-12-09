@@ -1,5 +1,19 @@
-import type { UspVersion } from '@/api/usp';
-import { uspVersionForDate } from './uspVersion';
+import type { UspManagedVersions, UspVersion } from '@/api/usp';
+import { uspVersionForDate, uspVersionStatus } from './uspVersion';
+
+/**
+ * 后台管理「USP 产品 → 新增版本」维护的版本（`usp_versions`）→ 版本面板通用结构。
+ * 版本面板只认版本号（semver），id 直接用后台的 version_id。
+ */
+export function managedVersionsToUspVersions(
+  data: UspManagedVersions | null | undefined,
+): UspVersion[] {
+  return (data?.items || []).map(({ version_id }) => ({
+    id: version_id,
+    semver: version_id,
+    published: uspVersionStatus(version_id, new Date()) !== '计划中',
+  }));
+}
 
 export type UspVersionOption = {
   id: string;
@@ -74,7 +88,10 @@ export function buildUspVersionOptions(versions: UspVersion[]): UspVersionOption
     ...older.map((v) => ({
       id: v.id,
       semver: v.semver,
-      label: v.published ? '以往版本' : '以往版本（未发布/开发中）',
+      // 后台管理的版本没有 release 发布状态，用日历口径标「历史/计划中」
+      label: uspVersionStatus(v.semver, new Date()) === '计划中'
+        ? '以往版本（计划中）'
+        : '以往版本',
       group: 'older' as const,
       kind: 'other' as const,
     })),

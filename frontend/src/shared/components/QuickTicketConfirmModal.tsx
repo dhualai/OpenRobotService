@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
 import UserSelect from '@/shared/components/UserSelect';
 import MultiUserSelect from '@/shared/components/MultiUserSelect';
-import { fetchUspVersions, type UspVersion } from '@/api/usp';
-import { buildUspVersionOptions } from '@/shared/utils/uspVersionOptions';
+import { fetchUspManagedVersions, type UspVersion } from '@/api/usp';
+import { buildUspVersionOptions, managedVersionsToUspVersions } from '@/shared/utils/uspVersionOptions';
 import type { UserItem } from '@/api/users';
 import type { TicketDraft } from '@/api/ai';
 
@@ -96,8 +96,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onCl
   useEffect(() => {
     if (!visible) return;
     setVersionsLoading(true);
-    fetchUspVersions()
-      .then((data) => setVersions(Array.isArray(data?.versions) ? data.versions : []))
+    fetchUspManagedVersions()
+      .then((data) => setVersions(managedVersionsToUspVersions(data)))
       .catch(() => setVersions([]))
       .finally(() => setVersionsLoading(false));
   }, [visible]);

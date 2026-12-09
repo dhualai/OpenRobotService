@@ -64,6 +64,7 @@ const mockPrepareQuick = vi.fn();
 
 vi.mock('@/api/usp', () => ({
   fetchUspVersions: () => mockFetchUspVersions(),
+  fetchUspManagedVersions: () => mockFetchUspVersions(),
 }));
 
 vi.mock('@/api/ai', async (importOriginal) => {
@@ -169,12 +170,9 @@ describe('ChatPanel Skill 选择器', () => {
     mockPrepareQuick.mockReset();
     mockFetchUspVersions.mockReset();
     mockFetchUspVersions.mockResolvedValue({
-      versions: [
-        { id: 'usp_v2101', semver: '2.10.1', tags: [], published: true },
-        { id: 'usp_v2102', semver: '2.10.2', tags: [], published: true },
-        { id: 'usp_v2103', semver: 'v2.10.3', tags: ['latest'], published: true },
-      ],
-      tags: {},
+      items: [{ version_id: '2.10.1' }, { version_id: '2.10.2' }, { version_id: '2.10.3' }],
+      current_version_id: '2.10.3',
+      can_edit: true,
     });
 
     wbState = {
@@ -544,7 +542,7 @@ describe('ChatPanel Skill 选择器', () => {
     expect(mockPrepareQuick.mock.calls[0][0]).toMatchObject({
       project: 'USP产品',
       project_id: '000',
-      usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
+      usp_version: { id: '2.10.3', semver: '2.10.3' },
     });
     const modal = await screen.findByTestId('quick-ticket-confirm-modal');
     expect(modal).toBeVisible();
