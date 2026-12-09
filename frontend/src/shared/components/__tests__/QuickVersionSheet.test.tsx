@@ -4,31 +4,38 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 
 const mockFetchVersions = vi.fn();
 vi.mock('@/api/usp', () => ({
-  fetchUspVersions: () => mockFetchVersions(),
+  fetchUspManagedVersions: () => mockFetchVersions(),
 }));
 
 // 日历周版本（默认 2.10.3，便于复用原有用例；单测可改成 2.11.1 验证本周版本）
 const versionState = vi.hoisted(() => ({ current: '2.10.3' }));
 vi.mock('@/shared/utils/uspVersion', () => ({
   uspVersionForDate: () => versionState.current,
+  uspVersionStatus: (version: string) => {
+    const parts = version.split('.').map(Number);
+    const current = versionState.current.split('.').map(Number);
+    for (let i = 0; i < 3; i += 1) {
+      if (parts[i] !== current[i]) return parts[i] > current[i] ? '计划中' : '历史';
+    }
+    return '当前';
+  },
 }));
 
 import QuickVersionSheet from '../QuickVersionSheet';
 
-const VERSIONS = [
-  { id: 'usp_v2100', semver: '2.10.0', tags: [], published: true },
-  { id: 'usp_v2101', semver: '2.10.1', tags: [], published: true },
-  { id: 'usp_v2102', semver: '2.10.2', tags: [], published: true },
-  { id: 'usp_v2103', semver: 'v2.10.3', tags: ['latest'], published: true },
-  { id: 'usp_v2110', semver: 'v2.11.0', tags: ['dev'], published: false },
-];
+/** 后台管理（USP 产品 → 新增版本）只维护版本号 */
+function managed(ids: string[]) {
+  return { items: ids.map((version_id) => ({ version_id })), current_version_id: ids[0] || null, can_edit: true };
+}
+
+const MANAGED = managed(['2.10.3', '2.10.2', '2.10.1', '2.10.0', '2.11.0']);
 
 describe('QuickVersionSheet', () => {
   beforeEach(() => {
     cleanup();
     versionState.current = '2.10.3';
     mockFetchVersions.mockReset();
-    mockFetchVersions.mockResolvedValue({ versions: VERSIONS, tags: {} });
+    mockFetchVersions.mockResolvedValue(MANAGED);
   });
 
   it('展示当前版本 + 两个历史版本 + 待定 + 以往版本', async () => {
@@ -44,18 +51,10 @@ describe('QuickVersionSheet', () => {
     expect(screen.queryByText('v2.10.0')).toBeNull();
   });
 
-  it('历史两个按版本号紧邻当前，不因未发布/dev 跳到 2.9.x', async () => {
-    mockFetchVersions.mockResolvedValue({
-      versions: [
-        { id: 'usp_v2103', semver: 'v2.10.3', tags: ['latest'], published: true },
-        // 2.10.2/2.10.1 未发布或被标 dev，也必须作为紧邻历史出现
-        { id: 'usp_v2102', semver: 'v2.10.2', tags: [], published: false },
-        { id: 'usp_v2101', semver: 'v2.10.1', tags: ['dev'], published: false },
-        { id: 'usp_v290', semver: 'v2.9.0', tags: [], published: true },
-        { id: 'usp_v2110', semver: 'v2.11.0', tags: ['dev'], published: false },
-      ],
-      tags: {},
-    });
+  it('历史两个按版本号紧邻当前', async () => {
+    mockFetchVersions.mockResolvedValue(
+      managed(['2.10.3', '2.10.2', '2.10.1', '2.9.0', '2.11.0']),
+    );
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={vi.fn()} />,
     );
@@ -66,16 +65,11 @@ describe('QuickVersionSheet', () => {
     expect(screen.queryByText('v2.11.0')).toBeNull();
   });
 
-  it('本周日历版本不在 release 列表时，当前版本仍显示本周版本', async () => {
+  it('本周日历版本不在后台版本列表时，当前版本仍显示本周版本', async () => {
     versionState.current = '2.11.1';
-    mockFetchVersions.mockResolvedValue({
-      versions: [
-        { id: 'usp_v2103', semver: 'v2.10.3', tags: ['latest'], published: true },
-        { id: 'usp_v2102', semver: 'v2.10.2', tags: [], published: true },
-        { id: 'usp_v290', semver: 'v2.9.0', tags: [], published: true },
-      ],
-      tags: {},
-    });
+    mockFetchVersions.mockResolvedValue(
+      managed(['2.10.3', '2.10.2', '2.9.0']),
+    );
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={vi.fn()} />,
     );
@@ -96,7 +90,7 @@ describe('QuickVersionSheet', () => {
     const item = await screen.findByText('v2.10.3');
     fireEvent.click(item.closest('button')!);
     await waitFor(() => expect(onConfirm).toHaveBeenCalledWith({
-      kind: 'version', id: 'usp_v2103', semver: 'v2.10.3',
+      kind: 'version', id: '2.10.3', semver: '2.10.3',
     }));
   });
 
@@ -116,6 +110,6 @@ describe('QuickVersionSheet', () => {
     );
     fireEvent.click(await screen.findByText('以往版本…'));
     expect(await screen.findByText('v2.10.0')).toBeTruthy();
-    expect(screen.getByText('开发中')).toBeTruthy();
+    expect(screen.getByText('计划中')).toBeTruthy();
   });
 });

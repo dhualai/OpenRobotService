@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Popup } from 'tdesign-mobile-react';
-import { fetchUspVersions, type UspVersion } from '@/api/usp';
-import { uspVersionForDate } from '@/shared/utils/uspVersion';
+import { fetchUspManagedVersions, type UspVersion } from '@/api/usp';
+import { uspVersionForDate, uspVersionStatus } from '@/shared/utils/uspVersion';
+import { managedVersionsToUspVersions } from '@/shared/utils/uspVersionOptions';
 
 export type QuickVersionPick =
   | { kind: 'version'; id: string; semver: string }
@@ -43,12 +44,11 @@ function versionText(value: string): string {
   return /^v/i.test(value) ? value : `v${value}`;
 }
 
+/** 展开口径：后台管理只有「版本号」，用日历口径标当前/历史/计划中 */
 function tagLabel(version: UspVersion): string {
-  const tags = version.tags || (version.tag ? [version.tag] : []);
-  if (tags.includes('latest')) return '当前版本（在测）';
-  if (tags.includes('stable')) return '稳定版';
-  if (tags.includes('dev')) return '开发中';
-  return version.published ? '已发布' : '未发布';
+  const status = uspVersionStatus(version.semver, new Date());
+  if (status === '计划中') return '计划中';
+  return status === '当前' ? '当前版本' : '历史版本';
 }
 
 export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
@@ -62,8 +62,10 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     setLoading(true);
     setError('');
     try {
-      const data = await fetchUspVersions();
-      setVersions(Array.isArray(data?.versions) ? data.versions : []);
+      // 版本号统一从后台管理（USP 产品 → 新增版本，usp_versions）拉，
+      // 不再直连智库 release 接口。
+      const data = await fetchUspManagedVersions();
+      setVersions(managedVersionsToUspVersions(data));
     } catch {
       setError('版本列表加载失败，请重试');
     } finally {
@@ -83,9 +85,8 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     [versions],
   );
   // 当前版本 = 本周日历版本（与 USP 产品页「当前查看版本」同一口径）。
-  // 后台 release 表可能还没建本周版本（例如本周 2.11.1 尚未发布/建构建），
-  // 此时**不能**退到 tags.latest（会显示成 2.10.x）；用日历版本合成一个
-  // 选项，id 暂用 semver，后续后台建了 release 可按版本号对上。
+  // 后台管理可能还没「新增版本」本周版本（例如本周 2.11.1 尚未生成），
+  // 此时用日历版本合成一个选项，id 暂用 semver，后续后台建了版本可按版本号对上。
   const current = useMemo<UspVersion>(() => {
     const calendarCurrent = uspVersionForDate(new Date());
     return sorted.find(
@@ -99,9 +100,8 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   }, [sorted]);
   const quickPicks = useMemo(() => {
     if (!current) return [] as UspVersion[];
-    // 历史两个 = 按版本号紧邻当前版本的前两个（不按 published/dev 过滤）：
-    // 2.10.3 的历史必须是 2.10.2、2.10.1，哪怕其中某个在 portal 里还没发布
-    // 或被标成 dev；按 published 过滤会跳到 2.9.x，用户实测已踩过。
+    // 历史两个 = 按版本号紧邻当前版本的前两个（后台管理允许跳号，
+    // 这里只按 semver 排序取相邻，不依赖任何发布状态）。
     const history = sorted
       .filter((v) => v.id !== current.id && semverLess(v.semver, current.semver))
       .slice(0, 2);
@@ -164,7 +164,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             </button>
           </div>
         )}
-        {!loading && !error && !sorted.length && (
+        {!loading && !error && !quickPicks.length && (
           <div className="quick-version-sheet__status">暂无可选版本，请稍后再试</div>
         )}
 
