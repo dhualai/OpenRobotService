@@ -494,13 +494,32 @@ const MessageBubble = memo(function MessageBubble({
   // 手柄定位/拖拽由父层按 selectionchange 驱动；容器禁选在此气泡临时放开（CSS）
   useEffect(() => {
     if (!selActive || IS_IOS) return;
-    const content = wrapRef.current?.querySelector(':scope > .chat-bubble');
-    const sel = window.getSelection();
-    if (!content || !sel) return;
-    const range = document.createRange();
-    range.selectNodeContents(content);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    // 规避安卓内核绘制伪影（长按全选瞬间出现「一闪而过、错开的文字副本」）：
+    // ① 双 rAF 推迟建选区——先让 chat-sel-active 的放开样式完整走一帧渲染，
+    //   避开「样式切换与 addRange 同帧」时内核选择高亮的错位绘制；
+    // ② 选区收窄到正文节点（用户消息 __text / AI 消息 markdown-body，回退整气泡），
+    //   不含气泡 padding 与操作钮——跨块矩形更少，XWeb 等内核行盒级选区错位概率更低。
+    //   复制内容不受影响（正文文本都在这两个节点内，复制跟随选区逻辑不变）。
+    let raf1 = 0;
+    let raf2 = 0;
+    const run = () => {
+      const content = wrapRef.current?.querySelector(
+        ':scope > .chat-bubble .chat-bubble__text, :scope > .chat-bubble .markdown-body',
+      ) ?? wrapRef.current?.querySelector(':scope > .chat-bubble');
+      const sel = window.getSelection();
+      if (!content || !sel) return;
+      const range = document.createRange();
+      range.selectNodeContents(content);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(run);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [selActive]);
   return (
     <div
