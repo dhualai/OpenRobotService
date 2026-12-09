@@ -112,6 +112,16 @@ def supervisor_max_run_seconds() -> int:
     return _hot_int("SUPERVISOR_MAX_RUN_SECONDS", 300)
 
 
+def host_queue_wait_timeout() -> int:
+    """同一现场机排队等会话的上限（秒，热生效，默认 180）。
+
+    口径：排队是**单次查询**级的等待（同一时间一台机只开一条 SSH 会话）。
+    超时只让这一次取证失败（结果里写明是排队超时、前方还有几个），排查继续用
+    已有证据出结论，不打断整轮。≤0 表示不限（旧行为）。
+    """
+    return _hot_int("HOST_QUEUE_WAIT_TIMEOUT_S", 180)
+
+
 def agent_state_debug_dump() -> bool:
     """是否把状态块原文打进日志（热生效，**默认关**）。
 

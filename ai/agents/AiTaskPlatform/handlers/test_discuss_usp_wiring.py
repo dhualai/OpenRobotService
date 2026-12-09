@@ -10,7 +10,8 @@ import re
 
 from ai.agents.AiTaskPlatform.handlers import discuss_flow as D
 
-SRC = inspect.getsource(D.DiscussFlow.discuss)
+# discuss() 入口只做运行登记/去重，排查主体现在 _discuss_impl
+SRC = inspect.getsource(D.DiscussFlow._discuss_impl)
 
 
 def test_forensic_caps_constant_matches_registered_capabilities():

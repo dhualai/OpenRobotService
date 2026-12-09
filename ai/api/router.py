@@ -1881,6 +1881,12 @@ class TaskDiscussInjectRequest(BaseModel):
     text: str = Field(default="", description="插入当前排查轮次的补充文字")
     lane: str = Field(default="steer", description="steer=插入本轮；followup=结束后跟进，不进入当前排查")
 
+
+class TaskCancelRequest(BaseModel):
+    task_id: str = Field(..., description="工单 ID")
+    run_id: str = Field(default="", description="只取消指定运行；为空取消该工单所有在跑运行")
+    username: str = Field(default="", description="当前用户（后端从 token 解析，前端可不传）")
+
 @task_agent_router.post("/diagnose", summary="诊断报告（[帮我分析] 按钮）")
 async def task_diagnose(body: TaskDiagnoseRequest, request: Request) -> dict:
     """全能力诊断 → 即时返回报告（不存库）"""
@@ -1992,6 +1998,10 @@ async def task_discuss_stream(body: TaskDiscussRequest, request: Request):
                 on_rewrite=on_rewrite,
             )
             await queue.put(("result", result if isinstance(result, dict) else {"reply": str(result)}))
+        except asyncio.CancelledError:
+            # /task/cancel 或进程收尾：让前端区分「取消」与「失败」，不弹失败提示
+            await queue.put(("cancelled", "本轮排查已取消。"))
+            raise
         except Exception as e:
             logger.exception(
                 f"[discuss.stream] 失败: task_id={body.task_id}, query={query_preview}"
@@ -2015,6 +2025,9 @@ async def task_discuss_stream(body: TaskDiscussRequest, request: Request):
                     data.pop("reasoning_trace", None)
                     data.pop("_trace", None)
                     yield f"event: result\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                elif kind == "cancelled":
+                    yield f"event: cancelled\ndata: {json.dumps({'message': payload}, ensure_ascii=False)}\n\n"
+                    break
                 elif kind == "error":
                     yield f"event: error\ndata: {json.dumps({'message': payload}, ensure_ascii=False)}\n\n"
                 elif kind == "done":
@@ -2053,6 +2066,34 @@ async def task_discuss_inject(body: TaskDiscussInjectRequest, request: Request) 
     except Exception as e:
         logger.exception(f"[discuss.inject] 失败: task_id={body.task_id}")
         return {"code": 1, "message": str(e)}
+
+
+@task_agent_router.post("/cancel", summary="取消本工单正在进行的排查")
+async def task_cancel(body: TaskCancelRequest, request: Request) -> dict:
+    """取消排查 / 帮我分析。
+
+    - 不带 run_id：取消该工单下所有在跑的运行（工单级「停止」）；
+    - 带 run_id：只取消指定运行（过程区事件里带 run_id，可按需回传）。
+    排队中的查询立即出队；已在执行的远端命令等它退出才释放主机名额，
+    不会出现「取消后同一台机并发开两条 SSH 会话」。结果里不写 AI 评论。
+    """
+    import logging
+    logger = logging.getLogger("TASK_AGENT")
+    username, _ = _current_user(request)
+    if not username:
+        username = (body.username or "").strip()
+    try:
+        from ai.agents.AiTaskPlatform.runtime import run_registry
+        runs = run_registry.cancel(ticket_id=body.task_id, run_id=body.run_id or "")
+    except Exception as e:
+        logger.exception(f"[cancel] 失败: task_id={body.task_id}")
+        return {"code": 1, "message": str(e)}
+    run_ids = [r.run_id for r in runs]
+    logger.info(
+        f"[cancel] task_id={body.task_id} user={username} "
+        f"run_id={body.run_id or '-'} cancelled={run_ids or '无'}"
+    )
+    return {"code": 0, "data": {"cancelled": bool(run_ids), "run_ids": run_ids}}
 
 
 @task_agent_router.get("/tickets/similar", summary="@# 相似工单（向量）")

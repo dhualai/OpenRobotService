@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple, Un
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for_cfg
+from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout
 from ai.agents.AiTaskPlatform.server_pull.remote_exec import (
     DEFAULT_SOURCES,
     CommandRunner,
@@ -86,12 +87,23 @@ async def execute(
         return _fail(f"env_config_failed: {type(e).__name__}: {str(e)[:200]}")
     try:
         async with lock_for_cfg(cfg):
-            res = await asyncio.to_thread(
+            fut = asyncio.ensure_future(asyncio.to_thread(
                 run_remote, runner, args,
                 docker_container=cfg.get("docker_container", "") or "",
                 docker_sudo=bool(cfg.get("docker_sudo")),
                 timeout=timeout, python_bin=python_bin, script=script,
-            )
+            ))
+            try:
+                res = await asyncio.shield(fut)
+            except asyncio.CancelledError:
+                # 本运行被取消，但远端命令还在跑：等它退出再让主机名额释放，
+                # 否则同一台机会同时开第二条会话（文档「运行与并发」第 4 条）。
+                await asyncio.wait([fut])
+                if fut.done() and not fut.cancelled():
+                    fut.exception()  # 消费异常，避免「未取异常」告警
+                raise
+    except HostQueueTimeout as e:
+        return _fail(f"host_queue_timeout: {e}", retryable=True)
     except Exception as e:  # noqa: BLE001
         return _fail(f"execute_failed: {type(e).__name__}: {str(e)[:200]}")
     res["_wall_ms"] = round((time.time() - t0) * 1000)

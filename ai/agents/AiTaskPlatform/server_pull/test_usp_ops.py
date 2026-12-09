@@ -194,3 +194,31 @@ def test_catalog_does_not_leak_paths_or_content():
 def test_catalog_empty_when_inventory_failed():
     assert U.inventory_catalog({"ok": False, "error": "x"}) == ""
     assert U.inventory_catalog({}) == ""
+
+
+def test_cancel_during_ssh_keeps_host_slot_until_thread_exits():
+    """取消时远端命令还在跑：名额不能提前释放，否则同机会并发开两条会话。"""
+    from ai.agents.AiTaskPlatform.server_pull import host_queue
+
+    async def go():
+        host_queue.reset_all()
+        runner = _use(FakeRunner(delay=0.25))
+        task = asyncio.create_task(U.execute(CFG, ["x"], timeout=10))
+        await asyncio.sleep(0.05)  # 线程已开始
+        gate = host_queue.gate_for(CFG["host"], CFG["port"])
+        assert gate.snapshot()["busy"] is True
+
+        task.cancel()
+        await asyncio.sleep(0.02)
+        # 已被取消，但线程还没退出：名额必须继续被占着
+        assert gate.snapshot()["busy"] is True, "取消后不得立刻放掉主机名额"
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert gate.snapshot()["busy"] is False
+        assert runner.max_active == 1
+
+    try:
+        asyncio.run(go())
+    finally:
+        host_queue.reset_all()

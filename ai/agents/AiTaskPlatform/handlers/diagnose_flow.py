@@ -396,6 +396,50 @@ class DiagnoseFlow:
             self._diag_user_discussion = ""
 
     async def diagnose(self, task_id: str, username: str = "") -> dict:
+        """「帮我分析」入口：登记运行（同工单只跑一个）后执行。
+
+        两个用户同时点、或多开标签页重复点，第二下不再另起一遍分析，直接提示
+        正在分析。运行状态由 runtime/run_registry 统一维护，异常路径标记 failed。
+        """
+        from ai.agents.AiTaskPlatform.runtime import run_registry
+
+        t0 = time.perf_counter()
+        run, dup = run_registry.begin(
+            ticket_id=task_id, question="__diagnose__", kind="diagnose",
+        )
+        if dup is not None:
+            logger.info(
+                f"[diagnose] 重复提交，复用在跑运行 task={task_id} run={dup.run_id}"
+            )
+            return {
+                "task_id": task_id,
+                "root_cause_analysis": "",
+                "suggested_actions": [],
+                "references": [],
+                "confidence": 0.0,
+                "needs_more_info": False,
+                "missing_info": [],
+                "attachment_analysis": {"has_logs": False, "summary": ""},
+                "history_found": False,
+                "report_md": "该工单的分析正在进行中，完成后刷新即可看到结果。",
+                "duplicate_of": dup.run_id,
+                "_trace": self._pop_trace(),
+                "_total_ms": round((time.perf_counter() - t0) * 1000),
+            }
+        run_registry.set_current(run)
+        try:
+            result = await self._diagnose_impl(task_id=task_id, username=username, run=run)
+        except asyncio.CancelledError:
+            # 取消入口（/task/cancel）：与失败区分，便于统计与重试判断
+            run_registry.finish(run.run_id, run_registry.STATUS_CANCELLED)
+            raise
+        except Exception:
+            run_registry.finish(run.run_id, run_registry.STATUS_FAILED)
+            raise
+        run_registry.finish(run.run_id, run_registry.STATUS_DONE)
+        return result
+
+    async def _diagnose_impl(self, task_id: str, username: str = "", run=None) -> dict:
         """全能力诊断 → 即时返回报告 JSON（不存库）。
 
         使用能力：附件分析 + 历史工单检索。
@@ -417,12 +461,34 @@ class DiagnoseFlow:
 
         # 过程区进度：与 discuss 同款 ai.progress（事件封套只 running，收尾 done），
         # 让 [帮我分析] 也能在讨论区上方实时看到 AI 正在执行哪一步（像 @AI 讨论一样）。
-        run_id = f"{task_id}:{int(time.time() * 1000)}"
+        # 运行标识来自 run_registry（与去重、排队、状态查询同一实体）
+        run_id = run.run_id if run is not None else f"{task_id}:{int(time.time() * 1000)}"
         prog = _DiagProgress(task_id, run_id)
         # 首个 running 必须 await 确定性送达 → 前端才建立「执行过程区」；
         # 否则只收到收尾 done 时过程区恒不显示（与 discuss 首条 running 同等处理）。
         prog.seed("planning", "正在加载工单上下文并规划分析", capability="planning")
         await _broadcast_ai_progress_await(task_id, run_id, prog.snapshot(), "running")
+
+        # 现场机排队可见化：主机队列的等待/拿到事件挂到过程区（见 server_pull/host_queue.py）
+        def _on_host_queue_event(ev: dict) -> None:
+            if ev.get("type") == "host_wait":
+                ahead = max(0, int(ev.get("position") or 1) - 1)
+                prog.add(
+                    "host_wait",
+                    f"等待现场机 {ev.get('host')} 空闲（前方 {ahead} 个查询）",
+                    capability="ssh",
+                )
+            elif ev.get("type") == "host_acquired":
+                prog.done("host_wait", "已获得现场会话")
+            elif ev.get("type") == "host_wait_timeout":
+                prog.done(
+                    "host_wait",
+                    f"等待现场机 {ev.get('host')} 超时，本次未取证",
+                    result_summary=f"前方仍有 {ev.get('ahead')} 个查询",
+                )
+
+        if run is not None:
+            run.on_event = _on_host_queue_event
 
         # 1. 加载工单上下文
         t1 = time.perf_counter()
