@@ -56,8 +56,8 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
     数据源是 state.project_candidates（_proj_pick_block 注入 + 服务端
     code 匹配），题面只是展示，两端解耦。注意保持单段（无空行）——
     前端按第一个空行切分插按钮，无空行时按钮自然落在话术下方。"""
-    fallback = ("列表里没有你的项目，稍后在工单弹窗里搜索选择，"
-                "或勾选「没有我的项目」由管理员新建。")
+    fallback = ("列表里没有你的项目？点下方「没有我的项目」，到工单弹窗里"
+                "搜索全部项目（确实没有项目，再勾选弹窗里的兜底双工单）。")
     if len(candidates) == 1:
         return (f"出单前确认一下关联项目——看到你最近提交过 "
                 f"{_format_project_display(candidates[0])} 的工单，还是这个项目吗？"
@@ -74,6 +74,15 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
 # ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
 # 弹窗、不在对话里逐项收集字段。
 _USP_PRODUCT_NAME = "USP产品"
+# 项目选择题的显式兜底项（1329）：聊天题里点「没有我的项目」等价于用户
+# 直接输入这句话，由 AI 跳过项目追问、进入弹窗全量搜索；不预勾弹窗里的
+# 兜底勾选项（是否真的没有项目由用户在弹窗里决定）。
+_NO_PROJECT_NAMES = ("没有我的项目", "列表里没有我的项目")
+
+
+def _is_none_project_text(value: str) -> bool:
+    return str(value or "").strip() in _NO_PROJECT_NAMES
+
 # 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
 # 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
 # 普通提单仍按原项目名规则，不扩大匹配面。
@@ -127,7 +136,7 @@ def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
     """快速提单的项目题话术：不复用普通项目题的「最近提交过某项目」措辞
     （快速提单候选固定包含 USP产品，未必是用户提单史）。"""
     return ("这张单要关联哪个项目？点击下方按钮选择，或直接回复序号。"
-            "列表里没有的项目，稍后可在工单弹窗里搜索选择。")
+            "列表里没有？点下方「没有我的项目」继续，到工单弹窗里搜索全部项目。")
 
 
 def _build_quick_summary_ask(ticket_type: str) -> str:
@@ -504,6 +513,30 @@ def _file_in_allow(r, allow_map: Dict[str, List[str]]) -> bool:
     if not allow:
         return True
     return (r.source_file or "").rsplit("/", 1)[-1] in allow
+
+
+def _is_last_ticket_reference_submission(state: AgentState, query: str,
+                                         reset_ticket: bool = False) -> bool:
+    """1224 生产实锤：用户引用上一张已提交工单的号、且本轮主题没变时，
+    即使 LLM 误判提单意图，也不能再生成一版“看起来像上一张”的新草稿。"""
+    last = state.last_submitted_ticket or {}
+    last_no = str(last.get("ticket_id") or "").strip()
+    last_topic = str(last.get("topic") or "").strip()
+    cur_topic = str(state.problem_summary or "").strip()
+    if not last_no or last_no == "cancelled" or reset_ticket:
+        return False
+    q = query or ""
+    has_last = (
+        f"#{last_no}" in q
+        or f"工单{last_no}" in q
+        or (len(last_no) >= 3 and last_no in q)
+    )
+    same_topic = bool(
+        last_topic and cur_topic and (
+            last_topic == cur_topic
+            or last_topic in cur_topic
+            or cur_topic in last_topic))
+    return has_last and same_topic
 
 
 def _can_submit(state: AgentState) -> tuple[bool, str]:
@@ -1594,7 +1627,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 - `ticket_cancel`：本轮用户**明确表示不想提单**（"不用转工单""我没说转工单""算了"）→ true；其余 → false
 - `project_none`：系统此前出过项目选择题、本轮用户表示**候选列表里没有他要的项目**（"我的项目不在里面""列表里没有""都不是我的项目"）→ true；正常答序号/报项目名/没在讨论项目 → false
 - `reset_ticket`：对话里已有工单草稿，但用户本轮要提的是**另一个新问题**的单（话题已切换，旧草稿是别的问题的）→ true，服务端会清掉旧草稿和旧字段重新收集；给旧草稿补充信息、或没有旧草稿时一律 false
-- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容
+- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容。🔴 如果用户引用的是**已经提交过**的工单号、只是在查询/要求处理/指派该单，并没有描述新的问题，不要 action=submit、不要生成新工单；只有明确说明「这是新问题/新需求」并给出内容时才提单。
 🔴 **能力边界**：你没有任何系统操作能力——不能注册/创建/重置账号、不能改平台配置、不能发通知、不能操作车辆或工单状态。知识库描述的平台功能（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**：用户发出这类指令时，只解释平台会怎么处理、引导用户走正确入口，**绝不声称「已完成/已注册/已创建/已提交」**——你的话不产生任何系统动作，唯一能做的真实动作是生成工单草稿（且需用户确认）
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
@@ -5048,7 +5081,7 @@ class AiDiagnosisPlatform:
             f'"project":"固定为空字符串——项目由用户在确认弹窗搜索选择，不要从对话提取",'
             f'"fault_code":"仅type=problem时填，故障码","special_notes":"所有类型可用，特殊说明（用户指名处理人、额外备注等）",'
             f'"steps_to_reproduce":"仅type=bug时填","expected_result":"仅type=bug时填",'
-            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:阻塞/主要/次要/轻微",'
+            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:致命/严重/一般/轻微",'
             f'"version":"仅type=bug时填","scenario":"仅type=feature时填，需求场景",'
             f'"expected_effect":"仅type=feature时填","source":"仅type=feature时填:客户提出/内部发现/竞品对标",'
             f'"support_type":"仅type=support时填","preferred_response":"仅type=support时填:电话/现场/线上",'
@@ -5833,6 +5866,17 @@ class AiDiagnosisPlatform:
             pool = state.project_candidates or await self._quick_project_pool(
                 request.created_by)
             project = self._match_quick_project(request.query, pool)
+            if not project and _is_none_project_text(request.query):
+                # 1329：聊天题/按钮发「没有我的项目」→ 不再追问项目，
+                # 生成无项目草稿，打开确认弹窗全量搜索（不预勾兜底）。
+                state.project_via_dialog = True
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                project = {"name": "", "code": ""}
+                logger.info(f"[quick_ticket] 用户选「没有我的项目」→ "
+                            f"转普通弹窗全量搜索: session={request.session_id}")
             if project:
                 state.quick_project = project
                 state.project_candidates = []
@@ -6061,7 +6105,10 @@ class AiDiagnosisPlatform:
                 # deadline_at 允许空值（用户在弹窗里清除截止时间）；其余字段空值跳过。
                 # 协商阶段字段（curr_step_id/curr_step_endtime）必填非空，正常走 v 真值分支；
                 # curr_step_id 可能是 0 哨兵/数字，单独放行避免被真值判断漏掉。
-                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime"):
+                # usp_version/usp_version_pending 允许显式空值/false：弹窗里把
+                # 「版本待定」改成具体版本、或改回待定，要能清掉另一个状态。
+                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime",
+                              "usp_version", "usp_version_pending"):
                     # attachments 特殊处理：合并而非覆盖。overrides 里的远程截图（dict 数组）
                     # 追加到 draft 里会话累积的诊断图附件（dict 数组），二者都要保留。
                     # 后续 upsert_task 的 _dedup_attachments 会按 (object_path, filename) 统一去重。
@@ -6071,6 +6118,25 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
+        # 弹窗里可以改工单类型（bug ↔ feature）：按最终类型清掉另一类型的字段，
+        # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
+        _final_type = str(ticket.get("type") or "").strip()
+        if _final_type == "feature":
+            for _k in ("steps_to_reproduce", "expected_result", "actual_result",
+                       "severity", "frequency", "version", "fault_code",
+                       "location", "robot_type"):
+                ticket.pop(_k, None)
+        elif _final_type == "bug":
+            for _k in ("scenario", "expected_effect", "support_type", "preferred_response"):
+                ticket.pop(_k, None)
+        # 版本状态互斥：待定 → 清具体版本；选了具体版本 → 清 pending。
+        if "usp_version_pending" in (overrides or {}) or "usp_version" in (overrides or {}):
+            if ticket.get("usp_version_pending"):
+                ticket["usp_version"] = None
+                if _final_type == "bug":
+                    ticket["version"] = "待定"
+            elif ticket.get("usp_version"):
+                ticket["usp_version_pending"] = False
         # 项目一致性护栏（预填引入）：project 名被 overrides 改成与草稿不同的值、
         # 而 overrides 未携带非空 project_id 时（双工单兜底名 project_id=''、
         # 直调 API 只传名），清掉草稿预填残留的旧 code——否则任务会以
@@ -7110,7 +7176,8 @@ class AiDiagnosisPlatform:
             if _quick_active and not state.quick_project:
                 _qpool = state.project_candidates or []
                 _quick_answer = bool(
-                    _qpool and self._match_quick_project(request.query, _qpool))
+                    _qpool and self._match_quick_project(request.query, _qpool)
+                ) or _is_none_project_text(request.query)
             elif (_quick_active
                   and _is_usp_product_project(state.quick_project)
                   and not _normalize_usp_version(state.quick_version)):
@@ -7534,6 +7601,17 @@ class AiDiagnosisPlatform:
                         f"(1-{len(state.project_candidates)})，project_choice 置空")
         if str(parsed.get("project_choice") or "").strip():
             _choice_raw = str(parsed.get("project_choice")).strip()
+            if _is_none_project_text(_choice_raw):
+                # 1329：LLM 把「没有我的项目」照抄成 project_choice，
+                # 与序号入口同义：转弹窗全量搜索，不预勾兜底。
+                parsed["project_choice"] = ""
+                state.project_via_dialog = True
+                state.project_asked = False
+                state.project_candidates = []
+                state.project_ask_user_replied = False
+                state.ambiguous_project_candidates = []
+                state.pending_prefill_project = None
+                logger.info(f"[stream] project_choice=「{_choice_raw}」→ 转弹窗全量搜索")
             # 🔴 原话溯源门（0916 conv1325/task835 实锤）：预填已落地（答编号
             # 「2」正确命中摇人吧服务号、还原块已清空）后，后续收集轮 LLM 从
             # 快路径注入的名下项目列表里幻觉照抄 project_choice="MMQ自测"，
@@ -7541,7 +7619,7 @@ class AiDiagnosisPlatform:
             # 所选项目不一致。choice 必须在本轮原话里有支撑（直呼项目名/
             # 还原块挂起时的序号回应/last 指代），无支撑=幻觉，拒收并保留
             # 现有预填（用户改项目走弹窗或原话明说，两者都不受限）。
-            if not self._project_choice_supported(
+            elif not self._project_choice_supported(
                     _choice_raw, request.query,
                     bool(state.project_candidates)):
                 logger.warning(
@@ -7641,6 +7719,27 @@ class AiDiagnosisPlatform:
             bool(state.collected_info)
             and state.collected_info != _collected_before_turn
         )
+
+        # ---- 引用上一单的重复提单机械闸门（1224 生产实锤）----
+        # 用户消息明确引用「上一张已提交工单的号」、且本轮 problem_summary 仍是
+        # 该单主题（没有描述新问题）时，即使 LLM 误判 ticket_intent/action=submit，
+        # 也不再生成新草稿——只回答该单事项。否则会拿旧问题上下文重建一版
+        # 「看起来像第一张草稿」的新草稿，用户点悬浮球又复用同一版。
+        if (_is_last_ticket_reference_submission(
+                state, request.query, bool(parsed.get("reset_ticket", False)))
+                and (parsed.get("ticket_intent")
+                     or parsed.get("action") == "submit")):
+            _last_no = str((state.last_submitted_ticket or {}).get("ticket_id") or "")
+            logger.info(f"[stream] 引用上一单 #{_last_no} 且未描述新问题，"
+                        f"拦截重复提单: session={request.session_id}")
+            parsed["action"] = "answer"
+            parsed["ticket_intent"] = False
+            parsed["message"] = (
+                f"这是上一张单 #{_last_no} 的事项，我先不重复提单。"
+                "如果要针对新问题再提一单，请直接描述新的问题。")
+            state.ticket_collecting = []
+            state.ticket_ready = False
+            memory.metadata.pop("ticket_draft", None)
 
         # ---- 跨单引用兜底（自然语言指代「上次提的单里有」；@#N 显式语法已在本轮
         #      预查注入）：主 LLM 输出 referenced_ticket → 查单挂 state，下轮注入 ----

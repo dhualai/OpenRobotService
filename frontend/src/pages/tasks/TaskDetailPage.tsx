@@ -3,7 +3,7 @@ import { learningReviewLink } from './learningReviewLink';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { Navbar, Button, Textarea, Toast, Loading, Tag, Popup, Dialog, Form, FormItem } from 'tdesign-mobile-react';
 import AppButton from '@/shared/components/AppButton';
-import { User, UserCheck, Folder, FolderKanban, AlarmClock, Clock, RefreshCw, Building2, Store, Download, FileImage, FileText, FileSpreadsheet, FileCode, FileArchive, Paperclip, Bot, ClipboardList } from 'lucide-react';
+import { User, UserCheck, Users, Folder, FolderKanban, AlarmClock, Clock, RefreshCw, Building2, Store, Download, FileImage, FileText, FileSpreadsheet, FileCode, FileArchive, Paperclip, Bot, ClipboardList } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import ClearableInput from '@/shared/components/ClearableInput';
@@ -37,6 +37,7 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
+import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -171,6 +172,8 @@ interface Ticket {
   reporter_name?: string; assignee_name?: string;
   contact?: string; customer?: string; created_at: string; updated_at: string;
   attachments?: Attachment[]; metadata_info?: Record<string, unknown>; comments?: Comment[];
+  /** 相关参与人（task_participants；评论/附件自动写入 + 需求单建单时选择） */
+  participants?: Array<{ username: string; name?: string | null; avatar?: string | null }>;
   // tasks 详情接口 GET /{id} 返回蛇形 deadline_at（见 TicketResponse）
   deadline_at?: string | null;
   // 二次派单感知增强（M3）：未派到指定人时的完整话术（详情页 redispatch.result.tip_detail）
@@ -1965,6 +1968,13 @@ export default function TaskDetailPage() {
   );
 
   const specDocRoles = getCurrentUserRoles();
+  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
+  {
+    const _uspMeta = (detail.metadata_info || {}) as Record<string, unknown>;
+    if (_uspMeta.usp_version || _uspMeta.usp_version_pending) {
+      return <UspQuickTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
+    }
+  }
   // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。
   // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
@@ -2118,6 +2128,17 @@ export default function TaskDetailPage() {
                     </span>
                   );
                 })()}
+              </div>
+            </div>
+            <div className="detail-info-item">
+              <span className="detail-info-item__icon"><Users size={14} strokeWidth={2} /></span>
+              <div className="detail-info-item__content">
+                <span className="detail-info-item__label">相关参与人</span>
+                <span className="detail-info-item__value">
+                  {(detail.participants || []).filter((p) => p && p.username).length
+                    ? (detail.participants || []).map((p) => p.name || p.username).join('、')
+                    : '—'}
+                </span>
               </div>
             </div>
             <div className="detail-info-item">

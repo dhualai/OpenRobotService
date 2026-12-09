@@ -30,6 +30,42 @@ def _events(events):
 # 纯函数
 # ================================================================
 
+def test_last_ticket_reference_repeat_guard():
+    """1224：引用上一单且主题未变 → 拦截重复提单；新话题/无引用放行。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        _is_last_ticket_reference_submission,
+    )
+    state = AgentState(session_id="s1")
+    state.last_submitted_ticket = {
+        "ticket_id": "1223",
+        "topic": "打开地图编辑时预处理接口报错",
+    }
+    state.problem_summary = "打开地图编辑时预处理接口报错"
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223自动派单给姜钦阳，提单") is True
+    assert _is_last_ticket_reference_submission(
+        state, "#1223 这个单给姜钦阳", reset_ticket=False) is True
+    # 明确是新话题 → 放行
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223那个问题；另外新问题：重复提单草稿不刷新",
+        reset_ticket=True) is False
+    # 主题变了 → 放行
+    state.problem_summary = "重复提单时草稿不刷新"
+    assert _is_last_ticket_reference_submission(
+        state, "工单1223那个问题，新问题重复提单草稿不刷新") is False
+    # 没引用单号 → 放行
+    state.problem_summary = "打开地图编辑时预处理接口报错"
+    assert _is_last_ticket_reference_submission(state, "再提一单") is False
+
+
+def test_none_project_text():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _is_none_project_text
+    assert _is_none_project_text("没有我的项目") is True
+    assert _is_none_project_text("列表里没有我的项目") is True
+    assert _is_none_project_text("客户A") is False
+    assert _is_none_project_text("") is False
+
+
 def test_quick_type_whitelist():
     assert _normalize_quick_type("bug") == "bug"
     assert _normalize_quick_type("FEATURE") == "feature"
@@ -380,6 +416,114 @@ async def test_quick_branch_planner_hint_skips_project_ask(
                   if e["event"] == "status" and e["data"].get("stage") == "review")
     assert review["draft"]["project"] == "河南郑州东昇汽配厂潜伏车项目"
     assert review["draft"]["project_id"] == "7"
+
+
+@pytest.mark.asyncio
+async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
+        platform, make_state, monkeypatch):
+    """弹窗改类型/改版本：confirm 按最终类型清字段，版本待定/具体版本互斥。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = None
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "bug", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+        "steps_to_reproduce": "s", "expected_result": "e", "actual_result": "a",
+        "severity": "严重", "frequency": "必现",
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    captured = {}
+
+    class _FakeRec:
+        id = 999
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by=""):
+        captured.update(ticket)
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+    monkeypatch.setattr(platform._memory_manager, "publish_new_ticket",
+                        AsyncMock())
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", _noop)
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={
+        "type": "feature",
+        "description": "希望支持夜间模式",
+        "priority": "高",
+        "assigned_to": "user_1",
+        "participants": ["tester"],
+        "usp_version": {"id": "usp_v2103", "semver": "v2.10.3"},
+        "usp_version_pending": False,
+    }, created_by="tester")
+
+    assert res["code"] == 0
+    assert captured["type"] == "feature"
+    assert captured["description"] == "希望支持夜间模式"
+    assert "steps_to_reproduce" not in captured
+    assert "severity" not in captured
+    assert captured["assigned_to"] == "user_1"
+    assert captured["participants"] == ["tester"]
+    assert captured["usp_version"] == {"id": "usp_v2103", "semver": "v2.10.3"}
+    assert captured["usp_version_pending"] is False
+
+    # 改回待定：清具体版本，Bug 的 version 写「待定」
+    memory.metadata["ticket_draft"] = {
+        "type": "bug", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+    }
+    await platform._memory_manager.save_memory(memory)
+    captured.clear()
+    res2 = await real_confirm(state.session_id, overrides={
+        "usp_version": None,
+        "usp_version_pending": True,
+    }, created_by="tester")
+    assert res2["code"] == 0
+    assert captured["usp_version"] is None
+    assert captured["usp_version_pending"] is True
+    assert captured["version"] == "待定"
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_none_project_text_builds_no_project_draft(
+        platform, make_state, make_request):
+    """聊天题发「没有我的项目」→ 无项目草稿，转普通弹窗全量搜索（不预勾兜底）。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.project_candidates = [{"name": "客户A", "code": "1"}]
+    request = make_request(query="没有我的项目", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory)])
+    review = next(e["data"] for e in events
+                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    draft = review["draft"]
+    assert draft["project"] == ""
+    assert draft["quick_intake"] is True
+    assert "usp_version" not in draft
+    assert state.quick_ticket is None
+    assert state.project_via_dialog is True
 
 
 # ================================================================

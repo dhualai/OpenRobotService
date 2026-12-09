@@ -400,6 +400,37 @@ describe('ChatPanel Skill 选择器', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
   };
 
+  it('项目题「没有我的项目」按钮发送该文本（1329）', async () => {
+    mockAskStream
+      .mockResolvedValueOnce(sseResponse([
+        ['message_created', { message_id: 66 }],
+        ['token', '这次要关联哪个项目？'],
+        ['result', {
+          action: 'ask', message: '这次要关联哪个项目？',
+          project_ask: true,
+          project_choices: [{ index: 1, name: '客户A', code: '1' }],
+        }],
+        ['done', {}],
+      ]))
+      .mockResolvedValueOnce(sseResponse([
+        ['message_created', { message_id: 67 }],
+        ['token', '好的'],
+        ['result', { action: 'answer', message: '好的' }],
+        ['done', {}],
+      ]));
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '提单' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    const noneBtn = await screen.findByTestId('chat-proj-none');
+    await act(async () => { fireEvent.click(noneBtn); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    const body = JSON.parse(String(mockAskStream.mock.calls[1][1].body));
+    expect(body.query).toBe('没有我的项目');
+  });
+
   it('普通提单草稿 → 走现有完整弹窗，不误用快速弹窗', async () => {
     await sendReviewDraft({
       type: 'problem', title: '普通提单', project: '客户A', project_id: '1',
@@ -438,6 +469,35 @@ describe('ChatPanel Skill 选择器', () => {
     expectHidden('chat-ticket-draft-modal');
     await act(async () => {
       fireEvent.click(within(modal).getByLabelText('关闭'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+  });
+
+  it('弹窗打开时收到不同草稿 → 替换为最新草稿（1224）', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['status', { stage: 'review', missing_fields: [], draft: {
+        ticket_id: 'AI-old', title: '旧草稿', type: 'problem',
+        project: '客户A', project_id: '1',
+      } }],
+      ['status', { stage: 'review', missing_fields: [], draft: {
+        ticket_id: 'AI-new', title: '新草稿', type: 'bug',
+        project: 'USP产品', project_id: '000',
+      } }],
+      ['result', { action: 'answer', message: '工单草稿已生成' }],
+      ['done', {}],
+    ]));
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '提单' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+
+    const modal = await screen.findByTestId('chat-ticket-draft-modal');
+    await waitFor(() => expect(within(modal).getByDisplayValue('新草稿')).toBeTruthy());
+    expect(within(modal).queryByDisplayValue('旧草稿')).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(modal).getByText('取消'));
       await new Promise((resolve) => setTimeout(resolve, 400));
     });
   });
