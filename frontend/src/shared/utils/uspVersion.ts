@@ -15,6 +15,15 @@ export function uspVersionForDate(date: Date): string {
   return `${year - USP_BASE_YEAR}.${month}.${Math.floor((day - 1) / 7)}`;
 }
 
+export function uspVersionStatus(version: string, today: Date): UspCalendarVersion['status'] {
+  const current = uspVersionForDate(today).split('.').map(Number);
+  const parts = version.split('.').map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    if (parts[index] !== current[index]) return parts[index] > current[index] ? '计划中' : '历史';
+  }
+  return '当前';
+}
+
 export function listUspVersions(today: Date): UspCalendarVersion[] {
   const current = uspVersionForDate(today);
   const { year, month, day } = calendarDate(today);

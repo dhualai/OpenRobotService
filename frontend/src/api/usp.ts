@@ -12,6 +12,8 @@ export type UspMemberOption = { id: string; name: string; username: string };
 export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
 export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
 export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
+export type UspManagedVersions = { items: { version_id: string }[]; current_version_id: string | null; can_edit: boolean };
+export type UspVersionSaved = UspManagedVersions & { version_id: string };
 export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {
@@ -35,6 +37,20 @@ const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'USP 产品');
 
 export function fetchUspVersions(): Promise<UspVersions> {
   return docsRequest('/releases', { skipCache: true });
+}
+
+export function fetchUspManagedVersions(): Promise<UspManagedVersions> {
+  return adminRequest('/usp/versions', { skipCache: true });
+}
+
+export function createUspVersion(versionId: string): Promise<UspVersionSaved> {
+  return adminRequest('/usp/versions', { method: 'POST', body: JSON.stringify({ version_id: versionId }) });
+}
+
+export function renameUspVersion(versionId: string, targetId: string, fallbackVersionId?: string): Promise<UspVersionSaved> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}`, {
+    method: 'PATCH', body: JSON.stringify({ version_id: targetId, fallback_version_id: fallbackVersionId }),
+  });
 }
 
 export function fetchUspRelease(versionId: string): Promise<UspRelease> {

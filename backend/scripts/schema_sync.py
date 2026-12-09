@@ -29,6 +29,8 @@
 5. 凭据不落日志：只打印主机与库名，绝不回显 DATABASE_URL / 密码。
 6. 客户端默认值（Column(default=...)）是 Python 侧的，不进 DDL，故不作为
    「可安全补」的依据。
+7. USP 原表整合版本发现已废弃的 usp_versions 时阻断部署，先人工对账；
+   不自动搬迁、覆盖或删除该表，也不能将其当作无关的额外表忽略。
 
 退出码
 ------
@@ -211,6 +213,8 @@ def load_actual(cur, database: str) -> dict:
 
 def diff_structure(expected: dict, actual: dict) -> dict:
     """比对期望与实际，得到缺失列 / 缺失索引 / 类型不一致 / 库多余列。"""
+    if "members" in expected.get("usp_version_settings", {}).get("columns", {}) and "usp_versions" in actual:
+        raise RuntimeError("Detected retired usp_versions table; reconcile its data with usp_version_settings before deploying. No automatic backfill or drop is performed.")
     result = {"missing_columns": [], "missing_indexes": [], "type_mismatch": [], "extra_columns": []}
 
     for table, exp in expected.items():

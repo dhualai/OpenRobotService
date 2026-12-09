@@ -7,29 +7,38 @@
 
 ## 0. 数据来源与口径
 
-### 2026-12-07 增量：USP 版本参与人员
+### 2026-12-09 增量：USP 配置整合进原 settings 表
 
-新增关系表 `usp_version_members`，ORM 定义于 `backend/app/models/usp_version.py`，迁移为 `b7d4f0a91c62`。本次未在任何真实环境执行建表，不能视为已部署结构。
+`backend/app/models/usp_version.py` 保留 `UspVersionSettings` 和 `UspVersionMember`。`UspVersion` 只是 `UspVersionSettings` 的兼容别名，映射原表 `usp_version_settings`，不注册或创建 `usp_versions`。
 
 | 列 | 类型 | 约束与含义 |
 |---|---|---|
-| `version_id` | varchar(100) | 联合主键；新配置使用日期版本号，如 `2.11.0`；兼容原 doc-service Release ID |
+| `version_id` | varchar(100) | 原主键；人工维护的规范版本号，可新增、跳号及事务改号 |
+| `members` | json | 本次唯一新增列，允许 SQL NULL；数组元素为 `role`、`user_id`、`updated_by`。NULL 表示历史人员尚未归入该字段；空数组结合配置标记区分未配置或明确清空 |
+| `document_ids` | json | 原非空数组；按选择顺序保存拓扑平台需求文档 ID |
+| `members_configured` | boolean | 原非空列、默认 false；显式保存或清空后禁止回退旧人员 |
+| `updated_by` | varchar(64) | 原非空列；最后修改版本配置的登录用户 ID，兼容缺少 ID 时的账号 |
+
+人员和文档独立修改原表同一行。明确保存人员时将绑定写入 `members`，并在同一事务维护旧成员表镜像；保存同版本文档时刷新该版本已有人员的聚合值，不替换人员绑定或配置标记。GET 仅兼容读取，不隐式创建版本或写库。只有旧成员行的版本也纳入维护列表；首次保存时归入 settings，保留真实别名文档，不能用合成空文档遮蔽历史配置。
+
+过渡期 `usp_version_members` 仍为兼容校验源，不能视为只读备份：旧代码回退后的人员新增、替换、清空均按其当前内容读取，不恢复已过期的聚合 JSON。新代码写入和改号必须同步维护两处，任一失败一起回滚。原表的额外 nullable 列不影响旧 ORM；代码回退不删字段、不删表、不依赖自动 DDL 回滚。旧成员表后续物理清理需独立安排，不包含在本次发布。
+
+部署沿用现有 schema 门禁，只需新增 `usp_version_settings.members JSON NULL`；check 模式发现缺列即中止，sync 模式可补齐该 AUTOMATIC 列。生产环境应先按现有结构同步流程干跑、备份并补列，再以 check 模式发布，不能用 `--schema-mode off` 绕过。无需发布时全量回填，也不要求服务器运行 Alembic。修订 `d6e9b2c47a10` 接续 `c2f8a7d04193`，原未接入部署的建新表方案已替换为可选的仅加列脚本；重复运行不覆盖数据，downgrade 保留新增列与数据。
+
+若任一环境已经运行过旧版 `d6e9b2c47a10` 或启动创建过 `usp_versions`，现有部署门禁与可选脚本均检测并中止。必须先备份、核对该表与旧两表中的最新配置，由人工处理后重新校验；不能假设旧表一定最新、自动覆盖、直接删表或强制改 Alembic 修订号。测试只覆盖内存 SQLite 的结构、兼容读写与事务行为，本次未连接或改动真实数据库。
+
+### 保留兼容：USP 旧成员关系表
+
+`usp_version_members` 由历史修订 `b7d4f0a91c62` 创建，继续注册 `UspVersionMember` ORM，不在本次发布删除。
+
+| 列 | 类型 | 约束与含义 |
+|---|---|---|
+| `version_id` | varchar(100) | 联合主键；规范版本号，兼容原版本别名和旧 Release ID |
 | `role` | varchar(16) | 联合主键；负责人、产品经理、研发、测试 |
-| `user_id` | varchar(64) | 联合主键；逻辑关联 `users.id`，只允许智能规划研究院在职人员 |
-| `updated_by` | varchar(64) | 非空；最后保存配置的登录用户 ID（兼容缺少 ID 时记录账号） |
+| `user_id` | varchar(64) | 联合主键；逻辑关联用户 ID，保存时限智能规划研究院在职人员 |
+| `updated_by` | varchar(64) | 非空；该人员绑定的配置人，写入身份由后端确定 |
 
-同一用户可担任多个角色，每个角色可配置多人。整版配置在同一事务内替换，非法人员或重复关系不覆盖旧配置；无 doc-service 的物理外键，不涉及工单类型及关联表。
-
-日期版本配置表 `usp_version_settings` 由迁移 `c2f8a7d04193` 创建，接续 `b7d4f0a91c62`，同样未在实际数据库执行。
-
-| 列 | 类型 | 约束与含义 |
-|---|---|---|
-| `version_id` | varchar(100) | 主键；日期版本号，与人员配置逻辑关联 |
-| `document_ids` | json | 非空；按选择顺序保存拓扑平台 USP 需求文档 ID 列表，空数组表示未选择 |
-| `members_configured` | boolean | 非空、默认 false；日期版本已明确保存人员时为 true，清空后也不得回退旧 Release 配置 |
-| `updated_by` | varchar(64) | 非空；最后保存配置的登录用户 ID，兼容记录账号 |
-
-文档与人员配置独立更新；文档 ID 为跨服务逻辑引用，不保存客户端标题、URL 或权限声明，不建立物理外键。
+原设置表由历史修订 `c2f8a7d04193` 创建。版本号统一移除 `v` / `V` 和前导零，校验零基月份及对应年月有效周数；新写入拒绝 Release ID，旧 Release ID 只兼容读取。规范键已确认配置优先，多个旧别名冲突返回 409，不自动合并。改号迁移设置、人员与清空状态，并清理源号在两表中的等价别名，不改外部 Release。需求文档 ID 为跨服务逻辑引用，不建立物理外键。
 
 | 项 | 说明 |
 |---|---|
