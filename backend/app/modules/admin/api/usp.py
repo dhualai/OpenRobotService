@@ -1,5 +1,3 @@
-import re
-from calendar import monthrange
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -14,6 +12,9 @@ from app.models.identity import UserDB
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
+from app.modules.admin.api import kb_browse
+from app.modules.admin.services import usp_version_schedule as version_schedule
+from app.modules.admin.services.usp_version_releases import release_file
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
 
 
@@ -58,14 +59,12 @@ class MemberConfiguration:
 
 
 def normalize_version_id(version_id: str, *, allow_legacy: bool = False) -> str:
-    match = re.fullmatch(r"[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)", version_id)
-    if match:
-        year, month, week = (int(part) for part in match.groups())
-        if month < 12 and week <= (monthrange(2024 + year, month + 1)[1] - 1) // 7:
-            return f"{year}.{month}.{week}"
+    parts = version_schedule.version_parts(version_id)
+    if parts:
+        return ".".join(map(str, parts))
     if allow_legacy:
         return version_id
-    raise HTTPException(422, detail="版本号须为年.月.周（可带 v 前缀），月份从 0 到 11，周数须在对应月份内")
+    raise HTTPException(422, detail="版本号须为非负的年.月.周（可带 v 前缀），月份从 0 到 11，允许历史周号及人工跳号")
 
 
 def can_edit_members(actor: dict[str, Any]) -> bool:
@@ -140,10 +139,11 @@ def editable_settings(db: Session, version_id: str, actor: dict[str, Any], *, pr
         existing_members = db.scalars(select(UspVersionMember).where(UspVersionMember.version_id.in_(source_ids)).with_for_update()).all()
         if not existing and not existing_members:
             raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
-        previous = document_settings(db, version_id) if preserve_documents else None
-        settings = UspVersion(version_id=version_id, members=[], document_ids=list(previous.document_ids) if previous else [], members_configured=False)
+        previous = document_settings(db, version_id) if preserve_documents else next(iter(existing), None)
+        settings = UspVersion(version_id=version_id, members=[], document_ids=list(previous.document_ids) if previous and preserve_documents else [], members_configured=False, version_meta=dict(previous.version_meta or {}) if previous else None)
         db.add(settings)
     settings.updated_by = actor.get("id") or actor["username"]
+    settings.version_meta = {**(settings.version_meta or {}), "configuration_locked": True}
     return settings
 
 
@@ -191,10 +191,8 @@ def get_versions(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),
 ):
-    versions = managed_version_ids(db)
     return {
-        "items": [{"version_id": version} for version in versions],
-        "current_version_id": versions[0] if versions else None,
+        **version_schedule.version_listing(db, version_schedule.utcnow()),
         "can_edit": can_edit_members(actor),
     }
 
@@ -208,11 +206,19 @@ def create_version(
     if not can_edit_members(actor):
         raise HTTPException(403, detail="需要智库编辑或管理员权限才能维护版本")
     version_id = normalize_version_id(body.version_id)
-    if version_id in managed_version_ids(db):
-        raise HTTPException(409, detail="目标版本已存在，请选择其他版本号")
     try:
-        db.add(UspVersion(version_id=version_id, members=[], document_ids=[], members_configured=False, updated_by=actor.get("id") or actor["username"]))
+        rows = list(db.scalars(select(UspVersion).with_for_update()))
+        _, aliases = version_schedule.version_indexes(rows)
+        if version_id in managed_version_ids(db) or version_id in aliases:
+            raise HTTPException(409, detail="目标版本已存在或已归属其他版本，请选择其他版本号")
+        db.add(UspVersion(version_id=version_id, members=[], document_ids=[], members_configured=False, updated_by=actor.get("id") or actor["username"], version_meta=version_schedule.manual_metadata(None, version_schedule.utcnow())))
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409, detail=str(error)) from None
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, detail="目标版本已存在或版本配置发生冲突，请刷新后重试") from None
@@ -233,13 +239,24 @@ def rename_version(
     if version_id == target_id:
         raise HTTPException(400, detail="新版本号与原版本号相同")
     try:
+        rows = list(db.scalars(select(UspVersion).with_for_update()))
+        _, aliases = version_schedule.version_indexes(rows)
+        alias_owner = aliases.get(target_id)
+        if alias_owner is not None and version_schedule.canonical_id(alias_owner.version_id) != version_id:
+            raise HTTPException(409, detail="目标版本号已归属其他版本，不能重复使用")
+        all_members = list(db.scalars(select(UspVersionMember).with_for_update()))
         source_ids = [version_id, *version_alias_ids(db, version_id)]
-        source_rows = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(source_ids)).with_for_update()).all()
-        source_members = db.scalars(select(UspVersionMember).where(UspVersionMember.version_id.in_(source_ids)).with_for_update()).all()
+        source_rows = [row for row in rows if row.version_id in source_ids]
+        source_members = [row for row in all_members if row.version_id in source_ids]
         if not source_rows and not source_members:
             raise HTTPException(404, detail="原版本不存在，请刷新后重试")
         if target_id in managed_version_ids(db):
-            raise HTTPException(409, detail="目标版本已存在，不能覆盖已有配置")
+            targets = [row for row in rows if version_schedule.canonical_id(row.version_id) == target_id]
+            member_ids = {row.version_id for row in all_members}
+            if len(targets) != 1 or targets[0].version_id != target_id or not version_schedule.is_placeholder(targets[0], member_ids):
+                raise HTTPException(409, detail="目标版本已存在，不能覆盖已有配置")
+            db.delete(targets[0])
+            db.flush()
         settings = document_settings(db, version_id)
         document_ids = list(settings.document_ids) if settings else []
         members = member_response(db, version_id, actor, body.fallback_version_id)["items"]
@@ -247,7 +264,9 @@ def rename_version(
         members_configured = bool(members) or bool(member_source and member_source.members_configured)
         updated_by = actor.get("id") or actor["username"]
         bindings = [{"role": member["role"], "user_id": member["user_id"], "updated_by": updated_by} for member in members]
-        db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by))
+        meta = version_schedule.manual_metadata(settings, version_schedule.utcnow(), source_ids)
+        meta["previous_ids"] = [alias for alias in meta.get("previous_ids", []) if version_schedule.canonical_id(alias) != target_id]
+        db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by, version_meta=meta))
         db.flush()
         replace_compatibility_members(db, target_id, bindings)
         db.flush()
@@ -257,10 +276,32 @@ def rename_version(
     except HTTPException:
         db.rollback()
         raise
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409, detail=str(error)) from None
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, detail="版本配置发生冲突，请刷新后重试") from None
     return {**get_versions(db, actor), "version_id": target_id}
+
+
+@router.get("/versions/{version_id}/release")
+def get_release(
+    version_id: VersionId,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(kb_browse.require_kb_department),
+):
+    version_id = normalize_version_id(version_id, allow_legacy=True)
+    settings = document_settings(db, version_id)
+    reference = (settings.version_meta or {}).get("release") if settings else None
+    if not reference:
+        return {"version_id": version_id, "content": None}
+    try:
+        release_file(kb_browse.KB_ROOT, reference.get("path", ""))
+    except (TypeError, ValueError):
+        raise HTTPException(400, detail="版本 Release 引用无效，请核对知识库关联") from None
+    document = kb_browse.kb_file(reference["path"])["data"]
+    return {**reference, "version_id": version_id, "content": document["content"], "media_sigs": document["media_sigs"]}
 
 
 @router.get("/member-options")

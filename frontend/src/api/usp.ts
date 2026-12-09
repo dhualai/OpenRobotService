@@ -12,9 +12,12 @@ export type UspMemberOption = { id: string; name: string; username: string };
 export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
 export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
 export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
-export type UspManagedVersions = { items: { version_id: string }[]; current_version_id: string | null; can_edit: boolean };
+export type UspReleaseReference = { path: string; date?: string; title?: string; version_id?: string };
+export type UspManagedVersion = { version_id: string; status?: '历史' | '当前' | '计划中'; development_start?: string | null; release?: UspReleaseReference | null };
+export type UspManagedVersions = { items: UspManagedVersion[]; current_version_id: string | null; next_refresh_at?: string; can_edit: boolean };
 export type UspVersionSaved = UspManagedVersions & { version_id: string };
 export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
+export type UspKnowledgeRelease = { version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string> };
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {
   id: string; title: string; x: number; y: number; w?: number; h?: number;
@@ -55,6 +58,10 @@ export function renameUspVersion(versionId: string, targetId: string, fallbackVe
 
 export function fetchUspRelease(versionId: string): Promise<UspRelease> {
   return docsRequest(`/releases/${encodeURIComponent(versionId)}`, { skipCache: true });
+}
+
+export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledgeRelease> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }
 
 export async function fetchUspRequirements(): Promise<UspRequirement[]> {

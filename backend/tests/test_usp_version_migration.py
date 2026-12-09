@@ -40,8 +40,8 @@ def migration_db():
     engine.dispose()
 
 
-def run_migration(connection, direction):
-    spec = importlib.util.spec_from_file_location("usp_version_settings_migration", MIGRATION_PATH)
+def run_migration(connection, direction, path=MIGRATION_PATH):
+    spec = importlib.util.spec_from_file_location("usp_version_settings_migration", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with Operations.context(MigrationContext.configure(connection)):
@@ -78,7 +78,22 @@ def test_existing_schema_gate_reports_members_as_an_automatic_additive_column():
         "updated_by": {"type": "varchar(64)"},
     }, "indexes": {}}}
     result = sync["diff_structure"](expected, actual)
-    assert [(item["table"], item["column"], item["classification"]) for item in result["missing_columns"]] == [("usp_version_settings", "members", "AUTOMATIC")]
+    assert {(item["table"], item["column"], item["classification"]) for item in result["missing_columns"]} == {("usp_version_settings", "members", "AUTOMATIC"), ("usp_version_settings", "version_meta", "AUTOMATIC")}
+
+
+def test_schedule_migration_is_additive_idempotent_and_preserves_data_on_downgrade(migration_db):
+    connection, settings, members = migration_db
+    original = connection.execute(select(settings)).mappings().all()
+    path = MIGRATION_PATH.with_name("f4c27d91a8b0_usp_version_schedule.py")
+    run_migration(connection, "upgrade", path)
+    run_migration(connection, "upgrade", path)
+    extended = Table("usp_version_settings", MetaData(), autoload_with=connection)
+    assert extended.c.version_meta.nullable is True
+    connection.execute(extended.update().where(extended.c.version_id == "2.11.3").values(version_meta={"origin": "manual"}))
+    run_migration(connection, "downgrade", path)
+    assert connection.execute(select(extended.c.version_meta).where(extended.c.version_id == "2.11.3")).scalar_one() == {"origin": "manual"}
+    assert connection.execute(select(settings)).mappings().all() == original
+    assert set(inspect(connection).get_table_names()) == {"usp_version_settings", "usp_version_members"}
 
 
 def test_downgrade_preserves_tables_and_latest_aggregate_data(migration_db):
