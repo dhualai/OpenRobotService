@@ -1718,6 +1718,7 @@ export default function TaskDetailPage() {
     setAiStreamReply('');
     setAiEpoch((n) => n + 1);
     let ok = false;
+    let cancelled = false;
     try {
       const recentComments = (current.comments || []).slice(-10).map((c) => ({
         author: c.created_by_name || c.created_by || '?',
@@ -1751,9 +1752,15 @@ export default function TaskDetailPage() {
           },
           onRewrite: (full) => setAiStreamReply(full || ''),
           onResult: () => { ok = true; },
+          onCancelled: () => { cancelled = true; },
         },
         controller.signal,
       );
+      if (cancelled) {
+        Toast({ message: '已取消本轮排查', theme: 'success' });
+        loadDetail();
+        return false;
+      }
       if (ok) {
         Toast({ message: 'AI 已回复', theme: 'success' });
         loadDetail();
