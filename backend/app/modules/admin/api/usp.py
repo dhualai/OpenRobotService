@@ -1,3 +1,5 @@
+import re
+from calendar import monthrange
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -8,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.models.identity import UserDB
-from app.models.usp_version import UspVersionMember, UspVersionSettings
+from app.models.usp_version import UspVersion
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
@@ -38,39 +40,193 @@ class DocumentsUpdate(BaseModel):
     document_ids: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(max_length=200)
 
 
+class VersionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str = Field(min_length=1, max_length=100)
+
+
+class VersionRename(VersionCreate):
+    fallback_version_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+def normalize_version_id(version_id: str, *, allow_legacy: bool = False) -> str:
+    match = re.fullmatch(r"[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)", version_id)
+    if match:
+        year, month, week = (int(part) for part in match.groups())
+        if month < 12 and week <= (monthrange(2024 + year, month + 1)[1] - 1) // 7:
+            return f"{year}.{month}.{week}"
+    if allow_legacy:
+        return version_id
+    raise HTTPException(422, detail="版本号须为年.月.周（可带 v 前缀），月份从 0 到 11，周数须在对应月份内")
+
+
 def can_edit_members(actor: dict[str, Any]) -> bool:
     if set(actor.get("permissions") or []) & {"admin", "*"}:
         return True
     return has_permission_code(actor, PERM_KB_WRITE) or has_permission_code(actor, PERM_KB_ADMIN)
 
 
-def editable_settings(db: Session, version_id: str, actor: dict[str, Any]) -> UspVersionSettings:
-    settings = db.scalar(select(UspVersionSettings).where(UspVersionSettings.version_id == version_id).with_for_update())
+def version_alias_ids(db: Session, version_id: str) -> list[str]:
+    stored_ids = db.scalars(select(UspVersion.version_id))
+    return sorted(alias for alias in stored_ids if alias != version_id and normalize_version_id(alias, allow_legacy=True) == version_id)
+
+
+def document_settings(db: Session, version_id: str) -> UspVersion | None:
+    settings = db.get(UspVersion, version_id)
+    if settings is not None:
+        return settings
+    for alias in version_alias_ids(db, version_id):
+        candidate = db.get(UspVersion, alias)
+        if candidate is None:
+            continue
+        if settings is not None and settings.document_ids != candidate.document_ids:
+            raise HTTPException(409, detail="存在不同的历史版本文档配置，请确认后重新保存")
+        settings = candidate
+    return settings
+
+
+def legacy_member_version_id(db: Session, version_id: str) -> str | None:
+    selected_id = None
+    selected_bindings = None
+    for alias in version_alias_ids(db, version_id):
+        settings = db.get(UspVersion, alias)
+        members = settings.members if settings else []
+        if not members and (settings is None or not settings.members_configured):
+            continue
+        bindings = {(member["role"], member["user_id"]) for member in members}
+        if selected_bindings is not None and selected_bindings != bindings:
+            raise HTTPException(409, detail="存在不同的历史版本人员配置，请确认后重新保存")
+        if selected_id is None:
+            selected_id = alias
+        selected_bindings = bindings
+    return selected_id
+
+
+def editable_settings(db: Session, version_id: str, actor: dict[str, Any], *, preserve_documents: bool = True) -> UspVersion:
+    settings = db.scalar(select(UspVersion).where(UspVersion.version_id == version_id).with_for_update())
     if settings is None:
-        settings = UspVersionSettings(version_id=version_id, document_ids=[], members_configured=False)
+        aliases = version_alias_ids(db, version_id)
+        existing = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(aliases)).with_for_update()).all() if aliases else []
+        if not existing:
+            raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
+        previous = document_settings(db, version_id) if preserve_documents else None
+        settings = UspVersion(version_id=version_id, members=[], document_ids=list(previous.document_ids) if previous else [], members_configured=False)
         db.add(settings)
     settings.updated_by = actor.get("id") or actor["username"]
     return settings
 
 
-def member_response(db: Session, version_id: str, actor: dict[str, Any], fallback_version_id: str | None = None) -> dict:
-    rows = db.execute(
-        select(UspVersionMember, UserDB.name, UserDB.username)
-        .outerjoin(UserDB, UserDB.id == UspVersionMember.user_id)
-        .where(UspVersionMember.version_id == version_id)
-        .order_by(UspVersionMember.role, UspVersionMember.user_id)
-    ).all()
-    if not rows and fallback_version_id and fallback_version_id != version_id:
-        settings = db.get(UspVersionSettings, version_id)
+def member_settings(db: Session, version_id: str, fallback_version_id: str | None = None) -> UspVersion | None:
+    settings = db.get(UspVersion, version_id)
+    members = settings.members if settings else []
+    if not members:
         if settings is None or not settings.members_configured:
-            return member_response(db, fallback_version_id, actor)
+            alias = legacy_member_version_id(db, version_id)
+            if alias is not None:
+                return db.get(UspVersion, alias)
+            if fallback_version_id and fallback_version_id != version_id:
+                return member_settings(db, fallback_version_id)
+    return settings
+
+
+def member_response(db: Session, version_id: str, actor: dict[str, Any], fallback_version_id: str | None = None) -> dict:
+    settings = member_settings(db, version_id, fallback_version_id)
+    members = settings.members if settings else []
+    user_ids = {member["user_id"] for member in members}
+    users = {user.id: user for user in db.execute(select(UserDB.id, UserDB.name, UserDB.username).where(UserDB.id.in_(user_ids)))} if user_ids else {}
+    items = []
+    for member in sorted(members, key=lambda item: (item["role"], item["user_id"])):
+        user = users.get(member["user_id"])
+        items.append({"role": member["role"], "user_id": member["user_id"], "name": (user.name or user.username or member["user_id"]) if user else member["user_id"], "username": (user.username or "") if user else ""})
     return {
-        "items": [
-            {"role": member.role, "user_id": member.user_id, "name": name or username or member.user_id, "username": username or ""}
-            for member, name, username in rows
-        ],
+        "items": items,
         "can_edit": can_edit_members(actor),
     }
+
+
+def managed_version_ids(db: Session) -> list[str]:
+    stored_ids = db.scalars(select(UspVersion.version_id))
+    versions = set()
+    for stored_id in stored_ids:
+        try:
+            versions.add(normalize_version_id(stored_id))
+        except HTTPException:
+            continue
+    return sorted(versions, key=lambda version: tuple(int(part) for part in version.split(".")), reverse=True)
+
+
+@router.get("/versions")
+def get_versions(
+    db: Session = Depends(get_db),
+    actor: dict = Depends(get_current_active_user_from_token),
+):
+    versions = managed_version_ids(db)
+    return {
+        "items": [{"version_id": version} for version in versions],
+        "current_version_id": versions[0] if versions else None,
+        "can_edit": can_edit_members(actor),
+    }
+
+
+@router.post("/versions")
+def create_version(
+    body: VersionCreate,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(get_current_active_user_from_token),
+):
+    if not can_edit_members(actor):
+        raise HTTPException(403, detail="需要智库编辑或管理员权限才能维护版本")
+    version_id = normalize_version_id(body.version_id)
+    if version_id in managed_version_ids(db):
+        raise HTTPException(409, detail="目标版本已存在，请选择其他版本号")
+    try:
+        db.add(UspVersion(version_id=version_id, members=[], document_ids=[], members_configured=False, updated_by=actor.get("id") or actor["username"]))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="目标版本已存在或版本配置发生冲突，请刷新后重试") from None
+    return {**get_versions(db, actor), "version_id": version_id}
+
+
+@router.patch("/versions/{version_id}")
+def rename_version(
+    version_id: VersionId,
+    body: VersionRename,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(get_current_active_user_from_token),
+):
+    if not can_edit_members(actor):
+        raise HTTPException(403, detail="需要智库编辑或管理员权限才能维护版本")
+    version_id = normalize_version_id(version_id)
+    target_id = normalize_version_id(body.version_id)
+    if version_id == target_id:
+        raise HTTPException(400, detail="新版本号与原版本号相同")
+    try:
+        source_ids = [version_id, *version_alias_ids(db, version_id)]
+        source_rows = db.scalars(select(UspVersion).where(UspVersion.version_id.in_(source_ids)).with_for_update()).all()
+        if not source_rows:
+            raise HTTPException(404, detail="原版本不存在，请刷新后重试")
+        if target_id in managed_version_ids(db):
+            raise HTTPException(409, detail="目标版本已存在，不能覆盖已有配置")
+        settings = document_settings(db, version_id)
+        document_ids = list(settings.document_ids) if settings else []
+        members = member_response(db, version_id, actor, body.fallback_version_id)["items"]
+        member_source = member_settings(db, version_id, body.fallback_version_id)
+        members_configured = bool(members) or bool(member_source and member_source.members_configured)
+        updated_by = actor.get("id") or actor["username"]
+        bindings = [{"role": member["role"], "user_id": member["user_id"], "updated_by": updated_by} for member in members]
+        db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by))
+        db.flush()
+        db.execute(delete(UspVersion).where(UspVersion.version_id.in_(source_ids)))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="版本配置发生冲突，请刷新后重试") from None
+    return {**get_versions(db, actor), "version_id": target_id}
 
 
 @router.get("/member-options")
@@ -97,6 +253,7 @@ def get_members(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),
 ):
+    version_id = normalize_version_id(version_id, allow_legacy=True)
     return member_response(db, version_id, actor, fallback_version_id)
 
 
@@ -109,6 +266,7 @@ def put_members(
 ):
     if not can_edit_members(actor):
         raise HTTPException(403, detail="需要智库编辑或管理员权限才能配置参与人员")
+    version_id = normalize_version_id(version_id)
     bindings = {(member.role, member.user_id) for member in body.items}
     if len(bindings) != len(body.items):
         raise HTTPException(400, detail="同一角色不能重复选择同一人员")
@@ -122,12 +280,9 @@ def put_members(
         if allowed_ids != user_ids:
             raise HTTPException(400, detail="仅可选择智能规划研究院在职人员，请刷新人员列表")
     try:
-        editable_settings(db, version_id, actor).members_configured = True
-        db.execute(delete(UspVersionMember).where(UspVersionMember.version_id == version_id))
-        db.add_all([
-            UspVersionMember(version_id=version_id, role=member.role, user_id=member.user_id, updated_by=actor.get("id") or actor["username"])
-            for member in body.items
-        ])
+        settings = editable_settings(db, version_id, actor)
+        settings.members_configured = True
+        settings.members = [{"role": member.role, "user_id": member.user_id, "updated_by": actor.get("id") or actor["username"]} for member in body.items]
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -141,7 +296,8 @@ def get_documents(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),
 ):
-    settings = db.get(UspVersionSettings, version_id)
+    version_id = normalize_version_id(version_id, allow_legacy=True)
+    settings = document_settings(db, version_id)
     return {"document_ids": settings.document_ids if settings else [], "can_edit": can_edit_members(actor)}
 
 
@@ -154,10 +310,11 @@ def put_documents(
 ):
     if not can_edit_members(actor):
         raise HTTPException(403, detail="需要智库编辑或管理员权限才能配置版本文档")
+    version_id = normalize_version_id(version_id)
     if len(set(body.document_ids)) != len(body.document_ids):
         raise HTTPException(400, detail="不能重复选择同一需求文档")
     try:
-        editable_settings(db, version_id, actor).document_ids = list(body.document_ids)
+        editable_settings(db, version_id, actor, preserve_documents=False).document_ids = list(body.document_ids)
         db.commit()
     except IntegrityError:
         db.rollback()

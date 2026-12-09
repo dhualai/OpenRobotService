@@ -18,13 +18,15 @@
 
 - 后台跨项目看板的底部增加 USP 调度产品入口，替换紧急度卡片；月度统计、同步及四项指标不变，不新增 ORS 服务号页面。
 - 真实路由注册于 `frontend/src/main.tsx` 的 `/admin/usp`。`UspProduct.tsx` 和 `components/UspTopology.tsx`、`components/UspMembers.tsx` 分别负责版本总览、只读功能拓扑及版本人员配置。
-- 日期版本由 `frontend/src/shared/utils/uspVersion.ts` 按北京时间计算：2024 年为第 0 年，月份 0–11，每月 1–7 日为第 0 周，之后每七天递增。可选基准日起全部历史版本和未来一个月，月末向后一个月时截断到目标月末；默认当前版本，未来标“计划中”，不依赖 Release 列表是否存在相应版本。
+- 2026-12-08 调整为人工版本维护：`UspVersionEditor.tsx` 支持新增及改号，可跳号；列表只展示已保存版本并按数字倒序，默认最大版本号，不跨周自动切换。日期计算仅提供新增建议和未来“计划中”标签，不再自动生成可选版本。
 - `frontend/src/api/usp.ts` 通过 `VITE_KB_PORTAL_URL` 调用 doc-service 的 USP `releases`、`releases/{id}`、`requirements`、`graph`；复用现有 Token 刷新客户端。开发代理由 `VITE_DEV_KB_TARGET` 指定，默认 `http://127.0.0.1:8767`。仅使用同版本号的 Release 说明；需求接口作为可搜索多选的候选列表，页面只展示当前日期版本已配置的需求文档，不再全部展示。拓扑展示实时结构，不声称为所选发布版本快照。
 - 工单、开发进度、自动化测试与通知、技术方案及 Bug 文档保持空态；定制分支和版本 tip 本次不接入。参考原型目录不参与 TypeScript 编译、Vitest 或 ESLint，不修改其内容及依赖。
-- 表 `usp_version_members` 保存版本/角色/用户关系及最后配置人；API 为 `GET /api/admin/usp/member-options`、`GET/PUT /api/admin/usp/versions/{version_id}/members`。读取需登录，写入复用智库编辑或管理员权限；选人和保存均限智能规划研究院的在职用户。新保存使用日期版本号；读取可通过 `fallback_version_id` 兼容原 Release ID 下的人员，但日期版本已保存或清空后不再回退。
-- 新表 `usp_version_settings` 存储日期版本对应的需求文档 ID 列表、人员配置标记及最后配置人；文档 API 为 `GET/PUT /api/admin/usp/versions/{version_id}/documents`，同样使用登录和智库编辑/管理员权限。支持清空，单版本最多 200 份，已删除或不可访问的需求不生成失效链接。迁移 `c2f8a7d04193` 接续 `b7d4f0a91c62`，发布前升级至 `c2f8a7d04193`；本次未连接或迁移任何实际数据库。
+- 单表 `usp_versions` 每版本一行，以 `members` JSON 保存角色/用户/配置人，另存文档 ID、人员显式配置标记和版本最后配置人。API 为 `GET/POST /api/admin/usp/versions`、`PATCH /api/admin/usp/versions/{version_id}`、`GET /api/admin/usp/member-options`、`GET/PUT /api/admin/usp/versions/{version_id}/members`。读取需登录，写入复用智库编辑或管理员权限；选人和保存均限智能规划研究院的在职用户。读取可通过 `fallback_version_id` 兼容原 Release ID 下的人员，但版本已保存或清空后不再回退。改号连同人员文档事务迁移，目标已存在则拒绝覆盖，不修改外部 Release。
+- 人员及文档接口使用统一的版本号规范化逻辑，移除 `v` / `V` 和前导零，例如 `v02.011.01` 与 `2.11.1` 共用同一份配置。写入校验月份和实际周数，拒绝 Release ID 或非法版本；旧 Release ID 仅允许兼容读取，最后配置人由后端记录。
+- 历史别名键按规范版本兼容读取，保留人员清空标记，规范键已确认配置优先；不同旧别名冲突时返回 409 而非自动合并。首次保存规范人员配置时保留旧别名文档，保存文档不覆盖旧人员，不批量修改或删除旧数据。
+- 文档 API 为 `GET/PUT /api/admin/usp/versions/{version_id}/documents`，同样使用登录和智库编辑/管理员权限。支持清空，单版本最多 200 份，已删除或不可访问的需求不生成失效链接；文档与人员独立更新同一版本行，互不覆盖。迁移链 `b7d4f0a91c62 → c2f8a7d04193 → d6e9b2c47a10`，最后一步复制并核对旧两表到 `usp_versions`，保留源表作只读备份；发布前停写、备份并升级至 `d6e9b2c47a10`，应用启动自动建表不能代替数据迁移。回滚必须将单表最新状态还原至两表。本次未连接或迁移任何实际数据库。
 - `UspVersionProgress.tsx` 按已解决工单数 / 关联工单总数计算百分比条；尚未接入真实版本工单统计，页面显示无关联工单空态，不按日期或模拟数据生成百分比。
-- 测试：`backend/tests/test_usp_version_members.py`、`frontend/src/pages/__tests__/UspProduct.test.tsx`、`frontend/src/pages/__tests__/UspVersionProgress.test.tsx`、`frontend/src/shared/utils/__tests__/uspVersion.test.ts`、`frontend/src/api/__tests__/usp.test.ts`，并补充看板入口和真实路由回归。
+- 测试：`backend/tests/test_usp_version_members.py`、`backend/tests/test_usp_version_migration.py`、`frontend/src/pages/__tests__/UspProduct.test.tsx`、`frontend/src/pages/__tests__/UspVersionProgress.test.tsx`、`frontend/src/shared/utils/__tests__/uspVersion.test.ts`、`frontend/src/api/__tests__/usp.test.ts`，另含看板入口和真实路由回归。迁移测试仅使用内存 SQLite，不连真实环境。
 
 ### 2026-12-04 增量：题目审核工单奖金
 

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { listUspVersions, uspVersionForDate } from '../uspVersion';
+import { listUspVersions, uspVersionForDate, uspVersionStatus } from '../uspVersion';
 
 describe('USP 日期版本', () => {
+  it('人工维护的版本仅按日期标记计划状态，比较按数字而非字典序', () => {
+    const today = new Date('2026-11-08T04:00:00Z');
+    expect(uspVersionStatus('2.10.1', today)).toBe('当前');
+    expect(uspVersionStatus('2.9.4', today)).toBe('历史');
+    expect(uspVersionStatus('2.11.3', today)).toBe('计划中');
+    expect(uspVersionStatus('3.0.0', today)).toBe('计划中');
+  });
   it('按北京时间、2024 基准年及月内七天分段从零编号', () => {
     expect(uspVersionForDate(new Date('2023-12-31T16:00:00Z'))).toBe('0.0.0');
     expect(uspVersionForDate(new Date('2026-12-07T15:59:59Z'))).toBe('2.11.0');

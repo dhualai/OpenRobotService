@@ -5,10 +5,22 @@ vi.mock('@/api/client', () => ({
   createRequest: (base: string) => base.endsWith('/api/v1/products/usp') ? requests.docs : requests.admin,
 }));
 
-import { fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
+import { createUspVersion, fetchUspManagedVersions, renameUspVersion, fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
 
 describe('USP API', () => {
   beforeEach(() => { vi.clearAllMocks(); });
+
+  it('人工版本列表、新增和改号使用业务接口，不修改外部 Release', async () => {
+    await fetchUspManagedVersions();
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions', { skipCache: true });
+    await createUspVersion('2.11.3');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions', { method: 'POST', body: JSON.stringify({ version_id: '2.11.3' }) });
+    await renameUspVersion('2.11.1', '2.11.3', 'release-1');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.1', {
+      method: 'PATCH', body: JSON.stringify({ version_id: '2.11.3', fallback_version_id: 'release-1' }),
+    });
+    expect(requests.docs).not.toHaveBeenCalled();
+  });
 
   it('从智库获取真实版本和发布说明', async () => {
     requests.docs.mockResolvedValue({ versions: [], tags: {} });
@@ -36,9 +48,9 @@ describe('USP API', () => {
   });
 
   it('保存时不发送客户端姓名或身份字段', async () => {
-    const member = { role: '负责人' as const, user_id: 'u1', name: '伪造姓名' };
-    await saveUspMembers('release-1', [member]);
-    expect(requests.admin).toHaveBeenCalledWith('/usp/versions/release-1/members', {
+    const member = { role: '负责人' as const, user_id: 'u1', name: '伪造姓名', updated_by: 'forged-editor' };
+    await saveUspMembers('2.11.1', [member]);
+    expect(requests.admin).toHaveBeenCalledWith('/usp/versions/2.11.1/members', {
       method: 'PUT', body: JSON.stringify({ items: [{ role: '负责人', user_id: 'u1' }] }),
     });
   });
