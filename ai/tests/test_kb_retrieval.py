@@ -303,6 +303,34 @@ class TestRetrieveDomain:
 
 
 # ================================================================
+# 补充知识子域保底（kb_supplement）
+# ================================================================
+
+def _rr(rid, score, sub_domain="kb_supplement"):
+    return RetrievalResult(id=rid, score=score, title=rid, content=rid,
+                           vector_score=score, sub_domain=sub_domain)
+
+
+def test_pick_kb_supplement_floor_filters_subdomain_and_threshold():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _pick_kb_supplement_floor
+    results = [
+        _rr("manual", 0.90, "USP/manual"),
+        _rr("supp_hi", 0.72),
+        _rr("supp_low", 0.60),
+        _rr("supp_seen", 0.71),
+    ]
+    picked = _pick_kb_supplement_floor(results, {"supp_seen"})
+    assert [r.id for r in picked] == ["supp_hi"]
+
+
+def test_pick_kb_supplement_floor_limit_two():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _pick_kb_supplement_floor
+    results = [_rr("a", 0.70), _rr("b", 0.69), _rr("c", 0.68)]
+    picked = _pick_kb_supplement_floor(results, set(), limit=2)
+    assert [r.id for r in picked] == ["a", "b"]
+
+
+# ================================================================
 # 运行入口
 # ================================================================
 

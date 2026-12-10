@@ -896,6 +896,31 @@ def _check_required_fields(ticket: dict) -> dict:
     }
 
 
+def _pick_kb_supplement_floor(results, seen_ids, limit=2, threshold=0.65):
+    """补充知识（kb_supplement）子域保底：从已召回结果里挑稠密 topN 进精排池。
+
+    1210 生产实锤：货叉抬升文档 team 稠密第 4，但精排池只取「每域 top2 +
+    全局 dense top4 + sparse top4」，仍被挤出，最终 prompt 只剩版本历史，
+    答偏成「前置点中转」。补充知识常因用户措辞与文档标题不同而排不进固定
+    名额，这里按子域单独保底；精排仍会再筛，不会无脑进 prompt。
+    """
+    candidates = sorted(
+        (r for r in (results or [])
+         if (getattr(r, "sub_domain", "") or "") == "kb_supplement"
+         and getattr(r, "vector_score", 0)),
+        key=lambda r: r.vector_score, reverse=True)
+    picked = []
+    for r in candidates:
+        if len(picked) >= limit:
+            break
+        if r.id in (seen_ids or set()):
+            continue
+        if (r.vector_score or 0) < threshold:
+            break
+        picked.append(r)
+    return picked
+
+
 def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_id,
                               draft: bool = False) -> None:
     """提单成功后的统一状态收尾（对话路径 submit / 按钮路径 confirm_submit 共用）。
@@ -4600,6 +4625,10 @@ class AiDiagnosisPlatform:
                 if r.id not in _seen_bal:
                     _seen_bal.add(r.id)
                     _balanced.append(r)
+        # 补充知识子域保底：避免 kb_supplement 文档因措辞差异被每域/全局名额挤掉
+        for r in _pick_kb_supplement_floor(uniq, _seen_bal):
+            _seen_bal.add(r.id)
+            _balanced.append(r)
         for r in _dense_part[:4] + _sparse_part[:4]:
             if r.id not in _seen_bal:
                 _seen_bal.add(r.id)
