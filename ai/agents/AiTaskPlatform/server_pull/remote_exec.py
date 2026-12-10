@@ -1,6 +1,6 @@
 """USP 远程执行底层（只读）：命令组装、SSH 执行、结果解析、环境 SSH 配置。
 
-供 CLI（pull_usp_window / ray_actor_status）与服务层（usp_ops）共用。
+供 USP 现场取证服务层（usp_ops）调用。
 脚本经 base64 走 stdin，不在目标机落盘；输出是单行 JSON，容忍 docker / wsl 的告警行。
 """
 from __future__ import annotations
