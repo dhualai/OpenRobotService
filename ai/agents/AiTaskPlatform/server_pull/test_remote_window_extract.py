@@ -61,6 +61,23 @@ def test_scan_file_reads_bracket_timestamps_within_window(tmp_path):
     assert "XQE-2" in hits[0][1]
 
 
+def test_tms_vehicle_selector_accepts_field_separators(tmp_path):
+    log = tmp_path / "debug_logs.log"
+    log.write_text(
+        "2026-12-09 21:51:10,533 - INFO - SolutionState.NO_SOLUTION---Robot Id:XP1-5---100700090\n"
+        "2026-12-09 21:51:10,534 - INFO - forced avoidance---XP1-5\n"
+        "2026-12-09 21:51:10,535 - INFO - SolutionState.NO_SOLUTION---Robot Id:XP1-50---100700090\n"
+        "2026-12-09 21:51:10,536 - INFO - SolutionState.NO_SOLUTION---Robot Id:XP1-5-backup---100700090\n",
+        encoding="utf-8",
+    )
+    hits, _ = X.scan_file(
+        str(log), "2026-12-09 21:51:10", "2026-12-09 21:51:18", X.build_matchers(["XP1-5"], []), [], 100,
+    )
+    assert len(hits) == 2
+    assert "Robot Id:XP1-5---" in hits[0][1]
+    assert "avoidance---XP1-5" in hits[1][1]
+
+
 def _write_numbered_log(path, n):
     lines = [f"2026-12-03 10:{i // 60:02d}:{i % 60:02d},000 [INFO] event-{i:05d}\n" for i in range(n)]
     path.write_text("".join(lines), encoding="utf-8")
@@ -508,3 +525,45 @@ def test_latest_group_key_collapses_algo_by_service_dir():
     assert X._latest_group_key("algo", "/x/DYNAMIC_MAP-USPA-LOGS-3/debug_logs.log") == "algo:DYNAMIC_MAP"
     assert X._latest_group_key("algo:TMS", "/x/TMS-USPA-LOGS-1/debug_logs.log") == "algo:TMS"
     assert X._latest_group_key("base.task", "/x/task.debug.log") == "base.task"
+
+
+def test_supervisor_err_log_with_ansi_color_prefix_is_timestamped(tmp_path):
+    # 现场 supervisor 的 *.err.log 每行形如 ESC[32m2026-12-04 07:15:30,675 …ESC[0m：
+    # 不剥颜色码就会被判成「无时间戳」而整文件跳过（真实现场已核实）
+    p = tmp_path / "data-analysis-platform.err.log"
+    p.write_bytes(
+        b"\x1b[32m2026-12-03 10:00:05,001 [INFO][thread.py:58]: XQE-2 ping ok\x1b[0m\n"
+        b"\x1b[32m2026-12-03 10:00:20,002 [ERROR][x.py:1]: XQE-2 failed\x1b[0m\n"
+        b"Traceback (most recent call last):\n"
+        b"\x1b[32m2026-12-03 10:05:00,003 [INFO]: later\x1b[0m\n"
+    )
+    assert X.has_timestamp(str(p)) is True
+    hits, _ = X.scan_file(str(p), "2026-12-03 10:00:00", "2026-12-03 10:01:00", [], [], 100)
+    assert [ts for ts, _ in hits] == ["2026-12-03 10:00:05", "2026-12-03 10:00:20"]
+    assert all("\x1b" not in text for _, text in hits)  # 给调用方的文本不带颜色码
+    assert "Traceback" in hits[1][1]  # 续行仍归到上一条报错
+
+
+def test_untimestamped_file_with_inline_error_times_is_filtered_by_inline_time(tmp_path):
+    # main.err.log 式文件：行首没有时间，但报错行里带具体时间。只取窗口内带时间的行，其余照实说没读
+    p = tmp_path / "main.err.log"
+    p.write_text(
+        "DEBUG:basic.logger.logger:update_robot_states cost:1.3s\n"
+        "DEBUG:basic.logger.logger:XQE-2 heartbeat\n"
+        "ERROR 2026-12-03 10:00:30 XQE-2 连接超时\n"
+        "DEBUG:basic.logger.logger:noise\n"
+        "ERROR 2026-12-03 10:30:00 XQE-2 连接超时（窗口外）\n",
+        encoding="utf-8",
+    )
+    assert X.has_timestamp(str(p)) is False
+    assert X.has_inline_timestamp(str(p)) is True
+    hits, info = X.scan_inline(str(p), "2026-12-03 10:00:00", "2026-12-03 10:10:00",
+                               X.build_matchers(["XQE-2"], []), [], 100)
+    assert [ts for ts, _ in hits] == ["2026-12-03 10:00:30"]
+    assert info["ts_format"] == "inline" and info["hits_total"] == 1
+
+
+def test_plain_debug_file_without_any_time_stays_untimestamped(tmp_path):
+    p = tmp_path / "x.err.log"
+    p.write_text("DEBUG:basic.logger.logger:no time here\n", encoding="utf-8")
+    assert X.has_inline_timestamp(str(p)) is False

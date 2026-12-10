@@ -9,6 +9,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 
@@ -83,6 +84,98 @@ def _run(llm, ctx=None, caps=None):
         available_caps=caps or ["run_stub_a", "run_stub_b"],
         runtime_ctx=ctx if ctx is not None else {},
     ))
+
+
+def test_site_log_analysis_waits_for_single_window_query(monkeypatch, tmp_path):
+    from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import UspLogWindowCapability
+    from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogAnalysisResult, LogSubAgent
+
+    calls = []
+    log_file = tmp_path / "TMS.log"
+    log_file.write_text(
+        "2026-12-09 21:51:17,000 - INFO - before\n"
+        "2026-12-09 21:51:19,000 - INFO - key event after anchor\n",
+        encoding="utf-8",
+    )
+    window = {"start": "2026-12-09 21:51:17", "end": "2026-12-09 21:51:19"}
+
+    async def pull(self, **kwargs):
+        calls.append("pull")
+        assert kwargs["usp_ssh_env_id"] == 7
+        return CapabilityResult(text="window", meta={
+            "window": window, "artifacts": {"log_paths": [str(log_file)]},
+        })
+
+    async def analyze(self, **kwargs):
+        calls.append("analyze")
+        assert "key event after anchor" in Path(self.log_path).read_text(encoding="utf-8")
+        result = LogAnalysisResult()
+        result.conclusion = "evidence"
+        return result
+
+    monkeypatch.setattr(UspLogWindowCapability, "run", pull)
+    monkeypatch.setattr(LogSubAgent, "analyze", analyze)
+    caps = ["log_analyze", "usp_log_window"]
+    ctx = {"usp_ssh_env_id": 7, "occurred_at": "2026-12-09 21:51:18"}
+
+    _run(_SeqLLM(_dec("simple")), ctx=ctx.copy(), caps=caps)
+    assert calls == []
+
+    result = _run(_SeqLLM(_dec(plan=[_step("log_analyze")])), ctx=ctx, caps=caps)
+    assert calls == ["pull", "analyze"]
+    assert result["results"]["log_analyze"]["meta"]["window"] == window
+
+
+def test_verified_history_skips_implicitly_added_site_query(monkeypatch):
+    from ai.agents.AiTaskPlatform.capabilities.tools.retrieve_history import RetrieveHistoryCapability
+    from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import UspLogWindowCapability
+
+    async def verified(self, **kwargs):
+        return CapabilityResult(text="verified", terminate=True)
+
+    async def unexpected_pull(self, **kwargs):
+        pytest.fail("Verified history should stop the plan before starting site queries")
+
+    monkeypatch.setattr(RetrieveHistoryCapability, "run", verified)
+    monkeypatch.setattr(UspLogWindowCapability, "run", unexpected_pull)
+    plan = [_step("retrieve_history"), _step("log_analyze")]
+    result = _run(
+        _SeqLLM(_dec(plan=plan)), ctx={"usp_ssh_env_id": 7}, caps=[
+            "retrieve_history", "log_analyze", "usp_log_window",
+        ],
+    )
+    assert set(result["results"]) == {"retrieve_history"}
+
+
+def test_local_log_does_not_trigger_site_query(monkeypatch, tmp_path):
+    from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import UspLogWindowCapability
+    from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogAnalysisResult, LogSubAgent
+
+    async def unexpected_pull(self, **kwargs):
+        pytest.fail("The existing attachment is sufficient to start analysis")
+
+    async def analyze(self, **kwargs):
+        text = Path(self.log_path).read_text(encoding="utf-8")
+        assert "before anchor" in text and "after anchor" not in text
+        result = LogAnalysisResult()
+        result.conclusion = "local evidence"
+        return result
+
+    monkeypatch.setattr(UspLogWindowCapability, "run", unexpected_pull)
+    monkeypatch.setattr(LogSubAgent, "analyze", analyze)
+    log_file = tmp_path / "TMS.log"
+    log_file.write_text(
+        "2026-12-09 21:51:17,000 - INFO - before anchor\n"
+        "2026-12-09 21:51:19,000 - INFO - after anchor\n",
+        encoding="utf-8",
+    )
+    result = _run(
+        _SeqLLM(_dec(plan=[_step("log_analyze")])),
+        ctx={"usp_ssh_env_id": 7, "log_path": str(log_file), "occurred_at": "2026-12-09 21:51:18"},
+        caps=["log_analyze", "usp_log_window"],
+    )
+    assert set(result["results"]) == {"log_analyze"}
+    assert result["results"]["log_analyze"]["meta"]["window_applied"]
 
 
 # ── 单轮基线（改造前就该绿，改造后必须仍然绿）────────────────

@@ -35,19 +35,19 @@ def load_playbook(domain: str) -> str:
     skill = _DOMAIN_SKILL.get((domain or "").strip())
     if not skill:
         return ""
-    return _read_skill(skill)
+    return read_skill(skill)
 
 
 @lru_cache(maxsize=8)
-def _read_skill(name: str) -> str:
+def read_skill(name: str) -> str:
+    """读取可选的技能正文。"""
     path = _SKILLS_ROOT / name / "SKILL.md"
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return ""
     # 去掉 front matter，只把正文交给模型
     if text.startswith("---"):
         parts = text.split("---", 2)
-        if len(parts) == 3:
-            text = parts[2]
+        text = parts[2] if len(parts) == 3 else ""
     return text.strip()

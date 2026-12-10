@@ -35,9 +35,8 @@ def test_env_id_is_injected_under_dedicated_key_not_usp_env_id():
     assert first_usp_env_inject == -1 or first_usp_env_inject > m.start()
     # 专用键在资源守卫之前就位
     assert m.start() < SRC.index("_RESOURCE_GUARD = {")
-    # 且 usp_env_id 的注入仍然只发生在拉包成功之后（原语义不变）
-    inject = SRC.index('runtime_ctx["usp_env_id"] = usp_env_id')
-    assert inject > SRC.index("pull_recent_usp_logs")
+    assert "pull_recent_usp_logs" not in SRC
+    assert "probe_usp_robot_live" not in SRC
 
 
 def test_forensics_rules_are_injected_before_supervisor_runs():
@@ -75,3 +74,22 @@ def test_rules_text_covers_time_semantics_and_single_dispatch():
 
 def test_rules_text_without_known_time_says_so():
     assert "尚未确定故障发生时间" in D._usp_forensics_rules("")
+
+
+def test_forensics_rules_include_algorithm_skill():
+    text = D._usp_forensics_rules("")
+    assert "【算法故障排查技能】" in text
+    assert "同名 Actor 可以有历史 DEAD 实例" in text
+    assert "robotTypes" in text and "有向节点对" in text
+    assert "name: usp-algorithm-forensics" not in text
+
+
+def test_base_forensics_rule_survives_missing_skill(monkeypatch, tmp_path):
+    from ai.agents.AiTaskPlatform.troubleshoot import playbook
+
+    monkeypatch.setattr(playbook, "_SKILLS_ROOT", tmp_path)
+    monkeypatch.setattr(playbook, "read_skill", playbook.read_skill.__wrapped__)
+    text = D._usp_forensics_rules("2026-12-09 21:51:18")
+    assert "2026-12-09 21:51:18" in text
+    assert all(cap in text for cap in D._USP_FORENSIC_CAPS)
+    assert "【算法故障排查技能】" not in text

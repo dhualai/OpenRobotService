@@ -513,7 +513,7 @@ class Supervisor:
             }
         """
         t0 = _time.perf_counter()
-        caps = available_caps or CapabilityRegistry.list_available()
+        caps = CapabilityRegistry.list_available() if available_caps is None else available_caps
         self._runtime_ctx = runtime_ctx or {}  # 供 _dispatch 注入给能力
         self._runtime_ctx.setdefault("round_supplements", [])
         cap_usage.ledger(self._runtime_ctx)  # 本次请求的配额台账（幂等）
@@ -735,6 +735,26 @@ class Supervisor:
                 continue
             per_cap[cap_name] = per_cap.get(cap_name, 0) + 1
             kept.append(step)
+        ctx = self._runtime_ctx
+        if (
+            "usp_log_window" in valid_caps
+            and ctx.get("usp_ssh_env_id")
+            and not (ctx.get("log_path") or ctx.get("log_paths"))
+        ):
+            log_step = next((s for s in kept if s["capability"] == "log_analyze"), None)
+            if log_step is not None:
+                # 同轮已有现场取证则复用，其产物由 _absorb_artifacts 交给下一波。
+                window = next((s for s in kept if s["capability"] == "usp_log_window"), None)
+                if window is not None:
+                    kept.remove(window)
+                    window["after"] = [name for name in window.get("after", []) if name != "log_analyze"]
+                else:
+                    window = {**log_step, "capability": "usp_log_window"}
+                    # 默认历史检索可早停。尊重显式把历史放在日志下游的计划。
+                    if any(s["capability"] == "retrieve_history" and not s.get("after") for s in kept):
+                        window["after"] = list(dict.fromkeys([*window.get("after", []), "retrieve_history"]))
+                kept.insert(kept.index(log_step), window)
+                log_step["after"] = list(dict.fromkeys([*log_step.get("after", []), "usp_log_window"]))
         # 数量上限
         kept = kept[:max_sub_tasks]
         # after 只允许指向**本 plan 里真实存在**的能力：指向没排的能力会让那一波永远等
@@ -901,12 +921,16 @@ class Supervisor:
         tmp_dirs 并进 `_tmp_dirs`，由入口在收尾时统一清理（与附件解压目录同一套）。
         """
         try:
-            art = ((res_dict.get("meta") or {}).get("artifacts")) or {}
+            meta = res_dict.get("meta") or {}
+            art = meta.get("artifacts") or {}
             ctx = self._runtime_ctx
             paths = [p for p in (art.get("log_paths") or []) if p]
             if paths:
                 have = list(ctx.get("log_paths") or [])
                 ctx["log_paths"] = have + [p for p in paths if p not in have]
+                window = meta.get("window")
+                if isinstance(window, dict) and window.get("start") and window.get("end"):
+                    ctx.setdefault("log_windows", {}).update(dict.fromkeys(paths, window))
             dirs = [d for d in (art.get("tmp_dirs") or []) if d]
             if dirs:
                 bag = ctx.setdefault("_tmp_dirs", [])

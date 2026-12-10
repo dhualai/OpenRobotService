@@ -23,14 +23,26 @@ from typing import Optional, Dict
 # ── 字段提取 ──
 
 _RE_TS = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})")
-_RE_LVL = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (\w+) - ")
-_RE_ROBOT = re.compile(r"(?:robot_id[=:]\s*'?)([A-Z]+[-_][A-Z]*[-_]?\d+)", re.IGNORECASE)
-_RE_ROBOT2 = re.compile(r"Robot:\s*([A-Z]+[-_]\w+)", re.IGNORECASE)
-_RE_ROBOT3 = re.compile(r"'id':\s*'([A-Z]+[-_]\w+)'", re.IGNORECASE)
+_RE_LVL = re.compile(
+    r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}(?: - (\w+) - |\s*\[(\w+)\])"
+)
+_RE_INLINE_EXCEPTION = re.compile(r"\\n([\w.]+(?:Error|Exception)):")
+_RE_ROBOT = re.compile(r"(?:robot_id[=:]\s*'?)([A-Z][A-Z0-9]*[-_][A-Z]*[-_]?\d+)", re.IGNORECASE)
+_RE_ROBOT2 = re.compile(r"Robot:\s*([A-Z][A-Z0-9]*[-_]\w+)", re.IGNORECASE)
+_RE_ROBOT3 = re.compile(r"'id':\s*'([A-Z][A-Z0-9]*[-_]\w+)'", re.IGNORECASE)
+_RE_ROBOT_PAYLOAD = re.compile(
+    r"""['"](?:serialNumber|robotId)['"]\s*:\s*['"]([A-Z][A-Z0-9]*[-_]\w+)['"]""",
+    re.IGNORECASE,
+)
 _RE_TASK = re.compile(r"(?:task_id[=:]\s*'?)(\d{10,})", re.IGNORECASE)
 _RE_TASK2 = re.compile(r"Task Node Id:(\d+)")
 _RE_TASK3 = re.compile(r"taskNodeId:(\d+)")
 _RE_TASK4 = re.compile(r"'taskId':\s*'([^']+)'", re.IGNORECASE)  # I|xx 格式
+_RE_DEVICE_TASK = re.compile(r"\btask-0*(\d+)\b", re.IGNORECASE)
+_RE_DEVICE_TASK_STEP = re.compile(
+    r"(?:\[(?:任务入库|任务创建|任务处理|任务执行|任务失败|任务完成)\][^\r\n]*?"
+    r"\b(?:task_id|index)=|任务已入队 task_index=|开始执行任务回调=)(\d+)\b"
+)
 _RE_ERROR = re.compile(r"error_code[=:]\s*'([^']+)'")
 _RE_PATH = re.compile(r"Path:([A-Z]+[-_]\w+_\d+_\d+_\d+)", re.IGNORECASE)
 _RE_NODE = re.compile(r"Node:(\d+)")
@@ -46,7 +58,7 @@ _RE_WAIT_T = re.compile(r"WAIT-T:([\d.]+)")     # 等待耗时
 _RE_ERR_PHRASE = re.compile(r"([\u4e00-\u9fa5A-Za-z_]{1,40}?(?:校验失败|失败|异常|不匹配|拒绝|超时|错误|为空|不存在|无法|失效))")
 
 # 级别标记只在行首附近；单行可达 6MB，禁止用 (.*)$ / 全行正则 / 全行 lower()。
-_RE_LVL_MARK = re.compile(r":\d{2}:\d{2},\d{3} - [A-Z]+ - ")
+_RE_LVL_MARK = re.compile(r":\d{2}:\d{2},\d{3}(?: - [A-Z]+ - |\s*\[[A-Z]+\](?:\[[^\]\r\n]+\])*:\s*)")
 _RE_AGV_ID = re.compile(r"agv-\d+", re.IGNORECASE)
 _RE_NUM = re.compile(r"\d+")
 _LVL_HEAD = 4096            # 时间戳+级别一定落在行头
@@ -173,12 +185,13 @@ def extract_fields(line: str) -> Dict:
     m = _RE_TS.search(head)
     if m: fld["ts"] = m.group(1)
     m = _RE_LVL.search(head)
-    if m: fld["level"] = m.group(1)
+    if m: fld["level"] = m.group(1) or m.group(2)
 
     robots = set()
     for m in _RE_ROBOT.finditer(head): robots.add(m.group(1))
     for m in _RE_ROBOT2.finditer(head): robots.add(m.group(1))
     for m in _RE_ROBOT3.finditer(head): robots.add(m.group(1))
+    for m in _RE_ROBOT_PAYLOAD.finditer(head): robots.add(m.group(1))
     for m in _RE_AGV_ID.finditer(head): robots.add(m.group(0))
     if robots: fld["robots"] = sorted(robots)
 
@@ -187,6 +200,8 @@ def extract_fields(line: str) -> Dict:
     for m in _RE_TASK2.finditer(head): tasks.add(m.group(1))
     for m in _RE_TASK3.finditer(head): tasks.add(m.group(1))
     for m in _RE_TASK4.finditer(head): tasks.add(m.group(1))
+    for m in _RE_DEVICE_TASK.finditer(head): tasks.add(f"task-{int(m.group(1)):04d}")
+    for m in _RE_DEVICE_TASK_STEP.finditer(head): tasks.add(f"task-{int(m.group(1)):04d}")
     if tasks: fld["tasks"] = sorted(tasks)
 
     # error_code 只认行头短窗口，避免 UPDATE 大包体内嵌历史 error_code 污染
@@ -336,7 +351,13 @@ class LogIndex:
                     _lvl = fld.get("level", "")
                     _is_fatal = _lvl in ("ERROR", "FATAL")
                     # 展开 ERROR/FATAL 的 Traceback：读后续行找异常 message（如 TimeoutError: timed out）
-                    if _is_fatal and "Traceback" in _clip(line, _FIELD_SCAN):
+                    head = _clip(line, _FIELD_SCAN)
+                    has_traceback = _is_fatal and "Traceback" in head
+                    if has_traceback and r"\n" in head:
+                        match = _RE_INLINE_EXCEPTION.search(head)
+                        if match:
+                            fld["error"] = match.group(1)
+                    elif has_traceback:
                         _tb_exc = ""
                         for _ in range(1, 40):
                             _bl = f.readline()
@@ -354,7 +375,7 @@ class LogIndex:
                         if _tb_exc:
                             fld["error"] = fld.get("error", "") + f" [Traceback] {_tb_exc}"
                     # 自主发现真实错误/警告短语（ERROR 与 WARNING 分开，ERROR 优先）
-                    if _is_fatal and "Traceback" in _clip(line, _FIELD_SCAN):
+                    if has_traceback:
                         # ERROR Traceback：用展开的异常作为短语键
                         _exc = (fld.get("error") or "").strip()
                         if _exc:
@@ -485,6 +506,8 @@ class LogIndex:
     def valid_task(self, fval: str) -> Optional[str]:
         if not fval:
             return None
+        if _RE_DEVICE_TASK.fullmatch(fval):
+            return fval if fval in self._task_idx else None
         for key in self._task_idx:
             if fval in key:
                 return key
@@ -506,9 +529,16 @@ class LogIndex:
                           (q.task_filter, self._task_idx),
                           (q.path_filter, self._path_idx)]:
             if fval:
+                exact_device_task = idx is self._task_idx and _RE_DEVICE_TASK.fullmatch(fval)
                 s = set()
                 for key, lines in idx.items():
-                    if fval in key:
+                    if idx is self._robot_idx:
+                        matches = fval.casefold() == key.casefold()
+                    elif exact_device_task:
+                        matches = fval == key
+                    else:
+                        matches = fval in key
+                    if matches:
                         s.update(lines)
                 filters.append(s)
         if q.error_only: filters.append(set(self._err_lines))
@@ -519,41 +549,24 @@ class LogIndex:
         else:
             cand = set(self._err_lines[:q.max_results])
 
-        if not cand:
-            # 车号过滤器本身是否命中索引（与「车号∩任务∩错误∩时间」交集为空区分开）
-            robot_keys = []
-            if q.robot_filter:
-                robot_keys = [k for k in self._robot_idx if q.robot_filter in k]
-            if q.robot_filter and not robot_keys:
-                known = ",".join(list(self._robot_idx)[:8]) or "none"
-                return "(no match: robot={} 不在本日志; known={})".format(q.robot_filter, known)
-            # 交集为空：放宽为时间窗内该车（或全窗）行，避免假报「车不在日志」
-            if t0 and t1:
-                for ts, lines in self._ts_idx.items():
-                    if t0 <= ts <= t1:
-                        cand.update(lines)
-                if robot_keys:
-                    rob_lines = set()
-                    for k in robot_keys:
-                        rob_lines.update(self._robot_idx.get(k) or [])
-                    narrowed = cand & rob_lines
-                    if narrowed:
-                        cand = narrowed
-            if not cand:
-                cand = set(range(1, min(self._total + 1, 200)))
-            if not cand:
-                return "(no match: time={}~{} robot={} task={})".format(
-                    q.time_start, q.time_end, q.robot_filter, q.task_filter)
+        has_scope = bool(q.robot_filter or q.task_filter or q.path_filter or (t0 and t1))
+        if not cand and has_scope:
+            return "(no match: time={}~{} robot={} task={} path={})".format(
+                q.time_start, q.time_end, q.robot_filter, q.task_filter, q.path_filter)
 
-        # 关键词过滤：优先在 cand 范围内找命中行；若被时间窗挤掉(交集空)但全集有命中，
-        # 则退化为"error_only 全集命中"，避免编排 LLM 误判"查不到该错误"。
+        if not cand:
+            cand = set(range(1, min(self._total + 1, 200)))
+        if not cand:
+            return "(no match: empty log)"
+
+        # 按指定对象和时间查询时保留过滤范围。无范围关键词查询可回退到全文件。
         if q.keyword:
             kw_lines = set()
             with open(self.log_path, "r", encoding="utf-8", errors="replace") as fh:
                 for cur, line in enumerate(fh, 1):
                     if cur in cand and q.keyword in line:
                         kw_lines.add(cur)
-            if not kw_lines:
+            if not kw_lines and not has_scope:
                 # 退化：在整个错误/信号范围扫同关键词（时间窗可能不是该错误的密集时段）
                 scope = set(self._err_lines) if q.error_only else None
                 with open(self.log_path, "r", encoding="utf-8", errors="replace") as fh:

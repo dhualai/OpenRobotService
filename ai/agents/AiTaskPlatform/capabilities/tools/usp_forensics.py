@@ -30,7 +30,7 @@ logger = get_logger("TASK_AGENT")
 
 DEFAULT_WINDOW_MIN = 15          # 与 log_analyze 一致：故障时刻之前 15 分钟
 MAX_WINDOW_MIN = 180             # 单次取证窗口上限：更大的窗口既慢又会把证据冲淡
-EVIDENCE_CHARS = 9000            # 文本里原文节选的总预算
+EVIDENCE_CHARS = 6000            # 文本里原文节选的总预算（单个能力；三个能力叠加最多约 1.8 万字）
 ENTRY_CHARS = 400                # 单条日志在文本里最多留多少字符
 MAX_SELECTORS = 5
 
@@ -46,7 +46,7 @@ _NOT_VEHICLE_PREFIX = {
 # ───────────────────────── 入参解析（确定性，不靠模型猜） ─────────────────────────
 
 def _env_id(kwargs: Dict[str, Any]) -> Optional[int]:
-    """现场环境 id。读 `usp_ssh_env_id`（入口一选环境就注入），其次 `usp_env_id`（拉包成功后才有）。
+    """现场环境 id。优先读 `usp_ssh_env_id`，兼容直接调用传入的 `usp_env_id`。
 
     故意不让入口直接提前注入 `usp_env_id`：log_analyze 看到它会对上传的日志包做 SSH 补拉，
     那是另一条链路的行为，不能因为接入取证能力就被改变。

@@ -42,12 +42,20 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
     now = datetime.now()
     wd = "一二三四五六日"[now.weekday()]
     known = f"已知故障发生时间：{occurred_at}。" if occurred_at else "尚未确定故障发生时间。"
+    from ai.agents.AiTaskPlatform.troubleshoot.playbook import read_skill
+
+    algorithm_skill = read_skill("usp-algorithm-forensics")
+    skill_block = (
+        f"\n【算法故障排查技能】仅在涉及 Actor 或车辆调度故障时使用。\n{algorithm_skill}\n"
+        if algorithm_skill else ""
+    )
     return (
         "\n【现场取证规则】已选 USP 现场环境，可 SSH 只读取证（usp_log_window / usp_vehicle_state / usp_ray_status）：\n"
         "- 用户描述某车/某任务在某个时间点前后出问题 → 派 usp_log_window，**有故障时间点时 params.at 必填（完整日期时间）；知道车号就填 vehicles（车号数组）**，"
         "不要只把时间和车号写进 goal。**没有车号也照样派**——不带车号就是取该时间窗的全部日志，"
         "不要因为缺车号就反问用户或放弃取证；已知故障发生时间时，**历史日志优先于实时快照**，先取日志。"
-        "已有日志附件时优先 log_analyze。\n"
+        "已有日志附件时优先 log_analyze。需要深入分析现场窗口时，先派 usp_log_window，"
+        "再派 log_analyze，设置 after=[\"usp_log_window\"]；单纯查询时间或状态直接用取证结果。\n"
         "- 问「最后一条日志是什么时候的」「某服务/平台还在不在写日志」「服务挂了日志停在哪」这类**没有时间点**的问法 → 派 usp_log_window，"
         "**params.mode=latest**（看每个服务最新日志的最后一行与最后命中，不需要时间点、不需要车号）；"
         "sources 写对应服务：算法某服务写 algo:<服务名>（如 algo:DYNAMIC_MAP），其它平台写 mod:<模块名>。\n"
@@ -67,6 +75,7 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
         "- 时间点既不在材料里、也无法由当前时间推出，且是在排查某次故障 → 不要猜，设 ask_user=true 问清楚发生时间；"
         "只问「最新 / 最后一条 / 有没有心跳」这类问题不需要时间点，走 mode=latest 或 keywords。\n"
         "- 取证结果的「注意事项」（截断/未读/未覆盖来源/命中为0）必须如实带进结论；命中为 0 不等于没发生。\n"
+        + skill_block
     )
 
 
@@ -602,8 +611,15 @@ class DiscussFlow:
             usp_env_id = None
 
         if usp_env_id is not None:
-            # 取证能力专用键；不提前注入 usp_env_id（log_analyze 看到它会对上传包做 SSH 补拉）
+            # 声明可用环境，由本轮计划决定是否取证。
             runtime_ctx["usp_ssh_env_id"] = usp_env_id
+            from ai.agents.AiTaskPlatform.server_pull.occurrence_resolve import from_structured, from_text_regex
+
+            occurrence, _ = from_structured(ctx.collected_info, getattr(ctx, "occurrence_time", "") or "")
+            if not occurrence:
+                occurrence, _ = from_text_regex(query, ctx.title, ctx.description, ctx.problem_summary)
+            if occurrence:
+                runtime_ctx["occurred_at"] = occurrence
 
         # 3.0b 大脑重读决策（确定性走廊 + 记忆）：
         #   - 新增附件必读（记忆判断，already in new_atts）
@@ -620,16 +636,6 @@ class DiscussFlow:
                 analyzed_atts.append(att)
         if analyzed_atts:
             runtime_ctx["attachments"] = analyzed_atts
-            try:
-                lpaths, _td = self._extract_log_paths(analyzed_atts, task_id)
-                if lpaths:
-                    _bind_runtime_logs(
-                        runtime_ctx, lpaths, _td,
-                        query=query or "",
-                        extra=" ".join(filter(None, [ctx.title or "", ctx.description or "", ctx.problem_summary or ""])),
-                    )
-            except Exception:
-                pass
         # 用户在质疑此前的结论时，强制重读日志并让 Supervisor 重走 log_analyze
         # （复用缓存索引，只重跑推理，不重建索引）。
         #
@@ -944,299 +950,6 @@ class DiscussFlow:
                 phase="running",
             )
 
-            # 选中环境且尚无附件日志 → 过程区可见地 SSH 拉 export_logs.sh
-            if usp_env_id and not runtime_ctx.get("log_path"):
-                _live_todo["usp_pull"] = {
-                    "id": "usp_pull",
-                    "description": "解析故障发生时间并拉取 USP 算法日志",
-                    "status": "in_progress",
-                    "capability": "ssh_export_logs",
-                    "phase": "running",
-                }
-                _emit_progress(_live_todo["usp_pull"])
-                try:
-                    from ai.agents.AiTaskPlatform.server_pull import pull_recent_usp_logs
-                    from ai.agents.AiTaskPlatform.server_pull.occurrence_resolve import (
-                        resolve_occurrence_time,
-                    )
-                    # 结构化字段 → 正文正则 → 大模型从工单材料提取（不用 created_at）
-                    occurrence, occurrence_src = await resolve_occurrence_time(
-                        self._llm_client,
-                        collected_info=ctx.collected_info or {},
-                        occurrence_time=getattr(ctx, "occurrence_time", "") or "",
-                        title=ctx.title or "",
-                        description=ctx.description or "",
-                        problem_summary=ctx.problem_summary or "",
-                        query=query or "",
-                        discussion=discussion_history if discussion_lines else "",
-                    )
-                    if not occurrence:
-                        occurrence_src = "now(fallback)"
-                    # 先判定「路径规划中」，供时间窗 + 现场探测共用（与是否解析到时间无关）
-                    _win_blob = " ".join(
-                        filter(
-                            None,
-                            [
-                                query or "",
-                                ctx.title or "",
-                                ctx.description or "",
-                                ctx.problem_summary or "",
-                            ],
-                        )
-                    )
-                    _planning_stuck = any(
-                        m in _win_blob
-                        for m in (
-                            "路径规划中", "规划中", "卡在规划", "一直规划",
-                            "规划卡住", "没有路径下发", "机器人不动", "车不动",
-                        )
-                    )
-                    if occurrence:
-                        runtime_ctx["occurred_at"] = occurrence
-                        # 主路径：故障前 15 分钟；不强制 ±2 分钟（那是可选兜底）
-                        runtime_ctx["window_minutes"] = 15
-                        runtime_ctx.pop("before_minutes", None)
-                        runtime_ctx.pop("after_minutes", None)
-                        # 「路径规划中」常卡在 T 之后数分钟：需要后窗，否则规划开始/求解成功被砍掉
-                        if _planning_stuck:
-                            runtime_ctx["before_minutes"] = 15
-                            runtime_ctx["after_minutes"] = 5
-                            runtime_ctx.pop("window_minutes", None)
-                            logger.info(
-                                f"[discuss] 路径规划中现象 → 分析窗 "
-                                f"{occurrence} 前15m~后5m"
-                            )
-                        # 本轮内存补上，供后续 log_analyze / 回复引用（不写回 DB）
-                        try:
-                            ci = dict(ctx.collected_info or {})
-                            if not (ci.get("occurrence_time") or ci.get("发生时间")):
-                                ci["occurrence_time"] = occurrence
-                                ctx.collected_info = ci
-                        except Exception:
-                            pass
-
-                    # 「路径规划中」：先 SSH+Ray 探车态，再拉日志并按 map_id 选 TMS-MAP-{map_id}
-                    _probe_map_id = ""
-                    if _planning_stuck:
-                        try:
-                            from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import (
-                                _extract_robot_ids,
-                            )
-                            from ai.agents.AiTaskPlatform.server_pull.usp_live_probe import (
-                                probe_usp_robot_live,
-                            )
-                            _probe_robots = _extract_robot_ids(
-                                query or "",
-                                {
-                                    "title": ctx.title or "",
-                                    "description": ctx.description or "",
-                                    "problem_summary": ctx.problem_summary or "",
-                                },
-                            )
-                            _probe_robot = _probe_robots[0] if _probe_robots else ""
-                            _live_todo["usp_live_probe"] = {
-                                "id": "usp_live_probe",
-                                "description": (
-                                    f"现场探测车态"
-                                    + (f"（{_probe_robot}）" if _probe_robot else "")
-                                    + "：Ray DYNAMIC-MAP 快照"
-                                ),
-                                "status": "in_progress",
-                                "capability": "ssh_live_probe",
-                                "phase": "running",
-                            }
-                            _emit_progress(_live_todo["usp_live_probe"])
-                            _probe = await probe_usp_robot_live(
-                                env_id=usp_env_id,
-                                robot_id=_probe_robot,
-                            )
-                            runtime_ctx["usp_live_probe"] = _probe
-                            _probe_map_id = (_probe.get("map_id") or "").strip()
-                            if _probe.get("ok"):
-                                _sum = (
-                                    f"车={_probe.get('robot_id') or _probe_robot or '?'} "
-                                    f"map_id={_probe_map_id or '?'} "
-                                    f"pathId={_probe.get('path_id')} "
-                                    f"task={_probe.get('task_id') or '-'} "
-                                    f"node={_probe.get('task_node_id') or '-'}"
-                                )
-                                _live_todo["usp_live_probe"] = {
-                                    "id": "usp_live_probe",
-                                    "description": f"现场车态已探测：{_sum}",
-                                    "status": "completed",
-                                    "capability": "ssh_live_probe",
-                                    "phase": "done",
-                                }
-                                task_ctx_for_plan = (
-                                    task_ctx_for_plan
-                                    + "\n【硬规则·现场快照】已通过 SSH+Ray 读取 DYNAMIC-MAP 车态："
-                                    + _sum
-                                    + "。"
-                                    + (
-                                        f"规划日志优先 TMS-MAP-{_probe_map_id}；"
-                                        if _probe_map_id
-                                        else ""
-                                    )
-                                    + (
-                                        "pathId=None 且有任务 → 卡在等规划下发，不是没任务。"
-                                        if _probe.get("path_id_none")
-                                        and (_probe.get("task_id") or _probe.get("task_node_id"))
-                                        else ""
-                                    )
-                                    + "缺环判定必须引用此快照字段。\n"
-                                )
-                            else:
-                                _live_todo["usp_live_probe"] = {
-                                    "id": "usp_live_probe",
-                                    "description": (
-                                        "现场车态探测失败，已跳过："
-                                        f"{(_probe.get('error') or 'unknown')[:80]}"
-                                    ),
-                                    "status": "completed",
-                                    "capability": "ssh_live_probe",
-                                    "phase": "done",
-                                }
-                            _emit_progress(_live_todo["usp_live_probe"])
-                            self._add_trace(
-                                self.NODE_DISCUSS, "ok",
-                                output={
-                                    "usp_live_probe": {
-                                        "ok": bool(_probe.get("ok")),
-                                        "robot": _probe.get("robot_id"),
-                                        "map_id": _probe_map_id,
-                                        "path_id_none": _probe.get("path_id_none"),
-                                        "task_id": _probe.get("task_id"),
-                                        "task_node_id": _probe.get("task_node_id"),
-                                    }
-                                },
-                            )
-                        except Exception as _probe_e:
-                            logger.warning(
-                                f"[discuss] USP 现场探测降级 env={usp_env_id}: {_probe_e}"
-                            )
-                            _live_todo["usp_live_probe"] = {
-                                "id": "usp_live_probe",
-                                "description": (
-                                    f"现场车态探测异常，已跳过：{type(_probe_e).__name__}"
-                                ),
-                                "status": "completed",
-                                "capability": "ssh_live_probe",
-                                "phase": "done",
-                            }
-                            _emit_progress(_live_todo["usp_live_probe"])
-
-                    logger.info(
-                        f"[discuss] 从 USP 环境 env={usp_env_id} 拉取最近日志 "
-                        f"anchor={occurrence_src} raw={occurrence!r}"
-                    )
-                    _live_todo["usp_pull"] = {
-                        "id": "usp_pull",
-                        "description": (
-                            f"按故障时间拉取 USP 日志（{occurrence or '当前时刻'}，来源 {occurrence_src}）"
-                        ),
-                        "status": "in_progress",
-                        "capability": "ssh_export_logs",
-                        "phase": "running",
-                    }
-                    _emit_progress(_live_todo["usp_pull"])
-                    pulled, pull_tmps = await pull_recent_usp_logs(
-                        env_id=usp_env_id, occurrence_time=occurrence,
-                    )
-                    if pulled:
-                        pick_hint = " ".join(
-                            filter(
-                                None,
-                                [
-                                    query or "",
-                                    ctx.title or "",
-                                    ctx.description or "",
-                                    ctx.problem_summary or "",
-                                ],
-                            )
-                        )
-                        _bind_runtime_logs(
-                            runtime_ctx, pulled, pull_tmps,
-                            query=pick_hint,
-                            prefer_map_id=_probe_map_id or "",
-                        )
-                        runtime_ctx["usp_env_id"] = usp_env_id
-                        has_logs = True
-                        ordered = runtime_ctx.get("log_paths") or [runtime_ctx["log_path"]]
-                        chosen = runtime_ctx["log_path"]
-                        names = [Path(p).name for p in ordered]
-                        has_tms_map = any("TMS-MAP-" in p.replace("\\", "/").upper() for p in ordered)
-                        has_tms_only = any(
-                            "TMS" in p.replace("\\", "/").upper()
-                            and "TMS-MAP-" not in p.replace("\\", "/").upper()
-                            for p in ordered
-                        )
-                        logger.info(
-                            f"[discuss] USP 选用日志 first={Path(chosen).name} "
-                            f"all={names[:6]} prefer_map={_probe_map_id or '-'}"
-                        )
-                        if not has_tms_map and has_tms_only:
-                            logger.warning(
-                                "[discuss] 本次拉包只有通用 TMS、没有 TMS-MAP-*；"
-                                "路径规划中场景下规划原文通常在 TMS-MAP-{map_id}，"
-                                "通用 TMS 可能只是心跳"
-                                + (f"；现场 map_id={_probe_map_id}" if _probe_map_id else "")
-                            )
-                        self._add_trace(
-                            self.NODE_DISCUSS, "ok",
-                            output={
-                                "usp_pull": {
-                                    "env_id": usp_env_id,
-                                    "logs": len(pulled),
-                                    "chosen": Path(chosen).name,
-                                    "prefer_map_id": _probe_map_id or None,
-                                }
-                            },
-                        )
-                        _live_todo["usp_pull"] = {
-                            "id": "usp_pull",
-                            "description": (
-                                f"已从 USP 拉取日志（选用 {Path(chosen).name}，共 {len(pulled)} 个"
-                                + (f"，锚点 {occurrence}" if occurrence else "")
-                                + f"，来源 {occurrence_src}"
-                                + (f"，优先地图 {_probe_map_id}" if _probe_map_id else "")
-                                + "）"
-                            ),
-                            "status": "completed",
-                            "capability": "ssh_export_logs",
-                            "phase": "done",
-                        }
-                    else:
-                        _live_todo["usp_pull"] = {
-                            "id": "usp_pull",
-                            "description": "USP 拉取未得到日志文件（已跳过）",
-                            "status": "completed",
-                            "capability": "ssh_export_logs",
-                            "phase": "done",
-                        }
-                except Exception as _pull_e:
-                    logger.warning(f"[discuss] USP 拉日志降级 env={usp_env_id}: {_pull_e}")
-                    _live_todo["usp_pull"] = {
-                        "id": "usp_pull",
-                        "description": f"USP 拉取失败，已跳过：{type(_pull_e).__name__}",
-                        "status": "completed",
-                        "capability": "ssh_export_logs",
-                        "phase": "done",
-                    }
-                _emit_progress(_live_todo["usp_pull"])
-                if runtime_ctx.get("log_path"):
-                    # 拉取成功后补一句，避免规划上下文仍写「没有现场日志」
-                    _occ_hint = runtime_ctx.get("occurred_at") or ""
-                    _log_names = [Path(p).name for p in (runtime_ctx.get("log_paths") or [runtime_ctx["log_path"]])]
-                    task_ctx_for_plan = (
-                        task_ctx_for_plan
-                        + f"\n【硬规则】已从可达 USP 环境 #{usp_env_id} 拉取到算法日志"
-                        + (f"（故障时间锚点 {_occ_hint}）" if _occ_hint else "")
-                        + f"：{', '.join(_log_names[:6])}。"
-                        "应优先派 log_analyze；调用时传入 occurred_at。"
-                        "**禁止**回复「附件只有对话记录 / 没有车端日志 / 无法直接定位」；"
-                        "对话记录.md 只是附属材料，不是唯一材料。\n"
-                    )
-
             if usp_env_id is not None and any(c in available_caps for c in _USP_FORENSIC_CAPS):
                 task_ctx_for_plan += _usp_forensics_rules(runtime_ctx.get("occurred_at") or "")
 
@@ -1249,6 +962,7 @@ class DiscussFlow:
                 runtime_ctx=runtime_ctx,
                 on_progress=_emit_progress,
             )
+            has_logs = bool(runtime_ctx.get("log_paths") or runtime_ctx.get("log_path"))
             # 把各能力结果拼进 facultative
             if sup_result.get("results"):
                 for cap_name, res in sup_result["results"].items():
@@ -1282,14 +996,10 @@ class DiscussFlow:
                                 + ("需要向用户确认故障发生的具体时间（完整日期时间）后才能取证。" if _need_time else "")
                                 + "\n"
                             )
-                        if cap_name == "log_analyze" and runtime_ctx.get("log_path"):
-                            _enames = [Path(p).name for p in (runtime_ctx.get("log_paths") or [runtime_ctx["log_path"]])]
+                        if cap_name == "log_analyze" and has_logs:
                             facultative += (
-                                f"\n[日志分析失败说明]\n"
-                                f"本轮已从 USP 拉取算法日志（{', '.join(_enames[:6])}），"
-                                f"但 log_analyze 执行失败：{res.get('error') or '未知错误'}。"
-                                "**禁止**对用户说「附件只有对话记录/没有车端日志」；"
-                                "应如实说明：服务器算法日志已到位，分析因 LLM/服务异常中断，请稍后重试。\n"
+                                f"\n[日志分析失败说明] 本轮有日志文件，分析未完成："
+                                f"{res.get('error') or '未知错误'}。请保留已有证据和失败边界。\n"
                             )
 
             # 机制层说明（配额拦下等）统一从这里进正文。
@@ -1384,7 +1094,7 @@ class DiscussFlow:
             if (
                 _ask_reanalyze_log
                 and "log_analyze" in available_caps
-                and runtime_ctx.get("log_path")
+                and has_logs
                 and "log_analyze" not in sup_result.get("results", {})
             ):
                 try:
@@ -1392,8 +1102,9 @@ class DiscussFlow:
                     _log_cap = CapabilityRegistry.get("log_analyze")
                     if _log_cap is not None and _log_cap.is_available():
                         _log_kw = {
-                            "log_path": runtime_ctx["log_path"],
+                            "log_path": runtime_ctx.get("log_path"),
                             "log_paths": runtime_ctx.get("log_paths") or [],
+                            "log_windows": runtime_ctx.get("log_windows") or {},
                             "query": query,
                             "task_context": runtime_ctx.get("task_context") or runtime_ctx.get("current_task", {}),
                             "occurred_at": runtime_ctx.get("occurred_at") or "",
