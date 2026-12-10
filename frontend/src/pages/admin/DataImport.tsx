@@ -59,6 +59,27 @@ interface FileImportResult {
   chunks?: ImportChunk[];
 }
 
+// 页面状态持久化：跳转到「搬运效率分析」页（直挂路由，本页会卸载）返回后恢复导入成功状态
+const PERSIST_KEY = 'data-import-result';
+
+interface PersistedState {
+  tab: 'file' | 'json' | 'qr';
+  fileResult: FileImportResult | null;
+  jsonResult: { summary?: unknown; robots?: unknown[] } | null;
+  jsonProject: string | null;
+  qrResult: FileImportResult | null;
+}
+
+/** 读取上次导入成功状态（sessionStorage 无记录/解析失败时返回空对象，全部走默认值） */
+function loadPersisted(): Partial<PersistedState> {
+  try {
+    const raw = sessionStorage.getItem(PERSIST_KEY);
+    return raw ? (JSON.parse(raw) as Partial<PersistedState>) : {};
+  } catch {
+    return {};
+  }
+}
+
 const todayStr = (): string => {
   const d = new Date();
   const y = d.getFullYear();
@@ -162,7 +183,9 @@ function ProjectPickerField({ projects, value, onChange }: ProjectPickerFieldPro
 }
 
 export default function DataImport() {
-  const [tab, setTab] = useState<'file' | 'json' | 'qr'>('file');
+  // 从搬运效率分析页返回时本组件重新挂载，导入成功状态从 sessionStorage 恢复
+  const [persisted] = useState(loadPersisted);
+  const [tab, setTab] = useState<'file' | 'json' | 'qr'>(persisted.tab ?? 'file');
   const [loading, setLoading] = useState(false);
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
   const { hasPermission } = useAuthStore();
@@ -189,40 +212,59 @@ export default function DataImport() {
     }
   }, [tab]);
 
-  // 整页共用：项目，两个 Tab（文件导入 / JSON导入）都是提交搬运效率数据的方式
+  // 整页共用：项目（可选；未选择时由后端回退数据包内的 project 字段）
   const [project, setProject] = useState<Project | null>(null);
 
   const [jsonText, setJsonText] = useState('');
 
   // JSON导入结果：与文件导入一致，展示成功/失败反馈（此前只有 Toast，刷新或切页后无迹可循）
-  const [jsonResult, setJsonResult] = useState<{ summary?: unknown; robots?: unknown[] } | null>(null);
+  const [jsonResult, setJsonResult] = useState<{ summary?: unknown; robots?: unknown[] } | null>(persisted.jsonResult ?? null);
+  // JSON 导入实际使用的项目标识（页面所选，或 JSON 数据顶层 project），供成功反馈与跳转分析页
+  const [jsonProject, setJsonProject] = useState<string | null>(persisted.jsonProject ?? null);
   const [jsonError, setJsonError] = useState<string | null>(null);
 
   // 文件导入结果：成功时展示条目，失败时展示错误提示
-  const [fileResult, setFileResult] = useState<FileImportResult | null>(null);
+  const [fileResult, setFileResult] = useState<FileImportResult | null>(persisted.fileResult ?? null);
   const [fileError, setFileError] = useState<string | null>(null);
 
   // 二维码导入：分片收集状态（QRV2 多码时逐片扫码）、扫描/导入中标志与结果反馈
   const [qrFragments, setQrFragments] = useState<QrFragment[]>([]);
   const [qrScanning, setQrScanning] = useState(false);
-  const [qrResult, setQrResult] = useState<FileImportResult | null>(null);
+  const [qrResult, setQrResult] = useState<FileImportResult | null>(persisted.qrResult ?? null);
   const [qrError, setQrError] = useState<string | null>(null);
   // 非微信环境（PC 联调）的手动粘贴兑底：展开开关 + 粘贴文本（可多行，每行一片）
   const [qrManualOpen, setQrManualOpen] = useState(false);
   const [qrManualText, setQrManualText] = useState('');
 
-  const handleFileUpload = async (file: File) => {
-    if (!project) {
-      Toast({ message: '请先选择项目', theme: 'warning' });
-      return;
+  // 成功结果落盘 sessionStorage：跳转「搬运效率分析」页返回后恢复展示
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(PERSIST_KEY, JSON.stringify({ tab, fileResult, jsonResult, jsonProject, qrResult }));
+    } catch {
+      /* 序列化失败（如结果过大）时放弃持久化，不影响导入流程 */
     }
+  }, [tab, fileResult, jsonResult, jsonProject, qrResult]);
+
+  /** 把项目标识解析成「搬运效率分析」路由用的 id：
+   * 优先在项目列表中按 project_code/id/name 匹配；未匹配到时直接用该标识
+   * （项目列表接口的 project_code 与 id 同值，可直接作路由参数） */
+  const resolveProjectId = (projectKey?: string | null): string | null => {
+    if (!projectKey) return null;
+    const matched = projects.find(
+      (p) => p.project_code === projectKey || p.id === projectKey || p.name === projectKey,
+    );
+    return matched?.id || matched?.project_code || projectKey;
+  };
+
+  const handleFileUpload = async (file: File) => {
     setLoading(true);
     setFileResult(null);
     setFileError(null);
     try {
       const formData = new FormData();
       formData.append('file', file);
-      formData.append('project', project.project_code || project.id || project.name);
+      // 项目可选：未选择时不传 project，由后端回退使用数据包内的 project 字段
+      if (project) formData.append('project', project.project_code || project.id || project.name);
       const data = await request<FileImportResult>('/data/upload-file', {
         method: 'POST',
         body: formData,
@@ -243,14 +285,25 @@ export default function DataImport() {
   };
 
   const handleJsonImport = async () => {
-    if (!project) { Toast({ message: '请先选择项目', theme: 'warning' }); return; }
     if (!jsonText.trim()) { Toast({ message: '请输入JSON数据', theme: 'warning' }); return; }
 
-    let parsed: { summary?: Record<string, unknown>; robots?: Record<string, unknown>[] };
+    let parsed: {
+      project?: string;
+      project_code?: string;
+      summary?: Record<string, unknown>;
+      robots?: Record<string, unknown>[];
+    };
     try {
       parsed = JSON.parse(jsonText);
     } catch {
       Toast({ message: 'JSON格式有误，请检查后重试', theme: 'error' });
+      return;
+    }
+
+    // 项目来源：页面所选优先；未选择时回退 JSON 数据顶层的 project/project_code
+    const effectiveProject = project?.project_code || project?.id || project?.name || parsed.project || parsed.project_code;
+    if (!effectiveProject) {
+      Toast({ message: '请先选择项目，或在 JSON 数据中提供 project 字段', theme: 'warning' });
       return;
     }
 
@@ -261,13 +314,14 @@ export default function DataImport() {
       const data = await request<{ message: string; summary?: unknown; robots?: unknown[] }>('/transport-efficiency/import/json', {
         method: 'POST',
         body: JSON.stringify({
-          project_code: project.project_code || project.id || project.name,
+          project_code: effectiveProject,
           report_date: todayStr(),
           summary: parsed.summary || {},
           robots: parsed.robots || [],
         }),
       });
       setJsonResult({ summary: data.summary, robots: data.robots });
+      setJsonProject(effectiveProject);
       Toast({ message: data.message || '导入成功', theme: 'success' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '未知错误';
@@ -282,10 +336,6 @@ export default function DataImport() {
 
   /** 提交二维码内容给后端：payload（单码/已拼接）与 fragments（分片列表）二选一 */
   const submitQrImport = async (payload: string | null, fragments: string[] | null) => {
-    if (!project) {
-      Toast({ message: '请先选择项目', theme: 'warning' });
-      return;
-    }
     setLoading(true);
     setQrResult(null);
     setQrError(null);
@@ -293,7 +343,8 @@ export default function DataImport() {
       const data = await request<FileImportResult>('/data/import-qrcode', {
         method: 'POST',
         body: JSON.stringify({
-          project: project.project_code || project.id || project.name,
+          // 项目可选：未选择时传空串，由后端回退使用二维码数据包内的 project 字段
+          project: project?.project_code || project?.id || project?.name || '',
           payload,
           fragments,
         }),
@@ -372,10 +423,6 @@ export default function DataImport() {
   };
 
   const handleQrScan = async () => {
-    if (!project) {
-      Toast({ message: '请先选择项目', theme: 'warning' });
-      return;
-    }
     // 非微信浏览器（iOS Safari / PC 浏览器）没有 wx 对象，扫码必然调不起来：
     // 提前拦截并自动展开手动粘贴框，避免走失败分支报「导入失败」误导用户
     if (typeof navigator === 'undefined' || !/MicroMessenger/i.test(navigator.userAgent)) {
@@ -402,10 +449,6 @@ export default function DataImport() {
 
   /** 手动粘贴导入：单行视为完整码；多行按分片列表提交（每行一片） */
   const handleQrManualSubmit = async () => {
-    if (!project) {
-      Toast({ message: '请先选择项目', theme: 'warning' });
-      return;
-    }
     const lines = qrManualText
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -432,6 +475,7 @@ export default function DataImport() {
           setFileResult(null);
           setFileError(null);
           setJsonResult(null);
+          setJsonProject(null);
           setJsonError(null);
           setQrFragments([]);
           setQrResult(null);
@@ -486,7 +530,7 @@ export default function DataImport() {
               <MacPlus size={24} />
             </button>
             <p className="mac-note" style={{ marginTop: 20 }}>
-              上传 数据包文件（.bz2 或 .json，含 GroupEfficiency 等指标数据），选定项目后上传
+              上传 数据包文件（.bz2 或 .json，含 GroupEfficiency 等指标数据），项目可选；未选择时使用数据包内的项目
             </p>
 
             {/* 导入失败提示 */}
@@ -502,7 +546,11 @@ export default function DataImport() {
               <ImportResultCard
                 result={fileResult}
                 projectName={project?.name}
-                onViewAnalysis={() => project?.id && navigate(`/admin/project-detail/${project.id}/transport-efficiency`)}
+                onViewAnalysis={() => {
+                  // 页面所选项目优先；未选择时用导入数据实际落库的项目（后端回退的包内 project）
+                  const pid = resolveProjectId(project?.project_code || project?.id || project?.name || fileResult?.project);
+                  if (pid) navigate(`/admin/project-detail/${pid}/transport-efficiency`);
+                }}
               />
             )}
           </div>
@@ -515,7 +563,7 @@ export default function DataImport() {
               onChange={(e) => setJsonText(e.target.value)}
             />
             <p className="mac-note" style={{ marginTop: 12 }}>
-              粘贴含 GroupEfficiency 等指标数据的 JSON，选定项目后导入
+              粘贴含 GroupEfficiency 等指标数据的 JSON，项目可选；未选择时可在 JSON 顶层提供 project 字段
             </p>
             <button
               type="button"
@@ -538,14 +586,14 @@ export default function DataImport() {
             {jsonResult && (
               <div style={{ marginTop: 16 }}>
                 <div className="mac-feedback mac-feedback--ok">
-                  ✓ 导入成功（项目：{project?.name || '-'}，日期：{todayStr()}）
+                  ✓ 导入成功（项目：{project?.name || jsonProject || '-'}，日期：{todayStr()}）
                 </div>
-                {project?.id && (
+                {resolveProjectId(project?.project_code || project?.id || project?.name || jsonProject) && (
                   <button
                     type="button"
                     className="mac-btn mac-btn--outline mac-btn--block"
                     style={{ marginTop: 12 }}
-                    onClick={() => navigate(`/admin/project-detail/${project.id}/transport-efficiency`)}
+                    onClick={() => navigate(`/admin/project-detail/${resolveProjectId(project?.project_code || project?.id || project?.name || jsonProject)}/transport-efficiency`)}
                   >
                     查看该项目搬运效率分析 ›
                   </button>
@@ -556,7 +604,7 @@ export default function DataImport() {
         ) : (
           <div style={{ padding: '20px 16px' }}>
             <p className="mac-note">
-              扫描数据平台导出的数据二维码（含 GroupEfficiency 等指标），选定项目后导入。
+              扫描数据平台导出的数据二维码（含 GroupEfficiency 等指标），项目可选；未选择时使用二维码数据包内的项目。
               多张分片二维码（QRV2）需按提示逐张扫描，收集齐后自动导入。
             </p>
             <button
@@ -629,7 +677,10 @@ export default function DataImport() {
               <ImportResultCard
                 result={qrResult}
                 projectName={project?.name}
-                onViewAnalysis={() => project?.id && navigate(`/admin/project-detail/${project.id}/transport-efficiency`)}
+                onViewAnalysis={() => {
+                  const pid = resolveProjectId(project?.project_code || project?.id || project?.name || qrResult?.project);
+                  if (pid) navigate(`/admin/project-detail/${pid}/transport-efficiency`);
+                }}
               />
             )}
           </div>

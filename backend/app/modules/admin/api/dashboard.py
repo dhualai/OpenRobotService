@@ -31,6 +31,10 @@ from app.core.database import get_async_db as get_db
 from app.core.database import AsyncSessionLocal
 from app.models.delivery import UNDERTAKE_PENDING, UNDERTAKE_YES
 from app.modules.admin.services.task_dashboard_service import task_dashboard_service
+from app.modules.admin.services.ticket_period_stats_service import (
+    GRANULARITIES,
+    ticket_period_stats_service,
+)
 from app.modules.admin.services.project_service import project_service, NO_TASK_EXECUTION_STATS
 from app.modules.admin.services.risk_service import risk_service
 from app.modules.admin.api.auth import require_permission
@@ -256,6 +260,54 @@ async def get_ticket_avg_close_time(
     """
     pid_list = _parse_project_ids(project_ids)
     data = await task_dashboard_service.get_avg_close_time_analysis(db, pid_list)
+    return {"code": 0, "data": data}
+
+
+@dashboard_router.get("/tickets/period-stats", response_model=Dict[str, Any])
+async def get_ticket_period_stats(
+    granularity: str = Query(..., description="统计粒度：day / week / month / quarter / year"),
+    anchor: Optional[date] = Query(None, description="锚点日期 YYYY-MM-DD，统计其所在周期；不传为今天"),
+    project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
+    company_id: Optional[str] = Query(None, description="公司ID：提单人分布不传按公司，传入后按该公司下的部门"),
+    db: AsyncSession = Depends(get_db),
+):
+    """工单数据看板「限定时间窗 + 同比趋势」—— 以 日/周/月/季/年 为单位，
+    返回锚点所在周期内四张卡片（工单监测 / 类型分布+平均完单耗时 / 接单人响应时间 /
+    提单人公司部门分布）的统计、去年同期对照，以及最近 N 期（含本期）的趋势序列，
+    见 ticket_period_stats_service.get_period_stats。工单归属周期按 created_at（东八区）。
+
+    响应结构：
+    {
+        "code": 0,
+        "data": {
+            "granularity": "month",
+            "window":  {"key": "2026-12", "label": "2026-12", "title": "2026年12月", "start": "2026-12-01", "end": "2027-01-01"},
+            "compare_window": {...},                      # 去年同期
+            "current": {                                  # 本期四张卡片（结构同全量接口）
+                "tickets": TicketSummary,
+                "source": TicketSourceAnalysis,
+                "avg_close_time": TicketAvgCloseTime,
+                "response_time": TicketResponseTime + avg_seconds,
+                "creator_org": TicketCreatorOrgAnalysis
+            },
+            "compare": {...},                             # 去年同期同一组统计
+            "trend": {
+                "periods": [{key,label,title,start,end}, ...],   # 最近 N 期，时间正序
+                "compare_periods": [...],                        # 对应的去年同期
+                "tickets":       {"keys": ["total"], "current": {"total": [...]}, "last_year": {...}},
+                "source":        {"keys": [task_type...], "current": {type: [...]}, "last_year": {...}},
+                "response_time": {"keys": ["avg_minutes", "responded"], "current": {...}, "last_year": {...}},
+                "creator_org":   {"keys": [org label...], "current": {...}, "last_year": {...}}
+            }
+        }
+    }
+    """
+    if granularity not in GRANULARITIES:
+        raise HTTPException(status_code=400, detail=f"granularity 必须为 {', '.join(GRANULARITIES)} 之一")
+    pid_list = _parse_project_ids(project_ids)
+    data = await ticket_period_stats_service.get_period_stats(
+        db, granularity, anchor=anchor, project_ids=pid_list, company_id=company_id,
+    )
     return {"code": 0, "data": data}
 
 

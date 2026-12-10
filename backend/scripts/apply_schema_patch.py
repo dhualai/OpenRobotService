@@ -152,6 +152,72 @@ def _table_exists(cur, database: str, table: str) -> bool:
     return bool(cur.fetchone()[0])
 
 
+def _fix_collection_data_primary_key(cur, database: str) -> bool:
+    """collection_data 主键/自增修复（DAS 侧重建表曾丢失 AUTO_INCREMENT）。
+
+    表结构漂移后 id 列既无主键也无自增，导入插入报
+    1364 Field 'id' doesn't have a default value（前端显示「插入数据失败」）。
+    幂等：只在确实缺失时修改（ADD PRIMARY KEY 放在 MODIFY 前，
+    MySQL 要求 AUTO_INCREMENT 列必须是键）。
+    """
+    if not _table_exists(cur, database, "collection_data"):
+        return False
+    cur.execute("SHOW COLUMNS FROM `collection_data`")
+    cols = {row[0]: row for row in cur.fetchall()}
+    cur.execute("SHOW INDEX FROM `collection_data`")
+    indexes = {row[2] for row in cur.fetchall()}
+
+    has_autoincr = "id" in cols and "auto_increment" in str(cols["id"][5]).lower()
+    has_primary = "PRIMARY" in indexes
+    missing_indexes = [
+        n for n in ("idx_coll_unique_key", "idx_coll_time") if n not in indexes
+    ]
+    if has_autoincr and has_primary and not missing_indexes:
+        return False
+
+    statements = []
+    if not has_primary:
+        statements.append("ADD PRIMARY KEY (`id`)")
+    if not has_autoincr:
+        statements.append("MODIFY COLUMN `id` INT NOT NULL AUTO_INCREMENT")
+    if "idx_coll_unique_key" in missing_indexes:
+        statements.append(
+            "ADD INDEX `idx_coll_unique_key` (`project`, `indicator`, `start_time_int`, `end_time_int`)"
+        )
+    if "idx_coll_time" in missing_indexes:
+        statements.append("ADD INDEX `idx_coll_time` (`start_time_int`)")
+
+    cur.execute(f"ALTER TABLE `collection_data` {', '.join(statements)}")
+    print(f"[FIX] collection_data 结构修复: {', '.join(statements)}")
+    return True
+
+
+def _fix_collection_data_column(cur, database: str) -> bool:
+    """collection_data.data 列扩容 TEXT -> LONGTEXT。
+
+    导入含地图数据的大数据包（如跨楼层搬运项目的 mapName 等字段）时，
+    单行 JSON 可超 TEXT 的 65535 字节上限，插入报
+    1406 Data too long for column 'data'（前端显示「插入数据失败」）。
+    幂等：仅在 data 列仍为小容量 TEXT 时修改。
+    """
+    if not _table_exists(cur, database, "collection_data"):
+        return False
+    cur.execute("SHOW COLUMNS FROM `collection_data`")
+    cols = {row[0]: row for row in cur.fetchall()}
+    if "data" not in cols:
+        return False
+    raw_type = cols["data"][1]
+    if isinstance(raw_type, bytes):
+        raw_type = raw_type.decode()
+    col_type = raw_type.lower()
+    if "text" not in col_type or any(t in col_type for t in ("medium", "long")):
+        return False
+
+    cur.execute("ALTER TABLE `collection_data` MODIFY COLUMN `data` LONGTEXT NOT NULL")
+    print("[FIX] collection_data.data 扩容 TEXT -> LONGTEXT")
+    return True
+
+
 def main() -> int:
     cfg = _db_config()
     conn = pymysql.connect(
@@ -182,6 +248,14 @@ def main() -> int:
                     cur.execute(f"CREATE INDEX `{index}` ON `{table}` (`{col}`)")
                     print(f"[ADD] 索引 {index} on {table}({col})")
                     changed = True
+
+        # ── 表结构漂移修复：collection_data 主键自增（导入「插入数据失败」根因） ──
+        if _fix_collection_data_primary_key(cur, cfg["database"]):
+            changed = True
+
+        # ── collection_data.data 扩容 TEXT -> LONGTEXT（大数据包导入 1406 根因） ──
+        if _fix_collection_data_column(cur, cfg["database"]):
+            changed = True
 
         # ── 删除模型已移除的废弃列（删前先跑收尾函数） ──
         for table, cols in DROPS.items():
