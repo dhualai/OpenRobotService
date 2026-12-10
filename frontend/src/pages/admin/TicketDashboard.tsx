@@ -6,24 +6,124 @@
 // 入口：后台管理首页「工单数据看板」小节右侧「其他数据统计」→ /admin/ticket-dashboard。
 // 数据走 /dashboard/summary-all 聚合接口，与首页共用 dashboardCache
 // （先渲染上次快照、返回后覆盖刷新）；②③④ 沿用原首页权限（frontend:admin:other:show），① 所有人可见。
+//
+// 时间窗口（2026-12 需求）：顶部「全部 / 日 / 周 / 月 / 季 / 年」分段切换。
+//   「全部」= 原有全量口径（上面的 summary-all）；其余粒度走 /dashboard/tickets/period-stats，
+//   四张卡片改为统计 anchor 所在周期内新建的工单，图例每项附同比（对比去年同期），
+//   卡片下方加趋势图（最近 N 期 本期 vs 去年同期，见 TicketTrendChart）。「‹ ›」可前后翻周期。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navbar } from 'tdesign-mobile-react';
 import { useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
 import {
-  fetchDashboardSummaryAll, fetchTicketCreatorOrgAnalysis,
+  fetchDashboardSummaryAll, fetchTicketCreatorOrgAnalysis, fetchTicketPeriodStats,
   type TicketSummary, type TicketSourceAnalysis, type TicketResponseTime, type TicketAvgCloseTime,
-  type TicketCreatorOrgAnalysis,
+  type TicketCreatorOrgAnalysis, type TicketPeriodStats,
 } from '@/api/dashboard';
 import { TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 import { MacDonut, MacLegend, macTone } from '@/shared/components/macaronBits';
 import { MacChevronRight } from '@/shared/components/macaronIcons';
 import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
 import QuestionModuleCard from './QuestionModuleCard';
+import TicketTrendChart from './TicketTrendChart';
+import {
+  GRANULARITY_OPTIONS, formatYoy, shiftAnchor, todayIso, yoyRate, type DashboardGranularity,
+} from './ticketPeriod';
 import {
   buildDashboardFilterKey, loadDashboardCache, saveDashboardCache,
 } from '@/stores/dashboardCache';
+
+// 同比角标：图例行 / 卡片标题旁的「+12.3% / -5% / 持平 / 去年同期为 0」
+function YoyBadge({ current, previous }: { current: number | null | undefined; previous: number | null | undefined }) {
+  const rate = yoyRate(current, previous);
+  const text = formatYoy(rate, current, previous);
+  const dir = rate === null ? 'flat' : rate > 0 ? 'up' : rate < 0 ? 'down' : 'flat';
+  return (
+    <span className={`mac-yoy mac-yoy--${dir}`} title={`去年同期 ${previous ?? 0}`}>
+      {text}
+    </span>
+  );
+}
+
+// 卡片标题下的本期 / 去年同期对照行（周期模式才显示）
+function PeriodCompareLine({
+  label, current, previous, format = (v) => String(v),
+}: {
+  label: string;
+  current: number | null;
+  previous: number | null;
+  format?: (v: number) => string;
+}) {
+  return (
+    <div className="mac-period-compare">
+      <span>{label}</span>
+      <b>{current == null ? '—' : format(current)}</b>
+      <span className="mac-period-compare__prev">去年同期 {previous == null ? '—' : format(previous)}</span>
+      <YoyBadge current={current} previous={previous} />
+    </div>
+  );
+}
+
+// 粒度分段 + 周期导航（‹ 标题 ›，回到本期）
+function PeriodBar({
+  granularity, onGranularityChange, title, loading, error,
+  canGoNext, isCurrent, onPrev, onNext, onReset,
+}: {
+  granularity: DashboardGranularity;
+  onGranularityChange: (g: DashboardGranularity) => void;
+  title: string;
+  loading: boolean;
+  error: boolean;
+  canGoNext: boolean;
+  isCurrent: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <section className="mac-card mac-card--pad mac-period-bar" data-testid="period-bar">
+      <div className="mac-period-bar__seg" role="tablist" aria-label="统计周期">
+        {GRANULARITY_OPTIONS.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            role="tab"
+            aria-selected={granularity === opt.key}
+            className={`mac-period-bar__btn${granularity === opt.key ? ' is-active' : ''}`}
+            onClick={() => onGranularityChange(opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      {granularity !== 'all' && (
+        <div className="mac-period-nav">
+          <button type="button" className="mac-period-nav__arrow" aria-label="上一周期" onClick={onPrev}>‹</button>
+          <span className="mac-period-nav__title" data-testid="period-title">
+            {title || (loading ? '加载中…' : error ? '加载失败' : '')}
+            {loading && title && <i className="mac-period-nav__loading">更新中</i>}
+          </span>
+          <button
+            type="button"
+            className="mac-period-nav__arrow"
+            aria-label="下一周期"
+            disabled={!canGoNext}
+            onClick={onNext}
+          >
+            ›
+          </button>
+          {!isCurrent && (
+            <button type="button" className="mac-period-nav__reset" onClick={onReset}>回到本期</button>
+          )}
+        </div>
+      )}
+      {granularity !== 'all' && (
+        <div className="mac-period-bar__hint">按工单创建时间归期 · 同比 = 对比去年同期</div>
+      )}
+    </section>
+  );
+}
 
 // 工单分布类卡片：类型分布按固定色阶（同类颜色稳定），响应时间按 快到慢 递进取色
 const SOURCE_TONES = ['blue-1', 'blue-2', 'blue-3', 'blue-4', 'blue-5'];
@@ -59,19 +159,23 @@ function SourceDonut({
   centerLabel = '工单数',
   showPercentLabels = false,
   showLegend = true,
+  header,
 }: {
   title: string;
-  items: { label: string; value: number; tone: string }[];
+  items: { label: string; value: number; tone: string; extra?: ReactNode }[];
   centerLabel?: string;
   /** 在环图扇区中点上渲染百分比标签 */
   showPercentLabels?: boolean;
   /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比已标在扇区上，省略图例 */
   showLegend?: boolean;
+  /** 标题下附加内容（周期模式的本期/去年同期对照行） */
+  header?: ReactNode;
 }) {
   const total = items.reduce((s, i) => s + i.value, 0);
   return (
     <div className="mac-source-block">
       <h4 className="mac-source-block__title">{title}</h4>
+      {header}
       <div className="mac-source-block__body">
         <MacDonut
           segments={items.map((i) => ({ value: i.value, tone: i.tone }))}
@@ -87,6 +191,7 @@ function SourceDonut({
               value: i.value,
               tone: i.tone,
               percent: total > 0 ? Math.round((i.value / total) * 100) : 0,
+              extra: i.extra,
             }))}
           />
         )}
@@ -196,13 +301,101 @@ export default function TicketDashboard() {
 
   useEffect(() => { loadOrg(); }, [loadOrg]);
 
+  // ===== 限定时间窗（日/周/月/季/年）+ 同比 =====
+  // 'all' 维持原有全量口径，不请求 period-stats；其余粒度按 anchor 所在周期拉取。
+  // 切粒度/翻页期间沿用上一次结果继续显示（带「更新中」提示），请求序号防乱序覆盖。
+  const [granularity, setGranularity] = useState<DashboardGranularity>('all');
+  const [anchor, setAnchor] = useState<string>(() => todayIso());
+  const [periodStats, setPeriodStats] = useState<TicketPeriodStats | null>(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  const [periodError, setPeriodError] = useState(false);
+  const periodSeq = useRef(0);
+  const isPeriodMode = granularity !== 'all';
+
+  useEffect(() => {
+    if (granularity === 'all') return;
+    const seq = ++periodSeq.current;
+    setPeriodLoading(true);
+    setPeriodError(false);
+    const filterIds = canViewAll ? undefined : projectIds;
+    fetchTicketPeriodStats(granularity, anchor, filterIds, orgCompanyId || undefined)
+      .then((data) => {
+        if (seq !== periodSeq.current) return;
+        setPeriodStats(data);
+      })
+      .catch(() => {
+        if (seq !== periodSeq.current) return;
+        setPeriodError(true);
+      })
+      .finally(() => {
+        if (seq === periodSeq.current) setPeriodLoading(false);
+      });
+  }, [granularity, anchor, projectIds, canViewAll, orgCompanyId]);
+
+  // 周期模式下用本期窗口数据渲染四张卡片；结果粒度与当前选择不一致（刚切换还没回来）时按空态显示
+  const period = isPeriodMode && periodStats && periodStats.granularity === granularity ? periodStats : null;
+  const cur = period?.current ?? null;
+  const cmp = period?.compare ?? null;
+  const shownTickets = isPeriodMode ? cur?.tickets ?? null : ticketSummary;
+  const shownSource = isPeriodMode ? cur?.source ?? null : sourceAnalysis;
+  const shownAvgClose = isPeriodMode ? cur?.avg_close_time ?? null : avgCloseTime;
+  const shownResponse = isPeriodMode ? cur?.response_time ?? null : responseTime;
+  const shownOrg = isPeriodMode ? cur?.creator_org ?? null : orgAnalysis;
+  const orgTotal = (shownOrg?.by_org ?? []).reduce((s, o) => s + o.count, 0);
+  const cmpOrgTotal = (cmp?.creator_org.by_org ?? []).reduce((s, o) => s + o.count, 0);
+  const cmpOrgByLabel = useMemo(
+    () => Object.fromEntries((cmp?.creator_org.by_org ?? []).map((o) => [o.label, o.count])),
+    [cmp],
+  );
+  const cmpTypeByKey = useMemo(
+    () => Object.fromEntries((cmp?.source.by_type ?? []).map((t) => [t.key, t.count])),
+    [cmp],
+  );
+  const cmpBucketByKey = useMemo(
+    () => Object.fromEntries((cmp?.response_time.by_bucket ?? []).map((b) => [b.key, b.count])),
+    [cmp],
+  );
+  const typeLabels = useMemo(
+    () => Object.fromEntries((period?.trend.source.keys ?? []).map((k) => [k, TICKET_TYPE_DISPLAY_MAP[k] ?? k])),
+    [period],
+  );
+  const typeColors = useMemo(
+    () => Object.fromEntries((period?.trend.source.keys ?? []).map((k) => [k, macTone(typeTone(k))])),
+    [period],
+  );
+  const orgColors = useMemo(
+    () => Object.fromEntries((period?.trend.creator_org.keys ?? []).map((k, i) => [k, macTone(orgTone(k, i))])),
+    [period],
+  );
+  const formatMinutes = useCallback((v: number) => formatDuration(Math.round(v * 60)), []);
+
+  // 下一周期：本期窗口已经覆盖今天则不能再往后翻（end 不含，> 今天即含今天）
+  const today = todayIso();
+  const canGoNext = !!period && period.window.end <= today;
+  const isCurrentPeriod = !period || (period.window.start <= today && period.window.end > today);
+  const shiftPeriod = (delta: number) => {
+    if (granularity === 'all') return;
+    setAnchor((a) => shiftAnchor(granularity, a, delta));
+  };
 
   return (
     <div>
       <Navbar title="工单数据看板" leftArrow onLeftClick={() => navigate(-1)} fixed />
       <div style={{ padding: '16px 16px 32px', paddingTop: 64 }}>
+        <PeriodBar
+          granularity={granularity}
+          onGranularityChange={setGranularity}
+          title={period?.window.title ?? ''}
+          loading={periodLoading}
+          error={periodError}
+          canGoNext={canGoNext}
+          isCurrent={isCurrentPeriod}
+          onPrev={() => shiftPeriod(-1)}
+          onNext={() => shiftPeriod(1)}
+          onReset={() => setAnchor(todayIso())}
+        />
         {/* ============ ① 工单监测：状态分布环图 + 图例（点图例下钻该状态工单明细） ============ */}
-        <section className="mac-card mac-card--pad">
+        <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
           <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>工单监测</span>
             <span
@@ -213,19 +406,26 @@ export default function TicketDashboard() {
               查看明细 <MacChevronRight size={14} />
             </span>
           </div>
+          {isPeriodMode && (
+            <PeriodCompareLine
+              label="本期新增"
+              current={cur?.tickets.total ?? null}
+              previous={cmp?.tickets.total ?? null}
+            />
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <MacDonut
               segments={TICKET_STATUS_LIST.map((s) => ({
-                value: getTicketStatusCount(ticketSummary?.by_status, s),
+                value: getTicketStatusCount(shownTickets?.by_status, s),
                 tone: s.tone,
               }))}
-              centerValue={ticketSummary?.total ?? 0}
-              centerLabel="工单总数"
+              centerValue={shownTickets?.total ?? 0}
+              centerLabel={isPeriodMode ? '本期工单' : '工单总数'}
             />
             <MacLegend
               items={TICKET_STATUS_LIST.map((s) => {
-                const value = getTicketStatusCount(ticketSummary?.by_status, s);
-                const total = ticketSummary?.total ?? 0;
+                const value = getTicketStatusCount(shownTickets?.by_status, s);
+                const total = shownTickets?.total ?? 0;
                 return {
                   key: s.key,
                   label: s.label,
@@ -233,11 +433,24 @@ export default function TicketDashboard() {
                   tone: s.tone,
                   percent: total > 0 ? Math.round((value / total) * 100) : 0,
                   pending: !s.backendReady,
+                  extra: isPeriodMode && cmp
+                    ? <YoyBadge current={value} previous={getTicketStatusCount(cmp.tickets.by_status, s)} />
+                    : undefined,
                 };
               })}
               onItemClick={(key) => navigate(`/admin/dashboard/tickets/${key}`)}
             />
           </div>
+          {period && (
+            <TicketTrendChart
+              periods={period.trend.periods}
+              comparePeriods={period.trend.compare_periods}
+              series={period.trend.tickets}
+              mode="line"
+              metricKey="total"
+              minInterval={1}
+            />
+          )}
         </section>
 
         {/* ============ ② 工单类型分布（左环图，百分比标在扇区上）+ 各类型平均完单耗时（右条形图） ============ */}
@@ -251,7 +464,7 @@ export default function TicketDashboard() {
                     title="工单类型分布"
                     showPercentLabels
                     showLegend={false}
-                    items={(sourceAnalysis?.by_type ?? []).map((t) => ({
+                    items={(shownSource?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
                       value: t.count,
                       tone: typeTone(t.key),
@@ -262,7 +475,7 @@ export default function TicketDashboard() {
                   {/* 完单耗时 = 关闭时间 - 创建时间，按类型取平均 */}
                   <AvgCloseBars
                     title="平均完单耗时"
-                    items={(avgCloseTime?.by_type ?? []).map((t) => ({
+                    items={(shownAvgClose?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
                       value: t.avg_seconds,
                       tone: typeTone(t.key),
@@ -271,38 +484,71 @@ export default function TicketDashboard() {
                 </div>
               </div>
               {/* 颜色图例：不同颜色代表不同工单类型，一排均分整行；每项附占比，
-                  与环图扇区上的百分比同口径（Math.round），小扇区在图例上也能读到数字 */}
+                  与环图扇区上的百分比同口径（Math.round），小扇区在图例上也能读到数字；周期模式再附同比 */}
               <div className="mac-donut-legend">
-                {(sourceAnalysis?.by_type ?? []).map((t, _i, arr) => {
+                {(shownSource?.by_type ?? []).map((t, _i, arr) => {
                   const total = arr.reduce((s, x) => s + x.count, 0);
                   return (
                     <span key={t.key} className="mac-donut-legend__item">
                       <i className="mac-donut-legend__dot" style={{ background: macTone(typeTone(t.key)) }} />
                       {TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key}
                       <b className="mac-donut-legend__pct">{total > 0 ? Math.round((t.count / total) * 100) : 0}%</b>
+                      {isPeriodMode && cmp && <YoyBadge current={t.count} previous={cmpTypeByKey[t.key] ?? 0} />}
                     </span>
                   );
                 })}
               </div>
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.source}
+                  labels={typeLabels}
+                  colors={typeColors}
+                  mode="stack"
+                  minInterval={1}
+                />
+              )}
             </section>
             {/* ============ ③ 接单人响应时间（处理人第一次点开工单时间 - 新建时间，按区间分桶） ============ */}
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
               <SourceDonut
                 title="接单人响应时间"
                 centerLabel="已响应工单"
-                items={(responseTime?.by_bucket ?? []).map((b) => ({
+                header={isPeriodMode ? (
+                  <PeriodCompareLine
+                    label="平均响应"
+                    current={cur?.response_time.avg_seconds ?? null}
+                    previous={cmp?.response_time.avg_seconds ?? null}
+                    format={formatDuration}
+                  />
+                ) : undefined}
+                items={(shownResponse?.by_bucket ?? []).map((b) => ({
                   label: b.label,
                   value: b.count,
                   tone: RESPONSE_TONE_MAP[b.key] ?? 'gray',
+                  extra: isPeriodMode && cmp
+                    ? <YoyBadge current={b.count} previous={cmpBucketByKey[b.key] ?? 0} />
+                    : undefined,
                 }))}
               />
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.response_time}
+                  mode="line"
+                  metricKey="avg_minutes"
+                  formatValue={formatMinutes}
+                />
+              )}
             </section>
             {/* ============ ④ 提单人公司/部门分布（按提单人公司/部门归组累加工单数量；
                  下拉不选默认按公司统计，选择公司后按该公司下的部门统计；范围与全页一致） ============ */}
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
               <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{orgAnalysis?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}</span>
-                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度 */}
+                <span>{shownOrg?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}</span>
+                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度（全量/周期两套接口同步重拉） */}
                 <select
                   value={orgCompanyId}
                   onChange={(e) => setOrgCompanyId(e.target.value)}
@@ -313,33 +559,46 @@ export default function TicketDashboard() {
                   }}
                 >
                   <option value="">全部公司</option>
-                  {(orgAnalysis?.companies ?? []).map((c) => (
+                  {((shownOrg ?? orgAnalysis)?.companies ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
               </div>
+              {isPeriodMode && (
+                <PeriodCompareLine label="本期工单" current={cur ? orgTotal : null} previous={cmp ? cmpOrgTotal : null} />
+              )}
               <div className="mac-source-block__body">
                 <MacDonut
-                  segments={(orgAnalysis?.by_org ?? []).map((o, i) => ({
+                  segments={(shownOrg?.by_org ?? []).map((o, i) => ({
                     value: o.count,
                     tone: orgTone(o.label, i),
                   }))}
-                  centerValue={(orgAnalysis?.by_org ?? []).reduce((s, o) => s + o.count, 0)}
+                  centerValue={orgTotal}
                   centerLabel="工单数"
                 />
                 <MacLegend
-                  items={(orgAnalysis?.by_org ?? []).map((o, i) => {
-                    const total = (orgAnalysis?.by_org ?? []).reduce((s, x) => s + x.count, 0);
-                    return {
-                      key: o.label,
-                      label: o.label,
-                      value: o.count,
-                      tone: orgTone(o.label, i),
-                      percent: total > 0 ? Math.round((o.count / total) * 100) : 0,
-                    };
-                  })}
+                  items={(shownOrg?.by_org ?? []).map((o, i) => ({
+                    key: o.label,
+                    label: o.label,
+                    value: o.count,
+                    tone: orgTone(o.label, i),
+                    percent: orgTotal > 0 ? Math.round((o.count / orgTotal) * 100) : 0,
+                    extra: isPeriodMode && cmp
+                      ? <YoyBadge current={o.count} previous={cmpOrgByLabel[o.label] ?? 0} />
+                      : undefined,
+                  }))}
                 />
               </div>
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.creator_org}
+                  colors={orgColors}
+                  mode="stack"
+                  minInterval={1}
+                />
+              )}
             </section>
           </>
         )}
