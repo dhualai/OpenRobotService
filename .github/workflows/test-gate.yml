@@ -842,6 +842,42 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Collect API results for this deployment
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: |
+          set -euo pipefail
+          jobs_file="$RUNNER_TEMP/deployment-api-jobs.json"
+          path="repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_RUN_ID/attempts/$DEPLOYMENT_RUN_ATTEMPT/jobs"
+          if ! timeout 15s gh api --paginate --slurp "$path?per_page=100" > "$jobs_file"; then
+            printf '[]\n' > "$jobs_file"
+          fi
+          python3 -P - "$jobs_file" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          from automation.src.reporting.api_acceptance_evidence import collect_api_evidence
+          from automation.src.reporting.api_acceptance_report import api_log_links
+
+          output = Path("automation/output")
+          evidence = collect_api_evidence(
+              output, run_id=os.environ["DEPLOYMENT_RUN_ID"], attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
+              commit=os.environ["TEST_GATE_SHA"], flow_inventory=Path("automation/ci/flow-tests.txt"),
+          )
+          pages = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          evidence["log_links"] = api_log_links(evidence, pages, os.environ["GITHUB_REPOSITORY"])
+          (output / "api-acceptance-evidence.json").write_text(
+              json.dumps(evidence, ensure_ascii=False), encoding="utf-8",
+          )
+          PY
+
       - name: Build business report
         # 面向非技术读者的四层报告：模块 → 功能 → 场景 → 步骤（含入参/出参/断言）。
         # 脚本位于 automation/src/reporting/business_report.py，仅依赖标准库。
@@ -850,15 +886,13 @@ jobs:
         continue-on-error: true
         env:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
         run: |
           renderer=automation/src/reporting/business_report.py
-          transfer_reference=automation/references/acceptance-evidence/p0-ticket-transfer-960.json
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             renderer=.report-template/$renderer
-            transfer_reference=.report-template/$transfer_reference
           fi
-          ui_args=(--service-account-ui-environment service-account-test
-                   --show-ticket-transfer --ticket-transfer-reference "$transfer_reference")
+          ui_args=(--service-account-ui-environment service-account-test --show-ticket-transfer)
           if [ -f automation/output/ui-business-evidence/service-account-ui-run.json ]; then
             ui_args+=(--service-account-ui-results automation/output/ui-business-evidence)
           fi
@@ -875,6 +909,10 @@ jobs:
           fi
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
+            api_evidence=automation/output/api-acceptance-evidence.json
+            if [ -s "$api_evidence" ]; then
+              ui_args+=(--api-acceptance-evidence "$api_evidence")
+            fi
             rework=automation/output/ui-ticket-rework-evidence/p0-ticket-rework-evidence.json
             if [ -f "$rework" ]; then
               ui_args+=(--ticket-rework-evidence "$rework")
@@ -936,6 +974,7 @@ jobs:
         if: ${{ !cancelled() && steps.business-html.outcome == 'success' }}
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
           UI_JOB_RESULT: ${{ needs.test-site-ui.result }}
@@ -949,8 +988,14 @@ jobs:
           details_label='查看 Allure 和测试明细（Actions 产物）'
           publish_latest=false
           template_root=.
+          ui_jobs_file="$RUNNER_TEMP/report-ui-jobs.json"
+          printf '[]\n' > "$ui_jobs_file"
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             template_root=.report-template
+            path="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+            if ! timeout 12s gh api --paginate --slurp "$path?per_page=100" > "$ui_jobs_file"; then
+              printf '[]\n' > "$ui_jobs_file"
+            fi
           elif [ "$ALLURE_HTML_OUTCOME" = success ] && test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
             # Allure 的容器可能以 root 写文件；复制到 runner 拥有的目录。
             cp -R -- allure-history/. "$stage_dir/"
@@ -959,18 +1004,20 @@ jobs:
             publish_latest=true
           fi
 
-          python3 - "$template_root" "$summary" "$details_url" "$details_label" <<'PY'
+          python3 - "$template_root" "$summary" "$details_url" "$details_label" "$ui_jobs_file" <<'PY'
+          import json
           import os
           from pathlib import Path
           import sys
 
-          template, destination, details_url, details_label = sys.argv[1:]
+          template, destination, details_url, details_label, ui_jobs_file = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import (
-              business_summary_page, load_current_learner_course, load_service_account_ui, load_ticket_return_evidence,
-              load_ticket_transfer_evidence, load_ticket_transfer_reference, load_ticket_rework_evidence,
+              browser_acceptance_log_links, business_summary_page, load_current_learner_course,
+              load_service_account_ui, load_ticket_return_evidence,
+              load_ticket_transfer_evidence, load_ticket_rework_evidence,
           )
-          from automation.src.reporting.report_data import load_results
+          from automation.src.reporting.report_data import load_results, read_object
 
           commit = os.environ["TEST_GATE_SHA"]
           run_id = os.environ["GITHUB_RUN_ID"]
@@ -990,11 +1037,12 @@ jobs:
           ticket_rework = load_ticket_rework_evidence(
               output / "ui-ticket-rework-evidence/p0-ticket-rework-evidence.json", commit=commit,
           )
-          transfer_reference = load_ticket_transfer_reference(
-              Path(template) / "automation/references/acceptance-evidence/p0-ticket-transfer-960.json",
-          )
           learner = load_current_learner_course(output / "ui-learner-evidence", commit=commit)
           deployment_run = os.environ["DEPLOYMENT_RUN_ID"]
+          browser_logs = browser_acceptance_log_links(
+              json.loads(Path(ui_jobs_file).read_text(encoding="utf-8")),
+              os.environ["GITHUB_REPOSITORY"], run_id, attempt,
+          ) if deployment_run else None
           label = f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行"
           if deployment_run and os.environ["UI_JOB_RESULT"] != "success":
               label += " · 页面回归有未通过或未完成的步骤，详见本次结果"
@@ -1008,11 +1056,13 @@ jobs:
                   details_url=details_url, details_label=details_label,
                   results=load_results(output / "allure-results"), service_account_ui=ui_run,
                   ticket_return_evidence=ticket_return, learner_course=learner,
-                  ticket_transfer_evidence=ticket_transfer, ticket_transfer_reference=transfer_reference,
+                  ticket_transfer_evidence=ticket_transfer,
                   show_ticket_transfer=True,
                   ticket_rework_evidence=ticket_rework, show_ticket_rework=bool(deployment_run),
                   deployment_run_id=deployment_run,
                   deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
+                  api_evidence=read_object(output / "api-acceptance-evidence.json"),
+                  browser_logs=browser_logs,
               ),
               encoding="utf-8",
           )

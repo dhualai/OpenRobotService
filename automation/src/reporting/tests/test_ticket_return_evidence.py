@@ -81,7 +81,7 @@ def test_complete_return_flow_in_both_report_forms(artifact):
         assert f"用例编号 · {TICKET_RETURN_CASE_ID}" in report
         for number in range(1, 7):
             assert f'<th scope="row">S{number:02d}. ' in report
-        assert "P0 页面实跑 6/6 步通过" in report
+        assert "测试站页面 · 6/6 步通过" in report
         assert "测试工单 #456" in report
         assert "刷新并回查工单" in report
         assert RUN_URL in report
@@ -103,7 +103,7 @@ def test_rejected_return_does_not_mark_cleanup_or_later_steps_as_passed(artifact
     assert loaded is not None
     report = business_summary_page("", ticket_return_evidence=loaded)
     assert "<td>我要摇人</td><td>工单退回闭环</td>" in report
-    assert "P0 页面实跑 2/6 步通过" in report
+    assert "测试站页面 · 2/6 步通过" in report
     assert "退回返回 HTTP 403" in report
     assert report.count("<td>本次未验证</td>") == 3
     assert "测试数据清理 · 已清理关闭" in report
@@ -152,5 +152,5 @@ def test_report_cli_can_append_scoped_evidence(artifact, monkeypatch):
         "--ticket-return-evidence", str(path),
     ])
 
-    assert "P0 页面实跑 6/6 步通过" in summary.read_text(encoding="utf-8")
-    assert "P0 页面实跑 6/6 步通过" in markdown.read_text(encoding="utf-8")
+    assert "测试站页面 · 6/6 步通过" in summary.read_text(encoding="utf-8")
+    assert "测试站页面 · 6/6 步通过" in markdown.read_text(encoding="utf-8")

@@ -91,6 +91,39 @@ def _linked_text(label, url) -> str:
     return f'<a href="{escape(href, quote=True)}">{text}</a>' if href else text
 
 
+def actions_step_links(pages: list, repository: str, run: str, attempt: str, steps: dict) -> dict[str, str]:
+    """Resolve known job steps from one GitHub Actions attempt, with a link to the attempt as fallback."""
+    if not (
+        re.fullmatch(r"[\w.-]+/[\w.-]+", repository)
+        and re.fullmatch(r"[1-9]\d*", run)
+        and re.fullmatch(r"[1-9]\d*", attempt)
+    ):
+        return {}
+    base = f"https://github.com/{repository}/actions/runs/{run}"
+    fallback = f"{base}/attempts/{attempt}"
+    jobs = {
+        job["name"]: job
+        for page in pages
+        for job in page["jobs"]
+        if str(job.get("run_id")) == run and str(job.get("run_attempt")) == attempt
+        and type(job.get("id")) is int and job["id"] > 0
+    }
+    links = {"attempt": fallback}
+    for key, (job_name, step_name) in steps.items():
+        job = jobs.get(job_name)
+        if job is None:
+            links[key] = fallback
+            continue
+        url = f"{base}/job/{job['id']}"
+        step = next((
+            row["number"] for row in job["steps"]
+            if (row["name"] == step_name or row["name"].startswith(step_name + "（"))
+            and type(row.get("number")) is int and row["number"] > 0
+        ), None)
+        links[key] = f"{url}#step:{step}:1" if step else url
+    return links
+
+
 def report_overview(
     counts: Counter[str], context: dict, *, expect_gate: bool = False, compact: bool = False,
 ) -> str:
