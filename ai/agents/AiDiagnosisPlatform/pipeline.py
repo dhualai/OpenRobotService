@@ -6940,9 +6940,9 @@ class AiDiagnosisPlatform:
             return
 
         # ---- 诊断路径 ----
-        # 立刻发状态，别让用户干等；纯问候不显示「检索资料中」（后续也不检索）
-        if not _is_greeting:
-            yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
+        # 不再一上来就发「检索资料中」：快速提单/普通提单并不检索知识库，
+        # 先让气泡保持默认「思考中…」；等规划器判出意图后再发对应状态
+        # （快速单=正在准备工单，诊断=检索资料中，提单=正在整理工单信息）。
 
         # decide 字段复核预跑（意图判定后启动，见下方 intent==ticket 分支）：
         # 在此预先声明变量，保证后续所有分支引用安全
@@ -7214,6 +7214,10 @@ class AiDiagnosisPlatform:
             _quick_capture = _quick_awaiting_summary and _intent != "courtesy"
             if _quick_args or _quick_answer or _quick_capture:
                 _cancel_prefetch()
+                # 快速提单不检索知识库：明确提示「准备工单」，避免继续显示检索/思考。
+                yield {"event": "status", "data": {
+                    "stage": "quick_ticket", "label": "正在准备工单…",
+                    "round": state.diagnosis_rounds}}
                 logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
                             f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
                 async for ev in self._quick_ticket_branch(
@@ -7241,6 +7245,9 @@ class AiDiagnosisPlatform:
 
             if _intent == "ticket":
                 # 提单意图 → 不需要知识库检索。
+                yield {"event": "status", "data": {
+                    "stage": "generating_ticket", "label": "正在整理工单信息…",
+                    "round": state.diagnosis_rounds}}
                 reference_docs = "（提单轮跳过检索）"
                 if _plan is not None:
                     # 合并模式：规划若带 lookup_ticket（如「针对595的问题再提一单」），
@@ -7295,12 +7302,18 @@ class AiDiagnosisPlatform:
                 # LLM 自主决定：查不查知识库、查什么、查几次，再生成回答；
                 # 也可顺势提单（submit_ticket 也在工具列表里）。
                 # 保留 thinking（诊断需要深度推理）；取消后台检索（工具循环里 LLM 自己查）。
+                if _needs_kb:
+                    yield {"event": "status", "data": {
+                        "stage": "retrieving", "round": state.diagnosis_rounds}}
                 _cancel_prefetch()
                 logger.info(f"[stream] 诊断工具循环开关开启，走 search_kb + submit_ticket: session={request.session_id}")
                 async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
                     yield ev
                 return
             elif _intent == "diagnosis":
+                if _needs_kb:
+                    yield {"event": "status", "data": {
+                        "stage": "retrieving", "round": state.diagnosis_rounds}}
                 # 草稿挂起时的守卫：补充说明（如「项目是XX」）常被 flash 误判成
                 # diagnosis——诊断单轮分支没有草稿处理能力，LLM 会在正文里谎称
                 # 「已记到工单上」而草稿根本没动。与 courtesy 的取消话术守卫同理：

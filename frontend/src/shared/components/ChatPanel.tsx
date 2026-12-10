@@ -2424,7 +2424,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (stage === 'review' && st.draft) {
             const draft = st.draft as TicketDraft;
             setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, phase: undefined } : m
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
             setQuickVersionAsk(null);  // 版本面板尚未关闭时（用户直接打字答版本）兜底收起
             if (isQuickUspDraft(draft)) {
@@ -2447,6 +2447,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if ((stage === 'web_searching' || stage === 'tool_running') && label) {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: label } : m
+            )));
+          } else if (stage === 'quick_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
+            )));
+          } else if (stage === 'generating_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
             )));
           } else if (stage === 'retrieving') {
             setMessages((prev) => prev.map((m) => (
@@ -2859,7 +2867,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'status' && data.stage === 'review' && data.draft) {
             // 生成完成：清掉「正在生成工单」动画，等待后端回填的「已生成工单草稿…」token
             setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, phase: undefined } : m
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
             // 版本面板尚未关闭时（用户直接打字答版本号）兜底收起
             setQuickVersionAsk(null);
@@ -2899,6 +2907,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             if ((stage === 'web_searching' || stage === 'tool_running') && label) {
               setMessages((prev) => prev.map((m) => (
                 m.id === assistantId ? { ...m, statusText: label } : m
+              )));
+            } else if (stage === 'quick_ticket') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
               )));
             } else if (stage === 'retrieving') {
               setMessages((prev) => prev.map((m) => (

@@ -328,6 +328,15 @@ async def test_stream_quick_trigger_enters_branch(
     assert result.get("project_ask") is True
     assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
     assert "ticket_draft" not in memory.metadata
+    # 快速提单不检索知识库：前端应显示「正在准备工单」，不能先报「检索资料中」
+    assert any(
+        e["event"] == "status" and e["data"].get("stage") == "quick_ticket"
+        for e in events
+    )
+    assert not any(
+        e["event"] == "status" and e["data"].get("stage") == "retrieving"
+        for e in events
+    )
 
 
 @pytest.mark.asyncio

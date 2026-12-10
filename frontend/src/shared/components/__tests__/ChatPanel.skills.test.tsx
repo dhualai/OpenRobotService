@@ -65,6 +65,9 @@ const mockPrepareQuick = vi.fn();
 vi.mock('@/api/usp', () => ({
   fetchUspVersions: () => mockFetchUspVersions(),
   fetchUspManagedVersions: () => mockFetchUspVersions(),
+  fetchUspMemberOptions: () => Promise.resolve({
+    department_id: 'dept-1', department_name: '智能规划研究院', items: [],
+  }),
 }));
 
 vi.mock('@/api/ai', async (importOriginal) => {

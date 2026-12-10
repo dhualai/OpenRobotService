@@ -3,8 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
 const mockFetchVersions = vi.fn();
+const mockFetchMemberOptions = vi.fn();
 vi.mock('@/api/usp', () => ({
   fetchUspManagedVersions: () => mockFetchVersions(),
+  fetchUspMemberOptions: () => mockFetchMemberOptions(),
 }));
 
 import QuickTicketConfirmModal from '../QuickTicketConfirmModal';
@@ -40,6 +42,15 @@ describe('QuickTicketConfirmModal', () => {
       items: [{ version_id: '2.11.1' }, { version_id: '2.10.3' }, { version_id: '2.10.2' }],
       current_version_id: '2.11.1',
       can_edit: true,
+    });
+    mockFetchMemberOptions.mockReset();
+    mockFetchMemberOptions.mockResolvedValue({
+      department_id: 'dept-1',
+      department_name: '智能规划研究院',
+      items: [
+        { id: 'u9', username: 'wangjiu', name: '王九' },
+        { id: 'u10', username: 'zhaoshi', name: '赵十' },
+      ],
     });
   });
 
@@ -133,6 +144,25 @@ describe('QuickTicketConfirmModal', () => {
     const ov = onSubmit.mock.calls[0][0] as Record<string, unknown>;
     expect(ov.usp_version).toEqual({ id: '2.10.3', semver: '2.10.3' });
     expect(ov.version).toBe('2.10.3');
+  });
+
+  it('Bug：可选择指派人（部门名单），提交带 assigned_to', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal visible draft={BUG_DRAFT} onSubmit={onSubmit} onClose={() => {}} />,
+    );
+    await waitFor(() => expect(mockFetchMemberOptions).toHaveBeenCalled());
+    // 打开指派人下拉：只出现部门名单里的人
+    fireEvent.click(screen.getByText('不选则自动派单'));
+    expect(await screen.findByText('王九')).toBeTruthy();
+    expect(screen.getByText('赵十')).toBeTruthy();
+    fireEvent.click(screen.getByText('王九'));
+
+    fillBugFields();
+    fireEvent.click(screen.getByText('提交工单'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const ov = onSubmit.mock.calls[0][0] as Record<string, unknown>;
+    expect(ov.assigned_to).toBe('u9');
   });
 
   it('保存草稿：不跑完整必填校验，直接把当前表单交给 onSaveDraft', async () => {

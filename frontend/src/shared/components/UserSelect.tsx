@@ -17,6 +17,10 @@ interface Props {
   pinLabel?: string;
   /** 批量置顶的用户 id（如本项目的成员），排在其余人员之前并标注「项目成员」 */
   pinUserIds?: string[];
+  /** 外部限定的人员列表（如部门成员）。传入后不再请求全量 assignable-users。 */
+  options?: UserItem[];
+  /** 外部列表加载中（如部门成员接口） */
+  optionsLoading?: boolean;
 }
 
 // 模块级缓存，5 分钟内复用，减少重复请求
@@ -31,6 +35,8 @@ export default function UserSelect({
   pinUserId = null,
   pinLabel = '项目对接人',
   pinUserIds,
+  options,
+  optionsLoading = false,
 }: Props) {
   const [visible, setVisible] = useState(false);
   const [users, setUsers] = useState<UserItem[]>(userCache || []);
@@ -38,9 +44,12 @@ export default function UserSelect({
   const [error, setError] = useState('');
   const [keyword, setKeyword] = useState('');
 
-  const selected = useMemo(() => users.find((u) => u.id === value) || null, [users, value]);
+  // options 优先（部门限定名单）；未传时才走全量用户接口
+  const source = options ?? users;
+  const selected = useMemo(() => source.find((u) => u.id === value) || null, [source, value]);
 
   const loadUsers = async () => {
+    if (options) return;  // 外部名单已给全，不再拉全量
     const now = Date.now();
     if (userCache && now - userCacheTs < 5 * 60 * 1000) {
       setUsers(userCache);
@@ -75,10 +84,10 @@ export default function UserSelect({
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     const matched = kw
-      ? users.filter(
+      ? source.filter(
           (u) => (u.name || '').toLowerCase().includes(kw) || (u.username || '').toLowerCase().includes(kw),
         )
-      : [...users];
+      : [...source];
     const list = memberIds.size
       ? [
           ...matched.filter((u) => memberIds.has(u.id)),
@@ -104,7 +113,7 @@ export default function UserSelect({
       return [stub, ...list];
     }
     return list;
-  }, [users, keyword, pinUserId, pinLabel, memberIds]);
+  }, [source, keyword, pinUserId, pinLabel, memberIds]);
 
   const handlePick = (u: UserItem) => {
     onChange?.(u);
@@ -138,7 +147,7 @@ export default function UserSelect({
               onChange={(e) => setKeyword(e.target.value)}
             />
             <div className="user-select__list">
-              {loading ? (
+              {loading || optionsLoading ? (
                 <div className="user-select__empty">加载中…</div>
               ) : error ? (
                 <div className="user-select__empty">{error}</div>
