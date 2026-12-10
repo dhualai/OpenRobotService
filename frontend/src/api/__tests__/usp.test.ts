@@ -6,9 +6,41 @@ vi.mock('@/api/client', () => ({
 }));
 
 import { createUspVersion, fetchUspManagedVersions, renameUspVersion, fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspKnowledgeRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
+import { fetchUspKnowledgeReleaseByPath, saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath, fetchUspReleaseHistory, fetchUspReleaseWorkOrders, generateUspReleaseDraft } from '../usp';
 
 describe('USP API', () => {
   beforeEach(() => { vi.clearAllMocks(); });
+
+  it('Release 保存只发送人工正文、tip 和乐观 revision', async () => {
+    await saveUspKnowledgeRelease('legacy/version', { content: '# 人工编辑', tip: '注意升级', revision: 'rev-1', updated_by: 'forged' } as Parameters<typeof saveUspKnowledgeRelease>[1]);
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/legacy%2Fversion/release', {
+      method: 'PUT', body: JSON.stringify({ content: '# 人工编辑', tip: '注意升级', revision: 'rev-1' }),
+    });
+    expect(requests.docs).not.toHaveBeenCalled();
+  });
+
+  it('历史分页、工单搜索和 AI 草稿使用受限业务接口和字符串 ID', async () => {
+    await fetchUspReleaseHistory('legacy/version', { limit: 20, before: 'parent/id' });
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/legacy%2Fversion/release/history?limit=20&before=parent%2Fid', { skipCache: true });
+    await fetchUspReleaseWorkOrders('调度 & Bug');
+    expect(requests.admin).toHaveBeenLastCalledWith(`/usp/release-work-orders?query=${encodeURIComponent('调度 & Bug')}`, { skipCache: true });
+    await generateUspReleaseDraft('legacy/version', ['001', 'ORS-42']);
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/legacy%2Fversion/release-draft', {
+      method: 'POST', body: JSON.stringify({ task_ids: ['001', 'ORS-42'] }),
+    });
+    expect(requests.docs).not.toHaveBeenCalled();
+  });
+
+  it('知识库关联读取允许 null，编辑只发送 path、content、revision 保留 tip 和 source', async () => {
+    const path = 'team/USP/release notes.md';
+    requests.admin.mockResolvedValueOnce(null);
+    expect(await fetchUspKnowledgeReleaseByPath(path)).toBeNull();
+    expect(requests.admin).toHaveBeenLastCalledWith(`/usp/knowledge-release?path=${encodeURIComponent(path)}`, { skipCache: true });
+    await saveUspKnowledgeReleaseByPath(path, { content: '知识库人工编辑', revision: 'rev-2' });
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/knowledge-release', {
+      method: 'PUT', body: JSON.stringify({ path, content: '知识库人工编辑', revision: 'rev-2' }),
+    });
+  });
 
   it('版本 Release 从业务接口读取知识库关联，版本号参数编码', async () => {
     await fetchUspKnowledgeRelease('2.11.1');

@@ -37,6 +37,13 @@
 - 测试：`backend/tests/test_usp_version_members.py`、`backend/tests/test_usp_version_migration.py`、`backend/tests/test_schema_sync.py`、`deploy/tests/test_schema_artifacts.py` 及既有 USP 前端回归；数据库测试只使用内存 SQLite，未连接或迁移真实数据库。
 - 排期新增一个可空 `version_meta` JSON 字段，保存开发周、Release 引用及人工覆盖信息；不新增业务表。可选迁移 `f4c27d91a8b0` 和现有 schema 门禁均仅补列，降级保留数据；新增测试 `test_usp_version_schedule.py`、`test_usp_version_tasks.py` 覆盖周一临界、跨月跨年、幂等、人工优先、补跑与失败回滚。
 
+### 2026-12-10 增量：USP Release 编辑、AI 草稿与可见性
+
+- `usp_release_content.py` 维护版本 Release/tip、乐观 revision、持久化同步意图和不可变审计父链；Markdown 与知识库编辑器共用同一写入口。旧号兼容、人工改号及周排期保留内容与链头，周期任务恢复中断发布，不需要新的 Release 业务表。
+- `usp_release_ai.py` 仅从人工选择且重新鉴权的系统工单生成草稿，不修改数据库或发布文件。前端 Release 编辑器保留过期/同步失败草稿，显示公开警告、实际编辑人/时间及历史对比。
+- `core/usp_access.py` 与 `api/usp_scope.py` 实施产品范围授权；用户管理设置 nullable `users.usp_product_visible`，默认只对智能规划研究院在职用户开放。Dashboard 与两套路由使用相同有效权限；后端每次重新校验数据库状态，不能借产品可见性打开整个知识库。
+- 本节更新前述仅登录读取和只读 Release 的旧规则；人员/文档 GET 不创建版本，Release GET 可同步已有版本的外部文件变更和审计，不自动创建版本。部署新增用户可空列，并持久化/备份内部快照目录；具体说明见 `docs/usp-release-editing.md`。
+
 ### 2026-12-04 增量：题目审核工单奖金
 
 - 整篇题目提交入口增加 `reward_amount`（整数分，默认0），存储在现有 `tasks.metadata_info`，追加题目不覆盖奖金；无新增表、字段或数据迁移。

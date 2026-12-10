@@ -19,13 +19,13 @@ DEPARTMENT_ID = "34555bff-3321-4628-9a21-31d3beb5a0d0"
 def client():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64))"))
+        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64), usp_product_visible BOOLEAN NULL)"))
         connection.execute(text("CREATE TABLE usp_version_settings (version_id VARCHAR(100) PRIMARY KEY, document_ids JSON NOT NULL, members_configured BOOLEAN NOT NULL DEFAULT 0, updated_by VARCHAR(64) NOT NULL, members JSON NULL, version_meta JSON NULL)"))
         connection.execute(text("CREATE TABLE usp_version_members (version_id VARCHAR(100), role VARCHAR(16), user_id VARCHAR(64), updated_by VARCHAR(64) NOT NULL, PRIMARY KEY (version_id, role, user_id))"))
-        connection.execute(text("INSERT INTO users VALUES ('u1','alice','张工','active',:dept),('u2','bob','李工','active',:dept),('u3','other','其他部门','active','other-dept'),('u4','inactive','停用人员','inactive',:dept)"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("INSERT INTO users (id,username,name,status,department_id) VALUES ('u1','alice','张工','active',:dept),('u2','bob','李工','active',:dept),('u3','other','其他部门','active','other-dept'),('u4','inactive','停用人员','inactive',:dept),('editor','editor','配置人','active',:dept)"), {"dept": DEPARTMENT_ID})
     application = FastAPI()
     application.include_router(admin_router, prefix="/api")
-    actor = {"id": "editor", "username": "editor", "permissions": ["frontend:kb:write"]}
+    actor = {"id": "editor", "username": "editor", "name": "配置人", "status": "active", "department_id": DEPARTMENT_ID, "permissions": ["frontend:kb:write"]}
     application.dependency_overrides[get_current_active_user_from_token] = lambda: actor
 
     def database():
@@ -55,7 +55,7 @@ def test_options_only_expose_active_institute_users(client):
     assert response.status_code == 200
     data = response.json()
     assert data["department_id"] == DEPARTMENT_ID
-    assert {row["id"] for row in data["items"]} == {"u1", "u2"}
+    assert {row["id"] for row in data["items"]} == {"u1", "u2", "editor"}
     assert all(set(row) == {"id", "username", "name"} for row in data["items"])
 
 
@@ -222,6 +222,8 @@ def test_alias_updates_only_the_selected_version_and_records_the_last_editor(cli
     second_url = "/api/admin/usp/versions/2.11.1/members"
     assert client.put(first_url, json={"items": [{"role": "负责人", "user_id": "u1"}]}).status_code == 200
     assert client.put(second_url, json={"items": [{"role": "测试", "user_id": "u2"}]}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("INSERT INTO users (id,username,status,department_id) VALUES ('another-editor','another-account','active',:dept)"), {"dept": DEPARTMENT_ID})
     client.actor.update(id="another-editor", username="another-account")
     payload = {"items": [{"role": "研发", "user_id": "u1"}, {"role": "研发", "user_id": "u2"}, {"role": "负责人", "user_id": "u1"}]}
     assert client.put("/api/admin/usp/versions/v2.11.1/members", json=payload).status_code == 200
@@ -378,7 +380,8 @@ def test_knowledge_release_is_read_from_the_associated_file(client, monkeypatch,
     assert response.json()["date"] == "2026-12-04"
     assert client.get("/api/admin/usp/versions/2.11.2/release").json()["content"] is None
     monkeypatch.setattr(kb_browse, "is_kb_viewer", lambda actor: False)
-    assert client.get("/api/admin/usp/versions/2.11.1/release").status_code == 403
+    assert client.get("/api/admin/usp/versions/2.11.1/release").status_code == 200
+    assert client.get("/api/admin/kb/file", params={"path": path.relative_to(tmp_path).as_posix()}).status_code == 403
 
 
 def test_release_metadata_cannot_read_arbitrary_knowledge_files(client, monkeypatch, tmp_path):
@@ -562,6 +565,8 @@ def test_members_and_documents_share_one_row_without_overwriting_each_other(clie
     create_test_version(client, "2.11.1")
     url = "/api/admin/usp/versions/2.11.1"
     assert client.put(f"{url}/members", json={"items": [{"role": "研发", "user_id": "u1"}]}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("INSERT INTO users (id,username,status,department_id) VALUES ('document-editor','document-editor','active',:dept)"), {"dept": DEPARTMENT_ID})
     client.actor["id"] = "document-editor"
     assert client.put(f"{url}/documents", json={"document_ids": ["req-1"]}).status_code == 200
     with Session(client.engine) as session:

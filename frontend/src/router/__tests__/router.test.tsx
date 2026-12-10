@@ -3,8 +3,21 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { matchPath } from 'react-router-dom';
 import { router } from '../index';
+import { isValidElement } from 'react';
+import { UspAccessGuard } from '../UspAccessGuard';
 
 describe('Router Configuration', () => {
+  it('历史路由入口也必须使用独立 USP 守卫', () => {
+    const rootRoute = router.routes.find((route) => route.path === '/');
+    const adminRoute = rootRoute?.children?.find((route) => route.path === 'admin');
+    const uspRoute = adminRoute?.children?.find((route) => route.path === 'usp');
+    expect(uspRoute).toBeDefined();
+    expect(isValidElement(uspRoute?.element) && uspRoute.element.type).toBe(UspAccessGuard);
+  });
+  it('真实 USP 路由必须使用独立可见性守卫', () => {
+    const source = readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+    expect(source).toMatch(/path:\s*'usp',\s*element:\s*<UspAccessGuard><UspProduct\s*\/><\/UspAccessGuard>/);
+  });
   it('should have login route', () => {
     const route = router.routes.find((r) => r.path === '/login');
     expect(route).toBeDefined();
@@ -136,7 +149,7 @@ describe('真实路由表（src/main.tsx）', () => {
   it('USP 产品页挂在真实后台路由', () => {
     expect(resolvesInRealRouter('/admin/usp')).toBe(true);
     expect(MAIN_SRC).toContain("import('@/pages/admin/UspProduct')");
-    expect(MAIN_SRC).toContain("{ path: 'usp', element: <UspProduct /> }");
+    expect(MAIN_SRC).toContain("{ path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> }");
   });
   it('题目审核工单归入工单任务，并兼容历史详情链接', () => {
     expect(resolvesInRealRouter('/tasks/reviews/9007199254740993')).toBe(true);

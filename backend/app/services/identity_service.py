@@ -11,6 +11,7 @@ from app.models.delivery import UNDERTAKE_YES, PROJECT_DELETED
 from app.models.organization import Company, Department
 from app.core.security import get_password_hash, verify_password
 from app.services.permission_service import invalidate_user_roles_cache
+from app.core.usp_access import has_usp_product_access
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,8 @@ class IdentityService:
             "password_hash": db_user.password_hash,
             "name": getattr(db_user, "name", None),
             "status": getattr(db_user, "status", "inactive"),
+            "usp_product_visible": getattr(db_user, "usp_product_visible", None),
+            "usp_product_access": has_usp_product_access(db_user),
             "external_credentials": ec,
             "avatar_resource_id": getattr(db_user, "avatar_resource_id", None),
             "permissions": ["admin"] if db_user.username == "admin" else ["user"],
@@ -176,6 +179,8 @@ class IdentityService:
         company: Optional[str] = None, department: Optional[str] = None, responsibility_modules: Optional[Dict[str, Dict[str, List[str]]]] = None,
         job_level: Optional[int] = 1, duty_text: Optional[str] = None,
         supervisor_id: Optional[str] = None,
+        usp_product_visible: Optional[bool] = None,
+        company_id: Optional[str] = None, department_id: Optional[str] = None,
     ) -> bool:
         db = IdentityService._get_db()
         try:
@@ -189,6 +194,8 @@ class IdentityService:
                 company=company, department=department, responsibility_modules=responsibility_modules or {},
                 job_level=job_level if job_level is not None else 1, duty_text=duty_text,
                 supervisor_id=supervisor_id,
+                usp_product_visible=usp_product_visible,
+                company_id=company_id, department_id=department_id,
             )
             db.add(db_user)
             db.commit()

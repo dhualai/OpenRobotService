@@ -30,6 +30,7 @@ from app.models.user_info import UserInfo
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
 from app.services.identity_service import _notify_ai_personnel_reload, build_upr_id
+from app.core.usp_access import has_usp_product_access
 
 router = APIRouter(prefix="/users", tags=["admin-users"])
 
@@ -148,6 +149,8 @@ async def get_users(
                 roles=user_roles,
                 name=getattr(user_record, 'name', None),
                 status=getattr(user_record, 'status', 'inactive'),
+                usp_product_visible=getattr(user_record, 'usp_product_visible', None),
+                usp_product_access=has_usp_product_access(user_record),
                 external_credentials=external_credentials,
                 avatar_resource_id=getattr(user_record, 'avatar_resource_id', None),
                 supervisor_id=getattr(user_record, 'supervisor_id', None),
@@ -937,6 +940,9 @@ async def create_user(
         job_level=user_data.job_level,
         duty_text=user_data.duty_text,
         supervisor_id=user_data.supervisor_id,
+        usp_product_visible=user_data.usp_product_visible,
+        company_id=user_data.company_id or None,
+        department_id=user_data.department_id or None,
     )
     
     if not success:
@@ -963,9 +969,13 @@ async def create_user(
         projectPermissions=created_user.get('projectPermissions', {}),
         name=created_user.get('name'),
         status=created_user.get('status', 'inactive'),
+        usp_product_visible=created_user.get('usp_product_visible'),
+        usp_product_access=has_usp_product_access(created_user),
         external_credentials=_mask_usp_password(created_user.get('external_credentials', {})),
         avatar_resource_id=created_user.get('avatar_resource_id'),
         company=created_user.get('company'),
+        company_id=created_user.get('company_id'),
+        department_id=created_user.get('department_id'),
         department=created_user.get('department'),
         supervisor_id=created_user.get('supervisor_id'),
     )
@@ -1008,7 +1018,7 @@ async def get_user_detail(
     username: str,
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)
 ):
-    user = get_user_with_roles(username)
+    user = get_user_with_roles(username, use_cache=False)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1024,6 +1034,8 @@ async def get_user_detail(
         projectPermissions=user.get('projectPermissions', {}),
         name=user.get('name'),
         status=user.get('status', 'inactive'),
+        usp_product_visible=user.get('usp_product_visible'),
+        usp_product_access=has_usp_product_access(user),
         external_credentials=_mask_usp_password(user.get('external_credentials', {})),
         avatar_resource_id=user.get('avatar_resource_id'),
         company=user.get('company'),
@@ -1043,9 +1055,12 @@ async def update_user(
     user_data: UserUpdate,
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)
 ):
+    can_manage_users = (
+        'admin' in current_user.get('permissions', [])
+        or has_permission_code(current_user, 'backend:user:base:write')
+    )
     # 允许修改他人的条件：本人操作 / 拥有 admin 权限 / 拥有 backend:user:base:write 权限码
-    if (current_user['username'] != username
-            and not has_permission_code(current_user, "backend:user:base:write")):
+    if current_user['username'] != username and not can_manage_users:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="没有权限更新该用户信息"
@@ -1058,7 +1073,17 @@ async def update_user(
             detail="用户不存在"
         )
     
+    department_changed = (user_data.department_id is not None
+                          and (user_data.department_id or None) != (user.get('department_id') or None))
+    status_changed = user_data.status is not None and user_data.status != user.get('status')
+    if not can_manage_users and (department_changed or status_changed):
+        raise HTTPException(status_code=403, detail='没有权限修改用户部门或状态')
+
     update_data = {}
+    if 'usp_product_visible' in user_data.model_fields_set:
+        if not can_manage_users:
+            raise HTTPException(status_code=403, detail='没有权限修改 USP 产品可见性')
+        update_data['usp_product_visible'] = user_data.usp_product_visible
     if user_data.password:
         update_data["password_hash"] = get_password_hash(user_data.password)
     if user_data.permissions is not None:
@@ -1130,6 +1155,8 @@ async def update_user(
         roles=user.get('roles', {}),
         name=updated_user.get('name'),
         status=updated_user.get('status', 'inactive'),
+        usp_product_visible=updated_user.get('usp_product_visible'),
+        usp_product_access=has_usp_product_access(updated_user),
         external_credentials=_mask_usp_password(updated_user.get('external_credentials', {})),
         avatar_resource_id=updated_user.get('avatar_resource_id'),
         company_id=updated_user.get('company_id'),
@@ -1341,7 +1368,9 @@ async def update_user_uspinfo(
         name=updated_user.get('name'),
         status=updated_user.get('status', 'inactive'),
         external_credentials=external_credentials,
-        avatar_resource_id=updated_user.get('avatar_resource_id')
+        avatar_resource_id=updated_user.get('avatar_resource_id'),
+        usp_product_visible=updated_user.get('usp_product_visible'),
+        usp_product_access=has_usp_product_access(updated_user),
     )
 
 

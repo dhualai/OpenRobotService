@@ -13,12 +13,14 @@ from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api import kb_browse
+from app.modules.admin.api.usp_scope import require_usp_access
+from app.modules.admin.services import usp_release_content
 from app.modules.admin.services import usp_version_schedule as version_schedule
-from app.modules.admin.services.usp_version_releases import release_file
+from app.modules.admin.services.usp_version_releases import release_directory, release_file
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
 
 
-router = APIRouter(prefix="/usp", tags=["usp-product"])
+router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(require_usp_access)])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
 MemberRole = Literal["负责人", "产品经理", "研发", "测试"]
 
@@ -50,6 +52,28 @@ class VersionCreate(BaseModel):
 
 class VersionRename(VersionCreate):
     fallback_version_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ReleaseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(max_length=131072)
+    tip: str = Field(max_length=10000)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class KnowledgeReleaseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1024)
+    content: str = Field(max_length=131072)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ReleaseDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: list[Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]] = Field(min_length=1, max_length=30)
 
 
 @dataclass(frozen=True)
@@ -289,19 +313,138 @@ def rename_version(
 def get_release(
     version_id: VersionId,
     db: Session = Depends(get_db),
-    actor: dict = Depends(kb_browse.require_kb_department),
+    actor: dict = Depends(require_usp_access),
 ):
     version_id = normalize_version_id(version_id, allow_legacy=True)
     settings = document_settings(db, version_id)
-    reference = (settings.version_meta or {}).get("release") if settings else None
-    if not reference:
-        return {"version_id": version_id, "content": None}
+    if settings is None:
+        return {"version_id": version_id, "content": None, "tip": "", "can_edit": False, "public_notice": usp_release_content.PUBLIC_NOTICE}
+    return release_response(db, settings, actor)
+
+
+def release_response(db, settings, actor):
+    result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
+    result["can_edit"] = can_edit_members(actor)
+    result["media_sigs"] = release_media_signatures(result)
+    return result
+
+
+def release_media_signatures(document):
+    folder = release_directory(kb_browse.KB_ROOT)
+    if not folder or not document.get("path"):
+        return {}
+    signatures = {}
+    for virtual_path, signature in kb_browse._media_sigs_for(document.get("content") or "", document["path"]).items():
+        try:
+            candidate = kb_browse._resolve(virtual_path)
+        except HTTPException:
+            continue
+        if candidate.is_relative_to(folder.resolve()) and candidate.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"} and candidate.is_file():
+            signatures[virtual_path] = signature
+    return signatures
+
+
+def require_release_editor(actor):
+    if not can_edit_members(actor):
+        raise HTTPException(403, detail="需要智库编辑或管理员权限才能编辑 Release、版本 tip 或生成 AI 草稿")
+
+
+def release_settings(db, version_id):
+    settings = document_settings(db, normalize_version_id(version_id, allow_legacy=True))
+    if settings is None:
+        raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
+    return settings
+
+
+@router.put("/versions/{version_id}/release")
+def put_release(
+    version_id: VersionId, body: ReleaseUpdate,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    require_release_editor(actor)
+    settings = release_settings(db, version_id)
+    usp_release_content.save_release(db, settings, kb_browse.KB_ROOT, actor, body.content, body.tip, body.revision)
+    return release_response(db, settings, actor)
+
+
+@router.get("/versions/{version_id}/release/history")
+def get_release_history(
+    version_id: VersionId,
+    before: Annotated[str | None, Query(max_length=64)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit)
+
+
+def settings_for_release_path(db, path):
+    physical = kb_browse._real_rel(path)
     try:
-        release_file(kb_browse.KB_ROOT, reference.get("path", ""))
+        requested = release_file(kb_browse.KB_ROOT, physical)
     except (TypeError, ValueError):
-        raise HTTPException(400, detail="版本 Release 引用无效，请核对知识库关联") from None
-    document = kb_browse.kb_file(reference["path"])["data"]
-    return {**reference, "version_id": version_id, "content": document["content"], "media_sigs": document["media_sigs"]}
+        return None
+    matches = []
+    for settings in db.scalars(select(UspVersion)):
+        reference = (settings.version_meta or {}).get("release")
+        if not reference:
+            continue
+        try:
+            if release_file(kb_browse.KB_ROOT, reference.get("path", "")) == requested:
+                matches.append(settings)
+        except (TypeError, ValueError):
+            continue
+    matches = list(version_schedule.canonical_rows(matches).values())
+    if len(matches) > 1:
+        raise HTTPException(409, detail="该 Release 关联多个版本，请先核对关联")
+    return matches[0] if matches else None
+
+
+@router.get("/knowledge-release")
+def get_knowledge_release(
+    path: Annotated[str, Query(min_length=1, max_length=1024)],
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    kb_actor: dict = Depends(kb_browse.require_kb_department),
+):
+    settings = settings_for_release_path(db, path)
+    return release_response(db, settings, actor) if settings else None
+
+
+@router.put("/knowledge-release")
+def put_knowledge_release(
+    body: KnowledgeReleaseUpdate,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    kb_actor: dict = Depends(kb_browse.require_kb_department),
+):
+    require_release_editor(actor)
+    settings = settings_for_release_path(db, body.path)
+    if settings is None:
+        raise HTTPException(404, detail="文档尚未关联 USP 版本，不能从此接口修改")
+    current = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
+    usp_release_content.save_release(db, settings, kb_browse.KB_ROOT, actor, body.content, current["tip"], body.revision, source="knowledge_base")
+    return release_response(db, settings, actor)
+
+
+@router.get("/release-work-orders")
+def release_work_orders(
+    query: Annotated[str, Query(max_length=100)] = "",
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    require_release_editor(actor)
+    from app.modules.admin.services.usp_release_ai import work_order_options
+
+    return work_order_options(db, actor, query)
+
+
+@router.post("/versions/{version_id}/release-draft")
+async def release_draft(
+    version_id: VersionId, body: ReleaseDraftRequest,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    require_release_editor(actor)
+    from app.modules.admin.services.usp_release_ai import generate_release_draft
+
+    settings = release_settings(db, version_id)
+    return await generate_release_draft(db, actor, settings.version_id, body.task_ids)
 
 
 @router.get("/member-options")
