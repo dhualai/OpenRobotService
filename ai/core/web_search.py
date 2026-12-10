@@ -17,7 +17,7 @@ import os
 import re
 import time
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -27,9 +27,154 @@ logger = get_logger("WEBSEARCH")
 
 MAX_RESULTS = 5
 _RESULT_CHARS = 320
+_DOMAIN_CAP = 2
 _CACHE_TTL = 10 * 60
 _CACHE_MAX = 200
 _cache: Dict[str, tuple[float, List[Dict[str, Any]]]] = {}
+
+# 查询里的「强实体」：博查对产品名/内部术语经常返回 UPS 电源、CAD 下载、
+# 竞品工单系统等噪声。结果至少命中一个强实体才保留；只有弱实体时按弱实体过滤；
+# 一个实体都没有的普通问题不做相关性过滤。
+_STRONG_TERMS = (
+    "AGV", "AMR", "USP", "摇人吧", "跨楼层", "跨层", "自动充电", "自动休息",
+    "充电桩", "充电机", "机器人组", "车组", "电梯", "库位", "库区",
+    "地图编辑", "任务编排", "流程编排", "外设", "输送线", "三色灯",
+    "VDA5050", "XNA", "XTD", "XQE", "XSF", "XQC", "XFL", "XCD",
+)
+_WEAK_TERMS = (
+    "调度", "机器人", "车辆", "底盘", "导航", "激光", "SLAM", "PLC",
+    "Modbus", "工单", "知识库", "仿真",
+)
+_ALNUM_TERM_RE = re.compile(r"[A-Za-z]{2,}\d*|\d+\.\d+(?:\.\d+)?")
+
+# 默认低质域名：B2B 广告、文档下载站、图纸站、题库、竞品内容农场。
+# 业务可通过 WEB_SEARCH_BLOCKED_DOMAINS 追加（逗号分隔，子域名也生效）。
+_DEFAULT_BLOCKED_DOMAINS = {
+    "11467.com", "doc88.com", "docin.com", "mfcad.com", "shuashuati.com",
+    "baijiahao.baidu.com", "wenku.baidu.com", "zhidao.baidu.com",
+    "taobao.com", "jd.com", "1688.com", "download.csdn.net",
+}
+
+
+def _norm_text(text: str) -> str:
+    return re.sub(r"[\s\-_/·]+", "", (text or "").lower())
+
+
+def _query_anchors(query: str) -> tuple[List[str], List[str]]:
+    """从查询里提取强/弱实体；版本号（如 2.10.3）按强实体处理。"""
+    q = query or ""
+    q_low = q.lower()
+    strong = [t for t in _STRONG_TERMS if t.lower() in q_low]
+    weak = [t for t in _WEAK_TERMS if t.lower() in q_low]
+    for token in _ALNUM_TERM_RE.findall(q):
+        token_l = token.lower()
+        if token_l not in (s.lower() for s in strong):
+            # 纯字母短词（如 AGV）已在强实体里；这里主要是 2.10.3 这类版本号
+            if any(ch.isdigit() for ch in token) and "." in token:
+                strong.append(token)
+            elif len(token) >= 3:
+                weak.append(token)
+    return list(dict.fromkeys(strong)), list(dict.fromkeys(weak))
+
+
+def _domain_of(url: str) -> str:
+    try:
+        return (urlparse(url).netloc or "").lower().removeprefix("www.")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _norm_url(url: str) -> str:
+    try:
+        p = urlparse(url)
+        host = (p.netloc or "").lower().removeprefix("www.")
+        return f"{host}{p.path.rstrip('/')}"
+    except Exception:  # noqa: BLE001
+        return (url or "").strip().lower()
+
+
+def _blocked_domains() -> set[str]:
+    raw = os.getenv("WEB_SEARCH_BLOCKED_DOMAINS", "")
+    extra = {x.strip().lower().removeprefix("www.") for x in raw.split(",") if x.strip()}
+    return _DEFAULT_BLOCKED_DOMAINS | extra
+
+
+def _anchor_hit(anchor: str, hay: str) -> bool:
+    """英文缩写/版本号按词边界匹配，避免 USP 命中 USPEX、AGV 命中 MAGV。"""
+    a = (anchor or "").strip()
+    if not a:
+        return False
+    if re.fullmatch(r"[A-Za-z0-9.]+", a):
+        if "." in a:
+            # 版本号：允许 v2.10.3，不允许 12.10.3
+            return re.search(r"(?<!\d)" + re.escape(a.lower()) + r"(?!\d)", hay.lower()) is not None
+        return re.search(
+            r"(?<![A-Za-z0-9])" + re.escape(a.lower()) + r"(?![A-Za-z0-9])",
+            hay.lower()) is not None
+    return _norm_text(a) in _norm_text(hay)
+
+
+def _title_duplicate(title: str, kept: List[str]) -> bool:
+    """标题去重：同一篇文章被不同站点转载时只留第一条。"""
+    nt = _norm_text(title)
+    if not nt:
+        return False
+    for old in kept:
+        no = _norm_text(old)
+        if not no:
+            continue
+        if nt == no or (len(nt) >= 8 and (nt in no or no in nt)):
+            return True
+        if len(nt) >= 10 and len(no) >= 10 and nt[:10] == no[:10]:
+            return True
+    return False
+
+
+def _filter_results(query: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """去重、同域限额、实体锚点过滤、可配置域名黑名单。"""
+    if not results:
+        return []
+    strong, weak = _query_anchors(query)
+    blocked = _blocked_domains()
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    domain_count: Dict[str, int] = {}
+    kept_titles: List[str] = []
+    for r in results:
+        url = str(r.get("url") or "").strip()
+        title = str(r.get("title") or "")
+        if not url:
+            continue
+        domain = _domain_of(url)
+        if domain and any(domain == b or domain.endswith("." + b) for b in blocked):
+            continue
+        key = _norm_url(url)
+        if not key or key in seen:
+            continue
+        if domain_count.get(domain, 0) >= _DOMAIN_CAP:
+            continue
+        if _title_duplicate(title, kept_titles):
+            continue
+        hay = f"{title} {r.get('snippet') or ''} {url}"
+        if strong:
+            # 查询有 ≥2 个强实体时要求命中至少 2 个，避免「USP电源」只靠 USP 混过
+            need = 2 if len(strong) >= 2 else 1
+            if sum(1 for a in strong if _anchor_hit(a, hay)) < need:
+                continue
+        elif weak:
+            if not any(_anchor_hit(a, hay) for a in weak):
+                continue
+        seen.add(key)
+        domain_count[domain] = domain_count.get(domain, 0) + 1
+        kept_titles.append(title)
+        out.append(r)
+        if len(out) >= MAX_RESULTS:
+            break
+    if len(out) != len(results):
+        logger.info(
+            "[web_search] 过滤结果: %d → %d（strong=%s weak=%s query=%s）",
+            len(results), len(out), strong, weak, (query or "")[:40])
+    return out
 
 
 def web_search_enabled() -> bool:
@@ -143,6 +288,8 @@ async def search_web(query: str, count: int = MAX_RESULTS,
         logger.warning(f"[web_search] 未知 provider: {provider}")
         results = []
     if results:
+        results = _filter_results(q, results)
+        # 过滤后为空也缓存：避免同一内部产品问题反复付费搜索
         _cache_put(q, results)
     return results
 

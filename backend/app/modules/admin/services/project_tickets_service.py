@@ -54,6 +54,7 @@ OPEN_FOR_BLOCKING = [TaskStatus.NEW, TaskStatus.IN_PROGRESS, TaskStatus.PENDING]
 PRIORITY_WEIGHT = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 # 送大模型时的状态中文名（与前端展示口径一致）
 STATUS_LABELS = {
+    "draft": "草稿",
     "new": "新建",
     "in_progress": "处理中",
     "pending": "挂起",

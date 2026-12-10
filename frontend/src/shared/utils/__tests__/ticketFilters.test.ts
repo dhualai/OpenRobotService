@@ -25,6 +25,15 @@ const branchesOf = (conds: Cond[]): Cond[] => conds.flatMap((c) => c.or ?? []);
 const WORKING_STATUSES = ['new', 'in_progress', 'pending'];
 
 describe('buildRelevanceFilters', () => {
+  it('mine：自己的草稿进入「待我处理」（draft + createdBy）', () => {
+    const branches = branchesOf(buildRelevanceFilters('mine', 'u1', []));
+    const draftBranch = branches.find((b) => hasCond([b], 'status', 'draft'));
+    expect(draftBranch).toBeDefined();
+    expect(hasCond([draftBranch!], 'createdBy', 'u1')).toBe(true);
+    // 草稿不按 assignedTo 归属，避免出现在被指派人的待办
+    expect(hasCond([draftBranch!], 'assignedTo')).toBe(false);
+  });
+
   it('global：不做任何相关性限制', () => {
     expect(buildRelevanceFilters('global', 'u1', ['p1'])).toEqual([]);
   });

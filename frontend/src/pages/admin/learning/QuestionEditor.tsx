@@ -51,7 +51,7 @@ export default function QuestionEditor({ question, articleId, onClose, onSaved }
     {question?.review_status === 'rejected' && typeof rejection?.snapshot.reason === 'string' && <Alert type="warning" message={`驳回原因：${rejection.snapshot.reason}`} />}
     {!article && !error && <Spin />}
     {article && question && article.active_version !== question.article_version && <Alert type="warning" message={`文章已更新至 v${article.active_version}。请核对并更新知识点及依据，保存后重新绑定当前版本。`} />}
-    {current && <Collapse items={[{ key: 'article', label: `查阅当前知识点文章 · v${current.version}`, children: <ArticleReading article={current.content} /> }]} />}
+    {current && <Collapse items={[{ key: 'article', label: `查阅当前知识点文章 · v${current.version}`, children: <ArticleReading article={current.content} articleId={article?.id} /> }]} />}
     <Form name="learning-question" form={form} layout="vertical" disabled={saving} onValuesChange={() => setDirty(true)}>
       <QuestionFields form={form} points={current?.content.key_points || []} />
     </Form>

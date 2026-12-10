@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 SCENARIO_LABEL = "businessScenario"
 EVIDENCE_ATTACHMENT = "业务验收证据"
+TICKET_TRACE_ATTACHMENT = "测试工单追溯"
 USP_USAGE_ISSUE = "USP 使用问题"
 
 SOURCE_LABELS = {

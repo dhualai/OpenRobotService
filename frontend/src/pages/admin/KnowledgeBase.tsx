@@ -14,6 +14,7 @@ import {
   type KbTree,
 } from '@/api/kb';
 import { fetchSupplementList } from '@/api/kbSupplement';
+import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 
 const KB_CSS = `
 .kb-page { padding: 16px 14px 40px; }
@@ -87,6 +88,7 @@ export default function KnowledgeBase() {
           <button onClick={() => setDoc(null)}>← 返回</button>
           <span className="t">{doc.label || doc.name}</span>
         </div>
+        <UspKnowledgeRelease key={doc.path} knowledgePath={doc.path}>
         <div className="kb-md">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
@@ -107,6 +109,7 @@ export default function KnowledgeBase() {
             {doc.content}
           </ReactMarkdown>
         </div>
+        </UspKnowledgeRelease>
       </div>
     );
   }

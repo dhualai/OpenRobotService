@@ -352,6 +352,18 @@ export interface TicketDraft {
   on_behalf_of?: string;
   /** AI 识别的被代理人姓名（仅用于弹窗预填提示，不直接入库） */
   on_behalf_of_name?: string;
+  /** USP 产品版本（ORS-1332 快速提单）：{id: 后台版本 id, semver: 版本号}。
+   *  仅 USP产品 项目带此字段；普通项目单不出现。 */
+  usp_version?: { id: string; semver: string } | null;
+  /** USP 版本待定（提单人暂不知道版本）：落 metadata_info.usp_version_pending，
+   *  后续确认后在工单里关联。 */
+  usp_version_pending?: boolean;
+  /** 快速提单标记（一句话提 bug/需求）：前端可据此使用简化表单 */
+  quick_intake?: boolean;
+  /** 需求单：指派给谁（users.id） */
+  assigned_to?: string;
+  /** 需求单：相关参与人（username 列表） */
+  participants?: string[];
   [k: string]: unknown;
 }
 
@@ -394,14 +406,38 @@ export const qaPrepareTicket = (sessionId: string) =>
     '/qa/ticket/prepare', { session_id: sessionId },
   );
 
-/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户） */
-export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraft>) =>
+/** 快速提单（ORS-1332）：USP产品 版本面板选定版本后生成草稿。
+ *  服务端复核项目/版本，返回与 qaPrepareTicket 同形的 stage/draft。 */
+export interface QuickTicketPrepareBody {
+  session_id: string;
+  project: string;
+  project_id?: string;
+  usp_version?: { id: string; semver: string } | null;
+  /** 版本待定：USP产品 不传 usp_version，传 true */
+  usp_version_pending?: boolean;
+}
+
+export const qaPrepareQuickTicket = (body: QuickTicketPrepareBody) =>
+  aiPost<{
+    code: number;
+    data?: PrepareTicketResult;
+    message?: string;
+  }>('/qa/ticket/quick', { ...body, username: useAuthStore.getState().username });
+
+/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户）。
+ *  opts.saveDraft=true 时只保存草稿（DRAFT 状态），不正式提交/不派单。 */
+export const qaConfirmTicket = (
+  sessionId: string,
+  overrides: Partial<TicketDraft>,
+  opts?: { saveDraft?: boolean },
+) =>
   aiPost<{
     code: number;
     data?: {
       ticket: TicketDraft;
       db_id: number;
       notice: string;
+      saved_as_draft?: boolean;
       /** 代他人提单：关系建立结果（未勾选代提时为 null） */
       proxy_relation?: {
         relation_id: number;
@@ -416,7 +452,12 @@ export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraf
     };
     message?: string;
     missing_fields?: string[];
-  }>('/qa/ticket/confirm', { session_id: sessionId, overrides, username: useAuthStore.getState().username });
+  }>('/qa/ticket/confirm', {
+    session_id: sessionId,
+    overrides,
+    username: useAuthStore.getState().username,
+    save_draft: Boolean(opts?.saveDraft),
+  });
 
 /** 获取待确认草稿（前端轮询兜底，如 SSE 中断后恢复） */
 export const qaGetDraft = (sessionId: string) =>
@@ -614,8 +655,14 @@ export interface UploadStreamCallbacks {
   onToken?: (token: string) => void;
   /** VLM 图片分析完成（desc 为完整描述） */
   onVisionDone?: (desc: string) => void;
-  /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204） */
-  onStatus?: (data: { stage?: string; label?: string; tool?: string }) => void;
+  /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204）。
+   *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
+  onStatus?: (data: {
+    stage?: string; label?: string; tool?: string;
+    draft?: Record<string, unknown>;
+    missing_fields?: unknown;
+    force_submit?: unknown;
+  }) => void;
   /** 最终结果（不含附带文字时 = 确认回执；含文字时 = 诊断结果 {action, thinking, ticket}） */
   onResult?: (data: Record<string, unknown>) => void;
   /** 流结束 */

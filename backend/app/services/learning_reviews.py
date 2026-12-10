@@ -288,7 +288,7 @@ async def detail(db, actor, task_id):
             "payload": submitted.snapshot["payload"]}] if submitted else []
     reward = (await db.execute(select(RewardRecord).where(RewardRecord.source_type == SOURCE,
         RewardRecord.source_id == str(task.id), RewardRecord.role == "assignee"))).scalar_one_or_none()
-    return {**summary(task, identities), "can_review": task.assigned_to in identities and task.status in ACTIVE_STATES and current,
+    return {**summary(task, identities), "article_id": metadata.get("article_id"), "can_review": task.assigned_to in identities and task.status in ACTIVE_STATES and current,
         "reward": {"id": reward.id, "user_id": reward.user_id, "amount": reward.amount, "status": reward.status} if reward else None,
         "stale": task.status in ACTIVE_STATES and not current, "revision": review_revision(task),
         "article_revision": article.revision if article else None, "questions": questions,
@@ -430,6 +430,8 @@ async def edit(db, actor, task_id, body):
     content = deepcopy(version.snapshot["content"])
     if body.article is not None:
         proposed = body.article.model_dump()
+        if proposed.get("media") is None:
+            proposed.pop("media", None)
         points = {point["id"]: point for point in content["key_points"]}
         proposed["key_points"] = [{**points.get(point["id"], {}), **point} for point in proposed["key_points"]]
         try:
@@ -437,6 +439,9 @@ async def edit(db, actor, task_id, body):
         except ValidationError:
             raise HTTPException(422, "文章内容不完整，请检查标题、分类和核心知识点") from None
         validate_article(content, version.snapshot["sources"])
+        from app.modules.admin.services.learning_media import validate_media
+
+        await validate_media(article.id, content.get("media", []))
     article_changed = content != version.snapshot["content"]
     if article_changed and article.draft is not None:
         raise HTTPException(409, "后台已有文章修改草稿，请先由维护人处理草稿后再编辑文章")

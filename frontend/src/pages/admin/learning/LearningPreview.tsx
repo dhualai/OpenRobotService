@@ -4,8 +4,9 @@ import { answerLearningPreview, getLearningPreview, type LearningPreview, type P
 import QuestionPresentation from './QuestionPresentation';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import './learning.css';
+import { ArticleMediaGallery } from './ArticleMedia';
 
-export function ArticleReading({ article }: { article: ReadingArticle }) {
+export function ArticleReading({ article, articleId, reviewId }: { article: ReadingArticle; articleId?: string; reviewId?: string }) {
   const sections = [
     ['知识结论', article.summary], ['适用条件', article.applicability],
     ['关键方法', article.method], ['注意事项', article.cautions], ['简短示例', article.example],
@@ -16,6 +17,7 @@ export function ArticleReading({ article }: { article: ReadingArticle }) {
     {sections.slice(0, 2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
     {!!article.key_points.length && <div><h3>核心知识点</h3><ol>{article.key_points.map((point, index) => <li key={index}><MarkdownRenderer content={point.text} /></li>)}</ol></div>}
     {sections.slice(2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
+    <ArticleMediaGallery media={article.media} articleId={articleId} reviewId={reviewId} />
   </section>;
 }
 
@@ -56,7 +58,7 @@ export default function LearningPreviewModal({ articleId, onClose }: { articleId
     {error && <Alert type="error" showIcon message={error} role="alert" />}
     {loading && <div className="learning-loading"><Spin /></div>}
     {data && <>
-      <ArticleReading article={data.article} />
+      <ArticleReading article={data.article} articleId={articleId || undefined} />
       <div className="learning-preview-heading"><span>阅读完成，试着回答</span><Tag>文章 v{data.version}</Tag></div>
       {!data.questions.length && <Empty description="当前范围还没有题目，请先生成或审核题目" />}
       {data.questions.map((question, index) => <QuestionPresentation key={question.id} question={question} index={index}

@@ -102,7 +102,7 @@ function MoreEntryIcon({ kind }: { kind: MoreEntryIconKind }) {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const { hasPermission, projectIds, username, name, avatarResourceId, departmentId, isAdmin } = useAuthStore();
+  const { hasPermission, projectIds, username, name, avatarResourceId, departmentId, isAdmin, uspProductAccess } = useAuthStore();
 
   // 转发卡片（ORS-1086）：后台首页也预置标题与描述，企微读 head、微信走 JS-SDK。
   useEffect(() => {
@@ -363,7 +363,7 @@ export default function Dashboard() {
           </div>
 
           <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
-          <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
+          {uspProductAccess && <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>}
         </section>
 
         {/* ============ 下：更多功能 ============ */}

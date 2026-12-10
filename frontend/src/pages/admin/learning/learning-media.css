@@ -1,0 +1,7 @@
+.learning-media-gallery { margin-top: 20px; }
+.learning-media-item { margin: 16px 0; text-align: center; }
+.learning-media-item img, .learning-media-item video { max-width: 100%; max-height: 480px; object-fit: contain; border-radius: 8px; }
+.learning-media-item video { display: block; margin: 0 auto; width: 100%; background: #111827; }
+.learning-media-item figcaption { margin-top: 8px; color: #64748b; overflow-wrap: anywhere; white-space: pre-wrap; }
+.learning-media-edit-item { padding: 12px; margin-bottom: 12px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.learning-media-edit-item > .ant-input { margin-top: 8px; }

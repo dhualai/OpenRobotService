@@ -12,6 +12,7 @@ class UserBase(BaseModel):
     name: Optional[str] = None
     status: Optional[str] = "inactive"
     avatar_resource_id: Optional[int] = None
+    usp_product_visible: Optional[bool] = None
 
 class UserCreate(UserBase):
     user_id: Optional[str] = None
@@ -30,6 +31,7 @@ class UserCreate(UserBase):
     supervisor_id: Optional[str] = None
 
 class UserUpdate(BaseModel):
+    usp_product_visible: Optional[bool] = None
     password: Optional[str] = None
     permissions: Optional[List[str]] = None
     name: Optional[str] = None
@@ -65,6 +67,7 @@ class UserInDB(UserBase):
         from_attributes = True
 
 class User(UserBase):
+    usp_product_access: bool = False
     id: str
     permissions: List[str]
     roles: Dict[str, List[str]] = {}

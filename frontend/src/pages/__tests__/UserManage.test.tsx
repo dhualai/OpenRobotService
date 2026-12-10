@@ -3,7 +3,7 @@
 // 断言都从渲染结果出发（卡片标题的 DOM 顺序、localStorage），不直接测内部函数。
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import globalStyles from '@/shared/styles/global.css?raw';
 
@@ -45,6 +45,7 @@ interface UserRow {
   job_level?: number;
   subscribe_time?: number | null;
   responsibility_modules?: Record<string, Record<string, string[]>>;
+  usp_product_visible?: boolean | null;
 }
 
 const mkUser = (over: Partial<UserRow> & { id: string; username: string }): UserRow => ({
@@ -63,6 +64,7 @@ const USERS: UserRow[] = [
 const setup = (users: UserRow[] = USERS) => {
   mockRequest.mockImplementation((url: string) => {
     if (url.startsWith('/users/?')) return Promise.resolve(users);
+    if (url.endsWith('/detail')) return Promise.resolve(users.find((user) => url.includes(user.username)));
     // 角色 / 项目 / 权限名称查找表：本用例不校验，返回空列表
     if (url === '/roles/' || url === '/permissions/') return Promise.resolve([]);
     if (url.startsWith('/projects/')) return Promise.resolve([]);
@@ -135,6 +137,46 @@ describe('用户管理列表排序', () => {
     expect(renderedNames()).toEqual(['李四', '王五', '张三']);
     expect(screen.getByRole('button', { name: '用户名' }).getAttribute('aria-pressed')).toBe('true');
     expect(localStorage.getItem('admin_user_manage_sort')).toBe('username');
+  });
+
+  it.each([
+    [true, 'show', 'default', null],
+    [null, 'default', 'hide', false],
+    [false, 'hide', 'show', true],
+  ])('编辑 USP 三态覆盖 %s 并提交 %s → %s', async (override, initial, selected, expected) => {
+    setup([mkUser({ id: 'u1', username: 'viewer', name: '查看者', usp_product_visible: override })]);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const select = await screen.findByRole('combobox', { name: 'USP 产品可见性' });
+    expect(select).toHaveValue(initial);
+    fireEvent.change(select, { target: { value: selected } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledWith('/users/viewer', expect.objectContaining({
+      method: 'PUT', body: expect.any(String),
+    })));
+    const call = mockRequest.mock.calls.find(([, options]) => options?.method === 'PUT');
+    expect(JSON.parse(call?.[1].body)).toHaveProperty('usp_product_visible', expected);
+  });
+
+  it('新建用户默认遵循部门策略，也可显式显示 USP', async () => {
+    setup([]);
+    const createButton = await screen.findByRole('button', { name: '新建用户' });
+    await act(async () => { fireEvent.click(createButton); });
+    const select = screen.getByRole('combobox', { name: 'USP 产品可见性' });
+    expect(select).toHaveValue('default');
+    expect(screen.getByRole('option', { name: '显示（仅在职用户）' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '隐藏' })).toBeInTheDocument();
+  });
+
+  it('无用户管理写权限时不提供可见性覆盖，也不随资料编辑提交覆盖', async () => {
+    useAuthStore.setState({ username: 'viewer', permissions: [] });
+    setup([mkUser({ id: 'u1', username: 'viewer', usp_product_visible: true })]);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await screen.findByRole('button', { name: '保存' });
+    expect(screen.queryByRole('combobox', { name: 'USP 产品可见性' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mockRequest.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(true));
+    const call = mockRequest.mock.calls.find(([, options]) => options?.method === 'PUT');
+    expect(JSON.parse(call?.[1].body)).not.toHaveProperty('usp_product_visible');
   });
 
   it('切走再回来、期间后台改过用户资料：排序规则与顺序都不变', async () => {

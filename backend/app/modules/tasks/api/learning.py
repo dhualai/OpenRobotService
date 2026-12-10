@@ -4,13 +4,14 @@
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.database import get_async_db
 from app.modules.tasks.services import learning_learner_service as service
-from app.modules.admin.services.learning_content import QuestionContent
+from app.modules.admin.services.learning_content import ArticleMedia, QuestionContent
+from app.modules.admin.services import learning_media
 from app.services import learning_reviews as reviews
 
 router = APIRouter(prefix="/learning", tags=["tasks-learning"])
@@ -48,6 +49,7 @@ class ReviewArticle(BaseModel):
     method: str = Field(default="", max_length=6000)
     cautions: str = Field(default="", max_length=4000)
     example: str = Field(default="", max_length=4000)
+    media: list[ArticleMedia] | None = Field(default=None, max_length=20)
 
 
 class ReviewQuestion(BaseModel):
@@ -108,6 +110,19 @@ async def review_reassign(task_id: int, body: ReviewReassign, db=Depends(get_asy
 async def review_edit(task_id: int, body: ReviewEdit, db=Depends(get_async_db),
                       actor=Depends(get_current_active_user_from_token)):
     return await reviews.edit(db, actor, task_id, body)
+
+
+@router.post("/articles/{article_id}/media")
+async def upload_article_media(article_id: str, file: UploadFile = File(...),
+                               review_id: int | None = Query(None, ge=1), db=Depends(get_async_db),
+                               actor=Depends(get_current_active_user_from_token)):
+    return await learning_media.upload(db, actor, article_id, file, review_id)
+
+
+@router.get("/articles/{article_id}/media/{media_id}")
+async def article_media_url(article_id: str, media_id: str, review_id: int | None = Query(None, ge=1),
+                            db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await learning_media.url(db, actor, article_id, media_id, review_id)
 
 
 @router.get("/question-count")

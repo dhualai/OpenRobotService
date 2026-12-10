@@ -142,6 +142,19 @@ class TicketConfirmRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
     overrides: dict = Field(default_factory=dict, description="用户修改后的字段")
     username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
+    save_draft: bool = Field(False, description="True=保存草稿（DRAFT 状态），不正式提交")
+
+
+class QuickTicketPrepareRequest(BaseModel):
+    """快速提单（ORS-1332）：版本面板选定后生成草稿。"""
+    session_id: str = Field(..., min_length=1, max_length=128)
+    project: str = Field(..., min_length=1, max_length=255, description="项目名称")
+    project_id: str = Field(default="", max_length=255, description="项目编码（可空，服务端复核）")
+    usp_version: Optional[dict] = Field(
+        default=None, description="USP 版本 {id, semver}；USP产品 必填（或 usp_version_pending=true）")
+    usp_version_pending: bool = Field(
+        default=False, description="USP 版本待定：提单人暂不知道版本，后续在工单里关联")
+    username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
 
 
 async def get_pipeline() -> AiDiagnosisPlatform:
@@ -856,6 +869,36 @@ async def prepare_ticket(
         return {"code": 1, "message": str(e)}
 
 
+@qa_router.post("/ticket/quick", summary="快速提单：版本面板选定后生成草稿（ORS-1332）")
+async def prepare_quick_ticket(
+    request: Request,
+    body: QuickTicketPrepareRequest,
+    pipeline: AiDiagnosisPlatform = Depends(get_pipeline),
+) -> dict:
+    """USP产品 快速提单：前端版本面板选定版本后调用，服务端复核项目/版本并
+    生成草稿（stage=draft_ready），前端复用现有确认弹窗提交。"""
+    username, _ = _current_user(request)
+    if not username:
+        username = (getattr(body, "username", "") or "").strip()
+    try:
+        result = await pipeline.prepare_quick_ticket(
+            session_id=body.session_id,
+            project_name=body.project,
+            project_id=body.project_id,
+            usp_version=body.usp_version,
+            usp_version_pending=body.usp_version_pending,
+            created_by=username,
+        )
+        # 业务错误（无快速单状态/项目不在名下/缺版本）直接返回 code=1，
+        # 前端按 message 提示；成功才包 data（与 /ticket/prepare 同形）。
+        if isinstance(result, dict) and result.get("code") == 1:
+            return result
+        return {"code": 0, "data": result}
+    except Exception as e:
+        logger.error(f"prepare_quick_ticket 异常: {e}", exc_info=True)
+        return {"code": 1, "message": str(e)}
+
+
 @qa_router.post("/ticket/confirm", summary="确认提交工单（路径1：弹窗确认后）")
 async def confirm_ticket(
     request: Request,
@@ -869,7 +912,8 @@ async def confirm_ticket(
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     try:
         return await pipeline.confirm_submit(
-            session_id=body.session_id, overrides=body.overrides, created_by=username,
+            session_id=body.session_id, overrides=body.overrides,
+            created_by=username, save_draft=body.save_draft,
         )
     except Exception as e:
         logger.error(f"confirm_ticket 异常: {e}", exc_info=True)
