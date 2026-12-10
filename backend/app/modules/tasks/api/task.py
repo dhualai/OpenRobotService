@@ -2285,12 +2285,14 @@ async def submit_ticket_draft(
             raise HTTPException(status_code=400, detail="请先选择需求指派给谁")
 
     assignee = str(meta.pop("draft_assigned_to", "") or "").strip()
+    # 与 AI 直提/转派口径一致：只写 assigned_to，状态保持 NEW（待处理），
+    # 由处理人「首次响应」后才进入 IN_PROGRESS；Assigner Worker 只扫无指派人的 NEW，
+    # 所以已指派的 NEW 不会被自动改派。
     if assignee:
         ticket.assigned_to = to_user_id(assignee) or assignee
-        ticket.status = TicketStatus.IN_PROGRESS
     else:
         ticket.assigned_to = None
-        ticket.status = TicketStatus.NEW
+    ticket.status = TicketStatus.NEW
     ticket.metadata_info = meta
     ticket.updated_at = func.now()
     await db.commit()

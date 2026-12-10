@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
 import UserSelect from '@/shared/components/UserSelect';
 import MultiUserSelect from '@/shared/components/MultiUserSelect';
-import { fetchUspManagedVersions, type UspVersion } from '@/api/usp';
+import { fetchUspManagedVersions, fetchUspMemberOptions, type UspVersion } from '@/api/usp';
 import { buildUspVersionOptions, managedVersionsToUspVersions } from '@/shared/utils/uspVersionOptions';
 import { getUsers, type UserItem } from '@/api/users';
 import type { TicketDraft } from '@/api/ai';
@@ -49,6 +49,9 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   const [versionPick, setVersionPick] = useState<VersionPick>({ pending: true });
   const [versions, setVersions] = useState<UspVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
+  // 指派人只允许选「我们部门」的人（后台 /usp/member-options，智能规划研究院）
+  const [departmentUsers, setDepartmentUsers] = useState<UserItem[]>([]);
+  const [departmentLoading, setDepartmentLoading] = useState(false);
   const [steps, setSteps] = useState('');
   const [expected, setExpected] = useState('');
   const [actual, setActual] = useState('');
@@ -97,7 +100,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   }, [visible, draft]);
 
   // 编辑草稿：把 assigned_to / participants（username 列表）解析成 UserItem 预填。
-  // 新建草稿没有这两个字段，不会发请求。
+  // 指派人只在部门名单里找；参与人仍按全量用户解析。新建草稿没有这两个字段，不会发请求。
   useEffect(() => {
     if (!visible || !draft) return;
     const assigneeKey = str(draft.assigned_to);
@@ -106,23 +109,23 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
       : [];
     if (!assigneeKey && !partNames.length) return;
     let cancelled = false;
-    getUsers()
-      .then((list) => {
-        if (cancelled) return;
-        if (assigneeKey) {
-          const hit = list.find((u) => u.id === assigneeKey || u.username === assigneeKey);
-          if (hit) setAssignee(hit);
-        }
-        if (partNames.length) {
+    if (assigneeKey) {
+      const hit = departmentUsers.find((u) => u.id === assigneeKey || u.username === assigneeKey);
+      if (hit) setAssignee(hit);
+    }
+    if (partNames.length) {
+      getUsers()
+        .then((list) => {
+          if (cancelled) return;
           const hits = partNames
             .map((name) => list.find((u) => u.username === name || u.id === name))
             .filter((u): u is UserItem => Boolean(u));
           setParticipants(hits);
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }
     return () => { cancelled = true; };
-  }, [visible, draft]);
+  }, [visible, draft, departmentUsers]);
 
   // 版本列表：弹窗里允许重新选（当前/历史/以往/待定）
   useEffect(() => {
@@ -132,6 +135,33 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
       .then((data) => setVersions(managedVersionsToUspVersions(data)))
       .catch(() => setVersions([]))
       .finally(() => setVersionsLoading(false));
+  }, [visible]);
+
+  // USP 快速单的指派人限定在智能规划研究院（/usp/member-options）。
+  // 失败只提示，不回落全量用户，避免把非本部门的人加进来。
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    setDepartmentLoading(true);
+    fetchUspMemberOptions()
+      .then((data) => {
+        if (cancelled) return;
+        setDepartmentUsers((data?.items || []).map((u) => ({
+          id: u.id,
+          username: u.username,
+          name: u.name,
+          status: 'active',
+        })));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDepartmentUsers([]);
+        Toast({ message: '部门人员加载失败，请重试', theme: 'error' });
+      })
+      .finally(() => {
+        if (!cancelled) setDepartmentLoading(false);
+      });
+    return () => { cancelled = true; };
   }, [visible]);
 
   const versionOptions = useMemo(() => {
@@ -206,11 +236,13 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
         actual_result: actual.trim(),
         severity,
         frequency,
+        // Bug 指派人可选；空串表示不指定（自动派单）。草稿编辑时也用它清空。
+        assigned_to: assignee?.id || '',
       });
     } else {
       Object.assign(overrides, {
         description: requirementDetail.trim(),
-        assigned_to: assignee?.id,
+        assigned_to: assignee?.id || '',
         participants: participants.map((u) => u.username),
       });
     }
@@ -374,6 +406,17 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
                   </select>
                 </div>
               </div>
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">指派给谁</label>
+                <UserSelect
+                  value={assignee?.id || ''}
+                  onChange={setAssignee}
+                  options={departmentUsers}
+                  optionsLoading={departmentLoading}
+                  placeholder="不选则自动派单"
+                  title="选择指派人"
+                />
+              </div>
               <p className="quick-ticket-confirm__note">
                 解决版本由处理人在关闭工单时填写。
               </p>
@@ -394,6 +437,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
                 <UserSelect
                   value={assignee?.id || ''}
                   onChange={setAssignee}
+                  options={departmentUsers}
+                  optionsLoading={departmentLoading}
                   placeholder="请选择需求处理人"
                   title="选择需求处理人"
                 />

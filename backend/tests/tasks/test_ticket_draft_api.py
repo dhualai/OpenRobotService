@@ -109,7 +109,7 @@ def test_submit_draft_feature_requires_assignee(client, monkeypatch):
     assert "需求" in resp.json()["detail"]
 
 
-def test_submit_draft_with_assignee_moves_to_in_progress(client, monkeypatch):
+def test_submit_draft_with_assignee_keeps_new_and_notifies(client, monkeypatch):
     ticket = _draft(task_type=TaskType.FEATURE, description="希望支持夜间模式", metadata_info={
         "quick_intake": True, "draft_assigned_to": "u9",
     })
@@ -120,7 +120,8 @@ def test_submit_draft_with_assignee_moves_to_in_progress(client, monkeypatch):
 
     resp = client.post("/api/tasks/1001/submit-draft")
     assert resp.status_code == 200, resp.text
-    assert ticket.status == TaskStatus.IN_PROGRESS
+    # 与 AI 直提口径一致：已指派也保持 NEW，首次响应后才变处理中
+    assert ticket.status == TaskStatus.NEW
     assert ticket.assigned_to == "u9"
     assert "draft_assigned_to" not in ticket.metadata_info
     notify.assert_awaited_once()
