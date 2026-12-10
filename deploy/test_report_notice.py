@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 
 REPORT_WORKFLOW = "actions/workflows/test-gate.yml/runs"
 BACKFILL_TITLE = "Test Gate for deployment "
+# Pages can take up to 10 minutes to publish after the report push.
+PAGES_WAIT_SECONDS = 600
+PAGES_POLL_SECONDS = 10
 SHA = re.compile(r"[0-9a-f]{40}")
 ID = re.compile(r"[1-9][0-9]*")
 
@@ -84,7 +87,7 @@ def notification_already_sent(api, sha, source_run_id, attempt, current_run_id):
 
 def leadership_report_url(
     repository, sha, report_id, attempt, *, deployment_run_id, deployment_run_attempt,
-    wait=120, poll=6,
+    wait=PAGES_WAIT_SECONDS, poll=PAGES_POLL_SECONDS,
 ):
     if not SHA.fullmatch(sha) or not all(
         ID.fullmatch(value) for value in (report_id, attempt, deployment_run_id, deployment_run_attempt)
@@ -153,14 +156,16 @@ def process(command, path):
         print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
         return 0
     repository = os.environ["GITHUB_REPOSITORY"]
+    print(f"等待本次部署的 Pages 验收报告，最长 {PAGES_WAIT_SECONDS} 秒", flush=True)
     summary = leadership_report_url(
         repository, sha, report_id, report_attempt,
         deployment_run_id=run_id, deployment_run_attempt=attempt,
     )
     if not summary:
-        print("同版本领导版摘要暂不可用，使用本次运行的 Actions 报告")
+        print("等待 Pages 验收报告超时，使用本次运行的 Actions 报告")
     context["test_report_url"] = summary or (
         f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{report_id}"
+        f"/attempts/{report_attempt}#artifacts"
     )
     print(f"测试报告链接: {context['test_report_url']}")
     return main(context)

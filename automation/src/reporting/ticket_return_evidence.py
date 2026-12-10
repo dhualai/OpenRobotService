@@ -16,6 +16,7 @@ else:
 
 TICKET_RETURN_FLOW = "工单退回闭环"
 TICKET_RETURN_ID = "p0-ticket-return"
+TICKET_RETURN_CASE_ID = "UI-TICKET-RETURN-001"
 TICKET_RETURN_STEPS = {
     "submit": BusinessStep("提单人", "提交测试工单", "系统创建待处理工单并返回工单号"),
     "accept": BusinessStep("普通处理人", "打开同一张工单并接单", "工单进入处理中"),

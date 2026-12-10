@@ -140,6 +140,29 @@ def within_window(merged_at, now, days=WINDOW_DAYS, since=None, until=None):
     return True
 
 
+def load_ancestor_shas(path):
+    """读拓扑窗口的提交 sha 集合；不可用时返回 None（调用方退回时间窗口）。
+
+    文件由 plan job 用 `git rev-list 上次部署点..部署分支` 生成，一行一个 sha。
+    两种状态语义不同：路径为空/读不到 → None（没有拓扑信息，退回时间窗口）；
+    文件存在 → set（可能为空集 = 上次部署点之后没有新提交，窗口就是空的）。
+
+    为什么优先拓扑：GitHub 标记 PR merged 比 merge commit 的 committer date
+    晚 1~2 秒，「合并后马上部署」时最后一条 PR（往往是本次主功能）会被时间
+    窗口的闭区间上界排除掉（run 48207702923 实证），拓扑判断没有这类时钟误差。
+    """
+    if not isinstance(path, str) or not path.strip():
+        return None
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        print(f"[release-notes] 拓扑窗口文件不可读（{path}），退回时间窗口")
+        return None
+    shas = {line.strip().lower() for line in text.splitlines() if line.strip()}
+    print(f"[release-notes] 拓扑窗口：部署分支较上次部署新增 {len(shas)} 个提交")
+    return shas
+
+
 def pr_type(title):
     """取 conventional-commit 前缀（feat/fix/chore...），没有前缀返回空串。"""
     m = _TYPE_RE.match(title or "")
@@ -232,8 +255,14 @@ def enrich_pr_files(prs):
     return ok
 
 
-def load_prs(path, now=None, days=WINDOW_DAYS, since=None, until=None):
-    """读取 PR JSON，保留窗口内用户可见改动的标题、正文、文件与菜单提示。"""
+def load_prs(path, now=None, days=WINDOW_DAYS, since=None, until=None, ancestors=None):
+    """读取 PR JSON，保留窗口内用户可见改动的标题、正文、文件与菜单提示。
+
+    ancestors 非 None 时按拓扑过滤：PR 的 mergeCommit 是否落在部署分支较上次
+    部署新增的提交集合内。这是 git 图上的事实判断，不受合并时间戳的秒级误差
+    影响；缺 mergeCommit 字段的条目（理论上只可能是异常数据）只能排除并计数。
+    ancestors 为 None 时退回 within_window 的时间戳过滤。
+    """
     now = now or datetime.now(timezone.utc)
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -243,10 +272,19 @@ def load_prs(path, now=None, days=WINDOW_DAYS, since=None, until=None):
         return []
 
     out, seen = [], set()
+    missing_merge = 0
     for pr in raw:
         if not isinstance(pr, dict):
             continue
-        if not within_window(pr.get("mergedAt"), now, days, since, until):
+        if ancestors is not None:
+            merge = pr.get("mergeCommit")
+            oid = merge.get("oid") if isinstance(merge, dict) else None
+            if not isinstance(oid, str) or not oid.strip():
+                missing_merge += 1
+                continue
+            if oid.strip().lower() not in ancestors:
+                continue
+        elif not within_window(pr.get("mergedAt"), now, days, since, until):
             continue
         if not is_user_facing(pr):
             continue
@@ -265,6 +303,9 @@ def load_prs(path, now=None, days=WINDOW_DAYS, since=None, until=None):
             "files": files,
             "module_hints": module_hints(files),
         })
+    if ancestors is not None and missing_merge:
+        print(f"[release-notes] 拓扑模式下 {missing_merge} 条 PR 缺 mergeCommit 字段，"
+              "已排除（正常数据源是本次流水线的 gh pr list 输出，字段恒存在）")
     return out
 
 
@@ -563,6 +604,10 @@ def _parse_args(argv=None):
     parser.add_argument("--until", default="",
                         help="窗口上界（ISO8601）：只收该时间之前合并的 PR，用于排除"
                              "还在 test 上、没进本次部署分支的改动；解析失败则不限上界")
+    parser.add_argument("--ancestor-shas", default="",
+                        help="拓扑窗口的提交 sha 集合文件（一行一个，plan job 用 "
+                             "git rev-list 上次部署点..部署分支生成）；提供时优先按"
+                             "拓扑过滤 PR，文件读不到才退回 --since/--until 时间窗口")
     return parser.parse_args(argv)
 
 
@@ -581,11 +626,14 @@ def main(argv=None):
     until = parse_merged_at(args.until)
     if args.until and until is None:
         print(f"[release-notes] --until 无法解析（{args.until}），不设窗口上界")
-    if since and until and until < since:
+    ancestors = load_ancestor_shas(args.ancestor_shas)
+    if ancestors is None and since and until and until < since:
         print(f"[release-notes] 窗口为空：上界 {args.until} 早于起点 {args.since}，"
               "说明部署分支自上次发布后没有新合并")
-    prs = load_prs(args.prs, days=days, since=since, until=until)
-    if since and until:
+    prs = load_prs(args.prs, days=days, since=since, until=until, ancestors=ancestors)
+    if ancestors is not None:
+        scope = "拓扑窗口（上次部署点之后的部署分支新提交）内"
+    elif since and until:
         scope = f"{since:%Y-%m-%d %H:%M} 至 {until:%Y-%m-%d %H:%M} (UTC) 期间"
     elif since:
         scope = f"自 {since:%Y-%m-%d %H:%M} (UTC) 以来"

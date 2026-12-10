@@ -103,6 +103,10 @@ async def startup_event():
     start_scheduler()
     _shutdown_hooks.append(stop_scheduler)
 
+    from app.modules.admin.services.usp_version_tasks import start_scheduler as start_usp_versions, stop_scheduler as stop_usp_versions
+    start_usp_versions()
+    _shutdown_hooks.append(stop_usp_versions)
+
     # 微信支付兜底任务：查单刷新 / 奖励过期 / 一致性巡检
     # （未启用 WXPAY_ENABLED 时内部自行跳过，不影响启动）
     try:

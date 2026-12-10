@@ -1,7 +1,7 @@
 // 做题人端学习中心 API — 挂在 /api/tasks/learning/* 下，登录即可访问
 import { createRequest, type RequestOptions } from '@/api/client';
 import API_CONFIG from '@/config/api';
-import type { QuestionContent } from '@/api/learning';
+import type { ArticleMedia, QuestionContent } from '@/api/learning';
 
 const request = <Result>(path: string, options: RequestOptions = {}) =>
   createRequest(API_CONFIG.TASKS.BASE_URL, '学习中心')<Result>(`/learning${path}`, { skipCache: true, ...options });
@@ -33,6 +33,7 @@ export interface LearnerAnswer {
 }
 
 export interface ReadingArticle {
+  media?: ArticleMedia[];
   title: string;
   category: string;
   tags: string[];

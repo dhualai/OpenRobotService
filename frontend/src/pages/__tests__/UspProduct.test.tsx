@@ -1,11 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UspProduct from '../admin/UspProduct';
 
 const api = vi.hoisted(() => ({
-  fetchUspVersions: vi.fn(), fetchUspRelease: vi.fn(), fetchUspRequirements: vi.fn(),
+  fetchUspVersions: vi.fn(), fetchUspRelease: vi.fn(), fetchUspKnowledgeRelease: vi.fn(), fetchUspRequirements: vi.fn(),
   fetchUspGraph: vi.fn(), fetchUspMembers: vi.fn(), fetchUspMemberOptions: vi.fn(), saveUspMembers: vi.fn(),
+  fetchUspDocuments: vi.fn(), saveUspDocuments: vi.fn(),
+  fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
+  saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
+  fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
 }));
 
 vi.mock('@/api/usp', () => ({
@@ -21,27 +25,51 @@ function renderPage() {
   return render(<MemoryRouter><UspProduct /></MemoryRouter>);
 }
 
+const editableRelease = { version_id: '2.11.0', content: '当前 Release', tip: '当前 tip', revision: 'r1', can_edit: true };
+const renamedVersions = { items: [{ version_id: '2.11.3', status: '当前' }, { version_id: '2.10.0', status: '历史' }], current_version_id: '2.11.3', next_refresh_at: '2026-12-21T09:00:00+08:00', can_edit: true };
+
+async function openReleaseDraft() {
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
+  const dialog = await screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '未保存正文' } });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: '版本 tip' }), { target: { value: '未保存 tip' } });
+  return dialog;
+}
+
 describe('USP 产品页', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-07T04:00:00Z'));
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0' }, { version_id: '2.10.0' }], current_version_id: '2.11.0', can_edit: true });
+    api.createUspVersion.mockResolvedValue({ version_id: '2.11.3', items: [{ version_id: '2.11.3' }, { version_id: '2.11.0' }], current_version_id: '2.11.3', can_edit: true });
+    api.renameUspVersion.mockResolvedValue({ version_id: '2.11.3', items: [{ version_id: '2.11.3' }, { version_id: '2.10.0' }], current_version_id: '2.11.3', can_edit: true });
     api.fetchUspVersions.mockResolvedValue({
       versions: [{ id: 'release-1', semver: '2.11.0', tags: ['dev'], published: false }, { id: 'release-2', semver: '2.10.0', tags: ['stable'], published: true }],
       tags: { dev: { id: 'release-1' } },
     });
     api.fetchUspRelease.mockImplementation(async (versionId: string) => ({ id: versionId, added: versionId === 'release-1' ? '真实新增内容' : '历史版本说明', fixed: '', remark: '' }));
-    api.fetchUspRequirements.mockResolvedValue([{ id: 'req-1', title: '真实需求文档' }]);
+    api.fetchUspKnowledgeRelease.mockImplementation(async (versionId: string) => ({ version_id: versionId, path: 'team/USP/release_notes/版本历史/release.md', date: '2026-12-04', title: '知识库版本说明', content: versionId === '2.11.0' ? '真实新增内容' : versionId === '2.10.0' ? '历史版本说明' : null }));
+    api.fetchUspRequirements.mockResolvedValue([{ id: 'req-1', title: '真实需求文档' }, { id: 'req-2', title: '可选第二份文档' }]);
+    api.fetchUspDocuments.mockResolvedValue({ document_ids: ['req-1'], can_edit: true });
+    api.saveUspDocuments.mockImplementation(async (_versionId: string, documentIds: string[]) => ({ document_ids: documentIds, can_edit: true }));
     api.fetchUspGraph.mockResolvedValue({ board: 'board.json', node_w: 180, node_h: 60, domains: [{ id: 'algo', title: '算法', rel_path: 'board.json' }], nodes: [{ id: 'planning', title: '真实路径规划', x: 20, y: 20, version: 'v1.2' }], groups: [], edges: [] });
     api.fetchUspMembers.mockResolvedValue({ items: [], can_edit: true });
     api.fetchUspMemberOptions.mockResolvedValue({ department_name: '智能规划研究院', items: [{ id: 'u1', name: '张工', username: 'alice' }, { id: 'u2', name: '李工', username: 'bob' }] });
     api.saveUspMembers.mockResolvedValue({ items: [{ role: '负责人', user_id: 'u1', name: '张工', username: 'alice' }], can_edit: true });
+    api.saveUspKnowledgeRelease.mockReset();
+    api.saveUspKnowledgeRelease.mockImplementation(async (versionId: string, payload: object) => ({ ...editableRelease, ...payload, version_id: versionId, revision: 'r2' }));
   });
+  afterEach(() => { vi.useRealTimers(); });
 
   it('展示真实数据和需求链接，不显示示例工单、进度或测试数据', async () => {
     renderPage();
     expect(await screen.findByText('真实新增内容')).toBeInTheDocument();
     expect(await screen.findByText('真实路径规划')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /真实需求文档/ })).toHaveAttribute('href', '/t/app/kb/usp/requirements/req-1');
-    expect(screen.getByText('USP 全部需求文档，暂未按版本关联')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /可选第二份文档/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(screen.queryByRole('option', { name: 'v3.0.0（计划中）' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText(/64%|312|#901|Rose Luo|点击模块查看功能描述/)).not.toBeInTheDocument();
     expect(screen.getByText('暂无版本工单，待接入“版本”类型工单')).toBeInTheDocument();
@@ -52,27 +80,32 @@ describe('USP 产品页', () => {
   it('切换版本重新读取 Release 和人员，不沿用旧内容', async () => {
     renderPage();
     await screen.findByText('真实新增内容');
-    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: 'release-2' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
     expect(await screen.findByText('历史版本说明')).toBeInTheDocument();
     expect(screen.queryByText('真实新增内容')).not.toBeInTheDocument();
-    expect(api.fetchUspMembers).toHaveBeenCalledWith('release-2');
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.10.0', 'release-2');
   });
 
-  it('无版本时仍展示拓扑和文档，且不能配置人员', async () => {
+  it('无 Release 时仍展示已维护版本，允许配置文档和人员', async () => {
     api.fetchUspVersions.mockResolvedValue({ versions: [], tags: {} });
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ content: null });
     renderPage();
-    expect(await screen.findByText('暂无发布版本')).toBeInTheDocument();
+    expect(await screen.findByText('该版本暂无 Release 说明')).toBeInTheDocument();
     expect(await screen.findByText('真实路径规划')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /真实需求文档/ })).toBeInTheDocument();
-    expect(api.fetchUspMembers).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: '编辑参与人员' })).not.toBeInTheDocument();
+    expect(api.fetchUspRelease).not.toHaveBeenCalled();
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.0', undefined);
+    expect(await screen.findByRole('button', { name: '编辑参与人员' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '配置产品文档' })).toBeInTheDocument();
   });
 
   it('只读用户不显示人员编辑按钮', async () => {
     api.fetchUspMembers.mockResolvedValue({ items: [], can_edit: false });
+    api.fetchUspDocuments.mockResolvedValue({ document_ids: [], can_edit: false });
     renderPage();
     await screen.findByText('真实新增内容');
     expect(screen.queryByRole('button', { name: '编辑参与人员' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '配置产品文档' })).not.toBeInTheDocument();
   });
 
   it('按当前版本保存研究院候选人，只传角色和用户 ID', async () => {
@@ -82,7 +115,7 @@ describe('USP 产品页', () => {
     expect(within(dialog).getByText('仅可选择智能规划研究院在职人员')).toBeInTheDocument();
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: /张工/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
-    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('release-1', [{ role: '负责人', user_id: 'u1' }]));
+    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', [{ role: '负责人', user_id: 'u1' }]));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByText('张工')).toBeInTheDocument();
   });
@@ -144,13 +177,408 @@ describe('USP 产品页', () => {
 
   it('迟到的旧版本请求不覆盖当前版本', async () => {
     let resolveOld: (value: unknown) => void = () => undefined;
-    api.fetchUspRelease.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    api.fetchUspKnowledgeRelease.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     renderPage();
-    await waitFor(() => expect(api.fetchUspRelease).toHaveBeenCalledWith('release-1'));
-    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: 'release-2' } });
+    await waitFor(() => expect(api.fetchUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0'));
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
     await screen.findByText('历史版本说明');
-    await act(async () => { resolveOld({ id: 'release-1', added: '过期内容' }); });
+    await act(async () => { resolveOld({ version_id: '2.11.0', content: '过期内容' }); });
     expect(screen.queryByText('过期内容')).not.toBeInTheDocument();
     expect(screen.getByText('历史版本说明')).toBeInTheDocument();
+  });
+
+  it('未配置文档时展示空态，不能直接全部显示', async () => {
+    api.fetchUspDocuments.mockResolvedValue({ document_ids: [], can_edit: true });
+    renderPage();
+    expect(await screen.findByText('当前版本未配置产品文档')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /真实需求文档/ })).not.toBeInTheDocument();
+  });
+
+  it('从拓扑需求列表搜索多选并保存到当前版本', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '配置产品文档' }));
+    const dialog = await screen.findByRole('dialog', { name: '配置版本产品文档' });
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /真实需求文档/ }));
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '搜索需求文档' }), { target: { value: '第二' } });
+    expect(within(dialog).queryByRole('checkbox', { name: /真实需求文档/ })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /可选第二份文档/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存文档配置' }));
+    await waitFor(() => expect(api.saveUspDocuments).toHaveBeenCalledWith('2.11.0', ['req-2']));
+    expect(await screen.findByRole('link', { name: /可选第二份文档/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /真实需求文档/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('文档保存失败保留选择，取消不会写入', async () => {
+    api.saveUspDocuments.mockRejectedValue(new Error('文档保存失败'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '配置产品文档' }));
+    const dialog = await screen.findByRole('dialog', { name: '配置版本产品文档' });
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /可选第二份文档/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存文档配置' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('文档保存失败');
+    expect(within(dialog).getByRole('checkbox', { name: /可选第二份文档/ })).toBeChecked();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(api.saveUspDocuments).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('link', { name: /可选第二份文档/ })).not.toBeInTheDocument();
+  });
+
+  it('切换到计划版本独立读取文档，不请求不存在的 Release', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0' }, { version_id: '3.0.0' }], current_version_id: '2.11.0', can_edit: true });
+    api.fetchUspDocuments.mockImplementation(async (versionId: string) => ({ document_ids: versionId === '2.11.0' ? ['req-1'] : [], can_edit: true }));
+    renderPage();
+    await screen.findByRole('link', { name: /真实需求文档/ });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '3.0.0' } });
+    expect(await screen.findByText('当前版本未配置产品文档')).toBeInTheDocument();
+    expect(screen.getByText('计划中')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /真实需求文档/ })).not.toBeInTheDocument();
+    expect(api.fetchUspKnowledgeRelease).toHaveBeenLastCalledWith('3.0.0');
+    expect(api.fetchUspRelease).not.toHaveBeenCalled();
+    expect(api.fetchUspDocuments).toHaveBeenLastCalledWith('3.0.0');
+    expect(await screen.findByRole('button', { name: '编辑参与人员' })).toBeInTheDocument();
+  });
+
+  it('Release 接口失败不影响日期版本和配置入口', async () => {
+    api.fetchUspVersions.mockRejectedValue(new Error('Release 暂不可用'));
+    renderPage();
+    expect(await screen.findByText('Release 暂不可用')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(await screen.findByRole('button', { name: '配置产品文档' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '编辑参与人员' })).toBeInTheDocument();
+  });
+
+  it('跨周刷新服务端列表时仍保留手动选择的历史版本', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: '配置产品文档' });
+    vi.setSystemTime(new Date('2026-12-07T16:00:00Z'));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
+    vi.setSystemTime(new Date('2026-12-14T16:00:00Z'));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.10.0');
+    await screen.findByText('历史版本说明');
+  });
+
+  it('Release 正文来自后台知识库，不使用拓扑平台的发布说明', async () => {
+    api.fetchUspRelease.mockResolvedValue({ added: '不应显示的拓扑发布内容' });
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ version_id: '2.11.0', path: 'team/USP/release_notes/release.md', content: '# 知识库 Release\n\n知识库原始正文' });
+    renderPage();
+    expect(await screen.findByText('知识库原始正文')).toBeInTheDocument();
+    expect(screen.queryByText('不应显示的拓扑发布内容')).not.toBeInTheDocument();
+    expect(api.fetchUspRelease).not.toHaveBeenCalled();
+  });
+
+  it('知识库 Release 失败可独立重试，不阻塞拓扑和需求文档', async () => {
+    api.fetchUspKnowledgeRelease.mockRejectedValueOnce(new Error('知识库说明暂不可用'));
+    renderPage();
+    expect(await screen.findByText('知识库说明暂不可用')).toBeInTheDocument();
+    expect(await screen.findByText('真实路径规划')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /真实需求文档/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试知识库版本说明' }));
+    expect(await screen.findByText('真实新增内容')).toBeInTheDocument();
+    expect(api.fetchUspKnowledgeRelease).toHaveBeenCalledTimes(2);
+  });
+
+  it('知识库 Release 的相对图片使用同源签名地址，不执行原始 HTML', async () => {
+    const imagePath = 'team/USP/release_notes/版本历史/media/diagram.png';
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ version_id: '2.11.0', path: 'team/USP/release_notes/版本历史/release.md', content: '![版本示意](./media/diagram.png)\n\n<script>badCode()</script>', media_sigs: { [imagePath]: 'exp=123&sig=release-signature' } });
+    renderPage();
+    const image = await screen.findByRole('img', { name: '版本示意' });
+    expect(image.getAttribute('src')).toContain(`/kb/media?path=${encodeURIComponent(imagePath)}&exp=123&sig=release-signature`);
+    expect(document.querySelector('.usp-markdown script')).toBeNull();
+  });
+
+  it('人工编号的当前状态以服务端排期为准，不按编号大小改成计划中', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.8', status: '当前' }, { version_id: '3.0.0', status: '计划中' }], current_version_id: '2.11.8', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true });
+    renderPage();
+    expect(await screen.findByRole('option', { name: 'v2.11.8（当前）' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.8');
+    expect(screen.getByText(/每周一.*09:00/)).toBeInTheDocument();
+  });
+
+  it('周一北京时间九点自动刷新并跟随新的当前开发版本', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-14T00:59:59Z'));
+    api.fetchUspManagedVersions.mockResolvedValueOnce({ items: [{ version_id: '2.11.0', status: '当前' }, { version_id: '2.11.1', status: '计划中' }], current_version_id: '2.11.0', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true });
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0', status: '历史' }, { version_id: '2.11.1', status: '当前' }, { version_id: '3.0.0', status: '计划中' }], current_version_id: '2.11.1', next_refresh_at: '2026-12-21T09:00:00+08:00', can_edit: true });
+    renderPage();
+    await act(async () => {});
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.1');
+    expect(screen.getByRole('option', { name: 'v3.0.0（计划中）' })).toBeInTheDocument();
+  });
+
+  it('Release 编辑锁定当前版本并暂停刷新，取消后恢复刷新', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ version_id: '2.11.0', content: '当前 Release', tip: '当前 tip', revision: 'r1', can_edit: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '固定版本的草稿' } });
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.1', status: '当前' }, { version_id: '2.11.0', status: '历史' }], current_version_id: '2.11.1', can_edit: true });
+    fireEvent(window, new Event('focus'));
+    await act(async () => {});
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('固定版本的草稿');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+  });
+
+  it('远端改号后 focus 不切走 Release 草稿，旧版本保存 404 保留正文和 tip，取消后切到新号', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    api.saveUspKnowledgeRelease.mockRejectedValueOnce(Object.assign(new Error('版本不存在或已改号，请刷新版本列表后重试'), { statusCode: 404 }));
+    renderPage();
+    const dialog = await openReleaseDraft();
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent(window, new Event('focus'));
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => {});
+    expect(screen.getByRole('dialog', { name: '编辑 Release 与 tip' })).toBe(dialog);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'v2.11.0（当前）' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新增版本' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '修改版本号' })).toBeDisabled();
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存 Release' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('版本不存在或已改号，请刷新版本列表后重试');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('未保存 tip');
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', { content: '未保存正文', tip: '未保存 tip', revision: 'r1' });
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+    expect(screen.queryByRole('option', { name: /v2.11.0/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '选择版本' })).not.toBeDisabled();
+  });
+
+  it('编辑开始前的版本列表请求迟到且旧号已移除，仍保留编辑上下文和旧版本选项', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    await screen.findByRole('button', { name: '编辑 Release 与 tip' });
+    let finishRefresh: (value: typeof renamedVersions) => void = () => undefined;
+    api.fetchUspManagedVersions.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    const dialog = await openReleaseDraft();
+    await act(async () => { finishRefresh(renamedVersions); });
+    expect(screen.getByRole('dialog', { name: '编辑 Release 与 tip' })).toBe(dialog);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(screen.getByRole('option', { name: 'v2.11.0（当前）' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('未保存 tip');
+    expect(api.fetchUspKnowledgeRelease).not.toHaveBeenCalledWith('2.11.3');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+  });
+
+  it('Release 草稿编辑期间暂停周一自动刷新，取消后立即获取远端改号结果', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-14T00:59:59Z'));
+    api.fetchUspManagedVersions.mockResolvedValueOnce({ items: [{ version_id: '2.11.0', status: '当前' }], current_version_id: '2.11.0', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true });
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '编辑 Release 与 tip' }));
+    const dialog = screen.getByRole('dialog', { name: '编辑 Release 与 tip' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '跨周未保存正文' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '版本 tip' }), { target: { value: '跨周未保存 tip' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('跨周未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('跨周未保存 tip');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '取消' })); });
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3');
+  });
+
+  it('人工保存成功解除 Release 编辑锁并恢复列表刷新', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    const dialog = await openReleaseDraft();
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存 Release' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑 Release 与 tip' })).not.toBeInTheDocument());
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3');
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', { content: '未保存正文', tip: '未保存 tip', revision: 'r1' });
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(3));
+  });
+
+  it('页面恢复可见时获取新版本，但不改变正在查看的历史版本', async () => {
+    renderPage();
+    await screen.findByText('真实新增内容');
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
+    await screen.findByText('历史版本说明');
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.1', status: '当前' }, { version_id: '2.11.0', status: '历史' }, { version_id: '2.10.0', status: '历史' }], current_version_id: '2.11.1', next_refresh_at: '2026-12-21T09:00:00+08:00', can_edit: true });
+    vi.setSystemTime(new Date('2026-12-14T01:00:00Z'));
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.10.0');
+    expect(await screen.findByText('历史版本说明')).toBeInTheDocument();
+  });
+
+  it('失效文档不生成链接，移除后可保存为空配置', async () => {
+    api.fetchUspDocuments.mockResolvedValue({ document_ids: ['deleted-req'], can_edit: true });
+    renderPage();
+    expect(await screen.findByText('文档已删除或不可访问（deleted-req）')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '配置产品文档' }));
+    const dialog = await screen.findByRole('dialog', { name: '配置版本产品文档' });
+    expect(within(dialog).getByRole('button', { name: '保存文档配置' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '移除文档deleted-req' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存文档配置' }));
+    await waitFor(() => expect(api.saveUspDocuments).toHaveBeenCalledWith('2.11.0', []));
+    expect(await screen.findByText('当前版本未配置产品文档')).toBeInTheDocument();
+  });
+
+  it('旧版本迟到的文档配置不会覆盖新版本', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0' }, { version_id: '3.0.0' }], current_version_id: '2.11.0', can_edit: true });
+    let resolveOld: (value: unknown) => void = () => undefined;
+    api.fetchUspDocuments.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    api.fetchUspDocuments.mockResolvedValue({ document_ids: ['req-2'], can_edit: true });
+    renderPage();
+    await waitFor(() => expect(api.fetchUspDocuments).toHaveBeenCalledWith('2.11.0'));
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '3.0.0' } });
+    await screen.findByRole('link', { name: /可选第二份文档/ });
+    await act(async () => { resolveOld({ document_ids: ['req-1'], can_edit: true }); });
+    expect(screen.queryByRole('link', { name: /真实需求文档/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /可选第二份文档/ })).toBeInTheDocument();
+  });
+
+  it('等待 Release 映射后再加载人员，避免将旧配置误显示为空', async () => {
+    let resolveReleases: (value: unknown) => void = () => undefined;
+    api.fetchUspVersions.mockImplementationOnce(() => new Promise((resolve) => { resolveReleases = resolve; }));
+    renderPage();
+    await screen.findByText('真实路径规划');
+    expect(api.fetchUspMembers).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: '配置产品文档' })).toBeInTheDocument();
+    await act(async () => { resolveReleases({ versions: [{ id: 'legacy', semver: 'v2.11.0' }], tags: {} }); });
+    await waitFor(() => expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.0', 'legacy'));
+  });
+
+  it('Release 查询失败时保存人员必须明确确认覆盖未知旧配置', async () => {
+    api.fetchUspVersions.mockRejectedValue(new Error('Release 暂不可用'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑参与人员' }));
+    const dialog = await screen.findByRole('dialog', { name: '配置版本参与人员' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('旧版参与人员可能未完整加载');
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /张工/ }));
+    expect(within(dialog).getByRole('button', { name: '保存配置' })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '我已了解，按当前选择覆盖人员配置' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', [{ role: '负责人', user_id: 'u1' }]));
+  });
+
+  it('重试 Release 映射后恢复旧人员，而不写入空配置', async () => {
+    api.fetchUspVersions.mockRejectedValueOnce(new Error('Release 暂不可用'));
+    api.fetchUspMembers.mockImplementation(async (_versionId: string, fallbackId?: string) => ({ items: fallbackId ? [{ role: '研发', user_id: 'u1', name: '旧版已配人员', username: 'alice' }] : [], can_edit: true }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '重试人员版本映射' }));
+    expect(await screen.findByText('旧版已配人员')).toBeInTheDocument();
+    expect(api.saveUspMembers).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '重试人员版本映射' })).not.toBeInTheDocument();
+  });
+
+  it('只展示实际维护的版本，允许跳号且不补齐日期版本', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.3' }, { version_id: '2.11.1' }], current_version_id: '2.11.3', can_edit: true });
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+    const selector = screen.getByRole('combobox', { name: '选择版本' });
+    expect(within(selector).getAllByRole('option')).toHaveLength(2);
+    expect(within(selector).queryByRole('option', { name: /2\.11\.2/ })).not.toBeInTheDocument();
+  });
+
+  it('空列表不隐式创建版本，新增时日期仅提供建议并允许跳号', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [], current_version_id: null, can_edit: true });
+    renderPage();
+    expect(await screen.findByText('尚未维护版本，请新增版本')).toBeInTheDocument();
+    expect(api.fetchUspMembers).not.toHaveBeenCalled();
+    expect(api.fetchUspDocuments).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '新增版本' }));
+    const editor = await screen.findByRole('dialog', { name: '新增版本' });
+    expect(within(editor).getByRole('textbox', { name: '版本号' })).toHaveValue('2.11.0');
+    fireEvent.change(within(editor).getByRole('textbox', { name: '版本号' }), { target: { value: '2.11.3' } });
+    fireEvent.click(within(editor).getByRole('button', { name: '保存版本' }));
+    await waitFor(() => expect(api.createUspVersion).toHaveBeenCalledWith('2.11.3'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+    expect(api.fetchUspDocuments).toHaveBeenCalledWith('2.11.3');
+  });
+
+  it('修改版本号后切换到新版本并重新加载迁移后的配置', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '修改版本号' }));
+    const editor = await screen.findByRole('dialog', { name: '修改版本号' });
+    fireEvent.change(within(editor).getByRole('textbox', { name: '版本号' }), { target: { value: '2.11.3' } });
+    fireEvent.click(within(editor).getByRole('button', { name: '保存版本' }));
+    await waitFor(() => expect(api.renameUspVersion).toHaveBeenCalledWith('2.11.0', '2.11.3', 'release-1'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+    expect(api.fetchUspDocuments).toHaveBeenCalledWith('2.11.3');
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.3', undefined);
+  });
+
+  it('改号冲突时保留输入与原版本，取消不保存', async () => {
+    api.renameUspVersion.mockRejectedValue(new Error('目标版本已存在'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '修改版本号' }));
+    const editor = await screen.findByRole('dialog', { name: '修改版本号' });
+    fireEvent.change(within(editor).getByRole('textbox', { name: '版本号' }), { target: { value: '2.10.0' } });
+    fireEvent.click(within(editor).getByRole('button', { name: '保存版本' }));
+    expect(await within(editor).findByRole('alert')).toHaveTextContent('目标版本已存在');
+    expect(within(editor).getByRole('textbox', { name: '版本号' })).toHaveValue('2.10.0');
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    fireEvent.click(within(editor).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.renameUspVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('版本列表失败时可重试，不回退生成日期版本', async () => {
+    api.fetchUspManagedVersions.mockRejectedValueOnce(new Error('版本列表不可用'));
+    renderPage();
+    expect(await screen.findByText('版本列表不可用')).toBeInTheDocument();
+    expect(api.fetchUspDocuments).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试版本列表' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0'));
+  });
+
+  it('只读用户看不到版本维护按钮', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0' }], current_version_id: '2.11.0', can_edit: false });
+    renderPage();
+    await screen.findByText('真实新增内容');
+    expect(screen.queryByRole('button', { name: '新增版本' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改版本号' })).not.toBeInTheDocument();
+  });
+
+  it('Release 映射失败时禁止改号，避免丢失未知的历史人员配置', async () => {
+    api.fetchUspVersions.mockRejectedValue(new Error('Release 暂不可用'));
+    renderPage();
+    await screen.findByText('Release 暂不可用');
+    expect(screen.getByRole('button', { name: '修改版本号' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '新增版本' })).toBeEnabled();
+  });
+
+  it.each([
+    { button: '配置产品文档', dialog: '配置版本产品文档', checkbox: /可选第二份文档/ },
+    { button: '编辑参与人员', dialog: '配置版本参与人员', checkbox: /张工/ },
+  ])('编辑 $button 时跨周不切换版本或丢失草稿', async ({ button, dialog, checkbox }) => {
+    vi.setSystemTime(new Date('2026-12-14T00:59:00Z'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    const editor = await screen.findByRole('dialog', { name: dialog });
+    fireEvent.click(await within(editor).findByRole('checkbox', { name: checkbox }));
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.1', status: '当前' }, { version_id: '2.11.0', status: '历史' }], current_version_id: '2.11.1', can_edit: true });
+    vi.setSystemTime(new Date('2026-12-14T01:00:00Z'));
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(within(screen.getByRole('dialog', { name: dialog })).getByRole('checkbox', { name: checkbox })).toBeChecked();
   });
 });

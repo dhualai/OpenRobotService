@@ -15,6 +15,7 @@ import ReactDOM from 'react-dom/client';
 import '@ant-design/v5-patch-for-react-19';
 import { RouterProvider, createBrowserRouter, Navigate, Outlet, useRouteError, useLocation } from 'react-router-dom';
 import { AuthGuard } from '@/shared/utils/authGuard';
+import { UspAccessGuard } from '@/router/UspAccessGuard';
 import { RAW_BASE } from '@/config/api';
 import 'tdesign-mobile-react/es/style/index.css';
 import '@/shared/styles/global.css';
@@ -239,7 +240,7 @@ const router = createBrowserRouter([
             children: [
               // 默认首页：上中下三段式仪表盘（工单数据看板 / 跨项目看板 / 更多功能）
               { index: true, element: <Dashboard /> },
-              { path: 'usp', element: <UspProduct /> },
+              { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
               { path: 'knowledge/challenges/:challengeId', element: <KnowledgeChallengeDetail /> },

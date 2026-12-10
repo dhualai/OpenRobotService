@@ -560,3 +560,136 @@ def test_main_warns_when_window_is_empty(tmp_path, monkeypatch, capsys):
     assert grn.main(["--prs", prs, "--out", str(out),
                      "--since", since, "--until", until]) == 2
     assert "窗口为空" in capsys.readouterr().out
+
+
+# ---------- 拓扑窗口（ancestor shas） ----------
+
+def _sha(n):
+    return f"{n:040x}"
+
+
+def _pr_m(number, title, oid, merged_days_ago=1.0):
+    pr = _pr(number, title, merged_days_ago)
+    pr["mergeCommit"] = {"oid": oid}
+    return pr
+
+
+def test_ancestor_window_uses_merge_commit_not_time(tmp_path):
+    """拓扑判据优先于时间戳：merge commit 在集合内就保留，哪怕时间被卡在边界外。
+
+    线上实证（run 48207702923）：GitHub 标记 PR merged 比创建 merge commit 晚
+    1~2 秒，「合并后马上部署」时最后一条 PR 被 until=HEAD committer date 的闭
+    区间上界排除，窗口算出 0 条直接退回兜底内容。
+    """
+    inside, outside = _sha(0xA1), _sha(0xB2)
+    prs = [
+        _pr_m(1, "feat: 拓扑内但时间在边界外", inside, 1),
+        _pr_m(2, "fix: 拓扑外", outside, 1),
+    ]
+    got = grn.load_prs(_write_prs(tmp_path, prs), now=NOW,
+                       until=NOW - timedelta(seconds=2), ancestors={inside})
+    assert [p["number"] for p in got] == [1]
+
+
+def test_ancestor_window_beats_time_window_bounds(tmp_path):
+    """时间窗口参数在拓扑模式下完全不参与判断：时间窗外的照样留，窗内的照样丢。"""
+    inside, outside = _sha(0xC3), _sha(0xD4)
+    prs = [
+        _pr_m(1, "feat: 很久以前但拓扑内", inside, 30),
+        _pr_m(2, "feat: 刚合并但拓扑外", outside, 0.1),
+    ]
+    got = grn.load_prs(_write_prs(tmp_path, prs), now=NOW, ancestors={inside})
+    assert [p["number"] for p in got] == [1]
+
+
+def test_ancestor_empty_set_is_empty_window(tmp_path, capsys):
+    """空集合 = 上次部署点之后没有新提交，窗口就是空的，绝不能退回 7 天——
+    那会把上次已经发布过的内容重复播报。"""
+    prs = [_pr_m(1, "feat: 上次已发布", _sha(0xE5), 1)]
+    got = grn.load_prs(_write_prs(tmp_path, prs), now=NOW, ancestors=set())
+    assert got == []
+    assert "缺 mergeCommit" not in capsys.readouterr().out
+
+
+def test_ancestor_missing_mergecommit_excluded_with_log(tmp_path, capsys):
+    """缺 mergeCommit 字段的条目在拓扑模式下只能排除，并留一行计数日志。"""
+    prs = [
+        _pr_m(1, "feat: 正常", _sha(0xF6), 1),
+        {"number": 2, "title": "feat: 缺 mergeCommit", "mergedAt": _iso(1)},
+        {"number": 3, "title": "feat: mergeCommit 为 null",
+         "mergedAt": _iso(1), "mergeCommit": None},
+    ]
+    got = grn.load_prs(_write_prs(tmp_path, prs), now=NOW, ancestors={_sha(0xF6)})
+    assert [p["number"] for p in got] == [1]
+    assert "2 条 PR 缺 mergeCommit" in capsys.readouterr().out
+
+
+def test_load_ancestor_shas_states(tmp_path):
+    """三种状态：路径空 → None；文件不存在 → None（退回时间窗口）；正常 → 小写集合。"""
+    assert grn.load_ancestor_shas("") is None
+    assert grn.load_ancestor_shas(str(tmp_path / "nope.txt")) is None
+    p = tmp_path / "ancestor_shas.txt"
+    p.write_text(f"{_sha(1).upper()}\n\n  {_sha(2)}  \n", encoding="utf-8")
+    assert grn.load_ancestor_shas(str(p)) == {_sha(1), _sha(2)}
+
+
+def test_main_prefers_ancestor_window_over_time(tmp_path, monkeypatch, capsys):
+    """--ancestor-shas 文件可用时按拓扑过滤：1 秒边界上的 PR 不再被丢掉。"""
+    monkeypatch.setenv("RELEASE_LLM_API_KEY", "k")
+    captured = {}
+
+    def fake(prompt, **kwargs):
+        captured["prompt"] = prompt
+        return _payload([_entry(text="刚上线")])
+
+    monkeypatch.setattr(grn, "call_llm", fake)
+    # mergedAt 比 until 晚 2 秒，复现「合并后马上部署」被闭区间上界排除的事故
+    until = (NOW - timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged_at = (NOW - timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pr = _pr_m(663, "feat(ORS-1332): 合并后马上部署的功能", _sha(0x663), 1)
+    pr["mergedAt"] = merged_at
+    prs = _write_prs(tmp_path, [pr])
+    sha_file = tmp_path / "ancestor_shas.txt"
+    sha_file.write_text(_sha(0x663), encoding="utf-8")
+    out = tmp_path / "out.md"
+    assert grn.main(["--prs", prs, "--out", str(out), "--until", until,
+                     "--ancestor-shas", str(sha_file)]) == 0
+    assert "刚上线" in out.read_text(encoding="utf-8")
+    assert "拓扑窗口" in capsys.readouterr().out
+
+
+def test_main_falls_back_to_time_when_ancestor_unreadable(
+        tmp_path, monkeypatch, capsys):
+    """拓扑窗口文件读不到（冷启动/旧 plan）时退回时间窗口，行为不劣化。"""
+    monkeypatch.setenv("RELEASE_LLM_API_KEY", "k")
+    captured = {}
+
+    def fake(prompt, **kwargs):
+        captured["prompt"] = prompt
+        return _payload([_entry()])
+
+    monkeypatch.setattr(grn, "call_llm", fake)
+    prs = _write_prs(tmp_path, [
+        _pr(1, "feat: 时间窗内", 1),
+        _pr(2, "feat: 时间窗外", 30),
+    ])
+    out = tmp_path / "out.md"
+    since = (NOW - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert grn.main(["--prs", prs, "--out", str(out), "--since", since,
+                     "--ancestor-shas", str(tmp_path / "nope.txt")]) == 0
+    assert "退回时间窗口" in capsys.readouterr().out
+    assert "时间窗内" in captured["prompt"]
+    assert "时间窗外" not in captured["prompt"]
+
+
+def test_main_ancestor_empty_window_returns_2(tmp_path, monkeypatch):
+    """空拓扑窗口 = 部署分支没新提交：0 条走既有回退路径，不写文件。"""
+    monkeypatch.setenv("RELEASE_LLM_API_KEY", "k")
+    monkeypatch.setattr(grn, "call_llm", lambda *a, **kw: _payload([_entry()]))
+    prs = _write_prs(tmp_path, [_pr_m(1, "feat: 上次已发布", _sha(0x77), 1)])
+    sha_file = tmp_path / "ancestor_shas.txt"
+    sha_file.write_text("", encoding="utf-8")
+    out = tmp_path / "out.md"
+    assert grn.main(["--prs", prs, "--out", str(out),
+                     "--ancestor-shas", str(sha_file)]) == 2
+    assert not out.exists()

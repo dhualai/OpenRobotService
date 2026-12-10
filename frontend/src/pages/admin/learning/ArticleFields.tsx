@@ -2,9 +2,11 @@ import { useRef } from 'react';
 import { Button, Collapse, Form, Input, Select } from 'antd';
 import type { FormInstance } from 'antd';
 import type { KnowledgePoint, SourceSnapshot } from '@/api/learning';
+import ArticleMediaEditor from './ArticleMedia';
 
-export default function ArticleFields({ form, prefix = [], sources }: {
+export default function ArticleFields({ form, prefix = [], sources, articleId, reviewId, onMediaBusyChange, mediaDisabled }: {
   form: FormInstance; prefix?: (string | number)[]; sources?: SourceSnapshot[];
+  articleId?: string; reviewId?: string; onMediaBusyChange?: (busy: boolean) => void; mediaDisabled?: boolean;
 }) {
   const points = (Form.useWatch([...prefix, 'key_points'], form) || []) as KnowledgePoint[];
   const usedIds = useRef(new Set<string>());
@@ -42,5 +44,8 @@ export default function ArticleFields({ form, prefix = [], sources }: {
     <Form.Item label="操作方法" name={name('method')}><Input.TextArea rows={5} maxLength={6000} /></Form.Item>
     <Form.Item label="注意事项" name={name('cautions')}><Input.TextArea rows={3} maxLength={4000} /></Form.Item>
     <Form.Item label="示例" name={name('example')}><Input.TextArea rows={3} maxLength={4000} /></Form.Item>
+    {articleId && <Form.Item label="图片 / 视频（选填）" name={name('media')}>
+      <ArticleMediaEditor key={articleId} articleId={articleId} reviewId={reviewId} onBusyChange={onMediaBusyChange} disabled={mediaDisabled} />
+    </Form.Item>}
   </>;
 }

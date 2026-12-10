@@ -1,5 +1,6 @@
 from typing import List, Dict, Optional, Any
 from app.core.database import db_manager, UserDB
+from app.core.usp_access import has_usp_product_access
 from app.schemas.user import User, UserInDB
 from app.services.permission_service import permission_service
 from app.models import role_permissions
@@ -67,6 +68,8 @@ class UserService:
                     'roles': user_roles,
                     'name': getattr(user_record, 'name', None),
                     'status': getattr(user_record, 'status', 'inactive'),
+                    'usp_product_visible': getattr(user_record, 'usp_product_visible', None),
+                    'usp_product_access': has_usp_product_access(user_record),
                     'external_credentials': external_credentials,
                     'company_id': cid,
                     'department_id': did,

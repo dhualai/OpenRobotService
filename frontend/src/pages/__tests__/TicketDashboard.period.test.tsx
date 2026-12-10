@@ -52,7 +52,7 @@ function buildStats(overrides: Partial<TicketPeriodStats> = {}): TicketPeriodSta
     compare_window: comparePeriods[1],
     current: {
       tickets: { total: 4, pending_count: 1, overdue_count: 0, resolved_rate: 0.5, by_status: { ...emptyStatus, new: 3, closed: 1 } },
-      source: { total: 4, by_type: [{ key: 'bug', label: 'Bug', count: 3 }, { key: 'problem', label: '问题', count: 1 }] },
+      source: { by_type: [{ key: 'bug', count: 3 }, { key: 'problem', count: 1 }] },
       avg_close_time: { by_type: [{ key: 'bug', count: 1, avg_seconds: 7200 }] },
       response_time: {
         total: 4, responded: 2, avg_seconds: 1200,
@@ -71,7 +71,7 @@ function buildStats(overrides: Partial<TicketPeriodStats> = {}): TicketPeriodSta
     },
     compare: {
       tickets: { total: 2, pending_count: 0, overdue_count: 0, resolved_rate: 1, by_status: { ...emptyStatus, new: 2 } },
-      source: { total: 2, by_type: [{ key: 'bug', label: 'Bug', count: 2 }] },
+      source: { by_type: [{ key: 'bug', count: 2 }] },
       avg_close_time: { by_type: [] },
       response_time: { total: 2, responded: 0, avg_seconds: null, by_bucket: [] },
       creator_org: { dimension: 'company', companies: [{ id: 'C1', name: '甲公司' }], by_org: [{ label: '甲公司', count: 1 }] },
@@ -172,8 +172,8 @@ describe('工单看板时间窗与同比趋势', () => {
     expect(fetchTicketPeriodStats).toHaveBeenCalledWith('month', TODAY, ['P1'], undefined);
 
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年12月'));
-    // ① 工单监测：中心数 = 本期 4，对照行显示去年同期 2 与 +100%
-    expect(screen.getByText('本期工单')).toBeInTheDocument();
+    // ① 工单监测：中心数 = 本期 4（centerLabel 在 svg 中渲染多次，用 getAllByText），对照行显示去年同期 2 与 +100%
+    expect(screen.getAllByText('本期工单').length).toBeGreaterThan(0);
     const ticketsCompare = screen.getByText('本期新增').closest('.mac-period-compare')!;
     expect(ticketsCompare).toHaveTextContent('4');
     expect(ticketsCompare).toHaveTextContent('去年同期 2');

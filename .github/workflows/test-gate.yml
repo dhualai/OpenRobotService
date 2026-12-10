@@ -127,7 +127,7 @@ jobs:
   structure-guard:
     name: Workflow structure guard
     needs: prepare-deployment-report
-    if: ${{ !cancelled() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -139,23 +139,7 @@ jobs:
       - name: Validate workflow steps structure
         run: |
           pip install pyyaml -q
-          python - <<'PY'
-          import pathlib, sys
-          import yaml
-          errors = []
-          for f in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
-              data = yaml.safe_load(f.read_text(encoding='utf-8'))
-              for jname, job in (data.get('jobs') or {}).items():
-                  for i, step in enumerate(job.get('steps') or []):
-                      has_uses = 'uses' in step
-                      has_run = 'run' in step
-                      if has_uses == has_run:
-                          errors.append(f'{f.name}:{jname}[{i}] step must have exactly one of uses/run')
-          if errors:
-              print('\n'.join(errors))
-              sys.exit(1)
-          print('All workflow steps have exactly one of uses/run')
-          PY
+          python automation/scripts/check_workflow_structure.py
 
   # ---------------- 2. 框架库 + API mock ----------------
   # 普通运行会跳过交接任务。各套件显式以结构检查结果为准，避免跳过状态沿依赖链传播。
@@ -667,7 +651,7 @@ jobs:
 
       - name: Download Allure artifacts by job
         uses: actions/download-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' }}
         continue-on-error: true
         with:
           pattern: allure-results-*
@@ -676,7 +660,7 @@ jobs:
 
       - name: Download required JUnit artifacts
         uses: actions/download-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' }}
         continue-on-error: true
         with:
           pattern: gate-junit-*
@@ -690,6 +674,48 @@ jobs:
           ref: ${{ github.sha }}
           path: .report-template
           persist-credentials: false
+
+      - name: Wait for this deployment's technical artifacts
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_RUN_ID"
+          prefix="deploy-technical-$DEPLOYMENT_RUN_ATTEMPT-"
+          for _ in {1..12}; do
+            count=$(timeout 5s gh api --paginate "$api/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired == false) | .name' \
+              | awk -v prefix="$prefix" 'index($0, prefix) == 1 {n++} END {print n+0}') || count=0
+            if [[ "$count" =~ ^[0-9]+$ ]] && (( count >= 7 )); then break; fi
+            status=$(timeout 5s gh api "$api" --jq .status || true)
+            if [ "$status" = completed ]; then break; fi
+            sleep 5
+          done
+
+      - name: Download this deployment's technical evidence
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          pattern: deploy-technical-${{ inputs.deployment_run_attempt }}-*
+          merge-multiple: false
+          path: automation/output/deploy-technical-downloads
+
+      - name: Accept technical evidence for this deployment attempt
+        id: deploy-technical
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence import
 
       - name: Download this deployment's browser results
         if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
@@ -742,8 +768,8 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          QUALITY_JOB_RESULT: ${{ needs.quality-gate.result }}
-          REAL_JOB_RESULT: ${{ needs.real-smoke.result }}
+          QUALITY_JOB_RESULT: ${{ inputs.deployment_run_id != '' && (steps.deploy-technical.outputs.quality_job || 'missing') || needs.quality-gate.result }}
+          REAL_JOB_RESULT: ${{ inputs.deployment_run_id != '' && (steps.deploy-technical.outputs.real_job || 'missing') || needs.real-smoke.result }}
         run: |
           GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/gate_verdict.py \
             --junit-dir automation/output/gate-junit \
@@ -848,7 +874,7 @@ jobs:
             ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
           fi
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
-            ui_args+=(--show-ticket-rework)
+            ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
             rework=automation/output/ui-ticket-rework-evidence/p0-ticket-rework-evidence.json
             if [ -f "$rework" ]; then
               ui_args+=(--ticket-rework-evidence "$rework")
@@ -1015,6 +1041,7 @@ jobs:
         env:
           REPORT_PREPARE: ${{ steps.prepare-reports.outcome }}
           ALLURE_HTML: ${{ steps.allure-html.outcome }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           ALLURE_ARTIFACT: ${{ steps.allure-upload.outputs.artifact-id }}
           STANDALONE_HTML: ${{ steps.standalone-html.outcome }}
           STANDALONE_ARTIFACT: ${{ steps.standalone-upload.outputs.artifact-id }}
@@ -1026,11 +1053,13 @@ jobs:
             if [ -n "$1" ]; then printf '已上传'; else printf '未上传'; fi
           }
           {
-            printf '\n### 测试作业\n\n| Job | 结果 |\n| --- | --- |\n'
-            printf '| quality-gate | %s |\n' '${{ needs.quality-gate.result }}'
-            printf '| real-smoke | %s |\n' '${{ needs.real-smoke.result }}'
-            printf '| db-integration（观察） | %s |\n' '${{ needs.db-integration.result }}'
-            printf '| scenarios（观察） | %s |\n' '${{ needs.scenarios.result }}'
+            if [ -z "$DEPLOYMENT_RUN_ID" ]; then
+              printf '\n### 测试作业\n\n| Job | 结果 |\n| --- | --- |\n'
+              printf '| quality-gate | %s |\n' '${{ needs.quality-gate.result }}'
+              printf '| real-smoke | %s |\n' '${{ needs.real-smoke.result }}'
+              printf '| db-integration（观察） | %s |\n' '${{ needs.db-integration.result }}'
+              printf '| scenarios（观察） | %s |\n' '${{ needs.scenarios.result }}'
+            fi
             printf '\n### 报告状态\n\n| 步骤 | 结果 | 下载产物 |\n| --- | --- | --- |\n'
             printf '| 整理 Allure 文件 | %s | — |\n' "${REPORT_PREPARE:-skipped}"
             printf '| Allure HTML | %s | %s |\n' "${ALLURE_HTML:-skipped}" "$(artifact_status "$ALLURE_ARTIFACT")"
@@ -1061,7 +1090,8 @@ jobs:
     needs: [prepare-deployment-report, allure-report]
     if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Allow the Pages publication window plus job setup and webhook delivery.
+    timeout-minutes: 15
     environment:
       name: test
       deployment: false

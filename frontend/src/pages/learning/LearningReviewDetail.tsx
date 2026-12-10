@@ -71,7 +71,7 @@ export default function LearningReviewDetail() {
       {detail.stale && <Alert type="warning" message="文章已停用或题目版本已变更，本次内容不能审核，请联系提交人重新提交。" />}
       {detail.reason && <Alert type="info" message={`审核意见：${detail.reason}`} />}
       {detail.merged_into && <Alert type="info" message="本工单已按文章合并" action={<Button onClick={() => navigate(`/tasks/reviews/${detail.merged_into}`)}>查看合并后的审核工单</Button>} />}
-      {detail.article && <article className="learner-review-card"><ArticleReading article={detail.article} /></article>}
+      {detail.article && <article className="learner-review-card"><ArticleReading article={detail.article} articleId={detail.article_id} reviewId={detail.id} /></article>}
       {!!reviewQuestions(detail).length && <article className="learner-review-card"><h2>待审核题目</h2>
         <p className="learning-muted">本篇共 {reviewQuestions(detail).length} 道待审题目，统一审核。</p>
         {reviewQuestions(detail).map((question, index) => <QuestionPresentation key={question.id || index}

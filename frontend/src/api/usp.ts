@@ -7,11 +7,29 @@ export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
 export type UspMemberBinding = { role: UspMemberRole; user_id: string };
 export type UspMember = UspMemberBinding & { name: string; username: string };
 export type UspMembersResponse = { items: UspMember[]; can_edit: boolean };
+export type UspDocumentsResponse = { document_ids: string[]; can_edit: boolean };
 export type UspMemberOption = { id: string; name: string; username: string };
 export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
 export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
 export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
+export type UspReleaseReference = { path: string; date?: string; title?: string; version_id?: string };
+export type UspManagedVersion = { version_id: string; status?: '历史' | '当前' | '计划中'; development_start?: string | null; release?: UspReleaseReference | null };
+export type UspManagedVersions = { items: UspManagedVersion[]; current_version_id: string | null; next_refresh_at?: string; can_edit: boolean };
+export type UspVersionSaved = UspManagedVersions & { version_id: string };
 export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
+export type UspKnowledgeRelease = {
+  version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string>;
+  tip?: string; revision?: string; can_edit?: boolean; updated_by?: string | null; updated_by_name?: string | null;
+  updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
+};
+export type UspReleaseUpdate = { content: string; tip: string; revision: string };
+export type UspReleaseHistoryItem = {
+  id: string; parent_id?: string | null; content: string; tip: string; updated_by?: string | null;
+  updated_by_name?: string | null; updated_at?: string | null; source?: string;
+};
+export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
+export type UspReleaseWorkOrder = { id: string; title: string; status: string };
+export type UspReleaseDraft = { content: string; task_ids: string[] };
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {
   id: string; title: string; x: number; y: number; w?: number; h?: number;
@@ -36,8 +54,55 @@ export function fetchUspVersions(): Promise<UspVersions> {
   return docsRequest('/releases', { skipCache: true });
 }
 
+export function fetchUspManagedVersions(): Promise<UspManagedVersions> {
+  return adminRequest('/usp/versions', { skipCache: true });
+}
+
+export function createUspVersion(versionId: string): Promise<UspVersionSaved> {
+  return adminRequest('/usp/versions', { method: 'POST', body: JSON.stringify({ version_id: versionId }) });
+}
+
+export function renameUspVersion(versionId: string, targetId: string, fallbackVersionId?: string): Promise<UspVersionSaved> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}`, {
+    method: 'PATCH', body: JSON.stringify({ version_id: targetId, fallback_version_id: fallbackVersionId }),
+  });
+}
+
 export function fetchUspRelease(versionId: string): Promise<UspRelease> {
   return docsRequest(`/releases/${encodeURIComponent(versionId)}`, { skipCache: true });
+}
+
+export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledgeRelease> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
+}
+
+export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, {
+    method: 'PUT', body: JSON.stringify({ content, tip, revision }),
+  });
+}
+
+export function fetchUspReleaseHistory(versionId: string, { limit = 20, before }: { limit?: number; before?: string } = {}): Promise<UspReleaseHistory> {
+  const query = `limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`;
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release/history?${query}`, { skipCache: true });
+}
+
+export function fetchUspReleaseWorkOrders(query = ''): Promise<{ items: UspReleaseWorkOrder[] }> {
+  return adminRequest(`/usp/release-work-orders?query=${encodeURIComponent(query)}`, { skipCache: true });
+}
+
+export function generateUspReleaseDraft(versionId: string, taskIds: string[]): Promise<UspReleaseDraft> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release-draft`, {
+    method: 'POST', body: JSON.stringify({ task_ids: taskIds }),
+  });
+}
+
+export function fetchUspKnowledgeReleaseByPath(path: string): Promise<UspKnowledgeRelease | null> {
+  return adminRequest(`/usp/knowledge-release?path=${encodeURIComponent(path)}`, { skipCache: true });
+}
+
+export function saveUspKnowledgeReleaseByPath(path: string, { content, revision }: Omit<UspReleaseUpdate, 'tip'>): Promise<UspKnowledgeRelease> {
+  return adminRequest('/usp/knowledge-release', { method: 'PUT', body: JSON.stringify({ path, content, revision }) });
 }
 
 export async function fetchUspRequirements(): Promise<UspRequirement[]> {
@@ -49,8 +114,19 @@ export function fetchUspGraph(board?: string): Promise<UspGraph> {
   return docsRequest(`/graph${board ? `?board=${encodeURIComponent(board)}` : ''}`, { skipCache: true });
 }
 
-export function fetchUspMembers(versionId: string): Promise<UspMembersResponse> {
-  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, { skipCache: true });
+export function fetchUspMembers(versionId: string, fallbackVersionId?: string): Promise<UspMembersResponse> {
+  const query = fallbackVersionId ? `?fallback_version_id=${encodeURIComponent(fallbackVersionId)}` : '';
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members${query}`, { skipCache: true });
+}
+
+export function fetchUspDocuments(versionId: string): Promise<UspDocumentsResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/documents`, { skipCache: true });
+}
+
+export function saveUspDocuments(versionId: string, documentIds: string[]): Promise<UspDocumentsResponse> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/documents`, {
+    method: 'PUT', body: JSON.stringify({ document_ids: documentIds }),
+  });
 }
 
 export function fetchUspMemberOptions(): Promise<UspMemberOptions> {

@@ -129,19 +129,23 @@ export default function TicketTrendChart({
         },
       },
       legend: {
+        type: 'scroll',
         bottom: 0,
+        height: 24,
         itemWidth: 10,
         itemHeight: 8,
-        textStyle: { fontSize: 10, color: '#888d8f' },
+        textStyle: { fontSize: 10, color: '#888d8f', width: 84, overflow: 'truncate' },
       },
-      grid: { left: 4, right: 8, top: 12, bottom: 28, containLabel: true },
+      grid: { left: 4, right: 8, top: 12, bottom: 30, containLabel: true },
       xAxis: {
         type: 'category',
         data: xLabels,
         boundaryGap: mode === 'stack',
         axisTick: { show: false },
         axisLine: { lineStyle: { color: '#e8eaea' } },
-        axisLabel: { color: '#888d8f', fontSize: 10, interval: xLabels.length > 16 ? 'auto' : 0, hideOverlap: true },
+        // interval: 'auto' 让 echarts 按宽度自动抽稀标签（周标签「W50(12/7)」在手机上全显必重叠），
+        // hideOverlap 再兑底隐藏仍然碰边的标签
+        axisLabel: { color: '#888d8f', fontSize: 10, interval: 'auto', hideOverlap: true },
       },
       yAxis: {
         type: 'value',

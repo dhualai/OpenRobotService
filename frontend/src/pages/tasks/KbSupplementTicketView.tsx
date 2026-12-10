@@ -14,6 +14,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import DispatchFold from '@/shared/components/DispatchFold';
 import type { UserItem } from '@/api/users';
 import { formatDateTime } from '@/shared/utils/url';
+import { isKbSupplementEditable } from '@/shared/utils/kbSupplement';
 import { uploadCommentAttachment } from '@/api/ticket';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
@@ -155,9 +156,9 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   useEffect(() => { void load(); }, [load]);
 
   const closed = ['closed', 'canceled', 'cancelled'].includes((ticket.status || '').toLowerCase());
-  // 只有「待填写 / 已驳回」可以改；提交审核后转派/退回锁死
-  const editable =
-    !!me?.can_write && (q?.status === 'ticketed' || q?.status === 'rejected') && !closed;
+  // 与后端 save_draft 口径对齐：只有「已入库 / 审核中」冻结；
+  // 草稿保存后问题状态会从 ticketed 变 drafting，刷新/关机重开后必须仍可写。
+  const editable = isKbSupplementEditable(q?.status, me?.can_write, closed);
 
   const saveDraft = async (): Promise<boolean> => {
     if (!qid) return false;

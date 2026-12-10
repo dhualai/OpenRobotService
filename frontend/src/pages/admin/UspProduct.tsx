@@ -1,86 +1,93 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
-import { Bell, FileText, GitBranch, ExternalLink } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { fetchUspVersions, fetchUspRelease, fetchUspRequirements, uspPortalUrl, type UspVersion } from '@/api/usp';
+import { Bell, GitBranch } from 'lucide-react';
+import { fetchUspManagedVersions, fetchUspVersions, type UspManagedVersion, type UspManagedVersions, type UspVersionSaved } from '@/api/usp';
+import { uspVersionStatus } from '@/shared/utils/uspVersion';
 import { UspCard, UspResourceState } from './components/UspCard';
 import { useUspResource } from './components/uspResource';
 import UspTopology from './components/UspTopology';
 import UspMembers from './components/UspMembers';
+import UspDocuments from './components/UspDocuments';
+import UspVersionProgress from './components/UspVersionProgress';
+import UspVersionEditor from './components/UspVersionEditor';
+import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 import '@/shared/styles/usp-product.css';
-
-function versionLabel(version: UspVersion): string {
-  const tags = version.tags || (version.tag ? [version.tag] : []);
-  if (tags.includes('dev')) return '开发中';
-  if (tags.includes('latest')) return '当前';
-  if (tags.includes('stable')) return '稳定版';
-  return version.published ? '已发布' : '未发布';
-}
-
-function versionNumber(version: UspVersion): string {
-  return version.semver.startsWith('v') ? version.semver : `v${version.semver}`;
-}
-
-function ReleaseContent({ versionId }: { versionId: string }) {
-  const load = useCallback(() => fetchUspRelease(versionId), [versionId]);
-  const resource = useUspResource(load);
-  const fields = [
-    ['新增内容', resource.data?.added], ['修复内容', resource.data?.fixed], ['备注', resource.data?.remark],
-  ].filter(([, content]) => content?.trim());
-
-  return <>
-    <UspResourceState {...resource} label="版本说明" />
-    {resource.data && (fields.length ? fields.map(([title, content]) => <div className="usp-release-section" key={title}><h4>{title}</h4><div className="usp-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{ a: ({ children, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer">{children}</a> }}>{content || ''}</ReactMarkdown></div></div>) : <p className="usp-empty">该版本暂无 Release 说明</p>)}
-  </>;
-}
-
-function VersionDocuments() {
-  const resource = useUspResource(fetchUspRequirements);
-  return (
-    <UspCard title="版本文档">
-      <div className="usp-doc-group"><h3>产品文档</h3><p className="usp-hint">USP 全部需求文档，暂未按版本关联</p>
-        <UspResourceState {...resource} label="产品文档" />
-        {resource.data && (resource.data.length ? <ul className="usp-doc-list">{resource.data.map((document) => <li key={document.id}><a href={uspPortalUrl(`usp/requirements/${encodeURIComponent(document.id)}`)} target="_blank" rel="noopener noreferrer"><FileText size={15} /><span>{document.title}</span><ExternalLink size={12} /></a></li>)}</ul> : <p className="usp-empty">暂无产品需求文档</p>)}
-      </div>
-      <div className="usp-doc-group"><h3>技术方案文档</h3><p className="usp-empty usp-empty--compact">暂无技术方案文档</p></div>
-      <div className="usp-doc-group"><h3>Bug 记录文档</h3><p className="usp-empty usp-empty--compact">暂无 Bug 记录文档</p></div>
-    </UspCard>
-  );
-}
 
 export default function UspProduct() {
   const navigate = useNavigate();
   const resource = useUspResource(fetchUspVersions);
+  const managed = useUspResource(fetchUspManagedVersions, true);
   const [selectedId, setSelectedId] = useState('');
-  const versions = useMemo(() => [...(resource.data?.versions || [])].sort((first, second) => second.semver.localeCompare(first.semver, undefined, { numeric: true })), [resource.data]);
-  const preferred = [selectedId, resource.data?.tags?.dev?.id, versions.find((version) => version.tags?.includes('dev'))?.id, resource.data?.tags?.latest?.id];
-  const activeId = preferred.find((versionId) => versions.some((version) => version.id === versionId)) || versions[0]?.id || '';
-  const selected = versions.find((version) => version.id === activeId);
+  const [editor, setEditor] = useState<'create' | 'rename' | null>(null);
+  const [releaseContext, setReleaseContext] = useState<{ versionId: string; managed: UspManagedVersions } | null>(null);
+  const selection = releaseContext?.managed || managed.data;
+  const versions = selection?.items || [];
+  const activeId = releaseContext?.versionId || (versions.some((version) => version.version_id === selectedId) ? selectedId : selection?.current_version_id || '');
+  const release = resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === activeId);
+  const statusFor = (version: UspManagedVersion) => version.status || (version.version_id === selection?.current_version_id ? '当前' : uspVersionStatus(version.version_id, new Date()));
+  const activeVersion = versions.find((version) => version.version_id === activeId);
+  const reloadManaged = managed.reload;
+  const nextRefreshAt = managed.data?.next_refresh_at;
+  useEffect(() => {
+    if (editor || releaseContext) return;
+    const refresh = () => reloadManaged();
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    const refreshAt = nextRefreshAt ? Date.parse(nextRefreshAt) : NaN;
+    const timeout = Number.isFinite(refreshAt) ? window.setTimeout(refresh, Math.max(100, refreshAt - Date.now())) : undefined;
+    const interval = window.setInterval(onVisible, 60_000);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      window.clearTimeout(timeout);
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [reloadManaged, nextRefreshAt, editor, releaseContext]);
+  const onReleaseEditingChange = (editing: boolean) => {
+    if (editing && managed.data) {
+      setSelectedId(activeId);
+      setReleaseContext({ versionId: activeId, managed: managed.data });
+    } else {
+      setReleaseContext(null);
+      reloadManaged();
+    }
+  };
+  const onVersionSaved = (response: UspVersionSaved) => {
+    managed.setState({ data: response, loading: false, error: '' });
+    setSelectedId(response.version_id === response.current_version_id ? '' : response.version_id);
+    setEditor(null);
+  };
 
   return (
     <div className="admin-view usp-product">
       <Navbar title="USP 调度产品" leftArrow onLeftClick={() => navigate('/admin')} fixed />
       <main className="usp-product__content">
         <section className="mac-card usp-version-banner" aria-label="当前查看版本">
-          <div><span className="usp-hint">当前查看版本</span><div className="usp-version-banner__number">{selected ? versionNumber(selected) : resource.loading ? '加载中…' : resource.error ? '版本加载失败' : '暂无发布版本'}</div><span className="usp-hint">开发进度待版本工单接入后展示</span></div>
-          <div className="usp-version-banner__selector">{selected && <span className="usp-badge">{versionLabel(selected)}</span>}
-            <select aria-label="选择版本" value={activeId} disabled={!versions.length} onChange={(event) => setSelectedId(event.target.value)}>
-              {!versions.length && <option value="">暂无可选版本</option>}
-              {versions.map((version) => <option key={version.id} value={version.id}>{versionNumber(version)}（{versionLabel(version)}）</option>)}
-            </select>
+          <div><span className="usp-hint">当前查看版本</span>{activeId && <><div className="usp-version-banner__number">v{activeId}</div><UspVersionProgress key={activeId} summary={null} /></>}<UspResourceState {...managed} label="版本列表" />{selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}</div>
+          <div className="usp-version-banner__selector">{activeVersion && <><span className="usp-badge">{statusFor(activeVersion)}</span>
+            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null} onChange={(event) => setSelectedId(event.target.value === selection?.current_version_id ? '' : event.target.value)}>
+              {versions.map((version) => <option key={version.version_id} value={version.version_id}>v{version.version_id}（{statusFor(version)}）</option>)}
+            </select></>}
+            {selection?.can_edit && <><button className="usp-button" type="button" disabled={releaseContext !== null} onClick={() => setEditor('create')}>新增版本</button>{activeId && <button className="usp-button" type="button" disabled={releaseContext !== null || resource.loading || Boolean(resource.error)} title={resource.loading || resource.error ? '等待 Release 映射完成后再迁移历史配置' : undefined} onClick={() => setEditor('rename')}>修改版本号</button>}</>}
           </div>
-          {resource.error && <UspResourceState {...resource} label="发布版本" />}
         </section>
+        <p className="usp-hint">每周一 09:00（北京时间）更新开发版本，人工指定的版本号优先。</p>
+        {activeId && <>
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
-        <UspCard title="Release 与版本 tip"><div className="usp-release-grid"><div className="usp-release-box"><h3>Release 说明</h3>{selected ? <ReleaseContent key={selected.id} versionId={selected.id} /> : <p className="usp-empty">请先选择发布版本</p>}</div><div className="usp-release-box"><h3>版本 tip</h3><p className="usp-empty">版本 tip 本次暂不接入</p></div></div></UspCard>
+        <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>
         <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}><div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div><p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p></UspCard>
-        <VersionDocuments />
+        <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
+        </>}
         <UspTopology />
+        {activeId && <>
         <UspCard title="自动化测试与通知" action={<Bell size={17} className="usp-muted" />}><p className="usp-empty">自动化测试与通知尚未接入</p></UspCard>
-        <UspMembers key={activeId} versionId={selected?.id || ''} />
+        {resource.error && <UspCard title="历史人员关联"><UspResourceState {...resource} label="历史人员映射" /></UspCard>}
+        {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
+        </>}
       </main>
+      {editor && <UspVersionEditor versionId={editor === 'rename' ? activeId : undefined} fallbackVersionId={editor === 'rename' ? release?.id : undefined} onClose={() => setEditor(null)} onSaved={onVersionSaved} />}
     </div>
   );
 }

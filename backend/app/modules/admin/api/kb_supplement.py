@@ -496,6 +496,24 @@ async def submit_review(
     if not has:
         raise HTTPException(400, "没有任何草稿，不能提交审核")
     q.status = "reviewing"
+    # 提交审核后工单转给提单人（知识库管理员）待办：接单人写完 → 审核落回提单人，
+    # 不再继续占着接单人的「待我处理」。审核通过/驳回时再各自处置。
+    if q.ticket_id:
+        ticket = await db.get(Ticket, int(q.ticket_id))
+        if ticket is not None:
+            # 自动派单的单子建单时没有接单人快照，先把实际处理人补进快照：
+            # 奖励按 q.assignee_id 发放，转交后不能再让 _fill_live_assignee_snapshots
+            # 把审核人回填成接单人。
+            if not q.assignee_id and ticket.assigned_to:
+                q.assignee_id = str(ticket.assigned_to)
+                try:
+                    user_map = await TicketService._get_user_map()
+                    q.assignee_name = user_map.get(q.assignee_id) or q.assignee_id
+                except Exception:  # noqa: BLE001
+                    q.assignee_name = q.assignee_name or q.assignee_id
+            target = str(ticket.created_by or "").strip()
+            if target and str(ticket.assigned_to or "") != target:
+                await TicketService.assign_ticket(db, ticket.id, target)
     await db.commit()
     return {"code": 0}
 
@@ -763,6 +781,12 @@ async def reject_question(
     q.status = "rejected"
     # 存下来给接单人在工单里看（审核页不持久化就没处显示）
     q.review_comment = (req.reason or "").strip()[:500] or None
+    # 驳回后工单回到原接单人，保证他能继续修改并重新提交审核
+    # （_require_handler 以工单当前处理人为准）。
+    if q.ticket_id and q.assignee_id:
+        ticket = await db.get(Ticket, int(q.ticket_id))
+        if ticket is not None and ticket.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+            await TicketService.assign_ticket(db, ticket.id, str(q.assignee_id))
     await db.commit()
     return {"code": 0, "reason": req.reason,
             "reviewer": str(user.get("name") or "") or _uname(user)}

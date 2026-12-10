@@ -131,3 +131,51 @@ def test_pdf_without_text_rejected(monkeypatch):
     )
     with pytest.raises(dc.DocConvertError):
         dc.convert_document("a.pdf", minimal)
+
+
+def test_heading_image_moved_out(monkeypatch):
+    """Word 标题段落内嵌图片：pandoc 输出 `## 标题 ![](..)` 会让 ProseMirror 报错。"""
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "# 1界面布局与基础操作 ![](media/a.png)\n\n正文".encode("utf-8"))
+    assert "## 1界面布局与基础操作" in out["markdown"]
+    assert "## 1界面布局与基础操作 ![](media/a.png)" not in out["markdown"]
+    assert "![](media/a.png)" in out["markdown"]
+    # 图片应跟在标题后单独成段
+    assert out["markdown"].index("## 1界面布局与基础操作") < out["markdown"].index("![](")
+
+
+def test_heading_only_image_drops_heading(monkeypatch):
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document("a.md", "## ![](media/only.png)".encode("utf-8"))
+    assert out["markdown"].strip() == "![](media/only.png)"
+
+
+def test_heading_html_image_moved_out(monkeypatch):
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "## 标题 <img src=\"media/b.png\">\n正文".encode("utf-8"))
+    assert "<img" not in out["markdown"].splitlines()[0]
+    assert "![](media/b.png)" in out["markdown"] or "<img" in out["markdown"]
+    assert out["markdown"].splitlines()[0].strip() == "### 标题"
+
+
+def test_markdown_image_and_text_same_paragraph_split(monkeypatch):
+    """图片 + 粗体文字在同一段：编辑器 paragraph schema 会报 Invalid content。"""
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "![](media/a.png)**步骤：**\n\n下一步".encode("utf-8"))
+    lines = out["markdown"].splitlines()
+    assert any(l.strip() == "![](media/a.png)" for l in lines)
+    assert any(l.strip() == "**步骤：**" for l in lines)
+    assert not any("![" in l and "步骤" in l for l in lines)
+
+
+def test_html_image_and_text_same_paragraph_split(monkeypatch):
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "<img src=\"media/a.png\" />**步骤：**\n\n下一步".encode("utf-8"))
+    lines = out["markdown"].splitlines()
+    assert any("<img" in l for l in lines)
+    assert any(l.strip() == "**步骤：**" for l in lines)
+    assert not any("<img" in l and "步骤" in l for l in lines)

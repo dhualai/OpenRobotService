@@ -8,6 +8,19 @@ vi.mock('@/api/client', () => ({ createRequest: vi.fn(() => mocks.request) }));
 beforeEach(() => { mocks.request.mockReset(); mocks.request.mockResolvedValue({}); });
 
 describe('知识点与题库API协议', () => {
+  it('媒体上传使用认证工单基址和表单，访问媒体携带审核上下文并绕过缓存', async () => {
+    const { createRequest } = await import('@/api/client');
+    const file = new File(['picture'], '示意图.png', { type: 'image/png' });
+    await learning.uploadLearningMedia('article-1', file, '123');
+    expect(createRequest).toHaveBeenCalledWith(API_CONFIG.TASKS.BASE_URL, '文章媒体');
+    const [path, options] = mocks.request.mock.calls[0];
+    expect(path).toBe('/learning/articles/article-1/media?review_id=123');
+    expect(options.method).toBe('POST');
+    expect(options.body).toBeInstanceOf(FormData);
+    expect(options.body.get('file')).toBe(file);
+    await learning.getLearningMediaUrl('article-1', 'media-1', '123');
+    expect(mocks.request.mock.calls[1]).toEqual(['/learning/articles/article-1/media/media-1?review_id=123', { skipCache: true }]);
+  });
   it('支持手动新增、逻辑删除题目及按文章提交审核', async () => {
     const content = { question_type: 'true_false' as const, stem: '检查供电是否正确？',
       options: [{ key: 'T', text: '正确' }, { key: 'F', text: '错误' }], correct_answer: ['T'],

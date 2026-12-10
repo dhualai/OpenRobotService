@@ -29,10 +29,13 @@ class DatabaseManager:
     def add_user(self, user_id: str, username: str, hashed_password: str, permissions: List[str],
                  name: Optional[str] = None, status: str = "inactive", external_credentials: Optional[Dict[str, Dict[str, Any]]] = None,
                  company: Optional[str] = None, department: Optional[str] = None, responsibility_modules: Optional[Dict[str, Dict[str, List[str]]]] = None,
-                 job_level: Optional[int] = 1, duty_text: Optional[str] = None, supervisor_id: Optional[str] = None) -> bool:
+                 job_level: Optional[int] = 1, duty_text: Optional[str] = None, supervisor_id: Optional[str] = None,
+                 usp_product_visible: Optional[bool] = None,
+                 company_id: Optional[str] = None, department_id: Optional[str] = None) -> bool:
         return identity_service.add_user(user_id, username, hashed_password, permissions,
                                           name, status, external_credentials,
-                                          company, department, responsibility_modules, job_level, duty_text, supervisor_id)
+                                          company, department, responsibility_modules, job_level, duty_text, supervisor_id,
+                                          usp_product_visible=usp_product_visible, company_id=company_id, department_id=department_id)
 
     def get_user(self, username: str) -> Optional[Dict[str, Any]]:
         return identity_service.get_user(username)
@@ -199,5 +202,5 @@ def get_projects_from_db() -> Dict[str, str]:
     return projects
 
 
-def get_user_with_roles(username: str) -> Optional[Dict[str, Any]]:
-    return permission_service.get_user_with_roles(username)
+def get_user_with_roles(username: str, *, use_cache: bool = True) -> Optional[Dict[str, Any]]:
+    return permission_service.get_user_with_roles(username, use_cache=use_cache)
