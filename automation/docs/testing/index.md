@@ -30,6 +30,7 @@
 | 7 | `review-checklist.md` | 测试代码 Review 清单 |
 | 8 | `development-workflow.md` | 自动化开发工作流 + AGENT.md 引用 |
 | 9 | `quick-reference.md` | 命令行速查表 |
+| 10 | [测试用例模板](template-test-case.md) | Markdown 原始用例、脚本链接和逐步预期 |
 
 ---
 
@@ -62,6 +63,7 @@
 ## 快速导航
 
 - **新增测试时** → 阅读 `directory-structure.md` + `naming-conventions.md`
+- **查看原始业务用例时** → 打开 [用例目录](cases/) 或 [工单退回示例](cases/UI-TICKET-RETURN-001.md)
 - **需要 Mock 时** → 阅读 `fixture-and-mock.md`
 - **需要测试数据时** → 阅读 `test-data.md`
 - **需要生成报告时** → 阅读 `allure-report.md`

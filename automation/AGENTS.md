@@ -271,6 +271,12 @@ class TestTaskCrud:
 3. **用例清单**：运行 `python scripts/cli-gen-case-inventory.py --module {module}` 刷新清单文档
 4. **验证**：`cd automation && pytest tests/{module}/ -v`
 
+### 业务用例的 Markdown 说明
+
+- 新增或修改业务接口、页面验收用例时，将原始用例放在 [docs/testing/cases/](docs/testing/cases/)，文件名使用稳定的用例编号，和对应脚本在同一个 PR 更新。
+- 按 [测试用例模板](docs/testing/template-test-case.md) 记录前置条件、测试数据、角色、步骤和预期结果，并附上执行脚本链接。步骤顺序和证据键与脚本对应。
+- 验收报告按本次运行填写实际结果，缺少步骤证据时显示「本次未验证」。用例文档如果引用历史实跑，注明部署版本、运行号和工单号。
+
 ## Excel 归档
 
 历史 Excel 用例库（`api-test-cases.xlsx`）已退役并归档至 `automation/references/archived-cases/`，仅作只读参考，不再维护。
