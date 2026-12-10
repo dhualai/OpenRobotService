@@ -223,9 +223,14 @@ jobs:
           sha=$(git ls-remote origin "refs/heads/$ref" | cut -f1)
           if [ -z "$sha" ]; then echo "::error::无法解析分支 $ref 的提交号"; exit 1; fi
 
-          # 提交标题随通知推送，群里一眼看出这次发了什么；拿不到不阻断部署
+          # 提交标题随通知推送，群里一眼看出这次发了什么；拿不到不阻断部署。
+          # 注意：这里绝不能带 --depth 1！checkout 已是完整历史，而 shallow fetch
+          # 会把 origin/<分支> 的视图重新截成 1 层（写 .git/shallow），后续 Resolve
+          # release window 的 rev-list 只能看到顶端 1 个提交且退出码 0（run
+          # 48499332789 实证：18 个提交的窗口只算出 1 个，发行说明静默漏条目）。
+          # 完整克隆下普通 fetch 同样轻量，不会拉重复对象。
           commit_msg=""
-          if git fetch --depth 1 -q origin "refs/heads/$ref" >/dev/null 2>&1; then
+          if git fetch -q origin "refs/heads/$ref" >/dev/null 2>&1; then
             commit_msg=$(git log -1 --format=%s FETCH_HEAD 2>/dev/null || true)
           fi
 
@@ -372,6 +377,13 @@ jobs:
           # 标记 PR merged 比创建 merge commit 晚 1~2 秒，「合并后马上部署」时
           # 最后一条 PR 会被时间窗口闭区间上界排除（run 48207702923 实证）。
           # 文件生成不了就不留，脚本读不到自动退回时间窗口，绝不阻断部署。
+          # 防御自检：任何步骤若引入过 shallow fetch，.git/shallow 会留下截断边界，
+          # rev-list 会静默少算提交且退出码 0（不触发下面的失败告警）。发现就先
+          # 补全历史再算；unshallow 失败不阻断，至少把现状打进日志留痕。
+          if [ -f .git/shallow ]; then
+            echo "::warning::检测到浅克隆残留（.git/shallow），补全历史后再计算拓扑窗口"
+            git fetch --unshallow -q origin || echo "::warning::unshallow 失败，拓扑窗口可能偏小"
+          fi
           if [ -n "$prev_sha" ]; then
             if git rev-list "$prev_sha..origin/$GIT_REF" > release_prs/ancestor_shas.txt 2>/dev/null; then
               echo "拓扑窗口：较上次部署点 ${prev_sha:0:8} 新增 $(wc -l < release_prs/ancestor_shas.txt) 个提交"
