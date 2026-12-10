@@ -27,7 +27,7 @@ if __package__:
         read_object, report_overview, run_metadata,
     )
     from .ticket_return_evidence import (
-        CLEANUP_RESULTS, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
+        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
         load_ticket_return_evidence, parse_ticket_flow_evidence,
     )
     from .ticket_rework_evidence import (
@@ -49,7 +49,7 @@ else:
     )
 
     from ticket_return_evidence import (
-        CLEANUP_RESULTS, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
+        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
         load_ticket_return_evidence, parse_ticket_flow_evidence,
     )
     from ticket_rework_evidence import (
@@ -1132,18 +1132,23 @@ def _order_summary_rows(rows):
     return [row for module in order for row in modules[module]]
 
 
-def _summary_flow_card(flow_id, title, steps, *, source_badge="", notes="", result_label="本次结果"):
-    body = "".join(
-        f'<tr><th scope="row">{number}. {step_html}</th>'
-        f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}</td></tr>"
-        for number, (step_html, expected, actual) in enumerate(steps, 1)
-    )
+def _summary_flow_card(
+    flow_id, title, steps, *, source_badge="", notes="", result_label="本次结果", case_id="",
+):
+    rows = []
+    for number, (step_html, expected, actual) in enumerate(steps, 1):
+        step_number = f"S{number:02d}" if case_id else str(number)
+        rows.append(
+            f'<tr><th scope="row">{step_number}. {step_html}</th>'
+            f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}</td></tr>"
+        )
+    case_note = f'<p class="flow-source">用例编号 · {esc(case_id)}</p>' if case_id else ""
     return (
         f'<details id="{esc(flow_id)}"><summary>{esc(title)}（{len(steps)} 步）'
         f'{source_badge}</summary>'
-        f'{notes}<div class="table-wrap"><table><thead>'
+        f'{case_note}{notes}<div class="table-wrap"><table><thead>'
         f'<tr><th>步骤</th><th>预期结果</th><th>{esc(result_label)}</th></tr></thead>'
-        f"<tbody>{body}</tbody></table></div></details>"
+        f"<tbody>{''.join(rows)}</tbody></table></div></details>"
     )
 
 
@@ -1315,6 +1320,7 @@ def _render_summary_flows(
         )
         flows.append(_summary_flow_card(
             f"flow-{scenario_id}", f"{module}测试流程", steps, source_badge=source_badge, notes=trigger,
+            case_id=TICKET_RETURN_CASE_ID if scenario_id == TICKET_RETURN_ID else "",
         ))
 
     return flows

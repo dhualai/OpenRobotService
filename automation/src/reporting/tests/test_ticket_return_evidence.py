@@ -1,6 +1,9 @@
 """验收摘要只展示本次服务号退回实跑的可核对证据。"""
 
+import ast
 import json
+from pathlib import Path
+import re
 
 import pytest
 
@@ -10,6 +13,7 @@ from automation.src.reporting.business_report import (
     main,
 )
 from automation.src.reporting.ticket_return_evidence import (
+    TICKET_RETURN_CASE_ID,
     TICKET_RETURN_STEPS,
     load_ticket_return_evidence,
 )
@@ -46,6 +50,25 @@ def _write(path, payload):
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def test_return_case_steps_match_the_markdown_and_script():
+    automation = Path(__file__).resolve().parents[3]
+    case_path = automation / "docs/testing/cases" / f"{TICKET_RETURN_CASE_ID}.md"
+    script_path = automation / "tests/ui/test_service_account_ticket_return.py"
+    document = case_path.read_text(encoding="utf-8")
+    script = ast.parse(script_path.read_text(encoding="utf-8"))
+    step_calls = (
+        node for node in ast.walk(script)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_step"
+    )
+    script_keys = [ast.literal_eval(node.args[1]) for node in sorted(step_calls, key=lambda node: node.lineno)]
+    documented_steps = re.findall(r"^\| `(S[0-9]+)`（`([^\x60]+)`） \|", document, re.MULTILINE)
+
+    assert f"\n| 用例编号 | `{TICKET_RETURN_CASE_ID}` |" in document
+    assert f"(../../../{script_path.relative_to(automation).as_posix()})" in document
+    assert script_keys == list(TICKET_RETURN_STEPS)
+    assert documented_steps == [(f"S{number:02d}", key) for number, key in enumerate(script_keys, 1)]
+
+
 def test_complete_return_flow_in_both_report_forms(artifact):
     path, payload = artifact
     _write(path, payload)
@@ -55,6 +78,9 @@ def test_complete_return_flow_in_both_report_forms(artifact):
     for render in (business_summary_page, business_summary_markdown):
         report = render("", ticket_return_evidence=loaded)
         assert 'id="flow-p0-ticket-return"' in report
+        assert f"用例编号 · {TICKET_RETURN_CASE_ID}" in report
+        for number in range(1, 7):
+            assert f'<th scope="row">S{number:02d}. ' in report
         assert "P0 页面实跑 6/6 步通过" in report
         assert "测试工单 #456" in report
         assert "刷新并回查工单" in report
