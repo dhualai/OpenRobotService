@@ -23,8 +23,9 @@
 
 import json, re, os, time as _time
 import asyncio
+from datetime import timedelta
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Tuple
 
 from ai.config import get_ai_config
 from ai.core import get_llm_client
@@ -1135,13 +1136,17 @@ def _make_system_prompt() -> str:
    {"action":"attribute","module":"TMS","because":"本文件缺哪一环","need_feed":"TMS"}
 
 7) 下结论（⑦；证据不足也要 conclude，写清缺什么）:
-{"action":"conclude","conclusion":"一句话根因+证据","confidence":0.0,"need_feed":"","evidence_lines":["L数字: 关键内容"]}
+{"action":"conclude","conclusion":"一句话根因+证据","confidence":0.0,"need_feed":"","evidence_lines":["L数字: 本地证据","P轮次-序号: 现场补拉证据"]}
 
-8) 放弃（当前日志完全无法推进）:
+8) 现场拉取（当前日志缺这一段时才用：日志已轮转、或窗口不在本文件里；只拉小窗，窗口不超过 30 分钟，全程最多 2 次；结果来自现场容器，时间为 CST）:
+   {"action":"pull","analysis":"缺环:…；拉这段验证","time_start":"YYYY-MM-DD HH:MM:SS","time_end":"YYYY-MM-DD HH:MM:SS","robot":"车号或空串","task":"任务号或空串","keyword":"原文关键词或空串"}
+
+9) 放弃（当前日志完全无法推进）:
 {"action":"fallback","reason":"为什么确定查不出","need_feed":"建议用户补充的日志模块"}
 
 硬性规则:
 - time_start/time_end、robot_filter、task_filter 只能从「日志客观事实」或「首轮锚定」里选；绝不虚构日期或ID。
+- 外设日志先用事件名（eventId）作 keyword_filter 定位触发，再从入库记录取外设 taskId 作 task_filter，追执行和回调。uspTaskId 与外设 taskId 分别引用。回调响应缺任务号时，可看同一线程的相邻记录核对。
 - anchor、hypothesis、attribute 不读取日志。第一次读取日志必须是窄 query，禁止整日/全量扫描，禁止一开始 cat 全文件。
 - 每条 query 只验证一个假设；命中过多就缩窗，不要加大 max_results。
 - **禁止臆造错误码**（如 PATH_PLANNING_SINGLE_AGENT_NO_SOLUTION）；grep/keyword 只能用问题里出现的词、或「程序预检索」里已命中的原文片段。
@@ -1204,8 +1209,10 @@ class LogAnalysisResult:
         if self.evidence:
             parts.append("关键日志行:")
             for e in self.evidence[:8]:
-                # summary 已包含时间戳和字段信息，直接展示
-                parts.append(f"  L{e['line']}: {e['summary'][:280]}")
+                if e.get("ref"):
+                    parts.append(f"  {e['ref']} [{e['source']}]: {e['summary']}")
+                else:
+                    parts.append(f"  L{e['line']}: {e['summary'][:280]}")
         if self.queries_made:
             parts.append(f"共查询 {self.queries_made} 轮")
         return "\n".join(parts)
@@ -1259,6 +1266,77 @@ def _cache_log_index(log_path: str, idx: LogIndex) -> None:
 
 # ── 子 Agent 主循环 ─────────────────────────────────────────
 
+# ── 现场拉取（pull 动作）：推理中途按需 SSH 只读拉一小段窗口 ──
+# 只补「当前文件没有」的那一段：窗口小、次数少、结果脱敏后按字符预算喂回模型。
+PULL_MAX_WINDOW_MIN = 30
+PULL_LIMIT = 2
+PULL_OBS_CHARS = 3000
+PULL_LINE_CHARS = 300
+
+
+def _pull_window_from_cmd(cmd: Dict) -> Optional[Tuple[str, str]]:
+    """pull 的时间窗：完整时间（带日期）；超过 30 分钟截为结尾向前 30 分钟。解析不了返回 None。"""
+    from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import _to_dt
+    s, e = _to_dt(cmd.get("time_start")), _to_dt(cmd.get("time_end"))
+    if s is None or e is None:
+        return None
+    if e < s:
+        s, e = e, s
+    if e - s > timedelta(minutes=PULL_MAX_WINDOW_MIN):
+        s = e - timedelta(minutes=PULL_MAX_WINDOW_MIN)
+    if e - s < timedelta(seconds=1):
+        e = s + timedelta(minutes=1)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    return s.strftime(fmt), e.strftime(fmt)
+
+
+async def _pull_live(env_id: int, start: str, end: str, *, robot: str, task: str, keyword: str) -> Dict:
+    from ai.agents.AiTaskPlatform.server_pull import usp_ops
+    return await usp_ops.pull_window(
+        env_id, start=start, end=end,
+        vehicles=[robot] if robot else [],
+        tasks=[task] if task else [],
+        keywords=[keyword] if keyword else [],
+    )
+
+
+def _render_pull_observation(
+    res: Dict,
+    budget: int = PULL_OBS_CHARS,
+    *,
+    result: Optional[LogAnalysisResult] = None,
+    round_num: int = 0,
+    window: Optional[Tuple[str, str]] = None,
+) -> str:
+    """现场拉取结果 → 给模型看的文本：先脱敏，再按字符预算截断，超出的写明没展示。"""
+    from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
+    if not res or not res.get("ok"):
+        return f"现场拉取失败：{str((res or {}).get('error'))[:160]}"
+    out: List[str] = []
+    used = 0
+    entry_index = 0
+    for name, s in (res.get("sources") or {}).items():
+        out.append(f"[{name}] 命中 {int(s.get('count') or 0)} 条")
+        for raw in s.get("entries") or []:
+            text, _ = redact_text(str(raw))
+            text = text[:PULL_LINE_CHARS]
+            entry_index += 1
+            ref = f"P{round_num}-{entry_index}"
+            item = f"{ref}: {text}" if result is not None else text
+            if used + len(item) > budget:
+                out.append("…（观察预算已满，其余命中未展示）")
+                return "\n".join(out)
+            if result is not None:
+                result.evidence.append({
+                    "ref": ref, "source": name, "summary": text, "round": round_num, "window": window,
+                })
+            out.append(item)
+            used += len(item)
+    if not used:
+        return "现场拉取完成：该窗口内所有来源 0 命中。这不代表没发生，请核对时间（现场为 CST）和车号。"
+    return "\n".join(out)
+
+
 class LogSubAgent:
     """日志分析子 Agent：知识库指导 + 客观事实锚定 + 多轮 LLM 推理 → LogIndex 执行
 
@@ -1281,6 +1359,7 @@ class LogSubAgent:
         self._facts: Dict = {}
         self._llm = None
         self._live_probe: Optional[Dict] = None
+        self._pull_env_id: Optional[int] = None  # 现场拉取（pull 动作）用的环境；None 表示本轮不可拉
 
     def _algo_module(self) -> str:
         return _detect_algo_log_module(self.log_path, name_hint=self._source_name)
@@ -1720,6 +1799,7 @@ class LogSubAgent:
         supplements_bag: Optional[list] = None,
         live_probe: Optional[Dict] = None,
         available_log_paths: Optional[List[str]] = None,
+        pull_env_id: Optional[int] = None,
     ) -> LogAnalysisResult:
         """主入口：多轮推理 → 返回分析结论。
 
@@ -1729,6 +1809,7 @@ class LogSubAgent:
         available_log_paths: 本轮已拉到的全部算法日志，注入角色目录供切换。
         """
         self._live_probe = live_probe if isinstance(live_probe, dict) else None
+        self._pull_env_id = pull_env_id
         def _p(payload: dict) -> None:
             try:
                 if progress is not None:
@@ -1791,6 +1872,7 @@ class LogSubAgent:
         ]
         query_history: List = []
         narrow_queries = 0
+        pulls_made = 0
         tid = str(task_id or (task_context or {}).get("task_id") or "")
 
         async def _pull_round_injects() -> None:
@@ -1961,6 +2043,57 @@ class LogSubAgent:
                 messages.append({
                     "role": "user",
                     "content": "已记录归因。证据够了就 conclude；还要验证就 query。",
+                })
+                continue
+
+            if action == "pull":
+                # 现场拉取：当前文件缺环时，按时间窗从现场只读拉一小段（不改本地文件索引）
+                if self._pull_env_id is None:
+                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "user", "content": "本轮没有可用的现场环境，pull 不可用。请只用已有日志（query / shell）或 conclude。"})
+                    continue
+                if pulls_made >= PULL_LIMIT:
+                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "user", "content": f"现场拉取已用满 {PULL_LIMIT} 次。请基于已有证据 conclude 或 fallback。"})
+                    continue
+                win = _pull_window_from_cmd(cmd)
+                if win is None:
+                    messages.append({"role": "assistant", "content": response})
+                    messages.append({"role": "user", "content": f"pull 需要 time_start / time_end（YYYY-MM-DD HH:MM[:SS]，完整日期），窗口不超过 {PULL_MAX_WINDOW_MIN} 分钟。"})
+                    continue
+                pulls_made += 1
+                start, end = win
+                robot = str(cmd.get("robot") or "").strip()
+                task = str(cmd.get("task") or "").strip()
+                keyword = str(cmd.get("keyword") or "").strip()
+                _p({
+                    "id": f"log_r{round_num}",
+                    "description": f"现场拉取 R{round_num}：{start[11:16]} ~ {end[11:16]}",
+                    "status": "in_progress",
+                    "capability": "log_analyze",
+                    "phase": "running",
+                })
+                try:
+                    pulled = await _pull_live(self._pull_env_id, start, end, robot=robot, task=task, keyword=keyword)
+                except Exception as e:  # noqa: BLE001 — 拉取失败只降级为一条观察，不打断推理
+                    pulled = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                obs = _render_pull_observation(pulled, result=result, round_num=round_num, window=win)
+                logger.info(f"LogSubAgent R{round_num} pull {start}~{end} robot={robot or '-'} task={task or '-'} ok={pulled.get('ok')}")
+                _p({
+                    "id": f"log_r{round_num}",
+                    "description": f"现场拉取 R{round_num}：{'完成' if pulled.get('ok') else '失败'}",
+                    "status": "completed",
+                    "capability": "log_analyze",
+                    "phase": "done",
+                })
+                messages.append({"role": "assistant", "content": response})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"现场拉取结果（{start} ~ {end}，车={robot or '-'}，任务={task or '-'}，关键词={keyword or '-'}；"
+                        f"时间为现场容器本地时间 CST）：\n{obs}\n"
+                        "请据此继续验证（query 缩窄看本地文件）或 conclude。"
+                    ),
                 })
                 continue
 
@@ -2462,7 +2595,7 @@ def _iter_json_objects(raw: str):
 
 _LOG_ACTIONS = (
     "query", "shell", "conclude", "fallback",
-    "anchor", "hypothesis", "contrast", "attribute",
+    "anchor", "hypothesis", "contrast", "attribute", "pull",
 )
 
 
@@ -2494,6 +2627,8 @@ def _parse_llm_command(raw: str) -> Optional[Dict]:
         elif action == "hypothesis" and obj.get("hypothesis"):
             score = 3
         elif action == "attribute" and (obj.get("because") or obj.get("module") or obj.get("need_feed")):
+            score = 3
+        elif action == "pull" and obj.get("time_start") and obj.get("time_end"):
             score = 3
         if score > best_score:
             best_score = score
@@ -2556,7 +2691,7 @@ def _collect_evidence(result: LogAnalysisResult, query_result: str, round_num: i
         summary = sm.strip()
         if not summary or summary.count("|") < 1:
             continue
-        if any(e["line"] == int(ln) for e in result.evidence):
+        if any(e.get("line") == int(ln) for e in result.evidence):
             continue
         result.evidence.append({"line": int(ln), "summary": sm[:280], "round": round_num})
 
@@ -2568,7 +2703,7 @@ def _collect_shell_evidence(result: LogAnalysisResult, shell_text: str) -> None:
         if not summary:
             continue
         line_no = int(ln)
-        if any(e["line"] == line_no for e in result.evidence):
+        if any(e.get("line") == line_no for e in result.evidence):
             continue
         result.evidence.append({"line": line_no, "summary": summary[:280], "round": 0})
         if len(result.evidence) >= 20:
@@ -2581,7 +2716,7 @@ def _collect_evidence_into(evidence: List[Dict], query_result: str, only_hit: bo
     only_hit=True 时只收带 '*' 标记的真正命中行（keyword/error 命中行），
     避免无 * 的 INFO context 行污染证据。
     """
-    seen = {e["line"] for e in evidence}
+    seen = {e.get("line") for e in evidence}
     pat = r"\* L(\d+)\| (.*)" if only_hit else r"[* ] L(\d+)\| (.*)"
     for line_match in re.findall(pat, query_result):
         ln, sm = line_match
@@ -2595,19 +2730,23 @@ def _collect_evidence_into(evidence: List[Dict], query_result: str, only_hit: bo
 
 
 def _filter_evidence_by_citation(result: LogAnalysisResult, cited: List):
-    """按 LLM 引用的行号过滤证据；没引用行号时保留含关键信号的证据。"""
-    cited_lines = set()
-    for ref in cited:
-        m = re.search(r"L(\d+)", str(ref))
-        if m:
-            cited_lines.add(int(m.group(1)))
-    if cited_lines:
-        result.evidence = [e for e in result.evidence if e["line"] in cited_lines]
+    """按本地行号或现场条目编号过滤证据。"""
+    cited_refs = {
+        remote or int(line)
+        for line, remote in re.findall(
+            r"(?<![A-Za-z0-9])(?:L(\d+)|(P\d+-\d+))\b", " ".join(map(str, cited or [])),
+        )
+    }
+    if cited_refs:
+        result.evidence = [
+            e for e in result.evidence if (e.get("ref") or e.get("line")) in cited_refs
+        ]
     else:
         _SIGNAL_KW = ("一致性", "MAPF-T", "ABORTED", "WARNING", "等待时间", "last_node",
                       "超时", "失败", "ERR=", "CANCELED", "拒绝", "锁区", "回调", "状态机",
                       "occupy", "release")
-        result.evidence = [
+        recent_pulls = [e for e in result.evidence if e.get("ref")][-3:]
+        result.evidence = recent_pulls + [
             e for e in result.evidence
-            if any(kw in e["summary"] for kw in _SIGNAL_KW)
+            if not e.get("ref") and any(kw in e["summary"] for kw in _SIGNAL_KW)
         ]

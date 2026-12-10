@@ -188,7 +188,7 @@ async def test_pure_chat_skips_fit_history_for_plan():
     import inspect
     from ai.agents.AiTaskPlatform.handlers import discuss_flow
 
-    source = inspect.getsource(discuss_flow.DiscussFlow.discuss)
+    source = inspect.getsource(discuss_flow.DiscussFlow._discuss_impl)  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
 
     # 找到 Router 实际调用行（非注释/非 import）
     router_call_line = None
@@ -263,7 +263,7 @@ def test_ask_reanalyze_log_uses_router_challenge():
     import inspect
     from ai.agents.AiTaskPlatform.handlers import discuss_flow
 
-    source = inspect.getsource(discuss_flow.DiscussFlow.discuss)
+    source = inspect.getsource(discuss_flow.DiscussFlow._discuss_impl)  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
     # Router 赋值 _llm_challenge 的位置
     router_challenge_pos = source.find("_llm_challenge = bool(_cls.get(\"challenge\"))")
     # _ask_reanalyze_log 计算的位置

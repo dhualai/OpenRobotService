@@ -8,6 +8,7 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.prompts import (
@@ -22,6 +23,37 @@ from ai.agents.AiTaskPlatform.handlers.discuss_flow import (
 )
 
 logger = get_logger("TASK_AGENT")
+_MAX_DIAGNOSE_LOG_FILES = 3
+
+
+def _merge_log_results(log_paths, results):
+    has_evidence = False
+    parts = []
+    primary_result = None
+    for path, result in zip(log_paths, results):
+        name = Path(path).name
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, Exception):
+            logger.warning("[diagnose] 日志文件 %s 分析异常: %s", name, result)
+            parts.append(f"【查询失败】{name} 的分析未完成。")
+            continue
+
+        has_logs, summary, sub_result = result
+        if has_logs and summary:
+            has_evidence = True
+            parts.append(f"【日志文件: {name}】\n{summary}")
+        else:
+            parts.append(f"【证据不足】{name} 未返回可用的分析结果。")
+        if primary_result is None and sub_result is not None:
+            primary_result = sub_result
+
+    skipped = log_paths[len(results):]
+    if skipped:
+        names = "、".join(Path(path).name for path in skipped[:5])
+        more = "等" if len(skipped) > 5 else ""
+        parts.append(f"【未覆盖】受本轮文件数上限限制，未分析 {len(skipped)} 份日志（{names}{more}）。")
+    return has_evidence, "\n\n".join(parts), primary_result
 
 
 class _DiagProgress:
@@ -328,30 +360,27 @@ class DiagnoseFlow:
     # diagnose — 诊断报告（[帮我分析] 按钮）
     # ============================================================
 
-    # 改造点 B / G2 并行化的三个独立只读小任务（各写回 self._diag_* 实例字段）
-    async def _diag_load_history(self, context):
+    async def _diag_load_history(self, context) -> tuple[bool, str]:
         """历史工单方案检索（独立只读）。"""
         try:
             query_text = self._build_query(context)
             history_text = await self._retrieve_task_resolutions(query_text)
-            self._diag_hist_found = history_text is not None and len(history_text) > 0 and "无" not in history_text[:20]
-            self._diag_hist_summary = history_text[:1000] if history_text else ""
+            return bool(history_text and "无" not in history_text[:20]), (history_text or "")[:1000]
         except Exception:
-            self._diag_hist_found = False
-            self._diag_hist_summary = ""
+            return False, ""
 
-    async def _diag_load_platform(self, context):
+    async def _diag_load_platform(self, context) -> str:
         """平台参考文档检索（仅服务号/平台问题启用，独立只读）。"""
-        self._diag_platform_ref = ""
         try:
             if self._is_platform_ticket(context):
                 platform_text = await self._retrieve_platform_reference(self._build_query(context))
                 if platform_text and "无" not in platform_text[:10]:
-                    self._diag_platform_ref = platform_text[:1000]
+                    return platform_text[:1000]
         except Exception:
-            self._diag_platform_ref = ""
+            return ""
+        return ""
 
-    async def _diag_load_kb(self, context):
+    async def _diag_load_kb(self, context) -> tuple[str, str]:
         """知识库 + 排查树检索（独立只读）。
 
         [帮我分析] 报告需要知识库/排查树作为依据（提单 Agent 当年的检索结论并未落库，
@@ -360,8 +389,6 @@ class DiagnoseFlow:
           - retrieve_troubleshooting：排查树根因+方案结论
         两者任一出错/无命中都不阻塞，缺则如实标注，绝不编造。
         """
-        self._diag_kb_ref = ""
-        self._diag_ts_ref = ""
         try:
             query_text = self._build_query(context)
 
@@ -382,20 +409,63 @@ class DiagnoseFlow:
 
             kb_text, ts_text = await asyncio.gather(_kb(), _ts())
             # 去掉空命中提示，仅保留有实质内容的片段
-            self._diag_kb_ref = kb_text[:1200] if kb_text and "无" not in kb_text[:10] else ""
-            self._diag_ts_ref = ts_text[:1000] if ts_text else ""
+            kb_ref = kb_text[:1200] if kb_text and "无" not in kb_text[:10] else ""
+            return kb_ref, ts_text[:1000]
         except Exception:
-            self._diag_kb_ref = ""
-            self._diag_ts_ref = ""
+            return "", ""
 
-    async def _diag_load_discussion(self, task_id):
+    async def _diag_load_discussion(self, task_id) -> str:
         """读取讨论评论（独立只读）。"""
         try:
-            self._diag_user_discussion = self._load_discussion(task_id, limit=20)
+            return self._load_discussion(task_id, limit=20)
         except Exception:
-            self._diag_user_discussion = ""
+            return ""
 
     async def diagnose(self, task_id: str, username: str = "") -> dict:
+        """「帮我分析」入口：登记运行（同工单只跑一个）后执行。
+
+        两个用户同时点、或多开标签页重复点，第二下不再另起一遍分析，直接提示
+        正在分析。运行状态由 runtime/run_registry 统一维护，异常路径标记 failed。
+        """
+        from ai.agents.AiTaskPlatform.runtime import run_registry
+
+        t0 = time.perf_counter()
+        run, dup = run_registry.begin(
+            ticket_id=task_id, question="__diagnose__", kind="diagnose",
+        )
+        if dup is not None:
+            logger.info(
+                f"[diagnose] 重复提交，复用在跑运行 task={task_id} run={dup.run_id}"
+            )
+            return {
+                "task_id": task_id,
+                "root_cause_analysis": "",
+                "suggested_actions": [],
+                "references": [],
+                "confidence": 0.0,
+                "needs_more_info": False,
+                "missing_info": [],
+                "attachment_analysis": {"has_logs": False, "summary": ""},
+                "history_found": False,
+                "report_md": "该工单的分析正在进行中，完成后刷新即可看到结果。",
+                "duplicate_of": dup.run_id,
+                "_trace": self._pop_trace(),
+                "_total_ms": round((time.perf_counter() - t0) * 1000),
+            }
+        run_registry.set_current(run)
+        try:
+            result = await self._diagnose_impl(task_id=task_id, username=username, run=run)
+        except asyncio.CancelledError:
+            # 取消入口（/task/cancel）：与失败区分，便于统计与重试判断
+            run_registry.finish(run.run_id, run_registry.STATUS_CANCELLED)
+            raise
+        except Exception:
+            run_registry.finish(run.run_id, run_registry.STATUS_FAILED)
+            raise
+        run_registry.finish(run.run_id, run_registry.STATUS_DONE)
+        return result
+
+    async def _diagnose_impl(self, task_id: str, username: str = "", run=None) -> dict:
         """全能力诊断 → 即时返回报告 JSON（不存库）。
 
         使用能力：附件分析 + 历史工单检索。
@@ -417,12 +487,34 @@ class DiagnoseFlow:
 
         # 过程区进度：与 discuss 同款 ai.progress（事件封套只 running，收尾 done），
         # 让 [帮我分析] 也能在讨论区上方实时看到 AI 正在执行哪一步（像 @AI 讨论一样）。
-        run_id = f"{task_id}:{int(time.time() * 1000)}"
+        # 运行标识来自 run_registry（与去重、排队、状态查询同一实体）
+        run_id = run.run_id if run is not None else f"{task_id}:{int(time.time() * 1000)}"
         prog = _DiagProgress(task_id, run_id)
         # 首个 running 必须 await 确定性送达 → 前端才建立「执行过程区」；
         # 否则只收到收尾 done 时过程区恒不显示（与 discuss 首条 running 同等处理）。
         prog.seed("planning", "正在加载工单上下文并规划分析", capability="planning")
         await _broadcast_ai_progress_await(task_id, run_id, prog.snapshot(), "running")
+
+        # 现场机排队可见化：主机队列的等待/拿到事件挂到过程区（见 server_pull/host_queue.py）
+        def _on_host_queue_event(ev: dict) -> None:
+            if ev.get("type") == "host_wait":
+                ahead = max(0, int(ev.get("position") or 1) - 1)
+                prog.add(
+                    "host_wait",
+                    f"等待现场机 {ev.get('host')} 空闲（前方 {ahead} 个查询）",
+                    capability="ssh",
+                )
+            elif ev.get("type") == "host_acquired":
+                prog.done("host_wait", "已获得现场会话")
+            elif ev.get("type") == "host_wait_timeout":
+                prog.done(
+                    "host_wait",
+                    f"等待现场机 {ev.get('host')} 超时，本次未取证",
+                    result_summary=f"前方仍有 {ev.get('ahead')} 个查询",
+                )
+
+        if run is not None:
+            run.on_event = _on_host_queue_event
 
         # 1. 加载工单上下文
         t1 = time.perf_counter()
@@ -471,47 +563,44 @@ class DiagnoseFlow:
                         ])),
                     )
 
+                from ai.agents.AiTaskPlatform.server_pull.occurrence_resolve import from_structured, from_text_regex
+
+                log_occurrence, _ = from_structured(context.collected_info, context.occurrence_time)
+                if not log_occurrence:
+                    log_occurrence, _ = from_text_regex(context.title, context.description, context.problem_summary)
+
                 # ── 并行任务定义 ──────────────────────────────────────────
-                async def _analyze_single_log(log_path: str, task_ctx: dict, question: str) -> tuple[bool, str, object]:
-                    """分析单个日志文件：Discovery + LogSubAgent。返回 (has_logs, summary, sub_result)。"""
-                    from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogSubAgent
-                    from ai.agents.AiTaskPlatform.log_analyzer.triage import run_triage
-                    sub = LogSubAgent(log_path)
-                    discovery_text = ""
-                    try:
-                        await sub._ensure_clients()
-                        triage_result = run_triage(log_path, user_question=question, index=sub._index)
-                        discovery_text = _discovery_to_text(triage_result)
-                    except Exception as e:
-                        logger.warning(f"诊断 Discovery 预处理失败({Path(log_path).name}): {e}")
+                async def _analyze_single_log(
+                    log_path: str, task_ctx: dict, question: str,
+                ) -> tuple[bool, str, dict]:
+                    from ai.agents.AiTaskPlatform.capabilities.tools.log_analyze import LogAnalyzeCapability
 
-                    # 子步骤进度：把 LogSubAgent 内部轮次暴露到 diagnose 过程区
                     def _sub_progress(payload: dict) -> None:
-                        try:
-                            pid = payload.get("id", "")
-                            if pid.startswith("log_r"):
-                                # 映射到 diagnose 过程区的子项
-                                sub_key = f"log_{Path(log_path).name}_{pid}"
-                                desc = payload.get("description", "")
-                                status = payload.get("status", "")
-                                rsum = payload.get("result_summary", "")
-                                if status == "in_progress":
-                                    prog.add(sub_key, desc, capability="log_analyze", result_summary=rsum)
-                                elif status == "completed":
-                                    prog.done(sub_key, desc, result_summary=rsum)
-                        except Exception:
-                            pass
+                        pid = payload.get("id", "")
+                        if not pid.startswith("log_r"):
+                            return
+                        sub_key = f"log_{Path(log_path).name}_{pid}"
+                        desc = payload.get("description", "")
+                        summary = payload.get("result_summary", "")
+                        if payload.get("status") == "in_progress":
+                            prog.add(sub_key, desc, capability="log_analyze", result_summary=summary)
+                        elif payload.get("status") == "completed":
+                            prog.done(sub_key, desc, result_summary=summary)
 
-                    sub_result = await sub.analyze(task_ctx, user_question=question, progress=_sub_progress)
-                    if sub_result.conclusion:
-                        parts = []
-                        if discovery_text:
-                            parts.append(discovery_text)
-                        parts.append(sub_result.to_prompt_text())
-                        return True, "\n\n".join(parts), sub_result
-                    elif discovery_text:
-                        return True, discovery_text, sub_result
-                    return False, "", sub_result
+                    result = await LogAnalyzeCapability()(
+                        log_path=log_path,
+                        task_context=task_ctx,
+                        query=question,
+                        occurred_at=log_occurrence,
+                        progress_emitter=_sub_progress,
+                    )
+                    if result.ok and result.text:
+                        return True, result.text, result.meta
+
+                    # 诊断报告仍可使用本地确定性扫描结果，模型没得出结论时也有证据可展示。
+                    from ai.agents.AiTaskPlatform.log_analyzer.triage import run_triage
+                    discovery = _discovery_to_text(run_triage(log_path, user_question=question))
+                    return bool(discovery), discovery, result.meta
 
                 async def _analyze_log() -> tuple[bool, str, object]:
                     """日志分析：支持多日志文件并行分析，合并结果。返回 (has_logs, summary, primary_sub_result)。"""
@@ -549,34 +638,12 @@ class DiagnoseFlow:
                     if context.robot_type:
                         auto_question += f"，车型: {context.robot_type}"
 
-                    # 单日志文件：直接分析
-                    if len(log_paths) == 1:
-                        return await _analyze_single_log(log_paths[0], task_ctx, auto_question)
-
-                    # 多日志文件：并行分析，合并结果
-                    logger.info(f"[diagnose] 多日志并行分析: {len(log_paths)} 个文件")
                     log_futures = [
                         _analyze_single_log(lp, task_ctx, auto_question)
-                        for lp in log_paths[:3]  # 最多并行分析 3 个日志文件（成本护栏）
+                        for lp in log_paths[:_MAX_DIAGNOSE_LOG_FILES]
                     ]
                     log_results = await asyncio.gather(*log_futures, return_exceptions=True)
-
-                    merged_has = False
-                    merged_parts: list[str] = []
-                    primary_sub = None
-                    for i, res in enumerate(log_results):
-                        if isinstance(res, Exception):
-                            logger.warning(f"[diagnose] 日志文件 {i} 分析异常: {res}")
-                            continue
-                        has_logs, summary, sub_res = res
-                        if has_logs and summary:
-                            merged_has = True
-                            fname = Path(log_paths[i]).name
-                            merged_parts.append(f"【日志文件: {fname}】\n{summary}")
-                        if primary_sub is None and sub_res is not None:
-                            primary_sub = sub_res  # 保留第一个成功的 sub_result 用于 trace
-
-                    return merged_has, "\n\n".join(merged_parts), primary_sub
+                    return _merge_log_results(log_paths, log_results)
 
                 async def _analyze_non_log() -> tuple[bool, str]:
                     """非日志附件解析。返回 (has_logs, summary)。"""
@@ -608,15 +675,6 @@ class DiagnoseFlow:
                 log_has, log_summary, log_sub_result = False, "", None
                 non_log_has, non_log_summary = False, ""
                 image_summary = ""
-
-                # 前置：日志索引构建（若存在日志）—— 这步必须串行，因为 analyze_images 不依赖它
-                if log_paths:
-                    try:
-                        from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogSubAgent
-                        _pre_sub = LogSubAgent(log_paths[0])
-                        await _pre_sub._ensure_clients()
-                    except Exception:
-                        pass
 
                 # 并行执行三个分析任务
                 log_future = _analyze_log()
@@ -657,8 +715,8 @@ class DiagnoseFlow:
 
                 self._add_trace(self.NODE_ATTACHMENT, "ok",
                                 output={"has_logs": att_has_logs,
-                                        "log_sub_rounds": getattr(log_sub_result, "queries_made", 0),
-                                        "evidence_count": len(getattr(log_sub_result, "evidence", []))},
+                                        "log_sub_rounds": (log_sub_result or {}).get("queries", 0),
+                                        "evidence_count": len((log_sub_result or {}).get("evidence") or [])},
                                 elapsed_ms=round((time.perf_counter() - t2) * 1000))
 
                 # 清理临时目录
@@ -681,25 +739,12 @@ class DiagnoseFlow:
         # 3. 历史工单检索 + 平台参考 + 讨论评论（改造点 B / G2 并行化：均为独立只读，用 gather 并行）
         t3 = time.perf_counter()
         prog.add("retrieval", "检索历史工单与平台资料", capability="retrieve_history")
-        # 初始化并行任务写回字段（防御：若某任务异常也必须能读到默认值）
-        self._diag_hist_found = False
-        self._diag_hist_summary = ""
-        self._diag_platform_ref = ""
-        self._diag_kb_ref = ""
-        self._diag_ts_ref = ""
-        self._diag_user_discussion = ""
-        await asyncio.gather(
+        (hist_found, hist_summary), platform_ref, (kb_ref, ts_ref), user_discussion = await asyncio.gather(
             self._diag_load_history(context),
             self._diag_load_platform(context),
             self._diag_load_kb(context),
             self._diag_load_discussion(task_id),
         )
-        hist_found = self._diag_hist_found
-        hist_summary = self._diag_hist_summary
-        platform_ref = self._diag_platform_ref
-        kb_ref = self._diag_kb_ref
-        ts_ref = self._diag_ts_ref
-        user_discussion = self._diag_user_discussion
         self._add_trace(self.NODE_KNOWLEDGE, "ok",
                         output={"hist_found": hist_found, "platform": bool(platform_ref),
                                 "kb": bool(kb_ref), "troubleshooting": bool(ts_ref),
@@ -722,7 +767,7 @@ class DiagnoseFlow:
         # 4. LLM 综合分析
         t4 = time.perf_counter()
         prog.add("llm", "综合分析并生成诊断报告", capability="llm")
-        att_text = att_log_summary if att_has_logs else "（无附件或无可解析内容）"
+        att_text = att_log_summary or "（无附件或无可解析内容）"
         hist_text = hist_summary if hist_found else "（无相似的历史工单方案）"
 
         # 知识库（操作手册/FAQ/错误码/VDA5050）与排查树结论：作为通用依据供 AI 参考，
@@ -753,7 +798,22 @@ class DiagnoseFlow:
         else:
             missing_info_text = "（信息较充分，无需补充建议）"
 
+        # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程
+        from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_context
+        _investigation = build_investigation_context(
+            context,
+            query=self._build_query(context),
+            attachment_paths=[
+                str(a.get("filename") or a.get("object_path") or a.get("path") or "")
+                for a in (context.attachments or [])
+                if isinstance(a, dict)
+            ],
+            ssh_env_id=None,  # 诊断入口不带现场环境；现场取证由 discuss 侧按选择的环境进行
+            has_discussion=bool((user_discussion or "").strip()),
+        )
+
         prompt = DIAGNOSE_USER_TEMPLATE.format(
+            investigation_context=_investigation.render(),
             title=context.title or "",
             description=context.description or "",
             task_type=context.task_type or "problem",

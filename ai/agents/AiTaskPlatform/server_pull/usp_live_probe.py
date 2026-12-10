@@ -5,12 +5,15 @@ taskId / taskNodeId / pathId / mapId / canMove / cur_node。
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.server_pull.env_client import fetch_usp_env_ssh_config
+from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for
+from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout
 from ai.agents.AiTaskPlatform.server_pull.ssh_client import SshClient
 
 logger = get_logger("TASK_AGENT")
@@ -79,11 +82,48 @@ def _ser_robot(rid, data):
         "pathIdIsNone": path_id is None,
     }
 
-def _detect_ns():
+DETECT_HOW = {"how": None}
+
+def _detect_ns_gcs():
+    # 不依赖 Dashboard：list_named_actors 直接读 GCS 拿到 namespace，再 get_actor + ping 判活
+    import ray
+    from ray.util import list_named_actors
+    seen = []
+    for x in list_named_actors(all_namespaces=True):
+        if x.get("name") == DMAP and x.get("namespace") not in seen:
+            seen.append(x.get("namespace"))
+    for ns in seen:
+        try:
+            a = ray.get_actor(DMAP, namespace=ns)
+            ray.get(a.__ray_ready__.remote(), timeout=10)
+            return ns
+        except Exception:
+            continue
+    return None
+
+def _detect_ns_dashboard():
+    # 回退：依赖 Dashboard API（8265），Dashboard 未启用时会直接抛异常
     from ray.util.state import list_actors
     for a in list_actors():
         if getattr(a, "name", None) == DMAP and "ALIVE" in str(getattr(a, "state", "")):
             return getattr(a, "ray_namespace", None)
+    return None
+
+def _detect_ns():
+    try:
+        ns = _detect_ns_gcs()
+        if ns:
+            DETECT_HOW["how"] = "gcs"
+            return ns
+    except Exception:
+        pass
+    try:
+        ns = _detect_ns_dashboard()
+        if ns:
+            DETECT_HOW["how"] = "dashboard"
+            return ns
+    except Exception:
+        pass
     return None
 
 def _scan_raylets():
@@ -245,6 +285,7 @@ def main():
         "source": source,
         "ray_addr": used,
         "namespace": ns,
+        "ns_detect": DETECT_HOW["how"],
         "robot_filter": ROBOT_FILTER or None,
         "map_filter": MAP_FILTER or None,
         "robot_count": len(robots),
@@ -440,43 +481,64 @@ async def probe_usp_robot_live(
             robot_id=robot_id,
             map_id=map_id,
         )
-        with SshClient(
-            host=host,
-            port=int(cfg.get("ssh_port") or 22),
-            username=user,
-            password=password,
-            private_key_path=key_path,
-            connect_timeout=timeout,
-        ) as ssh:
-            logger.info(
-                f"[usp_probe] env={env_id} robot={robot_id or '-'} "
-                f"docker={docker_container or '-'} map={map_id or '-'}"
-            )
-            code, out, err = ssh.run(cmd, timeout=120.0)
-            blob = f"{out}\n{err}"
+        port = int(cfg.get("ssh_port") or 22)
+
+        def _run_ssh() -> Tuple[int, str, str]:
+            # 同步 paramiko 调用只能在线程里跑，否则会阻塞整个事件循环
+            with SshClient(
+                host=host,
+                port=port,
+                username=user,
+                password=password,
+                private_key_path=key_path,
+                connect_timeout=timeout,
+            ) as ssh:
+                return ssh.run(cmd, timeout=120.0)
+
+        logger.info(
+            f"[usp_probe] env={env_id} robot={robot_id or '-'} "
+            f"docker={docker_container or '-'} map={map_id or '-'}"
+        )
+        # 与 usp_ops 共用同一把主机锁：同一台现场机同一时间只开一条 SSH 会话
+        async with lock_for(host, port):
+            fut = asyncio.ensure_future(asyncio.to_thread(_run_ssh))
             try:
-                raw = _parse_probe_stdout(blob)
-            except Exception as parse_e:
-                return {
-                    "ok": False,
-                    "error": f"parse_failed code={code}: {parse_e}; stderr={err[:300]}",
-                    "notes": [f"现场探测解析失败 code={code}"],
-                    "stdout_tail": (out or "")[-400:],
-                }
-            summary = summarize_probe(raw, robot_id=robot_id)
-            summary["raw_ok"] = bool(raw.get("ok"))
-            summary["ray_addr"] = raw.get("ray_addr")
-            summary["namespace"] = raw.get("namespace")
-            if code != 0 and summary.get("ok"):
-                # 脚本可能用备用 python 成功后仍有非 0（前几个 python 失败）
-                pass
-            logger.info(
-                f"[usp_probe] env={env_id} ok={summary.get('ok')} "
-                f"robot={summary.get('robot_id')} map={summary.get('map_id')} "
-                f"path_none={summary.get('path_id_none')} "
-                f"task={summary.get('task_id')} node={summary.get('task_node_id')}"
-            )
-            return summary
+                code, out, err = await asyncio.shield(fut)
+            except asyncio.CancelledError:
+                # 取消后远端命令仍在跑：等它退出再放主机名额，避免并发开第二条会话
+                await asyncio.wait([fut])
+                if fut.done() and not fut.cancelled():
+                    fut.exception()  # 消费异常，避免「未取异常」告警
+                raise
+        blob = f"{out}\n{err}"
+        try:
+            raw = _parse_probe_stdout(blob)
+        except Exception as parse_e:
+            return {
+                "ok": False,
+                "error": f"parse_failed code={code}: {parse_e}; stderr={err[:300]}",
+                "notes": [f"现场探测解析失败 code={code}"],
+                "stdout_tail": (out or "")[-400:],
+            }
+        summary = summarize_probe(raw, robot_id=robot_id)
+        summary["raw_ok"] = bool(raw.get("ok"))
+        summary["ray_addr"] = raw.get("ray_addr")
+        summary["namespace"] = raw.get("namespace")
+        logger.info(
+            f"[usp_probe] env={env_id} ok={summary.get('ok')} "
+            f"robot={summary.get('robot_id')} map={summary.get('map_id')} "
+            f"path_none={summary.get('path_id_none')} "
+            f"task={summary.get('task_id')} node={summary.get('task_node_id')}"
+        )
+        return summary
+    except HostQueueTimeout as e:
+        logger.warning(f"[usp_probe] env={env_id} 排队超时: {e}")
+        return {
+            "ok": False,
+            "error": str(e),
+            "notes": ["现场探测排队超时，本次未执行"],
+            "retryable": True,
+        }
     except Exception as e:
         logger.warning(f"[usp_probe] env={env_id} 异常: {e}")
         return {

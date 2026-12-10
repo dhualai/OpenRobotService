@@ -144,12 +144,32 @@ export interface TaskDiscussStreamHandlers {
   /** 评论已落库后的结果 */
   onResult?: (data: { task_id?: string; reply?: string; [k: string]: unknown }) => void;
   onDone?: (data: { total_ms?: number }) => void;
+  /** 服务端确认取消（POST /task/cancel 后由 SSE 通知，不是网络失败） */
+  onCancelled?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
 /**
+ * POST /task/cancel —— 取消本工单在跑的排查 / 帮我分析。
+ * 不带 runId 取消该工单所有在跑运行；取消不写 AI 评论。
+ */
+export const cancelTaskDiscuss = async (
+  taskId: string,
+  runId = '',
+): Promise<{ cancelled: boolean; run_ids: string[] }> => {
+  const res = await fetchWithAuth(`${BASE}/task/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ task_id: taskId, run_id: runId }),
+  });
+  if (!res.ok) throw new Error(`取消失败: ${res.status}`);
+  const data = await res.json();
+  if (data?.code !== 0) throw new Error(data?.message || '取消失败');
+  return data.data as { cancelled: boolean; run_ids: string[] };
+};
+
+/**
  * POST /task/discuss/stream —— @U老师 讨论 SSE。
- * 事件：token / rewrite / result / error / done（与后端 router 对齐）。
+ * 事件：token / rewrite / result / cancelled / error / done（与后端 router 对齐）。
  */
 export async function taskDiscussStream(
   body: TaskDiscussStreamBody,
@@ -204,6 +224,8 @@ export async function taskDiscussStream(
           handlers.onRewrite?.(String(obj.reply ?? ''));
         } else if (ev === 'result') {
           handlers.onResult?.(obj as { task_id?: string; reply?: string });
+        } else if (ev === 'cancelled') {
+          handlers.onCancelled?.(String(obj.message ?? '本轮排查已取消'));
         } else if (ev === 'error') {
           const msg = String(obj.message ?? obj.error ?? 'AI 回复失败');
           handlers.onError?.(msg);

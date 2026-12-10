@@ -1146,187 +1146,39 @@ class RetrievalService:
         return results[:k]
 
     # ────────────────────────────────────────────────────────────
-    # 完整知识库检索（三路域双路检索 + 平衡选取 + 格式化）
-    # 复用 AiDiagnosisPlatform 的成熟检索策略，供 AiTaskPlatform 的
-    # retrieve_kb 能力调用，让 @U老师 讨论也能命中完整知识库
-    # （team 操作手册/FAQ/排查 / company 产品/车端错误码/VDA5050 /
-    #  industry 行业标准/导航规范）。
+    # 完整知识库检索（供 AiTaskPlatform 的 retrieve_kb 能力 / 帮我分析报告使用）
+    # 策略实现已抽到 ai/core/kb_retrieval.py（与诊断侧 _retrieve_inner 同口径：
+    # 改写词并集 / 错误码精确命中 / 每域保底 + 精排 / 同节 cap / vehicle_only 隔离）。
+    # 这里只保留稳定的对外签名，调用方（retrieve_kb、diagnose_flow）不用改。
     # ────────────────────────────────────────────────────────────
     async def retrieve_ai_kb(
         self,
         query: str,
         top_k: int = 6,
         domains: Optional[Tuple[str, ...]] = None,
+        context_turns: Optional[List[dict]] = None,
     ) -> str:
         """完整知识库三路检索，返回已格式化的文本（供 LLM 参考）。
 
         Args:
             query: 检索问题/关键词
             top_k: 送 prompt 的最大条数（默认 6）
-            domains: 要检索的域（默认 team/company/industry）
+            domains: 要检索的域（默认 team/company/industry；company 默认排除车型专有库）
+            context_turns: 最近对话（可选），用于省略式追问补全检索词
+
+        环境变量 ``TASK_KB_QUERY_REWRITE=0`` 可关闭检索词改写（默认开启）。
 
         Returns:
             格式化知识库文本；无结果时返回提示"知识库暂无匹配"。
         """
-        domains = domains or ("team", "company", "industry")
-        import time as _time
-        t0 = _time.perf_counter()
+        from ai.core import kb_retrieval
 
-        # sub_domain → 标签映射
-        _sub_labels = {
-            "platform": "🎫 服务号", "yaorenba": "🎫 服务号", "ORS": "🎫 服务号",
-            "faq": "📋 FAQ", "usp_faq": "📋 FAQ", "usp/faq": "📋 FAQ",
-            "USP/faq": "📋 FAQ",
-            "cheduan_errors": "🚗 车端", "cheduan_implementation": "🚗 车端",
-            "cheduan_calibration": "🚗 车端", "cheduan_io": "🚗 车端",
-            "motion_control": "🚗 车端",
-            "vehicle_errors": "🚗 车端", "vehicle_implementation": "🚗 车端",
-            "vehicle_calibration": "🚗 车端", "vehicle_io": "🚗 车端",
-            "vehicle_implementation/自研车实施": "🚚 自研",
-            "vehicle_implementation/华睿VDA5050接入": "🤖 华睿",
-            "vehicle_implementation/科钛VDA5050接入": "🤖 科钛",
-            "vehicle_motion": "🚗 车端",
-            "translation": "🌐 翻译", "USP/translation": "🌐 翻译",
-            "diagnosis": "🏭 诊断", "usp/diagnosis": "🏭 诊断",
-            "USP/diagnosis": "🏭 诊断", "USP/troubleshooting": "🏭 排查树",
-            "usp_manual": "📖 手册", "usp/manual": "📖 手册", "USP/manual": "📖 手册",
-            "usp_cards": "🔍 诊断卡",
-            "usp/overview": "📘 模块文档", "USP/overview": "📘 模块文档",
-            "usp/error_codes": "🚨 平台错误码", "USP/error_codes": "🚨 平台错误码",
-            "usp/ui_pages": "🧭 页面导航", "USP/ui_pages": "🧭 页面导航",
-            "usp/terminology": "🔤 术语表", "USP/terminology": "🔤 术语表",
-            "usp/algorithm": "🧮 算法", "USP/algorithm": "🧮 算法",
-            "huarui": "🤖 华睿", "USP/huarui": "🤖 华睿",
-            "product_catalog": "🏢 产品", "vda5050_protocol": "🏢 协议",
-            "navigation": "📐 导航", "standards": "📐 标准",
-        }
-
-        def _label(r) -> str:
-            return _sub_labels.get(r.sub_domain, f"📄 {r.sub_domain or '知识库'}")
-
-        def _sec_key(r):
-            _t = r.title or ""
-            _sec = re.split(r" [>/·] ", _t, maxsplit=1)[0].strip() if _t else ""
-            return (r.source_file or r.sub_domain or "", _sec)
-
-        async def _one(domain: str, dom_top_k: int, _retried: bool = False):
-            try:
-                dense_res, sparse_res = await asyncio.wait_for(
-                    self.retrieve_domain_dual(query, domain, top_k=8),
-                    timeout=getattr(self, "_dom_timeout", 30.0),
-                )
-                return list(dense_res)[:dom_top_k], list(sparse_res)[:dom_top_k]
-            except asyncio.TimeoutError:
-                # 本地/冷启动首查常超时（集合加载占用），此时第二次必然是热的——
-                # 重试一次；仍超时才放弃该域（0916 实锤：team 域冷启动被吞，
-                # 算法层 chunk 全部丢池，热启动后同 query 直接霸榜）
-                if not _retried:
-                    logger.warning(f"[retrieve_ai_kb] {domain} 域检索超时（疑似冷启动），重试一次")
-                    return await _one(domain, dom_top_k, _retried=True)
-                logger.warning(f"[retrieve_ai_kb] {domain} 域双路检索超时（重试后仍失败）")
-                return [], []
-            except Exception as e:
-                logger.warning(f"[retrieve_ai_kb] {domain} 域双路检索失败: "
-                               f"{type(e).__name__}: {str(e)[:300]}")
-                return [], []
-
-        _weights = {"team": 5, "company": 4, "industry": 3}
-        _tasks = [asyncio.create_task(_one(d, _weights.get(d, 4))) for d in domains]
-        _gathered = await asyncio.gather(*_tasks, return_exceptions=True)
-
-        # 合并候选池（稠密+稀疏各自保送，避免 RRF 早融合挤掉只被一路命中的文档）
-        _dense_part: list = []
-        _sparse_part: list = []
-        _seen_ids: set = set()
-
-        def _push(r: RetrievalResult) -> None:
-            if r.id in _seen_ids:
-                return
-            _seen_ids.add(r.id)
-            if getattr(r, "sparse_score", 0):
-                _sparse_part.append(r)
-            else:
-                _dense_part.append(r)
-
-        for _g in _gathered:
-            if isinstance(_g, BaseException):
-                continue
-            _dn, _sp = _g
-            for r in _dn:
-                _push(r)
-            for r in _sp:
-                _push(r)
-
-        _dense_part.sort(key=lambda r: getattr(r, "vector_score", 0) or 0, reverse=True)
-        _sparse_part.sort(key=lambda r: getattr(r, "sparse_score", 0) or 0, reverse=True)
-
-        # 车端错误码精确匹配：query 含数字错误码时优先精确命中
-        _cheduan_exact: list = []
-        _query_codes = self._extract_error_codes(query)
-        if _query_codes:
-            try:
-                _cheduan_exact = await asyncio.wait_for(
-                    self.retrieve_cheduan(query, top_k=3),
-                    timeout=10.0,
-                )
-            except Exception:
-                _cheduan_exact = []
-
-        # 平衡选取（同节最多 2 条）
-        _final: list = []
-        _final_tags: list = []
-        _fs: set = set()
-        _sec_counts: dict = {}
-
-        def _take(queue: list, n_slots: int, tag: str) -> None:
-            _taken = 0
-            for r in queue:
-                if _taken >= n_slots:
-                    break
-                if r.id in _fs:
-                    continue
-                _k = _sec_key(r)
-                if _sec_counts.get(_k, 0) >= 2:
-                    continue
-                _fs.add(r.id)
-                _sec_counts[_k] = _sec_counts.get(_k, 0) + 1
-                _final.append(r)
-                _final_tags.append(tag)
-                _taken += 1
-
-        for r in _cheduan_exact:
-            if r.id not in _fs:
-                _fs.add(r.id)
-                _final.append(r)
-                _final_tags.append("码")
-        # 精排重接（0901，与诊断主链路 _retrieve_with_context 同款）：
-        # 密4+疏4 平衡截断 → cross-encoder 全池重排 → 取剩余名额。
-        # 取代密4+疏2 双池直选；reranker 失败时降级为候选原序。
-        _balanced, _seen_bal = [], set()
-        for r in _dense_part[:4] + _sparse_part[:4]:
-            if r.id not in _seen_bal:
-                _seen_bal.add(r.id)
-                _balanced.append(r)
-        _reranked = await self._rerank_results(query, _balanced, top_k=top_k)
-        _take(_reranked, top_k - len(_final), "精")
-
-        docs: list = []
-        idx = 1
-        for _ri, r in enumerate(_final[:top_k]):
-            content = (r.content or "").strip()
-            if not content:
-                continue
-            content = content[:800]
-            title = f"（{r.title}）" if r.title else ""
-            docs.append(f"---\n{_label(r)} {idx}{title}：\n{content}\n---")
-            idx += 1
-
-        logger.info(f"[retrieve_ai_kb] 域召回完成: 密集{len(_dense_part)} 稀疏{len(_sparse_part)} "
-                    f"车端{len(_cheduan_exact)} 送prompt{len(docs)} "
-                    f"耗时{round((_time.perf_counter() - t0) * 1000)}ms: query={query[:50]}")
-        if not docs:
-            return "（知识库暂无匹配文档。若用户问题属于知识问答，请如实告知当前手册未覆盖，不要编造答案。）"
-        return "\n".join(docs)
+        rewrite = os.getenv("TASK_KB_QUERY_REWRITE", "1").strip() != "0"
+        res = await kb_retrieval.retrieve(
+            self, query, top_k=top_k, domains=domains,
+            context_turns=context_turns, rewrite=rewrite,
+        )
+        return res.text
 
     async def retrieve_translation(
         self,
