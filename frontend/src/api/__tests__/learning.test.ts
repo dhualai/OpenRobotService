@@ -18,8 +18,28 @@ describe('知识点与题库API协议', () => {
     expect(options.method).toBe('POST');
     expect(options.body).toBeInstanceOf(FormData);
     expect(options.body.get('file')).toBe(file);
+    mocks.request.mockResolvedValueOnce({ url: '/learning/articles/article-1/media/media-1/content?exp=123&sig=signature' });
     await learning.getLearningMediaUrl('article-1', 'media-1', '123');
     expect(mocks.request.mock.calls[1]).toEqual(['/learning/articles/article-1/media/media-1?review_id=123', { skipCache: true }]);
+  });
+  it.each([
+    ['/', '/api/tasks'],
+    ['/t/app/', '/t/api/tasks'],
+    ['/p/app/', '/p/api/tasks'],
+  ])('媒体代理地址保留环境前缀 %s', async (base, tasksBase) => {
+    vi.stubEnv('BASE_URL', base);
+    vi.resetModules();
+    try {
+      const api = await import('../learning');
+      const path = '/learning/articles/article-1/media/media-1/content?exp=123&sig=signature';
+      mocks.request.mockResolvedValueOnce({ url: path, expires_in: 3600 });
+      expect(await api.getLearningMediaUrl('article-1', 'media-1')).toEqual({
+        url: `${tasksBase}${path}`, expires_in: 3600,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
   it('支持手动新增、逻辑删除题目及按文章提交审核', async () => {
     const content = { question_type: 'true_false' as const, stem: '检查供电是否正确？',

@@ -7,8 +7,9 @@ import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
-const { mockRequest } = vi.hoisted(() => ({
+const { mockRequest, mockNavigate } = vi.hoisted(() => ({
   mockRequest: vi.fn(),
+  mockNavigate: vi.fn(),
 }));
 
 vi.mock('@/api/client', async (importOriginal) => ({
@@ -27,7 +28,7 @@ vi.mock('tdesign-mobile-react', () => ({
     visible ? <div data-testid="popup">{children}</div> : null,
 }));
 
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
 
 import DataImport from '../admin/DataImport';
 import { useAuthStore } from '@/stores/auth';
@@ -62,6 +63,8 @@ let scanQueue: ScanOpts[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   scanQueue = [];
+  // 清除上次用例遗留的导入成功状态（页面持久化在 sessionStorage，返回恢复场景依赖它）
+  sessionStorage.clear();
   // 默认模拟微信内置浏览器（iPhone）：扫码用例依赖 window.wx 可用；
   // 非微信环境用例内部再覆盖 UA 为 Safari
   Object.defineProperty(navigator, 'userAgent', {
@@ -77,6 +80,7 @@ beforeEach(() => {
   mockRequest.mockImplementation(async (url: string) => {
     if (url === '/projects/' || url === '/projects/me') return PROJECTS;
     if (url === '/data/import-qrcode') return IMPORT_OK;
+    if (url === '/transport-efficiency/import/json') return { message: '导入成功', summary: { total_tasks: 1 }, robots: [] };
     throw new Error(`未预期的请求: ${url}`);
   });
 });
@@ -119,20 +123,21 @@ describe('数据导入页 · 二维码导入', () => {
     expect(screen.getByRole('button', { name: '无法扫码？手动粘贴二维码内容' })).toBeTruthy();
   });
 
-  it('未选择项目时点扫码只提示，不调起微信扫码', async () => {
+  it('未选择项目时也能扫码导入：请求体 project 传空串，由后端回退数据包内项目', async () => {
     render(<DataImport />);
     fireEvent.click(screen.getByRole('button', { name: '二维码导入' }));
     // 切到二维码 Tab 会预热一次签名（initWechatJsSdk），此后点扫码不再触发
     await waitFor(() => expect(initWechatJsSdk).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: '扫描二维码' }));
 
-    await waitFor(() => expect(vi.mocked(Toast)).toHaveBeenCalled());
-    expect(vi.mocked(Toast).mock.calls[0][0]).toMatchObject({
-      message: '请先选择项目',
-      theme: 'warning',
+    await scanAndReturn(QRV1_PAYLOAD);
+
+    await waitFor(() => expect(importedBody()).toBeTruthy());
+    expect(importedBody()).toMatchObject({
+      project: '',
+      payload: QRV1_PAYLOAD,
+      fragments: null,
     });
-    expect(initWechatJsSdk).toHaveBeenCalledTimes(1);
-    expect(scanQueue.length).toBe(0);
+    await waitFor(() => expect(screen.getByText(/二维码数据导入成功/)).toBeTruthy());
   });
 
   it('微信扫码得到 QRV1 单码：直接提交导入，成功后展示结果卡', async () => {
@@ -232,5 +237,80 @@ describe('数据导入页 · 二维码导入', () => {
 
     await waitFor(() => expect(screen.getByText('二维码数据解压失败')).toBeTruthy());
     expect(screen.queryByText(/二维码数据导入成功/)).toBeNull();
+  });
+
+  it('导入成功后点击「查看该项目搬运效率分析」跳转到对应项目的分析页', async () => {
+    render(<DataImport />);
+    await pickProject();
+    fireEvent.click(screen.getByRole('button', { name: '二维码导入' }));
+    await scanAndReturn(QRV1_PAYLOAD);
+    await waitFor(() => expect(screen.getByText(/二维码数据导入成功/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: /查看该项目搬运效率分析/ }));
+    expect(mockNavigate).toHaveBeenCalledWith('/admin/project-detail/P-0001/transport-efficiency');
+  });
+
+  it('未选择项目导入成功后，跳转用数据包内项目解析分析页', async () => {
+    render(<DataImport />);
+    fireEvent.click(screen.getByRole('button', { name: '二维码导入' }));
+    await waitFor(() => expect(initWechatJsSdk).toHaveBeenCalledTimes(1));
+    await scanAndReturn(QRV1_PAYLOAD);
+    await waitFor(() => expect(screen.getByText(/二维码数据导入成功/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: /查看该项目搬运效率分析/ }));
+    // IMPORT_OK.project = 'P-0001'，项目列表中 project_code 同值 → 解析出跳转 id
+    expect(mockNavigate).toHaveBeenCalledWith('/admin/project-detail/P-0001/transport-efficiency');
+  });
+
+  it('跳转分析页返回（重新挂载）后恢复导入成功状态', async () => {
+    const first = render(<DataImport />);
+    await pickProject();
+    fireEvent.click(screen.getByRole('button', { name: '二维码导入' }));
+    await scanAndReturn(QRV1_PAYLOAD);
+    await waitFor(() => expect(screen.getByText(/二维码数据导入成功/)).toBeTruthy());
+
+    // 跳转分析页：本页卸载（模拟）→ 返回：重新挂载
+    first.unmount();
+    render(<DataImport />);
+
+    // 成功结果卡仍在，且恢复到二维码 Tab（扫描入口可见）
+    await waitFor(() => expect(screen.getByText(/二维码数据导入成功/)).toBeTruthy());
+    expect(screen.getByRole('button', { name: '扫描二维码' })).toBeTruthy();
+  });
+});
+
+describe('数据导入页 · JSON 导入（项目可选）', () => {
+  it('未选择项目且 JSON 无 project 字段：提示先选项目或提供 project', async () => {
+    render(<DataImport />);
+    fireEvent.click(screen.getByRole('button', { name: 'JSON导入' }));
+    fireEvent.change(screen.getByPlaceholderText('{"summary": {...}, "robots": [...]}'), {
+      target: { value: '{"summary": {"总任务数": 10}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '导入JSON数据' }));
+
+    await waitFor(() => expect(vi.mocked(Toast)).toHaveBeenCalled());
+    expect(vi.mocked(Toast).mock.calls[0][0]).toMatchObject({
+      message: '请先选择项目，或在 JSON 数据中提供 project 字段',
+      theme: 'warning',
+    });
+    expect(mockRequest.mock.calls.some(([url]) => url === '/transport-efficiency/import/json')).toBe(false);
+  });
+
+  it('未选择项目但 JSON 顶层带 project：以该 project 提交并展示成功反馈', async () => {
+    render(<DataImport />);
+    fireEvent.click(screen.getByRole('button', { name: 'JSON导入' }));
+    fireEvent.change(screen.getByPlaceholderText('{"summary": {...}, "robots": [...]}'), {
+      target: { value: '{"project": "P-0001", "summary": {"总任务数": 10}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '导入JSON数据' }));
+
+    await waitFor(() => {
+      const call = mockRequest.mock.calls.find(([url]) => url === '/transport-efficiency/import/json');
+      expect(call).toBeTruthy();
+    });
+    const call = mockRequest.mock.calls.find(([url]) => url === '/transport-efficiency/import/json');
+    expect(JSON.parse((call![1] as { body: string }).body)).toMatchObject({ project_code: 'P-0001' });
+
+    await waitFor(() => expect(screen.getByText(/导入成功（项目：P-0001/)).toBeTruthy());
   });
 });
