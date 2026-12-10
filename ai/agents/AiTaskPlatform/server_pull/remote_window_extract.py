@@ -829,7 +829,8 @@ def run_latest(a) -> dict:
     最后一行统计不受排除规则影响（它反映的是文件还在不在写）；命中才受排除与选择器约束。
     """
     names = plan_sources(a.sources)
-    now = datetime.now()
+    # 文件年龄按 epoch 计算，展示时间用容器时区与日志时间戳对齐。
+    now_epoch = time.time()
     matchers = build_matchers(a.vehicle, a.task)
     must = build_keyword_matchers(getattr(a, "keyword", None))
     excludes = [] if a.raw else [re.compile(x) for x in DEFAULT_EXCLUDES + list(a.exclude or [])]
@@ -857,7 +858,7 @@ def run_latest(a) -> dict:
         out[key] = {
             "file": path,
             "mtime": fmt_epoch(mt),
-            "age_s": max(0, round(now.timestamp() - mt)),
+            "age_s": max(0, round(now_epoch - mt)),
             "last_line_ts": line_ts[-1] if line_ts else None,
             "untimestamped": not line_ts,
             "hits_in_tail": len(hits),
@@ -865,7 +866,7 @@ def run_latest(a) -> dict:
             "partial": partial,
             "entries": [cap_entry(text) for _, text in hits[-LATEST_KEEP:]],
         }
-    return {"ok": True, "mode": "latest", "now": now.strftime(TS_FMT), "groups": out,
+    return {"ok": True, "mode": "latest", "now": fmt_epoch(now_epoch), "groups": out,
             "missing_sources": missing, "unsupported_files": unsupported,
             "selectors": {"vehicle": a.vehicle, "task": a.task, "keyword": list(getattr(a, "keyword", None) or [])},
             "excludes": [x.pattern for x in excludes], "sources_requested": names,
