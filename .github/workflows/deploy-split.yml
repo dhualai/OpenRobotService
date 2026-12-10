@@ -421,7 +421,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       # 分支尚未包含流水线改动时给出明确指引，避免出现难以理解的参数报错
       - name: Verify deploy script supports CI flags
@@ -463,6 +463,26 @@ jobs:
         if: ${{ needs.plan.outputs.components == 'ai' }}
         run: echo "::notice::AI 组件无自动门禁（ai/tests 依赖外部服务），本次跳过测试，请确认已人工验证"
 
+      - name: Prepare backend-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_BACKEND_UNIT: ${{ steps.pytest.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish backend-unit
+
+      - name: Upload backend-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-backend-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   gate_frontend:
     name: Frontend tests (vitest)
     needs: plan
@@ -474,7 +494,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -495,6 +515,27 @@ jobs:
   # ---------------- 自动化质量门禁（框架自测 + 业务回归 Mock） ----------------
   # 原 test.yml 的 test-infra + test-api 合并而来；与 build 并行，非阻断
   #（沿用 gate 哲学：结果写入 Summary，不拦部署）。
+
+      - name: Prepare frontend-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_FRONTEND_UNIT: ${{ steps.vitest.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish frontend-unit
+
+      - name: Upload frontend-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-frontend-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   quality-gate:
     # 观测性质：不在 deploy needs、不拦部署，结果只进 Allure 报告。
     # 历史名「Automation quality gate」带 gate 字样易误读为部署门禁，故去 gate 化。
@@ -536,7 +577,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -547,6 +588,10 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
+      - name: Validate workflow steps structure
+        if: ${{ needs.plan.outputs.environment == 'test' }}
+        run: python automation/scripts/check_workflow_structure.py
+
       - name: Init test DB schema
         env:
           DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/openrobot
@@ -555,23 +600,59 @@ jobs:
           python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
 
       - name: Run automation framework tests
+        id: quality-infra
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/quality-infra' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
         run: |
-          pytest automation/config/tests/ automation/src/logger/tests/ automation/src/clients/tests/ automation/src/assertions/tests/ automation/src/fixtures/tests/ automation/src/ai_metrics/tests/ automation/src/runtime/tests/ automation/src/client/tests/ automation/src/contract/tests/ automation/src/remote/tests/ automation/src/ticket_pipeline/tests/ automation/src/reporting/tests/ automation/src/ui_regression/tests/ automation/ci_ai_gen/tests/ automation/mcp_server/tests/ automation/tests/infrastructure/ automation/src/mocks/tests/ -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-quality-infra.xml
+          pytest automation/config/tests/ automation/src/logger/tests/ automation/src/clients/tests/ automation/src/assertions/tests/ automation/src/fixtures/tests/ automation/src/ai_metrics/tests/ automation/src/runtime/tests/ automation/src/client/tests/ automation/src/contract/tests/ automation/src/remote/tests/ automation/src/ticket_pipeline/tests/ automation/src/reporting/tests/ automation/src/ui_regression/tests/ automation/ci_ai_gen/tests/ automation/mcp_server/tests/ automation/tests/infrastructure/ automation/src/mocks/tests/ -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-quality-infra.xml
 
-      # 只跑主流程相关的接口用例（清单见 automation/ci/flow-tests.txt）。其余接口回归
-      # 留在 push 到 test 的 Test Gate 与夜间任务里，部署链路不再为重复用例付时间。
+      # Deploy test gathers both main-flow and advisory API evidence for the deployment report.
       # 清单按 node id 列出：用例改名或删除时 pytest 直接报错，不会静默漏跑。
       - name: Run main-flow API tests
+        id: quality-api
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/quality-api' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
         run: |
           set -euo pipefail
           mapfile -t FLOW < automation/ci/flow-tests.txt
           echo "main-flow api cases: ${#FLOW[@]}"
-          pytest "${FLOW[@]}" -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-quality-api.xml
+          pytest "${FLOW[@]}" -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-quality-api.xml
+
+      - name: Run remaining API tests (advisory)
+        id: quality-detail
+        if: ${{ !cancelled() && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          pytest automation/tests/ -m "api and not flow" -q \
+            --alluredir=automation/output/allure-results/quality-detail \
+            --junitxml=automation/output/junit-quality-detail.xml
+
+      - name: Prepare quality deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_QUALITY_INFRA: ${{ steps.quality-infra.outcome }}
+          OUTCOME_QUALITY_API: ${{ steps.quality-api.outcome }}
+          OUTCOME_QUALITY_DETAIL: ${{ steps.quality-detail.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish quality
+
+      - name: Upload quality deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-quality
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Allure results
         if: always()
@@ -626,7 +707,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -682,17 +763,21 @@ jobs:
           exit 1
 
       - name: Run real backend smoke tests
+        id: real
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/real' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_ADMIN_USERNAME: admin
         run: |
-          REAL_ADMIN_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-real.xml
+          REAL_ADMIN_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real -m smoke -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-real.xml
 
       - name: Run OpenAPI contract smoke
+        id: contract
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/contract' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
           CONTRACT_TEST_ENABLED: "1"
@@ -704,7 +789,28 @@ jobs:
           CONTRACT_INCLUDE_PATH_REGEX: ^/api/health$
           CONTRACT_MAX_EXAMPLES: "5"
         run: |
-          pytest automation/tests/contract -m contract -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-contract.xml
+          pytest automation/tests/contract -m contract -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-contract.xml
+
+      - name: Prepare real deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_REAL: ${{ steps.real.outcome }}
+          OUTCOME_CONTRACT: ${{ steps.contract.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish real
+
+      - name: Upload real deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-real
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Allure results
         if: always()
@@ -727,7 +833,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -748,12 +854,33 @@ jobs:
           fi
 
       - name: Run AI unit tests
+        id: ai-unit
         env:
           PYTHONPATH: ${{ github.workspace }}
           AI_PLAN_EXECUTE: "1"
           HF_HUB_OFFLINE: "1"
         run: |
           pytest ai/tests ai/agents/AiTaskPlatform ai/agents/AiDiagnosisPlatform/assigner/tests ai/core -q -p no:cacheprovider --junitxml=ai-junit.xml
+
+      - name: Prepare ai-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_AI_UNIT: ${{ steps.ai-unit.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish ai-unit
+
+      - name: Upload ai-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-ai-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload AI test results
         if: always()
@@ -906,7 +1033,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.action == 'acceptance' && github.sha || needs.plan.outputs.git_ref }}
+          ref: ${{ inputs.action == 'acceptance' && github.sha || (needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref) }}
           fetch-depth: 0
           persist-credentials: ${{ inputs.action != 'acceptance' }}
 
@@ -972,6 +1099,7 @@ jobs:
           exit 1
 
       - name: Run real scenario tests（业务场景 ③④⑦，依赖 plain_user 种子）
+        id: scenarios
         if: ${{ inputs.action != 'acceptance' }}
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -985,6 +1113,37 @@ jobs:
           REAL_U3_PASSWORD: ${{ secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
         run: |
           REAL_U1_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+
+      - name: Run service account business rules
+        id: service-account-rules
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest automation/tests/test_service_account_rules.py -q --allure-no-capture \
+            --alluredir=automation/output/allure-results-service-account-rules
+
+      - name: Prepare scenarios deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_SCENARIOS: ${{ steps.scenarios.outcome }}
+          OUTCOME_SERVICE_ACCOUNT_RULES: ${{ steps.service-account-rules.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish scenarios
+
+      - name: Upload scenarios deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-scenarios
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload scenario test results
         if: ${{ always() && inputs.action != 'acceptance' }}
@@ -1092,6 +1251,78 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  db-integration:
+    name: DB integration (knowledge)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: "123456"
+          MYSQL_DATABASE: helpdesk_test
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.git_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install -r backend/requirements.txt
+          pip install -e automation/
+
+      - name: Init test DB schema
+        env:
+          DATABASE_URL: mysql+pymysql://root:123456@127.0.0.1:3306/helpdesk_test
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: |
+          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+
+      - name: Run DB integration tests
+        id: db
+        env:
+          AUTOMATION_ENV: local
+          AUTOMATION_DB_NAME: helpdesk_test
+        run: |
+          pytest automation/tests/ -m db -q \
+            --alluredir=automation/output/allure-results-db \
+            --junitxml=automation/output/junit-db.xml
+
+      - name: Prepare db deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_DB: ${{ steps.db.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish db
+
+      - name: Upload db deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-db
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------- Allure 汇总发布 ----------------
   allure-report:
     name: Allure report
@@ -1112,6 +1343,14 @@ jobs:
           pattern: allure-results-*
           merge-multiple: true
           path: automation/output/allure-results
+
+      - name: Collect suite results for the Deploy report
+        if: ${{ needs.plan.outputs.environment == 'test' }}
+        run: |
+          root=automation/output/allure-results
+          if [ -d "$root" ]; then
+            find "$root" -mindepth 2 -type f -exec cp -t "$root" -- {} +
+          fi
 
       - name: Generate Allure report
         uses: simple-elf/allure-report-action@v1.15
