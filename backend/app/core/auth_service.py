@@ -2,8 +2,12 @@ from typing import Dict, Any
 from datetime import timedelta
 
 from app.core.database import db_manager, get_user_with_roles
-from app.core.security import verify_password, create_access_token, create_refresh_token, decode_token, get_password_hash
+from app.core.security import (
+    verify_password, create_access_token, create_refresh_token,
+    decode_token, get_password_hash, blacklist_refresh_token,
+)
 from app.core.config import settings
+from app.core.usp_access import has_usp_product_access
 
 
 class AuthServiceError(Exception):
@@ -41,6 +45,7 @@ class AuthService:
     def refresh_token(refresh_token: str) -> Dict[str, Any]:
         payload = decode_token(refresh_token)
         if payload is None:
+            # decode_token 内部已处理 blacklist 校验 + 日志
             raise AuthServiceError(status_code=401, detail="无效的刷新令牌")
 
         if payload.get("type") != "refresh":
@@ -53,6 +58,12 @@ class AuthService:
         user = db_manager.get_user(username)
         if not user:
             raise AuthServiceError(status_code=404, detail="用户不存在")
+
+        # 关键：老 refresh token 轮换后立即注销 jti —— 泄露的老 token 再次使用会被 blacklist 拦住
+        old_jti = payload.get("jti")
+        old_exp = payload.get("exp")
+        if old_jti and isinstance(old_exp, (int, float)):
+            blacklist_refresh_token(old_jti, float(old_exp))
 
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(
@@ -78,7 +89,7 @@ class AuthService:
         if username is None:
             raise AuthServiceError(status_code=401, detail="无效的认证凭据")
 
-        user = get_user_with_roles(username)
+        user = get_user_with_roles(username, use_cache=False)
         if user is None:
             raise AuthServiceError(status_code=404, detail="用户不存在")
 
@@ -94,6 +105,8 @@ class AuthService:
             "username": user['username'],
             "name": user.get('name'),
             "status": user.get('status', 'inactive'),
+            "usp_product_visible": user.get('usp_product_visible'),
+            "usp_product_access": has_usp_product_access(user),
             "permissions": user['permissions'],
             "projectPermissions": user.get('projectPermissions', {}),
             "roles": user['roles'],

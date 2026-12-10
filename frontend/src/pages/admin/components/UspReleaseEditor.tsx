@@ -1,0 +1,81 @@
+import { useEffect, useRef, useState } from 'react';
+import { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath, type UspKnowledgeRelease } from '@/api/usp';
+import UspReleaseDraftPicker from './UspReleaseDraftPicker';
+
+export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent, onSaved, onClose }: {
+  snapshot: UspKnowledgeRelease; knowledgePath?: string; loadCurrent: () => Promise<UspKnowledgeRelease | null>;
+  onSaved: (snapshot: UspKnowledgeRelease) => void; onClose: () => void;
+}) {
+  const [base, setBase] = useState(snapshot);
+  const [content, setContent] = useState(snapshot.pending_content ?? snapshot.content ?? '');
+  const [tip, setTip] = useState(snapshot.tip || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [compared, setCompared] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+
+  const save = async () => {
+    if (!base.revision || !base.can_edit || needsRefresh || picking || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const saved = knowledgePath
+        ? await saveUspKnowledgeReleaseByPath(knowledgePath, { content, revision: base.revision })
+        : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision });
+      if (active.current) onSaved(saved);
+    } catch (failure) {
+      if (!active.current) return;
+      const status = failure && typeof failure === 'object' && 'statusCode' in failure ? failure.statusCode : undefined;
+      if (status === 409 || status === 503) {
+        setNeedsRefresh(true);
+        setError(status === 409 ? '保存冲突：Release 已更新，草稿已保留。请载入最新版本比较后再保存。' : '内容可能已保存但同步未完成，草稿已保留，请刷新确认最新版本后再保存。');
+      } else setError(failure instanceof Error ? failure.message : '保存失败，草稿已保留，请重试');
+    } finally {
+      if (active.current) setBusy(false);
+    }
+  };
+
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const latest = await loadCurrent();
+      if (!active.current) return;
+      if (!latest) throw new Error('Release 关联已失效，草稿已保留，请确认后重试');
+      setBase(latest);
+      setCompared(true);
+      setNeedsRefresh(false);
+      setError('');
+    } catch (failure) {
+      if (active.current) setError(failure instanceof Error ? failure.message : '刷新失败，草稿已保留');
+    } finally {
+      if (active.current) setBusy(false);
+    }
+  };
+
+  return <div className="usp-editor-backdrop">
+    <div className="usp-editor usp-release-editor" role="dialog" aria-modal="true" aria-label="编辑 Release 与 tip">
+      <h3>编辑 Release 与 tip · v{base.version_id}</h3>
+      <p className="usp-release-notice">Release 将公开，请勿包含敏感信息</p>
+      <p className="usp-hint">只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。</p>
+      {base.sync_warning && <p className="usp-error" role="alert">{base.sync_warning}</p>}
+      {(compared || base.pending_content != null) && <section className="usp-release-comparison" aria-label="服务器当前内容">
+        <div><h4>服务器当前内容</h4><pre>{base.content || ''}</pre><h4>服务器当前 tip</h4><pre>{base.tip || ''}</pre></div>
+        {base.pending_content != null && <div><h4>已保存待同步内容</h4><pre>{base.pending_content}</pre></div>}
+      </section>}
+      <label className="usp-release-field">Release 内容<textarea aria-label="Release 内容" rows={12} value={content} disabled={busy || picking} onChange={(event) => setContent(event.target.value)} /></label>
+      {!knowledgePath && <label className="usp-release-field">版本 tip<textarea aria-label="版本 tip" rows={3} value={tip} disabled={busy || picking} onChange={(event) => setTip(event.target.value)} /></label>}
+      {knowledgePath && <p className="usp-hint">知识库编辑只更新正文，版本 tip 保持不变。</p>}
+      {!picking && <button className="usp-button" type="button" disabled={busy} onClick={() => setPicking(true)}>从工单生成 AI 草稿</button>}
+      {picking && <UspReleaseDraftPicker versionId={base.version_id} onCancel={() => setPicking(false)} onDraft={(draft) => { setContent(draft); setPicking(false); }} />}
+      {error && <p className="usp-error" role="alert">{error}</p>}
+      {needsRefresh && <button className="usp-button" type="button" disabled={busy || picking} onClick={refresh}>载入最新版本进行比较</button>}
+      <div className="usp-editor__actions">
+        <button className="usp-button" type="button" disabled={busy} onClick={onClose}>取消</button>
+        <button className="usp-button usp-button--primary" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={save}>{busy ? '正在处理…' : '保存 Release'}</button>
+      </div>
+    </div>
+  </div>;
+}

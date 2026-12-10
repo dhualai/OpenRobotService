@@ -9,24 +9,29 @@
   审核（通过/驳回）          = KB_SUPPLEMENT_REVIEWERS 名单（缺省 8 人）+ admin
 """  # noqa: D205
 import hashlib
+import ipaddress
 import logging
 import os
 import re
+import socket
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id
+from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
@@ -78,7 +83,7 @@ def _is_dept_member(user: Dict[str, Any]) -> bool:
 
 def _is_reviewer(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & REVIEWERS)
+    return is_kb_superuser(user) or bool(names & REVIEWERS)
 
 
 def _require_member(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,7 +100,7 @@ def _require_reviewer(user: Dict[str, Any]) -> Dict[str, Any]:
 
 def _is_operator(user: Dict[str, Any]) -> bool:
     names = {str(user.get("name") or ""), _uname(user)}
-    return bool(names & OPERATORS)
+    return is_kb_superuser(user) or bool(names & OPERATORS)
 
 
 def _require_operator(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -119,10 +124,47 @@ def _is_assignee(uid: str, assignee: str | None) -> bool:
     return bool(assignee and uid == str(to_user_id(assignee) or assignee))
 
 
+async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
+    """自动派单的补充单：派完后 tasks.assigned_to 已写回，但知识点上的接单人快照可能为空。
+
+    列表/详情读取时批量回填快照（一次性），避免界面一直显示「自动派单」。
+    失败只记日志，不影响查询。
+    """
+    missing = [r for r in rows if getattr(r, "ticket_id", None) and not r.assignee_name]
+    if not missing:
+        return
+    try:
+        ids = [int(r.ticket_id) for r in missing]
+        t_rows = (await db.execute(
+            select(Ticket.id, Ticket.assigned_to).where(Ticket.id.in_(ids))
+        )).all()
+        t_map = {int(tid): assigned for tid, assigned in t_rows if assigned}
+        if not t_map:
+            return
+        name_map = {}
+        try:
+            user_map = await TicketService._get_user_map(token)  # noqa: SLF001
+            name_map = {a: user_map.get(a, a) for a in set(t_map.values())}
+        except Exception:  # noqa: BLE001
+            pass
+        changed = False
+        for r in missing:
+            a = t_map.get(int(r.ticket_id))
+            if not a:
+                continue
+            r.assignee_id = a
+            r.assignee_name = name_map.get(a, a)
+            changed = True
+        if changed:
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 回填接单人快照失败: {e}")
+
+
 async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
                            user: Dict[str, Any]) -> Dict[str, Any]:
     """填写/提交答案：这张单当前的处理人本人或管理员；没有在途工单时回退部门成员。"""
-    if _is_admin(user):
+    if _is_admin(user) or is_kb_superuser(user):
         return user
     if _is_assignee(_uid(user), await _live_assignee(db, q)):
         return user
@@ -229,6 +271,9 @@ async def list_questions(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
+    # 知识补充列表：生产仅部门/操作员/审核人/admin；测试环境登录即可（只有研发可见）
+    if not (is_kb_viewer(user) or _is_operator(user) or _is_reviewer(user)):
+        raise HTTPException(403, "仅智能规划研究院成员可查看知识补充")
     stmt = select(KbSupplementQuestion)
     if status:
         stmt = stmt.where(KbSupplementQuestion.status == status)
@@ -242,6 +287,9 @@ async def list_questions(
     stmt = stmt.order_by(KbSupplementQuestion.hit_count.desc(),
                          KbSupplementQuestion.updated_at.desc()).limit(500)
     rows = (await db.execute(stmt)).scalars().all()
+
+    # 自动派单已派到人的补充单：把接单人快照从 tasks.assigned_to 回填（否则界面一直显示自动派单）
+    await _fill_live_assignee_snapshots(db, rows, user.get("token") or "")
 
     counts = dict((await db.execute(
         select(KbSupplementDraft.question_id, func.count(KbSupplementDraft.id))
@@ -286,9 +334,35 @@ async def question_detail(
         or _is_assignee(me_uid, live_assignee)
         or (not q.ticket_id and _is_dept_member(user))
     )
+    # 在途工单截止时间 / 实时接单人（知识库管理员在详情页展示；自动派单派完即可见）
+    ticket_deadline_at = None
+    ticket_assignee_id = None
+    ticket_assignee_name = None
+    if q.ticket_id:
+        t = await db.get(Ticket, int(q.ticket_id))
+        if t is not None:
+            if t.deadline_at:
+                ticket_deadline_at = t.deadline_at.isoformat()
+            if t.assigned_to:
+                ticket_assignee_id = t.assigned_to
+                try:
+                    user_map = await TicketService._get_user_map(user.get("token"))  # noqa: SLF001
+                    ticket_assignee_name = user_map.get(t.assigned_to, t.assigned_to)
+                except Exception:  # noqa: BLE001
+                    ticket_assignee_name = q.assignee_name or t.assigned_to
+                # 快照为空时回填（一次性，列表随即可见）
+                if not q.assignee_name:
+                    q.assignee_id = t.assigned_to
+                    q.assignee_name = ticket_assignee_name
+                    await db.commit()
     return {
         "code": 0,
-        "data": _q_out(q),
+        "data": {
+            **_q_out(q),
+            "ticket_deadline_at": ticket_deadline_at,
+            "ticket_assignee_id": ticket_assignee_id,
+            "ticket_assignee_name": ticket_assignee_name,
+        },
         "drafts": [_d_out(d) for d in drafts],
         "me": {
             # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
@@ -422,6 +496,24 @@ async def submit_review(
     if not has:
         raise HTTPException(400, "没有任何草稿，不能提交审核")
     q.status = "reviewing"
+    # 提交审核后工单转给提单人（知识库管理员）待办：接单人写完 → 审核落回提单人，
+    # 不再继续占着接单人的「待我处理」。审核通过/驳回时再各自处置。
+    if q.ticket_id:
+        ticket = await db.get(Ticket, int(q.ticket_id))
+        if ticket is not None:
+            # 自动派单的单子建单时没有接单人快照，先把实际处理人补进快照：
+            # 奖励按 q.assignee_id 发放，转交后不能再让 _fill_live_assignee_snapshots
+            # 把审核人回填成接单人。
+            if not q.assignee_id and ticket.assigned_to:
+                q.assignee_id = str(ticket.assigned_to)
+                try:
+                    user_map = await TicketService._get_user_map()
+                    q.assignee_name = user_map.get(q.assignee_id) or q.assignee_id
+                except Exception:  # noqa: BLE001
+                    q.assignee_name = q.assignee_name or q.assignee_id
+            target = str(ticket.created_by or "").strip()
+            if target and str(ticket.assigned_to or "") != target:
+                await TicketService.assign_ticket(db, ticket.id, target)
     await db.commit()
     return {"code": 0}
 
@@ -435,6 +527,101 @@ def _kb_file_path(title: str) -> Path:
 
 # 草稿正文里的评论附件图片（环境前缀可有可无：/api、/t/api、/p/api）
 _ATTACH_URL_RE = re.compile(r"/[a-z]?/?api/tasks/attachments/download\?path=([^)\s]+)")
+# 外链图片下载上限（腾讯文档/微信 CDN 等，防止超大文件卡住审核）
+_EXT_IMG_MAX_BYTES = 20 * 1024 * 1024
+# 外链图片域名白名单（后缀匹配）——只允许已知图床，避免 SSRF 到内网/元数据地址
+_EXT_IMG_HOSTS = tuple(
+    h.strip().lower() for h in os.getenv("KB_EXT_IMG_HOSTS", "qpic.cn,qlogo.cn").split(",")
+    if h.strip()
+)
+
+
+def _is_public_ip(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def _external_img_url_allowed(url: str) -> bool:
+    """外链图片 URL 准入：http/https + 域名后缀在白名单内。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:  # noqa: BLE001
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == s or host.endswith("." + s) for s in _EXT_IMG_HOSTS)
+
+
+def _host_resolves_public(host: str) -> bool:
+    """域名解析出的所有 IP 都必须是公网地址（拒绝私网/环回/链路本地 169.254.0.0/16 等）。"""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:  # noqa: BLE001
+        return False
+    ips = {info[4][0] for info in infos if info[4]}
+    return bool(ips) and all(_is_public_ip(ip) for ip in ips)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随跳转：redirect_request 返回 None 时 urllib 直接抛 HTTPError。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+def _fetch_external_image(url: str) -> tuple[bytes, str]:
+    """下载外链图片（SSRF 收口：白名单 + 公网 IP + 禁跳转 + 仅图片 + 大小上限）。
+
+    返回 (bytes, 扩展名)；不满足条件抛 ValueError，调用方保留原链接。
+    """
+    if not _external_img_url_allowed(url):
+        raise ValueError("域名不在外链图片白名单")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not _host_resolves_public(host):
+        raise ValueError("域名解析到非公网地址")
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    })
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=15) as r:
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if not ctype.startswith("image/"):
+            raise ValueError(f"非图片内容: {ctype[:40]}")
+        data = r.read(_EXT_IMG_MAX_BYTES + 1)
+    if len(data) > _EXT_IMG_MAX_BYTES:
+        raise ValueError("图片超过 20MB")
+    ext = "png"
+    for key, val in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
+                     ("gif", "gif"), ("webp", "webp")):
+        if key in ctype:
+            ext = val
+            break
+    return data, ext
+
+
+def _unwrap_markdown_fence(content: str) -> str:
+    """去掉「整篇 Markdown 被一个 ```markdown 代码围栏包住」的外层围栏。
+
+    接单人常从聊天/AI 工具里整篇复制文档，会把开头的 ```markdown 和结尾的 ``` 一起带进来；
+    知识浏览页会把整篇渲染成一个大代码块（黑底），检索也会变成一个大 chunk。
+    只处理「正文首个非空行是 markdown/md 围栏、最后一个非空行是 ```」的情况，其余原样返回。
+    """
+    lines = content.splitlines()
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if first is None or last is None or first == last:
+        return content
+    if not re.fullmatch(r"```(?:markdown|md)", lines[first].strip(), re.IGNORECASE):
+        return content
+    if lines[last].strip() != "```":
+        return content
+    return "\n".join(lines[first + 1:last]).strip()
 
 
 def _localize_images(content: str, media_dir: Path) -> str:
@@ -457,6 +644,9 @@ def _localize_images(content: str, media_dir: Path) -> str:
         if not key:
             bucket, key = settings.COMMENT_BUCKET, obj
         name = Path(key).name or "image.png"
+        # markdown 链接/图片语法在空格和括号处会截断：文件名里的这些字符统一换掉
+        # （知识补充已支持上传 docx/pdf 等原件，用户文件名常带空格与括号）。
+        name = re.sub(r"[()\s%#?]+", "_", name) or "attachment"
         fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
         dest = media_dir / fname
         try:
@@ -474,7 +664,30 @@ def _localize_images(content: str, media_dir: Path) -> str:
             logger.warning(f"[kb-supplement] 图片落盘失败，保留原链接 {obj}: {e}")
             return m.group(0)
 
-    return _ATTACH_URL_RE.sub(_repl, content)
+    content = _ATTACH_URL_RE.sub(_repl, content)
+
+    # 外链图片（腾讯文档 / 微信 CDN 等）：下载到 media/ 落成相对路径。
+    # 这些链接常带签名/有效期，且知识浏览页会把外链当库内相对路径走代理 → 裂图；
+    # 本地化后浏览页与 AI 回答都不再依赖第三方 CDN。失败保留原链接，不阻断入库。
+    _ext_img_re = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
+
+    def _repl_ext(m: "re.Match[str]") -> str:
+        alt, url = m.group(1), m.group(2)
+        try:
+            prefix = f"ext_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:8]}"
+            existing = next(iter(media_dir.glob(f"{prefix}.*")), None) if media_dir.is_dir() else None
+            if existing is not None:
+                return f"![{alt}](media/{existing.name})"
+            data, ext = _fetch_external_image(url)
+            fname = f"{prefix}.{ext}"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            (media_dir / fname).write_bytes(data)
+            return f"![{alt}](media/{fname})"
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-supplement] 外链图片本地化失败，保留原链接 {url}: {e}")
+            return m.group(0)
+
+    return _ext_img_re.sub(_repl_ext, content)
 
 
 @kb_supplement_router.post("/{qid}/approve")
@@ -500,8 +713,11 @@ async def approve_question(
 
     path = _kb_file_path(q.title)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 整篇被 ```markdown 围栏包住时先剥掉外层（否则浏览页整篇渲染成一个大代码块）
+    content = _unwrap_markdown_fence(content.strip())
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
-    content = _localize_images(content.strip(), path.parent / "media")
+    # 外链图片下载是阻塞网络 IO，放线程池避免卡住审核请求
+    content = await run_in_threadpool(_localize_images, content, path.parent / "media")
     path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
 
 
@@ -565,6 +781,12 @@ async def reject_question(
     q.status = "rejected"
     # 存下来给接单人在工单里看（审核页不持久化就没处显示）
     q.review_comment = (req.reason or "").strip()[:500] or None
+    # 驳回后工单回到原接单人，保证他能继续修改并重新提交审核
+    # （_require_handler 以工单当前处理人为准）。
+    if q.ticket_id and q.assignee_id:
+        ticket = await db.get(Ticket, int(q.ticket_id))
+        if ticket is not None and ticket.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+            await TicketService.assign_ticket(db, ticket.id, str(q.assignee_id))
     await db.commit()
     return {"code": 0, "reason": req.reason,
             "reviewer": str(user.get("name") or "") or _uname(user)}
@@ -593,6 +815,8 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    deadline_at: Optional[datetime] = None
 
 
 @kb_supplement_router.post("/{qid}/ticket")
@@ -654,6 +878,19 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
+    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    now_dt = datetime.now(timezone.utc)
+    deadline = req.deadline_at
+    if deadline is not None:
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        if deadline <= now_dt:
+            raise HTTPException(400, "截止时间必须晚于当前时间")
+        if deadline > now_dt + timedelta(days=180):
+            raise HTTPException(400, "截止时间不能超过 180 天")
+    else:
+        deadline = now_dt + timedelta(days=7)
+
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")
     desc = (f"【知识补充】{q.title}\n\n"
@@ -666,7 +903,7 @@ async def create_supplement_ticket(
         priority=TicketPriority.MEDIUM,
         # 留空 → 建单为「待处理」并触发既有 AI 派单链路
         assigned_to=assignee or None,
-        deadline_at=datetime.now(timezone.utc) + timedelta(days=7),
+        deadline_at=deadline,
         metadata_info={"ticket_kind": "kb_supplement",
                        "supplement_question_id": qid, "kb_no": kb_no,
                        "reward_cents": reward,
@@ -742,3 +979,67 @@ async def return_supplement_ticket(
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
     return {"code": 0, "reason": reason}
+
+
+class DeadlineReq(BaseModel):
+    deadline_at: datetime
+
+
+@kb_supplement_router.post("/{qid}/deadline")
+async def update_supplement_deadline(
+    qid: str,
+    req: DeadlineReq,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员改期：更新在途补充工单的截止时间。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单，不能改期")
+    dl = req.deadline_at
+    if dl.tzinfo is None:
+        dl = dl.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if dl <= now:
+        raise HTTPException(400, "截止时间必须晚于当前时间")
+    if dl > now + timedelta(days=180):
+        raise HTTPException(400, "截止时间不能超过 180 天")
+    t = await db.get(Ticket, int(q.ticket_id))
+    if t is None or t.status in (TicketStatus.CLOSED, TicketStatus.CANCELED):
+        raise HTTPException(400, "工单已结束，不能改期")
+    t.deadline_at = dl
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 截止时间改为 {dl.isoformat()}"
+                f" by {user.get('name') or _uname(user)}")
+    return {"code": 0, "deadline_at": dl.isoformat()}
+
+
+@kb_supplement_router.post("/{qid}/revoke")
+async def revoke_supplement_ticket(
+    qid: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """知识库管理员撤回在途补充工单：工单关闭、知识点回「待补充」，可重新提。"""
+    user = _require_operator(user)
+    q = await db.get(KbSupplementQuestion, qid)
+    if not q:
+        raise HTTPException(404, "知识点不存在")
+    if not q.ticket_id:
+        raise HTTPException(400, "该知识点没有在途工单")
+    if q.status not in ("ticketed", "rejected"):
+        raise HTTPException(400, "只有「待填写 / 已驳回」状态可以撤回；审核中请先驳回")
+    await _close_supplement_ticket(q.ticket_id)
+    q.status = "open"
+    q.ticket_id = None
+    q.ticket_no = None        # 号随单，撤回后作废；重新提会拿新号
+    q.assignee_id = None
+    q.assignee_name = None
+    q.review_comment = None
+    q.reward_cents = 0        # 奖励随单作废，重新提时再选
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or _uname(user)} 撤回")
+    return {"code": 0}

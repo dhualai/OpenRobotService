@@ -8,6 +8,7 @@ import { useAuthStore, isManualLogout } from '@/stores/auth';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { WECHAT_CONFIG } from '@/config/wechat';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
 
 /* ---------- 图标 ---------- */
@@ -52,6 +53,24 @@ function EyeOffIcon() {
   );
 }
 
+function MailIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M3 7l9 6 9-6" />
+    </svg>
+  );
+}
+
+function TicketIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 9a2 2 0 0 0 0 6v3a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-3a2 2 0 0 0 0-6V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1z" />
+      <path d="M13 5v2M13 11v2M13 17v2" strokeDasharray="0.1 3.3" />
+    </svg>
+  );
+}
+
 export default function Login() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -61,6 +80,8 @@ export default function Login() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
   // debug=true 时强制显示账密登录表单（便于后台人员登录）；否则走微信登录
   const debugMode = params.get('debug') === 'true';
+  // 客户端形态（ORS-1250）：微信内自动跳 OAuth；浏览器（网页版）直接展示账密表单
+  const isWechat = getClientMode() === 'wechat';
   // reason=logout：来自「退出登录」，停留在登录页由用户手动重新登录
   const reason = params.get('reason');
 
@@ -75,20 +96,31 @@ export default function Login() {
     }
     // 登出后停留在登录页，由用户手动重新登录，避免自动跳微信 OAuth 导致「登出后又被自动登录」跳回原页面
     if (reason === 'logout' || isManualLogout()) return;
-    if (WECHAT_CONFIG.loginEnabled && !debugMode) {
+    // 微信内才自动跳 OAuth；浏览器打开（网页版）停留在账密表单，
+    // 避免非微信环境被整页带去微信授权页卡死（与 authGuard 的分流口径一致）。
+    if (WECHAT_CONFIG.loginEnabled && !debugMode && isWechat) {
       // 携带完整来源地址（含部署前缀）的 base64url state，后端解码后原样回跳
       const state = buildStateFromPath(from);
       window.location.href = buildWechatAuthUrl(state);
     }
-  }, [isLoggedIn, debugMode, from, navigate, reason]);
+  }, [isLoggedIn, debugMode, isWechat, from, navigate, reason]);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [loading, setLoading] = useState(false);
+  // 视图模式（ORS-1250 邀请码注册）：login = 账密登录；register = 邀请码注册（仅网页版可切）
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [regUsername, setRegUsername] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirm, setRegConfirm] = useState('');
+  const [regInvite, setRegInvite] = useState('');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (mode === 'register') return handleRegister();
     if (!username.trim() || !password) {
       Toast({ message: '请输入账号和密码', theme: 'warning' });
       return;
@@ -110,6 +142,47 @@ export default function Login() {
     }
   };
 
+  // 邀请码注册（ORS-1250）：成功即返回登录态，直接进系统（免二次登录）
+  const handleRegister = async () => {
+    if (!regUsername.trim() || !regPassword || !regInvite.trim()) {
+      Toast({ message: '请填写账号、密码和邀请码', theme: 'warning' });
+      return;
+    }
+    if (regPassword.length < 8) {
+      Toast({ message: '密码至少 8 位', theme: 'warning' });
+      return;
+    }
+    if (regPassword !== regConfirm) {
+      Toast({ message: '两次输入的密码不一致', theme: 'warning' });
+      return;
+    }
+    setLoading(true);
+    try {
+      const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number }>(
+        '/register',
+        {
+          method: 'POST',
+          skipAuth: true,
+          body: JSON.stringify({
+            username: regUsername.trim(),
+            password: regPassword,
+            invite_code: regInvite.trim(),
+            name: regName.trim(),
+            email: regEmail.trim(),
+          }),
+        },
+      );
+      login(data, regUsername.trim());
+      Toast({ message: '注册成功', theme: 'success' });
+      navigate(from, { replace: true });
+    } catch (err) {
+      Toast({ message: `注册失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="login-page">
       <div className="login-card">
@@ -120,45 +193,148 @@ export default function Login() {
         </div>
 
         <form className="login-form" onSubmit={handleSubmit}>
-          <div className="login-field">
-            <span className="login-field__icon"><UserIcon /></span>
-            <input
-              data-testid="login-username"
-              className="login-field__input"
-              type="text"
-              placeholder="请输入账号"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-            />
-          </div>
+          {mode === 'login' ? (
+            <>
+              <div className="login-field">
+                <span className="login-field__icon"><UserIcon /></span>
+                <input
+                  data-testid="login-username"
+                  className="login-field__input"
+                  type="text"
+                  placeholder="请输入账号"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoComplete="username"
+                />
+              </div>
 
-          <div className="login-field">
-            <span className="login-field__icon"><LockIcon /></span>
-            <input
-              data-testid="login-password"
-              className="login-field__input"
-              type={showPwd ? 'text' : 'password'}
-              placeholder="请输入密码"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-            />
-            <button
-              type="button"
-              className="login-field__eye"
-              onClick={() => setShowPwd((v) => !v)}
-              aria-label={showPwd ? '隐藏密码' : '显示密码'}
-            >
-              {showPwd ? <EyeOffIcon /> : <EyeIcon />}
-            </button>
-          </div>
+              <div className="login-field">
+                <span className="login-field__icon"><LockIcon /></span>
+                <input
+                  data-testid="login-password"
+                  className="login-field__input"
+                  type={showPwd ? 'text' : 'password'}
+                  placeholder="请输入密码"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  className="login-field__eye"
+                  onClick={() => setShowPwd((v) => !v)}
+                  aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                >
+                  {showPwd ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="login-field">
+                <span className="login-field__icon"><UserIcon /></span>
+                <input
+                  data-testid="register-username"
+                  className="login-field__input"
+                  type="text"
+                  placeholder="账号（字母开头，3~32 位）"
+                  value={regUsername}
+                  onChange={(e) => setRegUsername(e.target.value)}
+                  autoComplete="username"
+                />
+              </div>
+              <div className="login-field">
+                <span className="login-field__icon"><UserIcon /></span>
+                <input
+                  data-testid="register-name"
+                  className="login-field__input"
+                  type="text"
+                  placeholder="称呼（选填）"
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                />
+              </div>
+              <div className="login-field">
+                <span className="login-field__icon"><MailIcon /></span>
+                <input
+                  data-testid="register-email"
+                  className="login-field__input"
+                  type="email"
+                  placeholder="邮箱（选填，用于日后找回密码）"
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  autoComplete="email"
+                />
+              </div>
+              <div className="login-field">
+                <span className="login-field__icon"><LockIcon /></span>
+                <input
+                  data-testid="register-password"
+                  className="login-field__input"
+                  type={showPwd ? 'text' : 'password'}
+                  placeholder="密码（至少 8 位）"
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
+                <button
+                  type="button"
+                  className="login-field__eye"
+                  onClick={() => setShowPwd((v) => !v)}
+                  aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                >
+                  {showPwd ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+              <div className="login-field">
+                <span className="login-field__icon"><LockIcon /></span>
+                <input
+                  data-testid="register-confirm"
+                  className="login-field__input"
+                  type={showPwd ? 'text' : 'password'}
+                  placeholder="确认密码"
+                  value={regConfirm}
+                  onChange={(e) => setRegConfirm(e.target.value)}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div className="login-field">
+                <span className="login-field__icon"><TicketIcon /></span>
+                <input
+                  data-testid="register-invite"
+                  className="login-field__input"
+                  type="text"
+                  placeholder="邀请码（向对接人索取）"
+                  value={regInvite}
+                  onChange={(e) => setRegInvite(e.target.value)}
+                />
+              </div>
+            </>
+          )}
 
-        <button data-testid="login-submit" className="login-btn" type="submit" disabled={loading}>
-          {loading ? <span className="login-btn__spinner" /> : '登录'}
+        <button
+          data-testid={mode === 'login' ? 'login-submit' : 'register-submit'}
+          className="login-btn"
+          type="submit"
+          disabled={loading}
+        >
+          {loading ? <span className="login-btn__spinner" /> : (mode === 'login' ? '登录' : '注册并登录')}
         </button>
 
-        {WECHAT_CONFIG.loginEnabled && (
+        {/* 网页版切换登录/注册（ORS-1250）：微信内不显示（微信用户走 OAuth 无需注册） */}
+        {!isWechat && (
+          <button
+            type="button"
+            data-testid="login-mode-toggle"
+            className="login-card__hint"
+            style={{ background: 'none', border: 'none', padding: '8px 0 0', cursor: 'pointer', width: '100%' }}
+            onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setShowPwd(false); }}
+          >
+            {mode === 'login' ? '没有账号？使用邀请码注册' : '已有账号？返回登录'}
+          </button>
+        )}
+
+        {WECHAT_CONFIG.loginEnabled && isWechat && (
           <button
             type="button"
             className="login-btn"
@@ -173,7 +349,11 @@ export default function Login() {
         )}
       </form>
 
-        <p className="login-card__foot">© OpenRobotService · 服务号 H5</p>
+        {/* 网页版（浏览器）提示：公众号用户的正确入口是微信菜单（ORS-1250/E7 缓解） */}
+        {!isWechat && WECHAT_CONFIG.loginEnabled && (
+          <p className="login-card__hint">公众号用户请在微信内打开本页，可自动登录</p>
+        )}
+        <p className="login-card__foot">© OpenRobotService · {isWechat ? '服务号 H5' : 'Web'}</p>
       </div>
     </div>
   );

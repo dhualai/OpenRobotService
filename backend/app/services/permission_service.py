@@ -3,6 +3,7 @@ import time
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.db import SessionLocal
+from app.core.usp_access import has_usp_product_access
 from app.models import UserDB, Role, Permission, Project, role_permissions, user_project_roles
 from app.models.organization import Company, Department
 
@@ -287,9 +288,9 @@ class PermissionService:
         return user_permissions
 
     @staticmethod
-    def get_user_with_roles(username: str) -> Optional[Dict[str, Any]]:
+    def get_user_with_roles(username: str, *, use_cache: bool = True) -> Optional[Dict[str, Any]]:
         # TTL 缓存命中检查
-        cached = _user_roles_cache.get(username)
+        cached = _user_roles_cache.get(username) if use_cache else None
         if cached is not None:
             ts = _user_roles_cache_ts.get(username, 0)
             if time.time() - ts < _USER_ROLES_CACHE_TTL:
@@ -411,6 +412,8 @@ class PermissionService:
                 'projectPermissions': project_permissions_dict,
                 'name': getattr(db_user, 'name', None),
                 'status': getattr(db_user, 'status', 'inactive'),
+                'usp_product_visible': getattr(db_user, 'usp_product_visible', None),
+                'usp_product_access': has_usp_product_access(db_user),
                 'external_credentials': external_credentials,
                 'avatar_resource_id': getattr(db_user, 'avatar_resource_id', None),
                 'company_id': cid,

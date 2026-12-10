@@ -21,12 +21,9 @@ if env_file.is_file():
         k, _, v = line.partition("=")
         os.environ.setdefault(k.strip(), v.strip())
 
-import re
-
-_live = os.environ.get("DATABASE_URL") or "postgresql+psycopg://topo:topo@127.0.0.1:5432/topo"
-os.environ["DATABASE_URL"] = os.environ.get("TOPO_TEST_DATABASE_URL") or re.sub(
-    r"/[^/]+$", "/topo_test", _live.split("?")[0]
-)
+# 单测单独用 kb_test，不碰摇人吧的 helpdesk_724。
+_live = os.environ.get("TOPO_TEST_DATABASE_URL") or "mysql+pymysql://CHANGE_ME_user:CHANGE_ME_pw@127.0.0.1:3306/kb_test?charset=utf8mb4"
+os.environ["DATABASE_URL"] = _live
 
 sys.path.insert(0, str(ROOT / "server"))
 
@@ -54,7 +51,34 @@ SECRET_BODY = "SECRET_MODULE_PLAINTEXT_BODY"
 PUBLIC_BODY = "public module body"
 
 
-def _pg_up(url: str) -> bool:
+def _require_test_database(url: str) -> None:
+    """pytest 会 drop_all。只允许库名 kb_test，避免误指 helpdesk_724 把智库表清掉。"""
+    from sqlalchemy.engine.url import make_url
+
+    name = (make_url(url).database or "").strip()
+    if not name.startswith("kb_test"):
+        raise RuntimeError(
+            f"TOPO_TEST_DATABASE_URL 的库名是 {name!r}，单测只允许 kb_test，拒绝 drop_all"
+        )
+
+
+def _ensure_mysql_database(url: str) -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine.url import make_url
+
+    parsed = make_url(url)
+    name = parsed.database
+    if not name:
+        return
+    server = create_engine(parsed.set(database=None), isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+    with server.connect() as conn:
+        conn.execute(
+            text(f"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+        )
+    server.dispose()
+
+
+def _db_up(url: str) -> bool:
     try:
         from sqlalchemy import create_engine, text
 
@@ -74,8 +98,14 @@ def crypto():
 @pytest.fixture(scope="session")
 def db_engine():
     url = os.environ["DATABASE_URL"]
-    if not _pg_up(url):
-        pytest.skip("postgres not running on 127.0.0.1 — start docker compose")
+    if url.startswith("mysql"):
+        _require_test_database(url)
+        try:
+            _ensure_mysql_database(url)
+        except Exception:
+            pytest.skip("MySQL not running — set TOPO_TEST_DATABASE_URL")
+    if not _db_up(url):
+        pytest.skip("MySQL not running — set TOPO_TEST_DATABASE_URL")
     get_settings.cache_clear()
     configure(url)
     from app.infra.db import engine as eng
@@ -86,13 +116,23 @@ def db_engine():
     from app.infra.schema import apply_schema
 
     with eng.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
+        if eng.dialect.name == "mysql":
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+        conn.execute(text("DROP TABLE IF EXISTS kb_alembic_version"))
     Base.metadata.drop_all(eng)
+    if eng.dialect.name == "mysql":
+        with eng.begin() as conn:
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
     apply_schema(eng)
     yield eng
     with eng.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
+        if eng.dialect.name == "mysql":
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+        conn.execute(text("DROP TABLE IF EXISTS kb_alembic_version"))
     Base.metadata.drop_all(eng)
+    if eng.dialect.name == "mysql":
+        with eng.begin() as conn:
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
 
 
 @pytest.fixture()

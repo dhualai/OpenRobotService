@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 from playwright.sync_api import (
     Error as PlaywrightError,
     Locator,
     Page,
+    Response,
     TimeoutError as PlaywrightTimeoutError,
     expect,
 )
@@ -73,7 +76,7 @@ class UiPageActions:
         )
 
     def ensure_ticket_draft_modal(self, *, project_name: str | None = None) -> None:
-        modal = self.page.get_by_test_id("chat-ticket-draft-modal")
+        modal = self.page.locator('[data-testid="chat-ticket-draft-modal"]:visible')
         spinner = self.page.locator(".chat-send-btn__spinner:visible")
         expect(spinner).to_be_hidden(timeout=60_000)
         try:
@@ -84,10 +87,13 @@ class UiPageActions:
         transfer = self.page.get_by_test_id("chat-transfer-ticket")
         transfer.click()
         if project_name:
-            choice = self.page.locator("button.chat-proj-choices__btn:enabled").filter(
+            choice = self.page.locator("button.chat-proj-choices__btn:enabled:visible").filter(
                 has=self.page.get_by_text(project_name, exact=True),
             ).last
-            expect(modal.or_(choice).first).to_be_visible(timeout=35_000)
+            missing_info = self.page.locator(".chat-ticket-missing:visible")
+            expect(modal.or_(choice).or_(missing_info).first).to_be_visible(timeout=35_000)
+            if not modal.is_visible() and not choice.is_visible() and missing_info.is_visible():
+                raise AssertionError("转工单后页面提示工单信息不足，未生成草稿")
             if not modal.is_visible() and choice.is_visible():
                 choice.click()
                 expect(spinner).to_be_hidden(timeout=60_000)
@@ -206,6 +212,27 @@ class UiPageActions:
                 f"提交已解决失败: HTTP {response_info.value.status}"
             )
 
+    def reopen_ticket(self, ticket_id: int, stage: str, end_time: str) -> Response:
+        self.page.get_by_role("button", name="未解决", exact=True).click()
+        popup = self.page.locator(".ticket-edit").filter(
+            has=self.page.get_by_role("heading", name="标记未解决", exact=True),
+        )
+        expect(popup).to_be_visible(timeout=20_000)
+        stages = popup.get_by_role("combobox")
+        option = stages.locator("option").filter(has_text=re.compile(rf"·\s*{re.escape(stage)}$"))
+        expect(option).to_have_count(1)
+        value = option.get_attribute("value")
+        assert value, f"打回阶段「{stage}」没有可选值"
+        stages.select_option(value=value)
+        self._select_date(popup.get_by_placeholder("点击选择节点结束时间"), end_time)
+
+        with self.page.expect_response(
+            lambda response: response.request.method == "POST"
+            and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}/reopen-step"),
+        ) as result:
+            popup.get_by_role("button", name="确认打回", exact=True).click()
+        return result.value
+
     def close_ticket(self) -> None:
         with self.page.expect_response(
             lambda response: "/status" in response.url
@@ -224,18 +251,22 @@ class UiPageActions:
         target.fill(value)
 
     def _fill_date_picker(self, test_id: str, value: str) -> None:
-        target = self._input_target(test_id)
+        self._select_date(self._input_target(test_id), value)
+
+    def _select_date(self, target: Locator, value: str) -> None:
         target.click()
 
-        popup = self.page.locator(".ant-picker-dropdown:visible").last
-        expect(popup).to_be_visible(timeout=10_000)
+        days = self.page.locator("td.ant-picker-cell[title]")
+        popup = self.page.locator(".ant-picker-dropdown:visible").filter(has=days).last
+        day_cells = popup.locator("td.ant-picker-cell[title]")
 
         target_date = datetime.strptime(value, "%Y-%m-%d %H:%M").date()
         date_cell = popup.locator(f'td[title="{target_date.isoformat()}"]')
         for _ in range(24):
+            expect(day_cells.first).to_be_visible(timeout=10_000)
             if date_cell.count():
                 break
-            visible_dates = popup.locator("td[title]").evaluate_all(
+            visible_dates = day_cells.evaluate_all(
                 r"(cells) => cells.map(cell => cell.title).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))"
             )
             if not visible_dates:
@@ -254,13 +285,15 @@ class UiPageActions:
 
     def _input_target(self, test_id: str) -> Locator:
         locator = self.page.get_by_test_id(test_id).first
-        tag_name = locator.evaluate("(element) => element.tagName.toLowerCase()")
-        if tag_name in {"input", "textarea"}:
+        is_text_control = locator.evaluate(
+            '(element) => ["INPUT", "TEXTAREA"].includes(element.tagName) || element.isContentEditable'
+        )
+        if is_text_control:
             return locator
-        # 容器里可能先出现隐藏的文件上传框（type=file accept=image/*），
-        # 直接取 .first 会拿到它，fill 必然超时。只挑可输入文本的控件。
+        # 解决方式的富文本编辑器与旧文本框共用容器标识，容器也可能含隐藏上传框。
         return locator.locator(
-            'input:not([type="file"]):not([type="hidden"]), textarea'
+            'input:not([type="file"]):not([type="hidden"]):visible, textarea:visible, '
+            '[contenteditable="true"]:visible, [contenteditable="plaintext-only"]:visible'
         ).first
 
     def _wait_for_login_success_toast(self) -> None:

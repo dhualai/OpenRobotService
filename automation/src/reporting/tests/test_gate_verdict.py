@@ -234,18 +234,28 @@ def test_business_report_can_load_evidence_from_a_selected_ui_run():
         if step.get("with", {}).get("name") == "service-account-ui-evidence"
     }
     assert report["permissions"]["actions"] == "read"
-    assert set(downloads) == {"${{ inputs.ui_evidence_run_id }}", "${{ inputs.learner_evidence_run_id }}"}
+    assert set(downloads) == {
+        "${{ inputs.ui_evidence_run_id }}",
+        "${{ inputs.learner_evidence_run_id }}",
+        "${{ inputs.ticket_return_evidence_run_id }}",
+    }
     assert all(step["continue-on-error"] for step in downloads.values())
-    assert len({step["with"]["path"] for step in downloads.values()}) == 2
+    assert len({step["with"]["path"] for step in downloads.values()}) == 3
     business = next(step for step in report["steps"] if step.get("id") == "business-html")
     assert "--service-account-ui-environment service-account-test" in business["run"]
     assert "--service-account-learner-results automation/output/ui-learner-evidence" in business["run"]
+    assert "--ticket-return-evidence automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json" in business["run"]
     ui_steps = ui["jobs"]["ui-regression"]["steps"]
     assert any("test_service_account_ticket_lifecycle.py" in step.get("run", "") for step in ui_steps)
-    [upload] = [
-        step for step in ui_steps if step.get("with", {}).get("name") == "service-account-ui-evidence"
-    ]
-    assert "inputs.deployment_commit == github.sha" in upload["if"]
-    assert any(path.endswith("/service-account-ui-run.json") for path in upload["with"]["path"].splitlines())
+    upload = next(step for step in ui_steps if step.get("name") == "Upload business UI results")
+    assert "'service-account-ui-evidence'" in upload["with"]["name"]
+    assert "service-account-ui-evidence-{0}" in upload["with"]["name"]
+    assert "steps.record-evidence.outcome == 'success'" in upload["if"]
+    record = next(step for step in ui_steps if step.get("id") == "record-evidence")
+    assert "inputs.deployment_commit == github.sha" in record["if"]
+    assert "steps.recheck-deployment.outcome == 'success'" in record["if"]
+    artifacts = upload["with"]["path"].splitlines()
+    assert any(path.endswith("/service-account-ui-run.json") for path in artifacts)
+    assert any(path.endswith("/p0-ticket-return-evidence.json") for path in artifacts)
     verify = next(step for step in ui_steps if step.get("id") == "verify-deployment")
     assert 'git diff --quiet "$UI_DEPLOYMENT_COMMIT" HEAD -- frontend backend ai deploy doc-service' in verify["run"]

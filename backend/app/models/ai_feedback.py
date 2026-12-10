@@ -24,9 +24,16 @@ class AiAnswerFeedback(Base):
     question = Column(Text, nullable=True, comment="用户问题快照")
     answer_excerpt = Column(Text, nullable=True, comment="AI 回答快照（截断）")
     sources = Column(Text, nullable=True, comment="本轮检索来源摘要 JSON")
-    reason = Column(String(24), nullable=False, comment="unsolved/wrong/incomplete/other")
+    reason = Column(String(24), nullable=False,
+                    comment="unsolved/wrong/incomplete/other；点👍/👎 即时反应占位为 like/dislike")
+    # 1204：回答下方 👍/👎 的态度复用本表记录——reason='like'/'dislike' 为纯反应占位行
+    # （status='reaction'），点踩后再提交详细反馈时合并为正式 reason。不新增列，
+    # 避免生产发布因 schema check 缺列被拦。
     content = Column(Text, nullable=True, comment="用户描述")
     images = Column(Text, nullable=True, comment="截图 URL 列表 JSON，≤3 张")
+    # 反馈时可附带的「前几轮对话」快照（[{role,content}]，JSON）——
+    # 只带当前这条回答之前的内容，供工作台判断上下文；老数据为空
+    dialog_context = Column(Text, nullable=True, comment="前几轮对话快照 JSON")
     status = Column(String(24), nullable=False, default="pending",
                     server_default=text("'pending'"), index=True,
                     comment="pending/accepted/rejected")

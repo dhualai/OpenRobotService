@@ -102,7 +102,8 @@ export default function SpecDocField({ value, onChange, disabled = false }: Spec
           {value.source_files?.length > 0 && (
             <div className="spec-field__file">📎 {value.source_files[0].filename}</div>
           )}
-          <MarkdownRenderer content={value.content} compact />
+          {/* 与 SpecDocCard / 编辑器预览同口径：单换行即换行 */}
+          <MarkdownRenderer content={value.content} compact breaks />
           <button type="button" className="spec-field__clear" onClick={() => onChange(null)}>
             清除文档
           </button>

@@ -10,10 +10,14 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getTicketStatusCount, TICKET_STATUS_LIST, URGENCY_LIST } from '@/shared/constants/dashboard';
+import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
+import { Cpu } from 'lucide-react';
+import '@/shared/styles/usp-product.css';
+import { canViewKbEntry } from '@/shared/constants/kbDepartment';
+import { ENV_PREFIX } from '@/config/api';
 import {
   fetchDashboardSummaryAll, syncWecomProjects,
-  type TicketSummary, type ProjectMonthlySummary, type UrgencySummary, type ProjectBriefItem,
+  type TicketSummary, type ProjectMonthlySummary, type ProjectBriefItem,
 } from '@/api/dashboard';
 import UserAvatarMenu from '@/shared/components/UserAvatarMenu';
 import AvatarImg from '@/shared/components/AvatarImg';
@@ -38,6 +42,7 @@ import { PERM_LEARNING } from '@/api/learning';
 import { POLL_INTERVAL_MS } from '@/config/poll';
 import { setShareMeta, shareImageUrl } from '@/shared/utils/shareMeta';
 import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { MORE_FUNCTION_ENTRIES, type MoreEntryIconKind } from './moreEntries';
 
 /** 更多功能入口图标：与 macaron admin 页的 lucide 图标同款线条 */
@@ -97,7 +102,7 @@ function MoreEntryIcon({ kind }: { kind: MoreEntryIconKind }) {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const { hasPermission, projectIds, username, name, avatarResourceId } = useAuthStore();
+  const { hasPermission, projectIds, username, name, avatarResourceId, departmentId, isAdmin, uspProductAccess } = useAuthStore();
 
   // 转发卡片（ORS-1086）：后台首页也预置标题与描述，企微读 head、微信走 JS-SDK。
   useEffect(() => {
@@ -112,6 +117,9 @@ export default function Dashboard() {
   const canViewAll = hasPermission(PERMISSION_VIEW_ALL);
   // 资源管理入口需 backend:resource:base:read 权限（隐藏「数据资源」弹层中相应入口）
   const canReadResource = hasPermission(PERMISSION_RESOURCE_READ);
+  // 知识库只对「智能规划研究院」开放（admin 直通）；后端 /api/admin/kb/* 同口径拦截
+  // 知识库：生产仅部门/admin/超管名单；测试环境（/t）登录即可见（只有研发用）
+  const canViewKb = canViewKbEntry(ENV_PREFIX === '/p', isAdmin, departmentId, name, username);
   // stale-while-revalidate：优先用上次缓存的看板数据立即渲染图表（产品口径），
   // 本次 summary-all 返回后覆盖刷新；换账号/口径变化/过期则回退空态
   const filterKey = useMemo(
@@ -123,7 +131,6 @@ export default function Dashboard() {
   );
   const [ticketSummary, setTicketSummary] = useState<TicketSummary | null>(cachedRef.current?.tickets ?? null);
   const [monthlySummary, setMonthlySummary] = useState<ProjectMonthlySummary | null>(cachedRef.current?.monthly ?? null);
-  const [urgencySummary, setUrgencySummary] = useState<UrgencySummary | null>(cachedRef.current?.urgency ?? null);
   const [projects, setProjects] = useState<ProjectBriefItem[]>(cachedRef.current?.projects_brief ?? []);
   const [syncing, setSyncing] = useState(false);
   const [dataResourceSheetVisible, setDataResourceSheetVisible] = useState(false);
@@ -140,7 +147,6 @@ export default function Dashboard() {
       .then((all) => {
         setTicketSummary(all.tickets);
         setMonthlySummary(all.monthly);
-        setUrgencySummary(all.urgency);
         setProjects(all.projects_brief ?? []);
         // 缓存整包（含工单监测/类型分布/响应时间）：本页只消费部分字段，
         // 「工单数据看板」页读同一份缓存，两页首屏都能先渲染上次快照
@@ -233,6 +239,8 @@ export default function Dashboard() {
         </div>
 
         {/* ============ 奖励汇总卡：待提现 / 累计已到账；点击整张卡进入 /rewards ============ */}
+        {/* 提现走微信商家转账，网页版（浏览器）隐藏整块入口（ORS-1250/E13） */}
+        {getClientMode() === 'wechat' && (<>
         <SectionTitle title="我的奖励" moreText="奖励记录" onMore={() => navigate('/rewards')} />
         <section
           className="mac-card mac-card--pad"
@@ -277,6 +285,7 @@ export default function Dashboard() {
             </span>
           </div>
         </section>
+        </>)}
 
         <SectionTitle title="知识贡献榜"><Link className="mac-section-title__more" style={{ textDecoration: 'none' }} to="/admin/knowledge">详细榜单 <MacChevronRight size={14} aria-hidden /></Link></SectionTitle>
         <KnowledgeContributionCard key={username} />
@@ -353,20 +362,8 @@ export default function Dashboard() {
             <MacStat value={projects.filter((p) => !p.contact_person).length} label="对接人缺省" tone="blue-4" onClick={() => navigate('/admin/project-progress?filter=no_contact')} />
           </div>
 
-          <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>项目紧急度看板</h3>
-          <div className="mac-urgency-grid">
-            {URGENCY_LIST.map((u) => (
-              <div
-                key={u.key}
-                className="mac-urgency-card"
-                data-tone={u.tone}
-                onClick={() => navigate(`/admin/dashboard/projects/urgency/${u.key}`)}
-              >
-                <div className="mac-urgency-card__value">{urgencySummary?.by_urgency[u.key] ?? 0}</div>
-                <div className="mac-urgency-card__label">{u.label}</div>
-              </div>
-            ))}
-          </div>
+          <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
+          {uspProductAccess && <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>}
         </section>
 
         {/* ============ 下：更多功能 ============ */}
@@ -413,14 +410,16 @@ export default function Dashboard() {
               <span style={{ fontSize: 18 }}>📥</span>
               <span style={{ fontSize: 15 }}>数据导入</span>
             </div>
-            {/* 知识库浏览（ORS-716）：服务器 kb 目录的目录树 + md 预览 */}
-            <div
-              onClick={() => { setDataResourceSheetVisible(false); navigate('/admin/kb'); }}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', borderBottom: '1px solid #f0f0f0', cursor: 'pointer' }}
-            >
-              <span style={{ fontSize: 18 }}>📚</span>
-              <span style={{ fontSize: 15 }}>知识库</span>
-            </div>
+            {/* 知识库浏览（ORS-716）：服务器 kb 目录的目录树 + md 预览；仅智能规划研究院可见 */}
+            {canViewKb && (
+              <div
+                onClick={() => { setDataResourceSheetVisible(false); navigate('/admin/kb'); }}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', borderBottom: '1px solid #f0f0f0', cursor: 'pointer' }}
+              >
+                <span style={{ fontSize: 18 }}>📚</span>
+                <span style={{ fontSize: 15 }}>知识库</span>
+              </div>
+            )}
             <div
               onClick={() => setDataResourceSheetVisible(false)}
               style={{ textAlign: 'center', padding: '14px 0', color: '#999', fontSize: 15, cursor: 'pointer' }}

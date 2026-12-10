@@ -132,7 +132,12 @@ def _ui_target():
         tunnel_manager.stop()
 
 
-@pytest.fixture(scope="session")
+def _ui_regression_scope(*, fixture_name, config) -> str:
+    # Combined deployment cases each start with independent browser sessions.
+    return "function" if os.getenv("UI_DEPLOYMENT_REPORT_SUITE") == "1" else "session"
+
+
+@pytest.fixture(scope=_ui_regression_scope)
 def ui_regression_runtime() -> Iterator[UiRegressionRuntime]:
     if os.getenv("UI_REGRESSION_E2E", "0") != "1":
         pytest.skip("UI_REGRESSION_E2E=1 is required")

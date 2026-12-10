@@ -13,17 +13,17 @@ def upgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
     tables = set(insp.get_table_names())
-    if "requirements" not in tables:
+    if "kb_requirements" not in tables:
         return
-    if "requirement_feature_links" in tables:
+    if "kb_requirement_feature_links" in tables:
         bind.execute(
             text(
                 """
-                UPDATE requirements SET status = 'pending_link'
+                UPDATE kb_requirements SET status = 'pending_link'
                 WHERE status = 'developing'
                   AND NOT EXISTS (
-                    SELECT 1 FROM requirement_feature_links l
-                    WHERE l.requirement_id = requirements.id
+                    SELECT 1 FROM kb_requirement_feature_links l
+                    WHERE l.requirement_id = kb_requirements.id
                   )
                 """
             )
@@ -31,11 +31,11 @@ def upgrade() -> None:
         bind.execute(
             text(
                 """
-                UPDATE requirements SET status = 'pending_link'
+                UPDATE kb_requirements SET status = 'pending_link'
                 WHERE status = 'done'
                   AND NOT EXISTS (
-                    SELECT 1 FROM requirement_feature_links l
-                    WHERE l.requirement_id = requirements.id
+                    SELECT 1 FROM kb_requirement_feature_links l
+                    WHERE l.requirement_id = kb_requirements.id
                   )
                 """
             )
@@ -45,6 +45,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
-    if "requirements" not in set(insp.get_table_names()):
+    if "kb_requirements" not in set(insp.get_table_names()):
         return
-    bind.execute(text("UPDATE requirements SET status = 'developing' WHERE status = 'pending_link'"))
+    bind.execute(text("UPDATE kb_requirements SET status = 'developing' WHERE status = 'pending_link'"))

@@ -96,7 +96,8 @@ export interface WithdrawResp {
  * 命中 5 分钟 GET 缓存会让用户看到「明明已到账却还显示提现中」。
  */
 export function fetchRewards(params?: {
-  status?: RewardStatus | '';
+  /** 单值 RewardStatus，或逗号分隔多值如 'pending,withdrawing'；空字符串表示全部 */
+  status?: RewardStatus | '' | string;
   page?: number;
   size?: number;
 }): Promise<RewardListResp> {

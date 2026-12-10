@@ -9,7 +9,8 @@ import logging
 import csv
 import asyncio
 from difflib import SequenceMatcher
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Set
+from urllib.parse import urlparse
 from fastapi import APIRouter, Request, Query, HTTPException, Body, Depends, UploadFile, File, Form
 from fastapi.responses import RedirectResponse, PlainTextResponse, Response, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -33,6 +34,7 @@ from app.wechat.utils.opt_logger import log_operation
 from app.services.hmac_utils import generate_password, chinese_to_pinyin, get_password_hash, verify_password
 from app.services.user_service import user_service
 from app.core.database import db_manager, UserDB
+from app.core.auth_routes import get_current_active_user_from_token
 from app.models.user_info import UserInfo
 from app.models.user_statistics import UserStatistics
 from app.models.wechat_activity import WechatUserActivity
@@ -47,22 +49,67 @@ router = APIRouter(tags=["微信接口"])
 user_states = {}
 
 
-def resolve_callback_target(state: Optional[str], scheme: str, netloc: str) -> str:
+def _build_callback_allowed_hosts(callback_netloc: str) -> Set[str]:
+    """根据配置和当前回调请求，构造允许的前端回跳域名集合。
+
+    白名单来源（安全合并）：
+    1. settings.FRONTEND_BASE_URL 解析出的 netloc（前端部署域名）
+    2. 当前回调请求的 netloc（同域部署时和 #1 相同，但能兜底）
+    3. 本地开发常用的 localhost / 127.0.0.1 + 端口
+
+    不在白名单里的 base64url 解码 URL 一律降级为 old-format 重拼，
+    防止 state 参数被篡改为攻击者域名。
+    """
+    allowed: Set[str] = set()
+
+    # 1. 从 FRONTEND_BASE_URL 抽 netloc
+    if settings.FRONTEND_BASE_URL:
+        try:
+            parsed = urlparse(settings.FRONTEND_BASE_URL)
+            if parsed.netloc:
+                allowed.add(parsed.netloc)
+                # 同时允许无端口的 host（浏览器里常见写法不带 :port）
+                if parsed.hostname:
+                    allowed.add(parsed.hostname)
+        except Exception:
+            logger.warning(f"[wechat_callback] FRONTEND_BASE_URL 解析失败，跳过白名单贡献: {settings.FRONTEND_BASE_URL!r}")
+
+    # 2. 回调自身 netloc
+    if callback_netloc:
+        allowed.add(callback_netloc)
+        try:
+            allowed.add(callback_netloc.split(":", 1)[0])
+        except Exception:
+            pass
+
+    # 3. 本地开发兜底
+    allowed.update({"localhost", "127.0.0.1"})
+
+    logger.debug(f"[wechat_callback] resolve_callback_target allowed hosts: {sorted(allowed)}")
+    return allowed
+
+
+def resolve_callback_target(
+    state: Optional[str],
+    scheme: str,
+    netloc: str,
+    allowed_hosts: Optional[Set[str]] = None,
+) -> str:
     """根据微信授权回调的 state 还原前端回跳地址（不含 token）。
 
-
+    白名单保护（#7 修）：若 state 按新格式 base64url 解码后得到 http(s):// URL，
+    其 netloc 必须在 allowed_hosts 集合里，否则丢弃这条解码结果，降级走 old-format。
 
     新格式（前端 buildStateFromPath）：state 为 base64url 编码的**完整地址**
-
         （origin + 部署前缀 + 路由路径，如 https://usp.ep-zl.com/p/app/app/admin/wechat）。
-
-        解码成功且以 http(s):// 开头则直接使用，避免丢失 /p/app 部署前缀。
+        解码 + 白名单校验通过 → 原样返回，避免丢失 /p/app 部署前缀。
 
     旧格式（兼容）：state 为路由路径且把 '/' 编码成 '0'（如 0app0admin0wechat），
-
         此时用回调请求的 scheme+netloc 重拼（可能缺少部署前缀，仅作兜底）。
 
     """
+    allowed_hosts = allowed_hosts or set()
+    fallback_suffix = (state.replace('0', '/') if state else '/app/call')
 
     if state:
         try:
@@ -74,14 +121,34 @@ def resolve_callback_target(state: Optional[str], scheme: str, netloc: str) -> s
                 decoded = base64.b64decode(state + padding).decode('utf-8')
 
             if decoded.startswith('http://') or decoded.startswith('https://'):
-                return decoded
+                parsed = urlparse(decoded)
+                # 白名单校验：必须有 netloc 且在允许列表里
+                decoded_host = parsed.netloc
+                decoded_host_only = decoded_host.split(":", 1)[0] if decoded_host else ""
+                if decoded_host and (
+                    decoded_host in allowed_hosts
+                    or decoded_host_only in allowed_hosts
+                ):
+                    return decoded
+                else:
+                    logger.warning(
+                        f"[wechat_callback] state 解码后的目标域名不在白名单内，拒绝！"
+                        f" decoded={decoded!r} allowed={sorted(allowed_hosts)} —— 降级为回调域名兜底"
+                    )
         except Exception:
             pass
-        # 旧格式兜底：'0' 还原为 '/'
-        processed_path = state.replace('0', '/')
-    else:
-        processed_path = '/app/call'
-    return f"{scheme}://{netloc}{processed_path}"
+
+    return f"{scheme}://{netloc}{fallback_suffix}"
+
+
+def _mask_token(tok: Optional[str]) -> str:
+    """token 日志脱敏：只露前 6 位 + 后 4 位。"""
+    if not tok:
+        return "<empty>"
+    if len(tok) <= 12:
+        return f"{tok[:3]}...{tok[-3:]}"
+    return f"{tok[:6]}...{tok[-4:]}"
+
 
 
 class _InMemoryUploadFile:
@@ -304,45 +371,16 @@ async def handle_event_message(message: dict):
     return Response(content='', media_type="text/xml")
 
 
-@router.post("/login")
-async def wechat_login(openid: str = Body(..., description="微信用户openid")):
-    try:
-        token, refresh_token = auth_service.get_wechat_user_token(openid)
-
-        if not token:
-            registered = auth_service.register_wechat_user(openid)
-
-            if registered:
-                token, refresh_token = auth_service.get_wechat_user_token(openid)
-
-        if token:
-            # 日活埋点：H5 登录成功即当日活跃（fire-and-forget，失败静默降级）
-            asyncio.create_task(record_wechat_activity(openid, SOURCE_H5))
-            return {"token": token, "refresh_token": refresh_token}
-        else:
-            raise HTTPException(status_code=401, detail="登录失败，无法获取token")
-    except Exception as e:
-        logger.error(f"微信用户登录失败: {e}")
-        raise HTTPException(status_code=500, detail="登录过程中发生错误")
-
-
-@router.get("/permissions")
-async def get_user_permissions(openid: str = Query(..., description="微信用户openid")):
-    try:
-        permissions = auth_service.get_user_permissions(openid)
-
-        if permissions:
-            return permissions
-        else:
-            raise HTTPException(status_code=404, detail="获取权限失败")
-    except Exception as e:
-        logger.error(f"获取用户权限失败: {e}")
-        raise HTTPException(status_code=500, detail="获取权限过程中发生错误")
-
 
 @router.get("/check-subscription")
-async def check_user_subscription(username: str = Query(..., description="用户username")):
+async def check_user_subscription(
+    username: str = Query(..., description="用户username"),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
     """检查用户是否关注了公众号。
+
+    #12 修：加 JWT 鉴权 + 水平防护 —— 普通用户只能查自己，admin 可查任意人。
+    否则任意人传 username=xxx 就能获取目标用户的 openid / 订阅状态 / 昵称 / 头像 / 城市 / 省份 / 国家。
 
     微信登录用户（username 形如 wechat_xxx）的 users.id 即 openid，
     通过 openid 调用微信 /cgi-bin/user/info 接口获取订阅状态：
@@ -352,6 +390,15 @@ async def check_user_subscription(username: str = Query(..., description="用户
     没有公众号订阅关系：直接返回 200 + is_wechat_user=false，不再把 id 当 openid
     去调微信 API（此前返回 400，前端管理端登录时反复报错并可能误弹关注提醒）。
     """
+    # 水平防护：非 admin 只能查自己
+    current_username = current_user.get("username")
+    current_perms = current_user.get("permissions", []) or []
+    is_admin = "admin" in current_perms or "permissions:*" in current_perms
+    if not is_admin and current_username != username:
+        raise HTTPException(
+            status_code=403,
+            detail=f"无权查询其他用户的订阅状态（只能查自己）: 你={current_username}, 请求={username}",
+        )
     try:
         user_detail = user_service.get_user_detail(username)
 
@@ -946,7 +993,7 @@ async def wechat_callback(
             else:
                 logger.error(f"用户注册失败: {openid}")
                 return templates.TemplateResponse("error.html", {"request": request, "error": "register_failed"})
-        logger.info(f"成功获取用户token: {token}")
+        logger.info(f"成功获取用户token: access={_mask_token(token)} refresh={_mask_token(refresh_token)}")
         # 用户已落库，best-effort 拉取并保存微信昵称/头像（失败不影响登录）
         await fetch_and_persist_wechat_user_profile(openid, sns_access_token)
         logger.info("开始检查用户权限")
@@ -958,13 +1005,17 @@ async def wechat_callback(
         logger.info(f"用户 {openid} 权限检查通过")
         scheme = request.url.scheme
         netloc = request.url.netloc
+        allowed_hosts = _build_callback_allowed_hosts(netloc)
         # state 优先按 base64url 完整地址解码（含部署前缀，避免 /p/app 丢失）；
-        # 无法解码则兼容旧的 '0'→'/' 路径格式，用回调域名兜底重拼。
-        target_url = resolve_callback_target(state, scheme, netloc)
+        # 解码结果若不在 allowed_hosts 白名单内，降级为回调域名兜底重拼（#7 防 open redirect）。
+        target_url = resolve_callback_target(state, scheme, netloc, allowed_hosts=allowed_hosts)
         logger.info(f"还原的前端回跳地址: {target_url}")
         frontend_url = f"{target_url}?token={token}&refresh_token={refresh_token}"
-        logger.info(f"准备重定向到前端业务页面: {frontend_url}")
-        print(f"【重定向地址】{frontend_url}")
+        # 注意：frontend_url 里仍含完整 token（要回给前端），但日志只打 target_url + 脱敏 token
+        logger.info(
+            f"准备重定向到前端业务页面: target={target_url} "
+            f"token={_mask_token(token)} refresh_token={_mask_token(refresh_token)}"
+        )
         return RedirectResponse(url=frontend_url)
     except Exception as e:
         logger.error(f"处理微信授权回调时发生异常: {e}", exc_info=True)

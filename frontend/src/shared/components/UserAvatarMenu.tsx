@@ -10,6 +10,9 @@ import AvatarImg from '@/shared/components/AvatarImg';
 import { UserCircleIcon, CameraIcon, LogoutIcon, EditIcon, CheckIcon, CloseIcon } from 'tdesign-icons-react';
 import { useAuthStore } from '@/stores/auth';
 import { getMyProfile, updateMyProfile, uploadAvatar, avatarUrl } from '@/api/profile';
+import { getClientMode } from '@/shared/utils/clientMode';
+import { createRequest } from '@/api/client';
+import API_CONFIG from '@/config/api';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const MAX_SIZE = 5 * 1024 * 1024; // 5MB
@@ -25,6 +28,45 @@ export default function UserAvatarMenu() {
   const [newName, setNewName] = useState('');
   const [savingName, setSavingName] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 自助修改密码（ORS-1250）：面板内二级视图。微信账号（wechat_*）的自定义密码
+  // 会被其下次微信静默登录自动重置回系统值，故对微信用户隐藏此入口。
+  const [panelView, setPanelView] = useState<'main' | 'password'>('main');
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdSaving, setPwdSaving] = useState(false);
+
+  const isWechatAccount = (username || '').startsWith('wechat_');
+
+  const handleChangePassword = async () => {
+    if (!oldPwd || !newPwd || !confirmPwd) {
+      Toast({ message: '请填写完整', theme: 'warning' });
+      return;
+    }
+    if (newPwd.length < 8) {
+      Toast({ message: '新密码至少 8 位', theme: 'warning' });
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      Toast({ message: '两次输入的新密码不一致', theme: 'warning' });
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
+      await request('/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ old_password: oldPwd, new_password: newPwd }),
+      });
+      Toast({ message: '密码已更新', theme: 'success' });
+      setPanelView('main');
+      setOldPwd(''); setNewPwd(''); setConfirmPwd('');
+    } catch (err) {
+      Toast({ message: `修改失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setPwdSaving(false);
+    }
+  };
 
   // 打开面板时拉取最新昵称（头像 id 不在此覆盖——见下注释）
   useEffect(() => {
@@ -209,18 +251,51 @@ export default function UserAvatarMenu() {
             {uploading ? '头像上传中…' : '点击头像可更换'}
           </div>
 
-          <Button
-            block
-            theme="primary"
-            variant="outline"
-            style={{ marginBottom: 8 }}
-            onClick={() => {
-              setVisible(false);
-              navigate('/rewards');
-            }}
-          >
-            我的奖励
-          </Button>
+          {/* 修改密码（ORS-1250）：账密账号可见；微信账号隐藏（自定义密码会被自动登录重置） */}
+          {panelView === 'main' && !isWechatAccount && (
+            <Button
+              block
+              theme="primary"
+              variant="outline"
+              data-testid="change-password-entry"
+              style={{ marginBottom: 8 }}
+              onClick={() => setPanelView('password')}
+            >
+              修改密码
+            </Button>
+          )}
+
+          {panelView === 'password' && (
+            <div data-testid="change-password-form" style={{ marginBottom: 8 }}>
+              <ClearableInput value={oldPwd} onChange={(v) => setOldPwd(String(v))} placeholder="当前密码" type="password" style={{ marginBottom: 6 }} />
+              <ClearableInput value={newPwd} onChange={(v) => setNewPwd(String(v))} placeholder="新密码（至少 8 位）" type="password" style={{ marginBottom: 6 }} />
+              <ClearableInput value={confirmPwd} onChange={(v) => setConfirmPwd(String(v))} placeholder="确认新密码" type="password" style={{ marginBottom: 6 }} />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button block variant="outline" disabled={pwdSaving} onClick={() => { setPanelView('main'); setOldPwd(''); setNewPwd(''); setConfirmPwd(''); }}>
+                  返回
+                </Button>
+                <Button block theme="primary" disabled={pwdSaving} data-testid="change-password-submit" onClick={handleChangePassword}>
+                  {pwdSaving ? '提交中…' : '确认修改'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* 我的奖励（微信商家转账提现）仅微信内展示；网页版隐藏入口（ORS-1250/E13） */}
+          {panelView === 'main' && getClientMode() === 'wechat' && (
+            <Button
+              block
+              theme="primary"
+              variant="outline"
+              style={{ marginBottom: 8 }}
+              onClick={() => {
+                setVisible(false);
+                navigate('/rewards');
+              }}
+            >
+              我的奖励
+            </Button>
+          )}
 
           <Button
             block

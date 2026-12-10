@@ -30,6 +30,9 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+from ai_review_common import (
+    VERDICT_ADOPT_MARK, VERDICT_REJECT_MARK, strip_verdict_marks)
+
 REPO_DEFAULT = "dhualai/OpenRobotService"
 EVAL_DEFAULT = os.path.join("docs", "ai-review", "evaluation.md")
 MARK_START = "<!-- ledger:auto:start -->"
@@ -41,7 +44,8 @@ RED_TOTAL_RE = re.compile(
     r"🔴 \*\*(?:发现 (\d+) 项必须采纳|规则快筛命中 (\d+) 项高危)")
 GREEN_RE = re.compile(r"🟢 \*\*未发现必须采纳的高危改动\*\*")
 SENTINEL_PR_RE = re.compile(r"PR#(\d+)")
-ITEM_RE = re.compile(r"^- `([^`]+)`：(.+)$", re.M)
+# 意见条目行：`- \`path\`：...`；行内钉回为 `- 📍 \`path:line\`：...`
+ITEM_RE = re.compile(r"^- (?:📍 )?`([^`]+)`：(.+)$", re.M)
 # 人工判定表行：| 日期 | #PR | 级别 | 摘要(可含 ×N) | 判定 | 备注 |
 LEDGER_ROW_RE = re.compile(
     r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*#(\d+)\s*\|\s*([^|]*?)\s*\|\s*"
@@ -63,6 +67,34 @@ def parse_ts(s):
 
 def fmt_ts(dt):
     return dt.astimezone(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+
+
+def parse_report_items(body):
+    """解析报告评论里的意见条目（出现顺序）及行尾处置标记。
+
+    level：条目上方最近组标题决定（快筛命中段=快筛，其余=AI）；
+    verdict：verdict.py 打的行尾标记（adopt / reject / None）。
+    """
+    items = []
+    level = "AI"
+    for line in body.splitlines():
+        t = line.strip()
+        if t.startswith("### 🔴 规则快筛命中"):
+            level = "快筛"
+        elif t.startswith("### 🔴 必须采纳"):
+            level = "AI"
+        m = ITEM_RE.match(t)
+        if m and not m.group(1).startswith("http"):
+            if VERDICT_ADOPT_MARK in t:
+                verdict = "adopt"
+            elif VERDICT_REJECT_MARK in t:
+                verdict = "reject"
+            else:
+                verdict = None
+            desc = strip_verdict_marks(m.group(2)).strip()
+            items.append({"level": level, "path": m.group(1),
+                          "desc": desc[:110], "verdict": verdict})
+    return items
 
 
 def fetch(since):
@@ -104,25 +136,13 @@ def fetch(since):
         raw = gh(["api", "repos/%s/issues/%d/comments" % (repo, p["number"])])
         comments = json.loads(raw or "[]")
         has_report = False
-        items = []          # [{level, path, desc}]
+        items = []          # [{level, path, desc, verdict}]
         for c in comments:
             body = c.get("body", "")
             if "ors-ai-review:report" not in body:
                 continue
             has_report = True
-            red = sum(int(a or b) for a, b in RED_TOTAL_RE.findall(body))
-            # 条目按其上方最近的组标题归层
-            level = "AI"
-            for line in body.splitlines():
-                t = line.strip()
-                if t.startswith("### 🔴 规则快筛命中"):
-                    level = "快筛"
-                elif t.startswith("### 🔴 必须采纳"):
-                    level = "AI"
-                m = ITEM_RE.match(t)
-                if m and not m.group(1).startswith("http"):
-                    items.append({"level": level, "path": m.group(1),
-                                  "desc": m.group(2)[:110]})
+            items = parse_report_items(body)
             break   # 只解析最新一份报告（sticky 更新）
 
         out.append({
@@ -187,7 +207,8 @@ def render(data, since, verdicts):
     L.append("")
     L.append("> 由 `.github/ai-review/scripts/ledger.py` 维护；口径：快筛自检率 ="
              " 有 run 的 PR / 窗内 PR；准确率 = 已判定意见中「有效」占比"
-             "（判定以人工台账为准，待判定不计入）。")
+             "（判定以人工台账为准，待判定不计入）；意见处置 = PR 评论行尾"
+             " ✅/❌ 标记（`verdict.py` 打标，重复判定以最新为准）。")
     L.append("")
     L.append("| 指标 | 值 |")
     L.append("|---|---|")
@@ -201,6 +222,12 @@ def render(data, since, verdicts):
              % (len(items),
                 sum(1 for _, it in items if it["level"] == "快筛"),
                 sum(1 for _, it in items if it["level"] == "AI")))
+    judged = [it for _, it in items if it.get("verdict")]
+    n_adopt = sum(1 for it in judged if it["verdict"] == "adopt")
+    n_reject = len(judged) - n_adopt
+    if items:
+        L.append("| 意见处置 | 已判 %d / %d（采纳 %d · 不予采纳 %d） |"
+                 % (len(judged), len(items), n_adopt, n_reject))
     if acc is not None:
         L.append("| 准确率（已判定 %d 条） | 有效 %d / 误报 %d = %d%%；待判定 %d 条 |"
                  % (ok + bad, ok, bad, round(acc), pending))
@@ -227,9 +254,13 @@ def render(data, since, verdicts):
         L.append("| PR | 层 | 条目 | 判定 |")
         L.append("|---|---|---|---|")
         for pr, it in items:
-            rows = verdicts.get(pr, {}).get(it["level"])
-            vtxt = " / ".join("%s（×%d）" % (v, n) for v, n in rows) \
-                if rows else "待判定"
+            if it.get("verdict"):
+                vtxt = ("✅ 采纳" if it["verdict"] == "adopt"
+                        else "❌ 不予采纳")
+            else:
+                rows = verdicts.get(pr, {}).get(it["level"])
+                vtxt = " / ".join("%s（×%d）" % (v, n) for v, n in rows) \
+                    if rows else "待判定"
             L.append("| #%d | %s | `%s` %s | %s |"
                      % (pr, it["level"], it["path"], it["desc"], vtxt))
         L.append("")

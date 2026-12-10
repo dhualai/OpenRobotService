@@ -212,7 +212,8 @@ export default function SpecDocCard({ taskId, canEdit }: SpecDocCardProps) {
               {exists ? (
                 <>
                   <div className="spec-sheet__doc">
-                    <MarkdownRenderer content={docContent} />
+                    {/* 与编辑器预览同口径：单换行即换行（普通回车不再被并成一段） */}
+                    <MarkdownRenderer content={docContent} breaks />
                   </div>
                   {sourceFiles.length > 0 && (
                     <div className="spec-sheet__files">

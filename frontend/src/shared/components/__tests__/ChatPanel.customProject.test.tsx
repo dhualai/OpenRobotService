@@ -6,7 +6,7 @@
 // 只断言用户可见行为（testid / role / 文本），不认实现细节。
 import { useSyncExternalStore } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // ---- workbench store mock：zustand 语义（setState 合并+通知，订阅组件重渲染）----
@@ -355,5 +355,46 @@ describe('ChatPanel 草稿弹窗：输入不存在的新项目（ORS-1023）', (
 
     expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByTestId('new-project-info')).toBeNull();
+  });
+
+  it('按钮转工单：USP快速单草稿 → 简化弹窗，普通草稿 → 完整弹窗', async () => {
+    mockPrepare.mockResolvedValueOnce({
+      code: 0,
+      data: {
+        stage: 'draft_ready',
+        missing_fields: [],
+        draft: {
+          type: 'bug', title: 'USP bug', description: 'USP bug',
+          project: 'USP产品', project_id: '000', quick_intake: true,
+          usp_version: { id: 'usp_v2111', semver: 'v2.11.1' },
+        },
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockGetConversation).toHaveBeenCalledWith(7));
+    await flush();
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-transfer-ticket')); });
+
+    const quick = await screen.findByTestId('quick-ticket-confirm-modal');
+    expect(quick).toBeVisible();
+    const full = screen.queryByTestId('chat-ticket-draft-modal');
+    if (full) expect(full).not.toBeVisible();
+    await act(async () => { fireEvent.click(within(quick).getByLabelText('关闭')); });
+
+    // 普通草稿（无 quick_intake）→ 仍走完整弹窗
+    mockPrepare.mockResolvedValueOnce({
+      code: 0,
+      data: {
+        stage: 'draft_ready',
+        missing_fields: [],
+        draft: { type: 'problem', title: '普通单', project: '客户A', project_id: '1' },
+      },
+    });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-transfer-ticket')); });
+    const normal = await screen.findByTestId('chat-ticket-draft-modal');
+    expect(normal).toBeVisible();
+    const quickHidden = screen.queryByTestId('quick-ticket-confirm-modal');
+    if (quickHidden) expect(quickHidden).not.toBeVisible();
   });
 });

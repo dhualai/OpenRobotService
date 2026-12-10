@@ -8,12 +8,13 @@ import remarkGfm from 'remark-gfm';
 import {
   fetchKbFile,
   fetchKbTree,
-  kbMediaUrl,
-  resolveKbMedia,
+  kbHref,
+  kbImgSrc,
   type KbDoc,
   type KbTree,
 } from '@/api/kb';
 import { fetchSupplementList } from '@/api/kbSupplement';
+import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 
 const KB_CSS = `
 .kb-page { padding: 16px 14px 40px; }
@@ -87,25 +88,28 @@ export default function KnowledgeBase() {
           <button onClick={() => setDoc(null)}>← 返回</button>
           <span className="t">{doc.label || doc.name}</span>
         </div>
+        <UspKnowledgeRelease key={doc.path} knowledgePath={doc.path}>
         <div className="kb-md">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
               img: ({ src, alt }) => (
                 <img
-                  src={kbMediaUrl(resolveKbMedia(doc.path, String(src || '')))}
+                  src={kbImgSrc(doc.path, String(src || ''), doc.media_sigs)}
                   alt={alt || ''}
                   loading="lazy"
                 />
               ),
               a: ({ href, children }) => (
-                <a href={href} target="_blank" rel="noreferrer">{children}</a>
+                <a href={kbHref(doc.path, String(href || ''), doc.media_sigs)}
+                   target="_blank" rel="noreferrer">{children}</a>
               ),
             }}
           >
             {doc.content}
           </ReactMarkdown>
         </div>
+        </UspKnowledgeRelease>
       </div>
     );
   }

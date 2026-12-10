@@ -21,6 +21,8 @@ import {
 } from '@/shared/components/macaronIcons';
 
 interface User {
+  usp_product_visible?: boolean | null;
+  usp_product_access?: boolean;
   id: string;
   username: string;
   name?: string | null;
@@ -41,7 +43,23 @@ interface User {
   subscribe_time?: number | null;
 }
 
+/** 邀请码（ORS-1250 网页版邀请码注册）——GET /admin/users/invites 行结构 */
+interface InviteRow {
+  id: number;
+  code: string;
+  note?: string | null;
+  project_id?: string | null;
+  max_uses: number;
+  used_count: number;
+  expires_at?: string | null;
+  is_active: boolean;
+  status: string;
+  created_by?: string | null;
+  created_at?: string | null;
+}
+
 interface UserCreateData {
+  usp_product_visible?: boolean | null;
   username: string;
   password: string;
   name?: string;
@@ -56,6 +74,7 @@ interface UserCreateData {
 }
 
 interface UserUpdateData {
+  usp_product_visible?: boolean | null;
   name?: string;
   department?: string;
   company_id?: string;
@@ -209,6 +228,7 @@ export default function UserManage() {
   const request = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin'), []);
 
   const { hasPermission } = useAuthStore();
+  const canConfigureUspVisibility = hasPermission('backend:user:base:write');
   // 仅当当前管理员持有 backend:roles:system 权限时，才允许编辑他人全局角色
   const canManageSystemRoles = hasPermission('backend:role:system');
 
@@ -315,6 +335,7 @@ export default function UserManage() {
       job_level: 1,
       duty_text: '',
       status: 'active',
+      usp_product_visible: null,
     });
     setCompanyIdDraft('');
     setCompanyNameDraft('');
@@ -330,6 +351,63 @@ export default function UserManage() {
         .catch(() => {});
     }
     setEditVisible(true);
+  };
+
+  // ── 邀请码管理（ORS-1250 网页版邀请码注册）─────────────────────────
+  const [inviteVisible, setInviteVisible] = useState(false);
+  const [inviteList, setInviteList] = useState<InviteRow[]>([]);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteForm, setInviteForm] = useState({ count: 1, maxUses: 1, expiresDays: '', projectId: '', note: '' });
+  const [inviteGenerating, setInviteGenerating] = useState(false);
+
+  const loadInvites = async () => {
+    setInviteLoading(true);
+    try {
+      const rows = await request<InviteRow[]>('/users/invites', { skipCache: true });
+      setInviteList(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      Toast({ message: `加载邀请码失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const openInvites = () => {
+    setInviteVisible(true);
+    void loadInvites();
+  };
+
+  const handleGenerateInvites = async () => {
+    setInviteGenerating(true);
+    try {
+      const res = await request<{ code: number; codes: string[] }>('/users/invites', {
+        method: 'POST',
+        body: JSON.stringify({
+          count: Number(inviteForm.count) || 1,
+          max_uses: Number(inviteForm.maxUses) || 1,
+          expires_days: inviteForm.expiresDays ? Number(inviteForm.expiresDays) : null,
+          project_id: inviteForm.projectId.trim() || null,
+          note: inviteForm.note.trim(),
+        }),
+      });
+      Toast({ message: `已生成 ${res.codes?.length ?? 0} 张邀请码`, theme: 'success' });
+      setInviteForm((p) => ({ ...p, note: '' }));
+      await loadInvites();
+    } catch (err) {
+      Toast({ message: `生成失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setInviteGenerating(false);
+    }
+  };
+
+  const handleDeactivateInvite = async (id: number) => {
+    try {
+      await request(`/users/invites/${id}`, { method: 'DELETE' });
+      Toast({ message: '已停用', theme: 'success' });
+      await loadInvites();
+    } catch (err) {
+      Toast({ message: `停用失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    }
   };
 
   const openEdit = async (user: User) => {
@@ -349,6 +427,7 @@ export default function UserManage() {
         job_level: detail.job_level ?? 1,
         duty_text: detail.duty_text || '',
         status: detail.status || 'active',
+        usp_product_visible: detail.usp_product_visible ?? null,
       });
     } catch {
       detail = user;
@@ -361,6 +440,7 @@ export default function UserManage() {
         job_level: user.job_level ?? 1,
         duty_text: user.duty_text || '',
         status: user.status || 'active',
+        usp_product_visible: user.usp_product_visible ?? null,
       });
     }
 
@@ -575,6 +655,7 @@ export default function UserManage() {
       const realDeptName = departmentNameDraft.replace(/（审核中）$/, '');
       if (editingUsername) {
         const updateData: UserUpdateData = {
+          ...(canConfigureUspVisibility ? { usp_product_visible: form.usp_product_visible ?? null } : {}),
           name: form.name || undefined,
           department: realDeptName || undefined,
           company_id: companyIdDraft || '',
@@ -589,6 +670,7 @@ export default function UserManage() {
         Toast({ message: '用户已更新', theme: 'success' });
       } else {
         const createData: UserCreateData = {
+          usp_product_visible: form.usp_product_visible ?? null,
           username: form.username,
           password: form.password,
           name: form.name || undefined,
@@ -682,6 +764,15 @@ export default function UserManage() {
           onClick={() => navigate('/admin/module-tree?tab=dual')}
         >
           责任双树
+        </button>
+        <button
+          type="button"
+          data-testid="invite-manage-entry"
+          className="mac-btn mac-btn--outline"
+          style={{ fontWeight: 400 }}
+          onClick={openInvites}
+        >
+          邀请码
         </button>
       </div>
 
@@ -838,6 +929,28 @@ export default function UserManage() {
             </div>
           ) : (
             <>
+              {canConfigureUspVisibility && (
+                <div className="mac-field">
+                  <label className="mac-field__label" htmlFor="usp-product-visibility">USP 产品可见性</label>
+                  <div className="mac-field__content">
+                    <select
+                      id="usp-product-visibility"
+                      className="mac-input"
+                      value={form.usp_product_visible == null ? 'default' : form.usp_product_visible ? 'show' : 'hide'}
+                      onChange={(event) => setForm((previous) => ({
+                        ...previous,
+                        usp_product_visible: event.target.value === 'default' ? null : event.target.value === 'show',
+                      }))}
+                    >
+                      <option value="default">默认（仅在职智能规划研究院成员）</option>
+                      <option value="show">显示（仅在职用户）</option>
+                      <option value="hide">隐藏</option>
+                    </select>
+                    <div className="mac-note">未激活或停用用户始终不可访问，管理员也不自动放行。</div>
+                  </div>
+                </div>
+              )}
+
               {!editingUsername && (
                 <>
                   <div className="mac-field">
@@ -1308,10 +1421,127 @@ export default function UserManage() {
         </div>
       </Popup>
 
+      {/* 邀请码管理弹层（ORS-1250）：生成（数量/次数/有效期/绑定项目/备注）+ 列表 + 停用 */}
+      <Popup visible={inviteVisible} onClose={() => setInviteVisible(false)} placement="bottom" showOverlay>
+        <div className="mac-sheet" style={{ maxHeight: '85vh', overflow: 'auto' }}>
+          <h4 className="mac-sheet__title" style={{ marginBottom: 4 }}>邀请码管理</h4>
+
+          <div className="mac-field">
+            <span className="mac-field__label">生成数量</span>
+            <div className="mac-field__content">
+              <input
+                className="mac-input"
+                type="number"
+                min={1}
+                max={20}
+                data-testid="invite-count"
+                value={inviteForm.count}
+                onChange={(e) => setInviteForm((p) => ({ ...p, count: Number(e.target.value) || 1 }))}
+              />
+            </div>
+          </div>
+          <div className="mac-field">
+            <span className="mac-field__label">每张可用次数</span>
+            <div className="mac-field__content">
+              <input
+                className="mac-input"
+                type="number"
+                min={1}
+                max={100}
+                data-testid="invite-max-uses"
+                value={inviteForm.maxUses}
+                onChange={(e) => setInviteForm((p) => ({ ...p, maxUses: Number(e.target.value) || 1 }))}
+              />
+            </div>
+          </div>
+          <div className="mac-field">
+            <span className="mac-field__label">有效期（天，留空永不过期）</span>
+            <div className="mac-field__content">
+              <input
+                className="mac-input"
+                type="number"
+                min={1}
+                max={365}
+                value={inviteForm.expiresDays}
+                onChange={(e) => setInviteForm((p) => ({ ...p, expiresDays: e.target.value }))}
+              />
+            </div>
+          </div>
+          <div className="mac-field">
+            <span className="mac-field__label">绑定项目 ID（选填，注册后自动加入）</span>
+            <div className="mac-field__content">
+              <input
+                className="mac-input"
+                value={inviteForm.projectId}
+                onChange={(e) => setInviteForm((p) => ({ ...p, projectId: e.target.value }))}
+                placeholder="project id"
+              />
+            </div>
+          </div>
+          <div className="mac-field">
+            <span className="mac-field__label">备注（发给谁）</span>
+            <div className="mac-field__content">
+              <input
+                className="mac-input"
+                value={inviteForm.note}
+                onChange={(e) => setInviteForm((p) => ({ ...p, note: e.target.value }))}
+                placeholder="如：XX 客户公司"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            className="mac-btn mac-btn--primary mac-btn--block"
+            data-testid="invite-generate"
+            style={{ marginTop: 12 }}
+            disabled={inviteGenerating}
+            onClick={handleGenerateInvites}
+          >
+            {inviteGenerating ? '生成中...' : '生成邀请码'}
+          </button>
+
+          <div style={{ marginTop: 16 }}>
+            <h4 className="mac-sheet__title" style={{ marginBottom: 8 }}>已生成的邀请码</h4>
+            {inviteLoading ? (
+              <Loading text="加载中..." />
+            ) : inviteList.length === 0 ? (
+              <p style={{ color: '#999', fontSize: 13, textAlign: 'center', padding: 12 }}>还没有邀请码，先生成一批</p>
+            ) : (
+              inviteList.map((it) => (
+                <div
+                  key={it.id}
+                  data-testid={`invite-row-${it.id}`}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: '1px solid #f0f0f0' }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>{it.code}</div>
+                    <div style={{ color: '#999', fontSize: 12, marginTop: 2 }}>
+                      {it.status} · {it.used_count}/{it.max_uses} 次
+                      {it.project_id ? ` · 绑定项目 ${it.project_id}` : ''}
+                      {it.note ? ` · ${it.note}` : ''}
+                    </div>
+                  </div>
+                  {it.is_active && (
+                    <button
+                      type="button"
+                      className="mac-btn mac-btn--outline"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => handleDeactivateInvite(it.id)}
+                    >
+                      停用
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Popup>
+
       {/* 一键回到顶部：滚动超过 200px 时出现在右下角；弹层打开时隐藏避免遮挡。
           底部 TabBar 高约 56px（item 40px + margin 16px）+ 安全区，按钮上移到菜单栏上方，
           即「后台管理」tab 的垂直上方靠边。 */}
-      {!(editVisible || detailVisible || globalRoleEditVisible || projectRoleEditVisible) && (
+      {!(editVisible || detailVisible || globalRoleEditVisible || projectRoleEditVisible || inviteVisible) && (
         <BackTop
           container={() => document.querySelector('.admin-scroll') as HTMLElement}
           visibilityHeight={200}

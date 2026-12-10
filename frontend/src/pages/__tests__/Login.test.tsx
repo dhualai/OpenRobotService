@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // Mock react-router-dom 的 useNavigate
@@ -89,5 +89,67 @@ describe('Login', () => {
     );
     fireEvent.submit(document.querySelector('form') as HTMLFormElement);
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('邀请码注册（ORS-1250）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockNavigate.mockClear();
+    mockLogin.mockClear();
+  });
+
+  const renderLogin = () =>
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>,
+    );
+
+  const fill = (testid: string, value: string) => {
+    fireEvent.change(document.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement, {
+      target: { value },
+    });
+  };
+
+  it('网页版显示注册切换入口，切换后展示注册表单与必填项', () => {
+    renderLogin();
+    fireEvent.click(screen.getByTestId('login-mode-toggle'));
+    // 注册视图：账号/密码/确认/邀请码（邮箱选填）
+    expect(screen.getByTestId('register-username')).toBeInTheDocument();
+    expect(screen.getByTestId('register-password')).toBeInTheDocument();
+    expect(screen.getByTestId('register-confirm')).toBeInTheDocument();
+    expect(screen.getByTestId('register-invite')).toBeInTheDocument();
+    expect(screen.getByTestId('register-email')).toBeInTheDocument();
+    // 可切回登录
+    fireEvent.click(screen.getByTestId('login-mode-toggle'));
+    expect(screen.getByTestId('login-username')).toBeInTheDocument();
+  });
+
+  it('两次密码不一致提示且不提交', () => {
+    renderLogin();
+    fireEvent.click(screen.getByTestId('login-mode-toggle'));
+    fill('register-username', 'alice');
+    fill('register-password', 'password123');
+    fill('register-confirm', 'password456');
+    fill('register-invite', 'ORS-TEST-CODE');
+    fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    expect(mockLogin).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('填写完整提交后调 /register 并直接登录跳转', async () => {
+    renderLogin();
+    fireEvent.click(screen.getByTestId('login-mode-toggle'));
+    fill('register-username', 'alice');
+    fill('register-name', 'Alice');
+    fill('register-email', 'alice@example.com');
+    fill('register-password', 'password123');
+    fill('register-confirm', 'password123');
+    fill('register-invite', 'ORS-TEST-CODE');
+    fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    // login(data, username)：注册成功即写入登录态（后端注册接口直接返回 Token）
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledWith(expect.anything(), 'alice'));
+    expect(mockNavigate).toHaveBeenCalled();
   });
 });

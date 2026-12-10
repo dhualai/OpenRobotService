@@ -160,3 +160,70 @@ def test_cleanup_missing_credentials_is_a_warning():
 
     assert result.ok is False
     assert [warning.resource for warning in result.warnings] == ["工单", "会话"]
+
+
+def test_close_created_ticket_checks_persisted_status_after_closing_as_creator():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.method == "POST":
+            assert request.url.path == "/t/api/auth/login"
+            assert json.loads(request.content)["username"] == "u1"
+            return httpx.Response(200, json={"access_token": "creator-token"})
+        assert request.headers["authorization"] == "Bearer creator-token"
+        if request.method == "PATCH":
+            assert request.url.path == "/t/api/tasks/837/status"
+            assert json.loads(request.content) == {"status": "closed"}
+            return httpx.Response(200)
+        assert request.url.path == "/t/api/tasks/837"
+        status = "closed" if len(calls) == 4 else "in_progress"
+        return httpx.Response(200, json={"id": 837, "title": "return case", "status": status})
+
+    with httpx.Client(
+        base_url="http://backend.test/t", transport=httpx.MockTransport(handler),
+    ) as client:
+        manager = CleanupManager("http://backend.test/t", u1_username="u1", u1_password="pw", client=client)
+        result = manager.close_created_ticket(837, "return case")
+    assert result.outcome == "closed"
+    assert result.previous_status == "in_progress"
+    assert calls == [
+        ("POST", "/t/api/auth/login"),
+        ("GET", "/t/api/tasks/837"),
+        ("PATCH", "/t/api/tasks/837/status"),
+        ("GET", "/t/api/tasks/837"),
+    ]
+
+
+def test_close_created_ticket_leaves_a_title_mismatch_untouched():
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "creator-token"})
+        assert request.method == "GET"
+        return httpx.Response(200, json={"id": 837, "title": "different case", "status": "in_progress"})
+
+    with httpx.Client(
+        base_url="http://backend.test", transport=httpx.MockTransport(handler),
+    ) as client:
+        manager = CleanupManager("http://backend.test", u1_username="u1", u1_password="pw", client=client)
+        result = manager.close_created_ticket(837, "return case")
+    assert result.outcome == "failed"
+    assert result.previous_status is None
+
+
+def test_close_created_ticket_reports_failure_when_close_does_not_persist():
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "creator-token"})
+        if request.method == "PATCH":
+            return httpx.Response(200)
+        assert request.method == "GET"
+        return httpx.Response(200, json={"id": 837, "title": "return case", "status": "in_progress"})
+
+    with httpx.Client(
+        base_url="http://backend.test", transport=httpx.MockTransport(handler),
+    ) as client:
+        manager = CleanupManager("http://backend.test", u1_username="u1", u1_password="pw", client=client)
+        result = manager.close_created_ticket(837, "return case")
+    assert result.outcome == "failed"
+    assert result.previous_status == "in_progress"

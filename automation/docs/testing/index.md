@@ -30,6 +30,7 @@
 | 7 | `review-checklist.md` | 测试代码 Review 清单 |
 | 8 | `development-workflow.md` | 自动化开发工作流 + AGENT.md 引用 |
 | 9 | `quick-reference.md` | 命令行速查表 |
+| 10 | [测试用例模板](template-test-case.md) | Markdown 原始用例、脚本链接和逐步预期 |
 
 ---
 
@@ -62,11 +63,46 @@
 ## 快速导航
 
 - **新增测试时** → 阅读 `directory-structure.md` + `naming-conventions.md`
+- **查看原始业务用例时** → 打开 [用例目录](cases/) 或 [工单退回示例](cases/UI-TICKET-RETURN-001.md)
 - **需要 Mock 时** → 阅读 `fixture-and-mock.md`
 - **需要测试数据时** → 阅读 `test-data.md`
 - **需要生成报告时** → 阅读 `allure-report.md`
 - **提交代码前** → 阅读 `review-checklist.md`
 - **查看命令** → 阅读 `quick-reference.md`
+
+## 主流程接口原始用例
+
+下面的分组覆盖 [主流程接口清单](../../ci/flow-tests.txt)中的 53 条用例。打开文档即可核对输入、预期和对应脚本，实跑结果在当次 Test Gate 技术日志中查看。
+
+| 功能 | 用例数 |
+| --- | ---: |
+| [登录与鉴权](cases/API-AUTH.md) | 12 |
+| [会话、问答与转工单](cases/API-CALL-CONVERSATION.md) | 6 |
+| [我的任务、催办与升级选人](cases/API-CALL-TASKS.md) | 8 |
+| [工单创建与查询](cases/API-TASK-CRUD.md) | 9 |
+| [工单指派与接单](cases/API-TASK-ASSIGN.md) | 7 |
+| [工单状态与业务闭环](cases/API-TASK-FLOW.md) | 6 |
+| [工单评论与阶段协商](cases/API-TASK-COLLABORATION.md) | 5 |
+
+## 接口明细与环境专项原始用例
+
+技术接口用例共 162 条。上节的 53 条属于主流程，下表的 109 条覆盖 Mock 接口明细、真实后端、OpenAPI 契约及独立 UI Regression 的接口冒烟。每组文档列出了执行环境和触发条件，实际结果以当次执行的技术日志为准。
+
+| 执行环境 | 功能 | 用例数 |
+| --- | --- | ---: |
+| Mock | [后台管理 · 项目与风险](cases/API-ADMIN-PROJECTS-RISKS.md) | 17 |
+| Mock | [后台管理 · 用户与角色](cases/API-ADMIN-USERS-ROLES.md) | 19 |
+| Mock | [后台管理 · 报表与资源](cases/API-ADMIN-REPORTS-RESOURCES.md) | 7 |
+| Mock | [登录 · 微信入口与异常输入](cases/API-AUTH-EDGE.md) | 4 |
+| Mock | [摇人 · 会话与问答明细](cases/API-CALL-CONVERSATION-DETAIL.md) | 10 |
+| Mock | [摇人 · 消息与催办备注](cases/API-CALL-MESSAGES.md) | 10 |
+| Mock | [工单 · 访问权限与异常输入](cases/API-TASK-ACCESS.md) | 8 |
+| Mock | [工单 · 日常操作](cases/API-TASK-OPERATIONS.md) | 10 |
+| Mock | [工单 · 文档、关联与 AI 缓存](cases/API-TASK-DOCUMENTS.md) | 7 |
+| 临时后端与 MySQL | [真实后端与 OpenAPI 冒烟](cases/API-REAL-BACKEND-SMOKE.md) | 4 |
+| 临时后端与 MySQL | [真实工单状态与协作](cases/API-REAL-TICKET-SCENARIOS.md) | 6 |
+| 独立测试后端 | [真实工单提单到关闭](cases/API-REAL-TICKET-LIFECYCLE.md) | 1 |
+| 真实测试后端 | [服务号接口冒烟](cases/API-SERVICE-SAFE-SMOKE.md) | 6 |
 
 ---
 

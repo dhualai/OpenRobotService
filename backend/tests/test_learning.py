@@ -10,7 +10,7 @@ from alembic.operations import Operations
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import event, func, inspect, select, text
+from sqlalchemy import String, event, func, inspect, select, text
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.database import get_async_db
@@ -460,6 +460,57 @@ async def test_redacts_before_model_and_preserves_candidate_until_adopted(learni
 
 
 @pytest.mark.asyncio
+async def test_incomplete_draft_can_be_saved_before_article_generation(learning_db, monkeypatch):
+    article = await new_article(learning_db)
+    partial = ArticleContent(title="先保存的新主题")
+    saved = await service.save(learning_db, administrator(), article["id"],
+        SaveArticle(revision=article["revision"], content=partial))
+    assert saved["draft"] == partial.model_dump()
+    assert saved["active_version"] == 0 and not saved["enabled"]
+    client = SimpleNamespace(complete=AsyncMock(return_value=content().model_dump_json()))
+    monkeypatch.setattr(service, "get_llm_client", lambda: client)
+    job = await service.generate(learning_db, administrator(), article["id"], Generate(
+        request_id="partial-draft-article", revision=saved["revision"], kind="article"))
+    assert job["state"] == "succeeded"
+    assert json.loads(client.complete.call_args.args[0])["topic"] == partial.title
+    assert (await service.detail(learning_db, administrator(), article["id"]))["draft"] == partial.model_dump()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["title", "category", "summary", "applicability", "key_points"])
+async def test_partial_draft_is_saved_but_cannot_be_confirmed(learning_db, missing):
+    article = await new_article(learning_db)
+    partial = content().model_dump()
+    partial[missing] = [] if missing == "key_points" else "  "
+    saved = await service.save(learning_db, administrator(), article["id"],
+        SaveArticle(revision=article["revision"], content=ArticleContent(**partial)))
+    assert saved["draft"][missing] == partial[missing]
+    with pytest.raises(HTTPException) as rejected:
+        await service.confirm(learning_db, administrator(), article["id"],
+            ConfirmArticle(revision=saved["revision"], verified=True))
+    assert rejected.value.status_code == 422 and "请补齐" in rejected.value.detail
+    unchanged = await service.detail(learning_db, administrator(), article["id"])
+    assert unchanged["draft"] == saved["draft"] and unchanged["revision"] == saved["revision"]
+    assert unchanged["active_version"] == 0 and not unchanged["enabled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("points", [
+    [{"id": "KP1", "text": "重复知识点"}, {"id": "KP1", "text": "同一标识"}],
+    [{"id": "KP1", "text": "来源无效", "source_markers": ["S999"]}],
+    [{"id": "KP1", "text": "依据无效", "source_excerpt": "材料中不存在的结论"}],
+])
+async def test_partial_draft_still_validates_point_structure_and_evidence(learning_db, points):
+    article = await new_article(learning_db)
+    with pytest.raises(HTTPException) as rejected:
+        await service.save(learning_db, administrator(), article["id"], SaveArticle(
+            revision=article["revision"], content=ArticleContent(title="待完善主题", key_points=points)))
+    assert rejected.value.status_code == 422
+    unchanged = await service.detail(learning_db, administrator(), article["id"])
+    assert unchanged["draft"] == article["draft"] and unchanged["revision"] == article["revision"]
+
+
+@pytest.mark.asyncio
 async def test_article_generation_sends_exact_output_schema(learning_db, monkeypatch):
     article = await new_article(learning_db)
     client = SimpleNamespace(complete=AsyncMock(return_value=content().model_dump_json()))
@@ -774,6 +825,20 @@ def test_migration_creates_five_tables_and_permission_idempotently(learning_db):
             migration.upgrade()
             migration.upgrade()
             assert "learning_articles" in inspect(connection).get_table_names()
+            status = LearningQuestion.__table__.c.review_status
+            assert type(status.type) is String and status.type.length == 24
+            columns = inspect(connection).get_columns("learning_questions")
+            migrated_status = next(column for column in columns if column["name"] == "review_status")
+            assert isinstance(migrated_status["type"], String) and migrated_status["type"].length == 24
+            assert not any("review_status" in constraint["sqltext"].lower()
+                for constraint in inspect(connection).get_check_constraints("learning_questions"))
+            connection.execute(LearningQuestion.__table__.insert().values(id="deleted-schema-check",
+                article_id="schema-article", article_version=1, payload=question(), review_status="deleted",
+                enabled=False, revision=1, created_at=service.utcnow(), updated_at=service.utcnow()))
+            assert connection.execute(select(LearningQuestion.id).where(
+                LearningQuestion.review_status == "deleted")).scalars().all() == ["deleted-schema-check"]
+            assert not connection.execute(select(LearningQuestion.id).where(
+                LearningQuestion.review_status != "deleted")).first()
             permissions = connection.execute(select(Permission.code).where(Permission.code == PERM_LEARNING)).scalars().all()
             assert permissions == [PERM_LEARNING]
             migration.downgrade()

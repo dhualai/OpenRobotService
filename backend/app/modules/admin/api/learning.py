@@ -66,11 +66,18 @@ class SaveQuestion(Revision):
     content: QuestionContent
 
 
+class SubmitArticle(Revision):
+    reviewer_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reward_amount: int = Field(default=0, ge=0, le=2147483647, strict=True)
+
+
 class QuestionAction(Revision):
     action: Literal["submit", "approve", "reject", "enable", "disable"]
     verified: bool = False
     reason: str = Field(default="", max_length=2000)
     reviewer_id: str | None = Field(default=None, min_length=1, max_length=64)
+    review_revision: int | None = Field(default=None, ge=1)
+    reward_amount: int = Field(default=0, ge=0, le=2147483647, strict=True)
 
 
 @router.get("/reviewers")
@@ -159,6 +166,21 @@ async def questions(keyword: str = Query("", max_length=200),
 @router.put("/questions/{question_id}")
 async def save_question(question_id: str, body: SaveQuestion, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
     return await service.save_question(db, actor, question_id, body)
+
+
+@router.post("/articles/{article_id}/questions", status_code=201)
+async def create_question(article_id: str, body: SaveQuestion, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await service.create_question(db, actor, article_id, body)
+
+
+@router.delete("/questions/{question_id}")
+async def delete_question(question_id: str, body: Revision, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await service.delete_question(db, actor, question_id, body.revision)
+
+
+@router.post("/articles/{article_id}/review")
+async def submit_article_review(article_id: str, body: SubmitArticle, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await service.submit_article_review(db, actor, article_id, body)
 
 
 @router.post("/questions/{question_id}/actions")

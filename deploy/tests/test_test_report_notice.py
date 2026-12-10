@@ -17,62 +17,6 @@ def run(run_id, head=SHA, title="Test Gate", status="completed", attempt=1):
     }
 
 
-def artifact(name="test-report-business", expired=False):
-    return {"name": name, "expired": expired, "size_in_bytes": 100}
-
-
-def api_for(runs, artifacts):
-    def api(path):
-        if "/artifacts?" in path:
-            return {"artifacts": artifacts.get(int(path.split("/")[2]), [])}
-        if "event=workflow_dispatch" in path:
-            return {"workflow_runs": runs}
-        assert f"head_sha={SHA}" in path
-        return {"workflow_runs": [item for item in runs if item["head_sha"] == SHA]}
-
-    return api
-
-
-def test_reuses_ready_exact_commit_and_ignores_expired_wrong_and_self():
-    api = api_for(
-        [run(5), run(4, head=OTHER_SHA), run(3), run(2, attempt=2)],
-        {5: [artifact()], 4: [artifact()], 3: [artifact(expired=True)], 2: [artifact()]},
-    )
-    assert notice.find_report_run(api, SHA, 5) == ("2", "2")
-
-
-def test_pinned_report_requires_artifact_commit_marker():
-    title = f"{notice.BACKFILL_TITLE}{SHA} (12/1)"
-    api = api_for(
-        [run(4, head=OTHER_SHA, title=title), run(3, head=OTHER_SHA, title=title)],
-        {
-            4: [artifact(), artifact(f"test-report-commit-{OTHER_SHA}")],
-            3: [artifact(), artifact(f"test-report-commit-{SHA}")],
-        },
-    )
-    assert notice.find_report_run(api, SHA, 5) == ("3", "1")
-
-
-def test_pinned_report_for_different_commit_cannot_be_reused_even_if_head_matches():
-    api = api_for(
-        [run(3, head=SHA, title=f"{notice.BACKFILL_TITLE}{OTHER_SHA} (12/1)")],
-        {3: [artifact(), artifact(f"test-report-commit-{OTHER_SHA}")]},
-    )
-    assert notice.find_report_run(api, SHA, 5) == ("", "")
-
-
-def test_waits_for_in_progress_report_then_reuses_it(monkeypatch):
-    reports = {}
-    api = api_for([run(3, status="in_progress")], reports)
-    monkeypatch.setattr(notice.time, "sleep", lambda _delay: reports.update({3: [artifact()]}))
-    assert notice.find_report_run(api, SHA, 5) == ("3", "1")
-
-
-def test_missing_report_or_wait_expiry_requests_backfill():
-    assert notice.find_report_run(api_for([run(3)], {}), SHA, 5) == ("", "")
-    assert notice.find_report_run(api_for([run(3, status="queued")], {}), SHA, 5, timeout=0) == ("", "")
-
-
 def test_retry_does_not_resend_the_same_deployment_attempt():
     def api(path):
         if "event=workflow_dispatch" in path:
@@ -90,13 +34,46 @@ def test_retry_does_not_resend_the_same_deployment_attempt():
     assert not notice.notification_already_sent(api, SHA, "12", "1", 7)
 
 
-def test_retry_can_reuse_its_own_existing_pinned_artifact_without_waiting_for_itself():
-    runs = [run(5, head=OTHER_SHA, title=f"{notice.BACKFILL_TITLE}{SHA} (12/1)", status="in_progress")]
-    assert notice.find_report_run(
-        api_for(runs, {5: [artifact(), artifact(f"test-report-commit-{SHA}")]}),
-        SHA, 5, allow_own_report=True,
-    ) == ("5", "1")
-    assert notice.find_report_run(api_for(runs, {}), SHA, 5, allow_own_report=True) == ("", "")
+@pytest.mark.parametrize("attempt", ["1", "2"])
+def test_prepare_checks_original_attempt_and_does_not_request_old_reports(tmp_path, monkeypatch, attempt):
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run_id": "12", "run_attempt": attempt, "sha": SHA,
+        "context": {"env_name": "test", "ok": True, "sha": SHA[:8]},
+    }), encoding="utf-8")
+    for key, value in {
+        "DEPLOYMENT_RUN_ID": "12", "DEPLOYMENT_RUN_ATTEMPT": attempt, "DEPLOYMENT_SHA": SHA,
+        "GITHUB_REPOSITORY": "example/repo", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+    title = f"{notice.BACKFILL_TITLE}{SHA} (12/1)"
+    paths = []
+
+    def api(path):
+        paths.append(path)
+        if path == "actions/runs/12":
+            return {
+                "path": ".github/workflows/deploy-split.yml",
+                "head_repository": {"full_name": "example/repo"},
+                "event": "workflow_dispatch",
+            }
+        if path == f"actions/runs/12/attempts/{attempt}/jobs?per_page=100":
+            return {"jobs": [{"name": "Deploy (self-hosted)", "conclusion": "success"}]}
+        if path == f"{notice.REPORT_WORKFLOW}?event=workflow_dispatch&per_page=100":
+            return {"workflow_runs": [run(25, title=title)]}
+        if path == "actions/runs/25/jobs?filter=all&per_page=100":
+            return {"jobs": [{
+                "name": "Notify test deployment with its report",
+                "steps": [{"name": "Send test deployment notification", "conclusion": "success"}],
+            }]}
+        pytest.fail(f"Unexpected lookup: {path}")
+
+    outputs = {}
+    monkeypatch.setattr(notice, "github_api", api)
+    monkeypatch.setattr(notice, "output", outputs.__setitem__)
+    assert notice.process("prepare", request) == 0
+    assert outputs == ({"already_notified": "true"} if attempt == "1" else {})
+    assert not any("artifacts" in path or "head_sha" in path for path in paths)
 
 
 def test_verifies_source_workflow_and_its_original_successful_deploy_attempt():
@@ -135,9 +112,20 @@ def test_request_must_match_its_successful_test_deployment(tmp_path):
 
 
 PAGES_URL = "https://example.github.io/repo/test-gate/reports/42/2/summary.html"
+DEPLOYMENT = {"deployment_run_id": "12", "deployment_run_attempt": "1"}
 
 
-def pages_response(sha=SHA, run_id="42", attempt="2", url=PAGES_URL):
+def pages_response(
+    sha=SHA, run_id="42", attempt="2", url=PAGES_URL,
+    deployment_run_id="12", deployment_run_attempt="1",
+):
+    markers = {
+        "report-commit": sha,
+        "report-run-id": run_id,
+        "report-run-attempt": attempt,
+        "report-deployment-run-id": deployment_run_id,
+        "report-deployment-run-attempt": deployment_run_attempt,
+    }
     class Response:
         status = 200
 
@@ -151,37 +139,55 @@ def pages_response(sha=SHA, run_id="42", attempt="2", url=PAGES_URL):
             return url
 
         def read(self, size):
-            return (
-                f'<meta name="report-commit" content="{sha}">'
-                f'<meta name="report-run-id" content="{run_id}">'
-                f'<meta name="report-run-attempt" content="{attempt}"></html>'
-            ).encode()[:size]
+            html = "".join(
+                f'<meta name="{key}" content="{value}">'
+                for key, value in markers.items() if value is not None
+            )
+            return (html + "</html>").encode()[:size]
 
     return Response()
 
 
-def test_waits_for_pages_to_publish_the_verified_summary(monkeypatch):
-    responses = iter([None, pages_response()])
+@pytest.fixture
+def pages_clock(monkeypatch):
+    elapsed = 0
 
+    def monotonic():
+        return elapsed
+
+    def sleep(delay):
+        nonlocal elapsed
+        assert delay > 0
+        elapsed += delay
+
+    monkeypatch.setattr(notice.time, "monotonic", monotonic)
+    monkeypatch.setattr(notice.time, "sleep", sleep)
+    return monotonic
+
+
+def test_waits_for_correct_pages_summary_beyond_the_old_budget(monkeypatch, pages_clock):
     def fetch(url, timeout):
         assert url == PAGES_URL
-        response = next(responses)
-        if response is None:
+        if pages_clock() < 130:
             raise HTTPError(url, 404, "Not yet published", None, None)
-        return response
+        if pages_clock() < 150:
+            return pages_response(deployment_run_attempt="2")
+        return pages_response()
 
     monkeypatch.setattr(notice, "urlopen", fetch)
-    monkeypatch.setattr(notice.time, "sleep", lambda _delay: None)
-    assert notice.leadership_report_url("example/repo", SHA, "42", "2") == PAGES_URL
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2", **DEPLOYMENT) == PAGES_URL
+    assert pages_clock() == 150
 
 
 @pytest.mark.parametrize("invalid", [
     {"sha": OTHER_SHA}, {"run_id": "41"}, {"attempt": "1"},
+    {"deployment_run_id": "11"}, {"deployment_run_attempt": "2"},
+    {"deployment_run_id": None}, {"deployment_run_attempt": None},
     {"url": "https://example.github.io/repo/test-gate/summary.html"},
 ])
 def test_rejects_a_pages_summary_from_another_report(monkeypatch, invalid):
     monkeypatch.setattr(notice, "urlopen", lambda *args, **kwargs: pages_response(**invalid))
-    assert notice.leadership_report_url("example/repo", SHA, "42", "2", wait=0) == ""
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2", **DEPLOYMENT, wait=0) == ""
 
 
 def test_unavailable_pages_returns_no_url(monkeypatch):
@@ -189,10 +195,10 @@ def test_unavailable_pages_returns_no_url(monkeypatch):
         raise TimeoutError()
 
     monkeypatch.setattr(notice, "urlopen", fetch)
-    assert notice.leadership_report_url("example/repo", SHA, "42", "2", wait=0) == ""
+    assert notice.leadership_report_url("example/repo", SHA, "42", "2", **DEPLOYMENT, wait=0) == ""
 
 
-def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path, monkeypatch):
+def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path, monkeypatch, pages_clock):
     request = tmp_path / "request.json"
     context = {
         "env_name": "test", "ok": True, "sha": SHA[:8],
@@ -205,7 +211,7 @@ def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path
     for key, value in {
         "DEPLOYMENT_RUN_ID": "12", "DEPLOYMENT_RUN_ATTEMPT": "1", "DEPLOYMENT_SHA": SHA,
         "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "example/repo",
-        "GITHUB_RUN_ID": "25", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "2",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("REPORT_RUN_ID", raising=False)
@@ -220,16 +226,40 @@ def test_send_requires_a_report_and_keeps_original_notification_context(tmp_path
     with pytest.raises(ValueError, match="业务报告未生成"):
         notice.process("send", request)
     assert sent == []
+    monkeypatch.setenv("REPORT_RUN_ID", "41")
+    monkeypatch.setenv("REPORT_RUN_ATTEMPT", "2")
+    with pytest.raises(ValueError, match="不属于本次"):
+        notice.process("send", request)
     monkeypatch.setenv("REPORT_RUN_ID", "42")
+    monkeypatch.setenv("REPORT_RUN_ATTEMPT", "1")
+    with pytest.raises(ValueError, match="不属于本次"):
+        notice.process("send", request)
+    assert sent == []
+    monkeypatch.setenv("REPORT_RUN_ATTEMPT", "2")
+    monkeypatch.setattr(notice, "notification_already_sent", lambda *args: False)
+    def wrong_summary(url, timeout):
+        assert sent == []
+        return pages_response(sha=OTHER_SHA)
+
+    monkeypatch.setattr(notice, "urlopen", wrong_summary)
     assert notice.process("send", request) == 0
+    assert pages_clock() == 600
     assert sent == [{
-        **context, "test_report_url": "https://github.com/example/repo/actions/runs/42",
+        **context, "test_report_url": "https://github.com/example/repo/actions/runs/42/attempts/2#artifacts",
     }]
 
-    monkeypatch.setenv("REPORT_RUN_ATTEMPT", "2")
-    monkeypatch.setattr(notice, "urlopen", lambda *args, **kwargs: pages_response())
+    def pages(repository, sha, report_id, attempt, **deployment):
+        assert (repository, sha, report_id, attempt) == ("example/repo", SHA, "42", "2")
+        assert deployment == DEPLOYMENT
+        return PAGES_URL
+
+    monkeypatch.setattr(notice, "leadership_report_url", pages)
     assert notice.process("send", request) == 0
     assert sent[-1] == {**context, "test_report_url": PAGES_URL}
+
+    monkeypatch.setattr(notice, "notification_already_sent", lambda *args: True)
+    assert notice.process("send", request) == 0
+    assert len(sent) == 2
 
 
 @pytest.mark.parametrize(("errcode", "expected"), [(0, 0), (45009, 1)])

@@ -52,6 +52,13 @@ vi.mock('@/shared/components/UserAvatarMenu', () => ({ default: () => null }));
 vi.mock('@/shared/components/SubscriptionReminder', () => ({ default: () => null }));
 vi.mock('@/shared/components/ActivityCenterDrawer', () => ({ default: () => null }));
 vi.mock('@/shared/components/AnnouncementBar', () => ({ default: () => null }));
+// ORS-1250：新人红包只对微信端生效（CallView 按 getClientMode 短路，网页版不弹）。
+// 本组用例测的是「微信内」场景；jsdom 的 UA 非微信，这里把端模式固定为 wechat。
+vi.mock('@/shared/utils/clientMode', () => ({
+  getClientMode: () => 'wechat',
+  isWechatUA: () => true,
+  detectLanguage: () => 'zh',
+}));
 
 import CallView from '../call/CallView';
 

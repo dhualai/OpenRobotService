@@ -20,10 +20,10 @@ def apply_schema(engine: Engine) -> None:
     url = os.environ.get("DATABASE_URL") or engine.url.render_as_string(hide_password=False)
     cfg.set_main_option("sqlalchemy.url", url)
 
-    if inspect(engine).has_table("users") and not inspect(engine).has_table("alembic_version"):
+    if inspect(engine).has_table("kb_users") and not inspect(engine).has_table("kb_alembic_version"):
         with engine.begin() as conn:
-            conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-            conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0001_initial')"))
+            conn.execute(text("CREATE TABLE kb_alembic_version (version_num VARCHAR(32) NOT NULL)"))
+            conn.execute(text("INSERT INTO kb_alembic_version (version_num) VALUES ('0001_initial')"))
     command.upgrade(cfg, "head")
 
 

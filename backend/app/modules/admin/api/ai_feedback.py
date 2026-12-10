@@ -19,6 +19,7 @@ from app.core.database import get_async_db as get_db
 from app.models.ai_feedback import AiAnswerFeedback
 from app.models.kb_supplement import KbSupplementQuestion
 from app.modules.admin.api.auth import get_current_active_user_from_token
+from app.modules.admin.api.kb_scope import is_kb_superuser
 
 router = APIRouter(prefix="/ai-feedbacks", tags=["admin-ai-feedback"])
 
@@ -40,6 +41,8 @@ REASON_LABELS = {
 
 def _can_manage(user: Dict[str, Any]) -> bool:
     if "admin" in (user.get("permissions") or []):
+        return True
+    if is_kb_superuser(user):
         return True
     names = {str(user.get("name") or ""), str(user.get("username") or "")}
     return bool(names & (OPERATORS | REVIEWERS))
@@ -72,8 +75,11 @@ def _out(row: AiAnswerFeedback) -> Dict[str, Any]:
         "question": row.question or "",
         "answer_excerpt": row.answer_excerpt or "",
         "sources": _parse_json(row.sources) or [],
+        "dialog_context": _parse_json(row.dialog_context) or [],
         "reason": row.reason,
         "reason_label": REASON_LABELS.get(row.reason, row.reason),
+        # 1204：👍 占位行 reason='like'；其余（点踩占位/详细反馈）一律 dislike
+        "sentiment": "like" if row.reason == "like" else "dislike",
         "content": row.content or "",
         "images": _parse_json(row.images) or [],
         "status": row.status,
@@ -94,7 +100,10 @@ async def list_feedbacks(
     user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
     _require_manager(user)
-    stmt = select(AiAnswerFeedback).order_by(AiAnswerFeedback.created_at.desc())
+    # 1204：纯 👍/👎 反应行（status=reaction）只做态度统计，不改动现有反馈工作台
+    stmt = (select(AiAnswerFeedback)
+            .where(AiAnswerFeedback.status != "reaction")
+            .order_by(AiAnswerFeedback.created_at.desc()))
     if status:
         if status not in STATUSES:
             raise HTTPException(400, "状态不合法")
@@ -103,6 +112,7 @@ async def list_feedbacks(
 
     counts = dict((await db.execute(
         select(AiAnswerFeedback.status, func.count())
+        .where(AiAnswerFeedback.status != "reaction")
         .group_by(AiAnswerFeedback.status))).all())
     return {
         "code": 0,

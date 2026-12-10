@@ -1,0 +1,16 @@
+.usp-release-notice { padding: 10px 12px; border-radius: 12px; background: #fff8e6; color: #805c16; font-size: 13px; }
+.usp-release-actions, .usp-release-selected { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.usp-release-tip, .usp-release-pending { white-space: pre-wrap; overflow-wrap: anywhere; }
+.usp-release-field { display: flex; flex-direction: column; gap: 6px; margin: 14px 0; font-size: 13px; }
+.usp-release-field textarea, .usp-release-field input { box-sizing: border-box; width: 100%; border: 1px solid #dce6eb; border-radius: 12px; padding: 10px 12px; font: inherit; background: #fff; color: inherit; }
+.usp-release-field textarea { resize: vertical; line-height: 1.6; min-height: 80px; }
+.usp-release-editor { text-align: left; }
+.usp-release-draft, .usp-release-history { border-top: 1px solid #e8eef1; margin-top: 16px; padding-top: 12px; }
+.usp-release-candidates { display: grid; gap: 10px; max-height: 220px; overflow: auto; }
+.usp-release-candidates label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.usp-release-history__list { display: grid; gap: 8px; margin-bottom: 12px; }
+.usp-release-history__list button { text-align: left; overflow-wrap: anywhere; }
+.usp-release-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.usp-release-comparison > * { min-width: 0; }
+.usp-release-comparison pre, .usp-release-pending { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f5f8fa; border-radius: 10px; padding: 12px; font-size: 13px; }
+.usp-release button:disabled, .usp-release-editor button:disabled { opacity: .55; cursor: not-allowed; }

@@ -27,6 +27,10 @@ logger = get_logger("AI")
 # 仅服务提单工具循环的项目预填，TTL 5 分钟，见 AiDiagnosisPlatform._get_user_projects
 _USER_PROJECTS_CACHE: Dict[str, tuple] = {}
 _ALL_PROJECT_NAMES_CACHE: list = []  # [expires_at, names] 两元素（1012 修读写契约）
+# USP产品 项目（ORS-1332）：该项目在 project 表存在但 user_project_roles 无
+# 角色行（实测 0 条），名下项目查询拿不到；快速提单需要固定把它放进候选。
+# 结构 [expires_at, {"name","code"} | None]。
+_USP_PRODUCT_CACHE: list = []
 # 最近提单项目缓存（项目选择题候选）：结构与 _USER_PROJECTS_CACHE 相同，
 # 见 AiDiagnosisPlatform._get_recent_ticket_projects
 _RECENT_TICKET_PROJECTS_CACHE: Dict[str, tuple] = {}
@@ -52,14 +56,164 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
     数据源是 state.project_candidates（_proj_pick_block 注入 + 服务端
     code 匹配），题面只是展示，两端解耦。注意保持单段（无空行）——
     前端按第一个空行切分插按钮，无空行时按钮自然落在话术下方。"""
-    fallback = ("列表里没有你的项目，稍后在工单弹窗里搜索选择，"
-                "或勾选「没有我的项目」由管理员新建。")
+    fallback = ("列表里没有你的项目？点下方「没有我的项目」，到工单弹窗里"
+                "搜索全部项目（确实没有项目，再勾选弹窗里的兜底双工单）。")
     if len(candidates) == 1:
         return (f"出单前确认一下关联项目——看到你最近提交过 "
                 f"{_format_project_display(candidates[0])} 的工单，还是这个项目吗？"
                 f"点击下方按钮确认，或回复【1】；{fallback}")
     return (f"出单前确认一下关联项目——这次要关联哪个项目？"
             f"点击下方按钮选择，或直接回复【序号】；{fallback}")
+
+
+# ============================================================
+# 快速提单（ORS-1332）——一句话提 bug/需求
+# ============================================================
+# 与普通提单的区别：用户首句已给出工单类型（bug/需求）和内容概述，其他信息
+# 在确认弹窗里填。AI 只负责：①让用户选项目；②USP产品 再让用户选版本；
+# ③生成草稿并弹窗。非 USP产品 走普通单流程（弹窗含协商阶段），但同样直接
+# 弹窗、不在对话里逐项收集字段。
+_USP_PRODUCT_NAME = "USP产品"
+# 项目选择题的显式兜底项（1329）：聊天题里点「没有我的项目」等价于用户
+# 直接输入这句话，由 AI 跳过项目追问、进入弹窗全量搜索；不预勾弹窗里的
+# 兜底勾选项（是否真的没有项目由用户在弹窗里决定）。
+_NO_PROJECT_NAMES = ("没有我的项目", "列表里没有我的项目")
+
+
+def _is_none_project_text(value: str) -> bool:
+    return str(value or "").strip() in _NO_PROJECT_NAMES
+
+# 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
+# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
+# 普通提单仍按原项目名规则，不扩大匹配面。
+_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
+_QUICK_TICKET_TYPES = ("bug", "feature")
+_QUICK_SUMMARY_MAX = 120
+_QUICK_TITLE_MAX = 50
+
+
+def _normalize_quick_type(value: str) -> str:
+    """规划器/接口传入的工单类型白名单归一；非法值返回空串。"""
+    v = str(value or "").strip().lower()
+    return v if v in _QUICK_TICKET_TYPES else ""
+
+
+def _is_usp_product_project(project: Optional[Dict[str, str]]) -> bool:
+    """USP产品 项目识别（用户拍板：项目名精确匹配，不做模糊匹配）。"""
+    return str((project or {}).get("name") or "").strip() == _USP_PRODUCT_NAME
+
+
+def _normalize_usp_version(value) -> Optional[Dict[str, str]]:
+    """USP 版本入参归一：{id, semver}，两者都非空才有效；semver 允许 v 前缀。"""
+    if not isinstance(value, dict):
+        return None
+    vid = str(value.get("id") or "").strip()
+    semver = str(value.get("semver") or "").strip()
+    if not vid or not semver:
+        return None
+    if len(vid) > 100 or len(semver) > 40:
+        return None
+    if not re.fullmatch(r"v?\d+(?:\.\d+){1,2}", semver):
+        return None
+    return {"id": vid, "semver": semver}
+
+
+def _parse_usp_version_text(text: str) -> Optional[Dict[str, str]]:
+    """从用户原话里识别版本号（如「2.10.3」「v2.10.3」）。
+
+    版本面板是主路径（带后台版本 id）；这里只服务用户在对话里直接打版本号的
+    兜底——拿不到后台 id 时用 semver 占位，业务展示以 semver 为准。
+    """
+    m = re.search(r"(?<![\d.])v?(\d+\.\d+(?:\.\d+)?)(?![\d.])", text or "",
+                  re.IGNORECASE)
+    if not m:
+        return None
+    semver = m.group(1)
+    return {"id": semver, "semver": semver}
+
+
+def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
+    """快速提单的项目题话术：不复用普通项目题的「最近提交过某项目」措辞
+    （快速提单候选固定包含 USP产品，未必是用户提单史）。"""
+    return ("这张单要关联哪个项目？点击下方按钮选择，或直接回复序号。"
+            "列表里没有？点下方「没有我的项目」继续，到工单弹窗里搜索全部项目。")
+
+
+def _build_quick_summary_ask(ticket_type: str) -> str:
+    """快速提单：用户只说「我要提bug/提需求」时的补描述追问。"""
+    if ticket_type == "feature":
+        return "好的，请描述一下这个需求：使用场景是什么，希望达到什么效果？"
+    return ("好的，请描述一下这个 bug 的具体现象：什么设备或场景、做了什么操作，"
+            "期望结果和实际结果分别是什么？")
+
+
+def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
+    """快速提单的 USP 版本题话术（版本选项由前端从后台版本接口拉取后渲染）。
+
+    兼容旧前端：版本面板未上线时用户仍可直接回复版本号（后端分支接受纯版本号）。
+    """
+    kind = "bug" if ticket_type == "bug" else "需求"
+    return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
+            "当前版本、最近两个历史版本、版本待定，或点「以往版本」从完整列表中选择；"
+            "也可以直接回复版本号。")
+
+
+def _build_quick_ticket_draft(session_id: str, state: AgentState,
+                              project: Dict[str, str],
+                              version: Optional[Dict[str, str]] = None,
+                              attachments: Optional[list] = None,
+                              version_pending: bool = False) -> dict:
+    """快速提单草稿（确定性构造，不调 LLM）。
+
+    弹窗是字段填写的主入口，草稿只负责把用户已经给出的信息（类型、概述、
+    项目、版本）带进去；不生成/推测用户没说的字段。required_fields 由调用方
+    置 None（快速模式不在对话里判缺）。
+    """
+    quick = state.quick_ticket or {}
+    ticket_type = _normalize_quick_type(quick.get("ticket_type")) or "bug"
+    summary = str(quick.get("summary") or state.problem_summary or "").strip()
+    summary = summary[:_QUICK_SUMMARY_MAX]
+    title = summary[:_QUICK_TITLE_MAX] or "快速工单"
+    project_name = str((project or {}).get("name") or "").strip()
+    project_code = str((project or {}).get("code") or "").strip()
+    draft = {
+        "ticket_id": f"AI-{session_id[-6:]}-{int(time.time()) % 100000}",
+        "session_id": session_id,
+        "type": ticket_type,
+        "title": title,
+        "description": summary,
+        "priority": "中",
+        "status": "pending",
+        "contact": str((getattr(state, "user_profile", None) or {}).get("name") or ""),
+        "project": project_name,
+        "project_id": project_code,
+        "diagnosis": {
+            "problem_summary": summary,
+            "hypotheses": [],
+            "ruled_out": [],
+            "collected_info": {},
+            "rounds": 0,
+        },
+        "created_at": int(time.time()),
+        "source": "ai_agent",
+        "attachments": list(attachments or []),
+        # 快速模式标记：confirm_submit 不按 required_fields 二次判缺；
+        # 前端弹窗可据此使用简化表单。
+        "quick_intake": True,
+    }
+    if version:
+        # 版本双写：usp_version 供业务读取；version 供既有 Bug 字段/检索使用
+        draft["usp_version"] = dict(version)
+        draft["metadata_info"] = {"usp_version": dict(version)}
+        if ticket_type == "bug":
+            draft["version"] = version.get("semver", "")
+    elif version_pending:
+        # 版本待定：先落单；后续在工单里确认版本后关联（metadata_info.usp_version）
+        draft["usp_version_pending"] = True
+        draft["metadata_info"] = {"usp_version_pending": True}
+        if ticket_type == "bug":
+            draft["version"] = "待定"
+    return draft
 
 
 def _extract_json_object(raw: str) -> dict:
@@ -100,6 +254,59 @@ class DiagnosisRequest:
     rewritten_query: Optional[str] = None
     skip_retrieval: bool = False  # 测试用：跳过 KB 检索
     created_by: str = ""  # 提单人用户名，由 API 层从 Bearer token 解析后传入
+    # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时主 LLM 按该语言直出回答。
+    # 由 API 层从请求体读取；空/zh → 中文（旧行为），旧前端不传 → 完全向后兼容。
+    language: str = ""
+    # 用户本轮是否打开了「联网搜索」开关（1204）：True 时在知识库检索之外补一次
+    # 外部搜索（provider 见 ai/core/web_search.py）；是否真的启用还受
+    # AI_WEB_SEARCH_ENABLED 灰度开关控制。旧前端不传 → False，行为不变。
+    web_search: bool = False
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = ""
+    # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
+    # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
+    attachment_object_path: str = ""
+
+
+# 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
+_LANGUAGE_DISPLAY = {
+    "en": "English", "ja": "日语", "ko": "韩语", "de": "德语", "fr": "法语",
+    "es": "西班牙语", "ru": "俄语", "pt": "葡萄牙语", "it": "意大利语",
+    "th": "泰语", "vi": "越南语", "ar": "阿拉伯语",
+}
+
+
+def _query_is_chinese(text: str) -> bool:
+    """本轮用户消息是否以中文为主（至少 2 个汉字）。"""
+    return len(re.findall(r"[一-鿿]", text or "")) >= 2
+
+
+def _language_directive(language: str, query: str = "") -> str:
+    """非中文语言直出指令（ORS-1250）：返回追加到主问答 system_prompt 的规则文本。
+
+    - 空 / zh* → 返回空串（不注入，中文默认行为不变，旧前端不传该字段也走这里）；
+    - 其他码 → 注入「全程用该语言回答」+ 界面名称/参数值/错误码保留中文原文并括注译文
+      （用户实际面对的是中文界面，纯译名会找不到入口）。
+    - **用户本轮用中文提问时覆盖浏览器语言**：手机/浏览器语言是 en/es/ja 但用户
+      明明打的是中文，必须用中文回答（1210 生产实锤：多个中文问题被按浏览器语言
+      答成英语/西班牙语/日语）。
+    """
+    lang = (language or "").strip().lower()
+    if not lang or lang.startswith("zh"):
+        return ""
+    if _query_is_chinese(query):
+        return (
+            "\n- 🔴 语言要求：本轮用户用中文提问，请全程用中文回答"
+            "（不要因为浏览器/界面语言不是中文而切换语言）。\n"
+        )
+    name = _LANGUAGE_DISPLAY.get(lang, lang)
+    return (
+        f"\n- 🔴 语言要求：全程用{name}回答（用户使用非中文界面）。"
+        "知识库资料为中文时，把内容翻译成该语言作答；资料中的界面名称、菜单/按钮名、"
+        "参数值、错误码必须保留中文原文并在其后括注该语言译文"
+        "（如「系统设置 (System Settings)」），否则用户在中文界面上找不到对应入口\n"
+    )
 
 
 @dataclass
@@ -179,6 +386,15 @@ class AgentState:
     # 三套 prompt 注入【用户】块让 LLM 结合岗位/职责回答；空 = 未解析或查无
     # 此人（对话照常，AI 不知用户身份）。
     user_profile: dict = field(default_factory=dict)
+    # 快速提单（ORS-1332）：用户一句话提 bug/需求时，规划器 quick_ticket 工具
+    # 给出的 {ticket_type: bug|feature, summary: 用户原话概述}。非空期间下一轮
+    # 优先走快速提单分支（选项目 → USP 产品选版本 → 弹窗），不经过主 LLM 收集。
+    quick_ticket: Optional[Dict[str, str]] = None
+    # 快速提单已确认的项目 {name, code}（项目题还原后落此，选择版本/建草稿用）
+    quick_project: Optional[Dict[str, str]] = None
+    # 快速提单已选 USP 版本 {id, semver}（仅 USP产品 项目；前端版本面板选定后
+    # 由 /ticket/quick 接口写入并生成草稿）
+    quick_version: Optional[Dict[str, str]] = None
 
 
 # ============================================================
@@ -236,6 +452,12 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         ambiguous_project_candidates=[c for c in (s.get("ambiguous_project_candidates") or [])
                                       if isinstance(c, dict)],
         user_profile=dict(s.get("user_profile") or {}),
+        quick_ticket=s.get("quick_ticket")
+        if isinstance(s.get("quick_ticket"), dict) else None,
+        quick_project=s.get("quick_project")
+        if isinstance(s.get("quick_project"), dict) else None,
+        quick_version=s.get("quick_version")
+        if isinstance(s.get("quick_version"), dict) else None,
     )
 
 
@@ -275,6 +497,9 @@ def _save_agent_state(memory, state: AgentState) -> None:
         "mentioned_project": state.mentioned_project,
         "ambiguous_project_candidates": state.ambiguous_project_candidates,
         "user_profile": state.user_profile,
+        "quick_ticket": state.quick_ticket,
+        "quick_project": state.quick_project,
+        "quick_version": state.quick_version,
         "attachments": existing.get("attachments", []),  # 保留上传的附件
     }
 
@@ -301,6 +526,30 @@ def _file_in_allow(r, allow_map: Dict[str, List[str]]) -> bool:
     if not allow:
         return True
     return (r.source_file or "").rsplit("/", 1)[-1] in allow
+
+
+def _is_last_ticket_reference_submission(state: AgentState, query: str,
+                                         reset_ticket: bool = False) -> bool:
+    """1224 生产实锤：用户引用上一张已提交工单的号、且本轮主题没变时，
+    即使 LLM 误判提单意图，也不能再生成一版“看起来像上一张”的新草稿。"""
+    last = state.last_submitted_ticket or {}
+    last_no = str(last.get("ticket_id") or "").strip()
+    last_topic = str(last.get("topic") or "").strip()
+    cur_topic = str(state.problem_summary or "").strip()
+    if not last_no or last_no == "cancelled" or reset_ticket:
+        return False
+    q = query or ""
+    has_last = (
+        f"#{last_no}" in q
+        or f"工单{last_no}" in q
+        or (len(last_no) >= 3 and last_no in q)
+    )
+    same_topic = bool(
+        last_topic and cur_topic and (
+            last_topic == cur_topic
+            or last_topic in cur_topic
+            or cur_topic in last_topic))
+    return has_last and same_topic
 
 
 def _can_submit(state: AgentState) -> tuple[bool, str]:
@@ -660,32 +909,95 @@ def _check_required_fields(ticket: dict) -> dict:
     }
 
 
-def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_id) -> None:
+def _section_key(title: str, source_file: str = "", sub_domain: str = "") -> tuple:
+    """同节 cap 的节 key = 源文件 + 二级/三级标题（## / ###）。
+
+    标题层级只用「 / 」分隔（H1 / ## / ###，见 kb_markdown 解析）。
+    「·」是文档名和子项里的普通符号，不能当层级切——ORS 文档 H1
+    自带「摇人吧 · 产品功能文档（知识库版）」，旧逻辑按第一个「 · 」切
+    出「摇人吧」，整篇 60KB（几十个 chunk）都被算成同一节，同节 cap=2
+    把后文小节全挤掉：问「支持哪些工单类型」时名额被「产品总览/文档根」
+    占满，正确的 4.5 表格块命中后被 cap 丢弃（生产 11-30 实锤）。
+
+    手册 §2.1 按 ### 拆成「2.1 机器人上线 > 2.1.3 科钛车上线」这类标题，
+    **必须用 H3 子节做 key**：自研/睿芯行/科钛是并列主题，共用父节 key
+    会让同节 cap=2 把第三个小节挤掉（1210 生产实锤：科钛上线稠密第 1
+    被 cap 丢弃，回答错用了睿芯行流程）。
+    """
+    _t = title or ""
+    # 用未 strip 的标题切分：FAQ 标题以「 / 」开头（首段为空），strip 后层级会错位
+    _parts = _t.split(" / ")
+    if len(_parts) >= 2:
+        # 两段/三段：取「主题/小节」段（FAQ 是「/ 主题 / 问题」取主题；
+        # 错误码「文档 / 码」取码；ORS「H1 / 4.5 …」取 4.5）
+        _sec = _parts[1].strip()
+    else:
+        _sec = _t.strip()
+    if " > " in _sec:
+        # ## 内再带 ### 子节（手册章节）→ 用最深子节
+        _sec = _sec.rsplit(" > ", 1)[-1].strip()
+    else:
+        # 「·」是文档名里的普通符号，不能把整篇算成同一节
+        _sec = re.split(r" [·] ", _sec, maxsplit=1)[0].strip()
+    return (source_file or sub_domain or "", _sec)
+
+
+def _pick_kb_supplement_floor(results, seen_ids, limit=2, threshold=0.65):
+    """补充知识（kb_supplement）子域保底：从已召回结果里挑稠密 topN 进精排池。
+
+    1210 生产实锤：货叉抬升文档 team 稠密第 4，但精排池只取「每域 top2 +
+    全局 dense top4 + sparse top4」，仍被挤出，最终 prompt 只剩版本历史，
+    答偏成「前置点中转」。补充知识常因用户措辞与文档标题不同而排不进固定
+    名额，这里按子域单独保底；精排仍会再筛，不会无脑进 prompt。
+    """
+    candidates = sorted(
+        (r for r in (results or [])
+         if (getattr(r, "sub_domain", "") or "") == "kb_supplement"
+         and getattr(r, "vector_score", 0)),
+        key=lambda r: r.vector_score, reverse=True)
+    picked = []
+    for r in candidates:
+        if len(picked) >= limit:
+            break
+        if r.id in (seen_ids or set()):
+            continue
+        if (r.vector_score or 0) < threshold:
+            break
+        picked.append(r)
+    return picked
+
+
+def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_id,
+                              draft: bool = False) -> None:
     """提单成功后的统一状态收尾（对话路径 submit / 按钮路径 confirm_submit 共用）。
 
     记录上一个工单、清空诊断状态、归档旧对话切片。两条提单路径必须走同一份
     收尾逻辑，避免改一处漏一处导致状态漂移（如"对话提了单、按钮还能再提"）。
     注意：只更新 memory 里的 agent_state（_save_agent_state），不调 save_memory——
     由调用方在完成各自的额外操作（如弹窗路径 pop ticket_draft）后再持久化。
+
+    ``draft=True``（保存草稿）：同样清空状态防止重复提单，但不记「上一单已提交」、
+    不往对话里追加「工单已提交」收尾轮——草稿还没有真正提交。
     """
     agent_state.phase = "resolved"
     # 上一单的动态字段 + 最终描述：供下一单收集时解析「车型还是上次的」这类指代。
     # 不做字段白名单——collected_info 是上一单 LLM 自己决定的字段和用户原话，
     # description 是最终提交版（含弹窗编辑），能否被指代引用由收集轮 LLM 判断。
-    agent_state.last_submitted_ticket = {
-        "ticket_id": ticket.get("ticket_id", ""),
-        "db_id": db_id,
-        "title": ticket.get("title", ""),
-        "topic": agent_state.problem_summary,
-        "submitted_at": int(time.time()),
-        # 上单项目（0828 指代预填）：用户下单说「项目还是上次提单的项目」时，
-        # LLM 输出 project_choice="last" → 服务端从这里取，数据来自真实提交
-        # 记录无需校验池。上单未绑项目时为空 → 指代按未命中走闸门出题兜底。
-        "project": str(ticket.get("project") or ""),
-        "project_id": str(ticket.get("project_id") or ""),
-        "collected_info": dict(agent_state.collected_info),
-        "description": str(ticket.get("description") or "")[:400],
-    }
+    if not draft:
+        agent_state.last_submitted_ticket = {
+            "ticket_id": ticket.get("ticket_id", ""),
+            "db_id": db_id,
+            "title": ticket.get("title", ""),
+            "topic": agent_state.problem_summary,
+            "submitted_at": int(time.time()),
+            # 上单项目（0828 指代预填）：用户下单说「项目还是上次提单的项目」时，
+            # LLM 输出 project_choice="last" → 服务端从这里取，数据来自真实提交
+            # 记录无需校验池。上单未绑项目时为空 → 指代按未命中走闸门出题兜底。
+            "project": str(ticket.get("project") or ""),
+            "project_id": str(ticket.get("project_id") or ""),
+            "collected_info": dict(agent_state.collected_info),
+            "description": str(ticket.get("description") or "")[:400],
+        }
     # 清空诊断状态——下一轮自动开始新诊断
     agent_state.problem_summary = ""
     agent_state.user_spoke_after_submit = False  # 闸门重新武装：防同轮/狂点重复触发
@@ -708,6 +1020,10 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     agent_state.project_via_dialog = False   # ORS-985：弹窗自选标记随单重置（下一单重新问）
     agent_state.mentioned_project = None     # 项目提及随单清空（0828 治本：下一单重新捕捉）
     agent_state.ambiguous_project_candidates = []  # 歧义反问随单清空（0829：下一单重新捕捉）
+    # 快速提单（ORS-1332）状态随单清空：下一单重新由规划器识别
+    agent_state.quick_ticket = None
+    agent_state.quick_project = None
+    agent_state.quick_version = None
     # 附件随单消费：本单已把累积附件带进 tasks.attachments（upsert_task 已入库），
     # 清空防止下一单误带——提单后又发图问问题、再换话题提新单时，那张诊断图
     # 不该混进新单。写 raw dict：下方 _save_agent_state 的 existing 透传会把
@@ -729,18 +1045,21 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     # 前端事件——两条路径提交都对 turns 无痕，主 LLM 下轮看不到"已提交"，
     # 把提单痕迹历史读成流程延续（0831 PDA 误判）。append 在锚点捕获之后 →
     # 落在归档线下方成为新对话第一条，LLM 与用户回看都可见。
-    memory.turns.append({
-        "role": "assistant",
-        "content": "工单已提交，已进入自动派单。有新问题随时告诉我。"})
+    # 保存草稿不算真正提交，不追加这句，避免下一轮 LLM 误以为草稿已派单。
+    if not draft:
+        memory.turns.append({
+            "role": "assistant",
+            "content": "工单已提交，已进入自动派单。有新问题随时告诉我。"})
     # 0922 上下文切分：收尾轮之后即下一单的对话起点——草稿/描述生成从
     # context_start 切片，上一单的对话不再进入下一单的提炼视野（修 872 实锤
     # 「有历史对话的会话提炼跑偏」）。收集轮/看图的中间态照旧由各自逻辑管理。
     agent_state.context_start = len(memory.turns)
     # 聊天记录附件的工单分割锚点：下次提单的附件只带此刻之后的对话。
-    agent_state.last_ticket_submitted_at = int(time.time())
+    if not draft:
+        agent_state.last_ticket_submitted_at = int(time.time())
     _save_agent_state(memory, agent_state)
     # 提单后状态可见性：has_last_ticket=True + problem_summary 空 → 下一轮/按钮 _can_submit 拦截
-    _log_ticket_state(agent_state, "submit_done")
+    _log_ticket_state(agent_state, "draft_saved" if draft else "submit_done")
 
 
 # ============================================================
@@ -1387,7 +1706,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 - `ticket_cancel`：本轮用户**明确表示不想提单**（"不用转工单""我没说转工单""算了"）→ true；其余 → false
 - `project_none`：系统此前出过项目选择题、本轮用户表示**候选列表里没有他要的项目**（"我的项目不在里面""列表里没有""都不是我的项目"）→ true；正常答序号/报项目名/没在讨论项目 → false
 - `reset_ticket`：对话里已有工单草稿，但用户本轮要提的是**另一个新问题**的单（话题已切换，旧草稿是别的问题的）→ true，服务端会清掉旧草稿和旧字段重新收集；给旧草稿补充信息、或没有旧草稿时一律 false
-- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容
+- `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容。🔴 如果用户引用的是**已经提交过**的工单号、只是在查询/要求处理/指派该单，并没有描述新的问题，不要 action=submit、不要生成新工单；只有明确说明「这是新问题/新需求」并给出内容时才提单。
 🔴 **能力边界**：你没有任何系统操作能力——不能注册/创建/重置账号、不能改平台配置、不能发通知、不能操作车辆或工单状态。知识库描述的平台功能（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**：用户发出这类指令时，只解释平台会怎么处理、引导用户走正确入口，**绝不声称「已完成/已注册/已创建/已提交」**——你的话不产生任何系统动作，唯一能做的真实动作是生成工单草稿（且需用户确认）
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
@@ -1474,6 +1793,31 @@ _PLANNER_TOOLS = [
                        "问别人的项目清单时不要调用。",
         "parameters": {"type": "object", "properties": {}, "required": []},
     }},
+    # 快速提单（ORS-1332）：用户一句话直接提 bug/需求时调用。只提取类型和
+    # 内容概述，后续项目/版本/字段由服务端快速提单分支和确认弹窗完成——
+    # 规划器不追问、不补全字段。与普通「转工单」严格区分：对话诊断后让转单
+    # 不调用本工具（那走普通提单流程，信息需要收集）。
+    {"type": "function", "function": {
+        "name": "quick_ticket",
+        "description": "快速提单：用户表达要提交 bug 或功能需求时调用，包括两种形态："
+                       "①一句话直接给出内容（如「提bug：……」「提需求：……」"
+                       "「帮我记个bug，……」「这个算需求：……」）；"
+                       "②只表达提单意图、还没说具体内容（如「我要提bug」「帮我提个需求」）——"
+                       "此时也调用，ticket_type 照常给，summary 留空，服务端会先追问一句具体描述。"
+                       "本工具只抽取工单类型和用户描述的内容概述，服务端会直接进入选项目/选版本/"
+                       "填单弹窗流程，**不要**追问字段、不要调用其他资料工具。"
+                       "🔴 不适用：用户说「帮我转工单/提单/派单」但内容是前面的诊断"
+                       "结论（没有自己给出 bug/需求类型与概述）；咨询/报障讨论中；"
+                       "只是问「怎么提bug」。这些走普通 ticket 流程。",
+        "parameters": {"type": "object", "properties": {
+            "ticket_type": {"type": "string", "enum": ["bug", "feature"],
+                            "description": "bug=缺陷/故障；feature=功能需求"},
+            "summary": {"type": "string",
+                        "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
+                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）。"
+                                       "用户只表达提单意图、还没描述内容时不传或传空串"},
+        }, "required": ["ticket_type"]},
+    }},
     # 项目提及捕捉（0828 治本）：咨询轮 oneshot 纯文本无协议可挂，规划器每轮
     # 必跑且本轮消息必在 prompt——搭便车捕捉，零额外 LLM 调用。服务端唯一
     # 子串匹配后跨轮持久，修复多轮后提单时历史窗口截断导致项目识别不到。
@@ -1526,6 +1870,12 @@ _PLANNER_SYSTEM = (
     "（如 AGV卡住、报错码、怎么办、工单流转流程是怎样的）；"
     "承接上文排查的追问、反馈（如「好的我试试」「还是不行」「这个呢」）也属于 diagnosis\n\n"
     "【资料工具（并行调用，按需组合）】\n"
+    "- 用户表达要提交 bug 或功能需求 → quick_ticket（ticket_type 选 bug/feature，"
+    "summary 概述用户已说的内容；用户只说「我要提bug」还没描述内容时 summary 留空）；"
+    "同时 route 判 ticket。快速提单轮只调 quick_ticket + route，不调 search_kb，"
+    "不要追问补充字段——项目/版本/字段由服务端后续流程和弹窗完成\n"
+    "- 用户只是说「帮我转工单/提单」、内容来自前面的诊断结论 → 不要调 quick_ticket，"
+    "走普通 ticket 流程\n"
     "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（把用户问题转成10-25字检索词，"
     "保留错误码/车型/专有名词）\n"
     "- 用户描述设备故障/异常现象（车不动、报错、通信断、任务失败等）想知道原因或解法 → "
@@ -1549,9 +1899,26 @@ _PLANNER_SYSTEM = (
     "- 用户消息里出现具体项目名/简称（如「本川项目」「摇人吧界面」）→ mention_project"
     "（记录跨轮记忆，与 route 并列输出；没提项目名就不调）\n"
     "- 🔴 拿不准要不要查知识库、或消息包含任何具体故障/错误码/操作疑问 → 调用 search_kb"
-    "（宁多勿漏，错误码含义必须查）\n\n"
+    "（宁多勿漏，错误码含义必须查）\n"
+    "- 工具列表里若有本地技能（如地图文件转换）：仅当用户**明确要求**该技能对应的"
+    "转换/导出，且已满足工具描述里的前提条件时才调用；只是上传了文件、或询问/解释"
+    "文件内容时不要调用\n\n"
     "route 每轮必调；只输出工具调用，不要输出任何解释文字。"
 )
+
+
+# 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
+# 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
+_TOOL_STATUS_LABELS = {
+    "search_kb": "查询知识库中…",
+    "lookup_ticket": "查询工单中…",
+    "search_history_tickets": "查询历史工单中…",
+    "list_user_projects": "查询项目中…",
+    "project_disambiguate": "确认项目中…",
+    "web_search": "联网搜索中…",
+    "usp_to_keti_landmark": "地图转换中…",
+}
+
 
 
 # ============================================================
@@ -2675,6 +3042,101 @@ class AiDiagnosisPlatform:
                 break
         return out
 
+    async def _get_usp_product_project(self) -> Optional[Dict[str, str]]:
+        """查 USP产品 项目（ORS-1332）：name 精确匹配，返回 {name, code}。
+
+        USP产品 是产品型项目（code=000），不是客户现场项目；它在
+        user_project_roles 里没有任何角色行，普通「名下项目」查询永远拿不到。
+        快速提单必须让它对所有提单人可见，所以单独按项目表精确取名。
+        失败返回 None（快速提单退化为普通项目候选，不阻断）。
+        """
+        now = time.time()
+        if _USP_PRODUCT_CACHE and now < _USP_PRODUCT_CACHE[0]:
+            return _USP_PRODUCT_CACHE[1]
+        from ai.core.database import SessionLocal
+        from sqlalchemy import text
+        loop = asyncio.get_running_loop()
+
+        def _query():
+            session = SessionLocal()
+            try:
+                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                row = session.execute(text(
+                    f"SELECT name, code FROM {db}.project "
+                    f"WHERE name = :n LIMIT 1"
+                ), {"n": _USP_PRODUCT_NAME}).fetchone()
+                if not row:
+                    return None
+                return {"name": str(row[0]).strip(),
+                        "code": str(row[1] or "").strip()}
+            finally:
+                session.close()
+
+        try:
+            project = await asyncio.wait_for(
+                loop.run_in_executor(None, _query), timeout=1.0)
+        except Exception as e:
+            logger.warning(f"[usp_product] 查询失败(降级): {e}")
+            _USP_PRODUCT_CACHE[:] = [now + 60, None]
+            return None
+        _USP_PRODUCT_CACHE[:] = [now + 300, project]
+        if project:
+            logger.info(f"[usp_product] 命中: {project}")
+        else:
+            logger.warning(f"[usp_product] 项目表中未找到「{_USP_PRODUCT_NAME}」")
+        return project
+
+    async def _quick_project_pool(self, username: str) -> List[Dict[str, str]]:
+        """快速提单项目候选池 = USP产品（固定在前）+ 普通项目候选（票史+名下）。
+
+        普通候选复用 _get_project_candidates（与项目选择题同一口径），这样快速
+        提单选项目和普通提单的项目环看到的是同一份名单，不会出现「普通提单能
+        选、快速提单选不到」的割裂。
+        """
+        usp, base = await asyncio.gather(
+            self._get_usp_product_project(),
+            self._get_project_candidates(username))
+        out, seen = [], set()
+        for p in [*([usp] if usp else []), *base]:
+            nm = str(p.get("name") or "").strip()
+            if not nm or nm in seen:
+                continue
+            seen.add(nm)
+            out.append({"name": nm, "code": str(p.get("code") or "")})
+        return out
+
+    @staticmethod
+    def _match_quick_project(raw: str, pool: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
+        """快速提单的选项目还原：纯序号 / 精确名称或编号 / 原话唯一包含项目名。
+
+        与普通提单不同，这里必须容忍原话是一整句（「USP产品，2.10.3 上……」），
+        所以支持「项目名出现在原话里」。但同时命中 ≥2 个项目视为歧义，返回
+        None 让服务端重新出题——宁可多问一次，不猜错项目。
+        """
+        q = (raw or "").strip()
+        if not q or not pool:
+            return None
+        handled, picked = _resolve_seq_choice(q, pool)
+        if handled:
+            return picked
+        exact = [p for p in pool
+                 if q == str(p.get("name") or "").strip()
+                 or (p.get("code") and q == str(p["code"]).strip())]
+        if len(exact) == 1:
+            return exact[0]
+        hits = [p for p in pool
+                if str(p.get("name") or "").strip()
+                and str(p["name"]).strip() in q]
+        # 「usp的bug」「usp产品」这类产品简称：只在快速提单里落 USP产品
+        # （USP产品 不在 user_project_roles，用户常用简称；词边界避免 USPEX）
+        if _USP_PRODUCT_ALIAS_RE.search(q):
+            usp = next((p for p in pool if _is_usp_product_project(p)), None)
+            if usp and all(p.get("name") != usp.get("name") for p in hits):
+                hits.append(usp)
+        if len(hits) == 1:
+            return hits[0]
+        return None
+
     @staticmethod
     def _match_project_choice(choice: str, user_projects: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
         """LLM 的 project_choice → 用户项目列表内的严格匹配。
@@ -3176,6 +3638,9 @@ class AiDiagnosisPlatform:
             "禁止合并成一套步骤，禁止改写角色名称\n"
             "- 知识库对同一功能给出多种模式/方案时（如车随梯/车不随梯、自研车/第三方车），"
             "分别列出各模式的要点并说明差异，不要只给一套通用步骤\n"
+            "- 🔴 知识库把不同品牌/车型写成并列小节时，按用户提到的品牌/车型选择对应小节作答；"
+            "其他小节里出现的同名字段、示例值或截图示例（比如示例配置里出现的另一个品牌名）"
+            "只能算该小节的示例，不能据此把两个品牌等同，也不能把该小节的操作流程套到另一个品牌上\n"
             "- 回答时直接给出结论和排查步骤，不要出现「根据知识库」「根据检索结果」"
             "这类来源性开场白——用户不需要知道信息来源\n"
             "- 开场也不要复述用户问题里已知的前提（用户问「怎么激活License」，"
@@ -3212,6 +3677,9 @@ class AiDiagnosisPlatform:
             "再给结论，直接给用户要的结论和内容\n"
             "- 用户明确表达提单诉求时，自然引导：「可以说“转工单”，我来帮你提单」\n"
         )
+        # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
+        # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
+        system_prompt += _language_directive(request.language, request.query)
         if reference_docs and reference_docs != "（跳过检索）":
             user_msg = (
                 f"知识库检索结果：\n{reference_docs}\n\n"
@@ -3367,6 +3835,23 @@ class AiDiagnosisPlatform:
         行为等价老路径的超时兜底 diagnosis + 原话检索。
         上下文带最近提交的工单号，让「我的工单怎么样」这类无号指代可判。
         """
+        # 本地 Skill 工具（1204）：只把「前置条件满足」的技能暴露给规划器
+        # （如科钛转换要求会话里有本人上传的 .json 附件），减少无关工具与 token。
+        # 是否调用仍由 LLM 决定，不做关键词匹配。
+        from ai.agents.AiDiagnosisPlatform.skills import SkillContext, skill_registry
+        _skill_context = SkillContext(
+            session_id=request.session_id,
+            username=request.created_by or "",
+            query=request.query,
+            attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+        )
+        try:
+            _skill_tools = skill_registry.planner_tools(_skill_context)
+            _skill_names = skill_registry.names()
+        except Exception as e:  # noqa: BLE001 技能异常不能拖垮整轮规划
+            logger.warning(f"[plan] 技能工具加载失败（忽略）: {type(e).__name__}: {e}")
+            _skill_tools, _skill_names = [], set()
+        _tools = list(_PLANNER_TOOLS) + _skill_tools
         _ctx = ""
         lines = []
         for t in memory.turns[-4:]:
@@ -3385,13 +3870,15 @@ class AiDiagnosisPlatform:
             from ai.core import get_intent_client
             _llm = await get_intent_client()
             resp = await asyncio.wait_for(_llm.complete_with_tools(
-                tools=_PLANNER_TOOLS, prompt=_ctx,
+                tools=_tools, prompt=_ctx,
                 system_prompt=_PLANNER_SYSTEM,
                 max_tokens=250, temperature=0.0, thinking=False,
             ), timeout=6.0)
             intent = "diagnosis"
             plan = []
             mention_raw = ""
+            mention_hit: Optional[dict] = None
+            quick_args: Optional[dict] = None
             for tc in resp.get("tool_calls") or []:
                 name = tc.get("name")
                 if not isinstance(tc.get("arguments"), dict):
@@ -3400,12 +3887,19 @@ class AiDiagnosisPlatform:
                     v = str(tc["arguments"].get("intent") or "").strip().lower()
                     if v in ("courtesy", "ticket"):
                         intent = v
+                elif name == "quick_ticket":
+                    # 快速提单（ORS-1332）：只记录参数；路由在 quick 分支统一处理，
+                    # 不在这里改写 intent（规划器偶发漏 route=ticket 时仍要能进快速单）。
+                    quick_args = dict(tc["arguments"])
                 elif name == "mention_project":
                     # 项目提及捕捉（0828 治本）：咨询轮 oneshot 无协议可挂，
                     # 规划器搭便车。校验与持久化在下方统一做。
                     mention_raw = str(tc["arguments"].get("project_name") or "").strip()
                 elif name in ("search_kb", "lookup_ticket", "search_history_tickets",
                               "list_user_projects"):
+                    plan.append((name, tc["arguments"]))
+                elif name in _skill_names:
+                    # LLM 规划器选中的本地技能（1204）：由 run_stream 确定性执行
                     plan.append((name, tc["arguments"]))
             logger.info(f"[plan] 规划结果: session={request.session_id}, "
                         f"intent={intent} tools={plan}"
@@ -3429,6 +3923,7 @@ class AiDiagnosisPlatform:
                         state.mentioned_project = {
                             "name": _lt_name,
                             "code": str(_lt.get("project_id") or "")}
+                        mention_hit = state.mentioned_project
                         logger.info(f"[mention] 规划器捕捉上单项目指代: {_lt_name}")
                     else:
                         logger.info('[mention] 指代 last 但上单无项目记录，忽略')
@@ -3463,6 +3958,7 @@ class AiDiagnosisPlatform:
                         if _hit:
                             state.mentioned_project = _hit
                             state.ambiguous_project_candidates = []
+                            mention_hit = _hit
                             logger.info(f"[mention] 规划器捕捉项目提及: "
                                         f"{mention_raw!r} → {_hit['name']}")
                         elif state.ambiguous_project_candidates:
@@ -3475,6 +3971,7 @@ class AiDiagnosisPlatform:
                             if _conf:
                                 state.mentioned_project = _conf
                                 state.ambiguous_project_candidates = []
+                                mention_hit = _conf
                                 logger.info(f"[mention] 歧义确认: {mention_raw!r} "
                                             f"→ {_conf['name']}")
                             else:
@@ -3488,6 +3985,19 @@ class AiDiagnosisPlatform:
                     n == "project_disambiguate" for n, _ in plan):
                 plan.append(("project_disambiguate",
                              {"candidates": state.ambiguous_project_candidates}))
+            if quick_args:
+                # 快速提单优先：即使规划器 route 漏判 ticket，也按提单处理
+                intent = "ticket"
+                plan.insert(0, ("quick_ticket", quick_args))
+                # 同轮 planner 捕捉到的项目（含简称唯一命中/上单指代）→ 快速
+                # 分支直接用，跳过项目题（与普通提单的提及预填同一套校验）。
+                if mention_hit:
+                    plan.append(("quick_project_hint", mention_hit))
+                logger.info(f"[plan] 快速提单: session={request.session_id}, "
+                            f"type={quick_args.get('ticket_type')!r}, "
+                            f"summary={str(quick_args.get('summary') or '')[:40]!r}"
+                            + (f", project_hint={mention_hit.get('name')!r}"
+                               if mention_hit else ""))
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
@@ -3495,7 +4005,8 @@ class AiDiagnosisPlatform:
 
     async def _execute_plan_tools(self, session_id: str, state: AgentState,
                                   plan: list, created_by: str = "",
-                                  query: str = "") -> str:
+                                  query: str = "",
+                                  context_turns: Optional[List[dict]] = None) -> str:
         """并行执行规划工具，拼成回答轮资料块（检索结果 + 工单内容）。
 
         lookup_ticket 命中后挂 state.ticket_ref_context（@# 预查挂过同号则复用），
@@ -3516,7 +4027,8 @@ class AiDiagnosisPlatform:
                     if not q:
                         return name, ""
                     docs = await self._retrieve_with_context(
-                        session_id, state, query_override=q)
+                        session_id, state, context_turns=context_turns,
+                        query_override=q)
                     return name, docs
                 if name == "lookup_ticket":
                     raw_no = args.get("ticket_no")
@@ -3637,6 +4149,61 @@ class AiDiagnosisPlatform:
             return
         if not retrieval_task.done():
             retrieval_task.cancel()
+
+    async def _web_search_reference(self, query: str, session_id: str = "") -> str:
+        """联网搜索并格式化为 prompt 片段（1204）。
+
+        用户开了「联网搜索」开关才会走到这里；AI_WEB_SEARCH_ENABLED 未开、
+        provider 未配置、搜索失败或无结果 → 返回空串（降级为不联网，不阻断回答）。
+        """
+        try:
+            from ai.core.web_search import (
+                format_web_results, search_web, web_search_enabled)
+        except Exception:  # noqa: BLE001
+            return ""
+        if not web_search_enabled():
+            logger.info(f"[web_search] 灰度开关未开（AI_WEB_SEARCH_ENABLED），跳过: "
+                        f"session={session_id}")
+            return ""
+        try:
+            results = await search_web(query)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[web_search] 搜索失败，降级不联网: session={session_id} "
+                           f"err={type(e).__name__}: {e}")
+            return ""
+        if not results:
+            logger.info(f"[web_search] 无结果: session={session_id} query={query[:50]}")
+            return ""
+        logger.info(f"[web_search] 命中 {len(results)} 条: session={session_id} "
+                    f"query={query[:50]}")
+        return format_web_results(results)
+
+    async def _version_reference_block(self, query: str, session_id: str,
+                                       context_turns: Optional[List[dict]] = None) -> str:
+        """always-on 版本参考块：本地 JSON 匹配，无强匹配返回空串。
+
+        放在检索结果之后注入，让主 LLM 同时看到「排查资料 + 版本事实」；
+        不改变任何路由，也不短路回答链路。
+        """
+        try:
+            from ai.agents.AiDiagnosisPlatform.skills.usp_version_lookup import (
+                build_reference_block,
+            )
+            return await asyncio.to_thread(
+                build_reference_block, query, session_id, context_turns or [])
+        except Exception as e:  # noqa: BLE001 版本增强失败不能影响正常回答
+            logger.debug("[version] 版本参考生成失败: %s", e)
+            return ""
+
+    async def _with_version_reference(self, result: str, state: AgentState,
+                                      session_id: str,
+                                      context_turns: Optional[List[dict]] = None) -> str:
+        """给检索结果追加 always-on 版本参考；已有标记则不重复。"""
+        block = await self._version_reference_block(
+            state.original_query, session_id, context_turns)
+        if block and "【版本参考】" not in result:
+            return f"{result}\n\n{block}"
+        return result
 
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
@@ -3902,7 +4469,8 @@ class AiDiagnosisPlatform:
         cached = self._retrieval_cache.get(cache_key)
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
-            return cached["result"]
+            return await self._with_version_reference(
+                cached["result"], state, session_id, context_turns)
 
         logger.info(f"[retrieve] 三路域检索: query={search_query[:60]}...")
         # 车辆定制模式（XQE 试点）：注册 vehicle_mode 的会话检索域换成车型域
@@ -3915,6 +4483,25 @@ class AiDiagnosisPlatform:
         # 省略式追问也靠这条改写路径补全成可检索的完整查询。
         _rw_task = asyncio.create_task(self._rewrite_query(search_query, context_turns))
         _domain_results = await self._three_way_retrieve(search_query, domains=_vm_domains)
+        # 补充知识子域直查（1210）：kb_supplement 文档常因标题措辞与用户问法不同，
+        # 排不进 team 域 top5，后面精排池的固定名额也救不回来（货叉抬升/载具配置
+        # 生产实锤）。这里单独按 sub_domain 取 top3 稠密+稀疏并入候选池，
+        # 由后面的子域保底 + 精排决定是否进 prompt，无关文档会被阈值/精排筛掉。
+        try:
+            from qdrant_client import models as _qm
+            _supp_filter = _qm.Filter(must=[_qm.FieldCondition(
+                key="sub_domain", match=_qm.MatchValue(value="kb_supplement"))])
+            _supp_dense, _supp_sparse = await asyncio.wait_for(
+                self._retriever.retrieve_domain_dual(
+                    search_query, "team", top_k=3, query_filter=_supp_filter),
+                timeout=10.0,
+            )
+            for r in list(_supp_dense) + list(_supp_sparse):
+                r.domain = "team"
+                _domain_results.append(r)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[retrieve] kb_supplement 子域直查失败(忽略): "
+                           f"{type(e).__name__}: {str(e)[:200]}")
         _rw = await _rw_task
         _rw_results = (
             await self._three_way_retrieve(_rw, domains=_vm_domains) if _rw else []
@@ -4047,27 +4634,7 @@ class AiDiagnosisPlatform:
         _sec_counts: dict = {}
 
         def _sec_key(r):
-            """节 key = 源文件 + 二级标题（##）。
-
-            标题层级只用「 / 」分隔（H1 / ## / ###，见 kb_markdown 解析）。
-            「·」「>」是文档名和子项里的普通符号，不能当层级切——ORS 文档 H1
-            自带「摇人吧 · 产品功能文档（知识库版）」，旧逻辑按第一个「 · 」切
-            出「摇人吧」，整篇 60KB（几十个 chunk）都被算成同一节，同节 cap=2
-            把后文小节全挤掉：问「支持哪些工单类型」时名额被「产品总览/文档根」
-            占满，正确的 4.5 表格块命中后被 cap 丢弃（生产 11-30 实锤）。
-            """
-            _t = r.title or ""
-            # 用未 strip 的标题切分：FAQ 标题以「 / 」开头（首段为空），strip 后层级会错位
-            _parts = _t.split(" / ")
-            if len(_parts) >= 3:
-                # 三段及以上是「H1 / ## / ###」：取 ## 作节（FAQ 是「/ 主题 / 问题」，同样取主题）
-                _sec = _parts[1].strip()
-                # ## 自身可能带子项后缀（「2.1 机器人上线 > 2.1.1 …」「error · 8/9」）
-                _sec = re.split(r" [>·] ", _sec, maxsplit=1)[0].strip()
-            else:
-                # 一段/两段（错误码「文档 / 码」、手册「1.8 部署USP > 首次安装」）保持旧口径
-                _sec = re.split(r" [>/·] ", _t, maxsplit=1)[0].strip()
-            return (r.source_file or r.sub_domain or "", _sec)
+            return _section_key(r.title or "", r.source_file or "", r.sub_domain or "")
 
         _capped: List[str] = []  # 同节 cap 挤掉的候选（命中了但没进 prompt，检索问题定位用）
 
@@ -4106,6 +4673,10 @@ class AiDiagnosisPlatform:
                 if r.id not in _seen_bal:
                     _seen_bal.add(r.id)
                     _balanced.append(r)
+        # 补充知识子域保底：避免 kb_supplement 文档因措辞差异被每域/全局名额挤掉
+        for r in _pick_kb_supplement_floor(uniq, _seen_bal):
+            _seen_bal.add(r.id)
+            _balanced.append(r)
         for r in _dense_part[:4] + _sparse_part[:4]:
             if r.id not in _seen_bal:
                 _seen_bal.add(r.id)
@@ -4172,7 +4743,10 @@ class AiDiagnosisPlatform:
             oldest = min(self._retrieval_cache, key=lambda k: self._retrieval_cache[k]["ts"])
             del self._retrieval_cache[oldest]
         logger.debug(f"[retrieve] total: {(time.perf_counter() - t0) * 1000:.0f}ms")
-        return result
+        # always-on 版本参考：放在检索缓存之后追加，不把版本块写进缓存
+        # （同一 query 复用时仍按当前会话上下文重新判断）。
+        return await self._with_version_reference(
+            result, state, session_id, context_turns)
 
     # ================================================================
     # 工单生成
@@ -4592,7 +5166,7 @@ class AiDiagnosisPlatform:
             f'"project":"固定为空字符串——项目由用户在确认弹窗搜索选择，不要从对话提取",'
             f'"fault_code":"仅type=problem时填，故障码","special_notes":"所有类型可用，特殊说明（用户指名处理人、额外备注等）",'
             f'"steps_to_reproduce":"仅type=bug时填","expected_result":"仅type=bug时填",'
-            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:阻塞/主要/次要/轻微",'
+            f'"actual_result":"仅type=bug时填","severity":"仅type=bug时填:致命/严重/一般/轻微",'
             f'"version":"仅type=bug时填","scenario":"仅type=feature时填，需求场景",'
             f'"expected_effect":"仅type=feature时填","source":"仅type=feature时填:客户提出/内部发现/竞品对标",'
             f'"support_type":"仅type=support时填","preferred_response":"仅type=support时填:电话/现场/线上",'
@@ -5259,8 +5833,347 @@ class AiDiagnosisPlatform:
                if _pf else {}),
         }
 
-    async def confirm_submit(self, session_id: str, overrides: dict = None, created_by: str = "") -> dict:
-        """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。"""
+    # ================================================================
+    # 快速提单（ORS-1332）：一句话提 bug/需求
+    # ================================================================
+
+    async def _quick_ticket_branch(self, request, state: AgentState, memory,
+                                   quick_call: Optional[dict] = None,
+                                   project_hint: Optional[dict] = None):
+        """快速提单分支（SSE）：一句话 → 选项目 →（USP产品）选版本 → 弹窗。
+
+        与普通提单的边界：
+          - 只在规划器调用 quick_ticket（新触发）或快速状态等待描述/项目/版本回答时进入；
+          - 用户只说「我要提bug/提需求」、还没描述内容 → 先追问一句具体现象，
+            下一轮回答成为概述，再继续选项目/版本；
+          - 不调主 LLM、不 decide 字段、不判缺——类型和概述来自用户首句，
+            其他字段由确认弹窗收集；
+          - 非 USP产品：草稿直接进「普通单」确认弹窗（弹窗自带协商阶段）；
+          - USP产品：先出 `version_ask`，前端版本面板选定后调
+            POST /api/ai/qa/ticket/quick 生成带版本的草稿并弹窗。
+        """
+        # ---- 1. 触发/补描述：新触发初始化；只表达意图没内容时先追问一句 ----
+        qt = state.quick_ticket or {}
+        prev_type = _normalize_quick_type(qt.get("ticket_type"))
+        prev_summary = str(qt.get("summary") or "").strip()
+        awaiting_summary = bool(prev_type and not prev_summary
+                                and not state.quick_project)
+        ttype = prev_type
+        summary = prev_summary
+        if quick_call:
+            call_type = _normalize_quick_type(quick_call.get("ticket_type"))
+            if not call_type:
+                # 类型非法：不强行进入快速流程，交回普通对话链路
+                logger.info(f"[quick_ticket] 类型非法，回落普通链路: "
+                            f"type={quick_call.get('ticket_type')!r}")
+                return
+            call_summary = str(quick_call.get("summary") or "").strip()
+            if awaiting_summary:
+                # 补描述轮：规划器把用户这轮描述提炼成 summary 就用它；
+                # 仍为空说明用户只是重复提单意图（「我要提bug」）→ 继续追问
+                ttype = call_type or prev_type
+                summary = call_summary
+            else:
+                # 新触发/换单：覆盖旧状态（含旧草稿）
+                if state.quick_ticket or memory.metadata.get("ticket_draft"):
+                    logger.info(f"[quick_ticket] 新快速单覆盖旧状态: session={request.session_id}")
+                memory.metadata.pop("ticket_draft", None)
+                ttype = call_type
+                summary = call_summary
+                state.quick_project = None
+                state.quick_version = None
+                state.required_fields = None      # 快速模式不在对话里判缺
+                state.ticket_collecting = []
+                state.collected_info = {}
+                state.project_asked = False
+                state.project_candidates = []
+                state.project_ask_user_replied = False
+                state.project_via_dialog = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                state.ambiguous_project_candidates = []
+                logger.info(f"[quick_ticket] 触发: session={request.session_id}, "
+                            f"type={ttype}, summary={summary[:50]!r}")
+        elif awaiting_summary:
+            # 等待补描述轮（规划器没调用 quick_ticket）：本轮用户回答就是概述
+            ttype = prev_type
+            summary = str(request.query or "").strip()
+
+        if not ttype:
+            logger.info(f"[quick_ticket] 无有效快速单状态，跳过: session={request.session_id}")
+            return
+        summary = summary[:_QUICK_SUMMARY_MAX]
+        state.quick_ticket = {"ticket_type": ttype, "summary": summary}
+        state.ticket_type = ttype
+        state.problem_summary = summary
+        if not summary:
+            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
+            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）
+            state.quick_project = None
+            state.quick_version = None
+            _save_agent_state(memory, state)
+            await self._memory_manager.save_memory(memory)
+            text = _build_quick_summary_ask(ttype)
+            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
+                        f"session={request.session_id}, type={ttype}")
+            data = await self._finalize_diagnosis(
+                request.session_id, state, "", "ask", text, streaming=True)
+            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
+            yield {"event": "token", "data": text}
+            yield {"event": "result", "data": data}
+            return
+
+        qt = state.quick_ticket
+
+        # 规划器同轮捕捉到的项目（简称唯一命中/上单指代）→ 直接用，跳过项目题。
+        # 数据来自 planner mention 的服务端校验（_match_project_mention），
+        # 与普通提单的提及预填同一套防幻觉闸门。
+        if project_hint and not state.quick_project:
+            _h = project_hint if isinstance(project_hint, dict) else {}
+            _hn = str(_h.get("name") or "").strip()
+            if _hn:
+                state.quick_project = {
+                    "name": _hn,
+                    "code": str(_h.get("code") or "").strip(),
+                }
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                logger.info(f"[quick_ticket] 规划器项目提及直接采用: "
+                            f"{_hn}({state.quick_project['code']}), "
+                            f"session={request.session_id}")
+
+        # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
+        project = state.quick_project
+        if not project:
+            pool = state.project_candidates or await self._quick_project_pool(
+                request.created_by)
+            project = self._match_quick_project(request.query, pool)
+            if not project and _is_none_project_text(request.query):
+                # 1329：聊天题/按钮发「没有我的项目」→ 不再追问项目，
+                # 生成无项目草稿，打开确认弹窗全量搜索（不预勾兜底）。
+                state.project_via_dialog = True
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                project = {"name": "", "code": ""}
+                logger.info(f"[quick_ticket] 用户选「没有我的项目」→ "
+                            f"转普通弹窗全量搜索: session={request.session_id}")
+            if project:
+                state.quick_project = project
+                state.project_candidates = []
+                state.project_asked = False
+                state.project_ask_user_replied = False
+                state.pending_prefill_project = None
+                state.mentioned_project = None
+                logger.info(f"[quick_ticket] 项目还原: {project['name']}"
+                            f"({project['code']}), session={request.session_id}")
+            else:
+                if not pool:
+                    # 一个项目都查不到：不猜，提示走弹窗/联系管理员；清快速状态
+                    state.quick_ticket = None
+                    state.quick_project = None
+                    state.quick_version = None
+                    state.project_candidates = []
+                    state.project_asked = False
+                    text = ("没有查到可关联的项目，暂时不能直接出单。"
+                            "请稍后在「转工单」弹窗里搜索选择项目，或联系管理员配置项目权限。")
+                    data = await self._finalize_diagnosis(
+                        request.session_id, state, "", "ask", text, streaming=True)
+                    yield {"event": "token", "data": text}
+                    yield {"event": "result", "data": data}
+                    return
+                state.project_asked = True
+                state.project_candidates = pool
+                state.project_ask_user_replied = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                text = _build_quick_project_ask(pool)
+                logger.info(f"[quick_ticket] 项目出题({len(pool)}个): "
+                            f"session={request.session_id}")
+                data = await self._finalize_diagnosis(
+                    request.session_id, state, "", "ask", text, streaming=True)
+                data["project_ask"] = True
+                data["project_choices"] = [
+                    {"index": i, "name": str(c.get("name") or "").strip(),
+                     "code": str(c.get("code") or "").strip()}
+                    for i, c in enumerate(pool, 1)
+                ]
+                data["quick_ticket"] = {
+                    "ticket_type": qt.get("ticket_type"),
+                    "summary": qt.get("summary"),
+                    "stage": "project",
+                }
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
+
+        # ---- 3. USP产品：版本必选（前端版本面板；对话里直接报版本号也接受） ----
+        version: Optional[Dict[str, str]] = None
+        if _is_usp_product_project(project):
+            version = _normalize_usp_version(state.quick_version)
+            if not version:
+                version = _parse_usp_version_text(request.query)
+            if version:
+                state.quick_version = version
+            else:
+                state.project_candidates = []
+                state.project_asked = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                text = _build_quick_version_ask(
+                    _normalize_quick_type(qt.get("ticket_type")) or "bug",
+                    _USP_PRODUCT_NAME)
+                logger.info(f"[quick_ticket] 版本出题: session={request.session_id}, "
+                            f"project={project['name']}")
+                data = await self._finalize_diagnosis(
+                    request.session_id, state, "", "ask", text, streaming=True)
+                data["version_ask"] = True
+                data["quick_ticket"] = {
+                    "ticket_type": qt.get("ticket_type"),
+                    "summary": qt.get("summary"),
+                    "project": project["name"],
+                    "project_id": project["code"],
+                    "stage": "version",
+                }
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
+
+        # ---- 4. 生成草稿 → review 弹窗（非 USP 在这里直接弹；USP 版本已定也走这里） ----
+        draft = self._quick_draft_for_state(request.session_id, state, memory,
+                                            project, version)
+        check = _check_required_fields(draft)
+        draft["missing_fields"] = check["missing"]
+        memory.metadata["ticket_draft"] = draft
+        state.required_fields = None
+        state.ticket_collecting = []
+        state.collect_rounds = 0
+        # 快速单已落到草稿：清掉流程状态，后续补充/确认走普通草稿链路
+        state.quick_ticket = None
+        state.quick_project = None
+        state.quick_version = None
+        state.project_candidates = []
+        state.project_asked = False
+        state.project_ask_user_replied = False
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(f"[quick_ticket] 草稿就绪: session={request.session_id}, "
+                    f"type={draft.get('type')}, project={draft.get('project')}, "
+                    f"version={(draft.get('usp_version') or {}).get('semver', '-')}")
+        yield {"event": "status", "data": {
+            "stage": "review",
+            "draft": draft,
+            "missing_fields": check["missing"],
+            "force_submit": False,
+        }}
+        msg = "工单草稿已生成，请在弹窗中填写信息并提交。"
+        yield {"event": "token", "data": msg}
+        data = await self._finalize_diagnosis(
+            request.session_id, state, "", "answer", msg, streaming=True)
+        if data.get("title"):
+            yield {"event": "title", "data": {"title": data["title"]}}
+        yield {"event": "result", "data": data}
+
+    def _quick_draft_for_state(self, session_id: str, state: AgentState, memory,
+                               project: Dict[str, str],
+                               version: Optional[Dict[str, str]] = None,
+                               version_pending: bool = False) -> dict:
+        """构造快速单草稿：项目/版本已定，附件用本会话当前累积列表。"""
+        attachments = (memory.metadata.get("agent_state") or {}).get(
+            "attachments") or []
+        draft = _build_quick_ticket_draft(
+            session_id, state, project, version=version,
+            attachments=[a for a in attachments if isinstance(a, dict)],
+            version_pending=version_pending)
+        draft["ticket_seq"] = state.ticket_seq + 1
+        return draft
+
+    async def prepare_quick_ticket(self, session_id: str, project_name: str,
+                                   project_id: str = "",
+                                   usp_version=None,
+                                   usp_version_pending: bool = False,
+                                   created_by: str = "") -> dict:
+        """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
+
+        请求来自前端版本面板：此时 state.quick_ticket/quick_project 已由
+        `_quick_ticket_branch` 落盘。服务端复核项目（USP产品 固定放行；其他项目
+        必须在该用户名下项目列表里），USP产品 必须带合法版本；生成草稿后返回
+        `stage=draft_ready`，前端直接打开确认弹窗。
+        """
+        await self._ensure_clients()
+        memory = await self._memory_manager.get_memory(session_id)
+        state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
+        qt = state.quick_ticket or {}
+        ttype = _normalize_quick_type(qt.get("ticket_type"))
+        if not ttype or not str(qt.get("summary") or "").strip():
+            return {"code": 1, "message": "没有待补全的快速提单，请重新发起提单"}
+        name = (project_name or "").strip()
+        if not name:
+            return {"code": 1, "message": "请选择关联项目"}
+        # 项目复核：USP产品 是产品型项目（无角色行），固定放行；其他项目必须是
+        # 该用户名下项目，防止接口被用来绑定任意项目。
+        if name == _USP_PRODUCT_NAME:
+            usp = await self._get_usp_product_project()
+            project = usp or {"name": _USP_PRODUCT_NAME, "code": str(project_id or "").strip()}
+        else:
+            # 与项目选择题同一份候选（票史+名下），避免「题里能选、接口拒收」
+            owned = await self._get_project_candidates(created_by)
+            project = self._match_project_choice(name, owned)
+            if not project:
+                return {"code": 1, "message": "项目不在你的项目列表中，请在弹窗中重新选择"}
+        version = None
+        version_pending = False
+        if _is_usp_product_project(project):
+            if usp_version_pending:
+                version_pending = True
+            else:
+                version = _normalize_usp_version(usp_version)
+                if not version:
+                    return {"code": 1,
+                            "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
+        state.quick_project = project
+        state.quick_version = version
+        state.problem_summary = str(qt.get("summary") or state.problem_summary)
+        state.ticket_type = ttype
+        draft = self._quick_draft_for_state(
+            session_id, state, memory, project, version,
+            version_pending=version_pending)
+        check = _check_required_fields(draft)
+        draft["missing_fields"] = check["missing"]
+        memory.metadata["ticket_draft"] = draft
+        state.required_fields = None
+        state.ticket_collecting = []
+        state.collect_rounds = 0
+        # 草稿已生成：清快速流程状态，后续确认/补充走普通草稿链路
+        state.quick_ticket = None
+        state.quick_project = None
+        state.quick_version = None
+        state.project_candidates = []
+        state.project_asked = False
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(f"[quick_ticket] 版本面板生成草稿: session={session_id}, "
+                    f"type={ttype}, project={project['name']}, "
+                    f"version={(version or {}).get('semver', '待定' if version_pending else '-')}")
+        return {
+            "code": 0,
+            "stage": "draft_ready" if check["ok"] else "need_fields",
+            "draft": draft,
+            "missing_fields": check["missing"],
+            "prompt": check["prompt"],
+            "ticket_ready": True,
+        }
+
+    async def confirm_submit(self, session_id: str, overrides: dict = None,
+                             created_by: str = "", save_draft: bool = False) -> dict:
+        """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。
+
+        ``save_draft=True``：不校验必填、不派单/通知，落一条 status=DRAFT 的草稿工单。
+        """
         await self._ensure_clients()
         memory = await self._memory_manager.get_memory(session_id)
         draft = memory.metadata.get("ticket_draft")
@@ -5281,7 +6194,10 @@ class AiDiagnosisPlatform:
                 # deadline_at 允许空值（用户在弹窗里清除截止时间）；其余字段空值跳过。
                 # 协商阶段字段（curr_step_id/curr_step_endtime）必填非空，正常走 v 真值分支；
                 # curr_step_id 可能是 0 哨兵/数字，单独放行避免被真值判断漏掉。
-                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime"):
+                # usp_version/usp_version_pending 允许显式空值/false：弹窗里把
+                # 「版本待定」改成具体版本、或改回待定，要能清掉另一个状态。
+                if v or k in ("deadline_at", "curr_step_id", "curr_step_endtime",
+                              "usp_version", "usp_version_pending"):
                     # attachments 特殊处理：合并而非覆盖。overrides 里的远程截图（dict 数组）
                     # 追加到 draft 里会话累积的诊断图附件（dict 数组），二者都要保留。
                     # 后续 upsert_task 的 _dedup_attachments 会按 (object_path, filename) 统一去重。
@@ -5291,6 +6207,25 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
+        # 弹窗里可以改工单类型（bug ↔ feature）：按最终类型清掉另一类型的字段，
+        # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
+        _final_type = str(ticket.get("type") or "").strip()
+        if _final_type == "feature":
+            for _k in ("steps_to_reproduce", "expected_result", "actual_result",
+                       "severity", "frequency", "version", "fault_code",
+                       "location", "robot_type"):
+                ticket.pop(_k, None)
+        elif _final_type == "bug":
+            for _k in ("scenario", "expected_effect", "support_type", "preferred_response"):
+                ticket.pop(_k, None)
+        # 版本状态互斥：待定 → 清具体版本；选了具体版本 → 清 pending。
+        if "usp_version_pending" in (overrides or {}) or "usp_version" in (overrides or {}):
+            if ticket.get("usp_version_pending"):
+                ticket["usp_version"] = None
+                if _final_type == "bug":
+                    ticket["version"] = "待定"
+            elif ticket.get("usp_version"):
+                ticket["usp_version_pending"] = False
         # 项目一致性护栏（预填引入）：project 名被 overrides 改成与草稿不同的值、
         # 而 overrides 未携带非空 project_id 时（双工单兜底名 project_id=''、
         # 直调 API 只传名），清掉草稿预填残留的旧 code——否则任务会以
@@ -5300,34 +6235,35 @@ class AiDiagnosisPlatform:
         _ov_pid = str((overrides or {}).get("project_id") or "").strip()
         if _ov_project and not _ov_pid and _ov_project != str(draft.get("project") or "").strip():
             ticket["project_id"] = ""
-        check = _check_required_fields(ticket)
-        if not check["ok"]:
-            return {"code": 1, "message": check["prompt"], "missing_fields": check["missing"]}
-
         agent_state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
-        # 服务端兜底：字段清单已锁定（prepare/工具循环判齐后才弹的窗）时，用同一份
-        # 清单复核 collected_info。⚠️ 不回填（backfill）：同 prepare_ticket 的理由
-        # ——backfill 幻觉填字段会让「用户没答过的字段」被判定为已收集，只认主
-        # LLM 真实收集的值。
-        # 0902 生产实锤修复：清单为 None（状态丢失/直调 API）时**不再重新 decide**
-        # ——重新 decide 会发明一套新字段 key（同输入不同轮也会漂移），collected_info
-        # 里旧 key 的值永远对不上 →「弹窗让提交、提交被拦」死循环（同一张草稿三次
-        # decide 出三套字段名，用户被拦两次后问「怎么无法提交」）。弹窗所见即所得：
-        # 草稿存在即当时判齐过，放行（与 force_submit 豁免同理）。
-        if not _fs and agent_state.required_fields is not None:
-            ready, missing = _assess_ticket_readiness(agent_state)
-            if not ready:
-                logger.info(f"[confirm] 信息不足拦截: session={session_id}, missing={missing}")
-                # 与 prepare_ticket 拦截同构：生成 LLM 追问写进 memory + 返回同一条
-                # message（此前固定文案与 memory 版并存，附件拼接成段重复的源头）
-                chat_msg = await self._generate_missing_ask(missing, agent_state, memory,
-                                                            via_button=True)
-                memory.turns.append({"role": "assistant", "content": chat_msg})
-                agent_state.ticket_collecting = missing
-                _save_agent_state(memory, agent_state)
-                await self._memory_manager.save_memory(memory)
-                return {"code": 1, "stage": "not_ready", "missing_info": missing,
-                        "message": chat_msg}
+        if not save_draft:
+            check = _check_required_fields(ticket)
+            if not check["ok"]:
+                return {"code": 1, "message": check["prompt"], "missing_fields": check["missing"]}
+
+            # 服务端兜底：字段清单已锁定（prepare/工具循环判齐后才弹的窗）时，用同一份
+            # 清单复核 collected_info。⚠️ 不回填（backfill）：同 prepare_ticket 的理由
+            # ——backfill 幻觉填字段会让「用户没答过的字段」被判定为已收集，只认主
+            # LLM 真实收集的值。
+            # 0902 生产实锤修复：清单为 None（状态丢失/直调 API）时**不再重新 decide**
+            # ——重新 decide 会发明一套新字段 key（同输入不同轮也会漂移），collected_info
+            # 里旧 key 的值永远对不上 →「弹窗让提交、提交被拦」死循环（同一张草稿三次
+            # decide 出三套字段名，用户被拦两次后问「怎么无法提交」）。弹窗所见即所得：
+            # 草稿存在即当时判齐过，放行（与 force_submit 豁免同理）。
+            if not _fs and agent_state.required_fields is not None:
+                ready, missing = _assess_ticket_readiness(agent_state)
+                if not ready:
+                    logger.info(f"[confirm] 信息不足拦截: session={session_id}, missing={missing}")
+                    # 与 prepare_ticket 拦截同构：生成 LLM 追问写进 memory + 返回同一条
+                    # message（此前固定文案与 memory 版并存，附件拼接成段重复的源头）
+                    chat_msg = await self._generate_missing_ask(missing, agent_state, memory,
+                                                                via_button=True)
+                    memory.turns.append({"role": "assistant", "content": chat_msg})
+                    agent_state.ticket_collecting = missing
+                    _save_agent_state(memory, agent_state)
+                    await self._memory_manager.save_memory(memory)
+                    return {"code": 1, "stage": "not_ready", "missing_info": missing,
+                            "message": chat_msg}
 
         # 弹窗里选的项目 → 归一为项目库全名 + code（弹窗 ProjectSelect 已传全名，
         # 这里是防旧前端/直调 API 传简称的兜底）
@@ -5343,6 +6279,20 @@ class AiDiagnosisPlatform:
 
         # 对话记录截图附加（入库前：失败静默降级，不阻塞提单）
         await self._attach_chat_snapshot(ticket, memory)
+
+        if save_draft:
+            # 保存草稿：落一条真实 tasks 行（status=DRAFT），不派单、不发通知、
+            # 不建代提关系；会话草稿消费掉并递增 seq，避免下次提单覆盖这一行。
+            record = upsert_task(ticket, created_by=created_by, draft=True)
+            agent_state.ticket_seq += 1
+            _reset_state_after_submit(agent_state, memory, ticket, record.id, draft=True)
+            memory.metadata.pop("ticket_draft", None)
+            await self._memory_manager.save_memory(memory)
+            logger.info(f"[confirm] 草稿已保存: session={session_id}, db_id={record.id}")
+            return {"code": 0, "data": {
+                "ticket": ticket, "db_id": record.id, "saved_as_draft": True,
+                "notice": "草稿已保存，可在「待我处理」中继续填写并提交。",
+            }}
 
         record = upsert_task(ticket, created_by=created_by)
 
@@ -5443,6 +6393,21 @@ class AiDiagnosisPlatform:
         真正放弃 = 用户在对话里显式说「不转工单了/放弃/清除草稿」→ LLM 判取消
         （工具循环取消分支 / 旧状态机 ticket_cancel）→ 才清状态 + 写 cancelled 标记。"""
         await self._ensure_clients()
+        # 快速提单（ORS-1332）中途取消（版本面板关闭）：没有草稿时清掉快速流程
+        # 状态，防止残留的 quick_project/project_candidates 在后续轮误接项目回答。
+        # 有草稿时不动——弹窗取消只是关窗，草稿与后续补充链路保持不变。
+        memory = await self._memory_manager.get_memory(session_id)
+        if not memory.metadata.get("ticket_draft"):
+            state = _load_agent_state(memory.metadata)
+            if state and (state.quick_ticket or state.quick_project):
+                state.quick_ticket = None
+                state.quick_project = None
+                state.quick_version = None
+                state.project_candidates = []
+                state.project_asked = False
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                logger.info(f"[quick_ticket] 取消快速提单，状态已清理: session={session_id}")
         return {"code": 0, "message": "已取消待确认工单"}
 
     async def _push_to_dispatch(self, ticket: dict) -> bool:
@@ -5847,6 +6812,88 @@ class AiDiagnosisPlatform:
                     f"has_recent_image={has_image}, phase={state.phase}")
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
+        # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
+        # 转换型技能仍直接短路返回产物。
+        _pre_skill_reference = ""
+
+        # ---- 前端 Skill 选择器：显式 skill_id 优先 ----
+        # 查询型技能：执行后直接进主回复器（不走规划器）；转换型技能：短路返回产物。
+        # 自然语言场景继续走规划器。
+        if (getattr(request, "skill_id", "") or "").strip():
+            from ai.agents.AiDiagnosisPlatform.skills import (
+                SkillContext as _SelectorSkillContext,
+                SkillError as _SelectorSkillError,
+                SkillResult as _SelectorSkillResult,
+                skill_registry as _selector_skill_registry,
+            )
+            _selector_skill_id = (request.skill_id or "").strip()
+            _selector_skill = _selector_skill_registry.get(_selector_skill_id)
+            _selector_ctx = _SelectorSkillContext(
+                session_id=request.session_id,
+                username=request.created_by or "",
+                query=request.query,
+                attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                skill_id=_selector_skill_id,
+                attachment_object_path=(getattr(request, "attachment_object_path", "") or "").strip(),
+                invocation_source="selector",
+            )
+            if _selector_skill is None:
+                _selector_result = _SelectorSkillResult(message="Skill 不存在或已下线")
+            else:
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _selector_skill_id,
+                    "label": getattr(_selector_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _selector_result = await _selector_skill_registry.dispatch_explicit(_selector_ctx)
+                except _SelectorSkillError as exc:
+                    _selector_result = _SelectorSkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 显式执行失败: session=%s, skill=%s",
+                                     request.session_id, _selector_skill_id)
+                    _selector_result = _SelectorSkillResult(message="文件转换失败，请稍后重试。")
+
+            logger.info(
+                "[skill] dispatch: source=selector, skill=%s, artifacts=%d, session=%s",
+                _selector_skill_id,
+                len(_selector_result.artifacts),
+                request.session_id,
+            )
+            if _selector_result.data.get("fallback"):
+                # 显式选中 Skill 但本轮没匹配到内容（如用户只回「好的」）：
+                # 不短路，继续走正常规划/回答链路，避免把模板句当 AI 回答。
+                logger.info(
+                    "[skill] selector 无匹配，回落正常对话: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+            elif _selector_skill is not None and getattr(
+                    _selector_skill, "augment_only", False):
+                # 查询型工具：结果直接交给主回复器组织，不走规划器。
+                _skill_ref = (
+                    "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                    + _selector_result.message)
+                logger.info(
+                    "[skill] selector augment -> main responder: skill=%s, session=%s",
+                    _selector_skill_id, request.session_id)
+                async for _ev in self._diagnosis_oneshot_branch(
+                        request, state, memory, _skill_ref):
+                    yield _ev
+                return
+            else:
+                state.diagnosis_rounds += 1
+                state.phase = "diagnosing"
+                yield {"event": "token", "data": _selector_result.message}
+                _selector_final = await self._finalize_diagnosis(
+                    request.session_id, state,
+                    thinking="", action="answer", message=_selector_result.message,
+                    streaming=True,
+                )
+                if _selector_result.artifacts:
+                    _selector_final["artifacts"] = [item.to_public() for item in _selector_result.artifacts]
+                _selector_final.update(_selector_result.data)
+                if _selector_final.get("title"):
+                    yield {"event": "title", "data": {"title": _selector_final["title"]}}
+                yield {"event": "result", "data": _selector_final}
+                return
+
         # ---- 草稿存在 → 直接进工具循环，由 LLM 判断补充/取消/新问题 ----
         # 不写关键词表：用户这句话是「补充说明」还是「不想提单了」还是「新问题」，
         # 全部由 LLM 看完整上下文判断（工具循环的 system prompt 有对应规则）。
@@ -5970,8 +7017,9 @@ class AiDiagnosisPlatform:
             return
 
         # ---- 诊断路径 ----
-        # 立刻发状态，别让用户干等
-        yield {"event": "status", "data": {"stage": "retrieving", "round": state.diagnosis_rounds}}
+        # 不再一上来就发「检索资料中」：快速提单/普通提单并不检索知识库，
+        # 先让气泡保持默认「思考中…」；等规划器判出意图后再发对应状态
+        # （快速单=正在准备工单，诊断=检索资料中，提单=正在整理工单信息）。
 
         # decide 字段复核预跑（意图判定后启动，见下方 intent==ticket 分支）：
         # 在此预先声明变量，保证后续所有分支引用安全
@@ -6052,18 +7100,42 @@ class AiDiagnosisPlatform:
 
             async def _get_reference_docs() -> str:
                 """diagnosis 轮资料来源：plan-execute 开 = 执行规划工具（并行）；
-                关 = 等乐观检索任务（原路径，超时降级空）。"""
-                if _plan_task is not None:
-                    _pi, _ptools = await _plan_task
-                    return await self._execute_plan_tools(
-                        request.session_id, state, _ptools, request.created_by,
-                        query=request.query)
-                try:
-                    return await asyncio.wait_for(_retrieval_task, timeout=20.0)
-                except asyncio.TimeoutError:
-                    logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
-                                   f"session={request.session_id}")
-                    return ""
+                关 = 等乐观检索任务（原路径，超时降级空）。
+                用户开了「联网搜索」→ 与知识库检索并行补一次外部搜索（1204），
+                结果追加在知识库内容后面；联网失败/无结果不影响知识库回答。
+                """
+                async def _kb_docs() -> str:
+                    if _plan_task is not None:
+                        _pi, _ptools = await _plan_task
+                        return await self._execute_plan_tools(
+                            request.session_id, state, _ptools, request.created_by,
+                            query=request.query, context_turns=memory.turns[-4:])
+                    try:
+                        return await asyncio.wait_for(_retrieval_task, timeout=20.0)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"[stream] 检索超时(20s)，降级无上下文: "
+                                       f"session={request.session_id}")
+                        return ""
+
+                if not getattr(request, "web_search", False):
+                    docs = await _kb_docs()
+                else:
+                    kb_docs, web_docs = await asyncio.gather(
+                        _kb_docs(),
+                        self._web_search_reference(request.query, request.session_id),
+                    )
+                    docs = f"{kb_docs}\n\n{web_docs}" if web_docs else kb_docs
+                # 查询型工具结果优先；有它就不再重复注入 always-on 版本块
+                if _pre_skill_reference:
+                    if "【工具查询结果】" not in docs:
+                        docs = (f"{docs}\n\n{_pre_skill_reference}"
+                                if docs else _pre_skill_reference)
+                else:
+                    _vblock = await self._version_reference_block(
+                        request.query, request.session_id, memory.turns[-4:])
+                    if _vblock and "【版本参考】" not in docs:
+                        docs = f"{docs}\n\n{_vblock}" if docs else _vblock
+                return docs
 
             def _cancel_prefetch() -> None:
                 """ticket/courtesy/工具循环等直达分支：停掉不再需要的预取任务。"""
@@ -6088,6 +7160,87 @@ class AiDiagnosisPlatform:
             logger.info(f"[stream] 意图={_intent} intent_ms={t_stream['intent']}"
                         + ("（合并规划）" if _plan is not None else ""))
 
+            # ---- 规划器选中本地 Skill → 确定性执行，短路检索/回答链路（1204） ----
+            # 是否调用由 LLM 规划器决定（工具说明书见 skills/*.py）；这里只负责执行。
+            try:
+                from ai.agents.AiDiagnosisPlatform.skills import (
+                    SkillContext as _SkillContext, SkillError as _SkillError,
+                    SkillResult as _SkillResult, skill_registry as _skill_registry,
+                )
+                _skill_calls = [
+                    (n, a) for n, a in ((_plan[1] if _plan else []) or [])
+                    if _skill_registry.get(n) is not None
+                ]
+            except Exception as e:  # noqa: BLE001 技能模块异常不阻断原链路
+                logger.warning(f"[skill] 模块加载失败（忽略）: {type(e).__name__}: {e}")
+                _skill_calls = []
+            if _skill_calls:
+                _skill_name = _skill_calls[0][0]
+                _skill = _skill_registry.get(_skill_name)
+                _skill_ctx = _SkillContext(
+                    session_id=request.session_id,
+                    username=request.created_by or "",
+                    query=request.query,
+                    attachments=(memory.metadata.get("agent_state") or {}).get("attachments") or [],
+                    tool_args=_skill_calls[0][1] if isinstance(_skill_calls[0][1], dict) else {},
+                )
+                _cancel_prefetch()
+                yield {"event": "status", "data": {
+                    "stage": "tool_running", "tool": _skill_name,
+                    "label": getattr(_skill, "status_label", "") or "调用工具中…"}}
+                try:
+                    _skill_result = await _skill.run(_skill_ctx)
+                except _SkillError as exc:
+                    _skill_result = _SkillResult(message=str(exc))
+                except Exception:
+                    logger.exception("[skill] 执行失败: session=%s", request.session_id)
+                    _skill_result = _SkillResult(message="文件转换失败，请稍后重试。")
+                if _skill_result.data.get("fallback"):
+                    # 检索型 Skill 没匹配到明确条目：不短路，继续走常规
+                    # 检索/回答链路（规划器同时选的 search_kb 仍然有效）。
+                    logger.info(
+                        "[skill] %s 无匹配，回落常规链路: session=%s",
+                        _skill_name, request.session_id)
+                elif _skill is not None and getattr(_skill, "augment_only", False):
+                    # 查询型工具：结果作为资料交给主回复器，不直接模板短路。
+                    _pre_skill_reference = (
+                        "【工具查询结果】（精确查询结果，回答以此为准）\n"
+                        + _skill_result.message)
+                    logger.info(
+                        "[skill] %s augment -> main responder: session=%s",
+                        _skill_name, request.session_id)
+                else:
+                    state.diagnosis_rounds += 1
+                    state.phase = "diagnosing"
+                    yield {"event": "token", "data": _skill_result.message}
+                    _skill_final = await self._finalize_diagnosis(
+                        request.session_id, state,
+                        thinking="", action="answer", message=_skill_result.message,
+                        streaming=True,
+                    )
+                    if _skill_result.artifacts:
+                        _skill_final["artifacts"] = [
+                            item.to_public() for item in _skill_result.artifacts]
+                    _skill_final.update(_skill_result.data)
+                    if _skill_final.get("title"):
+                        yield {"event": "title", "data": {"title": _skill_final["title"]}}
+                    yield {"event": "result", "data": _skill_final}
+                    return
+
+            # ---- 工具执行过程提示（1204）：联网搜索优先展示，其次规划器选中的资料工具 ----
+            if _intent == "diagnosis" and getattr(request, "web_search", False):
+                yield {"event": "status", "data": {
+                    "stage": "web_searching", "tool": "web_search",
+                    "label": _TOOL_STATUS_LABELS["web_search"]}}
+            else:
+                _first_tool = next(
+                    (n for n, _a in ((_plan[1] if _plan else []) or [])
+                     if n in _TOOL_STATUS_LABELS), "")
+                if _first_tool and _intent in ("diagnosis", "ticket"):
+                    yield {"event": "status", "data": {
+                        "stage": "tool_running", "tool": _first_tool,
+                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
+
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、
             # courtesy 回落等分支结构都不用重复写。合并模式下无 nokb 类别，
@@ -6098,6 +7251,56 @@ class AiDiagnosisPlatform:
                 _needs_kb = False
             elif _plan is not None:
                 _needs_kb = any(n == "search_kb" for n, _a in _plan[1])
+
+            # ---- 快速提单（ORS-1332）：新触发 或 等待项目/版本回答 ----
+            # 规划器本轮的 quick_ticket 参数优先；等待回答的轮次即使规划器判成
+            # diagnosis/courtesy 也要接住（项目名/序号/版本号是快速流程的答案，
+            # 不能让主对话分支把状态吞掉）。只认「能还原出项目/版本」的回答，
+            # 用户问别的问题时不劫持，走正常链路（快速状态保留）。
+            _quick_args = next(
+                (a for n, a in ((_plan[1] if _plan else []) or [])
+                 if n == "quick_ticket"), None)
+            _quick_hint = next(
+                (a for n, a in ((_plan[1] if _plan else []) or [])
+                 if n == "quick_project_hint"), None)
+            if _quick_args and not _normalize_quick_type(
+                    _quick_args.get("ticket_type")):
+                # 类型非法：不进入快速分支（否则无事件返回=用户空等），
+                # 回落普通 ticket 流程
+                logger.info(f"[stream] quick_ticket 类型非法，回落普通流程: {_quick_args}")
+                _quick_args = None
+            _quick_active = bool(state.quick_ticket)
+            _quick_awaiting_summary = bool(
+                state.quick_ticket
+                and _normalize_quick_type(
+                    (state.quick_ticket or {}).get("ticket_type"))
+                and not str((state.quick_ticket or {}).get("summary") or "").strip()
+                and not state.quick_project)
+            _quick_answer = False
+            if _quick_active and not state.quick_project:
+                _qpool = state.project_candidates or []
+                _quick_answer = bool(
+                    _qpool and self._match_quick_project(request.query, _qpool)
+                ) or _is_none_project_text(request.query)
+            elif (_quick_active
+                  and _is_usp_product_project(state.quick_project)
+                  and not _normalize_usp_version(state.quick_version)):
+                _quick_answer = _parse_usp_version_text(request.query) is not None
+            # 补描述轮：上一轮只说了「我要提bug/提需求」，本轮回答作为概述。
+            # courtesy（算了/谢谢）不劫持，交给正常寒暄/取消链路。
+            _quick_capture = _quick_awaiting_summary and _intent != "courtesy"
+            if _quick_args or _quick_answer or _quick_capture:
+                _cancel_prefetch()
+                # 快速提单不检索知识库：明确提示「准备工单」，避免继续显示检索/思考。
+                yield {"event": "status", "data": {
+                    "stage": "quick_ticket", "label": "正在准备工单…",
+                    "round": state.diagnosis_rounds}}
+                logger.info(f"[stream] 快速提单分支: session={request.session_id}, "
+                            f"trigger={'planner' if _quick_args else ('answer' if _quick_answer else 'summary')}")
+                async for ev in self._quick_ticket_branch(
+                        request, state, memory, _quick_args, _quick_hint):
+                    yield ev
+                return
 
             # 项目题挂着未答（编号候选在 state，题面文字不带列表）：答「1」这类
             # 序号轮必须走主协议（_proj_pick_block/会话状态块注入候选才有还原
@@ -6119,6 +7322,9 @@ class AiDiagnosisPlatform:
 
             if _intent == "ticket":
                 # 提单意图 → 不需要知识库检索。
+                yield {"event": "status", "data": {
+                    "stage": "generating_ticket", "label": "正在整理工单信息…",
+                    "round": state.diagnosis_rounds}}
                 reference_docs = "（提单轮跳过检索）"
                 if _plan is not None:
                     # 合并模式：规划若带 lookup_ticket（如「针对595的问题再提一单」），
@@ -6173,12 +7379,18 @@ class AiDiagnosisPlatform:
                 # LLM 自主决定：查不查知识库、查什么、查几次，再生成回答；
                 # 也可顺势提单（submit_ticket 也在工具列表里）。
                 # 保留 thinking（诊断需要深度推理）；取消后台检索（工具循环里 LLM 自己查）。
+                if _needs_kb:
+                    yield {"event": "status", "data": {
+                        "stage": "retrieving", "round": state.diagnosis_rounds}}
                 _cancel_prefetch()
                 logger.info(f"[stream] 诊断工具循环开关开启，走 search_kb + submit_ticket: session={request.session_id}")
                 async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
                     yield ev
                 return
             elif _intent == "diagnosis":
+                if _needs_kb:
+                    yield {"event": "status", "data": {
+                        "stage": "retrieving", "round": state.diagnosis_rounds}}
                 # 草稿挂起时的守卫：补充说明（如「项目是XX」）常被 flash 误判成
                 # diagnosis——诊断单轮分支没有草稿处理能力，LLM 会在正文里谎称
                 # 「已记到工单上」而草稿根本没动。与 courtesy 的取消话术守卫同理：
@@ -6198,6 +7410,10 @@ class AiDiagnosisPlatform:
                         reference_docs = ""
                         logger.info(f"[stream] 意图判 diagnosis_nokb，取消检索直接单轮: session={request.session_id}")
                         _cancel_prefetch()
+                        # 本轮不查知识库，但用户开了联网搜索 → 只补外部资料
+                        if getattr(request, "web_search", False):
+                            reference_docs = await self._web_search_reference(
+                                request.query, request.session_id)
                     async for ev in self._diagnosis_oneshot_branch(
                             request, state, memory, reference_docs, fill_problem_summary=True):
                         yield ev
@@ -6502,6 +7718,17 @@ class AiDiagnosisPlatform:
                         f"(1-{len(state.project_candidates)})，project_choice 置空")
         if str(parsed.get("project_choice") or "").strip():
             _choice_raw = str(parsed.get("project_choice")).strip()
+            if _is_none_project_text(_choice_raw):
+                # 1329：LLM 把「没有我的项目」照抄成 project_choice，
+                # 与序号入口同义：转弹窗全量搜索，不预勾兜底。
+                parsed["project_choice"] = ""
+                state.project_via_dialog = True
+                state.project_asked = False
+                state.project_candidates = []
+                state.project_ask_user_replied = False
+                state.ambiguous_project_candidates = []
+                state.pending_prefill_project = None
+                logger.info(f"[stream] project_choice=「{_choice_raw}」→ 转弹窗全量搜索")
             # 🔴 原话溯源门（0916 conv1325/task835 实锤）：预填已落地（答编号
             # 「2」正确命中摇人吧服务号、还原块已清空）后，后续收集轮 LLM 从
             # 快路径注入的名下项目列表里幻觉照抄 project_choice="MMQ自测"，
@@ -6509,7 +7736,7 @@ class AiDiagnosisPlatform:
             # 所选项目不一致。choice 必须在本轮原话里有支撑（直呼项目名/
             # 还原块挂起时的序号回应/last 指代），无支撑=幻觉，拒收并保留
             # 现有预填（用户改项目走弹窗或原话明说，两者都不受限）。
-            if not self._project_choice_supported(
+            elif not self._project_choice_supported(
                     _choice_raw, request.query,
                     bool(state.project_candidates)):
                 logger.warning(
@@ -6609,6 +7836,27 @@ class AiDiagnosisPlatform:
             bool(state.collected_info)
             and state.collected_info != _collected_before_turn
         )
+
+        # ---- 引用上一单的重复提单机械闸门（1224 生产实锤）----
+        # 用户消息明确引用「上一张已提交工单的号」、且本轮 problem_summary 仍是
+        # 该单主题（没有描述新问题）时，即使 LLM 误判 ticket_intent/action=submit，
+        # 也不再生成新草稿——只回答该单事项。否则会拿旧问题上下文重建一版
+        # 「看起来像第一张草稿」的新草稿，用户点悬浮球又复用同一版。
+        if (_is_last_ticket_reference_submission(
+                state, request.query, bool(parsed.get("reset_ticket", False)))
+                and (parsed.get("ticket_intent")
+                     or parsed.get("action") == "submit")):
+            _last_no = str((state.last_submitted_ticket or {}).get("ticket_id") or "")
+            logger.info(f"[stream] 引用上一单 #{_last_no} 且未描述新问题，"
+                        f"拦截重复提单: session={request.session_id}")
+            parsed["action"] = "answer"
+            parsed["ticket_intent"] = False
+            parsed["message"] = (
+                f"这是上一张单 #{_last_no} 的事项，我先不重复提单。"
+                "如果要针对新问题再提一单，请直接描述新的问题。")
+            state.ticket_collecting = []
+            state.ticket_ready = False
+            memory.metadata.pop("ticket_draft", None)
 
         # ---- 跨单引用兜底（自然语言指代「上次提的单里有」；@#N 显式语法已在本轮
         #      预查注入）：主 LLM 输出 referenced_ticket → 查单挂 state，下轮注入 ----
@@ -6795,6 +8043,10 @@ class AiDiagnosisPlatform:
             state.project_candidates = []
             state.mentioned_project = None    # 项目提及随取消清空（重提走闸门）
             state.ambiguous_project_candidates = []  # 歧义反问随取消清空（0829）
+            # 快速提单（ORS-1332）随取消清空：防残留 quick 状态劫持后续项目回答
+            state.quick_ticket = None
+            state.quick_project = None
+            state.quick_version = None
             state.problem_summary = ""
             state.ticket_type = ""
             memory.metadata.pop("ticket_draft", None)

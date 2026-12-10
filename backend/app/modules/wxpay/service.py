@@ -269,7 +269,11 @@ class RewardService:
     ) -> Tuple[List[RewardRecord], int]:
         conds = [RewardRecord.user_id == user_id]
         if status:
-            conds.append(RewardRecord.status == status)
+            values = [s.strip() for s in status.split(",") if s.strip()]
+            if len(values) == 1:
+                conds.append(RewardRecord.status == values[0])
+            elif len(values) > 1:
+                conds.append(RewardRecord.status.in_(values))
 
         total = (
             await db.execute(select(func.count(RewardRecord.id)).where(*conds))
@@ -570,6 +574,12 @@ class WithdrawService:
         auto_commit: bool = True,
     ) -> WithdrawOut:
         """发起转账（必须先落占位单，保证回调到达时能定位到 reward）。"""
+        if reward.source_type == "learning_review":
+            from app.models.identity import UserDB
+            from app.modules.wxpay.newcomer_bonus import resolve_openid
+
+            user = await db.get(UserDB, reward.user_id)
+            reward.openid = resolve_openid(user) if user else ""
         # 前置校验：reward.openid 为空 → 用户未绑微信，不能提现
         if not (reward.openid or "").strip():
             return WithdrawOut(

@@ -2,12 +2,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Loading, Toast, DialogPlugin } from 'tdesign-mobile-react';
-import { createRequest } from '@/api/client';
+import { createRequest, getToken } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { formatDateTime } from '@/shared/utils/url';
 import { normalizeList } from '@/shared/utils/list';
 import { useAuthStore, PERMISSION_RESOURCE_DOWNLOAD } from '@/stores/auth';
-import { readStored } from '@/stores/authStorage';
 
 // 后端 Child schema：resource-folders/root/children 与 resource-folders/{id}/children 的返回项
 interface ChildItem {
@@ -122,11 +121,27 @@ export default function FileExplorer() {
     fetchFolder(next[next.length - 1]);
   };
 
-  const download = (item: ChildItem) => {
-    // 代理下载端点直接返回文件流，支持浏览器内预览/下载
-    // window.open 无法带 Authorization 头，token 走查询参数，与任务附件下载一致
-    const token = encodeURIComponent(readStored('AUTH_TOKEN') || '');
-    window.open(`${ADMIN_BASE}${RESOURCES_PREFIX}/${item.id}/download?token=${token}`, '_blank');
+  const download = async (item: ChildItem) => {
+    // fetch + Blob 下载：用 Authorization Header 替代 URL ?token=，
+    // 这样 ALLOW_JWT_QUERY_PARAM=False 后下载仍能正常工作
+    try {
+      const token = getToken();
+      const res = await fetch(`${ADMIN_BASE}${RESOURCES_PREFIX}/${item.id}/download`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(`下载失败: ${res.status}`);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = item.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      Toast({ message: String(err), theme: 'error' });
+    }
   };
 
   // 分享：获取预签名 URL 并复制到剪贴板，有效期由后端 .env RESOURCE_DOWNLOAD_URL_EXPIRES_MINUTES 决定

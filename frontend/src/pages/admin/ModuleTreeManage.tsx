@@ -6,7 +6,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Toast, Loading, Popup, Dialog } from 'tdesign-mobile-react';
-import { createRequest } from '@/api/client';
+import { createRequest, getToken } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { buildWsUrl } from '@/api/ws';
 import { useAuthStore } from '@/stores/auth';
@@ -321,7 +321,22 @@ export default function ModuleTreeManage() {
       if (closedByUser) return;
       const ws = new WebSocket(buildWsUrl('/api/admin/module-tree/ws'));
       wsRef.current = ws;
-      ws.onmessage = handleMessage;
+      ws.onopen = () => {
+        // 首帧鉴权：连好立刻发 auth 帧，后端校验通过后才进业务循环
+        const token = getToken();
+        if (token) ws.send(JSON.stringify({ type: 'auth', token }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data) as { type?: string };
+          if (msg.type === 'auth_ok') return; // 鉴权通过，忽略
+          if (msg.type === 'error') {
+            console.warn('[module-tree-ws] 服务端 error:', msg);
+            return;
+          }
+          handleMessage(ev);
+        } catch { /* 忽略非法帧 */ }
+      };
       ws.onclose = () => {
         if (closedByUser) return;
         // 指数退避重连（3s、6s、12s…上限 60s）

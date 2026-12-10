@@ -7,6 +7,62 @@
 
 ## 0. 数据来源与口径
 
+### 2026-12-09 增量：USP 配置整合进原 settings 表
+
+`backend/app/models/usp_version.py` 保留 `UspVersionSettings` 和 `UspVersionMember`。`UspVersion` 只是 `UspVersionSettings` 的兼容别名，映射原表 `usp_version_settings`，不注册或创建 `usp_versions`。
+
+| 列 | 类型 | 约束与含义 |
+|---|---|---|
+| `version_id` | varchar(100) | 原主键；人工维护的规范版本号，可新增、跳号及事务改号 |
+| `members` | json | 允许 SQL NULL；数组元素为 `role`、`user_id`、`updated_by`。NULL 表示历史人员尚未归入该字段；空数组结合配置标记区分未配置或明确清空 |
+| `version_meta` | json | 周排期新增的可空列；保存 `origin`、带 +08:00 时区的 `development_start`、`release` 路径/日期/标题、`previous_ids`、`manual_updated_at`、`schedule_superseded` 及配置保护标记 |
+| `document_ids` | json | 原非空数组；按选择顺序保存拓扑平台需求文档 ID |
+| `members_configured` | boolean | 原非空列、默认 false；显式保存或清空后禁止回退旧人员 |
+| `updated_by` | varchar(64) | 原非空列；最后修改版本配置的登录用户 ID，兼容缺少 ID 时的账号 |
+
+人员和文档独立修改原表同一行。明确保存人员时将绑定写入 `members`，并在同一事务维护旧成员表镜像；保存同版本文档时刷新该版本已有人员的聚合值，不替换人员绑定或配置标记。GET 仅兼容读取，不隐式创建版本或写库。只有旧成员行的版本也纳入维护列表；首次保存时归入 settings，保留真实别名文档，不能用合成空文档遮蔽历史配置。
+
+过渡期 `usp_version_members` 仍为兼容校验源，不能视为只读备份：旧代码回退后的人员新增、替换、清空均按其当前内容读取，不恢复已过期的聚合 JSON。新代码写入和改号必须同步维护两处，任一失败一起回滚。原表的额外 nullable 列不影响旧 ORM；代码回退不删字段、不删表、不依赖自动 DDL 回滚。旧成员表后续物理清理需独立安排，不包含在本次发布。
+
+部署沿用现有 schema 门禁，人员整合需要 `usp_version_settings.members JSON NULL`，周排期还需要下节的 `version_meta JSON NULL`；check 模式发现缺列即中止，sync 模式可补齐这些 AUTOMATIC 列。生产环境应先按现有结构同步流程干跑、备份并补列，再以 check 模式发布，不能用 `--schema-mode off` 绕过。无需发布时跨表全量回填，也不要求服务器运行 Alembic。修订 `d6e9b2c47a10` 接续 `c2f8a7d04193`，原未接入部署的建新表方案已替换为可选的仅加 members 列脚本；重复运行不覆盖数据，downgrade 保留新增列与数据。
+
+若任一环境已经运行过旧版 `d6e9b2c47a10` 或启动创建过 `usp_versions`，现有部署门禁与可选脚本均检测并中止。必须先备份、核对该表与旧两表中的最新配置，由人工处理后重新校验；不能假设旧表一定最新、自动覆盖、直接删表或强制改 Alembic 修订号。测试只覆盖内存 SQLite 的结构、兼容读写与事务行为，本次未连接或改动真实数据库。
+
+### 2026-12-09 增量：开发周与知识库 Release
+
+原表再补 `version_meta JSON NULL`，现有 schema 门禁将其识别为 AUTOMATIC。可选修订 `f4c27d91a8b0` 接续 `d6e9b2c47a10`，只加该列，重复运行不覆盖数据，downgrade 保留列和内容；部署仍不要求运行 Alembic。
+
+后端启动任务读取 `KB_DIR/team/USP/release_notes/版本历史`（兼容小写产品目录及中文目录名），将实际历史版本、当前开发周和未来一个自然月的周排期写入 settings。同号多份日期文档会中止整轮事务，不按文件顺序猜测。历史周号不按自然月重新计算；开发周取文档日期所在周一 09:00。未有文档的计划版本从相邻版本递增，跨月按零基年/月建议；每周推进后保留历史并扩展未来窗口，停机重启补跑。
+
+只扫描和读取“版本历史”子目录，不纳入“版本升级须知”下其他同级文档。超过未来一个月排期窗口的文档不会提前创建或提升自动版本行，重复同步结果一致，人工维护的远期行则保留。旧号 `previous_ids` 按规范版本号校验唯一归属；冲突时同步事务失败回滚，新增和改号返回 409。排期和列表统一以规范键行优先，旧等价行保留但不覆盖规范键元数据；空计划行覆盖与清理同时检查旧成员表的所有等价别名，不得遮蔽已有人员配置。
+
+删除被人工跳号淘汰的空规范计划行前，其保留别名写入 `schedule_superseded=true`；历史文档、Release、配置人不变，但该号不再自动排期或重新使用，列表按历史项展示。后续知识库同步保留该标记，显式人工改号才清除并恢复原开发周，避免代表行删除后旧别名重新接管未来排期。
+
+人工新增应用于当前开发周；人工改号保留原开发周和 Release 引用，并在目标行保存原号，后续同步不重建原号。自动任务不覆盖人员、需求文档、配置标记和实际配置人；只有完全未配置的自动计划占位可随人工编号调整，已保存或明确清空的版本保持稳定。旧成员镜像不参与自动生成或清理。
+
+上线前先备份并确认两列均存在：前次的 `members JSON NULL` 和本次的 `version_meta JSON NULL`。生产默认 check，缺列时需先按结构同步流程补齐；测试默认 sync 可自动补齐，仓库 `DEPLOY_SCHEMA_MODE` 变量可覆盖默认值，但不能设为 off 规避校验。确认后端进程可读知识库目录，然后发布前后端；后台自行初始化，无需人工 INSERT 历史版本或新建表。Release 正文接口复用知识库部门可见范围和安全媒体签名。
+
+### 2026-12-10 增量：Release 编辑与产品可见性
+
+`users.usp_product_visible BOOLEAN NULL` 保存产品可见性覆盖：NULL 使用在职研究院默认规则，true/false 显式显示/隐藏；停用状态仍强制拒绝。现有 schema-sync 将该可空新增列识别为 AUTOMATIC，可选修订 `a9e3c6f108d2` 只补列、无回填，downgrade 保留列与值；新后端启动前必须先通过 schema 检查，不依赖部署自动执行 Alembic。
+
+Release/tip 不新建业务表，在既有 `usp_version_settings.version_meta.release_state` 保存当前内容、tip、变更链头、实际编辑人/时间、文件基线摘要及待同步状态。不可变的历史快照独立保存到持久化 `KB_DIR/.usp-release-history`，按已提交父链读取；数据库与 Markdown、快照必须一起备份。先提交数据库同步意图，再以已提交链头命名的原文件暂存及不覆盖式文件发布恢复中断，周期恢复与周排期使用独立事务。
+
+本阶段 Release 读取改用 USP 产品范围授权，不再借用整个知识库授权；知识库编辑入口仍额外要求原有知识库权限。专属图片签名仅限版本历史目录内允许的图片，不签发任意知识文档。部署、存储卷要求及验收见 `docs/usp-release-editing.md`。
+
+### 保留兼容：USP 旧成员关系表
+
+`usp_version_members` 由历史修订 `b7d4f0a91c62` 创建，继续注册 `UspVersionMember` ORM，不在本次发布删除。
+
+| 列 | 类型 | 约束与含义 |
+|---|---|---|
+| `version_id` | varchar(100) | 联合主键；规范版本号，兼容原版本别名和旧 Release ID |
+| `role` | varchar(16) | 联合主键；负责人、产品经理、研发、测试 |
+| `user_id` | varchar(64) | 联合主键；逻辑关联用户 ID，保存时限智能规划研究院在职人员 |
+| `updated_by` | varchar(64) | 非空；该人员绑定的配置人，写入身份由后端确定 |
+
+原设置表由历史修订 `c2f8a7d04193` 创建。三段版本号统一移除 `v` / `V` 和前导零，校验非负数字及零基月份，不再以自然月周数上限拒绝历史编号；新写入拒绝 Release ID，旧 Release ID 只兼容读取。规范键已确认配置优先，多个旧别名冲突返回 409，不自动合并。改号迁移设置、人员、清空状态和排期元数据，并清理源号在两表中的等价别名，不改外部 Release。需求文档 ID 为跨服务逻辑引用，不建立物理外键。
+
 | 项 | 说明 |
 |---|---|
 | ORM 唯一定义点 | `backend/app/models/`（`base.py` 单一 `declarative_base()`，Alembic 导入本包即注册全部模型） |

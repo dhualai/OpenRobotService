@@ -4,13 +4,14 @@
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.database import get_async_db
 from app.modules.tasks.services import learning_learner_service as service
-from app.modules.admin.services.learning_content import QuestionContent
+from app.modules.admin.services.learning_content import ArticleMedia, QuestionContent
+from app.modules.admin.services import learning_media
 from app.services import learning_reviews as reviews
 
 router = APIRouter(prefix="/learning", tags=["tasks-learning"])
@@ -28,33 +29,48 @@ class ReviewDecision(BaseModel):
     reason: str = Field(default="", max_length=2000)
 
 
+class ReviewReassign(BaseModel):
+    revision: int = Field(ge=1)
+    reviewer_id: str = Field(min_length=1, max_length=64)
+
+
 class ReviewPoint(BaseModel):
     id: str = Field(pattern=r"^KP[1-9][0-9]*$")
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(default="", max_length=2000)
 
 
 class ReviewArticle(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     category: str = Field(min_length=1, max_length=80)
-    tags: list[str] = Field(max_length=10)
+    tags: list[str] = Field(default_factory=list, max_length=10)
     summary: str = Field(min_length=1, max_length=4000)
     applicability: str = Field(min_length=1, max_length=4000)
     key_points: list[ReviewPoint] = Field(min_length=1, max_length=5)
-    method: str = Field(max_length=6000)
-    cautions: str = Field(max_length=4000)
-    example: str = Field(max_length=4000)
+    method: str = Field(default="", max_length=6000)
+    cautions: str = Field(default="", max_length=4000)
+    example: str = Field(default="", max_length=4000)
+    media: list[ArticleMedia] | None = Field(default=None, max_length=20)
+
+
+class ReviewQuestion(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=32)
+    revision: int | None = Field(default=None, ge=1)
+    content: QuestionContent
 
 
 class ReviewEdit(BaseModel):
     revision: int = Field(ge=1)
     article_revision: int = Field(ge=1)
     question: QuestionContent | None = None
+    questions: list[ReviewQuestion] | None = Field(default=None, max_length=100)
     article: ReviewArticle | None = None
 
     @model_validator(mode="after")
     def has_content(self):
-        if self.question is None and self.article is None:
+        if self.question is None and self.questions is None and self.article is None:
             raise ValueError("请提供需要修改的题目或文章")
+        if self.question is not None and self.questions is not None:
+            raise ValueError("不能同时提供单题和题目集合")
         return self
 
 
@@ -75,10 +91,44 @@ async def review_decision(task_id: int, body: ReviewDecision, db=Depends(get_asy
     return await reviews.decide(db, actor, task_id, body)
 
 
+@router.get("/reviews/{task_id}/reviewers")
+async def review_reassign_users(task_id: int, db=Depends(get_async_db),
+                                actor=Depends(get_current_active_user_from_token)):
+    task, identities = await reviews.visible_task(db, actor, task_id)
+    if task.assigned_to not in identities or task.status not in reviews.ACTIVE_STATES:
+        raise HTTPException(403, "只有当前工单的审核人可以转派")
+    return await reviews.reviewers(db)
+
+
+@router.post("/reviews/{task_id}/reassign")
+async def review_reassign(task_id: int, body: ReviewReassign, db=Depends(get_async_db),
+                          actor=Depends(get_current_active_user_from_token)):
+    return await reviews.reassign(db, actor, task_id, body)
+
+
 @router.put("/reviews/{task_id}/content")
 async def review_edit(task_id: int, body: ReviewEdit, db=Depends(get_async_db),
                       actor=Depends(get_current_active_user_from_token)):
     return await reviews.edit(db, actor, task_id, body)
+
+
+@router.post("/articles/{article_id}/media")
+async def upload_article_media(article_id: str, file: UploadFile = File(...),
+                               review_id: int | None = Query(None, ge=1), db=Depends(get_async_db),
+                               actor=Depends(get_current_active_user_from_token)):
+    return await learning_media.upload(db, actor, article_id, file, review_id)
+
+
+@router.get("/articles/{article_id}/media/{media_id}")
+async def article_media_url(article_id: str, media_id: str, review_id: int | None = Query(None, ge=1),
+                            db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await learning_media.url(db, actor, article_id, media_id, review_id)
+
+
+@router.get("/articles/{article_id}/media/{media_id}/content")
+def article_media_content(request: Request, article_id: str, media_id: str,
+                          exp: int = Query(..., ge=1), sig: str = Query(..., pattern=r"^[a-f0-9]{64}$")):
+    return learning_media.download(article_id, media_id, exp, sig, request.headers.get("range"))
 
 
 @router.get("/question-count")

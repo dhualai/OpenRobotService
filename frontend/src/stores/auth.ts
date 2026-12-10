@@ -29,6 +29,8 @@ const MANUAL_LOGOUT_KEY = 'manual_logout';
 /** 主动预刷新阈值：token 剩余不足该时长即先刷新（与 api/client.ts 的策略保持一致） */
 const REFRESH_AHEAD_MS = 2 * 60 * 1000;
 
+let userDetailsGeneration = 0;
+
 /** 是否处于「手动登出」状态（同一会话内登出后、未重新登录前为 true） */
 export function isManualLogout(): boolean {
   try {
@@ -80,6 +82,11 @@ export interface AuthState {
   token: string | null;
   isLoading: boolean;
   isAdmin: boolean;
+  /** 当前用户所属部门 ID（用于「知识库」等按部门开放的入口） */
+  departmentId: string;
+  uspProductVisible: boolean | null;
+  uspProductAccess: boolean;
+  uspAccessLoading: boolean;
   canViewKnowledgeContribution: boolean;
   canManageKnowledgeChallenges: boolean;
   roles: Record<string, string[]> | null;
@@ -107,6 +114,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
   isLoading: true,
   isAdmin: false,
+  departmentId: '',
+  uspProductVisible: null,
+  uspProductAccess: false,
+  uspAccessLoading: false,
   canViewKnowledgeContribution: false,
   canManageKnowledgeChallenges: false,
   roles: null,
@@ -114,6 +125,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   projectIds: [],
 
   login: (authData, user) => {
+    userDetailsGeneration += 1;
     setLoggingOut(false);
     // 重新登录清除「手动登出」标记，恢复自动登录能力
     try { sessionStorage.removeItem(MANUAL_LOGOUT_KEY); } catch { /* SSR safe */ }
@@ -124,6 +136,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({
       token: authData.access_token,
       username: user,
+      uspProductVisible: null,
+      uspProductAccess: false,
+      uspAccessLoading: true,
       canViewKnowledgeContribution: false,
       canManageKnowledgeChallenges: false,
       isLoggedIn: true,
@@ -134,6 +149,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: () => {
+    userDetailsGeneration += 1;
     // 先置登出标记，再清 token：在途请求 401 刷新失败时不抢跳转，
     // 由调用方 navigate('/login?reason=logout') 把页面停在登录页。
     setLoggingOut(true);
@@ -151,6 +167,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       isLoggedIn: false,
       isLoading: false,
       isAdmin: false,
+      uspProductVisible: null,
+      uspProductAccess: false,
+      uspAccessLoading: false,
       canViewKnowledgeContribution: false,
       canManageKnowledgeChallenges: false,
       roles: null,
@@ -177,8 +196,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (data.access_token) {
         const expiresAt = Date.now() + data.expires_in * 1000;
         setApiToken(data.access_token);
-        set({ token: data.access_token });
+        const current = get();
+        const tokenChanged = data.access_token !== current.token;
+        const reloadProfile = tokenChanged && current.isLoggedIn && current.uspAccessLoading;
+        if (tokenChanged) userDetailsGeneration += 1;
+        set({ token: data.access_token, ...(tokenChanged && !reloadProfile ? { uspAccessLoading: false } : {}) });
         persistAuthTokens(data.access_token, data.refresh_token, expiresAt);
+        if (reloadProfile) void get().fetchUserDetails(current.username, data.access_token);
         return true;
       }
       throw new Error('No access token in refresh response');
@@ -216,21 +240,37 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (!data.access_token) return;
       const nextExpiresAt = Date.now() + data.expires_in * 1000;
       setApiToken(data.access_token);
-      set({ token: data.access_token });
+      const current = get();
+      const tokenChanged = data.access_token !== current.token;
+      const reloadProfile = tokenChanged && current.isLoggedIn && current.uspAccessLoading;
+      if (tokenChanged) userDetailsGeneration += 1;
+      set({ token: data.access_token, ...(tokenChanged && !reloadProfile ? { uspAccessLoading: false } : {}) });
       persistAuthTokens(data.access_token, data.refresh_token, nextExpiresAt);
+      if (reloadProfile) void get().fetchUserDetails(current.username, data.access_token);
     } catch {
       /* 静默：交给 401 分支兜底 */
     }
   },
 
   fetchUserDetails: async (user, authToken) => {
-    const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '用户中心');
+    const session = get();
+    if (session.isLoggedIn && (session.username !== user || session.token !== authToken)) return false;
+    const generation = ++userDetailsGeneration;
+    const isCurrentRequest = () => {
+      const current = get();
+      return generation === userDetailsGeneration && current.token === session.token
+        && current.username === session.username && current.isLoggedIn === session.isLoggedIn;
+    };
+    set((state) => state.isLoggedIn && state.username === user
+      ? { uspAccessLoading: true } : {});
     try {
+      const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '用户中心');
       setApiToken(authToken);
-      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
+      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, department_id?: string | null, usp_product_visible?: boolean | null, usp_product_access?: boolean, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
         `/users/${encodeURIComponent(user)}/detail`,
         { skipCache: true },
       );
+      if (!isCurrentRequest()) return false;
       const projectRoles = userData.roles?.project_backend || [];
       const hasAdminRole = projectRoles.includes('admin');
       const name = userData.name || '';
@@ -242,6 +282,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set((state) => ({
         roles: (userData.roles as Record<string, string[]>) || null,
         isAdmin: hasAdminRole,
+        departmentId: userData.department_id || '',
+        uspProductVisible: state.isLoggedIn && state.username === user
+          ? userData.usp_product_visible ?? null : state.uspProductVisible,
+        uspProductAccess: state.isLoggedIn && state.username === user
+          ? userData.usp_product_access === true : state.uspProductAccess,
         canViewKnowledgeContribution: state.isLoggedIn && state.username === user
           ? userData.can_view_knowledge_contribution === true : state.canViewKnowledgeContribution,
         canManageKnowledgeChallenges: state.isLoggedIn && state.username === user
@@ -252,6 +297,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         projectIds,
         userId,
       }));
+      if (!isCurrentRequest()) return false;
       try {
         if (userId) writeStored('USER_ID', userId);
         else removeStored('USER_ID');
@@ -267,11 +313,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       void syncTimezone();
       return hasAdminRole;
     } catch {
-      set((state) => ({ isAdmin: false, canViewKnowledgeContribution:
+      if (!isCurrentRequest()) return false;
+      set((state) => ({ isAdmin: false,
+        uspProductVisible: state.isLoggedIn && state.username === user ? null : state.uspProductVisible,
+        uspProductAccess: state.isLoggedIn && state.username === user ? false : state.uspProductAccess,
+        canViewKnowledgeContribution:
         state.isLoggedIn && state.username === user ? false : state.canViewKnowledgeContribution,
         canManageKnowledgeChallenges: state.isLoggedIn && state.username === user
           ? false : state.canManageKnowledgeChallenges }));
       return false;
+    } finally {
+      if (isCurrentRequest()) {
+        set((state) => state.isLoggedIn && state.username === user ? { uspAccessLoading: false } : {});
+      }
     }
   },
 
@@ -293,6 +347,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   checkLoginStatus: () => {
+    userDetailsGeneration += 1;
     try {
       // 读当前环境 scoped key；升级前的老用户（无 scoped）回退 legacy key 乐观恢复，
       // 随后异步探测并迁移（见 migrateLegacyAuthAsync），生产存量用户升级后无感。
@@ -311,6 +366,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({
           token: savedToken,
           username: savedUsername,
+          uspProductVisible: null,
+          uspProductAccess: false,
+          uspAccessLoading: true,
           canViewKnowledgeContribution: false,
           canManageKnowledgeChallenges: false,
           userId: savedUserId,
@@ -328,7 +386,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
     } catch { /* SSR safe */ }
-    set({ isLoading: false, canViewKnowledgeContribution: false, canManageKnowledgeChallenges: false });
+    set({ isLoading: false, canViewKnowledgeContribution: false, canManageKnowledgeChallenges: false,
+      uspProductVisible: null, uspProductAccess: false, uspAccessLoading: false });
   },
 
   hasPermission: (required: string) => {

@@ -35,13 +35,23 @@ async def get_request_actor_optional(request: Request) -> Dict[str, Optional[str
 
 
 async def get_current_active_user_from_token(request: Request) -> Dict[str, Any]:
-    # 浏览器原生请求（window.open / <a> / <img>）无法自定义 Authorization 头，
-    # 与 app.core.auth_routes 保持一致：Header 缺失时回退读取 URL 上的 ?token= 参数
+    # #10 修：与 app.core.auth_routes 保持一致：
+    # - 生产环境 ALLOW_JWT_QUERY_PARAM=False 时，只从 Header 取，拒绝 URL ?token= 回退；
+    # - dev 环境开关默认 True，每次 URL 回退都打 WARNING 以便定位依赖路由；
+    # - export.py 已单独收紧（它有 X-API-Key 替代），这里是通用 Depends。
+    from app.core.config import settings
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
-    elif not token:
+    elif not token and settings.ALLOW_JWT_QUERY_PARAM:
         token = request.query_params.get("token", "")
+        if token:
+            import logging as _logging
+            _logging.getLogger("DAS").warning(
+                "[jwt-admin] 通过 URL ?token= 回退（ALLOW_JWT_QUERY_PARAM=True）—— "
+                f"path={request.url.path} client={request.client.host if request.client else '-'} "
+                "生产请设 ALLOW_JWT_QUERY_PARAM=False 并用显式依赖替代"
+            )
 
     payload = decode_token(token)
     if payload is None:

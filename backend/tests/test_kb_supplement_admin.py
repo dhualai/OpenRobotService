@@ -1,0 +1,434 @@
+"""知识补充单管理员操作（1203）：撤回 / 改期。
+
+被测（app/modules/admin/api/kb_supplement.py）：
+  - POST /{qid}/revoke    工单关闭、知识点回 open、清空接单人/奖励
+  - POST /{qid}/deadline  修改在途工单截止时间（未来 180 天内）
+  - GET  /{qid}           详情返回 ticket_deadline_at
+
+一律不连真库：conftest 已把 app.core.database 换成 MagicMock；这里 override get_db 与鉴权。
+"""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.models.kb_supplement import KbSupplementQuestion
+from app.modules.admin.api import kb_supplement as ks
+from app.modules.tasks.models.ticket import TicketStatus
+
+OPERATOR = {"id": "u-hu", "username": "hujn", "name": "胡健楠", "permissions": [], "roles": {}}
+OTHER = {"id": "u-bob", "username": "bob", "name": "Bob", "permissions": [], "roles": {}}
+ASSIGNEE = {"id": "u-x", "username": "x", "name": "X", "permissions": [], "roles": {}}
+REVIEWER = {"id": "u-r", "username": "reviewer", "name": "审核人", "permissions": ["admin"], "roles": {}}
+
+
+class _Scalars:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return self._rows
+
+
+class _Res:
+    def __init__(self, rows=None):
+        self._rows = list(rows or [])
+
+    def scalars(self):
+        return _Scalars(self._rows)
+
+    def all(self):
+        return self._rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def scalar(self):
+        return None
+
+
+def _q(**over):
+    data = dict(
+        id="q1", week_date="20261203", env="prod", title="测试知识点",
+        description="", qtype="其他", hit_count=1, status="ticketed",
+        ticket_id=5, ticket_no=1, assignee_id="u-x", assignee_name="X",
+        review_comment=None, reward_cents=500, pushed_at=None, updated_at=None,
+    )
+    data.update(over)
+    return SimpleNamespace(**data)
+
+
+def _ticket(**over):
+    data = dict(id=5, status=TicketStatus.NEW, assigned_to=None,
+                created_by="u-hu",
+                deadline_at=datetime(2026, 12, 10, 10, 0, 0))
+    data.update(over)
+    return SimpleNamespace(**data)
+
+
+@pytest.fixture
+def db():
+    mock = MagicMock()
+    mock.commit = AsyncMock()
+    mock.execute = AsyncMock(return_value=_Res())
+    mock.get = AsyncMock(return_value=None)
+    return mock
+
+
+@pytest.fixture
+def make_client(db):
+    clients = []
+
+    def _make(user):
+        app = FastAPI()
+        app.include_router(ks.kb_supplement_router, prefix="/api/admin")
+
+        async def override_db():
+            yield db
+
+        app.dependency_overrides[ks.get_db] = override_db
+        app.dependency_overrides[ks.get_current_active_user_from_token] = lambda: user
+        clients.append(TestClient(app))
+        return clients[-1]
+
+    yield _make
+    for c in clients:
+        c.close()
+
+
+def test_submit_review_hands_ticket_to_creator(make_client, db):
+    """提交审核：工单转给提单人（知识库管理员），但奖励快照仍是原接单人。"""
+    q = _q(status="ticketed", assignee_id="u-x", assignee_name="X")
+    t = _ticket(assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    db.execute.return_value = _Res(rows=[(1,)])  # 有草稿
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        resp = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/submit-review")
+    body = resp.json()
+    assert resp.status_code == 200, resp.text
+    assert q.status == "reviewing"
+    assert q.assignee_id == "u-x"          # 奖励仍发给原接单人
+    assert q.assignee_name == "X"
+    assign.assert_awaited_once_with(db, 5, "u-hu")
+    db.commit.assert_awaited()
+
+
+def test_submit_review_backfills_assignee_snapshot(make_client, db):
+    """自动派单的单子没有接单人快照：转交前先用工单当前处理人补齐。"""
+    q = _q(status="ticketed", assignee_id=None, assignee_name=None)
+    t = _ticket(assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    db.execute.return_value = _Res(rows=[(1,)])
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})), \
+         patch.object(ks.TicketService, "assign_ticket", new=AsyncMock()):
+        body = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/submit-review").json()
+    assert body["code"] == 0
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+
+
+def test_reject_returns_ticket_to_assignee(make_client, db):
+    """审核驳回：工单回到原接单人，接单人可以继续改/重提。"""
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="X")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-hu", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        body = make_client(REVIEWER).post(
+            "/api/admin/kb/supplement-questions/q1/reject",
+            json={"reason": "请补充截图"}).json()
+    assert body["code"] == 0
+    assert q.status == "rejected"
+    assign.assert_awaited_once_with(db, 5, "u-x")
+
+
+def test_reject_skips_closed_ticket(make_client, db):
+    q = _q(status="reviewing", assignee_id="u-x")
+    t = _ticket(status=TicketStatus.CLOSED, assigned_to="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        body = make_client(REVIEWER).post(
+            "/api/admin/kb/supplement-questions/q1/reject",
+            json={"reason": "x"}).json()
+    assert body["code"] == 0
+    assign.assert_not_awaited()
+
+
+def test_revoke_operator(make_client, db):
+    q = _q()
+    db.get.return_value = q
+    body = make_client(OPERATOR).post(
+        "/api/admin/kb/supplement-questions/q1/revoke").json()
+    assert body["code"] == 0
+    assert q.status == "open"
+    assert q.ticket_id is None and q.ticket_no is None
+    assert q.assignee_id is None and q.assignee_name is None
+    assert q.reward_cents == 0
+    db.commit.assert_awaited()
+
+
+def test_revoke_requires_operator(make_client):
+    resp = make_client(OTHER).post("/api/admin/kb/supplement-questions/q1/revoke")
+    assert resp.status_code == 403
+
+
+def test_revoke_rejects_reviewing(make_client, db):
+    db.get.return_value = _q(status="reviewing")
+    resp = make_client(OPERATOR).post("/api/admin/kb/supplement-questions/q1/revoke")
+    assert resp.status_code == 400
+
+
+def test_revoke_without_ticket(make_client, db):
+    db.get.return_value = _q(ticket_id=None, ticket_no=None)
+    resp = make_client(OPERATOR).post("/api/admin/kb/supplement-questions/q1/revoke")
+    assert resp.status_code == 400
+
+
+def test_deadline_update(make_client, db):
+    q, t = _q(), _ticket()
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    future = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat()
+    body = make_client(OPERATOR).post(
+        "/api/admin/kb/supplement-questions/q1/deadline",
+        json={"deadline_at": future},
+    ).json()
+    assert body["code"] == 0
+    assert t.deadline_at is not None
+    db.commit.assert_awaited()
+
+
+def test_deadline_rejects_past(make_client, db):
+    db.get.return_value = _q()
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    resp = make_client(OPERATOR).post(
+        "/api/admin/kb/supplement-questions/q1/deadline",
+        json={"deadline_at": past},
+    )
+    assert resp.status_code == 400
+
+
+def test_deadline_without_ticket(make_client, db):
+    db.get.return_value = _q(ticket_id=None)
+    payload = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    resp = make_client(OPERATOR).post(
+        "/api/admin/kb/supplement-questions/q1/deadline",
+        json={"deadline_at": payload},
+    )
+    assert resp.status_code == 400
+
+
+def test_detail_returns_ticket_deadline(make_client, db):
+    q, t = _q(), _ticket(deadline_at=datetime(2026, 12, 20, 8, 0, 0))
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    body = make_client(OPERATOR).get("/api/admin/kb/supplement-questions/q1").json()
+    assert body["data"]["ticket_deadline_at"] == "2026-12-20T08:00:00"
+
+
+def test_detail_returns_live_assignee(make_client, db):
+    """自动派单派完之后，详情直接显示实时接单人（并把快照回填）。"""
+    q = _q(assignee_id=None, assignee_name=None)
+    t = _ticket(assigned_to="u-x")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})):
+        body = make_client(OPERATOR).get("/api/admin/kb/supplement-questions/q1").json()
+    assert body["data"]["ticket_assignee_id"] == "u-x"
+    assert body["data"]["ticket_assignee_name"] == "张三"
+    # 快照被回填（列表随即可见，不再显示「自动派单」）
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+    db.commit.assert_awaited()
+
+
+def test_fill_live_assignee_snapshots_helper():
+    q = _q(assignee_id=None, assignee_name=None)
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(return_value=_Res(rows=[(5, "u-x")]))
+    fake_db.commit = AsyncMock()
+    with patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})):
+        asyncio.run(ks._fill_live_assignee_snapshots(fake_db, [q], ""))
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+    fake_db.commit.assert_awaited()
+
+
+def test_unwrap_markdown_fence():
+    """整篇被 ```markdown 包住时剥外层；内层代码块保留。"""
+    wrapped = "```markdown\n# 文档标题\n\n## 1. 章节\n\n```json\n{\"a\": 1}\n```\n\n结尾说明\n```"
+    out = ks._unwrap_markdown_fence(wrapped)
+    assert out.startswith("# 文档标题")
+    assert "```json" in out
+    assert out.rstrip().endswith("结尾说明")
+    assert "```markdown" not in out
+
+
+def test_unwrap_markdown_fence_keeps_normal_content():
+    plain = "# 标题\n\n## 1. 章节\n\n正文"
+    assert ks._unwrap_markdown_fence(plain) == plain
+
+
+def test_unwrap_markdown_fence_keeps_code_only_doc():
+    code = "```python\nprint(1)\n```"
+    assert ks._unwrap_markdown_fence(code) == code
+
+
+def test_localize_external_image(tmp_path):
+    """白名单外链图片审核时下载进 media/，正文改相对路径。"""
+    with patch.object(ks, "_fetch_external_image",
+                      return_value=(b"\x89PNG\r\n\x1a\nfake", "png")):
+        out = ks._localize_images(
+            "![图|997px](https://wdcdn.qpic.cn/a.png?w=1)", tmp_path)
+    assert "media/ext_" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert (tmp_path / fname).exists()
+    assert "wdcdn" not in out
+
+
+def test_localize_external_image_keeps_url_on_failure(tmp_path):
+    with patch.object(ks, "_fetch_external_image", side_effect=ValueError("blocked")):
+        src = "![图](https://wdcdn.qpic.cn/a.png)"
+        assert ks._localize_images(src, tmp_path) == src
+
+
+def test_localize_attachment_link_sanitizes_filename(tmp_path):
+    """上传文档的原件链接：审核时落 media/；文件名里的空格/括号换成下划线
+    （markdown 链接会在空格和 ) 处截断，知识库页就点不开了）。"""
+    class _Resp:
+        def read(self):
+            return b"PK fake docx"
+
+        def close(self):
+            pass
+
+        def release_conn(self):
+            pass
+
+    fake_minio = SimpleNamespace(
+        client=SimpleNamespace(get_object=lambda bucket, key: _Resp()))
+    fake_module = SimpleNamespace(minio_client=fake_minio)
+    with patch.dict("sys.modules", {"app.utils.minio_client": fake_module}):
+        # 前端用 encodeURIComponent 编码括号/空格（未编码的 ) 会截断 markdown 链接）
+        out = ks._localize_images(
+            "[原件](/api/tasks/attachments/download?path=helpdesk-comment"
+            "%2Fkb-supplement-doc%2Fa%2F%E6%89%8B%E5%86%8C%20%28v2%29.docx)",
+            tmp_path,
+        )
+    assert "attachments/download" not in out
+    assert "media/" in out
+    fname = out.split("media/")[1].rstrip(")")
+    assert " " not in fname and "(" not in fname and ")" not in fname
+    assert fname.endswith(".docx")
+    assert (tmp_path / fname).exists()
+
+
+def test_external_img_url_allowlist():
+    assert ks._external_img_url_allowed("https://wdcdn.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("http://mmbiz.qpic.cn/a.png") is True
+    assert ks._external_img_url_allowed("https://example.com/a.png") is False
+    # 后缀匹配不能被构造域名绕过
+    assert ks._external_img_url_allowed("https://qpic.cn.evil.com/a.png") is False
+    assert ks._external_img_url_allowed("file:///etc/passwd") is False
+
+
+def test_host_resolves_public_blocks_internal():
+    def fake(ip):
+        return [(2, 1, 6, "", (ip, 0))]
+
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("169.254.169.254")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("10.0.0.5")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is False
+    with patch.object(ks.socket, "getaddrinfo", return_value=fake("8.8.8.8")):
+        assert ks._host_resolves_public("wdcdn.qpic.cn") is True
+
+
+def test_fetch_external_image_blocks_non_whitelisted():
+    with pytest.raises(ValueError):
+        ks._fetch_external_image("https://169.254.169.254/latest/meta-data")
+
+
+def test_no_redirect_handler():
+    handler = ks._NoRedirect()
+    assert handler.redirect_request(None, None, 302, "", {}, "http://x") is None
+
+
+DEPT_USER = {"id": "u-d", "username": "d", "name": "部门同事", "permissions": [],
+             "roles": {}, "department_id": ks.DEPT_ID}
+
+
+def test_list_requires_kb_viewer(make_client, monkeypatch):
+    """生产口径下非部门/非操作员/非审核人不能看知识补充列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    resp = make_client(OTHER).get("/api/admin/kb/supplement-questions")
+    assert resp.status_code == 403
+
+
+def test_list_allows_department_member(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(DEPT_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+SUPER_USER = {"id": "u-super", "username": "fengweiquzi", "name": "风味茄子",
+              "permissions": [], "roles": {}, "department_id": "other-dept"}
+
+
+def test_superuser_is_operator_and_reviewer():
+    assert ks._is_operator(SUPER_USER)
+    assert ks._is_reviewer(SUPER_USER)
+
+
+def test_list_allows_superuser_in_strict(make_client, db, monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(SUPER_USER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0
+
+
+def test_list_allows_any_user_in_open_mode(make_client, db, monkeypatch):
+    """测试环境（KB_PERMISSION_MODE=open）登录即可查看列表。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "open")
+    db.execute.side_effect = [_Res(), _Res(), _Res()]
+    body = make_client(OTHER).get("/api/admin/kb/supplement-questions").json()
+    assert body["code"] == 0

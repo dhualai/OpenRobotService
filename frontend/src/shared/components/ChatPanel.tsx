@@ -5,22 +5,27 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2 } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
-import API_CONFIG from '@/config/api';
+import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, type TicketDraft, type TicketStep, type ProjectMatchItem } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
+import { detectLanguage } from '@/shared/utils/clientMode';
+import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
+import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
+import QuickTicketConfirmModal from '@/shared/components/QuickTicketConfirmModal';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList';
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
 import TicketShareDocSetting from '@/shared/components/TicketShareDocSetting';
 import { createTicket, reDispatchTicket, uploadCommentAttachment, fetchRedispatch, type RedispatchCandidate } from '@/api/ticket';
+import { downloadCallArtifact, parseChatArtifacts, type ChatArtifact } from '@/api/callArtifacts';
 
 /** 远程方式选项（摇人→转工单确认弹窗 与 系统任务新建弹窗 共用）：
  *  默认空（无需远程，存 metadata_info.remote_type=null），可选 ToDesk / 向日葵 / 其他。
@@ -42,7 +47,18 @@ import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import { useInertiaScroll } from '@/shared/hooks/useInertiaScroll';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import AnswerFeedbackSheet, { type FeedbackPayload } from '@/shared/components/AnswerFeedbackSheet';
-import { fetchFeedbackConfig, submitAnswerFeedback } from '@/api/feedback';
+import {
+  fetchFeedbackConfig,
+  fetchMyReactions,
+  submitAnswerFeedback,
+  submitReaction,
+  type ReactionSentiment,
+} from '@/api/feedback';
+import {
+  getFeedbackPromptState,
+  markFeedbackDone,
+  markFeedbackPrompt,
+} from '@/shared/utils/feedbackPromptStore';
 import { shouldOfferAnswerFeedback } from '@/shared/utils/feedbackGate';
 import ImageLightbox from '@/shared/components/ImageLightbox';
 import SuggestedQuestions from '@/shared/components/SuggestedQuestions';
@@ -89,6 +105,9 @@ interface Message {
   // 提交反馈后置 feedbackDone 隐藏入口（同一条回答只反馈一次）
   feedbackPrompt?: boolean;
   feedbackDone?: boolean;
+  // 过程提示（1204）：联网搜索/工具执行等阶段文案，来自 SSE status 事件；
+  // 有内容后不再展示（占位块只在 content 为空时渲染）
+  statusText?: string;
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
@@ -108,6 +127,8 @@ interface Message {
   vehicle_collapsed?: Array<string> | null;
   // 本轮检索命中的操作手册（ORS-1082）：气泡下方渲染手册入口，点击在线看全文
   vehicle_manuals?: Array<{ title: string; url: string }> | null;
+  // Skill 生成文件（如科钛二维码地图）：气泡下方渲染下载卡片
+  artifacts?: ChatArtifact[] | null;
   // 开场大方向引导题标记：题面大字渲染（区别于追问条的普通题面）
   vehicleOpening?: boolean;
   // 车型资料引导条标记（1012）：题面走普通渲染、不显示「其他情况」提示语
@@ -292,9 +313,18 @@ const mapDbMessages = (
       if (Array.isArray(vman) && vman.length > 0) {
         msg.vehicle_manuals = vman as NonNullable<Message['vehicle_manuals']>;
       }
+      const artifacts = parseChatArtifacts(meta?.artifacts);
+      if (artifacts) msg.artifacts = artifacts;
       if (meta?.vehicle_opening) msg.vehicleOpening = true;
       if (meta?.vehicle_guide) msg.vehicleGuide = true;
       if (meta?.vehicle_confirm) msg.vehicleConfirm = true;
+      // 回答反馈入口恢复（1204）：入口是前端概率决定、后端不落库；
+      // 切系统任务/刷新重建消息后按 DB id 从 localStorage 恢复，避免入口消失。
+      if (m.role === 'assistant') {
+        const fs = getFeedbackPromptState(msg.id);
+        if (fs === 'prompt') msg.feedbackPrompt = true;
+        else if (fs === 'done') msg.feedbackDone = true;
+      }
       const extraMsgs: Message[] = [];
       if (m.file_urls) {
         try {
@@ -336,6 +366,16 @@ const mapDbMessages = (
   return mapped.filter((m) => m.role !== 'assistant' || m.subtype === 'ticket_overview' || m.content.trim().length > 0 || m.streaming);
 };
 
+/** 回填本会话的 👍/👎 状态（消息 id 优先用 dbId，DB 快照消息 id 即 DB id）。 */
+const applyReactions = (
+  msgs: Message[],
+  reactions: Record<string, ReactionSentiment>,
+): Message[] => msgs.map((m) => {
+  if (m.role !== 'assistant') return m;
+  const s = reactions[String(m.dbId || m.id)];
+  return s === 'like' || s === 'dislike' ? { ...m, reaction: s } : m;
+});
+
 /** 增量合并：以本地 prev 的顺序/身份为基准并入 DB 快照 fresh，永不整体覆盖（根治
  *  「刷新/轮询拿 DB 顺序整体替换 → 回答跳到问题上方/乐观气泡丢失」一类问题）。
  *  - id 命中 → 用 DB 版本更新内容/状态（React key 不变，不闪动）；
@@ -370,7 +410,14 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     }
     // 本地独有状态（项目题候选按钮）DB 快照没有：以 DB 版为主体但保留，
     // 否则任何 merge 触发（切回校正/producer 轮询/首轮同步）都会把按钮替换掉
-    return m.project_choices ? { ...f, project_choices: m.project_choices } : f;
+    const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
+    // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
+    let out = base;
+    if (m.artifacts?.length && !out.artifacts?.length) out = { ...out, artifacts: m.artifacts };
+    if (m.statusText && !out.statusText) out = { ...out, statusText: m.statusText };
+    if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
+    if (m.reaction && !out.reaction) out = { ...out, reaction: m.reaction };
+    return out;
   });
   fresh.forEach((f, i) => { if (!used.has(i)) merged.push(f); });
   return merged;
@@ -382,8 +429,13 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+// 鼠标主环境（hover + 精细指针，与 global.css 放开正文拖选的媒体查询同口径）：
+// 右键弹操作菜单、且长按链不生效的环境。触屏（含触屏笔）仍走长按交互。
+const IS_MOUSE_PRIMARY = typeof window !== 'undefined'
+  && !!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
+
 const MessageBubble = memo(function MessageBubble({
-  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc,
+  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, onProjectNone, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
@@ -403,6 +455,8 @@ const MessageBubble = memo(function MessageBubble({
   onOpenTicket: (dbId: number) => void;
   onRedispatch?: (msgId: string, ov: NonNullable<Message['ticket_overview']>) => void;
   onProjectChoice?: (msgId: string, index: number) => void;
+  /** 项目题显式「没有我的项目」：等价于用户直接发这句话（1329） */
+  onProjectNone?: (msgId: string) => void;
   // 项目题派生态（由消息序列计算，不持久化）：answered=题后已有用户消息（按钮整组
   // 禁用防重复发序号）；selectedChoice=答复序号对应按钮（加深显示）
   answered?: boolean;
@@ -416,11 +470,13 @@ const MessageBubble = memo(function MessageBubble({
   onToggleVehicleExpand?: (msgId: string) => void;
   // 相关操作手册（ORS-1082）：点击手册入口 → 在线查看全文（复用 SOP 抽屉）
   onOpenSopDoc?: (doc: { title: string; url: string }) => void;
+  // Skill 生成文件：点击下载卡片 → 鉴权下载
+  onDownloadArtifact?: (messageId: string, artifact: ChatArtifact) => void;
   // 转发多选（0911）：多选模式下点击整条切换勾选；长按唤起操作菜单（复制/多选，微信式）
   selectMode?: boolean;
   checked?: boolean;
   onCheck?: (id: string) => void;
-  onLongPress?: (id: string, rect: DOMRect) => void;
+  onLongPress?: (id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => void;
   // 长按就地全选（0922 微信式）：本气泡进入选择态（全选高亮+父层手柄）
   selActive?: boolean;
 }) {
@@ -440,20 +496,42 @@ const MessageBubble = memo(function MessageBubble({
   // 手柄定位/拖拽由父层按 selectionchange 驱动；容器禁选在此气泡临时放开（CSS）
   useEffect(() => {
     if (!selActive || IS_IOS) return;
-    const content = wrapRef.current?.querySelector(':scope > .chat-bubble');
-    const sel = window.getSelection();
-    if (!content || !sel) return;
-    const range = document.createRange();
-    range.selectNodeContents(content);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    // 规避安卓内核绘制伪影（长按全选瞬间出现「一闪而过、错开的文字副本」）：
+    // ① 双 rAF 推迟建选区——先让 chat-sel-active 的放开样式完整走一帧渲染，
+    //   避开「样式切换与 addRange 同帧」时内核选择高亮的错位绘制；
+    // ② 选区收窄到正文节点（用户消息 __text / AI 消息 markdown-body，回退整气泡），
+    //   不含气泡 padding 与操作钮——跨块矩形更少，XWeb 等内核行盒级选区错位概率更低。
+    //   复制内容不受影响（正文文本都在这两个节点内，复制跟随选区逻辑不变）。
+    let raf1 = 0;
+    let raf2 = 0;
+    const run = () => {
+      const content = wrapRef.current?.querySelector(
+        ':scope > .chat-bubble .chat-bubble__text, :scope > .chat-bubble .markdown-body',
+      ) ?? wrapRef.current?.querySelector(':scope > .chat-bubble');
+      const sel = window.getSelection();
+      if (!content || !sel) return;
+      const range = document.createRange();
+      range.selectNodeContents(content);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(run);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [selActive]);
   return (
     <div
       ref={wrapRef}
-      className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}`}
+      className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}${msg.streaming ? ' notranslate' : ''}`}
       data-msg-id={msg.id}
       onPointerDown={canLongPress && !selectMode ? (e) => {
+        // 鼠标不走长按链：PC 上按住 500ms 会误触发「就地全选+菜单」（截图选中全文的
+        // 根因），且原生拖选已由 CSS 在 hover+精指针环境放开，右键弹同款菜单（下方）
+        if (e.pointerType === 'mouse') return;
         // 仅主键/触摸；移动指针滑出取消
         if (e.button !== 0) return;
         clearPress();
@@ -463,8 +541,18 @@ const MessageBubble = memo(function MessageBubble({
             ?? wrapRef.current)?.getBoundingClientRect();
           if (rect) onLongPress?.(msg.id, rect);
           if (navigator.vibrate) navigator.vibrate(15);
-          if (navigator.vibrate) navigator.vibrate(15);
         }, 500);
+      } : undefined}
+      onContextMenu={canLongPress && !selectMode ? (e) => {
+        // PC 右键 = 同款操作菜单（复制/多选，微信 PC 版习惯）：不触发就地全选，
+        // 局部复制由原生拖选完成（右键前已选中的区段=「复制跟随选区」）。
+        // 触屏长按也会派发 contextmenu——非鼠标环境直接放行，冒泡到消息区
+        // 容器统一 preventDefault，避免与长按菜单重复弹出。
+        if (!IS_MOUSE_PRIMARY) return;
+        e.preventDefault();
+        const rect = (wrapRef.current?.querySelector(':scope > .chat-bubble')
+          ?? wrapRef.current)?.getBoundingClientRect();
+        if (rect) onLongPress?.(msg.id, rect, { selectAll: false });
       } : undefined}
       onPointerUp={clearPress}
       onPointerLeave={clearPress}
@@ -544,9 +632,9 @@ const MessageBubble = memo(function MessageBubble({
           msg.phase ? (
             // 附件上传后的动态占位（同纯文字「思考中」打字动画）：phase 决定文案
             (() => {
-              const text = msg.phase === 'thinking' ? '思考中'
+              const text = msg.statusText || (msg.phase === 'thinking' ? '思考中…'
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
-                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件');
+                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件'));
               return (
                 <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
                   <Loading size="small" />
@@ -655,6 +743,17 @@ const MessageBubble = memo(function MessageBubble({
                           <span className="chat-proj-choices__name">{c.name}</span>
                         </button>
                       ))}
+                      {/* 1329：显式「没有我的项目」——等价于用户发这句话，
+                          继续走弹窗全量搜索（是否勾选兜底由弹窗决定） */}
+                      <button
+                        type="button"
+                        data-testid="chat-proj-none"
+                        className="chat-proj-choices__btn chat-proj-choices__btn--none"
+                        disabled={answered}
+                        onClick={() => onProjectNone?.(msg.id)}
+                      >
+                        <span className="chat-proj-choices__name">没有我的项目</span>
+                      </button>
                     </div>
                     {tail && <MarkdownRenderer content={tail} compact={compact} streaming={msg.streaming} />}
                   </>
@@ -714,12 +813,17 @@ const MessageBubble = memo(function MessageBubble({
               <MarkdownRenderer content={msg.content} compact={compact} />
             )
           ) : (
-            <div className="chat-bubble__typing" aria-label="AI 正在分析">
-              <Loading size="small" />
-              <span className="chat-bubble__typing-char">思</span>
-              <span className="chat-bubble__typing-char">考</span>
-              <span className="chat-bubble__typing-char">中</span>
-            </div>
+            (() => {
+              const text = msg.statusText || '思考中…';
+              return (
+                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                  <Loading size="small" />
+                  {Array.from(text).map((ch, i) => (
+                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                  ))}
+                </div>
+              );
+            })()
           )
         ) : (
           <div className="chat-bubble__text">{msg.content}</div>
@@ -745,6 +849,38 @@ const MessageBubble = memo(function MessageBubble({
             </div>
           </div>
         )}
+        {msg.artifacts && msg.artifacts.length > 0 && (
+          <div className="chat-artifacts" aria-label="Skill 生成文件">
+            <div className="chat-artifacts__title">生成文件</div>
+            <div className="chat-artifacts__list">
+              {msg.artifacts.map((artifact) => {
+                // 优先用后端回传的 DB id（message_created），本地气泡 id 未替换前也能下载
+                const downloadId = /^\d+$/.test(String(msg.dbId || ''))
+                  ? String(msg.dbId) : msg.id;
+                const canDownload = /^\d+$/.test(downloadId);
+                return (
+                  <button
+                    key={artifact.id}
+                    type="button"
+                    className="chat-artifacts__item"
+                    disabled={!canDownload}
+                    aria-label={`下载 ${artifact.name}`}
+                    onClick={() => onDownloadArtifact?.(downloadId, artifact)}
+                  >
+                    <FileText size={16} aria-hidden />
+                    <span className="chat-artifacts__name">{artifact.name}</span>
+                    <span className="chat-artifacts__size">
+                      {artifact.size >= 1024 * 1024
+                        ? `${(artifact.size / 1024 / 1024).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(artifact.size / 1024))} KB`}
+                    </span>
+                    <Download size={14} aria-hidden />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 回答反馈入口（1203，概率展示）：点开反馈弹层；提交后 feedbackDone 隐藏 */}
@@ -761,7 +897,7 @@ const MessageBubble = memo(function MessageBubble({
             <button className={`chat-action ${msg.reaction === 'like' ? 'is-active' : ''}`} onClick={() => onToggleReaction(msg.id, 'like')} aria-label="点赞">
               <ThumbsUp size={14} strokeWidth={2} />
             </button>
-            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => { onToggleReaction(msg.id, 'dislike'); onOpenFeedback?.(msg); }} aria-label="点踩">
+            <button className={`chat-action ${msg.reaction === 'dislike' ? 'is-active' : ''}`} onClick={() => { const willDislike = msg.reaction !== 'dislike'; onToggleReaction(msg.id, 'dislike'); if (willDislike) onOpenFeedback?.(msg); }} aria-label="点踩">
               <ThumbsDown size={14} strokeWidth={2} />
             </button>
             <button className="chat-action" onClick={() => onCopy(msg.content)} aria-label="复制">
@@ -867,6 +1003,8 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
+/** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
+
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
 // ①行为纠正——先描述问题再转工单（有用户上来就说转工单，没描述没法提准）；
 // ②功能引导——查工单/查项目/描述现象/指定处理人。仅 call 场景轮播，其他场景静态文案。
@@ -902,6 +1040,104 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 图片预览：点击用户气泡图片 → 全屏遮罩放大查看
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  // 联网搜索开关（1204）：默认关，按浏览器记住；key 带环境前缀，测试/生产不串
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    try { return localStorage.getItem(`${ENV_PREFIX}ors_web_search_on`) === '1'; } catch { return false; }
+  });
+  const webSearchRef = useRef(webSearch);
+  webSearchRef.current = webSearch;
+  useEffect(() => {
+    try { localStorage.setItem(`${ENV_PREFIX}ors_web_search_on`, webSearch ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+  }, [webSearch]);
+  // Skill 选择器（ORS-1323）：能力列表来自 AI 服务；选中后下一轮显式携带 skill_id。
+  const [skills, setSkills] = useState<AiSkill[]>([]);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsQuery, setSkillsQuery] = useState('');
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
+  const selectedSkillRef = useRef(selectedSkill);
+  selectedSkillRef.current = selectedSkill;
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!isCall || !token) return;
+    let cancelled = false;
+    setSkillsLoading(true);
+    listAiSkills()
+      .then((items) => { if (!cancelled) setSkills(items); })
+      .catch((error) => { console.warn('[ChatPanel] Skill 列表加载失败:', error); })
+      .finally(() => { if (!cancelled) setSkillsLoading(false); });
+    return () => { cancelled = true; };
+  }, [isCall, token]);
+  // 工具面板：点面板外部 / Esc 关闭，避免只能再点一次入口才能收起
+  useEffect(() => {
+    if (!skillsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (toolsRef.current && target && !toolsRef.current.contains(target)) {
+        setSkillsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSkillsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [skillsOpen]);
+  // 面板关闭时清空搜索词，下次打开回到完整列表
+  useEffect(() => {
+    if (!skillsOpen) setSkillsQuery('');
+  }, [skillsOpen]);
+  // 手机端半屏工具面板：键盘弹出时用 visualViewport 把面板抬到键盘上方
+  useEffect(() => {
+    if (!skillsOpen || typeof window === 'undefined') return;
+    const isMobile = window.matchMedia?.('(max-width: 767px)').matches;
+    if (!isMobile) {
+      document.documentElement.style.removeProperty('--tool-sheet-bottom');
+      return;
+    }
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const update = () => {
+      const layoutH = window.innerHeight || 0;
+      const visibleH = vv ? vv.offsetTop + vv.height : layoutH;
+      const bottom = Math.max(0, layoutH - visibleH);
+      root.style.setProperty('--tool-sheet-bottom', `${bottom + 8}px`);
+    };
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      root.style.removeProperty('--tool-sheet-bottom');
+    };
+  }, [skillsOpen]);
+  const skillFilter = skillsQuery.trim().toLowerCase();
+  const filteredSkills = skillFilter
+    ? skills.filter((skill) => (
+      `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
+    ))
+    : skills;
+  const selectSkill = (skill: AiSkill) => {
+    if (skill.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
+    }
+    // 工具与联网搜索互斥：选工具时关闭联网搜索
+    setWebSearch(false);
+    setSelectedSkill(skill);
+    setSkillsOpen(false);
+    // 仅产物型工具（如地图转换）自动填示例；查询型工具让用户自己问
+    if (skill.requires_attachment && !input.trim() && skill.prompt_example) {
+      setInput(skill.prompt_example);
+    }
+  };
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -941,9 +1177,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 就地选中的消息 id（安卓；fixed 手柄坐标已随自绘手柄一并移除）
   const [selMsgId, setSelMsgId] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const openPressMenu = useCallback((id: string, rect: DOMRect) => {
+  const openPressMenu = useCallback((id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => {
     setPressMenu({ id, rect });
-    setSelMsgId(id);   // 长按同时就地全选该消息（MessageBubble 内 effect 执行）
+    // 长按同时就地全选该消息（MessageBubble 内 effect 执行）；PC 右键不全选，
+    // 选区交给原生拖选（复制跟随当前选区，无选区=整条）
+    if (opts?.selectAll !== false) setSelMsgId(id);
   }, []);
   const closePressMenu = useCallback(() => setPressMenu(null), []);
   // pressMenu 关闭（外点/复制/多选）→ 统一清选区与手柄
@@ -1303,6 +1541,20 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     dualTicket: boolean;      // 兜底双工单：项目不在项目集时勾选，生成申请单派给项目负责人
     projectOwner: UserItem | null;  // 双工单场景下选中的项目负责人
   }>({ visible: false, draft: null, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
+  // 快速提单（ORS-1332）：USP产品 项目选定后，AI 发 version_ask → 本面板选版本
+  // → /qa/ticket/quick 生成带版本的草稿 → 复用 ticketConfirm 弹窗。
+  const [quickVersionAsk, setQuickVersionAsk] = useState<{
+    visible: boolean;
+    sessionId: string;
+    project: string;
+    projectId: string;
+  } | null>(null);
+  // 快速提单 USP产品 的简化确认弹窗（与 ticketConfirm 大弹窗并行，互斥打开）
+  const [quickConfirm, setQuickConfirm] = useState<{
+    visible: boolean;
+    sessionId: string;
+    draft: TicketDraft | null;
+  } | null>(null);
   // 代他人提单（代理提单）：本弹窗内的被代理人。
   // 弹窗打开时按 AI 草稿的 on_behalf_of_name 预填（AI 只给姓名，精确到 users.id 由人确认），
   // 提交时以 id 透传 overrides.on_behalf_of。见 ai/core/task_adapter.py 的降级策略。
@@ -1400,6 +1652,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 待发送附件：file 与预览 url 绑定为同一对象，彻底消除「双 state + index 对齐」导致的
   // 预览图与实际 File 错位问题（#384：粘贴图片预览正确但发送成另一张）。
   const [pendingItems, setPendingItems] = useState<Array<{ file: File; url?: string }>>([]);
+  // 工具前置条件：地图转换需要一个可用的 JSON 源（本轮待传或历史附件）
+  const hasJsonSource = pendingItems.some((item) => item.file.name.toLowerCase().endsWith('.json'))
+    || messages.some((message) => (
+      message.role === 'user' && (message.attachment?.name || '').toLowerCase().endsWith('.json')
+    ));
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   // 语音 tap/hold 双模式 + 真实音量可视化
   const voiceInteractionModeRef = useRef<'tap' | 'hold' | null>(null);
@@ -1429,6 +1686,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     answer: string;
     messageDbId?: number;
     sources?: Array<{ title?: string; url?: string }>;
+    dialogContext?: Array<{ role: string; content: string }>;
   } | null>(null);
   const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
 
@@ -1456,7 +1714,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     return ok;
   }, [isCall]);
 
-  // 打开反馈弹层：从消息序列回溯最近一条用户消息作为「问题」快照
+  // 打开反馈弹层：回溯最近一条用户消息作为「问题」，并附带前面几轮对话上下文
   const openFeedbackRef = useRef<(msg: Message) => void>(() => {});
   openFeedbackRef.current = (msg: Message) => {
     const idx = messages.findIndex((m) => m.id === msg.id);
@@ -1467,6 +1725,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         break;
       }
     }
+    // 前几轮对话：当前回答之前最近 6 条 user/assistant（各截 300 字），
+    // 供工作台判断这轮为什么没答好；工单概览等特殊气泡跳过
+    const dialogContext: Array<{ role: string; content: string }> = [];
+    for (let i = Math.max(0, idx - 1); i >= 0 && dialogContext.length < 6; i -= 1) {
+      const m = messages[i];
+      const text = (m.content || '').trim();
+      if (!text || (m.role !== 'user' && m.role !== 'assistant') || m.subtype === 'ticket_overview') continue;
+      dialogContext.unshift({ role: m.role, content: text.slice(0, 300) });
+    }
     const dbId = Number(msg.dbId || msg.id);
     setFeedbackTarget({
       msgId: msg.id,
@@ -1474,6 +1741,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       answer: msg.content,
       messageDbId: Number.isFinite(dbId) && dbId > 0 ? dbId : undefined,
       sources: (msg.vehicle_manuals || []).map((d) => ({ title: d.title, url: d.url })),
+      dialogContext,
     });
   };
   const handleOpenFeedback = useCallback((m: Message) => openFeedbackRef.current(m), []);
@@ -1489,12 +1757,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         question: feedbackTarget.question,
         answer_excerpt: feedbackTarget.answer.slice(0, 4000),
         sources: feedbackTarget.sources,
+        dialog_context: feedbackTarget.dialogContext,
         reason: payload.reason,
         content: payload.content,
         images: payload.images,
       });
       const targetId = feedbackTarget.msgId;
-      setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, feedbackPrompt: false, feedbackDone: true } : m)));
+      // 已提交也要跨挂载持久化：否则切系统任务/刷新重建消息后入口会再次出现
+      markFeedbackDone(feedbackTarget.messageDbId != null ? String(feedbackTarget.messageDbId) : targetId);
+      // 提交详细反馈 = 明确不满意：同步点亮 👎
+      setMessages((prev) => prev.map((m) => (m.id === targetId ? { ...m, reaction: 'dislike', feedbackPrompt: false, feedbackDone: true } : m)));
       setFeedbackTarget(null);
       Toast({ message: '反馈已提交，感谢！', theme: 'success' });
     } catch (e) {
@@ -1656,10 +1928,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 仅当 DB 条数更多（有新落库的消息）才覆盖：appendMessage 是 fire-and-forget，
       // 切回瞬间 DB 可能还少于缓存（乐观用户消息 / AI 回复尚未落库），双向不等会把这些
       // 未落库消息覆盖丢失。会话消息只增不改，条数相同即一致，无需回滚。
-      getConversation(conversationId).then((full) => {
+      getConversation(conversationId).then(async (full) => {
         if (convRef.current !== conversationId) return; // 校正期间又切走了，丢弃
         selfHealVehicleBadge(full);
-        const fresh = mapDbMessages(full);
+        // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
+        const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
+        if (convRef.current !== conversationId) return;
+        const fresh = applyReactions(mapDbMessages(full), reactions);
         // 增量合并（不再整体覆盖）：以本地顺序/身份为基准并入 DB 快照——既同步派单状态
         // （切走期间已派单/重新派单换人 → DB assigned_to_name 为准），又绝不丢未落库的
         // 乐观消息、绝不因 DB 行序异常打乱本地已验证的显示顺序。
@@ -1679,10 +1954,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       try {
         const full = await getConversation(conversationId);
         if (cancelled) return;
+        // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
+        const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
+        if (cancelled) return;
         convRef.current = full.id;
         selfHealVehicleBadge(full);
         // mapDbMessages 统一做：附件恢复 + AI 文本清洗（带 }/JSON 残留）+ 空白 AI 气泡过滤
-        const restored: Message[] = mapDbMessages(full);
+        const restored: Message[] = applyReactions(mapDbMessages(full), reactions);
         // 增量合并而非整体替换：首轮问答完成触发会话定位（conversationId 从 null
         // 变化）会重进本 effect，此时乐观消息已在屏上——整体替换会丢本地独有状态
         // （项目题候选按钮 choices 一秒后消失的根因）；merge 以本地为基准并入 DB
@@ -1951,7 +2229,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   /** 带附件发送：文件(可附文字)一起上传 /qa/upload（SSE 流式），逐步推送 VLM 分析 + 诊断。
    * 方案一（乐观渲染）：点发送即插入用户气泡（附件+文字，内嵌上传进度遮罩）+ AI 分析占位气泡，
    * 上传进度实时更新到用户气泡，完成后遮罩消失、AI 回复填入占位气泡。文件名不拼进文字上下文。 */
-  const sendWithFile = async (items: Array<{ file: File; url?: string }>, content: string) => {
+  const sendWithFile = async (
+    items: Array<{ file: File; url?: string }>,
+    content: string,
+    skill: AiSkill | null = null,
+  ) => {
     const files = items.map((it) => it.file);
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
@@ -1995,6 +2277,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 回答反馈（1203）：本轮 action（仅 answer 展示入口）+ 每轮只决策一次
     let turnAction = '';
     let feedbackDecided = false;
+    // 本轮是否真的展示了入口（拿到 DB id 后持久化到 localStorage）
+    let feedbackShown = false;
     let streamError = '';
     let lastFlush = 0;
     // 本轮项目题候选：前端兜底落库时随 metadata 持久化（同 send 主链路）
@@ -2002,6 +2286,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化（切会话/刷新后入口仍在）
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     const FLUSH_MS = 90;
     const paint = () => setMessages((prev) => prev.map((m) => {
       if (m.id !== assistantId) return m;
@@ -2026,7 +2311,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 扫码进入的车型定制模式：确认时已注册（ref 已清）则跳过；异常未注册才在此兜底
       if (pendingVehicleModeRef.current) await registerVehicleModeNow(pendingVehicleModeRef.current, sid);
 
-      await qaUploadStream(sid, files, content, {
+      await qaUploadStream(
+        sid,
+        files,
+        content,
+        {
         onFileSaved: async (d) => {
           try {
             // 逐文件回执：d.saved 为本次完成的单个文件（档1改造后逐文件 yield）
@@ -2096,6 +2385,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnChoices = choices;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板
+          if (data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：附件+文字路径与纯文字路径统一挂可点按钮
           if (Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
             const vchoices = data.vehicle_choices as Array<string>;
@@ -2108,15 +2407,72 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
           }
+          const artifacts = parseChatArtifacts(data.artifacts);
+          if (artifacts) {
+            turnArtifacts = artifacts;
+            setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+          }
           if (!acc && typeof data.message === 'string' && data.message) {
             acc = data.message;
             paint();
           }
         },
+        onStatus: (st) => {
+          const stage = String(st.stage || '');
+          const label = typeof st.label === 'string' ? st.label.trim() : '';
+          // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
+          if (stage === 'review' && st.draft) {
+            const draft = st.draft as TicketDraft;
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
+            )));
+            setQuickVersionAsk(null);  // 版本面板尚未关闭时（用户直接打字答版本）兜底收起
+            if (isQuickUspDraft(draft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft });
+              return;
+            }
+            setTicketConfirm({
+              visible: true,
+              draft,
+              overrides: {},
+              submitting: false,
+              force_submit: !!st.force_submit,
+              dualTicket: false,
+              projectOwner: null,
+            });
+            void loadTicketSteps(String(draft.type ?? ''));
+            void loadProjectMatch(sid);
+            return;
+          }
+          if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label } : m
+            )));
+          } else if (stage === 'quick_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
+            )));
+          } else if (stage === 'generating_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
+            )));
+          } else if (stage === 'retrieving') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+            )));
+          } else if (stage === 'analyzing') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+            )));
+          }
+        },
         onError: (msg) => {
           streamError = msg;
         },
-      });
+      },
+      webSearchRef.current,
+      { skillId: skill?.id },
+      );
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2136,6 +2492,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (finalContent && !feedbackDecided) {
         feedbackDecided = true;
         showFeedback = pickFeedbackOffer(turnAction);
+        if (showFeedback) feedbackShown = true;
       }
       if (finalContent) {
         setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
@@ -2148,9 +2505,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (turnChoices) _meta.project_choices = turnChoices;
           if (turnVChoices) _meta.vehicle_choices = turnVChoices;
           if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+          if (turnArtifacts) _meta.artifacts = turnArtifacts;
           appendMessage(convId, 'assistant', finalContent,
             Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
-          ).then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); }).catch(() => {});
+          ).then((dbMsg) => { if (dbMsg?.id) { if (feedbackShown) markFeedbackPrompt(String(dbMsg.id)); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } }).catch(() => {});
         }
       } else if (!hasResult) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
@@ -2197,8 +2555,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       Toast({ message: '单条消息上限 500 字，请精简或转为附件上传', theme: 'warning' });
       return;
     }
+    // 显式工具（ORS-1323）：发送前校验 JSON 源；当前会话中的历史 JSON 附件也可复用。
+    const activeSkill = selectedSkillRef.current;
+    if (activeSkill?.requires_attachment && !hasJsonSource) {
+      Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
+      return;
+    }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
+    // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
+    if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
     resumeFollowBottom();
     // 用户开始补充信息：清掉待补充清单卡片（新一轮对话后再 prepare 会重新给出最新缺口）
@@ -2207,7 +2573,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 带附件：走 /qa/upload（SSE 流式），由 sendWithFile 流式渲染 VLM 分析 + 诊断
     if (files.length > 0) {
       try {
-        await sendWithFile(pendingItems, content);
+        await sendWithFile(pendingItems, content, activeSkill);
       } finally {
         sendingRef.current = false;
       }
@@ -2233,12 +2599,19 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 必须提升到函数作用域：finishDrain/finally 在 try 块外，需要可见。
     let turnAction = '';
     let feedbackDecided = false;
+    // 本轮是否真的展示了入口（拿到 DB id 后持久化到 localStorage，
+    // 保证切系统任务/刷新重建消息后入口不消失）
+    let feedbackShown = false;
+    // 本轮 assistant 消息的 DB id（message_created 或前端兜底落库回传），
+    // 入口状态按它持久化；与 assistantDbId 分开是因为兜底落库的 id 也要记。
+    let feedbackDbId: string | null = null;
     // 本轮项目题候选（result 事件挂到气泡）：前端兜底落库时随 metadata 持久化
     // （后端 SSE 主路径自己写 metadata，这里仅老后端未接管时的兜底）
     let turnChoices: Array<{ index: number; name: string; code?: string }> | null = null;
     let turnVChoices: Array<string> | null = null;
     // 本轮命中的操作手册（ORS-1082）：随 metadata 持久化
     let turnVManuals: Array<{ title: string; url: string }> | null = null;
+    let turnArtifacts: ChatArtifact[] | null = null;
     let typeTimer: ReturnType<typeof setInterval> | null = null;
     // 伪流式（打字机缓冲）：token 先入 pending 队列，定时器按积压规模渐进出字到 acc。
     // 上游（中转站）token 是突发块+真空期交替，直接上屏就是「卡一下出一坨」；
@@ -2307,6 +2680,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (finalDrainContent && !feedbackDecided) {
         feedbackDecided = true;
         showFeedback = pickFeedbackOffer(turnAction);
+        if (showFeedback) {
+          feedbackShown = true;
+          markFeedbackPrompt(feedbackDbId);
+        }
       }
       // 定稿即对账：本地乐观 AI 气泡的临时 id → DB id（与 user 消息落库后回写 id 同策略）。
       // 否则切回会话时 mergeDbMessages 按 id 匹配不上，DB 侧回复会被整段追加到尾部（幽灵重复回复）。
@@ -2352,6 +2729,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         conversation_id: sentConvId,
         persist_user_message: true,
         client_message_id: userMessage.id,
+        // AI 按用户语言直出回答（ORS-1250）：与 qaAskStream/qaUploadStream 同一口径，
+        // 由前端按浏览器语言注入（BCP-47 主码），后端 zh/空时不注入、行为不变。
+        language: detectLanguage(),
+        // 联网搜索开关（1204）：后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网
+        web_search: webSearchRef.current,
+        // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
+        ...(activeSkill ? { skill_id: activeSkill.id } : {}),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
@@ -2383,6 +2767,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'message_created' && data.message_id) {
             assistantDbId = data.message_id;
             const dbMsgId = String(data.message_id);
+            feedbackDbId = dbMsgId;
+            // 入口已展示但决策时还不知道 DB id（极端时序）→ 这里补记
+            if (feedbackShown) markFeedbackPrompt(dbMsgId);
             setMessages((prev) => prev.map((m) => (m.id === assistantId && !m.dbId ? { ...m, dbId: dbMsgId } : m)));
           }
           // 后端代建/复用的 user 消息 id（前端写入失败时由后端按幂等键代建）：对账乐观气泡 id。
@@ -2421,6 +2808,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
             }
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板（版本列表由面板拉取）
+          if (currentEvent === 'result' && data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：result 携带 vehicle_choices → 挂到本轮 assistant
           // 气泡渲染可点按钮（点击=发送选项全文）。题面 token 已流式上屏，按钮随定稿出现
           if (currentEvent === 'result' && Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
@@ -2435,6 +2832,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             const vmanuals = data.vehicle_sop_docs as Array<{ title: string; url: string }>;
             turnVManuals = vmanuals;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, vehicle_manuals: vmanuals } : m)));
+          }
+          if (currentEvent === 'result') {
+            const artifacts = parseChatArtifacts(data.artifacts);
+            if (artifacts) {
+              turnArtifacts = artifacts;
+              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
+            }
           }
           // 第2轮 AI 生成会话标题：更新当前标题 + 刷新左侧列表（DB 已由后端同步）
           if (currentEvent === 'title' && data.title) {
@@ -2463,13 +2867,27 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'status' && data.stage === 'review' && data.draft) {
             // 生成完成：清掉「正在生成工单」动画，等待后端回填的「已生成工单草稿…」token
             setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, phase: undefined } : m
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
+            // 版本面板尚未关闭时（用户直接打字答版本号）兜底收起
+            setQuickVersionAsk(null);
+            const _reviewDraft = data.draft as TicketDraft;
+            if (isQuickUspDraft(_reviewDraft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft: _reviewDraft });
+              return;
+            }
             setTicketConfirm((s) => {
-              if (s.visible) return s;
+              // 同一版草稿重复发 review → 保留用户正在编辑的 overrides；
+              // 不同草稿（1224：重复提单时后端重建了一版）→ 必须替换，不能
+              // 因为弹窗开着就把新草稿丢掉、继续显示上一版内容。
+              const _incoming = data.draft as TicketDraft;
+              if (s.visible && s.draft?.ticket_id
+                      && s.draft.ticket_id === _incoming.ticket_id) {
+                return s;
+              }
               return {
                 visible: true,
-                draft: data.draft as TicketDraft,
+                draft: _incoming,
                 overrides: {},
                 submitting: false,
                 force_submit: !!data.force_submit,
@@ -2481,6 +2899,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             void loadTicketSteps(String((data.draft as TicketDraft | undefined)?.type ?? ''));
             // ORS-713：对话路径弹窗同样拉智能项目匹配
             void loadProjectMatch(sessionId);
+          }
+          // 过程提示（1204）：联网搜索 / 工具执行 / 思考中——更新当前气泡的占位文案
+          if (currentEvent === 'status') {
+            const stage = String(data.stage || '');
+            const label = typeof data.label === 'string' ? data.label.trim() : '';
+            if ((stage === 'web_searching' || stage === 'tool_running') && label) {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label } : m
+              )));
+            } else if (stage === 'quick_ticket') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
+              )));
+            } else if (stage === 'retrieving') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
+              )));
+            } else if (stage === 'analyzing') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: '思考中…' } : m
+              )));
+            }
           }
         } catch { /* JSON 行解析出错则跳过 */ }
       };
@@ -2539,10 +2979,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (turnChoices) _meta.project_choices = turnChoices;
         if (turnVChoices) _meta.vehicle_choices = turnVChoices;
         if (turnVManuals) _meta.vehicle_manuals = turnVManuals;
+        if (turnArtifacts) _meta.artifacts = turnArtifacts;
         appendMessage(sentConvId, 'assistant', fullText,
           Object.keys(_meta).length ? { metadata: JSON.stringify(_meta) } : {},
         )
-          .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+          .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
           .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
       }
       // 首轮问答完成 → 同步会话到列表、定位到新会话。
@@ -2574,7 +3015,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (assistantDbId == null && sentConvId) {
             // 兜底落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）
             appendMessage(sentConvId, 'assistant', finalAcc)
-              .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+              .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
               .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
           }
         } else {
@@ -2588,7 +3029,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (assistantDbId == null && sentConvId) {
             // 兜底落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）
             appendMessage(sentConvId, 'assistant', finalAcc)
-              .then((dbMsg) => { if (dbMsg?.id) setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); })
+              .then((dbMsg) => { if (dbMsg?.id) { feedbackDbId = String(dbMsg.id); if (feedbackShown) markFeedbackPrompt(feedbackDbId); setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, id: String(dbMsg.id) } : m))); } })
               .catch((e) => console.warn('[ChatPanel] AI 回复落库失败:', e));
           }
         } else {
@@ -2613,6 +3054,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (finalAcc && !feedbackDecided) {
           feedbackDecided = true;
           showFeedback = pickFeedbackOffer(turnAction);
+          if (showFeedback) {
+            feedbackShown = true;
+            markFeedbackPrompt(feedbackDbId);
+          }
         }
         setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalAcc, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       }
@@ -2639,6 +3084,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickProjectChoiceRef = useRef(pickProjectChoice);
   pickProjectChoiceRef.current = pickProjectChoice;
   const handleProjectChoice = useCallback((msgId: string, index: number) => pickProjectChoiceRef.current(msgId, index), []);
+  // 1329：显式「没有我的项目」= 直接发这句话（与用户手打等价，AI 跳项目追问）
+  const pickProjectNone = (_msgId: string) => {
+    if (sendingRef.current) return;
+    send('没有我的项目');
+  };
+  const pickProjectNoneRef = useRef(pickProjectNone);
+  pickProjectNoneRef.current = pickProjectNone;
+  const handleProjectNone = useCallback((msgId: string) => pickProjectNoneRef.current(msgId), []);
   // 车型选项按钮点击（0930）：发送选项全文（自描述且源自知识库，下轮检索
   // query 质量更好）。ref 转发同项目题；发送锁占用时忽略，等流式结束再点。
   const pickVehicleChoice = (msgId: string, choice: string) => {
@@ -2648,6 +3101,22 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickVehicleChoiceRef = useRef(pickVehicleChoice);
   pickVehicleChoiceRef.current = pickVehicleChoice;
   const handleVehicleChoice = useCallback((msgId: string, choice: string) => pickVehicleChoiceRef.current(msgId, choice), []);
+  const [downloadingArtifact, setDownloadingArtifact] = useState<string | null>(null);
+  const handleDownloadArtifact = useCallback(async (messageId: string, artifact: ChatArtifact) => {
+    if (!/^\d+$/.test(messageId)) {
+      Toast({ message: '文件正在保存，请稍后再下载', theme: 'warning' });
+      return;
+    }
+    if (downloadingArtifact) return;
+    setDownloadingArtifact(artifact.id);
+    try {
+      await downloadCallArtifact(messageId, artifact);
+    } catch (error) {
+      Toast({ message: `下载失败：${error instanceof Error ? error.message : '请稍后重试'}`, theme: 'error' });
+    } finally {
+      setDownloadingArtifact(null);
+    }
+  }, [downloadingArtifact]);
   // SOP 文档在线查看（0930）：拉 md 正文 → 全屏抽屉渲染
   const [sopLoading, setSopLoading] = useState(false);
   const openSopDoc = async (d: { title: string; url: string }) => {
@@ -3074,6 +3543,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const { draft, missing_fields } = data;
       // 打开确认弹窗，让用户核对/编辑/补字段
       setTicketMissing(null); // 已就绪，清掉待补充清单
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId, draft });
+        return;
+      }
       setTicketConfirm({ visible: true, draft, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
       // 按 AI 识别的工单类型拉取处理阶段列表，并回填默认阶段完成时间
       void loadTicketSteps(String(draft.type ?? ''));
@@ -3157,6 +3630,49 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
   }, []);
 
+  /** 快速提单（ORS-1332）：版本面板选定 → 生成带版本的草稿 → 打开简化确认弹窗 */
+  const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
+    const ask = quickVersionAsk;
+    if (!ask) return;
+    try {
+      const quickBody = version.kind === 'pending'
+        ? { usp_version: null, usp_version_pending: true }
+        : { usp_version: { id: version.id, semver: version.semver } };
+      const res = await qaPrepareQuickTicket({
+        session_id: ask.sessionId,
+        project: ask.project,
+        project_id: ask.projectId,
+        ...quickBody,
+      });
+      if (res?.code !== 0 || !res?.data?.draft) {
+        Toast({ message: res?.message || '生成工单草稿失败，请重试', theme: 'error' });
+        return;
+      }
+      const draft = res.data.draft as TicketDraft;
+      setQuickVersionAsk(null);
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
+        return;
+      }
+      setTicketConfirm({
+        visible: true,
+        draft,
+        overrides: {},
+        submitting: false,
+        force_submit: false,
+        dualTicket: false,
+        projectOwner: null,
+      });
+      void loadTicketSteps(String(draft.type ?? ''));
+      void loadProjectMatch(ask.sessionId);
+    } catch (e) {
+      Toast({
+        message: e instanceof Error ? e.message : '生成工单草稿失败，请重试',
+        theme: 'error',
+      });
+    }
+  }, [quickVersionAsk, loadTicketSteps, loadProjectMatch]);
+
   // ── 工单概览气泡 + 派单轮询 ──────────────────────────────────
   const tasksReq = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
   const adminReq = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, '后台管理'), []);
@@ -3213,6 +3729,77 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     pollingRef.current.add(msgId);
     pollDispatch(msgId, dbId, ov, 0);
   }, [pollDispatch]);
+
+  /** 快速提单简化弹窗提交：confirm → 落库概览气泡 → 派单轮询 */
+  const handleQuickSubmit = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides);
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '提交工单失败', theme: 'error' });
+        return false;
+      }
+      const ticket = res.data?.ticket as Record<string, unknown> | undefined;
+      const ov: NonNullable<Message['ticket_overview']> = {
+        db_id: (res.data?.db_id as number) ?? 0,
+        ticket_id: (ticket?.ticket_id as string) || q.draft.ticket_id || '',
+        title: (ticket?.title as string) || q.draft.title || '工单',
+        type: (ticket?.type as string) || q.draft.type,
+        priority: (ticket?.priority as string) || q.draft.priority,
+        project: (ticket?.project as string) || q.draft.project || 'USP产品',
+        description: (ticket?.description as string) || q.draft.description,
+        created_at: new Date().toISOString(),
+      };
+      let dbMsgId: number | null = null;
+      if (convRef.current) {
+        try {
+          const saved = await appendMessage(convRef.current, 'assistant', JSON.stringify(ov), {
+            messageType: 'text',
+            metadata: JSON.stringify({ kind: 'ticket_overview' }),
+          });
+          dbMsgId = saved.id;
+        } catch { /* 概览落库失败不阻塞 */ }
+      }
+      const ovMsg: Message = {
+        id: dbMsgId != null ? String(dbMsgId) : uid(),
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        subtype: 'ticket_overview',
+        ticket_overview: ov,
+      };
+      setMessages((prev) => [...prev, ovMsg]);
+      if (ov.db_id) startDispatchPoll(ovMsg.id, ov.db_id, ov);
+      refreshTasks();
+      Toast({ message: '工单已生成', theme: 'success' });
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `提交工单失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, startDispatchPoll, refreshTasks]);
+
+  /** 快速提单：保存草稿（DRAFT 落库，进「待我处理」；不派单/不生成概览气泡） */
+  const handleQuickSaveDraft = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides, { saveDraft: true });
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '保存草稿失败', theme: 'error' });
+        return false;
+      }
+      Toast({ message: '草稿已保存，可在「待我处理」中继续填写', theme: 'success' });
+      refreshTasks();
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `保存草稿失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, refreshTasks]);
 
   // 对话内工单概览气泡「重新派单」：确认 → 调 re-dispatch → 清空 assigned_to_name 回到「派单中」→ 重新轮询显示新接单人
   const handleRedispatchConfirm = useCallback(async () => {
@@ -3649,8 +4236,38 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   };
 
   const toggleReaction = useCallback((id: string, type: 'like' | 'dislike') => {
-    setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, reaction: m.reaction === type ? null : type } : m)));
-  }, []);
+    const msg = messagesRef.current.find((m) => m.id === id);
+    if (!msg) return;
+    const next: 'like' | 'dislike' | null = msg.reaction === type ? null : type;
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== id) return m;
+      // 点👍 也视为已反馈：顺手隐藏「不满意？点此反馈」入口
+      return next === 'like'
+        ? { ...m, reaction: next, feedbackPrompt: false, feedbackDone: true }
+        : { ...m, reaction: next };
+    }));
+    if (next === 'like') {
+      Toast({ message: '感谢您的反馈！', theme: 'success' });
+      markFeedbackDone(String(msg.dbId || msg.id));
+    }
+    // 落库（未落库的乐观气泡没有 DB id，跳过；态度记录失败不阻断对话）
+    const mid = Number(msg.dbId || msg.id);
+    if (!Number.isFinite(mid) || mid <= 0) return;
+    void submitReaction({
+      message_id: mid,
+      conversation_id: convRef.current ?? undefined,
+      session_id: sessionId || undefined,
+      sentiment: next ?? '',
+      answer_excerpt: (msg.content || '').slice(0, 4000),
+    }).then((res) => {
+      if (!res) return;
+      const actual = res.sentiment ?? null;
+      if (actual !== next) {
+        // 已有详细反馈时，「点赞」无法覆盖点踩语义 → 按服务端回正
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, reaction: actual } : m)));
+      }
+    });
+  }, [sessionId]);
 
   const copyContent = useCallback((content: string) => {
     // Clipboard API（安全上下文可用），否则降级 execCommand
@@ -3798,6 +4415,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             onOpenTicket={handleOpenTicket}
             onRedispatch={openRedispatch}
             onProjectChoice={handleProjectChoice}
+            onProjectNone={handleProjectNone}
             answered={answered}
             selectedChoice={selectedChoice}
             onVehicleChoice={handleVehicleChoice}
@@ -3806,6 +4424,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             vehicleExpanded={expandedVehicleIds.has(msg.id)}
             onToggleVehicleExpand={toggleVehicleExpanded}
             onOpenSopDoc={(d) => void openSopDoc(d)}
+            onDownloadArtifact={(messageId, artifact) => void handleDownloadArtifact(messageId, artifact)}
             expandedDesc={expandedMsgIds.has(msg.id)}
             onToggleDesc={toggleMsgExpanded}
             selectMode={isCall && selectMode}
@@ -3961,6 +4580,115 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           ))}
         </div>
       )}
+      {isCall && !selectMode && (
+        <div className="chat-tools-wrap" ref={toolsRef}>
+          <div className="chat-websearch-bar chat-toolbar-bar">
+            <button
+              type="button"
+              className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
+              onClick={() => {
+                const next = !skillsOpen;
+                setSkillsOpen(next);
+                if (next) setWebSearch(false); // 工具与联网搜索互斥
+              }}
+              aria-expanded={skillsOpen}
+              aria-controls="chat-skills-panel"
+              aria-label="工具"
+              data-testid="skills-entry"
+            >
+              <Wrench size={13} strokeWidth={2} />
+              <span>工具</span>
+            </button>
+            {selectedSkill && (
+              <button
+                type="button"
+                className="chat-websearch-chip is-on"
+                onClick={() => setSelectedSkill(null)}
+                title="点击取消已选工具"
+                aria-label={`取消选择工具 ${selectedSkill.title}`}
+                data-testid="selected-skill"
+              >
+                <span>{selectedSkill.title}</span>
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
+              onClick={() => {
+                const next = !webSearch;
+                setWebSearch(next);
+                if (next) {
+                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具
+                  setSelectedSkill(null);
+                  setSkillsOpen(false);
+                }
+              }}
+              title={webSearch ? '联网搜索已开启，点击关闭' : '联网搜索已关闭，点击开启'}
+              aria-label="联网搜索"
+              aria-pressed={webSearch}
+            >
+              <Globe size={13} strokeWidth={2} />
+              <span>联网搜索</span>
+            </button>
+          </div>
+          {skillsOpen && (
+            <div className="chat-skills-panel" id="chat-skills-panel" data-testid="skills-panel">
+              <div className="chat-skills-panel__head">
+                <div className="chat-skills-panel__title">可用工具</div>
+                <input
+                  type="search"
+                  className="chat-skills-panel__search"
+                  placeholder="搜索工具"
+                  aria-label="搜索工具"
+                  data-testid="skills-search"
+                  value={skillsQuery}
+                  onChange={(e) => setSkillsQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="chat-skills-panel__close"
+                  onClick={() => setSkillsOpen(false)}
+                  aria-label="关闭工具面板"
+                  data-testid="skills-close"
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
+              </div>
+              {skillsLoading ? (
+                <div className="chat-skills-panel__empty">正在加载工具…</div>
+              ) : skills.length === 0 ? (
+                <div className="chat-skills-panel__empty">暂无可用工具</div>
+              ) : filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">没有匹配的工具</div>
+              ) : (
+                <div className="chat-skills-panel__list">
+                  {filteredSkills.map((skill) => {
+                    const unavailable = skill.requires_attachment && !hasJsonSource;
+                    return (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
+                        onClick={() => selectSkill(skill)}
+                        aria-disabled={unavailable}
+                        aria-label={`${unavailable ? '需先上传 JSON，' : ''}选择 ${skill.title}`}
+                        data-testid={`skill-${skill.id}`}
+                      >
+                        <span className="chat-skills-panel__name">{skill.title}</span>
+                        <span className="chat-skills-panel__desc">{skill.description}</span>
+                        {unavailable && (
+                          <span className="chat-skills-panel__hint">需先上传 .json 文件</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div
         className={`chat-input-bar${selectMode ? ' is-select-disabled' : ''}`}
         onKeyDown={(e) => {
@@ -4110,6 +4838,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           submitting={feedbackSubmitting}
           onClose={() => { if (!feedbackSubmitting) setFeedbackTarget(null); }}
           onSubmit={handleFeedbackSubmit}
+        />
+
+        {/* 快速提单（ORS-1332）：USP产品 版本选择面板 */}
+        <QuickVersionSheet
+          visible={!!quickVersionAsk?.visible}
+          onClose={() => {
+            const ask = quickVersionAsk;
+            setQuickVersionAsk(null);
+            // 取消版本选择 = 放弃本次快速提单：清后端快速状态（无草稿时才清，
+            // 有草稿的弹窗取消走 handleCancelTicketConfirm 的既有路径）
+            if (ask?.sessionId) qaClearDraft(String(ask.sessionId)).catch(() => {});
+          }}
+          onConfirm={handleQuickVersionConfirm}
+        />
+
+        {/* 快速提单 USP产品 简化确认弹窗（Bug 文档字段 / 需求指派+参与人） */}
+        <QuickTicketConfirmModal
+          visible={!!quickConfirm?.visible}
+          draft={quickConfirm?.draft ?? null}
+          onSubmit={handleQuickSubmit}
+          onSaveDraft={handleQuickSaveDraft}
+          onClose={() => setQuickConfirm(null)}
         />
 
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
@@ -4562,7 +5312,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     userSelect: 'text', WebkitUserSelect: 'text', WebkitTouchCallout: 'default',
                   }}
                 >
-                  <MarkdownRenderer content={m.content} compact={compact} />
+                  <MarkdownRenderer content={m.content} compact={compact} breaks={m.role === 'user'} />
                 </div>
                 <div
                   style={{

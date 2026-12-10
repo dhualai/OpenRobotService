@@ -15,6 +15,7 @@ import ReactDOM from 'react-dom/client';
 import '@ant-design/v5-patch-for-react-19';
 import { RouterProvider, createBrowserRouter, Navigate, Outlet, useRouteError, useLocation } from 'react-router-dom';
 import { AuthGuard } from '@/shared/utils/authGuard';
+import { UspAccessGuard } from '@/router/UspAccessGuard';
 import { RAW_BASE } from '@/config/api';
 import 'tdesign-mobile-react/es/style/index.css';
 import '@/shared/styles/global.css';
@@ -126,6 +127,7 @@ const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
 const WxpayRewardManage = lazyImport(() => import('@/pages/admin/WxpayRewardManage'));
 
 const Dashboard = lazyImport(() => import('@/pages/admin/Dashboard'));
+const UspProduct = lazyImport(() => import('@/pages/admin/UspProduct'));
 // 工单数据看板：工单监测/类型分布/接单人响应时间三张看板（首页「工单数据看板」小节的「其他数据统计」进入）
 const TicketDashboard = lazyImport(() => import('@/pages/admin/TicketDashboard'));
 const KnowledgeCenter = lazyImport(() => import('@/pages/admin/KnowledgeCenter'));
@@ -238,6 +240,7 @@ const router = createBrowserRouter([
             children: [
               // 默认首页：上中下三段式仪表盘（工单数据看板 / 跨项目看板 / 更多功能）
               { index: true, element: <Dashboard /> },
+              { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
               { path: 'knowledge/challenges/:challengeId', element: <KnowledgeChallengeDetail /> },

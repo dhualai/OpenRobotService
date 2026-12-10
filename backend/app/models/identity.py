@@ -7,7 +7,7 @@
 - users / roles / permissions / projects
 - role_permissions / user_project_roles
 """
-from sqlalchemy import Column, String, Text, ForeignKey, Table, Integer, DateTime
+from sqlalchemy import Boolean, Column, String, Text, ForeignKey, Table, Integer, DateTime
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy import JSON
 
@@ -59,6 +59,7 @@ class UserDB(Base):
     password_hash = Column(String(255), nullable=False)
     name = Column(String(128), nullable=True)
     status = Column(String(32), default="inactive", nullable=False)
+    usp_product_visible = Column(Boolean, nullable=True)
     external_credentials = Column(Text, nullable=True)
     avatar_resource_id = Column(Integer, nullable=True)
 
@@ -93,3 +94,28 @@ class UserDB(Base):
                              comment="时区锁定：1=锁定，前端自动上报失效")
     timezone_source = Column(String(16), nullable=True, comment="时区来源：browser/manual/system")
     timezone_updated_at = Column(DateTime, nullable=True, comment="时区最近更新时间")
+
+    # === 网页版注册（ORS-1250 邀请码注册）===
+    # 邮箱：注册表单可选收集（仅存不发，无验证），为将来「邮箱找回密码」留数据底子。
+    email = Column(String(128), nullable=True, index=True, comment="邮箱（网页版注册收集，暂不发信）")
+
+
+class RegisterInvite(Base):
+    """邀请码注册（ORS-1250）。
+
+    管理员生成邀请码 → 网页版注册表单凭码建号。一个码可设 max_uses 供多人使用
+    （如一个客户公司发一个码），可绑 project_id 让注册者自动加入项目。
+    """
+    __tablename__ = "register_invites"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(64), unique=True, nullable=False, index=True, comment="邀请码（如 ORS-XXXX-XXXX）")
+    note = Column(String(255), nullable=True, comment="备注（发给谁/哪个客户）")
+    # 可选：注册成功后自动加入该项目（user_project_roles 默认角色）
+    project_id = Column(String(64), nullable=True, comment="注册后自动加入的项目（可空）")
+    max_uses = Column(Integer, nullable=False, default=1, comment="最大使用次数（默认 1 次性）")
+    used_count = Column(Integer, nullable=False, default=0, comment="已使用次数")
+    expires_at = Column(DateTime, nullable=True, comment="过期时间（naive UTC，可空=永不过期）")
+    created_by = Column(String(64), nullable=True, comment="创建人 username")
+    created_at = Column(DateTime, nullable=True, comment="创建时间（naive UTC）")
+    is_active = Column(Integer, nullable=False, default=1, comment="1=有效 0=停用（软删留审计）")

@@ -6,6 +6,7 @@ import { getUsers } from '@/api/users';
 import API_CONFIG from '@/config/api';
 
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
+const aiRequest = createRequest(API_CONFIG.AI.BASE_URL, 'AI');
 
 export type SupplementStatus =
   | 'open'
@@ -30,6 +31,11 @@ export interface SupplementQuestion {
   ticket_no?: number | null;
   assignee_id?: string;
   assignee_name?: string;
+  /** 在途工单的截止时间（详情接口返回；管理员可改期） */
+  ticket_deadline_at?: string | null;
+  /** 在途工单的实时接单人（自动派单派到人后即可见；后端会顺带回填快照） */
+  ticket_assignee_id?: string | null;
+  ticket_assignee_name?: string | null;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
   /** 奖励（分）：提单时选定，审核通过后发给接单人 */
@@ -112,11 +118,13 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
   return res.content_md || '';
 }
 
-/** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。 */
+/** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。
+ *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 7 天后。 */
 export async function createSupplementTicket(
   id: string,
   assignee: string,
   rewardCents = 0,
+  deadlineAt?: string,
 ): Promise<{
   created: boolean; ticket_id: number; ticket_no: number; assignee_name: string;
   reward_cents?: number; assign_mode?: 'auto' | 'manual';
@@ -126,7 +134,7 @@ export async function createSupplementTicket(
     reward_cents?: number; assign_mode?: 'auto' | 'manual';
   }>(`/kb/supplement-questions/${encodeURIComponent(id)}/ticket`, {
     method: 'POST',
-    body: JSON.stringify({ assignee, reward_cents: rewardCents }),
+    body: JSON.stringify({ assignee, reward_cents: rewardCents, deadline_at: deadlineAt ?? undefined }),
   });
   return res;
 }
@@ -139,10 +147,51 @@ export async function returnSupplementTicket(id: string, reason: string): Promis
   });
 }
 
+/** 知识库管理员撤回在途补充工单：工单关闭、知识点回「待补充」 */
+export async function revokeSupplementTicket(id: string): Promise<void> {
+  await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+  });
+}
+
+/** 知识库管理员修改在途补充工单的截止时间（UTC ISO） */
+export async function updateSupplementDeadline(
+  id: string,
+  deadlineAt: string,
+): Promise<{ deadline_at: string }> {
+  const res = await adminRequest<{ code: number; deadline_at: string }>(
+    `/kb/supplement-questions/${encodeURIComponent(id)}/deadline`,
+    { method: 'POST', body: JSON.stringify({ deadline_at: deadlineAt }) },
+  );
+  return res;
+}
+
 export async function submitSupplementReview(id: string): Promise<void> {
   await adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/submit-review`, {
     method: 'POST',
   });
+}
+
+/** 知识补充答案编辑器「上传文档」：docx/pdf/txt/md → Markdown（原件留底到附件桶）。
+ *  AI 服务端转换：docx 走 pandoc（内嵌图片一并落桶），pdf 抽文本。 */
+export interface ConvertedDocument {
+  filename: string;
+  markdown: string;
+  chars: number;
+  images: number;
+  truncated: boolean;
+  /** 原件在附件桶的 object_path；空 = 留底失败（正文仍可用） */
+  object_path: string;
+}
+
+export async function convertSupplementDocument(file: File): Promise<ConvertedDocument> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const res = await aiRequest<{ code: number; data: ConvertedDocument }>(
+    '/kb/convert-document',
+    { method: 'POST', body: fd, timeout: 180_000 },
+  );
+  return res.data;
 }
 
 export async function approveSupplement(id: string): Promise<{ file?: string; ingested?: boolean }> {

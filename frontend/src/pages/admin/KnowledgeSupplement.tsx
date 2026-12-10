@@ -19,6 +19,10 @@ const CSS = `
 .ks-stat { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .ks-stat span { font-size: 12.5px; color: #475569; background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
 .ks-stat span.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.ks-search { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.ks-search input { flex: 1; box-sizing: border-box; border: 1px solid #e5e7eb; border-radius: 10px; padding: 9px 12px; font-size: 14px; outline: none; background: #fff; }
+.ks-search input:focus { border-color: #93c5fd; }
+.ks-search .clr { border: none; background: none; color: #9ca3af; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
 .ks-card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 8px; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
 .ks-card:active { background: #f8fafc; }
 .ks-card .ttl { font-size: 15px; font-weight: 600; color: #111827; line-height: 1.5; }
@@ -34,8 +38,6 @@ const CSS = `
 const FILTERS: { key: string; label: string }[] = [
   { key: 'open', label: '待补充' },
   { key: 'ticketed', label: '已提工单' },
-  { key: 'drafting', label: '补充中' },
-  { key: 'merged', label: '已汇总' },
   { key: 'reviewing', label: '待审核' },
   { key: 'approved', label: '已入库' },
   { key: 'rejected', label: '已驳回' },
@@ -46,20 +48,28 @@ export default function KnowledgeSupplement() {
   const [items, setItems] = useState<SupplementQuestion[]>([]);
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [status, setStatus] = useState('open');
+  // 搜索：输入即时回显，300ms 防抖后再请求（后端 list?q= 已支持标题/描述模糊匹配）
+  const [kw, setKw] = useState('');
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [canTicket, setCanTicket] = useState(false);
   const [ticketFor, setTicketFor] = useState<SupplementQuestion | null>(null);
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setQuery(kw.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [kw]);
+
   const load = useCallback(async () => {
     setLoading(true);
-    const r = await fetchSupplementList({ status });
+    const r = await fetchSupplementList({ status, q: query || undefined });
     setLoading(false);
     if (r) {
       setItems(r.data);
       setSummary(r.summary);
       setCanTicket(Boolean(r.me?.can_ticket));
     }
-  }, [status]);
+  }, [status, query]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -87,9 +97,25 @@ export default function KnowledgeSupplement() {
           </span>
         ))}
       </div>
+      <div className="ks-search">
+        <input
+          value={kw}
+          onChange={(e) => setKw(e.target.value)}
+          placeholder="搜索标题 / 描述…"
+          aria-label="搜索待补充知识点"
+          enterKeyHint="search"
+        />
+        {kw && (
+          <button className="clr" type="button" onClick={() => setKw('')} aria-label="清空搜索">×</button>
+        )}
+      </div>
       {loading && <div className="ks-empty">加载中…</div>}
       {!loading && !items.length && (
-        <div className="ks-empty">{status === 'open' ? '没有待补充的知识点 🎉' : '这个状态下没有内容'}</div>
+        <div className="ks-empty">
+          {query
+            ? `没有匹配「${query}」的知识点`
+            : status === 'open' ? '没有待补充的知识点 🎉' : '这个状态下没有内容'}
+        </div>
       )}
       {items.map((it) => (
         <div key={it.id} className="ks-card" onClick={() => nav(`/admin/kb/supplement/${it.id}`)}>

@@ -14,6 +14,9 @@ const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, '问答反馈');
 
 export type FeedbackReason = 'unsolved' | 'wrong' | 'incomplete' | 'other';
 
+/** 回答下方 👍/👎 的态度（1204） */
+export type ReactionSentiment = 'like' | 'dislike';
+
 export interface FeedbackConfig {
   enabled: boolean;
   rate: number;
@@ -26,6 +29,8 @@ export interface FeedbackSubmitBody {
   question?: string;
   answer_excerpt?: string;
   sources?: Array<{ title?: string; url?: string }>;
+  /** 前几轮对话快照（当前回答之前最近 6 条，各截 300 字） */
+  dialog_context?: Array<{ role: string; content: string }>;
   reason: FeedbackReason;
   content?: string;
   images?: string[];
@@ -42,6 +47,8 @@ export interface AdminFeedback {
   question: string;
   answer_excerpt: string;
   sources: Array<{ title?: string; url?: string }>;
+  /** 前几轮对话快照（老数据为空数组） */
+  dialog_context: Array<{ role: string; content: string }>;
   reason: FeedbackReason;
   reason_label: string;
   content: string;
@@ -72,6 +79,40 @@ export async function submitAnswerFeedback(
   const r = await callRequest<{ code: number; data: { id: string; duplicated: boolean } }>(
     '/feedback', { method: 'POST', body: JSON.stringify(body) });
   return r.data;
+}
+
+/** 记录 👍/👎（sentiment='' 表示取消）。返回服务端实际状态（已有详细反馈时点赞会被回正为 dislike）。 */
+export async function submitReaction(body: {
+  message_id: number;
+  conversation_id?: number | null;
+  session_id?: string;
+  sentiment: ReactionSentiment | '';
+  answer_excerpt?: string;
+}): Promise<{ message_id: number; sentiment: ReactionSentiment | null } | null> {
+  try {
+    const r = await callRequest<{
+      code: number;
+      data: { message_id: number; sentiment: ReactionSentiment | null };
+    }>('/feedback/reaction', { method: 'POST', body: JSON.stringify(body) });
+    return r.data;
+  } catch {
+    return null; // 态度记录失败不阻断对话
+  }
+}
+
+/** 拉取当前会话下我对各条回答的 👍/👎 状态（切会话/刷新后回填高亮）。 */
+export async function fetchMyReactions(
+  conversationId: number,
+): Promise<Record<string, ReactionSentiment>> {
+  try {
+    const r = await callRequest<{
+      code: number;
+      data: { reactions: Record<string, ReactionSentiment> };
+    }>(`/feedback/reactions?conversation_id=${conversationId}`, { skipCache: true });
+    return r?.data?.reactions ?? {};
+  } catch {
+    return {};
+  }
 }
 
 /** 反馈截图上传（≤5MB），返回可直接展示的 URL（/api/call/files/...） */

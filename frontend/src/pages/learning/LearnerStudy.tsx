@@ -4,6 +4,7 @@ import { Loading, Toast } from 'tdesign-mobile-react';
 import { ArrowLeft, Check, X, BookOpen, Lightbulb, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getLearnerArticle, submitLearnerAnswer, type LearnerArticleDetail } from '@/api/learner';
 import './learner.css';
+import { ArticleMediaGallery } from '@/pages/admin/learning/ArticleMedia';
 
 export default function LearnerStudy() {
   const navigate = useNavigate();
@@ -56,14 +57,18 @@ export default function LearnerStudy() {
   }, [currentIndex]);
 
   const toggleOption = useCallback((key: string) => {
-    if (!question || showResult || isAnswered) return;
+    if (!question || submitting) return;
+    if (showResult) {
+      setShowResult(false);
+      setLastResult(null);
+    }
     const isMultiple = question.question_type === 'multiple_choice';
     if (isMultiple) {
       setSelected((prev) => prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]);
     } else {
       setSelected([key]);
     }
-  }, [question, showResult, isAnswered]);
+  }, [question, showResult, submitting]);
 
   const handleSubmit = useCallback(async () => {
     if (!question || selected.length === 0 || submitting) return;
@@ -187,6 +192,7 @@ export default function LearnerStudy() {
               <p style={{ whiteSpace: 'pre-wrap' }}>{content.example}</p>
             </div>
           )}
+          <ArticleMediaGallery media={content.media} articleId={detail.article.id} />
           {content.tags?.length > 0 && (
             <div className="learner-section learner-tags">
               {content.tags.map((tag) => (

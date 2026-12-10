@@ -12,7 +12,9 @@ from urllib.request import Request, urlopen
 
 REPORT_WORKFLOW = "actions/workflows/test-gate.yml/runs"
 BACKFILL_TITLE = "Test Gate for deployment "
-BACKFILL_RUN = re.compile(r"Test Gate for deployment ([0-9a-f]{40}) \(([1-9][0-9]*)/([1-9][0-9]*)\)")
+# Pages can take up to 10 minutes to publish after the report push.
+PAGES_WAIT_SECONDS = 600
+PAGES_POLL_SECONDS = 10
 SHA = re.compile(r"[0-9a-f]{40}")
 ID = re.compile(r"[1-9][0-9]*")
 
@@ -83,52 +85,24 @@ def notification_already_sent(api, sha, source_run_id, attempt, current_run_id):
     return False
 
 
-def find_report_run(api, sha, current_run_id, *, allow_own_report=False, timeout=540, poll=15):
-    """Return an exact-commit report, waiting for an older run if it is active."""
-    deadline = time.monotonic() + timeout
-    while True:
-        exact = api(f"{REPORT_WORKFLOW}?head_sha={sha}&per_page=50")["workflow_runs"]
-        # A dispatch can be queued against a newer test ref. Its run name
-        # records the explicit checkout SHA used by every suite and the report.
-        pinned = [
-            run for run in dispatched_runs(api)
-            if (match := BACKFILL_RUN.fullmatch(run["display_title"])) and match[1] == sha
-        ]
-        candidates = {run["id"]: run for run in exact + pinned}
-        active = False
-        for run_id, run in sorted(candidates.items(), reverse=True):
-            pinned_run = BACKFILL_RUN.fullmatch(run["display_title"])
-            intended_sha = pinned_run[1] if pinned_run else run["head_sha"]
-            if run_id > current_run_id or intended_sha != sha:
-                continue
-            if run_id == current_run_id and not allow_own_report:
-                continue
-            artifacts = api(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-            available = {
-                item["name"]
-                for item in artifacts
-                if not item["expired"] and item["size_in_bytes"] > 0
-            }
-            # A custom run name alone cannot prove which commit was tested.
-            if "test-report-business" in available and (
-                not pinned_run or f"test-report-commit-{sha}" in available
-            ):
-                return str(run_id), str(run['run_attempt'])
-            active = active or (run_id != current_run_id and run["status"] != "completed")
-        if not active or time.monotonic() >= deadline:
-            return "", ""
-        time.sleep(min(poll, max(0, deadline - time.monotonic())))
-
-
-def leadership_report_url(repository, sha, report_id, attempt, *, wait=120, poll=6):
-    if not ID.fullmatch(attempt):
+def leadership_report_url(
+    repository, sha, report_id, attempt, *, deployment_run_id, deployment_run_attempt,
+    wait=PAGES_WAIT_SECONDS, poll=PAGES_POLL_SECONDS,
+):
+    if not SHA.fullmatch(sha) or not all(
+        ID.fullmatch(value) for value in (report_id, attempt, deployment_run_id, deployment_run_attempt)
+    ):
         return ""
     owner, repo = repository.split("/", 1)
     url = f"https://{owner.lower()}.github.io/{repo}/test-gate/reports/{report_id}/{attempt}/summary.html"
     markers = [
         f'<meta name="{key}" content="{value}">'.encode()
         for key, value in (
-            ("report-commit", sha), ("report-run-id", report_id), ("report-run-attempt", attempt)
+            ("report-commit", sha),
+            ("report-run-id", report_id),
+            ("report-run-attempt", attempt),
+            ("report-deployment-run-id", deployment_run_id),
+            ("report-deployment-run-attempt", deployment_run_attempt),
         )
     ]
     deadline = time.monotonic() + wait
@@ -166,30 +140,32 @@ def process(command, path):
             output("already_notified", "true")
             print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
             return 0
-        report_id, report_attempt = find_report_run(
-            github_api, sha, current_run, allow_own_report=current_attempt > 1,
-        )
-        output("run_id", report_id)
-        output("run_attempt", report_attempt)
-        print(f"已找到提交 {sha} 的业务报告运行 {report_id}" if report_id else f"为提交 {sha} 补跑 Test Gate")
+
+        print(f"为测试部署 {run_id}/{attempt}（{sha}）运行本次自动化验收")
         return 0
 
     from notify import main
 
     report_id = os.environ.get("REPORT_RUN_ID", "")
-    if not ID.fullmatch(report_id):
-        raise ValueError("同提交的业务报告未生成，部署通知未发送")
+    report_attempt = os.environ.get("REPORT_RUN_ATTEMPT", "")
+    if not ID.fullmatch(report_id) or not ID.fullmatch(report_attempt):
+        raise ValueError("本次部署的业务报告未生成，部署通知未发送")
+    if int(report_id) != current_run or int(report_attempt) != current_attempt:
+        raise ValueError("业务报告不属于本次验收运行，部署通知未发送")
     if current_attempt > 1 and notification_already_sent(github_api, sha, run_id, attempt, current_run):
         print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
         return 0
     repository = os.environ["GITHUB_REPOSITORY"]
+    print(f"等待本次部署的 Pages 验收报告，最长 {PAGES_WAIT_SECONDS} 秒", flush=True)
     summary = leadership_report_url(
-        repository, sha, report_id, os.environ.get("REPORT_RUN_ATTEMPT", ""),
+        repository, sha, report_id, report_attempt,
+        deployment_run_id=run_id, deployment_run_attempt=attempt,
     )
     if not summary:
-        print("同版本领导版摘要暂不可用，使用本次运行的 Actions 报告")
+        print("等待 Pages 验收报告超时，使用本次运行的 Actions 报告")
     context["test_report_url"] = summary or (
         f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{report_id}"
+        f"/attempts/{report_attempt}#artifacts"
     )
     print(f"测试报告链接: {context['test_report_url']}")
     return main(context)

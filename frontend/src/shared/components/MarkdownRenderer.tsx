@@ -14,6 +14,7 @@
 import { Component, useMemo, useState, useCallback, useEffect, useRef, createContext, useContext } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
 import { Link } from 'react-router-dom';
 import { appUrlTransform } from '@/shared/utils/markdown';
 import { encodePathSegment } from '@/shared/utils/attachmentPreview';
@@ -634,6 +635,13 @@ interface MarkdownRendererProps {
    * 流式期间用占位占住排版，定稿（streaming=false）后才一次性精确加载真实媒体，彻底防闪。
    */
   streaming?: boolean;
+  /**
+   * 是否按「回车即换行」渲染：单个换行符输出 <br>（标准 CommonMark 里单换行
+   * 是软换行→空格，普通用户写的多行文字预览会被并成一段）。仅对「人手写/粘贴
+   * 的文字」开启：聊天的用户气泡、问题文档编辑器与展示态；AI 回复保持标准
+   * Markdown 口径不传。
+   */
+  breaks?: boolean;
 }
 
 /** 判断 alt 文本是否标记为视频 */
@@ -670,7 +678,7 @@ function maskMediaForStreaming(text: string): string {
  *   react-markdown 输出 React.createElement() 调用，不是 innerHTML，
  *   天然不存在 XSS 注入路径，DOMPurify 反而会破坏 markdown 结构。
  */
-export default function MarkdownRenderer({ content, compact = false, streaming = false }: MarkdownRendererProps) {
+export default function MarkdownRenderer({ content, compact = false, streaming = false, breaks = false }: MarkdownRendererProps) {
   // @# 工单引用标题解析（streaming 期间不请求，定稿后才渲染标题）
   const titleById = useTicketRefTitles(streaming ? '' : content);
 
@@ -824,10 +832,12 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
     },
 
     // ---- 代码块 ----
+    // notranslate：代码/命令/编号（设备号、错误码）不参与浏览器自动翻译，
+    // 防止机翻破坏原义（ORS-1250）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     pre({ children, ...props }: any) {
       return (
-        <pre className="md-code-block" {...props}>
+        <pre className="md-code-block notranslate" translate="no" {...props}>
           {children}
         </pre>
       );
@@ -838,7 +848,8 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
       const isInline = !className;
       return (
         <code
-          className={`${className || ''}${isInline ? ' md-inline-code' : ''}`}
+          className={`${className || ''}${isInline ? ' md-inline-code' : ''} notranslate`}
+          translate="no"
           {...props}
         >
           {children}
@@ -873,7 +884,7 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
     <MdErrorBoundary fallbackText={content}>
       <div className={`markdown-body${compact ? ' md-compact' : ''}`}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={breaks ? [remarkGfm, remarkBreaks] : [remarkGfm]}
           urlTransform={appUrlTransform}
           components={components}
         >

@@ -29,10 +29,13 @@ class DatabaseManager:
     def add_user(self, user_id: str, username: str, hashed_password: str, permissions: List[str],
                  name: Optional[str] = None, status: str = "inactive", external_credentials: Optional[Dict[str, Dict[str, Any]]] = None,
                  company: Optional[str] = None, department: Optional[str] = None, responsibility_modules: Optional[Dict[str, Dict[str, List[str]]]] = None,
-                 job_level: Optional[int] = 1, duty_text: Optional[str] = None, supervisor_id: Optional[str] = None) -> bool:
+                 job_level: Optional[int] = 1, duty_text: Optional[str] = None, supervisor_id: Optional[str] = None,
+                 usp_product_visible: Optional[bool] = None,
+                 company_id: Optional[str] = None, department_id: Optional[str] = None) -> bool:
         return identity_service.add_user(user_id, username, hashed_password, permissions,
                                           name, status, external_credentials,
-                                          company, department, responsibility_modules, job_level, duty_text, supervisor_id)
+                                          company, department, responsibility_modules, job_level, duty_text, supervisor_id,
+                                          usp_product_visible=usp_product_visible, company_id=company_id, department_id=department_id)
 
     def get_user(self, username: str) -> Optional[Dict[str, Any]]:
         return identity_service.get_user(username)
@@ -158,19 +161,36 @@ def init_db():
 
 
 def init_users_db():
+    """播种全局 admin 用户（仅当 admin 不存在时）。
+
+    密码来源：settings.ADMIN_PASSWORD（由 backend/.env 注入）。
+    若 ADMIN_PASSWORD 为空且 admin 用户尚不存在，则记录 CRITICAL 告警并跳过播种 ——
+    空密码的 admin 会成为所有人都能登录的后门，宁可先启服务后手动补账号。
+    """
     from app.core.security import get_password_hash
     admin_id = "user_admin"
-    admin_username = "admin"
-    admin_password = "usp2026@EP"
+    admin_username = settings.ADMIN_USERNAME or "admin"
+    admin_password = (settings.ADMIN_PASSWORD or "").strip()
     admin_permissions = ["admin", "permissions:*", "users:*"]
 
-    if not db_manager.get_user(admin_username):
-        db_manager.add_user(
-            user_id=admin_id,
-            username=admin_username,
-            hashed_password=get_password_hash(admin_password),
-            permissions=admin_permissions
+    if db_manager.get_user(admin_username):
+        return
+
+    if not admin_password:
+        import logging
+        logging.getLogger("DAS").critical(
+            "ADMIN_PASSWORD 未配置且 admin 用户不存在，跳过自动播种！"
+            " 请立即在 backend/.env 设置 ADMIN_PASSWORD 后重启服务，"
+            "或用 SQL 手工创建 admin 账号 —— 否则系统无管理员可登录。"
         )
+        return
+
+    db_manager.add_user(
+        user_id=admin_id,
+        username=admin_username,
+        hashed_password=get_password_hash(admin_password),
+        permissions=admin_permissions
+    )
 
 
 def get_projects_from_db() -> Dict[str, str]:
@@ -182,5 +202,5 @@ def get_projects_from_db() -> Dict[str, str]:
     return projects
 
 
-def get_user_with_roles(username: str) -> Optional[Dict[str, Any]]:
-    return permission_service.get_user_with_roles(username)
+def get_user_with_roles(username: str, *, use_cache: bool = True) -> Optional[Dict[str, Any]]:
+    return permission_service.get_user_with_roles(username, use_cache=use_cache)

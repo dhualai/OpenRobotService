@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist', 'coverage', 'node_modules', '*.config.ts', '*.config.js'],
+    ignores: ['dist', 'coverage', 'node_modules', '*.config.ts', '*.config.js', 'src/pages/admin/macaron-minimal-ui-main/**'],
   },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],

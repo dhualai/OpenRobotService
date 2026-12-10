@@ -1,13 +1,31 @@
 // 资源管理 - 从 HelpDesk DocumentManagement 迁移（33KB 原文件）
 import { useState, useEffect } from 'react';
 import { Button, Loading, Toast } from 'tdesign-mobile-react';
-import { createRequest } from '@/api/client';
+import { createRequest, getToken } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { formatDateTime } from '@/shared/utils/url';
 import { normalizeList } from '@/shared/utils/list';
-import { readStored } from '@/stores/authStorage';
 
 interface ResourceItem { id: string; name: string; type: 'file' | 'folder'; size?: number; updated_at: string; }
+
+/** fetch + Blob 下载：用 Authorization Header 替代 URL ?token=，
+ *  这样 ALLOW_JWT_QUERY_PARAM=False 后下载仍能正常工作。 */
+async function downloadWithAuth(url: string, fileName: string) {
+  const token = getToken();
+  const res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error(`下载失败: ${res.status} ${res.statusText}`);
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(blobUrl);
+}
 
 export default function ResourceManage() {
   const [items, setItems] = useState<ResourceItem[]>([]);
@@ -27,15 +45,20 @@ export default function ResourceManage() {
 
   useEffect(() => { fetchItems(); }, []);
 
-  const navigateTo = (item: ResourceItem) => {
+  const navigateTo = async (item: ResourceItem) => {
     if (item.type === 'folder') {
       const newPath = [...path, item.name];
       setPath(newPath);
       fetchItems(newPath);
     } else {
-      // 触发文件下载（window.open 无法带 Authorization 头，token 走查询参数，与任务附件下载一致）
-      const token = encodeURIComponent(readStored('AUTH_TOKEN') || '');
-      window.open(`${API_CONFIG.ADMIN.BASE_URL}/resource-manager/resources/${item.id}/download?token=${token}`, '_blank');
+      try {
+        await downloadWithAuth(
+          `${API_CONFIG.ADMIN.BASE_URL}/resource-manager/resources/${item.id}/download`,
+          item.name,
+        );
+      } catch (err) {
+        Toast({ message: String(err), theme: 'error' });
+      }
     }
   };
 

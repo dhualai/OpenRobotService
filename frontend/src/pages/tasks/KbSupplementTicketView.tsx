@@ -9,12 +9,17 @@ import { Navbar, Button, Popup, Textarea, Toast, Loading } from 'tdesign-mobile-
 import ArchiveReportRichEditor, {
   type ArchiveReportRichEditorHandle,
 } from '@/shared/components/ArchiveReportRichEditor';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import UserSelect from '@/shared/components/UserSelect';
+import DispatchFold from '@/shared/components/DispatchFold';
 import type { UserItem } from '@/api/users';
+import { formatDateTime } from '@/shared/utils/url';
+import { isKbSupplementEditable } from '@/shared/utils/kbSupplement';
 import { uploadCommentAttachment } from '@/api/ticket';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import {
+  convertSupplementDocument,
   fetchSupplementDetail,
   returnSupplementTicket,
   saveSupplementDraft,
@@ -36,6 +41,8 @@ const CSS = `
 .kbt-h { font-size: 14px; font-weight: 700; color: #111827; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
 .kbt-h .who { font-size: 12px; font-weight: 400; color: #9ca3af; }
 .kbt-body { font-size: 14px; line-height: 1.75; color: #1f2937; white-space: pre-wrap; overflow-wrap: break-word; }
+.kbt-preview { border: 1px solid #eef2f7; background: #fff; border-radius: 10px; padding: 12px 12px 2px; font-size: 14px; line-height: 1.75; overflow-wrap: break-word; }
+.kbt-preview img { max-width: 100%; height: auto; border-radius: 8px; }
 .kbt-reject { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; white-space: pre-wrap; }
 .kbt-note { background: #f0f9ff; border: 1px solid #bae6fd; color: #0e7490; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 10px; }
 .kbt-note.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
@@ -73,6 +80,12 @@ export interface KbSupplementTicketLike {
   description: string;
   status: string;
   assigned_to_name?: string;
+  deadline_at?: string | null;
+  // 派单原因 / 转派原因（与常规工单同一数据源，后端已按角色过滤）
+  redispatch?: {
+    reassign_reason?: string | null;
+    result?: { reasoning?: string | null } | null;
+  } | null;
   metadata_info?: Record<string, unknown>;
 }
 
@@ -95,14 +108,21 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // 上传文档 → AI 转换成 Markdown（docx/pdf/txt/md）
+  const [converting, setConverting] = useState(false);
+  // 编辑 / 预览切换：预览用与知识库浏览页同源的 MarkdownRenderer，提前看最终展示效果
+  const [previewMode, setPreviewMode] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const loadedOnce = useRef(false);
   const editorRef = useRef<ArchiveReportRichEditorHandle | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showReassign, setShowReassign] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
   const [reassignReason, setReassignReason] = useState('');
+  // 转派类型与常规工单保持一致：派错了（进入派单学习）/ 阶段转派 / 其它
+  const [reassignKind, setReassignKind] = useState<'misassign' | 'stage' | 'other' | ''>('');
   const [showReturn, setShowReturn] = useState(false);
   const [returnReason, setReturnReason] = useState('');
 
@@ -136,9 +156,9 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   useEffect(() => { void load(); }, [load]);
 
   const closed = ['closed', 'canceled', 'cancelled'].includes((ticket.status || '').toLowerCase());
-  // 只有「待填写 / 已驳回」可以改；提交审核后转派/退回锁死
-  const editable =
-    !!me?.can_write && (q?.status === 'ticketed' || q?.status === 'rejected') && !closed;
+  // 与后端 save_draft 口径对齐：只有「已入库 / 审核中」冻结；
+  // 草稿保存后问题状态会从 ticketed 变 drafting，刷新/关机重开后必须仍可写。
+  const editable = isKbSupplementEditable(q?.status, me?.can_write, closed);
 
   const saveDraft = async (): Promise<boolean> => {
     if (!qid) return false;
@@ -205,15 +225,65 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
     }
   };
 
+  // 上传文档（docx/pdf/txt/md）：AI 转成 Markdown 插入答案，原件留底为附件链接。
+  // 转换接口：POST /api/ai/kb/convert-document（登录即可用；docx 走 pandoc，内嵌图片落桶）。
+  const handleUploadDoc = async (file: File | null) => {
+    if (!file || converting) return;
+    const MAX_BYTES = 30 * 1024 * 1024;
+    if (file.size > MAX_BYTES) {
+      Toast({ message: '文档不能超过 30MB', theme: 'warning' });
+      return;
+    }
+    setConverting(true);
+    try {
+      const doc = await convertSupplementDocument(file);
+      if (!doc?.markdown) throw new Error('转换结果为空');
+      const enc = encodeURIComponent(doc.object_path)
+        .replace(/\(/g, '%28').replace(/\)/g, '%29');
+      const origLink = doc.object_path
+        ? `\n\n原件：[${file.name}](/api/tasks/attachments/download?path=${enc})\n`
+        : '\n';
+      const text = `## 文档：${file.name}\n\n${doc.markdown}${origLink}`;
+      if (editorRef.current) {
+        editorRef.current.insertMarkdown(text);
+      } else {
+        setContent((prev) => `${prev || ''}${prev?.trim() ? '\n\n' : ''}${text}`);
+      }
+      const bits = [`已插入「${file.name}」`];
+      if (doc.images > 0) bits.push(`含 ${doc.images} 张图片`);
+      if (doc.truncated) bits.push('内容较长，已截断');
+      Toast({ message: bits.join('，'), theme: 'success' });
+      if (!doc.object_path) {
+        Toast({ message: '原件留底失败，正文已插入（建议另存原件）', theme: 'warning' });
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      Toast({ message: `文档转换失败：${msg || '请换一个文件重试'}`, theme: 'error' });
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const resetReassign = () => {
+    setShowReassign(false);
+    setReassignUser(null);
+    setReassignReason('');
+    setReassignKind('');
+  };
+
+  // 与常规工单（TicketDetailPage）完全一致的转派链路：
+  // 处理人 + 转派类型（必选）+ 选填原因；填写原因时同步留一条公开评论。
   const handleReassign = async () => {
     if (!reassignUser) {
-      Toast({ message: '请选择转派给谁', theme: 'warning' });
+      Toast({ message: '请选择处理人', theme: 'warning' });
       return;
     }
-    if (!reassignReason.trim()) {
-      Toast({ message: '转派原因必填', theme: 'warning' });
+    if (!reassignKind) {
+      Toast({ message: '请选择转派类型', theme: 'warning' });
       return;
     }
+    const target = reassignUser.name || reassignUser.username;
+    const remark = reassignReason.trim();
     setBusy(true);
     try {
       await request(`/${ticket.id}`, {
@@ -221,18 +291,24 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
         body: JSON.stringify({
           assigned_to: reassignUser.id || reassignUser.username,
           operation_type: 'reassign',
-          reassign_kind: 'other',
-          reassign_reason: reassignReason.trim(),
+          reassign_kind: reassignKind,
+          reassign_reason: remark || undefined,
         }),
       });
-      Toast({ message: `已转派给 ${reassignUser.name || reassignUser.username}`, theme: 'success' });
-      setShowReassign(false);
-      setReassignUser(null);
-      setReassignReason('');
+      if (remark) {
+        try {
+          await request(`/${ticket.id}/comments`, {
+            method: 'POST',
+            body: JSON.stringify({ content: `重新指派原因：${remark}`, is_public: true }),
+          });
+        } catch { /* 评论写入失败不阻断主流程 */ }
+      }
+      Toast({ message: `已重新指派给 ${target}`, theme: 'success' });
+      resetReassign();
       onRefresh();
       await load();
     } catch (e) {
-      Toast({ message: `转派失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      Toast({ message: `重新指派失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
     } finally {
       setBusy(false);
     }
@@ -281,6 +357,11 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             {!!q?.reward_cents && q.reward_cents > 0 && (
               <span className="kbt-reward">完成后奖励 ¥{(q.reward_cents / 100).toFixed(2)}</span>
             )}
+            {(ticket.deadline_at || q?.ticket_deadline_at) && (
+              <span className="kbt-chip">
+                截止 {formatDateTime(String(ticket.deadline_at || q?.ticket_deadline_at))}
+              </span>
+            )}
             {(ticket.assigned_to_name || q?.assignee_name) ? (
               <span className="kbt-chip">接单人 {ticket.assigned_to_name || q?.assignee_name}</span>
             ) : (
@@ -297,6 +378,25 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           <div className="kbt-body">{descBody || '（无描述，按标题补充通用答案）'}</div>
         </div>
 
+        {/* 派单说明（与常规工单同源）：为什么派给我 / 最近一次转派原因。
+            数据取 ticket.redispatch，后端已按「接单人 / 提单人 / 管理员」过滤。 */}
+        {(() => {
+          const dispatchReason = (ticket.redispatch?.result?.reasoning || '').trim();
+          const reassignReason = (ticket.redispatch?.reassign_reason || '').trim();
+          if (!dispatchReason && !reassignReason) return null;
+          return (
+            <div className="kbt-card">
+              <h4 className="kbt-h">派单说明</h4>
+              {dispatchReason && (
+                <DispatchFold label="派单原因" text={dispatchReason} variant="reason" />
+              )}
+              {reassignReason && (
+                <DispatchFold label="转派原因" text={reassignReason} variant="reason" />
+              )}
+            </div>
+          );
+        })()}
+
         {/* 驳回原因：贴在答案区上方 */}
         {st === 'rejected' && !!q?.review_comment && (
           <div className="kbt-reject">审核驳回：{q.review_comment}</div>
@@ -308,17 +408,44 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             你的答案
             {!editable && <span className="who">{st === 'reviewing' ? '已提交，只读' : '只读'}</span>}
           </h4>
-          {editable && !loading && !loadErr && (
+          {!loading && !loadErr && (
             <div className="kbt-bar" style={{ marginTop: 0, marginBottom: 8 }}>
+              {editable && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={uploading || converting}
+                    style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                  >
+                    {uploading ? '上传中…' : '＋ 插入图片'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => docInputRef.current?.click()}
+                    disabled={uploading || converting}
+                    style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                  >
+                    {converting ? '转换中…' : '＋ 上传文档'}
+                  </button>
+                  <span style={{ fontSize: 12, color: '#94a3b8' }}>
+                    文档支持 docx / pdf / txt / md（≤30MB），转换后插入正文，原件留底
+                  </span>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => imageInputRef.current?.click()}
-                disabled={uploading}
-                style={{ border: '1px solid #e5e7eb', background: '#fff', borderRadius: 8, padding: '5px 12px', fontSize: 13, color: '#374151', cursor: 'pointer' }}
+                onClick={() => setPreviewMode((v) => !v)}
+                disabled={!content.trim()}
+                style={{
+                  marginLeft: 'auto',
+                  border: '1px solid #bfdbfe', background: previewMode ? '#2563eb' : '#eff6ff',
+                  color: previewMode ? '#fff' : '#1d4ed8', borderRadius: 8,
+                  padding: '5px 12px', fontSize: 13, cursor: 'pointer',
+                }}
               >
-                {uploading ? '上传中…' : '＋ 插入图片'}
+                {previewMode ? '← 返回编辑' : '预览效果'}
               </button>
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>也可以直接粘贴 / 拖拽图片</span>
               <input
                 ref={imageInputRef}
                 type="file"
@@ -331,6 +458,17 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
                   void handleUploadImages(files);
                 }}
               />
+              <input
+                ref={docInputRef}
+                type="file"
+                accept=".docx,.pdf,.txt,.md,.markdown"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = (e.target.files || [])[0] || null;
+                  e.target.value = '';
+                  void handleUploadDoc(file);
+                }}
+              />
             </div>
           )}
           {loading ? (
@@ -338,13 +476,25 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
           ) : loadErr ? (
             <div className="kbt-empty">{loadErr}</div>
           ) : (
-            <ArchiveReportRichEditor
-              ref={editorRef}
-              value={content}
-              onChange={setContent}
-              readOnly={!editable}
-              onUploadImages={editable ? handleUploadImages : undefined}
-            />
+            <>
+              {/* 编辑器保持挂载（预览时隐藏），切回编辑不丢光标与撤销栈 */}
+              <div style={{ display: previewMode ? 'none' : undefined }}>
+                <ArchiveReportRichEditor
+                  ref={editorRef}
+                  value={content}
+                  onChange={setContent}
+                  readOnly={!editable}
+                  onUploadImages={editable ? handleUploadImages : undefined}
+                />
+              </div>
+              {previewMode && (
+                <div className="kbt-preview">
+                  {content.trim()
+                    ? <MarkdownRenderer content={content} />
+                    : <div className="kbt-empty">还没有内容</div>}
+                </div>
+              )}
+            </>
           )}
 
           {editable && (
@@ -400,29 +550,66 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
         </div>
       </div>
 
-      {/* 转派 */}
-      <Popup visible={showReassign} onClose={() => setShowReassign(false)} placement="bottom" showOverlay destroyOnClose>
+      {/* 重新指派（与常规工单同一条链路：处理人 + 转派类型 + 选填原因） */}
+      <Popup visible={showReassign} onClose={resetReassign} placement="bottom" showOverlay destroyOnClose>
         <div className="kbt-pop">
-          <h4>转派给谁</h4>
+          <h4>重新指派</h4>
+          <p style={{ color: '#6b7280', fontSize: 13, margin: '0 0 12px' }}>选择新的处理人</p>
           <UserSelect
             value={reassignUser?.id ?? null}
             onChange={setReassignUser}
             placeholder="请选择处理人"
             title="选择处理人"
           />
-          <div style={{ margin: '14px 0 6px', fontSize: 14 }}>
-            转派原因<span style={{ color: '#dc2626' }}> *</span>
+          <div style={{ margin: '12px 0 8px', fontSize: 14 }}>
+            转派类型<span style={{ color: '#dc2626' }}> *</span>
           </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+            {([
+              { id: 'misassign' as const, label: '派错了', hint: '不该派给当前处理人，同类单会学习' },
+              { id: 'stage' as const, label: '阶段转派', hint: '做到这个阶段该换人，不进入学习' },
+              { id: 'other' as const, label: '其它', hint: '太忙、请假等，不进入学习' },
+            ]).map((opt) => {
+              const on = reassignKind === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setReassignKind(opt.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: on ? '1px solid #2563eb' : '1px solid #e5e7eb',
+                    background: on ? '#eff6ff' : '#fff',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 600, color: '#111827' }}>{opt.label}</div>
+                  <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>{opt.hint}</div>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ margin: '0 0 6px', fontSize: 14 }}>变更原因</div>
           <Textarea
             value={reassignReason}
             onChange={(v) => setReassignReason(String(v))}
-            placeholder="说明为什么转派（必填）"
+            placeholder="选填，补充说明（派错了时写上更有助于下次派准）"
             autosize={{ minRows: 3, maxRows: 6 }}
-            maxlength={300}
+            maxlength={500}
           />
           <div className="kbt-bar">
-            <Button size="small" theme="default" onClick={() => setShowReassign(false)}>取消</Button>
-            <Button size="small" theme="primary" onClick={handleReassign} loading={busy}>确认转派</Button>
+            <Button size="small" theme="default" onClick={resetReassign}>取消</Button>
+            <Button
+              size="small"
+              theme="primary"
+              onClick={handleReassign}
+              loading={busy}
+              disabled={!reassignUser || !reassignKind}
+            >
+              确认指派
+            </Button>
           </div>
         </div>
       </Popup>

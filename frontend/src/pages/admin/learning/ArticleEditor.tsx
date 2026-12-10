@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Collapse, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Spin, Tabs, Tag } from 'antd';
-import { Eye, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Eye, Sparkles } from 'lucide-react';
 import { adoptLearningArticle, confirmLearningArticle, DIFFICULTIES, forkLearningArticle, generateLearning,
   getLearningArticle, getLearningGeneration, QUESTION_TYPES, saveLearningArticle, toggleLearningArticle,
   type ArticleContent, type ArticleDetail, type Generation, type LearningQuestion, type QuestionType, type SourceInput } from '@/api/learning';
@@ -8,6 +8,7 @@ import { ArticleReading } from './LearningPreview';
 import QuestionList from './QuestionList';
 import QuestionEditor from './QuestionEditor';
 import SourceModal from './SourceModal';
+import ArticleFields from './ArticleFields';
 
 const failure = (cause: unknown) => cause instanceof Error ? cause.message : '操作失败，请稍后重试';
 const AUDIT_LABELS: Record<string, string> = {
@@ -27,6 +28,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const [formContent, setFormContent] = useState<ArticleContent | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -35,6 +37,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const [pending, setPending] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<Generation | null>(null);
   const [editingQuestion, setEditingQuestion] = useState<LearningQuestion | null>(null);
+  const [creatingQuestion, setCreatingQuestion] = useState(false);
   const [count, setCount] = useState(5);
   const [types, setTypes] = useState<QuestionType[]>(['single_choice', 'multiple_choice', 'true_false']);
   const [difficulty, setDifficulty] = useState<keyof typeof DIFFICULTIES>('medium');
@@ -53,6 +56,8 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
 
   useEffect(() => {
     setEditingQuestion(null);
+    setCreatingQuestion(false);
+    setMediaBusy(false);
     if (!articleId) return;
     let active = true;
     setLoading(true); setData(null); setError(''); setCandidate(null); setPending(null); setDirty(false);
@@ -94,7 +99,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   }, [dirty, pending]);
 
   const close = () => {
-    if (busy) return;
+    if (busy || mediaBusy) return;
     if (!dirty) { onClose(); return; }
     modal.confirm({ title: '放弃未保存的文章修改？', content: '已保存的草稿和后台生成记录会保留。', okText: '放弃修改', cancelText: '继续编辑', onOk: onClose });
   };
@@ -107,7 +112,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   const save = async (sources?: SourceInput, title?: string) => {
     if (!data) return null;
     try {
-      const content = await form.validateFields();
+      const content = form.getFieldsValue(true);
       if (title) content.title = title;
       return await mutate(() => saveLearningArticle(data.id, data.revision, content, sources));
     } catch { setError('请先补全文章中标记的字段'); return null; }
@@ -137,13 +142,15 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
   };
   const confirm = async () => {
     if (!data) return;
+    try { await form.validateFields(); }
+    catch { setError('请先补全文章中标记的字段'); return; }
     const current = dirty ? await save() : data;
     if (!current) return;
     const next = await mutate(() => confirmLearningArticle(current.id, current.revision));
     if (next) { setConfirmOpen(false); setVerified(false); }
   };
   const current = data?.versions.find((version) => version.version === data.active_version);
-  const disabled = busy || !!pending;
+  const disabled = busy || mediaBusy || !!pending;
   const jobs = data?.generations || [];
   const latestArticleCandidate = jobs.find((job) => job.kind === 'article' && job.state === 'succeeded' && job.result?.content);
 
@@ -151,7 +158,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
     {modalContext}
     <Drawer open={!!articleId} title="知识点与题目维护" width="min(100vw, 1040px)" onClose={close} destroyOnHidden
       footer={data && <div className="learning-editor-footer"><span>{dirty ? '有未保存修改' : '内容已保存'} · 修订 {data.revision}</span><Space wrap>
-        <Button disabled={busy} onClick={close}>关闭</Button>
+        <Button disabled={busy || mediaBusy} onClick={close}>关闭</Button>
         {data.draft && <><Button type="primary" disabled={disabled} loading={busy} onClick={() => save()}>保存草稿</Button>
           <Button type="primary" disabled={disabled} onClick={() => { setVerified(false); setConfirmOpen(true); }}>确认文章版本</Button></>}
       </Space></div>}>
@@ -176,32 +183,11 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
                 <Button type="primary" icon={<Eye size={15} />} disabled={!latestArticleCandidate} onClick={() => setCandidate(latestArticleCandidate || null)}>查看候选内容</Button>
               </Space></div>
               <Form name="learning-article" form={form} layout="vertical" disabled={disabled} onValuesChange={() => setDirty(true)}>
-                <div className="learning-form-grid"><Form.Item name="title" label="文章标题" rules={[{ required: true, whitespace: true }]}><Input maxLength={255} /></Form.Item>
-                  <Form.Item name="category" label="知识分类" rules={[{ required: true, whitespace: true }]}><Input maxLength={80} /></Form.Item></div>
-                <Form.Item name="tags" label="标签"><Select mode="tags" placeholder="输入标签后按回车" /></Form.Item>
-                <Form.Item name="summary" label="知识概述"><Input.TextArea rows={3} maxLength={4000} /></Form.Item>
-                <Form.Item name="applicability" label="适用条件与边界"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
-                <Form.List name="key_points">{(fields, { add, remove }) => <div className="learning-point-editor"><h3>核心知识点与证据</h3>
-                  {fields.map((field) => <div className="learning-point-card" key={field.key}>
-                    <div className="learning-form-grid"><Form.Item name={[field.name, 'id']} label="知识点标识" rules={[{ required: true }]}><Input placeholder="KP1" maxLength={12} /></Form.Item>
-                      <Form.Item name={[field.name, 'source_markers']} label="来源编号" rules={[{ required: true, type: 'array', min: 1 }]}><Select mode="multiple" options={data.sources.map((source) => ({ value: source.marker, label: source.marker }))} /></Form.Item></div>
-                    <Form.Item name={[field.name, 'text']} label="知识点内容" rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
-                    <Form.Item name={[field.name, 'source_excerpt']} label="来源依据摘录（仅后台）" rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={2} maxLength={2000} placeholder="逐字摘录脱敏来源中的支持内容" /></Form.Item>
-                    <Button danger type="text" disabled={disabled} icon={<Trash2 size={15} />} onClick={() => remove(field.name)}>移除知识点</Button>
-                  </div>)}
-                  <Button type="dashed" disabled={disabled || fields.length >= 5} icon={<Plus size={15} />} onClick={() => {
-                    const existing = new Set((form.getFieldValue('key_points') || []).map((point: { id: string }) => point.id));
-                    const id = Array.from({ length: 99 }, (_, index) => `KP${index + 1}`).find((value) => !existing.has(value));
-                    add({ id, text: '', source_markers: [], source_excerpt: '' }); setDirty(true);
-                  }}>添加知识点</Button>
-                </div>}</Form.List>
-                <Form.Item name="method" label="通用判断方法"><Input.TextArea rows={3} maxLength={6000} /></Form.Item>
-                <Form.Item name="cautions" label="注意事项"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
-                <Form.Item name="example" label="简短示例"><Input.TextArea rows={2} maxLength={4000} /></Form.Item>
+                <ArticleFields form={form} sources={data.sources} articleId={data.id} onMediaBusyChange={setMediaBusy} mediaDisabled={disabled} />
                 <Form.Item name="warnings" label="待核实事项" extra="存在待核实事项时不能确认文章。请先核实并修正内容，再移除对应事项。"><Select mode="tags" placeholder="无待核实事项时留空" /></Form.Item>
               </Form>
             </> : <><div className="learning-section-heading"><h3>当前生效文章 · v{data.active_version}</h3><Button type="primary" disabled={disabled} onClick={() => mutate(() => forkLearningArticle(data.id, data.revision))}>创建修改草稿</Button></div>
-              {current && <ArticleReading article={current.content} />}</>}
+              {current && <ArticleReading article={current.content} articleId={data.id} />}</>}
             {!!jobs.length && <section className="learning-generation-records"><h3>最近生成记录</h3>{jobs.map((job) => <div key={job.id} className="learning-generation-record"><div><Tag color={job.state === 'failed' ? 'error' : job.state === 'succeeded' ? 'success' : 'processing'}>{job.state === 'running' ? '生成中' : job.state === 'succeeded' ? '已完成' : '失败'}</Tag>
               {job.kind === 'article' ? '知识点文章' : `题目生成${job.result?.saved_count !== undefined ? ` · 已保存 ${job.result.saved_count} 题` : ''}`}<small>{new Date(`${job.created_at}Z`).toLocaleString()}</small>
               {job.error && <p className="learning-error-text">{job.error}</p>}{!!job.result?.errors?.length && <p className="learning-error-text">{job.result.errors.join('；')}</p>}
@@ -214,6 +200,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
               <label>题型<Select aria-label="生成题型" mode="multiple" value={types} onChange={setTypes} options={Object.entries(QUESTION_TYPES).map(([value, label]) => ({ value, label }))} /></label>
               <label>难度<Select aria-label="生成难度" value={difficulty} onChange={setDifficulty} options={Object.entries(DIFFICULTIES).map(([value, label]) => ({ value, label }))} /></label></div>
               <Button type="primary" icon={<Sparkles size={15} />} disabled={disabled || !data.active_version || !data.enabled || !types.length || dirty} loading={busy} onClick={() => generate('questions')}>AI生成题目</Button>
+              <Button disabled={disabled || !data.active_version || dirty} onClick={() => setCreatingQuestion(true)}>新增题目</Button>
               {(!data.active_version || !data.enabled) && <span className="learning-muted">请先确认并启用文章。</span>}
               {data.draft && !!data.active_version && <span className="learning-muted">依据已确认 v{data.active_version} 出题，不使用未确认草稿。</span>}
             </div>
@@ -222,13 +209,14 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
           </> },
           { key: 'history', label: '版本与操作记录', children: <>
             {!data.versions.length && <Empty description="还没有已确认版本" />}
-            <Collapse items={data.versions.map((version) => ({ key: version.version, label: `文章 v${version.version}${version.version === data.active_version ? ' · 当前版本' : ' · 历史快照'}`, children: <ArticleReading article={version.content} /> }))} />
+            <Collapse items={data.versions.map((version) => ({ key: version.version, label: `文章 v${version.version}${version.version === data.active_version ? ' · 当前版本' : ' · 历史快照'}`, children: <ArticleReading article={version.content} articleId={data.id} /> }))} />
             <h3>最近操作</h3><div className="learning-audits">{data.audits.map((record, index) => <div key={index}><div><b>{AUDIT_LABELS[record.action] || record.action}</b>
               {typeof record.snapshot.reason === 'string' && record.snapshot.reason && <p>原因：{record.snapshot.reason}</p>}</div><span>{new Date(`${record.created_at}Z`).toLocaleString()} · 操作人 {record.operator_id}</span></div>)}</div>
           </> },
         ]} />
       </>}
-      {editingQuestion && <QuestionEditor question={editingQuestion} onClose={() => setEditingQuestion(null)} onSaved={onChanged} />}
+      {(editingQuestion || creatingQuestion) && <QuestionEditor question={editingQuestion} articleId={creatingQuestion ? articleId || undefined : undefined}
+        onClose={() => { setEditingQuestion(null); setCreatingQuestion(false); }} onSaved={onChanged} />}
     </Drawer>
     <SourceModal open={sourceOpen} replacing initialTitle={data?.draft?.title || data?.title} initialSources={data?.sources} onClose={() => setSourceOpen(false)}
       onSubmit={async (title, sources) => { const next = await save(sources, title); if (next) setSourceOpen(false); else throw new Error('保存失败，请查看文章编辑区的提示'); }} />
@@ -246,7 +234,7 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
       <Alert type="info" message="采用只替换编辑草稿，不自动确认文章、不影响当前已确认版本。" />
       {(dirty || candidate?.input_revision !== data?.revision) && <Alert type="warning" message="草稿已变更，此候选不能直接覆盖。请核对后手动整合，或保存草稿后重新生成。" />}
       {!!candidate?.result?.content?.warnings.length && <Alert type="warning" message={candidate.result.content.warnings.join('；')} />}
-      {candidate?.result?.content && <ArticleReading article={candidate.result.content} />}
+      {candidate?.result?.content && <ArticleReading article={candidate.result.content} articleId={data?.id} />}
     </Modal>
   </>;
 }

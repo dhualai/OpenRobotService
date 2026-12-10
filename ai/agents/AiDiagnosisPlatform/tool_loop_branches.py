@@ -478,6 +478,7 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
                 return make_search_error("query 为空")
             result_text = await asyncio.wait_for(
                 pipe._retrieve_inner(request.session_id, state,
+                                     context_turns=memory.turns[-4:],
                                      query_override=query),
                 timeout=20.0,
             )

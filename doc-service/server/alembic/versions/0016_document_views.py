@@ -13,10 +13,10 @@ depends_on = None
 def upgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
-    if "document_views" in set(insp.get_table_names()):
+    if "kb_document_views" in set(insp.get_table_names()):
         return
     op.create_table(
-        "document_views",
+        "kb_document_views",
         sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
         sa.Column("kind", sa.String(16), nullable=False),
         sa.Column("product", sa.String(8), nullable=False),
@@ -30,7 +30,7 @@ def upgrade() -> None:
     )
     op.create_index(
         "ix_document_views_lookup",
-        "document_views",
+        "kb_document_views",
         ["kind", "product", "resource_id", "version"],
     )
 
@@ -38,7 +38,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
-    if "document_views" not in set(insp.get_table_names()):
+    if "kb_document_views" not in set(insp.get_table_names()):
         return
-    op.drop_index("ix_document_views_lookup", table_name="document_views")
-    op.drop_table("document_views")
+    op.drop_index("ix_document_views_lookup", table_name="kb_document_views")
+    op.drop_table("kb_document_views")
