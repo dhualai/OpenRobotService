@@ -4,7 +4,7 @@
 """
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.auth_routes import get_current_active_user_from_token
@@ -123,6 +123,12 @@ async def upload_article_media(article_id: str, file: UploadFile = File(...),
 async def article_media_url(article_id: str, media_id: str, review_id: int | None = Query(None, ge=1),
                             db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
     return await learning_media.url(db, actor, article_id, media_id, review_id)
+
+
+@router.get("/articles/{article_id}/media/{media_id}/content")
+def article_media_content(request: Request, article_id: str, media_id: str,
+                          exp: int = Query(..., ge=1), sig: str = Query(..., pattern=r"^[a-f0-9]{64}$")):
+    return learning_media.download(article_id, media_id, exp, sig, request.headers.get("range"))
 
 
 @router.get("/question-count")

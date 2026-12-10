@@ -160,7 +160,9 @@ export const uploadLearningMedia = (articleId: string, file: File, reviewId?: st
 export const getLearningMediaUrl = (articleId: string, mediaId: string, reviewId?: string) =>
   createRequest(API_CONFIG.TASKS.BASE_URL, '文章媒体')<{ url: string }>(
     `/learning/articles/${encodeURIComponent(articleId)}/media/${encodeURIComponent(mediaId)}${reviewId ? `?review_id=${encodeURIComponent(reviewId)}` : ''}`,
-    { skipCache: true });
+    { skipCache: true }).then((result) => ({ ...result,
+      url: result.url.startsWith('/learning/') ? `${API_CONFIG.TASKS.BASE_URL}${result.url}` : result.url,
+    }));
 export const adoptLearningArticle = (id: string, requestId: string, revision: number) =>
   write<ArticleDetail>(`/articles/${id}/generations/${requestId}/adopt`, { revision });
 export const listLearningQuestions = (keyword = '', state = '', page = 1) =>
