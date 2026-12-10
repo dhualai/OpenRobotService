@@ -1,6 +1,7 @@
 import json
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -14,6 +15,19 @@ class KnowledgePoint(BaseModel):
     source_excerpt: str = Field(default="", max_length=2000)
 
 
+class ArticleMedia(BaseModel):
+    id: str = Field(pattern=r"^[a-f0-9]{32}\.(?:png|jpg|jpeg|gif|webp|mp4|webm)$")
+    kind: Literal["image", "video"]
+    name: str = Field(min_length=1, max_length=255)
+    caption: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def valid_kind(self):
+        if (self.id.rsplit(".", 1)[1] in ("mp4", "webm")) != (self.kind == "video"):
+            raise ValueError("媒体类型与文件不一致")
+        return self
+
+
 class ArticleContent(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     category: str = Field(default="未分类", min_length=1, max_length=80)
@@ -25,6 +39,7 @@ class ArticleContent(BaseModel):
     cautions: str = Field(default="", max_length=4000)
     example: str = Field(default="", max_length=4000)
     warnings: list[str] = Field(default_factory=list, max_length=20)
+    media: list[ArticleMedia] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="before")
     @classmethod
@@ -78,6 +93,45 @@ def normalize(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text))).casefold()
 
 
+def duplicate_text(left, right):
+    left, right = (normalize(value).replace("−", "-") for value in (left, right))
+    if re.findall(r"[+-]?\d+(?:\.\d+)?", left) != re.findall(r"[+-]?\d+(?:\.\d+)?", right):
+        return False
+    if re.findall(r"!=|<=|>=|[<>≤≥≠=±]", left) != re.findall(r"!=|<=|>=|[<>≤≥≠=±]", right):
+        return False
+    left, right = (re.sub(r"[^\w]", "", value) for value in (left, right))
+    left, right = (re.sub(r"(?:呢|吗)$", "", re.sub(r"^(?:(?:根据|依据|按照)文章|请问)+", "", value))
+        for value in (left, right))
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 12:
+        return False
+    if {term for term in ("不", "无", "未", "禁止", "前", "后", "正确", "错误") if term in left} != {
+            term for term in ("不", "无", "未", "禁止", "前", "后", "正确", "错误") if term in right}:
+        return False
+    matcher = SequenceMatcher(None, left, right, autojunk=False)
+    if matcher.quick_ratio() < 0.88 or matcher.ratio() < 0.88:
+        return False
+    filler = r"(?:的|了|呢|吗|一下|请问)*"
+    return all(tag == "equal" or (re.fullmatch(filler, left[start_left:end_left]) is not None
+        and re.fullmatch(filler, right[start_right:end_right]) is not None)
+        for tag, start_left, end_left, start_right, end_right in matcher.get_opcodes())
+
+
+def duplicate_question(left, right):
+    if not duplicate_text(left["stem"], right["stem"]):
+        return False
+    remaining = list(right["options"])
+    matches = 0
+    for option in left["options"]:
+        match_index = next((index for index, other in enumerate(remaining)
+            if duplicate_text(option["text"], other["text"])), None)
+        if match_index is not None:
+            matches += 1
+            remaining.pop(match_index)
+    return matches >= min(len(left["options"]), len(right["options"])) / 2
+
+
 def redact(text, terms=()):
     value = str(text or "")
     for term in sorted({str(term) for term in terms if term and len(str(term)) > 1}, key=len, reverse=True):
@@ -98,7 +152,7 @@ def sanitize(value, terms):
     if isinstance(value, list):
         return [sanitize(item, terms) for item in value]
     if isinstance(value, dict):
-        structural = {"id", "key", "marker", "source_markers", "question_type", "correct_answer", "point_ids", "difficulty"}
+        structural = {"id", "key", "kind", "marker", "source_markers", "question_type", "correct_answer", "point_ids", "difficulty"}
         return {key: item if key in structural else sanitize(item, terms) for key, item in value.items()}
     return value
 
@@ -148,6 +202,12 @@ def validate_article(content, sources, *, confirming=True):
     points = content["key_points"]
     if len({point["id"] for point in points}) != len(points):
         raise HTTPException(422, "知识点标识不可重复")
+    for index, point in enumerate(points):
+        if any(duplicate_text(point["text"], previous["text"]) for previous in points[:index]):
+            raise HTTPException(422, f"核心知识点{index + 1}与前面的知识点内容重复，请合并或修改")
+    media = content.get("media", [])
+    if len({item["id"] for item in media}) != len(media):
+        raise HTTPException(422, "图片或视频不可重复添加")
     material = {source["marker"]: source["content"] for source in sources}
     for point in points:
         if not point["text"].strip() or not set(point["source_markers"]).issubset(material):
@@ -173,4 +233,4 @@ def validate_question(payload, article):
 def reading_article(content):
     return {key: content.get(key) for key in (
         "title", "category", "tags", "summary", "applicability", "method", "cautions", "example"
-    )} | {"key_points": [{"text": point["text"]} for point in content["key_points"]]}
+    )} | {"key_points": [{"text": point["text"]} for point in content["key_points"]], "media": content.get("media", [])}

@@ -21,6 +21,8 @@ import {
 } from '@/shared/components/macaronIcons';
 
 interface User {
+  usp_product_visible?: boolean | null;
+  usp_product_access?: boolean;
   id: string;
   username: string;
   name?: string | null;
@@ -57,6 +59,7 @@ interface InviteRow {
 }
 
 interface UserCreateData {
+  usp_product_visible?: boolean | null;
   username: string;
   password: string;
   name?: string;
@@ -71,6 +74,7 @@ interface UserCreateData {
 }
 
 interface UserUpdateData {
+  usp_product_visible?: boolean | null;
   name?: string;
   department?: string;
   company_id?: string;
@@ -224,6 +228,7 @@ export default function UserManage() {
   const request = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin'), []);
 
   const { hasPermission } = useAuthStore();
+  const canConfigureUspVisibility = hasPermission('backend:user:base:write');
   // 仅当当前管理员持有 backend:roles:system 权限时，才允许编辑他人全局角色
   const canManageSystemRoles = hasPermission('backend:role:system');
 
@@ -330,6 +335,7 @@ export default function UserManage() {
       job_level: 1,
       duty_text: '',
       status: 'active',
+      usp_product_visible: null,
     });
     setCompanyIdDraft('');
     setCompanyNameDraft('');
@@ -421,6 +427,7 @@ export default function UserManage() {
         job_level: detail.job_level ?? 1,
         duty_text: detail.duty_text || '',
         status: detail.status || 'active',
+        usp_product_visible: detail.usp_product_visible ?? null,
       });
     } catch {
       detail = user;
@@ -433,6 +440,7 @@ export default function UserManage() {
         job_level: user.job_level ?? 1,
         duty_text: user.duty_text || '',
         status: user.status || 'active',
+        usp_product_visible: user.usp_product_visible ?? null,
       });
     }
 
@@ -647,6 +655,7 @@ export default function UserManage() {
       const realDeptName = departmentNameDraft.replace(/（审核中）$/, '');
       if (editingUsername) {
         const updateData: UserUpdateData = {
+          ...(canConfigureUspVisibility ? { usp_product_visible: form.usp_product_visible ?? null } : {}),
           name: form.name || undefined,
           department: realDeptName || undefined,
           company_id: companyIdDraft || '',
@@ -661,6 +670,7 @@ export default function UserManage() {
         Toast({ message: '用户已更新', theme: 'success' });
       } else {
         const createData: UserCreateData = {
+          usp_product_visible: form.usp_product_visible ?? null,
           username: form.username,
           password: form.password,
           name: form.name || undefined,
@@ -919,6 +929,28 @@ export default function UserManage() {
             </div>
           ) : (
             <>
+              {canConfigureUspVisibility && (
+                <div className="mac-field">
+                  <label className="mac-field__label" htmlFor="usp-product-visibility">USP 产品可见性</label>
+                  <div className="mac-field__content">
+                    <select
+                      id="usp-product-visibility"
+                      className="mac-input"
+                      value={form.usp_product_visible == null ? 'default' : form.usp_product_visible ? 'show' : 'hide'}
+                      onChange={(event) => setForm((previous) => ({
+                        ...previous,
+                        usp_product_visible: event.target.value === 'default' ? null : event.target.value === 'show',
+                      }))}
+                    >
+                      <option value="default">默认（仅在职智能规划研究院成员）</option>
+                      <option value="show">显示（仅在职用户）</option>
+                      <option value="hide">隐藏</option>
+                    </select>
+                    <div className="mac-note">未激活或停用用户始终不可访问，管理员也不自动放行。</div>
+                  </div>
+                </div>
+              )}
+
               {!editingUsername && (
                 <>
                   <div className="mac-field">

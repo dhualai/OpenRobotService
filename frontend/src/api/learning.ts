@@ -15,6 +15,13 @@ export interface KnowledgePoint {
   source_excerpt: string;
 }
 
+export interface ArticleMedia {
+  id: string;
+  kind: 'image' | 'video';
+  name: string;
+  caption: string;
+}
+
 export interface ArticleContent {
   title: string;
   category: string;
@@ -26,6 +33,7 @@ export interface ArticleContent {
   cautions: string;
   example: string;
   warnings: string[];
+  media?: ArticleMedia[];
 }
 
 export interface SourceTask { id: string; title: string; status: 'closed' | 'archiving' | 'archived'; summary: string }
@@ -142,6 +150,17 @@ export const generateLearning = (id: string, body: {
   question_types?: QuestionType[]; difficulty?: keyof typeof DIFFICULTIES;
 }) => write<Generation>(`/articles/${id}/generate`, body, 'POST', 180000);
 export const getLearningGeneration = (id: string, requestId: string) => request<Generation>(`/articles/${id}/generations/${requestId}`);
+export const uploadLearningMedia = (articleId: string, file: File, reviewId?: string) => {
+  const body = new FormData();
+  body.append('file', file);
+  return createRequest(API_CONFIG.TASKS.BASE_URL, '文章媒体')<ArticleMedia>(
+    `/learning/articles/${encodeURIComponent(articleId)}/media${reviewId ? `?review_id=${encodeURIComponent(reviewId)}` : ''}`,
+    { method: 'POST', body, skipCache: true, timeout: 180000 });
+};
+export const getLearningMediaUrl = (articleId: string, mediaId: string, reviewId?: string) =>
+  createRequest(API_CONFIG.TASKS.BASE_URL, '文章媒体')<{ url: string }>(
+    `/learning/articles/${encodeURIComponent(articleId)}/media/${encodeURIComponent(mediaId)}${reviewId ? `?review_id=${encodeURIComponent(reviewId)}` : ''}`,
+    { skipCache: true });
 export const adoptLearningArticle = (id: string, requestId: string, revision: number) =>
   write<ArticleDetail>(`/articles/${id}/generations/${requestId}/adopt`, { revision });
 export const listLearningQuestions = (keyword = '', state = '', page = 1) =>

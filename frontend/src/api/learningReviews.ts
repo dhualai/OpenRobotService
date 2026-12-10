@@ -9,6 +9,7 @@ export interface LearningReviewTask {
   reward_amount?: number;
 }
 export interface LearningReviewDetail extends LearningReviewTask {
+  article_id?: string;
   revision: number; article_revision: number; stale: boolean; question: QuestionContent | null; article: ReviewArticle | null;
   questions?: ReviewQuestion[];
   reward?: { id: string; user_id: string; amount: number; status: string } | null;

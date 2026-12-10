@@ -4,6 +4,7 @@ import { Loading, Toast } from 'tdesign-mobile-react';
 import { ArrowLeft, Check, X, BookOpen, Lightbulb, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getLearnerArticle, submitLearnerAnswer, type LearnerArticleDetail } from '@/api/learner';
 import './learner.css';
+import { ArticleMediaGallery } from '@/pages/admin/learning/ArticleMedia';
 
 export default function LearnerStudy() {
   const navigate = useNavigate();
@@ -191,6 +192,7 @@ export default function LearnerStudy() {
               <p style={{ whiteSpace: 'pre-wrap' }}>{content.example}</p>
             </div>
           )}
+          <ArticleMediaGallery media={content.media} articleId={detail.article.id} />
           {content.tags?.length > 0 && (
             <div className="learner-section learner-tags">
               {content.tags.map((tag) => (

@@ -40,6 +40,14 @@ export const buildRelevanceFilters = (
             { field: 'createdBy', op: 'eq', value: username },
           ],
         },
+        // 草稿：快速提单「保存草稿」后只出现在创建人的「待我处理」，
+        // 不按 assignedTo 归属（草稿的 assigned_to 恒为空）。
+        {
+          and: [
+            { field: 'status', op: 'eq', value: 'draft' },
+            { field: 'createdBy', op: 'eq', value: username },
+          ],
+        },
         // 代他人提单（ORS-1022）：被代理人不再因「关系存在 + 在办」常驻，与提单人同口径——
         // 只在他的真实回合出现：
         //  · pending：需我确认跟进（等价于「轮到我」），保留；

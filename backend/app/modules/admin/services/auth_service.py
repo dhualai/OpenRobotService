@@ -7,6 +7,7 @@ from app.core.security import (
     decode_token, get_password_hash, blacklist_refresh_token,
 )
 from app.core.config import settings
+from app.core.usp_access import has_usp_product_access
 
 
 class AuthServiceError(Exception):
@@ -87,7 +88,7 @@ class AuthService:
         if username is None:
             raise AuthServiceError(status_code=401, detail="无效的认证凭据")
 
-        user = get_user_with_roles(username)
+        user = get_user_with_roles(username, use_cache=False)
         if user is None:
             raise AuthServiceError(status_code=404, detail="用户不存在")
 
@@ -96,6 +97,9 @@ class AuthService:
             "username": user['username'],
             "name": user.get('name'),
             "status": user.get('status', 'inactive'),
+            "usp_product_visible": user.get('usp_product_visible'),
+            "usp_product_access": has_usp_product_access(user),
+            "department_id": user.get('department_id'),
             "permissions": user['permissions'],
             "projectPermissions": user.get('projectPermissions', {}),
             "roles": user['roles'],

@@ -339,6 +339,8 @@ def _resolve(rel: str) -> Path:
     """相对路径 → 绝对路径，越界一律 400。虚拟顶层目录先映射到物理路径。"""
     rel = _real_rel(rel)
     p = (KB_ROOT / rel).resolve()
+    if ".usp-release-history" in Path(rel).parts or ".usp-release-history" in p.parts:
+        raise HTTPException(status_code=403, detail="内部 Release 变更快照仅可从版本历史接口查看")
     if p != KB_ROOT and KB_ROOT not in p.parents:
         raise HTTPException(status_code=400, detail="非法路径")
     return p

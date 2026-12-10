@@ -7,7 +7,7 @@
 - users / roles / permissions / projects
 - role_permissions / user_project_roles
 """
-from sqlalchemy import Column, String, Text, ForeignKey, Table, Integer, DateTime
+from sqlalchemy import Boolean, Column, String, Text, ForeignKey, Table, Integer, DateTime
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy import JSON
 
@@ -59,6 +59,7 @@ class UserDB(Base):
     password_hash = Column(String(255), nullable=False)
     name = Column(String(128), nullable=True)
     status = Column(String(32), default="inactive", nullable=False)
+    usp_product_visible = Column(Boolean, nullable=True)
     external_credentials = Column(Text, nullable=True)
     avatar_resource_id = Column(Integer, nullable=True)
 

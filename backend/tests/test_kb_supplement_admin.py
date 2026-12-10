@@ -22,6 +22,8 @@ from app.modules.tasks.models.ticket import TicketStatus
 
 OPERATOR = {"id": "u-hu", "username": "hujn", "name": "胡健楠", "permissions": [], "roles": {}}
 OTHER = {"id": "u-bob", "username": "bob", "name": "Bob", "permissions": [], "roles": {}}
+ASSIGNEE = {"id": "u-x", "username": "x", "name": "X", "permissions": [], "roles": {}}
+REVIEWER = {"id": "u-r", "username": "reviewer", "name": "审核人", "permissions": ["admin"], "roles": {}}
 
 
 class _Scalars:
@@ -42,6 +44,9 @@ class _Res:
     def all(self):
         return self._rows
 
+    def first(self):
+        return self._rows[0] if self._rows else None
+
     def scalar(self):
         return None
 
@@ -59,6 +64,7 @@ def _q(**over):
 
 def _ticket(**over):
     data = dict(id=5, status=TicketStatus.NEW, assigned_to=None,
+                created_by="u-hu",
                 deadline_at=datetime(2026, 12, 10, 10, 0, 0))
     data.update(over)
     return SimpleNamespace(**data)
@@ -92,6 +98,87 @@ def make_client(db):
     yield _make
     for c in clients:
         c.close()
+
+
+def test_submit_review_hands_ticket_to_creator(make_client, db):
+    """提交审核：工单转给提单人（知识库管理员），但奖励快照仍是原接单人。"""
+    q = _q(status="ticketed", assignee_id="u-x", assignee_name="X")
+    t = _ticket(assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    db.execute.return_value = _Res(rows=[(1,)])  # 有草稿
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        resp = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/submit-review")
+    body = resp.json()
+    assert resp.status_code == 200, resp.text
+    assert q.status == "reviewing"
+    assert q.assignee_id == "u-x"          # 奖励仍发给原接单人
+    assert q.assignee_name == "X"
+    assign.assert_awaited_once_with(db, 5, "u-hu")
+    db.commit.assert_awaited()
+
+
+def test_submit_review_backfills_assignee_snapshot(make_client, db):
+    """自动派单的单子没有接单人快照：转交前先用工单当前处理人补齐。"""
+    q = _q(status="ticketed", assignee_id=None, assignee_name=None)
+    t = _ticket(assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    db.execute.return_value = _Res(rows=[(1,)])
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "张三"})), \
+         patch.object(ks.TicketService, "assign_ticket", new=AsyncMock()):
+        body = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/submit-review").json()
+    assert body["code"] == 0
+    assert q.assignee_id == "u-x"
+    assert q.assignee_name == "张三"
+
+
+def test_reject_returns_ticket_to_assignee(make_client, db):
+    """审核驳回：工单回到原接单人，接单人可以继续改/重提。"""
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="X")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-hu", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        body = make_client(REVIEWER).post(
+            "/api/admin/kb/supplement-questions/q1/reject",
+            json={"reason": "请补充截图"}).json()
+    assert body["code"] == 0
+    assert q.status == "rejected"
+    assign.assert_awaited_once_with(db, 5, "u-x")
+
+
+def test_reject_skips_closed_ticket(make_client, db):
+    q = _q(status="reviewing", assignee_id="u-x")
+    t = _ticket(status=TicketStatus.CLOSED, assigned_to="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        body = make_client(REVIEWER).post(
+            "/api/admin/kb/supplement-questions/q1/reject",
+            json={"reason": "x"}).json()
+    assert body["code"] == 0
+    assign.assert_not_awaited()
 
 
 def test_revoke_operator(make_client, db):

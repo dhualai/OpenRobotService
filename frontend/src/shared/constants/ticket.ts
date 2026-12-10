@@ -1,5 +1,6 @@
 // 状态映射
 export const STATUS_DISPLAY_MAP: Record<string, string> = {
+  draft: '草稿',
   new: '待处理',
   in_progress: '进行中',
   pending_requested: '暂停请求中',
@@ -14,6 +15,7 @@ export const STATUS_DISPLAY_MAP: Record<string, string> = {
 };
 
 export const STATUS_VALUE_MAP: Record<string, string> = {
+  '草稿': 'draft',
   '待处理': 'new',
   '进行中': 'in_progress',
   '暂停请求中': 'pending_requested',
@@ -164,6 +166,7 @@ export function canEditPriority(status: TicketStatusLike): boolean {
 
 // ===== 状态颜色（TaskDetailPage / TasksView / TicketDetailPage 共用）=====
 export const STATUS_COLOR_MAP: Record<string, string> = {
+  draft: '#8b5cf6',
   new: '#0052d9',
   in_progress: '#2ba471',
   pending_requested: '#c25a99',

@@ -157,6 +157,21 @@ class TicketRedispatch(BaseModel):
     result: Optional[RedispatchResult] = Field(None, description="R3 本轮派单结果信息")
 
 
+class TicketParticipantItem(BaseModel):
+    """列表卡片「评论区参与人」头像堆叠元素（见 participant_service）。
+
+    - ``comment_count`` / ``last_comment_at``：供前端排序展示（评论数降序 → 评论时间降序），
+      排序已在后端完成，前端按数组顺序渲染即可。
+    - ``has_unread``：当前登录用户是否**未读**该参与者发的评论 → 头像右上角红点。
+    """
+    username: str
+    name: Optional[str] = None
+    avatar_resource_id: Optional[int] = None
+    comment_count: int = 0
+    last_comment_at: Optional[str] = None
+    has_unread: bool = False
+
+
 class TicketResponse(TicketBase):
     @field_serializer("archived_by")
     def private_reviewer(self, value):
@@ -199,25 +214,16 @@ class TicketResponse(TicketBase):
     reply_count: int
     view_count: int
     comments: Optional[List[TicketCommentResponse]] = []
+    # 详情页「相关参与人」/评论区参与人：由 GET /tasks/{id} 的 participants_service 回填。
+    # 之前只在列表响应里声明，详情接口 setattr 后被 Pydantic 丢弃 → 前端显示「—」。
+    participants: List[TicketParticipantItem] = Field(
+        default_factory=list,
+        description="评论区参与讨论人员（详情页「相关参与人」用）",
+    )
     current_archive_report: Optional["ArchiveReportResponse"] = Field(None, description="当前最新一版归档报告（无则为 None）")
 
     class Config:
         from_attributes = True
-
-
-class TicketParticipantItem(BaseModel):
-    """列表卡片「评论区参与人」头像堆叠元素（见 participant_service）。
-
-    - ``comment_count`` / ``last_comment_at``：供前端排序展示（评论数降序 → 评论时间降序），
-      排序已在后端完成，前端按数组顺序渲染即可。
-    - ``has_unread``：当前登录用户是否**未读**该参与者发的评论 → 头像右上角红点。
-    """
-    username: str
-    name: Optional[str] = None
-    avatar_resource_id: Optional[int] = None
-    comment_count: int = 0
-    last_comment_at: Optional[str] = None
-    has_unread: bool = False
 
 
 class TicketListItemResponse(TicketBase):

@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -463,3 +464,65 @@ async def test_real_pause_case_records_all_asserted_states(monkeypatch):
     assert [(e["step"], e["value"]) for e in attached] == [
         ("accept", "in_progress"), ("request", "pending_requested"), ("confirm", "pending"),
     ]
+
+
+def test_deployment_flow_metadata_uses_the_lifecycle_case_and_marks_non_ticket_flows(tmp_path, monkeypatch):
+    from automation.src.reporting.business_scenarios import TICKET_TRACE_ATTACHMENT
+
+    commit = "a" * 40
+    raw = tmp_path / "allure"
+    raw.mkdir()
+    attachment = "a5-attachment.json"
+    (raw / attachment).write_text(json.dumps({
+        "ticket_id": 1008,
+        "status_before_cleanup": "in_progress",
+        "cleanup": "closed",
+        "unexpected": "DO_NOT_EXPORT",
+    }), encoding="utf-8")
+    case = {
+        "uuid": "a1", "name": "测试环境双角色工单闭环",
+        "fullName": "tests.ui.test_service_account_ticket_lifecycle#test_service_account_ticket_lifecycle",
+        "status": "failed", "steps": [{"name": "S12 处理", "status": "failed"}],
+        "attachments": [{"name": TICKET_TRACE_ATTACHMENT, "source": attachment}],
+    }
+    (raw / "a1-result.json").write_text(json.dumps(case), encoding="utf-8")
+    evidence = tmp_path / "evidence"
+    business_report.export_service_account_ui(raw, evidence, {
+        "commit": commit, "deployment_commit": commit, "application_trees_match": True,
+        "deployment_drift": False, "environment": "service-account-test", "run_id": "11",
+        "run_url": "https://github.com/example/project/actions/runs/11",
+    })
+    artifact = (evidence / business_report.UI_RUN_FILE).read_text(encoding="utf-8")
+    assert "DO_NOT_EXPORT" not in artifact
+    assert json.loads(artifact)["case"]["ticket_id"] == 1008
+    stale = business_report.load_service_account_ui(evidence, commit="b" * 40, environment="service-account-test")
+    assert stale["ticket_trace"] is None
+
+    results = tmp_path / "results"
+    results.mkdir()
+    reports = [tmp_path / name for name in ("business.html", "summary.html", "summary.md")]
+    monkeypatch.setenv("GITHUB_SHA", commit)
+    business_report.main([
+        "--results", str(results), "--out", str(reports[0]), "--summary-html-out", str(reports[1]),
+        "--summary-out", str(reports[2]), "--service-account-ui-results", str(evidence),
+        "--service-account-ui-environment", "service-account-test", "--deployment-commit", commit,
+        "--show-ticket-transfer", "--show-ticket-rework",
+    ])
+
+    for report in reports:
+        rendered = report.read_text(encoding="utf-8")
+        cards = re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', rendered, flags=re.S)
+        assert len(cards) == 8
+        for _, card in cards:
+            assert all(label in card for label in (
+                "测试站版本", "测试工单", "清理前回查", "测试数据清理", "临时普通账号",
+            ))
+            assert commit[:12] in card
+        by_flow = dict(cards)
+        lifecycle = by_flow["service-ticket-lifecycle"]
+        assert "测试工单 #1008" in lifecycle
+        assert "清理前回查 · 处理中" in lifecycle and "测试数据清理 · 已清理关闭" in lifecycle
+        assert "临时普通账号 · 不适用" in lifecycle
+        assert "测试工单 不适用" in by_flow["service-learning"]
+        assert "临时普通账号 · 未记录" in by_flow["p0-ticket-transfer"]
+        assert "#1008" not in by_flow["p0-ticket-rework"]

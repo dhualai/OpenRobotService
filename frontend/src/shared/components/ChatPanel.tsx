@@ -12,11 +12,14 @@ import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
+import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
+import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
+import QuickTicketConfirmModal from '@/shared/components/QuickTicketConfirmModal';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import RedispatchCandidateList from '@/shared/components/RedispatchCandidateList';
 import type { SpecDocDraft } from '@/shared/components/SpecDocField';
@@ -426,8 +429,13 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+// 鼠标主环境（hover + 精细指针，与 global.css 放开正文拖选的媒体查询同口径）：
+// 右键弹操作菜单、且长按链不生效的环境。触屏（含触屏笔）仍走长按交互。
+const IS_MOUSE_PRIMARY = typeof window !== 'undefined'
+  && !!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
+
 const MessageBubble = memo(function MessageBubble({
-  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
+  msg, editingId, compact, expandedDesc, onToggleDesc, onToggleReaction, onCopy, onEditStart, onEditChange, onEditSave,   onEditCancel, onImageClick, onOpenTicket, onRedispatch, onProjectChoice, onProjectNone, answered, selectedChoice, onVehicleChoice, vehicleAnswered, vehiclePicked, vehicleExpanded, onToggleVehicleExpand, onOpenSopDoc, onDownloadArtifact,
   selectMode, checked, onCheck, onLongPress, selActive, onOpenFeedback,
 }: {
   msg: Message;
@@ -447,6 +455,8 @@ const MessageBubble = memo(function MessageBubble({
   onOpenTicket: (dbId: number) => void;
   onRedispatch?: (msgId: string, ov: NonNullable<Message['ticket_overview']>) => void;
   onProjectChoice?: (msgId: string, index: number) => void;
+  /** 项目题显式「没有我的项目」：等价于用户直接发这句话（1329） */
+  onProjectNone?: (msgId: string) => void;
   // 项目题派生态（由消息序列计算，不持久化）：answered=题后已有用户消息（按钮整组
   // 禁用防重复发序号）；selectedChoice=答复序号对应按钮（加深显示）
   answered?: boolean;
@@ -466,7 +476,7 @@ const MessageBubble = memo(function MessageBubble({
   selectMode?: boolean;
   checked?: boolean;
   onCheck?: (id: string) => void;
-  onLongPress?: (id: string, rect: DOMRect) => void;
+  onLongPress?: (id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => void;
   // 长按就地全选（0922 微信式）：本气泡进入选择态（全选高亮+父层手柄）
   selActive?: boolean;
 }) {
@@ -486,13 +496,32 @@ const MessageBubble = memo(function MessageBubble({
   // 手柄定位/拖拽由父层按 selectionchange 驱动；容器禁选在此气泡临时放开（CSS）
   useEffect(() => {
     if (!selActive || IS_IOS) return;
-    const content = wrapRef.current?.querySelector(':scope > .chat-bubble');
-    const sel = window.getSelection();
-    if (!content || !sel) return;
-    const range = document.createRange();
-    range.selectNodeContents(content);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    // 规避安卓内核绘制伪影（长按全选瞬间出现「一闪而过、错开的文字副本」）：
+    // ① 双 rAF 推迟建选区——先让 chat-sel-active 的放开样式完整走一帧渲染，
+    //   避开「样式切换与 addRange 同帧」时内核选择高亮的错位绘制；
+    // ② 选区收窄到正文节点（用户消息 __text / AI 消息 markdown-body，回退整气泡），
+    //   不含气泡 padding 与操作钮——跨块矩形更少，XWeb 等内核行盒级选区错位概率更低。
+    //   复制内容不受影响（正文文本都在这两个节点内，复制跟随选区逻辑不变）。
+    let raf1 = 0;
+    let raf2 = 0;
+    const run = () => {
+      const content = wrapRef.current?.querySelector(
+        ':scope > .chat-bubble .chat-bubble__text, :scope > .chat-bubble .markdown-body',
+      ) ?? wrapRef.current?.querySelector(':scope > .chat-bubble');
+      const sel = window.getSelection();
+      if (!content || !sel) return;
+      const range = document.createRange();
+      range.selectNodeContents(content);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(run);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [selActive]);
   return (
     <div
@@ -500,6 +529,9 @@ const MessageBubble = memo(function MessageBubble({
       className={`chat-bubble-wrap ${msg.role === 'user' ? 'is-right' : 'is-left'}${selectMode ? ' is-selecting' : ''}${selectMode && checked ? ' is-checked' : ''}${selActive ? ' chat-sel-active' : ''}${msg.streaming ? ' notranslate' : ''}`}
       data-msg-id={msg.id}
       onPointerDown={canLongPress && !selectMode ? (e) => {
+        // 鼠标不走长按链：PC 上按住 500ms 会误触发「就地全选+菜单」（截图选中全文的
+        // 根因），且原生拖选已由 CSS 在 hover+精指针环境放开，右键弹同款菜单（下方）
+        if (e.pointerType === 'mouse') return;
         // 仅主键/触摸；移动指针滑出取消
         if (e.button !== 0) return;
         clearPress();
@@ -509,8 +541,18 @@ const MessageBubble = memo(function MessageBubble({
             ?? wrapRef.current)?.getBoundingClientRect();
           if (rect) onLongPress?.(msg.id, rect);
           if (navigator.vibrate) navigator.vibrate(15);
-          if (navigator.vibrate) navigator.vibrate(15);
         }, 500);
+      } : undefined}
+      onContextMenu={canLongPress && !selectMode ? (e) => {
+        // PC 右键 = 同款操作菜单（复制/多选，微信 PC 版习惯）：不触发就地全选，
+        // 局部复制由原生拖选完成（右键前已选中的区段=「复制跟随选区」）。
+        // 触屏长按也会派发 contextmenu——非鼠标环境直接放行，冒泡到消息区
+        // 容器统一 preventDefault，避免与长按菜单重复弹出。
+        if (!IS_MOUSE_PRIMARY) return;
+        e.preventDefault();
+        const rect = (wrapRef.current?.querySelector(':scope > .chat-bubble')
+          ?? wrapRef.current)?.getBoundingClientRect();
+        if (rect) onLongPress?.(msg.id, rect, { selectAll: false });
       } : undefined}
       onPointerUp={clearPress}
       onPointerLeave={clearPress}
@@ -701,6 +743,17 @@ const MessageBubble = memo(function MessageBubble({
                           <span className="chat-proj-choices__name">{c.name}</span>
                         </button>
                       ))}
+                      {/* 1329：显式「没有我的项目」——等价于用户发这句话，
+                          继续走弹窗全量搜索（是否勾选兜底由弹窗决定） */}
+                      <button
+                        type="button"
+                        data-testid="chat-proj-none"
+                        className="chat-proj-choices__btn chat-proj-choices__btn--none"
+                        disabled={answered}
+                        onClick={() => onProjectNone?.(msg.id)}
+                      >
+                        <span className="chat-proj-choices__name">没有我的项目</span>
+                      </button>
                     </div>
                     {tail && <MarkdownRenderer content={tail} compact={compact} streaming={msg.streaming} />}
                   </>
@@ -950,6 +1003,8 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
+/** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
+
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
 // ①行为纠正——先描述问题再转工单（有用户上来就说转工单，没描述没法提准）；
 // ②功能引导——查工单/查项目/描述现象/指定处理人。仅 call 场景轮播，其他场景静态文案。
@@ -1122,9 +1177,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 就地选中的消息 id（安卓；fixed 手柄坐标已随自绘手柄一并移除）
   const [selMsgId, setSelMsgId] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const openPressMenu = useCallback((id: string, rect: DOMRect) => {
+  const openPressMenu = useCallback((id: string, rect: DOMRect, opts?: { selectAll?: boolean }) => {
     setPressMenu({ id, rect });
-    setSelMsgId(id);   // 长按同时就地全选该消息（MessageBubble 内 effect 执行）
+    // 长按同时就地全选该消息（MessageBubble 内 effect 执行）；PC 右键不全选，
+    // 选区交给原生拖选（复制跟随当前选区，无选区=整条）
+    if (opts?.selectAll !== false) setSelMsgId(id);
   }, []);
   const closePressMenu = useCallback(() => setPressMenu(null), []);
   // pressMenu 关闭（外点/复制/多选）→ 统一清选区与手柄
@@ -1484,6 +1541,20 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     dualTicket: boolean;      // 兜底双工单：项目不在项目集时勾选，生成申请单派给项目负责人
     projectOwner: UserItem | null;  // 双工单场景下选中的项目负责人
   }>({ visible: false, draft: null, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
+  // 快速提单（ORS-1332）：USP产品 项目选定后，AI 发 version_ask → 本面板选版本
+  // → /qa/ticket/quick 生成带版本的草稿 → 复用 ticketConfirm 弹窗。
+  const [quickVersionAsk, setQuickVersionAsk] = useState<{
+    visible: boolean;
+    sessionId: string;
+    project: string;
+    projectId: string;
+  } | null>(null);
+  // 快速提单 USP产品 的简化确认弹窗（与 ticketConfirm 大弹窗并行，互斥打开）
+  const [quickConfirm, setQuickConfirm] = useState<{
+    visible: boolean;
+    sessionId: string;
+    draft: TicketDraft | null;
+  } | null>(null);
   // 代他人提单（代理提单）：本弹窗内的被代理人。
   // 弹窗打开时按 AI 草稿的 on_behalf_of_name 预填（AI 只给姓名，精确到 users.id 由人确认），
   // 提交时以 id 透传 overrides.on_behalf_of。见 ai/core/task_adapter.py 的降级策略。
@@ -2314,6 +2385,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             turnChoices = choices;
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板
+          if (data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：附件+文字路径与纯文字路径统一挂可点按钮
           if (Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
             const vchoices = data.vehicle_choices as Array<string>;
@@ -2339,9 +2420,41 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onStatus: (st) => {
           const stage = String(st.stage || '');
           const label = typeof st.label === 'string' ? st.label.trim() : '';
+          // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
+          if (stage === 'review' && st.draft) {
+            const draft = st.draft as TicketDraft;
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
+            )));
+            setQuickVersionAsk(null);  // 版本面板尚未关闭时（用户直接打字答版本）兜底收起
+            if (isQuickUspDraft(draft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft });
+              return;
+            }
+            setTicketConfirm({
+              visible: true,
+              draft,
+              overrides: {},
+              submitting: false,
+              force_submit: !!st.force_submit,
+              dualTicket: false,
+              projectOwner: null,
+            });
+            void loadTicketSteps(String(draft.type ?? ''));
+            void loadProjectMatch(sid);
+            return;
+          }
           if ((stage === 'web_searching' || stage === 'tool_running') && label) {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: label } : m
+            )));
+          } else if (stage === 'quick_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
+            )));
+          } else if (stage === 'generating_ticket') {
+            setMessages((prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
             )));
           } else if (stage === 'retrieving') {
             setMessages((prev) => prev.map((m) => (
@@ -2695,6 +2808,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, project_choices: choices } : m)));
             }
           }
+          // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板（版本列表由面板拉取）
+          if (currentEvent === 'result' && data.version_ask && data.quick_ticket) {
+            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            setQuickVersionAsk({
+              visible: true,
+              sessionId: sid,
+              project: String(qt.project || 'USP产品'),
+              projectId: String(qt.project_id || ''),
+            });
+          }
           // 车型追问气泡（0930）：result 携带 vehicle_choices → 挂到本轮 assistant
           // 气泡渲染可点按钮（点击=发送选项全文）。题面 token 已流式上屏，按钮随定稿出现
           if (currentEvent === 'result' && Array.isArray(data.vehicle_choices) && data.vehicle_choices.length) {
@@ -2744,13 +2867,27 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'status' && data.stage === 'review' && data.draft) {
             // 生成完成：清掉「正在生成工单」动画，等待后端回填的「已生成工单草稿…」token
             setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, phase: undefined } : m
+              m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
+            // 版本面板尚未关闭时（用户直接打字答版本号）兜底收起
+            setQuickVersionAsk(null);
+            const _reviewDraft = data.draft as TicketDraft;
+            if (isQuickUspDraft(_reviewDraft)) {
+              setQuickConfirm({ visible: true, sessionId: sid, draft: _reviewDraft });
+              return;
+            }
             setTicketConfirm((s) => {
-              if (s.visible) return s;
+              // 同一版草稿重复发 review → 保留用户正在编辑的 overrides；
+              // 不同草稿（1224：重复提单时后端重建了一版）→ 必须替换，不能
+              // 因为弹窗开着就把新草稿丢掉、继续显示上一版内容。
+              const _incoming = data.draft as TicketDraft;
+              if (s.visible && s.draft?.ticket_id
+                      && s.draft.ticket_id === _incoming.ticket_id) {
+                return s;
+              }
               return {
                 visible: true,
-                draft: data.draft as TicketDraft,
+                draft: _incoming,
                 overrides: {},
                 submitting: false,
                 force_submit: !!data.force_submit,
@@ -2770,6 +2907,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             if ((stage === 'web_searching' || stage === 'tool_running') && label) {
               setMessages((prev) => prev.map((m) => (
                 m.id === assistantId ? { ...m, statusText: label } : m
+              )));
+            } else if (stage === 'quick_ticket') {
+              setMessages((prev) => prev.map((m) => (
+                m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
               )));
             } else if (stage === 'retrieving') {
               setMessages((prev) => prev.map((m) => (
@@ -2943,6 +3084,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const pickProjectChoiceRef = useRef(pickProjectChoice);
   pickProjectChoiceRef.current = pickProjectChoice;
   const handleProjectChoice = useCallback((msgId: string, index: number) => pickProjectChoiceRef.current(msgId, index), []);
+  // 1329：显式「没有我的项目」= 直接发这句话（与用户手打等价，AI 跳项目追问）
+  const pickProjectNone = (_msgId: string) => {
+    if (sendingRef.current) return;
+    send('没有我的项目');
+  };
+  const pickProjectNoneRef = useRef(pickProjectNone);
+  pickProjectNoneRef.current = pickProjectNone;
+  const handleProjectNone = useCallback((msgId: string) => pickProjectNoneRef.current(msgId), []);
   // 车型选项按钮点击（0930）：发送选项全文（自描述且源自知识库，下轮检索
   // query 质量更好）。ref 转发同项目题；发送锁占用时忽略，等流式结束再点。
   const pickVehicleChoice = (msgId: string, choice: string) => {
@@ -3394,6 +3543,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const { draft, missing_fields } = data;
       // 打开确认弹窗，让用户核对/编辑/补字段
       setTicketMissing(null); // 已就绪，清掉待补充清单
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId, draft });
+        return;
+      }
       setTicketConfirm({ visible: true, draft, overrides: {}, submitting: false, force_submit: false, dualTicket: false, projectOwner: null });
       // 按 AI 识别的工单类型拉取处理阶段列表，并回填默认阶段完成时间
       void loadTicketSteps(String(draft.type ?? ''));
@@ -3477,6 +3630,49 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
   }, []);
 
+  /** 快速提单（ORS-1332）：版本面板选定 → 生成带版本的草稿 → 打开简化确认弹窗 */
+  const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
+    const ask = quickVersionAsk;
+    if (!ask) return;
+    try {
+      const quickBody = version.kind === 'pending'
+        ? { usp_version: null, usp_version_pending: true }
+        : { usp_version: { id: version.id, semver: version.semver } };
+      const res = await qaPrepareQuickTicket({
+        session_id: ask.sessionId,
+        project: ask.project,
+        project_id: ask.projectId,
+        ...quickBody,
+      });
+      if (res?.code !== 0 || !res?.data?.draft) {
+        Toast({ message: res?.message || '生成工单草稿失败，请重试', theme: 'error' });
+        return;
+      }
+      const draft = res.data.draft as TicketDraft;
+      setQuickVersionAsk(null);
+      if (isQuickUspDraft(draft)) {
+        setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
+        return;
+      }
+      setTicketConfirm({
+        visible: true,
+        draft,
+        overrides: {},
+        submitting: false,
+        force_submit: false,
+        dualTicket: false,
+        projectOwner: null,
+      });
+      void loadTicketSteps(String(draft.type ?? ''));
+      void loadProjectMatch(ask.sessionId);
+    } catch (e) {
+      Toast({
+        message: e instanceof Error ? e.message : '生成工单草稿失败，请重试',
+        theme: 'error',
+      });
+    }
+  }, [quickVersionAsk, loadTicketSteps, loadProjectMatch]);
+
   // ── 工单概览气泡 + 派单轮询 ──────────────────────────────────
   const tasksReq = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
   const adminReq = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, '后台管理'), []);
@@ -3533,6 +3729,77 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     pollingRef.current.add(msgId);
     pollDispatch(msgId, dbId, ov, 0);
   }, [pollDispatch]);
+
+  /** 快速提单简化弹窗提交：confirm → 落库概览气泡 → 派单轮询 */
+  const handleQuickSubmit = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides);
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '提交工单失败', theme: 'error' });
+        return false;
+      }
+      const ticket = res.data?.ticket as Record<string, unknown> | undefined;
+      const ov: NonNullable<Message['ticket_overview']> = {
+        db_id: (res.data?.db_id as number) ?? 0,
+        ticket_id: (ticket?.ticket_id as string) || q.draft.ticket_id || '',
+        title: (ticket?.title as string) || q.draft.title || '工单',
+        type: (ticket?.type as string) || q.draft.type,
+        priority: (ticket?.priority as string) || q.draft.priority,
+        project: (ticket?.project as string) || q.draft.project || 'USP产品',
+        description: (ticket?.description as string) || q.draft.description,
+        created_at: new Date().toISOString(),
+      };
+      let dbMsgId: number | null = null;
+      if (convRef.current) {
+        try {
+          const saved = await appendMessage(convRef.current, 'assistant', JSON.stringify(ov), {
+            messageType: 'text',
+            metadata: JSON.stringify({ kind: 'ticket_overview' }),
+          });
+          dbMsgId = saved.id;
+        } catch { /* 概览落库失败不阻塞 */ }
+      }
+      const ovMsg: Message = {
+        id: dbMsgId != null ? String(dbMsgId) : uid(),
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        subtype: 'ticket_overview',
+        ticket_overview: ov,
+      };
+      setMessages((prev) => [...prev, ovMsg]);
+      if (ov.db_id) startDispatchPoll(ovMsg.id, ov.db_id, ov);
+      refreshTasks();
+      Toast({ message: '工单已生成', theme: 'success' });
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `提交工单失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, startDispatchPoll, refreshTasks]);
+
+  /** 快速提单：保存草稿（DRAFT 落库，进「待我处理」；不派单/不生成概览气泡） */
+  const handleQuickSaveDraft = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
+    const q = quickConfirm;
+    if (!q?.sessionId || !q.draft) return false;
+    try {
+      const res = await qaConfirmTicket(q.sessionId, overrides, { saveDraft: true });
+      if (res?.code !== 0) {
+        Toast({ message: res?.message || '保存草稿失败', theme: 'error' });
+        return false;
+      }
+      Toast({ message: '草稿已保存，可在「待我处理」中继续填写', theme: 'success' });
+      refreshTasks();
+      setQuickConfirm(null);
+      return true;
+    } catch (err) {
+      Toast({ message: `保存草稿失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+      return false;
+    }
+  }, [quickConfirm, refreshTasks]);
 
   // 对话内工单概览气泡「重新派单」：确认 → 调 re-dispatch → 清空 assigned_to_name 回到「派单中」→ 重新轮询显示新接单人
   const handleRedispatchConfirm = useCallback(async () => {
@@ -4148,6 +4415,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             onOpenTicket={handleOpenTicket}
             onRedispatch={openRedispatch}
             onProjectChoice={handleProjectChoice}
+            onProjectNone={handleProjectNone}
             answered={answered}
             selectedChoice={selectedChoice}
             onVehicleChoice={handleVehicleChoice}
@@ -4570,6 +4838,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           submitting={feedbackSubmitting}
           onClose={() => { if (!feedbackSubmitting) setFeedbackTarget(null); }}
           onSubmit={handleFeedbackSubmit}
+        />
+
+        {/* 快速提单（ORS-1332）：USP产品 版本选择面板 */}
+        <QuickVersionSheet
+          visible={!!quickVersionAsk?.visible}
+          onClose={() => {
+            const ask = quickVersionAsk;
+            setQuickVersionAsk(null);
+            // 取消版本选择 = 放弃本次快速提单：清后端快速状态（无草稿时才清，
+            // 有草稿的弹窗取消走 handleCancelTicketConfirm 的既有路径）
+            if (ask?.sessionId) qaClearDraft(String(ask.sessionId)).catch(() => {});
+          }}
+          onConfirm={handleQuickVersionConfirm}
+        />
+
+        {/* 快速提单 USP产品 简化确认弹窗（Bug 文档字段 / 需求指派+参与人） */}
+        <QuickTicketConfirmModal
+          visible={!!quickConfirm?.visible}
+          draft={quickConfirm?.draft ?? null}
+          onSubmit={handleQuickSubmit}
+          onSaveDraft={handleQuickSaveDraft}
+          onClose={() => setQuickConfirm(null)}
         />
 
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
