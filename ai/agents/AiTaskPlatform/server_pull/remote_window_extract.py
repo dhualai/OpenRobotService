@@ -466,62 +466,17 @@ def has_inline_timestamp(path: str) -> bool:
     return INLINE_TS_B.search(head) is not None
 
 
-def scan_inline(path: str, start: str, end: str, matchers: list, excludes: list, max_hits: int,
-                deadline: float = 0.0, must: list = None, anchor: str = None):
-    """无行首时间戳的文件（如 main.err.log 里 DEBUG 行与带时间的报错行混排）：只取「行内带时间、且落在窗口内」的行。
-
-    一行一条，不做续行归属（续行没有时间，无从判断属于哪条）。没有时间的行直接跳过，不假装读过。
-    返回 (hits, info)，结构与 scan_file 一致。
-    """
-    head_n = max(1, max_hits // 2)
-    head: list = []
-    tail = collections.deque(maxlen=max(1, max_hits - head_n))
-    total = [0]
-    info = {"lines_scanned": 0, "first_ts": None, "last_ts": None, "limit_hit": False,
-            "hits_total": 0, "omitted": 0, "deadline_hit": False, "ts_format": "inline"}
-    near = {"before": None, "after": None}
-    with open(path, "rb") as fh:
-        for raw in fh:
-            info["lines_scanned"] += 1
-            line = ANSI_RE.sub("", raw.decode("utf-8", "replace").rstrip("\r\n"))
-            m = INLINE_TS_RE.search(line)
-            if m:
-                ts = m.group(1)
-                if info["first_ts"] is None:
-                    info["first_ts"] = ts
-                info["last_ts"] = ts
-                if start <= ts <= end:
-                    if excludes and any(x.search(line) for x in excludes):
-                        pass
-                    elif matchers and not any(x.search(line) for x in matchers):
-                        pass
-                    elif must and not any(x.search(line) for x in must):
-                        pass
-                    else:
-                        if anchor is not None:
-                            if ts <= anchor and (near["before"] is None or ts > near["before"]):
-                                near["before"] = ts
-                            if ts >= anchor and (near["after"] is None or ts < near["after"]):
-                                near["after"] = ts
-                        total[0] += 1
-                        item = (ts, cap_entry(line))
-                        if len(head) < head_n:
-                            head.append(item)
-                        else:
-                            tail.append(item)
-            if deadline and info["lines_scanned"] % 20000 == 0 and time.time() > deadline:
-                info["deadline_hit"] = True
-                break
-    hits = head + list(tail)
-    info["hits_total"] = total[0]
-    info["omitted"] = total[0] - len(hits)
-    info["limit_hit"] = info["omitted"] > 0
-    info["nearest_before"], info["nearest_after"] = near["before"], near["after"]
-    return hits, info
+def _matches_entry(text, matchers, excludes, keywords):
+    return (
+        (not excludes or not any(pattern.search(text) for pattern in excludes))
+        and (not matchers or any(pattern.search(text) for pattern in matchers))
+        and (not keywords or any(pattern.search(text) for pattern in keywords))
+    )
 
 
 def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, max_hits: int,
-              keep_full: bool = False, deadline: float = 0.0, must: list = None, anchor: str = None):
+              keep_full: bool = False, deadline: float = 0.0, must: list = None, anchor: str = None,
+              *, inline: bool = False):
     """按「条目」扫描：一条 = 一行时间戳开头 + 其后的续行（traceback 等）。
 
     普通文件先二分定位到 start，越过 end 即停止读取，不读完 512MB 轮转文件。
@@ -534,16 +489,18 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
     deadline：epoch 秒，到点停止扫描并标 info["deadline_hit"]；0 表示不限。
     must：关键词，任一命中即可；与 matchers（车号 / 任务号）之间是「且」。
     anchor：规整后的时间点。记录窗口内离它最近的命中（nearest_before / nearest_after），精确统计，不受头尾截断影响。
+    inline：按行内时间筛选，不二分、不关联无时间戳的续行。
     返回 (hits, info)，hits = [(ts, 文本)]，info 含 hits_total / omitted / nearest_*。
     """
     fh, proc = _open(path)
     head_n = max(1, max_hits // 2)
     head: list = []
     tail = collections.deque(maxlen=max(1, max_hits - head_n))
-    total = [0]
-    info = {"lines_scanned": 0, "first_ts": None, "last_ts": None, "limit_hit": False,
-            "hits_total": 0, "omitted": 0, "deadline_hit": False}
-    near = {"before": None, "after": None}
+    parse_timestamp = INLINE_TS_RE.search if inline else TS_RE.match
+    info = {"lines_scanned": 0, "first_ts": None, "last_ts": None,
+            "hits_total": 0, "deadline_hit": False, "nearest_before": None, "nearest_after": None}
+    if inline:
+        info["ts_format"] = "inline"
     cur: list = []
     cur_ts = None
 
@@ -551,18 +508,15 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
         if ts is None or not lines or ts < start or ts > end:
             return
         text = "\n".join(lines)
-        if excludes and any(x.search(text) for x in excludes):
-            return
-        if matchers and not any(m.search(text) for m in matchers):
-            return
-        if must and not any(m.search(text) for m in must):
+        if not _matches_entry(text, matchers, excludes, must):
             return
         if anchor is not None:
-            if ts <= anchor and (near["before"] is None or ts > near["before"]):
-                near["before"] = ts
-            if ts >= anchor and (near["after"] is None or ts < near["after"]):
-                near["after"] = ts
-        total[0] += 1
+            before, after = info["nearest_before"], info["nearest_after"]
+            if ts <= anchor and (before is None or ts > before):
+                info["nearest_before"] = ts
+            if ts >= anchor and (after is None or ts < after):
+                info["nearest_after"] = ts
+        info["hits_total"] += 1
         item = (ts, text if keep_full else cap_entry(text))
         if len(head) < head_n:
             head.append(item)
@@ -570,21 +524,24 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
             tail.append(item)
 
     try:
-        if proc is None:
+        if proc is None and not inline:
             _seek_to_start(fh, os.path.getsize(path), start)
         for raw in fh:
             info["lines_scanned"] += 1
             line = ANSI_RE.sub("", raw.decode("utf-8", "replace").rstrip("\r\n"))
-            m = TS_RE.match(line)
+            m = parse_timestamp(line)
             if m:
                 ts = m.group(1)
-                emit(cur_ts, cur)
                 if info["first_ts"] is None:
                     info["first_ts"] = ts
                 info["last_ts"] = ts
-                if ts > end:
-                    break
-                cur, cur_ts = [line], ts
+                if inline:
+                    emit(ts, [line])
+                else:
+                    emit(cur_ts, cur)
+                    if ts > end:
+                        break
+                    cur, cur_ts = [line], ts
             elif cur:
                 cur.append(line)
             if deadline and info["lines_scanned"] % 20000 == 0 and time.time() > deadline:
@@ -598,10 +555,8 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
             proc.kill()
             proc.wait()
     hits = head + list(tail)
-    info["hits_total"] = total[0]
-    info["omitted"] = total[0] - len(hits)
+    info["omitted"] = info["hits_total"] - len(hits)
     info["limit_hit"] = info["omitted"] > 0
-    info["nearest_before"], info["nearest_after"] = near["before"], near["after"]
     return hits, info
 
 
@@ -693,16 +648,14 @@ def run_window(a) -> dict:
             if time.time() - t_start > time_budget:
                 unscanned.append({"source": name, "file": path})  # 时间预算用尽：不假装读过
                 continue
-            if not has_timestamp(path):
-                if not has_inline_timestamp(path):
-                    untimestamped.append({"source": name, "file": path})
-                    continue
-                # 行首没有时间、行内有（如 DEBUG 行与带时间的报错混排）：只取窗口内带时间的行
-                hits, info = scan_inline(path, start, end, matchers, excludes, a.max_hits_per_file,
-                                         deadline=t_start + time_budget, must=must, anchor=anchor)
-            else:
-                hits, info = scan_file(path, start, end, matchers, excludes, a.max_hits_per_file,
-                                       deadline=t_start + time_budget, must=must, anchor=anchor)
+            inline = not has_timestamp(path)
+            if inline and not has_inline_timestamp(path):
+                untimestamped.append({"source": name, "file": path})
+                continue
+            hits, info = scan_file(
+                path, start, end, matchers, excludes, a.max_hits_per_file,
+                deadline=t_start + time_budget, must=must, anchor=anchor, inline=inline,
+            )
             scanned_n += 1
             src_total += info["hits_total"]
             src_deadline = src_deadline or info["deadline_hit"]
@@ -898,15 +851,9 @@ def run_latest(a) -> dict:
         mt, path = max(files)  # 每组只看最新一个文件
         entries, partial = _tail_entries(path)
         line_ts = [ts for ts, _ in entries]
-        hits = []
-        for ts, text in entries:
-            if excludes and any(x.search(text) for x in excludes):
-                continue
-            if matchers and not any(m.search(text) for m in matchers):
-                continue
-            if must and not any(m.search(text) for m in must):
-                continue
-            hits.append((ts, text))
+        hits = [
+            (ts, text) for ts, text in entries if _matches_entry(text, matchers, excludes, must)
+        ]
         out[key] = {
             "file": path,
             "mtime": fmt_epoch(mt),

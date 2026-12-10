@@ -677,7 +677,7 @@ class UspVehicleStateCapability(BaseCapability):
             if not vehicles:
                 return _fail("还原历史车态需要车号（params.vehicle）", need="vehicle")
             from ai.agents.AiTaskPlatform.server_pull import usp_ops
-            from ai.agents.AiTaskPlatform.server_pull.pull_usp_window import render_summary
+            from ai.agents.AiTaskPlatform.server_pull.pull_usp_window import render_vehicle_snapshot
             lookback = max(1, min(60, _int(p.get("lookback_minutes"), 10) or 10))
             _emit(kwargs, pid, f"还原历史车态：{vehicles[0]} @ {_fmt(at)}", "in_progress")
             res = await usp_ops.vehicle_state_at(env_id, at=_fmt(at), vehicle=vehicles[0], lookback_min=lookback)
@@ -685,7 +685,7 @@ class UspVehicleStateCapability(BaseCapability):
                 _emit(kwargs, pid, f"历史车态还原失败：{str(res.get('error'))[:80]}", "completed")
                 return _fail(f"历史车态还原失败：{res.get('error')}", env_id=env_id)
             found = res.get("found") or {}
-            body = render_summary(res)
+            body = render_vehicle_snapshot(res)
             if not (found.get("mqtt_state") or found.get("dynamic_map")):
                 body += (f"\n> 该时刻前 {lookback} 分钟内没有找到任何车态记录。**不代表车不存在**："
                          "可能车号写法不同、时间偏差（现场 CST / 库里 UTC），或日志已轮转。\n")
