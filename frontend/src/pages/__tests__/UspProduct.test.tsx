@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
   fetchUspGraph: vi.fn(), fetchUspMembers: vi.fn(), fetchUspMemberOptions: vi.fn(), saveUspMembers: vi.fn(),
   fetchUspDocuments: vi.fn(), saveUspDocuments: vi.fn(),
   fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
+  saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
+  fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
 }));
 
 vi.mock('@/api/usp', () => ({
@@ -21,6 +23,17 @@ vi.mock('tdesign-mobile-react', () => ({
 
 function renderPage() {
   return render(<MemoryRouter><UspProduct /></MemoryRouter>);
+}
+
+const editableRelease = { version_id: '2.11.0', content: '当前 Release', tip: '当前 tip', revision: 'r1', can_edit: true };
+const renamedVersions = { items: [{ version_id: '2.11.3', status: '当前' }, { version_id: '2.10.0', status: '历史' }], current_version_id: '2.11.3', next_refresh_at: '2026-12-21T09:00:00+08:00', can_edit: true };
+
+async function openReleaseDraft() {
+  fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
+  const dialog = await screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '未保存正文' } });
+  fireEvent.change(within(dialog).getByRole('textbox', { name: '版本 tip' }), { target: { value: '未保存 tip' } });
+  return dialog;
 }
 
 describe('USP 产品页', () => {
@@ -44,6 +57,8 @@ describe('USP 产品页', () => {
     api.fetchUspMembers.mockResolvedValue({ items: [], can_edit: true });
     api.fetchUspMemberOptions.mockResolvedValue({ department_name: '智能规划研究院', items: [{ id: 'u1', name: '张工', username: 'alice' }, { id: 'u2', name: '李工', username: 'bob' }] });
     api.saveUspMembers.mockResolvedValue({ items: [{ role: '负责人', user_id: 'u1', name: '张工', username: 'alice' }], can_edit: true });
+    api.saveUspKnowledgeRelease.mockReset();
+    api.saveUspKnowledgeRelease.mockImplementation(async (versionId: string, payload: object) => ({ ...editableRelease, ...payload, version_id: versionId, revision: 'r2' }));
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -295,6 +310,108 @@ describe('USP 产品页', () => {
     expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.1');
     expect(screen.getByRole('option', { name: 'v3.0.0（计划中）' })).toBeInTheDocument();
+  });
+
+  it('Release 编辑锁定当前版本并暂停刷新，取消后恢复刷新', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ version_id: '2.11.0', content: '当前 Release', tip: '当前 tip', revision: 'r1', can_edit: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '固定版本的草稿' } });
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.1', status: '当前' }, { version_id: '2.11.0', status: '历史' }], current_version_id: '2.11.1', can_edit: true });
+    fireEvent(window, new Event('focus'));
+    await act(async () => {});
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('固定版本的草稿');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+  });
+
+  it('远端改号后 focus 不切走 Release 草稿，旧版本保存 404 保留正文和 tip，取消后切到新号', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    api.saveUspKnowledgeRelease.mockRejectedValueOnce(Object.assign(new Error('版本不存在或已改号，请刷新版本列表后重试'), { statusCode: 404 }));
+    renderPage();
+    const dialog = await openReleaseDraft();
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent(window, new Event('focus'));
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => {});
+    expect(screen.getByRole('dialog', { name: '编辑 Release 与 tip' })).toBe(dialog);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'v2.11.0（当前）' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新增版本' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '修改版本号' })).toBeDisabled();
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存 Release' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('版本不存在或已改号，请刷新版本列表后重试');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('未保存 tip');
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', { content: '未保存正文', tip: '未保存 tip', revision: 'r1' });
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+    expect(screen.queryByRole('option', { name: /v2.11.0/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '选择版本' })).not.toBeDisabled();
+  });
+
+  it('编辑开始前的版本列表请求迟到且旧号已移除，仍保留编辑上下文和旧版本选项', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    await screen.findByRole('button', { name: '编辑 Release 与 tip' });
+    let finishRefresh: (value: typeof renamedVersions) => void = () => undefined;
+    api.fetchUspManagedVersions.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    const dialog = await openReleaseDraft();
+    await act(async () => { finishRefresh(renamedVersions); });
+    expect(screen.getByRole('dialog', { name: '编辑 Release 与 tip' })).toBe(dialog);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(screen.getByRole('option', { name: 'v2.11.0（当前）' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('未保存 tip');
+    expect(api.fetchUspKnowledgeRelease).not.toHaveBeenCalledWith('2.11.3');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3'));
+  });
+
+  it('Release 草稿编辑期间暂停周一自动刷新，取消后立即获取远端改号结果', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-14T00:59:59Z'));
+    api.fetchUspManagedVersions.mockResolvedValueOnce({ items: [{ version_id: '2.11.0', status: '当前' }], current_version_id: '2.11.0', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true });
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '编辑 Release 与 tip' }));
+    const dialog = screen.getByRole('dialog', { name: '编辑 Release 与 tip' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Release 内容' }), { target: { value: '跨周未保存正文' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '版本 tip' }), { target: { value: '跨周未保存 tip' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+    expect(within(dialog).getByRole('textbox', { name: 'Release 内容' })).toHaveValue('跨周未保存正文');
+    expect(within(dialog).getByRole('textbox', { name: '版本 tip' })).toHaveValue('跨周未保存 tip');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '取消' })); });
+    expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3');
+  });
+
+  it('人工保存成功解除 Release 编辑锁并恢复列表刷新', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue(editableRelease);
+    renderPage();
+    const dialog = await openReleaseDraft();
+    api.fetchUspManagedVersions.mockResolvedValue(renamedVersions);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存 Release' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑 Release 与 tip' })).not.toBeInTheDocument());
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.3');
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', { content: '未保存正文', tip: '未保存 tip', revision: 'r1' });
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(api.fetchUspManagedVersions).toHaveBeenCalledTimes(3));
   });
 
   it('页面恢复可见时获取新版本，但不改变正在查看的历史版本', async () => {

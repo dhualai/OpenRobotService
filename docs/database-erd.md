@@ -42,6 +42,14 @@
 
 上线前先备份并确认两列均存在：前次的 `members JSON NULL` 和本次的 `version_meta JSON NULL`。生产默认 check，缺列时需先按结构同步流程补齐；测试默认 sync 可自动补齐，仓库 `DEPLOY_SCHEMA_MODE` 变量可覆盖默认值，但不能设为 off 规避校验。确认后端进程可读知识库目录，然后发布前后端；后台自行初始化，无需人工 INSERT 历史版本或新建表。Release 正文接口复用知识库部门可见范围和安全媒体签名。
 
+### 2026-12-10 增量：Release 编辑与产品可见性
+
+`users.usp_product_visible BOOLEAN NULL` 保存产品可见性覆盖：NULL 使用在职研究院默认规则，true/false 显式显示/隐藏；停用状态仍强制拒绝。现有 schema-sync 将该可空新增列识别为 AUTOMATIC，可选修订 `a9e3c6f108d2` 只补列、无回填，downgrade 保留列与值；新后端启动前必须先通过 schema 检查，不依赖部署自动执行 Alembic。
+
+Release/tip 不新建业务表，在既有 `usp_version_settings.version_meta.release_state` 保存当前内容、tip、变更链头、实际编辑人/时间、文件基线摘要及待同步状态。不可变的历史快照独立保存到持久化 `KB_DIR/.usp-release-history`，按已提交父链读取；数据库与 Markdown、快照必须一起备份。先提交数据库同步意图，再以已提交链头命名的原文件暂存及不覆盖式文件发布恢复中断，周期恢复与周排期使用独立事务。
+
+本阶段 Release 读取改用 USP 产品范围授权，不再借用整个知识库授权；知识库编辑入口仍额外要求原有知识库权限。专属图片签名仅限版本历史目录内允许的图片，不签发任意知识文档。部署、存储卷要求及验收见 `docs/usp-release-editing.md`。
+
 ### 保留兼容：USP 旧成员关系表
 
 `usp_version_members` 由历史修订 `b7d4f0a91c62` 创建，继续注册 `UspVersionMember` ORM，不在本次发布删除。
