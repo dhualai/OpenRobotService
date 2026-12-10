@@ -70,6 +70,20 @@
 - **提交代码前** → 阅读 `review-checklist.md`
 - **查看命令** → 阅读 `quick-reference.md`
 
+## 主流程接口原始用例
+
+下面的分组覆盖 [主流程接口清单](../../ci/flow-tests.txt)中的 53 条用例。打开文档即可核对输入、预期和对应脚本，实跑结果在当次 Test Gate 技术日志中查看。
+
+| 功能 | 用例数 |
+| --- | ---: |
+| [登录与鉴权](cases/API-AUTH.md) | 12 |
+| [会话、问答与转工单](cases/API-CALL-CONVERSATION.md) | 6 |
+| [我的任务、催办与升级选人](cases/API-CALL-TASKS.md) | 8 |
+| [工单创建与查询](cases/API-TASK-CRUD.md) | 9 |
+| [工单指派与接单](cases/API-TASK-ASSIGN.md) | 7 |
+| [工单状态与业务闭环](cases/API-TASK-FLOW.md) | 6 |
+| [工单评论与阶段协商](cases/API-TASK-COLLABORATION.md) | 5 |
+
 ---
 
 ## 相关外部文档
