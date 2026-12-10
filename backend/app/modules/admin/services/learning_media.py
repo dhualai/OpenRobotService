@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import re
+import time
 from pathlib import PurePath
 from uuid import uuid4
 
@@ -11,6 +14,7 @@ from app.models.learning import LearningArticle
 from app.modules.admin.api.auth import has_permission_code
 from app.modules.admin.services.learning_content import ArticleMedia
 from app.services.permission_service import PERM_LEARNING
+from app.utils.attachment_proxy import minio_ranged_response
 from app.utils.minio_client import minio_client
 
 
@@ -112,8 +116,34 @@ async def url(db, actor, article_id, media_id, review_id=None):
             content = detail["article"]["content"]
         if media_id not in {item["id"] for item in content.get("media", [])}:
             raise HTTPException(404, "媒体不存在或不属于可见文章版本")
+    expires = int(time.time()) + 3600
+    signature = media_signature(path, expires)
+    return {"url": f"/learning/articles/{article_id}/media/{media_id}/content?exp={expires}&sig={signature}",
+        "expires_in": 3600}
+
+
+def media_signature(path, expires):
+    if not settings.SECRET_KEY:
+        raise HTTPException(503, "媒体访问签名暂不可用")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"),
+        f"learning-media\n{path}\n{expires}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def download(article_id, media_id, expires, signature, range_header=None):
+    path = object_path(article_id, media_id)
+    if expires <= int(time.time()) or not hmac.compare_digest(signature, media_signature(path, expires)):
+        raise HTTPException(403, "媒体链接无效或已过期，请重新加载")
+    bucket, name = path.split("/", 1)
     try:
-        signed = await run_in_threadpool(minio_client.get_presigned_url, path, expires_minutes=60)
+        stat = minio_client.client.stat_object(bucket, name)
+        response = minio_ranged_response(bucket, name, int(stat.size), range_header,
+            MEDIA_TYPES[PurePath(media_id).suffix], "inline", cache_control="private, no-store")
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+    except HTTPException:
+        raise
+    except S3Error as error:
+        raise HTTPException(404 if error.code in ("NoSuchKey", "NoSuchBucket", "NoSuchObject") else 502,
+            "媒体不存在或暂不可用，请重新加载") from error
     except Exception as error:
-        raise HTTPException(502, "媒体暂不可用，请稍后重试") from error
-    return {"url": signed, "expires_in": 3600}
+        raise HTTPException(502, "媒体存储暂不可用，请稍后重试") from error
