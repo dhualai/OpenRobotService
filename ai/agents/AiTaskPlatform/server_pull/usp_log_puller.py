@@ -24,7 +24,7 @@ _QUERY_SERVICE_HINTS = (
     ),
     (
         ("不可达", "可达", "topo", "求解", "导航", "reach", "goal", "目标点", "无解"),
-        # 地图专属 TMS（如 TMS-MAP-jingmen）常含该图求解；再 DYNAMIC_MAP / 通用 TMS
+        # 优先检查对应地图的 TMS 日志，再看 DYNAMIC_MAP 和通用 TMS。
         ("TMS-MAP-", "DYNAMIC_MAP", "TMS-", "AI_map", "MapPreprocess", "TASK-MANAGER"),
     ),
     (

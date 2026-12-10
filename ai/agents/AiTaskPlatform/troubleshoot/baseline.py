@@ -13,7 +13,7 @@ from ai.core.logging import get_logger
 
 logger = get_logger("TASK_AGENT")
 
-# XQE-1 / XPL-2 / XP1151-3（前缀 2–6 个字母，后接 1–4 位数字）
+# 车号由 2–6 个字母、分隔符和 1–4 位数字组成。
 _VEHICLE_ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_－—]([0-9]{1,4})(?![0-9])")
 # 「XQE 1号车」/「XQE1号」
 _VEHICLE_CN_RE = re.compile(r"([A-Za-z]{2,6})\s*([0-9]{1,4})\s*号(?:车)?")
@@ -48,11 +48,10 @@ def extract_vehicle_ids(text: str, robot_type: str = "") -> list[str]:
     for m in _VEHICLE_CN_RE.finditer(blob):
         _add(m.group(1), m.group(2))
 
-    # 车型字段在真实工单里可能是「XQC-3、3号车（XQC-3）」这类脏值，
     # 只有纯车型代号（2–6 个字母）才用于补「N号车」。
     rtype = (robot_type or "").strip().upper()
     if re.fullmatch(r"[A-Z]{2,6}", rtype):
-        # 「1号车」这种只有数字的写法，在有车型时补成 XQE-1
+        # 用车型代号补全只有数字的车号。
         for m in re.finditer(r"(?<![0-9])([0-9]{1,4})\s*号(?:车)?", blob):
             _add(rtype, m.group(1))
 

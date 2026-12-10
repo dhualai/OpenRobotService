@@ -61,7 +61,7 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
         "sources 写对应服务：算法某服务写 algo:<服务名>（如 algo:DYNAMIC_MAP），其它平台写 mod:<模块名>。\n"
         "- 问「某个时间点有没有某种日志」（如心跳、某服务是否还在打日志）→ 派 usp_log_window，params.at=时间点，"
         "**params.keywords 填关键词**；结果会给出时间点前后最近一次命中的时间，据此回答，**不要自己从原文节选里数**。\n"
-        "  「心跳」要按对象分开理解（已在真实日志里核实）：**车的心跳** = 车的状态上报，sources=base.mqtt，keywords=[\"/state]\"]，并带车号（形如 robot/2.0/EP/<车号>/state，约 1 条/秒/车）；**TMS 实例 / TASK-MANAGER 的心跳** = sources=algo:<服务名>，keywords=[\"ALIVE\"]（形如 TMS-<地图>-SERVICES-ALIVE、TASK-MANAGER-SERVICE-ALIVE）；**动态地图没有 ALIVE 行**，判断它在不在工作就看最新模式里它最后一行的时间；**不要把 update_robot_states / refreshRobotStates 当心跳**（平台内部每秒刷新，与某车无关）。\n"
+        "  **车的心跳**是车的状态上报，用 sources=base.mqtt、keywords=[\"/state]\"] 并指定车号，主题形如 robot/2.0/<厂商>/<车号>/state。**TMS 实例 / TASK-MANAGER 的心跳**用 sources=algo:<服务名>、keywords=[\"ALIVE\"]，形如 TMS-<地图>-SERVICES-ALIVE、TASK-MANAGER-SERVICE-ALIVE。**动态地图没有 ALIVE 行**，用最新模式查看最后一条日志的时间。update_robot_states / refreshRobotStates 是平台内部状态刷新，不能作为单车心跳证据。\n"
         "- 车号、任务号、原子任务编号是定位问题的三个关键：有就分别填 vehicles / tasks（原子任务编号在各平台可能叫 taskNodeId、子任务号等，一律写进 tasks）；"
         "缺哪个都能查，只是结果会更宽，**不要因此反问用户**。\n"
         "- 问「现在」车是什么状态 → usp_vehicle_state，**不写 at**；问「当时」车态 → 同一能力，params.at 写那个时间点。\n"

@@ -1146,7 +1146,7 @@ def _make_system_prompt() -> str:
 
 硬性规则:
 - time_start/time_end、robot_filter、task_filter 只能从「日志客观事实」或「首轮锚定」里选；绝不虚构日期或ID。
-- 外设日志先用事件名（eventId）作 keyword_filter 定位触发，再从入库记录取外设 taskId（如 task-0735）作 task_filter，追执行和回调。uspTaskId 与外设 taskId 分别引用。回调响应缺任务号时，可看同一线程的相邻记录核对。
+- 外设日志先用事件名（eventId）作 keyword_filter 定位触发，再从入库记录取外设 taskId 作 task_filter，追执行和回调。uspTaskId 与外设 taskId 分别引用。回调响应缺任务号时，可看同一线程的相邻记录核对。
 - anchor、hypothesis、attribute 不读取日志。第一次读取日志必须是窄 query，禁止整日/全量扫描，禁止一开始 cat 全文件。
 - 每条 query 只验证一个假设；命中过多就缩窗，不要加大 max_results。
 - **禁止臆造错误码**（如 PATH_PLANNING_SINGLE_AGENT_NO_SOLUTION）；grep/keyword 只能用问题里出现的词、或「程序预检索」里已命中的原文片段。

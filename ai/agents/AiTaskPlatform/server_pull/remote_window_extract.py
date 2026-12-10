@@ -48,7 +48,7 @@ SUPERVISOR_LOG = "/var/log/supervisor"
 ZSTD = shutil.which("zstd") or "/opt/miniconda/bin/zstd"
 
 TS_FMT = "%Y-%m-%d %H:%M:%S"
-# 时间戳两种写法：裸时间（base/device/storage/algo…）与方括号（taskflow、monitor 的 [2026-11-30 11:05:48]）
+# 时间戳两种写法：裸时间（base/device/storage/algo…）与方括号（taskflow、monitor 的 [YYYY-MM-DD HH:MM:SS]）
 ANSI_PREFIX = r"(?:\x1b\[[0-9;]*m)*"  # supervisor 的 err.log 行首带颜色码（ESC[32m…），不剥掉就判成无时间戳
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TS_RE = re.compile(r"^" + ANSI_PREFIX + r"\[?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
@@ -56,7 +56,7 @@ _TS_LINE_B = re.compile(rb"^(?:\x1b\[[0-9;]*m)*\[?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}
 SOCKET_SLOT_RE = re.compile(r"socket\.debug\.log\.(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})(\.zst)?$")
 ALGO_FILE_GLOB = "debug_logs.log*"
 SOCKET_SLOT_SECONDS = 300
-SOCKET_SLOT_SLACK = 120  # 段名是近似起点，实测内容会越过 5 分钟（22-07 段写到 22:12:21）
+SOCKET_SLOT_SLACK = 120  # 段名是近似起点，末条日志可能超出名义时间段
 
 ENTRY_CHAR_CAP = 1500          # 单条最长保留字符，超出截断（socket 单条可达数 KB）
 DEFAULT_MAX_BYTES = 1_500_000  # 单次回传上限，按来源均分
@@ -164,7 +164,7 @@ def supervised_modules(root: str = USP, conf_dir: str = SUPERVISOR_CONF_DIR) -> 
 def discover_archives(archive_root: str = USP + "/log_archive") -> dict:
     """历史归档概况：{模块: {count, oldest, newest, total_bytes, latest_file}}。只看文件名和大小，不解压。
 
-    归档是整目录打包（如 base_20261201_020000.tar.gz，约 1.2GB），在线日志轮转掉之后，
+    归档是整目录打包。在线日志轮转掉之后，
     更早的窗口数据只可能在这里。日期取文件名里的 8 位日期。
     """
     out: dict = {}
@@ -259,7 +259,7 @@ def discover_inventory(root: str = USP, conf_dir: str = SUPERVISOR_CONF_DIR, max
     dirs_by_mod = discover_modules(root)
     modules = []
     for mod, dirs in dirs_by_mod.items():
-        # 真实现场单个模块可有数千文件（base 2311 个）：先只 stat，按 mtime 取最新的 max_files 个再探测
+        # 日志文件可能很多，先 stat，按 mtime 取最新的 max_files 个再探测
         rows = []
         for d in dirs:
             for p in glob.glob(os.path.join(d, "*")):
@@ -481,7 +481,7 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
 
     普通文件先二分定位到 start，越过 end 即停止读取，不读完 512MB 轮转文件。
 
-    命中很多时**不提前停止**（提前停止会让十分钟窗口只读到第一分钟，真实现场 TASK-MANAGER 就是这样）：
+    命中很多时也扫完整个窗口，以免漏掉窗口后半段的证据：
     一直扫到窗口结束，只保留「头 + 尾」各一半（总数 max_hits），中间的只计数。
     故障点常在窗口末尾，所以尾部必须保留。
 
@@ -878,7 +878,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="USP 日志只读抽取（远程执行）")
     p.add_argument("--start", help="窗口开始 YYYY-MM-DD HH:MM[:SS]")
     p.add_argument("--end", help="窗口结束 YYYY-MM-DD HH:MM[:SS]")
-    p.add_argument("--vehicle", action="append", default=[], help="车号，可重复，如 XQE-2")
+    p.add_argument("--vehicle", action="append", default=[], help="车号，可重复")
     p.add_argument("--task", action="append", default=[], help="任务号或原子任务号，可重复")
     p.add_argument("--sources", default=DEFAULT_SOURCES,
                    help="逗号分隔: base.task,base.robot,base.web,base.mqtt,base.socket,"
