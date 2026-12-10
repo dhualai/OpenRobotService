@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +21,13 @@ from ai.core.logging import get_logger
 logger = get_logger("TASK_AGENT")
 
 _RE_TS = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?(?:,\d{3})?)")
+_FULL_TIME = re.compile(
+    r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?"
+    r"(?:[.,]\d+)?(?:\s*(Z|UTC|GMT|[+-](?:[01]\d|2[0-3]):?[0-5]\d)(?![A-Za-z0-9]))?",
+    re.IGNORECASE,
+)
+_TIME_ONLY = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?")
+USP_LOG_TIMEZONE = timezone(timedelta(hours=8))
 
 # 默认：故障时刻前 15 分钟（前因窗口）
 WINDOW_MINUTES = 15
@@ -29,45 +36,62 @@ _MAX_NO_TS_LINES = 200
 
 
 def _parse_ts(ts_str: str) -> Optional[datetime]:
+    # 先按带秒解析：原先先试 %H:%M，会把 HH:MM:SS 截成分钟（窗口边界最多偏 59 秒）
     ts = ts_str.strip()
     try:
-        return datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
+        return datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
     except Exception:
         pass
     try:
-        return datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
+        return datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
     except Exception:
         pass
     return None
 
 
-def parse_occurred_at(raw: Optional[str]) -> Optional[datetime]:
-    """解析用户提供/LLM 提取的发生时间。"""
+def usp_log_now() -> datetime:
+    """返回 USP 日志使用的北京时间，供无时区的日志行和提示词使用。"""
+    return datetime.now(USP_LOG_TIMEZONE).replace(tzinfo=None)
+
+
+def find_occurred_at(text: str) -> str:
+    """从完整时间中保留原始时区后缀。"""
+    match = _FULL_TIME.search(text or "")
+    return match.group(0) if match else ""
+
+
+def occurred_at_offset(raw: object) -> Optional[timedelta]:
+    match = _FULL_TIME.search(str(raw or ""))
+    suffix = match.group(7) if match else None
+    if not suffix:
+        return None
+    if suffix.upper() in ("Z", "UTC", "GMT"):
+        return timedelta(0)
+    digits = suffix[1:].replace(":", "")
+    offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    return -offset if suffix[0] == "-" else offset
+
+
+def parse_occurred_at(raw: object) -> Optional[datetime]:
+    """将时间锚点转换为 USP 日志时钟。无时区输入按北京时间解释。"""
     if not raw:
         return None
-    raw = raw.strip().strip("`'\"").strip()
-    m = _RE_TS.search(raw)
-    ts_str = m.group(1) if m else raw
-    if "-" in ts_str[:11]:
-        return _parse_ts(ts_str)
+    text = str(raw).strip().strip("`'\"").strip()
+    full = _FULL_TIME.search(text)
     try:
-        hm = ts_str[:5]
-        dt = datetime.strptime(hm, "%H:%M")
-        return datetime.now().replace(hour=dt.hour, minute=dt.minute, second=0, microsecond=0)
-    except Exception:
+        if full:
+            dt = datetime(*(int(value or 0) for value in full.groups()[:6]))
+            offset = occurred_at_offset(full.group(0))
+            if offset is not None:
+                dt = dt.replace(tzinfo=timezone(offset)).astimezone(USP_LOG_TIMEZONE).replace(tzinfo=None)
+            return dt
+        time_only = _TIME_ONLY.fullmatch(text)
+        if time_only:
+            hour, minute, second = (int(value or 0) for value in time_only.groups())
+            return usp_log_now().replace(hour=hour, minute=minute, second=second, microsecond=0)
+    except ValueError:
         return None
-
-
-def has_time_in_query(query: str) -> bool:
-    q = query or ""
-    m = _RE_TS.search(q)
-    if m:
-        return parse_occurred_at(m.group(1)) is not None
-    if re.search(r"\d{4}-\d{1,2}-\d{1,2}[ T]\d{1,2}[:点时]\d{1,2}", q):
-        return True
-    if re.search(r"(?<![\d:])(\d{1,2})[:点时](\d{1,2})\b", q):
-        return True
-    return False
+    return None
 
 
 def extract_time_window(

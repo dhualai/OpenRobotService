@@ -233,13 +233,18 @@ def test_main_returns_1_when_llm_fails(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-def test_main_returns_2_when_llm_output_unusable(tmp_path, monkeypatch):
+def test_main_returns_2_when_llm_output_unusable(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("RELEASE_LLM_API_KEY", "k")
-    monkeypatch.setattr(grn, "call_llm", lambda *a, **kw: '{"重构": ["不算数"]}')
+    unusable = '{"重构": ["不算数"]}'
+    monkeypatch.setattr(grn, "call_llm", lambda *a, **kw: unusable)
     out = tmp_path / "out.md"
     prs = _write_prs(tmp_path, [_pr(1, "feat: x", 1)])
     assert grn.main(["--prs", prs, "--out", str(out)]) == 2
     assert not out.exists()
+    # 0 条时必须把原始响应片段打进日志：是格式漂移还是字段缺失，只看
+    # 「未产出有效条目」一句永远在猜（同 #392「响应格式异常」教训）。
+    logged = capsys.readouterr().out
+    assert "响应片段" in logged and unusable in logged
 
 
 def test_main_writes_file_on_success(tmp_path, monkeypatch):
@@ -693,3 +698,27 @@ def test_main_ancestor_empty_window_returns_2(tmp_path, monkeypatch):
     assert grn.main(["--prs", prs, "--out", str(out),
                      "--ancestor-shas", str(sha_file)]) == 2
     assert not out.exists()
+
+
+# ---------- workflow 哨兵：拓扑窗口不得被 shallow fetch 截断 ----------
+
+def test_workflow_no_shallow_fetch_before_release_window():
+    """哨兵：deploy-split.yml 代码行里不得再出现 `git fetch --depth`。
+
+    run 48499332789 实证：plan 的 Validate 步骤为取 commit_msg 执行的
+    `git fetch --depth 1` 在 checkout fetch-depth: 0 之后运行，会把
+    origin/<分支> 的视图重新截成 1 层（写 .git/shallow），后续
+    `Resolve release window` 的 rev-list 只能看见顶端 1 个提交、退出码 0
+    （不触发失败告警），18 个提交的窗口静默缩水成 1 个，发行说明漏掉
+    全部积压 PR。注释里可以保留旧写法说明历史，代码行里绝不允许。
+    """
+    from pathlib import Path
+    workflow = (Path(__file__).resolve().parents[2]
+                / ".github/workflows/deploy-split.yml")
+    text = workflow.read_text(encoding="utf-8")
+    code = "\n".join(ln for ln in text.splitlines()
+                     if not ln.strip().startswith("#"))
+    assert "--depth" not in code
+    # 防御自检必须存在，且在 rev-list 之前：发现 shallow 残留先补全历史
+    assert "git fetch --unshallow" in code
+    assert code.index("git fetch --unshallow") < code.index("git rev-list")

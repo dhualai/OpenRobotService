@@ -50,26 +50,12 @@ def from_structured(
 
 def from_text_regex(*texts: str) -> Tuple[str, str]:
     """正文/提问里直接扫 ``YYYY-MM-DD HH:MM`` 一类明确时间。"""
-    try:
-        from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
-            has_time_in_query,
-            parse_occurred_at,
-        )
-    except Exception:
-        return "", ""
+    from ai.agents.AiTaskPlatform.log_analyzer.log_window import find_occurred_at, parse_occurred_at
 
-    for i, raw in enumerate(texts):
-        text = (raw or "").strip()
-        if not text or not has_time_in_query(text):
-            continue
-        # has_time 命中后，用 parse 把第一处时间抽出
-        m = re.search(
-            r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?)",
-            text,
-        )
-        candidate = m.group(1) if m else text
-        if parse_occurred_at(candidate) is not None:
-            return candidate.replace("/", "-").replace("T", " "), f"regex.text[{i}]"
+    for i, text in enumerate(texts):
+        timestamp = find_occurred_at(text)
+        if timestamp and parse_occurred_at(timestamp) is not None:
+            return timestamp, f"regex.text[{i}]"
     return "", ""
 
 
