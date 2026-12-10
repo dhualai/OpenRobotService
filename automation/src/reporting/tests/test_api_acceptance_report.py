@@ -6,6 +6,15 @@ SHA = "a" * 40
 IDENTITY = {"run_id": "631", "attempt": "2", "commit": SHA}
 
 
+def test_missing_actions_metadata_keeps_links_to_the_same_attempt():
+    jobs = [{"jobs": None}, {"jobs": [
+        {"id": 88, "name": "Automation tests (non-blocking)", "run_id": 631, "run_attempt": 2, "steps": None},
+    ]}]
+    links = api_log_links(IDENTITY, jobs, "example/service")
+    assert links["quality-api"] == "https://github.com/example/service/actions/runs/631/job/88"
+    assert links["real"] == "https://github.com/example/service/actions/runs/631/attempts/2"
+
+
 def test_failed_case_links_to_the_source_attempt_step_and_falls_after_workflows():
     jobs = [{"jobs": [
         {

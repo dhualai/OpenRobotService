@@ -7,7 +7,7 @@
 | 优先级 | P0 |
 | 用例类型 | Playwright 页面验收 |
 | 测试点 | 用同一张工单验证首次解决、提单人验收打回、原处理人再次解决、提单人关闭并刷新回查。 |
-| 自动化脚本 | [test_service_account_ticket_rework](../../../tests/ui/test_service_account_ticket_rework.py#L68) |
+| 自动化脚本 | [test_service_account_ticket_rework](../../../tests/ui/test_service_account_ticket_rework.py#L43) |
 
 ## 前置条件
 

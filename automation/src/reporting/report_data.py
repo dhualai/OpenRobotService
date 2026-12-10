@@ -91,6 +91,10 @@ def _linked_text(label, url) -> str:
     return f'<a href="{escape(href, quote=True)}">{text}</a>' if href else text
 
 
+def _action_objects(value: object) -> list[dict]:
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
 def actions_step_links(pages: list, repository: str, run: str, attempt: str, steps: dict) -> dict[str, str]:
     """Resolve known job steps from one GitHub Actions attempt, with a link to the attempt as fallback."""
     if not (
@@ -103,9 +107,10 @@ def actions_step_links(pages: list, repository: str, run: str, attempt: str, ste
     fallback = f"{base}/attempts/{attempt}"
     jobs = {
         job["name"]: job
-        for page in pages
-        for job in page["jobs"]
+        for page in _action_objects(pages)
+        for job in _action_objects(page.get("jobs"))
         if str(job.get("run_id")) == run and str(job.get("run_attempt")) == attempt
+        and isinstance(job.get("name"), str)
         and type(job.get("id")) is int and job["id"] > 0
     }
     links = {"attempt": fallback}
@@ -116,8 +121,9 @@ def actions_step_links(pages: list, repository: str, run: str, attempt: str, ste
             continue
         url = f"{base}/job/{job['id']}"
         step = next((
-            row["number"] for row in job["steps"]
-            if (row["name"] == step_name or row["name"].startswith(step_name + "（"))
+            row["number"] for row in _action_objects(job.get("steps"))
+            if isinstance(row.get("name"), str)
+            and (row["name"] == step_name or row["name"].startswith(step_name + "（"))
             and type(row.get("number")) is int and row["number"] > 0
         ), None)
         links[key] = f"{url}#step:{step}:1" if step else url
