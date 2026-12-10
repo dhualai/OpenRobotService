@@ -1,0 +1,4 @@
+written: /tmp/pytest-of-runner/pytest-0/test_service_ticket_evidence_c7/business.html (31091 bytes)
+modules=0 scenes=0 failed=0
+summary: /tmp/pytest-of-runner/pytest-0/test_service_ticket_evidence_c7/summary.md
+summary page: /tmp/pytest-of-runner/pytest-0/test_service_ticket_evidence_c7/summary.html
