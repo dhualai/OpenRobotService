@@ -330,6 +330,28 @@ def test_pick_kb_supplement_floor_limit_two():
     assert [r.id for r in picked] == ["a", "b"]
 
 
+def test_section_key_manual_h3_subsections_are_distinct():
+    """手册 2.1.1/2.1.2/2.1.3 是并列主题，不能共用父节 key 被同节 cap 挤掉。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import _section_key
+    keys = {
+        _section_key("2.1 机器人上线 > 2.1.1 自研车上线", "USP/manual/manual.md"),
+        _section_key("2.1 机器人上线 > 2.1.2 睿芯行/RXX车上线", "USP/manual/manual.md"),
+        _section_key("2.1 机器人上线 > 2.1.3 科钛车上线", "USP/manual/manual.md"),
+    }
+    assert len(keys) == 3
+
+
+def test_section_key_faq_and_ors_still_group_by_topic():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _section_key
+    # FAQ：H1 / 主题 / 问题 → 同一主题下的问题共用 key（cap 仍生效）
+    assert _section_key("USP 常见问题 / 库位配置 / 问题A", "USP/faq/faq.md") == \
+        _section_key("USP 常见问题 / 库位配置 / 问题B", "USP/faq/faq.md")
+    # ORS：文档名带「 · 」不能把整篇算成同一节
+    k = _section_key("摇人吧 · 产品功能文档（知识库版） / 4.5 工单类型",
+                     "ORS/product_features.md")
+    assert k[1].startswith("4.5")
+
+
 # ================================================================
 # 运行入口
 # ================================================================

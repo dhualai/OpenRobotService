@@ -277,16 +277,29 @@ _LANGUAGE_DISPLAY = {
 }
 
 
-def _language_directive(language: str) -> str:
+def _query_is_chinese(text: str) -> bool:
+    """本轮用户消息是否以中文为主（至少 2 个汉字）。"""
+    return len(re.findall(r"[一-鿿]", text or "")) >= 2
+
+
+def _language_directive(language: str, query: str = "") -> str:
     """非中文语言直出指令（ORS-1250）：返回追加到主问答 system_prompt 的规则文本。
 
     - 空 / zh* → 返回空串（不注入，中文默认行为不变，旧前端不传该字段也走这里）；
     - 其他码 → 注入「全程用该语言回答」+ 界面名称/参数值/错误码保留中文原文并括注译文
       （用户实际面对的是中文界面，纯译名会找不到入口）。
+    - **用户本轮用中文提问时覆盖浏览器语言**：手机/浏览器语言是 en/es/ja 但用户
+      明明打的是中文，必须用中文回答（1210 生产实锤：多个中文问题被按浏览器语言
+      答成英语/西班牙语/日语）。
     """
     lang = (language or "").strip().lower()
     if not lang or lang.startswith("zh"):
         return ""
+    if _query_is_chinese(query):
+        return (
+            "\n- 🔴 语言要求：本轮用户用中文提问，请全程用中文回答"
+            "（不要因为浏览器/界面语言不是中文而切换语言）。\n"
+        )
     name = _LANGUAGE_DISPLAY.get(lang, lang)
     return (
         f"\n- 🔴 语言要求：全程用{name}回答（用户使用非中文界面）。"
@@ -894,6 +907,39 @@ def _check_required_fields(ticket: dict) -> dict:
         "missing": missing,
         "prompt": "" if ok else "请先在确认弹窗中选择要关联的项目，再提交工单。",
     }
+
+
+def _section_key(title: str, source_file: str = "", sub_domain: str = "") -> tuple:
+    """同节 cap 的节 key = 源文件 + 二级/三级标题（## / ###）。
+
+    标题层级只用「 / 」分隔（H1 / ## / ###，见 kb_markdown 解析）。
+    「·」是文档名和子项里的普通符号，不能当层级切——ORS 文档 H1
+    自带「摇人吧 · 产品功能文档（知识库版）」，旧逻辑按第一个「 · 」切
+    出「摇人吧」，整篇 60KB（几十个 chunk）都被算成同一节，同节 cap=2
+    把后文小节全挤掉：问「支持哪些工单类型」时名额被「产品总览/文档根」
+    占满，正确的 4.5 表格块命中后被 cap 丢弃（生产 11-30 实锤）。
+
+    手册 §2.1 按 ### 拆成「2.1 机器人上线 > 2.1.3 科钛车上线」这类标题，
+    **必须用 H3 子节做 key**：自研/睿芯行/科钛是并列主题，共用父节 key
+    会让同节 cap=2 把第三个小节挤掉（1210 生产实锤：科钛上线稠密第 1
+    被 cap 丢弃，回答错用了睿芯行流程）。
+    """
+    _t = title or ""
+    # 用未 strip 的标题切分：FAQ 标题以「 / 」开头（首段为空），strip 后层级会错位
+    _parts = _t.split(" / ")
+    if len(_parts) >= 2:
+        # 两段/三段：取「主题/小节」段（FAQ 是「/ 主题 / 问题」取主题；
+        # 错误码「文档 / 码」取码；ORS「H1 / 4.5 …」取 4.5）
+        _sec = _parts[1].strip()
+    else:
+        _sec = _t.strip()
+    if " > " in _sec:
+        # ## 内再带 ### 子节（手册章节）→ 用最深子节
+        _sec = _sec.rsplit(" > ", 1)[-1].strip()
+    else:
+        # 「·」是文档名里的普通符号，不能把整篇算成同一节
+        _sec = re.split(r" [·] ", _sec, maxsplit=1)[0].strip()
+    return (source_file or sub_domain or "", _sec)
 
 
 def _pick_kb_supplement_floor(results, seen_ids, limit=2, threshold=0.65):
@@ -3592,6 +3638,9 @@ class AiDiagnosisPlatform:
             "禁止合并成一套步骤，禁止改写角色名称\n"
             "- 知识库对同一功能给出多种模式/方案时（如车随梯/车不随梯、自研车/第三方车），"
             "分别列出各模式的要点并说明差异，不要只给一套通用步骤\n"
+            "- 🔴 知识库把不同品牌/车型写成并列小节时，按用户提到的品牌/车型选择对应小节作答；"
+            "其他小节里出现的同名字段、示例值或截图示例（比如示例配置里出现的另一个品牌名）"
+            "只能算该小节的示例，不能据此把两个品牌等同，也不能把该小节的操作流程套到另一个品牌上\n"
             "- 回答时直接给出结论和排查步骤，不要出现「根据知识库」「根据检索结果」"
             "这类来源性开场白——用户不需要知道信息来源\n"
             "- 开场也不要复述用户问题里已知的前提（用户问「怎么激活License」，"
@@ -3630,7 +3679,7 @@ class AiDiagnosisPlatform:
         )
         # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
         # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
-        system_prompt += _language_directive(request.language)
+        system_prompt += _language_directive(request.language, request.query)
         if reference_docs and reference_docs != "（跳过检索）":
             user_msg = (
                 f"知识库检索结果：\n{reference_docs}\n\n"
@@ -4434,6 +4483,25 @@ class AiDiagnosisPlatform:
         # 省略式追问也靠这条改写路径补全成可检索的完整查询。
         _rw_task = asyncio.create_task(self._rewrite_query(search_query, context_turns))
         _domain_results = await self._three_way_retrieve(search_query, domains=_vm_domains)
+        # 补充知识子域直查（1210）：kb_supplement 文档常因标题措辞与用户问法不同，
+        # 排不进 team 域 top5，后面精排池的固定名额也救不回来（货叉抬升/载具配置
+        # 生产实锤）。这里单独按 sub_domain 取 top3 稠密+稀疏并入候选池，
+        # 由后面的子域保底 + 精排决定是否进 prompt，无关文档会被阈值/精排筛掉。
+        try:
+            from qdrant_client import models as _qm
+            _supp_filter = _qm.Filter(must=[_qm.FieldCondition(
+                key="sub_domain", match=_qm.MatchValue(value="kb_supplement"))])
+            _supp_dense, _supp_sparse = await asyncio.wait_for(
+                self._retriever.retrieve_domain_dual(
+                    search_query, "team", top_k=3, query_filter=_supp_filter),
+                timeout=10.0,
+            )
+            for r in list(_supp_dense) + list(_supp_sparse):
+                r.domain = "team"
+                _domain_results.append(r)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[retrieve] kb_supplement 子域直查失败(忽略): "
+                           f"{type(e).__name__}: {str(e)[:200]}")
         _rw = await _rw_task
         _rw_results = (
             await self._three_way_retrieve(_rw, domains=_vm_domains) if _rw else []
@@ -4566,27 +4634,7 @@ class AiDiagnosisPlatform:
         _sec_counts: dict = {}
 
         def _sec_key(r):
-            """节 key = 源文件 + 二级标题（##）。
-
-            标题层级只用「 / 」分隔（H1 / ## / ###，见 kb_markdown 解析）。
-            「·」「>」是文档名和子项里的普通符号，不能当层级切——ORS 文档 H1
-            自带「摇人吧 · 产品功能文档（知识库版）」，旧逻辑按第一个「 · 」切
-            出「摇人吧」，整篇 60KB（几十个 chunk）都被算成同一节，同节 cap=2
-            把后文小节全挤掉：问「支持哪些工单类型」时名额被「产品总览/文档根」
-            占满，正确的 4.5 表格块命中后被 cap 丢弃（生产 11-30 实锤）。
-            """
-            _t = r.title or ""
-            # 用未 strip 的标题切分：FAQ 标题以「 / 」开头（首段为空），strip 后层级会错位
-            _parts = _t.split(" / ")
-            if len(_parts) >= 3:
-                # 三段及以上是「H1 / ## / ###」：取 ## 作节（FAQ 是「/ 主题 / 问题」，同样取主题）
-                _sec = _parts[1].strip()
-                # ## 自身可能带子项后缀（「2.1 机器人上线 > 2.1.1 …」「error · 8/9」）
-                _sec = re.split(r" [>·] ", _sec, maxsplit=1)[0].strip()
-            else:
-                # 一段/两段（错误码「文档 / 码」、手册「1.8 部署USP > 首次安装」）保持旧口径
-                _sec = re.split(r" [>/·] ", _t, maxsplit=1)[0].strip()
-            return (r.source_file or r.sub_domain or "", _sec)
+            return _section_key(r.title or "", r.source_file or "", r.sub_domain or "")
 
         _capped: List[str] = []  # 同节 cap 挤掉的候选（命中了但没进 prompt，检索问题定位用）
 
