@@ -164,6 +164,57 @@ def _move_images_out_of_headings(md: str) -> str:
     return "\n".join(out)
 
 
+_IMG_TOKEN_RE = re.compile(r"<img\s+[^>]*>|!\[[^\]]*\]\([^)\s]+\)", re.IGNORECASE)
+
+
+def _split_image_text_paragraphs(md: str) -> str:
+    """同一段落里图片和文字混排 → 图片、文字各自单独成段。
+
+    Tiptap/ProseMirror 的 paragraph 节点不接受 block image 与文本混排；
+    Word 里「图片后面紧跟『步骤：』」这种版式很常见，pandoc gfm 会输出成
+    ``<img ... />**步骤：**`` 同一行，编辑器解析报
+    ``Invalid content for node paragraph: <image, bold("步骤:")>``。
+    这里按图片 token 把一行拆成多个段落，保持原有先后顺序。
+    标题由 `_move_images_out_of_headings` 单独处理；表格/引用/列表行不拆。
+    """
+    out: list[str] = []
+    in_code = False
+    for line in md.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            out.append(line)
+            continue
+        if in_code or not stripped:
+            out.append(line)
+            continue
+        if (stripped.startswith(("#", "|", ">", "- ", "* ", "+ "))
+                or re.match(r"^\d+\.\s", stripped)):
+            out.append(line)
+            continue
+        tokens = list(_IMG_TOKEN_RE.finditer(line))
+        if not tokens or not _IMG_TOKEN_RE.sub("", line).strip():
+            out.append(line)
+            continue
+        segments: list[str] = []
+        pos = 0
+        for m in tokens:
+            text = line[pos:m.start()].strip()
+            if text:
+                segments.append(text)
+            segments.append(m.group(0))
+            pos = m.end()
+        tail = line[pos:].strip()
+        if tail:
+            segments.append(tail)
+        if out and out[-1].strip():
+            out.append("")
+        for seg in segments:
+            out.append(seg)
+            out.append("")
+    return "\n".join(out).rstrip()
+
+
 def _convert_docx(data: bytes, docid: str) -> Tuple[str, int]:
     with tempfile.TemporaryDirectory(prefix="kb-doc-") as td:
         root = Path(td)
@@ -230,8 +281,9 @@ def convert_document(filename: str, data: bytes) -> Dict[str, object]:
     else:
         raise DocConvertError("暂不支持该格式，请上传 docx / pdf / txt / md")
 
-    md = _move_images_out_of_headings(
-        _normalize_headings(md.replace("\r\n", "\n").replace("\r", "\n"))).strip()
+    md = _split_image_text_paragraphs(
+        _move_images_out_of_headings(
+            _normalize_headings(md.replace("\r\n", "\n").replace("\r", "\n")))).strip()
     if not md:
         raise DocConvertError("文件没有可提取的文字内容")
     truncated = len(md) > MAX_MD_CHARS

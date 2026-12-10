@@ -158,3 +158,24 @@ def test_heading_html_image_moved_out(monkeypatch):
     assert "<img" not in out["markdown"].splitlines()[0]
     assert "![](media/b.png)" in out["markdown"] or "<img" in out["markdown"]
     assert out["markdown"].splitlines()[0].strip() == "### 标题"
+
+
+def test_markdown_image_and_text_same_paragraph_split(monkeypatch):
+    """图片 + 粗体文字在同一段：编辑器 paragraph schema 会报 Invalid content。"""
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "![](media/a.png)**步骤：**\n\n下一步".encode("utf-8"))
+    lines = out["markdown"].splitlines()
+    assert any(l.strip() == "![](media/a.png)" for l in lines)
+    assert any(l.strip() == "**步骤：**" for l in lines)
+    assert not any("![" in l and "步骤" in l for l in lines)
+
+
+def test_html_image_and_text_same_paragraph_split(monkeypatch):
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    out = dc.convert_document(
+        "a.md", "<img src=\"media/a.png\" />**步骤：**\n\n下一步".encode("utf-8"))
+    lines = out["markdown"].splitlines()
+    assert any("<img" in l for l in lines)
+    assert any(l.strip() == "**步骤：**" for l in lines)
+    assert not any("<img" in l and "步骤" in l for l in lines)
