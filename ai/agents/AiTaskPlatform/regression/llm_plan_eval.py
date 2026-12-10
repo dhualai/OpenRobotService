@@ -97,10 +97,9 @@ def _anchor(step: dict, sc: Dict[str, Any]) -> Optional[datetime]:
 
 def _state_at(step: dict) -> Optional[datetime]:
     """车态能力的 at：只认 params 与 goal 里的完整时间（不回落到工单发生时间，见能力实现）。"""
-    from ai.agents.AiTaskPlatform.capabilities.tools import usp_forensics as F
-    from ai.agents.AiTaskPlatform.log_analyzer.log_window import parse_occurred_at
+    from ai.agents.AiTaskPlatform.log_analyzer.log_window import find_occurred_at, parse_occurred_at
     p = _params(step)
-    raw = p.get("at") or p.get("occurred_at") or F._ts_in_text(step.get("goal", ""))
+    raw = p.get("at") or p.get("occurred_at") or find_occurred_at(step.get("goal", ""))
     return parse_occurred_at(str(raw)) if raw else None
 
 
@@ -280,6 +279,7 @@ async def run_once(sup, sc: Dict[str, Any], now: datetime) -> Dict[str, Any]:
 
 async def main_async(a: argparse.Namespace) -> int:
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import Supervisor
+    from ai.agents.AiTaskPlatform.log_analyzer.log_window import usp_log_now
     from ai.core.llm import get_llm_client
 
     llm = await get_llm_client()
@@ -287,7 +287,7 @@ async def main_async(a: argparse.Namespace) -> int:
         print("取不到 LLM 客户端（检查模型配置）", file=sys.stderr)
         return 2
     sup = Supervisor(llm_client=llm)
-    now = datetime.now()
+    now = usp_log_now()
     wanted = set(a.only.split(",")) if a.only else None
     scenarios = [s for s in SCENARIOS if not wanted or s["id"] in wanted]
     sem = asyncio.Semaphore(a.concurrency)

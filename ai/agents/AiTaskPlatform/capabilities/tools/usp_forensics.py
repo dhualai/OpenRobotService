@@ -24,6 +24,11 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
+from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
+    find_occurred_at,
+    occurred_at_offset as _tz_offset,
+    parse_occurred_at as _to_dt,
+)
 from ai.core.logging import get_logger
 
 logger = get_logger("TASK_AGENT")
@@ -94,72 +99,14 @@ def _fmt(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
-_FULL_TS_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?")
-_TIME_ONLY_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$")
-
-
-CST_OFFSET_H = 8                 # 现场容器本地时间 = CST（UTC+8）；库里是 UTC
-_TZ_TAIL_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})\s*$", re.I)
-
-
-def _tz_offset(raw: Any) -> Optional[timedelta]:
-    """时间串末尾显式带的时区偏移（Z / UTC / GMT / ±hh[:]mm）；没有则 None。"""
-    m = _TZ_TAIL_RE.search(str(raw or ""))
-    if not m:
-        return None
-    tz = m.group(1).upper()
-    if tz in ("Z", "UTC", "GMT"):
-        return timedelta(0)
-    sign = 1 if tz[0] == "+" else -1
-    digits = tz[1:].replace(":", "")
-    return sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
-
-
-def _to_dt(raw: Any) -> Optional[datetime]:
-    """解析时间，统一成现场 CST（naive）。
-
-    共享的 parse_occurred_at 已保留秒；这里额外接受 `T` 分隔的完整格式，并兜住时分秒。
-    带显式时区（Z / UTC / +00:00 之类）的，按偏移换算成 CST，不能把 UTC 当成 CST 直接用。
-    """
-    if not raw:
-        return None
-    text = str(raw)
-    m = _FULL_TS_RE.search(text)
-    if m:
-        y, mo, d, h, mi, s = m.groups()
-        try:
-            dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0))
-        except ValueError:
-            return None
-        off = _tz_offset(text)
-        if off is not None:
-            dt = dt - off + timedelta(hours=CST_OFFSET_H)
-        return dt
-    m = _TIME_ONLY_RE.match(text)
-    if m:  # 只有时分秒：按今天处理（与共享解析器口径一致，但保留秒）
-        h, mi, s = m.groups()
-        try:
-            return datetime.now().replace(hour=int(h), minute=int(mi), second=int(s or 0), microsecond=0)
-        except ValueError:
-            return None
-    from ai.agents.AiTaskPlatform.log_analyzer.log_window import parse_occurred_at
-    return parse_occurred_at(text)
-
-
 def _has_date(raw: Any) -> bool:
-    return bool(re.search(r"\d{4}-\d{1,2}-\d{1,2}", str(raw or "")))
-
-
-def _ts_in_text(text: str) -> Optional[str]:
-    from ai.agents.AiTaskPlatform.log_analyzer.log_window import _RE_TS
-    m = _RE_TS.search(text or "")
-    return m.group(1) if m else None
+    return bool(find_occurred_at(str(raw or "")))
 
 
 def _anchor_raw(kwargs: Dict[str, Any]) -> Any:
     p = _params(kwargs)
     return _first(p.get("at"), p.get("occurred_at"), kwargs.get("occurred_at"), kwargs.get("event_time"),
-                  _ts_in_text(str(kwargs.get("query") or "")))
+                  find_occurred_at(str(kwargs.get("query") or "")))
 
 
 def resolve_anchor(kwargs: Dict[str, Any]) -> Optional[datetime]:
@@ -719,7 +666,7 @@ class UspVehicleStateCapability(BaseCapability):
         vehicles = resolve_vehicles(kwargs)
         # 只认 params.at 与问题里的显式完整时间；**不**回落到工单发生时间——
         # 否则用户问「车现在在哪」会被错当成历史查询。想看故障时刻要由调度器显式给 at。
-        at_raw = _first(p.get("at"), p.get("occurred_at"), _ts_in_text(str(kwargs.get("query") or "")))
+        at_raw = _first(p.get("at"), p.get("occurred_at"), find_occurred_at(str(kwargs.get("query") or "")))
 
         from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
         pid = f"{self.name}.pull"

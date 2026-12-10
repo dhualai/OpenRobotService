@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
+from ai.agents.AiTaskPlatform.log_analyzer.log_window import usp_log_now
 from ai.agents.AiTaskPlatform.server_pull import usp_ops
 from ai.agents.AiTaskPlatform.server_pull.remote_exec import CommandRunner
 
@@ -66,7 +67,7 @@ def test_discover_lists_modules_and_catalog_is_clean():
 
 
 def test_window_pull_returns_structured_result_and_ssh_lock_released():
-    end = datetime.now()
+    end = usp_log_now()
     # 窄窗口 + 单来源：本地模拟车的 MQTT 日志单条约 56KB，宽窗口会读上百 MB，慢是本地数据量问题，不是被测对象
     res = run(usp_ops.pull_window(1, start=(end - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"),
                                   end=end.strftime("%Y-%m-%d %H:%M:%S"), sources="base.task", timeout=100))
@@ -79,7 +80,7 @@ def test_window_pull_returns_structured_result_and_ssh_lock_released():
 
 def test_log_window_capability_end_to_end():
     from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import UspLogWindowCapability
-    end = datetime.now()
+    end = usp_log_now()
     events = []
     r = run(UspLogWindowCapability()(
         usp_env_id=1, query="整体看一下", progress_emitter=events.append,

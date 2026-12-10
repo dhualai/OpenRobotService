@@ -18,7 +18,7 @@
 import asyncio
 import time
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from ai.config import get_ai_config
 from ai.core.logging import get_logger
@@ -86,7 +86,8 @@ def _scan_undiagnosed_tasks() -> list[dict]:
     grace = int(getattr(config, "diagnosis_new_grace_minutes", 5) or 0)
     min_chars = int(getattr(config, "diagnosis_min_chars", 20) or 0)
     max_age = int(getattr(config, "diagnosis_new_max_age_hours", 24) or 24)
-    now = datetime.now()
+    # tasks.created_at 是数据库返回的 naive UTC。
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     db = _session()
     try:

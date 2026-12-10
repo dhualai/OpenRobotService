@@ -7,9 +7,9 @@ discuss = 针对性：按 query 关键词触发日志/图片/代码/历史，组
 import asyncio
 import os
 import time
-from datetime import datetime
 from pathlib import Path
 
+from ai.agents.AiTaskPlatform.log_analyzer.log_window import usp_log_now
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.prompts import (
     DISCUSS_SYSTEM_PROMPT, DISCUSS_USER_TEMPLATE,
@@ -39,7 +39,7 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
 
     schema 只能约束 params 是对象，字段含义与何时用哪个能力写在这里与各能力 description 里。
     """
-    now = datetime.now()
+    now = usp_log_now()
     wd = "一二三四五六日"[now.weekday()]
     known = f"已知故障发生时间：{occurred_at}。" if occurred_at else "尚未确定故障发生时间。"
     from ai.agents.AiTaskPlatform.troubleshoot.playbook import read_skill

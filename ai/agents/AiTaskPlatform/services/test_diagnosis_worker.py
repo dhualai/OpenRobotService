@@ -1,8 +1,10 @@
 """诊断 Worker 的 NEW 候选判定：已派单、过等待期、标题+描述不太短。
 
-不连库、不调 LLM：只测纯函数 `_new_task_ready` / `_collect_ready`。
+不连库、不调 LLM。候选查询使用模拟的数据库会话。
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from ai.agents.AiTaskPlatform.services import diagnosis_worker as w
 
@@ -62,3 +64,24 @@ def test_collect_ready_keeps_active_and_filters_new():
     ]
     got = w._collect_ready(active, fresh, NOW, GRACE, MIN_CHARS)
     assert [t.id for t in got] == [10, 11]
+
+
+def test_scan_compares_database_timestamps_to_naive_utc(monkeypatch):
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(tzinfo=timezone.utc).astimezone(tz) if tz else NOW + timedelta(hours=8)
+
+    session = Mock()
+    query = session.query.return_value
+    query.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
+    monkeypatch.setattr(w, "_session", lambda: session)
+    monkeypatch.setattr(w, "datetime", FrozenDatetime)
+    monkeypatch.setattr(w, "get_ai_config", lambda: SimpleNamespace(
+        diagnosis_new_grace_minutes=GRACE, diagnosis_min_chars=MIN_CHARS, diagnosis_new_max_age_hours=24,
+    ))
+
+    assert w._scan_undiagnosed_tasks() == []
+    filters = query.filter.call_args.args
+    assert filters[-2].right.value == NOW - timedelta(minutes=GRACE)
+    assert filters[-1].right.value == NOW - timedelta(hours=24)

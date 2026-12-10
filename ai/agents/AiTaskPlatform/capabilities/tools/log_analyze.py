@@ -75,17 +75,10 @@ class LogAnalyzeCapability(BaseCapability):
         log_windows = kwargs.get("log_windows") or {}
 
         from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
-            extract_time_window, has_time_in_query, parse_occurred_at,
+            extract_time_window, find_occurred_at, parse_occurred_at,
         )
 
-        occurred_ts = occurred_at
-        if not occurred_ts:
-            from ai.agents.AiTaskPlatform.log_analyzer.log_window import _RE_TS
-            m = _RE_TS.search(query or "")
-            if m:
-                occurred_ts = m.group(1)
-        if not occurred_ts and has_time_in_query(query):
-            occurred_ts = occurred_at
+        occurred_ts = occurred_at or find_occurred_at(query)
 
         try:
             from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogSubAgent
