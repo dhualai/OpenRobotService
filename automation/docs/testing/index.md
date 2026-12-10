@@ -84,6 +84,26 @@
 | [工单状态与业务闭环](cases/API-TASK-FLOW.md) | 6 |
 | [工单评论与阶段协商](cases/API-TASK-COLLABORATION.md) | 5 |
 
+## 接口明细与环境专项原始用例
+
+技术接口用例共 162 条。上节的 53 条属于主流程，下表的 109 条覆盖 Mock 接口明细、真实后端、OpenAPI 契约及独立 UI Regression 的接口冒烟。每组文档列出了执行环境和触发条件，实际结果以当次执行的技术日志为准。
+
+| 执行环境 | 功能 | 用例数 |
+| --- | --- | ---: |
+| Mock | [后台管理 · 项目与风险](cases/API-ADMIN-PROJECTS-RISKS.md) | 17 |
+| Mock | [后台管理 · 用户与角色](cases/API-ADMIN-USERS-ROLES.md) | 19 |
+| Mock | [后台管理 · 报表与资源](cases/API-ADMIN-REPORTS-RESOURCES.md) | 7 |
+| Mock | [登录 · 微信入口与异常输入](cases/API-AUTH-EDGE.md) | 4 |
+| Mock | [摇人 · 会话与问答明细](cases/API-CALL-CONVERSATION-DETAIL.md) | 10 |
+| Mock | [摇人 · 消息与催办备注](cases/API-CALL-MESSAGES.md) | 10 |
+| Mock | [工单 · 访问权限与异常输入](cases/API-TASK-ACCESS.md) | 8 |
+| Mock | [工单 · 日常操作](cases/API-TASK-OPERATIONS.md) | 10 |
+| Mock | [工单 · 文档、关联与 AI 缓存](cases/API-TASK-DOCUMENTS.md) | 7 |
+| 临时后端与 MySQL | [真实后端与 OpenAPI 冒烟](cases/API-REAL-BACKEND-SMOKE.md) | 4 |
+| 临时后端与 MySQL | [真实工单状态与协作](cases/API-REAL-TICKET-SCENARIOS.md) | 6 |
+| 独立测试后端 | [真实工单提单到关闭](cases/API-REAL-TICKET-LIFECYCLE.md) | 1 |
+| 真实测试后端 | [服务号接口冒烟](cases/API-SERVICE-SAFE-SMOKE.md) | 6 |
+
 ---
 
 ## 相关外部文档
