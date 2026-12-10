@@ -131,6 +131,39 @@ def _normalize_headings(md: str) -> str:
     return _HEADING_RE.sub(_repl, md)
 
 
+_MD_IMG_TOKEN_RE = re.compile(r"!\[[^\]]*\]\([^)\s]+\)")
+_HTML_IMG_TOKEN_RE = re.compile(r"<img\s+[^>]*>", re.IGNORECASE)
+
+
+def _move_images_out_of_headings(md: str) -> str:
+    """标题里不能有图片：ProseMirror 的 heading schema 只允许行内文本。
+
+    Word 里「标题段落内嵌图片」很常见，pandoc 会原样输出成
+    ``## 1界面布局与基础操作 ![](media/image1.png)``；前端富文本编辑器
+    解析时直接报 ``Invalid content for node heading``，整个上传失败。
+    这里把标题里的图片摘出来，紧跟标题后单独成段（标题文字保留）。
+    """
+    out: list[str] = []
+    for line in md.splitlines():
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if not m:
+            out.append(line)
+            continue
+        level, text = m.group(1), m.group(2)
+        images = _MD_IMG_TOKEN_RE.findall(text) + _HTML_IMG_TOKEN_RE.findall(text)
+        if not images:
+            out.append(line)
+            continue
+        title = _MD_IMG_TOKEN_RE.sub("", text)
+        title = _HTML_IMG_TOKEN_RE.sub("", title)
+        title = re.sub(r"[ \t]{2,}", " ", title).strip()
+        if title:
+            out.append(f"{level} {title}")
+            out.append("")
+        out.extend(images)
+    return "\n".join(out)
+
+
 def _convert_docx(data: bytes, docid: str) -> Tuple[str, int]:
     with tempfile.TemporaryDirectory(prefix="kb-doc-") as td:
         root = Path(td)
@@ -197,7 +230,8 @@ def convert_document(filename: str, data: bytes) -> Dict[str, object]:
     else:
         raise DocConvertError("暂不支持该格式，请上传 docx / pdf / txt / md")
 
-    md = _normalize_headings(md.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    md = _move_images_out_of_headings(
+        _normalize_headings(md.replace("\r\n", "\n").replace("\r", "\n"))).strip()
     if not md:
         raise DocConvertError("文件没有可提取的文字内容")
     truncated = len(md) > MAX_MD_CHARS
