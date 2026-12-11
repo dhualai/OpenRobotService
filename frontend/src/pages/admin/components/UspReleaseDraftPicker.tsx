@@ -31,7 +31,7 @@ export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: 
 
   return <section className="usp-release-draft" aria-label="AI 工单来源">
     <p className="usp-hint">AI 仅替换当前草稿，需人工审阅并保存，不会自动发布。</p>
-    <p className="usp-hint">仅展示有权限的工单，请人工选择来源，不会自动按版本筛选。</p>
+    <p className="usp-hint">选择版本单后，草稿会带上你有权限查看的直接关联工单。</p>
     <label className="usp-release-field">搜索工单<input aria-label="搜索工单" value={query} disabled={generating} onChange={(event) => setQuery(event.target.value)} placeholder="搜索工单编号或标题" /></label>
     <UspResourceState {...resource} label="来源工单" />
     <div className="usp-release-candidates">{resource.data?.items.map((item) => <label key={item.id}>
