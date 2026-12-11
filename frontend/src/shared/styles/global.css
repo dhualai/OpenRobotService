@@ -3953,11 +3953,13 @@ html, body, #root {
   opacity: 0.65;
 }
 
-/* 右边参与人：头像堆叠，保持原样（22px / 无 ring） */
+/* 右边参与人：占满处理人右边的剩余空间，让 ResizeObserver 能算出真实可用宽度。 */
 .task-card2__people--revamped .task-card2__people-right {
   display: inline-flex;
   align-items: center;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .task-card2__head {
@@ -4129,14 +4131,22 @@ html, body, #root {
    箭头与堆叠都回归常规流 → 箭头宽度用 100% 直接跟随堆叠盒，
    不再依赖「相对整行 flow 求解」的绝对定位（那会把线拉成整行宽、并顶到行底）。 */
 .task-card2__flow--stacked {
-  flex: 0 1 auto; /* ⚠️ 覆盖基础类的固定宽，否则永远 32px、无法跟随堆叠宽 */
-  width: auto; /* 复位基础类 width:32px：宽度由堆叠内容决定，箭头再按 100%+12px 跟随 */
+  flex: 1 1 auto; /* 覆盖基础类的固定宽，改为占满剩余空间供 ResizeObserver 观测 */
+  width: auto; /* 复位基础类 width:32px：宽度由 flex-grow 分配 */
   margin-left: 0; /* 两侧等宽已保证堆叠+箭头组居中，无需 auto 边距 */
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 0; /* 复位基础类 min-width，避免堆叠更窄时反向撑宽 */
+  min-width: 0; /* 复位基础类 min-width，允许收缩 */
+}
+/* 内容包裹层：宽度由堆叠头像决定（max-content），箭头 width:100% 跟随这个宽度，
+   而不是外层 flex 容器的剩余空间宽度（那会被拉得过长）。 */
+.task-card2__flow--stacked .task-card2__flow-inner {
+  width: max-content;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .task-card2__flow--stacked .task-card2__person-arrow {
   position: static; /* 归入常规流：落在堆叠下方，作其「下划线」 */
@@ -9978,9 +9988,9 @@ html, body, #root {
   /* 子元素含 inline SVG，基线对齐会在底部留出几像素空隙 → 置 0 让箭头垂直居中精确 */
   line-height: 0;
 }
-/* 有堆叠：流线区收缩为内容宽 + 纵向居中列（与块 A 同步） */
+/* 有堆叠：流线区占满剩余空间 + 纵向居中列（让 ResizeObserver 能观测到真实可用宽） */
 .task-card2__flow--stacked {
-  flex: 0 1 auto; /* 覆盖基础类固定宽，宽度改由堆叠内容决定 */
+  flex: 1 1 auto; /* 覆盖基础类固定宽，改为占满剩余空间 */
   width: auto; /* 复位基础类 width:32px */
   margin-left: 0; /* 两侧等宽已保证居中 */
   display: flex;

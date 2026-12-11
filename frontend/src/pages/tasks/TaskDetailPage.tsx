@@ -180,6 +180,9 @@ interface Ticket {
   participants?: Array<{ username: string; name?: string | null; avatar?: string | null }>;
   // tasks 详情接口 GET /{id} 返回蛇形 deadline_at（见 TicketResponse）
   deadline_at?: string | null;
+  // ── 业务专属时间（后端 TicketBase 已从 metadata_info 提升为顶层字段） ──
+  expected_delivery_date?: string | null;  // 需求单：期望交付日期
+  planned_release_at?: string | null;       // 版本单：计划发布时间
   // 二次派单感知增强（M3）：未派到指定人时的完整话术（详情页 redispatch.result.tip_detail）
   // 二次派单感知增强：派单理由（为什么派给接单人；接单人/提单人/管理员可见 → redispatch.result.reasoning）
   redispatch?: {
@@ -2255,7 +2258,7 @@ export default function TaskDetailPage() {
                   <span className="detail-info-item__icon"><TagIcon size={14} strokeWidth={2} /></span>
                   <div className="detail-info-item__content">
                     <span className="detail-info-item__label">版本号</span>
-                    <span className="detail-info-item__value">{detail.metadata_info?.release_version || '—'}</span>
+                    <span className="detail-info-item__value">{(detail.metadata_info?.release_version as string) || '—'}</span>
                   </div>
                 </div>
               )
@@ -2315,7 +2318,7 @@ export default function TaskDetailPage() {
                 <div className="detail-info-item__content">
                   <span className="detail-info-item__label">计划发布时间</span>
                   <span className="detail-info-item__value">
-                    {detail.metadata_info?.planned_release_at ? formatRawDateTime(detail.metadata_info.planned_release_at as string) : '—'}
+                    {detail.planned_release_at ? formatRawDateTime(detail.planned_release_at) : '—'}
                   </span>
                 </div>
               </div>
