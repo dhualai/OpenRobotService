@@ -1,6 +1,24 @@
 """项目主数据角色：与讨论区 @ 置顶同源，不走现场档案。"""
 
+import sys
+
 from ai.agents.AiTaskPlatform.contexts.contexts import asks_project_role, format_project_roles
+
+
+def _current_db_module():
+    """取当前生效的 ai.core.database 模块对象，patch 必须落在它上面。
+
+    test_report._preload_database_module 会把 sys.modules["ai.core.database"]
+    换成手工重载的副本且不恢复；format_project_roles 函数体内是
+    from ai.core.database import（命中 sys.modules 当前条目）。monkeypatch 的
+    字符串目标走 getattr 属性链，命中的是 ai.core 真包上的旧对象——双实例撕裂，
+    patch 不生效（0904 全量回归同款坑，见 ai/tests/test_vehicle_mode.py 头部注释）。
+    sys.modules.get 与 from-import 命中同一实例，两种收集顺序下都稳。
+    """
+    mod = sys.modules.get("ai.core.database")
+    if mod is None:
+        import ai.core.database as mod
+    return mod
 
 
 def test_empty_project_id_returns_empty():
@@ -39,10 +57,7 @@ def test_format_project_roles_uses_contact_person(monkeypatch):
         def close(self):
             return None
 
-    monkeypatch.setattr(
-        "ai.core.database.SessionLocal",
-        lambda: _Db(),
-    )
+    monkeypatch.setattr(_current_db_module(), "SessionLocal", lambda: _Db())
     text = format_project_roles("P001")
     assert "项目主数据角色" in text
     assert "项目对接人: 李金喜" in text
@@ -86,9 +101,6 @@ def test_format_project_roles_resolves_contact_person_id(monkeypatch):
         def close(self):
             return None
 
-    monkeypatch.setattr(
-        "ai.core.database.SessionLocal",
-        lambda: _Db(),
-    )
+    monkeypatch.setattr(_current_db_module(), "SessionLocal", lambda: _Db())
     text = format_project_roles("P001")
     assert "项目对接人: 李金喜" in text

@@ -110,7 +110,9 @@ class TestIronRulesPrompt:
             _ranked("u-a"),
         )
         assert "【咨询/支持/类型不清·项目对接人优先】" in prompt
-        assert "优先派给该对接人" in prompt
+        # 文案以 prompts/shared.py support_contact_routing_guidance 为准：
+        # 「1) 无倾向人、但候选人中有 [项目对接人] → 优先派对接人」
+        assert "优先派对接人" in prompt
         assert "类型其它/未填/看不清" in prompt
 
     def test_feature_stage_in_step6(self):
