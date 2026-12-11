@@ -1,0 +1,6 @@
+{
+  "status_code": 401,
+  "url": "%3CMagicMock%20name='mock.request().url'%20id='127769517162576'%3E",
+  "reason": "<MagicMock name='mock.request().reason_phrase' id='127769516796240'>",
+  "body": "[unstructured response body omitted]"
+}
