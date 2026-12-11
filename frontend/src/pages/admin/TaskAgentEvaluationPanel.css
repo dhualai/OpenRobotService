@@ -1,0 +1,120 @@
+.task-agent-evaluation__funnel {
+  margin-top: 12px;
+}
+
+.task-agent-evaluation__funnel .dispatch-dev__funnel-rate i {
+  display: block;
+}
+
+.task-agent-evaluation__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.task-agent-evaluation__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-agent-evaluation__list li {
+  border-top: 1px solid #e8eaea;
+  padding: 10px 0;
+}
+
+.task-agent-evaluation__workbench {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 2.4fr);
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.task-agent-evaluation__queue button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+}
+
+.task-agent-evaluation__queue button span {
+  font-size: 11px;
+}
+
+.task-agent-evaluation__detail {
+  min-width: 0;
+}
+
+.task-agent-evaluation__discussion {
+  margin-block: 10px;
+}
+
+.task-agent-evaluation__discussion .dispatch-dev__head {
+  font-size: 12px;
+}
+
+.task-agent-evaluation__discussion time {
+  color: #667073;
+}
+
+.task-agent-evaluation__discussion li.is-evidence,
+.task-agent-evaluation button[aria-pressed='true'] {
+  background: #e8f3f8;
+  border-color: #c5dde8;
+  color: #264f65;
+}
+
+.task-agent-evaluation__discussion li.is-evidence {
+  padding-inline: 8px;
+}
+
+.task-agent-evaluation__form,
+.task-agent-evaluation__form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.task-agent-evaluation__form {
+  margin-top: 14px;
+}
+
+.task-agent-evaluation__outcomes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.task-agent-evaluation__outcomes legend {
+  padding: 0 0 6px;
+}
+
+.task-agent-evaluation select,
+.task-agent-evaluation textarea {
+  padding: 6px 8px;
+  border: 1px solid #e0e5e6;
+  border-radius: 8px;
+  color: inherit;
+  background: inherit;
+}
+
+@media (max-width: 720px) {
+  .task-agent-evaluation__workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .task-agent-evaluation__queue {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+  }
+
+  .task-agent-evaluation__queue li {
+    flex-shrink: 0;
+  }
+}

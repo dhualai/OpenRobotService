@@ -10,7 +10,6 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.models.usp_version import UspVersion
 from app.modules.admin.services.usp_version_releases import discover_releases, find_manual_release, release_directory, release_file
 from app.modules.admin.services.usp_version_schedule import canonical_id, local_time, utcnow
 from app.modules.admin.services.product_versions import display_version_id, version_product
@@ -51,7 +50,8 @@ def history_path(root, snapshot_id):
 
 
 def locked_row(db, row):
-    current = db.scalar(select(UspVersion).where(UspVersion.version_id == row.version_id).with_for_update().execution_options(populate_existing=True))
+    model = type(row)
+    current = db.scalar(select(model).where(model.version_id == row.version_id).with_for_update().execution_options(populate_existing=True))
     if current is None:
         raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
     return current

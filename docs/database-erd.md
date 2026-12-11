@@ -50,6 +50,12 @@ Release/tip 不新建业务表，在既有 `usp_version_settings.version_meta.re
 
 本阶段 Release 读取改用 USP 产品范围授权，不再借用整个知识库授权；知识库编辑入口仍额外要求原有知识库权限。专属图片签名仅限版本历史目录内允许的图片，不签发任意知识文档。部署、存储卷要求及验收见 `docs/usp-release-editing.md`。
 
+### 2026-12-11 增量：ORS 独立版本表及产品文档
+
+仅新增 `ors_version_settings` 一张表，字段与 `usp_version_settings` 对齐；ORS 人员、需求文档、Release/tip、技术方案和 Bug 文档都保存在这一张表及其 JSON 配置内，不新增 ORS 成员或文档业务表。原 `ors:` 行通过显式工具复制并校验，另行确认后清理；USP 数据保持不变。
+
+两产品的技术/Bug 文档正文与来源绑定分别存于各自 `version_meta.managed_documents` / `document_sources`，原件复用 MinIO；不新增 USP 文档表。详细上线路径与回滚边界见 `docs/product-version-documents.md`，不得跳过建表或直接全量运行 Alembic。
+
 ### 保留兼容：USP 旧成员关系表
 
 `usp_version_members` 由历史修订 `b7d4f0a91c62` 创建，继续注册 `UspVersionMember` ORM，不在本次发布删除。

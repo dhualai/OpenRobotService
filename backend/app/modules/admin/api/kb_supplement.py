@@ -24,6 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func, text
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -33,6 +34,7 @@ from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id
 from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
+from app.models.task import TaskParticipant
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
@@ -501,6 +503,15 @@ async def submit_review(
     if q.ticket_id:
         ticket = await db.get(Ticket, int(q.ticket_id))
         if ticket is not None:
+            # 提交后工单转给审核人，assigned_to 不再是他；同事务写一条参与人，
+            # 保证接单人在「与我相关」里始终能回看这张单（审核通过关单后仍可见）。
+            submitter = _uname(user)
+            if submitter:
+                await db.execute(
+                    mysql_insert(TaskParticipant).values(
+                        task_id=ticket.id, username=submitter,
+                    ).on_duplicate_key_update(last_active_at=func.now())
+                )
             # 自动派单的单子建单时没有接单人快照，先把实际处理人补进快照：
             # 奖励按 q.assignee_id 发放，转交后不能再让 _fill_live_assignee_snapshots
             # 把审核人回填成接单人。

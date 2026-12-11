@@ -139,6 +139,7 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 # 可达 USP 内网环境
 from app.models.usp_env import UspEnv
 from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
+from app.models.ors_version import OrsVersion
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -149,6 +150,7 @@ from app.models.knowledge_challenge import (
 
 # 直答率周报（ORS-#981：AI 直答率上服务号后台）
 from app.models.dar_report import DarWeeklyReport
+from app.models.task_agent_review import TaskAgentReview
 from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
 
 # AI 回答反馈（1203：服务号「我要摇人」回答后的不满意反馈）
@@ -168,6 +170,7 @@ __all__ = [
     "UspVersion",
     "UspVersionMember",
     "UspVersionSettings",
+    "OrsVersion",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",
@@ -229,6 +232,7 @@ __all__ = [
     # wecom sheet source / mirror
     "WecomSheetSource", "ExternalRecord",
     "DarWeeklyReport",
+    "TaskAgentReview",
     # kb supplement (ORS-1159)
     "KbSupplementQuestion", "KbSupplementDraft",
     "AiAnswerFeedback",

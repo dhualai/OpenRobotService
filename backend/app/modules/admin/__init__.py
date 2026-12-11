@@ -25,6 +25,7 @@ from app.modules.admin.api.ai_feedback import router as ai_feedback_router
 from app.modules.admin.api.module_tree import router as module_tree_router
 from app.modules.admin.api.module_tree_ws import router as module_tree_ws_router
 from app.modules.admin.api.dispatch_dev import router as dispatch_dev_router
+from app.modules.admin.api.task_agent_reviews import router as task_agent_reviews_router
 from app.modules.admin.api.dual_tree_trial import router as dual_tree_trial_router
 from app.modules.admin.api.resp_tree import router as resp_tree_router
 from app.modules.admin.api.ui_atlas import router as ui_atlas_router
@@ -34,6 +35,7 @@ from app.modules.admin.api.project_tickets import project_tickets_router
 from app.modules.admin.api.task_policy import router as task_policy_router
 from app.modules.admin.api.usp import router as usp_product_router
 from app.modules.admin.api.ors import router as ors_product_router
+from app.modules.admin.api.product_documents import router as product_documents_router
 from app.modules.admin.api.qrcode import router as qrcode_router
 from app.modules.admin.api.wecom_sheets import admin_router as wecom_sheets_router
 from app.modules.admin.api.announcement import router as announcement_router
@@ -63,6 +65,7 @@ admin_router.include_router(ai_feedback_router)
 admin_router.include_router(module_tree_router)
 admin_router.include_router(module_tree_ws_router)
 admin_router.include_router(dispatch_dev_router)
+admin_router.include_router(task_agent_reviews_router)
 admin_router.include_router(dual_tree_trial_router)
 admin_router.include_router(resp_tree_router)
 admin_router.include_router(ui_atlas_router)
@@ -72,6 +75,7 @@ admin_router.include_router(project_tickets_router)
 admin_router.include_router(task_policy_router)
 admin_router.include_router(usp_product_router)
 admin_router.include_router(ors_product_router)
+admin_router.include_router(product_documents_router)
 admin_router.include_router(qrcode_router)
 admin_router.include_router(wecom_sheets_router)
 admin_router.include_router(announcement_router)

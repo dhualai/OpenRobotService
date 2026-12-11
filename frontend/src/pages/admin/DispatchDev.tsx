@@ -14,6 +14,7 @@ import ArchiveReviewersPanel from '@/pages/admin/ArchiveReviewersPanel';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { FunnelBridge, FunnelStepRow, funnelWidthPct, pct, rateOf } from '@/shared/components/funnelBits';
 import DarFunnelPanel from './DarFunnelPanel';
+import TaskAgentEvaluationPanel, { TASK_AGENT_EVALUATION_TITLE } from './TaskAgentEvaluationPanel';
 
 export { PERM_DISPATCH_DEV };
 
@@ -1185,7 +1186,7 @@ export default function DispatchDev() {
   const [redispatchNormalOpen, setRedispatchNormalOpen] = useState(false);
   const [listKey, setListKey] = useState<FunnelListKey | null>(null);
   const [funnelWeek, setFunnelWeek] = useState<string>('latest');
-  const [mainTab, setMainTab] = useState<'metrics' | 'dar' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>('metrics');
+  const [mainTab, setMainTab] = useState<'metrics' | 'dar' | 'task-agent' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>('metrics');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1555,6 +1556,13 @@ export default function DispatchDev() {
         </button>
         <button
           type="button"
+          className={`dispatch-dev__tab${mainTab === 'task-agent' ? ' is-active' : ''}`}
+          onClick={() => setMainTab('task-agent')}
+        >
+          {TASK_AGENT_EVALUATION_TITLE}
+        </button>
+        <button
+          type="button"
           className={`dispatch-dev__tab${mainTab === 'test' ? ' is-active' : ''}`}
           onClick={() => setMainTab('test')}
         >
@@ -1591,6 +1599,8 @@ export default function DispatchDev() {
       </div>
       {mainTab === 'dar' ? (
         <DarFunnelPanel />
+      ) : mainTab === 'task-agent' ? (
+        <TaskAgentEvaluationPanel />
       ) : mainTab === 'atlas' ? (
         <UiAtlasPanel />
       ) : mainTab === 'memory' ? (
