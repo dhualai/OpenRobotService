@@ -78,8 +78,16 @@ class ProjectMatcher:
         def _query():
             session = SessionLocal()
             try:
-                # 跨库查询：库名可配（生产 helpdesk_724，测试环境设 HELPDESK_DB）
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                # 跨库查询：库名优先取 HELPDESK_DB，未设时从 DATABASE_URL 解析
+                _env = os.getenv("HELPDESK_DB", "").strip()
+                if _env:
+                    db = _env
+                else:
+                    _url = os.getenv("DATABASE_URL", "")
+                    if "://" in _url:
+                        db = _url.split("://", 1)[1].split("/", 1)[-1].split("?", 1)[0].strip() or "helpdesk_724"
+                    else:
+                        db = "helpdesk_724"
                 rows = session.execute(
                     text(f"SELECT name, code FROM {db}.project ORDER BY name")
                 ).fetchall()

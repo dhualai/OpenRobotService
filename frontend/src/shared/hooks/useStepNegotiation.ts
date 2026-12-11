@@ -55,6 +55,8 @@ export function useStepNegotiation(
   const [completeNextStepId, setCompleteNextStepId] = useState<number | null>(null);
   const [completeNextEndTime, setCompleteNextEndTime] = useState<string | null>(null);
   const [submittingComplete, setSubmittingComplete] = useState(false);
+  // 下一阶段处理人（版本单正常 step 推进时必填，其他类型可选）
+  const [nextAssigneeId, setNextAssigneeId] = useState<string | null>(null);
   // 设置节点时间弹窗（已升级工单，处理人一锤定音）
   const [showSetStepTimePopup, setShowSetStepTimePopup] = useState(false);
   const [setStepTimeValue, setSetStepTimeValue] = useState<string | null>(null);
@@ -86,9 +88,13 @@ export function useStepNegotiation(
     }
   };
 
-  // 当前阶段完成：处理人选择下一阶段节点 + 节点结束时间，提交后回合交给创建人
+  // 当前阶段完成：处理人选择下一阶段节点 + 节点结束时间 + 下一阶段处理人
   // reason：特殊 step（等待外部条件 / 等待前置工单）时传入等待理由
-  const handleStepComplete = async (reason?: string) => {
+  // nextAssigneeId：下一阶段处理人（版本单正常 step 推进时由 UI 传入）
+  const handleStepComplete = async (
+    reason?: string,
+    nextAssigneeIdParam?: string | null,
+  ) => {
     if (!detail?.id) return;
     if (!completeNextStepId) {
       Toast({ message: '请选择下一阶段', theme: 'warning' });
@@ -107,6 +113,8 @@ export function useStepNegotiation(
       };
       const trimmedReason = (reason || '').trim();
       if (trimmedReason) body.reason = trimmedReason;
+      const assignee = nextAssigneeIdParam !== undefined ? nextAssigneeIdParam : nextAssigneeId;
+      if (assignee) body.next_assignee_id = String(assignee);
       await request(`/${detail.id}/complete-step`, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -116,6 +124,7 @@ export function useStepNegotiation(
       setShowCompleteStepPopup(false);
       setCompleteNextStepId(null);
       setCompleteNextEndTime(null);
+      setNextAssigneeId(null);
     } catch (err) {
       Toast({ message: `操作失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
     } finally {
@@ -230,6 +239,7 @@ export function useStepNegotiation(
       : stepTemplate.find((s) => s.sequence > currSeqLocal);
     setCompleteNextStepId(nextStep ? nextStep.id : null);
     setCompleteNextEndTime(null);
+    setNextAssigneeId(null);
     setShowCompleteStepPopup(true);
   };
 
@@ -259,6 +269,8 @@ export function useStepNegotiation(
     setCompleteNextStepId,
     completeNextEndTime,
     setCompleteNextEndTime,
+    nextAssigneeId,
+    setNextAssigneeId,
     submittingComplete,
     showSetStepTimePopup,
     setShowSetStepTimePopup,

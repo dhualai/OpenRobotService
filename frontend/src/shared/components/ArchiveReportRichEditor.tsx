@@ -388,6 +388,12 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     const lastMd = useRef(value);
     const [preview, setPreview] = useState<{ src: string; alt: string }>();
     const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+    // tiptap 的 view getter 在 view 未 mount 时直接 throw（不是返回 undefined），
+    // StrictMode double-render 下会在 mount 前就触发访问。统一用这个 helper 安全取值。
+    const safeViewOf = (ed: ReturnType<typeof useEditor> | null | undefined) => {
+      if (!ed) return null;
+      try { return ed.view; } catch { return null; }
+    };
     // ORS-1214：全屏编辑模式（仅 simple 弹窗场景）——图片过大时给足编辑画布
     const [isFullscreen, setIsFullscreen] = useState(false);
     const showFullscreenBtn = variant === 'simple' && !readOnly;
@@ -484,8 +490,10 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     // readOnly 切换
     useEffect(() => {
       if (!editor) return;
-      editor.setEditable(!readOnly, false);
-      editor.view.dom.setAttribute('aria-disabled', String(readOnly));
+      const view = safeViewOf(editor);
+      if (!view) return;
+      try { editor.setEditable(!readOnly, false); } catch { /* view 时序问题 */ }
+      view.dom.setAttribute('aria-disabled', String(readOnly));
     }, [editor, readOnly]);
 
     // 全屏模式下 Esc 退出
@@ -511,7 +519,9 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     // 驱动方式：editor.on('update') 实时触发 + setInterval 2s 兜底（覆盖 init/nodeView mount 延迟）。
     useEffect(() => {
       if (!editor) return;
-      const root = editor.view.dom;
+      const view = safeViewOf(editor);
+      if (!view) return;
+      const root = view.dom;
       let cancelled = false;
       const inflight = new WeakSet<HTMLImageElement>();
 
@@ -588,7 +598,12 @@ const ArchiveReportRichEditor = forwardRef<ArchiveReportRichEditorHandle, Props>
     }, [editor]);
 
     useImperativeHandle(ref, () => ({
-      focus: () => { if (editor && !editor.isDestroyed) editor.view.focus(); },
+      focus: () => {
+        if (editor && !editor.isDestroyed) {
+          const view = safeViewOf(editor);
+          if (view) view.focus();
+        }
+      },
       insertImages: (items) => {
         if (!editor || editor.isDestroyed) return;
         items.forEach(({ path, name }) => {

@@ -61,9 +61,14 @@ STATUS_LABELS = {
     "resolved": "已解决",
     "closed": "已关闭",
     "canceled": "已取消",
+    # —— 版本单专属 ——
+    "planning": "规划中",
+    "testing": "测试中",
+    "publishing": "发布中",
+    "published": "已发布",
 }
 PRIORITY_LABELS = {"urgent": "紧急", "high": "高", "medium": "中", "low": "低"}
-TYPE_LABELS = {"problem": "报障", "bug": "缺陷", "feature": "功能需求", "support": "支持请求", "other": "其他"}
+TYPE_LABELS = {"problem": "报障", "bug": "缺陷", "feature": "功能需求", "support": "支持请求", "release": "版本单", "other": "其他"}
 
 # 阻滞判定送大模型的项目基础字段（项目 dict 键 → 中文标签）
 BLOCKING_PROJECT_FIELDS = [

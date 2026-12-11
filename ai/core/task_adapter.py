@@ -96,7 +96,9 @@ _ENUM_TO_PRIORITY_CN = {
 _TYPE_TO_ENUM = {
     "problem": TaskType.PROBLEM,
     "bug": TaskType.BUG,
+    "fix": TaskType.FIX,                       # USP快速提单"基线缺陷"勾选后使用
     "feature": TaskType.FEATURE,
+    "requirement": TaskType.REQUIREMENT,   # USP快速提单"安排入基线"勾选后使用
     "support": TaskType.SUPPORT,
     "other": TaskType.OTHER,
 }
@@ -169,6 +171,54 @@ def _resolve_step_name(step_id) -> "str | None":
         return None
     finally:
         db.close()
+
+
+def _init_task_step_sync(db, rec, fields_deadline_at):
+    """为 AI 新建工单初始化协商节点（sync 版本，与 backend ticket_service::create_ticket L486-525 口径一致）。
+
+    - 只取正常业务步骤（sequence >= 0），排除特殊 step（等待外部条件/前置工单）。
+    - 优先级：rec 上已有的 curr_step_id（前端传了就尊重）→ 自动取 TaskStep 模板第一个正常节点。
+    - TaskStep 表中若该 task_type 无匹配模板（极少数类型可能没有），则跳过，不报错。
+    - 节点结束时间：显式传入 > rec.deadline_at > +7 天兜底。
+    - DRAFT 状态跳过：草稿工单不初始化 step（与 ticket_dict_to_task_fields L293-298 语义一致），
+      由用户点"启动工单"触发 update_ticket_status DRAFT→NEW 时再初始化（见 ticket_service.py::update_ticket_status）。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    # DRAFT 草稿不初始化 step — 等用户点击"启动工单"时再初始化
+    if rec.status == TaskStatus.DRAFT:
+        return
+
+    # 如果前端显式传了 curr_step_id，尊重；否则自动取第一个正常节点
+    if rec.curr_step_id is None:
+        row = (
+            db.query(TaskStep)
+            .filter(
+                TaskStep.task_type == rec.task_type,
+                TaskStep.sequence >= 0,
+            )
+            .order_by(TaskStep.sequence.asc())
+            .first()
+        )
+        if row is None:
+            return  # 该 task_type 没有匹配的 step 模板 → 跳过
+        rec.curr_step_id = row.id
+        rec.curr_step_name = row.step_name or ''
+
+    # 节点结束时间：前端显式传的 fields_deadline_at > rec.deadline_at > +7 天兜底
+    if rec.curr_step_endtime is None:
+        if fields_deadline_at is not None:
+            rec.curr_step_endtime = fields_deadline_at
+        elif rec.deadline_at is not None:
+            rec.curr_step_endtime = rec.deadline_at
+        else:
+            rec.curr_step_endtime = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=7)
+
+    # 若前端没传 deadline_at，用节点结束时间反填（下游 deadline_at 镜像 curr_step_endtime）
+    if rec.deadline_at is None:
+        rec.deadline_at = rec.curr_step_endtime
+
+    db.commit()
 
 
 def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
@@ -438,6 +488,13 @@ def upsert_task(ticket: dict, created_by: str = "",
         rec = Task(**fields)
         db.add(rec)
         db.commit()
+        # 初始化协商节点（与 backend ticket_service.py::create_ticket 口径一致）：
+        # AI 服务直写 tasks 表，不经过 create_ticket，原逻辑在 AI 链路里是缺的，
+        # 导致 AI 创建的 BUG/FIX/FEATURE 等工单 curr_step_id=null → 前端「工单阶段性处理」卡片整卡隐藏。
+        try:
+            _init_task_step_sync(db, rec, fields.get("deadline_at"))
+        except Exception:
+            logger.warning("[task_adapter] 步骤初始化失败(忽略): task_id=%s", rec.id, exc_info=True)
         db.refresh(rec)
         # 写入操作日志：创建工单 + 初始状态变更（source='ai' 的工单也补日志）
         _log_task_creation(db, rec, created_by)

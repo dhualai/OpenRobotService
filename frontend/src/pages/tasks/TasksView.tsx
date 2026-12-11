@@ -33,7 +33,7 @@ import { normalizeStatus, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, TICKET_TYPE_
 import { formatDateTime } from '@/shared/utils/url';
 // 相关性分类过滤条件：列表查询与分类角标计数共用（底部导航「待我处理」角标复用同一口径）
 import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_TASK_STATUS_VALUES, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
-import { Search, Calendar, SlidersHorizontal, ChevronDown, Star, Check, Plus, Minus, ArrowDown } from 'lucide-react';
+import { Search, Calendar, SlidersHorizontal, ChevronDown, ChevronLeft, Star, Check, Plus, Minus, ArrowDown } from 'lucide-react';
 import type { DepRef, RelationRow } from './task-graph';
 import { buildFlatRefs, buildRelationRows, parentIds } from './task-graph';
 import PersonArrow from '@/shared/components/PersonArrow';
@@ -46,6 +46,7 @@ import { uploadCommentAttachment, getMyFollowupsCount } from '@/api/ticket';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import ProjectSelect from '@/shared/components/ProjectSelect';
+import UserSelect from '@/shared/components/UserSelect';
 import { toggleTaskFollow } from '@/api/taskFollow';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
 
@@ -335,7 +336,17 @@ const buildFilterParams = (filter: {
 const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number } }) {
   const creator = t.created_by_name || t.created_by || '-';
   const assignee = t.assigned_to_name || t.assigned_to || '-';
-  const participants = (t.participants || []).filter(Boolean);
+  // 收集需要从参与人堆叠中排除的身份 key：处理人 + 发起人（他们有独立展示区，
+  // 如果也发过评论会被后端纳入 participants，重复显示头像）。
+  // 同时覆盖 username / user_id / 显示名三种口径，防止数据库混用导致漏排除。
+  const _excludedKeys = new Set<string>();
+  if (t.assigned_to) _excludedKeys.add(t.assigned_to);
+  if (t.assigned_to_name) _excludedKeys.add(t.assigned_to_name);
+  if (t.created_by) _excludedKeys.add(t.created_by);
+  if (t.created_by_name) _excludedKeys.add(t.created_by_name);
+  const participants = (t.participants || [])
+    .filter(Boolean)
+    .filter((p) => !_excludedKeys.has(p.username) && !_excludedKeys.has(p.name || ''));
   const creatorAvatarId = t.created_by ? avatarMap?.get(t.created_by) : undefined;
   const assigneeAvatarId = t.assigned_to ? avatarMap?.get(t.assigned_to) : undefined;
 
@@ -362,7 +373,12 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
     && !myTurn;
 
   return (
-    <div data-testid={`task-card-${t.id}`} className="task-card2" onClick={() => onOpen(t.id)}>
+    <div
+      data-testid={`task-card-${t.id}`}
+      className="task-card2"
+      data-ticket-type={t.ticket_type}
+      onClick={() => onOpen(t.id)}
+    >
       <div className="task-card2__head" style={dep ? { position: 'relative' } : undefined}>
         {/* 依赖引用行：水平居中在 status 标签与 type/star 之间 */}
         {dep && (
@@ -432,6 +448,45 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               {toggle.expanded ? <Minus size={14} strokeWidth={2.4} /> : <Plus size={14} strokeWidth={2.4} />}
             </button>
           )}
+          {/* 需求单：step 是最核心的进度标识，放在状态标签左侧、用紫色高亮胶囊突出 */}
+          {t.ticket_type === 'requirement' && t.curr_step_name && (
+            <span
+              title={`需求单当前阶段：${t.curr_step_name}`}
+              style={{
+                fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
+                background: 'var(--purple-soft)', color: 'var(--purple-2)',
+                fontWeight: 700, whiteSpace: 'nowrap',
+              }}
+            >
+              {t.curr_step_name}
+            </span>
+          )}
+          {/* 版本单：step 同样高亮突出（蓝色主题） */}
+          {t.ticket_type === 'release' && t.curr_step_name && (
+            <span
+              title={`版本单当前阶段：${t.curr_step_name}`}
+              style={{
+                fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
+                background: 'var(--blue-soft)', color: 'var(--blue-2)',
+                fontWeight: 700, whiteSpace: 'nowrap',
+              }}
+            >
+              {t.curr_step_name}
+            </span>
+          )}
+          {/* 基线缺陷（FIX）：step 高亮突出（红色/危险色主题） */}
+          {t.ticket_type === 'fix' && t.curr_step_name && (
+            <span
+              title={`基线缺陷当前阶段：${t.curr_step_name}`}
+              style={{
+                fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
+                background: 'oklch(0.955 0.04 15)', color: 'oklch(0.52 0.18 15)',
+                fontWeight: 700, whiteSpace: 'nowrap',
+              }}
+            >
+              {t.curr_step_name}
+            </span>
+          )}
           <span className="task-card2__status-tag" data-status={(t.status || '').toLowerCase()}>
             {normalizeStatus(t.status)}
           </span>
@@ -461,7 +516,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               待你跟进
             </span>
           )}
-          {stepPendingMyResponse && (
+          {stepPendingMyResponse && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
             <span
               title="阶段性协商轮到你操作，且双方尚未达成一致"
               style={{
@@ -481,7 +536,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               {/* 待你确认{t.curr_step_name ? ` · ${t.curr_step_name}` : ''} */}
             </span>
           )}
-          {stepPendingOpponentResponse && (
+          {stepPendingOpponentResponse && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
             <span
               title="阶段性协商轮到对方操作，等待对方确认"
               style={{
@@ -502,8 +557,8 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           )}
         </div>
         <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* 知识补充单：类型（支持/问题…）对这类单没意义，卡片上只留「知识补充 · #n」标签 */}
-          {t.metadata_info?.ticket_kind !== 'kb_supplement' && (
+          {/* 知识补充单 & 需求单 & 版本单 & 基线缺陷：类型标签移到底部 meta 行，header 右侧不再渲染 */}
+          {t.metadata_info?.ticket_kind !== 'kb_supplement' && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
             <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
           )}
           {/* 关注星标：stopPropagation 阻止冒泡到卡片 onClick（避免误开详情）；乐观更新由父层处理 */}
@@ -526,51 +581,114 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
         <TitleEllipsis text={t.title} lines={2} titleClassName="task-card2__title-inner" as="span" fontSize={18} lineHeight={1.35} />
       </div>
 
-      {/* 人员流转：发起人 | 流线区（细线贯穿、参与人头像堆叠骑线居中） | 处理人 */}
-      <div className="task-card2__people">
-        <div className="task-card2__person" title={`发起人：${creator}`} aria-label={`发起人：${creator}`}>
-          <AvatarImg
-            className="task-card2__avatar task-card2__avatar--img"
-            src={creatorAvatarId ? avatarUrl(creatorAvatarId) : null}
-            alt={creator}
-            fallback={<span className="task-card2__avatar">{creator.slice(0, 1).toUpperCase()}</span>}
-          />
-          <span className="task-card2__person-name">{creator}</span>
-          {/* 关系胶囊：所有视角统一「代 X」（X=被代提人；未注册/未实名缺省未知用户）。
-              列表卡片空间窄，只标「代 X」，不加「提交」二字（详情页横幅仍为「代 X 提交」）。
-              视角标记作闸门防脱敏泄漏（非参与人后端不下发姓名，但 status 仍会下发）。 */}
-          {(t.is_proxy_agent || t.is_principal || t.is_proxy_assignee) && t.proxy_relation_status && (
-            <span
-              className="proxy-card-pill proxy-card-pill--mini"
-              title={`代 ${t.proxy_principal_name || '未知用户'}`}
-            >
-              {t.proxy_principal_name ? `代 ${t.proxy_principal_name}` : '代未知用户'}
-            </span>
+      {/* 人员流转：需求单/版本单/基线缺陷 → 处理人（有 ring + "主"徽章突出）→ 参与人 */}
+      {t.ticket_type === 'requirement' || t.ticket_type === 'release' || t.ticket_type === 'fix' ? (
+        <div className="task-card2__people task-card2__people--revamped">
+          <div className="task-card2__people-left">
+            <div className="task-card2__avatar--assignee-wrap">
+              <AvatarImg
+                className="task-card2__avatar task-card2__avatar--img task-card2__avatar--assignee"
+                src={assigneeAvatarId ? avatarUrl(assigneeAvatarId) : null}
+                alt={assignee}
+                fallback={<span className="task-card2__avatar task-card2__avatar--assignee">{assignee.slice(0, 1).toUpperCase()}</span>}
+              />
+              <span className="task-card2__badge--assignee" aria-hidden />
+            </div>
+            <span className="task-card2__person-name task-card2__person-name--assignee">{assignee}</span>
+          </div>
+          <ChevronLeft size={14} strokeWidth={2} className="task-card2__people-sep" />
+          {participants.length > 0 && (
+            <div className="task-card2__people-right">
+              <ParticipantStack
+                participants={participants}
+                avatarMap={avatarMap}
+                onLocate={onLocateParticipant ? (p) => onLocateParticipant(t.id, p) : undefined}
+              />
+            </div>
           )}
         </div>
-        <div className={participants.length > 0 ? 'task-card2__flow task-card2__flow--stacked' : 'task-card2__flow'}>
-          {/* 线在前、堆叠在后：有堆叠时线退到底部作下划线，头像在线上方 */}
-          <PersonArrow />
-          <ParticipantStack
-            participants={participants}
-            avatarMap={avatarMap}
-            onLocate={onLocateParticipant ? (p) => onLocateParticipant(t.id, p) : undefined}
-          />
+      ) : (
+        /* 其他工单：原布局 发起人 → 流线 → 处理人 */
+        <div className="task-card2__people">
+          <div className="task-card2__person" title={`发起人：${creator}`} aria-label={`发起人：${creator}`}>
+            <AvatarImg
+              className="task-card2__avatar task-card2__avatar--img"
+              src={creatorAvatarId ? avatarUrl(creatorAvatarId) : null}
+              alt={creator}
+              fallback={<span className="task-card2__avatar">{creator.slice(0, 1).toUpperCase()}</span>}
+            />
+            <span className="task-card2__person-name">{creator}</span>
+            {(t.is_proxy_agent || t.is_principal || t.is_proxy_assignee) && t.proxy_relation_status && (
+              <span
+                className="proxy-card-pill proxy-card-pill--mini"
+                title={`代 ${t.proxy_principal_name || '未知用户'}`}
+              >
+                {t.proxy_principal_name ? `代 ${t.proxy_principal_name}` : '代未知用户'}
+              </span>
+            )}
+          </div>
+          <div className={participants.length > 0 ? 'task-card2__flow task-card2__flow--stacked' : 'task-card2__flow'}>
+            <PersonArrow />
+            <ParticipantStack
+              participants={participants}
+              avatarMap={avatarMap}
+              onLocate={onLocateParticipant ? (p) => onLocateParticipant(t.id, p) : undefined}
+            />
+          </div>
+          <div className="task-card2__person task-card2__person--assignee" title={`处理人：${assignee}`} aria-label={`处理人：${assignee}`}>
+            <span className="task-card2__person-name">{assignee}</span>
+            <AvatarImg
+              className="task-card2__avatar task-card2__avatar--img task-card2__avatar--assignee"
+              src={assigneeAvatarId ? avatarUrl(assigneeAvatarId) : null}
+              alt={assignee}
+              fallback={<span className="task-card2__avatar task-card2__avatar--assignee">{assignee.slice(0, 1).toUpperCase()}</span>}
+            />
+          </div>
         </div>
-        <div className="task-card2__person task-card2__person--assignee" title={`处理人：${assignee}`} aria-label={`处理人：${assignee}`}>
-          <span className="task-card2__person-name">{assignee}</span>
-          <AvatarImg
-            className="task-card2__avatar task-card2__avatar--img task-card2__avatar--assignee"
-            src={assigneeAvatarId ? avatarUrl(assigneeAvatarId) : null}
-            alt={assignee}
-            fallback={<span className="task-card2__avatar task-card2__avatar--assignee">{assignee.slice(0, 1).toUpperCase()}</span>}
-          />
-        </div>
-      </div>
+      )}
 
-      {/* 编号 · 项目 · 日期 */}
+      {/* 编号 · 类型 · 项目 · 日期 */}
       <div className="task-card2__meta">
         <span className="task-card2__meta-id">#{String(t.id).slice(0, 8)}</span>
+        {/* 需求单：类型标签从 header 右侧移到 meta 行中间，紫色小胶囊 */}
+        {t.ticket_type === 'requirement' && (
+          <span
+            style={{
+              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
+              background: 'var(--purple-soft)', color: 'var(--purple-2)',
+              fontWeight: 600, whiteSpace: 'nowrap',
+              letterSpacing: 1,
+            }}
+          >
+            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '需求单'}
+          </span>
+        )}
+        {/* 版本单：类型标签从 header 右侧移到 meta 行中间，蓝色小胶囊 */}
+        {t.ticket_type === 'release' && (
+          <span
+            style={{
+              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
+              background: 'var(--blue-soft)', color: 'var(--blue-2)',
+              fontWeight: 600, whiteSpace: 'nowrap',
+              letterSpacing: 1,
+            }}
+          >
+            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '版本单'}
+          </span>
+        )}
+        {/* 基线缺陷：类型标签从 header 右侧移到 meta 行中间，红色小胶囊 */}
+        {t.ticket_type === 'fix' && (
+          <span
+            style={{
+              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
+              background: 'oklch(0.955 0.04 15)', color: 'oklch(0.52 0.18 15)',
+              fontWeight: 600, whiteSpace: 'nowrap',
+              letterSpacing: 1,
+            }}
+          >
+            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '基线缺陷'}
+          </span>
+        )}
         {t.project_name && <span className="task-card2__meta-project">{t.project_name}</span>}
         {childSummary && (
           <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
@@ -1008,6 +1126,99 @@ export default function TasksView() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
   const [syncing, setSyncing] = useState(false);
+
+  // ── 版本单创建弹窗（独立于通用工单创建弹窗） ──
+  const [showReleaseModal, setShowReleaseModal] = useState(false);
+  const [creatingRelease, setCreatingRelease] = useState(false);
+  const [releaseForm, setReleaseForm] = useState({
+    title: '',
+    release_version: '',
+    release_branch: '',
+    target_env: 'prod' as 'prod' | 'staging' | 'test' | 'dev',
+    planned_release_at: '',
+    priority: 'medium' as 'low' | 'medium' | 'high' | 'urgent',
+    change_summary: '',
+  });
+  // 版本单处理人（可选）和所属项目（可选）——结构与需求单一致
+  const [releaseAssignee, setReleaseAssignee] = useState<string | null>(null);
+  const [releaseProject, setReleaseProject] = useState<{ id: string; project_code: string; name: string } | null>(null);
+  const clearReleasePerson = useCallback(() => {
+    setReleaseAssignee(null);
+    setReleaseProject(null);
+  }, []);
+
+  // ── 基线缺陷（FIX）创建弹窗（独立于通用工单，字段为 bug 专属） ──
+  const [showFixModal, setShowFixModal] = useState(false);
+  const [creatingFix, setCreatingFix] = useState(false);
+  const [fixForm, setFixForm] = useState({
+    title: '',
+    description: '',
+    steps_to_reproduce: '',
+    expected_result: '',
+    actual_result: '',
+    severity: '一般',
+    frequency: '必现',
+    priority: 'medium' as 'low' | 'medium' | 'high' | 'urgent',
+    version: '',
+  });
+  const [fixAssignee, setFixAssignee] = useState<string | null>(null);
+  const [fixProject, setFixProject] = useState<{ id: string; project_code: string; name: string } | null>(null);
+  const resetFixForm = useCallback(() => {
+    setFixForm({
+      title: '', description: '',
+      steps_to_reproduce: '', expected_result: '', actual_result: '',
+      severity: '一般', frequency: '必现', priority: 'medium', version: '',
+    });
+  }, []);
+  const clearFixPerson = useCallback(() => {
+    setFixAssignee(null);
+    setFixProject(null);
+  }, []);
+
+  // ── 需求单创建弹窗（独立于通用工单创建弹窗） ──
+  // 默认截止时间：创建日 + 15 天（格式 YYYY-MM-DD）
+  // 用 useState lazy initializer 保证每次组件首次挂载时都重新计算
+  const [requirementForm, setRequirementForm] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 15);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const defaultDate = `${y}-${m}-${day}`;
+    return {
+      title: '',
+      description: '',
+      business_value: '',
+      target_user: '',
+      priority: 'medium' as 'low' | 'medium' | 'high' | 'urgent',
+      expected_date: defaultDate,
+    };
+  });
+  const resetRequirementForm = useCallback(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 15);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    setRequirementForm({
+      title: '',
+      description: '',
+      business_value: '',
+      target_user: '',
+      priority: 'medium',
+      expected_date: `${y}-${m}-${day}`,
+    });
+  }, []);
+  const [showRequirementModal, setShowRequirementModal] = useState(false);
+  const [creatingRequirement, setCreatingRequirement] = useState(false);
+  // 需求单处理人（可选）和所属项目（可选）
+  // state 里只存 id 字符串，彻底消除 UserSelect value 类型混乱的可能性
+  const [requirementAssignee, setRequirementAssignee] = useState<string | null>(null);
+  const [requirementProject, setRequirementProject] = useState<{ id: string; project_code: string; name: string } | null>(null);
+  const clearRequirementPerson = useCallback(() => {
+    setRequirementAssignee(null);
+    setRequirementProject(null);
+  }, []);
 
   // ── 列表视图：关系 / 平铺（记住用户选择，进详情返回或刷新不丢）──
   const [view, setViewState] = useState<'flat' | 'relation'>(() => initialFilter.current.view);
@@ -1946,6 +2157,76 @@ export default function TasksView() {
               </button>
             )}
 
+            {canManageTasks && (
+              <>
+                {/* [开发辅助] 快速创建需求单（测试按钮，生产可移除） */}
+                <button
+                  type="button"
+                  onClick={() => { resetRequirementForm(); clearRequirementPerson(); setShowRequirementModal(true); }}
+                  title="创建需求单"
+                  style={{
+                    height: 28,
+                    padding: '0 10px',
+                    borderRadius: 14,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #059669, #10b981)',
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 2px 8px rgba(5,150,105,0.35)',
+                  }}
+                >
+                  + 需求单
+                </button>
+
+                {/* 快速创建基线缺陷（FIX）— 橙色主题 */}
+                <button
+                  type="button"
+                  onClick={() => { clearFixPerson(); resetFixForm(); setShowFixModal(true); }}
+                  title="创建基线缺陷"
+                  style={{
+                    height: 28,
+                    padding: '0 10px',
+                    borderRadius: 14,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #f97316, #ea580c)',
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 2px 8px rgba(249,115,22,0.35)',
+                  }}
+                >
+                  + 基线缺陷
+                </button>
+
+                {/* [开发辅助] 快速创建版本单（测试按钮，生产可移除） */}
+                <button
+                  type="button"
+                  onClick={() => { clearReleasePerson(); setShowReleaseModal(true); }}
+                  title="创建版本单"
+                  style={{
+                    height: 28,
+                    padding: '0 10px',
+                    borderRadius: 14,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 2px 8px rgba(59,130,246,0.35)',
+                  }}
+                >
+                  + 版本单
+                </button>
+              </>
+            )}
+
             {/* 责任模块树已迁至后台「用户管理」入口，此处移除临时按钮 */}
             <UserAvatarMenu />
           </div>
@@ -2489,8 +2770,8 @@ export default function TasksView() {
                     <div className="tasks-create-modal__behalf-field">
                       <span className="tasks-create-modal__behalf-field-label">项目</span>
                       <ProjectSelect
-                        value={onBehalfProjectId}
-                        onChange={(v) => setOnBehalfProjectId(v ? String(v) : '')}
+                        value={onBehalfProjectId || null}
+                        onChange={(v) => setOnBehalfProjectId(v ? String(v.project_code ?? v.id ?? '') : '')}
                         placeholder="选择项目（用于优先展示同项目人员）"
                       />
                     </div>
@@ -2564,6 +2845,493 @@ export default function TasksView() {
               <div className="tasks-create-modal__actions">
                 <Button theme="default" block onClick={() => setShowCreateModal(false)}>取消</Button>
                 <Button theme="primary" block type="submit" loading={creatingTask}>创建工单</Button>
+              </div>
+            </FormItem>
+          </Form>
+        </div>
+      </Popup>
+
+      {/* 版本单创建弹窗（独立于通用工单，字段为版本单专属） */}
+      <Popup
+        visible={showReleaseModal}
+        onClose={() => { setShowReleaseModal(false); clearReleasePerson(); }}
+        placement="bottom"
+        showOverlay
+      >
+        <div className="tasks-create-modal">
+          <h4 className="tasks-create-modal__title">创建版本单</h4>
+          <Form
+            onSubmit={async () => {
+              if (creatingRelease) return;
+              if (!releaseForm.title.trim()) { Toast({ message: '请填写版本单标题', theme: 'warning' }); return; }
+              if (!releaseForm.release_version.trim()) { Toast({ message: '请填写版本号', theme: 'warning' }); return; }
+              setCreatingRelease(true);
+              try {
+                const body: Record<string, unknown> = {
+                  title: releaseForm.title.trim(),
+                  description: `版本 ${releaseForm.release_version} 发布工单（由 Navbar "+版本单" 按钮创建）`,
+                  ticket_type: 'release',
+                  priority: releaseForm.priority,
+                  status: 'new',    // 版本单新建进 NEW，后续由 step 推进（task_steps: 规划→测试→发布→发布完成）
+                  // 选填：创建时可指定处理人 / 所属项目；不传则由后端路由分配
+                  assigned_to: releaseAssignee || null,
+                  project_id: releaseProject?.project_code || null,
+                  project_name: releaseProject?.name || null,
+                  metadata_info: {
+                    release_version: releaseForm.release_version.trim(),
+                    release_branch: releaseForm.release_branch.trim(),
+                    target_env: releaseForm.target_env,
+                    change_summary: releaseForm.change_summary.trim(),
+                  },
+                  // 业务专属时间（强类型）
+                  planned_release_at: releaseForm.planned_release_at || null,
+                };
+                const resp = await request<{ id: number }>('/', {
+                  method: 'POST',
+                  body: JSON.stringify(body),
+                });
+                const newId = resp?.id;
+                Toast({ message: newId ? '版本单创建成功' : '已创建', theme: 'success' });
+                if (newId) navigate(`/tasks/${newId}`);
+                setShowReleaseModal(false);
+                // 重置表单
+                setReleaseForm({ title: '', release_version: '', release_branch: '', target_env: 'prod', planned_release_at: '', priority: 'medium', change_summary: '' });
+                clearReleasePerson();
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                Toast({ message: `创建失败：${msg}`, theme: 'error' });
+              } finally {
+                setCreatingRelease(false);
+              }
+            }}
+          >
+            <FormItem label="标题">
+              <ClearableInput
+                value={releaseForm.title}
+                onChange={(v) => setReleaseForm((p) => ({ ...p, title: String(v) }))}
+                placeholder="例：v2.3.1 支付模块重构发布"
+              />
+            </FormItem>
+            <FormItem label="版本号">
+              <ClearableInput
+                value={releaseForm.release_version}
+                onChange={(v) => setReleaseForm((p) => ({ ...p, release_version: String(v) }))}
+                placeholder="例：v2.3.1"
+              />
+            </FormItem>
+            <FormItem label="发布分支">
+              <ClearableInput
+                value={releaseForm.release_branch}
+                onChange={(v) => setReleaseForm((p) => ({ ...p, release_branch: String(v) }))}
+                placeholder="例：release/2.3 或 main"
+              />
+            </FormItem>
+            <FormItem label="目标环境">
+              <div className="tasks-create-modal__radio-group">
+                {([
+                  { value: 'prod', label: '生产环境' },
+                  { value: 'staging', label: '预发环境' },
+                  { value: 'test', label: '测试环境' },
+                  { value: 'dev', label: '开发环境' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${releaseForm.target_env === opt.value ? 'is-active' : ''}`}
+                    onClick={() => setReleaseForm((p) => ({ ...p, target_env: opt.value }))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="所属项目">
+              <ProjectSelect
+                value={releaseProject?.project_code ?? null}
+                onChange={(p) => {
+                  if (!p) { setReleaseProject(null); return; }
+                  setReleaseProject({
+                    id: String(p.id ?? ''),
+                    project_code: String(p.project_code ?? ''),
+                    name: String(p.name ?? ''),
+                  });
+                }}
+                placeholder="选择项目（可选）"
+              />
+            </FormItem>
+            <FormItem label="处理人">
+              <UserSelect
+                value={releaseAssignee ?? null}
+                onChange={(u) => {
+                  if (!u) { setReleaseAssignee(null); return; }
+                  setReleaseAssignee(String(u.id ?? ''));
+                }}
+                placeholder="选择处理人（可选）"
+                title="选择处理人"
+              />
+            </FormItem>
+            <FormItem label="优先级">
+              <div className="tasks-create-modal__radio-group">
+                {Object.entries(PRIORITY_DISPLAY_MAP).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${releaseForm.priority === value ? 'is-active' : ''}`}
+                    onClick={() => setReleaseForm((p) => ({ ...p, priority: value as typeof releaseForm.priority }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="计划发布时间">
+              <ClearableInput
+                value={releaseForm.planned_release_at}
+                onChange={(v) => setReleaseForm((p) => ({ ...p, planned_release_at: String(v) }))}
+                placeholder="例：2026-12-10 10:00:00（可留空）"
+              />
+            </FormItem>
+            <FormItem label="变更内容">
+              <Textarea
+                value={releaseForm.change_summary}
+                onChange={(v) => setReleaseForm((p) => ({ ...p, change_summary: String(v) }))}
+                placeholder="列出本次发布包含的变更项，每行一条..."
+                rows={4}
+              />
+            </FormItem>
+            <FormItem>
+              <div className="tasks-create-modal__actions">
+                <Button theme="default" block onClick={() => { setShowReleaseModal(false); clearReleasePerson(); }}>取消</Button>
+                <Button theme="primary" block type="submit" loading={creatingRelease}>创建版本单</Button>
+              </div>
+            </FormItem>
+          </Form>
+        </div>
+      </Popup>
+
+      {/* 需求单创建弹窗（独立于通用工单，字段为需求单专属） */}
+      <Popup
+        visible={showRequirementModal}
+        onClose={() => {
+          setShowRequirementModal(false);
+          resetRequirementForm();
+          clearRequirementPerson();
+        }}
+        placement="bottom"
+        showOverlay
+      >
+        <div className="tasks-create-modal">
+          <h4 className="tasks-create-modal__title">创建需求单</h4>
+          <Form
+            onSubmit={async () => {
+              if (creatingRequirement) return;
+              if (!requirementForm.title.trim()) { Toast({ message: '请填写需求单标题', theme: 'warning' }); return; }
+              setCreatingRequirement(true);
+              try {
+                const body: Record<string, unknown> = {
+                  title: requirementForm.title.trim(),
+                  description: requirementForm.description.trim(),
+                  ticket_type: 'requirement',
+                  priority: requirementForm.priority,
+                  status: 'new',              // 需求单新建进 NEW，下一步人工/系统进 IN_PROGRESS + 启动 task_steps
+                  // 选填：创建时可指定处理人 / 所属项目；不传则由后端路由分配
+                  // project_id 绑定项目业务编码（project_code），project_name 存展示名
+                  assigned_to: requirementAssignee || null,
+                  project_id: requirementProject?.project_code || null,
+                  project_name: requirementProject?.name || null,
+                  metadata_info: {
+                    business_value: requirementForm.business_value.trim(),
+                    target_user: requirementForm.target_user.trim(),
+                  },
+                  // 业务专属时间（强类型）
+                  expected_delivery_date: requirementForm.expected_date || null,
+                };
+                const resp = await request<{ id: number }>('/', {
+                  method: 'POST',
+                  body: JSON.stringify(body),
+                });
+                const newId = resp?.id;
+                Toast({ message: newId ? '需求单创建成功' : '已创建', theme: 'success' });
+                if (newId) navigate(`/tasks/${newId}`);
+                setShowRequirementModal(false);
+                resetRequirementForm();
+                clearRequirementPerson();
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                Toast({ message: `创建失败：${msg}`, theme: 'error' });
+              } finally {
+                setCreatingRequirement(false);
+              }
+            }}
+          >
+            <FormItem label="标题">
+              <ClearableInput
+                value={requirementForm.title}
+                onChange={(v) => setRequirementForm((p) => ({ ...p, title: String(v) }))}
+                placeholder="例：用户中心支持第三方登录（微信/钉钉）"
+              />
+            </FormItem>
+            <FormItem label="需求描述">
+              <Textarea
+                value={requirementForm.description}
+                onChange={(v) => setRequirementForm((p) => ({ ...p, description: String(v) }))}
+                placeholder="描述需求背景、现状问题、期望结果..."
+                rows={3}
+              />
+            </FormItem>
+            <FormItem label="业务价值">
+              <ClearableInput
+                value={requirementForm.business_value}
+                onChange={(v) => setRequirementForm((p) => ({ ...p, business_value: String(v) }))}
+                placeholder="例：提升用户留存 15%，降低客服接入成本"
+              />
+            </FormItem>
+            <FormItem label="目标用户">
+              <ClearableInput
+                value={requirementForm.target_user}
+                onChange={(v) => setRequirementForm((p) => ({ ...p, target_user: String(v) }))}
+                placeholder="例：C 端个人用户 / B 端企业客户"
+              />
+            </FormItem>
+            <FormItem label="所属项目">
+              <ProjectSelect
+                value={requirementProject?.project_code ?? null}
+                onChange={(p) => {
+                  if (!p) { setRequirementProject(null); return; }
+                  setRequirementProject({
+                    id: String(p.id ?? ''),
+                    project_code: String(p.project_code ?? ''),
+                    name: String(p.name ?? ''),
+                  });
+                }}
+                placeholder="选择项目（可选）"
+              />
+            </FormItem>
+            <FormItem label="处理人">
+              <UserSelect
+                value={requirementAssignee ?? null}
+                onChange={(u) => {
+                  if (!u) { setRequirementAssignee(null); return; }
+                  setRequirementAssignee(String(u.id ?? ''));
+                }}
+                placeholder="选择处理人（可选）"
+                title="选择处理人"
+              />
+            </FormItem>
+            <FormItem label="优先级">
+              <div className="tasks-create-modal__radio-group">
+                {Object.entries(PRIORITY_DISPLAY_MAP).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${requirementForm.priority === value ? 'is-active' : ''}`}
+                    onClick={() => setRequirementForm((p) => ({ ...p, priority: value as typeof requirementForm.priority }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="预计交付时间">
+              <ClearableInput
+                value={requirementForm.expected_date}
+                onChange={(v) => setRequirementForm((p) => ({ ...p, expected_date: String(v) }))}
+                placeholder="例：2026-01-31（默认 15 天后，可修改）"
+              />
+            </FormItem>
+            <FormItem>
+              <div className="tasks-create-modal__actions">
+                <Button
+                  theme="default"
+                  block
+                  onClick={() => {
+                    setShowRequirementModal(false);
+                    resetRequirementForm();
+                    clearRequirementPerson();
+                  }}
+                >
+                  取消
+                </Button>
+                <Button theme="primary" block type="submit" loading={creatingRequirement}>创建需求单</Button>
+              </div>
+            </FormItem>
+          </Form>
+        </div>
+      </Popup>
+
+      {/* 基线缺陷（FIX）创建弹窗 — bug 字段组 + ticket_type: 'fix' */}
+      <Popup
+        visible={showFixModal}
+        onClose={() => {
+          setShowFixModal(false);
+          resetFixForm();
+          clearFixPerson();
+        }}
+        placement="bottom"
+        showOverlay
+      >
+        <div className="tasks-create-modal">
+          <h4 className="tasks-create-modal__title">创建基线缺陷</h4>
+          <Form
+            onSubmit={async () => {
+              if (creatingFix) return;
+              if (!fixForm.title.trim()) { Toast({ message: '请填写缺陷标题', theme: 'warning' }); return; }
+              if (!fixForm.steps_to_reproduce.trim()) { Toast({ message: '请填写复现步骤', theme: 'warning' }); return; }
+              if (!fixForm.expected_result.trim()) { Toast({ message: '请填写预期结果', theme: 'warning' }); return; }
+              if (!fixForm.actual_result.trim()) { Toast({ message: '请填写实际结果', theme: 'warning' }); return; }
+              setCreatingFix(true);
+              try {
+                const body: Record<string, unknown> = {
+                  title: fixForm.title.trim(),
+                  description: fixForm.description.trim(),
+                  ticket_type: 'fix',
+                  priority: fixForm.priority,
+                  status: 'new',
+                  assigned_to: fixAssignee || null,
+                  project_id: fixProject?.project_code || null,
+                  project_name: fixProject?.name || null,
+                  metadata_info: {
+                    steps_to_reproduce: fixForm.steps_to_reproduce.trim(),
+                    expected_result: fixForm.expected_result.trim(),
+                    actual_result: fixForm.actual_result.trim(),
+                    severity: fixForm.severity,
+                    frequency: fixForm.frequency,
+                    version: fixForm.version.trim(),
+                  },
+                };
+                const resp = await request<{ id: number }>('/', {
+                  method: 'POST',
+                  body: JSON.stringify(body),
+                });
+                const newId = resp?.id;
+                Toast({ message: newId ? '基线缺陷创建成功' : '已创建', theme: 'success' });
+                if (newId) navigate(`/tasks/${newId}`);
+                setShowFixModal(false);
+                resetFixForm();
+                clearFixPerson();
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                Toast({ message: `创建失败：${msg}`, theme: 'error' });
+              } finally {
+                setCreatingFix(false);
+              }
+            }}
+          >
+            <FormItem label="缺陷标题">
+              <ClearableInput
+                value={fixForm.title}
+                onChange={(v) => setFixForm((p) => ({ ...p, title: String(v) }))}
+                placeholder="例：v2.11.0 跨楼层充电不生效"
+              />
+            </FormItem>
+            <FormItem label="问题描述">
+              <Textarea
+                value={fixForm.description}
+                onChange={(v) => setFixForm((p) => ({ ...p, description: String(v) }))}
+                placeholder="简要描述问题背景、影响范围..."
+                rows={2}
+              />
+            </FormItem>
+            <FormItem label="复现步骤">
+              <Textarea
+                value={fixForm.steps_to_reproduce}
+                onChange={(v) => setFixForm((p) => ({ ...p, steps_to_reproduce: String(v) }))}
+                placeholder="逐步描述如何复现该缺陷..."
+                rows={3}
+              />
+            </FormItem>
+            <FormItem label="预期结果">
+              <Textarea
+                value={fixForm.expected_result}
+                onChange={(v) => setFixForm((p) => ({ ...p, expected_result: String(v) }))}
+                placeholder="描述正常情况下应该出现的结果..."
+                rows={2}
+              />
+            </FormItem>
+            <FormItem label="实际结果">
+              <Textarea
+                value={fixForm.actual_result}
+                onChange={(v) => setFixForm((p) => ({ ...p, actual_result: String(v) }))}
+                placeholder="描述当前实际出现的异常结果..."
+                rows={2}
+              />
+            </FormItem>
+            <FormItem label="严重程度">
+              <div className="tasks-create-modal__radio-group">
+                {['致命', '严重', '一般', '轻微'].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${fixForm.severity === opt ? 'is-active' : ''}`}
+                    onClick={() => setFixForm((p) => ({ ...p, severity: opt }))}
+                  >{opt}</button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="出现频率">
+              <div className="tasks-create-modal__radio-group">
+                {['必现', '偶现', '概率性'].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${fixForm.frequency === opt ? 'is-active' : ''}`}
+                    onClick={() => setFixForm((p) => ({ ...p, frequency: opt }))}
+                  >{opt}</button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="优先级">
+              <div className="tasks-create-modal__radio-group">
+                {Object.entries(PRIORITY_DISPLAY_MAP).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`tasks-create-modal__radio-btn ${fixForm.priority === value ? 'is-active' : ''}`}
+                    onClick={() => setFixForm((p) => ({ ...p, priority: value as typeof fixForm.priority }))}
+                  >{label}</button>
+                ))}
+              </div>
+            </FormItem>
+            <FormItem label="涉及版本">
+              <ClearableInput
+                value={fixForm.version}
+                onChange={(v) => setFixForm((p) => ({ ...p, version: String(v) }))}
+                placeholder="例：v2.11.0（可留空）"
+              />
+            </FormItem>
+            <FormItem label="所属项目">
+              <ProjectSelect
+                value={fixProject?.project_code ?? null}
+                onChange={(p) => {
+                  if (!p) { setFixProject(null); return; }
+                  setFixProject({
+                    id: String(p.id ?? ''),
+                    project_code: String(p.project_code ?? ''),
+                    name: String(p.name ?? ''),
+                  });
+                }}
+                placeholder="选择项目（可选）"
+              />
+            </FormItem>
+            <FormItem label="处理人">
+              <UserSelect
+                value={fixAssignee ?? null}
+                onChange={(u) => {
+                  if (!u) { setFixAssignee(null); return; }
+                  setFixAssignee(String(u.id ?? ''));
+                }}
+                placeholder="选择处理人（可选）"
+                title="选择处理人"
+              />
+            </FormItem>
+            <FormItem>
+              <div className="tasks-create-modal__actions">
+                <Button
+                  theme="default"
+                  block
+                  onClick={() => { setShowFixModal(false); resetFixForm(); clearFixPerson(); }}
+                >取消</Button>
+                <Button theme="primary" block type="submit" loading={creatingFix}>创建基线缺陷</Button>
               </div>
             </FormItem>
           </Form>
