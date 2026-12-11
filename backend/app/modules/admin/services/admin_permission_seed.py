@@ -1,31 +1,30 @@
-"""admin 权限自动播种（启动时空库 / 缺权限自动补齐）。
+"""admin 权限自动播种（启动时空库 / 缺角色 / 缺权限 / 缺绑定自动补齐）。
 
-背景：权限体系已从「admin 硬编码直通」改为「role_permissions 显式绑定」，
-admin 角色不再天然拥有所有权限，必须通过 permissions 表 + role_permissions 表
-显式绑定才能操作。全新数据库 / 测试环境 / 线上新部署时，后端启动自动把缺失的
-权限编码播进去、绑定到 admin 相关角色，管理员无需手工执行 SQL。
+完整链路（幂等，重复启动零副作用）：
+  0. 确保 roles 表存在 name='admin', role_type='system' 的角色（id=role_admin，稳定）
+  1. 确保 permissions 表包含 PERMISSION_SEEDS 全量编码（INSERT IGNORE）
+  2. 确保 role_permissions 把全量权限绑到 admin 角色（INSERT IGNORE）
+  3. 确保 user_project_roles 里 user_admin 绑了 admin 角色（project_id=NULL = 全局角色）
 
-权威来源：PERMISSION_SEEDS 字典 = 全系统业务代码里 require_permission /
-has_permission_code 引用的权限编码合集。用 Grep 扫 backend/app/**/*.py 可核对：
-  Select-String -Pattern 'backend:[a-z\-]+:[a-z\-]+(?::[a-z\-]+)?' ...
+背景：admin 已从「permissions 硬塞 'admin' 通配」改为「role_permissions 显式绑定 +
+user_project_roles 关联用户」。全新库 / 测试环境 / 老库都能自动闭环，管理员无需
+手工执行 SQL。
 
-幂等：permission.id / permission.code 唯一，role_permissions 用 INSERT IGNORE
-（MySQL）保证，重复启动 / 已有绑定的库原样跳过，不改、不删、不覆盖。
+PERMISSION_SEEDS 来源：扫描 backend/app/**/*.py require_permission /
+has_permission_code 引用的 backend 权限编码。
 """
 import logging
 
 from sqlalchemy import text
 
 from app.core.db import SessionLocal
-from app.models.identity import Permission, Role, role_permissions
+from app.models.identity import Permission, Role, UserDB, role_permissions, user_project_roles
 
 logger = logging.getLogger(__name__)
 
 
-# ── 权威权限字典 ─────────────────────────────────────────────────────────────
-# 全项目唯一的权限编码定义点。新增权限：在这里追加一条 + 在使用点引用字符串常量；
-# 删除权限：在这里删掉即可。id 必须唯一、稳定（不随描述改动而变），否则 role_permissions
-# 里的绑定会断裂。description 允许空串，name 建议有中文（UI 展示用）。
+# ── 权威权限字典（全量，后端启动时自动播 permissions + 绑到 admin 角色） ────────
+# 这是全项目唯一的权限编码定义点。id 稳定唯一（perm_冒号换下划线），不随描述改动而变。
 
 PERMISSION_SEEDS = [
     # ── 用户管理 ──
@@ -153,20 +152,34 @@ PERMISSION_SEEDS = [
                description='触发资源目录与 MinIO 的双向同步'),
 ]
 
-# 绑定目标角色名（两套环境：简体中文 + 英文/后台默认）
-ADMIN_ROLE_NAMES = ('超级管理员', 'admin', '管理员', 'Administrator')
+# admin 角色固定 id（与 init_users_db 里 admin 用户 id=user_admin 对称，稳定可依赖）
+ADMIN_ROLE_ID = 'role_admin'
+ADMIN_ROLE_NAME = 'admin'
+ADMIN_ROLE_TYPE = 'system'  # 系统角色（跨项目），与 Role.role_type='project'（项目角色）区分
+DEFAULT_ADMIN_USER_ID = 'user_admin'  # init_users_db 里硬编码的默认 admin 用户 id
 
 
 def ensure_admin_permissions() -> None:
-    """启动时补齐 permissions 表 + role_permissions 绑定，幂等可重跑。
+    """启动时完整闭环：admin 角色 → 全量权限 → user_admin 绑角色。
 
-    只做 INSERT，不 UPDATE / DELETE，管理员在 UI 里改过 enabled / description
-    的记录保持不动。失败（比如表结构未 ready）不阻塞后端启动。
+    每步 INSERT IGNORE 幂等。失败 try/except 包裹不阻塞后端启动。
     """
     db = SessionLocal()
     try:
-        # ── 1. 播 permissions 记录 ──
-        # 用 native INSERT IGNORE（MySQL）保证幂等，ORM 层先查后插反而多一次 round-trip
+        # ── 0. 确保 admin 角色存在 ──
+        admin_role = db.query(Role).filter(Role.name == ADMIN_ROLE_NAME).first()
+        if not admin_role:
+            admin_role = Role(id=ADMIN_ROLE_ID, name=ADMIN_ROLE_NAME, role_type=ADMIN_ROLE_TYPE)
+            db.add(admin_role)
+            db.flush()
+            logger.info('[admin权限] 创建系统角色 admin (id=%s)', ADMIN_ROLE_ID)
+        elif admin_role.id != ADMIN_ROLE_ID:
+            # 老库已有 admin 角色但 id 不固定，我们用它的 id 即可（不强制改 id）
+            logger.debug('[admin权限] admin 角色已存在 (id=%s)', admin_role.id)
+
+        admin_role_id = admin_role.id
+
+        # ── 1. 播 permissions 记录（幂等：INSERT IGNORE）──
         perm_ids = [p.id for p in PERMISSION_SEEDS]
         existing_ids = {r[0] for r in db.query(Permission.id).filter(Permission.id.in_(perm_ids)).all()}
         new_perms = [p for p in PERMISSION_SEEDS if p.id not in existing_ids]
@@ -178,50 +191,27 @@ def ensure_admin_permissions() -> None:
                         "(id, code, name, resource_type, action, description, enabled) "
                         "VALUES (:id, :code, :name, :resource_type, :action, :description, :enabled)"
                     ),
-                    [
-                        {
-                            'id': p.id,
-                            'code': p.code,
-                            'name': p.name,
-                            'resource_type': p.resource_type,
-                            'action': p.action,
-                            'description': p.description,
-                            'enabled': p.enabled,
-                        }
-                        for p in new_perms
-                    ],
+                    [{
+                        'id': p.id, 'code': p.code, 'name': p.name,
+                        'resource_type': p.resource_type, 'action': p.action,
+                        'description': p.description, 'enabled': p.enabled,
+                    } for p in new_perms],
                 )
-            except Exception:  # 某些环境表结构列顺序不同，退回 ORM merge 兜底
+            except Exception:  # 表结构列顺序不同 → 退 ORM merge
                 for p in new_perms:
                     db.merge(p)
 
-        # ── 2. 绑定到 admin 角色 ──
-        admin_roles = db.query(Role).filter(Role.name.in_(ADMIN_ROLE_NAMES)).all()
-        if not admin_roles:
-            logger.warning(
-                '[admin权限] 未找到名为 %s 的角色，跳过绑定（可能是全新数据库还没建角色）',
-                ADMIN_ROLE_NAMES,
-            )
-            db.commit()
-            return
-
-        role_ids = {r.id for r in admin_roles}
-        missing_bindings = []
-        for role_id in role_ids:
-            already = {
-                r[0] for r in db.query(role_permissions.c.permission_id)
-                .filter(role_permissions.c.role_id == role_id)
-                .filter(role_permissions.c.permission_id.in_(perm_ids))
-                .all()
-            }
-            for perm in PERMISSION_SEEDS:
-                if perm.id not in already:
-                    missing_bindings.append({
-                        'id': f'rp_admin_new_perm_{perm.id}',
-                        'role_id': role_id,
-                        'permission_id': perm.id,
-                    })
-
+        # ── 2. 把全量权限绑到 admin 角色 ──
+        already = {
+            r[0] for r in db.query(role_permissions.c.permission_id)
+            .filter(role_permissions.c.role_id == admin_role_id)
+            .filter(role_permissions.c.permission_id.in_(perm_ids))
+            .all()
+        }
+        missing_bindings = [
+            {'id': f'rp_admin_{perm.id}', 'role_id': admin_role_id, 'permission_id': perm.id}
+            for perm in PERMISSION_SEEDS if perm.id not in already
+        ]
         if missing_bindings:
             db.execute(
                 text(
@@ -231,16 +221,41 @@ def ensure_admin_permissions() -> None:
                 missing_bindings,
             )
 
+        # ── 3. user_admin 绑定 admin 系统角色（project_id=NULL 表示全局）──
+        admin_user = db.query(UserDB).filter(UserDB.id == DEFAULT_ADMIN_USER_ID).first()
+        if admin_user:
+            existing_upa = db.execute(
+                text(
+                    "SELECT 1 FROM user_project_roles "
+                    "WHERE user_id = :uid AND role_id = :rid AND project_id IS NULL"
+                ),
+                {'uid': DEFAULT_ADMIN_USER_ID, 'rid': admin_role_id},
+            ).first()
+            if not existing_upa:
+                db.execute(
+                    text(
+                        "INSERT IGNORE INTO user_project_roles (id, user_id, project_id, role_id) "
+                        "VALUES (:id, :user_id, NULL, :role_id)"
+                    ),
+                    [{'id': 'upr_admin_system', 'user_id': DEFAULT_ADMIN_USER_ID, 'role_id': admin_role_id}],
+                )
+                logger.info('[admin权限] user_admin 绑定 admin 系统角色')
+        else:
+            logger.warning(
+                '[admin权限] user_admin 不存在，跳过角色绑定（init_users_db 可能没跑过'
+                ' 或 ADMIN_PASSWORD 未配置）'
+            )
+
         db.commit()
+
         n_perm = len(new_perms)
         n_bind = len(missing_bindings)
-        if n_perm or n_bind:
+        if n_perm or n_bind or admin_user is None:
             logger.info(
-                '[admin权限] 补齐完成：+%d 个权限编码，+%d 条角色绑定（admin 角色: %s）',
-                n_perm, n_bind, [r.name for r in admin_roles],
+                '[admin权限] 补齐完成：角色=%s, +%d 权限编码, +%d 角色绑定, user_admin=%s',
+                admin_role_id, n_perm, n_bind,
+                '已绑定' if admin_user else '不存在（见 warning）',
             )
-        else:
-            logger.debug('[admin权限] 权限编码与 admin 绑定均已存在，跳过')
 
     except Exception as e:  # noqa: BLE001 — 启动钩子不能因种子失败而挂
         db.rollback()
