@@ -664,16 +664,26 @@ async def ask_question_stream(
                         return
 
             async def _drain_paced():
-                """按节奏小块重放缓冲中的 token（每次最多 _PACER_CHARS 字）。"""
+                """按节奏小块重放缓冲中的 token（每次最多 _PACER_CHARS 字）。
+
+                只有真实积压（缓冲 ≥ _PACER_CHARS 字）才限速。旧实现每收到一个
+                token 事件就 sleep 40ms，而真流式每个事件通常只有 1–4 个字，
+                输出被压到 25–50 字/秒（1211 生产实测 47.6 字/秒）——1500 字
+                回答生成完还要再等 30–40 秒才显示完，用户感知为「一直思考中」。
+                缓冲不足一档时直接放行，前端自身有打字机负责平滑。
+                """
                 nonlocal _last_emit
                 while _tok_buf:
-                    now = time.perf_counter()
-                    wait = _PACER_INTERVAL - (now - _last_emit)
-                    if wait > 0:
-                        await asyncio.sleep(wait)
-                    out = []
-                    while _tok_buf and len(out) < _PACER_CHARS:
-                        out.append(_tok_buf.popleft())
+                    if len(_tok_buf) >= _PACER_CHARS:
+                        now = time.perf_counter()
+                        wait = _PACER_INTERVAL - (now - _last_emit)
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                    out, chars = [], 0
+                    while _tok_buf and chars < _PACER_CHARS:
+                        item = _tok_buf.popleft()
+                        out.append(item)
+                        chars += len(item)
                     _last_emit = time.perf_counter()
                     yield f"data: {json.dumps({'token': ''.join(out)}, ensure_ascii=False)}\n\n"
 
