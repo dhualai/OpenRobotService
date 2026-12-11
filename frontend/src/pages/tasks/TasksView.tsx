@@ -628,12 +628,19 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
             )}
           </div>
           <div className={participants.length > 0 ? 'task-card2__flow task-card2__flow--stacked' : 'task-card2__flow'}>
-            <PersonArrow />
-            <ParticipantStack
-              participants={participants}
-              avatarMap={avatarMap}
-              onLocate={onLocateParticipant ? (p) => onLocateParticipant(t.id, p) : undefined}
-            />
+            {participants.length > 0 ? (
+              /* 包一层 flow-inner：宽度由堆叠内容决定，让箭头 width:100% 跟随堆叠而非外层 flex 容器 */
+              <div className="task-card2__flow-inner">
+                <PersonArrow />
+                <ParticipantStack
+                  participants={participants}
+                  avatarMap={avatarMap}
+                  onLocate={onLocateParticipant ? (p) => onLocateParticipant(t.id, p) : undefined}
+                />
+              </div>
+            ) : (
+              <PersonArrow />
+            )}
           </div>
           <div className="task-card2__person task-card2__person--assignee" title={`处理人：${assignee}`} aria-label={`处理人：${assignee}`}>
             <span className="task-card2__person-name">{assignee}</span>
