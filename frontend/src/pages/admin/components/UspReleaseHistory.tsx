@@ -1,17 +1,19 @@
 import { useCallback, useState } from 'react';
-import { fetchUspReleaseHistory, type UspKnowledgeRelease, type UspReleaseHistoryItem } from '@/api/usp';
+import type { UspKnowledgeRelease, UspReleaseHistoryItem } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 const sourceNames: Record<string, string> = {
-  usp: 'USP 编辑', knowledge_base: '知识库编辑', knowledge_base_import: '知识库导入', knowledge_base_external: '知识库外部修改',
+  usp: 'USP 编辑', ors: 'ORS 编辑', knowledge_base: '知识库编辑', knowledge_base_import: '知识库导入', knowledge_base_external: '知识库外部修改',
 };
 
 export default function UspReleaseHistory({ snapshot }: { snapshot: UspKnowledgeRelease }) {
+  const { api: { fetchUspReleaseHistory } } = useProductApi();
   const [before, setBefore] = useState<string>();
   const [earlierPages, setEarlierPages] = useState<UspReleaseHistoryItem[]>([]);
   const [selected, setSelected] = useState<UspReleaseHistoryItem | null>(null);
-  const load = useCallback(() => fetchUspReleaseHistory(snapshot.version_id, { limit: 20, before }), [snapshot.version_id, before]);
+  const load = useCallback(() => fetchUspReleaseHistory(snapshot.version_id, { limit: 20, before }), [snapshot.version_id, before, fetchUspReleaseHistory]);
   const resource = useUspResource(load, true);
   const items = [...new Map([...earlierPages, ...(resource.data?.items || [])].map((item) => [item.id, item])).values()];
 

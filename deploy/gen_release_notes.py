@@ -664,6 +664,13 @@ def main(argv=None):
     groups = parse_llm_json(text)
     total = sum(len(items) for items in groups.values())
     if total == 0:
+        # 解析为 0 条时把原始响应片段打进日志：到底是格式漂移、条目缺必填字段
+        # 还是空 items，只看「未产出」一句永远在猜（同 #392「响应格式异常」教训）。
+        # 响应体不含密钥，可直接展示；压成单行并截断，避免刷爆 Actions 日志。
+        snippet = " ".join(text.split())
+        if len(snippet) > 400:
+            snippet = snippet[:400] + "…"
+        print(f"[release-notes] LLM 未产出有效条目，响应片段：{snippet}")
         print("[release-notes] LLM 未产出有效条目，跳过（调用方回退人工版本）")
         return 2
 

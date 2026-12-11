@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.services.usp_version_releases import discover_releases
+from app.modules.admin.services.product_versions import version_product
 
 
 CHINA = timezone(timedelta(hours=8), "Asia/Shanghai")
@@ -46,13 +47,15 @@ def canonical_id(version_id: str) -> str:
 
 
 def canonical_rows(rows: list[UspVersion]) -> dict[str, UspVersion]:
-    return {canonical_id(row.version_id): row for row in sorted(rows, key=lambda item: item.version_id == canonical_id(item.version_id))}
+    return {canonical_id(row.version_id): row for row in sorted(rows, key=lambda item: item.version_id == canonical_id(item.version_id)) if version_product(row.version_id) == "usp"}
 
 
 def version_indexes(rows: list[UspVersion]) -> tuple[dict[str, UspVersion], dict[str, UspVersion]]:
     by_id = canonical_rows(rows)
     aliases = {}
     for row in rows:
+        if version_product(row.version_id) != "usp":
+            continue
         owner_id = canonical_id(row.version_id)
         for previous_id in (row.version_meta or {}).get("previous_ids", []):
             alias = canonical_id(previous_id)
@@ -118,7 +121,7 @@ def _proposed_version(start: datetime, previous: UspVersion | None) -> str:
 
 def sync_versions(db: Session, now: datetime, kb_root: Path) -> None:
     records = discover_releases(kb_root)
-    rows = list(db.scalars(select(UspVersion).with_for_update()))
+    rows = [row for row in db.scalars(select(UspVersion).where(~UspVersion.version_id.startswith("ors:")).with_for_update()) if version_product(row.version_id) == "usp"]
     by_id, aliases = version_indexes(rows)
     start = current_slot(now)
     horizon = _month_horizon(start)

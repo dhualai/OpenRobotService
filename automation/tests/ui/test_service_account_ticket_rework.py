@@ -1,8 +1,6 @@
 """P0 test-station flow: reject the first resolution and close the same ticket."""
 
-import json
 import os
-from contextlib import contextmanager
 from pathlib import Path
 
 import allure
@@ -21,6 +19,7 @@ from .test_service_account_ticket_lifecycle import (
     _reopen,
     resolved_ticket,
 )
+from .ticket_step_evidence import record_step as _record_step, write_evidence as _write_evidence
 
 
 pytestmark = [pytest.mark.ui, pytest.mark.e2e]
@@ -36,30 +35,6 @@ INITIAL_STEPS = {
 }
 REWORK_STAGE = "最终解决"
 SECOND_RESOLUTION = "自动化验收：验收打回后重新核对，已再次解决。"
-
-
-@contextmanager
-def _record_step(evidence, key, label, *, complete=True):
-    with allure.step(label):
-        result = evidence["steps"].setdefault(key, {})
-        try:
-            yield result
-        except AssertionError:
-            result["outcome"] = "failed"
-            raise
-        except Exception:
-            result["outcome"] = "broken"
-            raise
-        else:
-            if complete:
-                result["outcome"] = "passed"
-
-
-def _write_evidence(path, evidence):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = path.with_suffix(".tmp")
-    pending.write_text(json.dumps(evidence, ensure_ascii=False), encoding="utf-8")
-    pending.replace(path)
 
 
 @allure.feature("摇人吧服务号")

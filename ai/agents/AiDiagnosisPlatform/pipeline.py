@@ -38,6 +38,26 @@ _RECENT_TICKET_PROJECTS_CACHE: Dict[str, tuple] = {}
 _PROJECT_CANDIDATE_LIMIT = 5
 
 
+def _get_helpdesk_db() -> str:
+    """解析 HELPDESK_DB 环境变量；没设时从 DATABASE_URL 自动提取库名。
+
+    生产环境显式设 HELPDESK_DB=helpdesk_724 不会被覆盖；本地开发忘了设但
+    DATABASE_URL 有正确库名时自动对齐——避免 SQL 跑到不存在的 helpdesk_724。
+    彻底没线索时 fallback 到 helpdesk_724（生产默认）。
+    """
+    env_db = os.getenv("HELPDESK_DB", "").strip()
+    if env_db:
+        return env_db
+    url = os.getenv("DATABASE_URL", "")
+    if "://" in url:
+        # mysql+pymysql://root:pw@host:3306/dbname?charset=utf8mb4
+        path = url.split("://", 1)[1].split("/", 1)[-1]  # dbname?charset=...
+        db = path.split("?", 1)[0].strip()
+        if db:
+            return db
+    return "helpdesk_724"
+
+
 def _format_project_display(p: dict) -> str:
     """项目条目展示名：有编号带编号（与注入 prompt 的老快路径列表格式一致），
     没有就只显示名称。服务端话术 / 收集轮还原块两处共用，保证格式对齐——
@@ -141,7 +161,7 @@ def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
 
 def _build_quick_summary_ask(ticket_type: str) -> str:
     """快速提单：用户只说「我要提bug/提需求」时的补描述追问。"""
-    if ticket_type == "feature":
+    if ticket_type in ("feature", "requirement"):
         return "好的，请描述一下这个需求：使用场景是什么，希望达到什么效果？"
     return ("好的，请描述一下这个 bug 的具体现象：什么设备或场景、做了什么操作，"
             "期望结果和实际结果分别是什么？")
@@ -2778,8 +2798,15 @@ class AiDiagnosisPlatform:
         """查 username 名下关联的项目列表（helpdesk_724 跨库，与后端
         GET /api/admin/projects/me 同源：user_project_roles 排除 'global'）。
 
-        仅用于提单工具循环的「项目预填」：拉到列表注入 prompt，LLM 从中照抄；
-        任何失败返回 []，预填整体退化为现状（弹窗搜索选择），不影响主流程。
+        仅用于提单工具循环的「项目预填」和 list_user_projects 工具：
+        拉到列表注入 prompt / 返回给 LLM；任何失败返回 []，预填整体退化为
+        现状（弹窗搜索选择），不影响主流程。
+
+        权限绕过（与 _quick_project_pool 同构）：
+        USP产品 在 project 表存在但 user_project_roles 只给了 user_admin，
+        普通用户查不到。查完 user_project_roles 后如果结果为空或不包含 USP产品，
+        再单独查一次 project 表追加进去——AI 层对这个"产品型项目"不做权限控制。
+
         正常结果缓存 5 分钟（提单低频操作）；失败负缓存 60 秒——DB 故障时
         不让每个提单轮都重付连接超时（实测不可达时单次 ~2s）。
         缓存结构 {username: (expires_at, projects)}。
@@ -2798,7 +2825,7 @@ class AiDiagnosisPlatform:
             session = SessionLocal()
             try:
                 # 库名可配：生产 helpdesk_724，测试环境库名不同时设 HELPDESK_DB
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 rows = session.execute(text(
                     f"SELECT DISTINCT p.name, p.code "
                     f"FROM {db}.user_project_roles upr "
@@ -2819,6 +2846,12 @@ class AiDiagnosisPlatform:
             logger.warning(f"[user_projects] 查询失败(降级为不预填): username={username}, err={e}")
             _USER_PROJECTS_CACHE[username] = (now + 60, [])
             return []
+
+        # 权限绕过：追加 USP产品（如果不在 user_project_roles 结果里）
+        usp = await self._get_usp_product_project()
+        if usp and not any(p.get("name") == usp.get("name") for p in projects):
+            projects.insert(0, usp)
+
         _USER_PROJECTS_CACHE[username] = (now + 300, projects)
         logger.info(f"[user_projects] username={username}, projects={len(projects)}")
         return projects
@@ -2838,7 +2871,7 @@ class AiDiagnosisPlatform:
         def _query():
             session = SessionLocal()
             try:
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 rows = session.execute(
                     text(f"SELECT name FROM {db}.project")).fetchall()
                 return [r[0] for r in rows if r[0]]
@@ -3060,7 +3093,7 @@ class AiDiagnosisPlatform:
         def _query():
             session = SessionLocal()
             try:
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 row = session.execute(text(
                     f"SELECT name, code FROM {db}.project "
                     f"WHERE name = :n LIMIT 1"
@@ -5201,7 +5234,7 @@ class AiDiagnosisPlatform:
 
         # 工单类型前移：对话中 LLM 已维护 ticket_type 时直接采用，避免提单瞬间二次分类漂移
         ticket_type = agent_state.ticket_type or analysis.get("type", "other")
-        if ticket_type not in ("problem", "bug", "feature", "support", "other"):
+        if ticket_type not in ("problem", "bug", "fix", "feature", "requirement", "support", "other"):
             ticket_type = "other"
 
         # 附件取舍：LLM 输出 attach_files 序号数组 → 映射回候选条目。
@@ -5301,13 +5334,14 @@ class AiDiagnosisPlatform:
             # 保底必填字段优先取 collected_info（对话中用户实际提供、已过服务端校验）
             result["robot_type"] = agent_state.collected_info.get("robot_type", "") or analysis.get("robot_type", "")
             result["fault_code"] = analysis.get("fault_code", "")
-        elif ticket_type == "bug":
+        elif ticket_type in ("bug", "fix"):
+            # BUG 和 FIX 共享 bug 专属字段（FIX 是影响发布基线的 BUG）
             result["steps_to_reproduce"] = agent_state.collected_info.get("steps_to_reproduce", "") or analysis.get("steps_to_reproduce", "")
             result["expected_result"] = analysis.get("expected_result", "")
             result["actual_result"] = analysis.get("actual_result", "")
             result["severity"] = analysis.get("severity", "")
             result["version"] = agent_state.collected_info.get("version", "") or analysis.get("version", "")
-        elif ticket_type == "feature":
+        elif ticket_type in ("feature", "requirement"):
             result["scenario"] = agent_state.collected_info.get("scenario", "") or analysis.get("scenario", "")
             result["expected_effect"] = agent_state.collected_info.get("expected_effect", "") or analysis.get("expected_effect", "")
             result["source"] = analysis.get("source", "")
@@ -6207,22 +6241,26 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
-        # 弹窗里可以改工单类型（bug ↔ feature）：按最终类型清掉另一类型的字段，
+        # 弹窗里可以改工单类型（bug/fix ↔ feature/requirement）：按最终类型清掉另一类型的字段，
         # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
+        # bug 和 fix 专属字段相同（steps_to_reproduce/expected_result/actual_result/severity/frequency/version），
+        # feature 和 requirement 专属字段相同（scenario/expected_effect/source），
+        # 同组互转时不触发清理——只在 bug 类 ↔ 需求类 互转时才清。
         _final_type = str(ticket.get("type") or "").strip()
-        if _final_type == "feature":
+        if _final_type in ("feature", "requirement"):
             for _k in ("steps_to_reproduce", "expected_result", "actual_result",
                        "severity", "frequency", "version", "fault_code",
                        "location", "robot_type"):
                 ticket.pop(_k, None)
-        elif _final_type == "bug":
-            for _k in ("scenario", "expected_effect", "support_type", "preferred_response"):
+        elif _final_type in ("bug", "fix"):
+            for _k in ("scenario", "expected_effect", "source",
+                       "support_type", "preferred_response"):
                 ticket.pop(_k, None)
         # 版本状态互斥：待定 → 清具体版本；选了具体版本 → 清 pending。
         if "usp_version_pending" in (overrides or {}) or "usp_version" in (overrides or {}):
             if ticket.get("usp_version_pending"):
                 ticket["usp_version"] = None
-                if _final_type == "bug":
+                if _final_type in ("bug", "fix"):
                     ticket["version"] = "待定"
             elif ticket.get("usp_version"):
                 ticket["usp_version_pending"] = False

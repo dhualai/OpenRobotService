@@ -1,6 +1,7 @@
 import { useCallback, useId, useMemo, useState } from 'react';
 import { ExternalLink, Minus, Plus, RotateCcw } from 'lucide-react';
-import { fetchUspGraph, uspPortalUrl, type UspGraph, type UspGraphEdge } from '@/api/usp';
+import type { UspGraph, UspGraphEdge } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
@@ -79,9 +80,10 @@ function GraphCanvas({ graph, zoom, onNested }: { graph: UspGraph; zoom: number;
 }
 
 export default function UspTopology() {
+  const { product, api: { fetchUspGraph, uspPortalUrl } } = useProductApi();
   const [board, setBoard] = useState('');
   const [zoom, setZoom] = useState(1);
-  const load = useCallback(() => fetchUspGraph(board || undefined), [board]);
+  const load = useCallback(() => fetchUspGraph(board || undefined), [board, fetchUspGraph]);
   const resource = useUspResource(load);
   const graph = resource.data;
   const domains = graph?.domains || [];
@@ -103,7 +105,7 @@ export default function UspTopology() {
           {domains.map((domain) => <option key={domain.id} value={domain.rel_path}>{domain.title}</option>)}
         </select>}
         {board && <button className="usp-button" type="button" onClick={() => changeBoard('')}>返回根图</button>}
-        <a className="usp-text-link" href={uspPortalUrl('usp')} target="_blank" rel="noopener noreferrer">在功能拓扑打开<ExternalLink size={13} /></a>
+        <a className="usp-text-link" href={uspPortalUrl(product)} target="_blank" rel="noopener noreferrer">在功能拓扑打开<ExternalLink size={13} /></a>
       </div>
       <UspResourceState {...resource} label="功能拓扑" />
       {graph && (graph.nodes.length || graph.groups.length ? <GraphCanvas graph={graph} zoom={zoom} onNested={changeBoard} /> : <p className="usp-empty">暂无功能拓扑数据</p>)}

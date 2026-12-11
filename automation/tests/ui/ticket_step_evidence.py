@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 import allure
 
+from automation.src.reporting.ticket_return_evidence import ui_failure_code
 from automation.src.ui_regression.cleanup import CleanupManager
 
 
@@ -14,8 +15,10 @@ def record_step(evidence, key, label, *, complete=True):
         result = evidence["steps"].setdefault(key, {})
         try:
             yield result
-        except AssertionError:
+        except AssertionError as error:
             result["outcome"] = "failed"
+            if code := ui_failure_code(str(error)):
+                result.setdefault("reason", code)
             raise
         except Exception:
             result["outcome"] = "broken"

@@ -157,16 +157,13 @@ function SourceDonut({
   title,
   items,
   centerLabel = '工单数',
-  showPercentLabels = false,
   showLegend = true,
   header,
 }: {
   title: string;
   items: { label: string; value: number; tone: string; extra?: ReactNode }[];
   centerLabel?: string;
-  /** 在环图扇区中点上渲染百分比标签 */
-  showPercentLabels?: boolean;
-  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比已标在扇区上，省略图例 */
+  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比标在下方颜色图例行，省略侧图例 */
   showLegend?: boolean;
   /** 标题下附加内容（周期模式的本期/去年同期对照行） */
   header?: ReactNode;
@@ -181,7 +178,6 @@ function SourceDonut({
           segments={items.map((i) => ({ value: i.value, tone: i.tone }))}
           centerValue={total}
           centerLabel={centerLabel}
-          percentLabels={showPercentLabels}
         />
         {showLegend && (
           <MacLegend
@@ -453,8 +449,8 @@ export default function TicketDashboard() {
           )}
         </section>
 
-        {/* ============ ② 工单类型分布（左环图，百分比标在扇区上）+ 各类型平均完单耗时（右条形图） ============ */}
-        {/* 环图小扇区（<8%）数字放在色块侧边渲染，图例同样补上百分比，双保险保证手机端数字可读 */}
+        {/* ============ ② 工单类型分布（左环图，百分比标在下方颜色图例行）+ 各类型平均完单耗时（右条形图） ============ */}
+        {/* 环图只呈现类型构成，百分比统一在下方颜色图例行读取，扇区上不放数字 */}
         {canAccessAdminEntries && (
           <>
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
@@ -462,7 +458,6 @@ export default function TicketDashboard() {
                 <div className="mac-source-split__col">
                   <SourceDonut
                     title="工单类型分布"
-                    showPercentLabels
                     showLegend={false}
                     items={(shownSource?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
@@ -484,7 +479,7 @@ export default function TicketDashboard() {
                 </div>
               </div>
               {/* 颜色图例：不同颜色代表不同工单类型，一排均分整行；每项附占比，
-                  与环图扇区上的百分比同口径（Math.round），小扇区在图例上也能读到数字；周期模式再附同比 */}
+                  与环图口径一致（Math.round），小扇区在图例上也能读到数字；周期模式再附同比 */}
               <div className="mac-donut-legend">
                 {(shownSource?.by_type ?? []).map((t, _i, arr) => {
                   const total = arr.reduce((s, x) => s + x.count, 0);

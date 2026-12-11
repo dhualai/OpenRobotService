@@ -26,17 +26,10 @@ export function macTone(tone: string): string {
 
 export interface MacDonutSegment { value: number; tone: string; }
 
-/** 扇区百分比标签文字色：浅色弧段（blue-4/5、status-4/5/6）用深蓝，深色弧段用白字 */
-function percentLabelColor(tone: string): string {
-  return ['blue-4', 'blue-5', 'status-4', 'status-5', 'status-6'].includes(tone)
-    ? 'var(--mac-blue-1)'
-    : '#fff';
-}
-
-/** 环形图（原型 Donut）：viewBox 140，圆环半径 54，段间 gap，中心数值+标签；
- *  percentLabels 开启后在各扇区中点上渲染百分比标签；
- *  占比低于 minPercentLabel 的扇区色块放不下数字，标签移到圆环外侧（色块侧边）渲染，
- *  保证任何占比都能读到数字 */
+/** 环形图（原型 Donut）：圆环半径 54，段间 gap，中心数值+标签；
+ *  percentLabels 开启后 viewBox 放大到 180，所有百分比标签排在圆环外侧的标签带上
+ *  （由短引线从扇区外缘引出），不压扇区色块；相邻标签角距不足时沿圆周彼此推开；
+ *  未开启时保持 140 viewBox 原样 */
 export function MacDonut({
   segments,
   size = 140,
@@ -45,7 +38,6 @@ export function MacDonut({
   centerValue,
   centerLabel,
   percentLabels = false,
-  minPercentLabel = 8,
 }: {
   segments: MacDonutSegment[];
   size?: number;
@@ -53,14 +45,15 @@ export function MacDonut({
   gap?: number;
   centerValue?: string | number;
   centerLabel?: string;
-  /** 在扇区中点上渲染百分比标签（如 "34%"） */
+  /** 在圆环外侧渲染每个扇区的百分比标签（如 "34%"） */
   percentLabels?: boolean;
-  /** 扇区占比低于该百分比时标签从色块内移到色块外侧渲染 */
-  minPercentLabel?: number;
 }) {
   const total = segments.reduce((s, x) => s + x.value, 0) || 1;
   const r = 54;
   const c = 2 * Math.PI * r;
+  // percentLabels 模式放大 viewBox，在圆环外预留一整圈标签带；圆环几何不变
+  const box = percentLabels ? 180 : 140;
+  const cxy = box / 2;
   let offset = 0;
 
   // 各扇区弧（含起点偏移，供标签定位）；SVG 圆从 3 点钟方向顺时针绘制，
@@ -73,8 +66,8 @@ export function MacDonut({
       arc: (
         <circle
           key={i}
-          cx="70"
-          cy="70"
+          cx={cxy}
+          cy={cxy}
           r={r}
           fill="none"
           stroke={macTone(s.tone)}
@@ -89,36 +82,64 @@ export function MacDonut({
     };
   });
 
-  // 百分比标签：沿弧长取中点角度，落在圆环中线（半径 r）上；
-  // 占比过小的扇区（< minPercentLabel）色块内放不下数字，标签移到圆环外侧（色块侧边，半径 = 环外缘 + 6）
+  // 百分比标签：全部排在圆环外侧的标签带上（半径 80），不压扇区色块；
+  // 每个标签配一条短引线：环外缘(64) → 折角(76) → 标签点；
+  // 相邻标签角距不足（多个小扇区挨着）时沿圆周彼此推开，引线自然折出小拐角指向各自扇区
   const labels = percentLabels
-    ? arcs
-        .map(({ start, len, tone }, i) => {
-          const pct = Math.round((segments[i].value / total) * 100);
-          if (pct <= 0) return null;
-          const angle = ((start + len / 2) / c) * Math.PI * 2;
-          const isLight = percentLabelColor(tone) !== '#fff';
-          const outside = pct < minPercentLabel;
-          const rLabel = outside ? r + thickness / 2 + 6 : r;
+    ? (() => {
+        const RING_OUT = r + thickness / 2; // 环外缘 64：引线起点
+        const ELBOW = 76; // 折角半径（标签文本内缘约 74，折角隐藏在文本下方）
+        const rLabel = 80; // 标签点半径：80 + 文本半宽 15 < viewBox 半宽 90，文本完整落在图内
+        // 文本宽约 15 单位，在半径 80 处所需角距约 0.19rad，取 0.34 留余量
+        const MIN_GAP = 0.34;
+        const built = arcs
+          .map(({ start, len }, i) => {
+            const pct = Math.round((segments[i].value / total) * 100);
+            if (pct <= 0) return null;
+            const mid = ((start + len / 2) / c) * Math.PI * 2;
+            return { mid, angle: mid, pct, tone: segments[i].tone };
+          })
+          .flatMap((l) => (l ? [l] : []));
+        let lastAngle = -Infinity;
+        for (const l of built) {
+          if (l.angle - lastAngle < MIN_GAP) l.angle = lastAngle + MIN_GAP;
+          lastAngle = l.angle;
+        }
+        return built.map(({ mid, angle, pct, tone }) => {
+          const at = (rad: number, a: number) => ({
+            x: cxy + rad * Math.cos(a),
+            y: cxy + rad * Math.sin(a),
+          });
+          const from = at(RING_OUT, mid);
+          const elbow = at(ELBOW, mid);
+          const to = at(rLabel, angle);
           return {
-            x: 70 + rLabel * Math.cos(angle),
-            y: 70 + rLabel * Math.sin(angle),
+            x: to.x,
+            y: to.y,
             pct,
-            // 环内白字带深色描边（paintOrder 描边垫底），浅色弧段深字无需描边；
-            // 环外标签底色为卡片浅色面，统一用深蓝字、不加描边
-            fill: outside ? 'var(--mac-blue-1)' : percentLabelColor(tone),
-            stroke: outside || isLight ? 'none' : 'rgba(21,89,121,0.45)',
+            linePoints: `${from.x},${from.y} ${elbow.x},${elbow.y} ${to.x},${to.y}`,
+            lineStroke: macTone(tone),
           };
-        })
-        .flatMap((l) => (l ? [l] : []))
+        });
+      })()
     : [];
 
   return (
     <div className="mac-donut" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox="0 0 140 140" className="mac-donut__svg">
+      <svg width={size} height={size} viewBox={`0 0 ${box} ${box}`} className="mac-donut__svg">
         {/* 底环：muted 浅灰轨道 */}
-        <circle cx="70" cy="70" r={r} fill="none" stroke="var(--mac-secondary)" strokeWidth={thickness} />
+        <circle cx={cxy} cy={cxy} r={r} fill="none" stroke="var(--mac-secondary)" strokeWidth={thickness} />
         {arcs.map((a) => a.arc)}
+        {labels.map((l, i) => (
+          <polyline
+            key={`line-${i}`}
+            points={l.linePoints}
+            fill="none"
+            stroke={l.lineStroke}
+            strokeWidth={1.2}
+            opacity={0.9}
+          />
+        ))}
         {labels.map((l, i) => (
           <text
             key={i}
@@ -126,12 +147,9 @@ export function MacDonut({
             y={l.y}
             textAnchor="middle"
             dominantBaseline="central"
-            fontSize={11}
+            fontSize={12}
             fontWeight={600}
-            fill={l.fill}
-            stroke={l.stroke}
-            strokeWidth={2.5}
-            paintOrder="stroke"
+            fill="var(--mac-blue-1)"
             // 整图被 .mac-donut__svg 旋转 -90°（起点转到正上方），
             // 标签绕自身位置反旋 +90°，保证百分比数字保持正立
             transform={`rotate(90 ${l.x} ${l.y})`}

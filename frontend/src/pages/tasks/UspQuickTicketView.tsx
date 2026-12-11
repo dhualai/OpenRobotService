@@ -23,6 +23,7 @@ const CSS = `
 .uspq-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
 .uspq-chip { font-size: 11.5px; border-radius: 6px; padding: 2px 8px; color: #475569; background: #f1f5f9; }
 .uspq-chip--type { background: #e0f2fe; color: #0e7490; }
+.uspq-chip--type.fix { background: #fff7ed; color: #c2410c; }  /* 基线缺陷主题 */
 .uspq-id { font-size: 12px; color: #94a3b8; margin-left: auto; }
 .uspq-title { font-size: 18px; font-weight: 700; line-height: 1.55; color: #111827; }
 .uspq-sub { font-size: 12px; color: #94a3b8; margin-top: 6px; }
@@ -60,6 +61,11 @@ export interface UspQuickTicketLike {
   metadata_info?: Record<string, unknown>;
   participants?: Participant[];
   comments?: unknown[];
+  // FIX/需求/版本 阶段推进字段（从 tasks 表来）
+  curr_step_id?: number | null;
+  curr_step_name?: string | null;
+  curr_step_endtime?: string | null;
+  task_steps?: Array<{ id: number; step_name: string; sequence: number }>;
 }
 
 interface Props {
@@ -97,7 +103,8 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
   const canEditDraft = isDraft && !!ticket.created_by
     && (ticket.created_by === userId || ticket.created_by === username);
 
-  const isFeature = ticket.ticket_type === 'feature';
+  const isFeature = ticket.ticket_type === 'feature' || ticket.ticket_type === 'requirement';
+  const isFix = ticket.ticket_type === 'fix';
   const bugFields = {
     steps: str(meta.steps_to_reproduce),
     expected: str(meta.expected_result),
@@ -109,7 +116,34 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
   const version = versionLabel(meta);
   const participants = (ticket.participants || []).filter((p) => p && p.username);
 
-  /** 草稿任务 → 确认弹窗的 TicketDraft（预填提单字段） */
+  /** FIX 基线缺陷 — 3 阶段进度（聚合后端 6 步 task_steps） */
+  // 新建：curr_step_id 为 null
+  // 确认中：后端 sequence 1-3（问题确认/根因分析/修复方案）
+  // 修复中：后端 sequence 4-6（开发修复/测试验证/合入基线）
+  const fixStages = useMemo(() => {
+    if (!isFix) return null;
+    const normalSteps = (ticket.task_steps || []).filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
+    const currStep = normalSteps.find((s) => s.id === ticket.curr_step_id);
+    let stageIdx = 0; // 0=新建 1=确认中 2=修复中
+    if (ticket.curr_step_id == null) {
+      stageIdx = 0; // 未启动
+    } else if (currStep) {
+      stageIdx = currStep.sequence <= 3 ? 1 : 2; // 有模板 → 用 sequence 精确判断
+    } else {
+      // 无模板兜底：用 curr_step_name 关键字判断
+      const name = (ticket.curr_step_name || '').toString();
+      if (/确认|根因|方案/.test(name)) stageIdx = 1;
+      else if (/开发|测试|合入|修复/.test(name)) stageIdx = 2;
+      else stageIdx = 0;
+    }
+    return {
+      labels: ['新建', '确认中', '修复中'],
+      stageIdx,
+      currStepName: currStep?.step_name || ticket.curr_step_name || null,
+    };
+  }, [isFix, ticket.task_steps, ticket.curr_step_id, ticket.curr_step_name]);
+
+  /** FIX 草稿 → bug 表单编辑（共享 bug 字段，baselineFix 在 useEffect 里按 task_type 预勾选） */
   const draftModel = useMemo<TicketDraft | null>(() => {
     if (!isDraft) return null;
     const rawPriority = String(ticket.priority || '');
@@ -133,6 +167,9 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
       version: str(meta.version),
       assigned_to: str(meta.draft_assigned_to) || ticket.assigned_to || '',
       participants: (ticket.participants || []).map((p) => p.username),
+      // task_type 透传给 QuickTicketConfirmModal，用于编辑已有 FIX/REQUIREMENT 草稿时
+      // 预勾选基线开关（baselineFix / baseline）
+      task_type: ticket.ticket_type,
     };
   }, [
     isDraft, isFeature, ticket.title, ticket.description, ticket.priority, ticket.project_name,
@@ -222,7 +259,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
       <div className="uspq-card">
         <div className="uspq-head">
           <span className="uspq-chip">{STATUS_DISPLAY_MAP[ticket.status?.toLowerCase()] || ticket.status}</span>
-          <span className="uspq-chip uspq-chip--type">
+          <span className={`uspq-chip uspq-chip--type${isFix ? ' fix' : ''}`}>
             {TICKET_TYPE_DISPLAY_MAP[ticket.ticket_type] || ticket.ticket_type}
           </span>
           <span className="uspq-id" onClick={() => { void navigator.clipboard?.writeText(ticket.id); }}>#{ticket.id}</span>
@@ -239,7 +276,84 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
         </div>
       </div>
 
-      {isFeature ? (
+      {isFix && fixStages ? (
+        <>
+          {/* FIX 基线缺陷 3 阶段进度条（橙色主题） */}
+          <div className="uspq-card" style={{ borderLeft: '3px solid #f97316' }}>
+            <h4 className="uspq-h" style={{ color: '#c2410c' }}>修复进度</h4>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 0, padding: '8px 2px 4px' }}>
+              {fixStages.labels.map((label, idx) => {
+                const isCompleted = idx < fixStages.stageIdx;
+                const isCurrent = idx === fixStages.stageIdx;
+                return (
+                  <div key={label} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 68 }}>
+                      <div
+                        style={{
+                          width: 26, height: 26, borderRadius: '50%',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 12, fontWeight: 700, transition: 'all 0.2s',
+                          background: isCompleted ? '#f97316' : isCurrent ? '#fff7ed' : '#f1f5f9',
+                          color: isCompleted ? '#fff' : isCurrent ? '#c2410c' : '#94a3b8',
+                          border: isCurrent ? '2px solid #f97316' : 'none',
+                          boxShadow: isCurrent ? '0 0 0 3px rgba(249, 115, 22, 0.18)' : 'none',
+                        }}
+                      >
+                        {isCompleted ? '✓' : idx + 1}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11, marginTop: 4, lineHeight: 1.2, textAlign: 'center',
+                          color: isCompleted ? '#f97316' : isCurrent ? '#c2410c' : '#94a3b8',
+                          fontWeight: isCurrent ? 600 : 400,
+                        }}
+                      >{label}</div>
+                    </div>
+                    {idx < fixStages.labels.length - 1 && (
+                      <div
+                        style={{
+                          width: 32, height: 2, margin: '0 2px',
+                          background: isCompleted ? '#f97316' : '#e2e8f0', flexShrink: 0,
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {fixStages.currStepName && (
+              <div style={{ fontSize: 12, color: '#64748b', marginTop: 4, textAlign: 'right' }}>
+                当前步骤：<span style={{ color: '#c2410c', fontWeight: 600 }}>「{fixStages.currStepName}」</span>
+              </div>
+            )}
+          </div>
+
+          <div className="uspq-card">
+            <h4 className="uspq-h">问题描述</h4>
+            <div className="uspq-body">{ticket.description || '—'}</div>
+          </div>
+          <div className="uspq-card">
+            <h4 className="uspq-h">复现步骤</h4>
+            <div className="uspq-body">{bugFields.steps || <span className="uspq-empty">未填写</span>}</div>
+          </div>
+          <div className="uspq-card">
+            <h4 className="uspq-h">预期结果</h4>
+            <div className="uspq-body">{bugFields.expected || <span className="uspq-empty">未填写</span>}</div>
+          </div>
+          <div className="uspq-card">
+            <h4 className="uspq-h">实际结果</h4>
+            <div className="uspq-body">{bugFields.actual || <span className="uspq-empty">未填写</span>}</div>
+          </div>
+          <div className="uspq-card">
+            <h4 className="uspq-h">缺陷信息</h4>
+            <div className="uspq-tags">
+              <span className="uspq-tag">严重程度：{bugFields.severity || '—'}</span>
+              <span className="uspq-tag">出现频率：{bugFields.frequency || '—'}</span>
+              <span className="uspq-tag uspq-tag--warn">基线缺陷（影响发布）</span>
+            </div>
+          </div>
+        </>
+      ) : isFeature ? (
         <div className="uspq-card">
           <h4 className="uspq-h">需求具体描述</h4>
           <div className="uspq-body">{ticket.description || '—'}</div>

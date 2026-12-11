@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Pencil, X } from 'lucide-react';
 import {
-  fetchUspMemberOptions, fetchUspMembers, saveUspMembers, USP_MEMBER_ROLES,
+  USP_MEMBER_ROLES,
   type UspMember, type UspMemberBinding, type UspMemberRole, type UspMembersResponse,
 } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }: {
   versionId: string; members: UspMember[]; legacyUnverified: boolean; onClose: () => void; onSaved: (response: UspMembersResponse) => void;
 }) {
+  const { api: { fetchUspMemberOptions, saveUspMembers } } = useProductApi();
   const options = useUspResource(fetchUspMemberOptions);
   const [draft, setDraft] = useState<UspMemberBinding[]>(() => members.map(({ role, user_id }) => ({ role, user_id })));
   const [role, setRole] = useState<UspMemberRole>('负责人');
@@ -108,8 +110,9 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
 export default function UspMembers({ versionId, fallbackVersionId, legacyUnverified = false, onRetryVersions, onEdit }: {
   versionId: string; fallbackVersionId?: string; legacyUnverified?: boolean; onRetryVersions?: () => void; onEdit?: () => void;
 }) {
+  const { api: { fetchUspMembers } } = useProductApi();
   const [editing, setEditing] = useState(false);
-  const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId]);
+  const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId, fetchUspMembers]);
   const resource = useUspResource(load);
 
   return (

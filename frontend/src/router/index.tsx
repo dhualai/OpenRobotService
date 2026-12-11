@@ -23,6 +23,7 @@ const DownloadRedirect = lazy(() => import('@/pages/DownloadRedirect'));
 // Admin
 const Dashboard = lazy(() => import('@/pages/admin/Dashboard'));
 const UspProduct = lazy(() => import('@/pages/admin/UspProduct'));
+const OrsProduct = lazy(() => import('@/pages/admin/OrsProduct'));
 const AdminEntries = lazy(() => import('@/pages/admin/AdminEntries'));
 const DispatchDev = lazy(() => import('@/pages/admin/DispatchDev'));
 const AdminLayout = lazy(() => import('@/shared/components/AdminLayout'));
@@ -92,6 +93,7 @@ export const router = createBrowserRouter([
           // 默认首页：上中下三段式仪表盘（工单状态 / 跨项目看板 / 待补）
           { index: true, element: <Dashboard /> },
           { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
+          { path: 'ors', element: <UspAccessGuard><OrsProduct /></UspAccessGuard> },
           // 仪表盘下钻明细：点击状态/分类标签后展示对应列表
           { path: 'dashboard/tickets/:status', element: <TicketStatusDetail /> },
           { path: 'dashboard/projects/:dimension/:key', element: <ProjectCategoryDetail /> },

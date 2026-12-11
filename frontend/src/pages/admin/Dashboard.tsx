@@ -363,7 +363,10 @@ export default function Dashboard() {
           </div>
 
           <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
-          {uspProductAccess && <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>}
+          {uspProductAccess && <div className="dashboard-product-entries">
+            <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
+            <Link className="dashboard-product-entry" to="/admin/ors"><Cpu size={19} /><span>ORS 服务号</span></Link>
+          </div>}
         </section>
 
         {/* ============ 下：更多功能 ============ */}

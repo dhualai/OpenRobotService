@@ -70,10 +70,13 @@ export function normalizePriority(priority?: string | null): string | null {
 
 export const TICKET_TYPE_DISPLAY_MAP: Record<string, string> = {
   bug: '缺陷',
+  fix: '基线缺陷',
   feature: '功能',
   support: '支持',
   question: '问题',
   problem: '问题',
+  requirement: '需求单',
+  release: '版本单',
   other: '其他',
 };
 
@@ -82,6 +85,8 @@ export const TICKET_TYPE_VALUE_MAP: Record<string, string> = {
   '功能': 'feature',
   '支持': 'support',
   '问题': 'problem',
+  '需求单': 'requirement',
+  '版本单': 'release',
   '其他': 'other',
 };
 

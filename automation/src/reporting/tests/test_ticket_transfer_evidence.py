@@ -44,41 +44,33 @@ def _card(report, card_id):
 
 
 @pytest.mark.parametrize("render", [business_summary_page, business_summary_markdown])
-def test_report_shows_historical_steps_without_passing_current_run(artifact, render):
+def test_report_hides_historical_steps_and_marks_missing_current_evidence(artifact, render):
     path, payload = artifact
     _write(path, payload)
     reference = load_ticket_transfer_reference(path)
     assert reference is not None
-    report = render("", ticket_transfer_reference=reference)
-    current, history = _card(report, CURRENT_ID), _card(report, REFERENCE_ID)
+    report = render("", show_ticket_transfer=True)
+    current = _card(report, CURRENT_ID)
     assert current.count("<td>本次未验证</td>") == 8
-    assert history.count('<th scope="row">') == 8
-    assert "历史实跑 · 8/8 步通过" in history
-    assert DEPLOY_SHA[:12] in history and RUN_URL in history
-    assert "测试工单 #960" in history
-    assert "临时普通账号 · 已停用并回查" in history
-    assert "通过 · 同一张工单改派给新处理人 · HTTP 200" in history
-    assert "原处理人可以处理，新处理人尚不可操作" in history
-    assert "原处理人不再可操作，新处理人可以处理" in history
-    assert "工单号一致，仍为已关闭，处理人仍为新处理人" in history
-    assert "P0 页面实跑 8/8 步通过" not in report
+    assert REFERENCE_ID not in report
+    assert "测试工单 #960" not in report
+    assert "测试站页面 · 8/8 步通过" not in report
 
 
-def test_current_failure_and_historical_pass_remain_independent(artifact):
+def test_current_failure_is_visible_without_historical_pass(artifact):
     path, payload = artifact
     _write(path, payload)
-    reference = load_ticket_transfer_reference(path)
     payload["flow"]["steps"]["transfer"] = {"outcome": "failed", "http_status": 403}
     payload["flow"]["cleanup"] = "closed"
     _write(path, payload)
     current = load_ticket_transfer_evidence(path, commit=DEPLOY_SHA)
     assert current is not None
-    report = business_summary_page("", ticket_transfer_evidence=current, ticket_transfer_reference=reference)
-    assert "P0 页面实跑 3/8 步通过" in report
+    report = business_summary_page("", ticket_transfer_evidence=current)
+    assert "测试站页面 · 3/8 步通过" in report
     assert "确认重新指派返回 HTTP 403" in report
     assert "测试数据清理 · 已清理关闭" in _card(report, CURRENT_ID)
     assert _card(report, CURRENT_ID).count("<td>本次未验证</td>") == 4
-    assert "历史实跑 · 8/8 步通过" in _card(report, REFERENCE_ID)
+    assert REFERENCE_ID not in report
 
 
 @pytest.mark.parametrize(
@@ -103,12 +95,12 @@ def test_account_deactivation_has_separate_outcome(artifact):
     _write(path, payload)
     current = load_ticket_transfer_evidence(path, commit=DEPLOY_SHA)
     report = business_summary_page("", ticket_transfer_evidence=current)
-    assert "P0 页面实跑 8/8 步通过" in report
+    assert "测试站页面 · 8/8 步通过" in report
     assert "有流程受阻" in report
     assert "临时转派账号停用未确认" in report
 
 
-def test_cli_accepts_current_and_reference_separately(artifact, monkeypatch):
+def test_cli_outputs_only_current_transfer(artifact, monkeypatch):
     path, payload = artifact
     _write(path, payload)
     monkeypatch.setenv("GITHUB_SHA", DEPLOY_SHA)
@@ -118,10 +110,10 @@ def test_cli_accepts_current_and_reference_separately(artifact, monkeypatch):
     main([
         "--results", str(path.parent / "allure-results"), "--out", str(report_html),
         "--summary-out", str(summary_markdown), "--summary-html-out", str(summary_html),
-        "--ticket-transfer-evidence", str(path), "--ticket-transfer-reference", str(path),
+        "--ticket-transfer-evidence", str(path),
         "--show-ticket-transfer",
     ])
     for name in (summary_html, summary_markdown, report_html):
         report = name.read_text(encoding="utf-8")
         assert "原处理人不再可操作，新处理人可以处理" in _card(report, CURRENT_ID)
-        assert "历史实跑 · 8/8 步通过" in _card(report, REFERENCE_ID)
+        assert REFERENCE_ID not in report

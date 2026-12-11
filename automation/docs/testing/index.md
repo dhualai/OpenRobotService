@@ -63,12 +63,24 @@
 ## 快速导航
 
 - **新增测试时** → 阅读 `directory-structure.md` + `naming-conventions.md`
-- **查看原始业务用例时** → 打开 [用例目录](cases/) 或 [工单退回示例](cases/UI-TICKET-RETURN-001.md)
+- **查看原始用例时** → 打开 [部署后页面用例](#test-部署后页面验收原始用例) 或 [技术接口用例](#主流程接口原始用例)
 - **需要 Mock 时** → 阅读 `fixture-and-mock.md`
 - **需要测试数据时** → 阅读 `test-data.md`
 - **需要生成报告时** → 阅读 `allure-report.md`
 - **提交代码前** → 阅读 `review-checklist.md`
 - **查看命令** → 阅读 `quick-reference.md`
+
+## test 部署后页面验收原始用例
+
+每条页面流程单独一份 Markdown，记录账号角色、前置条件、测试数据、逐步预期和脚本链接。文档中的实跑结果带有部署版本和运行链接，新一轮结果请查看当次《自动化验收报告》。
+
+| 模块 | 页面流程 | 步骤数 |
+| --- | --- | ---: |
+| 我要摇人 | [提单、派单、处理到关闭](cases/UI-TICKET-LIFECYCLE-001.md) | 17 |
+| 我要摇人 | [普通处理人退回，提单人关闭](cases/UI-TICKET-RETURN-001.md) | 6 |
+| 我要摇人 | [转派后由新处理人完成，提单人关闭](cases/UI-TICKET-TRANSFER-001.md) | 8 |
+| 我要摇人 | [验收打回后重新解决并关闭](cases/UI-TICKET-REWORK-001.md) | 7 |
+| 服务号学习 | [学员答题、评分与进度回查](cases/UI-LEARNING-ANSWER-001.md) | 4 |
 
 ## 主流程接口原始用例
 

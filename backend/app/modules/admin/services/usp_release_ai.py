@@ -121,6 +121,7 @@ def _selected_ids(task_ids: list[str]) -> list[int]:
 
 async def generate_release_draft(
     db: Session, actor: dict, version_id: str, task_ids: list[str],
+    *, product: str = "usp",
 ) -> dict:
     """Return an unpublished draft; callers validate the version and edit access."""
     statement = _visible_tasks(
@@ -144,12 +145,15 @@ async def generate_release_draft(
             "status": row.status.value,
             "type": row.type.value,
         })
-    prompt = json.dumps({"version_id": version_id, "work_orders": sources}, ensure_ascii=False)
+    if product not in {"usp", "ors"}:
+        raise HTTPException(422, "未知产品")
+    prompt = json.dumps({"product": product.upper(), "version_id": version_id, "work_orders": sources}, ensure_ascii=False)
+    system_prompt = SYSTEM_PROMPT.replace("USP release draft", f"{product.upper()} release draft")
     if len(prompt) + len(SYSTEM_PROMPT) > MAX_PROMPT_CHARS:
         raise HTTPException(422, "所选工单内容超过 AI 输入长度限制，请减少选择数量")
     try:
         result = await llm_client.get_llm_client().complete(
-            prompt=prompt, system_prompt=SYSTEM_PROMPT, max_tokens=4000, temperature=0.2,
+            prompt=prompt, system_prompt=system_prompt, max_tokens=4000, temperature=0.2,
         )
     except llm_client.LLMError:
         raise HTTPException(503, "AI 草稿服务暂时不可用，请稍后重试") from None
