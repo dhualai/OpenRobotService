@@ -1,15 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
 import { Loading } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { FunnelBridge, FunnelStepRow, funnelWidthPct, rateOf } from '@/shared/components/funnelBits';
+import TaskAgentTicketReview, { type AuditTicket, type Outcome } from './TaskAgentTicketReview';
 import './TaskAgentEvaluationPanel.css';
 
 export const TASK_AGENT_EVALUATION_TITLE = '排查分析';
 const request = createRequest(API_CONFIG.ADMIN.BASE_URL, TASK_AGENT_EVALUATION_TITLE);
 const PAGE_SIZE = 20;
-const labels = {
+const reviewLabels: Record<Outcome, string> = {
   resolved: '直接解决',
   root_cause: '定位根因',
   advanced: '有效推进',
@@ -17,15 +17,6 @@ const labels = {
   misleading: '误导',
   undetermined: '待判定',
   out_of_scope: '非排查回复',
-} as const;
-type Outcome = keyof typeof labels;
-
-type Reply = {
-  comment_id: string;
-  task_id: string;
-  created_at: string;
-  outcome: Outcome | null;
-  evidence: string | null;
 };
 
 type Evaluation = {
@@ -35,14 +26,8 @@ type Evaluation = {
     'tickets' | 'participated' | 'judged_tickets' | 'advanced_tickets' | 'resolved_tickets'
     | 'replies' | 'unreviewed' | 'undetermined' | 'misleading', number
   >;
-  items: Reply[];
+  items: AuditTicket[];
 };
-
-const dateFormat = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  dateStyle: 'short',
-  timeStyle: 'short',
-});
 
 function weekOptions(currentWeekStart: string) {
   const monday = new Date(`${currentWeekStart}T00:00:00Z`);
@@ -83,68 +68,13 @@ function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
   );
 }
 
-function ReviewForm({ reply, onSaved, onCancel }: {
-  reply: Reply;
-  onSaved: (outcome: Outcome) => void;
-  onCancel: () => void;
-}) {
-  const [outcome, setOutcome] = useState<Outcome | ''>(reply.outcome ?? '');
-  const [evidence, setEvidence] = useState(reply.evidence ?? '');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!outcome || !evidence.trim() || saving) return;
-    setSaving(true);
-    setError('');
-    try {
-      await request(`/dispatch-dev/task-agent/evaluation/${reply.comment_id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ outcome, evidence: evidence.trim() }),
-      });
-      onSaved(outcome);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <form className="task-agent-evaluation__form" onSubmit={(event) => void save(event)}>
-      <label>
-        审核结论
-        <select required value={outcome} disabled={saving} onChange={(event) => setOutcome(event.target.value as Outcome | '')}>
-          <option value="">选择结论</option>
-          {Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-      </label>
-      <label>
-        判定依据
-        <textarea required maxLength={1000} rows={3} value={evidence} disabled={saving}
-          onChange={(event) => setEvidence(event.target.value)}
-          placeholder={outcome === 'resolved' ? '填写采用 U 老师建议后解决问题的核验依据' : '填写证据位置或工程师确认的下一步'} />
-      </label>
-      {error && <p role="alert" className="dispatch-dev__hint dispatch-dev__hint--error">{error}</p>}
-      <div className="dispatch-dev__review-btns">
-        <button className="dispatch-dev__btn" type="submit" disabled={saving || !outcome || !evidence.trim()}>
-          {saving ? '保存中…' : '保存审核'}
-        </button>
-        <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button" disabled={saving} onClick={onCancel}>
-          取消
-        </button>
-      </div>
-    </form>
-  );
-}
-
 export default function TaskAgentEvaluationPanel() {
   const [period, setPeriod] = useState('all');
-  const [pendingOnly, setPendingOnly] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(true);
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [selection, setSelection] = useState(0);
+  const [saving, setSaving] = useState(false);
   const [data, setData] = useState<Evaluation | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -169,7 +99,28 @@ export default function TaskAgentEvaluationPanel() {
   }, [period, page, pendingOnly, refresh]);
 
   const counts = data?.counts;
-  const total = counts ? (pendingOnly ? counts.unreviewed + counts.undetermined : counts.replies) : 0;
+  const total = counts ? (pendingOnly ? counts.unreviewed + counts.undetermined : counts.participated) : 0;
+  const selectedIndex = data ? Math.min(selection, data.items.length - 1) : -1;
+  const selected = data?.items[selectedIndex];
+
+  function goToPage(nextPage: number) {
+    setSelection(0);
+    setPage(nextPage);
+  }
+
+  function afterSave(outcome: Outcome) {
+    if (data) {
+      if (pendingOnly && outcome !== 'undetermined') {
+        // 完成后本单从队列移除，下一单会补到原来的位置。
+        if (data.items.length === 1 && page > 0) goToPage(page - 1);
+      } else if (selectedIndex + 1 < data.items.length) {
+        setSelection(selectedIndex + 1);
+      } else if ((page + 1) * PAGE_SIZE < total) {
+        goToPage(page + 1);
+      }
+    }
+    setRefresh((value) => value + 1);
+  }
 
   return (
     <div className="task-agent-evaluation">
@@ -179,8 +130,8 @@ export default function TaskAgentEvaluationPanel() {
           {data && (
             <label className="task-agent-evaluation__filter">
               统计范围
-              <select value={period || data.week_start || 'all'} disabled={loading || editing !== null} onChange={(event) => {
-                setPage(0);
+              <select value={period || data.week_start || 'all'} disabled={loading || saving} onChange={(event) => {
+                goToPage(0);
                 setPeriod(event.target.value);
               }}>
                 <option value="all">整体累计</option>
@@ -210,22 +161,22 @@ export default function TaskAgentEvaluationPanel() {
           <div className="dispatch-dev__head">
             <h2 className="dispatch-dev__title">人工审核</h2>
             <label className="task-agent-evaluation__filter">
-              <input type="checkbox" checked={pendingOnly} disabled={editing !== null} onChange={(event) => {
-                setPage(0);
+              <input type="checkbox" checked={pendingOnly} disabled={saving} onChange={(event) => {
+                goToPage(0);
                 setPendingOnly(event.target.checked);
               }} />
               只看待审核或待判定
             </label>
           </div>
           <p className="dispatch-dev__hint">
-            未审核 {data.counts.unreviewed} 条 · 待判定 {data.counts.undetermined} 条 · 误导 {data.counts.misleading} 条
+            未审核 {data.counts.unreviewed} 张 · 待判定 {data.counts.undetermined} 张 · 误导 {data.counts.misleading} 张
           </p>
           {data.items.length === 0 && (
             <div className="dispatch-dev__empty">
-              <p>{pendingOnly ? '当前范围内没有待审核或待判定的回复' : '当前范围内没有回复'}</p>
+              <p>{pendingOnly ? '当前范围内没有待审核或待判定的工单' : '当前范围内没有收到回复的工单'}</p>
               {period !== 'all' && (
                 <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button" onClick={() => {
-                  setPage(0);
+                  goToPage(0);
                   setPeriod('all');
                 }}>
                   查看整体累计
@@ -233,43 +184,33 @@ export default function TaskAgentEvaluationPanel() {
               )}
             </div>
           )}
-          <ul className="task-agent-evaluation__list">
-            {data.items.map((reply) => (
-              <li key={reply.comment_id}>
-                <div className="dispatch-dev__head">
-                  <Link className="dispatch-dev__ticket-link" target="_blank" rel="noopener noreferrer"
-                    to={`/tasks/${reply.task_id}?focus=discussion&commentId=${reply.comment_id}`}>
-                    工单 #{reply.task_id} · 查看原回复
-                  </Link>
-                  {editing !== reply.comment_id && (
-                    <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
-                      disabled={editing !== null} onClick={() => setEditing(reply.comment_id)}>
-                      {reply.outcome ? '修改审核' : '审核'}
+          <div className="task-agent-evaluation__workbench">
+            <div>
+              <ul className="task-agent-evaluation__list task-agent-evaluation__queue" aria-label="审核工单列表">
+                {data.items.map((ticket, index) => (
+                  <li key={ticket.task_id}>
+                    <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button" disabled={saving}
+                      aria-pressed={index === selectedIndex} onClick={() => setSelection(index)}>
+                      <strong>工单 #{ticket.task_id}</strong>
+                      <span>{ticket.reply_count} 条回复 · {ticket.outcome ? reviewLabels[ticket.outcome] : '未审核'}</span>
                     </button>
-                  )}
+                  </li>
+                ))}
+              </ul>
+              {(page > 0 || total > PAGE_SIZE) && (
+                <div className="dispatch-dev__review-btns">
+                  <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
+                    disabled={page === 0 || saving} onClick={() => goToPage(page - 1)}>上一页</button>
+                  <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
+                    disabled={(page + 1) * PAGE_SIZE >= total || saving} onClick={() => goToPage(page + 1)}>下一页</button>
                 </div>
-                <p className="dispatch-dev__hint">
-                  {dateFormat.format(new Date(reply.created_at))} · {reply.outcome ? labels[reply.outcome] : '未审核'}
-                </p>
-                {reply.evidence && editing !== reply.comment_id && <p className="task-agent-evaluation__evidence">{reply.evidence}</p>}
-                {editing === reply.comment_id && (
-                  <ReviewForm key={reply.comment_id} reply={reply} onCancel={() => setEditing(null)} onSaved={(outcome) => {
-                    setEditing(null);
-                    if (pendingOnly && outcome !== 'undetermined' && data.items.length === 1 && page > 0) setPage(page - 1);
-                    setRefresh((value) => value + 1);
-                  }} />
-                )}
-              </li>
-            ))}
-          </ul>
-          {(page > 0 || total > PAGE_SIZE) && (
-            <div className="dispatch-dev__review-btns">
-              <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
-                disabled={page === 0 || editing !== null} onClick={() => setPage(page - 1)}>上一页</button>
-              <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
-                disabled={(page + 1) * PAGE_SIZE >= total || editing !== null} onClick={() => setPage(page + 1)}>下一页</button>
+              )}
             </div>
-          )}
+            {selected && (
+              <TaskAgentTicketReview key={selected.task_id} ticket={selected} labels={reviewLabels}
+                onSaved={afterSave} onSavingChange={setSaving} />
+            )}
+          </div>
         </section>
       )}
     </div>
