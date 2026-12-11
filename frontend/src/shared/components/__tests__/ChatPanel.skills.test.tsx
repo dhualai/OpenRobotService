@@ -555,4 +555,29 @@ describe('ChatPanel Skill 选择器', () => {
       await new Promise((resolve) => setTimeout(resolve, 400));
     });
   });
+
+  it('切到未缓存会话：整体替换，不把上一会话消息并进来', async () => {
+    mockGetConversation.mockImplementation((id: number) => Promise.resolve({
+      id,
+      title: `会话${id}`,
+      metadata_: null,
+      messages: [{
+        id: id * 10,
+        role: 'user',
+        content: id === 907 ? '上一会话消息' : '新会话消息',
+        metadata_: null,
+        created_at: new Date().toISOString(),
+        file_urls: null,
+      }],
+    }));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    storeRef.setState({ conversationId: 907 });
+    const view = renderPanel();
+    await waitFor(() => expect(within(view.container).getByText('上一会话消息')).toBeTruthy());
+
+    // 切到从未打开过的 908（无缓存）→ 不能保留 907 的消息
+    await act(async () => { storeRef.setState({ conversationId: 908 }); });
+    await waitFor(() => expect(within(view.container).getByText('新会话消息')).toBeTruthy());
+    expect(within(view.container).queryByText('上一会话消息')).toBeNull();
+  });
 });
