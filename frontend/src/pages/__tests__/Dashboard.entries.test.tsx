@@ -47,11 +47,11 @@ describe('后台首页其他入口权限', () => {
     });
   });
 
-  it('跨项目看板显示 USP 入口，不显示 ORS 或紧急度卡片', async () => {
+  it('跨项目看板并列显示 USP 和 ORS 入口，不显示紧急度卡片', async () => {
     useAuthStore.setState({ uspProductAccess: true });
     await act(async () => { renderDashboard(); });
     expect(screen.getByText('产品页面')).toBeInTheDocument();
-    expect(screen.queryByText('ORS 服务号')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /ORS 服务号/ })).toHaveAttribute('href', '/admin/ors');
     expect(screen.queryByText('项目紧急度看板')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: /USP 调度产品/ }));
     expect(screen.getByText('USP 产品详情')).toBeInTheDocument();
@@ -61,6 +61,7 @@ describe('后台首页其他入口权限', () => {
     useAuthStore.setState({ isAdmin: true, permissions: ['admin'], uspProductAccess: false });
     await act(async () => { renderDashboard(); });
     expect(screen.queryByRole('link', { name: /USP 调度产品/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /ORS 服务号/ })).not.toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: true }); });
     expect(screen.getByRole('link', { name: /USP 调度产品/ })).toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: false }); });

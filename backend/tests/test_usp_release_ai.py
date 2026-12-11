@@ -97,6 +97,20 @@ def generate(database, task_ids, actor=None, version_id="2.11.0"):
     ))
 
 
+def test_ors_draft_uses_ors_product_prompt_and_manual_version(database, ai):
+    add_task(database)
+    database.statements.clear()
+    result = asyncio.run(service().generate_release_draft(database.db, ACTOR, "2027-rc1", ["1"], product="ors"))
+    assert result["task_ids"] == ["1"]
+    arguments = ai.complete.await_args.kwargs
+    assert "ORS release draft" in arguments["system_prompt"]
+    assert "USP release draft" not in arguments["system_prompt"]
+    prompt = json.loads(arguments["prompt"])
+    assert prompt["product"] == "ORS"
+    assert prompt["version_id"] == "2027-rc1"
+    assert not any(statement.strip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for statement in database.statements)
+
+
 @pytest.mark.parametrize("field", ["created_by", "assigned_to", "customer"])
 @pytest.mark.parametrize("identity", ["user-1", "alice"])
 def test_options_and_generation_share_dual_identity_permissions(database, ai, field, identity):

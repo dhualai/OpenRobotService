@@ -38,7 +38,8 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
     engine.dispose()
 
 
-def test_background_recovers_interrupted_release_publication_without_a_page_visit(monkeypatch, tmp_path):
+@pytest.mark.parametrize("product", ["usp", "ors"])
+def test_background_recovers_interrupted_release_publication_without_a_page_visit(monkeypatch, tmp_path, product):
     from app.modules.admin.services import usp_release_content
 
     worker = tasks()
@@ -46,9 +47,10 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
     UspVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     monkeypatch.setattr(worker, "SessionLocal", lambda: Session(engine))
-    (tmp_path / "team/USP/release_notes/版本历史").mkdir(parents=True)
+    (tmp_path / f"team/{product.upper()}/release_notes/版本历史").mkdir(parents=True)
+    version_id = "ors:release-7" if product == "ors" else "2.11.0"
     with Session(engine) as db:
-        row = UspVersion(version_id="2.11.0", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
+        row = UspVersion(version_id=version_id, document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
         db.add(row)
         db.commit()
         actor = {"id": "editor", "name": "编辑人员"}
@@ -71,7 +73,7 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
     worker.run_once(now=datetime(2026, 12, 10, 1, tzinfo=timezone.utc), kb_root=tmp_path)
     assert path.read_text(encoding="utf-8") == "恢复后正文"
     with Session(engine) as db:
-        assert not db.get(UspVersion, "2.11.0").version_meta["release_state"]["sync_pending"]
+        assert not db.get(UspVersion, version_id).version_meta["release_state"]["sync_pending"]
     engine.dispose()
 
 
