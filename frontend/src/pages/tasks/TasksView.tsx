@@ -32,7 +32,7 @@ import { useAuthStore } from '@/stores/auth';
 import { normalizeStatus, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP, TICKET_TYPE_VALUE_MAP } from '@/shared/constants/ticket';
 import { formatDateTime } from '@/shared/utils/url';
 // 相关性分类过滤条件：列表查询与分类角标计数共用（底部导航「待我处理」角标复用同一口径）
-import { buildRelevanceFilters, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
+import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_TASK_STATUS_VALUES, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
 import { Search, Calendar, SlidersHorizontal, ChevronDown, Star, Check, Plus, Minus, ArrowDown } from 'lucide-react';
 import type { DepRef, RelationRow } from './task-graph';
 import { buildFlatRefs, buildRelationRows, parentIds } from './task-graph';
@@ -95,7 +95,8 @@ type AvatarMap = Map<string, number>;
 const pageSize = 20;
 
 // 默认选中的任务状态：草稿 / 待处理 / 进行中 / 暂停请求中 / 已挂起 / 已解决（排除 已取消 / 已关闭）
-const DEFAULT_STATUS_VALUES: string[] = ['draft', 'new', 'in_progress', 'pending_requested', 'pending', 'resolved'];
+// 「与我相关」额外保留已关闭的知识补充单，见 buildStatusFilterConditions。
+const DEFAULT_STATUS_VALUES: string[] = DEFAULT_TASK_STATUS_VALUES;
 const ALL_STATUS_VALUES: string[] = Object.keys(STATUS_DISPLAY_MAP);
 // 优先级默认全选（low / medium / high / urgent）
 const ALL_PRIORITY_VALUES: string[] = Object.keys(PRIORITY_DISPLAY_MAP);
@@ -1190,16 +1191,8 @@ export default function TasksView() {
       }
       filters.push({ or: searchConditions });
     }
-    // 任务状态多选过滤：未全选时按 in 操作过滤，全选则不施加状态条件。
-    // 归档分类（archive_mine / archive_review）自动纳入 archiving / archived 状态，
-    // 避免默认 statusFilter 只含进行中状态、把归档工单挡掉。
-    if (statusFilter.length > 0 && !sameSet(statusFilter, ALL_STATUS_VALUES)) {
-      const archiveRelated = relevanceFilter === 'archive_mine' || relevanceFilter === 'archive_review';
-      const effectiveStatus = archiveRelated
-        ? Array.from(new Set([...statusFilter, 'archiving', 'archived']))
-        : statusFilter;
-      filters.push({ field: 'status', op: 'in', value: effectiveStatus });
-    }
+    // 任务状态过滤不在这里拼：分类角标要按各自分类套用不同状态口径
+    // （归档补归档状态、「与我相关」放宽已关闭补充单），统一走 buildStatusFilterConditions。
     // 优先级多选过滤：未全选时按 in 操作过滤，全选则不施加优先级条件
     if (priorityFilter.length > 0 && !sameSet(priorityFilter, ALL_PRIORITY_VALUES)) {
       filters.push({ field: 'priority', op: 'in', value: priorityFilter });
@@ -1245,7 +1238,7 @@ export default function TasksView() {
       filters.push({ field: 'closedAt', op: 'le', value: toBoundaryISO(closedEnd, true) });
     }
     return filters;
-  }, [search, statusFilter, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd, relevanceFilter]);
+  }, [search, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
   const fetchTickets = useCallback(async (silent = false) => {
     if (isFetchingRef.current) return;
@@ -1257,6 +1250,7 @@ export default function TasksView() {
       const relevanceKey = relevanceFilter === 'global' && !canViewAllTasks ? 'all' : relevanceFilter;
       const filters: TicketFilterCondition[] = [
         ...buildRelevanceFilters(relevanceKey, userId || username, projectIds),
+        ...buildStatusFilterConditions(statusFilter, relevanceKey, ALL_STATUS_VALUES),
         ...listExtraFilters,
       ];
 
@@ -1479,22 +1473,12 @@ export default function TasksView() {
         // 「全部」无权限时按项目维度计数，与列表回退口径一致
         const key = option.value === 'global' && !canViewAllTasks ? 'all' : option.value;
 
-        // archive_mine / archive_review 分类自动把 status 扩展到 archiving / archived
-        // （listExtraFilters 里 status 默认不含这两个状态，会把归档工单挡掉）
-        let extraFilters = listExtraFilters;
-        if (key === 'archive_mine' || key === 'archive_review') {
-          extraFilters = listExtraFilters.map((f) => {
-            if (f.field === 'status' && Array.isArray(f.value)) {
-              return { ...f, value: Array.from(new Set([...f.value, 'archiving', 'archived'])) };
-            }
-            return f;
-          });
-        }
-
         return {
           filters: [
             ...buildRelevanceFilters(key, userId || username, projectIds),
-            ...extraFilters,
+            // 状态口径按分类分别构建：归档补归档态；「与我相关」放宽已关闭补充单。
+            ...buildStatusFilterConditions(statusFilter, key, ALL_STATUS_VALUES),
+            ...listExtraFilters,
           ],
           sorts: [],
           page: 1,
@@ -1518,7 +1502,7 @@ export default function TasksView() {
     } finally {
       countsFetchingRef.current = false;
     }
-  }, [relevanceOptions, listExtraFilters, username, userId, projectIds, canViewAllTasks]);
+  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks]);
   fetchCountsRef.current = fetchRelevanceCounts;
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
