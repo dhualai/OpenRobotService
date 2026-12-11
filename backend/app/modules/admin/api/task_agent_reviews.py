@@ -63,11 +63,10 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
         week = week or current_week - timedelta(weeks=1)
         if week.weekday() != 0 or not current_week - timedelta(weeks=8) <= week <= current_week:
             raise HTTPException(status_code=422, detail="请选择本周或近 8 个完整周的周一")
-        # 工单和回复时间以 UTC 存储，周界按北京时间计算。
+        # 按北京时间的提单周分组，之后的回复和审核结果也回填到该周。
         start = datetime.combine(week, time.min) - BEIJING_OFFSET
         end = start + timedelta(weeks=1)
         ticket_filters.extend((Task.created_at >= start, Task.created_at < end))
-        reply_filters.extend((TaskComment.created_at >= start, TaskComment.created_at < end))
     elif week is not None:
         raise HTTPException(status_code=422, detail="整体累计无需指定统计周")
     cohort = (
