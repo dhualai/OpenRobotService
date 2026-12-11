@@ -83,7 +83,10 @@ class MemoryManager:
         # 1. 内存兜底优先——save_memory 总是双写，内存数据最新，且绝不会挂起
         if session_id in self._fallback:
             data = self._fallback[session_id]
-            return SessionMemory(session_id=session_id, turns=data.get("turns", []), metadata=data.get("metadata", {}))
+            turns = data.get("turns", [])
+            metadata = data.get("metadata", {})
+            self._clamp_context_start(turns, metadata)
+            return SessionMemory(session_id=session_id, turns=turns, metadata=metadata)
         # 2. Redis（带超时保护，避免僵死连接挂起整个请求）
         client = await self._ensure_redis()
         if client:
@@ -93,7 +96,10 @@ class MemoryManager:
                 )
                 if data:
                     parsed = json.loads(data)
-                    return SessionMemory(session_id=session_id, turns=parsed.get("turns", []), metadata=parsed.get("metadata", {}))
+                    turns = parsed.get("turns", [])
+                    metadata = parsed.get("metadata", {})
+                    self._clamp_context_start(turns, metadata)
+                    return SessionMemory(session_id=session_id, turns=turns, metadata=metadata)
             except (asyncio.TimeoutError, Exception):
                 pass
         # 3. MySQL 降级：Redis 和内存都没有时，尝试从 MySQL 加载
@@ -109,7 +115,14 @@ class MemoryManager:
         return SessionMemory(session_id=session_id)
 
     async def save_memory(self, memory: SessionMemory) -> None:
-        data = {"turns": memory.turns[-self.max_turns:], "metadata": memory.metadata}
+        # turns 是滑动窗口，context_start 是「窗口内下标」；截断砍掉前 N 条时必须
+        # 同步把下标前移，否则持久化出去的下标会越界（1211 生产：context_start=10
+        # + turns 截到 10 条 → turns[10:] 空切片，字段决策看到空对话）。
+        kept = memory.turns[-self.max_turns:]
+        dropped = len(memory.turns) - len(kept)
+        if dropped > 0:
+            self._rebase_context_start(memory, dropped)
+        data = {"turns": kept, "metadata": memory.metadata}
         # 始终写入内存兜底（确保服务生命周期内数据不丢失）
         self._fallback[memory.session_id] = data
         # 写 Redis（失败不影响内存数据）
@@ -125,6 +138,36 @@ class MemoryManager:
             except Exception as e:
                 logger.warning(f"Redis 写入失败: session={memory.session_id}, error={e}")
 
+    @staticmethod
+    def _rebase_context_start(memory: SessionMemory, dropped: int) -> None:
+        """turns 前移 dropped 条后，把 agent_state.context_start 同步前移。"""
+        state = memory.metadata.get("agent_state")
+        if not isinstance(state, dict):
+            return
+        try:
+            current = int(state.get("context_start") or 0)
+        except (TypeError, ValueError):
+            return
+        if current > 0:
+            state["context_start"] = max(0, current - dropped)
+
+    @staticmethod
+    def _clamp_context_start(turns: List[Dict[str, str]], metadata: Dict[str, Any]) -> None:
+        """读侧兜底：历史会话可能已持久化了越界下标（旧版本没做 rebase）。
+
+        下标指向窗口末尾之外时，回退到窗口最后 4 条（≈2 轮对话），
+        至少让 LLM 看得到当前这轮发生了什么；绝不能把空切片喂给模型。
+        """
+        state = metadata.get("agent_state")
+        if not isinstance(state, dict) or not turns:
+            return
+        try:
+            current = int(state.get("context_start") or 0)
+        except (TypeError, ValueError):
+            return
+        if current > len(turns):
+            state["context_start"] = max(0, len(turns) - 4)
+
     async def add_turn(
         self, session_id: str, role: str, content: str,
         metadata: Optional[Dict[str, Any]] = None,
@@ -139,7 +182,9 @@ class MemoryManager:
             turn["metadata"] = metadata
         memory.turns.append(turn)
         if len(memory.turns) > self.max_turns:
+            dropped = len(memory.turns) - self.max_turns
             memory.turns = memory.turns[-self.max_turns:]
+            self._rebase_context_start(memory, dropped)
         await self.save_memory(memory)
 
         # MySQL 双写已禁用：会话管理统一走前端 → backend /api/call/conversations

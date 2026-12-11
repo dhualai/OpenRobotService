@@ -2640,7 +2640,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 两者都未命中（前端写失败 + 旧后端）→ 流结束兜底补写，避免丢问题。
     let userDbId: number | null = null;
     // 流式中间渲染：疑似 LLM 协议 JSON 头泄漏（{ / ``` 开头）时以占位代替，避免残破 JSON 闪现上屏
-    const renderAcc = () => setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: looksLikeJsonHead(acc) ? '正在思考…' : acc } : m)));
+    // 有正文即清掉 phase/statusText：提单意图轮会先发 status:generating_ticket（气泡切
+    // 「正在生成工单」占位），若随后没走 review 而是被项目题闸门接管出题，占位不撤会
+    // 一直停在「思考中…」把真正的题面挡住（1211 生产张会丽实锤）。
+    const renderAcc = () => setMessages((prev) => prev.map((m) => (m.id === assistantId ? {
+      ...m,
+      content: looksLikeJsonHead(acc) ? '正在思考…' : acc,
+      ...(acc ? { phase: undefined, statusText: undefined } : {}),
+    } : m)));
     // 收尾排空标志：流已结束（done），剩余 pending 继续逐字出完而非一次性并入
     let draining = false;
     // 排空完成回调已触发：防止重复定稿（finally + 排空完成各触发一次）
@@ -2688,7 +2695,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 定稿即对账：本地乐观 AI 气泡的临时 id → DB id（与 user 消息落库后回写 id 同策略）。
       // 否则切回会话时 mergeDbMessages 按 id 匹配不上，DB 侧回复会被整段追加到尾部（幽灵重复回复）。
       // 仅在有内容时回写：无内容的空气泡仍按临时 id 走移除逻辑。
-      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalDrainContent, streaming: false, ...(assistantDbId != null && finalDrainContent ? { id: String(assistantDbId) } : {}), ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
+      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalDrainContent, phase: undefined, statusText: undefined, streaming: false, ...(assistantDbId != null && finalDrainContent ? { id: String(assistantDbId) } : {}), ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       requestAnimationFrame(() => requestAnimationFrame(scrollToBottom));
     };
     try {
@@ -3059,7 +3066,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             markFeedbackPrompt(feedbackDbId);
           }
         }
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalAcc, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalAcc, phase: undefined, statusText: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
       }
     }
   };
