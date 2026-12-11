@@ -1,0 +1,37 @@
+{
+  "status_code": 200,
+  "url": "http://localhost:8400/api/auth/me",
+  "reason": "OK",
+  "headers": {
+    "date": "Fri, 11 Dec 2026 06:34:02 GMT",
+    "server": "uvicorn",
+    "content-length": "456",
+    "content-type": "application/json",
+    "vary": "Origin"
+  },
+  "body": {
+    "username": "plain_user",
+    "name": "普通用户",
+    "status": "active",
+    "avatar_resource_id": null,
+    "usp_product_visible": null,
+    "usp_product_access": false,
+    "id": "user_plain_user",
+    "permissions": [
+      "user"
+    ],
+    "roles": {},
+    "projectPermissions": {},
+    "external_credentials": {},
+    "company": null,
+    "department": null,
+    "company_id": null,
+    "department_id": null,
+    "responsibility_modules": null,
+    "job_level": 1,
+    "duty_text": null,
+    "supervisor_id": null,
+    "subscribe_time": null,
+    "project_role_relations": []
+  }
+}
