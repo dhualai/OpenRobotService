@@ -73,6 +73,7 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .usp-editor__selected { display: grid; gap: 10px; margin: 18px 0; }
 .usp-editor__actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 12px; }
 .dashboard-product-entry { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; padding: 18px; color: #2e98be; background: #e0f6fc; border: 1px solid #d8eff6; border-radius: 16px; box-shadow: 0 2px 4px #233f570a; font-size: 13px; text-decoration: none; }
+.dashboard-product-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .dashboard-product-entry:hover { background: #d4f0fa; }
 @media (max-width: 540px) {
   .usp-product__content { padding: 12px 10px 28px; gap: 12px; }

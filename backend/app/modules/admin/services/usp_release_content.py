@@ -11,8 +11,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models.usp_version import UspVersion
-from app.modules.admin.services.usp_version_releases import discover_releases, release_directory, release_file
+from app.modules.admin.services.usp_version_releases import discover_releases, find_manual_release, release_directory, release_file
 from app.modules.admin.services.usp_version_schedule import canonical_id, local_time, utcnow
+from app.modules.admin.services.product_versions import display_version_id, version_product
 
 
 PUBLIC_NOTICE = "Release 将公开，请勿包含敏感信息"
@@ -58,7 +59,7 @@ def locked_row(db, row):
 
 def reference_path(root, reference):
     try:
-        return release_file(root, reference.get("path", ""))
+        return release_file(root, reference.get("path", ""), product=reference.get("product", "usp"))
     except (TypeError, ValueError):
         raise HTTPException(400, detail="版本 Release 引用无效，请核对知识库关联") from None
 
@@ -81,6 +82,37 @@ def state_of(row):
     return dict((row.version_meta or {}).get("release_state") or {})
 
 
+def public_version_id(row):
+    return display_version_id(row.version_id) if version_product(row.version_id) == "ors" else canonical_id(row.version_id)
+
+
+def validate_reference(row, root):
+    reference = (row.version_meta or {}).get("release")
+    if reference:
+        if reference.get("product", "usp") != version_product(row.version_id):
+            raise HTTPException(400, detail="Release 不能跨产品关联")
+        reference_path(root, reference)
+
+
+def associate_manual_release(row, root):
+    if version_product(row.version_id) != "ors" or (row.version_meta or {}).get("release"):
+        return
+    try:
+        references = {}
+        for version_id in [public_version_id(row), *(row.version_meta or {}).get("previous_ids", [])]:
+            reference = find_manual_release(root, version_id)
+            if reference:
+                references[reference["path"]] = reference
+        if len(references) > 1:
+            raise ValueError("ORS 版本与历史旧号匹配多份 Release，请先核对知识库版本历史")
+        reference = next(iter(references.values()), None)
+    except ValueError as error:
+        raise HTTPException(409, detail=str(error)) from None
+    if reference:
+        row.version_meta = {**(row.version_meta or {}), "release": reference}
+        return True
+
+
 def attach_state(row, state):
     row.version_meta = {**(row.version_meta or {}), "release_state": state, "configuration_locked": True}
 
@@ -89,7 +121,7 @@ def append_snapshot(db, row, root, content, tip, actor, source, *, pending=False
     previous = state_of(row)
     snapshot_id = uuid4().hex
     event = {
-        "id": snapshot_id, "parent_id": previous.get("head"), "version_id": canonical_id(row.version_id),
+        "id": snapshot_id, "parent_id": previous.get("head"), "version_id": public_version_id(row), "product": version_product(row.version_id),
         "content": content, "tip": tip, "source": source,
         "updated_at": local_time(utcnow()).isoformat(),
         "updated_by": actor.get("id") or actor.get("username"),
@@ -105,26 +137,31 @@ def append_snapshot(db, row, root, content, tip, actor, source, *, pending=False
 
 
 def ensure_reference(row, root):
+    associate_manual_release(row, root)
+    validate_reference(row, root)
     meta = dict(row.version_meta or {})
     reference = meta.get("release")
     if reference:
         reference_path(root, reference)
         return reference
-    version_id = canonical_id(row.version_id)
-    for record in discover_releases(root):
+    product = version_product(row.version_id)
+    version_id = public_version_id(row)
+    for record in discover_releases(root) if product == "usp" else []:
         if record.version_id == version_id:
             meta["release"] = record.reference()
             row.version_meta = meta
             return meta["release"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version_id):
+    if product == "usp" and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version_id):
         raise HTTPException(400, detail="请先将版本号规范为年.月.周，再创建 Release")
-    folder = release_directory(root)
+    folder = release_directory(root, product=product)
     if folder is None:
-        raise HTTPException(409, detail="知识库尚未配置 USP 版本历史目录")
+        raise HTTPException(409, detail=f"知识库尚未配置 {product.upper()} 版本历史目录")
     day = str(meta.get("development_start") or local_time(utcnow()).isoformat())[:10]
     title = f"{day} v{version_id} Release"
     path = folder / f"{title}.md"
     meta["release"] = {"path": path.relative_to(Path(root)).as_posix(), "date": day, "title": title, "version_id": version_id}
+    if product != "usp":
+        meta["release"]["product"] = product
     row.version_meta = meta
     return meta["release"]
 
@@ -210,7 +247,7 @@ def make_response(row, content, warning=None):
     state = state_of(row)
     reference = (row.version_meta or {}).get("release") or {}
     revision = digest(json.dumps([canonical_id(row.version_id), reference.get("path"), state.get("head"), digest(content), state.get("tip", "")], ensure_ascii=False))
-    result = {**reference, "version_id": canonical_id(row.version_id), "content": content, "tip": state.get("tip", ""), "revision": revision, "public_notice": PUBLIC_NOTICE}
+    result = {**reference, "version_id": public_version_id(row), "content": content, "tip": state.get("tip", ""), "revision": revision, "public_notice": PUBLIC_NOTICE}
     result.update({key: state.get(key) for key in ("updated_at", "updated_by", "updated_by_name")})
     if warning:
         result.update(sync_warning=warning, pending_content=state.get("content"))
@@ -219,6 +256,10 @@ def make_response(row, content, warning=None):
 
 def read_release(db, row, root):
     row = locked_row(db, row)
+    associated = associate_manual_release(row, root)
+    validate_reference(row, root)
+    if associated:
+        db.flush()
     warning = flush_pending(db, row, root)
     row = locked_row(db, row)
     reference = (row.version_meta or {}).get("release")
@@ -274,6 +315,8 @@ def release_history(db, row, root, *, limit=20, before=None):
             event = json.loads(history_path(root, cursor).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise HTTPException(503, detail="变更记录不可用，请检查知识库历史快照备份") from None
+        if event.get("product", "usp") != version_product(row.version_id):
+            raise HTTPException(409, detail="变更记录不能跨产品关联")
         if found:
             items.append(event)
             if len(items) >= min(max(limit, 1), 100):

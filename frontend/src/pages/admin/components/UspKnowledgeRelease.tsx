@@ -2,7 +2,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { kbHref, kbImgSrc } from '@/api/kb';
-import { fetchUspKnowledgeRelease, fetchUspKnowledgeReleaseByPath } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 import UspReleaseEditor from './UspReleaseEditor';
@@ -13,12 +13,13 @@ import './UspKnowledgeRelease.css';
 export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, onEditingChange, children }: {
   versionId?: string; knowledgePath?: string; onEdit?: () => void; onEditingChange?: (editing: boolean) => void; children?: ReactNode;
 }) {
+  const { api: { fetchUspKnowledgeRelease, fetchUspKnowledgeReleaseByPath } } = useProductApi();
   const [editing, setEditing] = useState(false);
   const [history, setHistory] = useState(false);
   const closeEditor = () => { setEditing(false); onEditingChange?.(false); };
   const load = useCallback(() => knowledgePath
     ? fetchUspKnowledgeReleaseByPath(knowledgePath)
-    : versionId ? fetchUspKnowledgeRelease(versionId) : Promise.resolve(null), [versionId, knowledgePath]);
+    : versionId ? fetchUspKnowledgeRelease(versionId) : Promise.resolve(null), [versionId, knowledgePath, fetchUspKnowledgeRelease, fetchUspKnowledgeReleaseByPath]);
   const resource = useUspResource(load);
   const document = resource.data;
   const refreshCurrent = async () => {
