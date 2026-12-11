@@ -195,8 +195,10 @@ export async function convertSupplementDocument(file: File): Promise<ConvertedDo
 }
 
 export async function approveSupplement(id: string): Promise<{ file?: string; ingested?: boolean }> {
+  // 后端会落盘 + 下载外链图 + 调 AI 增量入库，秒级到十几秒；放宽到 120s 防止客户端先超时
   return adminRequest(`/kb/supplement-questions/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
+    timeout: 120_000,
   });
 }
 

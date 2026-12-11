@@ -15,9 +15,10 @@
 
 ## 部署与依赖
 
-- 本次无新表、无新增列、无 Alembic 迁移，无需运行 DDL 或回填；前后端应一起发布。
-- 仍使用已有 `usp_version_settings` 的 JSON 配置列。USP 的主键和周排期不变；ORS 主键为 `ors:<版本号>`，ORS 元数据记录人工当前状态与旧号。
+- 2026-12-11 起 ORS 独立使用 `ors_version_settings`，只新增这一张 ORS 版本表，不另建人员、文档或附件业务表。前后端一起发布；发布前必须按 `docs/product-version-documents.md` 完成显式迁移，不全量运行 Alembic。
+- USP 继续使用 `usp_version_settings`，其主键和周排期不变。ORS 新表沿用内部主键 `ors:<版本号>`，前端不展示前缀；完整保留人工当前状态、旧号、Release 引用和审计链。
 - 拓扑平台需提供 `/api/v1/products/ors/graph` 和 `/api/v1/products/ors/requirements`，需求详情链接为 `/ors/requirements/<id>`。不可用时显示错误，不回退到 USP 数据。
 - 编辑 Release 前，知识库需存在 `team/ORS/release_notes/版本历史`（也识别“团队知识 / ORS / 版本升级须知 / 版本历史”）。目录不存在时保存会给出提示，不会写入 USP 目录。首个 Release 文件在人工保存时建立。
 - 审计仍在现有受保护的 `.usp-release-history` 下，快照带产品标识；无需创建新的公开审计目录。知识库备份需保留该隐藏目录及同步恢复文件。
 - 不会从 ORS 历史文件自动创建手工版本。人工维护版本后，首次查看会尝试在 ORS 版本历史内按文件名或文档标题的 `v<版本号>`、或完全相同的文件名建立关联，并将原文导入审计基线；不按日期创建版本。多份同版本文档会提示冲突，需先在知识库核对，不会覆盖或新建重复 Release。不存在匹配文档时，首次人工保存建立新文件。
+- 技术方案与 Bug 记录不再占位：支持上传、新建、Markdown 编辑及会议纪要 AI 提炼；上传和 AI 先预览，显式采用并保存后才更新正文。详情和上线依赖见 `docs/product-version-documents.md`。

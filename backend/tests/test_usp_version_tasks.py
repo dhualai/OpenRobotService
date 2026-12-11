@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.models.usp_version import UspVersion, UspVersionMember
+from app.models.ors_version import OrsVersion
 
 
 def tasks():
@@ -17,6 +18,7 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
     worker = tasks()
     engine = create_engine("sqlite://")
     UspVersion.__table__.create(engine)
+    OrsVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     monkeypatch.setattr(worker, "SessionLocal", lambda: Session(engine))
     now = datetime(2026, 12, 9, 4, tzinfo=timezone.utc)
@@ -45,12 +47,14 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
     worker = tasks()
     engine = create_engine("sqlite://")
     UspVersion.__table__.create(engine)
+    OrsVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     monkeypatch.setattr(worker, "SessionLocal", lambda: Session(engine))
     (tmp_path / f"team/{product.upper()}/release_notes/版本历史").mkdir(parents=True)
     version_id = "ors:release-7" if product == "ors" else "2.11.0"
     with Session(engine) as db:
-        row = UspVersion(version_id=version_id, document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
+        model = OrsVersion if product == "ors" else UspVersion
+        row = model(version_id=version_id, document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
         db.add(row)
         db.commit()
         actor = {"id": "editor", "name": "编辑人员"}
@@ -73,7 +77,7 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
     worker.run_once(now=datetime(2026, 12, 10, 1, tzinfo=timezone.utc), kb_root=tmp_path)
     assert path.read_text(encoding="utf-8") == "恢复后正文"
     with Session(engine) as db:
-        assert not db.get(UspVersion, version_id).version_meta["release_state"]["sync_pending"]
+        assert not db.get(model, version_id).version_meta["release_state"]["sync_pending"]
     engine.dispose()
 
 

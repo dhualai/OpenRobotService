@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.models.identity import UserDB
-from app.models.usp_version import UspVersion
+from app.models.ors_version import OrsVersion
 from app.modules.admin.api import kb_browse, usp
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api.usp_scope import require_usp_access
@@ -21,12 +21,12 @@ router = APIRouter(prefix="/ors", tags=["ors-product"], dependencies=[Depends(re
 
 
 def version_rows(db, *, lock=False):
-    query = select(UspVersion).where(UspVersion.version_id.startswith("ors:")).order_by(UspVersion.version_id)
+    query = select(OrsVersion).order_by(OrsVersion.version_id)
     return list(db.scalars(query.with_for_update() if lock else query))
 
 
 def version_row(db, version_id, *, lock=False):
-    query = select(UspVersion).where(func.lower(UspVersion.version_id) == ors_version_key(version_id).lower())
+    query = select(OrsVersion).where(func.lower(OrsVersion.version_id) == ors_version_key(version_id).lower())
     row = db.scalar(query.with_for_update() if lock else query)
     if row is None:
         raise HTTPException(404, detail="ORS 版本不存在或已改号，请刷新后重试")
@@ -82,7 +82,7 @@ def create_version(body: usp.VersionCreate, db: Session = Depends(get_db), actor
         if version_conflicts(rows, body.version_id):
             raise HTTPException(409, detail="ORS 版本号已存在或已归属其他版本")
         is_current = not rows
-        db.add(UspVersion(version_id=key, members=[], members_configured=False, document_ids=[], updated_by=updated_by(actor), version_meta={"product": "ors", "origin": "manual", "created_at": local_time(utcnow()).isoformat(), "is_current": is_current, "was_current": is_current}))
+        db.add(OrsVersion(version_id=key, members=[], members_configured=False, document_ids=[], updated_by=updated_by(actor), version_meta={"product": "ors", "origin": "manual", "created_at": local_time(utcnow()).isoformat(), "is_current": is_current, "was_current": is_current}))
     return {**get_versions(db, actor), "version_id": body.version_id}
 
 

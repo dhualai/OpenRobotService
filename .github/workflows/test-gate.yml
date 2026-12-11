@@ -796,11 +796,15 @@ jobs:
         id: allure-html
         if: always()
         continue-on-error: true
-        uses: simple-elf/allure-report-action@v1.15
-        with:
-          allure_results: automation/output/allure-results
-          allure_history: allure-history
-          keep_reports: 20
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+        run: |
+          renderer=automation/ci/scripts/generate_allure_report.py
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            renderer=".report-template/$renderer"
+          fi
+          python3 "$renderer" --results automation/output/allure-results \
+            --output allure-history --pages-subpath test-gate
 
       - name: Upload Allure HTML report
         id: allure-upload
@@ -997,7 +1001,6 @@ jobs:
               printf '[]\n' > "$ui_jobs_file"
             fi
           elif [ "$ALLURE_HTML_OUTCOME" = success ] && test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
-            # Allure 的容器可能以 root 写文件；复制到 runner 拥有的目录。
             cp -R -- allure-history/. "$stage_dir/"
             details_url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/test-gate/$GITHUB_RUN_NUMBER/"
             details_label='查看 Allure 用例明细'

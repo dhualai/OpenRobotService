@@ -145,6 +145,28 @@ def test_submit_review_backfills_assignee_snapshot(make_client, db):
     assert q.assignee_name == "张三"
 
 
+def test_submit_review_keeps_submitter_related_as_participant(make_client, db):
+    """提交后工单转给审核人：接单人写成参与人，审核通过关单后仍能在「与我相关」回看。"""
+    q = _q(status="ticketed", assignee_id="u-x", assignee_name="X")
+    t = _ticket(assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    db.execute.return_value = _Res(rows=[(1,)])
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "assign_ticket", new=AsyncMock()):
+        resp = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/submit-review")
+    assert resp.status_code == 200, resp.text
+    # 第一次 execute 是草稿存在性查询，最后一次是参与人 upsert
+    assert db.execute.await_count >= 2
+    stmt = db.execute.await_args_list[-1].args[0]
+    assert "task_participants" in str(stmt)
+    assert "x" in stmt.compile().params.values()
+
+
 def test_reject_returns_ticket_to_assignee(make_client, db):
     """审核驳回：工单回到原接单人，接单人可以继续改/重提。"""
     q = _q(status="reviewing", assignee_id="u-x", assignee_name="X")

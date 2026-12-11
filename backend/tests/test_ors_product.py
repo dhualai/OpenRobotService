@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from backend.tests.test_usp_version_members import client, create_test_version
 from app.core.db import get_db
 from app.models.usp_version import UspVersion
+from app.models.ors_version import OrsVersion
 from app.modules.admin.api import kb_browse
 from app.modules.admin.services import usp_version_schedule
 
@@ -16,6 +17,7 @@ BASE = "/api/admin/ors"
 
 @pytest.fixture(autouse=True)
 def production_sessions(client):
+    OrsVersion.__table__.create(client.engine)
     def database():
         with Session(client.engine, autoflush=False) as session:
             yield session
@@ -52,14 +54,15 @@ def test_ors_and_usp_same_version_are_isolated_and_scheduler_preserves_ors(clien
     assert client.put(BASE + "/versions/2.11.0/documents", json={"document_ids": ["ors-req"]}).status_code == 200
     assert client.get("/api/admin/usp/versions/2.11.0/documents").json()["document_ids"] == []
     with Session(client.engine) as session:
-        row = session.get(UspVersion, "ors:2.11.0")
+        row = session.get(OrsVersion, "ors:2.11.0")
         before = dict(row.version_meta)
         usp_version_schedule.sync_versions(session, datetime(2027, 1, 18, 4, tzinfo=timezone.utc), tmp_path)
         session.commit()
-        assert session.get(UspVersion, "ors:2.11.0").version_meta == before
+        assert session.get(OrsVersion, "ors:2.11.0").version_meta == before
         listing = usp_version_schedule.version_listing(session, datetime(2027, 1, 18, 4, tzinfo=timezone.utc))
         assert all(not item["version_id"].startswith("ors:") for item in listing["items"])
-        assert [row.version_id for row in session.scalars(select(UspVersion)) if row.version_id.startswith("ors:")] == ["ors:2.11.0"]
+        assert not [row.version_id for row in session.scalars(select(UspVersion)) if row.version_id.startswith("ors:")]
+        assert [row.version_id for row in session.scalars(select(OrsVersion))] == ["ors:2.11.0"]
 
 
 def test_manual_rename_preserves_members_documents_and_current(client):
@@ -209,7 +212,7 @@ def test_release_sync_history_and_cross_product_path_rejection(client, monkeypat
     assert {item["updated_by"] for item in history} == {"editor"}
     assert client.get(kb_url, params={"path": release["path"]}).json()["version_id"] == "release-9"
     with Session(client.engine) as session:
-        row = session.get(UspVersion, "ors:release-9")
+        row = session.get(OrsVersion, "ors:release-9")
         row.version_meta = {**row.version_meta, "release": {"path": "team/USP/release_notes/版本历史/secret.md"}}
         session.commit()
     assert client.get(BASE + "/versions/release-9/release").status_code == 400

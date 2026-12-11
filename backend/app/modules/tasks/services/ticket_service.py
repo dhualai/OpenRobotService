@@ -1115,6 +1115,10 @@ class TicketService:
             'archiveCreatedBy': (None, 'archive_creator'),
             # 「待我审核」：走 archive_reports 表子查询，reviewer 双键匹配 + submit_status='submitted'
             'archiveReviewerPending': (None, 'archive_reviewer_pending'),
+            # 知识补充单标记（metadata_info.ticket_kind）：
+            # 补充单审核通过会自动关单，列表需要它把「已关闭的补充单」保留在「与我相关」里，
+            # 否则提单人/接单人审核完就再也找不到这张工单了。
+            'ticketKind': (Ticket.metadata_info["ticket_kind"].as_string(), 'text'),
         }
         # 注意：新增字段必须进白名单（不接受任意字段名），并在此处集中校验（见 _build_single_filter）。
 

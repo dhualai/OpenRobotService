@@ -4,14 +4,21 @@ import { uspVersionForDate, uspVersionStatus } from './uspVersion';
 /**
  * 后台管理「USP 产品 → 新增版本」维护的版本（`usp_versions`）→ 版本面板通用结构。
  * 版本面板只认版本号（semver），id 直接用后台的 version_id。
+ *
+ * 注意：状态以后台返回的 `status` 为准。不能再用日历公式判断——实际版本号
+ * （2.11.1/2.11.2…）并不等于日历算出来的周版本（本周会被算成 2.11.0），
+ * 用日历口径会把 2.11.1/2.11.2 标成「计划中」、把旧版本 2.11.0 标成「当前」。
  */
 export function managedVersionsToUspVersions(
   data: UspManagedVersions | null | undefined,
 ): UspVersion[] {
-  return (data?.items || []).map(({ version_id }) => ({
+  return (data?.items || []).map(({ version_id, status }) => ({
     id: version_id,
     semver: version_id,
-    published: uspVersionStatus(version_id, new Date()) !== '计划中',
+    status,
+    published: status
+      ? status !== '计划中'
+      : uspVersionStatus(version_id, new Date()) !== '计划中',
   }));
 }
 
@@ -49,26 +56,31 @@ function desc(a: UspVersion, b: UspVersion): number {
 }
 
 /**
- * 版本选择项：本周日历版本（含后台还没建 release 时合成）+ 紧邻两个历史 +
- * 以往版本（完整列表）。与 QuickVersionSheet 口径一致，供确认弹窗内改版本用。
+ * 版本选择项：后台当前版本 + 紧邻两个历史 + 以往版本（完整列表）。
+ * currentVersionId 传后台 `/usp/versions` 返回的 current_version_id：
+ * 实际版本号按发布日期递增（2.11.2），日历公式只能算到 2.11.0，不能用来猜当前版本。
+ * 后台没返回当前版本（例如本周 release 还没同步）时才用日历版本兜底。
  */
-export function buildUspVersionOptions(versions: UspVersion[]): UspVersionOption[] {
+export function buildUspVersionOptions(
+  versions: UspVersion[],
+  currentVersionId?: string | null,
+): UspVersionOption[] {
   const sorted = [...(versions || [])].sort(desc);
+  const strip = (value: string) => String(value || '').replace(/^v/i, '');
+  const backendCurrent = currentVersionId
+    ? sorted.find((v) => v.id === currentVersionId || strip(v.semver) === strip(currentVersionId))
+    : undefined;
   const calendarCurrent = uspVersionForDate(new Date());
-  const currentRelease = sorted.find(
-    (v) => v.semver.replace(/^v/i, '') === calendarCurrent,
-  );
-  const current = currentRelease || {
+  const current = backendCurrent || {
     id: calendarCurrent,
     semver: calendarCurrent,
   };
   const history = sorted
-    .filter((v) => v.id !== current.id && less(v.semver, current.semver))
+    .filter((v) => strip(v.semver) !== strip(current.semver) && less(v.semver, current.semver))
     .slice(0, 2);
-  const used = new Set<string>([current.id, ...history.map((v) => v.id)]);
-  const usedSemver = new Set<string>([current.semver, ...history.map((v) => v.semver)]);
+  const usedSemver = new Set<string>([strip(current.semver), ...history.map((v) => strip(v.semver))]);
   const older = sorted.filter(
-    (v) => !used.has(v.id) && !usedSemver.has(v.semver),
+    (v) => !usedSemver.has(strip(v.semver)),
   );
   return [
     {
@@ -88,8 +100,8 @@ export function buildUspVersionOptions(versions: UspVersion[]): UspVersionOption
     ...older.map((v) => ({
       id: v.id,
       semver: v.semver,
-      // 后台管理的版本没有 release 发布状态，用日历口径标「历史/计划中」
-      label: uspVersionStatus(v.semver, new Date()) === '计划中'
+      // 状态优先用后台返回值；老接口没有 status 时才退回日历口径
+      label: (v.status ? v.status === '计划中' : uspVersionStatus(v.semver, new Date()) === '计划中')
         ? '以往版本（计划中）'
         : '以往版本',
       group: 'older' as const,

@@ -1371,11 +1371,9 @@ jobs:
           PY
 
       - name: Generate Allure report
-        uses: simple-elf/allure-report-action@v1.15
-        with:
-          allure_results: automation/output/allure-results
-          allure_history: allure-history
-          keep_reports: 20
+        run: |
+          python3 automation/ci/scripts/generate_allure_report.py \
+            --results automation/output/allure-results --output allure-history
 
       - name: Deploy report to GitHub Pages
         if: needs.plan.outputs.environment == 'test'
