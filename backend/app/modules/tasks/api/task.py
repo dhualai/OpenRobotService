@@ -34,7 +34,8 @@ from app.modules.tasks.schemas.ticket import (
     TicketCreateNotificationRequest, RobotAlarmNotificationRequest, ProjectMemberResponse,
     # 代他人提单
     OnBehalfCandidate, ProxyRelationResponse, ProxyRelationDeclineRequest,
-    TaskRelationCreate, TaskRelationResponse, TaskRelationBrief, BlockedTaskInfo
+    TaskRelationCreate, TaskRelationResponse, TaskRelationBrief, BlockedTaskInfo,
+    ParticipantRolesUpsertRequest, DEFAULT_PARTICIPANT_ROLES,
 )
 from app.modules.tasks.models.ticket import TicketStatus, TicketPriority, TicketType, RelationType
 from app.modules.tasks.services.ticket_service import TicketService, convert_to_shanghai_time
@@ -52,8 +53,8 @@ from app.core.ticket_roles import (
 )
 from app.modules.tasks.services.operation_log_service import OperationLogService, get_role_prefix
 from app.models.task import (
-    OperationType, TaskStep, TaskFollower, TaskParticipant, Task, TaskRelation,
-    TaskStatus, TaskPriority, TaskType,
+    OperationType, TaskStep, TaskFollower, TaskParticipant, TaskParticipantRole,
+    Task, TaskRelation, TaskStatus, TaskPriority, TaskType,
 )
 from app.modules.tasks.services.task_policy_service import get_all_policies
 from app.modules.tasks.api.ws import (
@@ -104,6 +105,11 @@ STATUS_LABEL = {
     "closed": "已关闭",
     "archiving": "知识沉淀中",
     "archived": "已沉淀",
+    # —— 版本单专属 ——
+    "planning": "规划中",
+    "testing": "测试中",
+    "publishing": "发布中",
+    "published": "已发布",
 }
 
 # 附件按扩展名分类（用于操作日志"添加了图片/视频/..."的描述）
@@ -1125,11 +1131,12 @@ async def get_task(
             raise HTTPException(status_code=404, detail="任务未找到")
         logger.info(f"获取任务详情成功: task_id={task_id}, load_comments={load_comments}")
 
-        # 相关参与人：列表接口会批量回填，详情接口也要回填（否则详情页看不到参与人）
+        # 相关参与人：评论参与人 + 业务角色参与人合并（不区分来源）
+        # 详情接口也要回填（否则详情页看不到业务角色参与人）
         try:
             from app.modules.tasks import participant_service
             _pmap = await run_in_threadpool(
-                participant_service.fetch_participants_map, [ticket.id], None)
+                participant_service.fetch_participants_map_merged, [ticket.id], None)
             setattr(ticket, "participants", _pmap.get(ticket.id, []))
         except Exception as participant_err:
             logger.warning(f"参与人回填失败 task_id={task_id}: {participant_err}")
@@ -1318,6 +1325,14 @@ async def get_task(
         # current_archive_report 已由 TicketService.get_ticket_by_id 填充
         response = TicketResponse.model_validate(ticket)
         response.archived_by = None
+
+        # 回填业务角色参与人（TaskParticipantRole 新表；和评论触发的 TaskParticipant 解耦）
+        try:
+            response.participant_roles = await _fetch_participant_roles(db, task_id)
+        except Exception as pr_err:
+            logger.warning(f"回填业务角色参与人失败 task_id={task_id}: {pr_err}")
+            response.participant_roles = None
+
         return response
     except HTTPException:
         raise
@@ -2218,10 +2233,11 @@ async def update_ticket_draft(
             meta[field] = value
 
     # USP 版本互斥：待定 ↔ 具体版本
+    _bug_like = (ticket.task_type in (TaskType.BUG, TaskType.FIX))
     if body.usp_version_pending is True:
         meta.pop("usp_version", None)
         meta["usp_version_pending"] = True
-        if ticket.task_type == TaskType.BUG:
+        if _bug_like:
             meta["version"] = "待定"
     elif body.usp_version is not None:
         vid = str((body.usp_version or {}).get("id") or "").strip()
@@ -2229,7 +2245,7 @@ async def update_ticket_draft(
         if vid and semver and re.fullmatch(r"v?\d+(?:\.\d+){1,2}", semver):
             meta["usp_version"] = {"id": vid, "semver": semver}
             meta.pop("usp_version_pending", None)
-            if ticket.task_type == TaskType.BUG:
+            if _bug_like:
                 meta["version"] = semver
 
     # 需求单目标处理人只存 metadata，草稿本身不 assigned_to（避免进对方待办）
@@ -2273,7 +2289,8 @@ async def submit_ticket_draft(
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
 
-    if ticket.task_type == TaskType.BUG:
+    if ticket.task_type in (TaskType.BUG, TaskType.FIX):
+        # BUG 和 FIX 共享 bug 专属字段（复现步骤/预期/实际）
         missing = [k for k in ("steps_to_reproduce", "expected_result", "actual_result")
                    if not str(meta.get(k) or "").strip()]
         if missing:
@@ -2721,6 +2738,7 @@ async def delete_comment(
 async def update_task_status(
     task_id: int,
     status: str = Body(..., embed=True, description="任务状态"),
+    assigned_to: str | None = Body(None, embed=True, description="可选：指派处理人（启动 DRAFT 草稿时传）"),
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
     request: Request = None
@@ -2888,6 +2906,7 @@ async def update_task_status(
             pause_reason=pause_reason,
             reject_reason=reject_reason,
             unsolvable_reason=unsolvable_reason,
+            assigned_to=assigned_to,  # 可选：DRAFT→NEW 启动时手动指派处理人
         )
         # ── WS 实时广播：工单状态变更 ──
         try:
@@ -3173,6 +3192,7 @@ class CompleteStepRequest(BaseModel):
     next_step_id: int = Field(..., description="下一阶段节点ID（必须为同 task_type 的节点）")
     curr_step_endtime: datetime = Field(..., description="下一阶段节点结束时间（ISO 字符串，naive UTC 存库）")
     reason: Optional[str] = Field(None, description="选择特殊 step（等待外部条件/等待前置工单）时必填的条件理由")
+    next_assignee_id: Optional[str] = Field(None, description="下一阶段处理人用户ID（版本单每阶段推进时必填）")
 
 
 @router.post("/{task_id}/complete-step", response_model=TicketResponse, summary="当前阶段完成：推进到下一协商节点")
@@ -3233,7 +3253,12 @@ async def complete_task_step(
         raise HTTPException(status_code=400, detail="下一阶段节点与工单类型不匹配")
 
     is_special_step = (next_step.sequence < 0)
-    if not is_special_step and next_step.sequence <= cur_step.sequence:
+    # 需求单/版本单/FIX 允许跳到任意步骤（可回退）；其他工单严格限制只能选后续 step
+    if (
+        not is_special_step
+        and ticket.task_type not in ('requirement', 'release', 'fix')
+        and next_step.sequence <= cur_step.sequence
+    ):
         raise HTTPException(status_code=400, detail="下一阶段必须晚于当前阶段")
 
     # 特殊 step 的条件校验
@@ -3258,6 +3283,51 @@ async def complete_task_step(
 
     old_step_name = ticket.curr_step_name or cur_step.step_name
     endtime = convert_to_shanghai_time(body.curr_step_endtime)
+
+    # ── 版本单/需求单/FIX：正常 step 推进时，必须同时指派下一阶段处理人 ──
+    assignee_update_detail = None
+    if not is_special_step:
+        # 反查 next_assignee_id（如果提供了）
+        next_assignee = None
+        if body.next_assignee_id is not None:
+            from app.models.identity import UserDB
+            u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
+            next_assignee = u_row.unique().scalar_one_or_none()
+            if next_assignee is None:
+                raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
+
+        # 版本单/需求单/FIX：强制要求指派（正常 step 推进）
+        _must_assign = ticket.task_type in ('release', 'requirement', 'fix')
+        if _must_assign:
+            if next_assignee is None:
+                type_label = {'release': '版本单', 'requirement': '需求单', 'fix': '基线缺陷'}[ticket.task_type]
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{type_label}推进到「{next_step.step_name}」阶段，必须指派新的处理人"
+                )
+            old_assignee = ticket.assigned_to
+            ticket.assigned_to = next_assignee.username
+            ticket.assigned_by = username
+            from datetime import datetime as _dt
+            ticket.assigned_at = _dt.utcnow()
+            assignee_update_detail = {
+                "from_assignee": old_assignee,
+                "to_assignee": next_assignee.username,
+                "to_assignee_name": next_assignee.name or next_assignee.username,
+            }
+        elif next_assignee is not None:
+            # 非版本单：可选指派
+            old_assignee = ticket.assigned_to
+            ticket.assigned_to = next_assignee.username
+            ticket.assigned_by = username
+            from datetime import datetime as _dt
+            ticket.assigned_at = _dt.utcnow()
+            assignee_update_detail = {
+                "from_assignee": old_assignee,
+                "to_assignee": next_assignee.username,
+                "to_assignee_name": next_assignee.name or next_assignee.username,
+            }
+
     ticket.curr_step_id = next_step.id
     ticket.curr_step_name = next_step.step_name
     ticket.curr_step_endtime = endtime
@@ -3297,21 +3367,28 @@ async def complete_task_step(
     user_name = current_user.get('name', username) if isinstance(current_user, dict) else getattr(current_user, "name", None) or username
     _role = get_role_prefix(getattr(ticket, 'created_by', None), getattr(ticket, 'assigned_to', None), username)
     endtime_label = _format_shanghai(endtime)
+    log_detail = {
+        "from_step": old_step_name,
+        "to_step": next_step.step_name,
+        "curr_step_endtime": endtime.isoformat() if endtime else None,
+        "negotiation_round": round_meta["round"],
+    }
+    desc_suffix = f"（节点时间 {endtime_label}）"
+    if assignee_update_detail:
+        log_detail["assignee_change"] = assignee_update_detail
+        to_name = assignee_update_detail.get("to_assignee_name") or assignee_update_detail.get("to_assignee")
+        from_name = assignee_update_detail.get("from_assignee") or "未指派"
+        desc_suffix += f"，处理人 {from_name} → {to_name}"
     await OperationLogService.log(
         db=db,
         task_id=task_id,
         op_type=OperationType.UPDATE,
         operator=username,
         operator_name=user_name,
-        detail={
-            "from_step": old_step_name,
-            "to_step": next_step.step_name,
-            "curr_step_endtime": endtime.isoformat() if endtime else None,
-            "negotiation_round": round_meta["round"],
-        },
-        description=f"{_role}{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」（节点时间 {endtime_label}）" if _role else f"{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」（节点时间 {endtime_label}）",
+        detail=log_detail,
+        description=f"{_role}{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」{desc_suffix}" if _role else f"{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」{desc_suffix}",
     )
-    comment_lines = [f"{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」（节点时间 {endtime_label}）"]
+    comment_lines = [f"{user_name} 完成阶段「{old_step_name}」，进入「{next_step.step_name}」{desc_suffix}"]
     if round_meta["bump_round"]:
         comment_lines.append(f"（本轮协商回合：{round_meta['round']}/{round_meta['max_rounds']}）")
         if round_meta["round_almost_max"]:
@@ -5340,4 +5417,104 @@ async def delete_task_relation(
     await db.delete(rel)
     await db.commit()
     return {"message": "删除成功"}
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# 业务角色参与人（手动分配）
+# ───────────────────────────────────────────────────────────────────────────
+
+@router.get("/{task_id}/participants/roles",
+            response_model=Dict[str, List[str]],
+            summary="读取工单业务角色参与人")
+async def get_participant_roles(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """返回 { 角色名: [username...] } 字典；保证包含 DEFAULT_PARTICIPANT_ROLES（空数组占位）。"""
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    rows = (await db.execute(
+        select(TaskParticipantRole.role, TaskParticipantRole.username)
+        .where(TaskParticipantRole.task_id == task_id)
+    )).all()
+
+    result: Dict[str, List[str]] = {r: [] for r in DEFAULT_PARTICIPANT_ROLES}
+    for role, username in rows:
+        if role not in result:
+            result[role] = []
+        if username not in result[role]:
+            result[role].append(username)
+    return result
+
+
+@router.put("/{task_id}/participants/roles",
+            response_model=Dict[str, List[str]],
+            summary="全量 replace 工单业务角色参与人")
+async def upsert_participant_roles(
+    task_id: int,
+    body: ParticipantRolesUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """客户端发送完整映射，后端先删后插，幂等。"""
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    # 权限：处理人 / 创建人 / 管理员
+    username = current_user.get("username") if isinstance(current_user, dict) else None
+    is_operator = (
+        ticket.assigned_to == username
+        or ticket.created_by == username
+        or has_permission_code(current_user, 'backend:tasks:operate')
+    )
+    if not is_operator:
+        raise HTTPException(status_code=403, detail="仅处理人、创建人或管理员可设置参与人")
+
+    cleaned = body.clean()
+
+    # 1. 全删
+    await db.execute(
+        delete(TaskParticipantRole).where(TaskParticipantRole.task_id == task_id)
+    )
+    # 2. 全插
+    for role, users in cleaned.items():
+        for u in users:
+            await db.execute(
+                mysql_insert(TaskParticipantRole).values(
+                    task_id=task_id, username=u, role=role, set_by=username,
+                )
+            )
+    await db.commit()
+
+    # 3. 返回（含默认角色空数组占位）
+    rows = (await db.execute(
+        select(TaskParticipantRole.role, TaskParticipantRole.username)
+        .where(TaskParticipantRole.task_id == task_id)
+    )).all()
+    result: Dict[str, List[str]] = {r: [] for r in DEFAULT_PARTICIPANT_ROLES}
+    for role, uname in rows:
+        if role not in result:
+            result[role] = []
+        result[role].append(uname)
+    return result
+
+
+async def _fetch_participant_roles(db: AsyncSession, task_id: int) -> Dict[str, List[str]]:
+    """从 task_participant_roles 表读回参与人角色映射（保证包含 DEFAULT_PARTICIPANT_ROLES 占位）。"""
+    rows = (await db.execute(
+        select(TaskParticipantRole.role, TaskParticipantRole.username)
+        .where(TaskParticipantRole.task_id == task_id)
+    )).all()
+    result: Dict[str, List[str]] = {r: [] for r in DEFAULT_PARTICIPANT_ROLES}
+    for role, uname in rows:
+        if role not in result:
+            result[role] = []
+        if uname not in result[role]:
+            result[role].append(uname)
+    return result
+
 

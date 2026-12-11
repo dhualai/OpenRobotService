@@ -3,8 +3,8 @@ import { learningReviewLink } from './learningReviewLink';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { Navbar, Button, Textarea, Toast, Loading, Tag, Popup, Dialog, Form, FormItem } from 'tdesign-mobile-react';
 import AppButton from '@/shared/components/AppButton';
-import { User, UserCheck, Users, Folder, FolderKanban, AlarmClock, Clock, RefreshCw, Building2, Store, Download, FileImage, FileText, FileSpreadsheet, FileCode, FileArchive, Paperclip, Bot, ClipboardList } from 'lucide-react';
-import { DatePicker } from 'antd';
+import { User, UserCheck, Folder, FolderKanban, AlarmClock, Clock, RefreshCw, Building2, Store, Download, FileImage, FileText, FileSpreadsheet, FileCode, FileArchive, Paperclip, Bot, ClipboardList, CalendarDays, Tag as TagIcon } from 'lucide-react';
+import { DatePicker, Radio } from 'antd';
 import dayjs from 'dayjs';
 import ClearableInput from '@/shared/components/ClearableInput';
 import TitleEllipsis from '@/shared/components/TitleEllipsis';
@@ -19,6 +19,8 @@ import DiscussionPanel from '@/shared/components/DiscussionPanel';
 import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
+import RequirementInfoCard from '@/shared/components/RequirementInfoCard';
+import RequirementStepProgress from '@/shared/components/RequirementStepProgress';
 import SpecDocCard from '@/shared/components/SpecDocCard';
 import { useStepNegotiation } from '@/shared/hooks/useStepNegotiation';
 import { useResolveTicket } from '@/shared/hooks/useResolveTicket';
@@ -31,6 +33,7 @@ import type { UserItem } from '@/api/users';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
 import { uploadCommentAttachment, getProxyRelations, type ProxyRelation } from '@/api/ticket';
+import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
 import { isSameUser } from '@/shared/utils/userIdentity';
@@ -38,7 +41,6 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
-import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -208,6 +210,8 @@ interface Ticket {
   proxy_principal_name?: string | null;
   is_proxy_agent?: boolean;
   is_principal?: boolean;
+  // ── 业务角色参与人（手动分配，与评论触发的 task_participants 解耦）──
+  participant_roles?: Record<string, string[]> | null;
   // ── 归档流程字段 ──
   archived_by?: string | null;
   archived_at?: string | null;
@@ -274,13 +278,20 @@ export default function TaskDetailPage() {
   // 注意别和下面 `reassignReason`（转派弹窗输入框）撞名。
   const [lastReassignReason, setLastReassignReason] = useState<string>('');
   const [editing, setEditing] = useState(false);
-  const [editForm, setEditForm] = useState<{ title: string; description: string; priority: string; ticket_type: string; curr_step_endtime?: string }>({ title: '', description: '', priority: 'medium', ticket_type: 'problem' });
+  const [editForm, setEditForm] = useState<{
+    title: string; description: string; priority: string; ticket_type: string; curr_step_endtime?: string;
+    // bug / fix 专属字段（存 metadata_info，编辑时独立展示）
+    steps_to_reproduce?: string; expected_result?: string; actual_result?: string;
+    severity?: string; frequency?: string;
+  }>({ title: '', description: '', priority: 'medium', ticket_type: 'problem' });
   // 当前阶段截止时间区间：基准 = 工单创建时间（detail.created_at），而非用户操作时刻
   const editDeadlineRange = getDeadlineRange(editForm.priority, detail?.created_at);
   // 优先级仅在「尚未派单」（待处理/待派单）可修改；已派单及后续状态禁止（置灰不可点）
   const priorityDisabled = !canEditPriority(detail?.status);
   const [escalateUser, setEscalateUser] = useState<UserItem | null>(null);
   const [showEscalatePopup, setShowEscalatePopup] = useState(false);
+  // 业务角色参与人设置弹窗
+  const [showParticipantRolesModal, setShowParticipantRolesModal] = useState(false);
   const [resumeUser, setResumeUser] = useState<UserItem | null>(null);
   const [showResumePopup, setShowResumePopup] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
@@ -395,6 +406,9 @@ export default function TaskDetailPage() {
   const [stepTemplate, setStepTemplate] = useState<StepTemplate[]>([]);
   const [responding, setResponding] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [startingTicket, setStartingTicket] = useState(false); // DRAFT→NEW 启动工单 loading
+  const [showStartTicketPopup, setShowStartTicketPopup] = useState(false); // 启动工单弹窗
+  const [startTicketAssignee, setStartTicketAssignee] = useState<UserItem | null>(null); // 启动时选的处理人（可空）
   const [showNegotiateStepPopup, setShowNegotiateStepPopup] = useState(false);
   const [negotiateStepId, setNegotiateStepId] = useState<number | null>(null);
   const [negotiateEndTime, setNegotiateEndTime] = useState<string | null>(null);
@@ -593,6 +607,10 @@ export default function TaskDetailPage() {
   const getActionButtons = () => {
     const status = detail?.status?.toLowerCase();
     if (!status) return [];
+
+    // ── 版本单 / 需求单：不再有独立状态机 ──
+    // 子阶段由 curr_step_name (task_steps 模板) 承载，
+    // TaskStatus 使用通用枚举，底部按钮与通用工单同口径。
 
     const isClosed = status === 'closed';
     const isArchiving = status === 'archiving';
@@ -1165,6 +1183,34 @@ export default function TaskDetailPage() {
 
   // 工单阶段性处理（协商节点）+ 结束工单（解决方式）：抽到共享 hook，与历史工单详情页复用
   const negotiation = useStepNegotiation(detailId ?? '', detail, refreshDetail);
+
+  // DRAFT 草稿启动：PATCH status=NEW，可选指派处理人；不选则后端自动触发 AI 派单 Worker
+  const handleStartTicket = async (assigneeId?: string | null) => {
+    if (!detail || startingTicket) return;
+    setStartingTicket(true);
+    try {
+      const body: Record<string, unknown> = { status: 'in_progress' };
+      if (assigneeId) body.assigned_to = assigneeId;
+      await request(`/${detail.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      Toast({
+        message: assigneeId
+          ? '工单已启动，已指派处理人'
+          : '工单已启动，正在自动派单…',
+        theme: 'success',
+      });
+      setShowStartTicketPopup(false);
+      setStartTicketAssignee(null);
+      await refreshDetail();
+    } catch (err) {
+      Toast({ message: `启动失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+    } finally {
+      setStartingTicket(false);
+    }
+  };
+
   // 稳定 DatePicker 受控 value 引用：内联 parse 每次渲染都生成新 dayjs 实例，会触发 rc-picker
   // 的受控同步 effect，把「面板已选但未确认」的暂存值重置回受控 value（选完自动跳回当前时间的根因）
   const editFormDeadlineValue = useMemo(
@@ -1579,12 +1625,19 @@ export default function TaskDetailPage() {
 
   const startEdit = () => {
     if (!detail) return;
+    const _m = (detail.metadata_info || {}) as Record<string, unknown>;
     setEditForm({
       title: detail.title,
       description: detail.description,
       priority: detail.priority || 'medium',
       ticket_type: detail.ticket_type || 'problem',
       curr_step_endtime: detail.curr_step_endtime || undefined,
+      // bug / fix 专属字段
+      steps_to_reproduce: String(_m.steps_to_reproduce || ''),
+      expected_result: String(_m.expected_result || ''),
+      actual_result: String(_m.actual_result || ''),
+      severity: String(_m.severity || ''),
+      frequency: String(_m.frequency || ''),
     });
     setEditing(true);
   };
@@ -1592,9 +1645,31 @@ export default function TaskDetailPage() {
   const saveEdit = async () => {
     if (!detail) return;
     try {
+      // bug / fix 专属字段 → 合并到 metadata_info
+      const bugLike = editForm.ticket_type === 'bug' || editForm.ticket_type === 'fix';
+      const baseMeta = (detail.metadata_info || {}) as Record<string, unknown>;
+      const metadata_info = bugLike ? {
+        ...baseMeta,
+        steps_to_reproduce: editForm.steps_to_reproduce || '',
+        expected_result: editForm.expected_result || '',
+        actual_result: editForm.actual_result || '',
+        severity: editForm.severity || '',
+        frequency: editForm.frequency || '',
+      } : baseMeta;
+
+      const payload: Record<string, unknown> = {
+        operation_type: 'update',
+        title: editForm.title,
+        description: editForm.description,
+        priority: editForm.priority,
+        ticket_type: editForm.ticket_type,
+      };
+      if (editForm.curr_step_endtime) payload.curr_step_endtime = editForm.curr_step_endtime;
+      if (bugLike) payload.metadata_info = metadata_info;
+
       await request<Ticket>(`/${detail.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...editForm, operation_type: 'update' }),
+        body: JSON.stringify(payload),
       });
       await refreshDetail();
       Toast({ message: '修改成功', theme: 'success' });
@@ -1977,38 +2052,7 @@ export default function TaskDetailPage() {
   );
 
   const specDocRoles = getCurrentUserRoles();
-  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
-  {
-    const _uspMeta = (detail.metadata_info || {}) as Record<string, unknown>;
-    if (_uspMeta.usp_version || _uspMeta.usp_version_pending) {
-      // 评论区复用普通工单详情同一个 DiscussionPanel（评论/附件/引用/删除/WS/@提及），
-      // 不再在 USP 专属视图里自绘一套简易评论。
-      const discussion = (
-        <DiscussionPanel
-          comments={detail.comments || []}
-          onSend={handleSendComment}
-          onDeleteComment={handleDeleteComment}
-          sending={submittingComment}
-          enableAttach
-          enableAI
-          mentionUsers={projectMembers}
-          mentionAllUsers={allUsers}
-          taskId={detail.id}
-          onTaskUpdated={handleWsTaskUpdated}
-          focusCommentId={focusDiscussion ? focusCommentId : null}
-          focusAuthor={focusDiscussion ? focusAuthor : null}
-        />
-      );
-      return (
-        <UspQuickTicketView
-          ticket={detail}
-          onBack={handleBack}
-          onRefresh={loadDetail}
-          discussion={discussion}
-        />
-      );
-    }
-  }
+
   // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。
   // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
@@ -2017,6 +2061,26 @@ export default function TaskDetailPage() {
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;
+
+  // bug / fix 工单专属缺陷字段（从 metadata_info 提取；与 UspQuickTicketView 口径一致）
+  const _bugMeta = (detail.metadata_info || {}) as Record<string, unknown>;
+  const bugTicketField = String(_bugMeta.steps_to_reproduce || '').trim();
+  const bugExpectedField = String(_bugMeta.expected_result || '').trim();
+  const bugActualField = String(_bugMeta.actual_result || '').trim();
+  const bugSeverityField = String(_bugMeta.severity || '').trim();
+  const bugFrequencyField = String(_bugMeta.frequency || '').trim();
+  const _isBugLike = detail.ticket_type === 'bug' || detail.ticket_type === 'fix';
+
+  // BUG / FIX 工单：将 bug 专属字段格式化后注入「问题描述」（当作普通工单，不渲染独立缺陷卡片）
+  const _bugExtraBlock = _isBugLike && (bugTicketField || bugExpectedField || bugActualField || bugSeverityField || bugFrequencyField)
+    ? [
+        bugTicketField && `<h4 style="margin: 12px 0 4px; font-weight: 600; font-size: 13px; color: var(--foreground)">复现步骤</h4><p style="color: var(--text); white-space: pre-wrap;">${bugTicketField}</p>`,
+        bugExpectedField && `<h4 style="margin: 12px 0 4px; font-weight: 600; font-size: 13px; color: var(--foreground)">预期结果</h4><p style="color: var(--text); white-space: pre-wrap;">${bugExpectedField}</p>`,
+        bugActualField && `<h4 style="margin: 12px 0 4px; font-weight: 600; font-size: 13px; color: var(--foreground)">实际结果</h4><p style="color: var(--text); white-space: pre-wrap;">${bugActualField}</p>`,
+        (bugSeverityField || bugFrequencyField) && `<p style="margin-top: 12px; color: var(--muted-foreground); font-size: 12px;">严重程度：${bugSeverityField || '—'}　·　出现频率：${bugFrequencyField || '—'}</p>`,
+      ].filter(Boolean).join('')
+    : '';
+  const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}`;
 
   return (
     <div className="task-detail-page" style={{ paddingBottom: 72 }}>
@@ -2031,22 +2095,44 @@ export default function TaskDetailPage() {
           <div className="detail-card__header">
             <div className="detail-card__meta">
               {/* 状态胶囊（设计稿 statusText：bg-secondary + 蓝阶文字） */}
-              <Tag
-                data-testid="task-status"
-                data-status={detail.status?.toLowerCase()}
-                theme="default"
-                style={{
-                  background: 'var(--secondary)',
-                  color: getStatusTextColor(detail.status),
-                  border: 'none',
-                  fontWeight: 600,
-                  fontSize: 11.5,
-                  borderRadius: 999,
-                }}
-              >
-                {STATUS_DISPLAY_MAP[detail.status?.toLowerCase()] || detail.status}
-              </Tag>
-              {/* 类型胶囊（设计稿：bg-secondary muted） */}
+              {detail.ticket_type !== 'requirement' && detail.ticket_type !== 'release' && detail.ticket_type !== 'fix' ? (
+                <Tag
+                  data-testid="task-status"
+                  data-status={detail.status?.toLowerCase()}
+                  theme="default"
+                  style={{
+                    background: 'var(--secondary)',
+                    color: getStatusTextColor(detail.status),
+                    border: 'none',
+                    fontWeight: 600,
+                    fontSize: 11.5,
+                    borderRadius: 999,
+                  }}
+                >
+                  {STATUS_DISPLAY_MAP[detail.status?.toLowerCase()] || detail.status}
+                </Tag>
+              ) : (
+                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/蓝/橙主题） */
+                <Tag
+                  data-testid="task-status"
+                  theme="default"
+                  style={{
+                    background: detail.ticket_type === 'requirement' ? 'var(--purple-soft)'
+                      : detail.ticket_type === 'release' ? 'var(--blue-soft)'
+                      : '#fff7ed',
+                    color: detail.ticket_type === 'requirement' ? 'var(--purple-2)'
+                      : detail.ticket_type === 'release' ? 'var(--blue-2)'
+                      : '#c2410c',
+                    border: 'none',
+                    fontWeight: 700,
+                    fontSize: 11.5,
+                    borderRadius: 999,
+                  }}
+                >
+                  {detail.curr_step_name || '待启动'}
+                </Tag>
+              )}
+              {/* 类型胶囊：所有工单统一显示类型标签 */}
               <Tag
                 theme="default"
                 style={{
@@ -2063,49 +2149,77 @@ export default function TaskDetailPage() {
               <span className="detail-card__id" onClick={() => copyId(detail.id)}>#{detail.id}</span>
             </div>
             <div className="detail-card__action-btns">
-              {getActionButtons().map((action, index) => (
-                <Fragment key={index}>
-                  {action.nextStatus === 'closed' && <span data-testid="task-close" hidden />}
-                  {action.nextStatus === 'resolved' && <span data-testid="task-resolve" hidden />}
-                  <AppButton
-                    size="small"
-                    theme={action.theme as 'primary' | 'default' | 'danger' | 'light'}
-                    onClick={() => {
-                      if (action.actionType === 'resume') {
-                        setShowResumePopup(true);
-                      } else if (action.actionType === 'reopen') {
-                        // 未解决打回：选择重新开始的阶段 + 节点时间，阶段性处理从头开始
-                        const firstStep = [...negotiation.stepTemplate].sort((a, b) => a.sequence - b.sequence)[0];
-                        negotiation.setReopenStepId(firstStep ? firstStep.id : null);
-                        negotiation.setReopenEndTime(null);
-                        negotiation.setShowReopenPopup(true);
-                      } else if (action.actionType === 'archive') {
-                        handleStartArchive();
-                      } else if (action.actionType === 'archive-edit') {
-                        handleOpenArchiveEditor();
-                      } else if (action.actionType === 'archive-approve') {
-                        handleArchiveApprove();
-                      } else if (action.actionType === 'archive-reject') {
-                        setArchiveRejectReason('');
-                        setShowArchiveRejectPopup(true);
-                      } else if (action.nextStatus === 'resolved') {
-                        // 结束工单（→ resolved）→ 打开 "问题 + AI 解决方式" 确认弹窗
-                        resolve.handleResolveClick();
-                      } else if (action.nextStatus === 'unsolvable_requested') {
-                        // 标记无法解决 → 先弹理由输入弹窗
-                        setUnsolvableReason('');
-                        setShowUnsolvablePopup(true);
-                      } else {
-                        handleStatusChange(action);
-                      }
-                    }}
-                    className="detail-card__action-btn"
-                    style={action.customStyle}
-                  >
-                    {action.label}
-                  </AppButton>
-                </Fragment>
-              ))}
+              {/* 需求单/版本单/基线缺陷：处理中状态隐藏通用状态流转按钮（用进度卡片内的"当前阶段完成"推进）；
+                  已解决及终态后恢复标准按钮，与普通工单一致 */}
+              {((detail.ticket_type === 'requirement' || detail.ticket_type === 'release' || detail.ticket_type === 'fix')
+                && (detail.status || '').toLowerCase() === 'in_progress') ? null : (
+                getActionButtons().map((action, index) => (
+                  <Fragment key={index}>
+                    {action.nextStatus === 'closed' && <span data-testid="task-close" hidden />}
+                    {action.nextStatus === 'resolved' && <span data-testid="task-resolve" hidden />}
+                    <AppButton
+                      size="small"
+                      theme={action.theme as 'primary' | 'default' | 'danger' | 'light'}
+                      onClick={() => {
+                        if (action.actionType === 'resume') {
+                          setShowResumePopup(true);
+                        } else if (action.actionType === 'reopen') {
+                          // 未解决打回：选择重新开始的阶段 + 节点时间，阶段性处理从头开始
+                          const firstStep = [...negotiation.stepTemplate].sort((a, b) => a.sequence - b.sequence)[0];
+                          negotiation.setReopenStepId(firstStep ? firstStep.id : null);
+                          negotiation.setReopenEndTime(null);
+                          negotiation.setShowReopenPopup(true);
+                        } else if (action.actionType === 'archive') {
+                          handleStartArchive();
+                        } else if (action.actionType === 'archive-edit') {
+                          handleOpenArchiveEditor();
+                        } else if (action.actionType === 'archive-approve') {
+                          handleArchiveApprove();
+                        } else if (action.actionType === 'archive-reject') {
+                          setArchiveRejectReason('');
+                          setShowArchiveRejectPopup(true);
+                        } else if (action.nextStatus === 'resolved') {
+                          // 结束工单（→ resolved）→ 打开 "问题 + AI 解决方式" 确认弹窗
+                          resolve.handleResolveClick();
+                        } else if (action.nextStatus === 'unsolvable_requested') {
+                          // 标记无法解决 → 先弹理由输入弹窗
+                          setUnsolvableReason('');
+                          setShowUnsolvablePopup(true);
+                        } else {
+                          handleStatusChange(action);
+                        }
+                      }}
+                      className="detail-card__action-btn"
+                      style={action.customStyle}
+                    >
+                      {action.label}
+                    </AppButton>
+                  </Fragment>
+                ))
+              )}
+              {/* 业务角色参与人 —— 前端预判权限，与后端口径一致（处理人/创建人/backend:tasks:operate） */}
+              <AppButton
+                size="small"
+                theme="default"
+                onClick={() => {
+                  const { isAssignee, isReporter } = getCurrentUserRoles();
+                  const canManageRoles = isAssignee || isReporter || hasPermission('backend:tasks:operate');
+                  if (!canManageRoles) {
+                    Toast({ message: '仅处理人、创建人或管理员可设置参与人', theme: 'error' });
+                    return;
+                  }
+                  setShowParticipantRolesModal(true);
+                }}
+                className="detail-card__action-btn"
+                style={{
+                  backgroundColor: 'var(--secondary)',
+                  color: 'var(--foreground)',
+                  borderRadius: '999px',
+                  border: 'none',
+                }}
+              >
+                参与人
+              </AppButton>
             </div>
           </div>
           {/* 代他人提单：关系横幅（代理人「你代 X 提交」/ 被代理人「X 代你提交」+ 确认跟进） */}
@@ -2124,22 +2238,45 @@ export default function TaskDetailPage() {
             <TitleEllipsis text={detail.title} lines={3} titleClassName="detail-card__title-inner" as="span" fontSize={19} lineHeight={1.3} />
           </h2>
           <div className="detail-card__info-grid">
-            <div className="detail-info-item">
-              <span className="detail-info-item__icon"><User size={14} strokeWidth={2} /></span>
-              <div className="detail-info-item__content">
-                <span className="detail-info-item__label">创建人</span>
-                <span
-                  className="detail-info-item__value"
-                  style={canEditCreatorName ? { cursor: 'pointer', color: 'var(--blue-2)', textDecoration: 'underline' } : undefined}
-                  onClick={canEditCreatorName ? () => {
-                    setCreatorNameInput(detail.created_by_name || detail.reporter_name || detail.created_by || '');
-                    setShowCreatorNamePopup(true);
-                  } : undefined}
-                >
-                  {detail.created_by_name || detail.reporter_name || detail.created_by || '-'}
-                </span>
+            {/* 需求单/版本单：需求单隐藏创建人（走"期望交付日期"替代），版本单隐藏创建人（用版本号替代）；其他工单正常显示创建人 */}
+            {(detail.ticket_type === 'requirement' || detail.ticket_type === 'release') ? (
+              detail.ticket_type === 'requirement' ? (
+                <div className="detail-info-item">
+                  <span className="detail-info-item__icon"><CalendarDays size={14} strokeWidth={2} /></span>
+                  <div className="detail-info-item__content">
+                    <span className="detail-info-item__label">期望交付日期</span>
+                    <span className="detail-info-item__value">
+                      {detail.expected_delivery_date ? formatRawDateTime(detail.expected_delivery_date) : '—'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="detail-info-item">
+                  <span className="detail-info-item__icon"><TagIcon size={14} strokeWidth={2} /></span>
+                  <div className="detail-info-item__content">
+                    <span className="detail-info-item__label">版本号</span>
+                    <span className="detail-info-item__value">{detail.metadata_info?.release_version || '—'}</span>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="detail-info-item">
+                <span className="detail-info-item__icon"><User size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">创建人</span>
+                  <span
+                    className="detail-info-item__value"
+                    style={canEditCreatorName ? { cursor: 'pointer', color: 'var(--blue-2)', textDecoration: 'underline' } : undefined}
+                    onClick={canEditCreatorName ? () => {
+                      setCreatorNameInput(detail.created_by_name || detail.reporter_name || detail.created_by || '');
+                      setShowCreatorNamePopup(true);
+                    } : undefined}
+                  >
+                    {detail.created_by_name || detail.reporter_name || detail.created_by || '-'}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
             <div className="detail-info-item">
               <span className="detail-info-item__icon"><UserCheck size={14} strokeWidth={2} /></span>
               <div className="detail-info-item__content">
@@ -2165,32 +2302,34 @@ export default function TaskDetailPage() {
               </div>
             </div>
             <div className="detail-info-item">
-              <span className="detail-info-item__icon"><Users size={14} strokeWidth={2} /></span>
-              <div className="detail-info-item__content">
-                <span className="detail-info-item__label">相关参与人</span>
-                <span className="detail-info-item__value">
-                  {(detail.participants || []).filter((p) => p && p.username).length
-                    ? (detail.participants || []).map((p) => p.name || p.username).join('、')
-                    : '—'}
-                </span>
-              </div>
-            </div>
-            <div className="detail-info-item">
               <span className="detail-info-item__icon"><Folder size={14} strokeWidth={2} /></span>
               <div className="detail-info-item__content">
                 <span className="detail-info-item__label">所属项目</span>
                 <span className="detail-info-item__value">{detail.project_name || '-'}</span>
               </div>
             </div>
-            <div className="detail-info-item">
-              <span className="detail-info-item__icon"><AlarmClock size={14} strokeWidth={2} /></span>
-              <div className="detail-info-item__content">
-                <span className="detail-info-item__label">当前阶段截止时间</span>
-                <span className="detail-info-item__value">
-                  {detail.deadline_at ? formatRawDateTime(detail.deadline_at) : '未设置'}
-                </span>
+            {/* 需求单/版本单：隐藏"当前阶段截止时间"，用业务专属时间字段替代；其他工单正常显示 */}
+            {detail.ticket_type === 'release' ? (
+              <div className="detail-info-item">
+                <span className="detail-info-item__icon"><CalendarDays size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">计划发布时间</span>
+                  <span className="detail-info-item__value">
+                    {detail.metadata_info?.planned_release_at ? formatRawDateTime(detail.metadata_info.planned_release_at as string) : '—'}
+                  </span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="detail-info-item">
+                <span className="detail-info-item__icon"><AlarmClock size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">当前阶段截止时间</span>
+                  <span className="detail-info-item__value">
+                    {detail.deadline_at ? formatRawDateTime(detail.deadline_at) : '未设置'}
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="detail-info-item">
               <span className="detail-info-item__icon"><Clock size={14} strokeWidth={2} /></span>
               <div className="detail-info-item__content">
@@ -2198,13 +2337,16 @@ export default function TaskDetailPage() {
                 <span className="detail-info-item__value">{formatDateTime(detail.created_at)}</span>
               </div>
             </div>
-            <div className="detail-info-item">
-              <span className="detail-info-item__icon"><RefreshCw size={14} strokeWidth={2} /></span>
-              <div className="detail-info-item__content">
-                <span className="detail-info-item__label">当前协商预期时间</span>
-                <span className="detail-info-item__value">{detail.curr_step_endtime ? formatRawDateTime(detail.curr_step_endtime) : '—'}</span>
+            {/* 需求单/版本单/基线缺陷不走协商流程，隐藏"当前协商预期时间" */}
+            {detail.ticket_type !== 'requirement' && detail.ticket_type !== 'release' && detail.ticket_type !== 'fix' && (
+              <div className="detail-info-item">
+                <span className="detail-info-item__icon"><RefreshCw size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">当前协商预期时间</span>
+                  <span className="detail-info-item__value">{detail.curr_step_endtime ? formatRawDateTime(detail.curr_step_endtime) : '—'}</span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* 二次派单感知增强（M3）：未派到指定人时的完整话术（与「我要摇人」历史详情同口径） */}
@@ -2240,21 +2382,161 @@ export default function TaskDetailPage() {
           })()}
         </div>
 
-        <div className="detail-card">
-          {/* 标题行右侧常驻「详细问题文档」入口（问题描述为空也展示，弹窗内再判断有无文档/权限） */}
-          <h4 className="detail-card__h detail-card__h--with-action">
-            问题描述
-            <SpecDocCard taskId={detail.id} canEdit={canEditSpecDoc} />
-          </h4>
-          <SafeHtml className="detail-card__body detail-card__body--pre" html={detail.description || '<p style="color:var(--muted-foreground)">无描述</p>'} />
-        </div>
+        {detail?.ticket_type !== 'release' && (
+          <div className="detail-card">
+            {/* 标题行右侧常驻「详细问题文档」入口（问题描述为空也展示，弹窗内再判断有无文档/权限） */}
+            <h4 className="detail-card__h detail-card__h--with-action">
+              问题描述
+              <SpecDocCard taskId={detail.id} canEdit={canEditSpecDoc} />
+            </h4>
+            <SafeHtml className="detail-card__body detail-card__body--pre" html={_fullDescription || '<p style="color:var(--muted-foreground)">无描述</p>'} />
+          </div>
+        )}
+
+        {/* bug/fix 工单的缺陷字段（复现步骤/预期结果/实际结果/严重程度/出现频率）
+            已统一注入到上面的「问题描述」卡片里展示，此处不再单独渲染。 */}
+
+        {/* 需求单/版本单/基线缺陷 专属：阶段进度条（内联显示，替代原弹窗按钮） */}
+        {(detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix') && detail && (() => {
+          const isFixLocal = detail.ticket_type === 'fix';
+          const isReleaseLocal = detail.ticket_type === 'release';
+          const accent = isFixLocal ? '#c2410c' : isReleaseLocal ? 'var(--blue-2)' : 'var(--purple-2)';
+          const accent3 = isFixLocal ? '#f97316' : isReleaseLocal ? 'var(--blue-3)' : 'var(--purple-3)';
+          const normalSteps = negotiation.stepTemplate.filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
+          // 判断当前是否已处于最后一个正常 step（sequence 最大）
+          const currSeq = normalSteps.find((s) => s.id === detail.curr_step_id)?.sequence;
+          const maxSeq = normalSteps.length > 0 ? normalSteps[normalSteps.length - 1].sequence : -1;
+          const isLastStep = currSeq !== undefined && currSeq === maxSeq && normalSteps.length > 0;
+          const isInProgress = (detail.status || '').toLowerCase() === 'in_progress';
+          // FIX 工单"问题确认"步骤（sequence=1）可一键标记"不是问题"回到 NEW
+          const isConfirmationStep = isFixLocal && currSeq === 1;
+          const handleFinishTicket = async () => {
+            if (!detail || !detailId) return;
+            try {
+              await request(`/${detailId}/status`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: 'resolved' }),
+              });
+              Toast({ message: '工单已完成', theme: 'success' });
+              await refreshDetail();
+            } catch (err) {
+              Toast({ message: `完成失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+            }
+          };
+          const handleMarkNotIssue = () => {
+            if (!detail || !detailId) return;
+            Dialog.confirm?.({
+              title: '标记为不是问题？',
+              content: '工单将回到待处理状态，可重新启动或指派他人。确定继续？',
+              confirmBtn: { content: '确认标记', theme: 'danger' },
+              cancelBtn: '取消',
+              onConfirm: async () => {
+                try {
+                  await request(`/${detailId}/status`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'new' }),
+                  });
+                  Toast({ message: '已标记为不是问题，工单回到待处理', theme: 'success' });
+                  await refreshDetail();
+                } catch (err) {
+                  Toast({ message: `操作失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+                }
+              },
+            });
+          };
+          return (
+            <div
+              className="detail-card"
+              style={{
+                borderLeft: `3px solid ${accent3}`,
+                padding: '12px 14px 14px',
+              }}
+            >
+              <h4
+                className="detail-card__h detail-card__h--with-action"
+                style={{ color: accent, marginBottom: 8 }}
+              >
+                {detail.ticket_type === 'requirement' ? '需求进度'
+                  : detail.ticket_type === 'release' ? '版本进度'
+                  : '修复进度'}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  {hasPermission('backend:tasks:operate') && (
+                    (detail.curr_step_id == null) ? (
+                      <AppButton
+                        size="small"
+                        theme="primary"
+                        onClick={() => setShowStartTicketPopup(true)}
+                        loading={startingTicket}
+                      >
+                        启动工单
+                      </AppButton>
+                    ) : isInProgress && isLastStep ? (
+                      <AppButton
+                        size="small"
+                        theme="primary"
+                        onClick={handleFinishTicket}
+                      >
+                        完成工单
+                      </AppButton>
+                    ) : isInProgress && normalSteps.length > 0 && (
+                      <AppButton
+                        size="small"
+                        theme="primary"
+                        onClick={() => negotiation.openCompleteStep()}
+                        loading={negotiation.completing}
+                      >
+                        当前阶段完成
+                      </AppButton>
+                    )
+                  )}
+                  {hasPermission('backend:tasks:operate') && isInProgress && isConfirmationStep && (
+                    <AppButton
+                      size="small"
+                      theme="default"
+                      onClick={handleMarkNotIssue}
+                    >
+                      不是问题
+                    </AppButton>
+                  )}
+                </div>
+              </h4>
+              {/* 阶段进度条 */}
+              {normalSteps.length > 0 && (
+                <RequirementStepProgress
+                  steps={normalSteps}
+                  currStepId={detail.curr_step_id}
+                  ticketType={detail.ticket_type}
+                />
+              )}
+            </div>
+          );
+        })()}
+
+        {/* 需求单/版本单/基线缺陷 专属：关联工单前置到工单阶段性处理之前 */}
+        {(detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix') && detail && (
+          <RelationBlock
+            taskId={Number(detail.id)}
+            projectName={detail.project_name}
+            projectId={detail.project_id}
+            customer={detail.customer}
+            ticketType={detail.ticket_type}
+            parentPriority={detail.priority}
+            parentDeadlineAt={detail.deadline_at ?? null}
+            canOperate={hasPermission('backend:tasks:operate')}
+            blockedError={blockedError}
+          />
+        )}
 
         {/* 工单阶段性处理（协商节点）：抽到共享组件 StepNegotiationCard，与历史工单详情页复用。
-            审核型工单（approval_type 或 approval_kind=project_join_request）不展示，走下方专门的审核卡片。 */}
+            需求单/版本单不走协商流程，其阶段推进由主卡片右上角"当前阶段完成"按钮驱动；
+            StepNegotiationCard 仍然渲染，但 hideContent=true 隐藏主卡片，只保留内部弹窗。
+            审核型工单（approval_type 或 approval_kind=project_join_request）完全隐藏。 */}
         {!approvalInfo && !joinApprovalInfo && (
           <StepNegotiationCard
             negotiation={negotiation}
             detail={detail}
+            ticketType={detail?.ticket_type}
+            hideContent={detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix'}
             // 被代理人仅在已确认跟随后才参与协商（pending 只读，决策 10）
             roles={{
               ...getCurrentUserRoles(),
@@ -2481,6 +2763,21 @@ export default function TaskDetailPage() {
           );
         })()}
 
+        {/* 关联工单（仅普通工单/审核工单在此位置；需求单/版本单/FIX单已前置到工单阶段性处理之前） */}
+        {detail && detail.ticket_type !== 'requirement' && detail.ticket_type !== 'release' && detail.ticket_type !== 'fix' && (
+          <RelationBlock
+            taskId={Number(detail.id)}
+            projectName={detail.project_name}
+            projectId={detail.project_id}
+            customer={detail.customer}
+            ticketType={detail.ticket_type}
+            parentPriority={detail.priority}
+            parentDeadlineAt={detail.deadline_at ?? null}
+            canOperate={hasPermission('backend:tasks:operate')}
+            blockedError={blockedError}
+          />
+        )}
+
         <TicketDynamicsCard taskId={detailId ?? ''} />
 
         {(() => {
@@ -2499,29 +2796,16 @@ export default function TaskDetailPage() {
           );
         })()}
 
-        {/* 关联工单 */}
-        {detail && (
-          <RelationBlock
-            taskId={Number(detail.id)}
-            projectName={detail.project_name}
-            projectId={detail.project_id}
-            customer={detail.customer}
-            ticketType={detail.ticket_type}
-            parentPriority={detail.priority}
-            parentDeadlineAt={detail.deadline_at ?? null}
-            canOperate={hasPermission('backend:tasks:operate')}
-            blockedError={blockedError}
-          />
+        {detail?.ticket_type !== 'release' && (
+          <div className="detail-card">
+            <h4 className="detail-card__h">讨论摘要</h4>
+            {aiSummary ? (
+              <SafeHtml className="detail-card__body detail-card__body--pre" html={aiSummary} />
+            ) : (
+              <p className="detail-card__body detail-card__body--muted">暂无摘要，U老师 将自动总结讨论进展</p>
+            )}
+          </div>
         )}
-
-        <div className="detail-card">
-          <h4 className="detail-card__h">讨论摘要</h4>
-          {aiSummary ? (
-            <SafeHtml className="detail-card__body detail-card__body--pre" html={aiSummary} />
-          ) : (
-            <p className="detail-card__body detail-card__body--muted">暂无摘要，U老师 将自动总结讨论进展</p>
-          )}
-        </div>
 
         {detail.attachments && detail.attachments.length > 0 && (
           <div className="detail-card">
@@ -2791,6 +3075,70 @@ export default function TaskDetailPage() {
                 styles={{ popup: { root: { zIndex: 12000 } } }}
               />
             </div>
+
+            {/* ── bug / fix 工单：专属缺陷字段（独立可编辑） ── */}
+            {(editForm.ticket_type === 'bug' || editForm.ticket_type === 'fix') && (
+              <>
+                <h4 style={{ fontSize: 13, fontWeight: 600, color: 'var(--muted-foreground)', margin: '6px 0 -6px' }}>缺陷字段</h4>
+
+                <div className="ticket-edit-form__field">
+                  <label className="ticket-edit-form__label">复现步骤</label>
+                  <Textarea
+                    value={editForm.steps_to_reproduce || ''}
+                    onChange={(v) => setEditForm((p) => ({ ...p, steps_to_reproduce: String(v) }))}
+                    placeholder="请描述复现步骤"
+                    autosize={{ minRows: 2, maxRows: 4 }}
+                    maxlength={2000}
+                  />
+                </div>
+                <div className="ticket-edit-form__field">
+                  <label className="ticket-edit-form__label">预期结果</label>
+                  <Textarea
+                    value={editForm.expected_result || ''}
+                    onChange={(v) => setEditForm((p) => ({ ...p, expected_result: String(v) }))}
+                    placeholder="请描述预期结果"
+                    autosize={{ minRows: 2, maxRows: 4 }}
+                    maxlength={1000}
+                  />
+                </div>
+                <div className="ticket-edit-form__field">
+                  <label className="ticket-edit-form__label">实际结果</label>
+                  <Textarea
+                    value={editForm.actual_result || ''}
+                    onChange={(v) => setEditForm((p) => ({ ...p, actual_result: String(v) }))}
+                    placeholder="请描述实际结果"
+                    autosize={{ minRows: 2, maxRows: 4 }}
+                    maxlength={1000}
+                  />
+                </div>
+
+                <div className="ticket-edit-form__field">
+                  <label className="ticket-edit-form__label">严重程度</label>
+                  <Radio.Group
+                    value={editForm.severity || ''}
+                    onChange={(e) => setEditForm((p) => ({ ...p, severity: String(e?.target?.value ?? '') }))}
+                  >
+                    <Radio value="致命">致命</Radio>
+                    <Radio value="严重">严重</Radio>
+                    <Radio value="一般">一般</Radio>
+                    <Radio value="轻微">轻微</Radio>
+                  </Radio.Group>
+                </div>
+                <div className="ticket-edit-form__field">
+                  <label className="ticket-edit-form__label">出现频率</label>
+                  <Radio.Group
+                    value={editForm.frequency || ''}
+                    onChange={(e) => setEditForm((p) => ({ ...p, frequency: String(e?.target?.value ?? '') }))}
+                  >
+                    <Radio value="必现">必现</Radio>
+                    <Radio value="高">高</Radio>
+                    <Radio value="中">中</Radio>
+                    <Radio value="低">低</Radio>
+                    <Radio value="偶现">偶现</Radio>
+                  </Radio.Group>
+                </div>
+              </>
+            )}
           </div>
           <div className="ticket-edit-form__footer">
             <Button theme="default" block onClick={() => setEditing(false)}>取消</Button>
@@ -2935,6 +3283,55 @@ export default function TaskDetailPage() {
                 确认完成
               </Button>
             </>
+          </div>
+        </div>
+      </Popup>
+
+
+      {/* ── 启动工单弹窗（DRAFT→NEW）：选处理人（可跳过走 AI 派单） ── */}
+      <Popup
+        visible={showStartTicketPopup}
+        onClose={() => { setShowStartTicketPopup(false); setStartTicketAssignee(null); }}
+        placement="bottom"
+        showOverlay
+        destroyOnClose
+      >
+        <div className="ticket-edit">
+          <h4 className="ticket-edit__title">启动工单</h4>
+          <p style={{ color: 'var(--muted-foreground)', fontSize: '13px', marginBottom: '12px' }}>
+            选择处理人后工单将正式进入流转；也可跳过由系统自动派单。
+          </p>
+          <UserSelect
+            value={startTicketAssignee?.id ?? null}
+            onChange={setStartTicketAssignee}
+            placeholder="请选择处理人（可跳过）"
+            title="选择处理人（可跳过）"
+            pinUserId={detail?.project_contact_person_id || null}
+            pinLabel="项目对接人"
+          />
+          <div className="ticket-edit__btns">
+            <Button
+              theme="default"
+              disabled={startingTicket}
+              onClick={() => { setShowStartTicketPopup(false); setStartTicketAssignee(null); }}
+            >
+              取消
+            </Button>
+            <Button
+              theme="default"
+              loading={startingTicket}
+              onClick={() => handleStartTicket(null)}
+            >
+              跳过，自动派单
+            </Button>
+            <Button
+              theme="primary"
+              loading={startingTicket}
+              disabled={!startTicketAssignee}
+              onClick={() => handleStartTicket(startTicketAssignee?.id ?? null)}
+            >
+              确认指派
+            </Button>
           </div>
         </div>
       </Popup>
@@ -3121,7 +3518,7 @@ export default function TaskDetailPage() {
               }}
             >
               {[...negotiation.stepTemplate].sort((a, b) => a.sequence - b.sequence).map((s) => (
-                <option key={s.id} value={s.id}>{`第${s.sequence + 1}步 · ${s.step_name}`}</option>
+                <option key={s.id} value={s.id}>{`第${s.sequence}步 · ${s.step_name}`}</option>
               ))}
             </select>
           </div>
@@ -3487,6 +3884,17 @@ export default function TaskDetailPage() {
           </div>
         </div>
       </Popup>
+
+      {/* ── 业务角色参与人设置 Modal ── */}
+      <ParticipantRolesModal
+        visible={showParticipantRolesModal}
+        taskId={detailId ?? ''}
+        initialRoles={detail.participant_roles ?? undefined}
+        onClose={() => setShowParticipantRolesModal(false)}
+        onSaved={(roles) => {
+          setDetail((prev) => (prev ? { ...prev, participant_roles: roles } : prev));
+        }}
+      />
 
       <Dialog
         className="diagnosis-report-dialog"

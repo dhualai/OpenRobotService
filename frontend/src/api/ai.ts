@@ -340,7 +340,7 @@ export const qaSubmit = (sessionId: string) =>
 export interface TicketDraft {
   ticket_id?: string;
   session_id?: string;
-  type?: string;       // problem|bug|feature|support|other
+  type?: string;       // problem|bug|fix|feature|requirement|support|other
   title?: string;
   description?: string;
   priority?: string;   // 紧急|高|中|低

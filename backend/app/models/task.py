@@ -25,6 +25,9 @@ from app.models.base import Base
 
 
 class TaskStatus(str, enum.Enum):
+    # ── 通用状态（所有类型工单可用）──
+    # 版本单 / 需求单 的子阶段由 task_steps (curr_step_name) 承载，
+    # TaskStatus 只表达粗粒度生命周期。
     NEW = "new"
     # 草稿：快速提单「保存草稿」落库后的状态。仅创建人可见/可改；
     # 正式提交后转 NEW（无指派人）或 IN_PROGRESS（已指定处理人）。
@@ -52,7 +55,10 @@ class TaskType(str, enum.Enum):
     PROBLEM = "problem"
     FEATURE = "feature"
     BUG = "bug"
+    FIX = "fix"               # 基线缺陷（BUG 但影响发布基线，6 步 task_steps）
     SUPPORT = "support"
+    REQUIREMENT = "requirement"  # 需求单（需求澄清→评审→排期→设计→开发→自测→系统测试→发布 8 步 task_steps）
+    RELEASE = "release"      # 版本单（软件发布类工单，使用 planning/testing/publishing/published 状态）
     OTHER = "other"
 
 
@@ -110,6 +116,9 @@ class Task(Base):
     archived_by = Column(String(50), nullable=True, index=True, comment="归档审核人ID（users.id）")
     archived_at = Column(DateTime, nullable=True, comment="归档完成时间")
     deadline_at = Column(DateTime, nullable=True, comment="截止时间")
+    # ── 业务专属时间列（从 metadata_info 提升，强类型） ──
+    expected_delivery_date = Column(DateTime, nullable=True, comment="需求单：期望交付日期")
+    planned_release_at = Column(DateTime, nullable=True, comment="版本单：计划发布时间")
 
     tags = Column(JSON, nullable=True, comment="标签列表")
     metadata_info = Column(JSON, nullable=True, comment="扩展元数据")
@@ -182,6 +191,21 @@ class Task(Base):
     def is_terminal(self) -> bool:
         """终态：不可再流转按钮"""
         return self.status in (TaskStatus.CANCELED, TaskStatus.CLOSED, TaskStatus.ARCHIVED)
+
+    @property
+    def is_release(self) -> bool:
+        """是否版本单（TaskType.RELEASE）— 方便按 task_type 判断，替代旧的 is_release_status"""
+        return self.task_type == TaskType.RELEASE
+
+    @property
+    def is_fix(self) -> bool:
+        """是否基线缺陷（TaskType.FIX）— 类似需求单/版本单，有独立详情页"""
+        return self.task_type == TaskType.FIX
+
+    @property
+    def is_requirement(self) -> bool:
+        """是否需求单（TaskType.REQUIREMENT）"""
+        return self.task_type == TaskType.REQUIREMENT
 
 
 class TaskComment(Base):
@@ -303,6 +327,31 @@ class TaskParticipant(Base):
 
     def __repr__(self):
         return f"<TaskParticipant(task_id={self.task_id}, username='{self.username}')>"
+
+
+class TaskParticipantRole(Base):
+    """工单业务角色参与人：**手动分配**的角色 → 用户映射。
+
+    与 TaskParticipant（评论/附件自动 upsert）**完全解耦**：
+      - TaskParticipantRole 是「工单负责人指定的业务角色」——产品经理 / 开发 / 测试 / 关注 / 自定义
+      - TaskParticipant     是「参与过讨论的人」——发过评论/附件就自动进来
+
+    一个用户可以在同一工单里拥有多个角色（(task_id, username, role) 唯一）。
+    写入方：PUT /tasks/{id}/participants/roles（全量 replace）。
+    """
+    __tablename__ = "task_participant_roles"
+
+    id = Column(BigInteger, primary_key=True, index=True, comment="自增ID")
+    task_id = Column(BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"),
+                     nullable=False, index=True, comment="工单ID")
+    username = Column(String(50), nullable=False, index=True, comment="参与人username")
+    role = Column(String(32), nullable=False, comment="业务角色名")
+    created_at = Column(DateTime, server_default=func.now(), nullable=False, comment="首次设置时间")
+    set_by = Column(String(50), nullable=True, comment="设置人username")
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "username", "role", name="uq_task_user_role"),
+    )
 
 
 class TaskUserMapping(Base):

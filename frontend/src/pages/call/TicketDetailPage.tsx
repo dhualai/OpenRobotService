@@ -1149,6 +1149,7 @@ export default function TicketDetailPage() {
         <StepNegotiationCard
           negotiation={negotiation}
           detail={ticket}
+          ticketType={ticket.ticket_type}
           roles={getCurrentUserRoles()}
           onResolve={resolve.handleResolveClick}
           onEscalate={(round, maxRound) => {

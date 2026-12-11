@@ -46,7 +46,10 @@ export default function UserSelect({
 
   // options 优先（部门限定名单）；未传时才走全量用户接口
   const source = options ?? users;
-  const selected = useMemo(() => source.find((u) => u.id === value) || null, [source, value]);
+  const selected = useMemo(
+    () => source.find((u) => String(u.id) === String(value)) || null,
+    [source, value],
+  );
 
   const loadUsers = async () => {
     if (options) return;  // 外部名单已给全，不再拉全量
@@ -70,6 +73,12 @@ export default function UserSelect({
     }
   };
 
+  // mount 时立即拉取用户列表，确保触发器回显（selected 依赖 users）不会因
+  // users 尚未加载而丢失；visible 变化时再次触发以覆盖缓存过期/网络失败场景。
+  useEffect(() => {
+    loadUsers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (visible) loadUsers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -126,6 +135,9 @@ export default function UserSelect({
       <button type="button" className="user-select__trigger" onClick={() => setVisible(true)}>
         {selected ? (
           <span className="user-select__trigger-text">{selected.name || selected.username}</span>
+        ) : value ? (
+          // users 尚未加载完成或接口未返回该用户时，用 value 做占位回显，避免空着
+          <span className="user-select__trigger-text">{String(value)}</span>
         ) : (
           <span className="user-select__trigger-placeholder">{placeholder}</span>
         )}
@@ -155,14 +167,14 @@ export default function UserSelect({
                 <div className="user-select__empty">未找到匹配用户</div>
               ) : (
                 filtered.map((u) => {
-                  const isPinned = !!(pinUserId && u.id === pinUserId);
+                  const isPinned = !!(pinUserId && String(u.id) === String(pinUserId));
                   const isMember = memberIds.has(u.id);
                   // 对接人标注优先于「项目成员」；两者都没有则不显示角标
                   const badge = isPinned ? pinLabel : isMember ? '项目成员' : '';
                   return (
                     <div
                       key={u.id}
-                      className={`user-select__item ${u.id === value ? 'is-selected' : ''}`}
+                      className={`user-select__item ${String(u.id) === String(value) ? 'is-selected' : ''}`}
                       onClick={() => handlePick(u)}
                     >
                       <div className="user-select__item-name" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

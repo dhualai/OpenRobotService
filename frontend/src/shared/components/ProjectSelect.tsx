@@ -116,6 +116,12 @@ export default function ProjectSelect({
     }
   };
 
+  // mount 时立即拉取项目列表，确保触发器回显（selected 依赖 projects）不会因
+  // projects 尚未加载而丢失；visible 变化时再次触发以覆盖缓存过期场景。
+  useEffect(() => {
+    loadProjects();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (visible) loadProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -215,12 +221,14 @@ export default function ProjectSelect({
     <div className="user-select">
       <button type="button" className="user-select__trigger" onClick={() => setVisible(true)}>
         {selected ? (
-          <span className="user-select__trigger-text">{selected.name}</span>
+          // 防御性转换：后端 ProjectResponse 可能比 ProjectItem 多字段，
+          // 个别字段在特定场景下可能是对象（如 name / description 等），
+          // 一律 String() 兜底避免 React "object as child" 崩溃
+          <span className="user-select__trigger-text">{typeof selected.name === 'object' && selected.name !== null ? '' : String(selected.name ?? '')}</span>
         ) : value || nameHint ? (
-          // selected 匹配不到（项目不在名下/列表未加载完）时，优先显示 AI 给的项目名称而非 project_id 编码
-          <span className="user-select__trigger-text">{nameHint || value}</span>
+          <span className="user-select__trigger-text">{String(nameHint || value || '')}</span>
         ) : (
-          <span className="user-select__trigger-placeholder">{placeholder}</span>
+          <span className="user-select__trigger-placeholder">{String(placeholder)}</span>
         )}
         <span className="user-select__arrow">▾</span>
       </button>
@@ -262,19 +270,23 @@ export default function ProjectSelect({
                   )}
                   {filtered.map((p) => {
                   const rel = relLabel(p.project_code);
+                  const pName = typeof p.name === 'object' && p.name !== null ? '' : String(p.name ?? '');
+                  const pCode = typeof p.project_code === 'object' && p.project_code !== null ? '' : String(p.project_code ?? '');
+                  const pStatus = typeof p.status === 'object' && p.status !== null ? '' : String(p.status ?? '');
+                  const pStatusLabel = pStatus ? (STATUS_LABELS[pStatus] || pStatus) : '';
                   return (
                     <div
-                      key={p.project_code}
-                      className={`user-select__item ${p.project_code === value ? 'is-selected' : ''}`}
+                      key={pCode}
+                      className={`user-select__item ${pCode === value ? 'is-selected' : ''}`}
                       onClick={() => handlePick(p)}
                     >
-                      <div className="user-select__item-name">{p.name}</div>
+                      <div className="user-select__item-name">{pName}</div>
                       <div className="user-select__item-meta">
-                        <span>{p.project_code}</span>
+                        <span>{pCode}</span>
                         {rel && <span className={`user-select__status ${rel.cls}`}>{rel.text}</span>}
-                        {p.status && (
+                        {pStatus && (
                           <span className="user-select__status user-select__status--info">
-                            {STATUS_LABELS[p.status] || p.status}
+                            {pStatusLabel}
                           </span>
                         )}
                       </div>
