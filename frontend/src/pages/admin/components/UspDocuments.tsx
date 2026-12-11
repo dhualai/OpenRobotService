@@ -4,6 +4,7 @@ import type { UspDocumentsResponse, UspRequirement } from '@/api/usp';
 import { useProductApi } from './productApi';
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
+import ProductManagedDocuments from './ProductManagedDocuments';
 
 type Catalogue = { data: UspRequirement[] | null; loading: boolean; error: string; reload: () => void };
 
@@ -113,8 +114,7 @@ export default function UspDocuments({ versionId, onEdit }: { versionId: string;
           return document ? <li key={documentId}><a href={uspPortalUrl(`${product}/requirements/${encodeURIComponent(documentId)}`)} target="_blank" rel="noopener noreferrer"><FileText size={15} /><span>{document.title}</span><ExternalLink size={12} /></a></li> : <li className="usp-hint" key={documentId}>文档已删除或不可访问（{documentId}）</li>;
         })}</ul> : <p className="usp-empty">当前版本未配置产品文档</p>)}
       </div>
-      <div className="usp-doc-group"><h3>技术方案文档</h3><p className="usp-empty usp-empty--compact">暂无技术方案文档</p></div>
-      <div className="usp-doc-group"><h3>Bug 记录文档</h3><p className="usp-empty usp-empty--compact">暂无 Bug 记录文档</p></div>
+      <ProductManagedDocuments key={versionId} versionId={versionId} onEdit={onEdit} />
       {editing && configuration.data && <DocumentEditor versionId={versionId} documentIds={documentIds} catalogue={catalogue} onClose={() => setEditing(false)} onSaved={(response) => {
         configuration.setState({ data: response, loading: false, error: '' }); setEditing(false);
       }} />}

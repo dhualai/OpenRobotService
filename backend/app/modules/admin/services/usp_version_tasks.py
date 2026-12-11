@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.models.usp_version import UspVersion
+from app.models.ors_version import OrsVersion
 from app.modules.admin.api import kb_browse
 from app.modules.admin.services.usp_release_content import read_release
 from app.modules.admin.services.usp_version_schedule import next_refresh, sync_versions, utcnow
@@ -24,18 +25,19 @@ def run_once(*, now: datetime | None = None, kb_root: Path | None = None) -> Non
         except Exception:
             db.rollback()
             raise
-    with SessionLocal() as db:
-        pending_ids = list(db.scalars(select(UspVersion.version_id).where(UspVersion.version_meta["release_state"]["sync_pending"].as_boolean().is_(True))))
-        for version_id in pending_ids:
-            try:
-                row = db.get(UspVersion, version_id)
-                if row is not None:
-                    result = read_release(db, row, root)
-                    if result.get("sync_warning"):
-                        logger.warning("USP Release 同步等待核对 version=%s: %s", version_id, result["sync_warning"])
-            except Exception:
-                db.rollback()
-                logger.exception("USP Release 同步恢复失败，将重试 version=%s", version_id)
+    for model in (UspVersion, OrsVersion):
+        with SessionLocal() as db:
+            pending_ids = list(db.scalars(select(model.version_id).where(model.version_meta["release_state"]["sync_pending"].as_boolean().is_(True))))
+            for version_id in pending_ids:
+                try:
+                    row = db.get(model, version_id)
+                    if row is not None:
+                        result = read_release(db, row, root)
+                        if result.get("sync_warning"):
+                            logger.warning("%s Release 同步等待核对 version=%s: %s", model.__tablename__, version_id, result["sync_warning"])
+                except Exception:
+                    db.rollback()
+                    logger.exception("%s Release 同步恢复失败，将重试 version=%s", model.__tablename__, version_id)
 
 
 async def scheduler_loop():

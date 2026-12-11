@@ -43,6 +43,26 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .usp-ticket-tabs span { padding: 6px; }
 .usp-ticket-tabs span:first-child { background: #fff; border-radius: 14px; color: #599fbe; box-shadow: 0 1px 3px #233f5712; }
 .usp-doc-group + .usp-doc-group { margin-top: 16px; }
+.usp-managed-documents { display: grid; gap: 16px; margin-top: 16px; }
+.usp-managed-documents .usp-doc-group { margin-top: 0; min-width: 0; }
+.usp-managed-documents__heading, .usp-managed-documents__meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.usp-managed-documents__heading h3 { margin: 0; }
+.usp-managed-documents__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.usp-managed-documents__list { display: grid; gap: 10px; padding: 0; margin: 10px 0 0; list-style: none; }
+.usp-managed-documents__list > li { padding: 12px; border-radius: 14px; background: #f5f8fa; }
+.usp-managed-documents__list summary { cursor: pointer; color: #3b799d; overflow-wrap: anywhere; }
+.usp-managed-documents__list summary svg { vertical-align: middle; margin-right: 7px; }
+.usp-managed-documents__meta { margin-top: 10px; color: #85929c; font-size: 11px; }
+.usp-managed-documents__preview { padding: 12px; margin-top: 10px; max-height: 400px; overflow: auto; border: 1px solid #e5edf1; border-radius: 12px; background: #fff; overflow-wrap: anywhere; font-size: 13px; }
+.usp-document-editor .usp-release-field { display: grid; gap: 7px; margin: 14px 0; font-size: 13px; }
+.usp-document-editor .usp-release-field input, .usp-document-editor textarea { width: 100%; box-sizing: border-box; border: 1px solid #dce7ed; border-radius: 12px; padding: 10px; font: inherit; }
+.usp-document-editor textarea { resize: vertical; min-height: 180px; }
+.usp-document-upload { display: grid; gap: 8px; padding: 12px; margin: 14px 0; border: 1px dashed #c9dfe9; border-radius: 12px; font-size: 13px; }
+.usp-document-upload input { max-width: 100%; }
+.usp-document-upload small { color: #87959e; font-size: 11px; }
+.usp-document-draft { padding: 12px; margin: 14px 0; border: 1px solid #cfe5ef; border-radius: 14px; background: #f3fafd; }
+.usp-document-draft h3 { margin: 0 0 10px; font-size: 13px; }
+.usp-document-draft pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .usp-doc-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-height: 360px; overflow: auto; }
 .usp-doc-list a { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: #356d8d; border-radius: 16px; background: #f4f7f8; font-size: 12.5px; text-decoration: none; }
 .usp-doc-list a span { flex: 1; overflow-wrap: anywhere; }
