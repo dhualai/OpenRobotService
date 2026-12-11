@@ -6,7 +6,8 @@ import API_CONFIG from '@/config/api';
 import { FunnelBridge, FunnelStepRow, funnelWidthPct, rateOf } from '@/shared/components/funnelBits';
 import './TaskAgentEvaluationPanel.css';
 
-const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'U 老师评价');
+export const TASK_AGENT_EVALUATION_TITLE = '排查分析';
+const request = createRequest(API_CONFIG.ADMIN.BASE_URL, TASK_AGENT_EVALUATION_TITLE);
 const PAGE_SIZE = 20;
 const labels = {
   resolved: '直接解决',
@@ -28,7 +29,7 @@ type Reply = {
 };
 
 type Evaluation = {
-  week_start: string;
+  week_start: string | null;
   current_week_start: string;
   counts: Record<
     'tickets' | 'participated' | 'judged_tickets' | 'advanced_tickets' | 'resolved_tickets'
@@ -66,7 +67,7 @@ function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
         <em>已判定 {judged} / {participated} 张有回复工单</em>
       </div>
       <FunnelStepRow title="工单数" countLabel={`${tickets} 张`} widthPct={100}
-        right={tickets ? '占全部 100%' : '本周暂无工单'} />
+        right={tickets ? '占全部 100%' : '当前范围暂无工单'} />
       <FunnelBridge deductLabel="无公开回复" deduct={tickets - participated} remain={participated} />
       <FunnelStepRow title="有回复" countLabel={`${participated} 张`} widthPct={funnelWidthPct(participated, tickets)}
         rateLabel="参与率" rate={rateOf(participated, tickets)} rateHint={`${participated} / ${tickets} 张工单`} />
@@ -139,7 +140,7 @@ function ReviewForm({ reply, onSaved, onCancel }: {
 }
 
 export default function TaskAgentEvaluationPanel() {
-  const [week, setWeek] = useState('');
+  const [period, setPeriod] = useState('all');
   const [pendingOnly, setPendingOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -155,13 +156,17 @@ export default function TaskAgentEvaluationPanel() {
     const params = new URLSearchParams({
       offset: String(page * PAGE_SIZE), limit: String(PAGE_SIZE), pending_only: String(pendingOnly),
     });
-    if (week) params.set('week', week);
+    if (period === 'all') {
+      params.set('scope', 'all');
+    } else if (period) {
+      params.set('week', period);
+    }
     request<{ code: number; data: Evaluation }>(`/dispatch-dev/task-agent/evaluation?${params}`, { skipCache: true })
       .then((result) => { if (active) setData(result.data); })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : '加载评价失败'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [week, page, pendingOnly, refresh]);
+  }, [period, page, pendingOnly, refresh]);
 
   const counts = data?.counts;
   const total = counts ? (pendingOnly ? counts.unreviewed + counts.undetermined : counts.replies) : 0;
@@ -170,14 +175,15 @@ export default function TaskAgentEvaluationPanel() {
     <div className="task-agent-evaluation">
       <section className="dispatch-dev__card">
         <div className="dispatch-dev__head">
-          <h2 className="dispatch-dev__title">U 老师评价</h2>
+          <h2 className="dispatch-dev__title">{TASK_AGENT_EVALUATION_TITLE}</h2>
           {data && (
             <label className="task-agent-evaluation__filter">
-              统计周
-              <select value={week || data.week_start} disabled={loading || editing !== null} onChange={(event) => {
+              统计范围
+              <select value={period || data.week_start || 'all'} disabled={loading || editing !== null} onChange={(event) => {
                 setPage(0);
-                setWeek(event.target.value);
+                setPeriod(event.target.value);
               }}>
+                <option value="all">整体累计</option>
                 {weekOptions(data.current_week_start).map(({ value, label }) => (
                   <option key={value} value={value}>{label}</option>
                 ))}
@@ -185,7 +191,11 @@ export default function TaskAgentEvaluationPanel() {
             </label>
           )}
         </div>
-        <p className="dispatch-dev__hint">按北京时间周一至周日统计。该周提交的报障、缺陷和支持工单，收到当周公开 U 老师回复即计参与，每张工单只计一次。</p>
+        <p className="dispatch-dev__hint">
+          {period === 'all'
+            ? '累计统计历史报障、缺陷和支持工单。收到公开 U 老师回复即计参与，含跨周回复，每张工单只计一次。'
+            : '按北京时间周一至周日统计。该周提交的报障、缺陷和支持工单，收到当周公开 U 老师回复即计参与，每张工单只计一次。'}
+        </p>
         {loading && <div className="dispatch-dev__empty"><Loading text="加载评价…" /></div>}
         {error && (
           <div role="alert">
@@ -210,7 +220,19 @@ export default function TaskAgentEvaluationPanel() {
           <p className="dispatch-dev__hint">
             未审核 {data.counts.unreviewed} 条 · 待判定 {data.counts.undetermined} 条 · 误导 {data.counts.misleading} 条
           </p>
-          {data.items.length === 0 && <div className="dispatch-dev__empty">当前范围内没有回复</div>}
+          {data.items.length === 0 && (
+            <div className="dispatch-dev__empty">
+              <p>{pendingOnly ? '当前范围内没有待审核或待判定的回复' : '当前范围内没有回复'}</p>
+              {period !== 'all' && (
+                <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button" onClick={() => {
+                  setPage(0);
+                  setPeriod('all');
+                }}>
+                  查看整体累计
+                </button>
+              )}
+            </div>
+          )}
           <ul className="task-agent-evaluation__list">
             {data.items.map((reply) => (
               <li key={reply.comment_id}>

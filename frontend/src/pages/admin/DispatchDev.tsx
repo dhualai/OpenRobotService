@@ -14,7 +14,7 @@ import ArchiveReviewersPanel from '@/pages/admin/ArchiveReviewersPanel';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { FunnelBridge, FunnelStepRow, funnelWidthPct, pct, rateOf } from '@/shared/components/funnelBits';
 import DarFunnelPanel from './DarFunnelPanel';
-import TaskAgentEvaluationPanel from './TaskAgentEvaluationPanel';
+import TaskAgentEvaluationPanel, { TASK_AGENT_EVALUATION_TITLE } from './TaskAgentEvaluationPanel';
 
 export { PERM_DISPATCH_DEV };
 
@@ -1559,7 +1559,7 @@ export default function DispatchDev() {
           className={`dispatch-dev__tab${mainTab === 'task-agent' ? ' is-active' : ''}`}
           onClick={() => setMainTab('task-agent')}
         >
-          U 老师评价
+          {TASK_AGENT_EVALUATION_TITLE}
         </button>
         <button
           type="button"

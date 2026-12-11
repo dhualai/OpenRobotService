@@ -43,9 +43,10 @@ def _published_reply():
     return TaskComment.created_by == "U老师", TaskComment.is_public.is_(True)
 
 
-@router.get("/evaluation", summary="U 老师参与率、有效推进率和人工审核列表")
+@router.get("/evaluation", summary="排查分析统计和人工审核列表")
 async def evaluation(
     week: date | None = None,
+    scope: Literal["week", "all"] = "week",
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=50),
     pending_only: bool = False,
@@ -55,15 +56,22 @@ async def evaluation(
     now = _utc_now()
     today = (now + BEIJING_OFFSET).date()
     current_week = today - timedelta(days=today.weekday())
-    week = week or current_week - timedelta(weeks=1)
-    if week.weekday() != 0 or not current_week - timedelta(weeks=8) <= week <= current_week:
-        raise HTTPException(status_code=422, detail="请选择本周或近 8 个完整周的周一")
-    # 工单和回复时间以 UTC 存储，周界按北京时间计算。
-    start = datetime.combine(week, time.min) - BEIJING_OFFSET
-    end = start + timedelta(weeks=1)
+    ticket_filters = [*_eligible_ticket(), Task.created_at <= now]
+    reply_filters = [*_published_reply(), TaskComment.created_at <= now]
+    if scope == "week":
+        week = week or current_week - timedelta(weeks=1)
+        if week.weekday() != 0 or not current_week - timedelta(weeks=8) <= week <= current_week:
+            raise HTTPException(status_code=422, detail="请选择本周或近 8 个完整周的周一")
+        # 工单和回复时间以 UTC 存储，周界按北京时间计算。
+        start = datetime.combine(week, time.min) - BEIJING_OFFSET
+        end = start + timedelta(weeks=1)
+        ticket_filters.extend((Task.created_at >= start, Task.created_at < end))
+        reply_filters.extend((TaskComment.created_at >= start, TaskComment.created_at < end))
+    elif week is not None:
+        raise HTTPException(status_code=422, detail="整体累计无需指定统计周")
     cohort = (
         select(Task.id)
-        .where(*_eligible_ticket(), Task.created_at >= start, Task.created_at < end, Task.created_at <= now)
+        .where(*ticket_filters)
         .subquery()
     )
     tickets = await db.scalar(select(func.count()).select_from(cohort))
@@ -77,8 +85,7 @@ async def evaluation(
         )
         .join(cohort, cohort.c.id == TaskComment.task_id)
         .outerjoin(TaskAgentReview, TaskAgentReview.comment_id == TaskComment.id)
-        .where(*_published_reply(), TaskComment.created_at >= start,
-               TaskComment.created_at < end, TaskComment.created_at <= now)
+        .where(*reply_filters)
         .subquery()
     )
     counts = (await db.execute(select(
@@ -99,7 +106,7 @@ async def evaluation(
         listing.order_by(replies.c.comment_id.desc()).offset(offset).limit(limit)
     )).mappings().all()
     return {"code": 0, "data": {
-        "week_start": week.isoformat(),
+        "week_start": week.isoformat() if week else None,
         "current_week_start": current_week.isoformat(),
         "counts": {"tickets": tickets, **counts},
         "items": [
