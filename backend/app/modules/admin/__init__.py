@@ -25,6 +25,7 @@ from app.modules.admin.api.ai_feedback import router as ai_feedback_router
 from app.modules.admin.api.module_tree import router as module_tree_router
 from app.modules.admin.api.module_tree_ws import router as module_tree_ws_router
 from app.modules.admin.api.dispatch_dev import router as dispatch_dev_router
+from app.modules.admin.api.task_agent_reviews import router as task_agent_reviews_router
 from app.modules.admin.api.dual_tree_trial import router as dual_tree_trial_router
 from app.modules.admin.api.resp_tree import router as resp_tree_router
 from app.modules.admin.api.ui_atlas import router as ui_atlas_router
@@ -63,6 +64,7 @@ admin_router.include_router(ai_feedback_router)
 admin_router.include_router(module_tree_router)
 admin_router.include_router(module_tree_ws_router)
 admin_router.include_router(dispatch_dev_router)
+admin_router.include_router(task_agent_reviews_router)
 admin_router.include_router(dual_tree_trial_router)
 admin_router.include_router(resp_tree_router)
 admin_router.include_router(ui_atlas_router)
