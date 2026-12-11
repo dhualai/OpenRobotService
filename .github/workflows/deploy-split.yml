@@ -1353,16 +1353,22 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: allure-results-*
-          merge-multiple: true
-          path: automation/output/allure-results
+          merge-multiple: ${{ needs.plan.outputs.environment != 'test' }}
+          path: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-artifacts' || 'automation/output/allure-results' }}
 
       - name: Collect suite results for the Deploy report
         if: ${{ needs.plan.outputs.environment == 'test' }}
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_REF: ${{ needs.plan.outputs.git_ref }}
         run: |
-          root=automation/output/allure-results
-          if [ -d "$root" ]; then
-            find "$root" -mindepth 2 -type f -exec cp -t "$root" -- {} +
-          fi
+          GITHUB_SHA="$DEPLOYMENT_SHA" GITHUB_REF_NAME="$DEPLOYMENT_REF" python3 - <<'PY'
+          from pathlib import Path
+          from automation.src.reporting.gate_verdict import merge_allure_artifacts
+
+          output = Path("automation/output")
+          merge_allure_artifacts(output / "allure-artifacts", output / "allure-results")
+          PY
 
       - name: Generate Allure report
         uses: simple-elf/allure-report-action@v1.15
