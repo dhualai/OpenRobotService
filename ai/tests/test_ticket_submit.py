@@ -1057,7 +1057,10 @@ class TestRequiredFieldsGranularity:
     @pytest.mark.asyncio
     async def test_decide_fields_prompt_has_rule(self, platform):
         import types
-        fake_mem = types.SimpleNamespace(turns=[])
+        # 空对话现在直接锁定空字段、不调用 LLM（1211 空对话编字段事故），
+        # 这里给一轮真实用户陈述，验证 decide prompt 仍带“一项信息一个字段”铁律。
+        fake_mem = types.SimpleNamespace(
+            turns=[{"role": "user", "content": "设备每天凌晨离线，帮忙看看"}])
         captured = {}
 
         async def _cap(prompt: str = "", **kwargs):
