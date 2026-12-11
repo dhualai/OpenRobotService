@@ -1,0 +1,48 @@
+.task-agent-evaluation__funnel {
+  margin-top: 12px;
+}
+
+.task-agent-evaluation__funnel .dispatch-dev__funnel-rate i {
+  display: block;
+}
+
+.task-agent-evaluation__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.task-agent-evaluation__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-agent-evaluation__list li {
+  border-top: 1px solid #e8eaea;
+  padding: 10px 0;
+}
+
+.task-agent-evaluation__form,
+.task-agent-evaluation__form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.task-agent-evaluation select,
+.task-agent-evaluation textarea {
+  padding: 6px 8px;
+  border: 1px solid #e0e5e6;
+  border-radius: 8px;
+  color: inherit;
+  background: inherit;
+}
+
+.task-agent-evaluation__evidence {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
