@@ -11,6 +11,52 @@ export interface TicketFilterCondition {
 
 // 相关性分类（全部/项目相关/待我处理/与我相关/我关注的）的基础过滤条件，不含搜索/状态/优先级。
 // 待我处理/与我相关在缺少用户名时回退为项目维度，与列表行为一致。
+export const DEFAULT_TASK_STATUS_VALUES: string[] = [
+  'draft', 'new', 'in_progress', 'pending_requested', 'pending', 'resolved',
+];
+
+const sameStatusSet = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((value) => b.includes(value));
+
+/**
+ * 列表「状态」过滤条件（列表与分类角标共用，保证角标数 = 切过去能看到的总数）。
+ *
+ * - archive_mine / archive_review：自动补 archiving / archived，避免默认状态集挡掉归档单；
+ * - related + 默认状态集：额外保留「已关闭的知识补充单」。补充单审核通过即自动关单，
+ *   但提单人（审核人）和接单人都需要能回看审核结果，不能从「与我相关」里彻底消失；
+ * - 用户主动调整过状态筛选时，严格按用户选择，不做任何放宽。
+ */
+export function buildStatusFilterConditions(
+  statusFilter: string[],
+  relevance: string,
+  allStatusValues: string[],
+): TicketFilterCondition[] {
+  if (statusFilter.length === 0 || sameStatusSet(statusFilter, allStatusValues)) {
+    return [];
+  }
+  const archiveRelated = relevance === 'archive_mine' || relevance === 'archive_review';
+  const effective = archiveRelated
+    ? Array.from(new Set([...statusFilter, 'archiving', 'archived']))
+    : [...statusFilter];
+  const statusCondition: TicketFilterCondition = {
+    field: 'status', op: 'in', value: effective,
+  };
+  if (relevance === 'related' && sameStatusSet(statusFilter, DEFAULT_TASK_STATUS_VALUES)) {
+    return [{
+      or: [
+        statusCondition,
+        {
+          and: [
+            { field: 'status', op: 'eq', value: 'closed' },
+            { field: 'ticketKind', op: 'eq', value: 'kb_supplement' },
+          ],
+        },
+      ],
+    }];
+  }
+  return [statusCondition];
+}
+
 export const buildRelevanceFilters = (
   relevance: string,
   username: string,
