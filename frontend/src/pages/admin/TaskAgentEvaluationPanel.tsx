@@ -145,7 +145,7 @@ export default function TaskAgentEvaluationPanel() {
         <p className="dispatch-dev__hint">
           {period === 'all'
             ? '累计统计历史报障、缺陷和支持工单。收到公开 U 老师回复即计参与，含跨周回复，每张工单只计一次。'
-            : '按北京时间周一至周日统计。该周提交的报障、缺陷和支持工单，收到当周公开 U 老师回复即计参与，每张工单只计一次。'}
+            : '按北京时间的提单周统计。后续公开回复和人工审核结果会回填到提单周，每张工单只计一次。'}
         </p>
         {loading && <div className="dispatch-dev__empty"><Loading text="加载评价…" /></div>}
         {error && (
