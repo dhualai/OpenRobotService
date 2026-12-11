@@ -946,7 +946,7 @@ export default function UserManage() {
                       <option value="show">显示（仅在职用户）</option>
                       <option value="hide">隐藏</option>
                     </select>
-                    <div className="mac-note">未激活或停用用户始终不可访问，管理员也不自动放行。</div>
+                    <div className="mac-note">同时控制 USP 调度产品与 ORS 服务号；未激活或停用用户始终不可访问，管理员也不自动放行。</div>
                   </div>
                 </div>
               )}

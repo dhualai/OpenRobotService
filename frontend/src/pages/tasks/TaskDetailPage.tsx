@@ -16,6 +16,7 @@ import API_CONFIG from '@/config/api';
 import { readStored } from '@/stores/authStorage';
 import SafeHtml from '@/shared/components/SafeHtml';
 import DiscussionPanel from '@/shared/components/DiscussionPanel';
+import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import SpecDocCard from '@/shared/components/SpecDocCard';
@@ -1723,6 +1724,7 @@ export default function TaskDetailPage() {
     setAiStreamReply('');
     setAiEpoch((n) => n + 1);
     let ok = false;
+    let cancelled = false;
     try {
       const recentComments = (current.comments || []).slice(-10).map((c) => ({
         author: c.created_by_name || c.created_by || '?',
@@ -1756,9 +1758,15 @@ export default function TaskDetailPage() {
           },
           onRewrite: (full) => setAiStreamReply(full || ''),
           onResult: () => { ok = true; },
+          onCancelled: () => { cancelled = true; },
         },
         controller.signal,
       );
+      if (cancelled) {
+        Toast({ message: '已取消本轮排查', theme: 'success' });
+        loadDetail();
+        return false;
+      }
       if (ok) {
         Toast({ message: 'AI 已回复', theme: 'success' });
         loadDetail();
@@ -2623,9 +2631,15 @@ export default function TaskDetailPage() {
           onTaskUpdated={handleWsTaskUpdated}
           onMessagesClick={handleOpenReport}
           headerRight={
-            <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
-              帮我分析
-            </Button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <ProjectDispatchBadge
+                projectId={detail?.project_id}
+                contactName={detail?.project_contact_person_name}
+              />
+              <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
+                帮我分析
+              </Button>
+            </div>
           }
           focusCommentId={focusDiscussion ? focusCommentId : null}
           focusAuthor={focusDiscussion ? focusAuthor : null}

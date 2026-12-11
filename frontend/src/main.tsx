@@ -128,6 +128,7 @@ const WxpayRewardManage = lazyImport(() => import('@/pages/admin/WxpayRewardMana
 
 const Dashboard = lazyImport(() => import('@/pages/admin/Dashboard'));
 const UspProduct = lazyImport(() => import('@/pages/admin/UspProduct'));
+const OrsProduct = lazyImport(() => import('@/pages/admin/OrsProduct'));
 // 工单数据看板：工单监测/类型分布/接单人响应时间三张看板（首页「工单数据看板」小节的「其他数据统计」进入）
 const TicketDashboard = lazyImport(() => import('@/pages/admin/TicketDashboard'));
 const KnowledgeCenter = lazyImport(() => import('@/pages/admin/KnowledgeCenter'));
@@ -241,6 +242,7 @@ const router = createBrowserRouter([
               // 默认首页：上中下三段式仪表盘（工单数据看板 / 跨项目看板 / 更多功能）
               { index: true, element: <Dashboard /> },
               { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
+              { path: 'ors', element: <UspAccessGuard><OrsProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
               { path: 'knowledge/challenges/:challengeId', element: <KnowledgeChallengeDetail /> },

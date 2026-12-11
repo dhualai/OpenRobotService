@@ -42,10 +42,13 @@ describe('tasksListScroll storage', () => {
     sessionStorage.clear();
   });
 
-  it('读写四舍五入非负滚动值', () => {
+  it('读写四舍五入非负滚动值（JSON 存储，兼容读回旧纯数字格式）', () => {
     saveTasksListScroll(320.6);
-    expect(sessionStorage.getItem(TASKS_LIST_SCROLL_KEY)).toBe('321');
+    expect(JSON.parse(sessionStorage.getItem(TASKS_LIST_SCROLL_KEY) || '{}')).toMatchObject({ top: 321 });
     expect(readTasksListScroll()).toBe(321);
+    // 泛化前（ORS-1447 之前）存的是纯数字：旧会话在部署刷新后应能继续恢复
+    sessionStorage.setItem(TASKS_LIST_SCROLL_KEY, '256');
+    expect(readTasksListScroll()).toBe(256);
   });
 
   it('用 0 覆盖时保留已有正滚动值（非 force）', () => {

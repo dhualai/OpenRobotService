@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from pathlib import Path
@@ -71,19 +72,13 @@ class LogAnalyzeCapability(BaseCapability):
         candidates = self._candidate_paths(kwargs)
         if not candidates:
             return CapabilityResult.failure("日志分析需要 log_path 参数")
+        log_windows = kwargs.get("log_windows") or {}
 
         from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
-            extract_time_window, has_time_in_query, parse_occurred_at,
+            extract_time_window, find_occurred_at, parse_occurred_at,
         )
 
-        occurred_ts = occurred_at
-        if not occurred_ts:
-            from ai.agents.AiTaskPlatform.log_analyzer.log_window import _RE_TS
-            m = _RE_TS.search(query or "")
-            if m:
-                occurred_ts = m.group(1)
-        if not occurred_ts and has_time_in_query(query):
-            occurred_ts = occurred_at
+        occurred_ts = occurred_at or find_occurred_at(query)
 
         try:
             from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import LogSubAgent
@@ -123,26 +118,22 @@ class LogAnalyzeCapability(BaseCapability):
             _detect_algo_log_module,
             _is_specified_robot_dispatch,
             match_log_path_for_need_feed,
+            order_logs_for_analysis,
             tms_map_need_feed_needle,
         )
 
         last_fail: Optional[CapabilityResult] = None
         tried_names: List[str] = []
         tried_keys: Set[str] = set()
+        if not (kwargs.get("log_path") or kwargs.get("path")):
+            candidates = order_logs_for_analysis(candidates, query)
         queue: List[str] = list(candidates)
         attempt = 0
         switch_reason = ""
         max_tries = _MAX_LOG_TRIES
-        refeed_done = False
         specified_dispatch = _is_specified_robot_dispatch(
             query, task_context if isinstance(task_context, dict) else {}
         )
-        usp_env_id = kwargs.get("usp_env_id")
-        try:
-            usp_env_id = int(usp_env_id) if usp_env_id is not None else None
-        except (TypeError, ValueError):
-            usp_env_id = None
-
         while queue and attempt < max_tries:
             raw_path = queue.pop(0)
             key = os.path.normcase(os.path.abspath(raw_path))
@@ -159,7 +150,10 @@ class LogAnalyzeCapability(BaseCapability):
             tmp_path: Optional[str] = None
             no_time_applied = False
 
-            if occurred_ts and parse_occurred_at(occurred_ts) is not None:
+            collected_window = log_windows.get(raw_path)
+            if collected_window:
+                win_log = f"现场窗口 {collected_window['start']} ~ {collected_window['end']}"
+            elif occurred_ts and parse_occurred_at(occurred_ts) is not None:
                 if use_ba:
                     tmp_path = extract_time_window(
                         raw_path,
@@ -195,7 +189,7 @@ class LogAnalyzeCapability(BaseCapability):
                 "id": f"log_file_{attempt}",
                 "description": (
                     f"正在分析：{name} [{module}]"
-                    + (f"（时间窗 {win_log}）" if occurred_ts and not no_time_applied else f"（{win_log}）")
+                    + f"（{win_log}）"
                     + (f"；因{switch_reason}切入" if switch_reason else "")
                 ),
                 "status": "in_progress",
@@ -230,7 +224,13 @@ class LogAnalyzeCapability(BaseCapability):
                     supplements_bag=bag,
                     live_probe=kwargs.get("usp_live_probe") or kwargs.get("live_probe"),
                     available_log_paths=candidates,
+                    # 仅在本轮选了现场环境时，允许按时间窗补充证据。
+                    pull_env_id=(int(kwargs["usp_ssh_env_id"])
+                                 if str(kwargs.get("usp_ssh_env_id") or "").strip().isdigit() else None),
                 )
+            except asyncio.CancelledError:
+                self._cleanup_tmp(tmp_path, analyze_path)
+                raise
             except Exception as e:
                 logger.error(f"LogAnalyzeCapability 执行失败 file={name}: {e}")
                 last_fail = CapabilityResult.failure(
@@ -257,12 +257,13 @@ class LogAnalyzeCapability(BaseCapability):
                 switch_reason = "上一份无结论"
                 continue
 
+            rendered_result = result.to_prompt_text() or result.conclusion
             need_feed = (getattr(result, "need_feed", None) or "").strip()
             if not need_feed:
                 # 结论正文里也可能带 need_feed
                 m_nf = re.search(
                     r"(?:\*\*need_feed\*\*|need_feed|建议补充数据)\s*[:：]\s*(.+)",
-                    (result.conclusion or "") + "\n" + (result.to_prompt_text() or ""),
+                    rendered_result,
                     re.I,
                 )
                 if m_nf:
@@ -288,92 +289,7 @@ class LogAnalyzeCapability(BaseCapability):
                 self._cleanup_tmp(tmp_path, analyze_path)
                 continue
 
-            # 包里没有 TMS-MAP-{map_id}：非指定车直发则定向二次拉取；指定车禁止空跑
             needle = tms_map_need_feed_needle(need_feed) if need_feed else None
-            if needle and not refeed_done:
-                refeed_done = True
-                if specified_dispatch:
-                    logger.info(
-                        f"[log_analyze] 指定车直发，禁止二次拉取 {needle}"
-                    )
-                    switch_reason = ""
-                    _progress({
-                        "id": "usp_refeed_skip",
-                        "description": (
-                            f"指定车直接下发：不二次拉取 {needle}（任务不必然进 TMS-MAP）"
-                        ),
-                        "status": "completed",
-                        "capability": "log_analyze",
-                        "phase": "done",
-                    })
-                elif usp_env_id:
-                    _progress({
-                        "id": "usp_refeed",
-                        "description": f"本包缺少 {needle}，正在向 USP 定向补拉",
-                        "status": "in_progress",
-                        "capability": "ssh_export_logs",
-                        "phase": "running",
-                    })
-                    extra_files: List[str] = []
-                    extra_tmps: List[str] = []
-                    try:
-                        from ai.agents.AiTaskPlatform.server_pull.usp_log_puller import (
-                            pull_usp_logs_matching,
-                        )
-                        extra_files, extra_tmps = await pull_usp_logs_matching(
-                            env_id=usp_env_id,
-                            name_contains=needle,
-                        )
-                    except Exception as e:
-                        logger.warning(f"[log_analyze] 二次拉取失败: {e}")
-                    if extra_tmps:
-                        runtime_tmps = kwargs.get("_tmp_dirs")
-                        if isinstance(runtime_tmps, list):
-                            runtime_tmps.extend(extra_tmps)
-                    added = []
-                    for p in extra_files:
-                        pk = os.path.normcase(os.path.abspath(p))
-                        if pk in tried_keys:
-                            continue
-                        if not os.path.isfile(p):
-                            continue
-                        if pk not in {
-                            os.path.normcase(os.path.abspath(x)) for x in candidates
-                        }:
-                            candidates.append(p)
-                            added.append(p)
-                    if added:
-                        logger.info(
-                            f"[log_analyze] 二次拉取到 "
-                            f"{[Path(p).name for p in added]}"
-                        )
-                        _progress({
-                            "id": "usp_refeed",
-                            "description": (
-                                "已补拉 "
-                                + ", ".join(Path(p).name for p in added[:3])
-                            ),
-                            "status": "completed",
-                            "capability": "ssh_export_logs",
-                            "phase": "done",
-                        })
-                        nxt = match_log_path_for_need_feed(
-                            need_feed, added, exclude=tried_keys,
-                        ) or added[0]
-                        queue = [nxt] + queue
-                        max_tries = max(max_tries, attempt + 1)
-                        switch_reason = f"二次拉取→{Path(nxt).name}"
-                        self._cleanup_tmp(tmp_path, analyze_path)
-                        continue
-                    _progress({
-                        "id": "usp_refeed",
-                        "description": f"定向补拉未找到 {needle}，继续用当前结论",
-                        "status": "completed",
-                        "capability": "ssh_export_logs",
-                        "phase": "done",
-                    })
-                else:
-                    logger.info("[log_analyze] 无 usp_env_id，跳过 TMS-MAP 二次拉取")
 
             if weak and attempt < _MAX_LOG_TRIES and (
                 queue or any(
@@ -412,8 +328,11 @@ class LogAnalyzeCapability(BaseCapability):
                 "log_file": name,
                 "tried_files": tried_names,
             }
-            text = f"{result.conclusion}\n\n{result.to_prompt_text()}"
-            if window_applied:
+            text = rendered_result
+            if collected_window:
+                meta["window"] = collected_window
+                text += f"\n\n（{win_log}）"
+            elif window_applied:
                 if use_ba:
                     text += (
                         f"\n\n（分析时间窗兜底：{occurred_ts} 前{before_minutes}分钟"
@@ -430,16 +349,14 @@ class LogAnalyzeCapability(BaseCapability):
             if len(tried_names) > 1:
                 text += f"\n\n（已按角色依次分析：{' → '.join(tried_names)}）"
             if need_feed:
-                if specified_dispatch and tms_map_need_feed_needle(need_feed):
+                if specified_dispatch and needle:
                     text += (
                         f"\n\n（need_feed={need_feed}：指定车直发，已禁止二次拉取 TMS-MAP）"
                     )
                 else:
                     text += (
                         f"\n\n（仍建议补充：{need_feed}；"
-                        "本包没有匹配文件"
-                        + ("，二次拉取也未找到" if refeed_done else "")
-                        + "）"
+                        "已有日志未覆盖所需证据）"
                     )
             cap = CapabilityResult(text=text, meta=meta, ok=True)
             if bus is not None:

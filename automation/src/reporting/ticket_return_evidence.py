@@ -26,6 +26,10 @@ TICKET_RETURN_STEPS = {
     "readback": BusinessStep("提单人", "刷新并回查工单", "工单号一致，仍为已关闭"),
 }
 STEP_OUTCOMES = ("passed", "failed", "broken")
+UI_FAILURE_REASONS = {
+    "date_options_missing": "日期控件未显示可选日期",
+    "ticket_status_not_visible": "重新打开工单后未显示工单状态",
+}
 CLEANUP_RESULTS = {
     "closed": "已清理关闭",
     "removed": "已移除",
@@ -34,6 +38,18 @@ CLEANUP_RESULTS = {
     "not_needed": "流程已完成，无需额外关闭",
 }
 _COMMIT_PATTERN = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
+
+
+def ui_failure_code(message: str) -> str:
+    """Keep known failure categories without publishing assertion text or payloads."""
+    assertion = message.removeprefix("AssertionError: ").strip()
+    if assertion == UI_FAILURE_REASONS["date_options_missing"]:
+        return "date_options_missing"
+    if assertion.startswith("Locator expected to be visible") and re.search(
+        r"""get_by_test_id\(['"]task-status['"]\)""", assertion,
+    ):
+        return "ticket_status_not_visible"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -103,9 +119,10 @@ def parse_ticket_flow_evidence(
             http_status = None
         if outcome == "passed" and (ticket_id is None or (http_status is not None and http_status >= 400)):
             outcome = "broken"
-        reason = ""
+        raw_reason = result.get("reason")
+        reason = UI_FAILURE_REASONS.get(raw_reason, "") if outcome == "failed" and isinstance(raw_reason, str) else ""
         if (key == "return" and outcome == "failed" and http_status == 403
-                and result.get("reason") == "suspend_permission"):
+                and raw_reason == "suspend_permission"):
             reason = "仅管理员可直接暂停工单"
         steps[key] = TicketReturnStepResult(outcome, http_status, reason)
         if outcome != "passed":

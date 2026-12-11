@@ -144,7 +144,7 @@ describe('工单看板时间窗与同比趋势', () => {
     });
     vi.mocked(fetchDashboardSummaryAll).mockResolvedValue({
       tickets: { total: 66, pending_count: 6, overdue_count: 0, resolved_rate: 0, by_status: { ...emptyStatus, new: 66 } },
-      source: { total: 66, by_type: [{ key: 'bug', label: 'Bug', count: 66 }] },
+      source: { by_type: [{ key: 'bug', count: 66 }] },
       response_time: { total: 66, responded: 0, by_bucket: [] },
       avg_close_time: { by_type: [] },
     } as unknown as Awaited<ReturnType<typeof fetchDashboardSummaryAll>>);
@@ -172,8 +172,8 @@ describe('工单看板时间窗与同比趋势', () => {
     expect(fetchTicketPeriodStats).toHaveBeenCalledWith('month', TODAY, ['P1'], undefined);
 
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年12月'));
-    // ① 工单监测：中心数 = 本期 4（centerLabel 在 svg 中渲染多次，用 getAllByText），对照行显示去年同期 2 与 +100%
-    expect(screen.getAllByText('本期工单').length).toBeGreaterThan(0);
+    // ① 工单监测：中心数 = 本期 4，对照行显示去年同期 2 与 +100%
+    expect(screen.getByText('本期工单', { selector: '.mac-donut__label' })).toBeInTheDocument();
     const ticketsCompare = screen.getByText('本期新增').closest('.mac-period-compare')!;
     expect(ticketsCompare).toHaveTextContent('4');
     expect(ticketsCompare).toHaveTextContent('去年同期 2');

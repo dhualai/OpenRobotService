@@ -17,6 +17,7 @@ from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_content
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
+from app.modules.admin.services.product_versions import version_product
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
 
 
@@ -83,6 +84,8 @@ class MemberConfiguration:
 
 
 def normalize_version_id(version_id: str, *, allow_legacy: bool = False) -> str:
+    if version_product(version_id) != "usp":
+        raise HTTPException(422, detail="不能跨产品访问版本配置")
     parts = version_schedule.version_parts(version_id)
     if parts:
         return ".".join(map(str, parts))
@@ -98,7 +101,7 @@ def can_edit_members(actor: dict[str, Any]) -> bool:
 
 
 def stored_version_ids(db: Session) -> set[str]:
-    return set(db.scalars(select(UspVersion.version_id).union(select(UspVersionMember.version_id))))
+    return {version_id for version_id in db.scalars(select(UspVersion.version_id).union(select(UspVersionMember.version_id))) if version_product(version_id) == "usp"}
 
 
 def version_alias_ids(db: Session, version_id: str) -> list[str]:
@@ -122,6 +125,8 @@ def document_settings(db: Session, version_id: str) -> UspVersion | None:
 
 def stored_member_configuration(db: Session, version_id: str) -> MemberConfiguration | None:
     settings = db.get(UspVersion, version_id)
+    if version_product(version_id) == "ors":
+        return MemberConfiguration(members=list(settings.members or []), members_configured=settings.members_configured) if settings else None
     members = [
         {"role": row.role, "user_id": row.user_id, "updated_by": row.updated_by}
         for row in db.execute(select(UspVersionMember.role, UspVersionMember.user_id, UspVersionMember.updated_by)
@@ -259,6 +264,8 @@ def rename_version(
     if not can_edit_members(actor):
         raise HTTPException(403, detail="需要智库编辑或管理员权限才能维护版本")
     version_id = normalize_version_id(version_id)
+    if body.fallback_version_id:
+        normalize_version_id(body.fallback_version_id, allow_legacy=True)
     target_id = normalize_version_id(body.version_id)
     if version_id == target_id:
         raise HTTPException(400, detail="新版本号与原版本号相同")
@@ -325,12 +332,12 @@ def get_release(
 def release_response(db, settings, actor):
     result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
     result["can_edit"] = can_edit_members(actor)
-    result["media_sigs"] = release_media_signatures(result)
+    result["media_sigs"] = release_media_signatures(result, product=version_product(settings.version_id))
     return result
 
 
-def release_media_signatures(document):
-    folder = release_directory(kb_browse.KB_ROOT)
+def release_media_signatures(document, *, product="usp"):
+    folder = release_directory(kb_browse.KB_ROOT, product=product)
     if not folder or not document.get("path"):
         return {}
     signatures = {}
@@ -377,23 +384,26 @@ def get_release_history(
     return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit)
 
 
-def settings_for_release_path(db, path):
+def settings_for_release_path(db, path, *, product="usp"):
     physical = kb_browse._real_rel(path)
     try:
-        requested = release_file(kb_browse.KB_ROOT, physical)
+        requested = release_file(kb_browse.KB_ROOT, physical, product=product)
     except (TypeError, ValueError):
         return None
     matches = []
     for settings in db.scalars(select(UspVersion)):
+        if version_product(settings.version_id) != product:
+            continue
         reference = (settings.version_meta or {}).get("release")
         if not reference:
             continue
         try:
-            if release_file(kb_browse.KB_ROOT, reference.get("path", "")) == requested:
+            if release_file(kb_browse.KB_ROOT, reference.get("path", ""), product=product) == requested:
                 matches.append(settings)
         except (TypeError, ValueError):
             continue
-    matches = list(version_schedule.canonical_rows(matches).values())
+    if product == "usp":
+        matches = list(version_schedule.canonical_rows(matches).values())
     if len(matches) > 1:
         raise HTTPException(409, detail="该 Release 关联多个版本，请先核对关联")
     return matches[0] if matches else None
@@ -472,6 +482,8 @@ def get_members(
     actor: dict = Depends(get_current_active_user_from_token),
 ):
     version_id = normalize_version_id(version_id, allow_legacy=True)
+    if fallback_version_id:
+        normalize_version_id(fallback_version_id, allow_legacy=True)
     return member_response(db, version_id, actor, fallback_version_id)
 
 

@@ -129,14 +129,17 @@ export default function TicketTrendChart({
         },
       },
       legend: {
+        // 保持 scroll 箭头翻页样式；height 28 给文字（fontSize 10 + 行高）留足上下空间，
+        // 避免文字顶部被图例行容器裁剪，看起来像「被上边框遮挡」
         type: 'scroll',
         bottom: 0,
-        height: 24,
+        height: 28,
         itemWidth: 10,
         itemHeight: 8,
-        textStyle: { fontSize: 10, color: '#888d8f', width: 84, overflow: 'truncate' },
+        textStyle: { fontSize: 10, lineHeight: 14, color: '#888d8f' },
       },
-      grid: { left: 4, right: 8, top: 12, bottom: 30, containLabel: true },
+      // bottom 34：x 轴标签（约 18px）与图例行（28px）之间保留间隙，互不重叠
+      grid: { left: 4, right: 8, top: 12, bottom: 34, containLabel: true },
       xAxis: {
         type: 'category',
         data: xLabels,

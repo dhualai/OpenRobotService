@@ -1,6 +1,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import HTTPException, UploadFile
@@ -16,20 +17,28 @@ from backend.tests.test_learning import administrator, content, learning_db, new
 def media_service(monkeypatch):
     from app.modules.admin.services import learning_media
 
-    objects = set()
+    objects = {}
 
     def store(raw, path, content_type):
-        objects.add(path)
+        objects[path] = raw
         return True
 
     def stat(bucket, name):
         if f'{bucket}/{name}' not in objects:
-            raise S3Error('NoSuchKey', 'not found', '', '', '', None)
+            raise S3Error(code='NoSuchKey', message='not found', resource='', request_id='', host_id='', response=None)
+        return SimpleNamespace(size=len(objects[f'{bucket}/{name}']))
+
+    def read(bucket, name, offset=0, length=None):
+        stat(bucket, name)
+        raw = objects[f'{bucket}/{name}'][offset:offset + length if length is not None else None]
+        return MagicMock(stream=MagicMock(return_value=iter([raw])))
 
     storage = SimpleNamespace(upload_bytes=MagicMock(side_effect=store),
-        get_presigned_url=MagicMock(return_value='https://storage.example/signed-media'),
-        client=SimpleNamespace(stat_object=MagicMock(side_effect=stat)))
+        get_presigned_url=MagicMock(return_value='http://localhost:9000/private/signed-media'),
+        client=SimpleNamespace(stat_object=MagicMock(side_effect=stat), get_object=MagicMock(side_effect=read)))
     monkeypatch.setattr(learning_media, 'minio_client', storage)
+    monkeypatch.setattr(learning_media.settings, 'SECRET_KEY', 'learning-media-unit-test-key')
+    monkeypatch.setattr('app.utils.attachment_proxy.minio_client', storage)
     return learning_media, storage
 
 
@@ -46,7 +55,10 @@ async def test_media_upload_save_and_reading_preserve_reference(learning_db, mon
     assert reading_article(saved['draft'])['media'] == saved['draft']['media']
     assert article['id'] in storage.upload_bytes.call_args.args[1]
     url = await media.url(learning_db, administrator(), article['id'], uploaded['id'])
-    assert url['url'] == 'https://storage.example/signed-media'
+    assert url['url'].startswith(f'/learning/articles/{article["id"]}/media/{uploaded["id"]}/content?')
+    assert urlsplit(url['url']).netloc == ''
+    assert url['expires_in'] == 3600
+    storage.get_presigned_url.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -184,8 +196,93 @@ async def test_upload_and_url_http_contract(learning_db, monkeypatch):
         response = client.get(f'/learning/articles/{article["id"]}/media/{uploaded.json()["id"]}')
         assert response.status_code == 200
         assert response.json()['expires_in'] == 3600
+        image = client.get(response.json()['url'])
+        assert image.status_code == 200
+        assert image.content == b'\x89PNG\r\n\x1a\n'
+        assert image.headers['content-type'] == 'image/png'
+        assert image.headers['cache-control'] == 'private, no-store'
+        assert image.headers['accept-ranges'] == 'bytes'
+        app.dependency_overrides.pop(get_current_active_user_from_token)
+        assert client.get(response.json()['url']).status_code == 200
+        assert client.get(f'/learning/articles/{article["id"]}/media/{uploaded.json()["id"]}').status_code == 401
+        app.dependency_overrides[get_current_active_user_from_token] = administrator
         assert client.post(f'/learning/articles/{article["id"]}/media?review_id=0', files={
             'file': ('diagram.png', b'\x89PNG\r\n\x1a\n', 'image/png')}).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_media_proxy_validates_signature_and_expiry_before_storage(learning_db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules.tasks.api.learning import router
+
+    media, storage = media_service(monkeypatch)
+    article = await new_article(learning_db)
+    uploaded = await media.upload(learning_db, administrator(), article['id'],
+        UploadFile(filename='diagram.png', file=BytesIO(b'\x89PNG\r\n\x1a\n')))
+    signed = await media.url(learning_db, administrator(), article['id'], uploaded['id'])
+    parsed = urlsplit(signed['url'])
+    query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+    storage.client.stat_object.reset_mock()
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.get(parsed.path).status_code == 422
+        assert client.get(parsed.path, params={**query, 'sig': 'z' * 64}).status_code == 422
+        assert client.get(parsed.path, params={**query, 'sig': '0' * 64}).status_code == 403
+        assert client.get(parsed.path, params={**query, 'exp': int(query['exp']) + 1}).status_code == 403
+        assert client.get(parsed.path.replace(uploaded['id'], 'b' * 32 + '.png'), params=query).status_code == 403
+        assert client.get(parsed.path.replace(article['id'], 'c' * 32), params=query).status_code == 403
+        storage.client.stat_object.assert_not_called()
+        storage.client.get_object.assert_not_called()
+        assert client.get(signed['url']).status_code == 200
+        monkeypatch.setattr(media.time, 'time', lambda: int(query['exp']) + 1)
+        storage.client.stat_object.reset_mock()
+        assert client.get(signed['url']).status_code == 403
+        storage.client.stat_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_media_signature_requires_configured_secret(learning_db, monkeypatch):
+    media, storage = media_service(monkeypatch)
+    article = await new_article(learning_db)
+    monkeypatch.setattr(media.settings, 'SECRET_KEY', '')
+    with pytest.raises(HTTPException) as failure:
+        await media.url(learning_db, administrator(), article['id'], 'a' * 32 + '.png')
+    assert failure.value.status_code == 503
+    storage.client.stat_object.assert_not_called()
+    storage.client.get_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_media_proxy_streams_video_ranges_and_reports_storage_failures(learning_db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules.tasks.api.learning import router
+
+    media, storage = media_service(monkeypatch)
+    article = await new_article(learning_db)
+    raw = b'\x00\x00\x00\x18ftypmp42' + b'x' * 24
+    uploaded = await media.upload(learning_db, administrator(), article['id'],
+        UploadFile(filename='demo.mp4', file=BytesIO(raw)))
+    signed = await media.url(learning_db, administrator(), article['id'], uploaded['id'])
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get(signed['url'], headers={'Range': 'bytes=0-1'})
+        assert response.status_code == 206
+        assert response.content == raw[:2]
+        assert response.headers['content-type'] == 'video/mp4'
+        assert response.headers['content-range'] == f'bytes 0-1/{len(raw)}'
+        assert response.headers['content-length'] == '2'
+        assert client.get(signed['url'], headers={'Range': f'bytes={len(raw)}-'}).status_code == 416
+        storage.client.stat_object.side_effect = S3Error(
+            code='NoSuchKey', message='not found', resource='', request_id='', host_id='', response=None)
+        assert client.get(signed['url']).status_code == 404
+        storage.client.stat_object.side_effect = RuntimeError('private-storage-address')
+        unavailable = client.get(signed['url'])
+        assert unavailable.status_code == 502
+        assert 'private-storage-address' not in unavailable.text
 
 
 @pytest.mark.asyncio

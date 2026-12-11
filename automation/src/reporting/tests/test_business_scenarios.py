@@ -123,7 +123,7 @@ def test_service_ticket_evidence_checks_scope_and_never_counts_towards_gate(
         if origin == "matching_app":
             assert "测试站部署 bbbbbbbb" in card
         if last_status != "passed":
-            assert "卡点 · 关闭步骤" in card
+            assert "卡点 · S17 关闭并重新打开工单" in card
     elif origin == "deployment_drift":
         assert '">部分验证</span>' in card
         assert "测试站部署提交待核对" in card
@@ -200,7 +200,7 @@ def test_learner_course_evidence_shows_progress_without_passing_release_gate(tmp
     html = report.read_text(encoding="utf-8")
     card = _scenario_html(html, "service-learning")
     assert "测试 &lt;课程&gt; v1" in card
-    assert 'class="coverage">观察项' in card
+    assert 'class="coverage">本次未验证' in card
     assert "源码核对 &lt;普通学员&gt;" in card and "learning.py#L42" in card
     assert "部署提交待核对" not in card
     assert "javascript:alert(1)" not in html
@@ -482,7 +482,10 @@ def test_deployment_flow_metadata_uses_the_lifecycle_case_and_marks_non_ticket_f
     case = {
         "uuid": "a1", "name": "测试环境双角色工单闭环",
         "fullName": "tests.ui.test_service_account_ticket_lifecycle#test_service_account_ticket_lifecycle",
-        "status": "failed", "steps": [{"name": "S12 处理", "status": "failed"}],
+        "status": "failed", "steps": [{
+            "name": "S13 处理", "status": "failed",
+            "statusDetails": {"message": "AssertionError: 日期控件未显示可选日期", "trace": "DO_NOT_EXPORT"},
+        }],
         "attachments": [{"name": TICKET_TRACE_ATTACHMENT, "source": attachment}],
     }
     (raw / "a1-result.json").write_text(json.dumps(case), encoding="utf-8")
@@ -495,6 +498,7 @@ def test_deployment_flow_metadata_uses_the_lifecycle_case_and_marks_non_ticket_f
     artifact = (evidence / business_report.UI_RUN_FILE).read_text(encoding="utf-8")
     assert "DO_NOT_EXPORT" not in artifact
     assert json.loads(artifact)["case"]["ticket_id"] == 1008
+    assert json.loads(artifact)["case"]["evidence"]["S13"]["reason"] == "date_options_missing"
     stale = business_report.load_service_account_ui(evidence, commit="b" * 40, environment="service-account-test")
     assert stale["ticket_trace"] is None
 
@@ -520,6 +524,7 @@ def test_deployment_flow_metadata_uses_the_lifecycle_case_and_marks_non_ticket_f
             assert commit[:12] in card
         by_flow = dict(cards)
         lifecycle = by_flow["service-ticket-lifecycle"]
+        assert "日期控件未显示可选日期" in lifecycle
         assert "测试工单 #1008" in lifecycle
         assert "清理前回查 · 处理中" in lifecycle and "测试数据清理 · 已清理关闭" in lifecycle
         assert "临时普通账号 · 不适用" in lifecycle
