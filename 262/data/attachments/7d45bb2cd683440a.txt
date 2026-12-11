@@ -1,0 +1,2 @@
+Allure CLI SHA-256 did not match for primary.
+Using Allure CLI 2.44.0 from backup.
