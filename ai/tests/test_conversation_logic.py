@@ -242,6 +242,45 @@ class TestParseAgentOutput:
         assert result["action"] == "submit"
         assert "好的已提单" in result["message"]
 
+    def test_parse_project_none(self, parser):
+        """project_none 协议字段必须被解析（此前解析层丢弃，出口是死代码）。"""
+        raw = '```json\n{"action":"ask","project_none":true,"message":"列表里没有你的项目？"}\n```'
+        assert parser(raw)["project_none"] is True
+        raw2 = '```json\n{"action":"answer","project_none":false}\n```\n好的'
+        assert parser(raw2)["project_none"] is False
+        assert parser('```json\n{"action":"answer"}\n```\n好的')["project_none"] is False
+
+    def test_apply_state_update_tolerates_bad_shapes(self):
+        """state_update 子结构为 null/数组/字符串时不能抛异常打断整轮。"""
+        p = AiDiagnosisPlatform()
+        state = AgentState(session_id="s")
+        p._apply_state_update(state, {
+            "ticket_type": "fix",
+            "ruled_out": None,
+            "hypotheses": "不是列表",
+            "collected_info": [],
+            "required_fields": "不是字典",
+        })
+        # fix 是新增类型，必须被主链路接受
+        assert state.ticket_type == "fix"
+        assert state.ruled_out == []
+        assert state.hypotheses == ["不是列表"]
+        assert state.collected_info == {}
+        assert state.required_fields is None
+
+    def test_reset_state_records_numeric_ticket_id(self):
+        """上一单对外引用的是数字工单号，不是 AI 内部编号（#595 引用回归）。"""
+        from types import SimpleNamespace
+        from ai.agents.AiDiagnosisPlatform.pipeline import _reset_state_after_submit
+
+        state = AgentState(session_id="s")
+        memory = SimpleNamespace(turns=[{"role": "user", "content": "上一单"}], metadata={})
+        _reset_state_after_submit(
+            state, memory,
+            {"ticket_id": "AI-abc-123", "title": "上一单"}, db_id=595)
+        assert state.last_submitted_ticket["ticket_id"] == "595"
+        assert state.last_submitted_ticket["ai_ticket_id"] == "AI-abc-123"
+
     def test_parse_json_with_thinking(self, parser):
         """含 thinking 字段"""
         raw = '```json\n{"thinking":"分析中...","action":"answer","message":"结果"}\n```\n回复'

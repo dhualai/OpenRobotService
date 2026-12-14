@@ -303,4 +303,20 @@ data: {}
     expect(within(view.container).getByText('USP产品')).toBeTruthy();
     await flush();
   });
+
+  it('零 token 正常结束：气泡定稿，不永久停在「思考中」', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 58 }],
+      ['result', { action: 'answer', message: '' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('帮我查一下行业标准');
+    // 无 token 的流也要走定稿：占位消失 + 空回复兜底文案上屏
+    await waitFor(() => expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull());
+    expect(await within(view.container).findByText('[未收到 AI 回复，请重试]')).toBeTruthy();
+    await flush();
+  });
 });

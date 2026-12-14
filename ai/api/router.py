@@ -443,6 +443,7 @@ async def ask_question_stream(
                            attachment_object_path=(qa_req.attachment_object_path or "").strip())
         first = False
         _sse_trace: list[str] = []
+        _stream_failed = False
         _sse_token_count = 0
         import asyncio  # producer-consumer 解耦：Queue/create_task/CancelledError
 
@@ -618,9 +619,11 @@ async def ask_question_stream(
                 # 标题异步生成：流结束后等它落地（上限 8s），补发 event: title。
                 # 前端 ChatPanel 靠这个事件刷新会话标题;异步化后 result.title 恒空,
                 # 不补发前端就永远显示「新建会话」。超时/失败静默降级。
+                # 只等 2s：标题慢时不能把 done 拖住（旧值 8s，长回答尾延迟叠加
+                # 更明显）；DB 侧 _title_bg 仍会写完，前端流结束后会刷新会话列表。
                 try:
                     _title = await asyncio.wait_for(
-                        pipeline.collect_title(qa_req.session_id), timeout=8.0)
+                        pipeline.collect_title(qa_req.session_id), timeout=2.0)
                 except Exception:
                     _title = ""
                 if _title:
@@ -698,6 +701,7 @@ async def ask_question_stream(
                     logger.error(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
                                  f"→ {' | '.join(_sse_trace)} | ERROR: {err_msg}")
                     yield f"event: error\ndata: {json.dumps({'error': err_msg})}\n\n"
+                    _stream_failed = True
                     break
                 ev_type = event.get("event")
                 if ev_type == "token":
@@ -725,10 +729,12 @@ async def ask_question_stream(
                     _sse_trace.append(f"status{{{stage}}}")
                     yield f"event: status\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
             _flush_tokens()
-            total_ms = round((time.perf_counter() - t0) * 1000)
-            logger.info(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
-                        f"→ {' | '.join(_sse_trace)} | done({total_ms}ms)")
-            yield f"event: done\ndata: {json.dumps({'total_ms': total_ms})}\n\n"
+            # 出错后不再补发 done：error/done 双终态会让客户端把截断流当成功。
+            if not _stream_failed:
+                total_ms = round((time.perf_counter() - t0) * 1000)
+                logger.info(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
+                            f"→ {' | '.join(_sse_trace)} | done({total_ms}ms)")
+                yield f"event: done\ndata: {json.dumps({'total_ms': total_ms})}\n\n"
         except asyncio.CancelledError:
             # 客户端断连（刷新/关页）：consumer 取消，但 producer 后台继续生成 + 落库。
             # 不 await producer_task（会被取消），让它独立完成；刷新后前端从 DB 读到完整回复。
