@@ -677,6 +677,8 @@ export interface UploadStreamCallbacks {
   onToken?: (token: string) => void;
   /** VLM 图片分析完成（desc 为完整描述） */
   onVisionDone?: (desc: string) => void;
+  /** VLM 图片分析失败（不阻断整轮，通常降级为不分析图片） */
+  onVisionError?: (msg: string) => void;
   /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204）。
    *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
   onStatus?: (data: {
@@ -789,6 +791,9 @@ export const qaUploadStream = async (
             safe(cb.onVisionDone)(data.desc);
           } else if (currentEvent === 'status') {
             safe(cb.onStatus)(data as { stage?: string; label?: string; tool?: string });
+          } else if (currentEvent === 'vision_error' && data.error) {
+            // VLM 失败此前完全静默（用户只看到"没分析图片"）；单独回调提示，不当作整轮错误
+            safe(cb.onVisionError)(String(data.error));
           } else if (currentEvent === 'result') {
             safe(cb.onResult)(data);
           } else if (currentEvent === 'done') {

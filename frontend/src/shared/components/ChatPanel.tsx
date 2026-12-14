@@ -2262,7 +2262,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         content: '',
         timestamp: now,
         // 复用已创建的预览 objectURL（避免重复创建；后续上传完成回填真实URL）
-        imageUrl: isImage ? (items[i].url || URL.createObjectURL(f)) : undefined,
+        // 独立 objectURL：pendingItems 的预览 URL 会在 clearPendingFiles() 时
+        // 被 revoke，直接复用会导致气泡里的 <img> 还没加载就被作废（碎图）。
+        imageUrl: isImage ? URL.createObjectURL(f) : undefined,
         attachment: isImage ? null : { name: f.name, size: f.size },
         uploading: true,
         percent: 0,
@@ -2476,6 +2478,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         },
         onError: (msg) => {
           streamError = msg;
+        },
+        onVisionError: (msg) => {
+          // 图片识别失败不阻断整轮（后端会降级为不分析图片），给个轻提示即可
+          Toast({ message: `图片识别失败：${msg}`, theme: 'warning' });
         },
       },
       webSearchRef.current,
