@@ -89,8 +89,12 @@ export default function Login() {
   // 已登录且非登出 → 直接回来源页；登出(reason=logout)或同会话已手动登出 → 停留；
   // 启用微信登录且非 debug 且非登出 → 跳微信授权；其余 → 显示账密表单
   useEffect(() => {
-    // 已登录且非「刚登出」场景：回到来源页（登录成功后的正常回跳）
-    if (isLoggedIn && reason !== 'logout' && !isManualLogout()) {
+    // 已登录且非「刚登出」场景：回到来源页（登录成功后的正常回跳）。
+    // ?debug=true 除外（网页版账密通道）：localStorage 里可能残留乐观恢复的
+    // 过期/串环境脏 token（checkLoginStatus 会先标成已登录），若照常 navigate
+    // 用户根本见不到表单，业务请求 401 → 刷新失败 → 被兜底跳转带走；
+    // debug 通道强制停留表单，登录成功后新 token 覆盖旧值，链路自净。
+    if (isLoggedIn && !debugMode && reason !== 'logout' && !isManualLogout()) {
       navigate(from, { replace: true });
       return;
     }
