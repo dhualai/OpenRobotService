@@ -15,6 +15,45 @@ export const GRANULARITY_OPTIONS: { key: DashboardGranularity; label: string }[]
   { key: 'year', label: '年' },
 ];
 
+/** 窗口大小默认值（周期数）：进入/切换粒度时的初始时间窗（用户口径：默认看 10 期） */
+export const DEFAULT_WINDOW_SIZE = 10;
+
+/** 各粒度窗口快捷预设（周期数）：点胶囊快速设置，也可自定义输入任意正整数 */
+export const WINDOW_SIZE_OPTIONS: Record<PeriodGranularity, number[]> = {
+  day: [3, 7, 14],
+  week: [4, 6, 8],
+  month: [4, 6, 8],
+  quarter: [4, 8],
+  year: [4, 6],
+};
+
+/** 各粒度窗口大小上限（周期数，与后端 MAX_WINDOW_SIZE 一致）：自定义输入任意正整数，超过按上限夹紧 */
+export const MAX_WINDOW_SIZE: Record<PeriodGranularity, number> = {
+  day: 366,
+  week: 104,
+  month: 60,
+  quarter: 40,
+  year: 10,
+};
+
+/** 窗口大小夹到 [1, 粒度上限]（与后端夹紧口径一致） */
+export function clampWindowSize(granularity: PeriodGranularity, size: number): number {
+  return Math.max(1, Math.min(Math.floor(size), MAX_WINDOW_SIZE[granularity]));
+}
+
+/** 窗口单位文案：日「天」、周「周」、月「个月」、季「个季度」、年「年」 */
+export function windowSizeUnit(granularity: PeriodGranularity): string {
+  const unit: Record<PeriodGranularity, string> = {
+    day: '天', week: '周', month: '个月', quarter: '个季度', year: '年',
+  };
+  return unit[granularity];
+}
+
+/** 窗口大小文案：日「7天」、周「2周」、月「3个月」、季「2个季度」、年「2年」 */
+export function windowSizeLabel(granularity: PeriodGranularity, size: number): string {
+  return `${size}${windowSizeUnit(granularity)}`;
+}
+
 function parseIsoDate(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d);
@@ -40,6 +79,11 @@ export function shiftAnchor(granularity: PeriodGranularity, anchor: string, delt
     case 'year': d.setFullYear(d.getFullYear() + delta); break;
   }
   return toIsoDate(d);
+}
+
+/** 时间窗前后挪 delta 个窗口（日/周/月/季/年周期长都是窗口长度的整数倍，可直接按周期数平移） */
+export function shiftWindowAnchor(granularity: PeriodGranularity, anchor: string, windowSize: number, delta: number): string {
+  return shiftAnchor(granularity, anchor, delta * windowSize);
 }
 
 /** 同比涨跌：去年同期为 0/空时无法计算（返回 null） */
