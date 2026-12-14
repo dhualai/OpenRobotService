@@ -187,6 +187,10 @@ export default function KnowledgeContribute() {
       <div style={{ height: 56 }} />
       <div className="kc-wrap">
         <section className="kc-card">
+          <h1 className="kc-title">{editId ? '修改后重新提交' : '先搜一下，避免重复补充'}</h1>
+          <p className="kc-sub">
+            输入标题会自动检索已有知识；确认没有重复后，再写正文提交审核。
+          </p>
           <label className="kc-label">知识点标题</label>
           <div className="kc-search">
             <input
