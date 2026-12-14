@@ -15,7 +15,7 @@ from app.modules.admin.api.auth import get_current_active_user_from_token, has_p
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
-from app.modules.admin.services import usp_release_content
+from app.modules.admin.services import usp_release_content, usp_release_store
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
 from app.modules.admin.services.product_versions import version_product
@@ -67,6 +67,7 @@ class ReleaseUpdate(BaseModel):
     content: str = Field(max_length=131072)
     tip: str = Field(max_length=10000)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    publish: bool = False
 
 
 class KnowledgeReleaseUpdate(BaseModel):
@@ -343,9 +344,14 @@ def get_release(
 
 
 def release_response(db, settings, actor):
-    result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
-    result["can_edit"] = can_edit_members(actor)
-    result["media_sigs"] = release_media_signatures(result, product=version_product(settings.version_id))
+    product = version_product(settings.version_id)
+    can_edit = can_edit_members(actor)
+    if product == "usp":
+        result = usp_release_store.release_view(settings, can_edit=can_edit)
+    else:
+        result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
+        result["can_edit"] = can_edit
+    result["media_sigs"] = release_media_signatures(result, product=product)
     return result
 
 
@@ -427,7 +433,7 @@ def put_release(
 ):
     require_release_editor(actor)
     settings = release_settings(db, version_id)
-    usp_release_content.save_release(db, settings, kb_browse.KB_ROOT, actor, body.content, body.tip, body.revision)
+    usp_release_store.save_draft(db, settings, actor, body.content, body.tip, body.revision, publish=body.publish)
     return release_response(db, settings, actor)
 
 
@@ -438,7 +444,7 @@ def get_release_history(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
-    return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit)
+    return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit, read_only=True)
 
 
 def settings_for_release_path(db, path, *, product="usp"):
@@ -486,8 +492,9 @@ def put_knowledge_release(
     settings = settings_for_release_path(db, body.path)
     if settings is None:
         raise HTTPException(404, detail="文档尚未关联 USP 版本，不能从此接口修改")
-    current = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
-    usp_release_content.save_release(db, settings, kb_browse.KB_ROOT, actor, body.content, current["tip"], body.revision, source="knowledge_base")
+    current = usp_release_store.release_view(settings, can_edit=True)
+    tip = current["draft_tip"] if current["draft_tip"] is not None else current["tip"]
+    usp_release_store.save_draft(db, settings, actor, body.content, tip, body.revision)
     return release_response(db, settings, actor)
 
 

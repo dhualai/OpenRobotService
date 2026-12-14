@@ -37,6 +37,9 @@ export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, 
       {document.pending_content != null && <details open><summary>已保存待同步内容（请与当前正文比较）</summary><pre className="usp-release-pending">{document.pending_content}</pre></details>}
       <div className="usp-release-actions">
         {document.can_edit && document.revision && <button className="usp-button" type="button" onClick={() => { onEdit?.(); onEditingChange?.(true); setEditing(true); }}>编辑 Release 与 tip</button>}
+        {document.draft_content != null && <span className="usp-hint">有待发布草稿</span>}
+        {(document.generation_status === 'pending' || document.generation_status === 'running') && <button className="usp-button" type="button" onClick={resource.reload}>AI 草稿生成中，刷新状态</button>}
+        {document.generation_status === 'failed' && <span className="usp-hint">自动生成失败，可在编辑器中重新生成 AI 草稿。</span>}
         <button className="usp-button" type="button" aria-expanded={history} onClick={() => setHistory((current) => !current)}>{history ? '收起历史' : '查看历史'}</button>
       </div>
       <div className="usp-release-grid"><section className="usp-release-box"><h3>Release 说明</h3>
