@@ -255,14 +255,13 @@ class TestParseAgentOutput:
         p = AiDiagnosisPlatform()
         state = AgentState(session_id="s")
         p._apply_state_update(state, {
-            "ticket_type": "fix",
+            "ticket_type": "bug",
             "ruled_out": None,
             "hypotheses": "不是列表",
             "collected_info": [],
             "required_fields": "不是字典",
         })
-        # fix 是新增类型，必须被主链路接受
-        assert state.ticket_type == "fix"
+        assert state.ticket_type == "bug"
         assert state.ruled_out == []
         assert state.hypotheses == ["不是列表"]
         assert state.collected_info == {}

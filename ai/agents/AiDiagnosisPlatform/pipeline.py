@@ -109,7 +109,7 @@ def _is_none_project_text(value: str) -> bool:
 _USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
 _QUICK_TICKET_TYPES = ("bug", "feature")
 # 主链路可用工单类型（与 backend TaskType 对齐；fix/requirement/release 为 1211 新增）
-_TICKET_TYPE_VALUES = ("problem", "bug", "fix", "feature", "requirement", "release", "support", "other")
+_TICKET_TYPE_VALUES = ("problem", "bug", "feature", "support", "other")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
 
@@ -352,7 +352,7 @@ class AgentState:
     last_submitted_ticket: dict = field(default_factory=dict)  # 上一个已提交工单的摘要
     ticket_seq: int = 0  # 工单序号，同一会话多次转单时自增，确保 external_id 唯一
     ticket_ready: bool = False  # LLM 判断：当前信息是否足够生成有效工单
-    ticket_type: str = ""  # LLM 对话中维护的工单类型：problem|bug|fix|feature|requirement|release|support|other（空=未判定，按 problem 清单校验）
+    ticket_type: str = ""  # LLM 对话中维护的工单类型：problem|bug|feature|support|other（空=未判定，按 problem 清单校验）
     ticket_collecting: list = field(default_factory=list)  # 非空=工单填写模式，LLM 应聚焦收集这些缺失字段；空=正常诊断模式
     required_fields: dict = None  # LLM 声明的动态字段清单 {field_key: chinese_label}，None=从未决定过、{}空dict=已决定无需补字段（仅 decide 复核可产生，主 LLM 空不采纳）。供 prompt 提示 LLM 收集
     context_start: int = 0  # 当前问题的对话起始 turn 索引（提单后更新，backfill 只看切片，防旧对话重新武装就绪判定）
@@ -1736,7 +1736,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 ---
 输出 JSON（用户要求转工单**且 ticket_ready=true** 时，action 必须是 submit 不是 answer）：
 ```json
-{{"action":"answer|ask|submit","intent":"howto|troubleshoot|chat","ticket_intent":false,"ticket_cancel":false,"reset_ticket":false,"referenced_ticket":"","project_none":false,"state_update":{{"ticket_type":"problem|bug|fix|feature|requirement|release|support|other","problem_summary":"概述","ruled_out":[],"hypotheses":[],"collected_info":{{}},"ticket_ready":false}}}}
+{{"action":"answer|ask|submit","intent":"howto|troubleshoot|chat","ticket_intent":false,"ticket_cancel":false,"reset_ticket":false,"referenced_ticket":"","project_none":false,"state_update":{{"ticket_type":"problem|bug|feature|support|other","problem_summary":"概述","ruled_out":[],"hypotheses":[],"collected_info":{{}},"ticket_ready":false}}}}
 ```
 两个布尔字段（每轮都要输出，服务端据此决策）：
 - `ticket_intent`：本轮用户**明确表达了提单诉求**（说"转工单/提单/派单/帮我建单"等），或「会话状态」块显示**本单提单进行中**（字段收集中/草稿待确认）且用户在为同一张单补信息 → true；只是咨询、提问、报障、闲聊 → false。🔴 上一张工单**已提交**＝该次提单流程已完结（以「会话状态」块为准）：之后用户描述的问题是全新咨询，不是"提单流程延续"，没有新的明确提单诉求就一律 false
@@ -2596,7 +2596,7 @@ class AiDiagnosisPlatform:
                     '{"action":"answer|ask|submit","intent":"howto|troubleshoot","ticket_intent":true|false,"ticket_cancel":false,'
                     '"reset_ticket":false,'
                     '"project_choice":"",'
-                    '"state_update":{"ticket_type":"problem|bug|fix|feature|requirement|release|support|other",'
+                    '"state_update":{"ticket_type":"problem|bug|feature|support|other",'
                     '"problem_summary":"一句话问题概述",'
                     '"required_fields":{"field_key":"中文标签"},'
                     '"collected_info":{},"ticket_ready":false}}\n'
@@ -5066,7 +5066,7 @@ class AiDiagnosisPlatform:
             "# 输出（仅一个 JSON，无其他文字）\n"
             "```json\n"
             '{"analysis": "第1步…\\n第2步…\\n第3步…\\n第4步…", '
-            '"ticket_type": "problem|bug|fix|feature|requirement|release|support|other", '
+            '"ticket_type": "problem|bug|feature|support|other", '
             '"required_fields": {"英文key": "中文标签（≤8字）"}, '
             '"prefilled": {"英文key": "清单字段中对话里已明确说过的值（没提过的 key 不输出）"}, '
             '"ask_message": "把清单里对话没提过的缺口合并成一句自然的开放式追问'
@@ -5269,7 +5269,7 @@ class AiDiagnosisPlatform:
             f"## Agent 推理链\n{reasoning}{_att_block}\n\n"
             f"请先判断工单类型（problem=报障/bug=缺陷/feature=功能需求/support=支持请求/other=其他），"
             f"然后以 JSON 格式返回：\n"
-            f'{{"type":"problem|bug|fix|feature|requirement|release|support|other","title":"≤20字，不要含项目名（项目由用户在弹窗选择）","description":"≤500字，简述问题和排查过程，不要带项目/现场名；🔴 对话里与本问题相关的信息全部总结进去——AI 追问过、用户回答过的要装，用户主动提到的碎片（抱怨、纠正、对之前处理的反馈）同样要装，一项都不能丢；🔴 对话过程中 AI 已给出的排查假设或分诊结论，浓缩成一两句写进描述（给接单工程师排查方向）；🔴 排查假设只能浓缩对话里 AI 真实说过的话——对话中 AI 没给过任何假设或结论时，描述只写用户报告的事实，禁止自行推测原因或编造排查建议；🔴 AI 没问过的信息不要凭空出现，禁止罗列一堆「XX：未提供」凑格式（如没问过调度版本就不能有「调度版本：未提供」）；🔴 描述末尾可以用一句「可补充：…」提示本单真正缺的信息——补什么由你按这单的问题类型自己判断，跟本单无关的信息不要提，只列对话里确实没拿到、补上对处理有帮助的那几项；没有值得补的就不写这句。措辞中性，禁止出现「用户未提供」这类暗示用户被问过未答的说法；用户答「没看清/没记住」的照实写（如「报错一闪而过，用户未看清具体内容」）；🔴 型号/车辆编号必须写进 description 正文——工单表单没有独立的型号字段，描述是它唯一对用户可见的地方，即使已在 robot_type 结构化字段填过也要写；🔴 如果对话里用户指名了接单人（提给XX/交给XX/派单给XX），description 开头必须写「[指定处理人：XX]」，绝不能漏",'
+            f'{{"type":"problem|bug|feature|support|other","title":"≤20字，不要含项目名（项目由用户在弹窗选择）","description":"≤500字，简述问题和排查过程，不要带项目/现场名；🔴 对话里与本问题相关的信息全部总结进去——AI 追问过、用户回答过的要装，用户主动提到的碎片（抱怨、纠正、对之前处理的反馈）同样要装，一项都不能丢；🔴 对话过程中 AI 已给出的排查假设或分诊结论，浓缩成一两句写进描述（给接单工程师排查方向）；🔴 排查假设只能浓缩对话里 AI 真实说过的话——对话中 AI 没给过任何假设或结论时，描述只写用户报告的事实，禁止自行推测原因或编造排查建议；🔴 AI 没问过的信息不要凭空出现，禁止罗列一堆「XX：未提供」凑格式（如没问过调度版本就不能有「调度版本：未提供」）；🔴 描述末尾可以用一句「可补充：…」提示本单真正缺的信息——补什么由你按这单的问题类型自己判断，跟本单无关的信息不要提，只列对话里确实没拿到、补上对处理有帮助的那几项；没有值得补的就不写这句。措辞中性，禁止出现「用户未提供」这类暗示用户被问过未答的说法；用户答「没看清/没记住」的照实写（如「报错一闪而过，用户未看清具体内容」）；🔴 型号/车辆编号必须写进 description 正文——工单表单没有独立的型号字段，描述是它唯一对用户可见的地方，即使已在 robot_type 结构化字段填过也要写；🔴 如果对话里用户指名了接单人（提给XX/交给XX/派单给XX），description 开头必须写「[指定处理人：XX]」，绝不能漏",'
             f'"priority":"紧急|高|中|低","contact":"用户方（报障侧）的联系人，不是指派的处理人；从对话提取，没有则为空（系统会自动兜底为用户注册姓名，不要编造）",'
             f'"location":"仅type=problem时填，现场位置","robot_type":"仅type=problem时填，机器人型号/编号",'
             f'"project":"固定为空字符串——项目由用户在确认弹窗搜索选择，不要从对话提取",'
