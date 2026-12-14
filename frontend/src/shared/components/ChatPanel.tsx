@@ -1954,6 +1954,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       try {
         const full = await getConversation(conversationId);
         if (cancelled) return;
+        // 同一会话的增量加载（首答归位：conversationId 从 null 变成本轮新会话）才允许
+        // merge 保留本地乐观消息；真正切到另一个会话时 convRef 还指向上一个会话，
+        // prev 是上一个会话的消息——必须整体替换，否则会把 A 的消息并进 B。
+        const sameConversation = convRef.current === conversationId;
         // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
         const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
         if (cancelled) return;
@@ -1961,11 +1965,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         selfHealVehicleBadge(full);
         // mapDbMessages 统一做：附件恢复 + AI 文本清洗（带 }/JSON 残留）+ 空白 AI 气泡过滤
         const restored: Message[] = applyReactions(mapDbMessages(full), reactions);
-        // 增量合并而非整体替换：首轮问答完成触发会话定位（conversationId 从 null
-        // 变化）会重进本 effect，此时乐观消息已在屏上——整体替换会丢本地独有状态
-        // （项目题候选按钮 choices 一秒后消失的根因）；merge 以本地为基准并入 DB
-        // 快照。首次进入时 prev 为空，merge 结果等同 restored，行为不变
-        setMessages((prev) => (prev.length ? mergeDbMessages(prev, restored) : restored));
+        // 同一会话（首轮问答完成触发会话定位）→ 增量合并，保留乐观消息与项目题按钮；
+        // 跨会话切换 → 整体替换，绝不让上一会话的消息留在新会话里。
+        setMessages((prev) => (sameConversation && prev.length ? mergeDbMessages(prev, restored) : restored));
         setConversationTitle(full.title && full.title !== '新会话' ? full.title : '新建会话');
         const sid = readAiSessionId(full);
         if (sid) setSessionId(sid);
