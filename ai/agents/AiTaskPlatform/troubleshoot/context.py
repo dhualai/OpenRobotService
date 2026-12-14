@@ -227,3 +227,19 @@ def build_investigation_context(
         playbook=playbook,
         suggested_evidence=evidence_hints(domain) if domain else [],
     )
+
+
+def build_investigation_for_context(
+    ctx: Any,
+    *,
+    query: str = "",
+    ssh_env_id: Optional[int] = None,
+    has_discussion: bool = False,
+) -> InvestigationContext:
+    """入口层统一调用：附件路径由 context 自己从 ctx.attachments 提取。"""
+    return build_investigation_context(
+        ctx,
+        query=query,
+        ssh_env_id=ssh_env_id,
+        has_discussion=has_discussion,
+    )

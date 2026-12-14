@@ -16,6 +16,8 @@ from ai.agents.AiTaskPlatform.prompts import (
     select_system_prompt as _select_system_prompt,
 )
 from ai.agents.AiTaskPlatform.contexts import build_task_ctx, build_img_ctx
+from ai.agents.AiTaskPlatform.runtime.host_progress import attach_host_queue_progress
+from ai.agents.AiTaskPlatform.runtime.run_guard import run_guarded
 # 复用 discuss 的进度广播封装（同一语义：事件封套 phase 只 running，收尾单独 done）
 from ai.agents.AiTaskPlatform.handlers.discuss_flow import (
     _broadcast_ai_progress,
@@ -427,16 +429,12 @@ class DiagnoseFlow:
         两个用户同时点、或多开标签页重复点，第二下不再另起一遍分析，直接提示
         正在分析。运行状态由 runtime/run_registry 统一维护，异常路径标记 failed。
         """
-        from ai.agents.AiTaskPlatform.runtime import run_registry
-
         t0 = time.perf_counter()
-        run, dup = run_registry.begin(
-            ticket_id=task_id, question="__diagnose__", kind="diagnose",
-        )
-        if dup is not None:
-            logger.info(
-                f"[diagnose] 重复提交，复用在跑运行 task={task_id} run={dup.run_id}"
-            )
+
+        async def _runner(run):
+            return await self._diagnose_impl(task_id=task_id, username=username, run=run)
+
+        def _duplicate(dup):
             return {
                 "task_id": task_id,
                 "root_cause_analysis": "",
@@ -452,18 +450,14 @@ class DiagnoseFlow:
                 "_trace": self._pop_trace(),
                 "_total_ms": round((time.perf_counter() - t0) * 1000),
             }
-        run_registry.set_current(run)
-        try:
-            result = await self._diagnose_impl(task_id=task_id, username=username, run=run)
-        except asyncio.CancelledError:
-            # 取消入口（/task/cancel）：与失败区分，便于统计与重试判断
-            run_registry.finish(run.run_id, run_registry.STATUS_CANCELLED)
-            raise
-        except Exception:
-            run_registry.finish(run.run_id, run_registry.STATUS_FAILED)
-            raise
-        run_registry.finish(run.run_id, run_registry.STATUS_DONE)
-        return result
+
+        return await run_guarded(
+            ticket_id=task_id,
+            question="__diagnose__",
+            kind="diagnose",
+            duplicate=_duplicate,
+            runner=_runner,
+        )
 
     async def _diagnose_impl(self, task_id: str, username: str = "", run=None) -> dict:
         """全能力诊断 → 即时返回报告 JSON（不存库）。
@@ -496,25 +490,15 @@ class DiagnoseFlow:
         await _broadcast_ai_progress_await(task_id, run_id, prog.snapshot(), "running")
 
         # 现场机排队可见化：主机队列的等待/拿到事件挂到过程区（见 server_pull/host_queue.py）
-        def _on_host_queue_event(ev: dict) -> None:
-            if ev.get("type") == "host_wait":
-                ahead = max(0, int(ev.get("position") or 1) - 1)
-                prog.add(
-                    "host_wait",
-                    f"等待现场机 {ev.get('host')} 空闲（前方 {ahead} 个查询）",
-                    capability="ssh",
-                )
-            elif ev.get("type") == "host_acquired":
-                prog.done("host_wait", "已获得现场会话")
-            elif ev.get("type") == "host_wait_timeout":
-                prog.done(
-                    "host_wait",
-                    f"等待现场机 {ev.get('host')} 超时，本次未取证",
-                    result_summary=f"前方仍有 {ev.get('ahead')} 个查询",
-                )
+        def _add_host_wait(description: str) -> None:
+            prog.add("host_wait", description, capability="ssh")
 
-        if run is not None:
-            run.on_event = _on_host_queue_event
+        def _complete_host_wait(description: str, result_summary: str) -> None:
+            prog.done("host_wait", description, result_summary=result_summary)
+
+        attach_host_queue_progress(
+            run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
+        )
 
         # 1. 加载工单上下文
         t1 = time.perf_counter()
@@ -799,15 +783,10 @@ class DiagnoseFlow:
             missing_info_text = "（信息较充分，无需补充建议）"
 
         # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程
-        from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_context
-        _investigation = build_investigation_context(
+        from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_for_context
+        _investigation = build_investigation_for_context(
             context,
             query=self._build_query(context),
-            attachment_paths=[
-                str(a.get("filename") or a.get("object_path") or a.get("path") or "")
-                for a in (context.attachments or [])
-                if isinstance(a, dict)
-            ],
             ssh_env_id=None,  # 诊断入口不带现场环境；现场取证由 discuss 侧按选择的环境进行
             has_discussion=bool((user_discussion or "").strip()),
         )

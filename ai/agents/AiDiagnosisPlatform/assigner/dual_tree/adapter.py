@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
@@ -528,8 +529,14 @@ async def _run_inner(
     catalog: Optional[Catalog] = None,
     config: Any = None,
 ) -> Optional[AssignmentResult]:
+    # ── 耗时拆解：只计时，不改行为；写入 profile.dual_tree.timings_ms ──
+    t_start = time.perf_counter()
+    timings: Dict[str, float] = {}
+
     # ── 1. 装载双树目录（优先 resp_trees，带缓存）──
+    t_cat = time.perf_counter()
     cat = catalog if catalog is not None else _load_catalog_from_db()
+    timings["catalog"] = round((time.perf_counter() - t_cat) * 1000, 1)
     if cat is None or (not cat.leaves and not cat.departments):
         logger.info(f"[双树:{ticket.id}] catalog 为空（DB 不可用或无树数据），跳过")
         return None
@@ -562,13 +569,21 @@ async def _run_inner(
         parallel_domains=bool(perf.get("parallel_domains", True)),
         merge_judge_weigh=bool(perf.get("merge_judge_weigh", False)),
     )
+    async def _timed(name: str, coro):
+        t0 = time.perf_counter()
+        try:
+            return await coro
+        finally:
+            timings[name] = round((time.perf_counter() - t0) * 1000, 1)
+
     # 第三路「历史相似工单」与双树搜索并行（一个走 LLM，一个走向量检索，互不依赖）
     result, (history_scores, history_hits_all) = await asyncio.gather(
-        experiment.run(ticket_dict, llm),
-        _recall_history(ticket, config),
+        _timed("experiment", experiment.run(ticket_dict, llm)),
+        _timed("history", _recall_history(ticket, config)),
     )
 
     # ── 5. 构造候选池 & 最终裁决 ──
+    t_pool = time.perf_counter()
     eng_map = {e.id: e for e in engineers}
     hparams = _history_params(config)
     history_extras = _apply_history(
@@ -597,7 +612,9 @@ async def _run_inner(
         return None
 
     history_hits = [h for h in history_hits_all if h.get("engineer_id")][: int(hparams["show_hits"])]
+    timings["pool"] = round((time.perf_counter() - t_pool) * 1000, 1)
 
+    t_decide = time.perf_counter()
     ranked = rank_people(pool)
     pool = [person for person, _score in ranked] or pool
     preferred_hit = (
@@ -628,11 +645,11 @@ async def _run_inner(
             history_hits=history_hits,
             names=cat.names,
         )
+    timings["decide"] = round((time.perf_counter() - t_decide) * 1000, 1)
 
     engineer_id = winner_hit.user_id
     engineer_name = winner_hit.name
     eng = eng_map.get(engineer_id)
-
     domains_str = "、".join(
         d.get("name", "") for d in result.domains if d.get("name")
     )
@@ -651,6 +668,7 @@ async def _run_inner(
     if not domain_name and result.domains:
         domain_name = result.domains[0].get("name") or ""
     leaf_names = [leaf.name for leaf in cat.leaves_in(domain_name)] if domain_name else []
+    t_skill = time.perf_counter()
     proposals: list = []
     try:
         raw_skills = await llm.complete(
@@ -669,6 +687,7 @@ async def _run_inner(
     result.events.extend(learning.events)
     for draft in learning.promoted:
         try_write_draft_node(draft)
+    timings["skill_learning"] = round((time.perf_counter() - t_skill) * 1000, 1)
 
     # 把选中人置顶后生成候选快照
     ordered_pool = [winner_hit] + [p for p in pool if p.user_id != winner_hit.user_id]
@@ -695,6 +714,7 @@ async def _run_inner(
             "missing": ["department", "job_level", "responsibility_modules"],
         }
 
+    timings["total"] = round((time.perf_counter() - t_start) * 1000, 1)
     profile["dual_tree"] = {
         "source": cat.source,
         "sides": winner_hit.sides,
@@ -724,6 +744,7 @@ async def _run_inner(
             "added": [p.name for p in history_extras],
         },
         "trace_issues": result.issues,
+        "timings_ms": timings,
         "events": [
             {
                 "action": ev.action,

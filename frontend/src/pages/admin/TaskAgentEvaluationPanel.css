@@ -6,6 +6,18 @@
   display: block;
 }
 
+.task-agent-evaluation__reply-sources {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  font-size: 12px;
+  color: #526065;
+}
+
 .task-agent-evaluation__filter {
   display: flex;
   flex-wrap: wrap;

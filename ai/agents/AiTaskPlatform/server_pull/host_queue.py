@@ -24,7 +24,7 @@ import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Deque, Optional
+from typing import Any, Deque, Dict, Optional
 
 
 class HostQueueTimeout(Exception):
@@ -168,6 +168,14 @@ def gate_for(host: str, port: int = 22) -> HostGate:
     gate = HostGate(*key)
     _gates[key] = (weakref.ref(loop), gate)
     return gate
+
+
+def gate_for_cfg(cfg: Dict[str, Any]) -> HostGate:
+    """从现场环境配置取 SSH 主机与端口，映射到同一把主机闸门。"""
+    return gate_for(
+        str(cfg.get("host") or cfg.get("ssh_host") or ""),
+        int(cfg.get("port") or cfg.get("ssh_port") or 22),
+    )
 
 
 def snapshot() -> list[dict]:
