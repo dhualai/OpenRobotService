@@ -10,6 +10,11 @@ import { orsProductApi, setOrsCurrentVersion } from '../ors';
 describe('ORS 产品 API 隔离', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
+  it('不暴露 USP 的每周版本单生成接口', () => {
+    expect(orsProductApi).not.toHaveProperty('fetchUspReleaseTask');
+    expect(orsProductApi).not.toHaveProperty('triggerUspReleaseTask');
+  });
+
   it('手动版本只使用 ORS 后台，不请求 USP 日历或 Release 别名', async () => {
     expect(await orsProductApi.fetchUspVersions()).toEqual({ versions: [], tags: {} });
     await orsProductApi.fetchUspManagedVersions();

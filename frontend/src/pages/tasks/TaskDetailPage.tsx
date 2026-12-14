@@ -37,6 +37,7 @@ import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
 import { isSameUser } from '@/shared/utils/userIdentity';
+import { canManageTaskStage } from '@/shared/utils/taskStagePermissions';
 import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineString } from '@/shared/utils/deadline';
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
@@ -2463,7 +2464,7 @@ export default function TaskDetailPage() {
                   : detail.ticket_type === 'release' ? '版本进度'
                   : '修复进度'}
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  {hasPermission('backend:tasks:operate') && (
+                  {canManageTaskStage(detail.ticket_type, getCurrentUserRoles().isAssignee, hasPermission('backend:tasks:operate')) && (
                     (detail.curr_step_id == null) ? (
                       <AppButton
                         size="small"
