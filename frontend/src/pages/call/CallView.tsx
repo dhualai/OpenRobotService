@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Toast, Navbar } from 'tdesign-mobile-react';
-import { Menu, CalendarDays } from 'lucide-react';
+import { Menu, CalendarDays, BookOpen } from 'lucide-react';
 
 import ChatPanel from '@/shared/components/ChatPanel';
 import ConversationDrawer from '@/shared/components/ConversationDrawer';
@@ -186,6 +186,14 @@ export default function CallView() {
             }
             right={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  className="navbar-history-btn"
+                  onClick={() => navigate('/knowledge/contribute')}
+                  aria-label="补充知识"
+                  title="补充知识，审核通过有奖励"
+                >
+                  <BookOpen size={20} strokeWidth={2} />
+                </button>
                 <button className="navbar-history-btn" onClick={() => navigate('/call/history')} aria-label="历史工单">
                   <CalendarDays size={20} strokeWidth={2} />
                   {unread > 0 && <span className="navbar-history-badge">{unread > 99 ? '99+' : unread}</span>}

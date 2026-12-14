@@ -2172,6 +2172,20 @@ html, body, #root {
 }
 .chat-view__empty-emoji { font-size: 48px; margin-bottom: 12px; }
 .chat-view__empty-sub { font-size: 13px; margin-top: 8px; }
+.chat-knowledge-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
 /* 消息气泡（设计稿：rounded-2xl + 说话人侧 rounded-sm 小角、px-4 py-3、13px/24px、AI 侧 surface-card） */
 .chat-bubble-wrap {
   display: flex;
@@ -11875,6 +11889,10 @@ button.dispatch-dev__rate-row { cursor: pointer; }
   background: var(--brand, #266fe8); color: #fff; font-size: 15px; padding: 11px 0; cursor: pointer;
 }
 .fb-sheet__submit:disabled { opacity: .5; cursor: not-allowed; }
+.fb-sheet__supplement {
+  width: 100%; margin-top: 8px; border: 1px solid var(--brand, #266fe8); border-radius: 10px;
+  background: #fff; color: var(--brand, #266fe8); font-size: 14px; padding: 10px 0; cursor: pointer;
+}
 .fb-sheet__note {
   margin-top: 10px; font-size: 11.5px; color: var(--muted-foreground, #9ca3af); line-height: 1.6;
 }

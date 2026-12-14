@@ -123,6 +123,8 @@ const LearnerStudy = lazyImport(() => import('@/pages/learning/LearnerStudy'));
 const LearnerWrongbook = lazyImport(() => import('@/pages/learning/LearnerWrongbook'));
 // 我的历史奖励（微信商家转账 · 提现入口）：直挂根路由，保留底部 Tab 可点
 const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
+const KnowledgeContribute = lazyImport(() => import('@/pages/knowledge/KnowledgeContribute'));
+const KnowledgeMySubmissions = lazyImport(() => import('@/pages/knowledge/KnowledgeMySubmissions'));
 // 奖励管理（微信商家转账 · 管理端）：后台管理 → 其他 → 奖励管理
 const WxpayRewardManage = lazyImport(() => import('@/pages/admin/WxpayRewardManage'));
 
@@ -233,6 +235,9 @@ const router = createBrowserRouter([
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
           // 我的历史奖励（微信商家转账 · 立即提现）
           { path: 'rewards', element: <MyRewards /> },
+          // 用户自助知识补充（ORS-1332）
+          { path: 'knowledge/contribute', element: <KnowledgeContribute /> },
+          { path: 'knowledge/mine', element: <KnowledgeMySubmissions /> },
           // 责任模块树（临时）：从系统任务入口进入，绕开依赖微信后台壳
           { path: 'module-tree', element: <ModuleTreeManage /> },
           {

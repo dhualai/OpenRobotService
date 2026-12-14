@@ -187,6 +187,68 @@ class SupplementMergeReq(BaseModel):
     drafts: List[dict] = []
 
 
+@kb_router.get("/similar", summary="知识补充：相似知识检索（用户先搜后补）")
+async def kb_similar(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=500),
+    top_k: int = Query(5, ge=1, le=10),
+):
+    """按用户输入检索已入库知识，返回标题/摘要/来源/相似度。
+
+    与「我要摇人」共用同一套混合检索（dense + sparse），只查 team/company，
+    跳过 reranker 以控制搜索框延迟；检索失败降级为空结果，不阻塞投稿。
+    """
+    username, _ = _current_user(request)
+    if not username:
+        raise HTTPException(401, "未登录")
+    query = (q or "").strip()
+    if len(query) < 2:
+        return {"items": []}
+    try:
+        from ai.core.retrieval import get_retrieval_service
+
+        service = await get_retrieval_service()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-similar] 检索服务初始化失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"items": []}
+    results = []
+    for domain in ("team", "company"):
+        try:
+            part = await asyncio.wait_for(
+                service.retrieve_domain(query, domain, top_k=top_k, skip_rerank=True),
+                timeout=8,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-similar] {domain} 检索失败: {type(e).__name__}: {str(e)[:200]}")
+            part = []
+        results.extend(part or [])
+
+    items = []
+    seen = set()
+    for r in results:
+        source_file = str(getattr(r, "source_file", "") or "")
+        if source_file.startswith(".") or "/." in source_file or "_bak_" in source_file:
+            continue
+        key = (source_file, getattr(r, "title", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        content = str(getattr(r, "content", "") or "").strip()
+        score = float(getattr(r, "vector_score", 0) or getattr(r, "sparse_score", 0) or getattr(r, "score", 0) or 0)
+        items.append({
+            "kind": "kb",
+            "id": str(getattr(r, "id", "") or ""),
+            "title": str(getattr(r, "title", "") or "").strip(),
+            "snippet": content[:240],
+            "domain": str(getattr(r, "domain", "") or ""),
+            "sub_domain": str(getattr(r, "sub_domain", "") or ""),
+            "source_file": source_file,
+            "score": round(score, 4),
+        })
+    items.sort(key=lambda item: item["score"], reverse=True)
+    return {"items": items[:top_k]}
+
+
 @kb_router.post("/supplement/merge", summary="知识补充：多份答案草稿 → AI 汇总标准答案")
 async def kb_supplement_merge(req: SupplementMergeReq):
     """知识补充多人协作的汇总步：只做信息融合与结构化，不新增事实。"""

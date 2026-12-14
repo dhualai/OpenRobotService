@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,7 @@ from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id
 from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
+from app.models.wxpay import RewardRecord
 from app.models.task import TaskParticipant
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
@@ -177,12 +178,31 @@ async def _require_handler(db: AsyncSession, q: KbSupplementQuestion,
 
 # ---------------- 序列化 ----------------
 
+CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def _week_start_utc() -> datetime:
+    """本周一 00:00（北京时间）对应的 UTC naive 时间——奖励周上限按自然周算。"""
+    local = datetime.now(timezone.utc).astimezone(CHINA_TZ)
+    monday = (local - timedelta(days=local.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return monday.astimezone(timezone.utc).replace(tzinfo=None)
+
 
 def _q_out(q: KbSupplementQuestion) -> Dict[str, Any]:
     return {
         "id": q.id, "week_date": q.week_date, "env": q.env,
         "title": q.title, "description": q.description or "",
         "qtype": q.qtype, "hit_count": q.hit_count, "status": q.status,
+        # 用户自助投稿（ORS-1332）：来源/投稿人/关联版本/相似检索/确认标记
+        "source": getattr(q, "source", None) or "gap",
+        "submitter_id": getattr(q, "submitter_id", None) or "",
+        "submitter_name": getattr(q, "submitter_name", None) or "",
+        "feedback_id": getattr(q, "feedback_id", None) or "",
+        "usp_version": getattr(q, "usp_version", None) or "",
+        "similar_hits": getattr(q, "similar_hits", None) or "",
+        "duplicate_ack": bool(getattr(q, "duplicate_ack", False)),
+        "created_at": q.created_at.isoformat() if getattr(q, "created_at", None) else None,
         # 提单制：关联工单与接单人（列表直接展示「知识补充 #n」）
         "ticket_id": q.ticket_id, "ticket_no": q.ticket_no,
         "assignee_id": q.assignee_id or "", "assignee_name": q.assignee_name or "",
@@ -270,6 +290,7 @@ async def list_questions(
     status: str = "",
     qtype: str = "",
     q: str = "",
+    source: str = "",
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
@@ -279,6 +300,8 @@ async def list_questions(
     stmt = select(KbSupplementQuestion)
     if status:
         stmt = stmt.where(KbSupplementQuestion.status == status)
+    if source:
+        stmt = stmt.where(KbSupplementQuestion.source == source)
     if qtype:
         stmt = stmt.where(KbSupplementQuestion.qtype == qtype)
     if q.strip():
@@ -304,10 +327,11 @@ async def list_questions(
         out.append(d)
     # 状态计数用全量（不随当前 status 筛选变化）——否则切到「待补充」时
     # 其他状态全显示 0，误导用户以为没有数据
-    summ_rows = (await db.execute(
-        select(KbSupplementQuestion.status, func.count(KbSupplementQuestion.id))
-        .group_by(KbSupplementQuestion.status))).all()
-    summary = {s: 0 for s in ("open", "ticketed", "drafting", "merged",
+    summ_stmt = select(KbSupplementQuestion.status, func.count(KbSupplementQuestion.id))
+    if source:
+        summ_stmt = summ_stmt.where(KbSupplementQuestion.source == source)
+    summ_rows = (await db.execute(summ_stmt.group_by(KbSupplementQuestion.status))).all()
+    summary = {s: 0 for s in ("open", "submitted", "ticketed", "drafting", "merged",
                               "reviewing", "approved", "rejected")}
     for st, cnt in summ_rows:
         summary[str(st)] = int(cnt)
@@ -529,11 +553,15 @@ async def submit_review(
     return {"code": 0}
 
 
-def _kb_file_path(title: str) -> Path:
+def _kb_file_path(title: str, source: str = "gap") -> Path:
     safe = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", title).strip(" ._")[:80] or "未命名知识点"
     # 补充知识单独一个目录：team 域下与 ORS/USP 并列，入库后 sub_domain=kb_supplement，
     # 一个知识点一个 md；不再混进 chat_qa（那边是历史对话问答通道）。
-    return KB_ROOT / "team" / "kb_supplement" / f"{safe}.md"
+    # 用户自助投稿再按 user/ 分目录，避免与缺口知识同名覆盖，也便于追溯来源。
+    folder = KB_ROOT / "team" / "kb_supplement"
+    if source == "user":
+        folder = folder / "user"
+    return folder / f"{safe}.md"
 
 
 # 草稿正文里的评论附件图片（环境前缀可有可无：/api、/t/api、/p/api）
@@ -701,9 +729,15 @@ def _localize_images(content: str, media_dir: Path) -> str:
     return _ext_img_re.sub(_repl_ext, content)
 
 
+class ApproveReq(BaseModel):
+    """用户自助投稿审核通过时的奖励定档（分）；缺口补充不传，沿用提单时金额。"""
+    reward_cents: Optional[int] = Field(None, ge=0, le=50000)
+
+
 @kb_supplement_router.post("/{qid}/approve")
 async def approve_question(
     qid: str,
+    body: Optional[ApproveReq] = None,
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user_from_token),
 ):
@@ -714,6 +748,24 @@ async def approve_question(
         raise HTTPException(404, "知识点不存在")
     if q.status == "approved":
         raise HTTPException(400, "已入库")
+    is_user = (getattr(q, "source", "gap") or "gap") == "user"
+    if is_user:
+        if body is not None and body.reward_cents is not None:
+            q.reward_cents = int(body.reward_cents)
+        if not getattr(q, "submitter_id", None):
+            raise HTTPException(400, "投稿人缺失，无法发放奖励")
+        # 奖励周上限：用户自助投稿与缺口补充合并计算，避免刷奖励
+        cap = int(os.getenv("KB_SELF_SUPPLEMENT_WEEKLY_CAP_FEN", "5000"))
+        week_start = _week_start_utc()
+        used = int((await db.execute(
+            select(func.coalesce(func.sum(RewardRecord.amount), 0)).where(
+                RewardRecord.user_id == str(getattr(q, "submitter_id", "")),
+                RewardRecord.created_at >= week_start,
+                RewardRecord.source_type.in_(("kb_supplement", "kb_supplement_user")),
+            )
+        )).scalar() or 0)
+        if q.reward_cents and used + int(q.reward_cents) > cap:
+            raise HTTPException(400, f"本周知识补充奖励已达上限（{cap / 100:.0f} 元），不能再发")
     drafts = (await db.execute(
         select(KbSupplementDraft).where(KbSupplementDraft.question_id == qid)
         .order_by(KbSupplementDraft.is_merged.desc(),
@@ -722,23 +774,27 @@ async def approve_question(
         raise HTTPException(400, "没有任何草稿，不能通过")
     content = drafts[0].content_md  # 优先汇总稿，其次最新草稿
 
-    path = _kb_file_path(q.title)
+    path = _kb_file_path(q.title, getattr(q, "source", "gap") or "gap")
     path.parent.mkdir(parents=True, exist_ok=True)
     # 整篇被 ```markdown 围栏包住时先剥掉外层（否则浏览页整篇渲染成一个大代码块）
     content = _unwrap_markdown_fence(content.strip())
     # 插图落 media/ 并改写相对路径（浏览页走鉴权代理；直链会 401 裂图）
     # 外链图片下载是阻塞网络 IO，放线程池避免卡住审核请求
     content = await run_in_threadpool(_localize_images, content, path.parent / "media")
-    path.write_text(f"# {q.title}\n\n{content}\n", encoding="utf-8")
+    header = f"# {q.title}\n\n"
+    if is_user and getattr(q, "usp_version", None):
+        header += f"> 关联产品：USP · 适用版本：v{str(q.usp_version).lstrip('vV')}\n\n"
+    path.write_text(header + content + "\n", encoding="utf-8")
 
 
     # 立即增量入库（只嵌这一篇、不重建集合，秒级）：审核通过后当场就能在「我要摇人」检索到。
     # 失败不阻断审核（文件已落盘，下次 AI 重启/全量入库仍会生效），响应里带 ingested 让前端提示。
     ingest_ok = False
     try:
+        rel_path = path.relative_to(KB_ROOT).as_posix()
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(f"{settings.AI_SERVICE_URL.rstrip('/')}/api/ai/kb/ingest/file",
-                             json={"path": f"team/kb_supplement/{path.name}"})
+                             json={"path": rel_path})
             r.raise_for_status()
             ingest_ok = True
     except Exception as e:  # noqa: BLE001
@@ -746,25 +802,27 @@ async def approve_question(
                        f"{type(e).__name__}: {e}")
     q.status = "approved"
     q.review_comment = None
-    # 奖励：审核通过后发放给接单人（记账；幂等靠 source_type+source_id 查重）。
-    # 发放失败只记日志，不影响入库（奖励可人工补发）。
-    if q.reward_cents and q.assignee_id:
+    # 奖励：审核通过后发放。缺口补充发接单人；用户自助投稿发投稿人（后台审核时定档）。
+    # 记账幂等靠 source_type+source_id 查重；发放失败只记日志，不影响入库（可人工补发）。
+    reward_user = str(getattr(q, "submitter_id", "") or "") if is_user else str(q.assignee_id or "")
+    reward_source = "kb_supplement_user" if is_user else "kb_supplement"
+    if q.reward_cents and reward_user:
         try:
             from app.modules.wxpay.schemas import GrantRewardIn
             from app.modules.wxpay.service import RewardService
 
             await RewardService.grant(db, GrantRewardIn(
-                user_id=str(q.assignee_id),
+                user_id=reward_user,
                 amount=int(q.reward_cents),
                 scene_name="知识补充",
                 reward_desc=f"补充知识点「{(q.title or '')[:20]}」",
-                source_type="kb_supplement",
+                source_type=reward_source,
                 source_id=qid,
                 remark="知识补充奖励",
             ))
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[kb-supplement] 发放奖励失败 qid={qid} "
-                           f"assignee={q.assignee_id} amount={q.reward_cents}: {e}")
+                           f"user={reward_user} amount={q.reward_cents}: {e}")
     # 提单制：通过即自动关单（这类单没有提单人，不需要人工确认）
     await _close_supplement_ticket(q.ticket_id)
     await db.commit()
