@@ -41,6 +41,8 @@ interface ProjectRow {
   name: string;
   status: string;
   contact_person: string;
+  contact_person_id?: string | null;
+  project_contact?: string | null;
   project_manager?: string | null;
   project_region?: string | null;
   total_vehicle_count?: number | null;
@@ -60,12 +62,13 @@ const project = (over: Partial<ProjectRow> & { id: string; name: string }): Proj
 
 // 后端返回顺序里的项目名，用于断言渲染顺序（列表按 DOM 顺序取卡片标题）
 const renderedNames = () =>
-  screen.getAllByText(/^项目[ABC]$/).map((el) => el.textContent ?? '');
+  screen.getAllByText(/^项目[A-D]$/).map((el) => el.textContent ?? '');
 
 const setup = (
   projects: ProjectRow[],
   pins: string[] = [],
   wecomRecords: unknown[] = [],
+  initialEntries: string[] = ['/admin/project-progress?view=all'],
 ) => {
   mockRequest.mockImplementation((url: string, init?: { method?: string }) => {
     if (url === '/projects/pins') return Promise.resolve({ project_ids: pins });
@@ -77,7 +80,7 @@ const setup = (
   });
   mockAiGet.mockResolvedValue({ code: 0, data: { records: wecomRecords } });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <ProjectProgress />
     </MemoryRouter>
   );
@@ -127,7 +130,7 @@ describe('ProjectProgress 置顶', () => {
       return Promise.resolve(null);
     });
     mockAiGet.mockResolvedValue({ code: 0, data: { records: [] } });
-    render(<MemoryRouter><ProjectProgress /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/admin/project-progress?view=all']}><ProjectProgress /></MemoryRouter>);
 
     await waitFor(() => expect(renderedNames()).toEqual(['项目A', '项目B']));
   });
@@ -354,5 +357,80 @@ describe('ProjectProgress 筛选', () => {
     openDropdown('项目经理');
     pickOption('台账张三');
     expect(renderedNames()).toEqual(['项目A']);
+  });
+});
+
+describe('ProjectProgress 我的项目视图', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAuthStore.setState({ username: 'admin', permissions: ['admin'], userId: 'u1', name: '白永奇' });
+  });
+
+  afterEach(() => {
+    useAuthStore.setState({ userId: '', name: '' });
+  });
+
+  it('默认进入就是我对接的项目', async () => {
+    setup(
+      [
+        project({ id: 'a', name: '项目A', contact_person: '白永奇', contact_person_id: 'u1' }),
+        project({ id: 'b', name: '项目B', contact_person: '田树政', contact_person_id: 'u2' }),
+      ],
+      [],
+      [],
+      ['/admin/project-progress'],
+    );
+
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A']));
+    expect(screen.getByText('我对接的项目')).toBeInTheDocument();
+  });
+
+  it('view=mine 按 ID 或姓名命中，兼容只有文本对接人的老项目', async () => {
+    setup(
+      [
+        project({ id: 'a', name: '项目A', contact_person: '白永奇', contact_person_id: 'u1' }),
+        project({ id: 'b', name: '项目B', contact_person: '田树政', contact_person_id: 'u2' }),
+        project({ id: 'c', name: '项目C', contact_person: '白永奇' }),
+        // ID 指向别人，但 project_contact 文本是当前用户：旧数据也要能命中
+        project({ id: 'd', name: '项目D', contact_person: '田树政', contact_person_id: 'u2', project_contact: '白永奇' }),
+      ],
+      [],
+      [],
+      ['/admin/project-progress?view=mine'],
+    );
+
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A', '项目C', '项目D']));
+  });
+
+  it('查看全部项目后回到完整列表', async () => {
+    setup(
+      [
+        project({ id: 'a', name: '项目A', contact_person: '白永奇', contact_person_id: 'u1' }),
+        project({ id: 'b', name: '项目B', contact_person: '田树政', contact_person_id: 'u2' }),
+      ],
+      [],
+      [],
+      ['/admin/project-progress?view=mine'],
+    );
+
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A']));
+    fireEvent.click(screen.getByRole('button', { name: '退出我的项目' }));
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A', '项目B']));
+  });
+
+  it('再次点击对接项目卡片可以退出视图', async () => {
+    setup(
+      [
+        project({ id: 'a', name: '项目A', contact_person: '白永奇', contact_person_id: 'u1' }),
+        project({ id: 'b', name: '项目B', contact_person: '田树政', contact_person_id: 'u2' }),
+      ],
+      [],
+      [],
+      ['/admin/project-progress?view=mine'],
+    );
+
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A']));
+    fireEvent.click(screen.getByText('对接项目'));
+    await waitFor(() => expect(renderedNames()).toEqual(['项目A', '项目B']));
   });
 });
