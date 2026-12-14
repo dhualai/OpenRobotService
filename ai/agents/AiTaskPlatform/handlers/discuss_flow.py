@@ -25,6 +25,8 @@ from ai.agents.AiTaskPlatform.contexts import (
     render_comment_lines,
 )
 from ai.agents.AiTaskPlatform.contexts.history_compact import fit_ticket_history
+from ai.agents.AiTaskPlatform.runtime.host_progress import attach_host_queue_progress
+from ai.agents.AiTaskPlatform.runtime.run_guard import run_guarded
 from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
 
 logger = get_logger("TASK_AGENT")
@@ -343,27 +345,10 @@ class DiscussFlow:
         不另起一遍排查、不重复写评论，直接说明结果会回复在同一工单。
         运行状态由 runtime/run_registry 统一维护，异常路径也会标记 failed。
         """
-        from ai.agents.AiTaskPlatform.runtime import run_registry
-
         t0 = time.perf_counter()
-        run, dup = run_registry.begin(
-            ticket_id=task_id, question=query or "", kind="discuss",
-        )
-        if dup is not None:
-            logger.info(
-                f"[discuss] 重复提交，复用在跑运行 task={task_id} run={dup.run_id}"
-            )
-            return {
-                "task_id": task_id,
-                "reply": "这个问题我已经在排查了，结果会直接回复在这个工单里，不用重复 @我。",
-                "comment_id": None,
-                "reasoning_trace": {"duplicate_of": dup.run_id},
-                "_trace": self._pop_trace(),
-                "_total_ms": round((time.perf_counter() - t0) * 1000),
-            }
-        run_registry.set_current(run)
-        try:
-            result = await self._discuss_impl(
+
+        async def _runner(run):
+            return await self._discuss_impl(
                 task_id=task_id,
                 query=query,
                 context=context,
@@ -373,15 +358,24 @@ class DiscussFlow:
                 on_rewrite=on_rewrite,
                 run=run,
             )
-        except asyncio.CancelledError:
-            # 取消入口（/task/cancel）或客户端断开：与失败区分，便于统计与重试判断
-            run_registry.finish(run.run_id, run_registry.STATUS_CANCELLED)
-            raise
-        except Exception:
-            run_registry.finish(run.run_id, run_registry.STATUS_FAILED)
-            raise
-        run_registry.finish(run.run_id, run_registry.STATUS_DONE)
-        return result
+
+        def _duplicate(dup):
+            return {
+                "task_id": task_id,
+                "reply": "这个问题我已经在排查了，结果会直接回复在这个工单里，不用重复 @我。",
+                "comment_id": None,
+                "reasoning_trace": {"duplicate_of": dup.run_id},
+                "_trace": self._pop_trace(),
+                "_total_ms": round((time.perf_counter() - t0) * 1000),
+            }
+
+        return await run_guarded(
+            ticket_id=task_id,
+            question=query or "",
+            kind="discuss",
+            duplicate=_duplicate,
+            runner=_runner,
+        )
 
     async def _discuss_impl(
         self,
@@ -821,15 +815,10 @@ class DiscussFlow:
             # 角色问句已短路，不进 Supervisor，不做项目档案读取。
             _investigation = None
             if not _role_q:
-                from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_context
-                _investigation = build_investigation_context(
+                from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_for_context
+                _investigation = build_investigation_for_context(
                     ctx,
                     query=query or "",
-                    attachment_paths=[
-                        str(a.get("filename") or a.get("object_path") or a.get("path") or "")
-                        for a in (ctx.attachments or [])
-                        if isinstance(a, dict)
-                    ],
                     ssh_env_id=usp_env_id,
                     has_discussion=bool(discussion_lines),
                 )
@@ -898,40 +887,31 @@ class DiscussFlow:
             # 现场机排队可见化：主机队列的等待/拿到事件挂到过程区（见 server_pull/host_queue.py）。
             # 别的工单正在扫同一台机器时，这里能看到「等待现场机空闲（前方 N 个查询）」，
             # 而不是无解释地转圈。
-            def _on_host_queue_event(ev: dict) -> None:
-                if ev.get("type") == "host_wait":
-                    ahead = max(0, int(ev.get("position") or 1) - 1)
-                    row = {
-                        "id": "host_wait",
-                        "description": (
-                            f"等待现场机 {ev.get('host')} 空闲（前方 {ahead} 个查询）"
-                        ),
-                        "status": "in_progress",
-                        "capability": "ssh",
-                        "phase": "running",
-                    }
-                    _live_todo["host_wait"] = row
-                    _emit_progress(row)
-                elif ev.get("type") == "host_acquired":
-                    row = _live_todo.get("host_wait")
-                    if row and row.get("status") != "completed":
-                        row.update(
-                            status="completed", phase="done",
-                            result_summary="已获得现场会话",
-                        )
-                        _emit_progress(row)
-                elif ev.get("type") == "host_wait_timeout":
-                    row = _live_todo.get("host_wait")
-                    if row:
-                        row.update(
-                            status="completed", phase="done",
-                            description=f"等待现场机 {ev.get('host')} 超时，本次未取证",
-                            result_summary=f"前方仍有 {ev.get('ahead')} 个查询",
-                        )
-                        _emit_progress(row)
+            def _add_host_wait(description: str) -> None:
+                row = {
+                    "id": "host_wait",
+                    "description": description,
+                    "status": "in_progress",
+                    "capability": "ssh",
+                    "phase": "running",
+                }
+                _live_todo["host_wait"] = row
+                _emit_progress(row)
 
-            if run is not None:
-                run.on_event = _on_host_queue_event
+            def _complete_host_wait(description: str, result_summary: str) -> None:
+                row = _live_todo.get("host_wait")
+                if not row or row.get("status") == "completed":
+                    return
+                row.update(status="completed", phase="done")
+                if result_summary:
+                    row.update(description=description, result_summary=result_summary)
+                else:
+                    row.update(result_summary=description)
+                _emit_progress(row)
+
+            attach_host_queue_progress(
+                run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
+            )
 
             # 起始 running 信号（确定性广播）：前端只有在收到 phase=running 时才会建立
             # aiRunId 并显示「执行过程区」（DiscussionPanel.showAiProcess）。若首条 running

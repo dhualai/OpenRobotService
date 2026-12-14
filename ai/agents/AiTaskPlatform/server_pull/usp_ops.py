@@ -21,8 +21,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple, Union
 
 from ai.core.logging import get_logger
-from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for_cfg
-from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout
+from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout, gate_for_cfg
 from ai.agents.AiTaskPlatform.server_pull.remote_exec import (
     DEFAULT_SOURCES,
     CommandRunner,
@@ -86,7 +85,7 @@ async def execute(
     except Exception as e:  # noqa: BLE001 — 取不到配置也是失败结果，调度器据此降级
         return _fail(f"env_config_failed: {type(e).__name__}: {str(e)[:200]}")
     try:
-        async with lock_for_cfg(cfg):
+        async with gate_for_cfg(cfg):
             fut = asyncio.ensure_future(asyncio.to_thread(
                 run_remote, runner, args,
                 docker_container=cfg.get("docker_container", "") or "",
