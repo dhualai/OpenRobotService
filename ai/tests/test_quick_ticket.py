@@ -695,8 +695,9 @@ def test_task_fields_store_usp_version(monkeypatch):
     import types
 
     class _TaskType:
-        PROBLEM, BUG, FEATURE, SUPPORT, OTHER = (
-            "problem", "bug", "feature", "support", "other")
+        PROBLEM, BUG, FIX, FEATURE, REQUIREMENT, RELEASE, SUPPORT, OTHER = (
+            "problem", "bug", "fix", "feature", "requirement", "release",
+            "support", "other")
 
     class _TaskPriority:
         URGENT, HIGH, MEDIUM, LOW = ("urgent", "high", "medium", "low")
@@ -761,8 +762,9 @@ def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch):
     import types
 
     class _TaskType:
-        PROBLEM, BUG, FEATURE, SUPPORT, OTHER = (
-            "problem", "bug", "feature", "support", "other")
+        PROBLEM, BUG, FIX, FEATURE, REQUIREMENT, RELEASE, SUPPORT, OTHER = (
+            "problem", "bug", "fix", "feature", "requirement", "release",
+            "support", "other")
 
     class _TaskPriority:
         URGENT, HIGH, MEDIUM, LOW = ("urgent", "high", "medium", "low")
