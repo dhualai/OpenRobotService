@@ -467,16 +467,59 @@ async def ask_question_stream(
         # 旧前端不传 persist_user_message → 走原逻辑（只建 assistant 占位），行为不变。
         if qa_req.conversation_id:
             try:
+                from sqlalchemy import select as _select, update as _update
+                from app.modules.call.models.message import (
+                    Message as _Message, MessageRole as _MessageRole)
                 db = AsyncSessionLocal()
+                _cid = int(qa_req.conversation_id)
+                _client_id = (qa_req.client_message_id or "").strip()
+                # 1) user 消息：persist_user_message=True 时确保存在——前端已写
+                #    （metadata 含 client_message_id）则复用，否则代建。这样前端
+                #    append 失败也不会出现「只有回答没有问题」，重试同键不重复。
+                if qa_req.persist_user_message and _client_id:
+                    _existing_user = await db.scalar(
+                        _select(_Message).where(
+                            _Message.conversation_id == _cid,
+                            _Message.role == _MessageRole.USER,
+                            _Message.metadata_.like(f'%"{_client_id}"%'),
+                        ).order_by(_Message.id.desc()).limit(1))
+                    if _existing_user is not None:
+                        user_msg_id = _existing_user.id
+                    else:
+                        _um = await MessageService.create_message(db, MessageCreate(
+                            conversation_id=_cid,
+                            role="user",
+                            content=qa_req.query,
+                            message_type="text",
+                            metadata_=json.dumps(
+                                {"client_message_id": _client_id}, ensure_ascii=False),
+                        ))
+                        user_msg_id = _um.id
+                # 2) assistant 占位：同一 user 下已有占位（上次重试遗留）则复用，
+                #    避免重复请求产生多条相同回答；复用时清空旧内容重新流式写入。
                 if persist_msg_id is None:
-                    msg = await MessageService.create_message(db, MessageCreate(
-                        conversation_id=qa_req.conversation_id,
-                        role="assistant",
-                        content="",
-                        message_type="text",
-                    ))
-                    persist_msg_id = msg.id
-                    yield f"event: message_created\ndata: {json.dumps({'message_id': persist_msg_id}, ensure_ascii=False)}\n\n"
+                    _reused_assistant = None
+                    if user_msg_id is not None:
+                        _reused_assistant = await db.scalar(
+                            _select(_Message.id).where(
+                                _Message.conversation_id == _cid,
+                                _Message.role == _MessageRole.ASSISTANT,
+                                _Message.parent_message_id == user_msg_id,
+                            ).order_by(_Message.id.desc()).limit(1))
+                    if _reused_assistant is not None:
+                        persist_msg_id = _reused_assistant
+                        await db.execute(_update(_Message).where(
+                            _Message.id == persist_msg_id).values(content=""))
+                    else:
+                        msg = await MessageService.create_message(db, MessageCreate(
+                            conversation_id=_cid,
+                            role="assistant",
+                            content="",
+                            message_type="text",
+                            parent_message_id=user_msg_id,
+                        ))
+                        persist_msg_id = msg.id
+                    yield f"event: message_created\ndata: {json.dumps({'message_id': persist_msg_id, 'user_message_id': user_msg_id}, ensure_ascii=False)}\n\n"
             except Exception as e:
                 logger.warning(f"[sse] 建 assistant 消息失败（降级为不持久化） sid={qa_req.session_id[:8]}: {e}")
                 if db is not None:

@@ -82,6 +82,7 @@ export const TICKET_TYPE_DISPLAY_MAP: Record<string, string> = {
 
 export const TICKET_TYPE_VALUE_MAP: Record<string, string> = {
   '缺陷': 'bug',
+  '基线缺陷': 'fix',
   '功能': 'feature',
   '支持': 'support',
   '问题': 'problem',
