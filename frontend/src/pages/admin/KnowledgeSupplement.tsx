@@ -95,17 +95,20 @@ export default function KnowledgeSupplement() {
         <span className={source === '' ? 'on' : ''} onClick={() => { setSource(''); setStatus('open'); }}>
           缺口知识点
         </span>
-        <span className={source === 'user' ? 'on' : ''} onClick={() => { setSource('user'); setStatus('submitted'); }}>
+        <span className={source === 'user' ? 'on' : ''} onClick={() => { setSource('user'); setStatus('pending_review'); }}>
           用户投稿 {source === 'user' ? (summary.submitted ?? 0) : ''}
         </span>
       </div>
       <div className="ks-stat">
         <span className={status === '' ? 'on' : ''} onClick={() => setStatus('')}>全部</span>
-        {FILTERS.filter((f) => !(source === 'user' && (f.key === 'open' || f.key === 'ticketed')))
-          .filter((f) => !(source === '' && f.key === 'submitted'))
-          .map((f) => (
+        {(source === 'user'
+          ? [{ key: 'pending_review', label: '待审核' }, { key: 'approved', label: '已入库' }, { key: 'rejected', label: '已驳回' }]
+          : FILTERS.filter((f) => f.key !== 'submitted')
+        ).map((f) => (
           <span key={f.key} className={status === f.key ? 'on' : ''} onClick={() => setStatus(f.key)}>
-            {f.label} {summary[f.key] ?? 0}
+            {f.label} {f.key === 'pending_review'
+              ? (summary.submitted ?? 0) + (summary.reviewing ?? 0)
+              : (summary[f.key] ?? 0)}
           </span>
         ))}
       </div>

@@ -2,9 +2,10 @@
 // 入口：我要摇人导航栏 / 空会话卡片 / AI 回答下方「补充答案」。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Navbar, Textarea, Toast } from 'tdesign-mobile-react';
+import { Navbar, Toast } from 'tdesign-mobile-react';
 import { ApiError } from '@/api/client';
 import {
+  fetchAnswerPreview,
   fetchMyKnowledgeDetail,
   fetchSimilarKnowledge,
   submitKnowledge,
@@ -13,6 +14,8 @@ import {
   type SimilarKnowledgeResult,
 } from '@/api/kbSupplement';
 import { fetchUspManagedVersions, type UspManagedVersion } from '@/api/usp';
+import KbSupplementEditor from '@/shared/components/KbSupplementEditor';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 
 const CSS = `
 .kc-page { min-height: 100vh; background: #f6f7f9; padding-bottom: 96px; }
@@ -46,6 +49,11 @@ const CSS = `
 .kc-submit:disabled { background: #93c5fd; }
 .kc-mine { display: inline-flex; margin-top: 8px; font-size: 12.5px; color: #2563eb; }
 .kc-error { margin-top: 8px; font-size: 12.5px; color: #dc2626; }
+.kc-ai-btn { border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; border-radius: 10px; padding: 8px 12px; font-size: 13px; cursor: pointer; }
+.kc-ai-btn:disabled { opacity: .6; }
+.kc-preview { margin-top: 8px; border: 1px solid #e0e7ff; background: #f8faff; border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.7; color: #1f2937; }
+.kc-preview-title { font-weight: 600; color: #3730a3; margin-bottom: 4px; }
+.kc-preview-note { margin-top: 8px; font-size: 12px; color: #6b7280; line-height: 1.6; }
 `;
 
 function scoreLabel(item: SimilarKnowledgeItem): string {
@@ -74,6 +82,8 @@ export default function KnowledgeContribute() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [loadingEdit, setLoadingEdit] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [preview, setPreview] = useState<{ answer: string; has_knowledge: boolean; degraded?: boolean } | null>(null);
 
   // 编辑已驳回/待审核的投稿：回填正文与版本
   useEffect(() => {
@@ -198,7 +208,7 @@ export default function KnowledgeContribute() {
               value={title}
               maxLength={100}
               disabled={Boolean(editId)}
-              onChange={(e) => { setTitle(e.target.value); setSimilar(null); setAck(false); }}
+              onChange={(e) => { setTitle(e.target.value); setSimilar(null); setAck(false); setPreview(null); }}
               placeholder="输入标题，自动检索相似知识"
             />
             <button type="button" onClick={() => {
@@ -234,6 +244,41 @@ export default function KnowledgeContribute() {
               </label>
             </div>
           )}
+          {title.trim().length >= 2 && (
+            <div style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="kc-ai-btn"
+                disabled={previewLoading}
+                onClick={() => {
+                  const q = title.trim();
+                  if (q.length < 2) return;
+                  setPreviewLoading(true);
+                  fetchAnswerPreview(q)
+                    .then((data) => setPreview({ answer: data.answer || '', has_knowledge: Boolean(data.has_knowledge), degraded: data.degraded }))
+                    .catch(() => setPreview({ answer: '', has_knowledge: false, degraded: true }))
+                    .finally(() => setPreviewLoading(false));
+                }}
+              >
+                {previewLoading ? 'AI 回答生成中…' : '看看 AI 现在怎么回答这个问题'}
+              </button>
+              {preview && (
+                <div className="kc-preview">
+                  {preview.degraded && !preview.answer
+                    ? 'AI 预览暂时不可用，请以检索结果为准。'
+                    : preview.answer
+                      ? (
+                        <>
+                          <div className="kc-preview-title">AI 现在会这样回答：</div>
+                          <MarkdownRenderer content={preview.answer} compact />
+                          <div className="kc-preview-note">如果 AI 已经能回答，说明知识库可能已有相关内容，请先确认是否有必要补充。</div>
+                        </>
+                      )
+                      : '知识库暂无相关内容，欢迎补充。'}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <section className="kc-card">
@@ -243,14 +288,7 @@ export default function KnowledgeContribute() {
           </p>
           <span className="kc-reward">审核通过有奖励 · 由审核人按质量定档</span>
           <label className="kc-label">知识点内容</label>
-          <Textarea
-            className="kc-textarea"
-            value={content}
-            maxlength={20000}
-            autosize={{ minRows: 6, maxRows: 14 }}
-            placeholder="现象 / 适用条件 / 操作步骤 / 结论；有版本差异请写清楚"
-            onChange={(v) => setContent(String(v))}
-          />
+          <KbSupplementEditor value={content} onChange={setContent} />
           <label className="kc-label">关联 USP</label>
           <label className="kc-usp">
             <input type="checkbox" checked={relatedUsp} onChange={(e) => setRelatedUsp(e.target.checked)} />

@@ -187,17 +187,52 @@ class SupplementMergeReq(BaseModel):
     drafts: List[dict] = []
 
 
+async def _dense_search_best_domain(service, query: str, top_k: int, tag: str) -> list:
+    """向量检索 team/company，取 top1 更高的那个域的 top_k（搜索框只给最相关的一个域）。"""
+    per_domain = []
+    for domain in ("team", "company"):
+        try:
+            part = await asyncio.wait_for(
+                service.retrieve_dense_domain(query, domain, top_k=top_k),
+                timeout=8,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{tag}] {domain} 检索失败: {type(e).__name__}: {str(e)[:200]}")
+            part = []
+        items = []
+        seen = set()
+        for r in part or []:
+            source_file = str(getattr(r, "source_file", "") or "")
+            if source_file.startswith(".") or "/." in source_file or "_bak_" in source_file:
+                continue
+            title = str(getattr(r, "title", "") or "").strip()
+            key = (source_file, title)
+            if key in seen:
+                continue
+            seen.add(key)
+            score = max(0.0, min(1.0, float(getattr(r, "vector_score", 0) or getattr(r, "score", 0) or 0)))
+            items.append({
+                "id": str(getattr(r, "id", "") or ""),
+                "title": title,
+                "content": str(getattr(r, "content", "") or "").strip(),
+                "domain": str(getattr(r, "domain", "") or domain),
+                "sub_domain": str(getattr(r, "sub_domain", "") or ""),
+                "source_file": source_file,
+                "score": round(score, 4),
+            })
+        items.sort(key=lambda item: item["score"], reverse=True)
+        per_domain.append((domain, items[:top_k]))
+    _, best_items = max(per_domain, key=lambda pair: pair[1][0]["score"] if pair[1] else -1)
+    return best_items
+
+
 @kb_router.get("/similar", summary="知识补充：相似知识检索（用户先搜后补）")
 async def kb_similar(
     request: Request,
     q: str = Query(..., min_length=1, max_length=500),
-    top_k: int = Query(5, ge=1, le=10),
+    top_k: int = Query(3, ge=1, le=10),
 ):
-    """按用户输入检索已入库知识，返回标题/摘要/来源/相似度。
-
-    与「我要摇人」共用同一套混合检索（dense + sparse），只查 team/company，
-    跳过 reranker 以控制搜索框延迟；检索失败降级为空结果，不阻塞投稿。
-    """
+    """按用户输入做纯向量检索（team/company 取匹配更好的域），返回 top3 标题/摘要/相似度。"""
     username, _ = _current_user(request)
     if not username:
         raise HTTPException(401, "未登录")
@@ -211,42 +246,76 @@ async def kb_similar(
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[kb-similar] 检索服务初始化失败: {type(e).__name__}: {str(e)[:200]}")
         return {"items": []}
-    results = []
-    for domain in ("team", "company"):
-        try:
-            part = await asyncio.wait_for(
-                service.retrieve_domain(query, domain, top_k=top_k, skip_rerank=True),
-                timeout=8,
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"[kb-similar] {domain} 检索失败: {type(e).__name__}: {str(e)[:200]}")
-            part = []
-        results.extend(part or [])
+    hits = await _dense_search_best_domain(service, query, top_k, "kb-similar")
+    items = [{
+        "kind": "kb",
+        "id": hit["id"],
+        "title": hit["title"],
+        "snippet": hit["content"][:240],
+        "domain": hit["domain"],
+        "sub_domain": hit["sub_domain"],
+        "source_file": hit["source_file"],
+        "score": hit["score"],
+    } for hit in hits[:top_k]]
+    return {"items": items}
 
-    items = []
-    seen = set()
-    for r in results:
-        source_file = str(getattr(r, "source_file", "") or "")
-        if source_file.startswith(".") or "/." in source_file or "_bak_" in source_file:
-            continue
-        key = (source_file, getattr(r, "title", ""))
-        if key in seen:
-            continue
-        seen.add(key)
-        content = str(getattr(r, "content", "") or "").strip()
-        score = float(getattr(r, "vector_score", 0) or getattr(r, "sparse_score", 0) or getattr(r, "score", 0) or 0)
-        items.append({
-            "kind": "kb",
-            "id": str(getattr(r, "id", "") or ""),
-            "title": str(getattr(r, "title", "") or "").strip(),
-            "snippet": content[:240],
-            "domain": str(getattr(r, "domain", "") or ""),
-            "sub_domain": str(getattr(r, "sub_domain", "") or ""),
-            "source_file": source_file,
-            "score": round(score, 4),
-        })
-    items.sort(key=lambda item: item["score"], reverse=True)
-    return {"items": items[:top_k]}
+
+class KbAnswerPreviewReq(BaseModel):
+    q: str = Field(..., min_length=1, max_length=500)
+    top_k: int = Field(3, ge=1, le=5)
+
+
+@kb_router.post("/answer-preview", summary="知识补充：检索 + 大模型预览「我要摇人」会怎么回答")
+async def kb_answer_preview(request: Request, req: KbAnswerPreviewReq):
+    """用现有知识库向量检索 top3 + 轻量模型，生成「我要摇人」对被搜标题的回答预览。"""
+    username, _ = _current_user(request)
+    if not username:
+        raise HTTPException(401, "未登录")
+    query = (req.q or "").strip()
+    if len(query) < 2:
+        return {"answer": "", "sources": [], "has_knowledge": False}
+    try:
+        from ai.core.retrieval import get_retrieval_service
+
+        service = await get_retrieval_service()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-answer-preview] 检索服务初始化失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"answer": "", "sources": [], "has_knowledge": False, "degraded": True}
+
+    items = await _dense_search_best_domain(service, query, req.top_k, "kb-answer-preview")
+    if not items:
+        return {"answer": "", "sources": [], "has_knowledge": False}
+
+    context = "\n\n".join(
+        f"【{item['title'] or '未命名'}】\n{item['content'][:1200]}" for item in items
+    )
+    try:
+        from ai.core import get_intent_client
+
+        llm = await get_intent_client()
+        out = await asyncio.wait_for(
+            llm.complete(
+                prompt=(
+                    "下面是知识库检索到的资料。请以「我要摇人」知识助手的口吻，仅基于这些资料"
+                    f"回答用户问题：{query}\n\n资料：\n{context}\n\n"
+                    "要求：直接回答问题，给出关键步骤/结论；资料不足时明确说现有知识库没有相关内容，"
+                    "不要编造资料之外的信息；控制在 300 字以内。"
+                ),
+                system_prompt="你是仓储物流机器人售后知识助手，只基于给定资料回答。",
+                max_tokens=450, temperature=0.2, thinking=False,
+            ),
+            timeout=25,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-answer-preview] LLM 生成失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"answer": "", "sources": items, "has_knowledge": True, "degraded": True}
+    answer = (out or "").strip()
+    return {
+        "answer": answer,
+        "sources": [{k: v for k, v in item.items() if k != "content"} for item in items],
+        "has_knowledge": True,
+        "degraded": not bool(answer),
+    }
 
 
 @kb_router.post("/supplement/merge", summary="知识补充：多份答案草稿 → AI 汇总标准答案")

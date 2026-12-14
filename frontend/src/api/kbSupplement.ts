@@ -286,9 +286,25 @@ export interface SimilarKnowledgeResult {
   threshold: number;
 }
 
-export async function fetchSimilarKnowledge(q: string, topK = 5): Promise<SimilarKnowledgeResult> {
+export async function fetchSimilarKnowledge(q: string, topK = 3): Promise<SimilarKnowledgeResult> {
   const qs = new URLSearchParams({ q, top_k: String(topK) });
   const res = await callRequest<{ code: number; data: SimilarKnowledgeResult }>(`/kb/similar?${qs}`, { skipCache: true });
+  return res.data;
+}
+
+export interface AnswerPreviewResult {
+  answer: string;
+  sources: Array<{ title?: string; source_file?: string; score?: number }>;
+  has_knowledge: boolean;
+  degraded?: boolean;
+}
+
+export async function fetchAnswerPreview(q: string): Promise<AnswerPreviewResult> {
+  const res = await callRequest<{ code: number; data: AnswerPreviewResult }>('/kb/answer-preview', {
+    method: 'POST',
+    body: JSON.stringify({ q }),
+    timeout: 45_000,
+  });
   return res.data;
 }
 

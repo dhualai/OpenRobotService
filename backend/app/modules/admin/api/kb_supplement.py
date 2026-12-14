@@ -298,7 +298,10 @@ async def list_questions(
     if not (is_kb_viewer(user) or _is_operator(user) or _is_reviewer(user)):
         raise HTTPException(403, "仅智能规划研究院成员可查看知识补充")
     stmt = select(KbSupplementQuestion)
-    if status:
+    if status == "pending_review":
+        # 用户投稿「待审核」= 新提交 + 审核人已打开（审核中），避免点开后从列表消失
+        stmt = stmt.where(KbSupplementQuestion.status.in_(("submitted", "reviewing")))
+    elif status:
         stmt = stmt.where(KbSupplementQuestion.status == status)
     if source:
         stmt = stmt.where(KbSupplementQuestion.source == source)
@@ -348,6 +351,12 @@ async def question_detail(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
+    # 用户投稿：审核人点开详情即视为开始审核，状态 submitted → reviewing；
+    # 用户侧「我的投稿」随之显示「审核中」，期间不可再修改。
+    if (getattr(q, "source", "gap") or "gap") == "user" and q.status == "submitted" \
+            and (_is_reviewer(user) or _is_admin(user)):
+        q.status = "reviewing"
+        await db.commit()
     drafts = (await db.execute(
         select(KbSupplementDraft).where(KbSupplementDraft.question_id == qid)
         .order_by(KbSupplementDraft.is_merged.desc(), KbSupplementDraft.updated_at.desc())
