@@ -1,0 +1,2 @@
+[Outbox] 投递失败 id=nob_eedcf6a616214045a59a61fba924cf55: 'types.SimpleNamespace' object has no attribute 'NEW_TICKET'
+[Outbox] 投递失败 id=nob_615707812f514e128690daac94dfec2a: 'types.SimpleNamespace' object has no attribute 'NEW_TICKET'
