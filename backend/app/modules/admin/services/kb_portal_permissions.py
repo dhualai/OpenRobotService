@@ -20,8 +20,8 @@ def ensure_kb_portal_permission() -> None:
         resource_type="frontend",
         action="write",
         description=(
-            "智库（/t/app/kb/）写权限：有本码者在智库内为 engineer 可编辑；"
-            "admin 账号直通；其他已登录用户为 guest 只读"
+            "智库（/t/app/kb/）写权限：有本码者在智库内记为 engineer，"
+            "不自动获得模块写授权；admin 账号直通；其他已登录用户为 guest 只读"
         ),
     )
     IdentityService.add_permission(
@@ -31,7 +31,7 @@ def ensure_kb_portal_permission() -> None:
         resource_type="frontend",
         action="admin",
         description=(
-            "智库（/t/app/kb/）管理员：映射为 role=admin，可编辑任意需求"
-            "（非 admin 只能改自己创建的）、管理用户与授权；默认派生给超级管理员"
+            "智库（/t/app/kb/）管理员权限码：文档服务不据此自动升成文档管理员，"
+            "文档角色在智库用户表里维护"
         ),
     )
