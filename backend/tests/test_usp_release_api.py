@@ -11,24 +11,26 @@ def prepare(client, monkeypatch, tmp_path):
     return "/api/admin/usp/versions/2.11.0/release"
 
 
-def test_release_can_be_edited_from_product_and_knowledge_base(client, monkeypatch, tmp_path):
+def test_draft_and_published_release_are_separate(client, monkeypatch, tmp_path):
     url = prepare(client, monkeypatch, tmp_path)
     initial = client.get(url).json()
     assert initial["can_edit"] is True
     response = client.put(url, json={"content": "# 更新", "tip": "重启", "revision": initial["revision"]})
     assert response.status_code == 200
     saved = response.json()
-    kb_url = "/api/admin/usp/knowledge-release"
-    linked = client.get(kb_url, params={"path": saved["path"]})
-    assert linked.status_code == 200
-    assert linked.json()["content"] == "# 更新"
-    response = client.put(kb_url, json={"path": saved["path"], "content": "知识库更新", "revision": saved["revision"]})
+    assert saved["content"] is None and saved["draft_content"] == "# 更新"
+    assert client.put(url, json={"content": "过期", "tip": "", "revision": initial["revision"]}).status_code == 409
+    response = client.put(url, json={"content": "# 审核后发布", "tip": "重启", "revision": saved["revision"], "publish": True})
     assert response.status_code == 200
-    assert client.get(url).json()["tip"] == "重启"
-    assert client.get(url).json()["content"] == "知识库更新"
-    history = client.get(url + "/history").json()["items"]
-    assert [event["source"] for event in history] == ["knowledge_base", "usp"]
-    assert {event["updated_by"] for event in history} == {"editor"}
+    published = response.json()
+    assert published["content"] == "# 审核后发布" and published["draft_content"] is None
+    assert published["tip"] == "重启" and published["updated_by"] == "editor"
+    assert published["published_at"]
+    assert client.put(url, json={"content": "下次更新", "tip": "", "revision": published["revision"]}).status_code == 200
+    client.actor["permissions"] = []
+    viewer = client.get(url).json()
+    assert viewer["content"] == "# 审核后发布" and "draft_content" not in viewer
+    assert not list(tmp_path.rglob("*.md")) and not list(tmp_path.rglob("*.json"))
 
 
 def test_read_only_viewer_cannot_edit_generate_or_access_work_order_sources(client, monkeypatch, tmp_path):
@@ -36,7 +38,7 @@ def test_read_only_viewer_cannot_edit_generate_or_access_work_order_sources(clie
     client.actor["permissions"] = []
     snapshot = client.get(url).json()
     assert snapshot["can_edit"] is False
-    assert client.put(url, json={"content": "edit", "tip": "", "revision": snapshot["revision"]}).status_code == 403
+    assert client.put(url, json={"content": "edit", "tip": "", "revision": "a" * 64}).status_code == 403
     assert client.post(url + "-draft", json={"task_ids": ["1"]}).status_code == 403
     assert client.get("/api/admin/usp/release-work-orders").status_code == 403
 
@@ -70,8 +72,11 @@ def test_internal_audit_snapshots_are_not_exposed_by_generic_kb_reader(client, m
     url = prepare(client, monkeypatch, tmp_path)
     current = client.get(url).json()
     assert client.put(url, json={"content": "公开", "tip": "", "revision": current["revision"]}).status_code == 200
-    event = client.get(url + "/history").json()["items"][0]
-    assert client.get("/api/admin/kb/file", params={"path": f".usp-release-history/{event['id']}.json"}).status_code == 403
+    identifier = "a" * 32
+    snapshots = tmp_path / ".usp-release-history"
+    snapshots.mkdir()
+    (snapshots / f"{identifier}.json").write_text("{}", encoding="utf-8")
+    assert client.get("/api/admin/kb/file", params={"path": f".usp-release-history/{identifier}.json"}).status_code == 403
     assert client.get("/api/admin/kb/tree", params={"path": ".usp-release-history"}).status_code == 403
 
 
@@ -106,15 +111,16 @@ def test_ai_endpoints_return_only_draft_and_never_publish(client, monkeypatch, t
     assert client.post(url + "-draft", json={"task_ids": ["../../1"]}).status_code == 422
 
 
-def test_legacy_numeric_alias_can_publish_and_canonical_copy_keeps_kb_editable(client, monkeypatch, tmp_path):
+def test_legacy_numeric_alias_can_publish_and_canonical_copy_keeps_release(client, monkeypatch, tmp_path):
     url = prepare(client, monkeypatch, tmp_path)
     with client.engine.begin() as connection:
         connection.execute(text("UPDATE usp_version_settings SET version_id='v2.11.0' WHERE version_id='2.11.0'"))
     current = client.get(url).json()
-    response = client.put(url, json={"content": "兼容旧编号", "tip": "兼容", "revision": current["revision"]})
+    response = client.put(url, json={"content": "兼容旧编号", "tip": "兼容", "revision": current["revision"], "publish": True})
     assert response.status_code == 200
     assert response.json()["version_id"] == "2.11.0"
     assert client.put("/api/admin/usp/versions/2.11.0/documents", json={"document_ids": []}).status_code == 200
-    result = client.get("/api/admin/usp/knowledge-release", params={"path": response.json()["path"]})
+    result = client.get(url)
     assert result.status_code == 200
     assert result.json()["version_id"] == "2.11.0"
+    assert result.json()["content"] == "兼容旧编号"
