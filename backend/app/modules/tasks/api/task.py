@@ -3361,6 +3361,9 @@ async def complete_task_step(
     # 避免上一节点累计的回合把新节点直接带到"满回合/升级上报"状态
     ticket.step_negotiation_round = 1
     round_meta = {**round_meta, "bump_round": False, "round": 1}
+    from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
+
+    await enqueue_on_release_step(db, ticket, old_step_name)
     await db.commit()
 
     # 操作日志 + 系统评论
@@ -3533,6 +3536,9 @@ async def negotiate_step(
 
     # 回合计数：对手回应 +1
     round_meta = _apply_step_update_meta(ticket, current_user, username)
+    from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
+
+    await enqueue_on_release_step(db, ticket, old_step_name)
     await db.commit()
 
     user_name = current_user.get('name', username) if isinstance(current_user, dict) else getattr(current_user, "name", None) or username

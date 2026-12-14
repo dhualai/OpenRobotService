@@ -5,10 +5,10 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.models.usp_version import UspVersion
 from app.models.ors_version import OrsVersion
 from app.modules.admin.api import kb_browse
 from app.modules.admin.services.usp_release_content import read_release
+from app.modules.admin.services.usp_release_generation import process_next_generation
 from app.modules.admin.services.usp_version_schedule import next_refresh, sync_versions, utcnow
 
 
@@ -20,24 +20,23 @@ def run_once(*, now: datetime | None = None, kb_root: Path | None = None) -> Non
     root = kb_root if kb_root is not None else kb_browse.KB_ROOT
     with SessionLocal() as db:
         try:
-            sync_versions(db, now or utcnow(), root)
+            sync_versions(db, now or utcnow(), root, scan_history=False)
             db.commit()
         except Exception:
             db.rollback()
             raise
-    for model in (UspVersion, OrsVersion):
-        with SessionLocal() as db:
-            pending_ids = list(db.scalars(select(model.version_id).where(model.version_meta["release_state"]["sync_pending"].as_boolean().is_(True))))
-            for version_id in pending_ids:
-                try:
-                    row = db.get(model, version_id)
-                    if row is not None:
-                        result = read_release(db, row, root)
-                        if result.get("sync_warning"):
-                            logger.warning("%s Release 同步等待核对 version=%s: %s", model.__tablename__, version_id, result["sync_warning"])
-                except Exception:
-                    db.rollback()
-                    logger.exception("%s Release 同步恢复失败，将重试 version=%s", model.__tablename__, version_id)
+    with SessionLocal() as db:
+        pending_ids = list(db.scalars(select(OrsVersion.version_id).where(OrsVersion.version_meta["release_state"]["sync_pending"].as_boolean().is_(True))))
+        for version_id in pending_ids:
+            try:
+                row = db.get(OrsVersion, version_id)
+                if row is not None:
+                    result = read_release(db, row, root)
+                    if result.get("sync_warning"):
+                        logger.warning("ORS Release 同步等待核对 version=%s: %s", version_id, result["sync_warning"])
+            except Exception:
+                db.rollback()
+                logger.exception("ORS Release 同步恢复失败，将重试 version=%s", version_id)
 
 
 async def scheduler_loop():
@@ -46,6 +45,10 @@ async def scheduler_loop():
             await asyncio.to_thread(run_once)
         except Exception:
             logger.exception("USP 周版本同步失败，将重试；未提交的版本变更已回滚")
+        try:
+            await process_next_generation()
+        except Exception:
+            logger.exception("USP Release 草稿队列处理失败，将重试")
         now = utcnow()
         await asyncio.sleep(min(60, max(1, (next_refresh(now) - now).total_seconds())))
 

@@ -61,6 +61,28 @@ describe('Release 人工编辑与审阅草稿', () => {
     expect(screen.getByRole('textbox', { name: 'Release 内容' })).toHaveValue(snapshot.content);
   });
 
+  it('loads the stored AI draft and keeps the published content until explicit publication', async () => {
+    const stored = { ...snapshot, draft_supported: true, draft_content: '# AI 已落库草稿' };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(stored);
+    api.saveUspKnowledgeRelease.mockImplementation(async (_versionId, payload) => payload.publish
+      ? { ...stored, content: payload.content, draft_content: null, revision: 'rev-3' }
+      : { ...stored, draft_content: payload.content, revision: 'rev-2' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const dialog = await openEditor();
+    const textarea = within(dialog).getByRole('textbox', { name: 'Release 内容' });
+    expect(textarea).toHaveValue('# AI 已落库草稿');
+    fireEvent.change(textarea, { target: { value: '# 已审核新版' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByText('原始说明')).toBeInTheDocument();
+    const review = await openEditor();
+    fireEvent.click(within(review).getByRole('button', { name: '确认发布' }));
+    await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenLastCalledWith('2.11.0', {
+      content: '# 已审核新版', tip: '原始 tip', revision: 'rev-2', publish: true,
+    }));
+    expect(await screen.findByText('已审核新版')).toBeInTheDocument();
+  });
+
   it('409 保留草稿，显式载入当前版本后以新 revision 人工保存', async () => {
     api.saveUspKnowledgeRelease.mockRejectedValueOnce(Object.assign(new Error('revision conflict'), { statusCode: 409 }));
     render(<UspKnowledgeRelease versionId="2.11.0" />);
@@ -130,7 +152,7 @@ describe('Release 人工编辑与审阅草稿', () => {
     const dialog = await openEditor();
     fireEvent.click(within(dialog).getByRole('button', { name: '从工单生成 AI 草稿' }));
     expect(await within(dialog).findByRole('checkbox', { name: /修复调度.*已完成/ })).toBeInTheDocument();
-    expect(within(dialog).getByText(/仅展示有权限的工单.*不会自动按版本筛选/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/选择版本单后.*有权限查看的直接关联工单/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: '生成草稿' })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /修复调度/ }));
     api.fetchUspReleaseWorkOrders.mockResolvedValue({ items: [{ id: 'ORS-42', title: '新功能', status: '已验收' }] });

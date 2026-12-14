@@ -9,8 +9,8 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
 }) {
   const { api: { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath } } = useProductApi();
   const [base, setBase] = useState(snapshot);
-  const [content, setContent] = useState(snapshot.pending_content ?? snapshot.content ?? '');
-  const [tip, setTip] = useState(snapshot.tip || '');
+  const [content, setContent] = useState(snapshot.draft_content ?? snapshot.pending_content ?? snapshot.content ?? '');
+  const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -19,14 +19,14 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
-  const save = async () => {
+  const save = async (publish = false) => {
     if (!base.revision || !base.can_edit || needsRefresh || picking || busy) return;
     setBusy(true);
     setError('');
     try {
       const saved = knowledgePath
         ? await saveUspKnowledgeReleaseByPath(knowledgePath, { content, revision: base.revision })
-        : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision });
+        : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision, ...(publish ? { publish } : {}) });
       if (active.current) onSaved(saved);
     } catch (failure) {
       if (!active.current) return;
@@ -61,10 +61,10 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
     <div className="usp-editor usp-release-editor" role="dialog" aria-modal="true" aria-label="编辑 Release 与 tip">
       <h3>编辑 Release 与 tip · v{base.version_id}</h3>
       <p className="usp-release-notice">Release 将公开，请勿包含敏感信息</p>
-      <p className="usp-hint">只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。</p>
+      <p className="usp-hint">{base.draft_supported ? '草稿仅编辑人员可见。核对内容后，可在版本页发布。' : '只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。'}</p>
       {base.sync_warning && <p className="usp-error" role="alert">{base.sync_warning}</p>}
       {(compared || base.pending_content != null) && <section className="usp-release-comparison" aria-label="服务器当前内容">
-        <div><h4>服务器当前内容</h4><pre>{base.content || ''}</pre><h4>服务器当前 tip</h4><pre>{base.tip || ''}</pre></div>
+        <div><h4>服务器当前内容</h4><pre>{base.draft_content ?? base.content ?? ''}</pre><h4>服务器当前 tip</h4><pre>{base.draft_tip ?? base.tip ?? ''}</pre></div>
         {base.pending_content != null && <div><h4>已保存待同步内容</h4><pre>{base.pending_content}</pre></div>}
       </section>}
       <label className="usp-release-field">Release 内容<textarea aria-label="Release 内容" rows={12} value={content} disabled={busy || picking} onChange={(event) => setContent(event.target.value)} /></label>
@@ -76,7 +76,8 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       {needsRefresh && <button className="usp-button" type="button" disabled={busy || picking} onClick={refresh}>载入最新版本进行比较</button>}
       <div className="usp-editor__actions">
         <button className="usp-button" type="button" disabled={busy} onClick={onClose}>取消</button>
-        <button className="usp-button usp-button--primary" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={save}>{busy ? '正在处理…' : '保存 Release'}</button>
+        <button className="usp-button usp-button--primary" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={() => save()}>{busy ? '正在处理…' : base.draft_supported ? '保存草稿' : '保存 Release'}</button>
+        {base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save(true)}>确认发布</button>}
       </div>
     </div>
   </div>;
