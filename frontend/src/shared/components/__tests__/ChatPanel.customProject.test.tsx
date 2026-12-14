@@ -357,6 +357,31 @@ describe('ChatPanel 草稿弹窗：输入不存在的新项目（ORS-1023）', (
     expect(screen.queryByTestId('new-project-info')).toBeNull();
   });
 
+  it('转工单按钮连点只发起一次 prepare（1211 刷屏回归）', async () => {
+    // 独立会话 id：避开本文件其他用例写入的模块级 convMessagesCache
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    mockGetConversation.mockResolvedValue({
+      id: 999,
+      title: '连点会话',
+      metadata_: JSON.stringify({ ai_session_id: 'sess_click_test' }),
+      messages: [{
+        id: 9901, role: 'user', content: '机器人原地转圈',
+        created_at: '2026-10-20T01:00:00Z', metadata_: null,
+      }],
+    });
+    storeRef.setState({ conversationId: 999 });
+    renderPanel();
+    await screen.findByText('机器人原地转圈');
+    const btn = screen.getByTestId('chat-transfer-ticket');
+    // 同步连发 3 次 click：state 尚未 flush，只有同步 ref 锁能拦住
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => expect(mockPrepare).toHaveBeenCalledTimes(1));
+  });
+
   it('按钮转工单：USP快速单草稿 → 简化弹窗，普通草稿 → 完整弹窗', async () => {
     mockPrepare.mockResolvedValueOnce({
       code: 0,

@@ -96,8 +96,13 @@ def test_usp_version_normalize_and_text_parse():
         "id": "usp_v2103", "semver": "v2.10.3"}
     assert _normalize_usp_version({"id": "", "semver": "2.10.3"}) is None
     assert _normalize_usp_version({"id": "x", "semver": "abc"}) is None
-    assert _parse_usp_version_text("2.10.3 上出现的") == {
+    assert _parse_usp_version_text("2.10.3") == {
         "id": "2.10.3", "semver": "2.10.3"}
+    assert _parse_usp_version_text("就用 2.10.3 吧") == {
+        "id": "2.10.3", "semver": "2.10.3"}
+    # 整句才是版本回答：句子里夹版本号不能被当选择（否则关闭版本面板后的
+    # 无关提问会被劫持成快速提单）
+    assert _parse_usp_version_text("2.10.3 上出现的") is None
     assert _parse_usp_version_text("没有版本号") is None
 
 

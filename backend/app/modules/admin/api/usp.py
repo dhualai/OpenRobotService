@@ -23,6 +23,11 @@ from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
 
 
 router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(require_usp_access)])
+# 只读参考数据（版本列表 / 部门人员候选）：快速提单对所有登录用户开放，
+# 不能受 USP 产品编辑权限（require_usp_access）限制，否则非智能规划研究院
+# 用户提单时版本面板 403（生产 1211 实锤：/p/app/call → /usp/versions 403）。
+# 仍要求登录；编辑类接口继续走上面的受保护 router。
+public_router = APIRouter(prefix="/usp", tags=["usp-product"])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
 MemberRole = Literal["负责人", "产品经理", "研发", "测试"]
 
@@ -218,7 +223,7 @@ def managed_version_ids(db: Session) -> list[str]:
     return sorted(versions, key=lambda version: tuple(int(part) for part in version.split(".")), reverse=True)
 
 
-@router.get("/versions")
+@public_router.get("/versions")
 def get_versions(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),
@@ -460,7 +465,7 @@ async def release_draft(
     return await generate_release_draft(db, actor, settings.version_id, body.task_ids)
 
 
-@router.get("/member-options")
+@public_router.get("/member-options")
 def member_options(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),

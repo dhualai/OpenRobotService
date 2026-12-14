@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, func, desc, update
 from typing import Optional, List, Dict
 from app.modules.call.models.message import Message, MessageRole, MessageType
 from app.modules.call.models.conversation import Conversation
@@ -26,6 +26,13 @@ class MessageService:
         
         message_data = message.dict()
         message_data["sequence"] = (max_sequence or 0) + 1
+        # 会话列表按 conversations.updated_at 排序；消息写入必须同步刷新它，
+        # 否则老会话里继续聊天不会排到最前（1211 深度检查实锤：列表顺序滞后）。
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.id == message.conversation_id)
+            .values(updated_at=func.now())
+        )
         
         # file_urls：前端可能传 JSON 字符串（已序列化）或结构（list/dict）。
         # 仅对非字符串做 safe_json_dumps，避免对已序列化字符串二次 dumps 导致双重编码。

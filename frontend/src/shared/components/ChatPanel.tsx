@@ -307,9 +307,9 @@ const mapDbMessages = (
       if (Array.isArray(vcol) && vcol.length > 0) {
         msg.vehicle_collapsed = vcol as NonNullable<Message['vehicle_collapsed']>;
       }
-      // 相关操作手册恢复（ORS-1082）：metadata_.vehicle_manuals 落库的命中手册
-      // 清单 → 气泡下的手册入口，切会话/刷新后仍在
-      const vman = meta?.vehicle_manuals;
+      // 相关操作手册恢复（ORS-1082）：后端落库 key 是 vehicle_sop_docs，
+      // 前端兜底落库用 vehicle_manuals——两个都读，切会话/刷新后入口不丢。
+      const vman = meta?.vehicle_manuals ?? meta?.vehicle_sop_docs;
       if (Array.isArray(vman) && vman.length > 0) {
         msg.vehicle_manuals = vman as NonNullable<Message['vehicle_manuals']>;
       }
@@ -413,6 +413,12 @@ const mergeDbMessages = (prev: Message[], fresh: Message[]): Message[] => {
     const base = m.project_choices ? { ...f, project_choices: m.project_choices } : f;
     // 回答反馈入口/👍👎 态度：本地刚决策出、DB 快照还没有恢复时保留，别被 merge 打掉
     let out = base;
+    if (m.vehicle_choices?.length && !out.vehicle_choices?.length) {
+      out = { ...out, vehicle_choices: m.vehicle_choices };
+    }
+    if (m.vehicle_manuals?.length && !out.vehicle_manuals?.length) {
+      out = { ...out, vehicle_manuals: m.vehicle_manuals };
+    }
     if (m.artifacts?.length && !out.artifacts?.length) out = { ...out, artifacts: m.artifacts };
     if (m.statusText && !out.statusText) out = { ...out, statusText: m.statusText };
     if (m.feedbackPrompt && !out.feedbackPrompt) out = { ...out, feedbackPrompt: true };
@@ -752,7 +758,7 @@ const MessageBubble = memo(function MessageBubble({
                         disabled={answered}
                         onClick={() => onProjectNone?.(msg.id)}
                       >
-                        <span className="chat-proj-choices__name">没有我的项目</span>
+                        <span className="chat-proj-choices__name">搜索全部项目</span>
                       </button>
                     </div>
                     {tail && <MarkdownRenderer content={tail} compact={compact} streaming={msg.streaming} />}
@@ -1218,17 +1224,6 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   }, [pressMenu, closePressMenu]);
   // 手柄拖拽：caretRangeFromPoint 把触点映射回文本位置，与固定锚点组成新选区
   // （拖过锚点自动换向）。拖拽期间 selectionchange 同步手柄位置。
-  // 菜单打开期间滚动即自动关闭（仿微信，防 fixed 锚点与气泡实际位置脱节）；
-  // scroll 不冒泡用捕获监听，wheel 兜底 PC 端 overflow 容器外滚轮
-  useEffect(() => {
-    if (!pressMenu) return;
-    window.addEventListener('scroll', closePressMenu, true);
-    window.addEventListener('wheel', closePressMenu, true);
-    return () => {
-      window.removeEventListener('scroll', closePressMenu, true);
-      window.removeEventListener('wheel', closePressMenu, true);
-    };
-  }, [pressMenu, closePressMenu]);
   const toggleCheck = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -1500,6 +1495,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const [sessionId, setSessionId] = useState<string>('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [submittingTicket, setSubmittingTicket] = useState(false);
+  // 同步锁：state 更新要等下一次渲染，连点/双按钮（转工单 + 重新检测）会在
+  // setSubmittingTicket 生效前重复发起 prepare（1211 生产：2 秒 5 次 → 5 条相同题）。
+  const submittingTicketRef = useRef(false);
   // 转工单悬浮球拖拽（设计稿：pointer 捕获拖拽，位移 >8px 视为移动并抑制点击；位置 clamp 在窗口内）
   const fabRef = useRef<HTMLButtonElement>(null);
   const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(null);
@@ -2209,10 +2207,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     return sessionId;
   }, [sessionId, newSessionId]);
 
-  /** 确保 DB 会话存在：首条消息时创建（title 用占位「新会话」，第2轮由 AI 生成后同步），后续复用 convRef */
-  const ensureConversation = async (sid: string, firstContent: string, vehicle?: string): Promise<number | null> => {
-    // vehicle 标记只在首次建会话时写入（后续 send 复用 convRef 不会覆盖）
-    if (convRef.current) return convRef.current;
+  /** 新建 DB 会话；只有用户没切走（convRef 仍为空）时才把新会话写回 convRef。
+   *  发送过程中用户切到别的会话时，绝不能把 convRef 拽回本次新建会话。 */
+  const createConversationForSend = async (sid: string, firstContent: string, vehicle?: string): Promise<number | null> => {
     try {
       const conv = await createConversation({
         title: '新会话',
@@ -2220,12 +2217,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         aiSessionId: sid,
         vehicle,
       });
-      convRef.current = conv.id;
+      if (convRef.current === null) convRef.current = conv.id;
       return conv.id;
     } catch {
       return null;
     }
   };
+
+  /** 确保 DB 会话存在：首条消息时创建（title 用占位「新会话」，第2轮由 AI 生成后同步），后续复用 convRef */
+  const ensureConversation = async (sid: string, firstContent: string, vehicle?: string): Promise<number | null> =>
+    convRef.current ?? createConversationForSend(sid, firstContent, vehicle);
   ensureConvRef.current = ensureConversation;
 
   /** 带附件发送：文件(可附文字)一起上传 /qa/upload（SSE 流式），逐步推送 VLM 分析 + 诊断。
@@ -2237,6 +2238,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     skill: AiSkill | null = null,
   ) => {
     const files = items.map((it) => it.file);
+    // 会话快照 + 可中断：上传/VLM 可能几十秒，期间切会话/卸载必须能中止 fetch，
+    // 且附件消息/回复只能落到发起时的会话，不能跟着 convRef 漂移。
+    const convAtStart = convRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
     const assistantId = uid();
@@ -2258,7 +2264,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         content: '',
         timestamp: now,
         // 复用已创建的预览 objectURL（避免重复创建；后续上传完成回填真实URL）
-        imageUrl: isImage ? (items[i].url || URL.createObjectURL(f)) : undefined,
+        // 独立 objectURL：pendingItems 的预览 URL 会在 clearPendingFiles() 时
+        // 被 revoke，直接复用会导致气泡里的 <img> 还没加载就被作废（碎图）。
+        imageUrl: isImage ? URL.createObjectURL(f) : undefined,
         attachment: isImage ? null : { name: f.name, size: f.size },
         uploading: true,
         percent: 0,
@@ -2344,7 +2352,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             }
             // 全部保存后持久化用户消息
             if (savedItems.length === files.length) {
-              convId = await ensureConversation(sid, content || `[发送了${files.length}个附件]`);
+              convId = convAtStart ?? await createConversationForSend(sid, content || `[发送了${files.length}个附件]`);
               if (convId) {
                 const cid: number = convId;
                 const fileUrls = JSON.stringify(savedItems.map((it) => ({ filename: it.filename, object_path: it.object_path, size: it.size, isImage: it.isImage })));
@@ -2424,6 +2432,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           const label = typeof st.label === 'string' ? st.label.trim() : '';
           // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
           if (stage === 'review' && st.draft) {
+            // 上传期间已切走：旧会话的确认弹窗不能弹到新会话上
+            if (convId && convRef.current !== convId) return;
             const draft = st.draft as TicketDraft;
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
@@ -2471,9 +2481,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onError: (msg) => {
           streamError = msg;
         },
+        onVisionError: (msg) => {
+          // 图片识别失败不阻断整轮（后端会降级为不分析图片），给个轻提示即可
+          Toast({ message: `图片识别失败：${msg}`, theme: 'warning' });
+        },
       },
       webSearchRef.current,
-      { skillId: skill?.id },
+      { skillId: skill?.id, signal: controller.signal },
       );
 
       if (streamError && !acc) {
@@ -2497,7 +2511,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (showFeedback) feedbackShown = true;
       }
       if (finalContent) {
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: finalContent, phase: undefined, statusText: undefined, streaming: false, ...(showFeedback ? { feedbackPrompt: true } : {}) } : m)));
         // 落库成功后回写 DB id（同 finishDrain 对账策略，防合并幽灵重复）；
         // 项目题候选/车型选项/相关手册随 metadata 持久化（切会话/刷新后按钮可恢复）
         // ⚠️ 三者合并成一个 metadata 对象：同一 key 多次展开会互相覆盖
@@ -2515,40 +2529,52 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       } else if (!hasResult) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
       } else {
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m)));
+        // 上传路径拿不到正文（纯技能/空回复）：同样要撤掉 phase/statusText，
+        // 否则气泡停在「正在分析图片/思考中」。
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, phase: undefined, statusText: undefined, streaming: false } : m)));
       }
+      // 附件首轮建出的会话要出现在抽屉里（sendWithFile 不走文本路径的
+      // setConversationId/refreshConversations）；标题可能稍后才写库，这里先入列。
+      refreshConversations();
     } catch (err) {
-      // 区分「文件从未保存成功」和「文件已保存但诊断流中断」：
-      // 前者才标红文件气泡（真上传失败），后者只提示 AI 回复中断。
-      const allSaved = savedItems.length === files.length;
-      if (allSaved) {
-        // 文件全部保存成功：不标红文件，只移除 AI 占位气泡 + 提示回复中断
+      const aborted = err instanceof DOMException && err.name === 'AbortError';
+      if (aborted) {
+        // 切会话/卸载主动中断：不打扰用户；后端 producer 可能仍落库，切回从 DB 恢复
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-        if (!isKickingToLogin()) {
-          Toast({ message: `AI 回复中断，请重试: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
-        }
       } else {
-        // 部分/全部未保存：只标红未保存成功的文件（已保存的不标红）
-        setMessages((prev) => prev.map((m) => {
-          const idx = userIds.indexOf(m.id);
-          if (idx < 0) return m;
-          const fname = files[idx]?.name ?? '';
-          const wasSaved = savedItems.some((it) => it.filename === fname);
-          return wasSaved ? m : { ...m, uploading: false, failed: true };
-        }));
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-        if (!isKickingToLogin()) {
-          Toast({ message: `发送失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+        // 区分「文件从未保存成功」和「文件已保存但诊断流中断」：
+        // 前者才标红文件气泡（真上传失败），后者只提示 AI 回复中断。
+        const allSaved = savedItems.length === files.length;
+        if (allSaved) {
+          // 文件全部保存成功：不标红文件，只移除 AI 占位气泡 + 提示回复中断
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          if (!isKickingToLogin()) {
+            Toast({ message: `AI 回复中断，请重试: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+          }
+        } else {
+          // 部分/全部未保存：只标红未保存成功的文件（已保存的不标红）
+          setMessages((prev) => prev.map((m) => {
+            const idx = userIds.indexOf(m.id);
+            if (idx < 0) return m;
+            const fname = files[idx]?.name ?? '';
+            const wasSaved = savedItems.some((it) => it.filename === fname);
+            return wasSaved ? m : { ...m, uploading: false, failed: true };
+          }));
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          if (!isKickingToLogin()) {
+            Toast({ message: `发送失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+          }
         }
       }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
   };
 
-  const send = async (text: string) => {
+  const send = async (text: string, opts?: { keepInput?: boolean; ignoreFiles?: boolean }) => {
     const content = text.trim();
-    const files = pendingItems.map((it) => it.file);
+    const files = opts?.ignoreFiles ? [] : pendingItems.map((it) => it.file);
     if (!content && files.length === 0) return;
     if (!token) { kickToLogin('请先登录'); return; }
     // 单条消息长度上限：后端 QAAskRequest.query max_length=500，超长会 422。
@@ -2590,7 +2616,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       timestamp: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, userMessage]);
-    setInput('');
+    // 选项按钮点击发送「序号/选项全文」时保留用户正在输入的内容（keepInput）；
+    // ignoreFiles 让待发附件留在输入区，不被选项消息顺带发走。
+    if (!opts?.keepInput) setInput('');
     setLoading(true);
 
     const assistantId = uid();
@@ -2704,13 +2732,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const sid = ensureSessionId();
       // 扫码进入的车型定制模式：确认时已注册（ref 已清）则跳过；异常未注册才在此兜底
       if (pendingVehicleModeRef.current) await registerVehicleModeNow(pendingVehicleModeRef.current, sid);
-      const wasNew = !convRef.current; // 新会话：首轮问答完成后才同步到列表
+      // 会话快照：发送开始时锁定本轮会话；期间用户切会话/新建会话不得改变
+      // 目标（旧代码在两个 await 之后才读 convRef，会把回复落进切换后的会话）。
+      const convAtStart = convRef.current;
+      const wasNew = !convAtStart; // 新会话：首轮问答完成后才同步到列表
       // 持久化用户消息（首条会顺带建会话）。
       // 必须 await 落库完成后再启动流式（happens-before）：user 行先提交拿到更小的 sequence，
       // 后端随后建的 assistant 占位必然排在其后——顺序由落库顺序结构性保证，与网络时序解耦。
       // metadata 携带幂等键（本地乐观 id，数字+小写字母 LIKE 安全）：后端单写入方逻辑按它
       // 复用本行（不会重复建）；前端写失败时由后端代建（persist_user_message=true）。
-      const convId = await ensureConversation(sid, content);
+      const convId = convAtStart ?? await createConversationForSend(sid, content);
       if (convId) {
         try {
           const dbMsg = await appendMessage(convId, 'user', content, { metadata: JSON.stringify({ client_message_id: userMessage.id }) });
@@ -2721,10 +2752,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           console.warn('[ChatPanel] 用户消息落库失败:', e);
         }
       }
-      // 发送时会话快照：流式期间用户可能切换会话，convRef 会被 effect 改写指向新会话。
-      // 后续 AI 回复持久化/首轮会话同步必须用此快照，否则回复会错写进新会话（表现为"过时/错位回复"）。
-      sentConvId = convRef.current;
-      setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', content: '', streaming: true, timestamp: new Date().toISOString() }]);
+      // 会话快照（发送时确定的 id）：流式期间用户切会话时，回复仍落本轮会话。
+      sentConvId = convId ?? convRef.current;
+      // 已切走就不往当前消息列表塞 assistant 占位（否则 B 会话会多出一个气泡）；
+      // 回复由后端按 sentConvId 落库，切回 A 时从 DB 恢复。
+      if (convRef.current === sentConvId) {
+        setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', content: '', streaming: true, timestamp: new Date().toISOString() }]);
+      }
 
       // 提单 Agent
       const apiPath = `${API_CONFIG.AI.BASE_URL}/qa/ask/stream`;
@@ -2965,6 +2999,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       const fullText = sanitizeAiText(acc + fullPending);
       // 前端空回复兜底：流式结束无任何内容（后端无 token 或前端解析丢字）→ 显示缺省，而非空气泡
       if (!fullText && !streamError) acc = '[未收到 AI 回复，请重试]';
+      // 整轮零 token：没有 pending 也没有定时器，上面的收尾分支都不进 →
+      // 气泡永远停在「思考中」。在 fallback 文案写入后直接定稿。
+      if (!pending && !typeTimer && !drainFinished) {
+        finishDrain();
+      }
       // 流式出错且无任何内容 → 抛出，由外层 catch 提示并移除空气泡（不再静默）
       if (streamError && !fullText) throw new Error(streamError);
 
@@ -3006,6 +3045,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (ticketCreatedThisTurn) {
         refreshTasks();
       }
+      // 标题是异步生成：即使 title 事件因超时没赶上，也刷新一次列表
+      // （新会话入列 + 标题回填），避免一直显示「新建会话」/抽屉里看不到。
+      if (sentConvId) refreshConversations();
     } catch (err) {
       // 主动中断 = AbortController 触发（fetch/reader 抛 AbortError）；其余视为真错误
       const aborted = err instanceof DOMException && err.name === 'AbortError';
@@ -3088,7 +3130,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // answered 整组禁用+所选序号加深（见 messages.map 处派生计算）
   const pickProjectChoice = (msgId: string, index: number) => {
     if (sendingRef.current) return;
-    send(String(index));
+    send(String(index), { keepInput: true, ignoreFiles: true });
   };
   const pickProjectChoiceRef = useRef(pickProjectChoice);
   pickProjectChoiceRef.current = pickProjectChoice;
@@ -3096,7 +3138,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 1329：显式「没有我的项目」= 直接发这句话（与用户手打等价，AI 跳项目追问）
   const pickProjectNone = (_msgId: string) => {
     if (sendingRef.current) return;
-    send('没有我的项目');
+    send('没有我的项目', { keepInput: true, ignoreFiles: true });
   };
   const pickProjectNoneRef = useRef(pickProjectNone);
   pickProjectNoneRef.current = pickProjectNone;
@@ -3105,7 +3147,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // query 质量更好）。ref 转发同项目题；发送锁占用时忽略，等流式结束再点。
   const pickVehicleChoice = (msgId: string, choice: string) => {
     if (sendingRef.current) return;
-    send(choice);
+    send(choice, { keepInput: true, ignoreFiles: true });
   };
   const pickVehicleChoiceRef = useRef(pickVehicleChoice);
   pickVehicleChoiceRef.current = pickVehicleChoice;
@@ -3128,7 +3170,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   }, [downloadingArtifact]);
   // SOP 文档在线查看（0930）：拉 md 正文 → 全屏抽屉渲染
   const [sopLoading, setSopLoading] = useState(false);
-  const openSopDoc = async (d: { title: string; url: string }) => {
+  // 稳定回调：内联函数会让 MessageBubble 的 memo 失效，流式期间整列表每 80ms 重渲染
+  const openSopDoc = useCallback(async (d: { title: string; url: string }) => {
     if (sopLoading) return;
     setSopLoading(true);
     try {
@@ -3152,7 +3195,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     } finally {
       setSopLoading(false);
     }
-  };
+  }, [sopLoading]);
   // 稳定 onEditChange / onEditCancel：内联箭头会让 MessageBubble 的 React.memo 失效（每次渲染新引用），
   // 导致流式 flush 时整列表重渲染、页面闪烁。包成 useCallback 后历史气泡可跳过重渲染。
   const handleEditChange = useCallback((id: string, v: string) => {
@@ -3476,9 +3519,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
 
   /** 转工单（二次确认）：prepare 生成草稿 → 弹窗核对/补字段 → confirm 入库 */
   const handleSubmitTicket = async () => {
-    if (submittingTicket || ticketConfirm.submitting) return;
+    if (submittingTicketRef.current || ticketConfirm.submitting) return;
+    if (sendingRef.current) {
+      Toast({ message: 'AI 正在回答，请稍候再转工单', theme: 'warning' });
+      return;
+    }
     if (messages.length === 0) { Toast({ message: '请先发送一条消息描述问题', theme: 'warning' }); return; }
     if (!sessionId) { Toast({ message: '会话未就绪，请先发送一条消息', theme: 'warning' }); return; }
+    submittingTicketRef.current = true;
     setSubmittingTicket(true);
     try {
       const res = await qaPrepareTicket(sessionId);
@@ -3568,6 +3616,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     } catch (err) {
       Toast({ message: `生成草稿失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
     } finally {
+      submittingTicketRef.current = false;
       setSubmittingTicket(false);
     }
   };
@@ -4432,8 +4481,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             vehiclePicked={vehiclePicked}
             vehicleExpanded={expandedVehicleIds.has(msg.id)}
             onToggleVehicleExpand={toggleVehicleExpanded}
-            onOpenSopDoc={(d) => void openSopDoc(d)}
-            onDownloadArtifact={(messageId, artifact) => void handleDownloadArtifact(messageId, artifact)}
+            onOpenSopDoc={openSopDoc}
+            onDownloadArtifact={handleDownloadArtifact}
             expandedDesc={expandedMsgIds.has(msg.id)}
             onToggleDesc={toggleMsgExpanded}
             selectMode={isCall && selectMode}
