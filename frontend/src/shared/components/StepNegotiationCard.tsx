@@ -127,6 +127,8 @@ interface StepNegotiationCardProps {
   onUnsolvableResponse?: (nextStatus: 'unsolvable' | 'in_progress', rejectReason?: string) => void;
   /** 需求单/版本单专属：隐藏主卡片内容（header/body），只渲染内部弹窗（完成阶段/打回重开/协商节点时间等） */
   hideContent?: boolean;
+  /** DRAFT/NEW + curr_step_id 为空时，卡片渲染引导态而非隐藏；点击启动按钮回调父组件打开启动工单弹窗 */
+  onStartTicket?: () => void;
 }
 
 /**
@@ -146,6 +148,7 @@ export default function StepNegotiationCard({
   onPauseResponse,
   onUnsolvableResponse,
   hideContent,
+  onStartTicket,
 }: StepNegotiationCardProps) {
   const isRequirement = ticketType === 'requirement';
   const isRelease = ticketType === 'release';
@@ -251,8 +254,31 @@ export default function StepNegotiationCard({
       Toast({ message: err?.message || '添加失败', theme: 'error' });
     }
   };
-  // 尚未开始阶段性处理（当前节点未初始化）→ 整卡隐藏
-  if (!stepName) return null;
+  // 尚未开始阶段性处理（当前节点未初始化）→ 默认整卡隐藏；但若有 onStartTicket 回调且非 hideContent（普通工单 DRAFT/NEW），
+  // 则渲染引导态：显示步骤全灰预览 + 启动工单按钮，让用户知道"该启动了"
+  if (!stepName) {
+    if (hideContent || !onStartTicket) return null;
+    return (
+      <div className="detail-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+          <h4 className="detail-card__h" style={{ marginBottom: 0 }}>工单阶段性处理</h4>
+        </div>
+        <p style={{ color: 'var(--muted-foreground)', fontSize: 13, margin: '0 0 12px' }}>
+          工单尚未启动，启动后将自动初始化处理阶段，可在此进行时间节点协商。
+        </p>
+        {normalSteps.length > 0 && (
+          <RequirementStepProgress
+            steps={stepTemplate}
+            currStepId={null}
+            ticketType={ticketType}
+          />
+        )}
+        <div style={{ marginTop: 12 }}>
+          <Button size="small" theme="primary" onClick={onStartTicket}>启动工单</Button>
+        </div>
+      </div>
+    );
+  }
 
   const endtimeText = detail?.curr_step_endtime ? formatRawDateTime(detail.curr_step_endtime) : '';
   // 最新协商理由：从系统评论中解析（negotiate-step 评论含"缘由："/旧文案"理由："）。
