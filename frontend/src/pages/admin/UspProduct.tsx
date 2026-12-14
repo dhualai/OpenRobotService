@@ -14,6 +14,7 @@ import UspDocuments from './components/UspDocuments';
 import UspVersionProgress from './components/UspVersionProgress';
 import UspVersionEditor from './components/UspVersionEditor';
 import UspKnowledgeRelease from './components/UspKnowledgeRelease';
+import UspReleaseTask from './components/UspReleaseTask';
 import '@/shared/styles/usp-product.css';
 
 export default function UspProduct() {
@@ -96,7 +97,11 @@ export default function UspProduct() {
         {activeId && <>
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
         <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>
-        <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}><div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div><p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p></UspCard>
+        <UspCard title="开发进度与工单" action={<span className="usp-badge">{manual ? '待接入' : '每周自动建单'}</span>}>
+          {!manual && <UspReleaseTask key={activeId} versionId={activeId} />}
+          <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
+          <p className="usp-empty">{manual ? '暂无版本工单，待接入“版本”类型工单' : '需求单和 Bug 单明细暂未接入'}</p>
+        </UspCard>
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
         <UspTopology />

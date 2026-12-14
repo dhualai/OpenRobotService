@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
   saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
   fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
+  fetchUspReleaseTask: vi.fn(), triggerUspReleaseTask: vi.fn(),
 }));
 
 vi.mock('@/api/usp', () => ({
@@ -47,6 +48,7 @@ describe('USP 产品页', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-07T04:00:00Z'));
     api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0' }, { version_id: '2.10.0' }], current_version_id: '2.11.0', can_edit: true });
+    api.fetchUspReleaseTask.mockImplementation(async (versionId: string) => ({ version_id: versionId, task: null, can_generate: versionId === '2.11.0', message: '系统会自动生成本周版本单' }));
     api.createUspVersion.mockResolvedValue({ version_id: '2.11.3', items: [{ version_id: '2.11.3' }, { version_id: '2.11.0' }], current_version_id: '2.11.3', can_edit: true });
     api.renameUspVersion.mockResolvedValue({ version_id: '2.11.3', items: [{ version_id: '2.11.3' }, { version_id: '2.10.0' }], current_version_id: '2.11.3', can_edit: true });
     api.fetchUspVersions.mockResolvedValue({
@@ -67,6 +69,44 @@ describe('USP 产品页', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('本周版本单复用系统任务详情入口，立即触发后不再显示生成按钮', async () => {
+    api.triggerUspReleaseTask.mockResolvedValue({ version_id: '2.11.0', can_generate: false, message: '已关联系统任务中的版本单', task: {
+      id: '9007199254740993', title: 'USP 本周版本单 · 2.11.0', status: 'in_progress', step_name: '版本规划', assignee_name: '产品经理',
+    } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '生成版本单' }));
+    expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.0');
+    expect(await screen.findByRole('link', { name: /USP 本周版本单/ })).toHaveAttribute('href', '/tasks/9007199254740993');
+    expect(screen.getByText(/版本规划.*产品经理/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '生成版本单' })).not.toBeInTheDocument();
+  });
+
+  it('版本单触发失败可重试，历史版本不能生成新版本单', async () => {
+    api.triggerUspReleaseTask.mockRejectedValue(new Error('产品经理配置已变更，请刷新重试'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '生成版本单' }));
+    expect(await screen.findByText('产品经理配置已变更，请刷新重试')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '生成版本单' })).toBeEnabled();
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
+    await waitFor(() => expect(api.fetchUspReleaseTask).toHaveBeenCalledWith('2.10.0'));
+    expect(screen.queryByRole('button', { name: '生成版本单' })).not.toBeInTheDocument();
+  });
+
+  it('计划版本可生成版本单，并说明人员配置默认向后继承', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '2.11.0', status: '当前' }, { version_id: '2.11.1', status: '计划中' }], current_version_id: '2.11.0', can_edit: true });
+    api.fetchUspReleaseTask.mockImplementation(async (versionId: string) => ({ version_id: versionId, task: null, can_generate: true, message: '系统会自动生成该版本的版本单并通知产品经理' }));
+    api.triggerUspReleaseTask.mockResolvedValue({ version_id: '2.11.1', can_generate: false, message: '已关联系统任务中的版本单', task: {
+      id: '42', title: 'USP 版本单 · 2.11.1', status: 'in_progress', step_name: '版本规划', assignee_name: '产品经理',
+    } });
+    renderPage();
+    await screen.findByRole('button', { name: '编辑参与人员' });
+    expect(screen.getByText(/后续未单独配置的版本默认沿用此人员配置/)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.11.1' } });
+    fireEvent.click(await screen.findByRole('button', { name: '生成版本单' }));
+    expect(await screen.findByRole('link', { name: 'USP 版本单 · 2.11.1' })).toHaveAttribute('href', '/tasks/42');
+    expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.1');
+  });
+
   it('展示真实数据和需求链接，不显示示例工单、进度或测试数据', async () => {
     renderPage();
     expect(await screen.findByText('真实新增内容')).toBeInTheDocument();
@@ -77,7 +117,7 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('option', { name: 'v3.0.0（计划中）' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText(/64%|312|#901|Rose Luo|点击模块查看功能描述/)).not.toBeInTheDocument();
-    expect(screen.getByText('暂无版本工单，待接入“版本”类型工单')).toBeInTheDocument();
+    expect(screen.getByText('需求单和 Bug 单明细暂未接入')).toBeInTheDocument();
     expect(screen.getByText('自动化测试与通知尚未接入')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /新增分支|添加 tip/ })).not.toBeInTheDocument();
   });
