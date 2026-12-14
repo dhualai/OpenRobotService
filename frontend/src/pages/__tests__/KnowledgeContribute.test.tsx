@@ -6,6 +6,7 @@ import KnowledgeContribute from '../knowledge/KnowledgeContribute';
 import { fetchSimilarKnowledge, submitKnowledge } from '@/api/kbSupplement';
 
 vi.mock('@/api/kbSupplement', () => ({
+  fetchAnswerPreview: vi.fn(),
   fetchSimilarKnowledge: vi.fn(),
   submitKnowledge: vi.fn(),
   fetchMyKnowledgeDetail: vi.fn(),
@@ -14,6 +15,13 @@ vi.mock('@/api/kbSupplement', () => ({
 
 vi.mock('@/api/usp', () => ({
   fetchUspManagedVersions: vi.fn(),
+}));
+
+// 富文本编辑器单独由知识补充现有组件测试覆盖；这里用 textarea 替身验证页面逻辑
+vi.mock('@/shared/components/KbSupplementEditor', () => ({
+  default: ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
+    <textarea placeholder="富文本内容" value={value} onChange={(e) => onChange(e.target.value)} />
+  ),
 }));
 
 const mockedSimilar = vi.mocked(fetchSimilarKnowledge);
@@ -51,7 +59,7 @@ describe('KnowledgeContribute', () => {
     const submit = screen.getByRole('button', { name: /提交审核|请先勾选确认/ });
     expect(submit).toBeDisabled();
 
-    await user.type(screen.getByPlaceholderText(/现象 \/ 适用条件/), '检查锁区，确认没有互锁，然后重新下发任务。');
+    await user.type(screen.getByPlaceholderText('富文本内容'), '检查锁区，确认没有互锁，然后重新下发任务。');
     await user.click(screen.getByLabelText(/我已确认，仍要补充/));
     await waitFor(() => expect(screen.getByRole('button', { name: '提交审核' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: '提交审核' }));

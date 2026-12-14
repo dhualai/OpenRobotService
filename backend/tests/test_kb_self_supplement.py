@@ -195,6 +195,8 @@ def test_approve_user_submission_rewards_submitter(tmp_path):
         def raise_for_status(self):
             return None
 
+    posted = []
+
     class _Client:
         async def __aenter__(self):
             return self
@@ -203,6 +205,7 @@ def test_approve_user_submission_rewards_submitter(tmp_path):
             return False
 
         async def post(self, *args, **kwargs):
+            posted.append((args, kwargs))
             return _Resp()
 
     with patch.object(ks, "KB_ROOT", tmp_path), \
@@ -222,3 +225,7 @@ def test_approve_user_submission_rewards_submitter(tmp_path):
     assert args.source_type == "kb_supplement_user"
     assert args.source_id == "u_1"
     assert (tmp_path / "team" / "kb_supplement" / "user" / "车不动怎么办.md").is_file()
+    # 用户投稿与缺口补充走同一个按篇增量入库接口，审核通过即刻可检索
+    ingest_calls = [kw for _args, kw in posted if "/api/ai/kb/ingest/file" in str(_args[0])]
+    assert ingest_calls, posted
+    assert ingest_calls[0]["json"]["path"] == "team/kb_supplement/user/车不动怎么办.md"

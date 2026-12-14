@@ -204,7 +204,7 @@ def _user_item(row: KbSupplementQuestion, reward: Optional[RewardRecord] = None)
 async def similar_knowledge(
     request: Request,
     q: str = Query(..., min_length=1, max_length=500),
-    top_k: int = Query(5, ge=1, le=10),
+    top_k: int = Query(3, ge=1, le=10),
     db: AsyncSession = Depends(get_db),
     user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
@@ -214,6 +214,38 @@ async def similar_knowledge(
     if len(query) < 2:
         return {"code": 0, "data": {"items": [], "high_similarity": False, "threshold": SIMILAR_THRESHOLD}}
     return {"code": 0, "data": await _collect_similar(request, db, query, top_k=top_k)}
+
+
+class AnswerPreviewReq(BaseModel):
+    q: str = Field(..., min_length=1, max_length=500)
+
+
+@router.post("/answer-preview", summary="检索 + 大模型预览 AI 会怎么回答")
+async def answer_preview(
+    request: Request,
+    req: AnswerPreviewReq,
+    user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    if not _uid(user):
+        raise HTTPException(401, "无法识别当前用户")
+    query = (req.q or "").strip()
+    if len(query) < 2:
+        return {"code": 0, "data": {"answer": "", "sources": [], "has_knowledge": False}}
+    auth = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=35) as client:
+            response = await client.post(
+                f"{settings.AI_SERVICE_URL.rstrip('/')}/api/ai/kb/answer-preview",
+                json={"q": query, "top_k": 3},
+                headers={"Authorization": auth} if auth else {},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            data = payload if isinstance(payload, dict) else {"answer": "", "sources": [], "has_knowledge": False}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[kb-self] AI 回答预览失败: {type(exc).__name__}: {str(exc)[:200]}")
+        data = {"answer": "", "sources": [], "has_knowledge": False, "degraded": True}
+    return {"code": 0, "data": data}
 
 
 @router.post("/supplements", summary="提交自助知识补充")
@@ -256,7 +288,7 @@ async def create_supplement(
             raise HTTPException(400, "关联版本不存在，请刷新版本列表后重试")
 
     # 服务端重新检索一遍，不信任前端传的 similar_hits
-    similar = await _collect_similar(request, db, f"{title}\n{content[:300]}", top_k=5)
+    similar = await _collect_similar(request, db, f"{title}\n{content[:300]}", top_k=3)
     if similar["high_similarity"] and not req.duplicate_ack:
         raise HTTPException(409, detail=_http_detail(
             "DUPLICATE_WARNING",

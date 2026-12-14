@@ -454,3 +454,21 @@ def test_list_allows_any_user_in_open_mode(make_client, db, monkeypatch):
     db.execute.side_effect = [_Res(), _Res(), _Res()]
     body = make_client(OTHER).get("/api/admin/kb/supplement-questions").json()
     assert body["code"] == 0
+
+
+def test_user_submission_detail_marks_reviewing_for_reviewer(make_client, db):
+    """审核人点开用户投稿详情：submitted → reviewing（用户侧显示审核中）。"""
+    q = _q(
+        status="submitted", source="user", submitter_id="u-bob", submitter_name="Bob",
+        ticket_id=None, ticket_no=None, assignee_id=None, assignee_name=None,
+        usp_version="2.11.2", similar_hits="", duplicate_ack=True, feedback_id="",
+        description="用户补充内容",
+    )
+    db.get.side_effect = lambda model, pk: q if model is KbSupplementQuestion else None
+    db.execute.return_value = _Res(rows=[])
+    resp = make_client(REVIEWER).get("/api/admin/kb/supplement-questions/q1")
+    assert resp.status_code == 200, resp.text
+    assert q.status == "reviewing"
+    db.commit.assert_awaited()
+    assert resp.json()["data"]["source"] == "user"
+    assert resp.json()["data"]["usp_version"] == "2.11.2"
