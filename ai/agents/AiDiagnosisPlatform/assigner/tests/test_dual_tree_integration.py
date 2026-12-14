@@ -284,7 +284,7 @@ class TestDualTreeAdapterAndArbitration:
         assert res.engineer_id == "u2"
         assert res.engineer_name == "贾爽"
         assert res.confidence_score == 0.91
-        assert "双树派单" in res.reasoning
+        assert res.reasoning == "贾爽负责单车路径规划且非原处理人"
         assert res.profile["dual_tree"]["source"] == "resp_trees"
         assert res.candidates[0]["engineer_id"] == "u2"
         # 裁决 prompt 应带上原不满意处理人标签
@@ -730,7 +730,9 @@ class TestDualTreeHistoryRoute:
             _ticket(title="很短的标题"), self._engs(), llm=llm, catalog=self._catalog(),
         ))
         assert res is not None and res.engineer_id == "u2"
-        assert "仅历史相似工单命中" in res.reasoning
+        assert "历史相似工单" in res.reasoning
+        assert "历史相似命中" in res.candidates[0]["tags"]
+        assert not res.candidates[0]["sides"]
         assert res.confidence_score == round(min(0.78, 0.45 + 0.4 * 0.8), 2)
 
     def test_no_history_keeps_original_behavior(self):
