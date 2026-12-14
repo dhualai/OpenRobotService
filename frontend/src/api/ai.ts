@@ -365,6 +365,10 @@ export interface TicketDraft {
   missing_fields?: string[];
   /** 最晚解决时间（ISO 字符串，转工单弹窗 antd DatePicker 选择 → overrides → confirm_submit 入库 → 落 Task.deadline_at） */
   deadline_at?: string;
+  /** 需求单：期望交付日期（ISO 或 YYYY-MM-DD，落 tasks.expected_delivery_date） */
+  expected_delivery_date?: string;
+  /** 版本单：计划发布时间（ISO 或 YYYY-MM-DD，落 tasks.planned_release_at） */
+  planned_release_at?: string;
   /** 协商阶段（当前步骤）ID：提单弹窗必选，落 Task.curr_step_id */
   curr_step_id?: number;
   /** 阶段完成时间（SLA，ISO 字符串）：提单弹窗必选，落 Task.curr_step_endtime */

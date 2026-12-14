@@ -2,14 +2,5 @@ from typing import Any
 
 
 def has_usp_product_access(user: Any) -> bool:
-    from app.modules.admin.api.kb_scope import KB_DEPT_ID
-
-    def field(name: str):
-        return user.get(name) if isinstance(user, dict) else getattr(user, name, None)
-
-    if field('status') != 'active':
-        return False
-    override = field('usp_product_visible')
-    if override is not None:
-        return override is True
-    return str(field('department_id') or '') == KB_DEPT_ID
+    # 已关闭 USP 调度产品的部门/字段权限限制，所有登录活跃用户均可访问
+    return True
