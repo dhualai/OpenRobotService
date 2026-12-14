@@ -3666,6 +3666,66 @@ html, body, #root {
   cursor: pointer;
   white-space: nowrap;
 }
+/* 时间窗大小选择（自定义数字输入 + 快捷预设胶囊）：选中胶囊蓝色实心 */
+.mac-period-window {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mac-period-window__label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--mac-muted-fg);
+}
+.mac-period-window__input {
+  flex-shrink: 0;
+  width: 56px;
+  padding: 4px 6px;
+  border: 1px solid var(--mac-border);
+  border-radius: 8px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: center;
+  color: var(--mac-fg);
+}
+.mac-period-window__input:focus {
+  outline: none;
+  border-color: var(--mac-blue-2);
+}
+.mac-period-window__unit {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--mac-muted-fg);
+}
+.mac-period-window__divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--mac-border);
+}
+.mac-period-window__btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--mac-border);
+  border-radius: 999px;
+  background: #fff;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--mac-muted-fg);
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+.mac-period-window__btn.is-active {
+  background: var(--mac-blue-2);
+  border-color: var(--mac-blue-2);
+  color: #fff;
+  font-weight: 600;
+}
 .mac-period-bar__hint {
   margin-top: 8px;
   font-size: 10.5px;
