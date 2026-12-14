@@ -1,0 +1,1 @@
+ERROR    app.services.notification_outbox_service:notification_outbox_service.py:364 [Outbox] 投递失败 id=nob_4f9c9b07af67480897b5558ff9697f4f: 'types.SimpleNamespace' object has no attribute 'NEW_TICKET'
