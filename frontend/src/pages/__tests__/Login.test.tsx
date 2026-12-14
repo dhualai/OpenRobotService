@@ -30,11 +30,13 @@ vi.mock('@/api/client', () => ({
 
 // Mock auth store
 const mockLogin = vi.fn();
+// 可切换的登录态：模拟 checkLoginStatus 用 localStorage 旧 token 乐观恢复出的「已登录」
+let mockIsLoggedIn = false;
 vi.mock('@/stores/auth', () => ({
   // 登录页会用它判断「刚登出」场景，不导出会在渲染时直接抛错
   isManualLogout: () => false,
   useAuthStore: (selector?: (s: Record<string, unknown>) => unknown) => {
-    const state = { login: mockLogin };
+    const state = { login: mockLogin, isLoggedIn: mockIsLoggedIn };
     if (selector) return selector(state);
     return state;
   },
@@ -151,5 +153,37 @@ describe('邀请码注册（ORS-1250）', () => {
     // login(data, username)：注册成功即写入登录态（后端注册接口直接返回 Token）
     await waitFor(() => expect(mockLogin).toHaveBeenCalledWith(expect.anything(), 'alice'));
     expect(mockNavigate).toHaveBeenCalled();
+  });
+});
+
+describe('?debug 账密通道（网页版登录修复）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockNavigate.mockClear();
+    mockLogin.mockClear();
+    mockIsLoggedIn = false;
+  });
+
+  const renderAt = (url: string) =>
+    render(
+      <MemoryRouter initialEntries={[url]}>
+        <Login />
+      </MemoryRouter>,
+    );
+
+  it('已登录脏态 + ?debug=true：停留账密表单，不被 navigate 带走', () => {
+    // 模拟 checkLoginStatus 用 localStorage 里过期/串环境的旧 token 乐观恢复出 isLoggedIn=true
+    mockIsLoggedIn = true;
+    renderAt('/login?debug=true');
+    // 表单可见，且没有被自动 navigate 到来源页（否则用户永远见不到 debug 表单，
+    // 业务请求 401 → 刷新失败 → 被兜底整页带走）
+    expect(screen.getByTestId('login-username')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('已登录且无 ?debug：保持原回跳行为（自动回来源页）', async () => {
+    mockIsLoggedIn = true;
+    renderAt('/login');
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/call', { replace: true }));
   });
 });
