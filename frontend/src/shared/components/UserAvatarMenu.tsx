@@ -297,6 +297,22 @@ export default function UserAvatarMenu() {
             </Button>
           )}
 
+          {/* 我的知识投稿（ORS-1332）：查看审核状态/奖励，修改驳回稿 */}
+          {panelView === 'main' && (
+            <Button
+              block
+              theme="primary"
+              variant="outline"
+              style={{ marginBottom: 8 }}
+              onClick={() => {
+                setVisible(false);
+                navigate('/knowledge/mine');
+              }}
+            >
+              我的知识投稿
+            </Button>
+          )}
+
           <Button
             block
             theme="primary"

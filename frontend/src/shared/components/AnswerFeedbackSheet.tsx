@@ -27,9 +27,11 @@ interface Props {
   submitting?: boolean;
   onClose: () => void;
   onSubmit: (payload: FeedbackPayload) => void | Promise<void>;
+  /** 用户选择「我来补充答案」：关闭弹层并进入知识补充页（标题由调用方预填） */
+  onSupplement?: () => void;
 }
 
-export default function AnswerFeedbackSheet({ visible, submitting = false, onClose, onSubmit }: Props) {
+export default function AnswerFeedbackSheet({ visible, submitting = false, onClose, onSubmit, onSupplement }: Props) {
   const [reason, setReason] = useState<FeedbackReason | ''>('');
   const [content, setContent] = useState('');
   const [images, setImages] = useState<string[]>([]);
@@ -141,8 +143,17 @@ export default function AnswerFeedbackSheet({ visible, submitting = false, onClo
         >
           {submitting ? '提交中…' : '提交反馈'}
         </button>
+        {onSupplement && (
+          <button
+            type="button"
+            className="fb-sheet__supplement"
+            onClick={onSupplement}
+          >
+            我来补充答案 →
+          </button>
+        )}
         <div className="fb-sheet__note">
-          后续将开放「补充答案」入口，审核通过后有现金奖励；优质反馈也有机会获得奖励。
+          补充答案经审核采纳后有现金奖励，由审核人按质量定档；优质反馈也有机会获得奖励。
         </div>
       </div>
     </Popup>

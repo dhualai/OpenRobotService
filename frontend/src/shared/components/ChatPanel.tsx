@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench, BookOpen } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
@@ -1743,6 +1743,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     });
   };
   const handleOpenFeedback = useCallback((m: Message) => openFeedbackRef.current(m), []);
+
+  // 回答反馈弹层里的「我来补充答案」：把当前问题预填为知识点标题，进入自助补充页
+  const handleSupplementFromFeedback = useCallback(() => {
+    if (!feedbackTarget) return;
+    const question = (feedbackTarget.question || '').trim().slice(0, 100);
+    setFeedbackTarget(null);
+    navigate(`/knowledge/contribute${question ? `?title=${encodeURIComponent(question)}` : ''}`);
+  }, [feedbackTarget, navigate]);
 
   const handleFeedbackSubmit = useCallback(async (payload: FeedbackPayload) => {
     if (!feedbackTarget) return;
@@ -4418,6 +4426,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             <p className="chat-view__empty-sub">
               {isCall ? `你好${name || username ? `，${name || username}` : ''}，请描述你的问题，U老师先帮你初步诊断。` : '关于系统任务的问题，可以随时问我。'}
             </p>
+            {isCall && (
+              <button
+                type="button"
+                className="chat-knowledge-entry"
+                onClick={() => navigate('/knowledge/contribute')}
+              >
+                <BookOpen size={18} strokeWidth={2} />
+                <span>知道答案？补充一条知识，审核通过有奖励</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -4896,6 +4914,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           submitting={feedbackSubmitting}
           onClose={() => { if (!feedbackSubmitting) setFeedbackTarget(null); }}
           onSubmit={handleFeedbackSubmit}
+          onSupplement={handleSupplementFromFeedback}
         />
 
         {/* 快速提单（ORS-1332）：USP产品 版本选择面板 */}
