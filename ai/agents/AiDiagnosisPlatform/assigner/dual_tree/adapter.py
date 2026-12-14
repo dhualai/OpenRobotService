@@ -300,6 +300,34 @@ def _sides_label(person: PersonHit) -> str:
     return "倾向人补入"
 
 
+_INTERNAL_REASON_TERMS = (
+    "双树", "技能树", "组织树", "节点", "分数", "置信", "ID", "L1", "L2", "L3",
+)
+
+
+def _user_facing_reason(
+    person: PersonHit,
+    arbiter_reason: str,
+    *,
+    preferred: bool,
+    engineer_name: str,
+) -> str:
+    """给提单人看的短理由：不带双树、节点、分数等内部术语。"""
+    if preferred:
+        return f"按你的选择派给{engineer_name}。" if engineer_name else "按你的选择派单。"
+    fallback = "根据当前职责匹配。"
+    if person.history_score > 0 and person.sides:
+        fallback = "问题现象与负责范围匹配，历史相似工单也指向该处理人。"
+    elif person.sides:
+        fallback = "问题现象与负责范围匹配。"
+    elif person.history_score > 0:
+        fallback = "历史相似工单指向该处理人。"
+    text = " ".join((arbiter_reason or "").split())
+    if text and len(text) <= 80 and not any(term in text for term in _INTERNAL_REASON_TERMS):
+        return text
+    return fallback
+
+
 async def _arbitrate_candidates(
     llm: Any,
     ticket: TicketContext,
@@ -324,9 +352,10 @@ async def _arbitrate_candidates(
         "你是智能派单最终裁决官。双树（技能树+组织树）已经收紧出以下候选工程师，请从中选出最合适的 1 人。",
         "",
         "【裁决规则】",
-        "1. 优先选择「技能树和组织树双路命中」且个人职责与工单问题最直接匹配的工程师。",
-        "2. 职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。",
-        "3. 标签规则：标有「倾向接单人」的优先考虑（除非完全不对口）；标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
+        "0. 用户倾向优先：候选里标有「倾向接单人」的，是用户在重派/提单时明确选择的人。只要他在候选列表里，直接选他；不要用技能匹配、职级、历史记录或组织归属覆盖用户选择。只有用户备注明确要求换人，或该人不在候选列表时，才选别人。",
+        "1. 没有明确倾向时，优先选择「技能树和组织树双路命中」且个人职责与工单问题最直接匹配的工程师。",
+        "2. 没有明确倾向时，职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。用户明确选择倾向接单人时，不受此职级规则限制。",
+        "3. 没有明确倾向时，标签规则：标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
         "4. 只能从下面候选列表的 id 中选 1 个，不要编造 id。",
     ]
     if history_hits or any(p.history_score > 0 for p in pool):
@@ -392,7 +421,11 @@ async def _arbitrate_candidates(
         )
 
     lines.append("")
-    lines.append('输出 JSON：{"engineer_id":"候选人id","confidence":0.85,"reason":"一句话中文理由"}')
+    lines.append(
+        '输出 JSON：{"engineer_id":"候选人id","confidence":0.85,'
+        '"reason":"一句话中文理由（给提单人看，不写双树、节点、分数、ID、职级等内部术语；'
+        '按用户倾向选中时直接说明按用户选择）"}'
+    )
 
     try:
         raw = await llm.complete("\n".join(lines), max_tokens=400, temperature=0.0)
@@ -584,8 +617,17 @@ async def _run_inner(
     t_decide = time.perf_counter()
     ranked = rank_people(pool)
     pool = [person for person, _score in ranked] or pool
+    preferred_hit = (
+        next((p for p in pool if p.user_id == preferred_assignee_id), None)
+        if preferred_assignee_id else None
+    )
     clear = ranked and not needs_tie_break(ranked) and pool[0].user_id != prev_assignee_id
-    if len(pool) == 1 or clear:
+    if preferred_hit is not None:
+        # 用户重派/提单时明确选了人：用户倾向优先，不再让技能或职级排序覆盖。
+        winner_hit = preferred_hit
+        confidence = max(0.9, _base_confidence(preferred_hit))
+        arbiter_reason = ""
+    elif len(pool) == 1 or clear:
         winner_hit = pool[0]
         confidence = _base_confidence(winner_hit)
         arbiter_reason = ""
@@ -611,18 +653,16 @@ async def _run_inner(
     domains_str = "、".join(
         d.get("name", "") for d in result.domains if d.get("name")
     )
-    nodes_str = "、".join(winner_hit.nodes) if winner_hit.nodes else ""
     reason_sides = _sides_label(winner_hit)
-
-    reasoning = (
-        f"派单 Agent。双树派单（{reason_sides}）。领域：{domains_str}。节点：{nodes_str}。"
+    preferred_selected = bool(
+        preferred_assignee_id and winner_hit.user_id == preferred_assignee_id
     )
-    if winner_hit.history_score > 0 and winner_hit.sides:
-        reasoning += f" 历史相似工单也指向他（{winner_hit.history_score:.2f}）。"
-    if not winner_hit.sides and winner_hit.history_score > 0:
-        reasoning += " 只有历史案例命中，置信度封顶。"
-    if arbiter_reason:
-        reasoning += f" 裁决：{arbiter_reason}"
+    reasoning = _user_facing_reason(
+        winner_hit,
+        arbiter_reason,
+        preferred=preferred_selected,
+        engineer_name=engineer_name,
+    )
 
     domain_name = next((d.get("name") or "" for d in result.domains if d.get("primary")), "")
     if not domain_name and result.domains:
@@ -648,19 +688,6 @@ async def _run_inner(
     for draft in learning.promoted:
         try_write_draft_node(draft)
     timings["skill_learning"] = round((time.perf_counter() - t_skill) * 1000, 1)
-    if learning.opened:
-        reasoning += " 新技能先记缺口、本轮不挂人：" + "、".join(learning.opened) + "。"
-    if learning.aliases:
-        reasoning += " 说法并入已有叶子：" + "、".join(learning.aliases) + "。"
-    if learning.promoted:
-        reasoning += " 已长成草稿叶子：" + "、".join(leaf.name for leaf in learning.promoted) + "。"
-    if result.issues:
-        reasoning += f" 痕迹检查发现 {len(result.issues)} 个问题。"
-    tail = [
-        f"{event.action}{event.node_name}" for event in result.events[-6:] if event.node_name
-    ]
-    if tail:
-        reasoning += " 游走：" + " → ".join(tail) + "。"
 
     # 把选中人置顶后生成候选快照
     ordered_pool = [winner_hit] + [p for p in pool if p.user_id != winner_hit.user_id]
