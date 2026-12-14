@@ -1387,7 +1387,7 @@ class DiscussFlow:
             reply = comment_reply
             await _emit_discuss_hook(on_rewrite, reply)
         try:
-            self._add_diagnosis_comment_short(int(task_id), comment_reply)
+            self._add_diagnosis_comment_short(int(task_id), comment_reply, trigger="mention")
         except Exception as e:
             logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
