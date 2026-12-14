@@ -30,6 +30,10 @@ export type UspReleaseHistoryItem = {
 export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
 export type UspReleaseWorkOrder = { id: string; title: string; status: string };
 export type UspReleaseDraft = { content: string; task_ids: string[] };
+export type UspReleaseTask = {
+  version_id: string; can_generate: boolean; message: string;
+  task: { id: string; title: string; status: string; step_name: string | null; assignee_id?: string | null; assignee_name: string | null } | null;
+};
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {
   id: string; title: string; x: number; y: number; w?: number; h?: number;
@@ -49,6 +53,14 @@ export function uspPortalUrl(resource = 'usp'): string {
 
 const docsRequest = createRequest(uspPortalUrl('api/v1/products/usp'), 'USP 智库');
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'USP 产品');
+
+export function fetchUspReleaseTask(versionId: string): Promise<UspReleaseTask> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release-task`, { skipCache: true });
+}
+
+export function triggerUspReleaseTask(versionId: string): Promise<UspReleaseTask> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release-task`, { method: 'POST' });
+}
 
 export function fetchUspVersions(): Promise<UspVersions> {
   return docsRequest('/releases', { skipCache: true });

@@ -61,6 +61,8 @@ interface AiTicket {
   id?: string;
   session_id: string;
   type?: string;
+  // tasks 详情接口返回的标准类型枚举（problem/bug/fix/feature/requirement/release/support/other）
+  ticket_type?: string;
   title?: string;
   description?: string;
   priority?: string;
@@ -1149,6 +1151,7 @@ export default function TicketDetailPage() {
         <StepNegotiationCard
           negotiation={negotiation}
           detail={ticket}
+          ticketType={ticket.ticket_type}
           roles={getCurrentUserRoles()}
           onResolve={resolve.handleResolveClick}
           onEscalate={(round, maxRound) => {

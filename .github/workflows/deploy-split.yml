@@ -1342,6 +1342,12 @@ jobs:
     # needs 收全四条观测链：job 图上观测线全部汇入本报告卡片（而非 Deploy），
     # 避免观测链与部署准入链在图上混淆。报告收集范围仍以 allure-results-* 为准。
     needs: [plan, quality-gate, real-smoke, ai-tests, ticket-acceptance]
+    # 观测性质：与上方观测链四 job 同口径。报告发布失败不该把 run 染成红叉——
+    # 该 action 每次构建 Docker 镜像都要从 Maven Central 下载 allure-commandline，
+    # 外网限流（2026-12-11 run #258/#259/#260 三连 429）就会整体红，用户会据此
+    # 误判「部署失败」，而发行说明/通知又显示部署成功，状态混淆。job 自身仍
+    # 显示红 X 如实反映，run 结论只由准入链（plan/pytest/vitest/build/deploy）决定。
+    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       # Pages 发布需要写权限（推送 gh-pages 分支）

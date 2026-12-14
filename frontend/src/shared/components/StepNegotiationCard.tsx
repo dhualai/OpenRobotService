@@ -1,7 +1,7 @@
-import { Button, Popup, Form, FormItem, Textarea } from 'tdesign-mobile-react';
+﻿import { Button, Popup, Form, FormItem, Textarea } from 'tdesign-mobile-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
-import { AlarmClock } from 'lucide-react';
+import { AlarmClock, Lightbulb } from 'lucide-react';
 import { useMemo } from 'react';
 import type { ComponentProps } from 'react';
 import { useState } from 'react';
@@ -11,6 +11,9 @@ import { Toast } from 'tdesign-mobile-react';
 import type { useStepNegotiation, StepNegotiationTicket } from '@/shared/hooks/useStepNegotiation';
 import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineString } from '@/shared/utils/deadline';
 import { formatRawDateTime } from '@/shared/utils/url';
+import RequirementInfoCard from '@/shared/components/RequirementInfoCard';
+import RequirementStepProgress from '@/shared/components/RequirementStepProgress';
+import UserSelect from '@/shared/components/UserSelect';
 
 function TestMarkedButton({
   testId,
@@ -110,6 +113,8 @@ interface StepNegotiationCardProps {
   negotiation: StepNegotiation;
   detail: StepCardTicket | null;
   roles: StepRoles;
+  /** 工单类型：需求单需在标题栏显示「需求进度」快捷按钮，打开后在弹窗展示进度条 + 需求信息 */
+  ticketType?: string;
   /** 最末阶段结束 → 父组件结束工单（打开解决方式弹窗） */
   onResolve: () => void;
   /** 有异议升级上报 → 父组件打开升级上报弹窗 */
@@ -120,6 +125,8 @@ interface StepNegotiationCardProps {
   onPauseResponse?: (nextStatus: 'pending' | 'in_progress', rejectReason?: string) => void;
   /** 无法解决请求回应：确认（→unsolvable，无理由）或驳回（→in_progress，必须带理由） */
   onUnsolvableResponse?: (nextStatus: 'unsolvable' | 'in_progress', rejectReason?: string) => void;
+  /** 需求单/版本单专属：隐藏主卡片内容（header/body），只渲染内部弹窗（完成阶段/打回重开/协商节点时间等） */
+  hideContent?: boolean;
 }
 
 /**
@@ -132,12 +139,17 @@ export default function StepNegotiationCard({
   negotiation,
   detail,
   roles,
+  ticketType,
   onResolve,
   onEscalate,
   onReassign,
   onPauseResponse,
   onUnsolvableResponse,
+  hideContent,
 }: StepNegotiationCardProps) {
+  const isRequirement = ticketType === 'requirement';
+  const isRelease = ticketType === 'release';
+  const [showRequirementPopup, setShowRequirementPopup] = useState(false);
   const {
     stepTemplate, responding, completing,
     showNegotiateStepPopup, setShowNegotiateStepPopup,
@@ -146,7 +158,9 @@ export default function StepNegotiationCard({
     negotiateReason, setNegotiateReason, submittingNegotiate,
     showCompleteStepPopup, setShowCompleteStepPopup,
     completeNextStepId, setCompleteNextStepId,
-    completeNextEndTime, setCompleteNextEndTime, submittingComplete,
+    completeNextEndTime, setCompleteNextEndTime,
+    nextAssigneeId, setNextAssigneeId,
+    submittingComplete,
     showSetStepTimePopup, setShowSetStepTimePopup,
     setStepTimeValue, setSetStepTimeValue, submittingSetStepTime,
     handleRespond, handleStepComplete, handleSetStepTime, handleNegotiateStep,
@@ -293,10 +307,31 @@ export default function StepNegotiationCard({
 
   return (
     <>
+      {!hideContent && (
       <div className="detail-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h4 className="detail-card__h" style={{ marginBottom: 0 }}>工单阶段性处理</h4>
+            {/* 需求单：标题栏插入「需求进度」快捷按钮，点击弹窗展示进度条 + 需求信息 */}
+            {isRequirement && (
+              <button
+                type="button"
+                onClick={() => setShowRequirementPopup(true)}
+                title="查看需求进度和需求信息"
+                style={{
+                  fontSize: 11.5, padding: '3px 10px', borderRadius: 999,
+                  background: 'var(--purple-soft)', color: 'var(--purple-2)',
+                  fontWeight: 600, border: 'none', cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', gap: 4,
+                  whiteSpace: 'nowrap', transition: 'background 0.15s',
+                }}
+                onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--purple-5)'; }}
+                onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--purple-soft)'; }}
+              >
+                <Lightbulb size={12} strokeWidth={2.2} />
+                需求进度
+              </button>
+            )}
             {myTurn && !reachedMax && !stepAgreed && !isTerminal && !isPauseRequested && !isUnsolvableRequested && (
               <span style={{ fontSize: 12, color: 'var(--blue-2)', fontWeight: 500 }}>
                 ● 轮到你确认/答复
@@ -399,7 +434,7 @@ export default function StepNegotiationCard({
           );
         })()}
         {!isTerminal && !isPauseRequested ? (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {canOperate ? (
               <>
                 {/* 处理人：无论 stepAgreed 与否、回合在谁，都可直接完成当前阶段（创建人未确认节点时间也不阻止推进） */}
@@ -407,9 +442,10 @@ export default function StepNegotiationCard({
                   hasNext ? (
                     <TestMarkedButton
                       testId="task-complete-step"
-                      block
+
                       size="small"
                       theme="primary"
+                      block
                       loading={completing}
                       disabled={completeDisabled}
                       onClick={openCompleteStep}
@@ -419,9 +455,10 @@ export default function StepNegotiationCard({
                   ) : (
                     <TestMarkedButton
                       testId="task-resolve"
-                      block
+
                       size="small"
                       theme="primary"
+                      block
                       onClick={onResolve}
                     >
                       最末阶段结束，处理完成
@@ -435,9 +472,10 @@ export default function StepNegotiationCard({
                   || (!stepAgreed && isAssignee && !myTurn)
                 ) && (
                   <Button
-                    block
+
                     size="small"
                     theme="default"
+                    block
                     disabled={negotiateDisabled}
                     onClick={openNegotiate}
                   >
@@ -449,9 +487,10 @@ export default function StepNegotiationCard({
                   <>
                     {isAssignee && (
                       <Button
-                        block
+
                         size="small"
                         theme="default"
+                        block
                         onClick={onReassign}
                       >
                         重新指派
@@ -459,18 +498,20 @@ export default function StepNegotiationCard({
                     )}
                     {isAssignee && isEscalated && (
                       <Button
-                        block
+
                         size="small"
                         theme="primary"
+                        block
                         onClick={() => { setSetStepTimeValue(null); setShowSetStepTimePopup(true); }}
                       >
                         设置节点时间
                       </Button>
                     )}
                     <Button
-                      block
+
                       size="small"
                       theme="default"
+                      block
                       disabled={negotiateDisabled}
                       onClick={openNegotiate}
                     >
@@ -478,9 +519,10 @@ export default function StepNegotiationCard({
                     </Button>
                     <TestMarkedButton
                       testId="task-accept"
-                      block
+
                       size="small"
                       theme="primary"
+                      block
                       loading={responding}
                       disabled={respondBtnDisabled}
                       onClick={handleRespond}
@@ -493,9 +535,10 @@ export default function StepNegotiationCard({
                   <>
                     <TestMarkedButton
                       testId="task-accept"
-                      block
+
                       size="small"
                       theme="primary"
+                      block
                       loading={responding}
                       disabled={!canRespond}
                       onClick={handleRespond}
@@ -612,6 +655,7 @@ export default function StepNegotiationCard({
           </div>
         ) : null}
       </div>
+      )}
 
       {/* 协商节点时间弹窗 */}
       <Popup
@@ -655,7 +699,7 @@ export default function StepNegotiationCard({
               })().map((s) => {
                 const isSpecial = s.sequence < 0;
                 return (
-                  <option key={s.id} value={s.id}>{isSpecial ? `★ ${s.step_name}` : `第${s.sequence + 1}步 · ${s.step_name}`}</option>
+                  <option key={s.id} value={s.id}>{isSpecial ? `★ ${s.step_name}` : `第${s.sequence}步 · ${s.step_name}`}</option>
                 );
               })}
             </select>
@@ -722,9 +766,10 @@ export default function StepNegotiationCard({
       {(() => {
         const currIdxLocal = normalSteps.findIndex((s) => s.id === detail?.curr_step_id);
         const currSeqLocal = currIdxLocal >= 0 ? normalSteps[currIdxLocal].sequence : null;
-        // 正常 step：严格大于当前；特殊 step（等待条件）始终可选
+        // 需求单/版本单/基线缺陷：允许跳到任意步骤（可回退）；其他工单严格限制只能选后续 step
+        const allowAnyStep = ticketType === 'requirement' || ticketType === 'release' || ticketType === 'fix';
         const normalNextOptions = (normalSteps.length > 0 ? normalSteps : [])
-          .filter((s) => currSeqLocal === null || s.sequence > currSeqLocal)
+          .filter((s) => allowAnyStep || currSeqLocal === null || s.sequence > currSeqLocal)
           .sort((a, b) => a.sequence - b.sequence);
         const nextStepOptions = [...normalNextOptions, ...specialSteps];
         const range = getDeadlineRange(detail?.priority, detail?.created_at);
@@ -768,7 +813,7 @@ export default function StepNegotiationCard({
                   {nextStepOptions.map((s) => {
                     const isSpecial = s.sequence < 0;
                     return (
-                      <option key={s.id} value={s.id}>{isSpecial ? `★ ${s.step_name}` : `第${s.sequence + 1}步 · ${s.step_name}`}</option>
+                      <option key={s.id} value={s.id}>{isSpecial ? `★ ${s.step_name}` : `第${s.sequence}步 · ${s.step_name}`}</option>
                     );
                   })}
                 </select>
@@ -791,6 +836,23 @@ export default function StepNegotiationCard({
                 allowClear
                 styles={{ popup: { root: { zIndex: 13000 } } }}
               />
+              {/* 版本单/需求单/FIX：正常 step 推进时必须指派下一阶段处理人 */}
+              {(isRelease || isRequirement || ticketType === 'fix') && !isCompleteSpecial && (
+                <div style={{ marginBottom: 12 }}>
+                  <label style={{ display: 'block', fontSize: 13, color: 'var(--muted-foreground)', marginBottom: 4 }}>
+                    下一阶段处理人<span style={{ color: 'var(--danger)' }}>*</span>
+                  </label>
+                  <UserSelect
+                    value={nextAssigneeId}
+                    onChange={(u) => {
+                      if (!u) { setNextAssigneeId(null); return; }
+                      setNextAssigneeId(String(u.id ?? ''));
+                    }}
+                    placeholder="请选择下一阶段的处理人"
+                    title="选择下一阶段处理人"
+                  />
+                </div>
+              )}
               {/* 特殊 step 的条件输入区域 */}
               <SpecialStepConditionBlock
                 step={isCompleteSpecial ? selectedStep : null}
@@ -806,8 +868,13 @@ export default function StepNegotiationCard({
                   testId="task-step-submit"
                   theme="primary"
                   loading={submittingComplete}
-                  onClick={() => handleStepComplete(completeReasonDraft)}
-                  disabled={!completeNextStepId || !completeNextEndTime || (isCompleteSpecial && !completeReasonDraft.trim())}
+                  onClick={() => handleStepComplete(completeReasonDraft, nextAssigneeId)}
+                  disabled={
+                    !completeNextStepId
+                    || !completeNextEndTime
+                    || (isCompleteSpecial && !completeReasonDraft.trim())
+                    || ((isRelease || isRequirement || ticketType === 'fix') && !isCompleteSpecial && !nextAssigneeId)
+                  }
                 >
                   确认
                 </TestMarkedButton>
@@ -940,6 +1007,32 @@ export default function StepNegotiationCard({
           </div>
         </div>
       </Popup>
+
+      {/* 需求单专属：需求进度弹窗 — 横向进度条 + 需求信息 */}
+      {isRequirement && (
+        <Popup
+          visible={showRequirementPopup}
+          onClose={() => setShowRequirementPopup(false)}
+          placement="bottom"
+          showOverlay
+          destroyOnClose
+        >
+          <div className="ticket-edit">
+            <h4 className="ticket-edit__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Lightbulb size={15} strokeWidth={2} style={{ color: 'var(--purple-2)' }} />
+              需求进度
+            </h4>
+            <RequirementInfoCard metadata_info={detail?.metadata_info} />
+            <RequirementStepProgress
+              steps={normalSteps}
+              currStepId={detail?.curr_step_id}
+            />
+            <div className="ticket-edit__btns">
+              <Button theme="default" onClick={() => setShowRequirementPopup(false)}>关闭</Button>
+            </div>
+          </div>
+        </Popup>
+      )}
     </>
   );
 }

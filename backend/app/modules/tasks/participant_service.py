@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
-from app.models.task import TaskComment, TaskCommentRead, TaskParticipant
+from app.models.task import TaskComment, TaskCommentRead, TaskParticipant, TaskParticipantRole
 from app.modules.tasks.read_receipt import _user_display_map
 
 logger = logging.getLogger(__name__)
@@ -175,6 +175,114 @@ def build_participants_map(
             "has_unread": row.username in unread_authors.get(tid, set()),
         })
 
+    for tid, items in result.items():
+        items.sort(
+            key=lambda x: (
+                x["comment_count"],
+                x["last_comment_at"] or "",
+            ),
+            reverse=True,
+        )
+        del items[MAX_PARTICIPANTS_PER_TASK:]
+
+    return result
+
+
+def fetch_participants_map_merged(
+    task_ids: Sequence[int],
+    current_username: Optional[str] = None,
+) -> Dict[int, List[Dict[str, Any]]]:
+    """评论参与人 + 业务角色参与人合并返回（不带来源区分）。
+
+    在 ``fetch_participants_map`` 基础上，把 ``task_participant_roles``（手动分配的
+    业务角色参与人）里那些尚未出现在评论参与人列表中的用户追加进去。
+    业务角色参与人没有评论数据，追加时给默认值：comment_count=0, has_unread=False。
+
+    排序规则不变：评论数降序 → 最近评论时间降序。合并后整体重新排序，
+    保证评论参与人（有评论数据）优先，业务角色参与人统一排在末尾。
+    """
+    db = SessionLocal()
+    try:
+        return build_participants_map_merged(db, task_ids, current_username=current_username)
+    finally:
+        db.close()
+
+
+def build_participants_map_merged(
+    db: Session,
+    task_ids: Sequence[int],
+    current_username: Optional[str] = None,
+) -> Dict[int, List[Dict[str, Any]]]:
+    """同步 Session 版本（供 async 调用方用 run_in_threadpool 执行）。"""
+    ids = [int(t) for t in task_ids if t]
+    if not ids:
+        return {}
+
+    # ── 先拿评论参与人（复用原有聚合逻辑）──
+    result = build_participants_map(db, ids, current_username=current_username)
+
+    # ── 批量拿业务角色参与人 ──
+    role_rows: List[TaskParticipantRole] = []
+    for chunk in _chunked(ids):
+        rows = db.execute(
+            select(TaskParticipantRole).where(TaskParticipantRole.task_id.in_(chunk))
+        ).scalars().all()
+        role_rows.extend(rows)
+
+    if not role_rows:
+        return result
+
+    # 按 task_id 分组去重 username（同一用户可以多个角色，只算一次）
+    role_usernames_by_task: Dict[int, List[str]] = {}
+    role_all_usernames: set = set()
+    for row in role_rows:
+        tid = int(row.task_id)
+        name = row.username
+        if name:
+            role_usernames_by_task.setdefault(tid, []).append(name)
+            role_all_usernames.add(name)
+
+    # 需要额外解析展示名/头像的用户（不在原 participants 里的那些）
+    extra_usernames: List[str] = []
+    for tid, names in role_usernames_by_task.items():
+        existing = {p["username"] for p in result.get(tid, [])}
+        for name in names:
+            if name not in existing and name not in extra_usernames:
+                extra_usernames.append(name)
+
+    if not extra_usernames:
+        return result
+
+    # 一次性解析展示名/头像（与已解析的合并到同一个 map）
+    existing_resolved: set = set()
+    for existing_items in result.values():
+        for p in existing_items:
+            existing_resolved.add(p["username"])
+
+    # 只解析真正需要的新用户
+    if extra_usernames:
+        extra_name_map, extra_avatar_map = _user_display_map(db, extra_usernames)
+    else:
+        extra_name_map, extra_avatar_map = {}, {}
+
+    # ── 合并：把业务角色参与人里的"新人"追加进去 ──
+    for tid, names in role_usernames_by_task.items():
+        existing = result.setdefault(tid, [])
+        existing_usernames = {p["username"] for p in existing}
+        # 额外收集一下本工单已有的 all_usernames 展示数据，让新用户也能查到
+        for name in names:
+            if name in existing_usernames:
+                continue
+            existing.append({
+                "username": name,
+                "name": extra_name_map.get(name, name),
+                "avatar_resource_id": extra_avatar_map.get(name),
+                "comment_count": 0,
+                "last_comment_at": None,
+                "has_unread": False,
+            })
+
+    # ── 合并后整体重新排序 + 截断 ──
     for tid, items in result.items():
         items.sort(
             key=lambda x: (

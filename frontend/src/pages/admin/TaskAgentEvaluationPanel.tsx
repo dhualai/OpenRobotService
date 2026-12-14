@@ -26,6 +26,7 @@ type Evaluation = {
     'tickets' | 'participated' | 'judged_tickets' | 'advanced_tickets' | 'resolved_tickets'
     | 'replies' | 'unreviewed' | 'undetermined' | 'misleading', number
   >;
+  reply_sources?: Record<'mention_only' | 'automatic_only' | 'mixed' | 'unknown', number>;
   items: AuditTicket[];
 };
 
@@ -42,7 +43,10 @@ function weekOptions(currentWeekStart: string) {
   });
 }
 
-function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
+function ProgressFunnel({ counts, replySources }: {
+  counts: Evaluation['counts'];
+  replySources: Evaluation['reply_sources'];
+}) {
   const { tickets, participated, judged_tickets: judged, advanced_tickets: advanced, resolved_tickets: resolved } = counts;
 
   return (
@@ -56,6 +60,14 @@ function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
       <FunnelBridge deductLabel="无公开回复" deduct={tickets - participated} remain={participated} />
       <FunnelStepRow title="有回复" countLabel={`${participated} 张`} widthPct={funnelWidthPct(participated, tickets)}
         rateLabel="参与率" rate={rateOf(participated, tickets)} rateHint={`${participated} / ${tickets} 张工单`} />
+      {replySources && (
+        <ul className="task-agent-evaluation__reply-sources" aria-label="有回复工单的触发来源">
+          <li>仅用户 @ <strong>{replySources.mention_only}</strong> 张</li>
+          <li>仅系统自动 <strong>{replySources.automatic_only}</strong> 张</li>
+          <li>两者都有 <strong>{replySources.mixed}</strong> 张</li>
+          <li>来源未知 <strong>{replySources.unknown}</strong> 张</li>
+        </ul>
+      )}
       <FunnelBridge deductLabel="尚未确认推进" deduct={participated - advanced} remain={advanced} />
       <FunnelStepRow title="有效推进" countLabel={`${advanced} 张`} widthPct={funnelWidthPct(advanced, tickets)}
         rateLabel="有效推进率" rate={rateOf(advanced, judged)}
@@ -145,7 +157,7 @@ export default function TaskAgentEvaluationPanel() {
         <p className="dispatch-dev__hint">
           {period === 'all'
             ? '累计统计历史报障、缺陷和支持工单。收到公开 U 老师回复即计参与，含跨周回复，每张工单只计一次。'
-            : '按北京时间周一至周日统计。该周提交的报障、缺陷和支持工单，收到当周公开 U 老师回复即计参与，每张工单只计一次。'}
+            : '按北京时间的提单周统计。后续公开回复和人工审核结果会回填到提单周，每张工单只计一次。'}
         </p>
         {loading && <div className="dispatch-dev__empty"><Loading text="加载评价…" /></div>}
         {error && (
@@ -154,7 +166,7 @@ export default function TaskAgentEvaluationPanel() {
             <button className="dispatch-dev__btn" type="button" onClick={() => setRefresh((value) => value + 1)}>重试</button>
           </div>
         )}
-        {counts && !loading && !error && <ProgressFunnel counts={counts} />}
+        {data && !loading && !error && <ProgressFunnel counts={data.counts} replySources={data.reply_sources} />}
       </section>
       {data && !loading && !error && (
         <section className="dispatch-dev__card">

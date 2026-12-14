@@ -59,6 +59,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   const [severity, setSeverity] = useState('一般');
   const [frequency, setFrequency] = useState('必现');
   const [requirementDetail, setRequirementDetail] = useState('');
+  const [baseline, setBaseline] = useState(false);     // 需求入基线（feature → requirement）
+  const [baselineFix, setBaselineFix] = useState(false); // 基线缺陷（bug → fix）
   const [extraInfo, setExtraInfo] = useState('');
   const [assignee, setAssignee] = useState<UserItem | null>(null);
   const [participants, setParticipants] = useState<UserItem[]>([]);
@@ -68,7 +70,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   // 每次打开按当前草稿重置；版本在弹窗内仍可改
   useEffect(() => {
     if (!visible || !draft) return;
-    setType(draft.type === 'feature' ? 'feature' : 'bug');
+    // fix 类型在弹窗里用 bug 表单（共享 bug 字段），baselineFix 勾选表达 fix 语义
+    setType((draft.type === 'feature' || draft.type === 'requirement') ? 'feature' : 'bug');
     setPriority(str(draft.priority) || '中');
     if (draft.usp_version?.semver) {
       setVersionPick({
@@ -93,6 +96,10 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     );
     setFrequency(str(draft.frequency) || '必现');
     setRequirementDetail(str(draft.description));
+    // 编辑已有草稿时，按 task_type 预勾选基线开关
+    const _tt = str((draft as Record<string, unknown>).task_type);
+    setBaseline(_tt === 'requirement');
+    setBaselineFix(_tt === 'fix');
     setExtraInfo(str(draft.special_notes));
     setAssignee(null);
     setParticipants([]);
@@ -218,20 +225,29 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
 
   /** 弹窗当前表单 → confirm/草稿接口的 overrides */
   const buildOverrides = (): Partial<TicketDraft> => {
+    // type 决策三分支：
+    //  feature + 入基线 → requirement
+    //  bug + 基线缺陷  → fix
+    //  其他保持原样
+    const finalType =
+      (type === 'feature' && baseline) ? 'requirement' as const :
+      (type === 'bug' && baselineFix) ? 'fix' as const :
+      type;
+    const _bugLike = finalType === 'bug' || finalType === 'fix';
     const overrides: Partial<TicketDraft> = {
-      type,
+      type: finalType,
       priority,
       special_notes: extraInfo.trim(),
     };
     if (versionPick.pending) {
       Object.assign(overrides, { usp_version: null, usp_version_pending: true });
-      if (type === 'bug') Object.assign(overrides, { version: '待定' });
+      if (_bugLike) Object.assign(overrides, { version: '待定' });
     } else {
       Object.assign(overrides, {
         usp_version: { id: versionPick.id, semver: versionPick.semver },
         usp_version_pending: false,
       });
-      if (type === 'bug') Object.assign(overrides, { version: versionPick.semver });
+      if (_bugLike) Object.assign(overrides, { version: versionPick.semver });
     }
     if (type === 'bug') {
       Object.assign(overrides, {
@@ -318,11 +334,48 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
             <select
               className="quick-ticket-confirm__select"
               value={type}
-              onChange={(e) => setType(e.target.value === 'feature' ? 'feature' : 'bug')}
+              onChange={(e) => {
+                const next = e.target.value === 'feature' ? 'feature' as const : 'bug' as const;
+                setType(next);
+                // 类型切换 → 清掉另一类型的基线开关（避免语义混淆）
+                if (next === 'bug') { setBaseline(false); } else { setBaselineFix(false); }
+              }}
             >
               {TYPE_OPTIONS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
             </select>
           </div>
+
+          {type === 'feature' && (
+            <label
+              className="quick-ticket-confirm__field quick-ticket-confirm__checkbox"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}
+            >
+              <input
+                type="checkbox"
+                checked={baseline}
+                onChange={(e) => setBaseline(e.target.checked)}
+              />
+              <span style={{ fontSize: 13, lineHeight: '20px' }}>
+                <strong>安排入基线</strong>（进入需求管理，8 阶段跟踪：澄清→评审→排期→设计→开发→自测→系统测试→发布）
+              </span>
+            </label>
+          )}
+
+          {type === 'bug' && (
+            <label
+              className="quick-ticket-confirm__field quick-ticket-confirm__checkbox"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}
+            >
+              <input
+                type="checkbox"
+                checked={baselineFix}
+                onChange={(e) => setBaselineFix(e.target.checked)}
+              />
+              <span style={{ fontSize: 13, lineHeight: '20px' }}>
+                <strong>是否基线缺陷</strong>（影响发布基线，6 阶段跟踪：问题确认→根因分析→修复方案→开发修复→测试验证→合入基线）
+              </span>
+            </label>
+          )}
 
           <div className="quick-ticket-confirm__field">
             <label className="quick-ticket-confirm__label">当前版本</label>

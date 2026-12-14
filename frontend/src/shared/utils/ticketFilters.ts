@@ -117,20 +117,27 @@ export const buildRelevanceFilters = (
           ],
         },
         // 回合协商：接单人刚改过 step 且尚未协商一致，轮到提单人确认/答复
+        // 需求单/版本单不走协商流程，不再因此挂到待办里（它们的 step 推进是单向的，
+        // 由处理人从主卡片直接点击"当前阶段完成"，创建人不参与回合确认）。
         {
           and: [
             { or: workingStatusFilters },
             { field: 'createdBy', op: 'eq', value: username },
+            { field: 'ticketType', op: 'ne', value: 'requirement' },
+            { field: 'ticketType', op: 'ne', value: 'release' },
             { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
             { field: 'currStepAgreed', op: 'eq', value: false },
           ],
         },
         // 回合协商（被代理人，仅已确认跟进者参与）：接单人刚改过 step，轮到我答复
+        // 同样排除需求单/版本单
         {
           and: [
             { or: workingStatusFilters },
             { field: 'principalBy', op: 'eq', value: true },
             { field: 'proxyRelationStatus', op: 'eq', value: 'acknowledged' },
+            { field: 'ticketType', op: 'ne', value: 'requirement' },
+            { field: 'ticketType', op: 'ne', value: 'release' },
             { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
             { field: 'currStepAgreed', op: 'eq', value: false },
           ],

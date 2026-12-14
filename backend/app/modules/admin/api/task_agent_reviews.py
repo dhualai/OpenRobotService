@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
 from app.models.task import Task, TaskComment, TaskStatus, TaskType
+from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_agent_review import TaskAgentReview
 from app.modules.admin.api.auth import require_permission
 from app.modules.admin.api.dispatch_dev import PERM
@@ -63,11 +64,10 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
         week = week or current_week - timedelta(weeks=1)
         if week.weekday() != 0 or not current_week - timedelta(weeks=8) <= week <= current_week:
             raise HTTPException(status_code=422, detail="请选择本周或近 8 个完整周的周一")
-        # 工单和回复时间以 UTC 存储，周界按北京时间计算。
+        # 按北京时间的提单周分组，之后的回复和审核结果也回填到该周。
         start = datetime.combine(week, time.min) - BEIJING_OFFSET
         end = start + timedelta(weeks=1)
         ticket_filters.extend((Task.created_at >= start, Task.created_at < end))
-        reply_filters.extend((TaskComment.created_at >= start, TaskComment.created_at < end))
     elif week is not None:
         raise HTTPException(status_code=422, detail="整体累计无需指定统计周")
     cohort = (
@@ -84,6 +84,10 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
             TaskAgentReview.evidence,
             func.count().over(partition_by=TaskComment.task_id).label("reply_count"),
             func.max(TaskComment.id).over(partition_by=TaskComment.task_id).label("latest_reply_id"),
+            func.max(case((TaskAgentReplyOrigin.trigger == "mention", 1), else_=0))
+            .over(partition_by=TaskComment.task_id).label("has_mention"),
+            func.max(case((TaskAgentReplyOrigin.trigger == "automatic_diagnosis", 1), else_=0))
+            .over(partition_by=TaskComment.task_id).label("has_automatic"),
             func.row_number().over(
                 partition_by=TaskComment.task_id,
                 order_by=(TaskAgentReview.reviewed_at.desc(), TaskComment.id.desc()),
@@ -91,6 +95,7 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
         )
         .join(cohort, cohort.c.id == TaskComment.task_id)
         .outerjoin(TaskAgentReview, TaskAgentReview.comment_id == TaskComment.id)
+        .outerjoin(TaskAgentReplyOrigin, TaskAgentReplyOrigin.comment_id == TaskComment.id)
         .where(*reply_filters)
         .subquery()
     )
@@ -127,6 +132,8 @@ async def evaluation(
 ):
     current_week, week, cohort, replies = _review_queries(week, scope)
     tickets = await db.scalar(select(func.count()).select_from(cohort))
+    has_mention = replies.c.has_mention == 1
+    has_automatic = replies.c.has_automatic == 1
     # 每张工单只用所选范围内最后保存的审核结果。未审核时，以最新回复作为审核锚点。
     counts = (await db.execute(select(
         func.count().label("participated"),
@@ -137,7 +144,13 @@ async def evaluation(
         func.count(case((replies.c.outcome.is_(None), 1))).label("unreviewed"),
         func.count(case((replies.c.outcome == "undetermined", 1))).label("undetermined"),
         func.count(case((replies.c.outcome == "misleading", 1))).label("misleading"),
+        func.count(case((has_mention & ~has_automatic, 1))).label("mention_only"),
+        func.count(case((~has_mention & has_automatic, 1))).label("automatic_only"),
+        func.count(case((has_mention & has_automatic, 1))).label("mixed"),
+        func.count(case((~has_mention & ~has_automatic, 1))).label("unknown"),
     ).select_from(replies).where(replies.c.review_rank == 1))).mappings().one()
+    counts = dict(counts)
+    reply_sources = {key: counts.pop(key) for key in ("mention_only", "automatic_only", "mixed", "unknown")}
 
     listing = select(replies).where(replies.c.review_rank == 1)
     if pending_only:
@@ -149,6 +162,7 @@ async def evaluation(
         "week_start": week.isoformat() if week else None,
         "current_week_start": current_week.isoformat(),
         "counts": {"tickets": tickets, **counts},
+        "reply_sources": reply_sources,
         "items": [_review_item(row) for row in rows],
     }}
 

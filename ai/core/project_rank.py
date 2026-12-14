@@ -67,7 +67,15 @@ _SCORES = {
 
 
 def _db() -> str:
-    return os.getenv("HELPDESK_DB", "helpdesk_724")
+    env_db = os.getenv("HELPDESK_DB", "").strip()
+    if env_db:
+        return env_db
+    url = os.getenv("DATABASE_URL", "")
+    if "://" in url:
+        db = url.split("://", 1)[1].split("/", 1)[-1].split("?", 1)[0].strip()
+        if db:
+            return db
+    return "helpdesk_724"
 
 
 class _Profiles:

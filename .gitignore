@@ -197,3 +197,15 @@ ai/agents/AiTaskPlatform/regression/datasets/
 
 # ===== 本地专用文档（责任双树等构思/口径，不入库）=====
 .local/
+
+# ===== AI 本地向量 Embedding / Reranker 模型（含大二进制权重，CI 环境自行拉取）=====
+ai/bge-base-zh-v1.5/
+ai/bge-reranker-v2-m3/
+
+# ===== 本地调试/启动脚本（仅本机能跑，不入库）=====
+backend/_*.ps1
+backend/_*.py
+scripts/notification_watchdog.py
+
+# ===== 本地临时探测 JSON =====
+ai/api/a.json

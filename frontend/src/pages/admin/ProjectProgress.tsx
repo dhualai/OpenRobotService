@@ -15,6 +15,7 @@ import API_CONFIG from '@/config/api';
 import { normalizeList } from '@/shared/utils/list';
 import { currentYearMonth, normalizeSettlementPeriod } from '@/shared/utils/settlement';
 import { calcLifecycleProgress, PROJECT_ABORTED } from '@/shared/utils/projectLifecycle';
+import { isMyProject } from '@/shared/utils/projectContact';
 import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
 import { MacStat } from '@/shared/components/macaronBits';
 import { MacSearch, MacFolderClosed, MacCheck, MacChevronDown, MacX } from '@/shared/components/macaronIcons';
@@ -36,6 +37,8 @@ interface ProjectItem {
   name: string;
   status: string;
   contact_person: string;
+  contact_person_id?: string | null;   // 对接人用户ID（users.id），「我的项目」视图按它过滤
+  project_contact?: string | null;     // 项目对接人文本，旧数据可能只有这个字段
   project_manager?: string | null;
   project_region?: string | null;      // 项目区域/地点，来自企业微信同步（如「大陆(China Mainland)」）
   total_vehicle_count?: number | null; // 总车数（AGV 数量），来自企业微信同步
@@ -191,16 +194,53 @@ const PinIcon = ({ size = 14 }: { size?: number }) => (
   </svg>
 );
 
+function OverviewCard({ value, label, tone, active = false, onClick, hint, title }: {
+  value: number | string;
+  label: string;
+  tone: string;
+  active?: boolean;
+  onClick: () => void;
+  hint?: string;
+  title?: string;
+}) {
+  return (
+    <div
+      className="mac-card"
+      role="button"
+      tabIndex={0}
+      aria-pressed={active || undefined}
+      title={title}
+      style={{ padding: 16, cursor: 'pointer', boxShadow: active ? '0 0 0 2px var(--mac-blue-2)' : undefined }}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onClick();
+      }}
+    >
+      <MacStat value={value} label={label} tone={tone} />
+      {active && hint && (
+        <div style={{ textAlign: 'center', fontSize: 10, color: 'var(--mac-blue-1)', marginTop: 4 }}>{hint}</div>
+      )}
+    </div>
+  );
+}
+
 export default function ProjectProgress() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = (searchParams.get('filter') as ProjectFilter | null) || null;
   const period = searchParams.get('period');
+  const view = searchParams.get('view');
+  const hasFilter = Boolean(filter || period);
+  // 从菜单直接进入时默认看「我对接的项目」；带筛选条件进入时仍按筛选口径看全部。
+  const isMineView = view === 'mine' || (!view && !hasFilter);
+  const isActiveView = view === 'active';
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [keyword, setKeyword] = useState('');
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
-  const { hasPermission } = useAuthStore();
+  const { hasPermission, userId, name: currentUserName } = useAuthStore();
   const canViewAll = hasPermission(PERMISSION_VIEW_ALL);
 
   const fetchProjects = useCallback(async () => {
@@ -392,12 +432,33 @@ export default function ProjectProgress() {
 
   if (loading) return <Loading text="加载项目..." />;
 
-  const activeCount = projects.filter((p) =>
-    !['项目中止', '项目结束'].includes(p.status)
-  ).length;
+  const isActiveProject = (p: ProjectItem) => !['项目中止', '项目结束'].includes(p.status);
+  const activeCount = projects.filter(isActiveProject).length;
+
+  // 「对接项目」的口径集中在 shared/utils/projectContact，指标页和进度页共用。
+  const me = { id: userId, name: currentUserName };
+  const myProjectCount = projects.filter((p) => isMyProject(p, me)).length;
+
+  // 概览卡片上的视图开关：同一张卡再点一次就退出当前视图，回到全部项目。
+  const toggleView = (nextView: 'mine' | 'active') => {
+    const next = new URLSearchParams(searchParams);
+    const current = next.get('view');
+    const isCurrent = nextView === 'mine'
+      ? (current === 'mine' || (!current && !hasFilter))
+      : current === nextView;
+    if (isCurrent) next.set('view', 'all');
+    else next.set('view', nextView);
+    setSearchParams(next);
+  };
 
   const displayProjects = (() => {
     let list = projects;
+    if (isMineView) {
+      list = list.filter((p) => isMyProject(p, me));
+    }
+    if (isActiveView) {
+      list = list.filter(isActiveProject);
+    }
     if (filter === 'new') {
       const ym = currentYearMonth();
       list = list.filter((p) => normalizeSettlementPeriod(p.settlement_period) === ym);
@@ -476,15 +537,59 @@ export default function ProjectProgress() {
 
   return (
     <div className="mac-page">
-      {/* 概览卡片（对照原型：双 surface-card 指标卡） */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12, marginBottom: 12 }}>
-        <div className="mac-card" style={{ padding: 16 }}>
-          <MacStat value={projects.length} label="项目总数" tone="blue-2" />
-        </div>
-        <div className="mac-card" style={{ padding: 16 }}>
-          <MacStat value={activeCount} label="活跃项目" tone="blue-3" />
-        </div>
+      {/* 概览卡片（对照原型：surface-card 指标卡） */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 12 }}>
+        <OverviewCard
+          value={projects.length}
+          label="项目总数"
+          tone="blue-2"
+          title="查看全部项目"
+          onClick={() => setSearchParams({ view: 'all' })}
+        />
+        <OverviewCard
+          value={activeCount}
+          label="活跃项目"
+          tone="blue-3"
+          active={isActiveView}
+          hint="再次点击退出"
+          title={isActiveView ? '再次点击返回全部项目' : '查看活跃项目'}
+          onClick={() => toggleView('active')}
+        />
+        <OverviewCard
+          value={myProjectCount}
+          label="对接项目"
+          tone="blue-1"
+          active={isMineView}
+          hint="再次点击退出"
+          title={isMineView ? '再次点击返回全部项目' : '只看我对接的项目'}
+          onClick={() => toggleView('mine')}
+        />
       </div>
+
+      {/* 「我的项目」视图提示放在顶部，进入后不用往下滚才能找到退出入口 */}
+      {(isMineView || isActiveView) && (
+        <div className="mac-filter-banner" style={{ marginBottom: 12 }}>
+          <span>
+            当前视图：<strong>{isMineView ? '我对接的项目' : '活跃项目'}</strong>（{displayProjects.length}）
+          </span>
+          <span style={{ display: 'inline-flex', gap: 12, alignItems: 'center' }}>
+            <button type="button" className="mac-filter-banner__back" onClick={() => navigate(-1)}>
+              返回上一页
+            </button>
+            <button
+              type="button"
+              className="mac-filter-banner__back"
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.set('view', 'all');
+                setSearchParams(next);
+              }}
+            >
+              {isMineView ? '退出我的项目' : '退出活跃项目'}
+            </button>
+          </span>
+        </div>
+      )}
 
       {/* 项目名称搜索 */}
       <div className="mac-search mac-search--card" style={{ marginBottom: 12 }}>
@@ -555,7 +660,7 @@ export default function ProjectProgress() {
       {filter && (
         <div className="mac-filter-banner">
           <span>当前筛选：<strong>{filter === 'month' && period ? `${period} 核算期项目` : FILTER_LABELS[filter]}</strong>（{displayProjects.length}）</span>
-          <button type="button" className="mac-filter-banner__back" onClick={() => setSearchParams({})}>
+          <button type="button" className="mac-filter-banner__back" onClick={() => setSearchParams({ view: 'all' })}>
             查看全部
           </button>
         </div>
@@ -564,7 +669,7 @@ export default function ProjectProgress() {
       {/* 项目列表 */}
       {displayProjects.length === 0 ? (
         <div className="mac-empty" style={{ padding: '40px 0' }}>
-          {filter || keyword.trim() || activeFilterCount > 0 ? '暂无符合条件的项目' : '暂无项目数据'}
+          {isMineView ? '暂无我对接的项目' : isActiveView ? '暂无活跃项目' : filter || keyword.trim() || activeFilterCount > 0 ? '暂无符合条件的项目' : '暂无项目数据'}
         </div>
       ) : (
         displayProjects.map((p) => {

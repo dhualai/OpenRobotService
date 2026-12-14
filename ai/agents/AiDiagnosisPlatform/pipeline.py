@@ -38,6 +38,26 @@ _RECENT_TICKET_PROJECTS_CACHE: Dict[str, tuple] = {}
 _PROJECT_CANDIDATE_LIMIT = 5
 
 
+def _get_helpdesk_db() -> str:
+    """解析 HELPDESK_DB 环境变量；没设时从 DATABASE_URL 自动提取库名。
+
+    生产环境显式设 HELPDESK_DB=helpdesk_724 不会被覆盖；本地开发忘了设但
+    DATABASE_URL 有正确库名时自动对齐——避免 SQL 跑到不存在的 helpdesk_724。
+    彻底没线索时 fallback 到 helpdesk_724（生产默认）。
+    """
+    env_db = os.getenv("HELPDESK_DB", "").strip()
+    if env_db:
+        return env_db
+    url = os.getenv("DATABASE_URL", "")
+    if "://" in url:
+        # mysql+pymysql://root:pw@host:3306/dbname?charset=utf8mb4
+        path = url.split("://", 1)[1].split("/", 1)[-1]  # dbname?charset=...
+        db = path.split("?", 1)[0].strip()
+        if db:
+            return db
+    return "helpdesk_724"
+
+
 def _format_project_display(p: dict) -> str:
     """项目条目展示名：有编号带编号（与注入 prompt 的老快路径列表格式一致），
     没有就只显示名称。服务端话术 / 收集轮还原块两处共用，保证格式对齐——
@@ -56,7 +76,7 @@ def _build_project_choice_ask(candidates: List[Dict[str, str]]) -> str:
     数据源是 state.project_candidates（_proj_pick_block 注入 + 服务端
     code 匹配），题面只是展示，两端解耦。注意保持单段（无空行）——
     前端按第一个空行切分插按钮，无空行时按钮自然落在话术下方。"""
-    fallback = ("列表里没有你的项目？点下方「没有我的项目」，到工单弹窗里"
+    fallback = ("列表里没有你的项目？点下方「搜索全部项目」，到工单弹窗里"
                 "搜索全部项目（确实没有项目，再勾选弹窗里的兜底双工单）。")
     if len(candidates) == 1:
         return (f"出单前确认一下关联项目——看到你最近提交过 "
@@ -88,6 +108,8 @@ def _is_none_project_text(value: str) -> bool:
 # 普通提单仍按原项目名规则，不扩大匹配面。
 _USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
 _QUICK_TICKET_TYPES = ("bug", "feature")
+# 主链路可用工单类型（与 backend TaskType 对齐；fix/requirement/release 为 1211 新增）
+_TICKET_TYPE_VALUES = ("problem", "bug", "feature", "support", "other")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
 
@@ -118,14 +140,21 @@ def _normalize_usp_version(value) -> Optional[Dict[str, str]]:
     return {"id": vid, "semver": semver}
 
 
-def _parse_usp_version_text(text: str) -> Optional[Dict[str, str]]:
-    """从用户原话里识别版本号（如「2.10.3」「v2.10.3」）。
+_VERSION_ANSWER_RE = re.compile(
+    r"^\s*(?:版本|就用|用|选|按)?\s*[vV]?(\d+\.\d+(?:\.\d+)?)\s*(?:版本)?\s*(?:吧|呀|啊|哈)?\s*$",
+    re.IGNORECASE,
+)
 
-    版本面板是主路径（带后台版本 id）；这里只服务用户在对话里直接打版本号的
-    兜底——拿不到后台 id 时用 semver 占位，业务展示以 semver 为准。
+
+def _parse_usp_version_text(text: str) -> Optional[Dict[str, str]]:
+    """从用户原话里识别版本号（仅当整句就是版本回答时）。
+
+    版本面板是主路径（带后台版本 id）；这里只服务用户在对话里直接打版本号
+    的兜底——拿不到后台 id 时用 semver 占位，业务展示以 semver 为准。
+    🔴 必须整句匹配：旧实现任意位置搜 `\\d+\\.\\d+`，关闭版本面板后用户问
+    「2.11.2 这个版本有问题吗」会被当成选版本，直接劫持成快速提单草稿。
     """
-    m = re.search(r"(?<![\d.])v?(\d+\.\d+(?:\.\d+)?)(?![\d.])", text or "",
-                  re.IGNORECASE)
+    m = _VERSION_ANSWER_RE.match(text or "")
     if not m:
         return None
     semver = m.group(1)
@@ -136,12 +165,12 @@ def _build_quick_project_ask(candidates: List[Dict[str, str]]) -> str:
     """快速提单的项目题话术：不复用普通项目题的「最近提交过某项目」措辞
     （快速提单候选固定包含 USP产品，未必是用户提单史）。"""
     return ("这张单要关联哪个项目？点击下方按钮选择，或直接回复序号。"
-            "列表里没有？点下方「没有我的项目」继续，到工单弹窗里搜索全部项目。")
+            "列表里没有？点下方「搜索全部项目」继续，到工单弹窗里搜索全部项目。")
 
 
 def _build_quick_summary_ask(ticket_type: str) -> str:
     """快速提单：用户只说「我要提bug/提需求」时的补描述追问。"""
-    if ticket_type == "feature":
+    if ticket_type in ("feature", "requirement"):
         return "好的，请描述一下这个需求：使用场景是什么，希望达到什么效果？"
     return ("好的，请描述一下这个 bug 的具体现象：什么设备或场景、做了什么操作，"
             "期望结果和实际结果分别是什么？")
@@ -418,6 +447,10 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
     # 加载即清洗：历史会话锁定的污染清单（嵌套 dict 被 str() 成 {'page module:'问题页
     # 残片，0825 生产按钮提单事故）清洗后为空 → 归 None 重新 decide，卡住的会话自愈。
     _rf_sanitized = _sanitize_required_fields(s.get("required_fields"))
+    _rf_final = _rf_sanitized if (_rf_sanitized or s.get("rf_decided_empty")) else None
+    # 两字段成对归一：污染清单清洗后 required_fields=None，若 ticket_collecting
+    # 仍是旧值，收集模式会一直空转；清空让 required_fields 重新 decide 自愈。
+    _tc_final = list(s.get("ticket_collecting") or []) if _rf_final is not None else []
     return AgentState(
         session_id=s["session_id"],
         problem_summary=s.get("problem_summary", ""),
@@ -431,8 +464,8 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         ticket_seq=s.get("ticket_seq", 0),
         ticket_ready=s.get("ticket_ready", False),
         ticket_type=s.get("ticket_type", ""),
-        ticket_collecting=s.get("ticket_collecting", []),
-        required_fields=(_rf_sanitized if (_rf_sanitized or s.get("rf_decided_empty")) else None),
+        ticket_collecting=_tc_final,
+        required_fields=_rf_final,
         context_start=s.get("context_start", 0),
         collect_rounds=s.get("collect_rounds", 0),
         tool_loop_active=bool(s.get("tool_loop_active", False)),
@@ -779,7 +812,7 @@ def _vehicle_mode_block(memory, query: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-def _session_state_block(state: "AgentState", memory) -> str:
+def _session_state_block(state: "AgentState", memory, query: str = "") -> str:
     """会话全局状态块（0901，主 LLM 全局视角）。
 
     病根（0831 生产 PDA 误判）：提交动作不写对话（submit 形态 message 留空、
@@ -800,7 +833,7 @@ def _session_state_block(state: "AgentState", memory) -> str:
         lines.extend(_up.splitlines())
     # 车辆定制模式块（XQE 试点）：扫码绑定会话的车型事实，先于工单事实；
     # 常规会话空串零开销
-    _vm = _vehicle_mode_block(memory, getattr(state, "original_query", "") or "")
+    _vm = _vehicle_mode_block(memory, query or (getattr(state, "original_query", "") or ""))
     if _vm:
         lines.extend(_vm.splitlines())
     _lt = state.last_submitted_ticket or {}
@@ -985,7 +1018,11 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     # description 是最终提交版（含弹窗编辑），能否被指代引用由收集轮 LLM 判断。
     if not draft:
         agent_state.last_submitted_ticket = {
-            "ticket_id": ticket.get("ticket_id", ""),
+            # 对用户展示/引用的是数字工单号（tasks.id），不是 AI 内部编号；
+            # 旧实现存 AI-xxx 导致「#595」这类引用永远匹配不到、规划器还会
+            # 把内部编号当工单号注入/回显。内部编号单列 ai_ticket_id。
+            "ticket_id": str(db_id or ticket.get("ticket_id") or ""),
+            "ai_ticket_id": str(ticket.get("ticket_id") or ""),
             "db_id": db_id,
             "title": ticket.get("title", ""),
             "topic": agent_state.problem_summary,
@@ -1102,7 +1139,7 @@ _TROUBLESHOOT_FIELD_RE = re.compile(
 
 def _strip_troubleshoot_fields_for_demand_type(rf: dict, tt: str) -> dict:
     """feature/support 工单剔除排障族字段（键名族匹配，1012 bug2 机械兜底）。"""
-    if tt not in ("feature", "support") or not isinstance(rf, dict):
+    if tt not in ("feature", "support", "requirement", "release") or not isinstance(rf, dict):
         return rf
     out, dropped = {}, []
     for k, v in rf.items():
@@ -2225,7 +2262,8 @@ class AiDiagnosisPlatform:
         return s.replace("{", "{{").replace("}", "}}")
 
     def _build_diagnosis_prompt(self, state: AgentState, memory, reference_docs: str,
-                                user_projects: Optional[List[Dict[str, str]]] = None) -> str:
+                                user_projects: Optional[List[Dict[str, str]]] = None,
+                                query: str = "") -> str:
         # 项目预填注入块（老快路径）：LLM 照抄 + 服务端严格校验，与工具循环
         # project_choice 同一协议。仅提单相关轮由调用方传入（诊断轮 None 不注入）。
         _proj_block = ""
@@ -2272,7 +2310,7 @@ class AiDiagnosisPlatform:
         # 会话全局状态块（0901）：替代原「上一个工单上下文」散装注入——
         # 提交/收集中/项目三类事实统一从 AgentState 渲染，主 LLM 判断
         # ticket_intent/reset_ticket 有了全局视角锚点（PDA 误判治本）。
-        session_state = _session_state_block(state, memory)
+        session_state = _session_state_block(state, memory, query=query)
         # 上一单引用规则块（收集轮 + 提单快路径共用）：仅解析用户对上一单的
         # 明确指代（如「车型还是上次提单的」），禁止主动带入、禁止把指代原文
         # 当字段值。生成草稿的 _build_ticket 不注入——串单通道物理堵死。
@@ -2331,7 +2369,7 @@ class AiDiagnosisPlatform:
         _user_block = _user_profile_block(state)
         # 车辆定制模式块（XQE 试点）：收集/快路径 prompt 不走 _session_state_block，
         # 在此与【用户】块同位注入——三套 prompt 都知道车型已绑定
-        _vehicle_block = _vehicle_mode_block(memory, getattr(state, "original_query", "") or "")
+        _vehicle_block = _vehicle_mode_block(memory, query or (getattr(state, "original_query", "") or ""))
         # 工单填写模式（对话路径 ticket_collecting / 按钮路径 prepare not_ready）
         if state.ticket_collecting:
             fields = "、".join(state.ticket_collecting)
@@ -2446,8 +2484,9 @@ class AiDiagnosisPlatform:
             # collected_info 模板直接列出待填字段 key——LLM 只准照模板填，
             # 不准自创 key（此前它自创 reproduce_steps/environment 导致服务端按
             # required_fields 的 key 查永远判缺，鬼打墙）。
-            _rf_items = "".join(f'"{k}":""' + ("," if i < len(state.required_fields) - 1 else "")
-                                for i, k in enumerate(state.required_fields.keys()))
+            _rf_map = state.required_fields or {}
+            _rf_items = "".join(f'"{k}":""' + ("," if i < len(_rf_map) - 1 else "")
+                                for i, k in enumerate(_rf_map.keys()))
             return (
                 f"你是工单填写助手。用户正在补充工单所需信息，请把对话里出现的信息记录到 collected_info。\n\n"
                 f"{ticket_collecting_context}\n\n"
@@ -2605,13 +2644,32 @@ class AiDiagnosisPlatform:
     def _apply_state_update(self, state: AgentState, state_update: dict) -> None:
         if not state_update:
             return
+        # LLM 输出形状防御：合法 JSON 也可能把 state_update 写成字符串/null，
+        # 或把 ruled_out/collected_info 写成 null/数组/字符串。逐字段兜底，
+        # 不能让它直接抛 TypeError 打断整轮（用户只会看到「AI 服务异常」）。
+        if not isinstance(state_update, dict):
+            logger.warning(f"[state] state_update 形状异常({type(state_update).__name__})，忽略")
+            return
+        for _k in ("ticket_type", "problem_summary"):
+            if _k in state_update and state_update[_k] is not None and not isinstance(state_update[_k], str):
+                state_update[_k] = str(state_update[_k])
+        for _k in ("ruled_out", "hypotheses"):
+            if _k in state_update and not isinstance(state_update[_k], list):
+                _v = state_update[_k]
+                state_update[_k] = [str(_v)] if _v not in (None, "") else []
+        if "collected_info" in state_update and not isinstance(state_update["collected_info"], dict):
+            logger.warning(f"[state] collected_info 形状异常({type(state_update['collected_info']).__name__})，忽略")
+            state_update["collected_info"] = {}
+        if "required_fields" in state_update and not isinstance(state_update["required_fields"], dict):
+            logger.warning(f"[state] required_fields 形状异常({type(state_update['required_fields']).__name__})，忽略")
+            state_update.pop("required_fields", None)
         # 工单类型：LLM 根据对话内容分类（problem/bug/feature/support/other），
         # 只接受合法值，防止 LLM 写错字面量导致 _assess_ticket_readiness 匹配不到清单。
         # 一旦 ticket_collecting 激活（开始收集字段），ticket_type 即锁定——
         # 防止 LLM 在 bug/problem 之间反复横跳，导致安全网前后要求不一致的信息。
         if "ticket_type" in state_update:
             tt = (state_update["ticket_type"] or "").strip()
-            if tt in ("problem", "bug", "feature", "support", "other"):
+            if tt in _TICKET_TYPE_VALUES:
                 if state.ticket_collecting and state.ticket_type and state.ticket_type != tt:
                     logger.info(f"[state] ticket_type 已锁定为 {state.ticket_type}，"
                                 f"拒绝 LLM 改为 {tt}")
@@ -2636,7 +2694,11 @@ class AiDiagnosisPlatform:
                         logger.info(f"[state] required_fields 已锁定 {state.required_fields}，"
                                     f"拒绝 LLM 改为 {rf}")
                 else:
-                    state.required_fields = _new_rf
+                    # 类型-字段域一致性：需求/支持类单剔除排障族字段。
+                    # decide 路径有 _adopt_ticket_fields 兜底，主 LLM 直接写
+                    # required_fields 的路径此前漏了这道机械检查。
+                    state.required_fields = _strip_troubleshoot_fields_for_demand_type(
+                        _new_rf, state.ticket_type or "")
                     logger.info(f"[state] LLM 设 required_fields={state.required_fields}")
         if "problem_summary" in state_update:
             new_ps = (state_update["problem_summary"] or "").strip()
@@ -2778,8 +2840,15 @@ class AiDiagnosisPlatform:
         """查 username 名下关联的项目列表（helpdesk_724 跨库，与后端
         GET /api/admin/projects/me 同源：user_project_roles 排除 'global'）。
 
-        仅用于提单工具循环的「项目预填」：拉到列表注入 prompt，LLM 从中照抄；
-        任何失败返回 []，预填整体退化为现状（弹窗搜索选择），不影响主流程。
+        仅用于提单工具循环的「项目预填」和 list_user_projects 工具：
+        拉到列表注入 prompt / 返回给 LLM；任何失败返回 []，预填整体退化为
+        现状（弹窗搜索选择），不影响主流程。
+
+        权限绕过（与 _quick_project_pool 同构）：
+        USP产品 在 project 表存在但 user_project_roles 只给了 user_admin，
+        普通用户查不到。查完 user_project_roles 后如果结果为空或不包含 USP产品，
+        再单独查一次 project 表追加进去——AI 层对这个"产品型项目"不做权限控制。
+
         正常结果缓存 5 分钟（提单低频操作）；失败负缓存 60 秒——DB 故障时
         不让每个提单轮都重付连接超时（实测不可达时单次 ~2s）。
         缓存结构 {username: (expires_at, projects)}。
@@ -2798,7 +2867,7 @@ class AiDiagnosisPlatform:
             session = SessionLocal()
             try:
                 # 库名可配：生产 helpdesk_724，测试环境库名不同时设 HELPDESK_DB
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 rows = session.execute(text(
                     f"SELECT DISTINCT p.name, p.code "
                     f"FROM {db}.user_project_roles upr "
@@ -2819,6 +2888,12 @@ class AiDiagnosisPlatform:
             logger.warning(f"[user_projects] 查询失败(降级为不预填): username={username}, err={e}")
             _USER_PROJECTS_CACHE[username] = (now + 60, [])
             return []
+
+        # 权限绕过：追加 USP产品（如果不在 user_project_roles 结果里）
+        usp = await self._get_usp_product_project()
+        if usp and not any(p.get("name") == usp.get("name") for p in projects):
+            projects.insert(0, usp)
+
         _USER_PROJECTS_CACHE[username] = (now + 300, projects)
         logger.info(f"[user_projects] username={username}, projects={len(projects)}")
         return projects
@@ -2838,7 +2913,7 @@ class AiDiagnosisPlatform:
         def _query():
             session = SessionLocal()
             try:
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 rows = session.execute(
                     text(f"SELECT name FROM {db}.project")).fetchall()
                 return [r[0] for r in rows if r[0]]
@@ -3060,7 +3135,7 @@ class AiDiagnosisPlatform:
         def _query():
             session = SessionLocal()
             try:
-                db = os.getenv("HELPDESK_DB", "helpdesk_724")
+                db = _get_helpdesk_db()
                 row = session.execute(text(
                     f"SELECT name, code FROM {db}.project "
                     f"WHERE name = :n LIMIT 1"
@@ -3458,22 +3533,35 @@ class AiDiagnosisPlatform:
         # 再拦白名单外图片（先修复 /media/ 缺段再比对，两种清洗顺序不能反）
         message = self._strip_unknown_kb_images(message, session_id)
 
-        # 手动添加 turn + 更新 agent_state，一次 save_memory 完成
+        # 手动添加 turn + 更新 agent_state，一次 save_memory 完成。
+        # 不再手工截断 turns：交给 save_memory 统一截断并按丢弃条数前移
+        # context_start（手工截断会让 save_memory 看不到 dropped，下标每轮偏 1，
+        # 与 1211 空对话事故同源，缓存恢复/收集轮会持续漏看上一句）。
         memory = await self._memory_manager.get_memory(session_id)
         memory.turns.append({"role": "assistant", "content": message})
-        if len(memory.turns) > self._memory_manager.max_turns:
-            memory.turns = memory.turns[-self._memory_manager.max_turns:]
-        # 保护并发：prepare_ticket 可能在流式输出期间设了 ticket_collecting，
-        # 直接 _save_agent_state 会覆盖。先从 memory 取回已保存字段再合并。
-        _existing = memory.metadata.get("agent_state", {})
-        if _existing.get("ticket_collecting"):
+        # 保护并发：prepare_ticket 可能在流式输出期间写入了状态，但本回合也可能
+        # 刚更新过 required_fields/collecting（reset_ticket、新收集轮）。用回合
+        # 起点快照区分：本回合改过的字段以 state 为准，没改过的才吸收外部写入。
+        _existing = memory.metadata.get("agent_state", {}) or {}
+        _base = getattr(state, "_finalize_base", None)
+
+        def _unchanged(key: str, current):
+            # 无快照（prepare/quick 直调）→ 沿用旧的并发保护；有快照 → 只吸收
+            # 外部写入，不能用回合前旧值覆盖本回合更新。
+            return True if _base is None else current == _base.get(key)
+
+        if _existing.get("ticket_collecting") and _unchanged(
+                "ticket_collecting", list(state.ticket_collecting or [])):
             state.ticket_collecting = _existing["ticket_collecting"]
-        if _existing.get("required_fields"):
+        if _existing.get("required_fields") is not None and _unchanged(
+                "required_fields", state.required_fields):
+            # 空 dict 也代表「已决定无需补字段」，不能用 truthy 判断吞回 None
             state.required_fields = _existing["required_fields"]
-        if _existing.get("collect_rounds"):
-            # 取 max：阻塞路径的 +1（ticket_collecting 每轮递增）必须先落盘才进 _finalize_diagnosis，
-            # 否则这里会被内存里的旧值覆盖，collect_rounds 永远卡住、强制提单安全阀不触发。
-            state.collect_rounds = max(state.collect_rounds, _existing["collect_rounds"])
+        if _existing.get("collect_rounds") is not None and _unchanged(
+                "collect_rounds", int(state.collect_rounds or 0)):
+            # 取 max：阻塞路径的 +1（ticket_collecting 每轮递增）必须先落盘才进
+            # _finalize_diagnosis，否则这里会被内存里的旧值覆盖，安全阀不触发。
+            state.collect_rounds = max(state.collect_rounds, int(_existing.get("collect_rounds") or 0))
         _save_agent_state(memory, state)
         # 车型模式 last_choices 记账（0930）：本轮出了选项 → 覆盖记录（下轮
         # prompt 注入还原/不重复出题规则）；本轮没出 → 清除（防陈旧选项长期
@@ -4887,9 +4975,32 @@ class AiDiagnosisPlatform:
         """
         # 屏蔽图片描述：定字段清单只关心对话里用户说了什么，
         # 截图 UI 文本（缺陷/处理中/处理人）会诱导 LLM 把工单类型当信息缺口。
+        # 切片越界护栏（1211 生产实锤）：长会话 turns 会被截到最近 10 条，
+        # 上一单提交时记下的 context_start 会 >= len(turns)，此时切片为空——
+        # decide 拿着空对话会凭空编一套通用字段（设备编号/离线时间/现场现象），
+        # 锁进 required_fields 后整轮都在追问这些不存在的缺口。
+        _from = context_start
+        if _from >= len(memory.turns):
+            _from = max(0, len(memory.turns) - 10)
+            logger.warning(
+                f"[compute_fields] context_start 越界（{context_start} >= {len(memory.turns)}），"
+                f"回退最近 10 轮: session={session_id}")
         conv = self._format_conversation(
-            memory, from_turn=context_start, max_turns=20, sanitize_images=True,
+            memory, from_turn=_from, max_turns=20, sanitize_images=True,
             boundary_prefix=boundary_prefix)
+        # 空对话不决策：没有任何用户陈述时不存在信息缺口，必须锁定空清单；
+        # 让 LLM 猜只会得到与问题无关的通用字段（禁止为凑字段调用）。
+        _has_user_text = any(
+            str(t.get("content") or "").strip()
+            for t in memory.turns[_from:]
+            if str(t.get("role") or "").lower() == "user"
+        )
+        if not _has_user_text:
+            logger.warning(
+                f"[compute_fields] 对话切片无用户内容，锁定空字段: "
+                f"session={session_id} context_start={context_start} turns={len(memory.turns)}")
+            return {"ticket_type": "", "required_fields": {},
+                    "prefilled": {}, "ask_message": ""}
         # 结构：角色 → 推理步骤（analysis 字段 CoT，产出可见可归因）→ 红线 →
         # 输出格式。analysis 先分析后结论，替代 thinking 模式（0825 实测
         # thinking 15-20s 超 15s timeout 且一次跑偏被否），+2~3s 且日志可查。
@@ -4900,14 +5011,13 @@ class AiDiagnosisPlatform:
             "1. 问题域：这是设备故障/软件 bug/功能需求/使用支持/其他？影响范围与紧急度？"
             "对话中的排查是否已把问题锁定到具体部件/单点？\n"
             "2. 开工要素：工程师要定位/复现/处理该问题，最少必须知道什么？"
-            "（时间、位置、编号、版本、操作路径、期望与实际的差异……按问题域取舍。"
+            "（从问题域本身推导，按问题域取舍；不要照搬通用工单的字段清单。"
             "🔴 问题已锁定到具体部件时，要素只围绕该部件收敛——只收该部件的"
-            "标识与故障现象，其他部件/对象的编号一律不列）\n"
+            "标识与故障现象，其他部件/对象的标识一律不列）\n"
             "3. 对照对话：逐项核对第 2 步要素——用户已经说过什么"
             "（含顺带提到、换说法说过、能直接推出的）？哪些要素用户（现场人员）答得上来？"
-            "🔴 助手此前复述/总结过的内容（如查单返回的工单详情、对话里念过的"
-            "历史记录）同样算「对话中已有」——用户说「根据XX提单」「就按刚才说的」时，"
-            "从这些已复述内容直接推导字段值，不得当作缺口重新追问\n"
+            "🔴 助手此前复述/总结过的内容同样算「对话中已有」——用户说「根据XX提单」"
+            "「就按刚才说的」时，从这些已复述内容直接推导字段值，不得当作缺口重新追问\n"
             "4. 定字段：从「未说、用户能答、且与处理该问题直接相关」中挑 0-2 个核心 + 0-2 个补充；对话已把开工要素说清时一项都不挑\n\n"
             "# 红线（🔴 违反任何一条即返工）\n"
             "- 🔴 话题归属：若对话**中前段**在处理某个话题（如设备故障排查），"
@@ -4917,9 +5027,8 @@ class AiDiagnosisPlatform:
             "先确认末段诉求的类型，再围绕它找缺口\n"
             "- 🔴 对话里若出现「───── 以上对话已随上一张工单提交归档」分隔线："
             "分隔线之前是**上一张已提交工单**的旧对话，那里出现过的任何字段/问答"
-            "（如上一单问过的任务编号、站点名等）与本单无关，严禁照着旧对话的"
-            "字段样例列本单待补字段——本单缺口只从分隔线**之后**的对话判断。"
-            "没有分隔线则以全对话为准\n"
+            "与本单无关，严禁照着旧对话的字段样例列本单待补字段——本单缺口只从"
+            "分隔线**之后**的对话判断。没有分隔线则以全对话为准\n"
             "- 🔴 字段分两层，总数 0-4 个。对话已把开工要素说清"
             "（诉求明确/现象完整/关键信息都在）→ 必须返回空对象，禁止硬凑字段，"
             "「这类工单通常都问 XX」不构成凑数理由：\n"
@@ -4928,7 +5037,7 @@ class AiDiagnosisPlatform:
             "但不能用补充字段凑数\n"
             "  · 补充字段（0-2 个）：有助于加快处理但非必需的锦上添花信息"
             "——只在对话没提、且确实值得追问时才加，宁缺毋滥\n"
-            "- 🔴 一项信息一个字段：时间、车辆编号、任务等各自独立成 key，"
+            "- 🔴 一项信息一个字段：每个独立缺口各自成 key，"
             "禁止合并进一个字段（打包会导致用户只答一项就被判齐、提前弹窗丢信息）\n"
             "- 🔴 只列入「对话中确实还没说过的信息缺口」：仔细读完整对话，"
             "用户已经说过、提到过、或能从对话直接推出的信息一律不列入"
@@ -4972,7 +5081,7 @@ class AiDiagnosisPlatform:
         )
         data = _extract_json_object(raw)
         tt = (data.get("ticket_type") or "").strip()
-        result = {"ticket_type": tt if tt in ("problem", "bug", "feature", "support", "other") else ""}
+        result = {"ticket_type": tt if tt in (_TICKET_TYPE_VALUES) else ""}
         rf = data.get("required_fields") or {}
         if isinstance(rf, dict):
             result["required_fields"] = _sanitize_required_fields(rf)
@@ -5031,7 +5140,7 @@ class AiDiagnosisPlatform:
         required_fields 只在从未决定过时写入。"""
         if not agent_state.ticket_type:
             tt = result.get("ticket_type") or ""
-            if tt in ("problem", "bug", "feature", "support", "other"):
+            if tt in _TICKET_TYPE_VALUES:
                 agent_state.ticket_type = tt
         rf = result.get("required_fields") or {}
         # 类型-字段域一致性（1012 bug2）：生效类型为需求/支持时剔除排障族字段
@@ -5201,7 +5310,7 @@ class AiDiagnosisPlatform:
 
         # 工单类型前移：对话中 LLM 已维护 ticket_type 时直接采用，避免提单瞬间二次分类漂移
         ticket_type = agent_state.ticket_type or analysis.get("type", "other")
-        if ticket_type not in ("problem", "bug", "feature", "support", "other"):
+        if ticket_type not in ("problem", "bug", "fix", "feature", "requirement", "support", "other"):
             ticket_type = "other"
 
         # 附件取舍：LLM 输出 attach_files 序号数组 → 映射回候选条目。
@@ -5301,13 +5410,14 @@ class AiDiagnosisPlatform:
             # 保底必填字段优先取 collected_info（对话中用户实际提供、已过服务端校验）
             result["robot_type"] = agent_state.collected_info.get("robot_type", "") or analysis.get("robot_type", "")
             result["fault_code"] = analysis.get("fault_code", "")
-        elif ticket_type == "bug":
+        elif ticket_type in ("bug", "fix"):
+            # BUG 和 FIX 共享 bug 专属字段（FIX 是影响发布基线的 BUG）
             result["steps_to_reproduce"] = agent_state.collected_info.get("steps_to_reproduce", "") or analysis.get("steps_to_reproduce", "")
             result["expected_result"] = analysis.get("expected_result", "")
             result["actual_result"] = analysis.get("actual_result", "")
             result["severity"] = analysis.get("severity", "")
             result["version"] = agent_state.collected_info.get("version", "") or analysis.get("version", "")
-        elif ticket_type == "feature":
+        elif ticket_type in ("feature", "requirement"):
             result["scenario"] = agent_state.collected_info.get("scenario", "") or analysis.get("scenario", "")
             result["expected_effect"] = agent_state.collected_info.get("expected_effect", "") or analysis.get("expected_effect", "")
             result["source"] = analysis.get("source", "")
@@ -5381,15 +5491,21 @@ class AiDiagnosisPlatform:
                 _anchor_dt = None
                 try:
                     from ai.core.database import SessionLocal as _TaskSL
+                    from sqlalchemy import text as _sql_text
 
                     def _q_prev_submit():
                         s = _TaskSL()
                         try:
+                            # tasks 没有 session_id 列（1211 深度检查实测 MISSING），
+                            # session_id 存在 metadata_info 里；旧查询每次都 NameError
+                            # 被吞，导致上一单锚点永远回退内存、聊天快照可能带进上一单。
                             return s.execute(
-                                text("SELECT created_at FROM tasks "
-                                     "WHERE session_id = :sid "
-                                     "AND (:tid IS NULL OR id != :tid) "
-                                     "ORDER BY created_at DESC LIMIT 1"),
+                                _sql_text(
+                                    "SELECT created_at FROM tasks "
+                                    "WHERE source = 'ai' "
+                                    "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_info, '$.session_id')) = :sid "
+                                    "AND (:tid IS NULL OR id != :tid) "
+                                    "ORDER BY created_at DESC LIMIT 1"),
                                 {"sid": sid, "tid": ticket.get("db_id")},
                             ).scalar()
                         finally:
@@ -5400,7 +5516,7 @@ class AiDiagnosisPlatform:
                         _anchor_dt = (_prev_created.replace(tzinfo=_tz.utc)
                                       if _prev_created.tzinfo is None else _prev_created)
                 except Exception as _e:
-                    logger.info(f"[chat_markdown] 上一张工单时间查询失败（回退内存锚点）: {_e}")
+                    logger.warning(f"[chat_markdown] 上一张工单时间查询失败（回退内存锚点）: {_e}")
                 if _anchor_dt is None:
                     _int_anchor = int(_state.last_ticket_submitted_at) if _state else 0
                     if _int_anchor > 0:
@@ -6207,22 +6323,26 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
-        # 弹窗里可以改工单类型（bug ↔ feature）：按最终类型清掉另一类型的字段，
+        # 弹窗里可以改工单类型（bug/fix ↔ feature/requirement）：按最终类型清掉另一类型的字段，
         # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
+        # bug 和 fix 专属字段相同（steps_to_reproduce/expected_result/actual_result/severity/frequency/version），
+        # feature 和 requirement 专属字段相同（scenario/expected_effect/source），
+        # 同组互转时不触发清理——只在 bug 类 ↔ 需求类 互转时才清。
         _final_type = str(ticket.get("type") or "").strip()
-        if _final_type == "feature":
+        if _final_type in ("feature", "requirement"):
             for _k in ("steps_to_reproduce", "expected_result", "actual_result",
                        "severity", "frequency", "version", "fault_code",
                        "location", "robot_type"):
                 ticket.pop(_k, None)
-        elif _final_type == "bug":
-            for _k in ("scenario", "expected_effect", "support_type", "preferred_response"):
+        elif _final_type in ("bug", "fix"):
+            for _k in ("scenario", "expected_effect", "source",
+                       "support_type", "preferred_response"):
                 ticket.pop(_k, None)
         # 版本状态互斥：待定 → 清具体版本；选了具体版本 → 清 pending。
         if "usp_version_pending" in (overrides or {}) or "usp_version" in (overrides or {}):
             if ticket.get("usp_version_pending"):
                 ticket["usp_version"] = None
-                if _final_type == "bug":
+                if _final_type in ("bug", "fix"):
                     ticket["version"] = "待定"
             elif ticket.get("usp_version"):
                 ticket["usp_version_pending"] = False
@@ -6522,6 +6642,7 @@ class AiDiagnosisPlatform:
         ticket_intent = False
         ticket_cancel = False
         reset_ticket = False
+        project_none = False
         project_choice = ""
         referenced_ticket = ""
         vehicle_choices = None
@@ -6619,6 +6740,10 @@ class AiDiagnosisPlatform:
                 # LLM 提单意图信号（服务端不用关键词，只信这两个布尔值）
                 ticket_intent = data.get("ticket_intent", False)
                 ticket_cancel = data.get("ticket_cancel", False)
+                # 项目题「候选里没有我的项目」：LLM 输出 project_none=true，
+                # 闸门据此清候选/转弹窗全量搜索（此前解析层漏了这个键，
+                # 出口①成了死代码，用户否认候选后仍被反复带着候选上下文）。
+                project_none = data.get("project_none", False)
                 # 话题切换重置：对话里有旧草稿，但用户本轮要为另一个问题提单
                 reset_ticket = data.get("reset_ticket", False)
                 # 项目预填照抄值（老快路径 JSON 协议平级字段；工具循环走 tool_calls 参数）
@@ -6637,6 +6762,8 @@ class AiDiagnosisPlatform:
                     ticket_intent = str(ticket_intent).lower() in ("true", "1")
                 if not isinstance(ticket_cancel, bool):
                     ticket_cancel = str(ticket_cancel).lower() in ("true", "1")
+                if not isinstance(project_none, bool):
+                    project_none = str(project_none).lower() in ("true", "1")
             except (json.JSONDecodeError, Exception):
                 # F）常见坏 JSON 修复：中文引号 → 直引号；对象尾逗号
                 _fixed = (json_str.replace("\u201c", '"').replace("\u201d", '"')
@@ -6703,6 +6830,7 @@ class AiDiagnosisPlatform:
             "ticket_intent": ticket_intent,
             "ticket_cancel": ticket_cancel,
             "reset_ticket": reset_ticket,
+            "project_none": project_none,
             "project_choice": project_choice,
             "referenced_ticket": referenced_ticket,
             "vehicle_choices": vehicle_choices,
@@ -6810,6 +6938,14 @@ class AiDiagnosisPlatform:
         logger.info(f"[stream] 开始流式推理: session={request.session_id}, query={request.query[:50]}, "
                     f"round={state.diagnosis_rounds}, turns={turn_count}, "
                     f"has_recent_image={has_image}, phase={state.phase}")
+        # 回合起点快照：_finalize_diagnosis 用它区分「本回合自己改的字段」和
+        # 「回合期间外部（prepare/confirm/quick）写入的字段」，避免拿回合前
+        # 快照反向覆盖本回合的更新（reset_ticket 跨单残留/收集轮重复追问根因）。
+        state._finalize_base = {
+            "required_fields": dict(state.required_fields) if state.required_fields is not None else None,
+            "ticket_collecting": list(state.ticket_collecting or []),
+            "collect_rounds": int(state.collect_rounds or 0),
+        }
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
 
         # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
@@ -7511,7 +7647,7 @@ class AiDiagnosisPlatform:
             except Exception as e:
                 logger.warning(f"[stream] 拉取用户项目失败，跳过预填: {e}")
 
-        prompt = self._build_diagnosis_prompt(state, memory, reference_docs, user_projects=_user_projects)
+        prompt = self._build_diagnosis_prompt(state, memory, reference_docs, user_projects=_user_projects, query=request.query)
         # 草稿存在的补充/取消轮：强制注入字段写入与取消规则。实测 gpt 系模型会
         # 在正文里说「已记录处理人」却不写 state_update.collected_info → 服务端判
         # 「无新增」→ 补充完成后不自动重新弹窗;说「已清空草稿」却不置 ticket_cancel
