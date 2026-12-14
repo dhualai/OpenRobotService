@@ -1,4 +1,4 @@
-"""技能树校准建议的纯函数单测：不依赖数据库和 LLM。"""
+"""离线技能树校准的回归测试。"""
 
 from __future__ import annotations
 

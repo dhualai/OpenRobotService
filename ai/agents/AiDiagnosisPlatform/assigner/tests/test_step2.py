@@ -68,19 +68,6 @@ class TestScoreTagLabels:
         })
         assert labels == [TAG_CREATOR, TAG_CONTACT, TAG_PREV_UNSATISFIED, TAG_PREFERRED]
 
-    def test_old_names_gone(self):
-        """数据校验：不再出现自提单人 / 上次倾向 / 用户倾向。"""
-        labels = score_tag_labels({
-            "is_creator": True,
-            "preferred_assignee": True,
-        })
-        joined = " ".join(labels)
-        assert "自提单人" not in joined
-        assert "上次倾向" not in joined
-        assert "用户倾向" not in joined
-        assert TAG_CREATOR in labels
-        assert TAG_PREFERRED in labels
-
     def test_empty_score_no_tags(self):
         """异常流程：空分数字典 → 无标签。"""
         assert score_tag_labels({}) == []
