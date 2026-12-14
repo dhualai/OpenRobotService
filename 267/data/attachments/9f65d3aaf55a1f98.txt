@@ -1,0 +1,2 @@
+2026-12-14 06:59:44 | [31mERROR | app.services.notification_outbox_service | [Outbox] 投递失败 id=nob_a98a21ad881b4e8ebdf66042bd0627b1: 'types.SimpleNamespace' object has no attribute 'NEW_TICKET'
+2026-12-14 06:59:44 | [31mERROR | app.services.notification_outbox_service | [Outbox] 投递失败 id=nob_def2e47919c949bb83faefa1ad2146f2: 'types.SimpleNamespace' object has no attribute 'NEW_TICKET'
