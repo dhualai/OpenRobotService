@@ -132,7 +132,7 @@ async def _diagnose_one(task_id: int) -> dict:
     try:
         await agent._ensure_clients()
         request = TaskAnalyzeRequest(task_id=str(task_id), session_id=f"diag_{task_id}_{int(time.time())}")
-        draft = await agent.analyze(request)
+        draft = await agent.analyze(request, trigger="automatic_diagnosis")
         # analyze() 内部已调用 _add_diagnosis_comment()
         return {"task_id": task_id, "status": "ok", "confidence": draft.confidence}
     except Exception as e:

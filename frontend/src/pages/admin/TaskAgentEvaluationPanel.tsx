@@ -26,6 +26,7 @@ type Evaluation = {
     'tickets' | 'participated' | 'judged_tickets' | 'advanced_tickets' | 'resolved_tickets'
     | 'replies' | 'unreviewed' | 'undetermined' | 'misleading', number
   >;
+  reply_sources?: Record<'mention_only' | 'automatic_only' | 'mixed' | 'unknown', number>;
   items: AuditTicket[];
 };
 
@@ -42,7 +43,10 @@ function weekOptions(currentWeekStart: string) {
   });
 }
 
-function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
+function ProgressFunnel({ counts, replySources }: {
+  counts: Evaluation['counts'];
+  replySources: Evaluation['reply_sources'];
+}) {
   const { tickets, participated, judged_tickets: judged, advanced_tickets: advanced, resolved_tickets: resolved } = counts;
 
   return (
@@ -56,6 +60,14 @@ function ProgressFunnel({ counts }: { counts: Evaluation['counts'] }) {
       <FunnelBridge deductLabel="无公开回复" deduct={tickets - participated} remain={participated} />
       <FunnelStepRow title="有回复" countLabel={`${participated} 张`} widthPct={funnelWidthPct(participated, tickets)}
         rateLabel="参与率" rate={rateOf(participated, tickets)} rateHint={`${participated} / ${tickets} 张工单`} />
+      {replySources && (
+        <ul className="task-agent-evaluation__reply-sources" aria-label="有回复工单的触发来源">
+          <li>仅用户 @ <strong>{replySources.mention_only}</strong> 张</li>
+          <li>仅系统自动 <strong>{replySources.automatic_only}</strong> 张</li>
+          <li>两者都有 <strong>{replySources.mixed}</strong> 张</li>
+          <li>来源未知 <strong>{replySources.unknown}</strong> 张</li>
+        </ul>
+      )}
       <FunnelBridge deductLabel="尚未确认推进" deduct={participated - advanced} remain={advanced} />
       <FunnelStepRow title="有效推进" countLabel={`${advanced} 张`} widthPct={funnelWidthPct(advanced, tickets)}
         rateLabel="有效推进率" rate={rateOf(advanced, judged)}
@@ -154,7 +166,7 @@ export default function TaskAgentEvaluationPanel() {
             <button className="dispatch-dev__btn" type="button" onClick={() => setRefresh((value) => value + 1)}>重试</button>
           </div>
         )}
-        {counts && !loading && !error && <ProgressFunnel counts={counts} />}
+        {data && !loading && !error && <ProgressFunnel counts={data.counts} replySources={data.reply_sources} />}
       </section>
       {data && !loading && !error && (
         <section className="dispatch-dev__card">
