@@ -12,8 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.server_pull.env_client import fetch_usp_env_ssh_config
-from ai.agents.AiTaskPlatform.server_pull.host_lock import lock_for
-from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout
+from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout, gate_for
 from ai.agents.AiTaskPlatform.server_pull.ssh_client import SshClient
 
 logger = get_logger("TASK_AGENT")
@@ -500,7 +499,7 @@ async def probe_usp_robot_live(
             f"docker={docker_container or '-'} map={map_id or '-'}"
         )
         # 与 usp_ops 共用同一把主机锁：同一台现场机同一时间只开一条 SSH 会话
-        async with lock_for(host, port):
+        async with gate_for(host, port):
             fut = asyncio.ensure_future(asyncio.to_thread(_run_ssh))
             try:
                 code, out, err = await asyncio.shield(fut)

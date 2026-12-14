@@ -10,6 +10,7 @@
 from ai.agents.AiTaskPlatform.troubleshoot.context import (
     InvestigationContext,
     build_investigation_context,
+    build_investigation_for_context,
 )
 from ai.agents.AiTaskPlatform.troubleshoot.resolver import (
     KIND_FAULT,
@@ -21,6 +22,7 @@ from ai.agents.AiTaskPlatform.troubleshoot.resolver import (
 __all__ = [
     "InvestigationContext",
     "build_investigation_context",
+    "build_investigation_for_context",
     "KIND_FAULT",
     "KIND_FEATURE",
     "KIND_QUESTION",
