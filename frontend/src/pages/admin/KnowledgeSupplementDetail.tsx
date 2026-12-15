@@ -183,14 +183,14 @@ export default function KnowledgeSupplementDetail() {
         )}
       </div>
 
-      {/* 用户投稿：提交时的相似知识检索结果，供审核判断是否重复 */}
+      {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
       {q.source === 'user' && !!q.similar_hits && (() => {
         let hits: Array<{ title?: string; score?: number; kind?: string }> = [];
         try { hits = JSON.parse(q.similar_hits); } catch { hits = []; }
         if (!hits.length) return null;
         return (
           <div className="ksd-sec" style={{ background: '#fffbeb', border: '1px solid #fcd34d' }}>
-            <h4>提交时的相似知识 <span className="who">用户已看过这些结果</span></h4>
+            <h4>系统检索到的已入库相似知识 <span className="who">仅作审核参考，用户侧展示的是 AI 回答预览</span></h4>
             <ul style={{ margin: 0, paddingLeft: 20, fontSize: 13, lineHeight: 1.8, color: '#78350f' }}>
               {hits.slice(0, 8).map((hit, index) => (
                 <li key={`${hit.title}-${index}`}>

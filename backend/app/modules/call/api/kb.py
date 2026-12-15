@@ -41,7 +41,8 @@ TITLE_THRESHOLD = float(os.getenv("KB_SIMILAR_TITLE_THRESHOLD", "0.72"))
 DAILY_LIMIT = int(os.getenv("KB_SELF_SUPPLEMENT_DAILY_LIMIT", "5"))
 MAX_TITLE = 100
 MAX_CONTENT = 20000
-ALLOWED_STATUSES = ("open", "submitted", "reviewing", "ticketed", "approved", "rejected")
+# 用户补充前自检只应看到「已审核入库」的知识，待审核/驳回/缺口未补的都不能算 AI 已有知识
+ALLOWED_STATUSES = ("approved",)
 
 
 def _uid(user: Dict[str, Any]) -> str:
@@ -141,11 +142,11 @@ async def _collect_similar(
     kb_items = await _ai_similar(request, query, top_k)
     db_items = await _db_similar(db, query, top_k=top_k, exclude_qid=exclude_qid)
     items = kb_items + db_items
-    # 同一标题只留分数最高的一条；来源不同都保留（待审核投稿和已入库文档需要都看到）
-    deduped: Dict[tuple, dict] = {}
+    # 同一标题只留分数最高的一条（已入库补充知识点与向量命中标题可能重复）
+    deduped: Dict[str, dict] = {}
     for item in items:
-        key = (item.get("kind"), _norm(str(item.get("title") or "")))
-        if not key[1]:
+        key = _norm(str(item.get("title") or ""))
+        if not key:
             continue
         if key not in deduped or float(item.get("score") or 0) > float(deduped[key].get("score") or 0):
             deduped[key] = item
@@ -288,14 +289,8 @@ async def create_supplement(
             raise HTTPException(400, "关联版本不存在，请刷新版本列表后重试")
 
     # 服务端重新检索一遍，不信任前端传的 similar_hits
+    # 相似结果只作为审核参考留档，不再拦截提交（用户侧展示的是 AI 回答预览）
     similar = await _collect_similar(request, db, f"{title}\n{content[:300]}", top_k=3)
-    if similar["high_similarity"] and not req.duplicate_ack:
-        raise HTTPException(409, detail=_http_detail(
-            "DUPLICATE_WARNING",
-            "发现相似知识，请先确认后再提交",
-            items=similar["items"],
-            threshold=similar["threshold"],
-        ))
 
     qid = _qid(title)
     existing = await db.get(KbSupplementQuestion, qid)
