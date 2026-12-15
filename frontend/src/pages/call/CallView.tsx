@@ -180,12 +180,10 @@ export default function CallView() {
             title={<span className="call-navbar-title">{conversationTitle}</span>}
             fixed
             left={
-              <button className="navbar-menu-btn" onClick={() => setDrawerOpen(!drawerOpen)} aria-label="会话列表">
-                <Menu size={20} strokeWidth={2} />
-              </button>
-            }
-            right={
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button className="navbar-menu-btn" onClick={() => setDrawerOpen(!drawerOpen)} aria-label="会话列表">
+                  <Menu size={20} strokeWidth={2} />
+                </button>
                 <button
                   className="navbar-history-btn"
                   onClick={() => navigate('/knowledge/contribute')}
@@ -194,6 +192,10 @@ export default function CallView() {
                 >
                   <BookOpen size={20} strokeWidth={2} />
                 </button>
+              </div>
+            }
+            right={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <button className="navbar-history-btn" onClick={() => navigate('/call/history')} aria-label="历史工单">
                   <CalendarDays size={20} strokeWidth={2} />
                   {unread > 0 && <span className="navbar-history-badge">{unread > 99 ? '99+' : unread}</span>}
