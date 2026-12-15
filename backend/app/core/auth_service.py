@@ -37,8 +37,9 @@ def usp_password_hash(user: Dict[str, Any]) -> str:
 class AuthService:
     @staticmethod
     def login(username: str, password: str) -> Dict[str, Any]:
-        # 配了 USP 用户名的，网页登录认这一行上的现用密码，不回退到同名账号的 password_hash。
-        # 没有 USP 用户名的（admin、邀请码账号）仍按 users.username + password_hash。
+        # 网页上输入的账户名只到 external_credentials 里找，对上的那一行就是这个人。
+        # 密码也只核对该列里的现用哈希。这一列没有这个名字时，才按 users.username
+        # （admin、邀请码账号）核对 password_hash。
         user = db_manager.get_user_by_usp_username(username)
         if user:
             if not verify_password(password, usp_password_hash(user)):

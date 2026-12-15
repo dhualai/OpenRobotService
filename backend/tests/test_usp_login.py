@@ -1,19 +1,31 @@
-"""网页登录认 USP 账密：同名时用微信那一行，密码不对不回退到另一行的 password_hash。"""
+"""网页登录的账户名只查 external_credentials。命中的那一行就是这个账户。"""
 import pytest
 
 from app.core.security import get_password_hash
 from app.services.identity_service import choose_usp_login_user
 
 
-def test_same_usp_name_prefers_wechat_row():
+def test_one_credential_row_is_the_account():
+    wechat = {"username": "wechat_oD5oY3RNsD", "id": "wx"}
+    assert choose_usp_login_user([wechat], "luohao")["username"] == "wechat_oD5oY3RNsD"
+
+
+def test_duplicate_credential_rows_keep_the_username_that_matches():
     plain = {"username": "wuyanqing", "id": "user_plain"}
     wechat = {"username": "wechat_oD5oY3Zu0l", "id": "wx"}
-    chosen = choose_usp_login_user([plain, wechat])
-    assert chosen["username"] == "wechat_oD5oY3Zu0l"
+    chosen = choose_usp_login_user([wechat, plain], "wuyanqing")
+    assert chosen["username"] == "wuyanqing"
 
 
 def test_choose_empty():
     assert choose_usp_login_user([]) is None
+
+
+def test_several_credential_rows_without_exact_username_use_the_wechat_row():
+    first = {"username": "wechat_aaa", "id": "a"}
+    second = {"username": "other", "id": "b"}
+    chosen = choose_usp_login_user([second, first], "luohao")
+    assert chosen["username"] == "wechat_aaa"
 
 
 class _Db:

@@ -84,19 +84,24 @@ def build_rp_id(role_id: str, perm_id: str, extra_suffix: str = "") -> str:
     return fallback
 
 
-def choose_usp_login_user(users: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """同一个 USP 用户名挂在多行时，认微信那一行上的账密。
+def choose_usp_login_user(users: List[Dict[str, Any]], account_name: str = "") -> Optional[Dict[str, Any]]:
+    """external_credentials 里这个账户名对应的那一行。一个人只有这一行账户。
 
-    登记时拼音被占用会写成带数字后缀的另一个用户名，那种不算同名，不会进这个列表。
+    正常只有一行。多行都写了同一个账户名时，优先 users.username 与账户名相同的那一行；
+    否则用唯一的微信登记行。luohao2 这种后缀是另一个账户名，不会进这个列表。
     """
     if not users:
         return None
-
-    def sort_key(user: Dict[str, Any]) -> tuple:
-        username = str(user.get("username") or "")
-        return (0 if username.startswith("wechat_") else 1, username)
-
-    return sorted(users, key=sort_key)[0]
+    if len(users) == 1:
+        return users[0]
+    name = (account_name or "").strip()
+    exact = [user for user in users if str(user.get("username") or "") == name]
+    if len(exact) == 1:
+        return exact[0]
+    wechat = [user for user in users if str(user.get("username") or "").startswith("wechat_")]
+    if len(wechat) == 1:
+        return wechat[0]
+    return sorted(users, key=lambda user: str(user.get("username") or ""))[0]
 
 
 def normalize_external_credentials(ec: Any) -> Dict[str, Dict[str, Any]]:
@@ -224,6 +229,10 @@ class IdentityService:
 
     @staticmethod
     def get_user(username: str) -> Optional[Dict[str, Any]]:
+        # 账户名在 external_credentials 里。有这一行就用它，不再落到同名的另一行。
+        by_account = IdentityService.get_user_by_usp_username(username)
+        if by_account:
+            return by_account
         db = IdentityService._get_db()
         try:
             db_user = db.query(UserDB).filter(UserDB.username == username).first()
@@ -238,7 +247,7 @@ class IdentityService:
 
     @staticmethod
     def get_user_by_usp_username(usp_username: str) -> Optional[Dict[str, Any]]:
-        """按 external_credentials.usp.username 找登录行。同名多行时认微信账号。"""
+        """网页登录的账户名只查 external_credentials.usp.username。命中的那一行就是这个账户。"""
         name = (usp_username or "").strip()
         if not name:
             return None
@@ -263,7 +272,7 @@ class IdentityService:
                     getattr(db_user, "department_id", None),
                 )
                 found.append(IdentityService._user_dict(db_user, org_names))
-            return choose_usp_login_user(found)
+            return choose_usp_login_user(found, name)
         finally:
             db.close()
 
