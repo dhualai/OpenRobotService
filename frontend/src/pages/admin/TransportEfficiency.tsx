@@ -1,4 +1,5 @@
-// 搬运效率分析 —— 按日期查看某项目的搬运效率汇总指标 + AGV型号对比表
+// 搬运效率分析 —— 按时间段查看某项目的搬运效率汇总指标 + AGV型号对比表
+// 筛选框支持单天与时间段：起止相同为单日数据，起止不同时后端把该段时间的数据聚合计算
 // 参考 DAS 项目指标页（ProjectMetricsList）：顶部信息卡片 + 10 个指标卡片 + 各组数据对比表格
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -92,13 +93,40 @@ export default function TransportEfficiency() {
   const navigate = useNavigate();
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
 
-  const [date, setDate] = useState(todayStr());
-  const [datePickerVisible, setDatePickerVisible] = useState(false);
+  const [startDate, setStartDate] = useState(todayStr());
+  const [endDate, setEndDate] = useState(todayStr());
+  // 移动端日期弹层的编辑目标：开始/结束日期
+  const [pickerTarget, setPickerTarget] = useState<'start' | 'end' | null>(null);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<EfficiencyResponse | null>(null);
   const [projectName, setProjectName] = useState('');
-  const dateInputRef = useRef<HTMLInputElement>(null);
+  const startInputRef = useRef<HTMLInputElement>(null);
+  const endInputRef = useRef<HTMLInputElement>(null);
   const isPickingRef = useRef(false);
+
+  // 时间段自动纠偏：开始晚于结束时把结束同步为开始；结束早于开始时把开始同步为结束，
+  // 保证筛选区间始终合法（YYYY-MM-DD 字符串可直接比较）。
+  const applyStartDate = (v: string) => {
+    setStartDate(v);
+    if (v > endDate) setEndDate(v);
+  };
+  const applyEndDate = (v: string) => {
+    setEndDate(v);
+    if (v < startDate) setStartDate(v);
+  };
+
+  // PC 端复用原生日期选择器（showPicker 不可用时回退 click）
+  const openNativePicker = (inputRef: { current: HTMLInputElement | null }) => {
+    if (isPickingRef.current) return;
+    isPickingRef.current = true;
+    const el = inputRef.current;
+    if (el && typeof (el as any).showPicker === 'function') {
+      try { (el as any).showPicker(); } catch { el?.click(); }
+    } else {
+      el?.click();
+    }
+    setTimeout(() => { isPickingRef.current = false; }, 10);
+  };
 
   const fetchProjectName = useCallback(async () => {
     if (!id) return;
@@ -111,11 +139,11 @@ export default function TransportEfficiency() {
   }, [id]);
 
   const fetchData = useCallback(async () => {
-    if (!id || !date) return;
+    if (!id || !startDate || !endDate) return;
     setLoading(true);
     try {
       const result = await request<EfficiencyResponse>(
-        `/transport-efficiency/${encodeURIComponent(id)}?date=${encodeURIComponent(date)}`,
+        `/transport-efficiency/${encodeURIComponent(id)}?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`,
       );
       setData(result);
     } catch (err) {
@@ -124,7 +152,7 @@ export default function TransportEfficiency() {
     } finally {
       setLoading(false);
     }
-  }, [id, date]);
+  }, [id, startDate, endDate]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
   useEffect(() => { fetchProjectName(); }, [fetchProjectName]);
@@ -133,6 +161,9 @@ export default function TransportEfficiency() {
 
   // 数据采集时间：取汇总记录最后更新时间（无汇总记录时退回到型号明细的创建时间）
   const collectionTime = data?.summary?.updated_at || data?.summary?.created_at || data?.robots?.[0]?.created_at || null;
+
+  // 时间段跨越天数（含首尾），用于信息卡片展示聚合范围
+  const dayCount = Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86400000) + 1;
 
   return (
     <div>
@@ -143,80 +174,73 @@ export default function TransportEfficiency() {
           <InfoRow label="项目名称" value={projectName || '-'} />
           <InfoRow label="指标标签" value="搬运效率" />
           <InfoRow label="数据采集时间" value={formatBackendTime(collectionTime) || '-'} />
-          <InfoRow label="数据时间范围" value={`${date} 00:00:00 ~ ${date} 23:59:59`} />
+          <InfoRow label="数据时间范围" value={`${startDate} 00:00:00 ~ ${endDate} 23:59:59${dayCount > 1 ? `（共 ${dayCount} 天聚合）` : ''}`} />
           <div style={{ fontSize: 11, color: '#aaa', paddingTop: 6, borderTop: '1px dashed #eee', marginTop: 4 }}>
             数据按北京时间（UTC+8）统计
           </div>
         </div>
 
-        {isPC() ? (
-          // PC 端：点击整个卡片弹出原生日期选择器
-          <div
-            onClick={() => {
-              if (isPickingRef.current) return;
-              isPickingRef.current = true;
-              const el = dateInputRef.current;
-              if (el && typeof (el as any).showPicker === 'function') {
-                try { (el as any).showPicker(); } catch { el?.click(); }
-              } else {
-                el?.click();
-              }
-              setTimeout(() => { isPickingRef.current = false; }, 10);
-            }}
-            style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              background: '#fff', borderRadius: 8, padding: '12px 14px', marginBottom: 16,
-              boxShadow: '0 1px 3px rgba(0,0,0,0.06)', cursor: 'pointer',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
-              <div style={{ fontWeight: 500 }}>{date}</div>
-            </div>
-            <span style={{ color: '#999' }}>›</span>
-            <input
-              ref={dateInputRef}
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                position: 'absolute', opacity: 0, pointerEvents: 'none', width: 0, height: 0,
-              }}
-              tabIndex={-1}
-            />
-          </div>
-        ) : (
-          // 移动端：保留原有滑动选择 DateTimePicker
-          <>
-            <div
-              onClick={() => setDatePickerVisible(true)}
-              style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                background: '#fff', borderRadius: 8, padding: '12px 14px', marginBottom: 16,
-                boxShadow: '0 1px 3px rgba(0,0,0,0.06)', cursor: 'pointer',
-              }}
-            >
-              <div style={{ fontWeight: 500 }}>{date}</div>
-              <span style={{ color: '#999' }}>›</span>
-            </div>
-
-            <Popup visible={datePickerVisible} onClose={() => setDatePickerVisible(false)} placement="bottom">
-              <DateTimePicker
-                mode="date"
-                title="选择日期"
-                format="YYYY-MM-DD"
-                value={date || undefined}
-                onConfirm={(v) => { setDate(String(v)); setDatePickerVisible(false); }}
-                onCancel={() => setDatePickerVisible(false)}
+        {/* 时间范围筛选：起止相同为单日数据，起止不同时后端把该段时间的数据聚合计算 */}
+        <div style={{ background: '#fff', borderRadius: 8, padding: '12px 14px', marginBottom: 16, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
+          <div style={{ fontSize: 12, color: '#999', marginBottom: 2 }}>时间范围</div>
+          {isPC() ? (
+            // PC 端：点击筛选行唤起对应字段的原生日期选择器
+            <>
+              <DateFilterRow label="开始日期" value={startDate} onPick={() => openNativePicker(startInputRef)} />
+              <DateFilterRow label="结束日期" value={endDate} onPick={() => openNativePicker(endInputRef)} />
+              <input
+                ref={startInputRef}
+                type="date"
+                value={startDate}
+                aria-label="开始日期"
+                onChange={(e) => applyStartDate(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute', opacity: 0, pointerEvents: 'none', width: 0, height: 0,
+                }}
+                tabIndex={-1}
               />
-            </Popup>
-          </>
-        )}
+              <input
+                ref={endInputRef}
+                type="date"
+                value={endDate}
+                aria-label="结束日期"
+                onChange={(e) => applyEndDate(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute', opacity: 0, pointerEvents: 'none', width: 0, height: 0,
+                }}
+                tabIndex={-1}
+              />
+            </>
+          ) : (
+            // 移动端：保留原有滑动选择 DateTimePicker
+            <>
+              <DateFilterRow label="开始日期" value={startDate} onPick={() => setPickerTarget('start')} />
+              <DateFilterRow label="结束日期" value={endDate} onPick={() => setPickerTarget('end')} />
+
+              <Popup visible={pickerTarget !== null} onClose={() => setPickerTarget(null)} placement="bottom">
+                <DateTimePicker
+                  mode="date"
+                  title={pickerTarget === 'start' ? '选择开始日期' : '选择结束日期'}
+                  format="YYYY-MM-DD"
+                  value={pickerTarget === 'start' ? startDate : endDate}
+                  onConfirm={(v) => {
+                    const val = String(v);
+                    if (pickerTarget === 'start') applyStartDate(val); else applyEndDate(val);
+                    setPickerTarget(null);
+                  }}
+                  onCancel={() => setPickerTarget(null)}
+                />
+              </Popup>
+            </>
+          )}
+        </div>
 
         {loading ? (
           <Loading text="加载中..." />
         ) : !hasData ? (
-          <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>该日期暂无搬运效率数据</div>
+          <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>该时间段暂无搬运效率数据</div>
         ) : (
           <>
             {data?.summary && (
@@ -274,6 +298,24 @@ export default function TransportEfficiency() {
             )}
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+// 时间范围筛选行：灰色标签 + 右侧日期值与箭头（PC 唤起原生选择器 / 移动端唤起弹层）
+function DateFilterRow({ label, value, onPick }: { label: string; value: string; onPick: () => void }) {
+  return (
+    <div
+      onClick={onPick}
+      style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', cursor: 'pointer',
+      }}
+    >
+      <span style={{ color: '#666', fontSize: 13 }}>{label}</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{ fontWeight: 500 }}>{value}</span>
+        <span style={{ color: '#999' }}>›</span>
       </div>
     </div>
   );
