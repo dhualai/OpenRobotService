@@ -7639,6 +7639,25 @@ html, body, #root {
   margin-top: 14px;
 }
 
+/* 登录页「其他登录方式」分隔线（ORS-1521：谷歌按钮等第三方式入口） */
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+  color: #9aa3af;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e8eaf0;
+}
+
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
 /* 描述（设计稿：两行截断，12.5px/24px muted） */
 .history-row__summary {

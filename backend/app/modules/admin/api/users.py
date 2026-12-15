@@ -16,6 +16,7 @@ logger = logging.getLogger("admin")
 from typing import Dict, Any
 from app.core.database import db_manager, get_user_with_roles, UserDB, get_async_db
 from app.core.security import get_password_hash
+from app.core import rate_limit
 from app.modules.admin.schemas.user import User, UserCreate, UserUpdate, UserDetail
 from app.modules.admin.schemas.role import RoleBatchRemoval, RoleAssignment
 from app.modules.admin.schemas.project import ProjectUserRoleAssignment
@@ -1086,6 +1087,8 @@ async def update_user(
         update_data['usp_product_visible'] = user_data.usp_product_visible
     if user_data.password:
         update_data["password_hash"] = get_password_hash(user_data.password)
+        # 管理员重置密码即解锁该账号的登录失败锁（ORS-1521 限流联动）
+        rate_limit.clear_login_locks(user['username'])
     if user_data.permissions is not None:
         if "admin" not in current_user.get('permissions', []):
             raise HTTPException(
@@ -1146,6 +1149,8 @@ async def update_user(
     if usp_password_changed:
         from app.modules.admin.services.project_service import project_service
         project_service.bump_export_version_for_user(user['id'])
+        # USP 密码即网页登录凭据（ORS-948 之后的登录口径），变更同样清除登录失败锁
+        rate_limit.clear_login_locks(user['username'])
 
     updated_user = db_manager.get_user(username)
     return User(

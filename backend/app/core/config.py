@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
     REDIS_DB: int = Field(default=0)
+
+    # 谷歌登录（ORS-1521）：client_id 为空时 /auth/google 直接 503 关闭；
+    # JWKS 默认 Google 官方端点，境内服务器出网不通时配置中继地址（如 Cloudflare Worker）
+    GOOGLE_OAUTH_CLIENT_ID: str = Field(default="", description="Google OAuth Web client_id；空=关闭谷歌登录")
+    GOOGLE_JWKS_URL: str = Field(default="https://www.googleapis.com/oauth2/v3/certs", description="Google JWKS 端点（境内可配中继）")
     
     AI_MODEL_URL: str = Field(default="https://api.deepseek.com")
     AI_MODEL_NAME: str = Field(default="deepseek-v4-flash")

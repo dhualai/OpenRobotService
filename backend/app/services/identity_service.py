@@ -277,6 +277,67 @@ class IdentityService:
             db.close()
 
     @staticmethod
+    def get_user_by_google_sub(google_sub: str) -> Optional[Dict[str, Any]]:
+        """按 external_credentials.google.sub 找谷歌登录绑定行（ORS-1521）。
+
+        sub 是 Google 账号全局唯一标识，正常至多命中一行；多行时取第一行（理论不可达）。
+        """
+        sub = (google_sub or "").strip()
+        if not sub:
+            return None
+        db = IdentityService._get_db()
+        try:
+            id_rows = db.execute(
+                text(
+                    "SELECT id FROM users "
+                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.google.sub')) = :sub"
+                ),
+                {"sub": sub},
+            ).fetchall()
+            ids = [row[0] for row in id_rows if row and row[0]]
+            if not ids:
+                return None
+            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return found[0] if found else None
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+        """按 users.email 找用户（ORS-1521 谷歌登录邮箱关联；email 列来自 ORS-1250 注册收集）。
+
+        email 在库里无唯一约束，多行时优先微信行（同 choose_usp_login_user 的口径），
+        其次取字典序最小，保证同一邮箱多次登录命中同一行。
+        """
+        mail = (email or "").strip()
+        if not mail:
+            return None
+        db = IdentityService._get_db()
+        try:
+            db_users = db.query(UserDB).filter(UserDB.email == mail).all()
+            if not db_users:
+                return None
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return choose_usp_login_user(found, mail)
+        finally:
+            db.close()
+
+    @staticmethod
     def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
         db = IdentityService._get_db()
         try:

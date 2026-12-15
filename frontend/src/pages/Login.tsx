@@ -1,6 +1,6 @@
 // 登录页 —— 机器人开源平台风格（移动端 H5）
 // 未登录时由 AuthGuard 跳转至此（携带 ?from=原路径，登录成功回到来源页）。
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Toast } from 'tdesign-mobile-react';
 import { RobotIcon } from 'tdesign-icons-react';
@@ -9,6 +9,7 @@ import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { WECHAT_CONFIG } from '@/config/wechat';
 import { getClientMode } from '@/shared/utils/clientMode';
+import GoogleLoginButton from '@/shared/components/GoogleLoginButton';
 import { buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
 
 /* ---------- 图标 ---------- */
@@ -145,6 +146,26 @@ export default function Login() {
       setLoading(false);
     }
   };
+
+  // 谷歌登录（ORS-1521）：GIS 按钮回调 → 后端 /auth/google 验签签发登录态
+  // 响应额外带 username（token 载荷 sub 即它），用于回填 store 与拉取头像/姓名
+  const handleGoogleCredential = useCallback(async (credential: string) => {
+    setLoading(true);
+    try {
+      const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username: string }>(
+        '/google',
+        { method: 'POST', body: JSON.stringify({ credential }), skipAuth: true },
+      );
+      login(data, data.username);
+      Toast({ message: '登录成功', theme: 'success' });
+      navigate(from, { replace: true });
+    } catch (err) {
+      Toast({ message: `谷歌登录失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  }, [login, navigate, from]);
 
   // 邀请码注册（ORS-1250）：成功即返回登录态，直接进系统（免二次登录）
   const handleRegister = async () => {
@@ -336,6 +357,14 @@ export default function Login() {
           >
             {mode === 'login' ? '没有账号？使用邀请码注册' : '已有账号？返回登录'}
           </button>
+        )}
+
+        {/* 其他登录方式（ORS-1521）：谷歌（GIS 按钮加载失败自动隐藏）；微信扫码二期接入 */}
+        {!isWechat && mode === 'login' && (
+          <>
+            <div className="login-divider">其他登录方式</div>
+            <GoogleLoginButton onCredential={handleGoogleCredential} />
+          </>
         )}
 
         {WECHAT_CONFIG.loginEnabled && isWechat && (

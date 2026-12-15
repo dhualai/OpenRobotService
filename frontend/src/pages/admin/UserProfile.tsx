@@ -811,9 +811,10 @@ export default function UserProfile() {
 
       <div ref={uspPasswordSectionRef} style={{ background: '#fff', borderRadius: 12, padding: 16, marginTop: 16 }}>
         <div style={{ fontSize: 14, fontWeight: 600, color: '#333', marginBottom: 4 }}>
-          USP 账户
+          USP 账号（与摇人吧账密一致）
         </div>
         <div style={{ fontSize: 12, color: '#999', marginBottom: 12 }}>
+          此账号密码同时用于网页版登录与 USP 客户端登录；设置后即可在浏览器打开摇人吧，用「USP 账号 + 此密码」登录
         </div>
 
         <Field label="USP 账号" hint="根据姓名拼音自动生成，不可手动修改">
