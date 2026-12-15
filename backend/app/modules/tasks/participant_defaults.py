@@ -41,7 +41,7 @@ EXCLUDED_TASK_TYPES = {
 DEFAULT_EXCLUDED_TITLE_REGEX = (
     r"项目评估|项目评审|项目信息|信息补充|项目人员|项目跟进|问题跟进|"
     r"项目问题.*跟进|项目客户问题答复|项目问题讨论|项目会议|周会|项目申请|"
-    r"需求变更可行性评估"
+    r"申请加入项目|申请新建项目|加入项目|新建项目|需求变更可行性评估"
 )
 EXCLUDED_TITLE_PATTERN = re.compile(
     os.getenv(

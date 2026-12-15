@@ -44,6 +44,7 @@ def test_project_default_participants_only_for_project_tickets():
     assert project_default_participants("13", "测试项目", "SUPPORT", "项目评估") == []
     assert project_default_participants("13", "测试项目", "SUPPORT", "补项目评审") == []
     assert project_default_participants("13", "测试项目", "SUPPORT", "项目问题及进展跟进") == []
+    assert project_default_participants("13", "测试项目", "SUPPORT", "【申请加入项目】某某项目") == []
     assert project_default_participants("13", "测试项目", "PROBLEM", "车辆故障停车界面无报错提示") == list(DEFAULT_PROJECT_PARTICIPANTS)
     assert "Leo_test" in EXCLUDED_PROJECT_IDS and "000" in EXCLUDED_PROJECT_IDS
 
