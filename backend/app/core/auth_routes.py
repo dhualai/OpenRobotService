@@ -3,6 +3,7 @@ from typing import Dict, Any
 from pydantic import BaseModel, Field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+import copy
 import re
 import uuid
 import logging
@@ -11,7 +12,7 @@ from app.core.database import db_manager, get_user_with_roles
 from app.core.db import SessionLocal
 from app.core.security import verify_password, create_access_token, create_refresh_token, decode_token, get_password_hash
 from app.core.config import settings
-from app.core.auth_service import AuthService, AuthServiceError
+from app.core.auth_service import AuthService, AuthServiceError, usp_password_hash
 from app.models.identity import RegisterInvite
 from app.schemas.token import Token, RefreshToken
 from app.schemas.user import User, UserLogin, UserCreate
@@ -277,21 +278,32 @@ async def change_password(
     data: ChangePasswordRequest,
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    """登录态下自助改密（ORS-1250）：旧密码验证 → 新密码落哈希。
+    """登录态下自助改密。旧密码按这次登录会核对的那一列来验。
 
-    说明：微信账号（wechat_*）的自定义密码会被其下次微信静默登录自动重置回系统值
-    （register_wechat_user 的既有行为），故前端对微信用户隐藏此入口；接口层不区分，
-    改了也无损（自动重置回系统值，微信登录不受影响）。
+    配了 USP 密码的，网页登录读的是 external_credentials.usp.password，
+    所以新密码写回这一列，改完立刻生效。没有 USP 密码的账号仍只改 password_hash。
     """
     username: str = current_user.get("username") or ""
     user = db_manager.get_user(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
-    if not verify_password(data.old_password, user["password_hash"]):
+    stored_usp = usp_password_hash(user)
+    old_hash = stored_usp or user.get("password_hash") or ""
+    if not verify_password(data.old_password, old_hash):
         raise HTTPException(status_code=400, detail="当前密码不正确")
     if len(data.new_password) < MIN_PASSWORD_LEN:
         raise HTTPException(status_code=400, detail="新密码至少 8 位")
-    if not db_manager.update_user(user["id"], password_hash=get_password_hash(data.new_password)):
+    new_hash = get_password_hash(data.new_password)
+    updates: Dict[str, Any] = {"password_hash": new_hash}
+    if stored_usp:
+        creds = copy.deepcopy(user.get("external_credentials") or {})
+        usp = creds.get("usp")
+        if not isinstance(usp, dict):
+            usp = {}
+            creds["usp"] = usp
+        usp["password"] = new_hash
+        updates["external_credentials"] = creds
+    if not db_manager.update_user(user["id"], **updates):
         raise HTTPException(status_code=500, detail="修改失败，请稍后再试")
     return {"code": 200, "message": "密码已更新"}
 

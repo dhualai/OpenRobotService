@@ -243,6 +243,31 @@ class _Resp:
         return self._payload
 
 
+def test_verify_uses_usp_username(monkeypatch):
+    """微信登录名换成文档账户名：用 USP 用户名对旧数据，密码掩码不当成账户名。"""
+    payload = {
+        "username": "wechat_oD5oY3RNsD",
+        "name": "罗昊",
+        "permissions": ["frontend:kb:write"],
+        "external_credentials": {"usp": {"username": "luohao", "password": "-"}},
+    }
+    monkeypatch.setattr(ors_auth.httpx, "get", lambda url, **kw: _Resp(200, payload))
+    u = ors_auth.verify_ors_token("tok")
+    assert u == OrsUser("luohao", "罗昊", ("frontend:kb:write",))
+
+
+def test_verify_without_usp_username_keeps_ors_username(monkeypatch):
+    payload = {
+        "username": "admin",
+        "name": "管理员",
+        "permissions": ["admin"],
+        "external_credentials": {"usp": {"password": "-"}},
+    }
+    monkeypatch.setattr(ors_auth.httpx, "get", lambda url, **kw: _Resp(200, payload))
+    u = ors_auth.verify_ors_token("tok")
+    assert u is not None and u.username == "admin"
+
+
 def test_verify_ok(monkeypatch):
     captured = {}
 
