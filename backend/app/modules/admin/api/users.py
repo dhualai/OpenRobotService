@@ -1073,12 +1073,6 @@ async def update_user(
             detail="用户不存在"
         )
     
-    department_changed = (user_data.department_id is not None
-                          and (user_data.department_id or None) != (user.get('department_id') or None))
-    status_changed = user_data.status is not None and user_data.status != user.get('status')
-    if not can_manage_users and (department_changed or status_changed):
-        raise HTTPException(status_code=403, detail='没有权限修改用户部门或状态')
-
     update_data = {}
     if 'usp_product_visible' in user_data.model_fields_set:
         if not can_manage_users:
