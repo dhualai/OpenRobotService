@@ -155,7 +155,7 @@ describe('真实路由表（src/main.tsx）', () => {
     expect(MAIN_SRC).toContain("path: '/version-management'");
     expect(MAIN_SRC).toContain('<AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement />');
     expect(MAIN_SRC).toContain("{ index: true, element: <VersionManagementIndex /> }");
-    expect(MAIN_SRC).toContain("{ path: 'release', element: <UspRelease /> }");
+    expect(MAIN_SRC).toContain("{ path: 'release', element: <UspAccessGuard><UspRelease /></UspAccessGuard> }");
     expect(MAIN_SRC).toContain("{ path: 'features', element: <UspAccessGuard><UspFeatures /></UspAccessGuard> }");
     expect(MAIN_SRC).toContain("{ path: 'usp-release', element: <VersionManagementRedirect page=\"release\" /> }");
     expect(MAIN_SRC).toContain("{ path: 'usp-features', element: <VersionManagementRedirect page=\"features\" /> }");

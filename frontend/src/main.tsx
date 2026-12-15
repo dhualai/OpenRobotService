@@ -230,7 +230,7 @@ const router = createBrowserRouter([
         element: <AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement /></React.Suspense></AuthGuard>,
         children: [
           { index: true, element: <VersionManagementIndex /> },
-          { path: 'release', element: <UspRelease /> },
+          { path: 'release', element: <UspAccessGuard><UspRelease /></UspAccessGuard> },
           { path: 'features', element: <UspAccessGuard><UspFeatures /></UspAccessGuard> },
         ],
       },

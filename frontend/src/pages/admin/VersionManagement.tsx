@@ -15,8 +15,10 @@ export default function VersionManagement() {
         </Link>
         <h1>版本管理</h1>
         <nav aria-label="版本管理页面" className="version-management__nav">
-          <NavLink to="release">USP Release</NavLink>
-          {!uspAccessLoading && uspProductAccess && <NavLink to="features">USP 功能表</NavLink>}
+          {!uspAccessLoading && uspProductAccess && <>
+            <NavLink to="release">USP Release</NavLink>
+            <NavLink to="features">USP 功能表</NavLink>
+          </>}
         </nav>
       </header>
       <div className="version-management__content">

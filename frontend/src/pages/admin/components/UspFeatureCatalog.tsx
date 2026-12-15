@@ -3,6 +3,7 @@ import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 import { loadUspFeaturePreview, reviewFeatureChange, type UspFeature } from './uspFeaturePreview';
 import { FeatureChangeEditor, FeatureEditor } from './UspFeatureEditor';
+import UspFeatureCandidates from './UspFeatureCandidates';
 
 function FeatureChange({ change, onReviewed }: { change: UspFeature['changes'][number]; onReviewed?: () => void }) {
   const [note, setNote] = useState('');
@@ -165,6 +166,7 @@ export default function UspFeatureCatalog() {
         </div>
       </>}
     </>}
+    {canEdit && <UspFeatureCandidates features={catalog} onChanged={resource.reload} />}
     {(editor === 'new' || selected) && <CatalogDialog title={selected?.name ?? '新增功能'} onClose={close}>
       {editor === 'new' && <FeatureEditor onClose={close} onSaved={onSaved} />}
       {selected && <>

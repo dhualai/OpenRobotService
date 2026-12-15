@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UspProduct from '../admin/UspProduct';
 import UspFeatures from '../admin/UspFeatures';
-import { createFeatureChange, loadFeatureSources, loadUspFeaturePreview, reviewFeatureChange, saveUspFeature } from '../admin/components/uspFeaturePreview';
+import { assignFeatureCandidate, createFeatureChange, loadFeatureCandidates, loadFeatureSources, loadUspFeaturePreview, reviewFeatureChange, saveUspFeature } from '../admin/components/uspFeaturePreview';
 
 vi.mock('../admin/components/uspFeaturePreview', () => ({
   loadUspFeaturePreview: vi.fn(),
@@ -11,6 +11,11 @@ vi.mock('../admin/components/uspFeaturePreview', () => ({
   loadFeatureSources: vi.fn(),
   createFeatureChange: vi.fn(),
   reviewFeatureChange: vi.fn(),
+  loadFeatureCandidates: vi.fn(async () => ({ items: [], versions: [], can_edit: true })),
+  syncFeatureCandidates: vi.fn(),
+  assignFeatureCandidate: vi.fn(),
+  createFeatureFromCandidate: vi.fn(),
+  ignoreFeatureCandidate: vi.fn(),
 }));
 
 vi.mock('@/api/productDocuments', () => ({
@@ -202,7 +207,7 @@ describe('USP 产品页', () => {
       }],
     });
     vi.mocked(loadFeatureSources).mockResolvedValue({
-      items: [{ id: 12, number: '2382', type: 'bug', title: '进度兼容修复', status: '已修复' }],
+      items: [{ id: 'bug:2382', number: '2382', type: 'bug', title: '进度兼容修复', status: '已修复' }],
     });
     render(<MemoryRouter><UspFeatures /></MemoryRouter>);
     fireEvent.click(await screen.findByText('地图预处理'));
@@ -218,10 +223,33 @@ describe('USP 产品页', () => {
     fireEvent.change(screen.getByLabelText('变化说明'), { target: { value: '修复预处理进度' } });
     fireEvent.click(screen.getByRole('button', { name: '保存待审变化' }));
     await waitFor(() => expect(createFeatureChange).toHaveBeenCalledWith(expect.objectContaining({
-      version_id: '2.11.1', source_ids: [12], feature_id: 'MAP-01',
+      version_id: '2.11.1', source_ids: ['bug:2382'], feature_id: 'MAP-01',
     })));
     fireEvent.click(screen.getByRole('button', { name: '通过' }));
     await waitFor(() => expect(reviewFeatureChange).toHaveBeenCalledWith('change-2382', 'approved', ''));
+  });
+
+  it('待归类工单可关联已有功能并保存为待审变化', async () => {
+    vi.mocked(loadUspFeaturePreview).mockResolvedValue({ can_edit: true, local_pilot: true, items: [{
+      feature_id: 'MAP-01', platform: '算法服务', name: '地图预处理', scope: '', changes: [],
+    }] });
+    vi.mocked(loadFeatureCandidates).mockResolvedValueOnce({
+      can_edit: true,
+      versions: [{ version_id: '2.11.2', pending: 1, total: 1 }],
+      items: [{
+        id: 7, version_id: '2.11.2', source_type: 'requirement', source_id: '1461',
+        source_title: '循环节点退出', source_status: 'resolved', platform: '流程编排',
+        status: 'pending', change_id: null, feature_id: null, reason: '', created_at: '', handled_by: '', handled_at: '',
+      }],
+    });
+    vi.mocked(assignFeatureCandidate).mockResolvedValue({});
+    render(<MemoryRouter><UspFeatures /></MemoryRouter>);
+    expect(await screen.findByText('循环节点退出')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关联已有功能' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存待审变化' }));
+    await waitFor(() => expect(assignFeatureCandidate).toHaveBeenCalledWith(7, expect.objectContaining({
+      feature_id: 'MAP-01', summary: '循环节点退出',
+    })));
   });
 
   it('无 Release 时仍展示已维护版本，允许配置文档和人员', async () => {

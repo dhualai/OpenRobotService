@@ -1,7 +1,6 @@
 """USP Release 工作台接口。
 
-先作为后台独立入口使用：不做 USP 产品可见性限制，登录后的后台用户即可查看；
-后续如需细分只读/编辑权限，可在各写接口上补充权限校验。
+查看权限与 USP 产品一致（require_usp_access）；编辑与 AI 生成还需智库编辑/管理员权限。
 """
 
 from __future__ import annotations
@@ -22,11 +21,12 @@ from app.models.usp_release_workbench import (
     UspReleaseItem,
     UspReleaseSourceItem,
 )
-from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
+from app.modules.admin.api.auth import has_permission_code
+from app.modules.admin.api.usp_scope import require_usp_access
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
 
 
-router = APIRouter(prefix="/usp-release", tags=["usp-release"])
+router = APIRouter(prefix="/usp-release", tags=["usp-release"], dependencies=[Depends(require_usp_access)])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
 SourceItemId = Annotated[int, Path(ge=1)]
 
@@ -158,7 +158,7 @@ def _require_version(db: Session, version_id: str) -> list[UspReleaseSourceItem]
 @router.get("/versions")
 def list_versions(
     db: Session = Depends(get_db),
-    actor: dict = Depends(get_current_active_user_from_token),
+    actor: dict = Depends(require_usp_access),
 ):
     sources = list(db.scalars(
         select(UspReleaseSourceItem).where(UspReleaseSourceItem.product == "usp").order_by(UspReleaseSourceItem.id)
@@ -196,7 +196,7 @@ def list_versions(
 def get_version(
     version_id: VersionId,
     db: Session = Depends(get_db),
-    actor: dict = Depends(get_current_active_user_from_token),
+    actor: dict = Depends(require_usp_access),
 ):
     sources = _require_version(db, version_id)
     release_items = list(db.scalars(
@@ -238,7 +238,7 @@ def save_content(
     version_id: VersionId,
     body: ReleaseContentUpdate,
     db: Session = Depends(get_db),
-    actor: dict = Depends(get_current_active_user_from_token),
+    actor: dict = Depends(require_usp_access),
 ):
     require_release_editor(actor)
     sources = _require_version(db, version_id)
@@ -285,7 +285,7 @@ def update_source_item(
     item_id: SourceItemId,
     body: SourceItemUpdate,
     db: Session = Depends(get_db),
-    actor: dict = Depends(get_current_active_user_from_token),
+    actor: dict = Depends(require_usp_access),
 ):
     require_release_editor(actor)
     item = db.get(UspReleaseSourceItem, item_id)

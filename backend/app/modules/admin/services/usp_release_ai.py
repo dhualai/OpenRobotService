@@ -15,6 +15,7 @@ from app.modules.admin.services.usp_release_classification import (
     platform_guidance,
     section_guidance,
 )
+from app.modules.admin.services.usp_feature_catalog import release_context
 
 
 MAX_SOURCE_TASKS = 30
@@ -46,6 +47,8 @@ SYSTEM_PROMPT = (
     "Start with '# USP <version> 版本说明' (replace <version> with the version); "
     "use only these section headings when non-empty: 新增功能, 功能优化, 功能变更, 问题修复, 升级说明, 已知问题. "
     "The input includes platform_guidance and section_guidance: natural-language descriptions of which kinds of work each platform owns and what each release section means. "
+    "It also includes confirmed_feature_catalog: capabilities already confirmed in earlier releases with their platform and recent changes. "
+    "Use it to judge whether a work order adds a genuinely new capability (新增功能), improves or changes an existing capability (功能优化/功能变更), or fixes a problem (问题修复); reuse canonical feature names and platform assignments from the catalog, and never output feature IDs. "
     "Use this guidance together with each work order's title, description, type and status to classify the section and platform by meaning and context, not by keyword matching. "
     "Classify every work order yourself and choose the most appropriate canonical platform name from platform_guidance; if no platform fits, infer a concise platform name from the content. "
     "Within each section, group items by platform using '### <platform>' subheadings and keep platform names consistent. "
@@ -233,12 +236,14 @@ async def generate_release_draft(
         })
     if product not in {"usp", "ors"}:
         raise HTTPException(422, "未知产品")
+    feature_context = release_context(db, version_id) if product == "usp" else []
     prompt = json.dumps({
         "product": product.upper(),
         "version_id": version_id,
         "work_orders": sources,
         "platform_guidance": platform_guidance(),
         "section_guidance": section_guidance(),
+        "confirmed_feature_catalog": feature_context,
     }, ensure_ascii=False)
     system_prompt = SYSTEM_PROMPT.replace("USP", product.upper())
     if len(prompt) + len(system_prompt) > MAX_PROMPT_CHARS:

@@ -147,6 +147,14 @@ from app.models.usp_release_workbench import (
     UspReleaseItemSource,
     UspReleaseDocument,
 )
+from app.models.usp_feature import (
+    UspFeature,
+    UspFeatureChange,
+    UspFeatureChangeFeature,
+    UspFeatureChangeSource,
+    UspFeatureReview,
+    UspFeatureCandidate,
+)
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -184,6 +192,12 @@ __all__ = [
     "UspReleaseItem",
     "UspReleaseItemSource",
     "UspReleaseDocument",
+    "UspFeature",
+    "UspFeatureChange",
+    "UspFeatureChangeFeature",
+    "UspFeatureChangeSource",
+    "UspFeatureReview",
+    "UspFeatureCandidate",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",

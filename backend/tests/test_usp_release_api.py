@@ -120,3 +120,18 @@ def test_legacy_numeric_alias_can_publish_and_canonical_copy_keeps_release(clien
     assert result.status_code == 200
     assert result.json()["version_id"] == "2.11.0"
     assert result.json()["content"] == "兼容旧编号"
+
+
+def test_release_workbench_requires_usp_access(client):
+    from app.models.usp_release_workbench import UspReleaseDocument, UspReleaseSourceItem
+
+    with client.engine.begin() as connection:
+        for table in (UspReleaseSourceItem.__table__, UspReleaseDocument.__table__):
+            table.create(connection, checkfirst=True)
+        connection.execute(text("UPDATE users SET department_id='other', usp_product_visible=0 WHERE id='editor'"))
+    assert client.get("/api/admin/usp-release/versions").status_code == 403
+    with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET usp_product_visible=1 WHERE id='editor'"))
+    response = client.get("/api/admin/usp-release/versions")
+    assert response.status_code == 200
+    assert response.json()["items"] == []

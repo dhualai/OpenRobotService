@@ -7,6 +7,7 @@ export function FeatureEditor({ feature, onClose, onSaved }: EditorProps & { fea
   const [fields, setFields] = useState({
     feature_id: feature?.feature_id ?? '', platform: feature?.platform ?? '',
     name: feature?.name ?? '', scope: feature?.scope ?? '', implementation_evidence: feature?.implementation_evidence ?? '',
+    first_release_version: feature?.first_release_version ?? '',
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -32,6 +33,8 @@ export function FeatureEditor({ feature, onClose, onSaved }: EditorProps & { fea
       value={fields.platform} onChange={(event) => setFields({ ...fields, platform: event.target.value })} /></label>
     <label>功能说明<textarea maxLength={2000} disabled={saving} placeholder="可换行，每行填写一项具体能力"
       value={fields.scope} onChange={(event) => setFields({ ...fields, scope: event.target.value })} /></label>
+    <label>首次发布版本<input maxLength={100} disabled={saving} placeholder="例如 2.11.0，可稍后由审核确认"
+      value={fields.first_release_version} onChange={(event) => setFields({ ...fields, first_release_version: event.target.value })} /></label>
     <label>实现依据<textarea required maxLength={1000} disabled={saving} placeholder="填写已实现的功能说明、版本记录或验收证据"
       value={fields.implementation_evidence} onChange={(event) => setFields({ ...fields, implementation_evidence: event.target.value })} /></label>
     {error && <p className="usp-error" role="alert">{error}</p>}
@@ -47,7 +50,7 @@ export function FeatureChangeEditor({ feature, features, onClose, onSaved }: Edi
   const [changeType, setChangeType] = useState('增强');
   const [summary, setSummary] = useState('');
   const [sources, setSources] = useState<FeatureSource[]>([]);
-  const [selected, setSelected] = useState<number[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [related, setRelated] = useState<string[]>([]);
   const [loadedVersion, setLoadedVersion] = useState('');
   const [busy, setBusy] = useState(false);
