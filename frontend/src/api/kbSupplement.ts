@@ -267,31 +267,6 @@ export const SUPPLEMENT_STATUS_TONE: Record<SupplementStatus, string> = {
 
 // ───────────────────────── 用户自助补充（ORS-1332） ─────────────────────────
 
-export interface SimilarKnowledgeItem {
-  kind: 'kb' | 'supplement';
-  id: string;
-  title: string;
-  snippet?: string;
-  score: number;
-  status?: string;
-  source?: string;
-  source_file?: string;
-  usp_version?: string;
-  submitter_name?: string;
-}
-
-export interface SimilarKnowledgeResult {
-  items: SimilarKnowledgeItem[];
-  high_similarity: boolean;
-  threshold: number;
-}
-
-export async function fetchSimilarKnowledge(q: string, topK = 3): Promise<SimilarKnowledgeResult> {
-  const qs = new URLSearchParams({ q, top_k: String(topK) });
-  const res = await callRequest<{ code: number; data: SimilarKnowledgeResult }>(`/kb/similar?${qs}`, { skipCache: true });
-  return res.data;
-}
-
 export interface AnswerPreviewResult {
   answer: string;
   sources: Array<{ title?: string; source_file?: string; score?: number }>;
@@ -313,7 +288,6 @@ export interface KnowledgeSubmitPayload {
   content: string;
   related_usp?: boolean;
   usp_version?: string | null;
-  duplicate_ack?: boolean;
   feedback_id?: string | null;
 }
 
@@ -367,7 +341,7 @@ export async function fetchMyKnowledgeDetail(id: string): Promise<MyKnowledgeIte
 
 export async function updateMyKnowledge(
   id: string,
-  payload: { content: string; related_usp?: boolean; usp_version?: string | null; duplicate_ack?: boolean },
+  payload: { content: string; related_usp?: boolean; usp_version?: string | null },
 ): Promise<{ id: string; status: string }> {
   const res = await callRequest<{ code: number; data: { id: string; status: string } }>(
     `/kb/supplements/${encodeURIComponent(id)}`,

@@ -285,6 +285,10 @@ async def kb_answer_preview(request: Request, req: KbAnswerPreviewReq):
     items = await _dense_search_best_domain(service, query, req.top_k, "kb-answer-preview")
     if not items:
         return {"answer": "", "sources": [], "has_knowledge": False}
+    # 召回置信度不够高时直接判定知识库没有相关内容，不浪费一次大模型调用
+    min_score = float(os.getenv("KB_ANSWER_MIN_SCORE", "0.55"))
+    if float(items[0].get("score") or 0) < min_score:
+        return {"answer": "", "sources": [], "has_knowledge": False}
 
     context = "\n\n".join(
         f"【{item['title'] or '未命名'}】\n{item['content'][:1200]}" for item in items

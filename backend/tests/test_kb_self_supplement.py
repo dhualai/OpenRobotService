@@ -1,9 +1,9 @@
 """用户自助知识补充（ORS-1332）接口测试。
 
 覆盖：
-  - 相似知识检索聚合返回
-  - 高相似投稿必须勾选确认（软闸门）
-  - 勾选后创建 source=user 知识点 + 用户草稿
+  - 相似知识检索聚合返回（只查已审核入库）
+  - 相似知识不拦截投稿（无勾选确认）
+  - 创建 source=user 知识点 + 用户草稿
   - 我的投稿只返回自己的记录
   - 模型新增字段/标题 hash 稳定
 不连真库：get_db 与登录依赖用 Mock 覆盖。
@@ -108,20 +108,18 @@ def test_similar_endpoint_returns_aggregated_items(client):
     assert data["items"][0]["title"] == "车不动"
 
 
-def test_submit_without_ack_is_blocked_when_similar(client, db):
+def test_submit_not_blocked_by_similar_knowledge(client, db):
     with patch.object(kb_api, "_collect_similar", new=AsyncMock(return_value=_high_similar())):
         resp = client.post("/api/call/kb/supplements", json={
             "title": "车不动怎么办",
             "content": "检查锁区，确认没有互锁，然后重新下发任务。",
         })
-    assert resp.status_code == 409
-    detail = resp.json()["detail"]
-    assert detail["code"] == "DUPLICATE_WARNING"
-    assert detail["items"][0]["title"] == "车不动"
-    db.add.assert_not_called()
+    assert resp.status_code == 200, resp.text
+    added = [call.args[0] for call in db.add.call_args_list]
+    assert any(isinstance(item, KbSupplementQuestion) for item in added)
 
 
-def test_submit_with_ack_creates_user_question_and_draft(client, db):
+def test_submit_creates_user_question_and_draft(client, db):
     db.execute = AsyncMock(side_effect=[_Res(scalar=0), _Res(rows=["2.11.2"])])
     with patch.object(kb_api, "_collect_similar", new=AsyncMock(return_value=_high_similar())):
         resp = client.post("/api/call/kb/supplements", json={
@@ -129,7 +127,6 @@ def test_submit_with_ack_creates_user_question_and_draft(client, db):
             "content": "检查锁区，确认没有互锁，然后重新下发任务。",
             "related_usp": True,
             "usp_version": "2.11.2",
-            "duplicate_ack": True,
         })
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["status"] == "submitted"
@@ -139,10 +136,21 @@ def test_submit_with_ack_creates_user_question_and_draft(client, db):
     assert question.source == "user"
     assert question.status == "submitted"
     assert question.submitter_id == "u-bob"
-    assert question.duplicate_ack is True
     assert question.usp_version == "2.11.2"
     assert draft.content_md.startswith("检查锁区")
     assert draft.author_id == "u-bob"
+
+
+def test_db_similar_only_searches_approved_questions():
+    """未审核/驳回/缺口知识点不能出现在相似知识自检结果里。"""
+    assert kb_api.ALLOWED_STATUSES == ("approved",)
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=_Res(rows=[]))
+    asyncio.run(kb_api._db_similar(db, "车不动"))
+    stmt = db.execute.call_args.args[0]
+    sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "kb_supplement_questions.status IN ('approved')" in sql
+    assert "submitted" not in sql and "reviewing" not in sql
 
 
 def test_my_supplements_returns_only_own_rows(client, db):
