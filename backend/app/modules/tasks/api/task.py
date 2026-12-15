@@ -53,7 +53,7 @@ from app.core.ticket_roles import (
 )
 from app.modules.tasks.services.operation_log_service import OperationLogService, get_role_prefix
 from app.models.task import (
-    OperationType, TaskStep, TaskFollower, TaskParticipant, TaskParticipantRole,
+    OperationType, TaskStep, TaskFollower, TaskParticipant, TaskParticipantRole, TaskRelatedDismissal,
     Task, TaskRelation, TaskStatus, TaskPriority, TaskType,
 )
 from app.modules.tasks.services.task_policy_service import get_all_policies
@@ -2314,7 +2314,7 @@ async def submit_ticket_draft(
     ticket.updated_at = func.now()
     # 草稿转正式提交：项目工单补默认相关参与人（草稿阶段不挂，避免草稿进「与我相关」）
     from app.modules.tasks.participant_defaults import project_default_participants
-    for participant_username in project_default_participants(ticket.project_id, ticket.project_name):
+    for participant_username in project_default_participants(ticket.project_id, ticket.project_name, ticket.task_type, ticket.title):
         exists = (await db.execute(
             select(TaskParticipant.id).where(
                 TaskParticipant.task_id == task_id,
@@ -5518,6 +5518,53 @@ async def upsert_participant_roles(
             result[role] = []
         result[role].append(uname)
     return result
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# 「与我相关」已读/移除（仅影响当前用户的 related 视图）
+# ───────────────────────────────────────────────────────────────────────────
+
+@router.post("/{task_id}/related-dismiss", summary="从我的「与我相关」中移除该工单")
+async def dismiss_related_task(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    username = actor_username(current_user)
+    if not username:
+        raise HTTPException(status_code=401, detail="无法识别当前用户")
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    exists = (await db.execute(
+        select(TaskRelatedDismissal.id).where(
+            TaskRelatedDismissal.task_id == task_id,
+            TaskRelatedDismissal.username == username,
+        )
+    )).first()
+    if not exists:
+        db.add(TaskRelatedDismissal(task_id=task_id, username=username))
+        await db.commit()
+    return {"code": 0, "data": {"task_id": task_id, "dismissed": True}}
+
+
+@router.delete("/{task_id}/related-dismiss", summary="恢复该工单到我的「与我相关」")
+async def restore_related_task(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    username = actor_username(current_user)
+    if not username:
+        raise HTTPException(status_code=401, detail="无法识别当前用户")
+    await db.execute(
+        delete(TaskRelatedDismissal).where(
+            TaskRelatedDismissal.task_id == task_id,
+            TaskRelatedDismissal.username == username,
+        )
+    )
+    await db.commit()
+    return {"code": 0, "data": {"task_id": task_id, "dismissed": False}}
 
 
 async def _fetch_participant_roles(db: AsyncSession, task_id: int) -> Dict[str, List[str]]:

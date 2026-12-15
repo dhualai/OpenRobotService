@@ -39,6 +39,12 @@ def test_project_default_participants_only_for_project_tickets():
     assert project_default_participants("Leo_test", "摇人吧服务号") == []
     assert project_default_participants("000", "USP产品") == []
     assert project_default_participants("13", "摇人吧服务号提单") == []
+    assert project_default_participants("13", "测试项目", "FEATURE", "某功能需求") == []
+    assert project_default_participants("13", "测试项目", "feature", "某功能需求") == []
+    assert project_default_participants("13", "测试项目", "SUPPORT", "项目评估") == []
+    assert project_default_participants("13", "测试项目", "SUPPORT", "补项目评审") == []
+    assert project_default_participants("13", "测试项目", "SUPPORT", "项目问题及进展跟进") == []
+    assert project_default_participants("13", "测试项目", "PROBLEM", "车辆故障停车界面无报错提示") == list(DEFAULT_PROJECT_PARTICIPANTS)
     assert "Leo_test" in EXCLUDED_PROJECT_IDS and "000" in EXCLUDED_PROJECT_IDS
 
 
@@ -51,6 +57,13 @@ def test_sync_task_participants_adds_default_for_project_ticket():
 def test_sync_task_participants_skips_excluded_projects():
     db = _FakeDb()
     _sync_task_participants(db, 102, [], project_id="Leo_test", project_name="摇人吧服务号")
+    assert not [p for p in db.added if isinstance(p, TaskParticipant)]
+
+
+def test_sync_task_participants_skips_feature_and_project_evaluation():
+    db = _FakeDb()
+    _sync_task_participants(db, 104, [], project_id="13", project_name="测试项目", task_type="feature", title="某功能需求")
+    _sync_task_participants(db, 105, [], project_id="13", project_name="测试项目", task_type="support", title="项目评估")
     assert not [p for p in db.added if isinstance(p, TaskParticipant)]
 
 

@@ -439,3 +439,13 @@ export const putParticipantRoles = (taskId: number | string, roles: Record<strin
     method: 'PUT',
     body: JSON.stringify({ roles }),
   });
+
+/** 「与我相关」已读/移除：勾选后不再出现在当前用户的「与我相关」列表里 */
+export async function dismissRelatedTicket(taskId: string | number): Promise<void> {
+  await request(`/${Number(taskId)}/related-dismiss`, { method: 'POST' });
+}
+
+/** 撤销「与我相关」已读标记（恢复显示） */
+export async function restoreRelatedTicket(taskId: string | number): Promise<void> {
+  await request(`/${Number(taskId)}/related-dismiss`, { method: 'DELETE' });
+}

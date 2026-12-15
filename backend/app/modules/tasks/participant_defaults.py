@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 DEFAULT_PROJECT_PARTICIPANTS = tuple(
     name.strip()
@@ -27,18 +28,52 @@ EXCLUDED_PROJECT_NAMES = {
     ).split(",")
     if name.strip()
 }
+# 目的：只把与 USP 功能问题相关的项目工单给测试看，用于补测试用例。
+# 需求/版本类工单不是已实现功能的缺陷；项目评估、评审、跟进、周会等不是功能问题。
+EXCLUDED_TASK_TYPES = {
+    value.strip().upper()
+    for value in os.getenv(
+        "PROJECT_DEFAULT_PARTICIPANT_EXCLUDE_TASK_TYPES",
+        "FEATURE,REQUIREMENT,RELEASE",
+    ).split(",")
+    if value.strip()
+}
+DEFAULT_EXCLUDED_TITLE_REGEX = (
+    r"项目评估|项目评审|项目信息|信息补充|项目人员|项目跟进|问题跟进|"
+    r"项目问题.*跟进|项目客户问题答复|项目问题讨论|项目会议|周会|项目申请|"
+    r"需求变更可行性评估"
+)
+EXCLUDED_TITLE_PATTERN = re.compile(
+    os.getenv(
+        "PROJECT_DEFAULT_PARTICIPANT_EXCLUDE_TITLE_REGEX",
+        DEFAULT_EXCLUDED_TITLE_REGEX,
+    ),
+    re.IGNORECASE,
+)
 
 
-def project_default_participants(project_id: str | None, project_name: str | None = "") -> list[str]:
+def project_default_participants(
+    project_id: str | None,
+    project_name: str | None = "",
+    task_type: str | None = "",
+    title: str | None = "",
+) -> list[str]:
     """返回某工单应默认加入的相关参与人 username 列表。
 
     - project_id 为空：不是项目工单，返回空
     - 命中排除项目（ID 或名称）：返回空
+    - 工单类型为需求/版本类：返回空
+    - 标题命中项目评估/评审/跟进/周会等非功能问题：返回空
     """
     pid = str(project_id or "").strip()
     if not pid or pid in EXCLUDED_PROJECT_IDS:
         return []
     name = str(project_name or "").strip()
     if name and name in EXCLUDED_PROJECT_NAMES:
+        return []
+    type_value = getattr(task_type, "value", task_type)
+    if type_value and str(type_value).strip().upper() in EXCLUDED_TASK_TYPES:
+        return []
+    if title and EXCLUDED_TITLE_PATTERN.search(str(title)):
         return []
     return list(DEFAULT_PROJECT_PARTICIPANTS)

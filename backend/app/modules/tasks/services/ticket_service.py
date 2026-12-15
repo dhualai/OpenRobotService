@@ -10,7 +10,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.tasks.models.ticket import Ticket, TicketComment, TicketStatus, TicketPriority, TicketType
-from app.models.task import TaskFollower, TaskParticipant, TaskRelation, RelationType, TaskStep, ArchiveReport
+from app.models.task import TaskFollower, TaskParticipant, TaskRelatedDismissal, TaskRelation, RelationType, TaskStep, ArchiveReport
 from app.models.task_proxy_relation import TaskProxyRelation, ProxyRelationStatus
 from app.models.identity import UserDB
 from app.modules.tasks.schemas.ticket import TicketCreate, TicketUpdate, TicketCommentCreate, TicketCommentUpdate, TicketQueryParams, TicketFilterRequest, TicketListItemResponse, QuotedComment
@@ -485,7 +485,8 @@ class TicketService:
 
             # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
             for _participant_username in project_default_participants(
-                ticket_data.project_id, ticket_data.project_name
+                ticket_data.project_id, ticket_data.project_name,
+                ticket_data.ticket_type, ticket_data.title,
             ):
                 db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
 
@@ -968,6 +969,17 @@ class TicketService:
             )
             return query.where(Ticket.id.in_(participant_subq))
 
+        # 「与我相关」人工已读/移除：仅 related 视图带此条件，排除当前用户已标记的工单
+        if field_type == 'related_dismissed':
+            if not current_username:
+                return query.where(Ticket.id.is_(None))
+            dismissed_subq = select(TaskRelatedDismissal.task_id).where(
+                TaskRelatedDismissal.username == current_username
+            )
+            if op == 'eq' and value:
+                return query.where(Ticket.id.in_(dismissed_subq))
+            return query.where(Ticket.id.notin_(dismissed_subq))
+
         # 「我是被代理人的」：走 task_proxy_relation 表子查询。
         # 安全：忽略前端 value，统一用服务端解析的 current_username，杜绝越权看他人代提关系。
         if field_type == 'principal':
@@ -1160,6 +1172,8 @@ class TicketService:
             'followedBy': (None, 'followed'),
             # 「我参与的」：column 留空，特殊类型 participated 走参与人表子查询
             'participatedBy': (None, 'participated'),
+            # 「与我相关」人工已读/移除：排除当前用户标记过的工单
+            'relatedDismissed': (None, 'related_dismissed'),
             # 「我代提的」：created_by 即代理人，语义与 createdBy 相同但语义更清晰
             'agentBy': (Ticket.created_by, 'text'),
             # 「我是被代理人的」：column 留空，特殊类型 principal 走关系表子查询
