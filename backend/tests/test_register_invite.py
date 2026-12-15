@@ -20,7 +20,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.core.auth_routes as ar
+from app.core import rate_limit as rl
 from app.core.auth_routes import router as auth_router
+from tests.test_login_rate_limit import FakeRedis
 
 
 class _FakeSession:
@@ -79,7 +81,8 @@ def client(monkeypatch):
     monkeypatch.setattr(ar.db_manager, "update_user", lambda *a, **k: True, raising=False)
     add_upr = MagicMock()
     monkeypatch.setattr(ar.db_manager, "add_user_project_role", add_upr, raising=False)
-    ar._register_attempts.clear()
+    # 注册限流已迁 Redis（ORS-1521）：挂内存桩，用例间天然隔离（进程重启不再清零）
+    monkeypatch.setattr(rl, "_client", FakeRedis())
     c = TestClient(app)
     c.add_upr = add_upr
     c.add_user_mock = add_user
@@ -155,9 +158,9 @@ class TestRegister:
 
     def test_rate_limit_429(self, client):
         ip = "testclient"
-        # 直接把窗口填满，下一次请求即 429
-        import time
-        ar._register_attempts[ip] = [time.time()] * ar._REGISTER_MAX_PER_WINDOW
+        # 限流已迁 Redis（ORS-1521）：用桩打满窗口计数，下一次请求即 429
+        for _ in range(rl.REGISTER_MAX_PER_WINDOW):
+            rl.register_ip_hit(ip)
         resp = _reg(client)
         assert resp.status_code == 429
 
