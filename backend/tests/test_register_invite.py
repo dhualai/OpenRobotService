@@ -194,6 +194,30 @@ class TestChangePassword:
         assert len(calls) == 1 and "password_hash" in calls[0]
         assert verify_password("brand-new-99", calls[0]["password_hash"])
 
+    def test_usp_password_is_rewritten(self, monkeypatch):
+        from app.core.security import get_password_hash, verify_password
+        old_hash = get_password_hash("usp-old-pass")
+        user = {
+            "id": "u-1",
+            "password_hash": get_password_hash("login-hash-not-used"),
+            "external_credentials": {"usp": {"username": "luohao", "password": old_hash}},
+        }
+        app = FastAPI()
+        app.include_router(auth_router, prefix="/auth")
+        app.dependency_overrides[ar.get_current_active_user_from_token] = lambda: {"id": "u-1", "username": "wechat_abc"}
+        monkeypatch.setattr(ar.db_manager, "get_user", lambda username: user, raising=False)
+        calls = []
+        monkeypatch.setattr(ar.db_manager, "update_user", lambda uid, **kw: calls.append(kw) or True, raising=False)
+        resp = TestClient(app).post(
+            "/auth/change-password",
+            json={"old_password": "usp-old-pass", "new_password": "usp-new-pass"},
+        )
+        assert resp.status_code == 200
+        assert len(calls) == 1
+        assert verify_password("usp-new-pass", calls[0]["password_hash"])
+        assert verify_password("usp-new-pass", calls[0]["external_credentials"]["usp"]["password"])
+        assert calls[0]["external_credentials"]["usp"]["username"] == "luohao"
+
     def test_new_password_min_length(self, monkeypatch):
         from app.core.security import get_password_hash
         c, calls = self._client_with_user(monkeypatch, get_password_hash("correct-old-1"))

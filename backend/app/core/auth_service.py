@@ -17,15 +17,36 @@ class AuthServiceError(Exception):
         super().__init__(str(detail))
 
 
+def usp_password_hash(user: Dict[str, Any]) -> str:
+    """登录要核对的 USP 密码哈希。未配置、空串、以及 /me 的掩码 "-" 都视为没有。"""
+    creds = user.get("external_credentials") or {}
+    if not isinstance(creds, dict):
+        return ""
+    usp = creds.get("usp")
+    if not isinstance(usp, dict):
+        return ""
+    raw = usp.get("password")
+    if not isinstance(raw, str):
+        return ""
+    raw = raw.strip()
+    if not raw or raw == "-":
+        return ""
+    return raw
+
+
 class AuthService:
     @staticmethod
     def login(username: str, password: str) -> Dict[str, Any]:
-        user = db_manager.get_user(username)
-        if not user:
-            raise AuthServiceError(status_code=401, detail="用户名或密码错误")
-
-        if not verify_password(password, user['password_hash']):
-            raise AuthServiceError(status_code=401, detail="用户名或密码错误")
+        # 配了 USP 用户名的，网页登录认这一行上的现用密码，不回退到同名账号的 password_hash。
+        # 没有 USP 用户名的（admin、邀请码账号）仍按 users.username + password_hash。
+        user = db_manager.get_user_by_usp_username(username)
+        if user:
+            if not verify_password(password, usp_password_hash(user)):
+                raise AuthServiceError(status_code=401, detail="用户名或密码错误")
+        else:
+            user = db_manager.get_user(username)
+            if not user or not verify_password(password, user['password_hash']):
+                raise AuthServiceError(status_code=401, detail="用户名或密码错误")
 
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(

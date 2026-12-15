@@ -4,7 +4,10 @@ from __future__ import annotations
 
 本服务不再有本地账密登录（``POST /api/v1/auth/login`` 已关闭）。
 请求带 ``Authorization: Bearer <摇人吧 access_token>`` 时，由本模块服务端到服务端
-调摇人吧 ``GET {ORS_BASE_URL}/api/auth/me`` 校验，再按下面的规则落到本地 User/Grant：
+调摇人吧 ``GET {ORS_BASE_URL}/api/auth/me`` 校验，再按下面的规则落到本地 User/Grant。
+
+文档账户名取 ``external_credentials.usp.username``（有值且不是掩码 ``-``）。
+没有 USP 用户名时才用摇人吧 ``username``。旧数据按这个账户名对上。
 
 * 库里已有同 username 的用户行 → **原样沿用**其 role 与 Grant。
   唯一提权：历史 role 是只读（guest）而摇人吧侧已授予 ``frontend:kb:write`` 时，
@@ -67,6 +70,20 @@ def has_kb_write(permissions: tuple[str, ...]) -> bool:
     return _perm_matches_any(permissions, KB_WRITE_PERMISSION)
 
 
+def doc_username(data: dict) -> str:
+    """文档系统用的账户名。配了 USP 用户名就用它，密码掩码不当成账户名。"""
+    creds = data.get("external_credentials")
+    if isinstance(creds, dict):
+        usp = creds.get("usp")
+        if isinstance(usp, dict):
+            raw = usp.get("username")
+            if isinstance(raw, str):
+                name = raw.strip()
+                if name and name != "-":
+                    return name
+    return str(data.get("username") or "").strip()
+
+
 def verify_ors_token(token: str) -> OrsUser | None:
     """调摇人吧校验 token。任何失败（网络/超时/非 200/脏响应）都返回 None，不向外抛。"""
     if not token:
@@ -89,7 +106,7 @@ def verify_ors_token(token: str) -> OrsUser | None:
         return None
     if not isinstance(data, dict):
         return None
-    username = str(data.get("username") or "").strip()
+    username = doc_username(data)
     if not username:
         return None
     perms = data.get("permissions")

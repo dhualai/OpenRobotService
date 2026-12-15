@@ -40,6 +40,9 @@ class DatabaseManager:
     def get_user(self, username: str) -> Optional[Dict[str, Any]]:
         return identity_service.get_user(username)
 
+    def get_user_by_usp_username(self, usp_username: str) -> Optional[Dict[str, Any]]:
+        return identity_service.get_user_by_usp_username(usp_username)
+
     def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         return identity_service.get_user_by_id(user_id)
 

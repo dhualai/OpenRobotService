@@ -84,6 +84,21 @@ def build_rp_id(role_id: str, perm_id: str, extra_suffix: str = "") -> str:
     return fallback
 
 
+def choose_usp_login_user(users: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """同一个 USP 用户名挂在多行时，认微信那一行上的账密。
+
+    登记时拼音被占用会写成带数字后缀的另一个用户名，那种不算同名，不会进这个列表。
+    """
+    if not users:
+        return None
+
+    def sort_key(user: Dict[str, Any]) -> tuple:
+        username = str(user.get("username") or "")
+        return (0 if username.startswith("wechat_") else 1, username)
+
+    return sorted(users, key=sort_key)[0]
+
+
 def normalize_external_credentials(ec: Any) -> Dict[str, Dict[str, Any]]:
     """清洗 external_credentials 中嵌套的 None 值（service 层单一拦截点）。
 
@@ -218,6 +233,37 @@ class IdentityService:
                 )
                 return IdentityService._user_dict(db_user, org_names)
             return None
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_user_by_usp_username(usp_username: str) -> Optional[Dict[str, Any]]:
+        """按 external_credentials.usp.username 找登录行。同名多行时认微信账号。"""
+        name = (usp_username or "").strip()
+        if not name:
+            return None
+        db = IdentityService._get_db()
+        try:
+            id_rows = db.execute(
+                text(
+                    "SELECT id FROM users "
+                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.usp.username')) = :usp_name"
+                ),
+                {"usp_name": name},
+            ).fetchall()
+            ids = [row[0] for row in id_rows if row and row[0]]
+            if not ids:
+                return None
+            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return choose_usp_login_user(found)
         finally:
             db.close()
 
