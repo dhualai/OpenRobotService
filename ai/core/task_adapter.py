@@ -20,6 +20,7 @@ logger = logging.getLogger("AI.task_adapter")
 from app.core.db import SessionLocal
 from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep, TaskParticipant
 from app.core.database import db_manager
+from app.modules.tasks.participant_defaults import project_default_participants
 
 
 def _normalize_task_attachments(items: list) -> list:
@@ -406,21 +407,23 @@ def task_to_dict(task: Task) -> dict:
     }
 
 
-def _sync_task_participants(db, task_id: int, participants) -> None:
+def _sync_task_participants(db, task_id: int, participants, project_id: str = "", project_name: str = "", task_type=None, title: str = "") -> None:
     """需求单「相关参与人」落 task_participants（幂等追加，不清除已有）。
 
     入参兼容 username 字符串或 {id, username, name} 字典；表里存 username
-    （与评论端点写入口径一致）。失败由调用方吞掉，不阻塞提单。
+    （与评论端点写入口径一致）。项目工单额外追加默认相关参与人（不发通知）。
+    失败由调用方吞掉，不阻塞提单。
     """
-    if not participants:
-        return
     usernames = []
-    for p in participants:
+    for p in (participants or []):
         if isinstance(p, dict):
             u = str(p.get("username") or p.get("id") or "").strip()
         else:
             u = str(p or "").strip()
         if u and u not in usernames:
+            usernames.append(u)
+    for u in project_default_participants(project_id, project_name, task_type, title):
+        if u not in usernames:
             usernames.append(u)
     if not usernames:
         return
@@ -489,7 +492,7 @@ def upsert_task(ticket: dict, created_by: str = "",
             # 问题文档：不存在则创建（已存在不覆盖，保护接单人的补充）
             _create_spec_doc_if_absent(db, existing.id, ticket.get("spec_doc"), created_by)
             try:
-                _sync_task_participants(db, existing.id, ticket.get("participants"))
+                _sync_task_participants(db, existing.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
             except Exception:
                 logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                                existing.id, exc_info=True)
@@ -515,7 +518,7 @@ def upsert_task(ticket: dict, created_by: str = "",
         # 问题文档落库（提单时上传/在线编写的完整问题文档）
         _create_spec_doc_if_absent(db, rec.id, ticket.get("spec_doc"), created_by)
         try:
-            _sync_task_participants(db, rec.id, ticket.get("participants"))
+            _sync_task_participants(db, rec.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
         except Exception:
             logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                            rec.id, exc_info=True)

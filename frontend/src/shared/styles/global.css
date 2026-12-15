@@ -4102,6 +4102,28 @@ html, body, #root {
 .task-card2__star:active {
   background: rgba(245, 166, 35, 0.22);
 }
+.task-card2__dismiss {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.task-card2__dismiss:hover { color: var(--brand); border-color: var(--brand); }
+.task-card2__dismiss-box {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  display: inline-block;
+}
 .task-card2__star.is-followed {
   color: #f5a623;
 }
