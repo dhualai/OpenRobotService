@@ -4433,7 +4433,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 onClick={() => navigate('/knowledge/contribute')}
               >
                 <BookOpen size={18} strokeWidth={2} />
-                <span>知道答案？补充一条知识，审核通过有奖励</span>
+                <span>把你的排查经验写进知识库，审核通过有奖励</span>
               </button>
             )}
           </div>
