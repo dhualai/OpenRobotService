@@ -2312,6 +2312,17 @@ async def submit_ticket_draft(
     ticket.status = TicketStatus.NEW
     ticket.metadata_info = meta
     ticket.updated_at = func.now()
+    # 草稿转正式提交：项目工单补默认相关参与人（草稿阶段不挂，避免草稿进「与我相关」）
+    from app.modules.tasks.participant_defaults import project_default_participants
+    for participant_username in project_default_participants(ticket.project_id, ticket.project_name):
+        exists = (await db.execute(
+            select(TaskParticipant.id).where(
+                TaskParticipant.task_id == task_id,
+                TaskParticipant.username == participant_username,
+            )
+        )).first()
+        if not exists:
+            db.add(TaskParticipant(task_id=task_id, username=participant_username))
     await db.commit()
     await db.refresh(ticket)
 

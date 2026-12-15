@@ -20,6 +20,7 @@ from app.utils.image_processor import ImageProcessor
 from app.services.user_service import user_service
 from app.core.user_identity import identity_keys, to_user_id, to_username
 from app.modules.tasks import participant_service
+from app.modules.tasks.participant_defaults import project_default_participants
 
 logger = logging.getLogger(__name__)
 
@@ -481,6 +482,12 @@ class TicketService:
             )
             db.add(db_ticket)
             await db.flush()
+
+            # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
+            for _participant_username in project_default_participants(
+                ticket_data.project_id, ticket_data.project_name
+            ):
+                db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
 
             # 初始化协商节点
             # 优先级：前端显式传入的 curr_step_id → 后端按 ticket_type 自动取 TaskStep 模板第一个节点
