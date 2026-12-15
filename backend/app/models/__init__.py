@@ -140,6 +140,13 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 from app.models.usp_env import UspEnv
 from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
 from app.models.ors_version import OrsVersion
+from app.models.usp_release_workbench import (
+    UspReleasePlatform,
+    UspReleaseSourceItem,
+    UspReleaseItem,
+    UspReleaseItemSource,
+    UspReleaseDocument,
+)
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -172,6 +179,11 @@ __all__ = [
     "UspVersionMember",
     "UspVersionSettings",
     "OrsVersion",
+    "UspReleasePlatform",
+    "UspReleaseSourceItem",
+    "UspReleaseItem",
+    "UspReleaseItemSource",
+    "UspReleaseDocument",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",

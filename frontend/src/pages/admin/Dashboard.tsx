@@ -11,7 +11,7 @@ import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
-import { Cpu } from 'lucide-react';
+import { Cpu, FileText } from 'lucide-react';
 import '@/shared/styles/usp-product.css';
 import { canViewKbEntry } from '@/shared/constants/kbDepartment';
 import { ENV_PREFIX } from '@/config/api';
@@ -367,6 +367,9 @@ export default function Dashboard() {
             <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
             <Link className="dashboard-product-entry" to="/admin/ors"><Cpu size={19} /><span>ORS 服务号</span></Link>
           </div>}
+          <div className="dashboard-product-entries" style={{ marginTop: 8 }}>
+            <Link className="dashboard-product-entry" to="/admin/usp-release"><FileText size={19} /><span>USP Release</span></Link>
+          </div>
         </section>
 
         {/* ============ 下：更多功能 ============ */}

@@ -34,6 +34,7 @@ from app.modules.admin.api.info_nodes import info_node_router
 from app.modules.admin.api.project_tickets import project_tickets_router
 from app.modules.admin.api.task_policy import router as task_policy_router
 from app.modules.admin.api.usp import router as usp_product_router
+from app.modules.admin.api.usp_release import router as usp_release_router
 from app.modules.admin.api.ors import router as ors_product_router
 from app.modules.admin.api.product_documents import router as product_documents_router
 from app.modules.admin.api.qrcode import router as qrcode_router
@@ -74,6 +75,7 @@ admin_router.include_router(info_node_router)
 admin_router.include_router(project_tickets_router)
 admin_router.include_router(task_policy_router)
 admin_router.include_router(usp_product_router)
+admin_router.include_router(usp_release_router)
 admin_router.include_router(ors_product_router)
 admin_router.include_router(product_documents_router)
 admin_router.include_router(qrcode_router)
