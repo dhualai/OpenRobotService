@@ -150,14 +150,6 @@ describe('buildRelevanceFilters', () => {
     expect(hasCond(conds, 'principalBy', true)).toBe(true);
   });
 
-  it('related：排除当前用户已标记已读/移除的工单', () => {
-    const conds = buildRelevanceFilters('related', 'u1', []);
-    expect(conds).toContainEqual({ field: 'relatedDismissed', op: 'eq', value: false });
-    // 其他分类不带此条件
-    expect(hasCond(buildRelevanceFilters('all', 'u1', ['p1']), 'relatedDismissed')).toBe(false);
-    expect(hasCond(buildRelevanceFilters('mine', 'u1', []), 'relatedDismissed')).toBe(false);
-  });
-
   it('followed：以 followedBy 占位，真实用户由后端按 token 解析', () => {
     expect(buildRelevanceFilters('followed', 'u1', [])).toEqual([
       { field: 'followedBy', op: 'eq', value: true },

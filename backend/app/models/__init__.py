@@ -56,7 +56,6 @@ from app.models.task import (
     ArchiveReport,
     TaskParticipant,
     TaskParticipantRole,
-    TaskRelatedDismissal,
 )
 
 # 公告（活动中心：首页公告条 + 抽屉公告全文）
@@ -196,7 +195,7 @@ __all__ = [
     # task
     "Task", "TaskComment", "TaskStatus", "TaskPriority", "TaskType", "TaskUserMapping", "TaskStep",
     "TaskRelation", "RelationType", "SystemConfig", "ArchiveReport",
-    "TaskParticipant", "TaskParticipantRole", "TaskRelatedDismissal",
+    "TaskParticipant", "TaskParticipantRole",
     # announcement
     "Announcement", "AnnouncementStatus",
     # task dispatch log

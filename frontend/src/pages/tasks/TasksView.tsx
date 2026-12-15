@@ -42,7 +42,7 @@ import { avatarUrl } from '@/api/profile';
 import { useHorizontalScroll } from '@/shared/hooks/useHorizontalScroll';
 import SubscriptionReminder from '@/shared/components/SubscriptionReminder';
 import { getMyProjects, type ProjectItem } from '@/api/projects';
-import { uploadCommentAttachment, getMyFollowupsCount, dismissRelatedTicket } from '@/api/ticket';
+import { uploadCommentAttachment, getMyFollowupsCount } from '@/api/ticket';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import ProjectSelect from '@/shared/components/ProjectSelect';
@@ -333,7 +333,7 @@ const buildFilterParams = (filter: {
 // 头像统一灰底白字（无头像时）/ 圆形头像图片（有 avatar_resource_id 时），
 // 信息层级靠字号与字重区分（参考 macaron-minimal-ui 设计）。
 // memo 包装：轮询回包数据不变时（sameTicketItems 复用旧引用）跳过卡片重渲染。
-const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary, dismissible, onDismissRelated }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number }; dismissible?: boolean; onDismissRelated?: (id: string) => void }) {
+const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number } }) {
   const creator = t.created_by_name || t.created_by || '-';
   const assignee = t.assigned_to_name || t.assigned_to || '-';
   // 收集需要从参与人堆叠中排除的身份 key：处理人 + 发起人（他们有独立展示区，
@@ -557,19 +557,6 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           )}
         </div>
         <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* 仅「与我相关」视图：勾选已读后从我的列表移除（只影响当前用户） */}
-          {dismissible && onDismissRelated && (
-            <button
-              type="button"
-              className="task-card2__dismiss"
-              aria-label="标记已读，从与我相关移除"
-              title="标记已读，从「与我相关」移除"
-              onClick={(e) => { e.stopPropagation(); onDismissRelated(String(t.id)); }}
-            >
-              <span className="task-card2__dismiss-box" aria-hidden="true" />
-              <span>已读</span>
-            </button>
-          )}
           {/* 知识补充单 & 需求单 & 版本单 & 基线缺陷：类型标签移到底部 meta 行，header 右侧不再渲染 */}
           {t.metadata_info?.ticket_kind !== 'kb_supplement' && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
             <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
@@ -735,8 +722,6 @@ function RelationList({
   currentUsername,
   onToggleFollow,
   onLocateParticipant,
-  dismissible,
-  onDismissRelated,
 }: {
   rows: RelationRow<Ticket>[];
   collapsed: Set<string>;
@@ -747,8 +732,6 @@ function RelationList({
   currentUsername?: string;
   onToggleFollow?: (id: string, follow: boolean) => void;
   onLocateParticipant?: (id: string, p: ParticipantItem) => void;
-  dismissible?: boolean;
-  onDismissRelated?: (id: string) => void;
 }) {
   return (
     <div style={{ marginTop: 4 }}>
@@ -787,8 +770,6 @@ function RelationList({
                   : undefined
               }
               childSummary={r.childCount ? { done: r.childDone, total: r.childCount } : undefined}
-              dismissible={dismissible}
-              onDismissRelated={onDismissRelated}
             />
           </div>
         );
@@ -1563,24 +1544,6 @@ export default function TasksView() {
       fetchTicketsRef.current(true);
     }
   }, [relevanceFilter]);
-
-  // 「与我相关」已读/移除：仅当前列表移除，失败回滚重拉
-  const handleDismissRelated = useCallback(async (id: string) => {
-    const key = String(id);
-    setTickets((prev) => prev.filter((t) => String(t.id) !== key));
-    setRelatedTickets((prev) => prev.filter((t) => String(t.id) !== key));
-    setTotal((prev) => Math.max(0, prev - 1));
-    setRelevanceCounts((prev) => ({ ...prev, related: Math.max(0, (prev.related ?? 0) - 1) }));
-    try {
-      await dismissRelatedTicket(key);
-      Toast({ message: '已标记已读，从「与我相关」移除', theme: 'success' });
-      fetchCountsRef.current();
-    } catch (e) {
-      Toast({ message: `操作失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
-      fetchTicketsRef.current(true);
-      fetchCountsRef.current();
-    }
-  }, []);
 
   // 筛选状态变化时同步到 URL（搜索用即时值 searchInput，列表请求用防抖后的 search）
   useEffect(() => {
@@ -2508,8 +2471,6 @@ export default function TasksView() {
               currentUsername={username}
               onToggleFollow={handleToggleFollow}
               onLocateParticipant={openParticipantDiscussion}
-              dismissible={relevanceFilter === 'related'}
-              onDismissRelated={handleDismissRelated}
             />
           ) : (
             tickets.map((t) => (
@@ -2523,8 +2484,6 @@ export default function TasksView() {
                 onToggleFollow={handleToggleFollow}
                 onLocateParticipant={openParticipantDiscussion}
                 dep={flatRefs.get(t.id) ?? null}
-                dismissible={relevanceFilter === 'related'}
-                onDismissRelated={handleDismissRelated}
               />
             ))
           )}
