@@ -1121,3 +1121,35 @@ async def revoke_supplement_ticket(
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or _uname(user)} 撤回")
     return {"code": 0}
+
+
+@kb_supplement_router.post("/{qid}/withdraw")
+async def withdraw_question(
+    qid: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user_from_token),
+):
+    """撤回推送（工作台审核台调用，admin 登录）：删除还没被处理过的知识点。
+
+    只允许撤回「未开始处理」的缺口知识点（status=open、非用户投稿、无补充草稿、
+    无补充工单）；已提工单 / 有草稿 / 审核中的保留，避免抹掉部门的工作成果。
+    幂等：记录已不存在时返回 deleted=False（重复撤回 / 已被删）视为成功。
+    """
+    if not _is_admin(user):
+        raise HTTPException(403, "仅管理员可撤回知识点")
+    q = await db.get(KbSupplementQuestion, qid)
+    if q is None:
+        return {"code": 0, "deleted": False}
+    if (getattr(q, "source", "gap") or "gap") == "user":
+        raise HTTPException(400, "用户自助投稿不能在此撤回")
+    if q.status != "open" or q.ticket_id:
+        raise HTTPException(400, f"该知识点已进入处理流程（{q.status}），不能撤回")
+    nd = (await db.execute(
+        select(func.count(KbSupplementDraft.id))
+        .where(KbSupplementDraft.question_id == qid))).scalar() or 0
+    if nd:
+        raise HTTPException(400, "该知识点已有补充草稿，不能撤回")
+    await db.delete(q)
+    await db.commit()
+    logger.info(f"[kb-supplement] {qid} 推送已撤回（操作人 {user.get('name') or _uname(user)}）")
+    return {"code": 0, "deleted": True}
