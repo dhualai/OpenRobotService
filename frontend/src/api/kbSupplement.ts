@@ -49,6 +49,10 @@ export interface SupplementQuestion {
   ticket_assignee_name?: string | null;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
+  /** 最近一次接单人退回原因 / 退回人显示名 / 退回时间 */
+  return_reason?: string;
+  returned_by?: string;
+  returned_at?: string | null;
   /** 奖励（分）：提单时选定，审核通过后发给接单人 */
   reward_cents?: number;
   pushed_at?: string | null;

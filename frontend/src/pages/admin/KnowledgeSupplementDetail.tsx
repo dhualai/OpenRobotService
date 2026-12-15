@@ -184,6 +184,32 @@ export default function KnowledgeSupplementDetail() {
       </div>
 
       {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
+
+      {/* 审核驳回 / 接单人退回原因（此前退回原因只写服务端日志、页面看不到） */}
+      {!!q.review_comment && (
+        <div className="ksd-sec" style={{ background: '#fef2f2', border: '1px solid #fecaca' }}>
+          <h4>审核驳回 <span className="who">最近一次审核意见</span></h4>
+          <div style={{ fontSize: 13.5, color: '#991b1b', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+            {q.review_comment}
+          </div>
+        </div>
+      )}
+      {!!q.return_reason && (
+        <div className="ksd-sec" style={{ background: '#fff7ed', border: '1px solid #fed7aa' }}>
+          <h4>
+            接单人退回
+            <span className="who">
+              {q.returned_by || '—'}
+              {q.returned_at ? ` · ${formatDateTime(q.returned_at)}` : ''}
+            </span>
+          </h4>
+          <div style={{ fontSize: 13.5, color: '#9a3412', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+            {q.return_reason}
+          </div>
+        </div>
+      )}
+
+      {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
       {q.source === 'user' && !!q.similar_hits && (() => {
         let hits: Array<{ title?: string; score?: number; kind?: string }> = [];
         try { hits = JSON.parse(q.similar_hits); } catch { hits = []; }
