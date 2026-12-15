@@ -1,9 +1,7 @@
 .usp-release-page {
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   min-height: 0;
   box-sizing: border-box;
-  padding-top: var(--td-navbar-height, 56px);
   background: #f5f7fb;
   color: #111827;
   display: flex;

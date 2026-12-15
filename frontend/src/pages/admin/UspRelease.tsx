@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Navbar } from 'tdesign-mobile-react';
+import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -49,7 +48,6 @@ function fallbackMarkdown(detail: UspReleaseDetail): string {
 }
 
 export default function UspRelease() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [versions, setVersions] = useState<UspReleaseVersionSummary[]>([]);
   const [versionSearch, setVersionSearch] = useState('');
@@ -218,7 +216,6 @@ export default function UspRelease() {
 
   return (
     <div className="usp-release-page">
-      <Navbar title="USP Release" leftArrow onLeftClick={() => navigate('/admin')} fixed />
       <div className="usp-release-layout">
         <aside className="usp-release-sidebar">
           <div className="usp-release-hint" style={{ padding: '0 4px 8px' }}>版本 Release 工作台（数据库维护）</div>

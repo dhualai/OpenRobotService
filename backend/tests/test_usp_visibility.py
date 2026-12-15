@@ -55,12 +55,15 @@ def sessions(monkeypatch):
 @pytest.mark.parametrize('status', ['active', 'inactive', 'disabled', None])
 @pytest.mark.parametrize('department_id', [KB_DEPT_ID, 'other-dept', None])
 @pytest.mark.parametrize('override', [None, True, False])
-def test_visibility_policy_has_no_inactive_or_admin_bypass(status, department_id, override):
+@pytest.mark.parametrize('username', ['viewer', 'admin'])
+def test_visibility_policy_requires_an_active_account(status, department_id, override, username):
     from app.core.usp_access import has_usp_product_access
 
     actor = {'status': status, 'department_id': department_id, 'usp_product_visible': override,
-             'username': 'admin', 'permissions': ['admin', '*']}
-    expected = status == 'active' and (override is True or (override is None and department_id == KB_DEPT_ID))
+             'username': username}
+    expected = status == 'active' and (
+        username == 'admin' or override is True or (override is None and department_id == KB_DEPT_ID)
+    )
     assert has_usp_product_access(actor) is expected
     assert has_usp_product_access(SimpleNamespace(**actor)) is expected
 

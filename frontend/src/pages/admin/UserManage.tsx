@@ -942,7 +942,7 @@ export default function UserManage() {
                         usp_product_visible: event.target.value === 'default' ? null : event.target.value === 'show',
                       }))}
                     >
-                      <option value="default">默认（仅在职智能规划研究院成员）</option>
+                      <option value="default">默认（在职智能规划研究院成员或 admin）</option>
                       <option value="show">显示（仅在职用户）</option>
                       <option value="hide">隐藏</option>
                     </select>

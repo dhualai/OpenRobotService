@@ -151,6 +151,15 @@ describe('真实路由表（src/main.tsx）', () => {
     expect(MAIN_SRC).toContain("import('@/pages/admin/UspProduct')");
     expect(MAIN_SRC).toContain("{ path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> }");
   });
+  it('版本管理单独挂载并兼容原有 USP 链接', () => {
+    expect(MAIN_SRC).toContain("path: '/version-management'");
+    expect(MAIN_SRC).toContain('<AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement />');
+    expect(MAIN_SRC).toContain("{ index: true, element: <VersionManagementIndex /> }");
+    expect(MAIN_SRC).toContain("{ path: 'release', element: <UspRelease /> }");
+    expect(MAIN_SRC).toContain("{ path: 'features', element: <UspAccessGuard><UspFeatures /></UspAccessGuard> }");
+    expect(MAIN_SRC).toContain("{ path: 'usp-release', element: <VersionManagementRedirect page=\"release\" /> }");
+    expect(MAIN_SRC).toContain("{ path: 'usp-features', element: <VersionManagementRedirect page=\"features\" /> }");
+  });
   it('题目审核工单归入工单任务，并兼容历史详情链接', () => {
     expect(resolvesInRealRouter('/tasks/reviews/9007199254740993')).toBe(true);
     expect(resolvesInRealRouter('/tasks/learning/reviews/9007199254740993')).toBe(true);

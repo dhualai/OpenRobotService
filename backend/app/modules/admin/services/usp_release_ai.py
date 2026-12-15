@@ -214,15 +214,13 @@ async def generate_release_draft(
                 related_ids = [task_id for task_id in related_ids if task_id in by_id]
 
     source_ids = list(dict.fromkeys([*selected, *related_ids]))
-    # 版本单本身是发布容器，不写进 Release 正文；自动生成只收已完成的关联工单。
-    content_ids = [task_id for task_id in source_ids if task_id not in version_tasks]
-    if version_tasks:
-        content_ids = [
-            task_id for task_id in content_ids
-            if by_id[task_id].status in COMPLETED_STATUSES
-        ]
-        if not content_ids:
-            raise HTTPException(422, "版本单没有关联已完成的工单，无法生成 Release")
+    # 当前工单状态决定是否纳入正文，版本单只保留为来源记录。
+    content_ids = [
+        task_id for task_id in source_ids
+        if by_id[task_id].type != TaskType.RELEASE and by_id[task_id].status in COMPLETED_STATUSES
+    ]
+    if not content_ids:
+        raise HTTPException(422, "没有可用于生成 Release 的已完成工单")
     sources = []
     for task_id in content_ids:
         row = by_id[task_id]
@@ -256,4 +254,5 @@ async def generate_release_draft(
     content = _dedupe_release_items(_redact(result.strip()))
     if not content or len(content) > MAX_DRAFT_CHARS:
         raise HTTPException(502, "AI 返回的草稿无效或超过长度限制，请重试")
-    return {"content": content, "task_ids": [str(task_id) for task_id in source_ids]}
+    included_ids = version_tasks.union(content_ids)
+    return {"content": content, "task_ids": [str(task_id) for task_id in source_ids if task_id in included_ids]}

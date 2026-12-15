@@ -455,26 +455,6 @@ def release_work_orders(
     return work_order_options(db, actor, query)
 
 
-@router.post("/release-history-import", summary="一次性导入 USP 历史 Release")
-def import_release_history(
-    apply: bool = False,
-    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
-):
-    if not (set(actor.get("permissions") or []) & {"admin", "*"} or has_permission_code(actor, PERM_KB_ADMIN)):
-        raise HTTPException(403, "需要智库管理员权限才能导入历史 Release")
-    from app.modules.admin.services.usp_release_import import import_history
-
-    try:
-        result = import_history(db, kb_browse.KB_ROOT, apply=apply)
-    except (ValueError, OSError) as exc:
-        db.rollback()
-        raise HTTPException(422, f"无法导入历史 Release：{exc}") from exc
-    applied = apply and not result["conflicts"]
-    if applied:
-        db.commit()
-    return {"applied": applied, **result}
-
-
 @router.post("/versions/{version_id}/release-draft")
 async def release_draft(
     version_id: VersionId, body: ReleaseDraftRequest,

@@ -364,24 +364,22 @@ def test_scheduled_list_defaults_to_current_week_not_the_greatest_future_version
         assert set(session.scalars(select(UspVersion.version_id))) == before
 
 
-def test_knowledge_release_is_read_from_the_database_after_import(client, monkeypatch, tmp_path):
+def test_knowledge_release_is_read_from_the_database(client, monkeypatch, tmp_path):
     from app.modules.admin.api import kb_browse
-    from app.services.permission_service import PERM_KB_ADMIN
     folder = tmp_path / "team" / "USP" / "release_notes" / "版本历史"
     folder.mkdir(parents=True)
     path = folder / "2026-12-04 v2.11.1 功能与问题.md"
-    path.write_text("# 知识库 Release\n\n真实知识库内容", encoding="utf-8")
+    path.write_text("磁盘上的历史文件", encoding="utf-8")
     monkeypatch.setattr(kb_browse, "KB_ROOT", tmp_path)
     with Session(client.engine) as session:
-        session.add(UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"release": {"path": path.relative_to(tmp_path).as_posix(), "date": "2026-12-04", "title": "版本说明"}}))
+        session.add(UspVersion(
+            version_id="2.11.1", document_ids=[], updated_by="seed",
+            version_meta={
+                "release": {"path": path.relative_to(tmp_path).as_posix(), "date": "2026-12-04", "title": "版本说明"},
+                "release_state": {"content": "# 知识库 Release\n\n真实知识库内容", "published_at": "2026-12-04T00:00:00Z"},
+            },
+        ))
         session.commit()
-    assert client.get("/api/admin/usp/versions/2.11.1/release").json()["content"] is None
-    assert client.post("/api/admin/usp/release-history-import").status_code == 403
-    client.actor["permissions"] = [PERM_KB_ADMIN]
-    preview = client.post("/api/admin/usp/release-history-import").json()
-    assert preview["applied"] is False and preview["imported"] == ["2.11.1"]
-    assert client.post("/api/admin/usp/release-history-import?apply=true").json()["applied"] is True
-    path.write_text("磁盘上的后续修改", encoding="utf-8")
     response = client.get("/api/admin/usp/versions/2.11.1/release")
     assert response.status_code == 200
     assert "真实知识库内容" in response.json()["content"]
