@@ -33,6 +33,7 @@ from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.log_analyzer.indexer import (
     LogIndex, LogQuery,
 )
+from ai.agents.AiTaskPlatform.log_analyzer.module_detection import algorithm_module_from_path
 
 logger = get_logger("TASK_AGENT")
 
@@ -216,24 +217,6 @@ _PLANNING_FILE_ORDER = (
 )
 
 
-def _detect_algo_log_module_from_path(log_path: str, name_hint: str = "") -> str:
-    """只看路径/文件名。完整路径里的 TMS-MAP- 优先于通用 TMS。"""
-    blob = " ".join([(log_path or ""), (name_hint or "")]).replace("\\", "/").upper()
-    if "DYNAMIC_MAP" in blob:
-        return "dynamic_map"
-    if "TASK-MANAGER" in blob or "TASK_MANAGER" in blob:
-        return "task_manager"
-    if "TMS-MAP-" in blob or "TMS_MAP_" in blob:
-        return "tms_map"
-    if "TMS" in blob:
-        return "tms"
-    if "MAPPR" in blob or "PREPROCESS" in blob or "MAP_PREPROCESS" in blob:
-        return "map_preprocess"
-    if "AI_MAP" in blob or "AI-MAP" in blob:
-        return "ai_map"
-    return "unknown"
-
-
 def _read_log_sniff_sample(log_path: str, limit: int = 400_000) -> str:
     p = Path(log_path or "")
     if not p.is_file():
@@ -283,7 +266,7 @@ def _sniff_algo_log_module(log_path: str) -> str:
 
 def _detect_algo_log_module(log_path: str, name_hint: str = "") -> str:
     """判定算法 Actor：路径/文件名优先，认不出再扫正文。"""
-    by_name = _detect_algo_log_module_from_path(log_path, name_hint)
+    by_name = algorithm_module_from_path(log_path, name_hint)
     if by_name != "unknown":
         return by_name
     return _sniff_algo_log_module(log_path)
