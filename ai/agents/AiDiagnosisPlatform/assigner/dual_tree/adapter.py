@@ -47,6 +47,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
     AssignmentResult,
     EngineerProfile,
     TicketContext,
+    dispatch_hint_text,
 )
 
 logger = get_logger("ASSIGNER_DUAL_TREE")
@@ -394,6 +395,9 @@ async def _arbitrate_candidates(
         lines.append(f"故障码：{ticket.fault_code}")
     if ticket.preferred_assignee_remark:
         lines.append(f"重派备注：{ticket.preferred_assignee_remark}")
+    hint = dispatch_hint_text(ticket.dispatch_hint)
+    if hint:
+        lines.append(hint)
     lines.append(f"双树判定领域：{domains_str or '未定'}")
     domain_names = {str(d.get("name") or "") for d in exp_result.domains}
     if domain_names & {"调度系统", "车端软件"}:
@@ -567,6 +571,7 @@ async def _run_inner(
         "robot_type": ticket.robot_type or "",
         "project_name": ticket.project_name or "",
         "fault_code": ticket.fault_code or "",
+        "dispatch_hint": ticket.dispatch_hint or "",
     }
 
     # ── 3. 获取 LLM client ──

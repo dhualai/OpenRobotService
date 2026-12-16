@@ -28,6 +28,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import (
     USP_DISPATCH_BRIEF,
     USP_PRODUCT_KNOWLEDGE,
 )
+from ai.agents.AiDiagnosisPlatform.assigner.schemas import dispatch_hint_text
 
 
 # 领域判定专用的精简简介：带上相邻领域的边界，避免被截断，也避免把长篇停站链路塞进判定 prompt。
@@ -164,6 +165,9 @@ def _ticket_blob(ticket: dict) -> str:
     fault = str(ticket.get("fault_code") or "").strip()
     if fault:
         meta_bits.append(f"故障码：{fault}")
+    hint = dispatch_hint_text(ticket.get("dispatch_hint"))
+    if hint:
+        meta_bits.append(hint)
     if meta_bits:
         parts.append("；".join(meta_bits))
     return "\n".join(p for p in parts if p)
