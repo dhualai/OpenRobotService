@@ -136,3 +136,25 @@ export async function compressImage(
     return { file, compressed: false, originalSize, resultSize: originalSize };
   }
 }
+
+/** 低分辨率提示阈值：长边低于该值的截图，VLM 往往看不清细节（尤其调度地图/路网截图）。 */
+export const LOW_RES_LONG_SIDE = 800;
+
+/** 读取图片像素尺寸；非图片或解码失败返回 null。 */
+export async function getImageSize(file: File): Promise<{ w: number; h: number } | null> {
+  if (!file.type.startsWith('image/')) return null;
+  const { bitmap, img } = await loadImage(file);
+  try {
+    const w = bitmap?.width ?? img?.naturalWidth ?? 0;
+    const h = bitmap?.height ?? img?.naturalHeight ?? 0;
+    return w > 0 && h > 0 ? { w, h } : null;
+  } finally {
+    if (bitmap) bitmap.close();
+  }
+}
+
+/** 是否低分辨率（长边 < 800）：用于提示用户上传原图，否则地图/界面细节可能看不清。 */
+export function isLowResolutionSize(size: { w: number; h: number } | null): boolean {
+  if (!size) return false;
+  return Math.max(size.w, size.h) < LOW_RES_LONG_SIDE;
+}

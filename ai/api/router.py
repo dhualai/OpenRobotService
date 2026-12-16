@@ -33,6 +33,10 @@ from ai.core.vision_prompts import (
     CHAT_UPLOAD_VISION_SYSTEM,
     build_chat_upload_vision_user_prompt,
 )
+# 看图前小图放大（VLM 对输入分辨率敏感；实测小图放大后路网细节可读性明显提升）
+from ai.core.vision_image import upscale_data_uris
+# VLM 结构化字段解析（【字段】→ 检索词，供诊断侧检索消费）
+from ai.core.vision_facts import parse_vision_output, build_image_search_query, extract_image_error_codes
 from ai.config import get_ai_config
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     get_diagnosis_platform, AiDiagnosisPlatform, DiagnosisRequest,
@@ -1285,6 +1289,7 @@ async def _upload_events(
     image_desc = ""
     _vlm_full = ""   # 要点+回应（用户可见的完整回执）
     _vlm_reply = ""  # 【回应】段单独留存，供 ack 拼接
+    vision_facts: dict = {}  # VLM 输出解析出的画面类型/字段（参与后续检索）
     _MIME_MAP = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                  ".png": "image/png", ".bmp": "image/bmp",
                  ".gif": "image/gif", ".webp": "image/webp"}
@@ -1332,6 +1337,11 @@ async def _upload_events(
             llm = await get_llm_client()
             names = ", ".join(n for n, _ in data_uris)
             uris = [u for _, u in data_uris]
+            # 小图放大后再送 VLM：实测 242×527 的调度地图截图，原图只能读出「蓝线/绿线/红点」；
+            # 放大到约 2K 长边后能读出路径走向、禁用节点与直连通路判断。落库/展示仍用原图。
+            vision_uris = await run_in_threadpool(upscale_data_uris, uris)
+            if any(v != u for v, u in zip(vision_uris, uris)):
+                logger.info(f"[upload] 小图已放大后送 VLM: images={len(uris)}")
             logger.info(
                 f"[upload] 开始VLM调用: session={session_id[:12]}, "
                 f"image_count={len(data_uris)}, names={names}"
@@ -1359,9 +1369,9 @@ async def _upload_events(
             try:
                 async for tok in llm.stream_vision(
                     prompt=prompt,
-                    images=uris,
+                    images=vision_uris,
                     system_prompt=CHAT_UPLOAD_VISION_SYSTEM,
-                    max_tokens=900,
+                    max_tokens=1024,
                     temperature=0.3,
                 ):
                     image_desc += tok
@@ -1376,12 +1386,17 @@ async def _upload_events(
                     image_desc = _body.strip()
                     _vlm_reply = _vlm_reply.strip()
                     _vlm_full = image_desc + (f"\n\n{_vlm_reply}" if _vlm_reply else "")
+                vision_facts = parse_vision_output(image_desc)
+                _img_q = build_image_search_query(vision_facts)
                 vlm_ms = round((time.perf_counter() - t_vlm) * 1000)
                 logger.info(
                     f"[upload] VLM调用完成: session={session_id[:12]}, "
                     f"elapsed={vlm_ms}ms, desc_len={len(image_desc)}, "
                     f"reply_len={len(_vlm_reply)}, "
-                    f"desc_empty={not image_desc}, desc前80字={image_desc[:80]}"
+                    f"desc_empty={not image_desc}, desc前80字={image_desc[:80]}, "
+                    f"screen_type={vision_facts.get('screen_type', '')!r}, "
+                    f"fields={list((vision_facts.get('fields') or {}).keys())}, "
+                    f"image_query={_img_q[:80]!r}"
                 )
             except Exception as e:
                 logger.error(f"[upload] VLM失败: {e}", exc_info=True)
@@ -1449,6 +1464,20 @@ async def _upload_events(
             ci["image_description"] = (prev + "\n" + image_desc).strip() if prev else image_desc
             state["collected_info"] = ci
         memory.metadata["agent_state"] = state
+        # VLM 抽取的字段随记忆落 metadata（独立于 10 轮滑动窗口）：诊断侧检索时
+        # 用【字段】里的错误码/区域名/车型等直接多查一路，参与知识库召回。
+        _img_facts_q = build_image_search_query(vision_facts) if image_desc else ""
+        if _img_facts_q:
+            _vf_list = list(memory.metadata.get("vision_facts") or [])
+            _vf_list.append({
+                "screen_type": vision_facts.get("screen_type", ""),
+                "fields": vision_facts.get("fields") or {},
+                "error_codes": extract_image_error_codes(vision_facts),
+                "search_query": _img_facts_q,
+                "uploaded_at": time.time(),
+                "upload_message": upload_message,
+            })
+            memory.metadata["vision_facts"] = _vf_list[-5:]
         await mgr.save_memory(memory)
         memory_after = await mgr.get_memory(session_id)
         logger.info(
@@ -1693,6 +1722,8 @@ async def media_describe(body: MediaDescribeRequest) -> dict:
     uris = [u for u in (body.images or []) if isinstance(u, str) and u.strip()][:3]
     if not uris:
         return {"code": 1, "message": "images 不能为空"}
+    # 小图放大再送 VLM（与聊天上传链路同一预处理）
+    uris = await run_in_threadpool(upscale_data_uris, uris)
     prompt = (
         "客观描述这张（组）客服工单评论里的图片：截图类原样摘录其中的报错"
         "文本、弹窗、界面状态；现场照片类描述设备/环境/可见现象。不要猜测"

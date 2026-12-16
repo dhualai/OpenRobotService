@@ -227,8 +227,10 @@ async def compare_chat_vlm_with_atlas(
         raise ValueError("image_url 不能为空")
 
     from ai.core import get_llm_client
+    from ai.core.vision_image import upscale_data_uri
 
-    user_image = str(image_url).strip()
+    # 与正式上传链路同一预处理（小图放大）；标准图本身高分辨率不受影响
+    user_image = await asyncio.to_thread(upscale_data_uri, str(image_url).strip())
     answered = _answered_regions(regions)
     atlas_block = format_atlas_block_for_chat(product, iface_name, page_caption, regions)
     prompt_plain = build_chat_upload_vision_user_prompt(

@@ -9,7 +9,9 @@
 from ai.core.vision_prompts import (
     CHAT_UPLOAD_VISION_SYSTEM,
     SCREEN_TYPES,
+    SCREENSHOT_HINTS,
     build_chat_upload_vision_user_prompt,
+    format_screenshot_hints,
 )
 
 
@@ -39,6 +41,36 @@ def test_prompt_without_context():
     assert "不要给排查步骤" in prompt
     for scene in ("地图编辑", "区域属性", "监控大屏", "任务列表", "错误弹窗"):
         assert scene in prompt
+
+
+def test_prompt_network_reading_rules():
+    """地图类截图需要路网判读指引（1203：用户反馈绕路问题只看得出「蓝线绿线」）。"""
+    prompt = build_chat_upload_vision_user_prompt(image_name="shot.png")
+    assert "【路网判读】" in prompt
+    assert "禁用节点" in prompt
+    assert "方向箭头" in prompt
+    assert "本可直连" in prompt
+    # 证据不足时必须明说，而不是猜
+    assert "画面不足以判断" in prompt
+    # 分辨率不足时的处理：明确标注 + 请用户补原图/框选
+    assert "分辨率不足" in prompt
+    assert "上传原图" in prompt and "框选" in prompt
+
+
+def test_prompt_targeted_screenshot_hints():
+    """看不出目的/字段缺失时按画面类型指名补哪张截图，而不是笼统「补充截图」。"""
+    prompt = build_chat_upload_vision_user_prompt(image_name="shot.png")
+    assert "补图参考" in prompt
+    assert "区域属性面板" in prompt
+    assert "任务列表" in prompt
+    assert "错误码" in prompt
+    assert "不要在输出中单独成段" in prompt
+    # 每种画面类型都有明确补图提示
+    for st in ("调度界面-地图编辑", "错误弹窗", "设备现场照"):
+        assert st in SCREENSHOT_HINTS
+        assert SCREENSHOT_HINTS[st]
+    assert "调度界面-地图编辑" in format_screenshot_hints()
+    assert "调度界面-机器人报表" in format_screenshot_hints()
 
 
 def test_prompt_with_dialog_context():
