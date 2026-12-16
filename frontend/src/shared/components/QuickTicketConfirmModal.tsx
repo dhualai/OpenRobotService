@@ -48,7 +48,6 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   const [priority, setPriority] = useState('中');
   const [versionPick, setVersionPick] = useState<VersionPick>({ pending: true });
   const [versions, setVersions] = useState<UspVersion[]>([]);
-  const [currentVersionId, setCurrentVersionId] = useState<string | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
   // 指派人只允许选「我们部门」的人（后台 /usp/member-options，智能规划研究院）
   const [departmentUsers, setDepartmentUsers] = useState<UserItem[]>([]);
@@ -133,10 +132,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     if (!visible) return;
     setVersionsLoading(true);
     fetchUspManagedVersions()
-      .then((data) => {
-        setVersions(managedVersionsToUspVersions(data));
-        setCurrentVersionId(data?.current_version_id || null);
-      })
+      .then((data) => setVersions(managedVersionsToUspVersions(data)))
       .catch(() => setVersions([]))
       .finally(() => setVersionsLoading(false));
   }, [visible]);
@@ -169,7 +165,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   }, [visible]);
 
   const versionOptions = useMemo(() => {
-    const opts = buildUspVersionOptions(versions, currentVersionId);
+    const opts = buildUspVersionOptions(versions);
     if (!versionPick.pending && versionPick.semver) {
       const exists = opts.some(
         (o) => o.id === versionPick.id || o.semver === versionPick.semver,
@@ -185,7 +181,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
       }
     }
     return opts;
-  }, [versions, versionPick, currentVersionId]);
+  }, [versions, versionPick]);
 
   const currentVersionValue = versionPick.pending
     ? '__pending__'
