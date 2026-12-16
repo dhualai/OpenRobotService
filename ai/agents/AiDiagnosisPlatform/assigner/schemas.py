@@ -123,13 +123,13 @@ class TicketContext(BaseModel):
         description="倾向处理人（users.id）↔ tasks.metadata_info.preferred_assignee",
     )
     # 重新派单备注/原因：用户重派时填写的意图说明（如"希望派给熟悉XXX的人/之前派错"等）。
-    # 作为 Step6 决策的强信号参考（契合度判断），并有独立字段供决策层/日志使用。
+    # 作为双树裁决的强信号参考（契合度判断），并有独立字段供决策层/日志使用。
     preferred_assignee_remark: Optional[str] = Field(
         None,
         description="重新派单备注/原因 ↔ tasks.metadata_info.preferred_assignee_remark",
     )
     # 重新派单时的「原处理人」（users.id）。重派单会清空 assigned_to，故在复位前
-    # 把旧值存进 metadata_info.prev_assignee，供 Step6 决策识别"对谁不满意/换掉谁"。
+    # 把旧值存进 metadata_info.prev_assignee，供双树裁决识别"对谁不满意/换掉谁"。
     prev_assignee: Optional[str] = Field(
         None,
         description="重新派单前的原处理人 users.id ↔ tasks.metadata_info.prev_assignee",
@@ -174,11 +174,10 @@ class EngineerProfile(BaseModel):
     )
     responsibility_modules: Dict[str, Any] = Field(
         default_factory=dict,
-        description="责任模块 ↔ users.responsibility_modules(JSON)。"
-                    "目标三层结构 {产品: {界面: [功能]}}，如 "
-                    "{'调度USP': {'监控': ['路径规划']}}。"
-                    "兼容迁移期旧两层 {产品: [模块]} 与旧扁平列表。"
-                    "消费时统一经 function_names_for_product()/products 适配。",
+        description="责任模块 ↔ users.responsibility_modules(JSON)（单责任树兼容字段）。"
+                    "三层结构 {产品: {界面: [功能]}}，如 "
+                    "{'调度USP': {'监控': ['路径规划']}}；"
+                    "兼容旧两层 {产品: [模块]} 与旧扁平列表。",
     )
     job_level: int = Field(
         default=1,
@@ -191,8 +190,7 @@ class EngineerProfile(BaseModel):
     def function_names_for_product(self, product: str) -> List[str]:
         """返回某产品下该工程师负责的所有【功能名】扁平列表（跨界面合并去重）。
 
-        三层结构 {产品: {界面: [功能]}} → 扁平为 [功能名]。供语义召回/模块收紧等
-        以"功能名"为粒度消费的下游使用（与 module_classify 以功能名为 key 对齐）。
+        三层结构 {产品: {界面: [功能]}} → 扁平为 [功能名]。
         """
         by_iface = (self.responsibility_modules or {}).get(product) or {}
         if isinstance(by_iface, list):  # 兼容旧两层/旧 list 数据
@@ -268,7 +266,7 @@ class AssignmentResult(BaseModel):
         None, description="被派人画像 {dept, job_level, modules, duty, missing:[...]}（missing=缺失画像字段）"
     )
     candidates: Optional[List[Dict[str, Any]]] = Field(
-        None, description="本轮精排 Top10 快照 [{rank, engineer_id, name, scores, profile, tags}]（M2 填充）"
+        None, description="本轮候选 Top10 快照 [{rank, engineer_id, name, scores, profile, tags}]"
     )
 
 

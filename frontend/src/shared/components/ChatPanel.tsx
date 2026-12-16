@@ -41,7 +41,7 @@ import type { UserItem } from '@/api/users';
 import { createConversation, getConversation, appendMessage, readAiSessionId, updateMessageContent, updateConversationMeta, readVehicleTag } from '@/api/conversation';
 import { createRequest } from '@/api/client';
 import { kickToLogin, isKickingToLogin } from '@/shared/utils/session';
-import { compressImage } from '@/shared/utils/imageCompress';
+import { compressImage, getImageSize, isLowResolutionSize } from '@/shared/utils/imageCompress';
 import shareThumbUrl from '@/shared/assets/share-thumb.png?inline';
 import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import { useInertiaScroll } from '@/shared/hooks/useInertiaScroll';
@@ -267,10 +267,21 @@ const mapDbMessages = (
       return (v && typeof v === 'object') ? (v as Record<string, unknown>) : null;
     } catch { return null; }
   };
+  // 历史数据自愈：旧版后端幂等查询漏匹配时同一轮 user 消息可能落了两行
+  // （同 client_message_id，一行前端写入、一行后端代建）。读取时按幂等键去重，
+  // 保留先落库的那行，避免问答记录重复出现同一句用户提问 / 气泡顺序错乱。
+  const seenUserClientIds = new Set<string>();
   const mapped = (full.messages || [])
     .flatMap((m) => {
       // 工单概览气泡：metadata_.kind==='ticket_overview'（content 存工单 JSON）
       const meta = parseMeta(m.metadata_);
+      if (m.role === 'user') {
+        const cid = typeof meta?.client_message_id === 'string' ? meta.client_message_id.trim() : '';
+        if (cid) {
+          if (seenUserClientIds.has(cid)) return [];
+          seenUserClientIds.add(cid);
+        }
+      }
       if (meta?.kind === 'ticket_overview') {
         try {
           const ov = JSON.parse(m.content) as NonNullable<Message['ticket_overview']>;
@@ -3491,6 +3502,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           const afterMb = (r.resultSize / 1024 / 1024).toFixed(1);
           Toast({ message: `「${file.name}」已压缩 ${beforeMb}MB→${afterMb}MB`, theme: 'success' });
         }
+        // 低分辨率提示（1203）：地图/界面截图太小，VLM 看不清节点与连线细节
+        if (isLowResolutionSize(await getImageSize(finalFile))) {
+          Toast({
+            message: '图片分辨率较低（长边 < 800px），地图/界面截图建议上传原图，否则细节可能看不清',
+            theme: 'warning',
+          });
+        }
       }
       accepted.push({
         file: finalFile,
@@ -3519,6 +3537,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 粘贴图同样压缩；file 与预览 url 绑定为单一对象，避免错位
       const r = await compressImage(file);
       const finalFile = r.file;
+      if (isLowResolutionSize(await getImageSize(finalFile))) {
+        Toast({
+          message: '图片分辨率较低（长边 < 800px），地图/界面截图建议上传原图，否则细节可能看不清',
+          theme: 'warning',
+        });
+      }
       setPendingItems((prev) => dedupePendingItems([...prev, { file: finalFile, url: URL.createObjectURL(finalFile) }]));
       Toast({ message: '已粘贴图片，可直接发送', theme: 'success' });
       return; // 只处理第一张图片

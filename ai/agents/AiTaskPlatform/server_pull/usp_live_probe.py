@@ -545,25 +545,3 @@ async def probe_usp_robot_live(
             "error": f"{type(e).__name__}: {e}",
             "notes": [f"现场探测异常：{type(e).__name__}"],
         }
-
-
-def prefer_logs_for_map(log_files: List[str], map_id: str = "") -> List[str]:
-    """有 map_id 时把 TMS-MAP-{map_id} 提到 DYNAMIC_MAP 之后最前。"""
-    if not log_files or not (map_id or "").strip():
-        return list(log_files or [])
-    mid = map_id.strip()
-    needle = f"TMS-MAP-{mid}".upper()
-
-    def rank(path: str) -> tuple:
-        name = path.replace("\\", "/").split("/")[-1].upper()
-        if "DYNAMIC_MAP" in name:
-            return (0, name)
-        if needle in name:
-            return (1, name)
-        if "TMS-MAP-" in name:
-            return (2, name)
-        if name.startswith("TMS-"):
-            return (3, name)
-        return (4, name)
-
-    return sorted(log_files, key=rank)

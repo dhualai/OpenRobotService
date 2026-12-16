@@ -96,6 +96,24 @@
   --purple-5: oklch(0.92 0.09 282);
   --purple-soft: oklch(0.96 0.035 282);
 
+  --requirement-text: oklch(0.46 0.055 286);
+  --requirement-soft: oklch(0.965 0.018 286);
+  --requirement-accent: oklch(0.80 0.045 286);
+  --requirement-line: oklch(0.72 0.05 286);
+  --requirement-glow: oklch(0.80 0.045 286 / 0.16);
+
+  --release-text: oklch(0.46 0.055 150);
+  --release-soft: oklch(0.965 0.018 150);
+  --release-accent: oklch(0.80 0.045 150);
+  --release-line: oklch(0.72 0.05 150);
+  --release-glow: oklch(0.80 0.045 150 / 0.16);
+
+  --fix-text: oklch(0.46 0.055 15);
+  --fix-soft: oklch(0.965 0.018 15);
+  --fix-accent: oklch(0.80 0.045 15);
+  --fix-line: oklch(0.72 0.05 15);
+  --fix-glow: oklch(0.80 0.045 15 / 0.16);
+
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
   --shadow-float: 0 2px 6px oklch(0.5 0.01 220 / 0.06), 0 16px 40px oklch(0.5 0.01 220 / 0.1);
@@ -3933,21 +3951,21 @@ html, body, #root {
 
 /* 低饱和度紫色系（需求单） */
 .task-card2[data-ticket-type="requirement"] {
-  --flow-color-1: oklch(0.74 0.07 286);   /* purple 主 */
-  --flow-color-2: oklch(0.80 0.05 325);   /* pink   辅 */
-  --flow-color-3: oklch(0.70 0.07 255);   /* indigo 辅 */
+  --flow-color-1: oklch(0.84 0.04 286);   /* purple 主 */
+  --flow-color-2: oklch(0.88 0.025 325);   /* pink   辅 */
+  --flow-color-3: oklch(0.82 0.038 255);   /* indigo 辅 */
 }
 /* 低饱和度浅绿色系（版本单） */
 .task-card2[data-ticket-type="release"] {
-  --flow-color-1: oklch(0.82 0.06 150);
-  --flow-color-2: oklch(0.86 0.05 140);
-  --flow-color-3: oklch(0.78 0.07 165);
+  --flow-color-1: oklch(0.88 0.035 150);
+  --flow-color-2: oklch(0.91 0.025 140);
+  --flow-color-3: oklch(0.86 0.038 165);
 }
 /* 低饱和度灰玫瑰色系（基线缺陷 / FIX） */
 .task-card2[data-ticket-type="fix"] {
-  --flow-color-1: oklch(0.74 0.07 15);    /* red     主 */
-  --flow-color-2: oklch(0.80 0.06 25);    /* crimson 辅 */
-  --flow-color-3: oklch(0.82 0.05 0);     /* rose    辅 */
+  --flow-color-1: oklch(0.84 0.04 15);    /* red     主 */
+  --flow-color-2: oklch(0.88 0.03 25);    /* crimson 辅 */
+  --flow-color-3: oklch(0.90 0.025 0);     /* rose    辅 */
 }
 
 @keyframes task-card2-flow {
@@ -7634,6 +7652,62 @@ html, body, #root {
   flex: 1;
   height: 1px;
   background: #e8eaf0;
+}
+
+/* 谷歌登录按钮（ORS-1521）：亮白卡片观感——纯白底 + 极浅描边（内阴影模拟，不占尺寸）+ 柔和外投影，
+   与上方浅灰输入框拉开层次；透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮样式不可定制） */
+.google-login {
+  position: relative;
+  height: 48px;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px rgba(15, 23, 42, 0.10);
+  transition: box-shadow 0.15s ease;
+}
+
+.google-login:hover {
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08), 0 10px 24px rgba(15, 23, 42, 0.15);
+}
+
+.google-login:active {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 8px rgba(15, 23, 42, 0.10);
+}
+
+.google-login__view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #eef1f6;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 500;
+  pointer-events: none;
+  transition: background 0.15s ease;
+}
+
+.google-login:hover .google-login__view {
+  background: #f7faff;
+}
+
+.google-login__gis {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.google-login__gis iframe {
+  width: 100% !important;
+  height: 48px !important;
 }
 
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */

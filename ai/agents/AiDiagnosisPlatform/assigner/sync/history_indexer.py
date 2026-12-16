@@ -3,7 +3,7 @@
 用法（部署/初始化或口径变更后手动跑一次）：
     uv run python -m ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer
 
-数据来源：与 B 路 history_sync 一致——status ∈ {resolved, closed} 且有处理人。
+数据来源：status ∈ {resolved, closed} 且有处理人。
 同一工单用 ticket_id 稳定覆盖，解了再关不会写成两条。
 """
 import asyncio
@@ -78,6 +78,17 @@ def _parse_metadata(meta) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _norm_task_type(t) -> str:
+    """task_type 规范化：SQLAlchemy enum 对象 → 字符串。"""
+    try:
+        if hasattr(t, "value"):
+            return str(t.value)
+        s = str(t)
+        return s.rsplit(".", 1)[-1].strip().lower() or "problem"
+    except Exception:
+        return "problem"
+
+
 def build_index_record(
     *,
     ticket_id,
@@ -87,16 +98,8 @@ def build_index_record(
     task_type,
     metadata=None,
     finished_at=None,
-    keyword_dict: Optional[dict] = None,
 ) -> dict:
     """把一张已解决/已关闭工单收成 A 路 Qdrant 写入字段（稳定 ticket_id 覆盖）。"""
-    from ai.agents.AiDiagnosisPlatform.assigner.sync.history_sync import (
-        _extract_modules, _norm_task_type,
-    )
-
-    if keyword_dict is None:
-        from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
-        keyword_dict = AssignerConfig().module_keywords or {}
     title = title or ""
     desc = description or ""
     meta = _parse_metadata(metadata)
@@ -105,7 +108,7 @@ def build_index_record(
         "engineer_id": engineer_id,
         "title": title,
         "description": desc[:2000],
-        "modules": _extract_modules(f"{title} {desc}", keyword_dict),
+        "modules": [],
         "task_type": _norm_task_type(task_type),
         "fault_code": meta.get("fault_code") or "",
         "robot_type": meta.get("robot_type") or "",
@@ -119,10 +122,6 @@ def _load_history_tasks() -> list[dict]:
     自举实现：直接连库 + 原生 SQL，不依赖 backend 的 ORM 模型（避免触发
     backend app 包初始化导致的循环导入崩溃，见 _get_database_url 注释）。
     """
-    from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
-
-    keyword_dict = AssignerConfig().module_keywords or {}
-
     db = _get_engine().connect()
     try:
         rows = db.execute(text(
@@ -145,7 +144,6 @@ def _load_history_tasks() -> list[dict]:
                 task_type=t["task_type"],
                 metadata=t["metadata_info"],
                 finished_at=finished,
-                keyword_dict=keyword_dict,
             ))
         return records
     finally:

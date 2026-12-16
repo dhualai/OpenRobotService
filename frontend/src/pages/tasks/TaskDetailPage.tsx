@@ -42,6 +42,7 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
+import QuickTicketDraftAction from '@/pages/tasks/QuickTicketDraftAction';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -1453,7 +1454,7 @@ export default function TaskDetailPage() {
 
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'pending' }),
+        body: JSON.stringify({ status: 'new' }),
       });
 
       if (detail.created_by) {
@@ -2076,7 +2077,7 @@ export default function TaskDetailPage() {
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;
 
-  // bug / fix 工单专属缺陷字段（从 metadata_info 提取；与 UspQuickTicketView 口径一致）
+  // bug / fix 工单专属缺陷字段（从 metadata_info 提取）
   const _bugMeta = (detail.metadata_info || {}) as Record<string, unknown>;
   const bugTicketField = String(_bugMeta.steps_to_reproduce || '').trim();
   const bugExpectedField = String(_bugMeta.expected_result || '').trim();
@@ -2126,17 +2127,17 @@ export default function TaskDetailPage() {
                   {STATUS_DISPLAY_MAP[detail.status?.toLowerCase()] || detail.status}
                 </Tag>
               ) : (
-                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/蓝/橙主题） */
+                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/绿/玫瑰主题） */
                 <Tag
                   data-testid="task-status"
                   theme="default"
                   style={{
-                    background: detail.ticket_type === 'requirement' ? 'var(--purple-soft)'
-                      : detail.ticket_type === 'release' ? 'var(--blue-soft)'
-                      : '#fff7ed',
-                    color: detail.ticket_type === 'requirement' ? 'var(--purple-2)'
-                      : detail.ticket_type === 'release' ? 'var(--blue-2)'
-                      : '#c2410c',
+                    background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
+                      : detail.ticket_type === 'release' ? 'var(--release-soft)'
+                      : 'var(--fix-soft)',
+                    color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
+                      : detail.ticket_type === 'release' ? 'var(--release-text)'
+                      : 'var(--fix-text)',
                     border: 'none',
                     fontWeight: 700,
                     fontSize: 11.5,
@@ -2150,8 +2151,12 @@ export default function TaskDetailPage() {
               <Tag
                 theme="default"
                 style={{
-                  background: 'var(--secondary)',
-                  color: 'var(--muted-foreground)',
+                  background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
+                    : detail.ticket_type === 'release' ? 'var(--release-soft)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-soft)' : 'var(--secondary)',
+                  color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
+                    : detail.ticket_type === 'release' ? 'var(--release-text)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-text)' : 'var(--muted-foreground)',
                   border: 'none',
                   fontWeight: 500,
                   fontSize: 11.5,
@@ -2163,6 +2168,7 @@ export default function TaskDetailPage() {
               <span className="detail-card__id" onClick={() => copyId(detail.id)}>#{detail.id}</span>
             </div>
             <div className="detail-card__action-btns">
+              <QuickTicketDraftAction ticket={detail} onRefresh={loadDetail} />
               {/* 需求单/版本单/基线缺陷：处理中状态隐藏通用状态流转按钮（用进度卡片内的"当前阶段完成"推进）；
                   已解决及终态后恢复标准按钮，与普通工单一致 */}
               {((detail.ticket_type === 'requirement' || detail.ticket_type === 'release' || detail.ticket_type === 'fix')
@@ -2418,8 +2424,8 @@ export default function TaskDetailPage() {
         {(detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix') && detail && (() => {
           const isFixLocal = detail.ticket_type === 'fix';
           const isReleaseLocal = detail.ticket_type === 'release';
-          const accent = isFixLocal ? '#c2410c' : isReleaseLocal ? 'var(--blue-2)' : 'var(--purple-2)';
-          const accent3 = isFixLocal ? '#f97316' : isReleaseLocal ? 'var(--blue-3)' : 'var(--purple-3)';
+          const accent = isFixLocal ? 'var(--fix-text)' : isReleaseLocal ? 'var(--release-text)' : 'var(--requirement-text)';
+          const accent3 = isFixLocal ? 'var(--fix-accent)' : isReleaseLocal ? 'var(--release-accent)' : 'var(--requirement-accent)';
           const normalSteps = negotiation.stepTemplate.filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
           // 判断当前是否已处于最后一个正常 step（sequence 最大）
           const currSeq = normalSteps.find((s) => s.id === detail.curr_step_id)?.sequence;
@@ -3491,7 +3497,7 @@ export default function TaskDetailPage() {
           <h4 className="ticket-edit__title">退回工单</h4>
           <p style={{ color: 'var(--muted-foreground)', fontSize: '13px', marginBottom: '12px', lineHeight: 1.6 }}>
             确定要将此工单退回吗？<br />
-            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>挂起</span>，处理人变更为创建人。
+            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>新建</span>，处理人变更为创建人，创建人可重新启动工单。
           </p>
           <Form initialData={{}}>
             <FormItem label="变更原因" name="returnReason" labelAlign="top" requiredMark>

@@ -58,6 +58,8 @@ async def enqueue_on_release_step(db, ticket, previous_step):
     if (ticket.task_type == TaskType.RELEASE and ticket.curr_step_name == RELEASE_STEP
             and previous_step != RELEASE_STEP):
         await db.run_sync(enqueue, ticket)
+        from app.modules.admin.services import usp_feature_catalog
+        await db.run_sync(usp_feature_catalog.sync_candidates_for_ticket, ticket)
 
 
 def claim_generation(db):

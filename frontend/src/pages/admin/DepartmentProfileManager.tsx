@@ -1,7 +1,7 @@
-// 部门职责画像管理（AI 派单 R2 部门分类依据）
-// 挂载在责任模块树页面的「部门职责」标签下，与责任树互不影响。
+// 部门职责画像管理（双树组织节点描述的回退来源）
+// 挂载在责任双树页面的「部门职责」标签下。
 // 数据源：GET/PUT /users/department-profiles（departments 表 profile_text/examples）
-// 保存后后端通知 AI 热更新，R2 部门分类立即用最新职责描述。
+// 保存后后端通知 AI 热更新。
 import { useEffect, useState } from 'react';
 import { Toast, Loading } from 'tdesign-mobile-react';
 
@@ -80,7 +80,7 @@ export default function DepartmentProfileManager({ request }: Props) {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
         <p style={{ margin: 0, color: '#666', fontSize: 13 }}>
-          维护各部门职责描述与典型工单示例，供 AI 派单判断部门（保存后热更新）。
+          维护各部门职责描述与典型工单示例，供责任双树组织节点展示回退（保存后热更新）。
         </p>
         <button type="button" className="mac-chip mac-chip--tag-blue" onClick={save} disabled={saving}>
           {saving ? '保存中...' : '保存职责'}

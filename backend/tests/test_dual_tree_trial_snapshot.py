@@ -3,7 +3,7 @@
 被测：`GET/PUT /api/admin/dual-tree-trial/snapshot`（见 app/modules/admin/api/dual_tree_trial.py）。
 
 口径：
-  - 登录即可（与页面上已有的 `/admin/module-tree/` 同口径），不额外要后台权限；
+  - 登录即可，不额外要后台权限；
   - 快照只落在 gitignore 的 `.local/`，不入库、不进 git，所以用例必须 monkeypatch
     `snapshot_path`，别写到真仓库目录里；
   - 没有快照文件 → exists=False 的 200（不算错误，页面据此不显示「恢复」）；

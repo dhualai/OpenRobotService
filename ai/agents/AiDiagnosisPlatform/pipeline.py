@@ -20,6 +20,7 @@ from ai.exceptions import AITimeoutError, LowConfidenceError, ServiceUnavailable
 from ai.core import get_llm_client, get_intent_client, get_retrieval_service, get_memory_manager
 from ai.core.logging import get_logger
 from ai.core.project_matcher import get_project_matcher, ProjectMatch
+from ai.core.vision_facts import parse_vision_output, extract_image_error_codes
 
 logger = get_logger("AI")
 
@@ -1441,12 +1442,25 @@ def _log_ticket_state(state: AgentState, event: str, **extra) -> None:
 # 对话单条 turn 进 prompt 的最大字符数：图片描述等长文本原样塞入会把 prompt
 # 撑到 2 万+ 字符，思考型 LLM 首 token 延迟飙升。截断只影响长度，不丢关键信息。
 _CONV_TURN_MAX_CHARS = 400
+# 图片上传轮（含 VLM 的【画面类型】/【字段】/【路网判读】）给更大上限：
+# Vision 2.0 输出通常 400~600 字，400 字会把【字段】/【路网判读】拦腰截断，
+# 主 LLM 看不到图上错误码/区域名/路径走向；900 足够容纳完整 VLM 段落
+# 且不会像 3000 字原文那样把首 token 延迟拉爆。
+_IMAGE_TURN_MAX_CHARS = 900
+
+
+def _turn_char_limit(content: str) -> int:
+    c = content or ""
+    if "图片主要内容为" in c or "【画面类型】" in c or "【路网判读】" in c:
+        return _IMAGE_TURN_MAX_CHARS
+    return _CONV_TURN_MAX_CHARS
 
 
 def _truncate_turn(content) -> str:
     c = (content or "").strip()
-    if len(c) > _CONV_TURN_MAX_CHARS:
-        return c[:_CONV_TURN_MAX_CHARS] + "…（已截断）"
+    limit = _turn_char_limit(c)
+    if len(c) > limit:
+        return c[:limit] + "…（已截断）"
     return c
 
 
@@ -2440,8 +2454,13 @@ class AiDiagnosisPlatform:
                 for t in memory.turns:
                     c = str(t.get("content") or "")
                     if "图片主要内容为：" in c:
-                        _d = c.split("图片主要内容为：", 1)[1]
-                        _img_descs.append(_d.split("【回应】")[0].strip()[:300])
+                        _d = c.split("图片主要内容为：", 1)[1].split("【回应】")[0].strip()
+                        _facts = parse_vision_output(_d)
+                        _extra = ""
+                        if _facts.get("fields"):
+                            _extra = "；字段：" + "、".join(
+                                f"{k}={v}" for k, v in _facts["fields"].items())
+                        _img_descs.append(_d[:450] + _extra)
                 if _img_descs:
                     _imgs_txt = "\n".join(
                         f"【图{i}】{d}" for i, d in enumerate(_img_descs[-3:], 1))
@@ -4487,11 +4506,59 @@ class AiDiagnosisPlatform:
         logger.info(f"[retrieve] 域召回(稠密+稀疏): {' | '.join(_summ)}")
         return results
 
+    _IMAGE_FACTS_RECENT_TURNS = 8      # 最近 8 条 turn 内（约 4 轮问答）才使用图片字段
+    _IMAGE_FACTS_MAX_AGE_SEC = 7200    # 超过 2 小时的截图字段不再参与检索
+
+    async def _recent_vision_fact(self, session_id: str) -> dict:
+        """最近一次图片上传 VLM 抽出的字段 fact（用于「抽取字段参与检索」）。
+
+        metadata.vision_facts 由上传链路写入；这里确认对应上传轮仍在最近对话
+        窗口内且未超时，避免旧截图的字段污染新话题的检索。
+        """
+        try:
+            if getattr(self, "_memory_manager", None) is None:
+                self._memory_manager = await get_memory_manager()
+            mem = await asyncio.wait_for(
+                self._memory_manager.get_memory(session_id), timeout=1.5)
+        except Exception:
+            return {}
+        try:
+            vfs = (mem.metadata or {}).get("vision_facts") or []
+            if not vfs:
+                return {}
+            recent = (mem.turns or [])[-self._IMAGE_FACTS_RECENT_TURNS:]
+            now = time.time()
+            for f in reversed(vfs):
+                if not isinstance(f, dict):
+                    continue
+                q = str(f.get("search_query") or "").strip()
+                if not q:
+                    continue
+                up_at = f.get("uploaded_at")
+                if up_at and now - float(up_at) > self._IMAGE_FACTS_MAX_AGE_SEC:
+                    continue
+                anchor = str(f.get("upload_message") or "").strip()
+                if anchor:
+                    if any(anchor in str(t.get("content") or "") for t in recent):
+                        return f
+                    continue
+                # 无锚点（旧数据）：最近窗口内仍有图片上传轮即视为可用
+                if any("图片主要内容为" in str(t.get("content") or "") for t in recent):
+                    return f
+        except Exception:
+            pass
+        return {}
+
+    async def _recent_vision_query(self, session_id: str) -> str:
+        fact = await self._recent_vision_fact(session_id)
+        return str(fact.get("search_query") or "").strip()
+
     async def _rewrite_query(self, query: str,
                              context_turns: Optional[List[dict]] = None) -> str:
         """轻量模型改写检索词（仅首轮检索弱时触发，走意图专用 deepseek 客户端）。
-        两件事合一：口语转检索语；省略式追问（「然后呢」「第一步实现了」）结合
-        最近对话补全为独立查询。失败/无变化返回空串（沿用原查询）。"""
+        三件事合一：口语转检索语；省略式追问（「然后呢」「第一步实现了」）结合
+        最近对话补全为独立查询；品牌/车型等专有名词的同音错别字纠正。
+        失败/无变化返回空串（沿用原查询）。"""
         _ctx = ""
         if context_turns:
             lines = []
@@ -4510,6 +4577,13 @@ class AiDiagnosisPlatform:
                     f"{_ctx}"
                     "把下面的用户消息改写成适合知识库检索的独立查询短语（10-25字）：\n"
                     "- 保留错误码、车型/型号、专有名词等关键实体，去掉语气词和口语表达\n"
+                    "- 用户消息里的品牌/车型/专有名词若有同音、形近错别字，纠正为下方词表中的写法"
+                    "（只纠正疑似写错的词，没写错的词不要替换）\n"
+                    "- 词表（正确写法）：华睿、科钛、睿芯行（RXX）、USP、PDA、VDA5050、"
+                    "XQE、XQC、XSC、XS1、XSF、XNA、X4W、XFL、XTD、XP3\n"
+                    "- 「USP」「系统」「平台」这类通称几乎每篇文档都有、没有区分度，不要写进查询词；"
+                    "查询词用具体的品牌/车型/功能/错误码\n"
+                    "- 问「某品牌/车型 有没有手册/文档/资料」时，按「品牌/车型 + 上线/接入/配置 + 手册」补全检索词\n"
                     "- 消息是省略式追问（如「然后呢」「第一步实现了」）时，"
                     "结合最近对话补全成完整查询（如「RXX上线第一步完成后的下一步操作」）\n"
                     "- 消息本身已是完整问题时只做口语转检索语，不要扩大或改变问题范围\n"
@@ -4550,10 +4624,18 @@ class AiDiagnosisPlatform:
             _hyps = [str(h) if not isinstance(h, str) else h for h in state.hypotheses]
             search_query = search_query + " " + " ".join(_hyps)[:50]
 
+        # 最近一次图片上传 VLM 抽出的字段（错误码/区域名/车型/路径等）→ 额外一路检索词
+        _img_fact = await self._recent_vision_fact(session_id)
+        _img_q = str(_img_fact.get("search_query") or "").strip()
+        if _img_q == search_query:
+            _img_q = ""
+        _img_codes = []
+        if _img_fact:
+            _img_codes = list(_img_fact.get("error_codes") or []) or extract_image_error_codes(_img_fact)
         # 缓存命中：同一查询 TTL 内复用结果。
         # key 必须带 session_id：省略式追问的检索结果含 rewrite 按该会话上下文
         # 补全的内容，跨会话共享会让第二个会话拿到第一个会话上下文的补全结果。
-        cache_key = f"{session_id}:{search_query[:200]}"
+        cache_key = f"{session_id}:{search_query[:200]}" + (f":img:{_img_q[:80]}" if _img_q else "")
         cached = self._retrieval_cache.get(cache_key)
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
@@ -4570,6 +4652,11 @@ class AiDiagnosisPlatform:
         # 改写后的操作句式查询把另一侧命中的文档捞回来,抹平表述差异;
         # 省略式追问也靠这条改写路径补全成可检索的完整查询。
         _rw_task = asyncio.create_task(self._rewrite_query(search_query, context_turns))
+        # 图片字段检索与主查询/改写词并行（最近有图片上传才启用）
+        _img_task = (
+            asyncio.create_task(self._three_way_retrieve(_img_q, domains=_vm_domains))
+            if _img_q else None
+        )
         _domain_results = await self._three_way_retrieve(search_query, domains=_vm_domains)
         # 补充知识子域直查（1210）：kb_supplement 文档常因标题措辞与用户问法不同，
         # 排不进 team 域 top5，后面精排池的固定名额也救不回来（货叉抬升/载具配置
@@ -4594,6 +4681,7 @@ class AiDiagnosisPlatform:
         _rw_results = (
             await self._three_way_retrieve(_rw, domains=_vm_domains) if _rw else []
         )
+        _img_results = await _img_task if _img_task else []
         logger.info(f"[retrieve] 三路检索完成: {round((time.perf_counter() - t0) * 1000)}ms")
         if _rw:
             _rw_ids = {r.id for r in _domain_results}
@@ -4603,6 +4691,14 @@ class AiDiagnosisPlatform:
             logger.info(f"[retrieve] 改写词捞回: rw='{_rw[:30]}' 命中{len(_rw_results)} "
                         f"其中原词未命中{len(_rw_new)}条"
                         + (f": {_rw_new_desc}" if _rw_new else "（无新增）"))
+        if _img_q:
+            _img_ids = {r.id for r in _domain_results} | {r.id for r in _rw_results}
+            _img_new = [r for r in _img_results if r.id not in _img_ids]
+            _img_desc = " | ".join(
+                f"[{r.sub_domain or '-'}]{(r.title or '(无标题)')[:24]}" for r in _img_new[:3])
+            logger.info(f"[retrieve] 图片字段检索: q='{_img_q[:60]}' 命中{len(_img_results)} "
+                        f"其中原词/改写词未命中{len(_img_new)}条"
+                        + (f": {_img_desc}" if _img_new else "（无新增）"))
 
         # sub_domain → 标签映射
         _sub_labels = {
@@ -4637,12 +4733,19 @@ class AiDiagnosisPlatform:
             return _sub_labels.get(r.sub_domain, f"📄 {r.sub_domain or '知识库'}")
 
         # error code extraction + targeted cheduan retrieval
-        _query_codes = self._retriever._extract_error_codes(search_query)
+        # 截图【错误码】字段同样参与精确检索（此前只能靠用户手打）；只取错误码字段，
+        # 不把整条图片检索词塞进来（防车型 XQE-169 这类数字误当错误码）
+        _query_codes = list(self._retriever._extract_error_codes(search_query) or [])
+        for _c in _img_codes:
+            if _c not in _query_codes:
+                _query_codes.append(_c)
+        _cheduan_query = " ".join(
+            [search_query] + [c for c in _img_codes if c not in search_query]).strip()
         _cheduan_exact: list = []
         if _query_codes:
             try:
                 _cheduan_exact = await asyncio.wait_for(
-                    self._retriever.retrieve_cheduan(search_query, top_k=3),
+                    self._retriever.retrieve_cheduan(_cheduan_query, top_k=3),
                     timeout=10.0,
                 )
             except Exception:
@@ -4666,7 +4769,7 @@ class AiDiagnosisPlatform:
                 f"则这些是相关知识而非错误码，请正常引用，不要告知用户\"未收录\"。\n---")
 
         # 三路结果合并（原词 + 改写词双查并集）→ 去重
-        all_results = list(_cheduan_exact) + _domain_results + _rw_results
+        all_results = list(_cheduan_exact) + _domain_results + _rw_results + _img_results
         seen = set()
         uniq = []
         for r in all_results:

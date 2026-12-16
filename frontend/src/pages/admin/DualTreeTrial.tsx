@@ -119,7 +119,7 @@ function NodeFacts({
 }
 
 interface DualTreeTrialProps {
-  /** 嵌入到「责任模块树」页的标签里时为 true：隐藏自身顶栏（标题 / 返回），由外层页面负责 */
+  /** 嵌入到管理页的标签里时为 true：隐藏自身顶栏（标题 / 返回），由外层页面负责 */
   embedded?: boolean;
 }
 

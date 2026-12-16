@@ -4,11 +4,6 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ai.agents.AiDiagnosisPlatform.assigner.filtering.routing_schemas import (
-    DeptRoutingResult,
-    ProductRoutingResult,
-    TightenResult,
-)
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
     AssignmentResult,
@@ -50,17 +45,11 @@ def test_incomplete_preferred_first_sets_guard_flag():
         with patch.object(DispatchFlow, "_detect_preferred_assignee", return_value=(None, None)), \
              patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value=None), \
              patch.object(flow, "_resolve_contact_assignee", return_value=None), \
-             patch.object(flow._tightener, "tighten") as tighten, \
              patch(
                  "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.match_vague_strong_signal",
                  return_value=True,
              ), \
              patch.object(flow, "_run_step7") as step7:
-            tighten.return_value = TightenResult(
-                candidates=pool, before_count=1, after_count=1,
-                dept=DeptRoutingResult(mode="no_filter"),
-                product=ProductRoutingResult(mode="no_filter"),
-            )
             step7.return_value = AssignmentResult(
                 engineer_id="u-other",
                 engineer_name="马晓庆",

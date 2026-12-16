@@ -92,6 +92,36 @@ def test_verify_disabled_without_client_id(monkeypatch):
     assert exc.value.status_code == 503
 
 
+def test_fetch_jwks_uses_github_raw_accept(monkeypatch):
+    from app.core import config, google_auth
+
+    monkeypatch.setattr(
+        config.settings,
+        "GOOGLE_JWKS_URL",
+        "https://api.github.com/repos/example/mirror/contents/jwks.json",
+    )
+    monkeypatch.setattr(google_auth, "_jwks_cache", {"keys": None, "fetched_at": 0})
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"keys": [{"kid": "test-kid"}]}
+
+    def fake_get(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr(google_auth.httpx, "get", fake_get)
+
+    assert google_auth._fetch_jwks() == [{"kid": "test-kid"}]
+    assert captured["headers"]["Accept"] == "application/vnd.github.raw+json"
+    assert captured["timeout"] == 10.0
+
+
 class _FakeDb:
     """google_auth 内 db_manager 替身：建号路径断言 + 免真库。"""
 
