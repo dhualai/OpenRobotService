@@ -127,6 +127,37 @@ class QAAskRequest(BaseModel):
     attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
 
 
+def _meta_client_message_id(raw_meta) -> str:
+    """从 messages.metadata_ 取 client_message_id，兼容多层 JSON 编码。
+
+    前端 appendMessage 把 metadata 作为 JSON 字符串提交，后端 MessageService
+    又 safe_json_dumps 一次 → 库里是双层编码的 JSON 字符串（值里的引号带反斜杠），
+    直接 SQL LIKE '%"<id>"%' 匹配不到，会重复插入 user 消息。
+    """
+    v = raw_meta
+    for _ in range(3):
+        if isinstance(v, dict):
+            return str(v.get("client_message_id") or "").strip()
+        if not isinstance(v, str) or not v.strip():
+            return ""
+        try:
+            v = json.loads(v)
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def _pick_existing_user_message_id(rows, client_id: str) -> Optional[int]:
+    """在候选 user 消息中按 client_message_id 找到前端已落库的那行。"""
+    cid = str(client_id or "").strip()
+    if not cid:
+        return None
+    for row in rows or []:
+        if _meta_client_message_id(getattr(row, "metadata_", None)) == cid:
+            return getattr(row, "id", None)
+    return None
+
+
 class QASubmitRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128, description="会话 ID")
     username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用，token 有效则以 token sub 为准防伪造）")
@@ -612,15 +643,19 @@ async def ask_question_stream(
                 #    （metadata 含 client_message_id）则复用，否则代建。这样前端
                 #    append 失败也不会出现「只有回答没有问题」，重试同键不重复。
                 if qa_req.persist_user_message and _client_id:
-                    _existing_user = await db.scalar(
-                        _select(_Message).where(
+                    # metadata_ 是双层编码 JSON 字符串，不能用 LIKE 匹配引号；
+                    # 取最近 100 条 user 消息解析出 client_message_id 精确比对。
+                    _user_rows = await db.execute(
+                        _select(_Message)
+                        .where(
                             _Message.conversation_id == _cid,
                             _Message.role == _MessageRole.USER,
-                            _Message.metadata_.like(f'%"{_client_id}"%'),
-                        ).order_by(_Message.id.desc()).limit(1))
-                    if _existing_user is not None:
-                        user_msg_id = _existing_user.id
-                    else:
+                        )
+                        .order_by(_Message.id.desc())
+                        .limit(100))
+                    user_msg_id = _pick_existing_user_message_id(
+                        _user_rows.scalars().all(), _client_id)
+                    if user_msg_id is None:
                         _um = await MessageService.create_message(db, MessageCreate(
                             conversation_id=_cid,
                             role="user",

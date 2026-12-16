@@ -267,10 +267,21 @@ const mapDbMessages = (
       return (v && typeof v === 'object') ? (v as Record<string, unknown>) : null;
     } catch { return null; }
   };
+  // 历史数据自愈：旧版后端幂等查询漏匹配时同一轮 user 消息可能落了两行
+  // （同 client_message_id，一行前端写入、一行后端代建）。读取时按幂等键去重，
+  // 保留先落库的那行，避免问答记录重复出现同一句用户提问 / 气泡顺序错乱。
+  const seenUserClientIds = new Set<string>();
   const mapped = (full.messages || [])
     .flatMap((m) => {
       // 工单概览气泡：metadata_.kind==='ticket_overview'（content 存工单 JSON）
       const meta = parseMeta(m.metadata_);
+      if (m.role === 'user') {
+        const cid = typeof meta?.client_message_id === 'string' ? meta.client_message_id.trim() : '';
+        if (cid) {
+          if (seenUserClientIds.has(cid)) return [];
+          seenUserClientIds.add(cid);
+        }
+      }
       if (meta?.kind === 'ticket_overview') {
         try {
           const ov = JSON.parse(m.content) as NonNullable<Message['ticket_overview']>;
