@@ -107,11 +107,6 @@ from app.models.work_calendar import CompanyHoliday
 # 通知排程（Outbox）
 from app.models.notification import NotificationOutbox
 
-# 「产品→界面→功能」责任模块树（DB 主数据，导出到 config 供 AI Assigner）
-from app.models.module_tree import ModuleTree
-from app.models.module_tree_edit import ModuleTreeEdit
-from app.models.module_tree_node import ModuleTreeNode
-
 # 责任双树（组织树 + 技能树 + 人挂载）：双树试做页的唯一真相源
 from app.models.resp_tree import (
     RespTree,
@@ -142,6 +137,21 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 from app.models.usp_env import UspEnv
 from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
 from app.models.ors_version import OrsVersion
+from app.models.usp_release_workbench import (
+    UspReleasePlatform,
+    UspReleaseSourceItem,
+    UspReleaseItem,
+    UspReleaseItemSource,
+    UspReleaseDocument,
+)
+from app.models.usp_feature import (
+    UspFeature,
+    UspFeatureChange,
+    UspFeatureChangeFeature,
+    UspFeatureChangeSource,
+    UspFeatureReview,
+    UspFeatureCandidate,
+)
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -174,6 +184,17 @@ __all__ = [
     "UspVersionMember",
     "UspVersionSettings",
     "OrsVersion",
+    "UspReleasePlatform",
+    "UspReleaseSourceItem",
+    "UspReleaseItem",
+    "UspReleaseItemSource",
+    "UspReleaseDocument",
+    "UspFeature",
+    "UspFeatureChange",
+    "UspFeatureChangeFeature",
+    "UspFeatureChangeSource",
+    "UspFeatureReview",
+    "UspFeatureCandidate",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",
@@ -216,8 +237,6 @@ __all__ = [
     "CompanyHoliday",
     # notification outbox
     "NotificationOutbox",
-    # module tree
-    "ModuleTree", "ModuleTreeEdit", "ModuleTreeNode",
     # 责任双树
     "RespTree", "RespNode", "RespNodeLink",
     "NODE_KINDS", "LINK_TYPES", "LINK_ROLES", "LINK_SOURCES",

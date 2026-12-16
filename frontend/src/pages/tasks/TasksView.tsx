@@ -2234,7 +2234,7 @@ export default function TasksView() {
               </>
             )}
 
-            {/* 责任模块树已迁至后台「用户管理」入口，此处移除临时按钮 */}
+            {/* 责任双树入口在后台「用户管理」，此处不保留临时按钮 */}
             <UserAvatarMenu />
           </div>
         }

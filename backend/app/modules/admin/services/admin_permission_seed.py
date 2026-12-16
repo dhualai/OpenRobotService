@@ -124,10 +124,6 @@ PERMISSION_SEEDS = [
                code='backend:options:approve', name='主数据审核',
                resource_type='backend', action='operate', enabled='true',
                description='公司 / 部门 / 项目等主数据录入审核工单的默认指派权限'),
-    Permission(id='perm_backend_module_tree_write',
-               code='backend:module-tree:write', name='责任双树·直改',
-               resource_type='backend', action='write', enabled='true',
-               description='免审批直改责任双树结构（module_tree_edit_service）'),
 
     # ── 对象存储 / 资源管理 ──
     Permission(id='perm_backend_resource_base_read',

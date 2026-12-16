@@ -58,11 +58,7 @@ def __getattr__(name: str):
 
 
 def ensure_dispatch_ready():
-    """预热并返回进程级 DispatchFlow 单例（Worker 启动时调用，避免首单卡顿）。
-
-    首次调用会加载配置 + 构建整个派单流水线（部门过滤/召回/精排/决策），
-    之后复用单例。支持配置热更新后调用 reload_config() 刷新。
-    """
+    """预热并返回进程级 DispatchFlow 单例（Worker 启动时调用，避免首单卡顿）。"""
     global _dispatch_singleton
     if _dispatch_singleton is None:
         from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
@@ -74,10 +70,10 @@ def ensure_dispatch_ready():
 
 
 async def warm_dispatch_caches() -> None:
-    """后台预热派单要用的重资源：向量模型 + 问题簇缓存。
+    """后台预热派单要用的重资源：向量模型（历史相似工单召回）。
 
-    冷启动时首单要等模型加载和历史单向量化（实测约 35–50 秒），这段在 Worker 启动时做掉。
-    任何一步失败只记日志，派单时仍会懒加载，不影响主流程。
+    冷启动时首单要等模型加载（实测约 35–50 秒），这段在 Worker 启动时做掉。
+    失败只记日志，派单时仍会懒加载，不影响主流程。
     """
     from ai.core.logging import get_logger
 
@@ -89,13 +85,6 @@ async def warm_dispatch_caches() -> None:
         await ec.embed("派单预热")
     except Exception as e:
         log.warning(f"派单向量模型预热失败（将随首单懒加载）: {e}")
-    try:
-        from ai.agents.AiDiagnosisPlatform.assigner.recall.expertise_recall import ExpertiseRecall
-
-        await ExpertiseRecall()._ensure_cache()
-        log.info("派单问题簇缓存预热完成")
-    except Exception as e:
-        log.warning(f"派单问题簇缓存预热失败（将随首单懒加载）: {e}")
 
 
 async def assign_ticket(

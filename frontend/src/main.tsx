@@ -130,6 +130,9 @@ const WxpayRewardManage = lazyImport(() => import('@/pages/admin/WxpayRewardMana
 
 const Dashboard = lazyImport(() => import('@/pages/admin/Dashboard'));
 const UspProduct = lazyImport(() => import('@/pages/admin/UspProduct'));
+const UspRelease = lazyImport(() => import('@/pages/admin/UspRelease'));
+const UspFeatures = lazyImport(() => import('@/pages/admin/UspFeatures'));
+const VersionManagement = lazyImport(() => import('@/pages/admin/VersionManagement'));
 const OrsProduct = lazyImport(() => import('@/pages/admin/OrsProduct'));
 // 工单数据看板：工单监测/类型分布/接单人响应时间三张看板（首页「工单数据看板」小节的「其他数据统计」进入）
 const TicketDashboard = lazyImport(() => import('@/pages/admin/TicketDashboard'));
@@ -206,6 +209,16 @@ function AdminFallback() {
   return <Navigate to="/admin" replace />;
 }
 
+function VersionManagementRedirect({ page }: { page: 'release' | 'features' }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: `/version-management/${page}`, search, hash }} replace />;
+}
+
+function VersionManagementIndex() {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: 'release', search, hash }} replace />;
+}
+
 const router = createBrowserRouter([
   {
     // 根级错误边界：捕获任意子路由渲染错误（含懒加载 chunk 失效），
@@ -214,6 +227,15 @@ const router = createBrowserRouter([
     children: [
       { path: '/login', element: <Login /> },
       { path: '/no-permission', element: <NoPermission /> },
+      {
+        path: '/version-management',
+        element: <AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement /></React.Suspense></AuthGuard>,
+        children: [
+          { index: true, element: <VersionManagementIndex /> },
+          { path: 'release', element: <UspAccessGuard><UspRelease /></UspAccessGuard> },
+          { path: 'features', element: <UspAccessGuard><UspFeatures /></UspAccessGuard> },
+        ],
+      },
 
       // 工作台主入口：底部三 Tab（我要摇人 / 系统任务 / 后台管理）
       {
@@ -238,7 +260,7 @@ const router = createBrowserRouter([
           // 用户自助知识补充（ORS-1332）
           { path: 'knowledge/contribute', element: <KnowledgeContribute /> },
           { path: 'knowledge/mine', element: <KnowledgeMySubmissions /> },
-          // 责任模块树（临时）：从系统任务入口进入，绕开依赖微信后台壳
+          // 责任双树（临时）：从系统任务入口进入，绕开依赖微信后台壳
           { path: 'module-tree', element: <ModuleTreeManage /> },
           {
             path: 'admin',
@@ -247,6 +269,8 @@ const router = createBrowserRouter([
               // 默认首页：上中下三段式仪表盘（工单数据看板 / 跨项目看板 / 更多功能）
               { index: true, element: <Dashboard /> },
               { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
+              { path: 'usp-release', element: <VersionManagementRedirect page="release" /> },
+              { path: 'usp-features', element: <VersionManagementRedirect page="features" /> },
               { path: 'ors', element: <UspAccessGuard><OrsProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
@@ -310,7 +334,7 @@ const router = createBrowserRouter([
                   { path: 'reports', element: <ReportsAnalytics /> },
                   { path: 'users', element: <UserManage /> },
                   { path: 'module-tree', element: <ModuleTreeManage /> },
-                  // 责任双树已并入「责任模块树」页的标签；保留旧地址做重定向
+                  // 责任双树已并入管理页的标签；保留旧地址做重定向
                   { path: 'dual-tree', element: <Navigate to="/admin/module-tree?tab=dual" replace /> },
                   { path: 'org-chart', element: <OrgChart /> },
                   { path: 'roles', element: <RoleManage /> },

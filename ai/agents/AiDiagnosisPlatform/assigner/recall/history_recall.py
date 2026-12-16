@@ -1,9 +1,7 @@
-"""Step3·相似工单：Qdrant 检索近邻历史单 → 按处理人聚合。
+"""历史相似工单（双树第三路）：Qdrant 检索近邻历史单 → 按处理人聚合。
 
 看的是「像这张单的旧单上当时谁结的」。一张极像的旧单就能把人捞上来。
 数据源：Qdrant dispatch_history；结单增量写入，开发者模式可全量补索引。
-
-与 [问题簇] 并行：那边看的是一类问题堆里的常客。两路独立进精排，本路可空。
 """
 
 from datetime import datetime, timezone
@@ -62,7 +60,7 @@ def score_similar_hits(
 ) -> Tuple[Dict[str, float], Dict[str, str], Dict[str, str]]:
     """把检索命中聚成人分。纠错样本加减分；相似单上发生过派错了也压原处理人。
 
-    与 Step4 各乘一次 reject_factor（现行 0.7）。若将来只保留一处压分，产品口径改为 0.5。
+    错派人分 × reject_factor（现行 0.7）。
 
     extra_pairs: [{from_id, to_id, reason}]，由相似命中的 ticket_id 反查操作日志。
     """

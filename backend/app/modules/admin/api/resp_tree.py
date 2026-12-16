@@ -7,7 +7,7 @@
 
 并发：写操作可带 `expected_revision`；与库中不符返回 409，前端据此刷新而不静默覆盖。
 
-权限：登录即可（与页面上已有的 `/admin/module-tree/`、`/admin/dual-tree-trial/` 同口径）。
+权限：登录即可（与页面上已有的 `/admin/dual-tree-trial/` 同口径）。
 """
 import asyncio
 import logging

@@ -1,10 +1,9 @@
-"""开发者模式：簇快照 / 历史工单概览。不参与派单主路径。"""
+"""开发者模式：历史工单/索引概览与转派统计。不参与派单主路径。"""
 
 from __future__ import annotations
 
 from typing import Dict
 
-from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
 from ai.core.logging import get_logger
 
 logger = get_logger("ASSIGNER")
@@ -19,27 +18,8 @@ def _name_by_id() -> Dict[str, str]:
         return {}
 
 
-def _cluster_params() -> dict:
-    cfg = AssignerConfig()
-    hc = cfg.history_recall if isinstance(getattr(cfg, "history_recall", None), dict) else {}
-    return {
-        "cluster_merge": hc.get("cluster_merge"),
-        "cluster_min_size": hc.get("cluster_min_size"),
-        "cluster_assign": hc.get("cluster_assign"),
-        "cluster_top_k": hc.get("cluster_top_k"),
-        "sim_threshold": hc.get("sim_threshold"),
-        "retrieve_top_k": hc.get("retrieve_top_k", 30),
-        "cluster_window": None,  # 与 A 路一致：resolved+closed 全量，不再截 500
-    }
-
-
 async def debug_overview() -> dict:
-    from ai.agents.AiDiagnosisPlatform.assigner.recall.expertise_recall import (
-        cluster_snapshot_from_cache,
-    )
     names = _name_by_id()
-    clusters = cluster_snapshot_from_cache(names)
-    clusters["params"] = _cluster_params()
     history = await history_overview(names)
     reassign = {}
     try:
@@ -50,18 +30,7 @@ async def debug_overview() -> dict:
     except Exception as e:
         logger.warning(f"[debug] 转派统计失败: {e}")
         reassign = {"error": str(e)}
-    return {"clusters": clusters, "history": history, "reassign": reassign}
-
-
-async def debug_rebuild_clusters() -> dict:
-    from ai.agents.AiDiagnosisPlatform.assigner.recall.expertise_recall import (
-        cluster_snapshot_from_cache,
-        rebuild_cluster_cache,
-    )
-    await rebuild_cluster_cache()
-    snap = cluster_snapshot_from_cache(_name_by_id())
-    snap["params"] = _cluster_params()
-    return snap
+    return {"history": history, "reassign": reassign}
 
 
 async def history_overview(name_by_id: Dict[str, str] | None = None) -> dict:
@@ -101,7 +70,6 @@ async def history_overview(name_by_id: Dict[str, str] | None = None) -> dict:
         "qdrant_collection": stats.get("collection") or "",
         "qdrant_points": int(stats.get("points") or 0),
         "tickets": tickets,
-        "params": _cluster_params(),
     }
 
 
@@ -128,27 +96,6 @@ def debug_review_reassign(log_id, kind: str) -> dict:
     except (TypeError, ValueError) as e:
         raise ValueError("缺少转派记录 id") from e
     return review_reassign(lid, kind)
-
-
-async def debug_save_cluster_params(payload: dict) -> dict:
-    """保存簇门槛、热更新运行中的派单配置，并立刻按新门槛重建簇。"""
-    from ai.agents.AiDiagnosisPlatform.assigner.settings import save_cluster_overrides
-    from ai.agents.AiDiagnosisPlatform.assigner import ensure_dispatch_ready
-
-    saved = save_cluster_overrides(
-        cluster_merge=payload.get("cluster_merge"),
-        cluster_assign=payload.get("cluster_assign"),
-        cluster_min_size=payload.get("cluster_min_size"),
-    )
-    try:
-        flow = ensure_dispatch_ready()
-        flow.reload_config()
-    except Exception as e:
-        logger.warning(f"[debug] 保存簇门槛后热更新失败: {e}")
-    snap = await debug_rebuild_clusters()
-    snap["params"] = _cluster_params()
-    snap["saved"] = saved
-    return snap
 
 
 def debug_get_archive_reviewers() -> dict:

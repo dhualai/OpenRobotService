@@ -268,9 +268,8 @@ class TestAdapterUsesLlmCache:
 
 
 class TestWarmDispatchCaches:
-    def test_warm_loads_embed_and_expertise_cache(self, monkeypatch):
+    def test_warm_loads_embed(self, monkeypatch):
         from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
-        from ai.agents.AiDiagnosisPlatform.assigner.recall import expertise_recall
         import ai.core as core
 
         calls = []
@@ -283,27 +282,18 @@ class TestWarmDispatchCaches:
         async def fake_get_embed():
             return _Embed()
 
-        async def fake_ensure(self):
-            calls.append(("cluster", None))
-
         monkeypatch.setattr(core, "get_embed_client", fake_get_embed)
-        monkeypatch.setattr(expertise_recall.ExpertiseRecall, "_ensure_cache", fake_ensure)
         asyncio.run(warm_dispatch_caches())
-        assert [c[0] for c in calls] == ["embed", "cluster"]
+        assert [c[0] for c in calls] == ["embed"]
 
     def test_warm_failures_are_swallowed(self, monkeypatch):
         from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
-        from ai.agents.AiDiagnosisPlatform.assigner.recall import expertise_recall
         import ai.core as core
 
         async def boom():
             raise RuntimeError("model missing")
 
-        async def boom_ensure(self):
-            raise RuntimeError("db down")
-
         monkeypatch.setattr(core, "get_embed_client", boom)
-        monkeypatch.setattr(expertise_recall.ExpertiseRecall, "_ensure_cache", boom_ensure)
         asyncio.run(warm_dispatch_caches())   # 不抛异常
 
 
