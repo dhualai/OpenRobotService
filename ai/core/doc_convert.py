@@ -4,7 +4,8 @@
   - docx：pandoc 转 GFM，内嵌图片抽出来上传到附件桶，引用改写为
     `/api/tasks/attachments/download?path=...`（与编辑器插图同一格式，
     审核通过时由 `_localize_images` 一并转存到知识库 media/）。
-  - pdf：pdfplumber 逐页抽文本（扫描版无文本时明确报错）。
+  - pdf：pdfplumber 逐页抽文本 + 内嵌图片（图片同样上传附件桶并插入 Markdown 对应位置；
+    内嵌流无法直接落盘或 CMYK 时渲染该区域转 PNG；纯扫描无文本但有图片时也能保留图片）。
   - txt / md：按 utf-8 → gb18030 → utf-16 解码。
 
 原件留底：转换成功后把上传的原文件存到 COMMENT_BUCKET
@@ -14,12 +15,15 @@
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import logging
 import mimetypes
 import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Dict, Tuple
@@ -28,6 +32,10 @@ from urllib.parse import quote
 MAX_DOC_BYTES = 30 * 1024 * 1024
 MAX_MD_CHARS = 200_000
 MAX_PDF_PAGES = 200
+MAX_PDF_IMAGES = int(os.getenv("MAX_PDF_IMAGES", "60"))
+MIN_PDF_IMAGE_PT = 16.0
+
+logger = logging.getLogger(__name__)
 
 # 附件统一放 helpdesk-comment 桶（与 backend settings.COMMENT_BUCKET /
 # ai/core/chat_snapshot.py 口径一致；AI 进程读不到 backend settings）。
@@ -240,24 +248,457 @@ def _convert_docx(data: bytes, docid: str) -> Tuple[str, int]:
         return _rewrite_images(md, root, docid)
 
 
-def _convert_pdf(data: bytes) -> Tuple[str, int]:
+def _pdf_raw_image_format(blob: bytes) -> str:
+    """常见可直接落盘的位图魔数；其余走页面渲染兜底。"""
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if blob.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if blob.startswith(b"BM"):
+        return "bmp"
+    return ""
+
+
+def _pdf_image_bytes(page, image: dict) -> Tuple[bytes, str]:
+    """优先取 PDF 内嵌原始图片流（保留原分辨率/透明），失败则渲染该区域。"""
+    stream = image.get("stream")
+    if stream is not None and not image.get("imagemask"):
+        try:
+            raw = bytes(stream.get_rawdata() or b"")
+        except Exception:  # noqa: BLE001
+            raw = b""
+        ext = _pdf_raw_image_format(raw)
+        # CMYK JPEG 浏览器常显示为反色，这类走页面渲染（转 RGB）
+        if ext and "CMYK" not in str(image.get("colorspace") or ""):
+            return raw, ext
+    x0 = max(0.0, min(float(page.width), float(image.get("x0", 0))))
+    top = max(0.0, min(float(page.height), float(image.get("top", 0))))
+    x1 = max(0.0, min(float(page.width), float(image.get("x1", 0))))
+    bottom = max(0.0, min(float(page.height), float(image.get("bottom", 0))))
+    if x1 - x0 < 1 or bottom - top < 1:
+        raise ValueError("invalid image bbox")
+    src = image.get("srcsize") or (0, 0)
+    width = x1 - x0
+    resolution = 150
+    if width > 0 and src[0]:
+        resolution = int(max(72, min(240, round(float(src[0]) * 72.0 / width))))
+    rendered = page.crop((x0, top, x1, bottom)).to_image(resolution=resolution).original
+    buf = io.BytesIO()
+    rendered.save(buf, format="PNG")
+    return buf.getvalue(), "png"
+
+
+def _pdf_image_markdown(data: bytes, ext: str, docid: str, page_no: int, index: int) -> str:
+    name = f"page{page_no}_img{index}.{ext}"
+    ctype = mimetypes.guess_type(name)[0] or f"image/{ext}"
+    obj = _upload_bytes(
+        data,
+        f"{COMMENT_BUCKET}/kb-supplement-doc/{docid}/media/{name}",
+        ctype,
+    )
+    return f"![第{page_no}页图片]({_attachment_url(obj)})"
+
+
+_PAGE_NO_RE = re.compile(
+    r"^(?:第\s*\d+\s*页(?:\s*[/，,]?\s*共\s*\d+\s*页)?|\d{1,4}\s*/\s*\d{1,4}|[-—–]?\s*\d{1,4}\s*[-—–]?)$"
+)
+
+
+_RADICAL_MAP = str.maketrans({
+    "⺁": "厂", "⺇": "几", "⺈": "刀", "⺊": "卜", "⺌": "小", "⺍": "小", "⺎": "兀", "⺐": "尢",
+    "⺒": "巳", "⺓": "幺", "⺔": "彑", "⺕": "彐", "⺖": "忄", "⺗": "心", "⺘": "扌", "⺙": "攵",
+    "⺛": "旡", "⺜": "日", "⺝": "月", "⺞": "歺", "⺟": "母", "⺠": "民", "⺡": "氵", "⺢": "水",
+    "⺣": "灬", "⺤": "爫", "⺥": "爫", "⺦": "牜", "⺧": "牛", "⺨": "犭", "⺩": "王", "⺪": "疋",
+    "⺫": "罒", "⺬": "礻", "⺭": "礻", "⺮": "竹", "⺯": "糸", "⺰": "纟", "⺱": "罒", "⺲": "罒",
+    "⺳": "网", "⺴": "网", "⺵": "网", "⺶": "羊", "⺷": "羊", "⺸": "羊", "⺹": "耂", "⺺": "肀",
+    "⺻": "聿", "⺼": "月", "⺽": "臼", "⺾": "艹", "⺿": "艹", "⻀": "艹", "⻁": "虎", "⻂": "衤",
+    "⻃": "西", "⻄": "西", "⻅": "见", "⻆": "角", "⻇": "角", "⻈": "讠", "⻉": "贝", "⻊": "足",
+    "⻋": "车", "⻌": "辶", "⻍": "辶", "⻎": "辶", "⻏": "阝", "⻐": "钅", "⻑": "长", "⻒": "长",
+    "⻓": "长", "⻔": "门", "⻕": "阝", "⻖": "阝", "⻗": "雨", "⻘": "青", "⻙": "韦", "⻚": "页",
+    "⻛": "风", "⻜": "飞", "⻝": "食", "⻞": "食", "⻟": "食", "⻠": "饣", "⻡": "首", "⻢": "马",
+    "⻣": "骨", "⻤": "鬼", "⻥": "鱼", "⻦": "鸟", "⻧": "卤", "⻨": "麦", "⻩": "黄", "⻪": "黾",
+    "⻫": "齐", "⻬": "齐", "⻭": "齿", "⻮": "齿", "⻯": "龙", "⻰": "龙", "⻱": "龟", "⻲": "龟",
+    "⻳": "龟",
+})
+
+
+def _clean_pdf_text(text: str, *, strip_leading: bool = False) -> str:
+    """清理 PDF 字体映射产生的空字节/控制符/CJK 部首兼容字，并规范空白。"""
+    value = str(text or "").replace("\x00", "")
+    value = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", value)
+    value = "".join(ch for ch in value if ch in "\n\t" or ord(ch) >= 32)
+    value = unicodedata.normalize("NFKC", value).translate(_RADICAL_MAP)
+    value = re.sub(r"[ \t\u3000]{2,}", " ", value)
+    if strip_leading:
+        # 自定义字体丢失后的项目符号/序号残片（如「. 编写目的」「..slam定位」）
+        value = re.sub(r"^\.{2,}\s*", "", value)
+        value = re.sub(r"^[\s.．、·•]+(?=[\u4e00-\u9fff])", "", value)
+    value = re.sub(r"(?<=[\u4e00-\u9fff])[ \t]+(?=[，。；：！？、）】》])", "", value)
+    value = re.sub(r"(?<=[，。；：！？、（【《])[ \t]+(?=[\u4e00-\u9fff])", "", value)
+    return value.strip()
+
+
+def _is_cjk(ch: str) -> bool:
+    return bool(ch) and ("\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf")
+
+
+def _median(values: list[float]) -> float:
+    if not values:
+        return 10.0
+    ordered = sorted(values)
+    return float(ordered[len(ordered) // 2])
+
+
+def _join_pdf_words(words: list[dict]) -> str:
+    """同一行词拼接：按词间距判断是否保留空格，避免中文被拆出多余空格。"""
+    items = sorted(
+        [w for w in words if str(w.get("text") or "").strip()],
+        key=lambda w: float(w.get("x0", 0) or 0),
+    )
+    out = ""
+    prev = None
+    for word in items:
+        text = _clean_pdf_text(str(word.get("text") or ""))
+        if not text:
+            continue
+        if not out:
+            out = text
+        else:
+            gap = float(word.get("x0", 0) or 0) - float(prev.get("x1", 0) or 0)
+            size = float(word.get("size") or prev.get("size") or 10)
+            out += (" " if gap > max(size * 0.35, 1.0) else "") + text
+        prev = word
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+def _pdf_words_to_lines(words: list[dict]) -> list[dict]:
+    """把词按纵坐标聚成行（页内多栏也先按 y 聚类，后面 XY-cut 再分栏）。"""
+    sorted_words = sorted(
+        [w for w in words if str(w.get("text") or "").strip()],
+        key=lambda w: (float(w.get("top", 0) or 0), float(w.get("x0", 0) or 0)),
+    )
+    lines: list[dict] = []
+    for word in sorted_words:
+        top = float(word.get("top", 0) or 0)
+        bottom = float(word.get("bottom", 0) or 0)
+        center = (top + bottom) / 2
+        height = max(bottom - top, 1.0)
+        placed = None
+        for line in lines[-4:]:
+            if abs(center - line["center"]) <= max(3.0, line["height"] * 0.55):
+                placed = line
+                break
+        if placed is None:
+            placed = {
+                "words": [word], "top": top, "bottom": bottom, "center": center,
+                "height": height, "x0": float(word.get("x0", 0) or 0),
+                "x1": float(word.get("x1", 0) or 0), "size": float(word.get("size") or 10),
+            }
+            lines.append(placed)
+        else:
+            placed["words"].append(word)
+            placed["top"] = min(placed["top"], top)
+            placed["bottom"] = max(placed["bottom"], bottom)
+            placed["x0"] = min(placed["x0"], float(word.get("x0", 0) or 0))
+            placed["x1"] = max(placed["x1"], float(word.get("x1", 0) or 0))
+            placed["center"] = (placed["top"] + placed["bottom"]) / 2
+            placed["height"] = max(placed["bottom"] - placed["top"], 1.0)
+    for line in lines:
+        line["words"].sort(key=lambda w: float(w.get("x0", 0) or 0))
+        line["text"] = _clean_pdf_text(_join_pdf_words(line["words"]), strip_leading=True)
+        line["size"] = _median([float(w.get("size") or 10) for w in line["words"]])
+    lines.sort(key=lambda item: (item["top"], item["x0"]))
+    return lines
+
+
+def _largest_x_gap(items: list[dict], min_gap: float, min_span: float) -> tuple[float, float, float] | None:
+    """找贯穿整个 item 组的最大垂直空白带（返回 gap, left_max, right_min）。"""
+    intervals = sorted((float(it["x0"]), float(it["x1"])) for it in items)
+    if len(intervals) < 2:
+        return None
+    end = intervals[0][1]
+    best = None
+    for start, stop in intervals[1:]:
+        gap = start - end
+        if gap >= min_gap and (best is None or gap > best[0]):
+            left = [it for it in items if float(it["x1"]) <= end + 0.01]
+            right = [it for it in items if float(it["x0"]) >= start - 0.01]
+            if len(left) >= 2 and len(right) >= 2:
+                left_span = max(float(it["bottom"]) for it in left) - min(float(it["top"]) for it in left)
+                right_span = max(float(it["bottom"]) for it in right) - min(float(it["top"]) for it in right)
+                if min(left_span, right_span) >= min_span:
+                    best = (gap, end, start)
+        end = max(end, stop)
+    return best
+
+
+def _largest_y_gap(items: list[dict], min_gap: float) -> tuple[float, float, float] | None:
+    intervals = sorted((float(it["top"]), float(it["bottom"])) for it in items)
+    if len(intervals) < 2:
+        return None
+    end = intervals[0][1]
+    best = None
+    for start, stop in intervals[1:]:
+        gap = start - end
+        if gap >= min_gap and (best is None or gap > best[0]):
+            best = (gap, end, start)
+        end = max(end, stop)
+    return best
+
+
+def _xy_leaves(items: list[dict], page_width: float, line_height: float) -> list[list[dict]]:
+    """按 XY-cut 还原阅读顺序：先分栏再分行，返回按阅读顺序排列的叶子组。"""
+    if len(items) <= 2:
+        return [sorted(items, key=lambda it: (round(float(it["top"]), 1), float(it["x0"])))] if items else []
+    x_cut = _largest_x_gap(items, max(14.0, page_width * 0.02), line_height * 1.8)
+    y_cut = _largest_y_gap(items, max(line_height * 1.0, 5.0))
+    if x_cut and (not y_cut or x_cut[0] >= y_cut[0]):
+        _gap, left_end, right_start = x_cut
+        left = [it for it in items if float(it["x1"]) <= left_end + 0.01]
+        right = [it for it in items if float(it["x0"]) >= right_start - 0.01]
+        if left and right and len(left) + len(right) == len(items):
+            return _xy_leaves(left, page_width, line_height) + _xy_leaves(right, page_width, line_height)
+    if y_cut:
+        _gap, upper_end, lower_start = y_cut
+        upper = [it for it in items if float(it["bottom"]) <= upper_end + 0.01]
+        lower = [it for it in items if float(it["top"]) >= lower_start - 0.01]
+        if upper and lower and len(upper) + len(lower) == len(items):
+            return _xy_leaves(upper, page_width, line_height) + _xy_leaves(lower, page_width, line_height)
+    return [sorted(items, key=lambda it: (round(float(it["top"]), 1), float(it["x0"])))]
+
+
+def _join_wrapped(prev_text: str, next_text: str) -> str:
+    if not prev_text:
+        return next_text
+    if not next_text:
+        return prev_text
+    if prev_text.endswith("-") and len(prev_text) > 1 and prev_text[-2].isalpha():
+        return prev_text[:-1] + next_text
+    a, b = prev_text[-1], next_text[0]
+    if _is_cjk(a) or _is_cjk(b) or a in "，、；：（）【】《》“”‘’" or b in "，、；：（）【】《》“”‘’":
+        return prev_text + next_text
+    if a in "（([【":
+        return prev_text + next_text
+    return prev_text + " " + next_text
+
+
+def _normalize_header_key(text: str) -> str:
+    return re.sub(r"\d+", "#", re.sub(r"\s+", "", str(text or "")))[:120]
+
+
+def _collect_repeated_margin_keys(pdf, pages) -> set[str]:
+    """跨页重复出现的页眉/页脚（数字归一化后比较），用于过滤。"""
+    if len(pages) < 3:
+        return set()
+    counts: dict[str, int] = {}
+    for page in pages:
+        try:
+            lines = page.extract_text_lines() or []
+        except Exception:  # noqa: BLE001
+            lines = []
+        height = float(page.height or 0)
+        keys = set()
+        for line in lines:
+            text = str(line.get("text") or "").strip()
+            if not text:
+                continue
+            top = float(line.get("top", 0) or 0)
+            bottom = float(line.get("bottom", 0) or 0)
+            if height and (top <= height * 0.12 or bottom >= height * 0.88):
+                keys.add(_normalize_header_key(text))
+        for key in keys:
+            if len(key) >= 4:
+                counts[key] = counts.get(key, 0) + 1
+    threshold = max(2, int(len(pages) * 0.5 + 0.5))
+    return {key for key, count in counts.items() if count >= threshold}
+
+
+def _leaf_markdown(
+    items: list[dict],
+    body_size: float,
+    page_height: float,
+    repeated_keys: set[str],
+) -> str:
+    words = [it["word"] for it in items if it["kind"] == "word"]
+    images = [it for it in items if it["kind"] == "image"]
+    lines = _pdf_words_to_lines(words)
+    filtered = []
+    for line in lines:
+        text = line["text"]
+        if not text:
+            continue
+        if (line["top"] < page_height * 0.12 or line["bottom"] > page_height * 0.88) and _PAGE_NO_RE.match(text):
+            continue
+        if _normalize_header_key(text) in repeated_keys:
+            continue
+        filtered.append(line)
+    lines = filtered
+    blocks: list[dict] = []
+    for image in images:
+        blocks.append({"kind": "image", "top": image["top"], "x0": image["x0"], "text": image["markdown"]})
+    for line in lines:
+        blocks.append({"kind": "line", "top": line["top"], "x0": line["x0"], "line": line})
+    blocks.sort(key=lambda b: (round(float(b["top"]), 1), float(b["x0"])))
+
+    column_x0 = min((line["x0"] for line in lines), default=0.0)
+    out: list[str] = []
+    para: dict | None = None
+
+    def flush():
+        nonlocal para
+        if para is not None:
+            out.append(para["text"])
+            para = None
+
+    for block in blocks:
+        if block["kind"] == "image":
+            flush()
+            out.append(block["text"])
+            continue
+        line = block["line"]
+        text = line["text"]
+        bullet = re.match(r"^[•●▪■◦◆◇○]\s*", text)
+        numbered = bool(re.match(r"^(?:\d+[.、)）]|[（(]\d+[)）]|[一二三四五六七八九十]+[、.])\s*", text))
+        if bullet:
+            text = "- " + text[bullet.end():].strip()
+        is_heading = (
+            line["size"] >= body_size * 1.35
+            and len(text) <= 80
+            and not re.search(r"[。！？，；、]$", text)
+        )
+        if is_heading and not text.startswith("#"):
+            text = "# " + text
+        if para is None:
+            para = {"text": text, "last": line, "heading": is_heading}
+            continue
+        prev_line = para["last"]
+        gap = line["top"] - prev_line["bottom"]
+        indent = line["x0"] - column_x0
+        new_para = (
+            para["heading"]
+            or is_heading
+            or bullet is not None
+            or numbered
+            or gap > max(line["size"], prev_line["size"]) * 0.75
+            or indent > max(line["size"], body_size) * 1.2
+        )
+        if new_para:
+            flush()
+            para = {"text": text, "last": line, "heading": is_heading}
+        else:
+            para["text"] = _join_wrapped(para["text"], text)
+            para["last"] = line
+    flush()
+    return "\n\n".join(out)
+
+
+def _convert_pdf(data: bytes, docid: str) -> Tuple[str, int]:
     try:
         import pdfplumber
     except ImportError as e:
         raise DocConvertError("服务器缺少 PDF 解析组件") from e
-    parts = []
+
+    parts: list[str] = []
+    image_count = 0
+    seen_images: set[str] = set()
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            for page in pdf.pages[:MAX_PDF_PAGES]:
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    parts.append(txt)
+            pages = pdf.pages[:MAX_PDF_PAGES]
+            repeated_keys = _collect_repeated_margin_keys(pdf, pages)
+            for page_no, page in enumerate(pages, start=1):
+                try:
+                    words = page.extract_words(extra_attrs=["size"]) or []
+                except Exception:  # noqa: BLE001
+                    words = []
+                if not words:
+                    text = (page.extract_text() or "").strip()
+                    words = [
+                        {"text": row, "x0": 0.0, "x1": float(page.width or 0), "top": float(idx * 12), "bottom": float(idx * 12 + 10), "size": 10}
+                        for idx, row in enumerate(text.splitlines())
+                        if row.strip()
+                    ]
+                if not words:
+                    # 没有文字的页面仍可能有图片（扫描页），继续走图片提取
+                    pass
+                items: list[dict] = []
+                for word in words:
+                    cleaned_word = _clean_pdf_text(str(word.get("text") or ""))
+                    if not cleaned_word:
+                        continue
+                    word = {**word, "text": cleaned_word}
+                    items.append({
+                        "kind": "word",
+                        "x0": float(word.get("x0", 0) or 0),
+                        "x1": float(word.get("x1", 0) or 0),
+                        "top": float(word.get("top", 0) or 0),
+                        "bottom": float(word.get("bottom", 0) or 0),
+                        "word": word,
+                    })
+                body_size = _median([float(w.get("size") or 10) for w in words]) if words else 10.0
+                line_height = _median([
+                    max(float(w.get("bottom", 0) or 0) - float(w.get("top", 0) or 0), 1.0)
+                    for w in words
+                ]) if words else 10.0
+
+                for idx, image in enumerate(page.images or [], start=1):
+                    if image_count >= MAX_PDF_IMAGES:
+                        break
+                    if image.get("imagemask"):
+                        continue
+                    try:
+                        x0 = float(image.get("x0", 0) or 0)
+                        x1 = float(image.get("x1", 0) or 0)
+                        top = float(image.get("top", 0) or 0)
+                        bottom = float(image.get("bottom", 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    width, height = abs(x1 - x0), abs(bottom - top)
+                    if width < MIN_PDF_IMAGE_PT or height < MIN_PDF_IMAGE_PT:
+                        continue
+                    try:
+                        blob, ext = _pdf_image_bytes(page, image)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[doc_convert] PDF 第 %s 页图片提取失败: %s", page_no, exc)
+                        continue
+                    digest = hashlib.sha1(blob).hexdigest()
+                    if digest in seen_images:
+                        continue
+                    seen_images.add(digest)
+                    try:
+                        token = _pdf_image_markdown(blob, ext, docid, page_no, idx)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[doc_convert] PDF 第 %s 页图片上传失败: %s", page_no, exc)
+                        continue
+                    image_count += 1
+                    items.append({
+                        "kind": "image",
+                        "x0": min(x0, x1), "x1": max(x0, x1),
+                        "top": min(top, bottom), "bottom": max(top, bottom),
+                        "markdown": token,
+                    })
+
+                if not items:
+                    continue
+                leaves = _xy_leaves(items, float(page.width or 0), line_height)
+                page_parts = []
+                page_height = float(page.height or 0)
+                for leaf in leaves:
+                    md_leaf = _leaf_markdown(leaf, body_size, page_height, repeated_keys)
+                    if md_leaf:
+                        page_parts.append(md_leaf)
+                if page_parts:
+                    parts.append("\n\n".join(page_parts))
+    except DocConvertError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise DocConvertError(f"PDF 解析失败：{str(e)[:120]}") from e
+
     md = "\n\n".join(parts).strip()
-    if len(md) < 20:
+    if not md or (image_count == 0 and len(md) < 20):
         raise DocConvertError("未提取到文字（可能是扫描版 PDF），建议上传原文档或截图")
-    return md, 0
+    return md, image_count
 
 
 def convert_document(filename: str, data: bytes) -> Dict[str, object]:
@@ -275,7 +716,7 @@ def convert_document(filename: str, data: bytes) -> Dict[str, object]:
     if suffix == ".docx":
         md, images = _convert_docx(data, docid)
     elif suffix == ".pdf":
-        md, images = _convert_pdf(data)
+        md, images = _convert_pdf(data, docid)
     elif suffix in (".md", ".markdown", ".txt"):
         md, images = _decode_text(data), 0
     else:
