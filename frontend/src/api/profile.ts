@@ -94,6 +94,9 @@ export async function updateMyProfile(
   username: string,
   data: MyProfileUpdate,
 ): Promise<MyProfile> {
+  if (!username) {
+    throw new Error('updateMyProfile: username 为空，无法构建请求 URL');
+  }
   return adminRequest<MyProfile>(`/users/${username}`, {
     method: 'PUT',
     body: JSON.stringify(data),
