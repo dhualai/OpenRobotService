@@ -42,6 +42,8 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
+import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
+import { isUspQuickTicketMeta } from '@/shared/utils/quickTicket';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -2071,6 +2073,34 @@ export default function TaskDetailPage() {
   // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
     return <KbSupplementTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
+  }
+  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
+  // 条件必须带 quick_intake：USP 每周自动版本单 metadata 也有 usp_version，不能误判。
+  if (isUspQuickTicketMeta(detail.metadata_info as Record<string, unknown> | undefined)) {
+    const discussion = (
+      <DiscussionPanel
+        comments={detail.comments || []}
+        onSend={handleSendComment}
+        onDeleteComment={handleDeleteComment}
+        sending={submittingComment}
+        enableAttach
+        enableAI
+        mentionUsers={projectMembers}
+        mentionAllUsers={allUsers}
+        taskId={detail.id}
+        onTaskUpdated={handleWsTaskUpdated}
+        focusCommentId={focusDiscussion ? focusCommentId : null}
+        focusAuthor={focusDiscussion ? focusAuthor : null}
+      />
+    );
+    return (
+      <UspQuickTicketView
+        ticket={detail}
+        onBack={handleBack}
+        onRefresh={loadDetail}
+        discussion={discussion}
+      />
+    );
   }
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =

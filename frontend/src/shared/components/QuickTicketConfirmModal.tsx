@@ -266,8 +266,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
         description: requirementDetail.trim(),
         assigned_to: assignee?.id || '',
         participants: participants.map((u) => u.username),
-        // 需求单（含入基线 requirement）的期望交付日期 —— 选填，不填不带
-        ...(expectedDate.trim() ? { expected_delivery_date: expectedDate.trim() } : {}),
+        // 需求单（含入基线 requirement）的期望交付日期 —— 选填；传空串表示清空
+        expected_delivery_date: expectedDate.trim(),
       });
     }
     return overrides;

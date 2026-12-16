@@ -58,6 +58,7 @@ export interface UspQuickTicketLike {
   assigned_to?: string | null;
   assigned_to_name?: string;
   created_at: string;
+  expected_delivery_date?: string | null;
   metadata_info?: Record<string, unknown>;
   participants?: Participant[];
   comments?: unknown[];
@@ -165,6 +166,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
       frequency: bugFields.frequency,
       special_notes: bugFields.special,
       version: str(meta.version),
+      expected_delivery_date: str(ticket.expected_delivery_date).slice(0, 10),
       assigned_to: str(meta.draft_assigned_to) || ticket.assigned_to || '',
       participants: (ticket.participants || []).map((p) => p.username),
       // task_type 透传给 QuickTicketConfirmModal，用于编辑已有 FIX/REQUIREMENT 草稿时
@@ -173,7 +175,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
     };
   }, [
     isDraft, isFeature, ticket.title, ticket.description, ticket.priority, ticket.project_name,
-    ticket.project_id, ticket.assigned_to, ticket.participants, meta,
+    ticket.project_id, ticket.assigned_to, ticket.participants, ticket.expected_delivery_date, meta,
     bugFields.steps, bugFields.expected, bugFields.actual, bugFields.severity,
     bugFields.frequency, bugFields.special,
   ]);
@@ -193,6 +195,7 @@ export default function UspQuickTicketView({ ticket, onBack, onRefresh, discussi
     frequency: o.frequency,
     special_notes: o.special_notes,
     version: o.version,
+    expected_delivery_date: o.expected_delivery_date,
   });
 
   const handleDraftSave = async (o: Partial<TicketDraft>): Promise<boolean> => {
