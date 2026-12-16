@@ -15,6 +15,13 @@ describe('ORS 产品 API 隔离', () => {
     expect(orsProductApi).not.toHaveProperty('triggerUspReleaseTask');
   });
 
+  it('不暴露 USP 专属的默认参与人接口与角色映射', () => {
+    expect(orsProductApi).not.toHaveProperty('fetchDefaultParticipants');
+    expect(orsProductApi).not.toHaveProperty('DEFAULT_FOR_TASK_TYPES');
+    expect(orsProductApi).not.toHaveProperty('USP_ROLE_TO_TASK_ROLES');
+    expect(orsProductApi).not.toHaveProperty('TASK_ROLE_FROM_USP_ROLES');
+  });
+
   it('手动版本只使用 ORS 后台，不请求 USP 日历或 Release 别名', async () => {
     expect(await orsProductApi.fetchUspVersions()).toEqual({ versions: [], tags: {} });
     await orsProductApi.fetchUspManagedVersions();
