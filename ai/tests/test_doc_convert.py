@@ -149,6 +149,12 @@ def test_pdf_extracts_embedded_image_as_markdown(monkeypatch):
     assert any("/media/page1_img1." in path for path in uploaded)
 
 
+def test_pdf_text_cleanup_control_chars_and_radicals():
+    """PDF 字体映射残留：空字节 / CJK 部首兼容字 / 前导残片应被清理。"""
+    assert dc._clean_pdf_text("\x00.\x00⻋载错误⽂档", strip_leading=True) == "车载错误文档"
+    assert dc._clean_pdf_text("\x00 引\x00⾔", strip_leading=True) == "引言"
+
+
 def test_heading_image_moved_out(monkeypatch):
     """Word 标题段落内嵌图片：pandoc 输出 `## 标题 ![](..)` 会让 ProseMirror 报错。"""
     monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
