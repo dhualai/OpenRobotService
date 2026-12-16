@@ -3,6 +3,7 @@ import logging.config
 import json
 import os
 import sys
+from copy import deepcopy
 from datetime import datetime
 from logging.handlers import TimedRotatingFileHandler
 from typing import Dict, Any
@@ -121,7 +122,7 @@ def setup_logging():
         with open(LOG_CONFIG_PATH, 'r', encoding='utf-8') as f:
             config = json.load(f)
     else:
-        config = DEFAULT_LOG_CONFIG
+        config = deepcopy(DEFAULT_LOG_CONFIG)
         with open(LOG_CONFIG_PATH, 'w', encoding='utf-8') as f:
             json.dump(config, f, ensure_ascii=False, indent=2)
 
@@ -131,7 +132,8 @@ def setup_logging():
     log_file = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs', 'backend.log')
     file_handler = config.setdefault('handlers', {}).setdefault('file', {})
     file_handler['filename'] = log_file
-    file_handler['class'] = 'app.services.logging._WindowsSafeRotatingHandler'
+    file_handler.pop('class', None)
+    file_handler['()'] = _WindowsSafeRotatingHandler
 
     logging.config.dictConfig(config)
     
