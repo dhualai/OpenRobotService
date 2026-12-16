@@ -382,6 +382,13 @@ export default function Login() {
         )}
       </form>
 
+        {/* 隐私政策与服务条款（ORS-1521）：登录方式底部小字，主流网站做法；相对路径 /p/app/ 与 /t/app/ 环境通用 */}
+        <p className="login-card__hint">
+          <a href="privacy.html" target="_blank" rel="noreferrer" style={{ color: '#1a73e8' }}>
+            隐私政策与服务条款
+          </a>
+        </p>
+
         {/* 网页版（浏览器）提示：公众号用户的正确入口是微信菜单（ORS-1250/E7 缓解） */}
         {!isWechat && WECHAT_CONFIG.loginEnabled && (
           <p className="login-card__hint">公众号用户请在微信内打开本页，可自动登录</p>

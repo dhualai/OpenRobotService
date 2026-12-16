@@ -34,6 +34,13 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- ORS-1521: privacy policy fallback for crawlers without JS -->
+    <noscript>
+      <p style="text-align:center;font-size:12px;color:#999;margin:12px 0;">
+        OpenRobotService 摇人吧 · 机器人开源协作平台 ·
+        <a href="privacy.html" style="color:#1a73e8;">隐私政策与服务条款</a>
+      </p>
+    </noscript>
     <script>
       // Polyfill Object.hasOwn (ES2022)，react-markdown 内部依赖使用
       if (!Object.hasOwn) {
