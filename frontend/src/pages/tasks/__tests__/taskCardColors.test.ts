@@ -3,9 +3,9 @@ import globalStyles from '@/shared/styles/global.css?raw';
 
 describe('系统任务卡片低饱和度边框', () => {
   it.each([
-    { ticketType: 'requirement', minLightness: 0.7, minHue: 250, maxHue: 330 },
-    { ticketType: 'release', minLightness: 0.78, minHue: 140, maxHue: 165 },
-    { ticketType: 'fix', minLightness: 0.72, minHue: 0, maxHue: 30 },
+    { ticketType: 'requirement', minLightness: 0.82, minHue: 250, maxHue: 330 },
+    { ticketType: 'release', minLightness: 0.86, minHue: 140, maxHue: 165 },
+    { ticketType: 'fix', minLightness: 0.84, minHue: 0, maxHue: 30 },
   ])('$ticketType 使用柔和且可区分的三色渐变', ({ ticketType, minLightness, minHue, maxHue }) => {
     const selector = `.task-card2[data-ticket-type="${ticketType}"]`;
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -23,11 +23,38 @@ describe('系统任务卡片低饱和度边框', () => {
       const [, lightness, chroma, hue] = components!.map(Number);
 
       expect(lightness).toBeGreaterThanOrEqual(minLightness);
-      expect(lightness).toBeLessThanOrEqual(0.88);
-      expect(chroma).toBeGreaterThanOrEqual(0.03);
-      expect(chroma).toBeLessThanOrEqual(0.08);
+      expect(lightness).toBeLessThanOrEqual(0.92);
+      expect(chroma).toBeGreaterThanOrEqual(0.01);
+      expect(chroma).toBeLessThanOrEqual(0.02);
       expect(hue).toBeGreaterThanOrEqual(minHue);
       expect(hue).toBeLessThanOrEqual(maxHue);
     }
+  });
+});
+
+describe('版本单统一绿色主题', () => {
+  it.each([
+    { token: '--release-text', minLightness: 0.4, maxLightness: 0.6 },
+    { token: '--release-soft', minLightness: 0.94, maxLightness: 0.99 },
+    { token: '--release-accent', minLightness: 0.7, maxLightness: 0.86 },
+    { token: '--release-line', minLightness: 0.65, maxLightness: 0.8 },
+    { token: '--release-glow', minLightness: 0.7, maxLightness: 0.86 },
+  ])('$token 使用与版本单边框一致的低饱和绿色系', ({ token, minLightness, maxLightness }) => {
+    const rootRule = globalStyles.match(/:root\s*\{[\s\S]*?\n\}/);
+    expect(rootRule).not.toBeNull();
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(rootRule![0]);
+    const style = (sheet.cssRules[0] as CSSStyleRule).style;
+    const color = style.getPropertyValue(token);
+    const components = color.match(/^oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+    expect(components).not.toBeNull();
+    const [, lightness, chroma, hue] = components!.map(Number);
+
+    expect(lightness).toBeGreaterThanOrEqual(minLightness);
+    expect(lightness).toBeLessThanOrEqual(maxLightness);
+    expect(chroma).toBeGreaterThanOrEqual(0.01);
+    expect(chroma).toBeLessThanOrEqual(0.03);
+    expect(hue).toBeGreaterThanOrEqual(140);
+    expect(hue).toBeLessThanOrEqual(165);
   });
 });
