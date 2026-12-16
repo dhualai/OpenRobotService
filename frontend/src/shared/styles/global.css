@@ -96,23 +96,11 @@
   --purple-5: oklch(0.92 0.09 282);
   --purple-soft: oklch(0.96 0.035 282);
 
-  --requirement-text: oklch(0.46 0.055 286);
-  --requirement-soft: oklch(0.965 0.018 286);
-  --requirement-accent: oklch(0.80 0.045 286);
-  --requirement-line: oklch(0.72 0.05 286);
-  --requirement-glow: oklch(0.80 0.045 286 / 0.16);
-
-  --release-text: oklch(0.46 0.055 150);
-  --release-soft: oklch(0.965 0.018 150);
-  --release-accent: oklch(0.80 0.045 150);
-  --release-line: oklch(0.72 0.05 150);
-  --release-glow: oklch(0.80 0.045 150 / 0.16);
-
-  --fix-text: oklch(0.46 0.055 15);
-  --fix-soft: oklch(0.965 0.018 15);
-  --fix-accent: oklch(0.80 0.045 15);
-  --fix-line: oklch(0.72 0.05 15);
-  --fix-glow: oklch(0.80 0.045 15 / 0.16);
+  --release-text: oklch(0.46 0.025 150);
+  --release-soft: oklch(0.965 0.012 150);
+  --release-accent: oklch(0.80 0.022 150);
+  --release-line: oklch(0.72 0.025 150);
+  --release-glow: oklch(0.80 0.022 150 / 0.16);
 
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
@@ -3951,21 +3939,21 @@ html, body, #root {
 
 /* 低饱和度紫色系（需求单） */
 .task-card2[data-ticket-type="requirement"] {
-  --flow-color-1: oklch(0.84 0.04 286);   /* purple 主 */
-  --flow-color-2: oklch(0.88 0.025 325);   /* pink   辅 */
-  --flow-color-3: oklch(0.82 0.038 255);   /* indigo 辅 */
+  --flow-color-1: oklch(0.84 0.02 286);   /* purple 主 */
+  --flow-color-2: oklch(0.88 0.012 325);   /* pink   辅 */
+  --flow-color-3: oklch(0.82 0.02 255);   /* indigo 辅 */
 }
 /* 低饱和度浅绿色系（版本单） */
 .task-card2[data-ticket-type="release"] {
-  --flow-color-1: oklch(0.88 0.035 150);
-  --flow-color-2: oklch(0.91 0.025 140);
-  --flow-color-3: oklch(0.86 0.038 165);
+  --flow-color-1: oklch(0.88 0.018 150);
+  --flow-color-2: oklch(0.91 0.012 140);
+  --flow-color-3: oklch(0.86 0.02 165);
 }
 /* 低饱和度灰玫瑰色系（基线缺陷 / FIX） */
 .task-card2[data-ticket-type="fix"] {
-  --flow-color-1: oklch(0.84 0.04 15);    /* red     主 */
-  --flow-color-2: oklch(0.88 0.03 25);    /* crimson 辅 */
-  --flow-color-3: oklch(0.90 0.025 0);     /* rose    辅 */
+  --flow-color-1: oklch(0.84 0.02 15);    /* red     主 */
+  --flow-color-2: oklch(0.88 0.015 25);    /* crimson 辅 */
+  --flow-color-3: oklch(0.90 0.012 0);     /* rose    辅 */
 }
 
 @keyframes task-card2-flow {

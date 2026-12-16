@@ -454,7 +454,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               title={`需求单当前阶段：${t.curr_step_name}`}
               style={{
                 fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
-                background: 'var(--requirement-soft)', color: 'var(--requirement-text)',
+                background: 'var(--purple-soft)', color: 'var(--purple-2)',
                 fontWeight: 700, whiteSpace: 'nowrap',
               }}
             >
@@ -480,7 +480,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               title={`基线缺陷当前阶段：${t.curr_step_name}`}
               style={{
                 fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
-                background: 'var(--fix-soft)', color: 'var(--fix-text)',
+                background: 'oklch(0.955 0.04 15)', color: 'oklch(0.52 0.18 15)',
                 fontWeight: 700, whiteSpace: 'nowrap',
               }}
             >
@@ -662,7 +662,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           <span
             style={{
               fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--requirement-soft)', color: 'var(--requirement-text)',
+              background: 'var(--purple-soft)', color: 'var(--purple-2)',
               fontWeight: 600, whiteSpace: 'nowrap',
               letterSpacing: 1,
             }}
@@ -688,7 +688,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           <span
             style={{
               fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--fix-soft)', color: 'var(--fix-text)',
+              background: 'oklch(0.955 0.04 15)', color: 'oklch(0.52 0.18 15)',
               fontWeight: 600, whiteSpace: 'nowrap',
               letterSpacing: 1,
             }}

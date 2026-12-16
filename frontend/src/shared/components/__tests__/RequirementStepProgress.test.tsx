@@ -12,52 +12,33 @@ function stepCircle(stepName: string): HTMLElement {
   return screen.getByText(stepName).previousElementSibling as HTMLElement;
 }
 
-describe.each([
-  {
-    ticketType: 'requirement', name: '需求单',
-    soft: 'var(--requirement-soft)', text: 'var(--requirement-text)',
-    accent: 'var(--requirement-accent)', glow: 'var(--requirement-glow)',
-    connector: 'linear-gradient(90deg, var(--requirement-accent), var(--requirement-line))',
-  },
-  {
-    ticketType: 'release', name: '版本单',
-    soft: 'var(--release-soft)', text: 'var(--release-text)',
-    accent: 'var(--release-accent)', glow: 'var(--release-glow)',
-    connector: 'linear-gradient(90deg, var(--release-accent), var(--release-line))',
-  },
-  {
-    ticketType: 'fix', name: '基线缺陷单',
-    soft: 'var(--fix-soft)', text: 'var(--fix-text)',
-    accent: 'var(--fix-accent)', glow: 'var(--fix-glow)',
-    connector: 'linear-gradient(90deg, var(--fix-accent), var(--fix-line))',
-  },
-])('$name 阶段进度主题', ({ ticketType, soft, text, accent, glow, connector }) => {
-  it('当前阶段的节点、文字和光圈跟随单据主色，保留原有动画', () => {
-    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType={ticketType} />);
+describe('工单阶段进度主题', () => {
+  it('版本单当前阶段使用浅绿节点、深绿文字与绿色光圈', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType="release" />);
 
     const currentCircle = stepCircle('开发');
-    expect(currentCircle.style.background).toBe(accent);
-    expect(currentCircle.style.color).toBe(text);
-    expect(currentCircle.style.boxShadow).toBe(`0 0 0 4px ${glow}`);
-    expect(screen.getByText('开发').style.color).toBe(text);
-    expect(screen.getByText('「开发」').style.color).toBe(text);
+    expect(currentCircle.style.background).toBe('var(--release-accent)');
+    expect(currentCircle.style.color).toBe('var(--release-text)');
+    expect(currentCircle.style.boxShadow).toBe('0 0 0 4px var(--release-glow)');
+    expect(screen.getByText('开发').style.color).toBe('var(--release-text)');
+    expect(screen.getByText('「开发」').style.color).toBe('var(--release-text)');
     expect(currentCircle.querySelector('span')?.style.animation).toBe('progress-pulse 1.8s ease-out infinite');
   });
 
-  it('已完成节点、文字和连线保持相同主色，不混入其他类型的颜色', () => {
-    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType={ticketType} />);
+  it('版本单已完成节点、文字和连线统一使用绿色', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType="release" />);
 
     const completedCircle = stepCircle('计划');
-    expect(completedCircle.style.background).toBe(soft);
-    expect(completedCircle.style.color).toBe(text);
+    expect(completedCircle.style.background).toBe('var(--release-soft)');
+    expect(completedCircle.style.color).toBe('var(--release-text)');
     expect(completedCircle.querySelector('svg')).toBeInTheDocument();
-    expect(screen.getByText('计划').style.color).toBe(text);
-    const completedConnector = completedCircle.parentElement?.nextElementSibling as HTMLElement;
-    expect(completedConnector.style.background).toBe(connector);
+    expect(screen.getByText('计划').style.color).toBe('var(--release-text)');
+    const connector = completedCircle.parentElement?.nextElementSibling as HTMLElement;
+    expect(connector.style.background).toBe('linear-gradient(90deg, var(--release-accent), var(--release-line))');
   });
 
-  it('待开始阶段保留中性灰色', () => {
-    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType={ticketType} />);
+  it('版本单待开始阶段保留中性灰色', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType="release" />);
 
     const pendingCircle = stepCircle('发布');
     expect(pendingCircle.style.background).toBe('var(--secondary)');
@@ -65,21 +46,30 @@ describe.each([
     expect(screen.getByText('发布').style.color).toBe('var(--muted-foreground)');
   });
 
-  it('尚未启动时所有节点保持中性灰色', () => {
-    render(<RequirementStepProgress steps={steps} currStepId={null} ticketType={ticketType} />);
+  it('需求单保留紫色当前节点与蓝色已完成节点', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={2} />);
+
+    expect(stepCircle('开发').style.background).toBe('var(--purple-3)');
+    expect(screen.getByText('开发').style.color).toBe('var(--purple-2)');
+    expect(stepCircle('计划').style.background).toBe('var(--sky-soft)');
+    expect(screen.getByText('计划').style.color).toBe('var(--sky)');
+  });
+
+  it('基线缺陷单保留橙色当前节点与蓝色已完成节点', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={2} ticketType="fix" />);
+
+    expect(stepCircle('开发')).toHaveStyle({ background: '#f97316', color: '#fff' });
+    expect(screen.getByText('开发')).toHaveStyle({ color: '#9a3412' });
+    expect(stepCircle('计划').style.background).toBe('var(--sky-soft)');
+    expect(screen.getByText('计划').style.color).toBe('var(--sky)');
+  });
+
+  it('版本单尚未启动时所有节点保持中性灰色', () => {
+    render(<RequirementStepProgress steps={steps} currStepId={null} ticketType="release" />);
 
     for (const step of steps) {
       expect(stepCircle(step.step_name).style.background).toBe('var(--secondary)');
     }
     expect(screen.queryByText(/当前：/)).not.toBeInTheDocument();
   });
-});
-
-it('未指定工单类型时默认采用需求单的紫色主题', () => {
-  render(<RequirementStepProgress steps={steps} currStepId={2} />);
-
-  expect(stepCircle('开发').style.background).toBe('var(--requirement-accent)');
-  expect(screen.getByText('开发').style.color).toBe('var(--requirement-text)');
-  expect(stepCircle('计划').style.background).toBe('var(--requirement-soft)');
-  expect(screen.getByText('计划').style.color).toBe('var(--requirement-text)');
 });

@@ -24,40 +24,37 @@ describe('系统任务卡片低饱和度边框', () => {
 
       expect(lightness).toBeGreaterThanOrEqual(minLightness);
       expect(lightness).toBeLessThanOrEqual(0.92);
-      expect(chroma).toBeGreaterThanOrEqual(0.025);
-      expect(chroma).toBeLessThanOrEqual(0.045);
+      expect(chroma).toBeGreaterThanOrEqual(0.01);
+      expect(chroma).toBeLessThanOrEqual(0.02);
       expect(hue).toBeGreaterThanOrEqual(minHue);
       expect(hue).toBeLessThanOrEqual(maxHue);
     }
   });
 });
 
-describe.each([
-  { ticketType: 'requirement', name: '需求单', hue: 286 },
-  { ticketType: 'release', name: '版本单', hue: 150 },
-  { ticketType: 'fix', name: '基线缺陷单', hue: 15 },
-])('$name 统一主色主题', ({ ticketType, hue }) => {
+describe('版本单统一绿色主题', () => {
   it.each([
-    { role: 'text', minLightness: 0.4, maxLightness: 0.6, minChroma: 0.04, maxChroma: 0.065 },
-    { role: 'soft', minLightness: 0.94, maxLightness: 0.99, minChroma: 0.015, maxChroma: 0.025 },
-    { role: 'accent', minLightness: 0.7, maxLightness: 0.86, minChroma: 0.035, maxChroma: 0.055 },
-    { role: 'line', minLightness: 0.65, maxLightness: 0.8, minChroma: 0.04, maxChroma: 0.06 },
-    { role: 'glow', minLightness: 0.7, maxLightness: 0.86, minChroma: 0.035, maxChroma: 0.055 },
-  ])('$role 与主色保持同色相，柔和但不过灰', ({ role, minLightness, maxLightness, minChroma, maxChroma }) => {
+    { token: '--release-text', minLightness: 0.4, maxLightness: 0.6 },
+    { token: '--release-soft', minLightness: 0.94, maxLightness: 0.99 },
+    { token: '--release-accent', minLightness: 0.7, maxLightness: 0.86 },
+    { token: '--release-line', minLightness: 0.65, maxLightness: 0.8 },
+    { token: '--release-glow', minLightness: 0.7, maxLightness: 0.86 },
+  ])('$token 使用与版本单边框一致的低饱和绿色系', ({ token, minLightness, maxLightness }) => {
     const rootRule = globalStyles.match(/:root\s*\{[\s\S]*?\n\}/);
     expect(rootRule).not.toBeNull();
     const sheet = new CSSStyleSheet();
     sheet.insertRule(rootRule![0]);
     const style = (sheet.cssRules[0] as CSSStyleRule).style;
-    const color = style.getPropertyValue(`--${ticketType}-${role}`);
+    const color = style.getPropertyValue(token);
     const components = color.match(/^oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
     expect(components).not.toBeNull();
-    const [, lightness, chroma, actualHue] = components!.map(Number);
+    const [, lightness, chroma, hue] = components!.map(Number);
 
     expect(lightness).toBeGreaterThanOrEqual(minLightness);
     expect(lightness).toBeLessThanOrEqual(maxLightness);
-    expect(chroma).toBeGreaterThanOrEqual(minChroma);
-    expect(chroma).toBeLessThanOrEqual(maxChroma);
-    expect(actualHue).toBe(hue);
+    expect(chroma).toBeGreaterThanOrEqual(0.01);
+    expect(chroma).toBeLessThanOrEqual(0.03);
+    expect(hue).toBeGreaterThanOrEqual(140);
+    expect(hue).toBeLessThanOrEqual(165);
   });
 });
