@@ -136,7 +136,6 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 # 可达 USP 内网环境
 from app.models.usp_env import UspEnv
 from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
-from app.models.ors_version import OrsVersion
 from app.models.usp_release_workbench import (
     UspReleasePlatform,
     UspReleaseSourceItem,
@@ -183,6 +182,7 @@ __all__ = [
     "UspVersion",
     "UspVersionMember",
     "UspVersionSettings",
+<<<<<<< HEAD
     "OrsVersion",
     "UspReleasePlatform",
     "UspReleaseSourceItem",
@@ -195,6 +195,8 @@ __all__ = [
     "UspFeatureChangeSource",
     "UspFeatureReview",
     "UspFeatureCandidate",
+=======
+>>>>>>> parent of 4f7bb4b63a (Merge pull request #699 from dhualai/codex/fix-ticket-dashboard-period-ci)
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",

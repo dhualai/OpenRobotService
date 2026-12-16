@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.models.identity import UserDB
 from app.models.usp_version import UspVersion, UspVersionMember
-from app.models.ors_version import OrsVersion
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api import kb_browse
@@ -130,7 +129,7 @@ def document_settings(db: Session, version_id: str) -> UspVersion | None:
 
 
 def stored_member_configuration(db: Session, version_id: str) -> MemberConfiguration | None:
-    settings = db.get(OrsVersion if version_product(version_id) == "ors" else UspVersion, version_id)
+    settings = db.get(UspVersion, version_id)
     if version_product(version_id) == "ors":
         return MemberConfiguration(members=list(settings.members or []), members_configured=settings.members_configured) if settings else None
     members = [
@@ -184,8 +183,6 @@ def editable_settings(db: Session, version_id: str, actor: dict[str, Any], *, pr
 
 def member_settings(db: Session, version_id: str, fallback_version_id: str | None = None) -> MemberConfiguration | None:
     settings = stored_member_configuration(db, version_id)
-    if version_product(version_id) == "ors":
-        return settings
     members = settings.members if settings else []
     if not members:
         if settings is None or not settings.members_configured:
@@ -399,7 +396,7 @@ def settings_for_release_path(db, path, *, product="usp"):
     except (TypeError, ValueError):
         return None
     matches = []
-    for settings in db.scalars(select(OrsVersion if product == "ors" else UspVersion)):
+    for settings in db.scalars(select(UspVersion)):
         if version_product(settings.version_id) != product:
             continue
         reference = (settings.version_meta or {}).get("release")
