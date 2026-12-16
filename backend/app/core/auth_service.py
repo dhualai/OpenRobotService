@@ -37,41 +37,30 @@ def usp_password_hash(user: Dict[str, Any]) -> str:
 class AuthService:
     @staticmethod
     def login(username: str, password: str) -> Dict[str, Any]:
-        """双轨凭证登录（USP 优先，2026-12-16 合入 origin/test 谷歌登录分支）。
-
-        用户输入框接受两类账号：
-        1. **USP 外部账号**（external_credentials.usp.username）+ USP 密码哈希
-        2. **系统账号**（users.username）+ 系统密码（users.password_hash）
-
-        JWT 签发一律用 users.username（主账号），后续所有鉴权路径无需感知 USP 别名。
-        """
-        # USP 优先：网页上输入的账户名先到 external_credentials 里找
+        # 网页上输入的账户名只到 external_credentials 里找，对上的那一行就是这个人。
+        # 密码也只核对该列里的现用哈希。这一列没有这个名字时，才按 users.username
+        # （admin、邀请码账号）核对 password_hash。
         user = db_manager.get_user_by_usp_username(username)
         if user:
             if not verify_password(password, usp_password_hash(user)):
                 raise AuthServiceError(status_code=401, detail="用户名或密码错误")
         else:
-            # USP 没命中 → 按系统账号核对（admin、邀请码注册等）
             user = db_manager.get_user(username)
             if not user or not verify_password(password, user['password_hash']):
                 raise AuthServiceError(status_code=401, detail="用户名或密码错误")
 
-        return AuthService._issue_token(user)
-
-    @staticmethod
-    def _issue_token(user: Dict[str, Any]) -> Dict[str, Any]:
-        """为已校验通过的用户签发 JWT（系统账号 / USP 路径统一）。"""
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(
             data={"sub": user['username'], "name": user.get('name') or user['username']}, expires_delta=access_token_expires
         )
+
         refresh_token = create_refresh_token(data={"sub": user['username']})
+
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
             "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-            "username": user['username'],  # 系统主账号；USP 登录场景下与前端输入的账号不同
+            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
         }
 
     @staticmethod
@@ -109,8 +98,7 @@ class AuthService:
             "access_token": access_token,
             "refresh_token": new_refresh_token,
             "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-            "username": user['username'],
+            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
         }
 
     @staticmethod

@@ -264,7 +264,6 @@ def register(user_data: RegisterRequest, request: Request):
         refresh_token=create_refresh_token(data={"sub": username}),
         token_type="bearer",
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        username=username,
     )
 
 

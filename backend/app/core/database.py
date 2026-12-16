@@ -46,10 +46,6 @@ class DatabaseManager:
     def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         return identity_service.get_user_by_id(user_id)
 
-    def get_user_by_usp_username(self, usp_username: str) -> Optional[Dict[str, Any]]:
-        """按 external_credentials.usp.username 反查用户（USP 凭证登录用）。"""
-        return identity_service.get_user_by_usp_username(usp_username)
-
     def update_user(self, user_id: str, **kwargs) -> bool:
         return identity_service.update_user(user_id, **kwargs)
 
