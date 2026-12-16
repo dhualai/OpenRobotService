@@ -4,13 +4,33 @@ import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 
 export const USP_MEMBER_ROLES = ['负责人', '产品经理', '研发', '测试'] as const;
 export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
-export type UspMemberBinding = { role: UspMemberRole; user_id: string };
-export type UspMember = UspMemberBinding & { name: string; username: string };
+
+/** 该成员可默认加入的工单类型 */
+export const DEFAULT_FOR_TASK_TYPES = ['requirement', 'fix'] as const;
+export type DefaultForTaskType = typeof DEFAULT_FOR_TASK_TYPES[number];
+
+/** USP 角色 → 工单业务角色 的映射（前端与后端保持一致） */
+export const USP_ROLE_TO_TASK_ROLES: Record<UspMemberRole, readonly string[]> = {
+  '负责人': ['产品经理'],
+  '产品经理': ['产品经理'],
+  '研发': ['开发'],
+  '测试': ['测试'],
+};
+
+/** 工单角色 → 可以由哪些 USP 角色提供（用于 ParticipantRolesModal 的过滤提示） */
+export const TASK_ROLE_FROM_USP_ROLES: Record<string, readonly UspMemberRole[]> = {
+  '产品经理': ['负责人', '产品经理'],
+  '开发': ['研发'],
+  '测试': ['测试'],
+};
+
+export type UspMemberBinding = { role: UspMemberRole; user_id: string; default_for?: DefaultForTaskType[] };
+export type UspMember = UspMemberBinding & { name: string; username: string; default_for: DefaultForTaskType[] };
 export type UspMembersResponse = { items: UspMember[]; can_edit: boolean };
 export type UspDocumentsResponse = { document_ids: string[]; can_edit: boolean };
 export type UspMemberOption = { id: string; name: string; username: string };
 export type UspMemberOptions = { department_id: string; department_name: string; items: UspMemberOption[] };
-export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean };
+export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: string | null; published: boolean; status?: '历史' | '当前' | '计划中' };
 export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
 export type UspReleaseReference = { path: string; date?: string; title?: string; version_id?: string };
 export type UspManagedVersion = { version_id: string; status?: '历史' | '当前' | '计划中'; development_start?: string | null; release?: UspReleaseReference | null };
@@ -25,7 +45,7 @@ export type UspKnowledgeRelease = {
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;
 };
-export type UspReleaseUpdate = { content: string; tip: string; revision: string };
+export type UspReleaseUpdate = { content: string; tip: string; revision: string; publish?: boolean };
 export type UspReleaseHistoryItem = {
   id: string; parent_id?: string | null; content: string; tip: string; updated_by?: string | null;
   updated_by_name?: string | null; updated_at?: string | null; source?: string;
@@ -33,6 +53,10 @@ export type UspReleaseHistoryItem = {
 export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
 export type UspReleaseWorkOrder = { id: string; title: string; status: string };
 export type UspReleaseDraft = { content: string; task_ids: string[] };
+export type UspReleaseTask = {
+  version_id: string; can_generate: boolean; message: string;
+  task: { id: string; title: string; status: string; step_name: string | null; assignee_id?: string | null; assignee_name: string | null } | null;
+};
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {
   id: string; title: string; x: number; y: number; w?: number; h?: number;
@@ -52,6 +76,14 @@ export function uspPortalUrl(resource = 'usp'): string {
 
 const docsRequest = createRequest(uspPortalUrl('api/v1/products/usp'), 'USP 智库');
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'USP 产品');
+
+export function fetchUspReleaseTask(versionId: string): Promise<UspReleaseTask> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release-task`, { skipCache: true });
+}
+
+export function triggerUspReleaseTask(versionId: string): Promise<UspReleaseTask> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release-task`, { method: 'POST' });
+}
 
 export function fetchUspVersions(): Promise<UspVersions> {
   return docsRequest('/releases', { skipCache: true });
@@ -79,9 +111,9 @@ export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledg
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }
 
-export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
+export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision, publish }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, {
-    method: 'PUT', body: JSON.stringify({ content, tip, revision }),
+    method: 'PUT', body: JSON.stringify({ content, tip, revision, publish }),
   });
 }
 
@@ -138,6 +170,21 @@ export function fetchUspMemberOptions(): Promise<UspMemberOptions> {
 
 export function saveUspMembers(versionId: string, items: UspMemberBinding[]): Promise<UspMembersResponse> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, {
-    method: 'PUT', body: JSON.stringify({ items: items.map(({ role, user_id }) => ({ role, user_id })) }),
+    method: 'PUT',
+    body: JSON.stringify({
+      items: items.map(({ role, user_id, default_for }) => ({
+        role, user_id, default_for: default_for ?? [],
+      })),
+    }),
   });
+}
+
+/** 查询某类工单的 USP 默认业务角色参与人（公开接口，所有登录用户可调用） */
+export function fetchDefaultParticipants(
+  taskType: string,
+  uspVersion?: string,
+): Promise<Record<string, string[]>> {
+  const params = new URLSearchParams({ task_type: taskType });
+  if (uspVersion) params.set('usp_version', uspVersion);
+  return adminRequest(`/usp/default-participants?${params.toString()}`, { skipCache: true });
 }

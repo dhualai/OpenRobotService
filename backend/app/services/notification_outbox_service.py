@@ -304,6 +304,19 @@ class NotificationOutboxService:
                 logger.warning(f"工单 {task_id} 不存在，通知 {record.get('id')} 标记失败")
                 return {"ok": False, "retryable": False, "error": "工单不存在"}
 
+            if notify_type == NotificationUtils.NEW_TICKET:
+                if ticket.assigned_to != target_user:
+                    return {"ok": False, "retryable": False, "error": "工单已转派，不再向原处理人推送新建通知"}
+                if getattr(ticket.status, "value", ticket.status) in {"resolved", "closed", "canceled", "archiving", "archived", "unsolvable"}:
+                    return {"ok": False, "retryable": False, "error": "工单已结束，不再补发新建通知"}
+                result = await NotificationUtils.send_ticket_create_notification(
+                    ticket_id=task_id, title=ticket.title or "", project_name=ticket.project_name or "",
+                    operator=(record.get("payload") or {}).get("operator_name") or "系统任务",
+                    deadline_at=ticket.deadline_at, user_names=[target_user], token=None, wait=True,
+                )
+                ok, retryable, error = cls._interpret_send_result(result, target_user)
+                return {"ok": ok, "retryable": retryable, "error": error}
+
             user_map = await TicketService._get_user_map(None)
             assigned_name = user_map.get(target_user, target_user)
 

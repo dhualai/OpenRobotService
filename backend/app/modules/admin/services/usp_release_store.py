@@ -1,4 +1,4 @@
-﻿"""Database-backed USP Release drafts and published Markdown."""
+"""Database-backed USP Release drafts and published Markdown."""
 
 from datetime import datetime, timezone
 from pathlib import PurePosixPath

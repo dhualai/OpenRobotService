@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchUspReleaseWorkOrders, generateUspReleaseDraft, type UspReleaseWorkOrder } from '@/api/usp';
+import type { UspReleaseWorkOrder } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: {
   versionId: string; onDraft: (content: string) => void; onCancel: () => void;
 }) {
+  const { api: { fetchUspReleaseWorkOrders, generateUspReleaseDraft } } = useProductApi();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<UspReleaseWorkOrder[]>([]);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const load = useCallback(() => fetchUspReleaseWorkOrders(query), [query]);
+  const load = useCallback(() => fetchUspReleaseWorkOrders(query), [query, fetchUspReleaseWorkOrders]);
   const resource = useUspResource(load);
   const generate = async () => {
     setGenerating(true);
@@ -29,7 +31,7 @@ export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: 
 
   return <section className="usp-release-draft" aria-label="AI 工单来源">
     <p className="usp-hint">AI 仅替换当前草稿，需人工审阅并保存，不会自动发布。</p>
-    <p className="usp-hint">仅展示有权限的工单，请人工选择来源，不会自动按版本筛选。</p>
+    <p className="usp-hint">选择版本单后，草稿会带上你有权限查看的直接关联工单。</p>
     <label className="usp-release-field">搜索工单<input aria-label="搜索工单" value={query} disabled={generating} onChange={(event) => setQuery(event.target.value)} placeholder="搜索工单编号或标题" /></label>
     <UspResourceState {...resource} label="来源工单" />
     <div className="usp-release-candidates">{resource.data?.items.map((item) => <label key={item.id}>

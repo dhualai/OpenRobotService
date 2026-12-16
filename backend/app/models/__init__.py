@@ -55,6 +55,7 @@ from app.models.task import (
     SystemConfig,
     ArchiveReport,
     TaskParticipant,
+    TaskParticipantRole,
 )
 
 # 公告（活动中心：首页公告条 + 抽屉公告全文）
@@ -135,6 +136,7 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 # 可达 USP 内网环境
 from app.models.usp_env import UspEnv
 from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
+from app.models.ors_version import OrsVersion
 from app.models.usp_release_workbench import (
     UspReleasePlatform,
     UspReleaseSourceItem,
@@ -181,6 +183,7 @@ __all__ = [
     "UspVersion",
     "UspVersionMember",
     "UspVersionSettings",
+    "OrsVersion",
     "UspReleasePlatform",
     "UspReleaseSourceItem",
     "UspReleaseItem",
@@ -213,7 +216,7 @@ __all__ = [
     # task
     "Task", "TaskComment", "TaskStatus", "TaskPriority", "TaskType", "TaskUserMapping", "TaskStep",
     "TaskRelation", "RelationType", "SystemConfig", "ArchiveReport",
-    "TaskParticipant",
+    "TaskParticipant", "TaskParticipantRole",
     # announcement
     "Announcement", "AnnouncementStatus",
     # task dispatch log

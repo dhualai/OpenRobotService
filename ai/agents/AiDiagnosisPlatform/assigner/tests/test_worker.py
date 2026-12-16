@@ -6,7 +6,7 @@
 """
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -127,6 +127,25 @@ class TestCasWrite:
         assert ok is False
         db.add.assert_not_called()
         db.commit.assert_not_called()
+
+
+class TestUnassignableCooldown:
+    def test_recent_unassignable_is_skipped(self):
+        db = MagicMock()
+        db.query.return_value.filter.return_value.order_by.return_value.first.return_value = SimpleNamespace(
+            assigned_id="", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+        with patch("app.core.db.SessionLocal", return_value=db):
+            assert AssignmentWorker._recently_unassignable(7) is True
+
+    def test_old_or_assigned_log_is_not_skipped(self):
+        old = SimpleNamespace(assigned_id="", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1))
+        assigned = SimpleNamespace(assigned_id="u1", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        for last in (old, assigned):
+            db = MagicMock()
+            db.query.return_value.filter.return_value.order_by.return_value.first.return_value = last
+            with patch("app.core.db.SessionLocal", return_value=db):
+                assert AssignmentWorker._recently_unassignable(7) is False
 
 
 class TestClosedIndex:

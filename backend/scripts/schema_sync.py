@@ -213,6 +213,8 @@ def load_actual(cur, database: str) -> dict:
 
 def diff_structure(expected: dict, actual: dict) -> dict:
     """比对期望与实际，得到缺失列 / 缺失索引 / 类型不一致 / 库多余列。"""
+    if "ors_version_settings" in expected and "ors_version_settings" not in actual:
+        raise RuntimeError("ors_version_settings is missing; run and verify scripts/migrate_ors_versions.py before deploying. No automatic ORS table creation or data migration is performed by this gate.")
     if "members" in expected.get("usp_version_settings", {}).get("columns", {}) and "usp_versions" in actual:
         raise RuntimeError("Detected retired usp_versions table; reconcile its data with usp_version_settings before deploying. No automatic backfill or drop is performed.")
     result = {"missing_columns": [], "missing_indexes": [], "type_mismatch": [], "extra_columns": []}

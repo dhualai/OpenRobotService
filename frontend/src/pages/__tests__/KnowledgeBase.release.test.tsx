@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
   fetchUspKnowledgeRelease: vi.fn(), saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(),
   fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
 }));
+const orsApi = vi.hoisted(() => ({ fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn() }));
+vi.mock('@/api/ors', () => ({ orsProductApi: orsApi }));
 vi.mock('@/api/kb', () => ({ ...api, kbHref: (_path: string, href: string) => href, kbImgSrc: (_path: string, src: string) => src }));
 vi.mock('@/api/usp', () => api);
 vi.mock('@/api/kbSupplement', () => ({ fetchSupplementList: async () => ({ data: [] }) }));
@@ -41,6 +43,23 @@ describe('知识库 USP 编辑边界', () => {
     await waitFor(() => expect(api.saveUspKnowledgeReleaseByPath).toHaveBeenCalledWith(path, { content: '# 编辑后正文', revision: 'r1' }));
     expect(await screen.findByText('编辑后正文')).toBeInTheDocument();
     expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
+  });
+
+  it('ORS 关联文档只调用 ORS 接口并双向保存正文', async () => {
+    const orsPath = 'team/ORS/release_notes/版本历史/release.md';
+    const orsSnapshot = { ...snapshot, path: orsPath, version_id: 'release-7', content: '# ORS 原文' };
+    api.fetchKbTree.mockResolvedValue({ crumbs: [], dirs: [], files: [{ path: orsPath, label: '版本文档', size: 100 }] });
+    api.fetchKbFile.mockResolvedValue({ path: orsPath, name: 'release.md', content: '# ORS 原文' });
+    orsApi.fetchUspKnowledgeReleaseByPath.mockResolvedValue(orsSnapshot);
+    orsApi.saveUspKnowledgeReleaseByPath.mockImplementation(async (_path, payload) => ({ ...orsSnapshot, ...payload, revision: 'r2' }));
+    await openFile();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Release 内容' }), { target: { value: '# ORS 更新正文' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存 Release' }));
+    await waitFor(() => expect(orsApi.saveUspKnowledgeReleaseByPath).toHaveBeenCalledWith(orsPath, { content: '# ORS 更新正文', revision: 'r1' }));
+    expect(await screen.findByText('ORS 更新正文')).toBeInTheDocument();
+    expect(api.fetchUspKnowledgeReleaseByPath).not.toHaveBeenCalled();
+    expect(api.saveUspKnowledgeReleaseByPath).not.toHaveBeenCalled();
   });
 
   it('未关联文档继续显示 Markdown，不提供 USP 编辑', async () => {

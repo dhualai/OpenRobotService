@@ -111,7 +111,7 @@ describe('USP 快速单复用原有工单详情', () => {
     { versionState: '已选版本', versionMeta: { usp_version: { id: 'usp_v2111', semver: 'v2.11.1' } } },
     { versionState: '版本待定', versionMeta: { usp_version_pending: true } },
   ])('$versionState', ({ versionMeta }) => {
-    it.each(['feature', 'bug'])('%s 使用对应类型的完整详情', async (ticketType) => {
+    it.each(['feature', 'bug', 'requirement', 'fix'])('%s 使用对应类型的完整详情', async (ticketType) => {
       const unexpectedRequests = renderDetail(ticketType, {
         quick_intake: true,
         ...versionMeta,
@@ -122,10 +122,31 @@ describe('USP 快速单复用原有工单详情', () => {
 
       expect(await screen.findByRole('heading', { name: baseTicket.title, level: 2 })).toBeInTheDocument();
       expect(screen.getByText('当前阶段截止时间', { selector: 'span' })).toBeInTheDocument();
-      expect(screen.getByText('工单阶段性处理')).toBeInTheDocument();
-      expect(screen.getByText('当前协商预期时间')).toBeInTheDocument();
+      if (ticketType === 'feature' || ticketType === 'bug') {
+        expect(screen.getByText('工单阶段性处理')).toBeInTheDocument();
+        expect(screen.getByText('当前协商预期时间')).toBeInTheDocument();
+      } else {
+        expect(screen.getByText(ticketType === 'requirement' ? '需求进度' : '修复进度')).toBeInTheDocument();
+        expect(await screen.findByText('测试验收')).toBeInTheDocument();
+        expect(screen.queryByText('当前协商预期时间')).not.toBeInTheDocument();
+        if (ticketType === 'requirement') {
+          expect(screen.getByText('期望交付日期')).toBeInTheDocument();
+        }
+      }
+      if (ticketType === 'bug' || ticketType === 'fix') {
+        expect(screen.getByText('点击外设事件编辑')).toBeInTheDocument();
+        expect(screen.getByText('正常打开编辑页面')).toBeInTheDocument();
+        expect(screen.getByText('页面卡住')).toBeInTheDocument();
+      }
       expect(unexpectedRequests).toEqual([]);
     });
+  });
+
+  it('自动版本单继续使用版本进度详情', async () => {
+    renderDetail('release', { usp_version: { id: 'usp_v2111', semver: 'v2.11.1' }, trigger: 'usp_weekly' });
+
+    expect(await screen.findByText('版本进度')).toBeInTheDocument();
+    expect(await screen.findByText('测试验收')).toBeInTheDocument();
   });
 
   it('知识补充工单仍优先使用专属详情', async () => {
@@ -135,7 +156,7 @@ describe('USP 快速单复用原有工单详情', () => {
     expect(screen.queryByText('工单阶段性处理')).not.toBeInTheDocument();
   });
 
-  it.each(['feature', 'bug'])('%s 的已有草稿可从完整详情继续填写并保存', async (ticketType) => {
+  it.each(['feature', 'bug', 'requirement', 'fix'])('%s 的已有草稿可从完整详情继续填写并保存', async (ticketType) => {
     useAuthStore.setState({ username: 'reporter', userId: 'reporter' });
     const unexpectedRequests = renderDetail(ticketType, {
       quick_intake: true,
@@ -146,7 +167,7 @@ describe('USP 快速单复用原有工单详情', () => {
     }, { status: 'draft', curr_step_id: null });
 
     fireEvent.click(await screen.findByRole('button', { name: '继续填写并提交' }));
-    const isFeature = ticketType === 'feature';
+    const isFeature = ticketType === 'feature' || ticketType === 'requirement';
     if (isFeature) {
       expect(screen.getByText('需求具体描述')).toBeInTheDocument();
     } else {
@@ -162,7 +183,7 @@ describe('USP 快速单复用原有工单详情', () => {
 
   it('已有缺陷草稿先保存再正式提交，成功后刷新完整详情', async () => {
     useAuthStore.setState({ username: 'reporter', userId: 'reporter' });
-    renderDetail('bug', {
+    renderDetail('fix', {
       quick_intake: true,
       usp_version_pending: true,
       steps_to_reproduce: '点击外设事件编辑',
@@ -177,11 +198,11 @@ describe('USP 快速单复用原有工单详情', () => {
     const endpoints = vi.mocked(fetch).mock.calls.map(([url]) => url);
     expect(endpoints.indexOf('/api/tasks/1300/draft')).toBeLessThan(endpoints.indexOf('/api/tasks/1300/submit-draft'));
     await waitFor(() => expect(screen.queryByRole('button', { name: '继续填写并提交' })).not.toBeInTheDocument());
-    expect(screen.getByText('工单阶段性处理')).toBeInTheDocument();
+    expect(screen.getByText('修复进度')).toBeInTheDocument();
   });
 
   it('其他用户没有快速单草稿续填入口', async () => {
-    renderDetail('feature', { quick_intake: true, usp_version_pending: true }, { status: 'draft', curr_step_id: null });
+    renderDetail('requirement', { quick_intake: true, usp_version_pending: true }, { status: 'draft', curr_step_id: null });
 
     expect(await screen.findByRole('heading', { name: baseTicket.title, level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '继续填写并提交' })).not.toBeInTheDocument();
@@ -193,5 +214,6 @@ describe('USP 快速单复用原有工单详情', () => {
 
     expect(await screen.findByRole('heading', { name: baseTicket.title, level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '继续填写并提交' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
   });
 });

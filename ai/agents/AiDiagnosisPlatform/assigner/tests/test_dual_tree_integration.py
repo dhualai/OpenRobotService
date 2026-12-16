@@ -440,7 +440,8 @@ class TestDispatchFlowDualTreeFlow:
                patch.object(flow, "_resolve_creator_id", return_value=None), \
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None):
+               patch.object(flow, "_config_project_manager", return_value=None), \
+               patch.object(flow, "_active_user_ids", return_value={"u2"}):
                 return await flow.aassign(_ticket(), engs)
 
         out = asyncio.run(_go())
@@ -461,7 +462,8 @@ class TestDispatchFlowDualTreeFlow:
                patch.object(flow, "_resolve_creator_id", return_value=None), \
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None):
+               patch.object(flow, "_config_project_manager", return_value=None), \
+               patch.object(flow, "_active_user_ids", return_value={"u1"}):
                 return await flow.aassign(_ticket(dispatch_hint="severe"), engs)
 
         out = asyncio.run(_go())
@@ -661,7 +663,18 @@ class TestDualTreeHistoryRoute:
         pool = _build_candidate_pool([both, org], eng_map)
         assert [p.user_id for p in pool] == ["b", "o"]
 
-    def test_clear_tree_hit_beats_history_only_without_arbitration(self, monkeypatch):
+    def test_candidate_pool_is_capped_and_keeps_preferred(self):
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import MAX_CANDIDATE_POOL
+        people = [PersonHit(user_id=f"b{i}", name=f"双路{i}", sides=["技能", "组织"], nodes=[]) for i in range(12)]
+        people += [PersonHit(user_id=f"s{i}", name=f"仅技能{i}", sides=["技能"], nodes=[]) for i in range(4)]
+        people += [PersonHit(user_id=f"o{i}", name=f"仅组织{i}", sides=["组织"], nodes=[]) for i in range(25)]
+        eng_map = {p.user_id: _eng(p.user_id, p.name) for p in people}
+        pool = _build_candidate_pool(people, eng_map, preferred_assignee_id="o24")
+        assert len(pool) == MAX_CANDIDATE_POOL == 20
+        assert pool[-1].user_id == "o24"
+        assert len({p.user_id for p in pool}) == len(pool)
+
+    def test_tree_and_history_candidates_go_to_arbitration(self, monkeypatch):
         hits = [{"engineer_id": "u2", "title": "路径规划中排查", "score": 0.82}]
         self._patch_history(monkeypatch, {"u2": 0.82}, hits)
         llm = _MockLlm([
@@ -673,11 +686,38 @@ class TestDualTreeHistoryRoute:
             _ticket(title="路径规划中卡住"), self._engs(), llm=llm, catalog=self._catalog(),
         ))
         assert res is not None
-        assert res.engineer_id == "u1"
-        assert "裁决" not in res.reasoning
-        assert "技能判断" in llm.prompts[-1]
+        assert res.engineer_id == "u2"
+        assert res.reasoning
+        assert "裁决" in llm.prompts[-1]
+        assert "不要执行" in llm.prompts[-1]
         assert res.profile["dual_tree"]["history"]["added"] == ["夏泽龙"]
         assert res.profile["dual_tree"]["history"]["hits"][0]["engineer_id"] == "u2"
+
+    def test_org_only_candidate_can_win_over_dual_tree_hit_via_arbitration(self):
+        cat = Catalog(
+            leaves=[
+                SkillLeaf(
+                    id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
+                    keywords=["路径规划"], anchor="", engineer_ids=["u1"], domain="调度系统",
+                    description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
+                ),
+            ],
+            departments=[
+                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2"]),
+            ],
+            names={"u1": "徐浩南", "u2": "夏泽龙"},
+            source="resp_trees",
+        )
+        llm = _MockLlm([
+            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
+            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+            '{"engineer_id":"u2","confidence":0.86,"reason":"职责描述更匹配路径规划"}',
+        ])
+        res = asyncio.run(run_dual_tree(_ticket(), self._engs(), llm=llm, catalog=cat))
+        assert res is not None
+        assert res.engineer_id == "u2"
+        assert len(llm.prompts) == 3
+        assert "职责描述" in llm.prompts[-1] or "责任模块" in llm.prompts[-1]
 
     def test_history_alone_can_dispatch_when_trees_find_nobody(self, monkeypatch):
         self._patch_history(monkeypatch, {"u2": 0.8}, [{"engineer_id": "u2", "title": "旧单", "score": 0.8}])
@@ -686,7 +726,7 @@ class TestDualTreeHistoryRoute:
             _ticket(title="很短的标题"), self._engs(), llm=llm, catalog=self._catalog(),
         ))
         assert res is not None and res.engineer_id == "u2"
-        assert "历史相似工单" in res.reasoning
+        assert res.reasoning
         assert "历史相似命中" in res.candidates[0]["tags"]
         assert not res.candidates[0]["sides"]
         assert res.confidence_score == round(min(0.78, 0.45 + 0.4 * 0.8), 2)
@@ -699,8 +739,8 @@ class TestDualTreeHistoryRoute:
         ])
         res = asyncio.run(run_dual_tree(_ticket(), self._engs(), llm=llm, catalog=self._catalog()))
         assert res is not None and res.engineer_id == "u1"
-        assert len(llm.prompts) == 3
-        assert "技能判断" in llm.prompts[-1]
+        assert len(llm.prompts) == 2
+        assert all("技能判断" not in prompt for prompt in llm.prompts)
         assert res.profile["dual_tree"]["history"]["added"] == []
 
     def test_history_disabled_by_config_never_touches_retriever(self):

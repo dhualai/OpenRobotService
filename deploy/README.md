@@ -241,3 +241,56 @@ python deploy/deploy.py -e test --rollback latest \
 
 常用可选参数：`--no-backup`（跳过备份，不推荐）、`--backup-keep N`、`--remote-tmp DIR`、
 `--yes`（跳过生产交互确认，CI 用）、`--no-sudo`（服务器已给 supervisor 组 socket 权限）。
+
+---
+
+## 谷歌登录 JWKS 本地镜像（ORS-1521 B 方案）
+
+**背景**：后端校验 Google ID token 需要 Google 公开公钥（JWKS）。本服务器直连 Google 证书端点不通，原本从 GitHub 镜像仓（`Zhangjlfdf/google-jwks-mirror`，Actions 每小时同步 Google 官方证书）经 `api.github.com` 拉取。为避免验签可用性依赖 GitHub、并绕开匿名 API 限流（60 次/小时/IP），改为「本机 nginx 静态文件 + 定时同步」：后端 `GOOGLE_JWKS_URL` 指向自家地址，验签时完全不访问外网。
+
+链路：
+
+```
+Google 官方证书 ─(GitHub Actions 每小时)→ Zhangjlfdf/google-jwks-mirror
+  ─(本机 cron 每 10 分钟：backend/scripts/sync_google_jwks_cron.sh 拉取+校验+原子替换)→
+  /data/apps/OpenRobotService/nginx/jwks/google-jwks.json
+  ─(nginx location ^~ /t/jwks/、/p/jwks/ 静态 alias)→ https://usp.ep-zl.com/{t,p}/jwks/google-jwks.json
+  ─(后端 GOOGLE_JWKS_URL，内存缓存 6 小时)→ 本地验签
+```
+
+**一次性部署步骤（`usp-a` 身份，服务器 125.122.97.107）**：
+
+```bash
+# 1) 安装同步脚本并首次手动执行（生成 /data/apps/OpenRobotService/nginx/jwks/google-jwks.json）
+cp backend/scripts/sync_google_jwks_cron.sh ~/bin/sync_google_jwks_cron.sh
+chmod +x ~/bin/sync_google_jwks_cron.sh
+mkdir -p /data/apps/OpenRobotService/nginx/jwks
+~/bin/sync_google_jwks_cron.sh && tail -3 ~/google_jwks_sync.log
+#   期望日志：updated /data/apps/.../google-jwks.json (keys=2, ×××× bytes)
+
+# 2) crontab 加一行（每 10 分钟；与 usp_release_kb_sync_cron.sh 落地习惯一致）
+crontab -e
+# */10 * * * * $HOME/bin/sync_google_jwks_cron.sh >> $HOME/google_jwks_sync.log 2>&1
+
+# 3) mmp nginx 加静态 location（/data/apps/mmp/nginx/conf/nginx.conf 的 443 server 内；
+#    仓库 deploy/nginx/conf/nginx.conf 已同步台账，两块与仓库同款）：
+#      location ^~ /t/jwks/ { alias /data/apps/OpenRobotService/nginx/jwks/; add_header Cache-Control "no-store"; }
+#      location ^~ /p/jwks/ { alias /data/apps/OpenRobotService/nginx/jwks/; add_header Cache-Control "no-store"; }
+#    改完 nginx -t 后在容器内 reload mmp nginx（按现有方式执行）
+
+# 4) 改后端 .env 并重启后端
+#    test: GOOGLE_JWKS_URL=https://usp.ep-zl.com/t/jwks/google-jwks.json
+#    prod: GOOGLE_JWKS_URL=https://usp.ep-zl.com/p/jwks/google-jwks.json
+
+# 5) 验证
+curl -s -o /dev/null -w '%{http_code}\n' https://usp.ep-zl.com/t/jwks/google-jwks.json   # 期望 200
+curl -s https://usp.ep-zl.com/t/jwks/google-jwks.json | python3 -c "import json,sys; print(len(json.load(sys.stdin)['keys']))"  # 期望 ≥2
+```
+
+**运维要点**：
+
+- **失败保护**：拉取失败（curl 非 2xx/超时/网络错）或 JSON 校验失败（`keys` 为空、缺 `kty/kid/alg/use/n/e`）一律**保留旧文件**不覆盖，原因记入 `~/google_jwks_sync.log`；文件替换为同目录 `mv` 原子 rename，nginx 不会读到半截文件；内容未变不重写（mtime 稳定）
+- **换密钥后立即生效**：服务器上手动跑 `~/bin/sync_google_jwks_cron.sh` 后重启后端（清内存缓存）；否则等 cron 下一次同步 + 缓存过期/未知 kid 强制刷新自动生效
+- **回滚**：`.env` 的 `GOOGLE_JWKS_URL` 改回 `https://api.github.com/repos/Zhangjlfdf/google-jwks-mirror/contents/public/google-jwks.json` 并重启后端即可（cron/nginx/文件保留不影响）
+- **本地测试脚本**（改环境变量指向本地文件即可）：
+  `JWKS_SOURCE_URL=file:///tmp/jwks-sample.json JWKS_OUT_FILE=/tmp/out.json JWKS_LOG_FILE=/tmp/sync.log bash backend/scripts/sync_google_jwks_cron.sh`

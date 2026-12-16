@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.models.usp_version import UspVersion, UspVersionMember
+from app.models.ors_version import OrsVersion
 
 
 def tasks():
@@ -17,6 +18,7 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
     worker = tasks()
     engine = create_engine("sqlite://")
     UspVersion.__table__.create(engine)
+    OrsVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     monkeypatch.setattr(worker, "SessionLocal", lambda: Session(engine))
     now = datetime(2026, 12, 9, 4, tzinfo=timezone.utc)
@@ -25,7 +27,8 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
         before = set(session.scalars(select(UspVersion.version_id)))
     assert "2.11.0" in before
 
-    def fail_after_insert(database, instant, root):
+    def fail_after_insert(database, instant, root, *, scan_history):
+        assert not scan_history
         database.add(UspVersion(version_id="9.0.0", document_ids=[], updated_by="must-rollback"))
         database.flush()
         raise RuntimeError("injected failure")
@@ -38,17 +41,21 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
     engine.dispose()
 
 
-def test_background_recovers_interrupted_release_publication_without_a_page_visit(monkeypatch, tmp_path):
+@pytest.mark.parametrize("product", ["usp", "ors"])
+def test_background_recovers_interrupted_release_publication_without_a_page_visit(monkeypatch, tmp_path, product):
     from app.modules.admin.services import usp_release_content
 
     worker = tasks()
     engine = create_engine("sqlite://")
     UspVersion.__table__.create(engine)
+    OrsVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     monkeypatch.setattr(worker, "SessionLocal", lambda: Session(engine))
-    (tmp_path / "team/USP/release_notes/版本历史").mkdir(parents=True)
+    (tmp_path / f"team/{product.upper()}/release_notes/版本历史").mkdir(parents=True)
+    version_id = "ors:release-7" if product == "ors" else "2.11.0"
     with Session(engine) as db:
-        row = UspVersion(version_id="2.11.0", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
+        model = OrsVersion if product == "ors" else UspVersion
+        row = model(version_id=version_id, document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-07T09:00:00+08:00"})
         db.add(row)
         db.commit()
         actor = {"id": "editor", "name": "编辑人员"}
@@ -69,9 +76,13 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
         db.rollback()
     assert not path.exists()
     worker.run_once(now=datetime(2026, 12, 10, 1, tzinfo=timezone.utc), kb_root=tmp_path)
-    assert path.read_text(encoding="utf-8") == "恢复后正文"
     with Session(engine) as db:
-        assert not db.get(UspVersion, "2.11.0").version_meta["release_state"]["sync_pending"]
+        pending = db.get(model, version_id).version_meta["release_state"]["sync_pending"]
+        if product == "ors":
+            assert path.read_text(encoding="utf-8") == "恢复后正文"
+            assert not pending
+        else:
+            assert not path.exists() and pending
     engine.dispose()
 
 
@@ -92,7 +103,11 @@ def test_scheduler_retries_after_failure_instead_of_stopping(monkeypatch):
         if len(attempts) == 2:
             raise asyncio.CancelledError
 
+    async def no_pending_generation():
+        return None
+
     monkeypatch.setattr(worker, "run_once", run)
+    monkeypatch.setattr(worker, "process_next_generation", no_pending_generation)
     monkeypatch.setattr(worker.asyncio, "to_thread", inline)
     monkeypatch.setattr(worker.asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):

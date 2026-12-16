@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Pencil, X } from 'lucide-react';
 import {
-  fetchUspMemberOptions, fetchUspMembers, saveUspMembers, USP_MEMBER_ROLES,
-  type UspMember, type UspMemberBinding, type UspMemberRole, type UspMembersResponse,
+  USP_MEMBER_ROLES, DEFAULT_FOR_TASK_TYPES,
+  type DefaultForTaskType, type UspMember, type UspMemberBinding, type UspMemberRole, type UspMembersResponse,
 } from '@/api/usp';
+import { useProductApi } from './productApi';
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
+
+const DEFAULT_FOR_LABELS: Record<DefaultForTaskType, string> = {
+  requirement: '需求单',
+  fix: '基线缺陷单',
+};
 
 function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }: {
   versionId: string; members: UspMember[]; legacyUnverified: boolean; onClose: () => void; onSaved: (response: UspMembersResponse) => void;
 }) {
+  const { api: { fetchUspMemberOptions, saveUspMembers } } = useProductApi();
   const options = useUspResource(fetchUspMemberOptions);
-  const [draft, setDraft] = useState<UspMemberBinding[]>(() => members.map(({ role, user_id }) => ({ role, user_id })));
+  const [draft, setDraft] = useState<UspMemberBinding[]>(() => members.map(({ role, user_id, default_for }) => ({ role, user_id, default_for: default_for || [] })));
   const [role, setRole] = useState<UspMemberRole>('负责人');
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
@@ -53,7 +60,24 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
 
   const toggle = (userId: string, checked: boolean) => {
     setError('');
-    setDraft((current) => checked ? [...current, { role, user_id: userId }] : current.filter((member) => !(member.role === role && member.user_id === userId)));
+    if (checked) {
+      setDraft((current) => [...current, { role, user_id: userId, default_for: [] }]);
+    } else {
+      setDraft((current) => current.filter((member) => !(member.role === role && member.user_id === userId)));
+    }
+  };
+
+  /** 切换某个已选成员的 default_for 类型勾选 */
+  const toggleDefaultFor = (roleValue: UspMemberRole, userId: string, taskType: DefaultForTaskType, checked: boolean) => {
+    setError('');
+    setDraft((current) => current.map((m) => {
+      if (m.role !== roleValue || m.user_id !== userId) return m;
+      const list = m.default_for ? [...m.default_for] : [];
+      const idx = list.indexOf(taskType);
+      if (checked && idx < 0) list.push(taskType);
+      else if (!checked && idx >= 0) list.splice(idx, 1);
+      return { ...m, default_for: list };
+    }));
   };
 
   const save = async () => {
@@ -86,12 +110,32 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
           {!filtered.length && <p className="usp-empty">{needle ? '没有匹配的部门人员' : '该部门暂无可选在职人员'}</p>}
         </div>}
         <div className="usp-editor__selected">
+          <p className="usp-hint" style={{ margin: '0 0 8px' }}>勾选下方标记后，此人员将在创建对应类型工单时自动加入「业务角色参与人」。</p>
           {USP_MEMBER_ROLES.map((item) => <div className="usp-member-row" key={item}>
             <span className="usp-member-row__role">{item}</span>
             <div className="usp-member-row__people">
               {draft.filter((member) => member.role === item).map((member) => {
                 const person = available.find((candidate) => candidate.id === member.user_id) || members.find((candidate) => candidate.user_id === member.user_id);
-                return <span className="usp-member-chip" key={member.user_id}>{person?.name || member.user_id}<button type="button" disabled={saving} aria-label={`移除${item}${person?.name || member.user_id}`} onClick={() => setDraft((current) => current.filter((candidate) => !(candidate.role === item && candidate.user_id === member.user_id)))}><X size={12} /></button></span>;
+                const activeDefaults = member.default_for || [];
+                return (
+                  <span className="usp-member-chip" key={member.user_id}>
+                    {person?.name || member.user_id}
+                    <span className="usp-member-chip__defaults">
+                      {DEFAULT_FOR_TASK_TYPES.map((tt) => (
+                        <label key={tt} className="usp-default-tag">
+                          <input
+                            type="checkbox"
+                            disabled={saving}
+                            checked={activeDefaults.includes(tt)}
+                            onChange={(e) => toggleDefaultFor(item, member.user_id, tt, e.target.checked)}
+                          />
+                          {DEFAULT_FOR_LABELS[tt]}
+                        </label>
+                      ))}
+                    </span>
+                    <button type="button" disabled={saving} aria-label={`移除${item}${person?.name || member.user_id}`} onClick={() => setDraft((current) => current.filter((candidate) => !(candidate.role === item && candidate.user_id === member.user_id)))}><X size={12} /></button>
+                  </span>
+                );
               })}
               {!draft.some((member) => member.role === item) && <span className="usp-muted">未配置</span>}
             </div>
@@ -108,13 +152,15 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
 export default function UspMembers({ versionId, fallbackVersionId, legacyUnverified = false, onRetryVersions, onEdit }: {
   versionId: string; fallbackVersionId?: string; legacyUnverified?: boolean; onRetryVersions?: () => void; onEdit?: () => void;
 }) {
+  const { product, api: { fetchUspMembers } } = useProductApi();
   const [editing, setEditing] = useState(false);
-  const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId]);
+  const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId, fetchUspMembers]);
   const resource = useUspResource(load);
 
   return (
     <UspCard title="版本参与人员" action={versionId && resource.data?.can_edit ? <button className="usp-button" type="button" aria-label="编辑参与人员" onClick={() => { onEdit?.(); setEditing(true); }}><Pencil size={14} />编辑</button> : undefined}>
       {versionId ? <>
+        {product === 'usp' && <p className="usp-hint">产品经理、负责人（领导）、研发等人员配置一次后，后续未单独配置的版本默认沿用此人员配置；调整某个版本后，其后续未单独配置的版本沿用新配置。已生成版本单的处理人请在系统任务中转派。</p>}
         {legacyUnverified && <div className="usp-legacy-warning"><p>发布版本列表加载失败，旧版人员配置可能未完整读取，暂不能确认未配置的角色。</p><button className="usp-button" type="button" onClick={onRetryVersions}>重试人员版本映射</button></div>}
         <UspResourceState {...resource} label="参与人员" />
         {resource.data && <div className="usp-members">{USP_MEMBER_ROLES.map((role) => {

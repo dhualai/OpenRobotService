@@ -1,4 +1,4 @@
-"""Read-only release drafts from selected work orders and visible version-ticket links."""
+"""Generate unpublished Release Markdown from work orders."""
 
 import json
 import re
@@ -183,11 +183,10 @@ def _selected_ids(task_ids: list[str]) -> list[int]:
 
 async def generate_release_draft(
     db: Session, actor: dict | None, version_id: str, task_ids: list[str],
+    *, product: str = "usp",
 ) -> dict:
-    """Return an unpublished draft; callers validate the version and edit access."""
-    statement = _visible_tasks(
-        actor, Task.id, Task.title, Task.description, Task.status, Task.task_type.label("type"),
-    )
+    """The worker passes no actor and uses a single persisted version ticket."""
+    statement = _visible_tasks(actor, Task.id, Task.title, Task.description, Task.status, Task.task_type.label("type"))
     selected = _selected_ids(task_ids)
     if actor is None and len(selected) != 1:
         raise HTTPException(422, "自动生成 Release 需要一张版本单")
@@ -235,16 +234,18 @@ async def generate_release_draft(
             "status": row.status.value,
             "type": row.type.value,
         })
-    feature_context = release_context(db, version_id)
+    if product not in {"usp", "ors"}:
+        raise HTTPException(422, "未知产品")
+    feature_context = release_context(db, version_id) if product == "usp" else []
     prompt = json.dumps({
-        "product": "USP",
+        "product": product.upper(),
         "version_id": version_id,
         "work_orders": sources,
         "platform_guidance": platform_guidance(),
         "section_guidance": section_guidance(),
         "confirmed_feature_catalog": feature_context,
     }, ensure_ascii=False)
-    system_prompt = SYSTEM_PROMPT
+    system_prompt = SYSTEM_PROMPT.replace("USP", product.upper())
     if len(prompt) + len(system_prompt) > MAX_PROMPT_CHARS:
         raise HTTPException(422, "所选工单内容超过 AI 输入长度限制，请减少选择数量")
     try:

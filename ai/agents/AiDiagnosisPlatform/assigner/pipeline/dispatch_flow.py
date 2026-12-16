@@ -344,6 +344,17 @@ class DispatchFlow:
         row = self._load_project_row(ticket)
         project_pm_id, project_pm_name = self._pm_from_row(row, engineers)
         cfg_pm = self._config_project_manager()
+        active_ids = self._active_user_ids()
+        if active_ids is not None:
+            if contact_id and str(contact_id) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效项目对接人 {contact_id}")
+                contact_id, contact_name = None, None
+            if project_pm_id and str(project_pm_id) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效项目项目经理 {project_pm_id}")
+                project_pm_id, project_pm_name = None, None
+            if cfg_pm and str(cfg_pm[0]) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效配置项目经理 {cfg_pm[0]}")
+                cfg_pm = None
         result = self._fallback_decision.decide(
             contact_id=contact_id,
             contact_name=contact_name,
@@ -555,6 +566,19 @@ class DispatchFlow:
             looked = self._lookup_user_name(pmid)
             name = looked or pmid
         return pmid, name
+
+    @staticmethod
+    def _active_user_ids() -> Optional[set]:
+        """当前 active 用户 ID 集合；查询失败返回 None（此时不阻断兜底）。"""
+        try:
+            from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import (
+                _fetch_from_users_table,
+            )
+            rows = _fetch_from_users_table() or []
+            return {str(row.get("id")) for row in rows if row and row.get("id")}
+        except Exception as e:
+            logger.warning(f"[派单] 校验兜底人有效性失败，跳过校验: {e}")
+            return None
 
     def _lookup_user_name(self, user_id: str) -> Optional[str]:
         try:

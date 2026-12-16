@@ -1,4 +1,4 @@
-﻿import re
+import re
 
 from fastapi import HTTPException
 

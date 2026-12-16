@@ -88,6 +88,32 @@
   --blue-5: oklch(0.94 0.06 226);
   --blue-soft: oklch(0.965 0.03 226);
 
+  /* ── 紫色阶（需求单专属，深 → 浅） ── */
+  --purple-1: oklch(0.48 0.16 290);
+  --purple-2: oklch(0.58 0.17 288);
+  --purple-3: oklch(0.68 0.18 286);
+  --purple-4: oklch(0.82 0.15 284);
+  --purple-5: oklch(0.92 0.09 282);
+  --purple-soft: oklch(0.96 0.035 282);
+
+  --requirement-text: oklch(0.46 0.055 286);
+  --requirement-soft: oklch(0.965 0.018 286);
+  --requirement-accent: oklch(0.80 0.045 286);
+  --requirement-line: oklch(0.72 0.05 286);
+  --requirement-glow: oklch(0.80 0.045 286 / 0.16);
+
+  --release-text: oklch(0.46 0.055 150);
+  --release-soft: oklch(0.965 0.018 150);
+  --release-accent: oklch(0.80 0.045 150);
+  --release-line: oklch(0.72 0.05 150);
+  --release-glow: oklch(0.80 0.045 150 / 0.16);
+
+  --fix-text: oklch(0.46 0.055 15);
+  --fix-soft: oklch(0.965 0.018 15);
+  --fix-accent: oklch(0.80 0.045 15);
+  --fix-line: oklch(0.72 0.05 15);
+  --fix-glow: oklch(0.80 0.045 15 / 0.16);
+
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
   --shadow-float: 0 2px 6px oklch(0.5 0.01 220 / 0.06), 0 16px 40px oklch(0.5 0.01 220 / 0.1);
@@ -3879,6 +3905,156 @@ html, body, #root {
   box-shadow: var(--shadow-sm);
 }
 
+/* ═══════════════════════════════════════════════════════════════
+   需求单 / 版本单 / 基线缺陷：炫彩流动边框 + 独立 L3 人员布局
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 卡片基础：加 position + 隐藏原边框，改用伪元素画流动边框 ── */
+.task-card2[data-ticket-type="requirement"],
+.task-card2[data-ticket-type="release"],
+.task-card2[data-ticket-type="fix"] {
+  position: relative;
+  isolation: isolate;
+  border: none;
+  /* 内缩 2px 让伪元素 2px 边框不遮内容 */
+  padding: calc(14px - 2px) calc(16px - 2px);
+}
+
+/* 流动边框：横向 linear-gradient + background-position 动画，颜色沿着边框循环流过 */
+.task-card2[data-ticket-type="requirement"]::before,
+.task-card2[data-ticket-type="release"]::before,
+.task-card2[data-ticket-type="fix"]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;                 /* 边框粗度 1.5 → 2px */
+  background: linear-gradient(
+    90deg,
+    var(--flow-color-1),
+    var(--flow-color-2),
+    var(--flow-color-3),
+    var(--flow-color-1),
+    var(--flow-color-2),
+    var(--flow-color-3)
+  );
+  background-size: 220% 100%;   /* 更紧凑的渐变条，色带更宽、过渡更平滑 */
+  background-position: 0% 50%;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box,
+                linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+          mask-composite: exclude;
+  animation: task-card2-flow 4.5s linear infinite;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* 低饱和度紫色系（需求单） */
+.task-card2[data-ticket-type="requirement"] {
+  --flow-color-1: oklch(0.84 0.04 286);   /* purple 主 */
+  --flow-color-2: oklch(0.88 0.025 325);   /* pink   辅 */
+  --flow-color-3: oklch(0.82 0.038 255);   /* indigo 辅 */
+}
+/* 低饱和度浅绿色系（版本单） */
+.task-card2[data-ticket-type="release"] {
+  --flow-color-1: oklch(0.88 0.035 150);
+  --flow-color-2: oklch(0.91 0.025 140);
+  --flow-color-3: oklch(0.86 0.038 165);
+}
+/* 低饱和度灰玫瑰色系（基线缺陷 / FIX） */
+.task-card2[data-ticket-type="fix"] {
+  --flow-color-1: oklch(0.84 0.04 15);    /* red     主 */
+  --flow-color-2: oklch(0.88 0.03 25);    /* crimson 辅 */
+  --flow-color-3: oklch(0.90 0.025 0);     /* rose    辅 */
+}
+
+@keyframes task-card2-flow {
+  /* 颜色条从左向右流过边框（position 0 → background-size 300% → 回到 0 无缝循环） */
+  to { background-position: 300% 50%; }
+}
+
+/* hover 时加速 + 阴影增强 */
+.task-card2[data-ticket-type="requirement"]:hover,
+.task-card2[data-ticket-type="release"]:hover,
+.task-card2[data-ticket-type="fix"]:hover {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--flow-color-1) 35%, transparent),
+    0 6px 22px color-mix(in oklab, var(--flow-color-1) 22%, transparent);
+}
+
+/* ── L3 People revamped：处理人（强调）→ 参与人（淡化） ── */
+.task-card2__people--revamped {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+  margin: 4px 0;
+  z-index: 0;
+}
+
+/* 处理人头像外层：relative 放角标，不挡文字 */
+.task-card2__people--revamped .task-card2__people-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;   /* 拉开头像（含 ring）和名字的距离 */
+}
+.task-card2__people--revamped .task-card2__avatar--assignee-wrap {
+  position: relative;
+  display: inline-block;
+}
+/* 头像：ring 外推，避免轮廓和名字视觉碰撞 */
+.task-card2__people--revamped .task-card2__avatar--assignee {
+  width: 22px; height: 22px;
+  font-size: 10px;
+  outline: 2px solid var(--flow-color-1);
+  outline-offset: 3px;   /* 比之前 2px 再外推 1px */
+}
+/* 角标：纯几何——彩色小圆 + 内部白心（无文字） */
+.task-card2__badge--assignee {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 10px; height: 10px;
+  border-radius: 999px;
+  background: var(--flow-color-1);
+  box-shadow: 0 0 0 1.5px var(--card),
+              inset 0 0 0 2.5px var(--card);
+  /* 三层结构：彩底 + 白外圈 + 彩中心点 */
+  /* 通过 box-shadow 叠加第二层，再用 ::after 做中心点 */
+}
+.task-card2__badge--assignee::after {
+  content: '';
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 4px; height: 4px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--flow-color-1);
+}
+/* 名字：加粗 */
+.task-card2__people--revamped .task-card2__person-name--assignee {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* 分隔箭头：维持极淡 */
+.task-card2__people--revamped .task-card2__people-sep {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+/* 右边参与人：占满处理人右边的剩余空间，让 ResizeObserver 能算出真实可用宽度。 */
+.task-card2__people--revamped .task-card2__people-right {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .task-card2__head {
   display: flex;
   align-items: center;
@@ -4048,14 +4224,22 @@ html, body, #root {
    箭头与堆叠都回归常规流 → 箭头宽度用 100% 直接跟随堆叠盒，
    不再依赖「相对整行 flow 求解」的绝对定位（那会把线拉成整行宽、并顶到行底）。 */
 .task-card2__flow--stacked {
-  flex: 0 1 auto; /* ⚠️ 覆盖基础类的固定宽，否则永远 32px、无法跟随堆叠宽 */
-  width: auto; /* 复位基础类 width:32px：宽度由堆叠内容决定，箭头再按 100%+12px 跟随 */
+  flex: 1 1 auto; /* 覆盖基础类的固定宽，改为占满剩余空间供 ResizeObserver 观测 */
+  width: auto; /* 复位基础类 width:32px：宽度由 flex-grow 分配 */
   margin-left: 0; /* 两侧等宽已保证堆叠+箭头组居中，无需 auto 边距 */
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 0; /* 复位基础类 min-width，避免堆叠更窄时反向撑宽 */
+  min-width: 0; /* 复位基础类 min-width，允许收缩 */
+}
+/* 内容包裹层：宽度由堆叠头像决定（max-content），箭头 width:100% 跟随这个宽度，
+   而不是外层 flex 容器的剩余空间宽度（那会被拉得过长）。 */
+.task-card2__flow--stacked .task-card2__flow-inner {
+  width: max-content;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .task-card2__flow--stacked .task-card2__person-arrow {
   position: static; /* 归入常规流：落在堆叠下方，作其「下划线」 */
@@ -7470,13 +7654,23 @@ html, body, #root {
   background: #e8eaf0;
 }
 
-/* 谷歌登录按钮（ORS-1521）：自绘视觉层与登录页整体同款（48px 高、12px 圆角、浅灰底同 login-field），
-   透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮 40px 胶囊样式不可定制） */
+/* 谷歌登录按钮（ORS-1521）：亮白卡片观感——纯白底 + 极浅描边（内阴影模拟，不占尺寸）+ 柔和外投影，
+   与上方浅灰输入框拉开层次；透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮样式不可定制） */
 .google-login {
   position: relative;
   height: 48px;
   border-radius: 12px;
   overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px rgba(15, 23, 42, 0.10);
+  transition: box-shadow 0.15s ease;
+}
+
+.google-login:hover {
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08), 0 10px 24px rgba(15, 23, 42, 0.15);
+}
+
+.google-login:active {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 8px rgba(15, 23, 42, 0.10);
 }
 
 .google-login__view {
@@ -7486,7 +7680,8 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: var(--muted);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #eef1f6;
   color: var(--foreground);
   font-size: 15px;
   font-weight: 500;
@@ -7495,7 +7690,7 @@ html, body, #root {
 }
 
 .google-login:hover .google-login__view {
-  background: color-mix(in oklab, var(--muted) 92%, var(--foreground) 8%);
+  background: #f7faff;
 }
 
 .google-login__gis {
@@ -8824,11 +9019,15 @@ html, body, #root {
   background: var(--card);
   border-radius: 16px 16px 0 0;
   z-index: 1001;
-  animation: user-select-slide-up 0.22s ease;
+  /* 用 transition 替代 animation，避免 animation 结束后 transform 残留
+     （默认 animation-fill-mode: none 会让元素回到动画前 transform 值，
+      而 translateY(100%) 是动画 from 状态，不是元素自身样式，导致浏览器
+      计算出一个残留的 matrix(1,0,0,1,0,168.8) 把整个面板推到视口外） */
+  transform: translateY(0);
+  transition: transform 0.22s ease;
 }
-@keyframes user-select-slide-up {
-  from { transform: translateY(100%); }
-  to { transform: translateY(0); }
+.user-select__panel-hidden {
+  transform: translateY(100%);
 }
 .user-select__panel-header {
   display: flex;
@@ -9811,6 +10010,14 @@ html, body, #root {
   --blue-5: oklch(0.94 0.06 226);
   --blue-soft: oklch(0.965 0.03 226);
 
+  /* ── 紫色阶（需求单专属，深 → 浅） ── */
+  --purple-1: oklch(0.48 0.16 290);
+  --purple-2: oklch(0.58 0.17 288);
+  --purple-3: oklch(0.68 0.18 286);
+  --purple-4: oklch(0.82 0.15 284);
+  --purple-5: oklch(0.92 0.09 282);
+  --purple-soft: oklch(0.96 0.035 282);
+
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
   --shadow-float: 0 2px 6px oklch(0.5 0.01 220 / 0.06), 0 16px 40px oklch(0.5 0.01 220 / 0.1);
@@ -9949,9 +10156,9 @@ html, body, #root {
   /* 子元素含 inline SVG，基线对齐会在底部留出几像素空隙 → 置 0 让箭头垂直居中精确 */
   line-height: 0;
 }
-/* 有堆叠：流线区收缩为内容宽 + 纵向居中列（与块 A 同步） */
+/* 有堆叠：流线区占满剩余空间 + 纵向居中列（让 ResizeObserver 能观测到真实可用宽） */
 .task-card2__flow--stacked {
-  flex: 0 1 auto; /* 覆盖基础类固定宽，宽度改由堆叠内容决定 */
+  flex: 1 1 auto; /* 覆盖基础类固定宽，改为占满剩余空间 */
   width: auto; /* 复位基础类 width:32px */
   margin-left: 0; /* 两侧等宽已保证居中 */
   display: flex;

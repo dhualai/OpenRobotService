@@ -3,11 +3,12 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 import re
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.services.usp_version_releases import discover_releases
+from app.modules.admin.services.product_versions import version_product
 
 
 CHINA = timezone(timedelta(hours=8), "Asia/Shanghai")
@@ -46,13 +47,19 @@ def canonical_id(version_id: str) -> str:
 
 
 def canonical_rows(rows: list[UspVersion]) -> dict[str, UspVersion]:
-    return {canonical_id(row.version_id): row for row in sorted(rows, key=lambda item: item.version_id == canonical_id(item.version_id))}
+    return {canonical_id(row.version_id): row for row in sorted(rows, key=lambda item: item.version_id == canonical_id(item.version_id)) if version_product(row.version_id) == "usp"}
+
+
+def lock_version_rows(db: Session) -> list[UspVersion]:
+    return list(db.scalars(select(UspVersion).where(~UspVersion.version_id.startswith("ors:")).order_by(UspVersion.version_id).with_for_update().execution_options(populate_existing=True)))
 
 
 def version_indexes(rows: list[UspVersion]) -> tuple[dict[str, UspVersion], dict[str, UspVersion]]:
     by_id = canonical_rows(rows)
     aliases = {}
     for row in rows:
+        if version_product(row.version_id) != "usp":
+            continue
         owner_id = canonical_id(row.version_id)
         for previous_id in (row.version_meta or {}).get("previous_ids", []):
             alias = canonical_id(previous_id)
@@ -83,7 +90,8 @@ def row_priority(row: UspVersion) -> tuple:
 def is_placeholder(row: UspVersion, member_ids: set[str] | None = None) -> bool:
     meta = row.version_meta or {}
     has_legacy_members = canonical_id(row.version_id) in {canonical_id(member_id) for member_id in (member_ids or set())}
-    return bool(meta.get("origin") == "calendar" and not meta.get("release") and not meta.get("configuration_locked") and not row.document_ids and not row.members and not row.members_configured and not has_legacy_members)
+    inherited = bool(meta.get("members_inherited_from"))
+    return bool(meta.get("origin") == "calendar" and not meta.get("release") and not meta.get("configuration_locked") and not meta.get("release_task_key") and not row.document_ids and (inherited or (not row.members and not row.members_configured and not has_legacy_members)))
 
 
 def manual_metadata(row: UspVersion | None, now: datetime, previous_ids: list[str] | None = None) -> dict:
@@ -116,9 +124,9 @@ def _proposed_version(start: datetime, previous: UspVersion | None) -> str:
     return f"{max(start.year - BASE_YEAR, 0)}.{start.month - 1}.{(start.day - 1) // 7}"
 
 
-def sync_versions(db: Session, now: datetime, kb_root: Path) -> None:
-    records = discover_releases(kb_root)
-    rows = list(db.scalars(select(UspVersion).with_for_update()))
+def sync_versions(db: Session, now: datetime, kb_root: Path, *, scan_history: bool = True) -> None:
+    records = discover_releases(kb_root) if scan_history else []
+    rows = [row for row in lock_version_rows(db) if version_product(row.version_id) == "usp"]
     by_id, aliases = version_indexes(rows)
     start = current_slot(now)
     horizon = _month_horizon(start)
@@ -179,7 +187,41 @@ def sync_versions(db: Session, now: datetime, kb_root: Path) -> None:
             for alias in rows:
                 if alias is not row and canonical_id(alias.version_id) == canonical_id(row.version_id):
                     alias.version_meta = {**(alias.version_meta or {}), "schedule_superseded": True}
+            if (row.version_meta or {}).get("members_inherited_from"):
+                db.execute(delete(UspVersionMember).where(UspVersionMember.version_id == row.version_id))
             db.delete(row)
+    db.flush()
+    inherit_members(db, now)
+
+
+def inherit_members(db: Session, now: datetime) -> None:
+    from app.modules.admin.api.usp import member_settings, replace_compatibility_members
+
+    db.flush()
+    rows = canonical_rows(lock_version_rows(db)).values()
+    ordered = sorted(rows, key=lambda row: (slot_for_row(row) or datetime.min.replace(tzinfo=CHINA), row_priority(row)))
+    source = None
+    bindings = []
+    start = current_slot(now)
+    for row in ordered:
+        meta = dict(row.version_meta or {})
+        if meta.get("schedule_superseded"):
+            continue
+        settings = member_settings(db, row.version_id, lock=True)
+        if not meta.get("members_inherited_from") and settings and (settings.members_configured or settings.members):
+            source = row
+            bindings = [dict(member) for member in settings.members]
+            continue
+        row_start = slot_for_row(row)
+        if source is None or row_start is None or row_start < start:
+            continue
+        if row.members == bindings and row.members_configured and meta.get("members_inherited_from") == canonical_id(source.version_id) and settings and settings.members == bindings:
+            continue
+        row.members = [dict(member) for member in bindings]
+        row.members_configured = True
+        row.updated_by = source.updated_by
+        row.version_meta = {**meta, "members_inherited_from": canonical_id(source.version_id)}
+        replace_compatibility_members(db, row.version_id, bindings)
     db.flush()
 
 

@@ -86,6 +86,14 @@ async def startup_event():
     except Exception as e:  # noqa: BLE001
         print(f"[项目信息节点] 播种失败（不影响启动）: {e}")
 
+    # admin 权限自动补齐：permissions 表缺失的编码 + role_permissions 缺失的绑定，
+    # 全新数据库 / 权限新增上线时后端启动自动补全，管理员无需手工执行 SQL。
+    try:
+        from app.modules.admin.services.admin_permission_seed import ensure_admin_permissions
+        ensure_admin_permissions()
+    except Exception as e:  # noqa: BLE001
+        print(f"[admin权限] 自动播种失败（不影响启动）: {e}")
+
     # 确保对象存储 bucket 存在（MinIO 未启动仅告警，不阻塞启动）
     try:
         from app.utils.minio_client import ensure_minio_buckets

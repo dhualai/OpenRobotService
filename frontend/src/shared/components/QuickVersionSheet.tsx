@@ -44,9 +44,9 @@ function versionText(value: string): string {
   return /^v/i.test(value) ? value : `v${value}`;
 }
 
-/** 展开口径：后台管理只有「版本号」，用日历口径标当前/历史/计划中 */
+/** 展开口径：状态优先用后台 `/usp/versions` 返回的 status；老接口没带才退回日历口径 */
 function tagLabel(version: UspVersion): string {
-  const status = uspVersionStatus(version.semver, new Date());
+  const status = version.status || uspVersionStatus(version.semver, new Date());
   if (status === '计划中') return '计划中';
   return status === '当前' ? '当前版本' : '历史版本';
 }
@@ -55,6 +55,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
+  const [currentVersionId, setCurrentVersionId] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [picking, setPicking] = useState('');
 
@@ -66,6 +67,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
       // 不再直连智库 release 接口。
       const data = await fetchUspManagedVersions();
       setVersions(managedVersionsToUspVersions(data));
+      setCurrentVersionId(data?.current_version_id || null);
     } catch {
       setError('版本列表加载失败，请重试');
     } finally {
@@ -84,26 +86,30 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     () => [...versions].sort(compareSemverDesc),
     [versions],
   );
-  // 当前版本 = 本周日历版本（与 USP 产品页「当前查看版本」同一口径）。
-  // 后台管理可能还没「新增版本」本周版本（例如本周 2.11.1 尚未生成），
-  // 此时用日历版本合成一个选项，id 暂用 semver，后续后台建了版本可按版本号对上。
+  // 当前版本 = 后台 `/usp/versions` 返回的 current_version_id（按发布日期排的那条）。
+  // 不能用日历公式猜：实际版本号按发布递增（本周可能是 2.11.2），日历只会算到 2.11.0。
+  // 后台没返回（例如本周 release 还没同步）时才用日历版本合成一个兜底选项。
   const current = useMemo<UspVersion>(() => {
+    const strip = (value: string) => String(value || '').replace(/^v/i, '');
+    const backendCurrent = currentVersionId
+      ? sorted.find((v) => v.id === currentVersionId || strip(v.semver) === strip(currentVersionId))
+      : undefined;
+    if (backendCurrent) return backendCurrent;
     const calendarCurrent = uspVersionForDate(new Date());
-    return sorted.find(
-      (v) => v.semver.replace(/^v/i, '') === calendarCurrent,
-    ) || {
+    return {
       id: calendarCurrent,
       semver: calendarCurrent,
       tags: ['latest'],
       published: false,
     };
-  }, [sorted]);
+  }, [sorted, currentVersionId]);
   const quickPicks = useMemo(() => {
     if (!current) return [] as UspVersion[];
     // 历史两个 = 按版本号紧邻当前版本的前两个（后台管理允许跳号，
     // 这里只按 semver 排序取相邻，不依赖任何发布状态）。
+    const strip = (value: string) => String(value || '').replace(/^v/i, '');
     const history = sorted
-      .filter((v) => v.id !== current.id && semverLess(v.semver, current.semver))
+      .filter((v) => strip(v.semver) !== strip(current.semver) && semverLess(v.semver, current.semver))
       .slice(0, 2);
     return [current, ...history];
   }, [sorted, current]);

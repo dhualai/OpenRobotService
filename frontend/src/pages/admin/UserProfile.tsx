@@ -811,10 +811,10 @@ export default function UserProfile() {
 
       <div ref={uspPasswordSectionRef} style={{ background: '#fff', borderRadius: 12, padding: 16, marginTop: 16 }}>
         <div style={{ fontSize: 14, fontWeight: 600, color: '#333', marginBottom: 4 }}>
-          USP 账号（与摇人吧账密一致）
+          USP 账户（用于网页版 + USP 客户端登录）
         </div>
         <div style={{ fontSize: 12, color: '#999', marginBottom: 12 }}>
-          此账号密码同时用于网页版登录与 USP 客户端登录；设置后即可在浏览器打开摇人吧，用「USP 账号 + 此密码」登录
+          设置 USP 密码后，可在网页版用「USP 账号 + USP 密码」登录摇人吧系统；也可用于 USP 客户端登录
         </div>
 
         <Field label="USP 账号" hint="根据姓名拼音自动生成，不可手动修改">
@@ -825,7 +825,7 @@ export default function UserProfile() {
           />
         </Field>
 
-        <Field label="USP 密码" hint="至少8位，含字母、数字、特殊字符；留空则不修改">
+        <Field label="USP 密码" hint="同时用于 USP 系统和摇人吧网页版登录；留空则不修改">
           <ClearableInput
             value={uspPasswordDraft}
             onChange={(v) => setUspPasswordDraft(String(v))}

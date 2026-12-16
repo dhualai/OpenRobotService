@@ -369,6 +369,7 @@ export default function Dashboard() {
                 <Link className="dashboard-product-entry__main" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
                 <Link className="dashboard-product-entry__menu" to="/version-management"><GitBranch size={14} /><span>版本管理</span></Link>
               </div>
+              <Link className="dashboard-product-entry" to="/admin/ors"><Cpu size={19} /><span>ORS 服务号</span></Link>
             </div>
           </>}
         </section>

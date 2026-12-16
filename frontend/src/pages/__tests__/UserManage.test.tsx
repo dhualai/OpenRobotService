@@ -147,6 +147,7 @@ describe('用户管理列表排序', () => {
     setup([mkUser({ id: 'u1', username: 'viewer', name: '查看者', usp_product_visible: override })]);
     fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const select = await screen.findByRole('combobox', { name: 'USP 产品可见性' });
+    expect(screen.getByText(/同时控制 USP 调度产品与 ORS 服务号/)).toBeInTheDocument();
     expect(select).toHaveValue(initial);
     fireEvent.change(select, { target: { value: selected } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
