@@ -98,6 +98,9 @@ class AssignmentWorker:
         await worker.stop()  # 优雅关闭
     """
 
+    # Step7 无人可派后，同一工单的最短重试间隔（秒），避免每分钟重复跑完整 LLM 链路
+    UNASSIGNABLE_RETRY_SECONDS = 600
+
     def __init__(self, interval: int = 60):
         self.interval = interval
         self._stop = asyncio.Event()
@@ -109,6 +112,8 @@ class AssignmentWorker:
         # 增量索引水位：首次扫描向前看 2 小时，之后与 interval 重叠，防重启漏单。
         self._index_since: Optional[datetime] = None
         self._warm_task: Optional[asyncio.Task] = None
+        # 技能反哺后台任务引用（防止被 GC；不阻塞派单主流程）
+        self._bg_tasks: set = set()
 
     async def run(self):
         """启动：订阅通道 + 定时扫描 并行"""
@@ -217,6 +222,7 @@ class AssignmentWorker:
                 task = db.query(Task).filter(
                     Task.id == task_id,
                     Task.status == "new",
+                    Task.source == "ai",
                 ).first()
                 if not task:
                     return None
@@ -276,6 +282,7 @@ class AssignmentWorker:
                 rows = (
                     db.query(Task)
                     .filter(
+                        Task.source == "ai",
                         Task.status == "new",
                         (Task.assigned_to == None) | (Task.assigned_to == ""),
                     )
@@ -328,6 +335,9 @@ class AssignmentWorker:
 
     async def _assign_one_locked(self, ticket: dict):
         t_id = ticket["id"]
+        if self._recently_unassignable(t_id):
+            logger.debug(f"派单跳过: task_id={t_id} 上次未指派，仍在重试冷却期")
+            return
         logger.debug(f"派单中: task_id={t_id}, title={ticket.get('title', '')[:30]}")
 
         # 原处理人 = 上一轮 task_dispatch_log（该工单已写过的最新一条）的 assigned_id。
@@ -362,6 +372,8 @@ class AssignmentWorker:
 
         # 派单结果写回数据库
         ok = self._update_task_assignee(t_id, result)
+        if ok and result.engineer_id:
+            self._schedule_skill_learning(ticket, result)
 
         # 同时从 Redis 待派单集合中移除
         try:
@@ -404,6 +416,53 @@ class AssignmentWorker:
                 f"派单完成: task_id={t_id}, assignee={result.engineer_name}, "
                 f"confidence={result.confidence_score:.0%}, decision={result.decision_type}"
             )
+
+    @staticmethod
+    def _recently_unassignable(task_id: int, now: Optional[datetime] = None) -> bool:
+        """最近一轮派单是 unassignable 且仍在冷却期内 → 跳过，避免重复消耗 LLM。"""
+        try:
+            from app.models.task_dispatch_log import TaskDispatchLog
+            from app.core.db import SessionLocal
+            db = SessionLocal()
+            try:
+                last = (
+                    db.query(TaskDispatchLog)
+                    .filter(TaskDispatchLog.task_id == task_id)
+                    .order_by(TaskDispatchLog.dispatch_round.desc())
+                    .first()
+                )
+                if not last or last.assigned_id:
+                    return False
+                profile = last.profile if isinstance(last.profile, dict) else {}
+                if not profile.get("unassignable") or last.created_at is None:
+                    return False
+                created = last.created_at
+                if created.tzinfo is not None:
+                    created = created.astimezone(timezone.utc).replace(tzinfo=None)
+                current = now or datetime.now(timezone.utc).replace(tzinfo=None)
+                if current.tzinfo is not None:
+                    current = current.astimezone(timezone.utc).replace(tzinfo=None)
+                return (current - created).total_seconds() < AssignmentWorker.UNASSIGNABLE_RETRY_SECONDS
+            finally:
+                db.close()
+        except Exception:
+            return False
+
+    def _schedule_skill_learning(self, ticket: dict, result) -> None:
+        """把技能反哺放到后台任务，不阻塞派单结果返回。"""
+        try:
+            profile = result.profile if isinstance(result.profile, dict) else {}
+            dual_tree = profile.get("dual_tree") if isinstance(profile.get("dual_tree"), dict) else {}
+            domains = str(dual_tree.get("domains") or "").strip()
+            domain = domains.split("、")[0] if domains else ""
+            if not domain or not result.engineer_id:
+                return
+            from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import learn_skill_gap
+            task = asyncio.create_task(learn_skill_gap(ticket, domain, result.engineer_id))
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+        except Exception as e:
+            logger.debug(f"[派单] 技能反哺任务创建失败（忽略）: {e}")
 
     @staticmethod
     def _fetch_prev_assignee(task_id: int) -> Optional[str]:

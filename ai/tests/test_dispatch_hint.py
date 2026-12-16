@@ -2,11 +2,12 @@
 
 覆盖：
   1. dispatch_hint_text 枚举话术映射（合法值/垃圾值/空）
-  2. 三个派单 prompt 注入（部门判定 / L1 召回 / Step6 决策）：
-     有值注入一行、无值不出现「提单提示」
+  2. 当前派单 prompt 注入（Step0 工单段 / 双树领域判定 / 多人裁决）：
+     有值注入一行、无值或垃圾值不出现「提单提示」
   3. _build_ticket 生成端：LLM 输出合法枚举 → result 写入；
      垃圾值/缺字段 → result 不写键（白名单防幻觉）
 """
+import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -45,30 +46,61 @@ def _ticket(**kw) -> TicketContext:
 
 
 # ================================================================
-# 2. 派单侧三个 prompt 注入
+# 2. 派单侧当前 prompt 注入
 # ================================================================
 
-_ENGS = [EngineerProfile(id="u1", name="张三")]
+class _CaptureLlm:
+    def __init__(self, reply: str = "{}"):
+        self.reply = reply
+        self.prompts: list[str] = []
+
+    async def complete(self, prompt, **kwargs):
+        self.prompts.append(prompt)
+        return self.reply
 
 
-def _dept_prompt(ticket) -> str:
-    from ai.agents.AiDiagnosisPlatform.assigner.filtering.signals.llm_dept_signal import LlmDeptSignal
-    return LlmDeptSignal()._build_prompt(ticket)
+def _step0_prompt(ticket: TicketContext) -> str:
+    from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import ticket_fields_block
+    return ticket_fields_block(ticket)
 
 
-def _recall_prompt(ticket) -> str:
-    from ai.agents.AiDiagnosisPlatform.assigner.recall.llm_recall import LlmRecall
-    return LlmRecall()._build_prompt(ticket, _ENGS, top_k=5)
+def _domain_prompt(ticket: TicketContext) -> str:
+    from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import DualTreeExperiment
+    from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.catalog import Catalog
+
+    llm = _CaptureLlm('{"domains":[]}')
+    asyncio.run(DualTreeExperiment(Catalog()).run({
+        "title": ticket.title,
+        "problem_description": ticket.problem_description,
+        "dispatch_hint": ticket.dispatch_hint or "",
+    }, llm))
+    return llm.prompts[0]
 
 
-def _decision_prompt(ticket) -> str:
-    from ai.agents.AiDiagnosisPlatform.assigner.ranking.llm_decision import LlmDecision
-    ranked = {"u1": {"total_score": 0.9, "llm_score": 0.9,
-                     "semantic_score": 0.5, "history_score": 0.3}}
-    return LlmDecision()._build_prompt(ticket, _ENGS, {}, ranked)
+def _decision_prompt(ticket: TicketContext) -> str:
+    from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import _arbitrate_candidates
+    from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import (
+        ExperimentResult, PersonHit,
+    )
+
+    pool = [
+        PersonHit(user_id="u1", name="张三", sides=["技能"], nodes=["路径规划"]),
+        PersonHit(user_id="u2", name="李四", sides=["组织"], nodes=["智能规划研究院"]),
+    ]
+    eng_map = {
+        "u1": EngineerProfile(id="u1", name="张三"),
+        "u2": EngineerProfile(id="u2", name="李四"),
+    }
+    llm = _CaptureLlm()
+    asyncio.run(_arbitrate_candidates(
+        llm, ticket, pool, eng_map, ExperimentResult([], [], [], []),
+        preferred_assignee_id=None, prev_assignee_id=None,
+        contact_assignee_id=None, creator_id=None,
+    ))
+    return llm.prompts[0]
 
 
-_ALL_PROMPTS = [_dept_prompt, _recall_prompt, _decision_prompt]
+_ALL_PROMPTS = [_step0_prompt, _domain_prompt, _decision_prompt]
 
 
 class TestPromptInjection:
