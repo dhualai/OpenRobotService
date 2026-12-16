@@ -506,7 +506,6 @@ class NotificationUtils:
         user_names: List[str] = None,
         token: Optional[str] = None,
         number_label: Optional[str] = None,
-        wait: bool = False,
     ) -> Dict[str, Any]:
         """number_label：模板「工单编号」位的展示值（如知识补充的 kb-1；
         模板是字符型字段，只允许字母/数字/符号）。链接仍用真实 ticket_id。"""
@@ -531,15 +530,12 @@ class NotificationUtils:
                 loop2 = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop2)
                 try:
-                    return loop2.run_until_complete(NotificationUtils.send_notification(payload, token))
+                    loop2.run_until_complete(NotificationUtils.send_notification(payload, token))
                 finally:
                     loop2.close()
             except Exception as e:
                 logger.error(f"发送通知失败：{str(e)}")
-                return {"code": 500, "message": str(e)}
         
-        if wait:
-            return await asyncio.get_running_loop().run_in_executor(_executor, _send)
         asyncio.get_event_loop().run_in_executor(_executor, _send)
         return {"code": 200, "message": "通知已发送"}
 

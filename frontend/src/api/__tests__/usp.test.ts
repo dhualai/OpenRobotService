@@ -7,18 +7,9 @@ vi.mock('@/api/client', () => ({
 
 import { createUspVersion, fetchUspManagedVersions, renameUspVersion, fetchUspDocuments, fetchUspGraph, fetchUspMemberOptions, fetchUspMembers, fetchUspRelease, fetchUspKnowledgeRelease, fetchUspRequirements, fetchUspVersions, saveUspDocuments, saveUspMembers, uspPortalUrl } from '../usp';
 import { fetchUspKnowledgeReleaseByPath, saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath, fetchUspReleaseHistory, fetchUspReleaseWorkOrders, generateUspReleaseDraft } from '../usp';
-import { fetchUspReleaseTask, triggerUspReleaseTask } from '../usp';
 
 describe('USP API', () => {
   beforeEach(() => { vi.clearAllMocks(); });
-
-  it('本周版本单读取不建单，立即触发只走受限业务接口', async () => {
-    await fetchUspReleaseTask('2.11.1');
-    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.1/release-task', { skipCache: true });
-    await triggerUspReleaseTask('2.11.1');
-    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.1/release-task', { method: 'POST' });
-    expect(requests.docs).not.toHaveBeenCalled();
-  });
 
   it('Release 保存只发送人工正文、tip 和乐观 revision', async () => {
     await saveUspKnowledgeRelease('legacy/version', { content: '# 人工编辑', tip: '注意升级', revision: 'rev-1', updated_by: 'forged' } as Parameters<typeof saveUspKnowledgeRelease>[1]);

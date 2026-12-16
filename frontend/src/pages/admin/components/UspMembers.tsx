@@ -110,7 +110,7 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
 export default function UspMembers({ versionId, fallbackVersionId, legacyUnverified = false, onRetryVersions, onEdit }: {
   versionId: string; fallbackVersionId?: string; legacyUnverified?: boolean; onRetryVersions?: () => void; onEdit?: () => void;
 }) {
-  const { product, api: { fetchUspMembers } } = useProductApi();
+  const { api: { fetchUspMembers } } = useProductApi();
   const [editing, setEditing] = useState(false);
   const load = useCallback(() => versionId ? fetchUspMembers(versionId, fallbackVersionId) : Promise.resolve<UspMembersResponse>({ items: [], can_edit: false }), [versionId, fallbackVersionId, fetchUspMembers]);
   const resource = useUspResource(load);
@@ -118,7 +118,6 @@ export default function UspMembers({ versionId, fallbackVersionId, legacyUnverif
   return (
     <UspCard title="版本参与人员" action={versionId && resource.data?.can_edit ? <button className="usp-button" type="button" aria-label="编辑参与人员" onClick={() => { onEdit?.(); setEditing(true); }}><Pencil size={14} />编辑</button> : undefined}>
       {versionId ? <>
-        {product === 'usp' && <p className="usp-hint">产品经理、负责人（领导）、研发等人员配置一次后，后续未单独配置的版本默认沿用此人员配置；调整某个版本后，其后续未单独配置的版本沿用新配置。已生成版本单的处理人请在系统任务中转派。</p>}
         {legacyUnverified && <div className="usp-legacy-warning"><p>发布版本列表加载失败，旧版人员配置可能未完整读取，暂不能确认未配置的角色。</p><button className="usp-button" type="button" onClick={onRetryVersions}>重试人员版本映射</button></div>}
         <UspResourceState {...resource} label="参与人员" />
         {resource.data && <div className="usp-members">{USP_MEMBER_ROLES.map((role) => {

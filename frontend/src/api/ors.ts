@@ -8,7 +8,7 @@ const docsRequest = createRequest(portalUrl('api/v1/products/ors'), 'ORS 智库'
 const adminRequest = createRequest(API_CONFIG.ADMIN.BASE_URL, 'ORS 服务号');
 const versionPath = (versionId: string) => `/ors/versions/${encodeURIComponent(versionId)}`;
 
-export const orsProductApi: Omit<typeof import('./usp'), 'USP_MEMBER_ROLES' | 'fetchUspReleaseTask' | 'triggerUspReleaseTask'> = {
+export const orsProductApi: Omit<typeof import('./usp'), 'USP_MEMBER_ROLES'> = {
   uspPortalUrl: portalUrl,
   fetchUspVersions: async () => ({ versions: [], tags: {} }),
   fetchUspManagedVersions: () => adminRequest('/ors/versions', { skipCache: true }),
