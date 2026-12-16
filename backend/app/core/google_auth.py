@@ -54,8 +54,11 @@ def _fetch_jwks(force: bool = False) -> list:
     if not force and cached and now - _jwks_cache["fetched_at"] < _JWKS_CACHE_TTL:
         return cached
     url = (settings.GOOGLE_JWKS_URL or "").strip() or "https://www.googleapis.com/oauth2/v3/certs"
+    headers = {}
+    if url.startswith("https://api.github.com/"):
+        headers["Accept"] = "application/vnd.github.raw+json"
     try:
-        resp = httpx.get(url, timeout=6.0, follow_redirects=True)
+        resp = httpx.get(url, timeout=10.0, follow_redirects=True, headers=headers)
         resp.raise_for_status()
         keys = (resp.json() or {}).get("keys") or []
     except Exception as exc:
