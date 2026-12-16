@@ -3,15 +3,20 @@ from typing import Dict, Any
 from pydantic import BaseModel, Field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+import copy
 import re
 import uuid
 import logging
+import asyncio
 
+from fastapi.concurrency import run_in_threadpool
 from app.core.database import db_manager, get_user_with_roles
 from app.core.db import SessionLocal
 from app.core.security import verify_password, create_access_token, create_refresh_token, decode_token, get_password_hash
 from app.core.config import settings
-from app.core.auth_service import AuthService, AuthServiceError
+from app.core.auth_service import AuthService, AuthServiceError, usp_password_hash
+from app.core import rate_limit
+from app.core.google_auth import GoogleAuthError, google_login_sync, store_google_avatar_async
 from app.models.identity import RegisterInvite
 from app.schemas.token import Token, RefreshToken
 from app.schemas.user import User, UserLogin, UserCreate
@@ -29,20 +34,8 @@ router = APIRouter()
 _USERNAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{2,31}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 8
-# 注册限流：同 IP 滑动窗口（进程内内存实现，单进程部署足够）
-_REGISTER_WINDOW_SEC = 3600
-_REGISTER_MAX_PER_WINDOW = 10
-_register_attempts: Dict[str, list] = {}
-
-
-def _check_register_rate_limit(client_ip: str) -> None:
-    """同 IP 一小时最多 10 次注册尝试（防邀请码爆破/批量刷号）。"""
-    now = datetime.now(timezone.utc).timestamp()
-    window = [t for t in _register_attempts.get(client_ip, []) if now - t < _REGISTER_WINDOW_SEC]
-    if len(window) >= _REGISTER_MAX_PER_WINDOW:
-        raise HTTPException(status_code=429, detail="注册尝试过于频繁，请稍后再试")
-    window.append(now)
-    _register_attempts[client_ip] = window
+# 注册限流（ORS-1521）：自 ORS-1250 的进程内内存实现迁 Redis（app/core/rate_limit.py），
+# 进程重启不再清零；登录/谷歌登录共用同 IP 窗口口径，见 rate_limit 模块头注释。
 
 
 def _consume_invite(code: str) -> RegisterInvite:
@@ -209,7 +202,9 @@ def register(user_data: RegisterRequest, request: Request):
     密码 ≥8 位；同 IP 每小时最多 10 次尝试。
     """
     client_ip = request.client.host if request.client else "unknown"
-    _check_register_rate_limit(client_ip)
+    # 注册限流（ORS-1521）：同 IP 一小时最多 10 次，先查后写；fail-open 由 rate_limit 兜底
+    if rate_limit.register_ip_would_exceed(client_ip) or rate_limit.register_ip_hit(client_ip):
+        raise HTTPException(status_code=429, detail="注册尝试过于频繁，请稍后再试")
 
     username = user_data.username.strip()
     if not _USERNAME_RE.match(username):
@@ -269,6 +264,7 @@ def register(user_data: RegisterRequest, request: Request):
         refresh_token=create_refresh_token(data={"sub": username}),
         token_type="bearer",
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        username=username,
     )
 
 
@@ -277,31 +273,80 @@ async def change_password(
     data: ChangePasswordRequest,
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    """登录态下自助改密（ORS-1250）：旧密码验证 → 新密码落哈希。
+    """登录态下自助改密。旧密码按这次登录会核对的那一列来验。
 
-    说明：微信账号（wechat_*）的自定义密码会被其下次微信静默登录自动重置回系统值
-    （register_wechat_user 的既有行为），故前端对微信用户隐藏此入口；接口层不区分，
-    改了也无损（自动重置回系统值，微信登录不受影响）。
+    配了 USP 密码的，网页登录读的是 external_credentials.usp.password，
+    所以新密码写回这一列，改完立刻生效。没有 USP 密码的账号仍只改 password_hash。
     """
     username: str = current_user.get("username") or ""
     user = db_manager.get_user(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
-    if not verify_password(data.old_password, user["password_hash"]):
+    stored_usp = usp_password_hash(user)
+    old_hash = stored_usp or user.get("password_hash") or ""
+    if not verify_password(data.old_password, old_hash):
         raise HTTPException(status_code=400, detail="当前密码不正确")
     if len(data.new_password) < MIN_PASSWORD_LEN:
         raise HTTPException(status_code=400, detail="新密码至少 8 位")
-    if not db_manager.update_user(user["id"], password_hash=get_password_hash(data.new_password)):
+    new_hash = get_password_hash(data.new_password)
+    updates: Dict[str, Any] = {"password_hash": new_hash}
+    if stored_usp:
+        creds = copy.deepcopy(user.get("external_credentials") or {})
+        usp = creds.get("usp")
+        if not isinstance(usp, dict):
+            usp = {}
+            creds["usp"] = usp
+        usp["password"] = new_hash
+        updates["external_credentials"] = creds
+    if not db_manager.update_user(user["id"], **updates):
         raise HTTPException(status_code=500, detail="修改失败，请稍后再试")
     return {"code": 200, "message": "密码已更新"}
 
 @router.post("/login", response_model=Token, summary="用户登录")
-def login(user_data: UserLogin):
+def login(user_data: UserLogin, request: Request):
+    """登录限流（ORS-1521）：同 IP 5 分钟 20 次 + 同账号连续失败 5 次锁 15 分钟。
+
+    先查后写：超限请求直接 429、不产生写入；Redis 不可达时 fail-open 放行
+    （限流组件故障不能挡登录）。账号失败锁由管理员后台重置密码清除（admin users 更新接口）。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    if rate_limit.login_ip_would_exceed(client_ip) or rate_limit.login_account_locked(user_data.username):
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    rate_limit.login_ip_hit(client_ip)
     try:
         result = AuthService.login(user_data.username, user_data.password)
-        return Token(**result)
     except AuthServiceError as e:
+        if e.status_code == 401:
+            rate_limit.login_record_failure(user_data.username)
         raise HTTPException(status_code=e.status_code, detail=e.detail)
+    rate_limit.login_record_success(user_data.username)
+    return Token(**result)
+
+
+class GoogleLoginRequest(BaseModel):
+    """谷歌登录（ORS-1521）：前端 Google Identity Services 按钮返回的 ID token。"""
+    credential: str = Field(..., max_length=4096, description="Google ID token（JWT）")
+
+
+@router.post("/google", summary="谷歌登录")
+async def google_login(data: GoogleLoginRequest, request: Request):
+    """谷歌账号登录：GIS ID token 验签 → 匹配/自动建号 → 签发与 /login 同构登录态。
+
+    限流与 /login 共用同 IP 窗口；验签与建号（同步 DB/JWKS 调用）跑线程池不阻塞事件循环；
+    响应额外带 username/name/avatar_resource_id，前端登录后回填 store 与头像。
+    头像转存 fire-and-forget（境内服务器访问 Google 图床可能超时，失败静默）。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    if rate_limit.login_ip_would_exceed(client_ip) or rate_limit.login_ip_hit(client_ip):
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    try:
+        result = await run_in_threadpool(google_login_sync, data.credential)
+    except GoogleAuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    if not result.get("avatar_resource_id") and result.get("picture"):
+        asyncio.create_task(store_google_avatar_async(result["username"], result["picture"]))
+    result.pop("picture", None)
+    return result
 
 @router.post("/refresh", response_model=Token, summary="刷新访问令牌")
 def refresh(refresh_token_data: RefreshToken):

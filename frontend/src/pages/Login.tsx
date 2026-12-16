@@ -1,6 +1,6 @@
 // 登录页 —— 机器人开源平台风格（移动端 H5）
 // 未登录时由 AuthGuard 跳转至此（携带 ?from=原路径，登录成功回到来源页）。
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Toast } from 'tdesign-mobile-react';
 import { RobotIcon } from 'tdesign-icons-react';
@@ -9,6 +9,7 @@ import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { WECHAT_CONFIG } from '@/config/wechat';
 import { getClientMode } from '@/shared/utils/clientMode';
+import GoogleLoginButton from '@/shared/components/GoogleLoginButton';
 import { buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
 
 /* ---------- 图标 ---------- */
@@ -89,8 +90,12 @@ export default function Login() {
   // 已登录且非登出 → 直接回来源页；登出(reason=logout)或同会话已手动登出 → 停留；
   // 启用微信登录且非 debug 且非登出 → 跳微信授权；其余 → 显示账密表单
   useEffect(() => {
-    // 已登录且非「刚登出」场景：回到来源页（登录成功后的正常回跳）
-    if (isLoggedIn && reason !== 'logout' && !isManualLogout()) {
+    // 已登录且非「刚登出」场景：回到来源页（登录成功后的正常回跳）。
+    // ?debug=true 除外（网页版账密通道）：localStorage 里可能残留乐观恢复的
+    // 过期/串环境脏 token（checkLoginStatus 会先标成已登录），若照常 navigate
+    // 用户根本见不到表单，业务请求 401 → 刷新失败 → 被兜底跳转带走；
+    // debug 通道强制停留表单，登录成功后新 token 覆盖旧值，链路自净。
+    if (isLoggedIn && !debugMode && reason !== 'logout' && !isManualLogout()) {
       navigate(from, { replace: true });
       return;
     }
@@ -128,11 +133,14 @@ export default function Login() {
     setLoading(true);
     try {
       const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
-      const data = await request<{ access_token: string; refresh_token: string; expires_in: number }>(
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username?: string }>(
         '/login',
         { method: 'POST', body: JSON.stringify({ username: username.trim(), password }), skipAuth: true },
       );
-      login(data, username.trim());
+      // 关键：必须用后端返回的 username（系统主账号），而不是前端输入框的值
+      // —— USP 路径登录时输入框填的是 external_credentials.usp.username，
+      //    但 JWT sub 和后续所有鉴权都按 users.username（主账号）来。
+      login(data, data.username || username.trim());
       Toast({ message: '登录成功', theme: 'success' });
       navigate(from, { replace: true });
     } catch (err) {
@@ -141,6 +149,26 @@ export default function Login() {
       setLoading(false);
     }
   };
+
+  // 谷歌登录（ORS-1521）：GIS 按钮回调 → 后端 /auth/google 验签签发登录态
+  // 响应额外带 username（token 载荷 sub 即它），用于回填 store 与拉取头像/姓名
+  const handleGoogleCredential = useCallback(async (credential: string) => {
+    setLoading(true);
+    try {
+      const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username: string }>(
+        '/google',
+        { method: 'POST', body: JSON.stringify({ credential }), skipAuth: true },
+      );
+      login(data, data.username);
+      Toast({ message: '登录成功', theme: 'success' });
+      navigate(from, { replace: true });
+    } catch (err) {
+      Toast({ message: `谷歌登录失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  }, [login, navigate, from]);
 
   // 邀请码注册（ORS-1250）：成功即返回登录态，直接进系统（免二次登录）
   const handleRegister = async () => {
@@ -159,7 +187,7 @@ export default function Login() {
     setLoading(true);
     try {
       const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
-      const data = await request<{ access_token: string; refresh_token: string; expires_in: number }>(
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username?: string }>(
         '/register',
         {
           method: 'POST',
@@ -173,7 +201,7 @@ export default function Login() {
           }),
         },
       );
-      login(data, regUsername.trim());
+      login(data, data.username || regUsername.trim());
       Toast({ message: '注册成功', theme: 'success' });
       navigate(from, { replace: true });
     } catch (err) {
@@ -201,7 +229,7 @@ export default function Login() {
                   data-testid="login-username"
                   className="login-field__input"
                   type="text"
-                  placeholder="请输入账号"
+                  placeholder="系统账号或 USP 账号"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoComplete="username"
@@ -334,6 +362,14 @@ export default function Login() {
           </button>
         )}
 
+        {/* 其他登录方式（ORS-1521）：谷歌（GIS 按钮加载失败自动隐藏）；微信扫码二期接入 */}
+        {!isWechat && mode === 'login' && (
+          <>
+            <div className="login-divider">其他登录方式</div>
+            <GoogleLoginButton onCredential={handleGoogleCredential} />
+          </>
+        )}
+
         {WECHAT_CONFIG.loginEnabled && isWechat && (
           <button
             type="button"
@@ -349,9 +385,19 @@ export default function Login() {
         )}
       </form>
 
+        {/* 隐私政策与服务条款（ORS-1521）：登录方式底部小字，主流网站做法；相对路径 /p/app/ 与 /t/app/ 环境通用 */}
+        <p className="login-card__hint">
+          <a href="privacy.html" target="_blank" rel="noreferrer" style={{ color: '#1a73e8' }}>
+            隐私政策与服务条款
+          </a>
+        </p>
+
         {/* 网页版（浏览器）提示：公众号用户的正确入口是微信菜单（ORS-1250/E7 缓解） */}
         {!isWechat && WECHAT_CONFIG.loginEnabled && (
           <p className="login-card__hint">公众号用户请在微信内打开本页，可自动登录</p>
+        )}
+        {!isWechat && (
+          <p className="login-card__hint">USP 账号登录需先在个人中心设置 USP 密码</p>
         )}
         <p className="login-card__foot">© OpenRobotService · {isWechat ? '服务号 H5' : 'Web'}</p>
       </div>

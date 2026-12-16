@@ -31,7 +31,7 @@ from app.modules.admin.api.usp_envs import admin_router as usp_envs_admin_router
 from app.modules.admin.api.info_nodes import info_node_router
 from app.modules.admin.api.project_tickets import project_tickets_router
 from app.modules.admin.api.task_policy import router as task_policy_router
-from app.modules.admin.api.usp import router as usp_product_router
+from app.modules.admin.api.usp import router as usp_product_router, public_router as usp_public_router
 from app.modules.admin.api.usp_features import router as usp_features_router
 from app.modules.admin.api.usp_release import router as usp_release_router
 from app.modules.admin.api.ors import router as ors_product_router
@@ -72,6 +72,7 @@ admin_router.include_router(info_node_router)
 admin_router.include_router(project_tickets_router)
 admin_router.include_router(task_policy_router)
 admin_router.include_router(usp_product_router)
+admin_router.include_router(usp_public_router)
 admin_router.include_router(usp_features_router)
 admin_router.include_router(usp_release_router)
 admin_router.include_router(ors_product_router)

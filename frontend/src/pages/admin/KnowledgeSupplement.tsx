@@ -37,6 +37,7 @@ const CSS = `
 
 const FILTERS: { key: string; label: string }[] = [
   { key: 'open', label: '待补充' },
+  { key: 'submitted', label: '待审核' },
   { key: 'ticketed', label: '已提工单' },
   { key: 'reviewing', label: '待审核' },
   { key: 'approved', label: '已入库' },
@@ -48,6 +49,7 @@ export default function KnowledgeSupplement() {
   const [items, setItems] = useState<SupplementQuestion[]>([]);
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [status, setStatus] = useState('open');
+  const [source, setSource] = useState('');
   // 搜索：输入即时回显，300ms 防抖后再请求（后端 list?q= 已支持标题/描述模糊匹配）
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
@@ -62,14 +64,14 @@ export default function KnowledgeSupplement() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const r = await fetchSupplementList({ status, q: query || undefined });
+    const r = await fetchSupplementList({ status, q: query || undefined, source: source || undefined });
     setLoading(false);
     if (r) {
       setItems(r.data);
       setSummary(r.summary);
       setCanTicket(Boolean(r.me?.can_ticket));
     }
-  }, [status, query]);
+  }, [status, query, source]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -90,10 +92,23 @@ export default function KnowledgeSupplement() {
         <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 'auto' }}>共 {total} 条</span>
       </div>
       <div className="ks-stat">
+        <span className={source === '' ? 'on' : ''} onClick={() => { setSource(''); setStatus('open'); }}>
+          缺口知识点
+        </span>
+        <span className={source === 'user' ? 'on' : ''} onClick={() => { setSource('user'); setStatus('pending_review'); }}>
+          用户投稿 {source === 'user' ? (summary.submitted ?? 0) : ''}
+        </span>
+      </div>
+      <div className="ks-stat">
         <span className={status === '' ? 'on' : ''} onClick={() => setStatus('')}>全部</span>
-        {FILTERS.map((f) => (
+        {(source === 'user'
+          ? [{ key: 'pending_review', label: '待审核' }, { key: 'approved', label: '已入库' }, { key: 'rejected', label: '已驳回' }]
+          : FILTERS.filter((f) => f.key !== 'submitted')
+        ).map((f) => (
           <span key={f.key} className={status === f.key ? 'on' : ''} onClick={() => setStatus(f.key)}>
-            {f.label} {summary[f.key] ?? 0}
+            {f.label} {f.key === 'pending_review'
+              ? (summary.submitted ?? 0) + (summary.reviewing ?? 0)
+              : (summary[f.key] ?? 0)}
           </span>
         ))}
       </div>
@@ -123,7 +138,15 @@ export default function KnowledgeSupplement() {
           {it.description && <div className="desc">{it.description}</div>}
           <div className="meta">
             <span className="ks-chip">{it.qtype}</span>
-            <span className="ks-chip">出现 {it.hit_count} 次</span>
+            {it.source === 'user' ? (
+              <>
+                <span className="ks-chip" style={{ background: '#eef2ff', color: '#4338ca' }}>用户投稿</span>
+                <span className="ks-chip">{it.submitter_name || it.submitter_id || '—'}</span>
+                {it.usp_version && <span className="ks-chip">USP v{it.usp_version}</span>}
+              </>
+            ) : (
+              <span className="ks-chip">出现 {it.hit_count} 次</span>
+            )}
             <span className="ks-chip st" style={{ background: SUPPLEMENT_STATUS_TONE[it.status] }}>
               {SUPPLEMENT_STATUS_LABEL[it.status]}
             </span>
@@ -133,7 +156,7 @@ export default function KnowledgeSupplement() {
                 知识补充 #{it.ticket_no}{` · ${it.assignee_name || '自动派单'}`}
               </span>
             )}
-            {canTicket && (it.status === 'open' || it.status === 'rejected') && (
+            {canTicket && it.source !== 'user' && (it.status === 'open' || it.status === 'rejected') && (
               <button
                 className="ks-act"
                 onClick={(e) => { e.stopPropagation(); setTicketFor(it); }}

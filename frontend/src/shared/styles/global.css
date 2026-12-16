@@ -96,6 +96,24 @@
   --purple-5: oklch(0.92 0.09 282);
   --purple-soft: oklch(0.96 0.035 282);
 
+  --requirement-text: oklch(0.46 0.055 286);
+  --requirement-soft: oklch(0.965 0.018 286);
+  --requirement-accent: oklch(0.80 0.045 286);
+  --requirement-line: oklch(0.72 0.05 286);
+  --requirement-glow: oklch(0.80 0.045 286 / 0.16);
+
+  --release-text: oklch(0.46 0.055 150);
+  --release-soft: oklch(0.965 0.018 150);
+  --release-accent: oklch(0.80 0.045 150);
+  --release-line: oklch(0.72 0.05 150);
+  --release-glow: oklch(0.80 0.045 150 / 0.16);
+
+  --fix-text: oklch(0.46 0.055 15);
+  --fix-soft: oklch(0.965 0.018 15);
+  --fix-accent: oklch(0.80 0.045 15);
+  --fix-line: oklch(0.72 0.05 15);
+  --fix-glow: oklch(0.80 0.045 15 / 0.16);
+
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
   --shadow-float: 0 2px 6px oklch(0.5 0.01 220 / 0.06), 0 16px 40px oklch(0.5 0.01 220 / 0.1);
@@ -1987,7 +2005,8 @@ html, body, #root {
 /* 我要摇人：Navbar 标题随会话标题变化（新建会话为空），超长省略 */
 .call-navbar-title {
   display: inline-block;
-  max-width: 60vw;
+  /* 左侧菜单+知识补充、右侧历史工单+头像，标题两侧留出空间 */
+  max-width: calc(100vw - 208px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2172,6 +2191,20 @@ html, body, #root {
 }
 .chat-view__empty-emoji { font-size: 48px; margin-bottom: 12px; }
 .chat-view__empty-sub { font-size: 13px; margin-top: 8px; }
+.chat-knowledge-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
 /* 消息气泡（设计稿：rounded-2xl + 说话人侧 rounded-sm 小角、px-4 py-3、13px/24px、AI 侧 surface-card） */
 .chat-bubble-wrap {
   display: flex;
@@ -3666,6 +3699,66 @@ html, body, #root {
   cursor: pointer;
   white-space: nowrap;
 }
+/* 时间窗大小选择（自定义数字输入 + 快捷预设胶囊）：选中胶囊蓝色实心 */
+.mac-period-window {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mac-period-window__label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--mac-muted-fg);
+}
+.mac-period-window__input {
+  flex-shrink: 0;
+  width: 56px;
+  padding: 4px 6px;
+  border: 1px solid var(--mac-border);
+  border-radius: 8px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: center;
+  color: var(--mac-fg);
+}
+.mac-period-window__input:focus {
+  outline: none;
+  border-color: var(--mac-blue-2);
+}
+.mac-period-window__unit {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--mac-muted-fg);
+}
+.mac-period-window__divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--mac-border);
+}
+.mac-period-window__btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--mac-border);
+  border-radius: 999px;
+  background: #fff;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--mac-muted-fg);
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+.mac-period-window__btn.is-active {
+  background: var(--mac-blue-2);
+  border-color: var(--mac-blue-2);
+  color: #fff;
+  font-weight: 600;
+}
 .mac-period-bar__hint {
   margin-top: 8px;
   font-size: 10.5px;
@@ -3856,23 +3949,23 @@ html, body, #root {
   pointer-events: none;
 }
 
-/* 紫色系（需求单）—— 与 --purple-* token 统一 */
+/* 低饱和度紫色系（需求单） */
 .task-card2[data-ticket-type="requirement"] {
-  --flow-color-1: oklch(0.68 0.18 286);   /* purple 主 */
-  --flow-color-2: oklch(0.76 0.14 325);   /* pink   辅 */
-  --flow-color-3: oklch(0.62 0.20 255);   /* indigo 辅 */
+  --flow-color-1: oklch(0.84 0.04 286);   /* purple 主 */
+  --flow-color-2: oklch(0.88 0.025 325);   /* pink   辅 */
+  --flow-color-3: oklch(0.82 0.038 255);   /* indigo 辅 */
 }
-/* 橙色系（版本单）—— 与紫色 hue 差 ≥160°，一眼区分 */
+/* 低饱和度浅绿色系（版本单） */
 .task-card2[data-ticket-type="release"] {
-  --flow-color-1: oklch(0.72 0.20 65);    /* amber   金 */
-  --flow-color-2: oklch(0.74 0.22 40);    /* orange  橙 */
-  --flow-color-3: oklch(0.62 0.20 20);    /* coral   珊瑚 */
+  --flow-color-1: oklch(0.88 0.035 150);
+  --flow-color-2: oklch(0.91 0.025 140);
+  --flow-color-3: oklch(0.86 0.038 165);
 }
-/* 红色系（基线缺陷 / FIX）—— 危险警示色，与前两色系明显区分 */
+/* 低饱和度灰玫瑰色系（基线缺陷 / FIX） */
 .task-card2[data-ticket-type="fix"] {
-  --flow-color-1: oklch(0.58 0.22 15);    /* red     主 */
-  --flow-color-2: oklch(0.68 0.20 25);    /* crimson 辅 */
-  --flow-color-3: oklch(0.72 0.18 0);     /* rose    辅 */
+  --flow-color-1: oklch(0.84 0.04 15);    /* red     主 */
+  --flow-color-2: oklch(0.88 0.03 25);    /* crimson 辅 */
+  --flow-color-3: oklch(0.90 0.025 0);     /* rose    辅 */
 }
 
 @keyframes task-card2-flow {
@@ -7540,6 +7633,70 @@ html, body, #root {
   font-size: 12px;
   line-height: 1.5;
   margin-top: 14px;
+}
+
+/* 登录页「其他登录方式」分隔线（ORS-1521：谷歌按钮等第三方式入口） */
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+  color: #9aa3af;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e8eaf0;
+}
+
+/* 谷歌登录按钮（ORS-1521）：自绘视觉层与登录页整体同款（48px 高、12px 圆角、浅灰底同 login-field），
+   透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮 40px 胶囊样式不可定制） */
+.google-login {
+  position: relative;
+  height: 48px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.google-login__view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 500;
+  pointer-events: none;
+  transition: background 0.15s ease;
+}
+
+.google-login:hover .google-login__view {
+  background: color-mix(in oklab, var(--muted) 92%, var(--foreground) 8%);
+}
+
+.google-login__gis {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.google-login__gis iframe {
+  width: 100% !important;
+  height: 48px !important;
 }
 
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
@@ -11875,6 +12032,10 @@ button.dispatch-dev__rate-row { cursor: pointer; }
   background: var(--brand, #266fe8); color: #fff; font-size: 15px; padding: 11px 0; cursor: pointer;
 }
 .fb-sheet__submit:disabled { opacity: .5; cursor: not-allowed; }
+.fb-sheet__supplement {
+  width: 100%; margin-top: 8px; border: 1px solid var(--brand, #266fe8); border-radius: 10px;
+  background: #fff; color: var(--brand, #266fe8); font-size: 14px; padding: 10px 0; cursor: pointer;
+}
 .fb-sheet__note {
   margin-top: 10px; font-size: 11.5px; color: var(--muted-foreground, #9ca3af); line-height: 1.6;
 }

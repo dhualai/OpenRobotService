@@ -43,15 +43,19 @@ def test_read_only_viewer_cannot_edit_generate_or_access_work_order_sources(clie
     assert client.get("/api/admin/usp/release-work-orders").status_code == 403
 
 
-def test_user_override_applies_to_all_usp_apis_not_general_knowledge_base(client, monkeypatch, tmp_path):
+def test_user_override_applies_to_usp_management_apis_but_not_intake_reference_data(client, monkeypatch, tmp_path):
     url = prepare(client, monkeypatch, tmp_path)
     with client.engine.begin() as connection:
         connection.execute(text("UPDATE users SET department_id='other', usp_product_visible=1 WHERE id='editor'"))
     assert client.get(url).status_code == 200
     with client.engine.begin() as connection:
         connection.execute(text("UPDATE users SET usp_product_visible=0 WHERE id='editor'"))
-    for endpoint in (url, url + "/history", "/api/admin/usp/versions", "/api/admin/usp/member-options", "/api/admin/usp/knowledge-release?path=x.md"):
+    for endpoint in (url, url + "/history", "/api/admin/usp/knowledge-release?path=x.md"):
         assert client.get(endpoint).status_code == 403
+    # 快速提单的只读参考数据不受 USP 产品可见性限制：版本面板/指派人候选对所有
+    # 登录用户可用，否则非研究院用户提单必挂（生产 1211：/p/app/call → /usp/versions 403）。
+    assert client.get("/api/admin/usp/versions").status_code == 200
+    assert client.get("/api/admin/usp/member-options").status_code == 200
 
 
 def test_unassociated_kb_document_does_not_get_a_write_endpoint(client, monkeypatch, tmp_path):

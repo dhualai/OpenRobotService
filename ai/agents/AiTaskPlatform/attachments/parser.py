@@ -14,6 +14,7 @@
     - 压缩包最多遍历 50 个文件，防止炸弹
 """
 
+import asyncio
 import base64
 import io
 import tarfile
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from ai.agents.AiTaskPlatform.schemas import AttachmentAnalysis
 from ai.core.logging import get_logger
+from ai.core.vision_image import upscale_data_uris
 
 logger = get_logger("TASK_AGENT")
 
@@ -56,6 +58,7 @@ TICKET_VISION_SYSTEM = (
     "只依据画面上真实可见的内容输出：看不清的写「（模糊）」，画面没有的禁止写。"
     "允许受约束的判读：判断画面类型、描述画面上显示的状态（用「画面显示…」的措辞）、"
     "按画面类型抽取字段（字段值必须画面上可见，看不到写「未显示」）。"
+    "分辨率不足导致节点编号/连线细节不可辨时，明确写「分辨率不足」，不要硬猜。"
     "禁止编造画面中没有的文字或数值；禁止给出没有画面依据的故障结论或排查步骤。"
 )
 
@@ -66,15 +69,19 @@ TICKET_SCREEN_TYPES = (
 )
 
 TICKET_FIELD_GUIDE = (
-    "- 地图编辑：地图/区域名、选中对象、线路上可见车辆、红色告警标记\n"
+    "- 地图编辑：地图/区域名、选中对象、线路上可见车辆、红色告警标记、"
+    "带×或灰显的禁用节点、连线方向箭头\n"
     "- 区域属性：区域名、容量、是否单向、锁区、等待点\n"
     "- 监控大屏：车辆总数、状态分布、异常车辆\n"
     "- 任务列表：任务号、车辆、任务状态、等待时长\n"
     "- 错误弹窗：错误码、报错原文\n"
+    "- 配置页面：页面/功能名、关键配置项及当前值、异常提示\n"
     "- 机器人报表/车端：车型、电量、在线状态、异常项\n"
     "- 设备现场照：设备、指示灯、环境、可见异常\n"
+    "- 聊天截图：参与角色、关键消息原文、提及的单号/编号/名称\n"
+    "- 文档表格：标题/表头、关键行项或字段、数值、异常标记\n"
     "- 日志截图：时间戳、模块/文件名、级别、报错原文、车辆/任务编号\n"
-    "- 其他：无\n"
+    "- 其他：画面中的关键实体、编号、报错或提示文字；确实没有写「未显示」\n"
 )
 
 # ── 扩展名分类 ──────────────────────────────────────────────
@@ -794,6 +801,8 @@ async def analyze_images(attachments: list, task_context: dict = None) -> str:
         llm = await get_llm_client()
         names = ", ".join(f"{n}" for n, _ in data_uris)
         images = [uri for _, uri in data_uris]
+        # 小图放大后再送 VLM（与聊天上传链路同一预处理；只影响 VLM 输入）
+        images = await asyncio.to_thread(upscale_data_uris, images)
         desc_prompt = _build_vision_prompt(names, tc)
         raw_descriptions = await llm.complete_vision(
             prompt=desc_prompt, images=images,
@@ -841,8 +850,12 @@ def _build_vision_prompt(names: str, task_context: dict = None) -> str:
         f"【画面类型】{TICKET_SCREEN_TYPES}（只能选一个）\n"
         "【可见要点】逐字抄录画面上可见的关键文字、按钮、数值、状态、错误码、车辆/任务编号、"
         "时间戳、坐标；看不清写「（模糊）」；不要总结用途。\n"
+        "【可见要点】开头若分辨率不足导致节点编号/连线细节不可辨，标注「分辨率不足」。\n"
         "【字段】按画面类型抽取，画面上看不到的写「未显示」：\n"
         f"{TICKET_FIELD_GUIDE}"
+        "【路网判读】仅当画面类型为「调度界面-地图编辑」或「调度界面-监控大屏」时输出本段，"
+        "其他画面类型不要输出：高亮/规划路径的大致走向、是否存在「本可直连却被绕开」的通道"
+        "（必须能同时看到两条通路才下结论；证据不足写「画面不足以判断」）。\n"
         "【异常信号】红/橙色高亮、报错弹窗、状态异常（离线/故障/取消/超时），"
         "用「画面显示…」的措辞，只写画面上真实存在的；没有就写「未见明显异常信号」。\n"
         "【人工标注】红色框、箭头、圈注、画笔、文字批注及其指向的位置；没有就写「无」。\n"

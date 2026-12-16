@@ -107,8 +107,10 @@ export const renameConversation = (id: number, title: string) =>
     body: JSON.stringify({ title }),
   });
 
-/** 会话详情（含 messages） */
-export const getConversation = (id: number) => request<Conversation>(`/conversations/${id}`);
+/** 会话详情（含 messages）。实时一致性数据：禁用 GET 缓存，否则 producer
+ *  续写后的轮询会一直命中旧快照（刷新/切回后回复补不全）。 */
+export const getConversation = (id: number) =>
+  request<Conversation>(`/conversations/${id}`, { skipCache: true });
 
 /** 更新消息内容（PUT /messages/{id}）。
  *  用途：工单概览气泡派单状态回写——轮询查到 assigned_to 后，把 assigned_to_name 写进该消息 content JSON，

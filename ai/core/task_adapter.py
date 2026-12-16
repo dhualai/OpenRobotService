@@ -20,6 +20,7 @@ logger = logging.getLogger("AI.task_adapter")
 from app.core.db import SessionLocal
 from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep, TaskParticipant
 from app.core.database import db_manager
+from app.modules.tasks.participant_defaults import project_default_participants
 
 
 def _normalize_task_attachments(items: list) -> list:
@@ -303,6 +304,12 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
         curr_step_endtime = None
         deadline = None
 
+    # 业务专属日期列（从 metadata_info 提升到 tasks 表的强类型列）：
+    # 需求单期望交付 / 版本单计划发布 —— 前端传 ISO 或 YYYY-MM-DD，
+    # _parse_naive_utc 都能吃（纯日期 Python 3.7+ fromisoformat 直接解析为 00:00:00）
+    expected_delivery_date = _parse_naive_utc(ticket.get("expected_delivery_date"))
+    planned_release_at = _parse_naive_utc(ticket.get("planned_release_at"))
+
     return {
         "title": ticket.get("title", "") or "",
         "description": ticket.get("description", "") or "",
@@ -320,6 +327,9 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
         "tags": ["ai_generated"],
         "metadata_info": meta,
         "deadline_at": deadline,
+        # 业务专属时间列
+        "expected_delivery_date": expected_delivery_date,
+        "planned_release_at": planned_release_at,
         "curr_step_id": curr_step_id,
         "curr_step_name": curr_step_name,
         "curr_step_endtime": curr_step_endtime,
@@ -397,21 +407,23 @@ def task_to_dict(task: Task) -> dict:
     }
 
 
-def _sync_task_participants(db, task_id: int, participants) -> None:
+def _sync_task_participants(db, task_id: int, participants, project_id: str = "", project_name: str = "", task_type=None, title: str = "") -> None:
     """需求单「相关参与人」落 task_participants（幂等追加，不清除已有）。
 
     入参兼容 username 字符串或 {id, username, name} 字典；表里存 username
-    （与评论端点写入口径一致）。失败由调用方吞掉，不阻塞提单。
+    （与评论端点写入口径一致）。项目工单额外追加默认相关参与人（不发通知）。
+    失败由调用方吞掉，不阻塞提单。
     """
-    if not participants:
-        return
     usernames = []
-    for p in participants:
+    for p in (participants or []):
         if isinstance(p, dict):
             u = str(p.get("username") or p.get("id") or "").strip()
         else:
             u = str(p or "").strip()
         if u and u not in usernames:
+            usernames.append(u)
+    for u in project_default_participants(project_id, project_name, task_type, title):
+        if u not in usernames:
             usernames.append(u)
     if not usernames:
         return
@@ -466,6 +478,11 @@ def upsert_task(ticket: dict, created_by: str = "",
             # 需求单指派：已指定处理人时写回（空值不清除，避免补充轮误清）
             if fields.get("assigned_to"):
                 existing.assigned_to = fields["assigned_to"]
+            # 业务专属日期列：显式传了才更新（None 表示用户没改，保持原值）
+            if fields.get("expected_delivery_date") is not None:
+                existing.expected_delivery_date = fields["expected_delivery_date"]
+            if fields.get("planned_release_at") is not None:
+                existing.planned_release_at = fields["planned_release_at"]
             # 如果传入的 created_by 非空且比已有值更准确（非 system/unknown），则更新
             if created_by and existing.created_by in ("system", "unknown", ""):
                 from app.core.user_identity import to_user_id
@@ -475,7 +492,7 @@ def upsert_task(ticket: dict, created_by: str = "",
             # 问题文档：不存在则创建（已存在不覆盖，保护接单人的补充）
             _create_spec_doc_if_absent(db, existing.id, ticket.get("spec_doc"), created_by)
             try:
-                _sync_task_participants(db, existing.id, ticket.get("participants"))
+                _sync_task_participants(db, existing.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
             except Exception:
                 logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                                existing.id, exc_info=True)
@@ -501,7 +518,7 @@ def upsert_task(ticket: dict, created_by: str = "",
         # 问题文档落库（提单时上传/在线编写的完整问题文档）
         _create_spec_doc_if_absent(db, rec.id, ticket.get("spec_doc"), created_by)
         try:
-            _sync_task_participants(db, rec.id, ticket.get("participants"))
+            _sync_task_participants(db, rec.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
         except Exception:
             logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                            rec.id, exc_info=True)

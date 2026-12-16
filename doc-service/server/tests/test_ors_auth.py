@@ -51,10 +51,11 @@ def test_perm_matches(user_perm, required, expected):
     [
         (("admin",), "admin"),
         (("*",), "admin"),
-        (("frontend:kb:admin",), "admin"),
+        # 超级管理员的 kb:admin 码不升成文档管理员
+        (("frontend:kb:admin",), "guest"),
         (("frontend:kb:write",), "engineer"),
-        # 通配码同时涵盖 write 与 admin，故映射为 admin（拥有全部智库权限即管理员）
-        (("frontend:kb:*",), "admin"),
+        # 通配含 write，角色是工程师；不再因为同时含 admin 升成管理员
+        (("frontend:kb:*",), "engineer"),
         (("backend:project:all",), "guest"),
         ((), "guest"),
     ],
@@ -83,7 +84,7 @@ def test_perm_matches_any_wildcard_and_empty():
 
 
 def test_upgrade_readonly_to_engineer(db):
-    """guest + frontend:kb:write → engineer，且 product_all 授权提升为 write。"""
+    """guest + frontend:kb:write → engineer，已有只读授权保持 read，不升成整产品写。"""
     from app.infra.models import Grant, User
 
     db.add(User(username="ro", password_hash="", role="guest"))
@@ -99,7 +100,7 @@ def test_upgrade_readonly_to_engineer(db):
         g.product: g.perm
         for g in db.query(Grant).filter(Grant.username == "ro").all()
     }
-    assert perms == {"usp": "write", "ors": "write"}
+    assert perms == {"usp": "read", "ors": "read"}
 
 
 def test_readonly_without_write_permission_stays_guest(db):
@@ -133,8 +134,8 @@ def test_engineer_not_downgraded(db):
     assert db.query(Grant).filter(Grant.username == "eng2").one().perm == "write"
 
 
-def test_upgrade_creates_grant_when_missing(db):
-    """历史只读账号缺某产品授权时，提权应补建 write 授权。"""
+def test_upgrade_engineer_does_not_add_write(db):
+    """guest 升为 engineer 时不补建写授权，缺的产品授权也不补。"""
     from app.infra.models import Grant, User
 
     db.add(User(username="ro3", password_hash="", role="guest"))
@@ -144,19 +145,16 @@ def test_upgrade_creates_grant_when_missing(db):
     ors_auth.provision(db, OrsUser("ro3", "RO3", ("frontend:kb:write",)))
     db.commit()
 
+    assert db.get(User, "ro3").role == "engineer"
     perms = {
         g.product: g.perm
         for g in db.query(Grant).filter(Grant.username == "ro3").all()
     }
-    assert perms.get("usp") == "write"
-    assert perms.get("ors") == "write"
+    assert perms == {"usp": "read"}
 
 
-def test_engineer_upgraded_to_admin_with_kb_admin(db):
-    """超管拿到 frontend:kb:admin 后，已是 engineer 的账号也要升为 admin。
-
-    否则超管在智库仍是 engineer，改不了别人创建的需求（线上实际踩到）。
-    """
+def test_kb_admin_does_not_promote_existing_engineer(db):
+    """超级管理员的 frontend:kb:admin 不把已有 engineer 提成文档管理员。"""
     from app.infra.models import Grant, User
 
     db.add(User(username="su", password_hash="", role="engineer"))
@@ -167,10 +165,56 @@ def test_engineer_upgraded_to_admin_with_kb_admin(db):
     ors_auth.provision(db, OrsUser("su", "SU", ("frontend:kb:write", "frontend:kb:admin")))
     db.commit()
 
-    assert db.get(User, "su").role == "admin"
+    assert db.get(User, "su").role == "engineer"
     perms = {
         g.product: g.perm
         for g in db.query(Grant).filter(Grant.username == "su").all()
+    }
+    assert perms == {"usp": "write", "ors": "write"}
+
+
+def test_new_engineer_has_no_write_grant(db):
+    """新的工程师加入两个产品，但不带任何模块写授权。"""
+    from app.infra.models import Grant, User, UserProduct
+
+    ors_auth.provision(db, OrsUser("neo", "Neo", ("frontend:kb:write",)))
+    db.commit()
+
+    assert db.get(User, "neo").role == "engineer"
+    assert db.query(Grant).filter(Grant.username == "neo").count() == 0
+    products = {
+        row.product
+        for row in db.query(UserProduct).filter(UserProduct.username == "neo").all()
+    }
+    assert products == {"usp", "ors"}
+
+
+def test_new_super_admin_is_guest_without_write(db):
+    """只有 frontend:kb:admin 的新用户是只读访客，不是文档管理员。"""
+    from app.infra.models import Grant, User
+
+    ors_auth.provision(db, OrsUser("sa", "SA", ("frontend:kb:admin",)))
+    db.commit()
+
+    assert db.get(User, "sa").role == "guest"
+    perms = {
+        g.product: g.perm
+        for g in db.query(Grant).filter(Grant.username == "sa").all()
+    }
+    assert perms == {"usp": "read", "ors": "read"}
+
+
+def test_new_ors_admin_account_still_doc_admin(db):
+    """摇人吧 admin 账号第一次进入仍是文档管理员，并带整产品写授权。"""
+    from app.infra.models import Grant, User
+
+    ors_auth.provision(db, OrsUser("admin", "管理员", ("admin",)))
+    db.commit()
+
+    assert db.get(User, "admin").role == "admin"
+    perms = {
+        g.product: g.perm
+        for g in db.query(Grant).filter(Grant.username == "admin").all()
     }
     assert perms == {"usp": "write", "ors": "write"}
 
@@ -197,6 +241,31 @@ class _Resp:
         if self._payload is None:
             raise ValueError("not json")
         return self._payload
+
+
+def test_verify_uses_usp_username(monkeypatch):
+    """微信登录名换成文档账户名：用 USP 用户名对旧数据，密码掩码不当成账户名。"""
+    payload = {
+        "username": "wechat_oD5oY3RNsD",
+        "name": "罗昊",
+        "permissions": ["frontend:kb:write"],
+        "external_credentials": {"usp": {"username": "luohao", "password": "-"}},
+    }
+    monkeypatch.setattr(ors_auth.httpx, "get", lambda url, **kw: _Resp(200, payload))
+    u = ors_auth.verify_ors_token("tok")
+    assert u == OrsUser("luohao", "罗昊", ("frontend:kb:write",))
+
+
+def test_verify_without_usp_username_keeps_ors_username(monkeypatch):
+    payload = {
+        "username": "admin",
+        "name": "管理员",
+        "permissions": ["admin"],
+        "external_credentials": {"usp": {"password": "-"}},
+    }
+    monkeypatch.setattr(ors_auth.httpx, "get", lambda url, **kw: _Resp(200, payload))
+    u = ors_auth.verify_ors_token("tok")
+    assert u is not None and u.username == "admin"
 
 
 def test_verify_ok(monkeypatch):

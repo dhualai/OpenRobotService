@@ -64,6 +64,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   const [extraInfo, setExtraInfo] = useState('');
   const [assignee, setAssignee] = useState<UserItem | null>(null);
   const [participants, setParticipants] = useState<UserItem[]>([]);
+  const [expectedDate, setExpectedDate] = useState(''); // 需求单：期望交付日期（YYYY-MM-DD）
   const [submitting, setSubmitting] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
 
@@ -96,6 +97,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     );
     setFrequency(str(draft.frequency) || '必现');
     setRequirementDetail(str(draft.description));
+    setExpectedDate(str((draft as Record<string, unknown>).expected_delivery_date) || '');
     // 编辑已有草稿时，按 task_type 预勾选基线开关
     const _tt = str((draft as Record<string, unknown>).task_type);
     setBaseline(_tt === 'requirement');
@@ -264,6 +266,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
         description: requirementDetail.trim(),
         assigned_to: assignee?.id || '',
         participants: participants.map((u) => u.username),
+        // 需求单（含入基线 requirement）的期望交付日期 —— 选填；传空串表示清空
+        expected_delivery_date: expectedDate.trim(),
       });
     }
     return overrides;
@@ -498,6 +502,16 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
                   optionsLoading={departmentLoading}
                   placeholder="请选择需求处理人"
                   title="选择需求处理人"
+                />
+              </div>
+              <div className="quick-ticket-confirm__field">
+                <label className="quick-ticket-confirm__label">期望交付日期 <span className="quick-ticket-confirm__hint">（选填）</span></label>
+                <input
+                  type="date"
+                  className="quick-ticket-confirm__select"
+                  value={expectedDate}
+                  onChange={(e) => setExpectedDate(e.target.value)}
+                  placeholder="期望的交付日期"
                 />
               </div>
               <div className="quick-ticket-confirm__field">

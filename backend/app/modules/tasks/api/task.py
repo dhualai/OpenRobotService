@@ -2192,6 +2192,7 @@ class TicketDraftUpdate(BaseModel):
     frequency: Optional[str] = None
     special_notes: Optional[str] = None
     version: Optional[str] = None
+    expected_delivery_date: Optional[str] = None
 
 
 async def _load_own_draft(db: AsyncSession, task_id: int, current_user: Dict[str, Any]):
@@ -2222,7 +2223,7 @@ async def update_ticket_draft(
         ticket.title = body.title.strip()[:200]
     if body.description is not None:
         ticket.description = body.description
-    if body.type in ("bug", "feature"):
+    if body.type in ("bug", "feature", "fix", "requirement"):
         ticket.task_type = TaskType(body.type)
     if body.priority:
         ticket.priority = _DRAFT_PRIORITY_MAP.get(body.priority.strip(), ticket.priority)
@@ -2231,6 +2232,30 @@ async def update_ticket_draft(
         value = getattr(body, field)
         if value is not None:
             meta[field] = value
+
+    # 类型切换（bug/fix ↔ feature/requirement）后清掉另一类型的残留字段，
+    # 与 AI confirm_submit 的清理口径一致，避免换类型后旧字段混入新单
+    if ticket.task_type in (TaskType.FEATURE, TaskType.REQUIREMENT):
+        for _k in ("steps_to_reproduce", "expected_result", "actual_result",
+                   "severity", "frequency", "version", "fault_code",
+                   "location", "robot_type"):
+            meta.pop(_k, None)
+    elif ticket.task_type in (TaskType.BUG, TaskType.FIX):
+        for _k in ("scenario", "expected_effect", "source",
+                   "support_type", "preferred_response"):
+            meta.pop(_k, None)
+
+    # 期望交付日期（需求单）：空串=清空；YYYY-MM-DD/ISO 均可
+    if body.expected_delivery_date is not None:
+        raw_date = body.expected_delivery_date.strip()
+        if not raw_date:
+            ticket.expected_delivery_date = None
+        else:
+            try:
+                _dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="期望交付日期格式错误")
+            ticket.expected_delivery_date = convert_to_shanghai_time(_dt)
 
     # USP 版本互斥：待定 ↔ 具体版本
     _bug_like = (ticket.task_type in (TaskType.BUG, TaskType.FIX))
@@ -2267,6 +2292,10 @@ async def update_ticket_draft(
                 seen.add(uname)
                 db.add(TaskParticipant(task_id=task_id, username=uname))
 
+    # 历史草稿兜底：USP产品 + 版本元数据但缺 quick_intake → 补标记，保证仍走专属详情
+    if (ticket.project_name == "USP产品"
+            and (meta.get("usp_version") or meta.get("usp_version_pending"))):
+        meta.setdefault("quick_intake", True)
     ticket.metadata_info = meta
     ticket.updated_at = func.now()
     await db.commit()
@@ -2295,7 +2324,7 @@ async def submit_ticket_draft(
                    if not str(meta.get(k) or "").strip()]
         if missing:
             raise HTTPException(status_code=400, detail="请先填写复现步骤、预期结果和实际结果")
-    elif ticket.task_type == TaskType.FEATURE:
+    elif ticket.task_type in (TaskType.FEATURE, TaskType.REQUIREMENT):
         if not str(ticket.description or "").strip():
             raise HTTPException(status_code=400, detail="请先填写需求具体描述")
         if not str(meta.get("draft_assigned_to") or "").strip():
@@ -2310,8 +2339,23 @@ async def submit_ticket_draft(
     else:
         ticket.assigned_to = None
     ticket.status = TicketStatus.NEW
+    # 历史草稿兜底：USP产品 + 版本元数据但缺 quick_intake → 补标记，提交后仍走专属详情
+    if (ticket.project_name == "USP产品"
+            and (meta.get("usp_version") or meta.get("usp_version_pending"))):
+        meta.setdefault("quick_intake", True)
     ticket.metadata_info = meta
     ticket.updated_at = func.now()
+    # 草稿转正式提交：项目工单补默认相关参与人（草稿阶段不挂，避免草稿进「与我相关」）
+    from app.modules.tasks.participant_defaults import project_default_participants
+    for participant_username in project_default_participants(ticket.project_id, ticket.project_name, ticket.task_type, ticket.title):
+        exists = (await db.execute(
+            select(TaskParticipant.id).where(
+                TaskParticipant.task_id == task_id,
+                TaskParticipant.username == participant_username,
+            )
+        )).first()
+        if not exists:
+            db.add(TaskParticipant(task_id=task_id, username=participant_username))
     await db.commit()
     await db.refresh(ticket)
 

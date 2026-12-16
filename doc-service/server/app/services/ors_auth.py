@@ -4,21 +4,20 @@ from __future__ import annotations
 
 本服务不再有本地账密登录（``POST /api/v1/auth/login`` 已关闭）。
 请求带 ``Authorization: Bearer <摇人吧 access_token>`` 时，由本模块服务端到服务端
-调摇人吧 ``GET {ORS_BASE_URL}/api/auth/me`` 校验，再按下面的规则落到本地 User/Grant：
+调摇人吧 ``GET {ORS_BASE_URL}/api/auth/me`` 校验，再按下面的规则落到本地 User/Grant。
 
-* 库里已有同 username 的用户行 → **原样沿用**其 role 与 Grant（老用户无感），
-  但允许**提权**：历史 role 是只读（guest）而摇人吧侧已授予 ``frontend:kb:write`` 时，
-  升级为 engineer 并把 ``product_all`` 授权从 read 提升到 write
-  （否则「先登录、后加权限码」的用户会永远停在 guest——线上踩过）；
-  授予 ``frontend:kb:admin``（超级管理员）时升级为 admin；
+文档账户名取 ``external_credentials.usp.username``（有值且不是掩码 ``-``）。
+没有 USP 用户名时才用摇人吧 ``username``。旧数据按这个账户名对上。
+
+* 库里已有同 username 的用户行 → **原样沿用**其 role 与 Grant。
+  唯一提权：历史 role 是只读（guest）而摇人吧侧已授予 ``frontend:kb:write`` 时，
+  角色升为 engineer，不附带任何模块写授权（否则先登录、后加权限码的人会永远停在 guest）。
+  ``frontend:kb:admin``（超级管理员）不把已有角色提成 admin。
 * 没有历史行 → 按摇人吧权限码映射建档：
-  - ``admin``（含 username=admin）或 ``frontend:kb:admin`` → role=admin，两产品 product_all + write
-  - ``frontend:kb:write`` / ``frontend:kb:*`` → role=engineer，两产品 product_all + write
+  - 权限含 ``admin``（摇人吧 admin 账号）→ role=admin，两产品 product_all + write
+  - ``frontend:kb:write`` → role=engineer，加入两产品，不建写授权；模块写权限由文档管理员手工加
+  - ``frontend:kb:admin`` 不映射为文档管理员
   - 其他已登录用户 → role=guest，两产品 product_all + read（只读）
-
-注意：智库规则是「非 admin 只能编辑**自己创建的**需求」
-（policy.engine.can_edit_requirement），所以超管若只拿到写权限码会被映射成 engineer，
-仍然改不了别人创建的需求——必须靠 ``frontend:kb:admin`` 映射为 admin。
 """
 
 import logging
@@ -37,7 +36,6 @@ log = logging.getLogger("topo.ors_auth")
 PRODUCTS = ("usp", "ors")
 _VERIFY_TIMEOUT = 5.0
 KB_WRITE_PERMISSION = "frontend:kb:write"
-KB_ADMIN_PERMISSION = "frontend:kb:admin"
 
 
 @dataclass(frozen=True)
@@ -72,8 +70,18 @@ def has_kb_write(permissions: tuple[str, ...]) -> bool:
     return _perm_matches_any(permissions, KB_WRITE_PERMISSION)
 
 
-def has_kb_admin(permissions: tuple[str, ...]) -> bool:
-    return _perm_matches_any(permissions, KB_ADMIN_PERMISSION)
+def doc_username(data: dict) -> str:
+    """文档系统用的账户名。配了 USP 用户名就用它，密码掩码不当成账户名。"""
+    creds = data.get("external_credentials")
+    if isinstance(creds, dict):
+        usp = creds.get("usp")
+        if isinstance(usp, dict):
+            raw = usp.get("username")
+            if isinstance(raw, str):
+                name = raw.strip()
+                if name and name != "-":
+                    return name
+    return str(data.get("username") or "").strip()
 
 
 def verify_ors_token(token: str) -> OrsUser | None:
@@ -98,7 +106,7 @@ def verify_ors_token(token: str) -> OrsUser | None:
         return None
     if not isinstance(data, dict):
         return None
-    username = str(data.get("username") or "").strip()
+    username = doc_username(data)
     if not username:
         return None
     perms = data.get("permissions")
@@ -112,7 +120,8 @@ def verify_ors_token(token: str) -> OrsUser | None:
 
 
 def role_for(permissions: tuple[str, ...]) -> str:
-    if is_ors_admin(permissions) or has_kb_admin(permissions):
+    """摇人吧 admin 账号仍是文档管理员。超级管理员的 kb:admin 码不升权。"""
+    if is_ors_admin(permissions):
         return "admin"
     if has_kb_write(permissions):
         return "engineer"
@@ -146,24 +155,20 @@ def _set_product_perm(db: Session, username: str, product: str, perm: str) -> No
 
 
 def _upgrade_readonly(db: Session, row: User, user: OrsUser) -> None:
-    """权限码提升带来的提权（只升不降，保住 A 方案的老用户无感）。
+    """guest 拿到写权限码时升为 engineer，不附带模块写授权。
 
-    两种情形：
-    1. 历史是只读（guest）而摇人吧侧已授予写权限码 → 升级为 engineer；
-    2. 摇人吧侧授予了 ``frontend:kb:admin``（超级管理员）→ 升级为 admin，
-       否则超管在智库仍是 engineer，改不了别人创建的需求（线上踩过）。
-
-    其余情况一律原样保留，不降级、不改写历史角色。
+    ``frontend:kb:admin`` 不把已有账号提成文档管理员。
+    摇人吧 admin 账号若历史角色是 guest，升为 admin 并给予整产品写授权。
+    其余角色原样保留，不降级、不改写已有 Grant。
     """
     target = role_for(user.permissions)
-    if row.role == "guest" and target != "guest":
-        new_role = target
-    elif target == "admin" and row.role != "admin":
-        new_role = "admin"
-    else:
+    if row.role != "guest" or target == "guest":
         return
+    new_role = target
     log.info("upgrade user %s: %s -> %s", row.username, row.role, new_role)
     row.role = new_role
+    if new_role != "admin":
+        return
     for product in PRODUCTS:
         _set_product_perm(db, row.username, product, "write")
 
@@ -187,13 +192,15 @@ def provision(db: Session, user: OrsUser) -> User:
     db.flush()
     for product in PRODUCTS:
         db.add(UserProduct(username=user.username, product=product))
+        if role == "engineer":
+            continue
         db.add(
             Grant(
                 username=user.username,
                 product=product,
                 kind="product_all",
                 resource_id="",
-                perm="write" if role != "guest" else "read",
+                perm="write" if role == "admin" else "read",
             )
         )
     return row

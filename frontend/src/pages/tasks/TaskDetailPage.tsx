@@ -37,10 +37,13 @@ import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
 import { isSameUser } from '@/shared/utils/userIdentity';
+import { canManageTaskStage } from '@/shared/utils/taskStagePermissions';
 import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineString } from '@/shared/utils/deadline';
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
+import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
+import { isUspQuickTicketMeta } from '@/shared/utils/quickTicket';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -657,9 +660,19 @@ export default function TaskDetailPage() {
     // 顶部操作按钮配色（设计稿 05：主推进 bg-primary 白字胶囊 / 次操作 bg-secondary 深字胶囊）
     const BTN_PRIMARY = { backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)', borderRadius: '999px', border: 'none' };
     const BTN_SECONDARY = { backgroundColor: 'var(--secondary)', color: 'var(--foreground)', borderRadius: '999px', border: 'none' };
+    // 需求单/版本单/基线缺陷已有专属进度卡片渲染「启动工单」按钮，顶部 actions 不再重复
+    const isSpecialType = detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix';
+    const noCurrStep = detail?.curr_step_id == null;
     const actions: Record<string, { label: string; nextStatus: string; theme: string; actionType?: string; customStyle?: Record<string, string> }[]> = {
-      // new 状态由处理人首次响应（协商节点时间/确认同意）自动转为 in_progress，不再提供「开始处理」按钮
-      new: [],
+      // DRAFT 草稿：普通工单在顶部显示「启动工单」+「编辑草稿」按钮；需求单/版本单/FIX 由专属进度卡片接管
+      draft: isSpecialType ? [] : [
+        { label: '启动工单', nextStatus: 'in_progress', theme: 'primary', actionType: 'start-ticket', customStyle: BTN_PRIMARY },
+        { label: '编辑草稿', nextStatus: 'draft', theme: 'default', actionType: 'edit-draft', customStyle: BTN_SECONDARY },
+      ],
+      // new 状态：curr_step_id 为空时（被 mark 不是问题打回 / 特殊场景）也显示启动工单入口；普通 new（已派单）保持空
+      new: (!isSpecialType && noCurrStep) ? [
+        { label: '启动工单', nextStatus: 'in_progress', theme: 'primary', actionType: 'start-ticket', customStyle: BTN_PRIMARY },
+      ] : [],
       // 有/无步骤模板的工单：处理人均可从顶部一键触发"处理完成"（走解决方式弹窗）
       // "暂停工单"仅管理员可见（直达已挂起 pending，跳过两阶段请求暂停）
       in_progress: [
@@ -1442,7 +1455,7 @@ export default function TaskDetailPage() {
 
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'pending' }),
+        body: JSON.stringify({ status: 'new' }),
       });
 
       if (detail.created_by) {
@@ -2061,6 +2074,34 @@ export default function TaskDetailPage() {
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
     return <KbSupplementTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
   }
+  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
+  // 条件必须带 quick_intake：USP 每周自动版本单 metadata 也有 usp_version，不能误判。
+  if (isUspQuickTicketMeta(detail.metadata_info as Record<string, unknown> | undefined)) {
+    const discussion = (
+      <DiscussionPanel
+        comments={detail.comments || []}
+        onSend={handleSendComment}
+        onDeleteComment={handleDeleteComment}
+        sending={submittingComment}
+        enableAttach
+        enableAI
+        mentionUsers={projectMembers}
+        mentionAllUsers={allUsers}
+        taskId={detail.id}
+        onTaskUpdated={handleWsTaskUpdated}
+        focusCommentId={focusDiscussion ? focusCommentId : null}
+        focusAuthor={focusDiscussion ? focusAuthor : null}
+      />
+    );
+    return (
+      <UspQuickTicketView
+        ticket={detail}
+        onBack={handleBack}
+        onRefresh={loadDetail}
+        discussion={discussion}
+      />
+    );
+  }
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;
@@ -2115,17 +2156,17 @@ export default function TaskDetailPage() {
                   {STATUS_DISPLAY_MAP[detail.status?.toLowerCase()] || detail.status}
                 </Tag>
               ) : (
-                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/蓝/橙主题） */
+                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/绿/玫瑰主题） */
                 <Tag
                   data-testid="task-status"
                   theme="default"
                   style={{
-                    background: detail.ticket_type === 'requirement' ? 'var(--purple-soft)'
-                      : detail.ticket_type === 'release' ? 'var(--blue-soft)'
-                      : '#fff7ed',
-                    color: detail.ticket_type === 'requirement' ? 'var(--purple-2)'
-                      : detail.ticket_type === 'release' ? 'var(--blue-2)'
-                      : '#c2410c',
+                    background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
+                      : detail.ticket_type === 'release' ? 'var(--release-soft)'
+                      : 'var(--fix-soft)',
+                    color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
+                      : detail.ticket_type === 'release' ? 'var(--release-text)'
+                      : 'var(--fix-text)',
                     border: 'none',
                     fontWeight: 700,
                     fontSize: 11.5,
@@ -2139,8 +2180,12 @@ export default function TaskDetailPage() {
               <Tag
                 theme="default"
                 style={{
-                  background: 'var(--secondary)',
-                  color: 'var(--muted-foreground)',
+                  background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
+                    : detail.ticket_type === 'release' ? 'var(--release-soft)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-soft)' : 'var(--secondary)',
+                  color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
+                    : detail.ticket_type === 'release' ? 'var(--release-text)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-text)' : 'var(--muted-foreground)',
                   border: 'none',
                   fontWeight: 500,
                   fontSize: 11.5,
@@ -2164,7 +2209,11 @@ export default function TaskDetailPage() {
                       size="small"
                       theme={action.theme as 'primary' | 'default' | 'danger' | 'light'}
                       onClick={() => {
-                        if (action.actionType === 'resume') {
+                        if (action.actionType === 'start-ticket') {
+                          setShowStartTicketPopup(true);
+                        } else if (action.actionType === 'edit-draft') {
+                          startEdit();
+                        } else if (action.actionType === 'resume') {
                           setShowResumePopup(true);
                         } else if (action.actionType === 'reopen') {
                           // 未解决打回：选择重新开始的阶段 + 节点时间，阶段性处理从头开始
@@ -2403,8 +2452,8 @@ export default function TaskDetailPage() {
         {(detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix') && detail && (() => {
           const isFixLocal = detail.ticket_type === 'fix';
           const isReleaseLocal = detail.ticket_type === 'release';
-          const accent = isFixLocal ? '#c2410c' : isReleaseLocal ? 'var(--blue-2)' : 'var(--purple-2)';
-          const accent3 = isFixLocal ? '#f97316' : isReleaseLocal ? 'var(--blue-3)' : 'var(--purple-3)';
+          const accent = isFixLocal ? 'var(--fix-text)' : isReleaseLocal ? 'var(--release-text)' : 'var(--requirement-text)';
+          const accent3 = isFixLocal ? 'var(--fix-accent)' : isReleaseLocal ? 'var(--release-accent)' : 'var(--requirement-accent)';
           const normalSteps = negotiation.stepTemplate.filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
           // 判断当前是否已处于最后一个正常 step（sequence 最大）
           const currSeq = normalSteps.find((s) => s.id === detail.curr_step_id)?.sequence;
@@ -2463,7 +2512,7 @@ export default function TaskDetailPage() {
                   : detail.ticket_type === 'release' ? '版本进度'
                   : '修复进度'}
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  {hasPermission('backend:tasks:operate') && (
+                  {canManageTaskStage(detail.ticket_type, getCurrentUserRoles().isAssignee, hasPermission('backend:tasks:operate')) && (
                     (detail.curr_step_id == null) ? (
                       <AppButton
                         size="small"
@@ -2540,6 +2589,8 @@ export default function TaskDetailPage() {
             detail={detail}
             ticketType={detail?.ticket_type}
             hideContent={detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix'}
+            // DRAFT/NEW + curr_step_id==null 时（普通工单，非 hideContent），渲染引导态启动按钮
+            onStartTicket={hasPermission('backend:tasks:operate') && detail?.curr_step_id == null ? () => setShowStartTicketPopup(true) : undefined}
             // 被代理人仅在已确认跟随后才参与协商（pending 只读，决策 10）
             roles={{
               ...getCurrentUserRoles(),
@@ -3474,7 +3525,7 @@ export default function TaskDetailPage() {
           <h4 className="ticket-edit__title">退回工单</h4>
           <p style={{ color: 'var(--muted-foreground)', fontSize: '13px', marginBottom: '12px', lineHeight: 1.6 }}>
             确定要将此工单退回吗？<br />
-            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>挂起</span>，处理人变更为创建人。
+            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>新建</span>，处理人变更为创建人，创建人可重新启动工单。
           </p>
           <Form initialData={{}}>
             <FormItem label="变更原因" name="returnReason" labelAlign="top" requiredMark>

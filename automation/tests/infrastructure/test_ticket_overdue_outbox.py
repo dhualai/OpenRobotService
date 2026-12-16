@@ -59,7 +59,7 @@ def overdue_outbox(monkeypatch):
         ),
     )
     stub("app.utils.notification_utils",
-         NotificationUtils=SimpleNamespace(send_ticket_cuiban_notification=wechat))
+         NotificationUtils=SimpleNamespace(send_ticket_cuiban_notification=wechat, NEW_TICKET=5))
 
     load("app.models.base")
     model = load("app.models.notification").NotificationOutbox

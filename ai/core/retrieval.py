@@ -948,6 +948,55 @@ class RetrievalService:
 
         return results
 
+    async def retrieve_dense_domain(
+        self,
+        query: str,
+        domain: str,
+        top_k: int = 5,
+        query_filter=None,
+    ) -> List[RetrievalResult]:
+        """纯向量检索（搜索框相似知识用）：只走 dense 余弦，不做稀疏融合/rerank。
+
+        返回 score=vector_score=余弦相似度（0~1），供前端展示百分比；
+        不把 BM25 稀疏分（可能 >1）混进相似度。
+        """
+        from ai.config import get_active_collection_for
+
+        col = get_active_collection_for(domain)
+        if not col:
+            return []
+        await self._ensure_clients()
+        if self._qdrant.is_unavailable:
+            return []
+        try:
+            query_vector = await self._embed_client.embed(query)
+            points = await self._qdrant.search_dense(
+                query_vector.tolist(),
+                top_k=top_k,
+                collection_name=col,
+                query_filter=query_filter,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[dense-search] {domain} 向量检索失败: {type(e).__name__}: {str(e)[:200]}")
+            return []
+        results: List[RetrievalResult] = []
+        for point in points or []:
+            payload = getattr(point, "payload", None) or {}
+            score = float(getattr(point, "score", 0) or 0)
+            results.append(RetrievalResult(
+                id=str(getattr(point, "id", "")),
+                score=score,
+                title=str(payload.get("title", "") or ""),
+                content=str(payload.get("content", "") or ""),
+                vector_score=score,
+                sparse_score=0.0,
+                images=payload.get("images", []) or [],
+                sub_domain=str(payload.get("sub_domain", "") or ""),
+                domain=str(payload.get("domain", "") or domain),
+                source_file=str(payload.get("source_file", "") or ""),
+            ))
+        return results
+
     async def retrieve_faq(
         self,
         query: str,

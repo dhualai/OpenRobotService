@@ -29,7 +29,22 @@ class KbSupplementQuestion(Base):
     qtype = Column(String(32), nullable=False, default="其他", comment="故障处置/操作指引/…")
     hit_count = Column(Integer, nullable=False, default=0, comment="累计出现次数（推送批次累加）")
     status = Column(String(24), nullable=False, default="open", index=True,
-                    comment="open/ticketed/reviewing/approved/rejected（drafting/merged 为共创遗留）")
+                    comment="open/ticketed/reviewing/approved/rejected（drafting/merged 为共创遗留）；"
+                            "用户自助投稿用 submitted")
+    # 用户自助补充（ORS-1332）：与「缺口知识点」共用同一张表/审核/入库/奖励链路，
+    # 用 source 区分，避免再造一套审核系统。
+    source = Column(String(16), nullable=False, default="gap", server_default=text("'gap'"),
+                    index=True, comment="gap=漏斗缺口知识点；user=用户自助投稿")
+    submitter_id = Column(String(64), nullable=True, index=True,
+                          comment="投稿人 users.id（source=user 时必填）")
+    submitter_name = Column(String(128), nullable=True, comment="投稿人显示名快照")
+    feedback_id = Column(String(36), nullable=True,
+                         comment="来源回答反馈 ai_answer_feedbacks.id（可选）")
+    usp_version = Column(String(32), nullable=True, comment="关联 USP 版本号（选填，仅 USP 相关投稿）")
+    similar_hits = Column(Text, nullable=True,
+                          comment="提交时相似知识检索结果 JSON（审核参考/防重复）")
+    duplicate_ack = Column(Boolean, nullable=False, default=False, server_default=text("0"),
+                           comment="用户是否已勾选「已知有相似知识，仍要补充」")
     # 提单制（ORS-1212 后续）：一条知识点同一时间最多挂一张补充工单
     ticket_id = Column(BigInteger, nullable=True, index=True, comment="关联补充工单 tasks.id")
     ticket_no = Column(Integer, nullable=True, comment="补充工单专属号（展示为「知识补充 #n」）")
@@ -37,6 +52,10 @@ class KbSupplementQuestion(Base):
     assignee_name = Column(String(128), nullable=True, comment="接单人显示名（快照）")
     review_comment = Column(String(512), nullable=True,
                             comment="最近一次审核意见（驳回原因，接单人在工单里可见）")
+    # 接单人退回（return）记录：管理员在待补充详情页可见（此前原因只写服务端日志、没落库）
+    return_reason = Column(String(512), nullable=True, comment="最近一次接单人退回原因")
+    returned_by = Column(String(128), nullable=True, comment="最近一次退回人显示名（快照）")
+    returned_at = Column(DateTime, nullable=True, comment="最近一次退回时间")
     # 奖励机制：提单时选定，审核通过后按此金额发奖励给接单人（单位：分）
     reward_cents = Column(
         Integer, nullable=False, default=0,

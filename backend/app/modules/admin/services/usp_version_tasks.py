@@ -10,6 +10,7 @@ from app.modules.admin.api import kb_browse
 from app.modules.admin.services.usp_release_content import read_release
 from app.modules.admin.services.usp_release_generation import process_next_generation
 from app.modules.admin.services.usp_version_schedule import next_refresh, sync_versions, utcnow
+from app.modules.admin.services.usp_weekly_release import ensure_weekly_release
 
 
 logger = logging.getLogger(__name__)
@@ -18,13 +19,21 @@ _scheduler_task = None
 
 def run_once(*, now: datetime | None = None, kb_root: Path | None = None) -> None:
     root = kb_root if kb_root is not None else kb_browse.KB_ROOT
+    instant = now or utcnow()
     with SessionLocal() as db:
         try:
-            sync_versions(db, now or utcnow(), root, scan_history=False)
+            sync_versions(db, instant, root, scan_history=False)
             db.commit()
         except Exception:
             db.rollback()
             raise
+    with SessionLocal() as db:
+        try:
+            ensure_weekly_release(db, instant)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("USP 当前及计划版本单生成失败，将重试；建单及通知已回滚")
     with SessionLocal() as db:
         pending_ids = list(db.scalars(select(OrsVersion.version_id).where(OrsVersion.version_meta["release_state"]["sync_pending"].as_boolean().is_(True))))
         for version_id in pending_ids:
