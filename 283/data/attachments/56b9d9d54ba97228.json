@@ -1,0 +1,14 @@
+{
+  "deleted": [],
+  "database_deleted_rows": {},
+  "warnings": [
+    {
+      "resource": "工单",
+      "message": "缺少清理管理员账号，跳过"
+    },
+    {
+      "resource": "会话",
+      "message": "缺少 U1 测试账号，跳过"
+    }
+  ]
+}
