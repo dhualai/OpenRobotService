@@ -133,11 +133,14 @@ export default function Login() {
     setLoading(true);
     try {
       const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
-      const data = await request<{ access_token: string; refresh_token: string; expires_in: number }>(
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username?: string }>(
         '/login',
         { method: 'POST', body: JSON.stringify({ username: username.trim(), password }), skipAuth: true },
       );
-      login(data, username.trim());
+      // 关键：必须用后端返回的 username（系统主账号），而不是前端输入框的值
+      // —— USP 路径登录时输入框填的是 external_credentials.usp.username，
+      //    但 JWT sub 和后续所有鉴权都按 users.username（主账号）来。
+      login(data, data.username || username.trim());
       Toast({ message: '登录成功', theme: 'success' });
       navigate(from, { replace: true });
     } catch (err) {
@@ -184,7 +187,7 @@ export default function Login() {
     setLoading(true);
     try {
       const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
-      const data = await request<{ access_token: string; refresh_token: string; expires_in: number }>(
+      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username?: string }>(
         '/register',
         {
           method: 'POST',
@@ -198,7 +201,7 @@ export default function Login() {
           }),
         },
       );
-      login(data, regUsername.trim());
+      login(data, data.username || regUsername.trim());
       Toast({ message: '注册成功', theme: 'success' });
       navigate(from, { replace: true });
     } catch (err) {
@@ -226,7 +229,7 @@ export default function Login() {
                   data-testid="login-username"
                   className="login-field__input"
                   type="text"
-                  placeholder="请输入账号"
+                  placeholder="系统账号或 USP 账号"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoComplete="username"
@@ -385,6 +388,9 @@ export default function Login() {
         {/* 网页版（浏览器）提示：公众号用户的正确入口是微信菜单（ORS-1250/E7 缓解） */}
         {!isWechat && WECHAT_CONFIG.loginEnabled && (
           <p className="login-card__hint">公众号用户请在微信内打开本页，可自动登录</p>
+        )}
+        {!isWechat && (
+          <p className="login-card__hint">USP 账号登录需先在个人中心设置 USP 密码</p>
         )}
         <p className="login-card__foot">© OpenRobotService · {isWechat ? '服务号 H5' : 'Web'}</p>
       </div>
