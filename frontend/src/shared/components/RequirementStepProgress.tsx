@@ -1,6 +1,6 @@
 // 需求单 / 版本单 / 基线缺陷：通用横向阶段进度条
 // - requirement（需求单）：紫色主题
-// - release（版本单）：绿色主题
+// - release（版本单）：蓝色主题
 // - fix（基线缺陷）：橙色主题
 // 纯进度展示组件，不含外层卡片/标题，由调用方包裹。
 import { Check } from 'lucide-react';
@@ -21,15 +21,10 @@ export default function RequirementStepProgress({ steps, currStepId, ticketType 
   const isRelease = ticketType === 'release';
   const isFix = ticketType === 'fix';
   // 主题变量
-  const accentSoft = isFix ? '#fff7ed' : isRelease ? 'var(--release-soft)' : 'var(--purple-soft)';
-  const accent = isFix ? '#c2410c' : isRelease ? 'var(--release-text)' : 'var(--purple-2)';
-  const accent3 = isFix ? '#f97316' : isRelease ? 'var(--release-accent)' : 'var(--purple-3)';
+  const accentSoft = isFix ? '#fff7ed' : isRelease ? 'var(--blue-soft)' : 'var(--purple-soft)';
+  const accent = isFix ? '#c2410c' : isRelease ? 'var(--blue-2)' : 'var(--purple-2)';
+  const accent3 = isFix ? '#f97316' : isRelease ? 'var(--blue-3)' : 'var(--purple-3)';
   const accentText = isFix ? '#9a3412' : accent;
-  const completedBackground = isRelease ? accentSoft : 'var(--sky-soft)';
-  const completedColor = isRelease ? accent : 'var(--sky)';
-  const currentColor = isRelease ? accentText : '#fff';
-  const accentGlow = isFix ? 'rgba(249, 115, 22, 0.15)' : isRelease ? 'var(--release-glow)' : 'rgba(139, 92, 246, 0.12)';
-  const accentEnd = isFix ? '#fb923c' : isRelease ? 'var(--release-line)' : 'var(--purple-3)';
 
   const normalSteps = steps.filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
   if (normalSteps.length === 0) return null;
@@ -71,17 +66,17 @@ export default function RequirementStepProgress({ steps, currStepId, ticketType 
                       fontWeight: 700,
                       transition: 'all 0.3s ease',
                       background: isCompleted
-                        ? completedBackground
+                        ? 'var(--sky-soft)'
                         : isCurrent
                           ? accent3
                           : 'var(--secondary)',
                       color: isCompleted
-                        ? completedColor
+                        ? 'var(--sky)'
                         : isCurrent
-                          ? currentColor
+                          ? '#fff'
                           : 'var(--muted-foreground)',
                       border: isCurrent ? `2px solid ${accent}` : isCompleted ? 'none' : '1.5px solid var(--border)',
-                      boxShadow: isCurrent ? `0 0 0 4px ${accentGlow}` : 'none',
+                      boxShadow: isCurrent ? `0 0 0 4px ${isFix ? 'rgba(249, 115, 22, 0.15)' : isRelease ? 'rgba(22, 119, 255, 0.15)' : 'rgba(139, 92, 246, 0.12)'}` : 'none',
                       position: 'relative',
                     }}
                   >
@@ -107,7 +102,7 @@ export default function RequirementStepProgress({ steps, currStepId, ticketType 
                       textAlign: 'center',
                       maxWidth: 80,
                       color: isCompleted
-                        ? completedColor
+                        ? 'var(--sky)'
                         : isCurrent
                           ? accentText
                           : 'var(--muted-foreground)',
@@ -125,7 +120,7 @@ export default function RequirementStepProgress({ steps, currStepId, ticketType 
                       margin: '0 2px',
                       borderRadius: 2,
                       background: completedSeqs.has(step.sequence)
-                        ? `linear-gradient(90deg, ${accent3}, ${accentEnd})`
+                        ? `linear-gradient(90deg, ${accent3}, ${isFix ? '#fb923c' : isRelease ? 'var(--sky)' : 'var(--purple-3)'})`
                         : 'var(--border)',
                       flexShrink: 0,
                       transition: 'background 0.3s ease',
