@@ -42,8 +42,7 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
-import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
-import { isUspQuickTicketMeta } from '@/shared/utils/quickTicket';
+import QuickTicketDraftAction from '@/pages/tasks/QuickTicketDraftAction';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -2074,39 +2073,11 @@ export default function TaskDetailPage() {
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
     return <KbSupplementTicketView ticket={detail} onBack={handleBack} onRefresh={loadDetail} />;
   }
-  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
-  // 条件必须带 quick_intake：USP 每周自动版本单 metadata 也有 usp_version，不能误判。
-  if (isUspQuickTicketMeta(detail.metadata_info as Record<string, unknown> | undefined)) {
-    const discussion = (
-      <DiscussionPanel
-        comments={detail.comments || []}
-        onSend={handleSendComment}
-        onDeleteComment={handleDeleteComment}
-        sending={submittingComment}
-        enableAttach
-        enableAI
-        mentionUsers={projectMembers}
-        mentionAllUsers={allUsers}
-        taskId={detail.id}
-        onTaskUpdated={handleWsTaskUpdated}
-        focusCommentId={focusDiscussion ? focusCommentId : null}
-        focusAuthor={focusDiscussion ? focusAuthor : null}
-      />
-    );
-    return (
-      <UspQuickTicketView
-        ticket={detail}
-        onBack={handleBack}
-        onRefresh={loadDetail}
-        discussion={discussion}
-      />
-    );
-  }
   // 与后端 spec_doc._can_edit 口径一致：管理员 / 处理人 / 提单人 / 被代理人(已确认跟进)
   const canEditSpecDoc =
     isAdmin || specDocRoles.isAssignee || specDocRoles.isReporter || specDocRoles.isPrincipal;
 
-  // bug / fix 工单专属缺陷字段（从 metadata_info 提取；与 UspQuickTicketView 口径一致）
+  // bug / fix 工单专属缺陷字段（从 metadata_info 提取）
   const _bugMeta = (detail.metadata_info || {}) as Record<string, unknown>;
   const bugTicketField = String(_bugMeta.steps_to_reproduce || '').trim();
   const bugExpectedField = String(_bugMeta.expected_result || '').trim();
@@ -2197,6 +2168,7 @@ export default function TaskDetailPage() {
               <span className="detail-card__id" onClick={() => copyId(detail.id)}>#{detail.id}</span>
             </div>
             <div className="detail-card__action-btns">
+              <QuickTicketDraftAction ticket={detail} onRefresh={loadDetail} />
               {/* 需求单/版本单/基线缺陷：处理中状态隐藏通用状态流转按钮（用进度卡片内的"当前阶段完成"推进）；
                   已解决及终态后恢复标准按钮，与普通工单一致 */}
               {((detail.ticket_type === 'requirement' || detail.ticket_type === 'release' || detail.ticket_type === 'fix')
