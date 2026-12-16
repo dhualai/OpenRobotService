@@ -177,7 +177,6 @@ def _selected_ids(task_ids: list[str]) -> list[int]:
 
 async def generate_release_draft(
     db: Session, actor: dict, version_id: str, task_ids: list[str],
-    *, product: str = "usp",
 ) -> dict:
     """Return an unpublished draft; callers validate the version and edit access."""
     statement = _visible_tasks(

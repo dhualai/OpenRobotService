@@ -15,8 +15,6 @@ import {
 } from '@/api/kb';
 import { fetchSupplementList } from '@/api/kbSupplement';
 import UspKnowledgeRelease from './components/UspKnowledgeRelease';
-import { ProductApiProvider } from './components/ProductApiContext';
-import { knowledgeReleaseProduct } from './components/productApi';
 
 const KB_CSS = `
 .kb-page { padding: 16px 14px 40px; }
@@ -90,7 +88,7 @@ export default function KnowledgeBase() {
           <button onClick={() => setDoc(null)}>← 返回</button>
           <span className="t">{doc.label || doc.name}</span>
         </div>
-        <ProductApiProvider key={doc.path} product={knowledgeReleaseProduct(doc.path)}><UspKnowledgeRelease knowledgePath={doc.path}>
+        <UspKnowledgeRelease key={doc.path} knowledgePath={doc.path}>
         <div className="kb-md">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
@@ -111,7 +109,7 @@ export default function KnowledgeBase() {
             {doc.content}
           </ReactMarkdown>
         </div>
-        </UspKnowledgeRelease></ProductApiProvider>
+        </UspKnowledgeRelease>
       </div>
     );
   }

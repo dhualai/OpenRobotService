@@ -133,7 +133,6 @@ const UspProduct = lazyImport(() => import('@/pages/admin/UspProduct'));
 const UspRelease = lazyImport(() => import('@/pages/admin/UspRelease'));
 const UspFeatures = lazyImport(() => import('@/pages/admin/UspFeatures'));
 const VersionManagement = lazyImport(() => import('@/pages/admin/VersionManagement'));
-const OrsProduct = lazyImport(() => import('@/pages/admin/OrsProduct'));
 // 工单数据看板：工单监测/类型分布/接单人响应时间三张看板（首页「工单数据看板」小节的「其他数据统计」进入）
 const TicketDashboard = lazyImport(() => import('@/pages/admin/TicketDashboard'));
 const KnowledgeCenter = lazyImport(() => import('@/pages/admin/KnowledgeCenter'));
@@ -271,7 +270,6 @@ const router = createBrowserRouter([
               { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
               { path: 'usp-release', element: <VersionManagementRedirect page="release" /> },
               { path: 'usp-features', element: <VersionManagementRedirect page="features" /> },
-              { path: 'ors', element: <UspAccessGuard><OrsProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
               { path: 'knowledge/challenges/:challengeId', element: <KnowledgeChallengeDetail /> },

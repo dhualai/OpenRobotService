@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { UspKnowledgeRelease } from '@/api/usp';
-import { useProductApi } from './productApi';
+import { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath, type UspKnowledgeRelease } from '@/api/usp';
 import UspReleaseDraftPicker from './UspReleaseDraftPicker';
 
 export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent, onSaved, onClose }: {
   snapshot: UspKnowledgeRelease; knowledgePath?: string; loadCurrent: () => Promise<UspKnowledgeRelease | null>;
   onSaved: (snapshot: UspKnowledgeRelease) => void; onClose: () => void;
 }) {
-  const { api: { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath } } = useProductApi();
   const [base, setBase] = useState(snapshot);
   const [content, setContent] = useState(snapshot.pending_content ?? snapshot.content ?? '');
   const [tip, setTip] = useState(snapshot.tip || '');

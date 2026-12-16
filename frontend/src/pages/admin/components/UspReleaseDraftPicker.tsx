@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { UspReleaseWorkOrder } from '@/api/usp';
-import { useProductApi } from './productApi';
+import { fetchUspReleaseWorkOrders, generateUspReleaseDraft, type UspReleaseWorkOrder } from '@/api/usp';
 import { UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: {
   versionId: string; onDraft: (content: string) => void; onCancel: () => void;
 }) {
-  const { api: { fetchUspReleaseWorkOrders, generateUspReleaseDraft } } = useProductApi();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<UspReleaseWorkOrder[]>([]);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const load = useCallback(() => fetchUspReleaseWorkOrders(query), [query, fetchUspReleaseWorkOrders]);
+  const load = useCallback(() => fetchUspReleaseWorkOrders(query), [query]);
   const resource = useUspResource(load);
   const generate = async () => {
     setGenerating(true);
