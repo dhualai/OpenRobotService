@@ -56,9 +56,6 @@ export default function ProjectManage() {
   const canExportLicense = hasPermission(PERMISSION_LICENSE_EXPORT);
   const canExportUsers = hasPermission(PERMISSION_USER_EXPORT);
   const canExportAll = canExportLicense && canExportUsers;
-  // 申请授权资格：有权限码 或 当前选中项目的对接人为当前用户（项目联系人自带申请资格）
-  const canApplyLicense = hasPermission(PERMISSION_LICENSE_APPLY)
-    || Boolean(selectedProject && selectedProject.contact_person_id && userId && selectedProject.contact_person_id === userId);
 
   // 共享状态：当前选中的项目（供授权、人员关联两个子模块使用）
   const [projects, setProjects] = useState<Project[]>([]);
@@ -66,6 +63,11 @@ export default function ProjectManage() {
   const [projectSearch, setProjectSearch] = useState('');
   const [projectLoading, setProjectLoading] = useState(true);
   const [projectPickerVisible, setProjectPickerVisible] = useState(false);
+
+  // 申请授权资格：有权限码 或 当前选中项目的对接人为当前用户（项目联系人自带申请资格）
+  // 放在 selectedProject useState 声明之后，避免 const TDZ 白屏
+  const canApplyLicense = hasPermission(PERMISSION_LICENSE_APPLY)
+    || Boolean(selectedProject?.contact_person_id && userId && selectedProject.contact_person_id === userId);
 
   // 两个区域折叠状态（默认展开）
   const [sectionImportOpen, setSectionImportOpen] = useState(true);

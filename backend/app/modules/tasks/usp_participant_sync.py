@@ -52,11 +52,27 @@ SUPPORTED_TASK_TYPES = frozenset({"requirement", "fix"})
 
 
 def get_current_usp_version_id(db: Session) -> Optional[str]:
-    """取 USP 产品当前版本 ID（从 usp_version_settings 中 version_meta.current_version_id）。"""
-    row = db.execute(select(UspVersion.version_meta)).scalar_one_or_none()
-    if not row:
-        return None
-    return (row or {}).get("current_version_id")
+    """取 USP 产品当前版本 ID。
+
+    复用 usp_version_schedule 的 version_listing 计算结果：
+    current_version_id 是基于排期表动态推导的，不是持久化字段。
+    """
+    try:
+        from app.modules.admin.services import usp_version_schedule
+        result = usp_version_schedule.version_listing(db, usp_version_schedule.utcnow())
+        return result.get("current_version_id")
+    except Exception:
+        logger.exception("get_current_usp_version_id: schedule 查询失败，fallback 到最新行")
+        try:
+            row = db.execute(
+                select(UspVersion)
+                .order_by(UspVersion.version_id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            return row.version_id if row else None
+        except Exception:
+            logger.exception("get_current_usp_version_id: fallback 也失败")
+            return None
 
 
 def fetch_default_participants(
