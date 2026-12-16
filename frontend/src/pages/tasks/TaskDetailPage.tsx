@@ -2126,17 +2126,17 @@ export default function TaskDetailPage() {
                   {STATUS_DISPLAY_MAP[detail.status?.toLowerCase()] || detail.status}
                 </Tag>
               ) : (
-                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/绿/橙主题） */
+                /* 需求单/版本单/基线缺陷：用当前 step 名代替 status 标签（紫/绿/玫瑰主题） */
                 <Tag
                   data-testid="task-status"
                   theme="default"
                   style={{
-                    background: detail.ticket_type === 'requirement' ? 'var(--purple-soft)'
+                    background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
                       : detail.ticket_type === 'release' ? 'var(--release-soft)'
-                      : '#fff7ed',
-                    color: detail.ticket_type === 'requirement' ? 'var(--purple-2)'
+                      : 'var(--fix-soft)',
+                    color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
                       : detail.ticket_type === 'release' ? 'var(--release-text)'
-                      : '#c2410c',
+                      : 'var(--fix-text)',
                     border: 'none',
                     fontWeight: 700,
                     fontSize: 11.5,
@@ -2150,8 +2150,12 @@ export default function TaskDetailPage() {
               <Tag
                 theme="default"
                 style={{
-                  background: detail.ticket_type === 'release' ? 'var(--release-soft)' : 'var(--secondary)',
-                  color: detail.ticket_type === 'release' ? 'var(--release-text)' : 'var(--muted-foreground)',
+                  background: detail.ticket_type === 'requirement' ? 'var(--requirement-soft)'
+                    : detail.ticket_type === 'release' ? 'var(--release-soft)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-soft)' : 'var(--secondary)',
+                  color: detail.ticket_type === 'requirement' ? 'var(--requirement-text)'
+                    : detail.ticket_type === 'release' ? 'var(--release-text)'
+                    : detail.ticket_type === 'fix' ? 'var(--fix-text)' : 'var(--muted-foreground)',
                   border: 'none',
                   fontWeight: 500,
                   fontSize: 11.5,
@@ -2418,8 +2422,8 @@ export default function TaskDetailPage() {
         {(detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix') && detail && (() => {
           const isFixLocal = detail.ticket_type === 'fix';
           const isReleaseLocal = detail.ticket_type === 'release';
-          const accent = isFixLocal ? '#c2410c' : isReleaseLocal ? 'var(--release-text)' : 'var(--purple-2)';
-          const accent3 = isFixLocal ? '#f97316' : isReleaseLocal ? 'var(--release-accent)' : 'var(--purple-3)';
+          const accent = isFixLocal ? 'var(--fix-text)' : isReleaseLocal ? 'var(--release-text)' : 'var(--requirement-text)';
+          const accent3 = isFixLocal ? 'var(--fix-accent)' : isReleaseLocal ? 'var(--release-accent)' : 'var(--requirement-accent)';
           const normalSteps = negotiation.stepTemplate.filter((s) => s.sequence >= 0).sort((a, b) => a.sequence - b.sequence);
           // 判断当前是否已处于最后一个正常 step（sequence 最大）
           const currSeq = normalSteps.find((s) => s.id === detail.curr_step_id)?.sequence;
