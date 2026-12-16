@@ -7636,6 +7636,51 @@ html, body, #root {
   background: #e8eaf0;
 }
 
+/* 谷歌登录按钮（ORS-1521）：自绘视觉层与登录页整体同款（48px 高、12px 圆角、浅灰底同 login-field），
+   透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮 40px 胶囊样式不可定制） */
+.google-login {
+  position: relative;
+  height: 48px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.google-login__view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 500;
+  pointer-events: none;
+  transition: background 0.15s ease;
+}
+
+.google-login:hover .google-login__view {
+  background: color-mix(in oklab, var(--muted) 92%, var(--foreground) 8%);
+}
+
+.google-login__gis {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.google-login__gis iframe {
+  width: 100% !important;
+  height: 48px !important;
+}
+
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
 /* 描述（设计稿：两行截断，12.5px/24px muted） */
 .history-row__summary {
