@@ -124,8 +124,8 @@ def _proposed_version(start: datetime, previous: UspVersion | None) -> str:
     return f"{max(start.year - BASE_YEAR, 0)}.{start.month - 1}.{(start.day - 1) // 7}"
 
 
-def sync_versions(db: Session, now: datetime, kb_root: Path, *, scan_history: bool = True) -> None:
-    records = discover_releases(kb_root) if scan_history else []
+def sync_versions(db: Session, now: datetime, kb_root: Path) -> None:
+    records = discover_releases(kb_root)
     rows = [row for row in lock_version_rows(db) if version_product(row.version_id) == "usp"]
     by_id, aliases = version_indexes(rows)
     start = current_slot(now)

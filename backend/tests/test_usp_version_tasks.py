@@ -27,8 +27,7 @@ def test_background_run_commits_and_failure_rolls_back_all_changes(monkeypatch, 
         before = set(session.scalars(select(UspVersion.version_id)))
     assert "2.11.0" in before
 
-    def fail_after_insert(database, instant, root, *, scan_history):
-        assert not scan_history
+    def fail_after_insert(database, instant, root):
         database.add(UspVersion(version_id="9.0.0", document_ids=[], updated_by="must-rollback"))
         database.flush()
         raise RuntimeError("injected failure")
@@ -76,13 +75,9 @@ def test_background_recovers_interrupted_release_publication_without_a_page_visi
         db.rollback()
     assert not path.exists()
     worker.run_once(now=datetime(2026, 12, 10, 1, tzinfo=timezone.utc), kb_root=tmp_path)
+    assert path.read_text(encoding="utf-8") == "恢复后正文"
     with Session(engine) as db:
-        pending = db.get(model, version_id).version_meta["release_state"]["sync_pending"]
-        if product == "ors":
-            assert path.read_text(encoding="utf-8") == "恢复后正文"
-            assert not pending
-        else:
-            assert not path.exists() and pending
+        assert not db.get(model, version_id).version_meta["release_state"]["sync_pending"]
     engine.dispose()
 
 
@@ -103,11 +98,7 @@ def test_scheduler_retries_after_failure_instead_of_stopping(monkeypatch):
         if len(attempts) == 2:
             raise asyncio.CancelledError
 
-    async def no_pending_generation():
-        return None
-
     monkeypatch.setattr(worker, "run_once", run)
-    monkeypatch.setattr(worker, "process_next_generation", no_pending_generation)
     monkeypatch.setattr(worker.asyncio, "to_thread", inline)
     monkeypatch.setattr(worker.asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):

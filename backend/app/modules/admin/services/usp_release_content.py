@@ -298,11 +298,9 @@ def save_release(db, row, root, actor, content, tip, revision, *, source="usp"):
     return make_response(row, content)
 
 
-def release_history(db, row, root, *, limit=20, before=None, read_only=False):
-    if not read_only:
-        read_release(db, row, root)
-    state = state_of(row)
-    head = state.get("history_head") if state.get("published_at") else state.get("head")
+def release_history(db, row, root, *, limit=20, before=None):
+    read_release(db, row, root)
+    head = state_of(row).get("head")
     if before is not None:
         history_path(root, before)
     items = []
