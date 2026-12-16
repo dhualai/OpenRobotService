@@ -423,35 +423,6 @@ class TestReasonComment:
         assert hops[0]["reason"] == "日志里的原因"
 
 
-class TestClusterParams:
-    def test_normalize_ok(self):
-        """正常流程：开发者模式写入的簇门槛落在合法区间。"""
-        from ai.agents.AiDiagnosisPlatform.assigner.settings import normalize_cluster_params
-        out = normalize_cluster_params(
-            cluster_merge=0.4, cluster_assign=0.35, cluster_min_size=5,
-        )
-        assert out["cluster_merge"] == 0.4
-        assert out["cluster_assign"] == 0.35
-        assert out["cluster_min_size"] == 5
-
-    def test_normalize_rejects_out_of_range(self):
-        """异常流程：门槛过高过低都拒绝。"""
-        from ai.agents.AiDiagnosisPlatform.assigner.settings import normalize_cluster_params
-        import pytest
-        with pytest.raises(ValueError):
-            normalize_cluster_params(cluster_merge=0.05)
-        with pytest.raises(ValueError):
-            normalize_cluster_params(cluster_assign=1.5)
-        with pytest.raises(ValueError):
-            normalize_cluster_params(cluster_min_size=99)
-
-    def test_normalize_skips_empty_min_size(self):
-        """数据校验：最小团空/0 不挡合并门槛保存。"""
-        from ai.agents.AiDiagnosisPlatform.assigner.settings import normalize_cluster_params
-        out = normalize_cluster_params(cluster_merge=0.4, cluster_min_size=0)
-        assert out == {"cluster_merge": 0.4}
-
-
 class TestEmbedPath:
     def test_resolve_uses_local_when_server_missing(self, tmp_path):
         """正常流程：服务器 Linux 路径不存在时用 EMBEDDING_MODEL_LOCAL。"""

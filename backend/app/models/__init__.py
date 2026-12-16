@@ -105,11 +105,6 @@ from app.models.work_calendar import CompanyHoliday
 # 通知排程（Outbox）
 from app.models.notification import NotificationOutbox
 
-# 「产品→界面→功能」责任模块树（DB 主数据，导出到 config 供 AI Assigner）
-from app.models.module_tree import ModuleTree
-from app.models.module_tree_edit import ModuleTreeEdit
-from app.models.module_tree_node import ModuleTreeNode
-
 # 责任双树（组织树 + 技能树 + 人挂载）：双树试做页的唯一真相源
 from app.models.resp_tree import (
     RespTree,
@@ -239,8 +234,6 @@ __all__ = [
     "CompanyHoliday",
     # notification outbox
     "NotificationOutbox",
-    # module tree
-    "ModuleTree", "ModuleTreeEdit", "ModuleTreeNode",
     # 责任双树
     "RespTree", "RespNode", "RespNodeLink",
     "NODE_KINDS", "LINK_TYPES", "LINK_ROLES", "LINK_SOURCES",

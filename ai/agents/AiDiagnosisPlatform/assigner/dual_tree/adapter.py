@@ -9,7 +9,7 @@
   3. 双路汇合（两边都有 > 仅技能 > 仅组织）
   4. 单人直接确定；多人时结合工程师职责、职级、双树命中来源及倾向人/原处理人标签由 LLM 最终裁定 1 人
 - 输出：AssignmentResult（兼容 task_dispatch_log 与重派弹窗 candidates 格式）
-- 异常兜底：双树任何环节失败或无人命中返回 None，调用方自动降级到旧流水线
+- 异常兜底：双树任何环节失败或无人命中返回 None，调用方进入 Step7 兜底
 
 不直接写库、不写 task_dispatch_log——落库由 DispatchFlow / AssignmentWorker 统一处理。
 """
@@ -80,7 +80,7 @@ async def run_dual_tree(
 ) -> Optional[AssignmentResult]:
     """跑双树派单，返回 AssignmentResult 或 None（失败/无人）。
 
-    独立异常隔离：任何异常都 catch 住返回 None，不阻塞生产流水线。
+    独立异常隔离：任何异常都 catch 住返回 None，不阻塞主流程。
     config：DispatchFlow 的配置对象，用来读 dual_tree.history 和相似工单检索参数；不传则用默认值。
     """
     try:
@@ -97,7 +97,7 @@ async def run_dual_tree(
         )
     except Exception as e:
         logger.warning(
-            f"[双树:{ticket.id}] 双树派单异常，降级旧流水线: {e}",
+            f"[双树:{ticket.id}] 双树派单异常，进入 Step7 兜底: {e}",
             exc_info=True,
         )
         return None
@@ -129,7 +129,7 @@ def _perf_params(config: Any) -> Dict[str, Any]:
 async def _recall_history(ticket: TicketContext, config: Any = None) -> Tuple[Dict[str, float], List[dict]]:
     """第三路：历史相似工单，返回 (人 → 相似分, 相似旧单命中)。
 
-    复用旧流水线的 HistoryRecall（Qdrant dispatch_history + 时间衰减 + 派错纠正）。
+    复用 HistoryRecall（Qdrant dispatch_history + 时间衰减 + 派错纠正）。
     任何失败（向量库不可用、没数据）都返回空，绝不影响双树主流程。
     """
     global _history_recall_default
@@ -196,7 +196,7 @@ def _build_candidate_pool(
 
     allow_unprofiled_org_only：组织侧没有任何有画像的人时，是否保留未入画像池的实线成员。
     只有工单车型命中组织锚点（精确指向某个新事业部）时才应保留；仅靠领域兜底选到的部门，
-    其成员若都没有画像（如部门共用账号），不能当作负责人派出去，让调用方降级到旧流水线。
+    其成员若都没有画像（如部门共用账号），不能当作负责人派出去，让调用方进入 Step7 兜底。
     """
     both = [p for p in people if len(p.sides) == 2]
     skill_only = [p for p in people if p.sides == ["技能"]]
@@ -237,6 +237,13 @@ def _build_candidate_pool(
             break
         if not any(x.user_id == p.user_id for x in pool):
             pool.append(p)
+
+    # 双路/仅技能命中时仍保留组织树选中部门的实线成员：
+    # 技能侧可能因挂载缺失或叶子收敛漏掉真正的部门专家，不能把 org-only 全部丢弃。
+    if both or skill_only:
+        for p in org_only[:25]:
+            if not any(x.user_id == p.user_id for x in pool):
+                pool.append(p)
 
     # 若有结构化倾向接单人且不在当前窗口，强制带入供裁决参考
     if preferred_assignee_id and not any(p.user_id == preferred_assignee_id for p in pool):
@@ -342,7 +349,7 @@ async def _arbitrate_candidates(
     history_hits: Optional[List[dict]] = None,
     names: Optional[Dict[str, str]] = None,
 ) -> tuple[PersonHit, float, str]:
-    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
+    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 责任模块 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
     domains_str = "、".join(
         f"{d.get('name')}({d.get('weight', 0):.2f})"
         for d in exp_result.domains
@@ -353,7 +360,7 @@ async def _arbitrate_candidates(
         "",
         "【裁决规则】",
         "0. 用户倾向优先：候选里标有「倾向接单人」的，是用户在重派/提单时明确选择的人。只要他在候选列表里，直接选他；不要用技能匹配、职级、历史记录或组织归属覆盖用户选择。只有用户备注明确要求换人，或该人不在候选列表时，才选别人。",
-        "1. 没有明确倾向时，优先选择「技能树和组织树双路命中」且个人职责与工单问题最直接匹配的工程师。",
+        "1. 没有明确倾向时，以候选的「责任模块、职责描述」与工单问题的直接匹配程度为主；匹配度相近时再优先「技能树和组织树双路命中」或技能命中，仅组织命中者只要职责更匹配同样应选。不要仅因候选来源是双路命中，就忽略职责更匹配的仅组织候选人。",
         "2. 没有明确倾向时，职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。用户明确选择倾向接单人时，不受此职级规则限制。",
         "3. 没有明确倾向时，标签规则：标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
         "4. 只能从下面候选列表的 id 中选 1 个，不要编造 id。",
@@ -411,12 +418,14 @@ async def _arbitrate_candidates(
         dept = eng.department if eng else ""
         lvl = f"L{eng.job_level}" if (eng and eng.job_level) else "L1"
         duty = (eng.duty_text or "").replace("\n", " ")[:180] if eng else ""
+        modules = (eng.modules_display() or "").replace("\n", " ")[:180] if eng else ""
         roles_str = f" 树角色={'/' .join(p.roles)}" if p.roles else ""
         nodes_str = "、".join(p.nodes[:5])
         history_str = f" 历史相似={p.history_score:.2f}" if p.history_score > 0 else ""
         lines.append(
             f"{idx}. id={p.user_id} 姓名={p.name} 来源={_sides_label(p)}{roles_str} "
             f"命中节点=[{nodes_str}]{history_str} 部门={dept} 职级={lvl}{tag_str}"
+            + (f" 责任模块={modules}" if modules else "")
             + (f" 职责={duty}" if duty else "")
         )
 
@@ -667,7 +676,7 @@ async def _run_inner(
     domain_name = next((d.get("name") or "" for d in result.domains if d.get("primary")), "")
     if not domain_name and result.domains:
         domain_name = result.domains[0].get("name") or ""
-    leaf_names = [leaf.name for leaf in cat.leaves_in(domain_name)] if domain_name else []
+    leaf_names = [leaf.name for leaf in cat.leaves_in(domain_name) if leaf.is_actionable] if domain_name else []
     t_skill = time.perf_counter()
     proposals: list = []
     try:

@@ -15,7 +15,7 @@ def build_real_profile_examples() -> Dict[str, Dict[str, Any]]:
     """为每个分支生成基于当前真实工程师画像的模拟工单示例。
 
     这些示例用于前端「载入例子 / 跑此例」。它们不 mock 数据，
-    只尽量从真实画像里挑选存在的工程师、产品和模块；
+    只尽量从真实画像里挑选存在的工程师；
     当前环境无法稳定制造的分支会在 note 里说明需要人工调整。
     """
     try:
@@ -43,7 +43,7 @@ def build_real_profile_examples() -> Dict[str, Dict[str, Any]]:
         return payload
 
     missing_profile_note = "当前真实画像里未找到画像不完整人员；如需稳定命中，请手动填写一个画像不完整的 users.id。"
-    difficult_note = "该分支受当前模块树、历史索引、LLM 和项目兜底配置影响，示例只提供真实画像输入，最终以实际命中路径为准。"
+    difficult_note = "该分支受当前双树数据、历史索引、LLM 和项目兜底配置影响，示例只提供真实画像输入，最终以实际命中路径为准。"
 
     return {
         "step0-hit": ex(f"指定处理人：{primary_name}", base_desc, expected_branch="step0-hit"),
@@ -58,22 +58,8 @@ def build_real_profile_examples() -> Dict[str, Dict[str, Any]]:
             preferred_assignee=incomplete_id, expected_branch="pref-incomplete",
             note="使用真实画像中的不完整人员。" if incomplete_id else missing_profile_note,
         ),
-        "step1-hard": ex(base_title, base_desc, robot_type=product or "", expected_branch="step1-hard", note=difficult_note),
-        "step1-soft": ex(f"{base_title}，可能需要相关团队协助", base_desc, robot_type=product or "", expected_branch="step1-soft", note=difficult_note),
-        "step1-no-filter": ex("通用现场问题", "用户只描述现场异常，没有明显部门或产品线索。", expected_branch="step1-no-filter", note=difficult_note),
-        "step1-empty": ex("不存在产品线测试", "这是一个不存在产品线和模块的测试工单。", robot_type="不存在产品线", expected_branch="step1-empty", note=difficult_note),
-        "step2-severe": ex("坏了", "不知道什么情况。", dispatch_hint="severe", expected_branch="step2-severe"),
-        "step2-normal": ex(base_title, base_desc, expected_branch="step2-normal"),
-        "step3-llm": ex(base_title, base_desc, robot_type=product or "", expected_branch="step3-llm", note=difficult_note),
-        "step3-similar": ex("历史相似工单召回测试", f"之前类似的{module or '任务'}问题再次出现。", expected_branch="step3-similar", note=difficult_note),
-        "step3-cluster": ex("问题簇召回测试", f"多次出现的{module or '现场'}异常，需要从问题簇中找常见处理人。", expected_branch="step3-cluster", note=difficult_note),
-        "step3-empty": ex("全新未知问题", "没有历史、画像和问题簇线索的全新问题。", expected_branch="step3-empty", note=difficult_note),
-        "step4-rank": ex(base_title, base_desc, expected_branch="step4-rank", note=difficult_note),
-        "step4-preferred-floor": ex(base_title, base_desc, preferred_assignee=primary_id, expected_branch="step4-preferred-floor", note=difficult_note),
-        "step4-union": ex("历史捞回候选测试", f"{module or '任务'}问题和历史处理记录高度相似。", expected_branch="step4-union", note=difficult_note),
-        "step6-success": ex(base_title, base_desc, robot_type=product or "", expected_branch="step6-success", note=difficult_note),
-        "step6-fail": ex("LLM 无法确定处理人测试", "描述模糊且候选差异不明显，请判断是否无法给出明确处理人。", expected_branch="step6-fail", note=difficult_note),
-        "step6-exception": ex("LLM 异常兜底测试", "用于观察 LLM 异常时是否进入 Step7。", expected_branch="step6-exception", note="该分支通常需要人为制造 LLM 异常，普通示例不一定能命中。"),
+        "severe": ex("坏了", "不知道什么情况。", dispatch_hint="severe", expected_branch="severe"),
+        "dual-tree": ex(base_title, base_desc, robot_type=product or "", expected_branch="dual-tree", note=difficult_note),
         "step7-contact": ex("对接人兜底测试", "信息严重不足，优先兜底给项目对接人。", dispatch_hint="severe", contact=secondary_id or primary_id, expected_branch="step7-contact"),
         "step7-project-pm": ex("项目经理兜底测试", "信息严重不足且需要按本单项目经理兜底。", dispatch_hint="severe", expected_branch="step7-project-pm", note=difficult_note),
         "step7-config-pm": ex("配置项目经理兜底测试", "信息严重不足且本单没有项目经理时走全局配置兜底。", dispatch_hint="severe", expected_branch="step7-config-pm", note=difficult_note),
@@ -84,7 +70,7 @@ def build_real_profile_examples() -> Dict[str, Dict[str, Any]]:
 def build_dual_tree_verify_examples() -> List[Dict[str, Any]]:
     """开发者模式「模拟提单」：双树灌数后的可点验证例子。
 
-    文案尽量用责任模块树/技能树真实会出现的关键词，方便灌数后对照域与技能叶命中。
+    文案尽量用技能树真实会出现的关键词，方便灌数后对照域与技能叶命中。
     不依赖真实工单；expect_* 仅供 UI 对照，不做硬断言。
     """
     return [
@@ -161,7 +147,6 @@ def _complete(engineer: Any) -> bool:
         and getattr(engineer, "name", None)
         and getattr(engineer, "department", None)
         and getattr(engineer, "job_level", 0)
-        and getattr(engineer, "responsibility_modules", None)
     )
 
 

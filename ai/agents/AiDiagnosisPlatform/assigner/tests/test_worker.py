@@ -147,13 +147,12 @@ class TestClosedIndex:
             task_type="problem",
             metadata={"fault_code": "E1001", "robot_type": "X1"},
             finished_at=None,
-            keyword_dict={"底盘": ["电机"]},
         )
         assert rec["ticket_id"] == 12
         assert rec["engineer_id"] == "u1"
         assert rec["fault_code"] == "E1001"
         assert rec["robot_type"] == "X1"
-        assert "底盘" in rec["modules"]
+        assert rec["modules"] == []
 
     def test_index_history_records_empty(self):
         """正常流程：窗口内无结单则不打检索服务。"""

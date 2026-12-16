@@ -59,7 +59,7 @@ const entryGroups: EntryGroup[] = [
     icon: <MacClipboardList />,
     tone: 'blue-2',
     entries: [
-      { path: '/admin/module-tree', label: '责任模块树', desc: '责任树 · 责任双树（技能/组织）· 部门职责，同一页切换', icon: <MacTags />, tone: 'blue-2' },
+      { path: '/admin/module-tree', label: '责任双树', desc: '责任双树（技能/组织）· 部门职责，同一页切换', icon: <MacTags />, tone: 'blue-2' },
       { path: '/admin/task-policy', label: '工单关联规则', desc: '阻塞开关、重复工单状态同步', icon: <MacKeyRound />, tone: 'blue-3' },
     ],
   },

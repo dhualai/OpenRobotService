@@ -255,7 +255,7 @@ const router = createBrowserRouter([
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
           // 我的历史奖励（微信商家转账 · 立即提现）
           { path: 'rewards', element: <MyRewards /> },
-          // 责任模块树（临时）：从系统任务入口进入，绕开依赖微信后台壳
+          // 责任双树（临时）：从系统任务入口进入，绕开依赖微信后台壳
           { path: 'module-tree', element: <ModuleTreeManage /> },
           {
             path: 'admin',
@@ -329,7 +329,7 @@ const router = createBrowserRouter([
                   { path: 'reports', element: <ReportsAnalytics /> },
                   { path: 'users', element: <UserManage /> },
                   { path: 'module-tree', element: <ModuleTreeManage /> },
-                  // 责任双树已并入「责任模块树」页的标签；保留旧地址做重定向
+                  // 责任双树已并入管理页的标签；保留旧地址做重定向
                   { path: 'dual-tree', element: <Navigate to="/admin/module-tree?tab=dual" replace /> },
                   { path: 'org-chart', element: <OrgChart /> },
                   { path: 'roles', element: <RoleManage /> },

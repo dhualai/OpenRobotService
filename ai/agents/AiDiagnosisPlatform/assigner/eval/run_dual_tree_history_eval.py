@@ -285,6 +285,7 @@ def _extract_trace(profile: Optional[dict]) -> Dict[str, Any]:
             if e.get("tree") == "技能" and e.get("state") == "点亮" and e.get("node_name")
         ],
         "sides": dual.get("sides") or [],
+        "timings_ms": dual.get("timings_ms") or {},
     }
 
 

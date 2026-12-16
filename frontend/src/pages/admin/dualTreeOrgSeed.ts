@@ -1,5 +1,5 @@
 // 组织树种子：本机试做页里各问题领域下的公司 / 部门，以及挂在组织上的人。
-// 技能节点由 dualTreeDispatchSkills / dualTreeDomainSkills 生成，技能上的挂人由责任模块树推导，
+// 技能节点由 dualTreeDispatchSkills / dualTreeDomainSkills 生成，技能上的挂人来自既有职责画像，
 // 所以这里只放「代码推不出来」的部分：组织节点 + 挂在组织上的人。
 // 数据来源：2026-10-15 从本机浏览器 localStorage(dual-tree-trial-v2) 恢复出来的那份组织树
 //（当时页面被 dual-tree-trial-v3 那份没有组织的树带偏，v2 里这棵还完整）。

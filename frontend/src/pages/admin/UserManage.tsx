@@ -736,7 +736,7 @@ export default function UserManage() {
 
   return (
     <div className="mac-page">
-      {/* 顶部操作：新建用户 / 人员结构 / 责任模块树 */}
+      {/* 顶部操作：新建用户 / 人员结构 / 责任双树 */}
       <div style={{ display: 'flex', gap: 8 }}>
         <button type="button" className="mac-btn mac-btn--primary" style={{ flex: 1 }} onClick={openCreate}>
           新建用户
@@ -748,14 +748,6 @@ export default function UserManage() {
           onClick={() => navigate('/admin/org-chart')}
         >
           人员结构
-        </button>
-        <button
-          type="button"
-          className="mac-btn mac-btn--outline"
-          style={{ fontWeight: 400 }}
-          onClick={() => navigate('/admin/module-tree')}
-        >
-          责任模块树
         </button>
         <button
           type="button"
@@ -1058,7 +1050,7 @@ export default function UserManage() {
                     if (!mods || Object.keys(mods).length === 0) {
                       return (
                         <div className="mac-note" style={{ textAlign: 'left', marginBottom: 8 }}>
-                          暂无责任模块，请在下方责任模块树中认领
+                          暂无责任模块
                         </div>
                       );
                     }
@@ -1076,21 +1068,6 @@ export default function UserManage() {
                       </div>
                     ));
                   })()}
-                  <div style={{ marginTop: 4 }}>
-                    <button
-                      type="button"
-                      className="mac-btn mac-btn--ghost"
-                      onClick={() => {
-                        if (editingUserId) {
-                          navigate(`/admin/module-tree?user=${encodeURIComponent(editingUserId)}`);
-                        } else {
-                          navigate('/admin/module-tree');
-                        }
-                      }}
-                    >
-                      前往责任模块树编辑
-                    </button>
-                  </div>
                 </div>
               </div>
 
@@ -1167,13 +1144,8 @@ export default function UserManage() {
 
               {detailUser.responsibility_modules && Object.keys(detailUser.responsibility_modules).length > 0 && (
                 <div className="mac-detail-section">
-                  <div
-                    className="mac-detail-section__title"
-                    style={{ alignItems: 'center', gap: 6, cursor: 'pointer', color: 'var(--mac-blue-2)' }}
-                    onClick={() => detailUser.id && navigate(`/admin/module-tree?user=${encodeURIComponent(detailUser.id)}`)}
-                  >
+                  <div className="mac-detail-section__title">
                     责任模块
-                    <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--mac-muted-fg)' }}>点击编辑负责模块 ▶</span>
                   </div>
                   {Object.entries(normalizeRm(detailUser.responsibility_modules)).map(([product, byIface]) => (
                     <div key={product} className="mac-detail-panel" style={{ marginBottom: 8 }}>

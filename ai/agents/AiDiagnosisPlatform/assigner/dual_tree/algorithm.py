@@ -169,8 +169,14 @@ def _ticket_blob(ticket: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def actionable_leaves(leaves: list[SkillLeaf]) -> list[SkillLeaf]:
+    """只保留可取的技能叶子：排除分组 module 节点和未挂有效工程师的空叶子。"""
+    return [leaf for leaf in leaves if leaf.is_actionable]
+
+
 def nominate(leaves: list[SkillLeaf], text: str) -> list[SkillLeaf]:
     """正文对上关键词、功能名或锚文本的叶子（英文/型号不区分大小写）。"""
+    leaves = actionable_leaves(leaves)
     blob = text or ""
     blob_low = blob.lower()
     scored: list[tuple[int, int, SkillLeaf]] = []
@@ -474,6 +480,7 @@ class DualTreeExperiment:
         技能树这条链（权重 → 可能的语义补漏）和组织树选部门互不依赖，并行等。
         """
         leaves = self.catalog.leaves_in(domain)
+        actionable = actionable_leaves(leaves)
         departments = self.catalog.departments_in(domain)
         anchored = match_vehicle(str(ticket.get("robot_type") or ""), self.vehicle_map)
         by_dept_id = {d.id: d for d in departments}
@@ -489,7 +496,6 @@ class DualTreeExperiment:
                 # 生产模式下，若关键词提名的叶子被模型全部判低分（<0.6，说明关键词误触），
                 # 自动触发本领域技能树语义提名补漏。
                 if self.semantic_skill_fallback and (not weights or max(weights.values()) < 0.6):
-                    actionable = [leaf for leaf in leaves if leaf.effective_engineer_ids()]
                     if actionable:
                         sem_weights = await semantic_nominate_and_weigh(
                             llm, domain, text, actionable,
@@ -500,7 +506,6 @@ class DualTreeExperiment:
                             semantic_mode = True
             elif self.semantic_skill_fallback:
                 # 关键词未命中时，把本领域有实线挂人的技能节点交给 LLM 语义提名+打权
-                actionable = [leaf for leaf in leaves if leaf.effective_engineer_ids()]
                 if actionable:
                     sem_weights = await semantic_nominate_and_weigh(
                         llm, domain, text, actionable,
@@ -870,6 +875,7 @@ async def semantic_nominate_and_weigh(
     leaves: list[SkillLeaf],
 ) -> dict[str, float]:
     """当正文未命中关键词时，由 LLM 在本领域已挂人的技能节点中语义挑选 1~4 个并打权。"""
+    leaves = actionable_leaves(leaves)
     if not leaves:
         return {}
     lines = [

@@ -1,7 +1,7 @@
 """Assigner（智能派单）配置热更新 API。
 
-供后端在保存责任模块树 / 变更用户画像后调用，
-让运行中的派单流水线重新加载模块树配置、失效召回与画像缓存。
+供后端在保存责任双树 / 变更用户画像后调用，
+让运行中的派单流水线重新加载配置、失效双树目录与画像缓存。
 """
 from fastapi import APIRouter, Body, HTTPException
 from ai.core.logging import get_logger
@@ -13,12 +13,7 @@ assigner_router = APIRouter(prefix="/api/ai/assigner", tags=["Assigner配置"])
 
 @assigner_router.post("/reload")
 async def reload_config():
-    """热更新派单配置：重载模块树 + 失效画像缓存。
-    - flow.reload_config()：从 DB 重载模块树（module_tree / classify / keywords / anchors）
-      并失效召回缓存；
-    - invalidate_personnel_cache()：置空工程师画像缓存，下次派单懒加载时重拉最新画像。
-    失败返回 500（而非 200），供后端 _notify_ai_reload 正确感知热更新是否成功。
-    """
+    """热更新派单配置：重载 YAML + 失效双树目录与画像缓存。"""
     try:
         from ai.agents.AiDiagnosisPlatform.assigner import (
             ensure_dispatch_ready,
@@ -31,8 +26,8 @@ async def reload_config():
         flow.reload_config()
         invalidate_personnel_cache()
         invalidate_catalog_cache()
-        logger.info("Assigner 模块树配置、双树目录与工程师画像已热更新")
-        return {"status": "ok", "message": "assigner 模块树、双树目录与画像已刷新"}
+        logger.info("Assigner 配置、双树目录与工程师画像已热更新")
+        return {"status": "ok", "message": "assigner 双树目录与画像已刷新"}
     except Exception as e:
         logger.exception("Assigner 配置热更新失败: %s", e)
         raise HTTPException(status_code=500, detail=f"热更新失败: {e}")
@@ -44,24 +39,13 @@ def _ok(data):
 
 @assigner_router.get("/debug/overview")
 async def debug_overview():
-    """开发者模式：当前簇缓存 + 历史工单/索引概况。不触发向量化。"""
+    """开发者模式：历史工单/索引概况 + 转派统计。不触发向量化。"""
     try:
         from ai.agents.AiDiagnosisPlatform.assigner.debug_views import debug_overview as _overview
         return _ok(await _overview())
     except Exception as e:
         logger.exception("派单调试概览失败: %s", e)
         raise HTTPException(status_code=500, detail=f"概览失败: {e}")
-
-
-@assigner_router.post("/debug/clusters/rebuild")
-async def debug_rebuild_clusters():
-    """开发者模式：清缓存并重新自动聚簇。"""
-    try:
-        from ai.agents.AiDiagnosisPlatform.assigner.debug_views import debug_rebuild_clusters as _rebuild
-        return _ok(await _rebuild())
-    except Exception as e:
-        logger.exception("重建问题簇失败: %s", e)
-        raise HTTPException(status_code=500, detail=f"重建簇失败: {e}")
 
 
 @assigner_router.post("/debug/history/reindex")
@@ -101,21 +85,6 @@ async def debug_reassign_review(payload: dict = Body(...)):
     except Exception as e:
         logger.exception("转派审核失败: %s", e)
         raise HTTPException(status_code=500, detail=f"转派审核失败: {e}")
-
-
-@assigner_router.post("/debug/clusters/params")
-async def debug_cluster_params(payload: dict = Body(...)):
-    """开发者模式：保存簇门槛并按新值重建簇。"""
-    try:
-        from ai.agents.AiDiagnosisPlatform.assigner.debug_views import (
-            debug_save_cluster_params as _save,
-        )
-        return _ok(await _save(payload or {}))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.exception("保存簇门槛失败: %s", e)
-        raise HTTPException(status_code=500, detail=f"保存簇门槛失败: {e}")
 
 
 @assigner_router.get("/debug/archive-reviewers")
@@ -239,59 +208,22 @@ _BRANCH_TREE = [
         ],
     },
     {
-        "id": "step1",
-        "step": "Step 1",
-        "title": "候选收紧",
-        "desc": "部门路由(hard/soft/no_filter) → 产品收紧",
+        "id": "severe",
+        "step": "模糊强信号",
+        "title": "dispatch_hint=severe",
+        "desc": "dispatch_hint=severe → 跳过双树，直接进 Step7",
         "children": [
-            {"id": "step1-hard", "title": "部门 hard_filter", "desc": "强部门信号 → 硬过滤", "tests": ["test_step1"]},
-            {"id": "step1-soft", "title": "部门 soft_prior", "desc": "弱部门信号 → 软加权", "tests": ["test_step1"]},
-            {"id": "step1-no-filter", "title": "部门 no_filter", "desc": "无部门信号 → 不过滤", "tests": ["test_step1"]},
-            {"id": "step1-empty", "title": "收紧后无候选 → 回退全量", "desc": "收紧把人滤完了", "tests": ["test_step1"]},
+            {"id": "severe", "title": "severe 信号跳 Step7", "desc": "dispatch_hint=severe", "tests": ["test_step7", "test_e2e_flow"]},
         ],
     },
     {
-        "id": "step2",
-        "step": "Step 2",
-        "title": "打标 + 模糊截断",
-        "desc": "提单人/对接人/倾向人/原接单人只打标；dispatch_hint=severe → 跳 Step7",
+        "id": "dual_tree",
+        "step": "双树派单",
+        "title": "技能树 + 组织树",
+        "desc": "双树候选池 → 单人直出 / 多人 LLM 裁决；无结果 → Step7",
         "children": [
-            {"id": "step2-severe", "title": "severe 信号跳 Step7", "desc": "dispatch_hint=severe", "tests": ["test_step2", "test_e2e_flow"]},
-            {"id": "step2-normal", "title": "正常流程继续", "desc": "无 severe 信号", "tests": ["test_step2"]},
-        ],
-    },
-    {
-        "id": "step3",
-        "step": "Step 3",
-        "title": "三路召回",
-        "desc": "画像召回 + 相似工单召回 + 问题簇召回",
-        "children": [
-            {"id": "step3-llm", "title": "画像召回有命中", "desc": "LLM 看职责卡片推断", "tests": ["test_step3"]},
-            {"id": "step3-similar", "title": "相似工单召回", "desc": "近邻旧单处理人（可空）", "tests": ["test_step3"]},
-            {"id": "step3-cluster", "title": "问题簇召回", "desc": "问题堆里常客（可空）", "tests": ["test_step3"]},
-            {"id": "step3-empty", "title": "三路全空", "desc": "无召回命中", "tests": ["test_step3"]},
-        ],
-    },
-    {
-        "id": "step4",
-        "step": "Step 4",
-        "title": "精排 + 职级折扣",
-        "desc": "三路绝对 0~1 取最高；职级折扣；倾向人保底；对接人只打标",
-        "children": [
-            {"id": "step4-rank", "title": "正常精排", "desc": "按总分排序", "tests": ["test_step4"]},
-            {"id": "step4-preferred-floor", "title": "倾向人保底分", "desc": "max(分, preferred_floor)", "tests": ["test_step4"]},
-            {"id": "step4-union", "title": "三路并集补入", "desc": "历史捞回但不在收紧名单", "tests": ["test_step4"]},
-        ],
-    },
-    {
-        "id": "step6",
-        "step": "Step 6",
-        "title": "LLM 综合决策",
-        "desc": "铁律 + 产品附录；失败/很难/名单外 → None",
-        "children": [
-            {"id": "step6-success", "title": "LLM 决策成功", "desc": "返回 AssignmentResult", "tests": ["test_step6", "test_e2e_flow"]},
-            {"id": "step6-fail", "title": "LLM 返回 None", "desc": "交不出人 → Step7", "tests": ["test_step6", "test_e2e_flow"]},
-            {"id": "step6-exception", "title": "LLM 异常", "desc": "抛异常 → Step7", "tests": ["test_step6"]},
+            {"id": "dual-tree", "title": "双树给出人选", "desc": "技能/组织/历史相似命中", "tests": ["test_dual_tree_integration", "test_e2e_flow"]},
+            {"id": "dual-tree-miss", "title": "双树无结果", "desc": "进入 Step7 兜底", "tests": ["test_e2e_flow"]},
         ],
     },
     {
@@ -561,64 +493,33 @@ def _infer_hit_path(ctx, result, flow) -> list:
     path = []
     dt = result.decision_type or ""
 
-    # Step 0
     if dt == "specified" or result.matched_pref and ctx.title and "指定" in ctx.title:
         path.append({"step": "Step 0", "branch": "命中指定人", "id": "step0-hit"})
         path.append({"step": "结果", "branch": f"直接指派 {result.engineer_name}", "id": "done"})
         return path
     path.append({"step": "Step 0", "branch": "未指定/未命中", "id": "step0-miss"})
 
-    # 倾向人连续两次
     if dt == "preferred_confirm":
         path.append({"step": "倾向人", "branch": "连续两次确认直派", "id": "preferred-twice"})
         path.append({"step": "结果", "branch": f"直派 {result.engineer_name}", "id": "done"})
         return path
 
-    # 双树派单命中（primary 模式）
-    dt_meta = (result.profile or {}).get("dual_tree") if isinstance(result.profile, dict) else None
-    if isinstance(dt_meta, dict) and dt_meta:
-        domains_str = dt_meta.get("domains") or "-"
-        sides_str = "、".join(dt_meta.get("sides") or []) or "-"
-        path.append({"step": "双树派单", "branch": f"领域={domains_str} ({sides_str})", "id": "dual-tree-hit"})
-        path.append({"step": "结果", "branch": f"双树指派 {result.engineer_name}", "id": "done"})
-        return path
-
-    # Step 1
-    tighten = getattr(flow, "last_tighten", None)
-    if tighten:
-        dept_mode = tighten.dept.mode if tighten.dept else "no_filter"
-        if dept_mode == "hard_filter":
-            path.append({"step": "Step 1", "branch": "部门 hard_filter", "id": "step1-hard"})
-        elif dept_mode == "soft_prior":
-            path.append({"step": "Step 1", "branch": "部门 soft_prior", "id": "step1-soft"})
-        else:
-            path.append({"step": "Step 1", "branch": "部门 no_filter", "id": "step1-no-filter"})
-        if tighten.after_count == 0:
-            path.append({"step": "Step 1", "branch": "收紧后无候选 → 回退全量", "id": "step1-empty"})
-    else:
-        path.append({"step": "Step 1", "branch": "候选收紧", "id": "step1"})
-
-    # Step 2
     if ctx.dispatch_hint == "severe":
-        path.append({"step": "Step 2", "branch": "severe 信号跳 Step7", "id": "step2-severe"})
-    else:
-        path.append({"step": "Step 2", "branch": "正常流程继续", "id": "step2-normal"})
-
-    # 如果 severe 跳了 Step7，后面不走了
-    if ctx.dispatch_hint == "severe":
+        path.append({"step": "模糊强信号", "branch": "severe 信号跳 Step7", "id": "severe"})
         path.append({"step": "Step 7", "branch": _step7_branch(result), "id": "step7"})
         path.append({"step": "结果", "branch": f"兜底 {result.engineer_name or '未指派'}", "id": "done"})
         return path
 
-    # Step 3-6 (无法从结果精确推断每步，但可以推断最终决策来源)
-    if dt == "auto" or dt == "recommend":
-        path.append({"step": "Step 3", "branch": "三路召回", "id": "step3"})
-        path.append({"step": "Step 4", "branch": "精排", "id": "step4"})
-        path.append({"step": "Step 6", "branch": "LLM 决策成功", "id": "step6-success"})
-    elif dt == "fallback":
-        path.append({"step": "Step 3", "branch": "三路召回", "id": "step3"})
-        path.append({"step": "Step 4", "branch": "精排", "id": "step4"})
-        path.append({"step": "Step 6", "branch": "LLM 返回 None", "id": "step6-fail"})
+    dt_meta = (result.profile or {}).get("dual_tree") if isinstance(result.profile, dict) else None
+    if isinstance(dt_meta, dict) and dt_meta:
+        domains_str = dt_meta.get("domains") or "-"
+        sides_str = "、".join(dt_meta.get("sides") or []) or "-"
+        path.append({"step": "双树派单", "branch": f"领域={domains_str} ({sides_str})", "id": "dual-tree"})
+        path.append({"step": "结果", "branch": f"双树指派 {result.engineer_name}", "id": "done"})
+        return path
+
+    path.append({"step": "双树派单", "branch": "双树无结果", "id": "dual-tree-miss"})
+    if dt == "fallback":
         path.append({"step": "Step 7", "branch": _step7_branch(result), "id": "step7"})
 
     path.append({"step": "结果", "branch": f"{'指派' if result.engineer_id else '未指派'} {result.engineer_name or ''}", "id": "done"})

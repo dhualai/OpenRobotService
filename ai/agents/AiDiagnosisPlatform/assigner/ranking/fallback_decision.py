@@ -1,4 +1,4 @@
-"""Step7 兜底：只派对接人或项目经理，不再看精排。"""
+"""Step7 兜底：只派对接人或项目经理。"""
 
 from typing import Optional
 
@@ -6,7 +6,8 @@ from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import AssignmentResult
 
 REASON_VAGUE = "描述含模糊强信号，无法可靠召回"
-REASON_STEP6 = "当前画像下难以判定合适接单人"
+REASON_DUAL_TREE = "双树未能判定合适接单人"
+REASON_STEP6 = REASON_DUAL_TREE
 
 
 class FallbackDecision:
@@ -22,10 +23,10 @@ class FallbackDecision:
         project_pm_name: Optional[str] = None,
         config_pm_id: Optional[str] = None,
         config_pm_name: Optional[str] = None,
-        reason: str = REASON_STEP6,
+        reason: str = REASON_DUAL_TREE,
     ) -> Optional[AssignmentResult]:
-        """顺序：本单对接人 → 本单项目经理 → 配置项目经理。都空则 None（不拔精排 #1）。"""
-        reason = (reason or "").strip() or REASON_STEP6
+        """顺序：本单对接人 → 本单项目经理 → 配置项目经理。都空则 None。"""
+        reason = (reason or "").strip() or REASON_DUAL_TREE
         if contact_id:
             return self._pack(contact_id, contact_name, reason)
         if project_pm_id:
