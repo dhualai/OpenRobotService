@@ -438,7 +438,7 @@ automation/
 | `PRODUCT/` | 产品形态（PRODUCT.md）、架构设计蓝图（ARCHITECTURE.md）、搭建部署（SETUP.md）、微信配置（WECHAT.md）、团队分工（TEAM.md）、知识库版产品功能文档、服务号平台手册、兜底双工单方案、转工单统一确认弹窗方案、工单信息补全编辑方案、微信附件预览下载方案、需求流转与版本管理设计方案、usp 诊断知识库、工单确认后对话气泡概览方案 |
 | `project_architecture.md` | 测试视角的架构说明 |
 | `PRD.md` / `business_rules.md` / `prompt_library.md` / `troubleshooting.md` | 需求 / 业务规则 / 提示词库 / 故障排查 |
-| `AiDiagnosisPlatform_agent_flow.md` / `ORS算法模块图.md` / `USP服务器日志自动拉取分析方案.md` | AI Agent 流程 / 算法模块 / USP 日志方案 |
+| `AiDiagnosisPlatform_agent_flow.md` / `ORS算法模块图.md` | AI Agent 流程 / 算法模块 |
 | `实时评论WebSocket设计方案.md` / `讨论区消息转发到微信方案.md` | WS / 微信转发设计 |
 | `.claude/SKILLS/代码修改约束/AI代码修改边界Skill.md` / `docs/agents/` | AI 协作规范 / Agent 设计 |
 | `CODEBASE_OVERVIEW.md` | 本文档 |
