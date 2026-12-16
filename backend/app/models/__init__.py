@@ -182,8 +182,6 @@ __all__ = [
     "UspVersion",
     "UspVersionMember",
     "UspVersionSettings",
-<<<<<<< HEAD
-    "OrsVersion",
     "UspReleasePlatform",
     "UspReleaseSourceItem",
     "UspReleaseItem",
@@ -195,8 +193,6 @@ __all__ = [
     "UspFeatureChangeSource",
     "UspFeatureReview",
     "UspFeatureCandidate",
-=======
->>>>>>> parent of 4f7bb4b63a (Merge pull request #699 from dhualai/codex/fix-ticket-dashboard-period-ci)
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",
