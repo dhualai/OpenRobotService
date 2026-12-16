@@ -1454,7 +1454,7 @@ export default function TaskDetailPage() {
 
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'new' }),
+        body: JSON.stringify({ status: 'pending' }),
       });
 
       if (detail.created_by) {
@@ -3493,7 +3493,7 @@ export default function TaskDetailPage() {
           <h4 className="ticket-edit__title">退回工单</h4>
           <p style={{ color: 'var(--muted-foreground)', fontSize: '13px', marginBottom: '12px', lineHeight: 1.6 }}>
             确定要将此工单退回吗？<br />
-            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>新建</span>，处理人变更为创建人，创建人可重新启动工单。
+            退回后工单状态将变更为<span style={{ color: 'var(--apricot)', fontWeight: 500 }}>挂起</span>，处理人变更为创建人。
           </p>
           <Form initialData={{}}>
             <FormItem label="变更原因" name="returnReason" labelAlign="top" requiredMark>
