@@ -1,0 +1,2 @@
+2026-12-16 07:32:23 | [32mINFO | automation.clients.MySQLClient | Connected to MySQL: localhost:3306/helpdesk_test
+2026-12-16 07:32:24 | [32mINFO | automation.clients.MySQLClient | MySQL client disconnected
