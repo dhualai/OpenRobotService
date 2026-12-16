@@ -109,9 +109,9 @@ class AiTaskAgent(DiagnoseFlow, DiscussFlow, SummarizeFlow, SolutionFlow):
         return _load_discussion_impl(task_id, limit=limit)
 
     @staticmethod
-    def _add_diagnosis_comment_short(task_id: int, content: str) -> Optional[int]:
+    def _add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None) -> Optional[int]:
         """简短回复写入 task_comments。委托 comments.add_diagnosis_comment_short。"""
-        return _add_diagnosis_comment_short_impl(task_id, content)
+        return _add_diagnosis_comment_short_impl(task_id, content, trigger=trigger)
 
     # ============================================================
     # summarize — 讨论摘要（后端触发 → 扫描所有活跃工单 → 逐条判断生成）
@@ -270,9 +270,11 @@ class AiTaskAgent(DiagnoseFlow, DiscussFlow, SummarizeFlow, SolutionFlow):
         return _build_query_impl(context)
 
     @staticmethod
-    def _add_diagnosis_comment(task_id: int, draft: "SolutionDraft", created_by: str = "U老师") -> bool:
+    def _add_diagnosis_comment(
+        task_id: int, draft: "SolutionDraft", created_by: str = "U老师", *, trigger: str | None = None,
+    ) -> bool:
         """将 AI 诊断结果写入 task_comments。委托 comments.add_diagnosis_comment。"""
-        return _add_diagnosis_comment_impl(task_id, draft, created_by=created_by)
+        return _add_diagnosis_comment_impl(task_id, draft, created_by=created_by, trigger=trigger)
 
 
 # ============================================================

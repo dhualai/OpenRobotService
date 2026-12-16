@@ -16,6 +16,7 @@ import API_CONFIG from '@/config/api';
 import { readStored } from '@/stores/authStorage';
 import SafeHtml from '@/shared/components/SafeHtml';
 import DiscussionPanel from '@/shared/components/DiscussionPanel';
+import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import SpecDocCard from '@/shared/components/SpecDocCard';
@@ -37,7 +38,7 @@ import { getDeadlineRange, makeDisabledDate, makeDisabledTime, parseDeadlineStri
 import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
-import UspQuickTicketView from '@/pages/tasks/UspQuickTicketView';
+import QuickTicketDraftAction from '@/pages/tasks/QuickTicketDraftAction';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -1723,6 +1724,7 @@ export default function TaskDetailPage() {
     setAiStreamReply('');
     setAiEpoch((n) => n + 1);
     let ok = false;
+    let cancelled = false;
     try {
       const recentComments = (current.comments || []).slice(-10).map((c) => ({
         author: c.created_by_name || c.created_by || '?',
@@ -1756,9 +1758,15 @@ export default function TaskDetailPage() {
           },
           onRewrite: (full) => setAiStreamReply(full || ''),
           onResult: () => { ok = true; },
+          onCancelled: () => { cancelled = true; },
         },
         controller.signal,
       );
+      if (cancelled) {
+        Toast({ message: '已取消本轮排查', theme: 'success' });
+        loadDetail();
+        return false;
+      }
       if (ok) {
         Toast({ message: 'AI 已回复', theme: 'success' });
         loadDetail();
@@ -1969,38 +1977,6 @@ export default function TaskDetailPage() {
   );
 
   const specDocRoles = getCurrentUserRoles();
-  // USP产品快速提单（Bug/需求）：专属精简详情，无协商节点，展示提单字段。
-  {
-    const _uspMeta = (detail.metadata_info || {}) as Record<string, unknown>;
-    if (_uspMeta.usp_version || _uspMeta.usp_version_pending) {
-      // 评论区复用普通工单详情同一个 DiscussionPanel（评论/附件/引用/删除/WS/@提及），
-      // 不再在 USP 专属视图里自绘一套简易评论。
-      const discussion = (
-        <DiscussionPanel
-          comments={detail.comments || []}
-          onSend={handleSendComment}
-          onDeleteComment={handleDeleteComment}
-          sending={submittingComment}
-          enableAttach
-          enableAI
-          mentionUsers={projectMembers}
-          mentionAllUsers={allUsers}
-          taskId={detail.id}
-          onTaskUpdated={handleWsTaskUpdated}
-          focusCommentId={focusDiscussion ? focusCommentId : null}
-          focusAuthor={focusDiscussion ? focusAuthor : null}
-        />
-      );
-      return (
-        <UspQuickTicketView
-          ticket={detail}
-          onBack={handleBack}
-          onRefresh={loadDetail}
-          discussion={discussion}
-        />
-      );
-    }
-  }
   // 知识补充工单（metadata_info.ticket_kind = "kb_supplement"）：早退到专属精简视图。
   // 只要标题 + 答案编辑器 + 保存/提交/转派/退回，项目、阶段、讨论区、附件、动态等一律不渲染。
   if ((detail.metadata_info as Record<string, unknown> | undefined)?.ticket_kind === 'kb_supplement') {
@@ -2055,6 +2031,7 @@ export default function TaskDetailPage() {
               <span className="detail-card__id" onClick={() => copyId(detail.id)}>#{detail.id}</span>
             </div>
             <div className="detail-card__action-btns">
+              <QuickTicketDraftAction ticket={detail} onRefresh={loadDetail} />
               {getActionButtons().map((action, index) => (
                 <Fragment key={index}>
                   {action.nextStatus === 'closed' && <span data-testid="task-close" hidden />}
@@ -2623,9 +2600,15 @@ export default function TaskDetailPage() {
           onTaskUpdated={handleWsTaskUpdated}
           onMessagesClick={handleOpenReport}
           headerRight={
-            <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
-              帮我分析
-            </Button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <ProjectDispatchBadge
+                projectId={detail?.project_id}
+                contactName={detail?.project_contact_person_name}
+              />
+              <Button size="small" theme="primary" onClick={handleDiagnose} loading={diagnosing} icon={<Bot size={14} strokeWidth={2} />}>
+                帮我分析
+              </Button>
+            </div>
           }
           focusCommentId={focusDiscussion ? focusCommentId : null}
           focusAuthor={focusDiscussion ? focusAuthor : null}

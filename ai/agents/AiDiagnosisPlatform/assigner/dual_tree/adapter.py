@@ -9,7 +9,7 @@
   3. 双路汇合（两边都有 > 仅技能 > 仅组织）
   4. 单人直接确定；多人时结合工程师职责、职级、双树命中来源及倾向人/原处理人标签由 LLM 最终裁定 1 人
 - 输出：AssignmentResult（兼容 task_dispatch_log 与重派弹窗 candidates 格式）
-- 异常兜底：双树任何环节失败或无人命中返回 None，调用方自动降级到旧流水线
+- 异常兜底：双树任何环节失败或无人命中返回 None，调用方进入 Step7 兜底
 
 不直接写库、不写 task_dispatch_log——落库由 DispatchFlow / AssignmentWorker 统一处理。
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
@@ -79,7 +80,7 @@ async def run_dual_tree(
 ) -> Optional[AssignmentResult]:
     """跑双树派单，返回 AssignmentResult 或 None（失败/无人）。
 
-    独立异常隔离：任何异常都 catch 住返回 None，不阻塞生产流水线。
+    独立异常隔离：任何异常都 catch 住返回 None，不阻塞主流程。
     config：DispatchFlow 的配置对象，用来读 dual_tree.history 和相似工单检索参数；不传则用默认值。
     """
     try:
@@ -96,7 +97,7 @@ async def run_dual_tree(
         )
     except Exception as e:
         logger.warning(
-            f"[双树:{ticket.id}] 双树派单异常，降级旧流水线: {e}",
+            f"[双树:{ticket.id}] 双树派单异常，进入 Step7 兜底: {e}",
             exc_info=True,
         )
         return None
@@ -128,7 +129,7 @@ def _perf_params(config: Any) -> Dict[str, Any]:
 async def _recall_history(ticket: TicketContext, config: Any = None) -> Tuple[Dict[str, float], List[dict]]:
     """第三路：历史相似工单，返回 (人 → 相似分, 相似旧单命中)。
 
-    复用旧流水线的 HistoryRecall（Qdrant dispatch_history + 时间衰减 + 派错纠正）。
+    复用 HistoryRecall（Qdrant dispatch_history + 时间衰减 + 派错纠正）。
     任何失败（向量库不可用、没数据）都返回空，绝不影响双树主流程。
     """
     global _history_recall_default
@@ -195,7 +196,7 @@ def _build_candidate_pool(
 
     allow_unprofiled_org_only：组织侧没有任何有画像的人时，是否保留未入画像池的实线成员。
     只有工单车型命中组织锚点（精确指向某个新事业部）时才应保留；仅靠领域兜底选到的部门，
-    其成员若都没有画像（如部门共用账号），不能当作负责人派出去，让调用方降级到旧流水线。
+    其成员若都没有画像（如部门共用账号），不能当作负责人派出去，让调用方进入 Step7 兜底。
     """
     both = [p for p in people if len(p.sides) == 2]
     skill_only = [p for p in people if p.sides == ["技能"]]
@@ -236,6 +237,13 @@ def _build_candidate_pool(
             break
         if not any(x.user_id == p.user_id for x in pool):
             pool.append(p)
+
+    # 双路/仅技能命中时仍保留组织树选中部门的实线成员：
+    # 技能侧可能因挂载缺失或叶子收敛漏掉真正的部门专家，不能把 org-only 全部丢弃。
+    if both or skill_only:
+        for p in org_only[:25]:
+            if not any(x.user_id == p.user_id for x in pool):
+                pool.append(p)
 
     # 若有结构化倾向接单人且不在当前窗口，强制带入供裁决参考
     if preferred_assignee_id and not any(p.user_id == preferred_assignee_id for p in pool):
@@ -299,6 +307,34 @@ def _sides_label(person: PersonHit) -> str:
     return "倾向人补入"
 
 
+_INTERNAL_REASON_TERMS = (
+    "双树", "技能树", "组织树", "节点", "分数", "置信", "ID", "L1", "L2", "L3",
+)
+
+
+def _user_facing_reason(
+    person: PersonHit,
+    arbiter_reason: str,
+    *,
+    preferred: bool,
+    engineer_name: str,
+) -> str:
+    """给提单人看的短理由：不带双树、节点、分数等内部术语。"""
+    if preferred:
+        return f"按你的选择派给{engineer_name}。" if engineer_name else "按你的选择派单。"
+    fallback = "根据当前职责匹配。"
+    if person.history_score > 0 and person.sides:
+        fallback = "问题现象与负责范围匹配，历史相似工单也指向该处理人。"
+    elif person.sides:
+        fallback = "问题现象与负责范围匹配。"
+    elif person.history_score > 0:
+        fallback = "历史相似工单指向该处理人。"
+    text = " ".join((arbiter_reason or "").split())
+    if text and len(text) <= 80 and not any(term in text for term in _INTERNAL_REASON_TERMS):
+        return text
+    return fallback
+
+
 async def _arbitrate_candidates(
     llm: Any,
     ticket: TicketContext,
@@ -313,7 +349,7 @@ async def _arbitrate_candidates(
     history_hits: Optional[List[dict]] = None,
     names: Optional[Dict[str, str]] = None,
 ) -> tuple[PersonHit, float, str]:
-    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
+    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 责任模块 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
     domains_str = "、".join(
         f"{d.get('name')}({d.get('weight', 0):.2f})"
         for d in exp_result.domains
@@ -323,9 +359,10 @@ async def _arbitrate_candidates(
         "你是智能派单最终裁决官。双树（技能树+组织树）已经收紧出以下候选工程师，请从中选出最合适的 1 人。",
         "",
         "【裁决规则】",
-        "1. 优先选择「技能树和组织树双路命中」且个人职责与工单问题最直接匹配的工程师。",
-        "2. 职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。",
-        "3. 标签规则：标有「倾向接单人」的优先考虑（除非完全不对口）；标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
+        "0. 用户倾向优先：候选里标有「倾向接单人」的，是用户在重派/提单时明确选择的人。只要他在候选列表里，直接选他；不要用技能匹配、职级、历史记录或组织归属覆盖用户选择。只有用户备注明确要求换人，或该人不在候选列表时，才选别人。",
+        "1. 没有明确倾向时，以候选的「责任模块、职责描述」与工单问题的直接匹配程度为主；匹配度相近时再优先「技能树和组织树双路命中」或技能命中，仅组织命中者只要职责更匹配同样应选。不要仅因候选来源是双路命中，就忽略职责更匹配的仅组织候选人。",
+        "2. 没有明确倾向时，职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。用户明确选择倾向接单人时，不受此职级规则限制。",
+        "3. 没有明确倾向时，标签规则：标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
         "4. 只能从下面候选列表的 id 中选 1 个，不要编造 id。",
     ]
     if history_hits or any(p.history_score > 0 for p in pool):
@@ -381,17 +418,23 @@ async def _arbitrate_candidates(
         dept = eng.department if eng else ""
         lvl = f"L{eng.job_level}" if (eng and eng.job_level) else "L1"
         duty = (eng.duty_text or "").replace("\n", " ")[:180] if eng else ""
+        modules = (eng.modules_display() or "").replace("\n", " ")[:180] if eng else ""
         roles_str = f" 树角色={'/' .join(p.roles)}" if p.roles else ""
         nodes_str = "、".join(p.nodes[:5])
         history_str = f" 历史相似={p.history_score:.2f}" if p.history_score > 0 else ""
         lines.append(
             f"{idx}. id={p.user_id} 姓名={p.name} 来源={_sides_label(p)}{roles_str} "
             f"命中节点=[{nodes_str}]{history_str} 部门={dept} 职级={lvl}{tag_str}"
+            + (f" 责任模块={modules}" if modules else "")
             + (f" 职责={duty}" if duty else "")
         )
 
     lines.append("")
-    lines.append('输出 JSON：{"engineer_id":"候选人id","confidence":0.85,"reason":"一句话中文理由"}')
+    lines.append(
+        '输出 JSON：{"engineer_id":"候选人id","confidence":0.85,'
+        '"reason":"一句话中文理由（给提单人看，不写双树、节点、分数、ID、职级等内部术语；'
+        '按用户倾向选中时直接说明按用户选择）"}'
+    )
 
     try:
         raw = await llm.complete("\n".join(lines), max_tokens=400, temperature=0.0)
@@ -495,8 +538,14 @@ async def _run_inner(
     catalog: Optional[Catalog] = None,
     config: Any = None,
 ) -> Optional[AssignmentResult]:
+    # ── 耗时拆解：只计时，不改行为；写入 profile.dual_tree.timings_ms ──
+    t_start = time.perf_counter()
+    timings: Dict[str, float] = {}
+
     # ── 1. 装载双树目录（优先 resp_trees，带缓存）──
+    t_cat = time.perf_counter()
     cat = catalog if catalog is not None else _load_catalog_from_db()
+    timings["catalog"] = round((time.perf_counter() - t_cat) * 1000, 1)
     if cat is None or (not cat.leaves and not cat.departments):
         logger.info(f"[双树:{ticket.id}] catalog 为空（DB 不可用或无树数据），跳过")
         return None
@@ -529,13 +578,21 @@ async def _run_inner(
         parallel_domains=bool(perf.get("parallel_domains", True)),
         merge_judge_weigh=bool(perf.get("merge_judge_weigh", False)),
     )
+    async def _timed(name: str, coro):
+        t0 = time.perf_counter()
+        try:
+            return await coro
+        finally:
+            timings[name] = round((time.perf_counter() - t0) * 1000, 1)
+
     # 第三路「历史相似工单」与双树搜索并行（一个走 LLM，一个走向量检索，互不依赖）
     result, (history_scores, history_hits_all) = await asyncio.gather(
-        experiment.run(ticket_dict, llm),
-        _recall_history(ticket, config),
+        _timed("experiment", experiment.run(ticket_dict, llm)),
+        _timed("history", _recall_history(ticket, config)),
     )
 
     # ── 5. 构造候选池 & 最终裁决 ──
+    t_pool = time.perf_counter()
     eng_map = {e.id: e for e in engineers}
     hparams = _history_params(config)
     history_extras = _apply_history(
@@ -564,11 +621,22 @@ async def _run_inner(
         return None
 
     history_hits = [h for h in history_hits_all if h.get("engineer_id")][: int(hparams["show_hits"])]
+    timings["pool"] = round((time.perf_counter() - t_pool) * 1000, 1)
 
+    t_decide = time.perf_counter()
     ranked = rank_people(pool)
     pool = [person for person, _score in ranked] or pool
+    preferred_hit = (
+        next((p for p in pool if p.user_id == preferred_assignee_id), None)
+        if preferred_assignee_id else None
+    )
     clear = ranked and not needs_tie_break(ranked) and pool[0].user_id != prev_assignee_id
-    if len(pool) == 1 or clear:
+    if preferred_hit is not None:
+        # 用户重派/提单时明确选了人：用户倾向优先，不再让技能或职级排序覆盖。
+        winner_hit = preferred_hit
+        confidence = max(0.9, _base_confidence(preferred_hit))
+        arbiter_reason = ""
+    elif len(pool) == 1 or clear:
         winner_hit = pool[0]
         confidence = _base_confidence(winner_hit)
         arbiter_reason = ""
@@ -586,31 +654,30 @@ async def _run_inner(
             history_hits=history_hits,
             names=cat.names,
         )
+    timings["decide"] = round((time.perf_counter() - t_decide) * 1000, 1)
 
     engineer_id = winner_hit.user_id
     engineer_name = winner_hit.name
     eng = eng_map.get(engineer_id)
-
     domains_str = "、".join(
         d.get("name", "") for d in result.domains if d.get("name")
     )
-    nodes_str = "、".join(winner_hit.nodes) if winner_hit.nodes else ""
     reason_sides = _sides_label(winner_hit)
-
-    reasoning = (
-        f"派单 Agent。双树派单（{reason_sides}）。领域：{domains_str}。节点：{nodes_str}。"
+    preferred_selected = bool(
+        preferred_assignee_id and winner_hit.user_id == preferred_assignee_id
     )
-    if winner_hit.history_score > 0 and winner_hit.sides:
-        reasoning += f" 历史相似工单也指向他（{winner_hit.history_score:.2f}）。"
-    if not winner_hit.sides and winner_hit.history_score > 0:
-        reasoning += " 只有历史案例命中，置信度封顶。"
-    if arbiter_reason:
-        reasoning += f" 裁决：{arbiter_reason}"
+    reasoning = _user_facing_reason(
+        winner_hit,
+        arbiter_reason,
+        preferred=preferred_selected,
+        engineer_name=engineer_name,
+    )
 
     domain_name = next((d.get("name") or "" for d in result.domains if d.get("primary")), "")
     if not domain_name and result.domains:
         domain_name = result.domains[0].get("name") or ""
-    leaf_names = [leaf.name for leaf in cat.leaves_in(domain_name)] if domain_name else []
+    leaf_names = [leaf.name for leaf in cat.leaves_in(domain_name) if leaf.is_actionable] if domain_name else []
+    t_skill = time.perf_counter()
     proposals: list = []
     try:
         raw_skills = await llm.complete(
@@ -629,19 +696,7 @@ async def _run_inner(
     result.events.extend(learning.events)
     for draft in learning.promoted:
         try_write_draft_node(draft)
-    if learning.opened:
-        reasoning += " 新技能先记缺口、本轮不挂人：" + "、".join(learning.opened) + "。"
-    if learning.aliases:
-        reasoning += " 说法并入已有叶子：" + "、".join(learning.aliases) + "。"
-    if learning.promoted:
-        reasoning += " 已长成草稿叶子：" + "、".join(leaf.name for leaf in learning.promoted) + "。"
-    if result.issues:
-        reasoning += f" 痕迹检查发现 {len(result.issues)} 个问题。"
-    tail = [
-        f"{event.action}{event.node_name}" for event in result.events[-6:] if event.node_name
-    ]
-    if tail:
-        reasoning += " 游走：" + " → ".join(tail) + "。"
+    timings["skill_learning"] = round((time.perf_counter() - t_skill) * 1000, 1)
 
     # 把选中人置顶后生成候选快照
     ordered_pool = [winner_hit] + [p for p in pool if p.user_id != winner_hit.user_id]
@@ -668,6 +723,7 @@ async def _run_inner(
             "missing": ["department", "job_level", "responsibility_modules"],
         }
 
+    timings["total"] = round((time.perf_counter() - t_start) * 1000, 1)
     profile["dual_tree"] = {
         "source": cat.source,
         "sides": winner_hit.sides,
@@ -697,6 +753,7 @@ async def _run_inner(
             "added": [p.name for p in history_extras],
         },
         "trace_issues": result.issues,
+        "timings_ms": timings,
         "events": [
             {
                 "action": ev.action,

@@ -183,7 +183,8 @@ class TestSpokeLifecycle:
         _reset_state_after_submit(state, _Mem(),
                                   {"ticket_id": "AI-9", "title": "t",
                                    "project": "基地", "project_id": "1"}, 9)
-        assert state.last_submitted_ticket.get("ticket_id") == "AI-9"
+        assert state.last_submitted_ticket.get("ticket_id") == "9"   # 对用户展示的数字工单号
+        assert state.last_submitted_ticket.get("ai_ticket_id") == "AI-9"
         assert state.user_spoke_after_submit is False
         assert _can_submit(state)[0] is False, "提交后闸门必须重新拦截"
 

@@ -466,13 +466,14 @@ export async function fetchDashboardSummaryAll(projectIds?: string[]): Promise<D
 /** 统计粒度：日 / 周（ISO 周一起）/ 月 / 季 / 年 */
 export type PeriodGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year';
 
-/** 周期描述：key 稳定标识（2026-12 / 2026-W50 / 2026-Q4），label 趋势图横轴短标签，title 导航栏完整标题 */
+/** 周期/窗口描述：key 稳定标识（2026-12 / 2026-W50 / 2026-Q4），label 趋势图横轴短标签，title 导航栏完整标题 */
 export interface PeriodInfo {
   key: string;
   label: string;
   title: string;
   start: string; // YYYY-MM-DD（东八区自然日，含）
   end: string;   // YYYY-MM-DD（不含）
+  size?: number; // 时间窗大小（周期数）：1=单周期；window/compare_window 专有，趋势图各期无
 }
 
 /** 趋势序列：keys 为分组键（类型/组织/指标名），current/last_year 每键一条与 periods 等长的序列 */
@@ -508,19 +509,21 @@ export interface TicketPeriodStats {
 }
 
 /**
- * GET /api/admin/dashboard/tickets/period-stats?granularity=month&anchor=2026-12-08&project_ids=..&company_id=..
+ * GET /api/admin/dashboard/tickets/period-stats?granularity=month&anchor=2026-12-08&window_size=2&project_ids=..&company_id=..
  * 响应：{ code: 0, data: TicketPeriodStats }
- * 以 日/周/月/季/年 为单位，返回 anchor 所在周期的四张卡片统计、去年同期对照和最近 N 期趋势，
- * 见 backend ticket_period_stats_service.get_period_stats。工单归属周期按创建时间（东八区）。
+ * 以 日/周/月/季/年 为单位，返回时间窗（anchor 所在周期往前 window_size 个周期）的四张卡片聚合统计、
+ * 去年同期同起止同长度对照和最近 N 期趋势，见 backend ticket_period_stats_service.get_period_stats。
+ * 工单归属周期按创建时间（东八区）。
  * 接口失败抛错由页面保持当前展示（不像全量接口那样退回空结构，避免切周期失败时把图清空）。
  */
 export async function fetchTicketPeriodStats(
   granularity: PeriodGranularity,
   anchor: string,
+  windowSize = 1,
   projectIds?: string[],
   companyId?: string,
 ): Promise<TicketPeriodStats> {
-  const params = new URLSearchParams({ granularity, anchor });
+  const params = new URLSearchParams({ granularity, anchor, window_size: String(windowSize) });
   if (projectIds !== undefined) params.set('project_ids', projectIds.join(','));
   if (companyId) params.set('company_id', companyId);
   const res = await adminRequest<{ code: number; data: TicketPeriodStats }>(

@@ -90,15 +90,11 @@ def _build_profiles(rows: list[dict]) -> List[EngineerProfile]:
         if not row.get("id"):
             skipped += 1
             continue
-        # ── 准入校验：部门 + 职级 + 责任模块，缺一不可 ──
+        # ── 准入校验：部门 + 职级（双树取人不再依赖旧单责任树字段）──
         dept = (row.get("department") or "").strip()
         modules = row.get("responsibility_modules") or {}
-        # responsibility_modules 不能是空 dict
         if isinstance(modules, dict):
             modules = {k: v for k, v in modules.items() if v}  # 去掉空列表的 key
-            has_modules = any(modules.values())
-        else:
-            has_modules = bool(modules)
 
         if not dept:
             logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: 缺少 department")
@@ -107,10 +103,6 @@ def _build_profiles(rows: list[dict]) -> List[EngineerProfile]:
         job_level = row.get("job_level")
         if not job_level:
             logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: 缺少 job_level")
-            skipped += 1
-            continue
-        if not has_modules:
-            logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: responsibility_modules 为空")
             skipped += 1
             continue
 
@@ -125,7 +117,7 @@ def _build_profiles(rows: list[dict]) -> List[EngineerProfile]:
         ))
 
     if skipped:
-        logger.info(f"[engineers_sync] 准入校验: 跳过 {skipped} 人 (缺 department/job_level/modules)")
+        logger.info(f"[engineers_sync] 准入校验: 跳过 {skipped} 人 (缺 department/job_level)")
     return profiles
 
 

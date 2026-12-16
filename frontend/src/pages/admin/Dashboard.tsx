@@ -11,7 +11,7 @@ import { Navbar, Toast, Popup } from 'tdesign-mobile-react';
 import { UserCircleIcon } from 'tdesign-icons-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
-import { Cpu } from 'lucide-react';
+import { Cpu, GitBranch } from 'lucide-react';
 import '@/shared/styles/usp-product.css';
 import { canViewKbEntry } from '@/shared/constants/kbDepartment';
 import { ENV_PREFIX } from '@/config/api';
@@ -356,14 +356,21 @@ export default function Dashboard() {
           />
 
           <div className="mac-stat-row">
-            <MacStat value={projects.length} label="项目总数" tone="blue-1" onClick={() => navigate('/admin/project-progress')} />
+            <MacStat value={projects.length} label="项目总数" tone="blue-1" onClick={() => navigate('/admin/project-progress?view=all')} />
             <MacStat value={projects.filter((p) => normalizeSettlementPeriod(p.settlement_period) === currentYearMonth()).length} label="本月新增" tone="blue-2" onClick={() => navigate('/admin/project-progress?filter=new')} />
             <MacStat value={projects.filter((p) => p.risks > 0).length} label="风险项目" tone="blue-3" onClick={() => navigate('/admin/project-progress?filter=risk')} />
             <MacStat value={projects.filter((p) => !p.contact_person).length} label="对接人缺省" tone="blue-4" onClick={() => navigate('/admin/project-progress?filter=no_contact')} />
           </div>
 
-          <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
-          {uspProductAccess && <Link className="dashboard-product-entry" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>}
+          {uspProductAccess && <>
+            <h3 style={{ margin: '20px 0 0', fontSize: 13, fontWeight: 600, color: 'var(--mac-muted-fg)' }}>产品页面</h3>
+            <div className="dashboard-product-entries">
+              <div className="dashboard-product-entry dashboard-product-entry--with-menu">
+                <Link className="dashboard-product-entry__main" to="/admin/usp"><Cpu size={19} /><span>USP 调度产品</span></Link>
+                <Link className="dashboard-product-entry__menu" to="/version-management"><GitBranch size={14} /><span>版本管理</span></Link>
+              </div>
+            </div>
+          </>}
         </section>
 
         {/* ============ 下：更多功能 ============ */}

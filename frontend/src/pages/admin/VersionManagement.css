@@ -1,0 +1,42 @@
+.version-management {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  color: #111827;
+  background: #f5f7fb;
+}
+
+.version-management__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  padding: 0 18px;
+  background: #fff;
+  border-bottom: 1px solid #e6eaf0;
+}
+
+.version-management__header h1 { margin: 0; font-size: 18px; }
+.version-management__header a { color: #475569; text-decoration: none; }
+.version-management__back { display: grid; place-items: center; min-width: 40px; min-height: 48px; }
+.version-management__nav { display: flex; gap: 8px; }
+.version-management__nav a {
+  display: flex;
+  align-items: center;
+  padding: 12px;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.version-management__nav a[aria-current='page'] {
+  color: #0052d9;
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}
+.version-management__content { min-width: 0; overflow: auto; }
+
+@media (max-width: 440px) {
+  .version-management__header { padding: 0 10px; gap: 0 6px; }
+  .version-management__nav { width: 100%; }
+}

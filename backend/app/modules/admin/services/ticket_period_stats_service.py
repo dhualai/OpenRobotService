@@ -31,13 +31,23 @@ from app.modules.admin.services.task_dashboard_service import (
 
 GRANULARITIES = ("day", "week", "month", "quarter", "year")
 
-# 趋势图展示的周期数（含锚点周期）：日看近 30 天、周 12 周、月 12 个月、季 8 季、年 5 年
+# 趋势图默认展示的周期数（含锚点周期）：日看近 30 天、周 12 周、月 12 个月、季 8 季、年 5 年
 TREND_PERIODS: Dict[str, int] = {
     "day": 30,
     "week": 12,
     "month": 12,
     "quarter": 8,
     "year": 5,
+}
+
+# 时间窗大小上限（周期数）：前端自定义输入任意正整数，按粒度夹到这里（日≈1年，年 10 年）；
+# 趋势图横坐标 = 窗口内各期，窗口多大趋势序列就多长（上限即趋势序列最大长度）
+MAX_WINDOW_SIZE: Dict[str, int] = {
+    "day": 366,
+    "week": 104,
+    "month": 60,
+    "quarter": 40,
+    "year": 10,
 }
 
 BUSINESS_TZ = timezone(timedelta(hours=8))
@@ -143,6 +153,16 @@ def period_title(granularity: str, start: date) -> str:
     raise ValueError(f"unsupported granularity: {granularity}")
 
 
+def window_title(granularity: str, start: date, end_exclusive: date, size: int) -> str:
+    """时间窗（可跨多个周期）导航栏完整标题：单周期沿用 period_title，多周期显示「起始日 – 结束日」。"""
+    if size == 1:
+        return period_title(granularity, start)
+    end_inclusive = end_exclusive - timedelta(days=1)
+    if start.year == end_inclusive.year:
+        return f"{start.year}年{start.month}月{start.day}日 – {end_inclusive.month}月{end_inclusive.day}日"
+    return f"{start.year}年{start.month}月{start.day}日 – {end_inclusive.year}年{end_inclusive.month}月{end_inclusive.day}日"
+
+
 def same_period_last_year(granularity: str, start: date) -> date:
     """去年同期的周期起始日。
 
@@ -170,10 +190,10 @@ def local_date_of(moment: datetime) -> date:
     return moment.replace(tzinfo=timezone.utc).astimezone(BUSINESS_TZ).date()
 
 
-def build_periods(granularity: str, anchor: date) -> Tuple[List[date], List[date]]:
-    """最近 N 期（时间正序，末尾为锚点周期）与各自的去年同期起始日。"""
+def build_periods(granularity: str, anchor: date, count: Optional[int] = None) -> Tuple[List[date], List[date]]:
+    """最近 count 期（时间正序，末尾为锚点周期）与各自的去年同期起始日；默认按粒度取 TREND_PERIODS。"""
     anchor_start = period_start(granularity, anchor)
-    count = TREND_PERIODS[granularity]
+    count = count or TREND_PERIODS[granularity]
     starts = [shift_period(granularity, anchor_start, -i) for i in range(count - 1, -1, -1)]
     compare_starts = [same_period_last_year(granularity, s) for s in starts]
     return starts, compare_starts
@@ -288,27 +308,58 @@ class TicketPeriodStatsService:
         db: AsyncSession,
         granularity: str,
         anchor: Optional[date] = None,
+        window_size: int = 1,
         project_ids: Optional[List[str]] = None,
         company_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """返回锚点周期的四张卡片统计 + 去年同期对照 + 最近 N 期趋势序列。
+        """返回时间窗的四张卡片统计 + 去年同期对照 + 窗口内各期的趋势序列。
+
+        时间窗 = 锚点所在周期往前连续 window_size 个周期（含锚点周期，任意正整数，
+        按 MAX_WINDOW_SIZE 夹紧）：
+        - window/compare_window 覆盖整个窗口区间，同比 = 去年同期同起止同长度；
+        - current/compare = 窗口内各周期桶合并后的聚合统计；
+        - trend = 窗口内各期（横坐标随窗口大小/翻页变化，窗口多大就显示多少期），
+          前端仅趋势图跟随时间筛选，分布环图等用全量口径渲染。
 
         响应结构见 api/dashboard.py get_ticket_period_stats 文档。
         """
         if granularity not in GRANULARITIES:
             raise ValueError(f"unsupported granularity: {granularity}")
+        # 窗口大小夹到 [1, 粒度上限]（自定义输入可任意大，超上限截断，返回的 window.size 为实际生效值）
+        window_size = max(1, min(int(window_size), MAX_WINDOW_SIZE[granularity]))
         anchor = anchor or business_today()
-        starts, compare_starts = build_periods(granularity, anchor)
+        # 趋势序列 = 窗口内各期：时间窗多大，趋势图横坐标就显示多少期
+        starts, compare_starts = build_periods(granularity, anchor, window_size)
         anchor_start, compare_anchor_start = starts[-1], compare_starts[-1]
+        window_start = starts[-window_size]
+        compare_window_start = compare_starts[-window_size]
+        window_end = period_end(granularity, anchor_start)
+        compare_window_end = period_end(granularity, compare_anchor_start)
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
 
         companies, company_names = await TaskDashboardService.load_companies(db)
         dimension = "department" if company_id else "company"
 
+        def _window_dict(key: str, label: str, start: date, end: date) -> Dict[str, Any]:
+            return {
+                "key": key,
+                "label": label,
+                "title": window_title(granularity, start, end, window_size),
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "size": window_size,
+            }
+
         result: Dict[str, Any] = {
             "granularity": granularity,
-            "window": _period_dict(granularity, anchor_start),
-            "compare_window": _period_dict(granularity, compare_anchor_start),
+            "window": _window_dict(
+                period_key(granularity, anchor_start), period_label(granularity, anchor_start),
+                window_start, window_end,
+            ),
+            "compare_window": _window_dict(
+                period_key(granularity, compare_anchor_start), period_label(granularity, compare_anchor_start),
+                compare_window_start, compare_window_end,
+            ),
             "trend": {
                 "periods": [_period_dict(granularity, s) for s in starts],
                 "compare_periods": [_period_dict(granularity, s) for s in compare_starts],
@@ -352,8 +403,9 @@ class TicketPeriodStatsService:
                 },
             }
 
-        result["current"] = window_stats(current_buckets[-1])
-        result["compare"] = window_stats(compare_buckets[-1])
+        # 时间窗聚合：合并窗口内各周期桶（窗口 = 趋势序列尾部的 window_size 个周期）
+        result["current"] = window_stats([r for b in current_buckets[-window_size:] for r in b])
+        result["compare"] = window_stats([r for b in compare_buckets[-window_size:] for r in b])
 
         # 趋势序列：每期一个值；类型/组织按 key 展开成多条序列
         type_keys = sorted(
@@ -376,12 +428,13 @@ class TicketPeriodStatsService:
                 per_period.append(folded)
             return _series(top_org_keys + ["其他"], per_period)
 
-        def response_series(buckets: List[List[_Row]]) -> Dict[str, List[Optional[float]]]:
-            avg_minutes: List[Optional[float]] = []
+        def response_series(buckets: List[List[_Row]]) -> Dict[str, List[float]]:
+            avg_minutes: List[float] = []
             responded: List[int] = []
             for b in buckets:
                 stats = _response_time(b, response_seconds)
-                avg_minutes.append(round(stats["avg_seconds"] / 60, 1) if stats["avg_seconds"] is not None else None)
+                # 无响应数据的周期 avg_minutes 记为 0（同比趋势值默认 0，保持折线连续）
+                avg_minutes.append(round(stats["avg_seconds"] / 60, 1) if stats["avg_seconds"] is not None else 0)
                 responded.append(stats["responded"])
             return {"avg_minutes": avg_minutes, "responded": responded}
 

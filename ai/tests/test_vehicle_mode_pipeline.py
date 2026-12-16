@@ -194,8 +194,15 @@ async def test_domains_vehicle_model_case_normalized():
     assert list(domains[0][2].must[0].match.any) == ["vehicle_models/XQE"]
 
 
-async def test_domains_multi_dirs_from_fuzzy_match():
-    """ORS-1082：model_dirs（模糊匹配解析出的目录，可多个）→ MatchAny 并集。"""
+async def test_domains_multi_dirs_from_fuzzy_match(monkeypatch, tmp_path):
+    """ORS-1082：model_dirs（模糊匹配解析出的目录，可多个）→ MatchAny 并集。
+
+    pipeline 会调 normalize_model_dirs 把升级前会话里的裸目录名（XQE）补成
+    vehicle_models/ 前缀，但只对「kb/company/vehicle_models/ 下确实存在」的
+    裸名生效；CI 没有本机 kb 数据目录，这里用 tmp kb 提供该目录，
+    断言不依赖本机磁盘状态。"""
+    (tmp_path / "company" / "vehicle_models" / "XQE").mkdir(parents=True)
+    monkeypatch.setattr("ai.api.vehicle_mode._default_kb_root", lambda: tmp_path)
     p = AiDiagnosisPlatform()
     p._memory_manager = MagicMockMem(
         _memory(dict(_VM, model="XQE122", model_dirs=["XQE"], model_files={})))

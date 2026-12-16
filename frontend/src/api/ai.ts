@@ -144,12 +144,32 @@ export interface TaskDiscussStreamHandlers {
   /** 评论已落库后的结果 */
   onResult?: (data: { task_id?: string; reply?: string; [k: string]: unknown }) => void;
   onDone?: (data: { total_ms?: number }) => void;
+  /** 服务端确认取消（POST /task/cancel 后由 SSE 通知，不是网络失败） */
+  onCancelled?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
 /**
+ * POST /task/cancel —— 取消本工单在跑的排查 / 帮我分析。
+ * 不带 runId 取消该工单所有在跑运行；取消不写 AI 评论。
+ */
+export const cancelTaskDiscuss = async (
+  taskId: string,
+  runId = '',
+): Promise<{ cancelled: boolean; run_ids: string[] }> => {
+  const res = await fetchWithAuth(`${BASE}/task/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ task_id: taskId, run_id: runId }),
+  });
+  if (!res.ok) throw new Error(`取消失败: ${res.status}`);
+  const data = await res.json();
+  if (data?.code !== 0) throw new Error(data?.message || '取消失败');
+  return data.data as { cancelled: boolean; run_ids: string[] };
+};
+
+/**
  * POST /task/discuss/stream —— @U老师 讨论 SSE。
- * 事件：token / rewrite / result / error / done（与后端 router 对齐）。
+ * 事件：token / rewrite / result / cancelled / error / done（与后端 router 对齐）。
  */
 export async function taskDiscussStream(
   body: TaskDiscussStreamBody,
@@ -204,6 +224,8 @@ export async function taskDiscussStream(
           handlers.onRewrite?.(String(obj.reply ?? ''));
         } else if (ev === 'result') {
           handlers.onResult?.(obj as { task_id?: string; reply?: string });
+        } else if (ev === 'cancelled') {
+          handlers.onCancelled?.(String(obj.message ?? '本轮排查已取消'));
         } else if (ev === 'error') {
           const msg = String(obj.message ?? obj.error ?? 'AI 回复失败');
           handlers.onError?.(msg);
@@ -655,6 +677,8 @@ export interface UploadStreamCallbacks {
   onToken?: (token: string) => void;
   /** VLM 图片分析完成（desc 为完整描述） */
   onVisionDone?: (desc: string) => void;
+  /** VLM 图片分析失败（不阻断整轮，通常降级为不分析图片） */
+  onVisionError?: (msg: string) => void;
   /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204）。
    *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
   onStatus?: (data: {
@@ -681,7 +705,7 @@ export const qaUploadStream = async (
   message: string,
   cb: UploadStreamCallbacks,
   webSearch = false,
-  options?: { skillId?: string; attachmentObjectPath?: string },
+  options?: { skillId?: string; attachmentObjectPath?: string; signal?: AbortSignal },
 ): Promise<void> => {
   // 安全包装：回调在 SSE 读流循环内被调用，任何回调抛错都会中断整个流，
   // 导致"后端成功却前台显示失败"。这里统一吞掉回调异常，让流正常读完。
@@ -714,7 +738,8 @@ export const qaUploadStream = async (
     const resp = await fetch(`${BASE}/qa/upload`, {
       method: 'POST',
       body: formData,
-      signal: controller.signal,
+      // 外部 signal（切会话/卸载）优先：上传/VLM 可能几十秒，必须可中断
+      signal: options?.signal ?? controller.signal,
       headers: {
         Accept: 'text/event-stream',
         ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
@@ -766,6 +791,9 @@ export const qaUploadStream = async (
             safe(cb.onVisionDone)(data.desc);
           } else if (currentEvent === 'status') {
             safe(cb.onStatus)(data as { stage?: string; label?: string; tool?: string });
+          } else if (currentEvent === 'vision_error' && data.error) {
+            // VLM 失败此前完全静默（用户只看到"没分析图片"）；单独回调提示，不当作整轮错误
+            safe(cb.onVisionError)(String(data.error));
           } else if (currentEvent === 'result') {
             safe(cb.onResult)(data);
           } else if (currentEvent === 'done') {

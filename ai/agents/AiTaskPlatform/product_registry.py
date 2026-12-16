@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Dict, Optional
 
 from ai.core.logging import get_logger
 
@@ -92,9 +92,3 @@ def pick_manual_dir(log_path: str = "") -> Optional[str]:
         if d:
             return d
     return None
-
-
-def list_products() -> List[str]:
-    from ai.config import get_ai_config
-    products = get_ai_config().log_manuals or {}
-    return list(products.keys())

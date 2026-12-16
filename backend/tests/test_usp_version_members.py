@@ -550,6 +550,19 @@ def test_rename_missing_or_unchanged_version_does_not_change_data(client):
     assert client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "v02.011.01"}).status_code == 400
 
 
+def test_quick_ticket_reference_data_is_readable_outside_the_institute(client):
+    """生产 1211 回归：非研究院账号在「我要摇人」快速提单时版本面板/指派人 403。"""
+    with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET department_id='other-dept' WHERE id='editor'"))
+    client.actor["permissions"] = []
+    assert client.get("/api/admin/usp/versions").status_code == 200
+    assert client.get("/api/admin/usp/versions").json()["can_edit"] is False
+    assert {row["id"] for row in client.get("/api/admin/usp/member-options").json()["items"]} == {"u1", "u2"}
+    # 编辑类接口仍按 USP 产品权限拦截。
+    assert client.post("/api/admin/usp/versions", json={"version_id": "2.11.1"}).status_code == 403
+    assert client.get("/api/admin/usp/release-work-orders").status_code == 403
+
+
 def test_version_management_requires_login_and_existing_edit_permission(client):
     client.actor["permissions"] = []
     assert client.get("/api/admin/usp/versions").json()["can_edit"] is False

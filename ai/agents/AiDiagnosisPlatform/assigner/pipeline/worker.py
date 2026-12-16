@@ -125,7 +125,7 @@ class AssignmentWorker:
             ensure_dispatch_ready()
         except Exception as e:
             logger.warning(f"派单流水线预热失败（将随首单懒加载）: {e}")
-        # 向量模型 + 问题簇后台预热：不阻塞监听，首单不再背冷启动
+        # 向量模型后台预热：不阻塞监听，首单不再背冷启动
         from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
 
         self._warm_task = asyncio.ensure_future(warm_dispatch_caches())
@@ -570,12 +570,10 @@ class AssignmentWorker:
             from app.models.task import Task, TaskStatus
             from app.core.db import SessionLocal
             from sqlalchemy import or_
-            from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
             from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import (
                 build_index_record,
             )
 
-            keyword_dict = AssignerConfig().module_keywords or {}
             db = SessionLocal()
             try:
                 rows = (
@@ -599,7 +597,6 @@ class AssignmentWorker:
                         task_type=t.task_type,
                         metadata=t.metadata_info,
                         finished_at=finished,
-                        keyword_dict=keyword_dict,
                     ))
                 return records
             finally:
@@ -614,7 +611,6 @@ class AssignmentWorker:
             from sqlalchemy import func, or_
             from app.models.task import Task, TaskOperationLog, OperationType
             from app.core.db import SessionLocal
-            from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
             from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import (
                 build_index_record,
             )
@@ -622,7 +618,6 @@ class AssignmentWorker:
                 correction_pair,
             )
 
-            keyword_dict = AssignerConfig().module_keywords or {}
             db = SessionLocal()
             try:
                 learn_at_col = func.json_unquote(
@@ -660,7 +655,6 @@ class AssignmentWorker:
                         task_type=task.task_type,
                         metadata=task.metadata_info,
                         finished_at=log.created_at,
-                        keyword_dict=keyword_dict,
                     )
                     rec.update({
                         "feed_type": "reassign",
@@ -689,19 +683,11 @@ class AssignmentWorker:
             from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import (
                 index_history_records,
             )
-            from ai.agents.AiDiagnosisPlatform.assigner.sync.history_sync import (
-                invalidate_cache,
-            )
-            from ai.agents.AiDiagnosisPlatform.assigner.recall.expertise_recall import (
-                invalidate_expertise_cache,
-            )
 
             stats = await index_history_records(records)
             indexed = int(stats.get("indexed") or 0)
             skipped = int(stats.get("skipped") or 0)
             if indexed:
-                invalidate_cache()
-                invalidate_expertise_cache()
                 logger.info(
                     f"结单增量索引: 成功 {indexed}/{stats.get('total', 0)} 条 "
                     f"(since={since.isoformat(timespec='seconds')})"

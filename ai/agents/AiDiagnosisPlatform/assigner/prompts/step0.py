@@ -58,7 +58,7 @@ def build_collision(
     else:
         lines: List[str] = []
         for eng in candidates or []:
-            lines.extend(engineer_brief_lines(eng, duty_max=120, scope_max=200))
+            lines.extend(engineer_brief_lines(eng, duty_max=120))
         cand_block = "\n".join(lines) if lines else "（无候选人）"
     return (
         "用户已指定处理人，但工单系统中存在多个同名/近似名候选人。"

@@ -52,7 +52,10 @@ class TaskType(str, enum.Enum):
     PROBLEM = "problem"
     FEATURE = "feature"
     BUG = "bug"
+    FIX = "fix"
     SUPPORT = "support"
+    REQUIREMENT = "requirement"
+    RELEASE = "release"
     OTHER = "other"
 
 
@@ -112,6 +115,9 @@ class Task(Base):
     deadline_at = Column(DateTime, nullable=True, comment="截止时间")
 
     tags = Column(JSON, nullable=True, comment="标签列表")
+    expected_delivery_date = Column(DateTime, nullable=True, comment="需求单：期望交付日期")
+    planned_release_at = Column(DateTime, nullable=True, comment="版本单：计划发布时间")
+
     metadata_info = Column(JSON, nullable=True, comment="扩展元数据")
     attachments = Column(JSON, nullable=True, comment="附件列表")
     attachment_analysis = Column(JSON, nullable=True,

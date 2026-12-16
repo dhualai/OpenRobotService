@@ -1,0 +1,9 @@
+# 双树评测产物：本地生成、用于迭代分析，不进仓库
+# 数据集（eval_dataset.json / tickets.json / users.json）仍正常跟踪
+dual_tree_eval_*.json
+eval_compare.md
+eval_analysis.md
+eval_dataset_v2*.json
+eval_dataset_manual*.json
+eval_dataset_ai_override*.json
+annotation/

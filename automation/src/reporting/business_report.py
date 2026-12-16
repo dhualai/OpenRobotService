@@ -14,50 +14,57 @@ import collections
 import datetime
 import html
 import json
+import os
 import re
 
 if __package__:
+    from .api_acceptance_report import (
+        API_ACCEPTANCE_STYLE, api_acceptance_totals, api_pass_text, render_api_acceptance,
+    )
     from .business_scenarios import (
         BUSINESS_VALUES, BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
         TICKET_TRACE_ATTACHMENT,
         SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from .report_data import (
-        STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
+        STATUS_CN, _linked_text, actions_step_links, case_duration_ms, count_statuses, describe_counts, load_results,
         read_object, report_overview, run_metadata,
     )
     from .ticket_return_evidence import (
         CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
-        load_ticket_return_evidence, parse_ticket_flow_evidence,
+        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence, ui_failure_code,
     )
     from .ticket_rework_evidence import (
         TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
     )
     from .ticket_transfer_evidence import (
         TEMPORARY_ACTOR_RESULTS, TICKET_TRANSFER_ID, TICKET_TRANSFER_STEPS, TICKET_TRANSFER_TITLE,
-        load_ticket_transfer_evidence, load_ticket_transfer_reference,
+        load_ticket_transfer_evidence,
     )
 else:
+    from api_acceptance_report import (
+        API_ACCEPTANCE_STYLE, api_acceptance_totals, api_pass_text, render_api_acceptance,
+    )
     from business_scenarios import (
         BUSINESS_VALUES, BusinessStep, EVIDENCE_ATTACHMENT, OBSERVATION_SOURCES, SCENARIO_LABEL, SCENARIOS,
         TICKET_TRACE_ATTACHMENT,
         SERVICE_ACCOUNT_SCENARIOS, SOURCE_LABELS, describe_actual,
     )
     from report_data import (
-        STATUS_CN, _linked_text, case_duration_ms, count_statuses, describe_counts, load_results,
+        STATUS_CN, _linked_text, actions_step_links, case_duration_ms, count_statuses, describe_counts, load_results,
         read_object, report_overview, run_metadata,
     )
 
     from ticket_return_evidence import (
         CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
-        load_ticket_return_evidence, parse_ticket_flow_evidence,
+        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence, ui_failure_code,
     )
     from ticket_rework_evidence import (
         TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
     )
     from ticket_transfer_evidence import (
         TEMPORARY_ACTOR_RESULTS, TICKET_TRANSFER_ID, TICKET_TRANSFER_STEPS, TICKET_TRANSFER_TITLE,
-        load_ticket_transfer_evidence, load_ticket_transfer_reference,
+        load_ticket_transfer_evidence,
     )
 
 DEFAULT_RESULTS = pathlib.Path('output/allure-results')
@@ -67,6 +74,12 @@ LEARNER_RUN_FILE = 'learner-course-run.json'
 LEARNER_READBACK_FILE = 'course-progress-run.json'
 TICKET_SCENARIO = 'service-ticket-lifecycle'
 LEARNING_SCENARIO = 'service-learning'
+_UI_LOG_JOB = "Test-site acceptance / UI chain and real environment smoke"
+_UI_LOG_STEPS = {
+    **dict.fromkeys((TICKET_SCENARIO, TICKET_RETURN_ID, TICKET_REWORK_ID, LEARNING_SCENARIO),
+                    (_UI_LOG_JOB, "Run UI regression")),
+    TICKET_TRANSFER_ID: (_UI_LOG_JOB, "Run ticket transfer UI regression"),
+}
 TICKET_PHASES = {
     **dict.fromkeys(('S01', 'S02', 'S03', 'S04', 'S05'), '提单'),
     **dict.fromkeys(('S06', 'S07', 'S08', 'S09'), '派单'),
@@ -380,6 +393,11 @@ def _load_raw_service_account_ui(root):
         status = node.get('status')
         if status in ('failed', 'broken', 'skipped'):
             evidence[step_id] = {'outcome': status}
+            details = node.get('statusDetails')
+            if status == 'failed' and isinstance(details, dict):
+                message = details.get('message')
+                if isinstance(message, str) and (code := ui_failure_code(message)):
+                    evidence[step_id]['reason'] = code
             continue
         attachments = node.get('attachments')
         for attachment in attachments if isinstance(attachments, list) else []:
@@ -473,6 +491,9 @@ def load_service_account_ui(root, *, commit='', environment=''):
             value = outcome.get('outcome') if isinstance(outcome, dict) else None
             if key in TICKET_PHASES and isinstance(value, str) and value in STATUS_CN:
                 evidence[key] = {'outcome': value}
+                reason = outcome.get('reason')
+                if value == 'failed' and isinstance(reason, str) and reason in UI_FAILURE_REASONS:
+                    evidence[key]['reason'] = reason
     status = case.get('status')
     start = case.get('start')
     run_time = ''
@@ -707,10 +728,16 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
                 verdict, colour, reason = '部分验证', 'neutral', '本次提交的页面闭环待验证'
             elif case is not None:
                 target = False if colour == 'failure' else None
-                phase = next((TICKET_PHASES.get(key) for key, _, _, match in observations
-                              if match is target), None)
-                if phase and colour != 'success':
-                    reason = f'{phase}步骤断言未通过' if target is False else f'{phase}步骤缺少验证证据'
+                first_problem = next(((key, step) for key, step, _, match in observations
+                                      if match is target), None)
+                if first_problem and colour != 'success':
+                    key, step = first_problem
+                    detail = '本次缺少验证证据'
+                    if target is False:
+                        outcome = ticket_evidence.get(key, {})
+                        detail = UI_FAILURE_REASONS.get(outcome.get('reason'), '')
+                        detail = detail or ('执行中断' if outcome.get('outcome') == 'broken' else '断言未通过')
+                    reason = f'{key} {step.action} · {detail}'
         if scenario_id in PAGE_GAPS and colour == 'success':
             verdict, colour, reason = '部分验证', 'neutral', PAGE_GAPS[scenario_id]
         summary_attrs = ''
@@ -725,6 +752,18 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             verdict, colour = ('受阻', 'failure') if learner['blocked'] else ('部分验证', 'neutral')
             reason = learner['reason']
         passed = sum(match is True for _, _, _, match in observations)
+        kind = _source_kind(scenario.source)
+        validation = '本次未验证'
+        if case:
+            scope = SOURCE_KIND_LABELS.get(kind, scenario.source)
+            validation = f'{scope} · {passed}/{len(observations)} 步通过'
+        elif scenario_id == TICKET_SCENARIO and service_account_ui and service_account_ui['fresh']:
+            validation = '测试站已执行 · 部署版本待核对'
+        elif scenario_id == TICKET_SCENARIO and verdict == '部分验证':
+            validation = '接口检查 · 页面待验证'
+        if learner and learner['current']:
+            page_validation = f'测试站学员 · {learner["summary"]}'
+            validation = f'{validation} · {page_validation}' if case else page_validation
         if learner:
             checked = learner['summary']
         elif case:
@@ -746,7 +785,6 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
         if scenario.trigger:
             head_bits.append(f'场景入口：{esc(scenario.trigger)}')
         head_line = '<br>'.join(head_bits)
-        kind = _source_kind(scenario.source)
         snapshot = f'{_source_tag(scenario.source, kind)} {esc(scenario.source)}'
         if head_line:
             snapshot += f'<br>{head_line}'
@@ -756,7 +794,7 @@ def render_business_scenarios(results, *, service_account_ui=None, learner_cours
             f'<summary><span class="module-name">{esc(scenario.module)}</span>'
             f'<strong>{esc(scenario.flow_title or scenario.title)}</strong>'
             f'<span class="business-status {colour}">{verdict}</span>'
-            f'<span class="coverage">{esc("未验证" if verdict == "本次未运行" else scenario.coverage)}</span>'
+            f'<span class="coverage">{esc(validation)}</span>'
             f'<span class="business-snapshot">{snapshot}'
             f'{f"<br>卡点 · {esc(reason)}" if reason else ""}</span>'
             '</summary><div class="business-body">'
@@ -994,10 +1032,12 @@ def _collect_step_evidence(results):
     return scenario_outcomes, overdue_outcomes
 
 
-def _scenario_actual_result(step, outcomes, scope):
+def _scenario_actual_result(step, outcomes, scope, failure_detail=""):
     for outcome, label in (("failed", "未通过"), ("broken", "中断"), ("passed", "通过")):
         if outcome in outcomes:
             actual, _ = describe_actual(step, {"outcome": outcome})
+            if outcome == "failed" and failure_detail:
+                actual = failure_detail
             return f"{scope}{label} · {actual}"
     return _STEP_UNVERIFIED
 
@@ -1029,7 +1069,7 @@ def _overdue_notification_row(results):
         status, tone = "部分验证", "neutral"
     else:
         status, tone = "未验证", "neutral"
-    coverage = f"离线自动化 {counts['passed']}/{total} 通过" if total else "本次无专项结果"
+    coverage = f"离线规则 · {counts['passed']}/{total} 通过" if total else "本次无专项结果"
     reason = "真实微信送达待验证。"
     if total:
         reason += "排程失败时，调度可能误记为成功。"
@@ -1043,18 +1083,19 @@ def _ticket_flow_summary_row(evidence, flow_id, title, steps):
     if evidence is None:
         return (
             module, title, "未验证", "neutral",
-            "P0 页面回归", "本次无对应版本的实跑证据。", flow_id,
+            "测试站页面 · 本次未验证", "本次无对应版本的实跑证据。", flow_id,
         )
     status, tone, reason = "未验证", "neutral", "本次未取得步骤证据。"
     passed = sum(result.outcome == "passed" for result in evidence.steps.values())
-    for key, result in evidence.steps.items():
-        if result.outcome != "passed":
+    for index, (key, step) in enumerate(steps.items(), 1):
+        result = evidence.steps.get(key)
+        if result is not None and result.outcome != "passed":
             status, tone = "受阻", "failure"
-            reason = f"{steps[key].action}未通过。"
+            detail = result.reason or ("执行中断" if result.outcome == "broken" else "断言未通过")
+            reason = f"S{index:02d} {step.action} · {detail}"
             if result.http_status is not None and result.http_status >= 400:
-                action = steps[key].action
                 detail = f"（{result.reason}）" if result.reason else ""
-                reason = f"{action}返回 HTTP {result.http_status}{detail}。"
+                reason = f"S{index:02d} {step.action}返回 HTTP {result.http_status}{detail}。"
             break
     else:
         if evidence.cleanup == "failed":
@@ -1067,7 +1108,7 @@ def _ticket_flow_summary_row(evidence, flow_id, title, steps):
             status, tone, reason = "通过", "success", ""
         elif passed:
             status, tone, reason = "部分验证", "neutral", "后续步骤本次未验证。"
-    coverage = f"P0 页面实跑 {passed}/{len(steps)} 步通过"
+    coverage = f"测试站页面 · {passed}/{len(steps)} 步通过"
     return module, title, status, tone, coverage, reason, flow_id
 
 
@@ -1080,7 +1121,7 @@ def _ticket_flow_actual(step, result, *, show_http=False):
     if result.http_status is not None and result.http_status >= 400:
         detail = f" · {result.reason}" if result.reason else ""
         return f"未通过 · HTTP {result.http_status}{detail}"
-    return "执行中断" if result.outcome == "broken" else "断言未通过"
+    return result.reason or ("执行中断" if result.outcome == "broken" else "断言未通过")
 
 
 def _summary_rows(
@@ -1133,7 +1174,7 @@ def _order_summary_rows(rows):
 
 
 def _summary_flow_card(
-    flow_id, title, steps, *, source_badge="", notes="", result_label="本次结果", case_id="",
+    flow_id, title, steps, *, source_badge="", notes="", case_id="",
 ):
     rows = []
     for number, (step_html, expected, actual) in enumerate(steps, 1):
@@ -1147,7 +1188,7 @@ def _summary_flow_card(
         f'<details id="{esc(flow_id)}"><summary>{esc(title)}（{len(steps)} 步）'
         f'{source_badge}</summary>'
         f'{case_note}{notes}<div class="table-wrap"><table><thead>'
-        f'<tr><th>步骤</th><th>预期结果</th><th>{esc(result_label)}</th></tr></thead>'
+        '<tr><th>步骤</th><th>预期结果</th><th>本次结果</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div></details>"
     )
 
@@ -1202,21 +1243,6 @@ def _ticket_flow_notes(
     )
 
 
-def _transfer_reference_card(evidence):
-    if evidence is None:
-        return ""
-    passed = sum(step.outcome == "passed" for step in evidence.steps.values())
-    notes = (
-        f'<p class="flow-note">历史实跑 · {passed}/{len(TICKET_TRANSFER_STEPS)} 步通过 · 独立部署验收</p>'
-        + _ticket_flow_notes(evidence, uses_temporary_actor=True)
-    )
-    return _summary_flow_card(
-        "reference-p0-ticket-transfer", f"历史实跑 · {TICKET_TRANSFER_TITLE}",
-        _ticket_flow_steps(TICKET_TRANSFER_STEPS, evidence, show_http=True),
-        notes=notes, result_label="该次实跑结果",
-    )
-
-
 def _render_summary_flows(
     rows, results, service_account_ui, ticket_return_evidence=None, learner_course=None,
     ticket_transfer_evidence=None, ticket_rework_evidence=None, *, deployment_commit="",
@@ -1253,7 +1279,11 @@ def _render_summary_flows(
                 (
                     f'<span class="step-role">{esc(step.role)}</span>{esc(step.action)}',
                     step.expected,
-                    _scenario_actual_result(step, scenario_evidence.get((scenario_id, key), set()), scope),
+                    _scenario_actual_result(
+                        step, scenario_evidence.get((scenario_id, key), set()), scope,
+                        UI_FAILURE_REASONS.get(ticket_evidence.get(key, {}).get('reason'), '')
+                        if scenario_id == TICKET_SCENARIO else '',
+                    ),
                 )
                 for key, step in scenario.steps.items()
             ]
@@ -1326,19 +1356,24 @@ def _render_summary_flows(
     return flows
 
 
+def browser_acceptance_log_links(pages, repository, run_id, attempt):
+    return actions_step_links(pages, repository, run_id, attempt, _UI_LOG_STEPS)
+
+
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
     service_account_ui=None, ticket_return_evidence=None, learner_course=None,
     deployment_run_id: str = "", deployment_run_attempt: str = "",
-    ticket_transfer_evidence=None, ticket_transfer_reference=None, show_ticket_transfer=False,
+    ticket_transfer_evidence=None, show_ticket_transfer=False,
     ticket_rework_evidence=None, show_ticket_rework=False, deployment_commit: str = "",
+    api_evidence=None, browser_logs=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = list(_summary_rows(
         html_text, results, ticket_return_evidence=ticket_return_evidence,
         ticket_transfer_evidence=ticket_transfer_evidence,
-        show_ticket_transfer=show_ticket_transfer or ticket_transfer_reference is not None,
+        show_ticket_transfer=show_ticket_transfer,
         ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
     counts = collections.Counter(row[2] for row in rows)
@@ -1350,13 +1385,44 @@ def business_summary_page(
         overall = "全部通过"
     elif rows and any(status not in {"未验证", "本次未运行"} for status in counts):
         overall = "部分验证"
+    api_identity = {
+        "run_id": deployment_run_id, "attempt": deployment_run_attempt,
+        "commit": deployment_commit or commit,
+    }
+    api_summary = api_acceptance_totals(api_evidence or {}, **api_identity)
+    api_headline = ""
+    if deployment_run_id and deployment_run_attempt:
+        api_headline = " · 接口自动化 <strong>未验证</strong>"
+        incomplete = True
+        if api_summary is not None:
+            api_counts, missing_suites = api_summary
+            api_headline = f" · 接口自动化 <strong>{api_pass_text(api_counts)}</strong>"
+            if missing_suites or api_counts["unverified"]:
+                api_headline += " · 接口证据不完整"
+            incomplete = bool(missing_suites or api_counts["unverified"] or not api_counts["passed"])
+            if api_counts["failed"]:
+                overall = "有流程受阻 · 有接口用例失败" if counts["受阻"] else "有接口用例失败"
+            elif overall == "未验证" and api_counts["passed"]:
+                overall = "部分验证"
+        if incomplete and overall == "全部通过":
+            overall = "部分验证"
     outcomes = " · ".join(f"{status} {count} 条" for status, count in counts.items())
-    table = ''.join(
-        f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
-        f'<td><span class="badge {tone}">{esc(status)}</span></td>'
-        f"<td>{esc(coverage)}</td><td>{esc(reason) or '—'}</td></tr>"
-        for module, flow, status, tone, coverage, reason, _ in rows
-    )
+    table = []
+    for module, flow, status, tone, coverage, reason, flow_id in rows:
+        blocker = esc(reason) or '—'
+        if status == '受阻' and reason and re.fullmatch(r'[a-z0-9-]+', flow_id):
+            blocker = (
+                f'<a href="#flow-{flow_id}" onclick="document.getElementById(this.hash.slice(1)).open = true">'
+                f'{blocker}</a>'
+            )
+            log = (browser_logs or {}).get(flow_id)
+            if log:
+                blocker += f'<br>{_linked_text("查看日志", log)}'
+        table.append(
+            f"<tr><td>{esc(module)}</td><td>{esc(flow)}</td>"
+            f'<td><span class="badge {tone}">{esc(status)}</span></td>'
+            f"<td>{esc(coverage)}</td><td>{blocker}</td></tr>"
+        )
     metadata = ''.join(
         f'<meta name="{key}" content="{esc(value)}">'
         for key, value in (
@@ -1375,7 +1441,6 @@ def business_summary_page(
         ticket_rework_evidence,
         deployment_commit=deployment_commit or (commit if deployment_run_id and deployment_run_attempt else ""),
     )
-    transfer_history = _transfer_reference_card(ticket_transfer_reference)
     title = '自动化验收报告' if deployment_run_id and deployment_run_attempt else '自动化验收摘要'
     mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
     contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
@@ -1395,31 +1460,32 @@ def business_summary_page(
         f'<section class="flow-steps"><h2>测试流程</h2>{"".join(flows)}{excluded_note}</section>'
         if flows or excluded_note else ""
     )
+    api_section = render_api_acceptance(api_evidence or {}, **api_identity)
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'{metadata}<title>{title}</title><style>{SUMMARY_STYLE}</style></head>'
+        f'{metadata}<title>{title}</title><style>{SUMMARY_STYLE}{API_ACCEPTANCE_STYLE}</style></head>'
         f'<body><main class="wrap"><h1>{title}</h1>'
         f'<div class="sub">{esc(run_label) or "本次运行"}</div>'
-        f'<p>总体结论 <strong>{overall}</strong></p>'
+        f'<p>总体结论 <strong>{overall}</strong>{api_headline}</p>'
         f'<p>{esc(outcomes) if outcomes else "无业务验收结果"}</p>'
-        '<div class="table-wrap"><table><thead><tr><th>业务模块</th><th>功能流程</th>'
-        '<th>结果</th><th>覆盖级别</th><th>卡点</th></tr></thead>'
-        f"<tbody>{table or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
-        f"{test_flow}{transfer_history}{details}</main></body></html>"
+        '<div class="table-wrap"><table><thead><tr><th scope="col">业务模块</th><th scope="col">功能流程</th>'
+        '<th scope="col">结果</th><th scope="col">本次验证</th><th scope="col">卡点</th></tr></thead>'
+        f"<tbody>{''.join(table) or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
+        f"{test_flow}{api_section}{details}</main></body></html>"
     )
 
 
 def business_summary_markdown(
     html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None, learner_course=None,
-    ticket_transfer_evidence=None, ticket_transfer_reference=None, show_ticket_transfer=False,
+    ticket_transfer_evidence=None, show_ticket_transfer=False,
     ticket_rework_evidence=None, show_ticket_rework=False, deployment_commit: str = "",
 ) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
     rows = _order_summary_rows(_summary_rows(
         html_text, results, ticket_return_evidence=ticket_return_evidence,
         ticket_transfer_evidence=ticket_transfer_evidence,
-        show_ticket_transfer=show_ticket_transfer or ticket_transfer_reference is not None,
+        show_ticket_transfer=show_ticket_transfer,
         ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
     if not rows:
@@ -1427,7 +1493,7 @@ def business_summary_markdown(
     lines = [
         '### 业务验收摘要',
         '',
-        '| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |',
+        '| 业务模块 | 主流程 | 结论 | 本次验证 | 卡点 |',
         '| --- | --- | --- | --- | --- |',
     ]
     for module, flow, status, _, coverage, reason, _ in rows:
@@ -1437,8 +1503,6 @@ def business_summary_markdown(
         ticket_rework_evidence, deployment_commit=deployment_commit,
     ):
         lines.extend(["", flow])
-    if ticket_transfer_reference is not None:
-        lines.extend(["", _transfer_reference_card(ticket_transfer_reference)])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 
@@ -1455,6 +1519,8 @@ def main(argv=None):
                         help='输出 HTML 路径（默认 output/test-report-business.html）')
     parser.add_argument('--context', type=pathlib.Path, help='Test Gate 判定与运行信息 JSON')
     parser.add_argument('--deployment-commit', default='', help='本次测试站部署提交')
+    parser.add_argument('--api-acceptance-evidence', type=pathlib.Path,
+                        help='本次部署接口自动化摘要及逐条结果')
     parser.add_argument('--expect-gate', action='store_true', help='缺失门禁判定时显示未验收')
     parser.add_argument('--service-account-ui-results', type=pathlib.Path,
                         help='独立的服务号测试站实跑证据目录')
@@ -1466,8 +1532,6 @@ def main(argv=None):
                         help='工单退回闭环的测试站证据 JSON')
     parser.add_argument('--ticket-transfer-evidence', type=pathlib.Path,
                         help='转派闭环的本次部署证据 JSON')
-    parser.add_argument('--ticket-transfer-reference', type=pathlib.Path,
-                        help='独立转派实跑的历史证据 JSON')
     parser.add_argument('--ticket-rework-evidence', type=pathlib.Path,
                         help='本次部署的验收打回工单页面实跑证据')
     parser.add_argument('--show-ticket-rework', action='store_true',
@@ -1488,11 +1552,15 @@ def main(argv=None):
     run = context.get('run')
     commit = run.get('commit', '') if isinstance(run, dict) else run_metadata()['commit']
     deployment_commit = args.deployment_commit if args.deployment_commit == commit else ''
+    deployment_run_id = os.getenv("DEPLOYMENT_RUN_ID", "")
+    deployment_run_attempt = os.getenv("DEPLOYMENT_RUN_ATTEMPT", "")
+    api_evidence = read_object(args.api_acceptance_evidence) if args.api_acceptance_evidence else {}
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     feats = sorted(scenes.keys(), key=lambda k: -sum(len(v) for v in scenes[k].values()))
 
     p = ['<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
          '<title>测试结论报告</title><style>',
+         API_ACCEPTANCE_STYLE,
          '*{box-sizing:border-box}',
          'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;padding:32px 20px 64px;color:#1f2328;background:#f6f8fa;line-height:1.65}',
          '.wrap{max-width:1040px;margin:0 auto}',
@@ -1569,6 +1637,12 @@ def main(argv=None):
          '</style></head><body><div class="wrap">']
 
     p.append('<h1>自动化测试结论报告</h1>')
+    api_summary = api_acceptance_totals(
+        api_evidence, run_id=deployment_run_id, attempt=deployment_run_attempt, commit=deployment_commit,
+    )
+    if deployment_run_id and deployment_run_attempt:
+        headline = api_pass_text(api_summary[0]) if api_summary is not None else "未验证"
+        p.append(f'<p>接口自动化 <strong>{headline}</strong></p>')
     p.append(report_overview(count_statuses(all_scenes), context, expect_gate=args.expect_gate, compact=True))
     ui_run = (
         load_service_account_ui(
@@ -1689,21 +1763,19 @@ def main(argv=None):
         )
         if args.ticket_rework_evidence else None
     )
-    transfer_reference = (
-        load_ticket_transfer_reference(args.ticket_transfer_reference) if args.ticket_transfer_reference else None
-    )
     flow_rows = _summary_rows(
         '\n'.join(p), results, ticket_return_evidence=return_evidence,
         ticket_transfer_evidence=transfer_evidence,
-        show_ticket_transfer=args.show_ticket_transfer or transfer_reference is not None,
+        show_ticket_transfer=args.show_ticket_transfer,
         ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
     )
     p.extend(_render_summary_flows(
         _order_summary_rows(flow_rows), results, ui_run, return_evidence, learner_course,
         transfer_evidence, rework_evidence, deployment_commit=deployment_commit,
     ))
-    if transfer_reference:
-        p.append(_transfer_reference_card(transfer_reference))
+    p.append(render_api_acceptance(
+        api_evidence, run_id=deployment_run_id, attempt=deployment_run_attempt, commit=deployment_commit,
+    ))
 
     p.append('<div class="note"><b>怎么看这份报告：</b>每个「场景」= 一次完整的功能验证。'
              '展开场景可看到执行了哪几步（✓ 成功 / ✗ 失败），每步可再展开查看'
@@ -1722,7 +1794,7 @@ def main(argv=None):
             business_summary_markdown(
                 '\n'.join(p), results=results, service_account_ui=ui_run,
                 ticket_return_evidence=return_evidence, learner_course=learner_course,
-                ticket_transfer_evidence=transfer_evidence, ticket_transfer_reference=transfer_reference,
+                ticket_transfer_evidence=transfer_evidence,
                 show_ticket_transfer=args.show_ticket_transfer,
                 ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
                 deployment_commit=deployment_commit,
@@ -1737,10 +1809,12 @@ def main(argv=None):
             business_summary_page(
                 '\n'.join(p), results=results, service_account_ui=ui_run,
                 ticket_return_evidence=return_evidence, learner_course=learner_course,
-                ticket_transfer_evidence=transfer_evidence, ticket_transfer_reference=transfer_reference,
+                ticket_transfer_evidence=transfer_evidence,
                 show_ticket_transfer=args.show_ticket_transfer,
                 ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
                 deployment_commit=deployment_commit,
+                deployment_run_id=deployment_run_id, deployment_run_attempt=deployment_run_attempt,
+                api_evidence=api_evidence,
             ),
             encoding='utf-8',
         )

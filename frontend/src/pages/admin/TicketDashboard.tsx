@@ -8,9 +8,9 @@
 // （先渲染上次快照、返回后覆盖刷新）；②③④ 沿用原首页权限（frontend:admin:other:show），① 所有人可见。
 //
 // 时间窗口（2026-12 需求）：顶部「全部 / 日 / 周 / 月 / 季 / 年」分段切换。
-//   「全部」= 原有全量口径（上面的 summary-all）；其余粒度走 /dashboard/tickets/period-stats，
-//   四张卡片改为统计 anchor 所在周期内新建的工单，图例每项附同比（对比去年同期），
-//   卡片下方加趋势图（最近 N 期 本期 vs 去年同期，见 TicketTrendChart）。「‹ ›」可前后翻周期。
+//   「全部」= 原有全量口径（上面的 summary-all）；其余粒度走 /dashboard/tickets/period-stats。
+//   时间筛选（粒度 + 时间窗 + 前后翻页）只作用于趋势图：趋势图横坐标 = 窗口内各期，
+//   窗口多大就显示多少期；四张环图/条形图保持全量口径不变（不随筛选变化）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navbar } from 'tdesign-mobile-react';
@@ -28,47 +28,18 @@ import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
 import QuestionModuleCard from './QuestionModuleCard';
 import TicketTrendChart from './TicketTrendChart';
 import {
-  GRANULARITY_OPTIONS, formatYoy, shiftAnchor, todayIso, yoyRate, type DashboardGranularity,
+  DEFAULT_WINDOW_SIZE, GRANULARITY_OPTIONS, MAX_WINDOW_SIZE, WINDOW_SIZE_OPTIONS, clampWindowSize,
+  shiftWindowAnchor, todayIso, windowSizeLabel, windowSizeUnit, type DashboardGranularity,
 } from './ticketPeriod';
 import {
   buildDashboardFilterKey, loadDashboardCache, saveDashboardCache,
 } from '@/stores/dashboardCache';
 
-// 同比角标：图例行 / 卡片标题旁的「+12.3% / -5% / 持平 / 去年同期为 0」
-function YoyBadge({ current, previous }: { current: number | null | undefined; previous: number | null | undefined }) {
-  const rate = yoyRate(current, previous);
-  const text = formatYoy(rate, current, previous);
-  const dir = rate === null ? 'flat' : rate > 0 ? 'up' : rate < 0 ? 'down' : 'flat';
-  return (
-    <span className={`mac-yoy mac-yoy--${dir}`} title={`去年同期 ${previous ?? 0}`}>
-      {text}
-    </span>
-  );
-}
-
-// 卡片标题下的本期 / 去年同期对照行（周期模式才显示）
-function PeriodCompareLine({
-  label, current, previous, format = (v) => String(v),
-}: {
-  label: string;
-  current: number | null;
-  previous: number | null;
-  format?: (v: number) => string;
-}) {
-  return (
-    <div className="mac-period-compare">
-      <span>{label}</span>
-      <b>{current == null ? '—' : format(current)}</b>
-      <span className="mac-period-compare__prev">去年同期 {previous == null ? '—' : format(previous)}</span>
-      <YoyBadge current={current} previous={previous} />
-    </div>
-  );
-}
-
-// 粒度分段 + 周期导航（‹ 标题 ›，回到本期）
+// 粒度分段 + 时间窗大小（自定义输入/快捷预设） + 周期导航（‹ 标题 ›，回到本期）
 function PeriodBar({
   granularity, onGranularityChange, title, loading, error,
   canGoNext, isCurrent, onPrev, onNext, onReset,
+  windowSize, onWindowSizeChange,
 }: {
   granularity: DashboardGranularity;
   onGranularityChange: (g: DashboardGranularity) => void;
@@ -80,7 +51,39 @@ function PeriodBar({
   onPrev: () => void;
   onNext: () => void;
   onReset: () => void;
+  /** 当前时间窗大小（周期数），1=单周期；「全部」粒度不展示 */
+  windowSize: number;
+  onWindowSizeChange: (size: number) => void;
 }) {
+  // 自定义输入：数字框任意输入（防抖提交），失焦/回车立即提交；外部窗口值变化（切粒度重置/快捷预设）时同步
+  const [input, setInput] = useState(String(windowSize));
+  const inputTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => { setInput(String(windowSize)); }, [windowSize]);
+
+  const commitInput = (raw: string) => {
+    if (granularity === 'all') return; // 「全部」粒度不展示时间窗，无需提交
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      onWindowSizeChange(clampWindowSize(granularity, n));
+    } else {
+      setInput(String(windowSize)); // 非法输入恢复当前窗口值
+    }
+  };
+  const handleInputChange = (raw: string) => {
+    setInput(raw);
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    inputTimer.current = setTimeout(() => commitInput(raw), 500);
+  };
+  const handleInputBlur = () => {
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    commitInput(input);
+  };
+  const applyPreset = (size: number) => {
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    setInput(String(size));
+    onWindowSizeChange(size);
+  };
+
   return (
     <section className="mac-card mac-card--pad mac-period-bar" data-testid="period-bar">
       <div className="mac-period-bar__seg" role="tablist" aria-label="统计周期">
@@ -119,7 +122,40 @@ function PeriodBar({
         </div>
       )}
       {granularity !== 'all' && (
-        <div className="mac-period-bar__hint">按工单创建时间归期 · 同比 = 对比去年同期</div>
+        <div className="mac-period-window" role="group" aria-label="时间窗大小">
+          <span className="mac-period-window__label">时间窗</span>
+          <input
+            className="mac-period-window__input"
+            type="number"
+            min={1}
+            max={MAX_WINDOW_SIZE[granularity]}
+            value={input}
+            aria-label="自定义时间窗大小"
+            data-testid="window-size-input"
+            title={`1 - ${MAX_WINDOW_SIZE[granularity]} ${windowSizeUnit(granularity)}`}
+            onChange={(e) => handleInputChange(e.target.value)}
+            onBlur={handleInputBlur}
+            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+          />
+          <span className="mac-period-window__unit">{windowSizeUnit(granularity)}</span>
+          <span className="mac-period-window__divider" aria-hidden="true" />
+          {WINDOW_SIZE_OPTIONS[granularity].map((size) => (
+            <button
+              key={size}
+              type="button"
+              aria-pressed={windowSize === size}
+              className={`mac-period-window__btn${windowSize === size ? ' is-active' : ''}`}
+              onClick={() => applyPreset(size)}
+            >
+              {windowSizeLabel(granularity, size)}
+            </button>
+          ))}
+        </div>
+      )}
+      {granularity !== 'all' && (
+        <div className="mac-period-bar__hint">
+          时间窗可自定义 · 同比 = 对比去年同期同起止（上限 {MAX_WINDOW_SIZE[granularity]} {windowSizeUnit(granularity)}）
+        </div>
       )}
     </section>
   );
@@ -139,8 +175,9 @@ const RESPONSE_TONE_MAP: Record<string, string> = {
 // 提单人组织分布 tone：组织按工单数排序循环取 status 蓝阶（与全页同族蓝、亮度等距拉开），
 // 「其他/未分配公司/未分配部门」归灰色，与真实组织区分
 const ORG_TONES = ['status-1', 'status-2', 'status-3', 'status-4', 'status-5', 'status-6'];
+const GRAY_ORG_LABELS = new Set(['其他', '未分配公司', '未分配部门']);
 function orgTone(label: string, index: number): string {
-  return label === '其他' || label === '未分配公司' || label === '未分配部门'
+  return GRAY_ORG_LABELS.has(label)
     ? 'gray'
     : ORG_TONES[index % ORG_TONES.length];
 }
@@ -152,21 +189,29 @@ function typeTone(key: string): string {
     : 'gray';
 }
 
+// 同比堆叠柱多色相调色板（马卡龙柔和色）：工单类型分布 / 提单人公司分布两张趋势图
+// 的堆叠段用不同色相区分，不能同色系；「其他/未分配」仍归灰，与环图口径一致
+const STACK_TONES = ['#3697c3', '#45b8a8', '#f0a25e', '#a58ad8', '#e88fa7', '#96bf60', '#e6c34d', '#dd8a6c'];
+const STACK_GRAY = '#888d8f';
+// 组织堆叠段颜色：按接口返回顺序循环取色相（灰色特例同 orgTone）
+function stackOrgColor(label: string, index: number): string {
+  return GRAY_ORG_LABELS.has(label)
+    ? STACK_GRAY
+    : STACK_TONES[index % STACK_TONES.length];
+}
+
 // 工单分布类卡片：环形图 + 可选图例的组合块（环图中心=总数，图例含百分比/数量）
 function SourceDonut({
   title,
   items,
   centerLabel = '工单数',
-  showPercentLabels = false,
   showLegend = true,
   header,
 }: {
   title: string;
   items: { label: string; value: number; tone: string; extra?: ReactNode }[];
   centerLabel?: string;
-  /** 在环图扇区中点上渲染百分比标签 */
-  showPercentLabels?: boolean;
-  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比已标在扇区上，省略图例 */
+  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比标在下方颜色图例行，省略侧图例 */
   showLegend?: boolean;
   /** 标题下附加内容（周期模式的本期/去年同期对照行） */
   header?: ReactNode;
@@ -181,7 +226,6 @@ function SourceDonut({
           segments={items.map((i) => ({ value: i.value, tone: i.tone }))}
           centerValue={total}
           centerLabel={centerLabel}
-          percentLabels={showPercentLabels}
         />
         {showLegend && (
           <MacLegend
@@ -302,15 +346,22 @@ export default function TicketDashboard() {
   useEffect(() => { loadOrg(); }, [loadOrg]);
 
   // ===== 限定时间窗（日/周/月/季/年）+ 同比 =====
-  // 'all' 维持原有全量口径，不请求 period-stats；其余粒度按 anchor 所在周期拉取。
-  // 切粒度/翻页期间沿用上一次结果继续显示（带「更新中」提示），请求序号防乱序覆盖。
+  // 'all' 维持原有全量口径，不请求 period-stats；其余粒度按 anchor 所在周期往前 window_size 个周期拉取。
+  // 切粒度/窗口/翻页期间沿用上一次结果继续显示（带「更新中」提示），请求序号防乱序覆盖。
   const [granularity, setGranularity] = useState<DashboardGranularity>('all');
   const [anchor, setAnchor] = useState<string>(() => todayIso());
+  // 时间窗大小（周期数）：默认 10 期（用户口径）；切粒度时重置为默认值
+  const [windowSize, setWindowSize] = useState<number>(DEFAULT_WINDOW_SIZE);
   const [periodStats, setPeriodStats] = useState<TicketPeriodStats | null>(null);
   const [periodLoading, setPeriodLoading] = useState(false);
   const [periodError, setPeriodError] = useState(false);
   const periodSeq = useRef(0);
   const isPeriodMode = granularity !== 'all';
+
+  const handleGranularityChange = useCallback((g: DashboardGranularity) => {
+    setGranularity(g);
+    setWindowSize(DEFAULT_WINDOW_SIZE);
+  }, []);
 
   useEffect(() => {
     if (granularity === 'all') return;
@@ -318,7 +369,7 @@ export default function TicketDashboard() {
     setPeriodLoading(true);
     setPeriodError(false);
     const filterIds = canViewAll ? undefined : projectIds;
-    fetchTicketPeriodStats(granularity, anchor, filterIds, orgCompanyId || undefined)
+    fetchTicketPeriodStats(granularity, anchor, windowSize, filterIds, orgCompanyId || undefined)
       .then((data) => {
         if (seq !== periodSeq.current) return;
         setPeriodStats(data);
@@ -330,41 +381,35 @@ export default function TicketDashboard() {
       .finally(() => {
         if (seq === periodSeq.current) setPeriodLoading(false);
       });
-  }, [granularity, anchor, projectIds, canViewAll, orgCompanyId]);
+  }, [granularity, anchor, windowSize, projectIds, canViewAll, orgCompanyId]);
 
-  // 周期模式下用本期窗口数据渲染四张卡片；结果粒度与当前选择不一致（刚切换还没回来）时按空态显示
+  // 周期模式下仅趋势图用窗口内各期数据（period.trend）；结果粒度与当前选择不一致（刚切换还没回来）时趋势图按空态隐藏
   const period = isPeriodMode && periodStats && periodStats.granularity === granularity ? periodStats : null;
-  const cur = period?.current ?? null;
-  const cmp = period?.compare ?? null;
-  const shownTickets = isPeriodMode ? cur?.tickets ?? null : ticketSummary;
-  const shownSource = isPeriodMode ? cur?.source ?? null : sourceAnalysis;
-  const shownAvgClose = isPeriodMode ? cur?.avg_close_time ?? null : avgCloseTime;
-  const shownResponse = isPeriodMode ? cur?.response_time ?? null : responseTime;
-  const shownOrg = isPeriodMode ? cur?.creator_org ?? null : orgAnalysis;
+  // 四张环图/条形图保持全量口径：时间筛选（粒度/窗口/翻页）只影响趋势图
+  const shownTickets = ticketSummary;
+  const shownSource = sourceAnalysis;
+  const shownAvgClose = avgCloseTime;
+  const shownResponse = responseTime;
+  const shownOrg = orgAnalysis;
   const orgTotal = (shownOrg?.by_org ?? []).reduce((s, o) => s + o.count, 0);
-  const cmpOrgTotal = (cmp?.creator_org.by_org ?? []).reduce((s, o) => s + o.count, 0);
-  const cmpOrgByLabel = useMemo(
-    () => Object.fromEntries((cmp?.creator_org.by_org ?? []).map((o) => [o.label, o.count])),
-    [cmp],
-  );
-  const cmpTypeByKey = useMemo(
-    () => Object.fromEntries((cmp?.source.by_type ?? []).map((t) => [t.key, t.count])),
-    [cmp],
-  );
-  const cmpBucketByKey = useMemo(
-    () => Object.fromEntries((cmp?.response_time.by_bucket ?? []).map((b) => [b.key, b.count])),
-    [cmp],
-  );
   const typeLabels = useMemo(
     () => Object.fromEntries((period?.trend.source.keys ?? []).map((k) => [k, TICKET_TYPE_DISPLAY_MAP[k] ?? k])),
     [period],
   );
+  // 堆叠柱颜色：类型按固定顺序取色相（同类颜色稳定），组织按接口顺序循环取色相
   const typeColors = useMemo(
-    () => Object.fromEntries((period?.trend.source.keys ?? []).map((k) => [k, macTone(typeTone(k))])),
+    () => Object.fromEntries(
+      (period?.trend.source.keys ?? []).map((k) => [
+        k,
+        TYPE_TONE_ORDER.includes(k) ? STACK_TONES[TYPE_TONE_ORDER.indexOf(k)] : STACK_GRAY,
+      ]),
+    ),
     [period],
   );
   const orgColors = useMemo(
-    () => Object.fromEntries((period?.trend.creator_org.keys ?? []).map((k, i) => [k, macTone(orgTone(k, i))])),
+    () => Object.fromEntries(
+      (period?.trend.creator_org.keys ?? []).map((k, i) => [k, stackOrgColor(k, i)]),
+    ),
     [period],
   );
   const formatMinutes = useCallback((v: number) => formatDuration(Math.round(v * 60)), []);
@@ -375,7 +420,8 @@ export default function TicketDashboard() {
   const isCurrentPeriod = !period || (period.window.start <= today && period.window.end > today);
   const shiftPeriod = (delta: number) => {
     if (granularity === 'all') return;
-    setAnchor((a) => shiftAnchor(granularity, a, delta));
+    // 翻页按整个时间窗长度平移（如 7 天窗口 ‹ 往前 7 天）
+    setAnchor((a) => shiftWindowAnchor(granularity, a, windowSize, delta));
   };
 
   return (
@@ -384,7 +430,7 @@ export default function TicketDashboard() {
       <div style={{ padding: '16px 16px 32px', paddingTop: 64 }}>
         <PeriodBar
           granularity={granularity}
-          onGranularityChange={setGranularity}
+          onGranularityChange={handleGranularityChange}
           title={period?.window.title ?? ''}
           loading={periodLoading}
           error={periodError}
@@ -393,6 +439,8 @@ export default function TicketDashboard() {
           onPrev={() => shiftPeriod(-1)}
           onNext={() => shiftPeriod(1)}
           onReset={() => setAnchor(todayIso())}
+          windowSize={windowSize}
+          onWindowSizeChange={setWindowSize}
         />
         {/* ============ ① 工单监测：状态分布环图 + 图例（点图例下钻该状态工单明细） ============ */}
         <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
@@ -406,13 +454,6 @@ export default function TicketDashboard() {
               查看明细 <MacChevronRight size={14} />
             </span>
           </div>
-          {isPeriodMode && (
-            <PeriodCompareLine
-              label="本期新增"
-              current={cur?.tickets.total ?? null}
-              previous={cmp?.tickets.total ?? null}
-            />
-          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <MacDonut
               segments={TICKET_STATUS_LIST.map((s) => ({
@@ -420,7 +461,7 @@ export default function TicketDashboard() {
                 tone: s.tone,
               }))}
               centerValue={shownTickets?.total ?? 0}
-              centerLabel={isPeriodMode ? '本期工单' : '工单总数'}
+              centerLabel="工单总数"
             />
             <MacLegend
               items={TICKET_STATUS_LIST.map((s) => {
@@ -433,9 +474,6 @@ export default function TicketDashboard() {
                   tone: s.tone,
                   percent: total > 0 ? Math.round((value / total) * 100) : 0,
                   pending: !s.backendReady,
-                  extra: isPeriodMode && cmp
-                    ? <YoyBadge current={value} previous={getTicketStatusCount(cmp.tickets.by_status, s)} />
-                    : undefined,
                 };
               })}
               onItemClick={(key) => navigate(`/admin/dashboard/tickets/${key}`)}
@@ -453,8 +491,8 @@ export default function TicketDashboard() {
           )}
         </section>
 
-        {/* ============ ② 工单类型分布（左环图，百分比标在扇区上）+ 各类型平均完单耗时（右条形图） ============ */}
-        {/* 环图小扇区（<8%）数字放在色块侧边渲染，图例同样补上百分比，双保险保证手机端数字可读 */}
+        {/* ============ ② 工单类型分布（左环图，百分比标在下方颜色图例行）+ 各类型平均完单耗时（右条形图） ============ */}
+        {/* 环图只呈现类型构成，百分比统一在下方颜色图例行读取，扇区上不放数字 */}
         {canAccessAdminEntries && (
           <>
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
@@ -462,7 +500,6 @@ export default function TicketDashboard() {
                 <div className="mac-source-split__col">
                   <SourceDonut
                     title="工单类型分布"
-                    showPercentLabels
                     showLegend={false}
                     items={(shownSource?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
@@ -484,7 +521,7 @@ export default function TicketDashboard() {
                 </div>
               </div>
               {/* 颜色图例：不同颜色代表不同工单类型，一排均分整行；每项附占比，
-                  与环图扇区上的百分比同口径（Math.round），小扇区在图例上也能读到数字；周期模式再附同比 */}
+                  与环图口径一致（Math.round），小扇区在图例上也能读到数字 */}
               <div className="mac-donut-legend">
                 {(shownSource?.by_type ?? []).map((t, _i, arr) => {
                   const total = arr.reduce((s, x) => s + x.count, 0);
@@ -493,7 +530,6 @@ export default function TicketDashboard() {
                       <i className="mac-donut-legend__dot" style={{ background: macTone(typeTone(t.key)) }} />
                       {TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key}
                       <b className="mac-donut-legend__pct">{total > 0 ? Math.round((t.count / total) * 100) : 0}%</b>
-                      {isPeriodMode && cmp && <YoyBadge current={t.count} previous={cmpTypeByKey[t.key] ?? 0} />}
                     </span>
                   );
                 })}
@@ -515,21 +551,10 @@ export default function TicketDashboard() {
               <SourceDonut
                 title="接单人响应时间"
                 centerLabel="已响应工单"
-                header={isPeriodMode ? (
-                  <PeriodCompareLine
-                    label="平均响应"
-                    current={cur?.response_time.avg_seconds ?? null}
-                    previous={cmp?.response_time.avg_seconds ?? null}
-                    format={formatDuration}
-                  />
-                ) : undefined}
                 items={(shownResponse?.by_bucket ?? []).map((b) => ({
                   label: b.label,
                   value: b.count,
                   tone: RESPONSE_TONE_MAP[b.key] ?? 'gray',
-                  extra: isPeriodMode && cmp
-                    ? <YoyBadge current={b.count} previous={cmpBucketByKey[b.key] ?? 0} />
-                    : undefined,
                 }))}
               />
               {period && (
@@ -564,9 +589,6 @@ export default function TicketDashboard() {
                   ))}
                 </select>
               </div>
-              {isPeriodMode && (
-                <PeriodCompareLine label="本期工单" current={cur ? orgTotal : null} previous={cmp ? cmpOrgTotal : null} />
-              )}
               <div className="mac-source-block__body">
                 <MacDonut
                   segments={(shownOrg?.by_org ?? []).map((o, i) => ({
@@ -583,9 +605,6 @@ export default function TicketDashboard() {
                     value: o.count,
                     tone: orgTone(o.label, i),
                     percent: orgTotal > 0 ? Math.round((o.count / orgTotal) * 100) : 0,
-                    extra: isPeriodMode && cmp
-                      ? <YoyBadge current={o.count} previous={cmpOrgByLabel[o.label] ?? 0} />
-                      : undefined,
                   }))}
                 />
               </div>

@@ -1,7 +1,7 @@
 """双树目录加载器。
 
-优先从责任双树三张表（resp_trees / resp_nodes / resp_node_links）加载技能树与组织树；
-当库中尚未落入 resp_trees 数据时，自动兼容回退到旧表（module_tree_nodes + departments）。
+从责任双树三张表（resp_trees / resp_nodes / resp_node_links）加载技能树与组织树。
+库中没有双树数据时返回空目录，由调用方走 Step7 兜底。
 
 口径约束：
 - 仅 `link_type='solid'` 的活跃用户进入技能取人与组织硬池；`dotted` 虚线只记录不进取人池。
@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
-from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.domains import (
+from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.domains import (  # noqa: E402,F401
     DEPT_DOMAIN,
     DOMAINS,
     PRODUCT_DOMAIN,
@@ -50,6 +50,12 @@ class SkillLeaf:
     def parent_name(self) -> str:
         return self.iface or self.product
 
+    @property
+    def is_actionable(self) -> bool:
+        """是否可作为技能侧可取人节点：只认真实叶子且存在有效实线工程师。"""
+        kind = (self.node_kind or "leaf").strip().lower()
+        return kind in ("leaf", "func") and bool(self.effective_engineer_ids())
+
     def effective_engineer_ids(self) -> list[str]:
         """取人名单：同节点同时有专人/负责人和领导时，优先取非领导；仅挂领导时才返回领导。"""
         if not self.engineer_ids:
@@ -80,9 +86,8 @@ class Catalog:
     leaves: list[SkillLeaf] = field(default_factory=list)
     departments: list[OrgNode] = field(default_factory=list)
     names: dict[str, str] = field(default_factory=dict)
-    org_forest: object | None = None
     vehicle_map: dict[str, str] = field(default_factory=dict)
-    source: str = "legacy"
+    source: str = "resp_trees"
 
     def leaves_in(self, domain: str) -> list[SkillLeaf]:
         return [leaf for leaf in self.leaves if leaf.domain == domain]
@@ -323,80 +328,13 @@ def _load_from_resp_trees(
         leaves=leaves,
         departments=departments,
         names=names,
-        org_forest=None,
         vehicle_map=vehicle_map,
         source="resp_trees",
     )
 
 
-def _load_legacy_catalog(db, names: Dict[str, str]) -> Catalog:
-    """兼容旧表（module_tree_nodes + departments），用于尚未迁移 resp_trees 的环境。"""
-    from app.models.identity import UserDB
-    from app.models.module_tree_node import ModuleTreeNode
-    from app.models.organization import Company, Department
-    from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.org_forest import (
-        ForestDepartment,
-        ForestUser,
-        build_org_forest,
-    )
-
-    users = db.query(UserDB).filter(UserDB.status == "active").all()
-    companies = {row.id: row.name for row in db.query(Company).all()}
-    forest = build_org_forest(
-        [
-            ForestUser(
-                id=user.id,
-                name=names[user.id],
-                department_id=user.department_id or "",
-                department_name=user.department or "",
-            )
-            for user in users
-        ],
-        [
-            ForestDepartment(
-                id=row.id,
-                name=(row.name or "").strip(),
-                company_name=companies.get(row.company_id) or "",
-                status=row.status or "",
-                profile_text=(row.profile_text or "").strip(),
-            )
-            for row in db.query(Department).all()
-        ],
-    )
-
-    leaves: list[SkillLeaf] = []
-    for row in db.query(ModuleTreeNode).all():
-        domain = PRODUCT_DOMAIN.get((row.product or "").strip(), "")
-        if not domain:
-            continue
-        keywords = [str(k).strip() for k in (row.keywords or []) if str(k).strip()]
-        engineers = [str(e).strip() for e in (row.engineers or []) if str(e).strip() in names]
-        leaves.append(SkillLeaf(
-            id=str(row.id),
-            product=row.product,
-            iface=(row.iface_name or "").strip(),
-            name=(row.func_name or "").strip(),
-            keywords=keywords,
-            anchor=(row.anchor or "").strip(),
-            engineer_ids=engineers,
-            domain=domain,
-            description=(row.anchor or "").strip(),
-            path=f"{row.product} / {row.iface_name or ''} / {row.func_name or ''}".strip(" /"),
-        ))
-
-    departments = list(forest.trees)
-    return Catalog(
-        leaves=leaves,
-        departments=departments,
-        names=names,
-        org_forest=forest,
-        vehicle_map={},
-        source="legacy",
-    )
-
-
 def load_catalog(db) -> Catalog:
-    """从数据库装载双树目录。优先读 resp_trees，无数据时回退旧表。调用方负责打开/关闭会话。"""
+    """从数据库装载双树目录（resp_trees）。调用方负责打开/关闭会话。"""
     from app.models.identity import UserDB
     from app.models.organization import Department
 
@@ -410,13 +348,12 @@ def load_catalog(db) -> Catalog:
 
     try:
         catalog = _load_from_resp_trees(db, names, dept_profiles_by_name)
-        if catalog is not None and (catalog.leaves or catalog.departments):
+        if catalog is not None:
             return catalog
     except Exception:
-        # resp_trees 表不存在或迁移未完成时，平滑降级到旧表
         pass
 
-    return _load_legacy_catalog(db, names)
+    return Catalog(leaves=[], departments=[], names=names, vehicle_map={}, source="resp_trees")
 
 
 def get_cached_catalog(reload: bool = False) -> Optional[Catalog]:

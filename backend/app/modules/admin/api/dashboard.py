@@ -267,23 +267,26 @@ async def get_ticket_avg_close_time(
 async def get_ticket_period_stats(
     granularity: str = Query(..., description="统计粒度：day / week / month / quarter / year"),
     anchor: Optional[date] = Query(None, description="锚点日期 YYYY-MM-DD，统计其所在周期；不传为今天"),
+    window_size: Optional[int] = Query(None, ge=1, description="时间窗大小（周期数，任意正整数，按粒度上限截断）；默认 1=单周期"),
     project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
     company_id: Optional[str] = Query(None, description="公司ID：提单人分布不传按公司，传入后按该公司下的部门"),
     db: AsyncSession = Depends(get_db),
 ):
     """工单数据看板「限定时间窗 + 同比趋势」—— 以 日/周/月/季/年 为单位，
-    返回锚点所在周期内四张卡片（工单监测 / 类型分布+平均完单耗时 / 接单人响应时间 /
-    提单人公司部门分布）的统计、去年同期对照，以及最近 N 期（含本期）的趋势序列，
-    见 ticket_period_stats_service.get_period_stats。工单归属周期按 created_at（东八区）。
+    返回时间窗（锚点周期往前 window_size 个周期）内四张卡片（工单监测 / 类型分布+平均完单耗时 /
+    接单人响应时间 / 提单人公司部门分布）的聚合统计、去年同期同起止同长度对照，以及最近 N 期
+    （含窗口内各期）的趋势序列，见 ticket_period_stats_service.get_period_stats。
+    工单归属周期按 created_at（东八区）。
 
     响应结构：
     {
         "code": 0,
         "data": {
             "granularity": "month",
-            "window":  {"key": "2026-12", "label": "2026-12", "title": "2026年12月", "start": "2026-12-01", "end": "2027-01-01"},
-            "compare_window": {...},                      # 去年同期
-            "current": {                                  # 本期四张卡片（结构同全量接口）
+            "window":  {"key": "2026-12", "label": "2026-12", "title": "2026年11月1日 – 12月31日",
+                        "start": "2026-11-01", "end": "2027-01-01", "size": 2},
+            "compare_window": {...},                      # 去年同期同起止同长度
+            "current": {                                  # 窗口内四张卡片（结构同全量接口）
                 "tickets": TicketSummary,
                 "source": TicketSourceAnalysis,
                 "avg_close_time": TicketAvgCloseTime,
@@ -296,7 +299,7 @@ async def get_ticket_period_stats(
                 "compare_periods": [...],                        # 对应的去年同期
                 "tickets":       {"keys": ["total"], "current": {"total": [...]}, "last_year": {...}},
                 "source":        {"keys": [task_type...], "current": {type: [...]}, "last_year": {...}},
-                "response_time": {"keys": ["avg_minutes", "responded"], "current": {...}, "last_year": {...}},
+                "response_time": {"keys": ["avg_minutes", "responded"], "current": {...}, "last_year": {...}},  # 无响应数据的周期 avg_minutes 为 0
                 "creator_org":   {"keys": [org label...], "current": {...}, "last_year": {...}}
             }
         }
@@ -305,8 +308,11 @@ async def get_ticket_period_stats(
     if granularity not in GRANULARITIES:
         raise HTTPException(status_code=400, detail=f"granularity 必须为 {', '.join(GRANULARITIES)} 之一")
     pid_list = _parse_project_ids(project_ids)
+    # FastAPI 请求解析后 window_size 为 int/None；直接调用（单测）时是未解析的 Query 对象 → 按默认 1 处理
     data = await ticket_period_stats_service.get_period_stats(
-        db, granularity, anchor=anchor, project_ids=pid_list, company_id=company_id,
+        db, granularity, anchor=anchor,
+        window_size=window_size if isinstance(window_size, int) else 1,
+        project_ids=pid_list, company_id=company_id,
     )
     return {"code": 0, "data": data}
 

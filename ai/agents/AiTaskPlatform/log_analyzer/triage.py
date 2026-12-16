@@ -34,6 +34,7 @@ logger = get_logger("TASK_AGENT")
 from ai.agents.AiTaskPlatform.log_analyzer.indexer import (
     LogIndex, LogQuery,
 )
+from ai.agents.AiTaskPlatform.log_analyzer.module_detection import algorithm_module_from_path
 
 
 # ════════════════════════════════════════════════════════════
@@ -624,13 +625,20 @@ def _detect_module(log_path: str) -> Dict:
     覆盖：算法层(DYNAMIC_MAP/TMS/TASK-MANAGER/AI_map/MapPreprocess) + 平台服务(Base/taskFlow/device/...)。
     关键词用于在手册文件名里进一步收敛。
     """
-    p = Path(log_path).as_posix().upper()
-    base = {
-        "DYNAMIC_MAP": ("dynamic_map", ["dynamic"]),
-        "TMS-": ("tms", ["tms"]),
-        "TASK-MANAGER": ("task_manager", ["task-manager", "task_manager"]),
-        "AI_MAP": ("ai_map", ["ai-map", "ai_map"]),
-        "MAPPR": ("map_preprocess", ["map-preprocess", "mapper"]),
+    algo_module = algorithm_module_from_path(log_path)
+    if algo_module != "unknown":
+        keywords = {
+            "dynamic_map": ["dynamic"],
+            "tms": ["tms"],
+            "tms_map": ["tms"],
+            "task_manager": ["task-manager", "task_manager"],
+            "ai_map": ["ai-map", "ai_map"],
+            "map_preprocess": ["map-preprocess", "mapper"],
+        }
+        return {"name": algo_module, "detected": True, "keywords": keywords[algo_module]}
+
+    p = log_path.replace("\\", "/").upper()
+    platform_modules = {
         "USP-BASE": ("base", ["base"]),
         "TASKFLOW": ("task_flow", ["taskflow", "task-flow"]),
         "DEVICE": ("device", ["device"]),
@@ -640,7 +648,7 @@ def _detect_module(log_path: str) -> Dict:
         "MONITORPLATFORM": ("monitor", ["monitor"]),
         "MAPPLATFORM": ("map_platform", ["map-platform", "map"]),
     }
-    for key, (name, kws) in base.items():
+    for key, (name, kws) in platform_modules.items():
         if key in p:
             return {"name": name, "detected": True, "keywords": kws}
     return {"name": "unknown", "detected": False, "keywords": []}

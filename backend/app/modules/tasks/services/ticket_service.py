@@ -20,6 +20,7 @@ from app.utils.image_processor import ImageProcessor
 from app.services.user_service import user_service
 from app.core.user_identity import identity_keys, to_user_id, to_username
 from app.modules.tasks import participant_service
+from app.modules.tasks.participant_defaults import project_default_participants
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +438,13 @@ class TicketService:
             )
             db.add(db_ticket)
             await db.flush()
+
+            # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
+            for _participant_username in project_default_participants(
+                ticket_data.project_id, ticket_data.project_name,
+                ticket_data.ticket_type, ticket_data.title,
+            ):
+                db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
 
             # 初始化协商节点
             # 优先级：前端显式传入的 curr_step_id → 后端按 ticket_type 自动取 TaskStep 模板第一个节点
@@ -1115,6 +1123,10 @@ class TicketService:
             'archiveCreatedBy': (None, 'archive_creator'),
             # 「待我审核」：走 archive_reports 表子查询，reviewer 双键匹配 + submit_status='submitted'
             'archiveReviewerPending': (None, 'archive_reviewer_pending'),
+            # 知识补充单标记（metadata_info.ticket_kind）：
+            # 补充单审核通过会自动关单，列表需要它把「已关闭的补充单」保留在「与我相关」里，
+            # 否则提单人/接单人审核完就再也找不到这张工单了。
+            'ticketKind': (Ticket.metadata_info["ticket_kind"].as_string(), 'text'),
         }
         # 注意：新增字段必须进白名单（不接受任意字段名），并在此处集中校验（见 _build_single_filter）。
 

@@ -1,0 +1,86 @@
+/* 「帮我分析」旁的调度版本入口与项目信息弹层 */
+
+.project-dispatch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.project-dispatch-badge:active {
+  opacity: 0.72;
+}
+
+.project-dispatch-badge > span:nth-child(2) {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-dispatch-badge__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex: none;
+}
+
+.project-dispatch-sheet {
+  padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.project-dispatch-sheet__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.project-dispatch-sheet__title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.project-dispatch-sheet__hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.project-dispatch-sheet__list {
+  margin: 0;
+  padding: 0;
+}
+
+.project-dispatch-sheet__row {
+  display: flex;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.project-dispatch-sheet__row dt {
+  flex: 0 0 76px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.project-dispatch-sheet__row dd {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}

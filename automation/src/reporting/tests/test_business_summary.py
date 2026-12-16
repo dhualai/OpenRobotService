@@ -29,7 +29,7 @@ CARD = (
 
 def test_summary_lists_each_business_card():
     markdown = business_summary_markdown(CARD)
-    assert "| 业务模块 | 主流程 | 结论 | 覆盖级别 | 卡点 |" in markdown
+    assert "| 业务模块 | 主流程 | 结论 | 本次验证 | 卡点 |" in markdown
     assert "| 我要摇人 | 提单 → 派单 → 处理 → 关闭 | 部分验证 | P1 断言 | 页面闭环待验证 |" in markdown
     assert "test-report-business" in markdown
 
@@ -59,11 +59,11 @@ def test_overdue_summary_uses_only_current_framework_results_and_preserves_other
     markdown = business_summary_markdown(CARD, results=results)
     for summary in (page, markdown):
         assert "超时工单每日通知" in summary
-        assert "离线自动化 19/19 通过" in summary
+        assert "离线规则 · 19/19 通过" in summary
         assert "真实微信送达待验证" in summary
         assert "排程失败时，调度可能误记为成功" in summary
         assert "PRIVATE_PAYLOAD" not in summary
-    assert '<span class="badge neutral">部分验证</span></td><td>离线自动化' in page
+    assert '<span class="badge neutral">部分验证</span></td><td>离线规则' in page
     assert "超时工单每日通知 | 部分验证 |" in markdown
     assert page.count("<tr><td>") == 3
     assert "<td>我要摇人</td><td>工单退回闭环</td>" in page

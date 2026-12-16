@@ -241,4 +241,82 @@ data: {}
     await waitFor(() => expect(within(view.container).getByText('最终答案')).toBeTruthy());
     await flush();
   });
+
+  it('提单意图轮被项目题接管：generating_ticket 占位要撤掉，不能一直停在「思考中…」', async () => {
+    // 生产实锤（1211 张会丽）：intent=ticket 先发 generating_ticket，气泡切「正在生成工单」占位；
+    // 随后项目闸门把 action=submit 改成 ask 直接出题，没有 review 事件来清占位。
+    // 若 token 到达后不清 phase，题面和按钮会被「思考中…」占位永久挡住（DB/接口其实都正常）。
+    const chunks = [
+      `event: message_created
+data: {"message_id":56}
+
+`,
+      `event: status
+data: {"stage":"tool_running","label":"工具执行中…"}
+
+`,
+      `event: status
+data: {"stage":"generating_ticket","label":"正在整理工单信息…"}
+
+`,
+      `event: status
+data: {"stage":"analyzing"}
+
+`,
+      `data: {"token":"出单前确认一下关联项目——这次要关联哪个项目？"}
+
+`,
+      `event: result
+data: {"action":"ask","project_ask":true,"project_choices":[{"index":1,"name":"USP产品","code":"000"}]}
+
+`,
+      `event: done
+data: {}
+
+`,
+    ];
+    const encoder = new TextEncoder();
+    let step = 0;
+    mockAskStream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (step >= chunks.length) return { done: true, value: undefined };
+            const value = encoder.encode(chunks[step]);
+            step += 1;
+            return { done: false, value };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('项目管理添加人员时输入全拼没有匹配，提单给张文星');
+
+    await waitFor(() => expect(within(view.container).getByText(/出单前确认一下关联项目/)).toBeTruthy());
+    expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull();
+    expect(within(view.container).queryByLabelText('AI 正在整理工单信息…')).toBeNull();
+    expect(within(view.container).getByText('USP产品')).toBeTruthy();
+    await flush();
+  });
+
+  it('零 token 正常结束：气泡定稿，不永久停在「思考中」', async () => {
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 58 }],
+      ['result', { action: 'answer', message: '' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('帮我查一下行业标准');
+    // 无 token 的流也要走定稿：占位消失 + 空回复兜底文案上屏
+    await waitFor(() => expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull());
+    expect(await within(view.container).findByText('[未收到 AI 回复，请重试]')).toBeTruthy();
+    await flush();
+  });
 });

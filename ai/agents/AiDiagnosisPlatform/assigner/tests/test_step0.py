@@ -898,3 +898,18 @@ class TestAdmissionJobLevel:
         out = _build_profiles(rows)
         assert len(out) == 1
         assert out[0].id == "u-1"
+
+    def test_keep_without_legacy_modules(self):
+        """旧单责任树删除后：不再因 responsibility_modules 为空把人挡在准入池外。"""
+        from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
+
+        rows = [{
+            "id": "u-2",
+            "name": "一线",
+            "department": "智能规划研究院",
+            "job_level": 1,
+            "responsibility_modules": {},
+        }]
+        out = _build_profiles(rows)
+        assert len(out) == 1
+        assert out[0].id == "u-2"

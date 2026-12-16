@@ -75,6 +75,7 @@ export default function KnowledgeSupplementDetail() {
   const [showRevoke, setShowRevoke] = useState(false);
   const [showDeadline, setShowDeadline] = useState(false);
   const [deadlineLocal, setDeadlineLocal] = useState('');
+  const [rewardYuan, setRewardYuan] = useState('5');
 
   const load = useCallback(async () => {
     const r = await fetchSupplementDetail(id);
@@ -89,6 +90,13 @@ export default function KnowledgeSupplementDetail() {
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 用户投稿：审核通过时按稿件质量定档；默认沿用现值，否则 5 元
+  useEffect(() => {
+    if (q?.source === 'user') {
+      setRewardYuan(String(q.reward_cents ? q.reward_cents / 100 : 5));
+    }
+  }, [q?.id, q?.source, q?.reward_cents]);
 
   const merged = useMemo(() => drafts.find((d) => d.is_merged), [drafts]);
   const others = useMemo(() => drafts.filter((d) => !d.is_merged), [drafts]);
@@ -145,7 +153,16 @@ export default function KnowledgeSupplementDetail() {
       {q.description && <div className="ksd-desc">{q.description}</div>}
       <div className="ksd-meta">
         <span className="ksd-chip">{q.qtype}</span>
-        <span className="ksd-chip">出现 {q.hit_count} 次</span>
+        {q.source === 'user' ? (
+          <>
+            <span className="ksd-chip" style={{ background: '#eef2ff', color: '#4338ca' }}>用户投稿</span>
+            <span className="ksd-chip">投稿人 {q.submitter_name || q.submitter_id || '—'}</span>
+            {q.usp_version && <span className="ksd-chip">USP v{q.usp_version}</span>}
+            {q.duplicate_ack && <span className="ksd-chip" style={{ background: '#fffbeb', color: '#b45309' }}>已确认存在相似知识</span>}
+          </>
+        ) : (
+          <span className="ksd-chip">出现 {q.hit_count} 次</span>
+        )}
         <span className="ksd-chip">{others.length} 份草稿</span>
         {!!q.ticket_no && (
           <span
@@ -161,10 +178,56 @@ export default function KnowledgeSupplementDetail() {
             奖励 ¥{(q.reward_cents / 100).toFixed(2)}
           </span>
         )}
-        {!!me?.can_ticket && !inTicket && (q.status === 'open' || q.status === 'rejected') && (
+        {!!me?.can_ticket && !inTicket && q.source !== 'user' && (q.status === 'open' || q.status === 'rejected') && (
           <button className="ksd-act" onClick={() => setTicketOpen(true)}>提工单</button>
         )}
       </div>
+
+      {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
+
+      {/* 审核驳回 / 接单人退回原因（此前退回原因只写服务端日志、页面看不到） */}
+      {!!q.review_comment && (
+        <div className="ksd-sec" style={{ background: '#fef2f2', border: '1px solid #fecaca' }}>
+          <h4>审核驳回 <span className="who">最近一次审核意见</span></h4>
+          <div style={{ fontSize: 13.5, color: '#991b1b', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+            {q.review_comment}
+          </div>
+        </div>
+      )}
+      {!!q.return_reason && (
+        <div className="ksd-sec" style={{ background: '#fff7ed', border: '1px solid #fed7aa' }}>
+          <h4>
+            接单人退回
+            <span className="who">
+              {q.returned_by || '—'}
+              {q.returned_at ? ` · ${formatDateTime(q.returned_at)}` : ''}
+            </span>
+          </h4>
+          <div style={{ fontSize: 13.5, color: '#9a3412', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+            {q.return_reason}
+          </div>
+        </div>
+      )}
+
+      {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
+      {q.source === 'user' && !!q.similar_hits && (() => {
+        let hits: Array<{ title?: string; score?: number; kind?: string }> = [];
+        try { hits = JSON.parse(q.similar_hits); } catch { hits = []; }
+        if (!hits.length) return null;
+        return (
+          <div className="ksd-sec" style={{ background: '#fffbeb', border: '1px solid #fcd34d' }}>
+            <h4>系统检索到的已入库相似知识 <span className="who">仅作审核参考，用户侧展示的是 AI 回答预览</span></h4>
+            <ul style={{ margin: 0, paddingLeft: 20, fontSize: 13, lineHeight: 1.8, color: '#78350f' }}>
+              {hits.slice(0, 8).map((hit, index) => (
+                <li key={`${hit.title}-${index}`}>
+                  {hit.title || '(无标题)'}
+                  {typeof hit.score === 'number' ? `（相似度 ${Math.round(hit.score * 100)}%）` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })()}
 
       {/* 已提工单：答案在工单里写 */}
       {inTicket && (
@@ -291,10 +354,38 @@ export default function KnowledgeSupplementDetail() {
       {canReview && !locked && (
         <div className="ksd-sec">
           <h4>审核 <span className="who">通过后写入知识库 team/kb_supplement，并立即生效（可直接在「我要摇人」问到）</span></h4>
+          {q.source === 'user' && (
+            <div className="ksd-bar" style={{ marginTop: 0, marginBottom: 10 }}>
+              <span style={{ fontSize: 13, color: '#374151' }}>奖励定档</span>
+              {[2, 5, 10].map((yuan) => (
+                <button
+                  key={yuan}
+                  type="button"
+                  className={`ksd-btn${Number(rewardYuan) === yuan ? ' pri' : ''}`}
+                  onClick={() => setRewardYuan(String(yuan))}
+                >
+                  ¥{yuan}
+                </button>
+              ))}
+              <input
+                className="ksd-ta"
+                style={{ minHeight: 0, width: 100, padding: '7px 10px' }}
+                type="number"
+                min={0}
+                max={500}
+                step={1}
+                value={rewardYuan}
+                onChange={(e) => setRewardYuan(e.target.value)}
+                aria-label="自定义奖励金额（元）"
+              />
+              <span className="ksd-note">元 · 0 = 不奖励；每周每人上限 50 元</span>
+            </div>
+          )}
           <div className="ksd-bar">
             <button className="ksd-btn pri" disabled={busy || !drafts.length}
               onClick={() => act(async () => {
-                const r = await approveSupplement(id);
+                const cents = q.source === 'user' ? Math.round(Number(rewardYuan || 0) * 100) : undefined;
+                const r = await approveSupplement(id, cents);
                 setMsg(r?.ingested
                   ? `已入库并立即生效，现在就能在「我要摇人」里问到：${r.file || ''}`
                   : `已写入知识库（下次入库生效）：${r?.file || ''}`);

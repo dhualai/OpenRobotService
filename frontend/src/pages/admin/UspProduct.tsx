@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
 import { Bell, GitBranch } from 'lucide-react';
 import { fetchUspManagedVersions, fetchUspVersions, type UspManagedVersion, type UspManagedVersions, type UspVersionSaved } from '@/api/usp';
@@ -14,11 +14,12 @@ import UspVersionEditor from './components/UspVersionEditor';
 import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 import '@/shared/styles/usp-product.css';
 
-export default function UspProduct() {
+export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState(() => searchParams.get('version') || '');
   const [editor, setEditor] = useState<'create' | 'rename' | null>(null);
   const [releaseContext, setReleaseContext] = useState<{ versionId: string; managed: UspManagedVersions } | null>(null);
   const selection = releaseContext?.managed || managed.data;
@@ -61,8 +62,8 @@ export default function UspProduct() {
   };
 
   return (
-    <div className="admin-view usp-product">
-      <Navbar title="USP 调度产品" leftArrow onLeftClick={() => navigate('/admin')} fixed />
+    <div className={releaseOnly ? 'usp-product' : 'admin-view usp-product'}>
+      {!releaseOnly && <Navbar title="USP 调度产品" leftArrow onLeftClick={() => navigate('/admin')} fixed />}
       <main className="usp-product__content">
         <section className="mac-card usp-version-banner" aria-label="当前查看版本">
           <div><span className="usp-hint">当前查看版本</span>{activeId && <><div className="usp-version-banner__number">v{activeId}</div><UspVersionProgress key={activeId} summary={null} /></>}<UspResourceState {...managed} label="版本列表" />{selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}</div>
@@ -74,9 +75,13 @@ export default function UspProduct() {
           </div>
         </section>
         <p className="usp-hint">每周一 09:00（北京时间）更新开发版本，人工指定的版本号优先。</p>
+        {activeId && releaseOnly && (
+          <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>
+        )}
+        {!releaseOnly && <>
         {activeId && <>
+        <Link to={{ pathname: '/version-management/release', search: `?version=${encodeURIComponent(activeId)}` }}>查看版本 Release</Link>
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
-        <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>
         <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}><div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div><p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p></UspCard>
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
@@ -85,6 +90,7 @@ export default function UspProduct() {
         <UspCard title="自动化测试与通知" action={<Bell size={17} className="usp-muted" />}><p className="usp-empty">自动化测试与通知尚未接入</p></UspCard>
         {resource.error && <UspCard title="历史人员关联"><UspResourceState {...resource} label="历史人员映射" /></UspCard>}
         {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
+        </>}
         </>}
       </main>
       {editor && <UspVersionEditor versionId={editor === 'rename' ? activeId : undefined} fallbackVersionId={editor === 'rename' ? release?.id : undefined} onClose={() => setEditor(null)} onSaved={onVersionSaved} />}

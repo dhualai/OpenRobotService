@@ -95,8 +95,9 @@ def test_deployment_report_workflow_waits_for_browser_evidence_and_upload():
 
     build_report = report["steps"][steps["Build business report"]]["run"]
     stage_report = report["steps"][steps["Stage report for Pages"]]["run"]
-    assert "--ticket-transfer-reference" in build_report and "--ticket-transfer-evidence" in build_report
-    assert "ticket_transfer_reference=transfer_reference" in stage_report
+    assert "--show-ticket-transfer" in build_report and "--ticket-transfer-evidence" in build_report
+    assert "--ticket-transfer-reference" not in build_report
+    assert "p0-ticket-transfer-960.json" not in stage_report
     assert "ticket_transfer_evidence=ticket_transfer" in stage_report
     assert "--ticket-rework-evidence" in build_report and "--show-ticket-rework" in build_report
     assert "ticket_rework_evidence=ticket_rework" in stage_report

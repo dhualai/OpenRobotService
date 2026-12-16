@@ -48,7 +48,10 @@ DIAGNOSE_SYSTEM_PROMPT = """你是工业移动机器人（AGV/AMR）领域的技
 - 有明确结论就先说结论，信息不足就老实说不足
 - 最多给 3 条具体建议，每条一句话"""
 
-DIAGNOSE_USER_TEMPLATE = """## 工单信息
+DIAGNOSE_USER_TEMPLATE = """## 排查前置（程序生成，先看这里）
+{investigation_context}
+
+## 工单信息
 标题: {title}
 描述: {description}
 类型: {task_type} | 优先级: {priority}

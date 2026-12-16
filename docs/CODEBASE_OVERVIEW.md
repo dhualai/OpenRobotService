@@ -208,9 +208,7 @@ backend/
 │   ├── task_dispatch_log.py#   task_dispatch_log（派单/重派日志）
 │   ├── conversation.py     #   conversations / messages
 │   ├── ticket.py           #   工单模型（兼容旧版）
-│   ├── module_tree.py      #   产品→界面→功能 模块树（module_trees）
-│   ├── module_tree_node.py #   功能节点（module_tree_nodes）
-│   ├── module_tree_edit.py #   模块树协同编辑审批单
+│   ├── resp_tree.py        #   责任双树（resp_trees / resp_nodes / resp_node_links）
 │   ├── organization.py     #   公司/部门组织架构（companies / departments）
 │   └── resource.py         #   resources / resource_folders
 ├── app/schemas/            # 顶层 Pydantic 模型
@@ -237,7 +235,7 @@ backend/
 
 | 模块 | 视角 | 路由前缀 | 核心路由 | 主要 Service |
 |---|---|---|---|---|
-| `modules/admin` | 管理 | `/api/admin` | projects / risks / daily-reports / dashboard / export / users / roles / permissions / resource-manager / tickets（代理 AI）/ transport-efficiency / module-tree（+WS 协同编辑）/ data / user | AuthService、ProjectService、RiskService、DailyReportService、PermissionChecker、ResourceService、RedispatchTipService |
+| `modules/admin` | 管理 | `/api/admin` | projects / risks / daily-reports / dashboard / export / users / roles / permissions / resource-manager / tickets（代理 AI）/ transport-efficiency / resp-trees（责任双树）/ data / user | AuthService、ProjectService、RiskService、DailyReportService、PermissionChecker、ResourceService、RedispatchTipService |
 | `modules/tasks` | 供给（处理方） | `/api/tasks` | task CRUD + 状态机/派单 + comments/attachments + assignable-users + Celery 异步 + 评论实时 WebSocket（`/{id}/ws` 发布-订阅，presence/typing/read_receipt/task.updated） | TicketService、TaskService（异步） |
 | `modules/call` | 需求（请求方） | `/api/call` | qa（AI 问答）/ conversations / messages / my-tasks / diagnosis / attachment（代理下载） | **ModelService（AI 核心）**、ConversationService、MessageService |
 | `integrations` | 外部集成 | `/api/tasks/sources` | 任务源列表、映射配置 | Engine、Registry、ZentaoAdapter |
@@ -248,8 +246,7 @@ backend/
 - **高价值问题（2026-10-20，代码已实现，未执行目标环境迁移/部署）**：`modules/admin/services/knowledge_challenge.py` 与独立API支持平台直接发布、可选关联工单、匿名答题、独立草稿及版本、问题/答案点赞、管理员状态与结果纠正。`knowledge_challenge_tasks.py` 随后端启动，每60秒扫描持久化到期问题，按答案有效赞、首次提交时间、ID确定唯一最佳并保存截止快照；失败重试，重复扫描不重复奖励。专项来源 `knowledge_challenge`、来源ID为问题ID，调用既有奖励服务进入原奖励管理，不更改财务审核及支付模块。
 - **共享问题点赞额度**：`knowledge_like_quota.py` 在真实用户行锁内合计普通工单与独立问题的当日事件，统一每天5题；工单关联入口共享同题点赞事实。答案独立每天5条，不能自赞。`KNOWLEDGE_CHALLENGES_ENABLED=false` 停止新参与及自动结算，历史只读和原财务处理保留。
 
-- **智能派单 / 重派（dispatch）**：`task_dispatch_log` 落派单日志；AI 端 Assigner（`ai/agents/AiDiagnosisPlatform/assigner.py`）精排推荐候选（倾向人/对接人保底 0.8 分、职级轻微打折），重派候选默认展示全部用户 + 画像，精排推荐仅含真有精排分者；派单说明（`redispatch_tip_service.py`）仅提单人可见。
-- **模块树协同编辑（module-tree）**：产品→界面→功能树管理（`module_tree_ws.py` 提供 WebSocket 协同），编辑审批单（批准/驳回）、按行 id 并发安全的新增/更新/删除、各产品树版本哈希（乐观锁基准）+ 功能级冲突基准哈希。AI 派单据此选择召回目标（保存模块树/用户画像后调用 `/api/ai/assigner/reload` 热更新）。
+- **智能派单 / 重派（dispatch）**：`task_dispatch_log` 落派单日志；AI 端 Assigner（`ai/agents/AiDiagnosisPlatform/assigner/`）以责任双树（技能树 + 组织树）为主派单链，历史相似工单为第三路；Step0 指定人优先，双树无结果回落 Step7 对接人/项目经理兜底。责任双树在 `/admin/module-tree` 页面维护，保存后调用 `/api/ai/assigner/reload` 热更新。
 - **搬运效率分析（transport-efficiency）**：Excel/JSON 导入搬运效率数据、按项目某日查询、历史数据访问。
 - **组织架构（organization）**：公司 / 部门（organizations 相关接口），人员画像（DepartmentProfileManager / 工程师画像，供派单精排）。
 - **工单截止预警 + 逾期通知**：`dags/notification_dag.py`（Airflow，每小时）：临期 24~25h / 60~120min 两次预警（模板 9），逾期按天升级通知受理人 + 上级（模板 6），无状态无去重文件、整点窗口天然去重。
@@ -264,7 +261,7 @@ backend/
 | 任务工单 | tasks / task_comments / task_comment_read | HelpDesk（ticket 升格） |
 | 派单日志 | task_dispatch_log | 智能派单/重派 |
 | 咨询对话 | conversations / messages | AI 问询 |
-| 模块树 | module_trees / module_tree_nodes / module_tree_edits（审批单） | 派单知识底座 |
+| 责任双树 | resp_trees / resp_nodes / resp_node_links | 派单知识底座 |
 | 组织/资源 | companies / departments / resources / resource_folders | 组织架构 / resource_manager |
 | 高价值问题（2026-10-20增量） | knowledge_challenges / knowledge_challenge_answers / knowledge_challenge_likes / knowledge_challenge_like_events / knowledge_challenge_audits | 独立ORM `knowledge_challenge.py`；迁移 `e1f4a7b0c326`，未在目标库执行 |
 
@@ -441,7 +438,7 @@ automation/
 | `PRODUCT/` | 产品形态（PRODUCT.md）、架构设计蓝图（ARCHITECTURE.md）、搭建部署（SETUP.md）、微信配置（WECHAT.md）、团队分工（TEAM.md）、知识库版产品功能文档、服务号平台手册、兜底双工单方案、转工单统一确认弹窗方案、工单信息补全编辑方案、微信附件预览下载方案、需求流转与版本管理设计方案、usp 诊断知识库、工单确认后对话气泡概览方案 |
 | `project_architecture.md` | 测试视角的架构说明 |
 | `PRD.md` / `business_rules.md` / `prompt_library.md` / `troubleshooting.md` | 需求 / 业务规则 / 提示词库 / 故障排查 |
-| `AiDiagnosisPlatform_agent_flow.md` / `ORS算法模块图.md` / `USP服务器日志自动拉取分析方案.md` | AI Agent 流程 / 算法模块 / USP 日志方案 |
+| `AiDiagnosisPlatform_agent_flow.md` / `ORS算法模块图.md` | AI Agent 流程 / 算法模块 |
 | `实时评论WebSocket设计方案.md` / `讨论区消息转发到微信方案.md` | WS / 微信转发设计 |
 | `.claude/SKILLS/代码修改约束/AI代码修改边界Skill.md` / `docs/agents/` | AI 协作规范 / Agent 设计 |
 | `CODEBASE_OVERVIEW.md` | 本文档 |

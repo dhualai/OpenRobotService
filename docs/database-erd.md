@@ -84,7 +84,7 @@ Release/tip 不新建业务表，在既有 `usp_version_settings.version_meta.re
 | 对话 / 消息（4） | `conversations`、`messages`、`dataqa_conversations`、`dataqa_messages` |
 | 资源（2） | `resources`、`resource_folders` |
 | 交付项目 / 数据（9） | `project`、`risk`、`project_daily_report`、`project_license`、`project_transport_efficiency`、`project_transport_efficiency_robot`、`realtime_data`、`history_data`、`collection_data` |
-| 责任模块树（3） | `module_trees`、`module_tree_nodes`、`module_tree_edits` |
+| 责任双树（3） | `resp_trees`、`resp_nodes`、`resp_node_links` |
 | 统计 / 杂项（2） | `user_info`、`user_statistics` |
 
 ---
@@ -484,43 +484,46 @@ erDiagram
     }
 ```
 
-### 2.6 责任模块树（AI 派单主数据）+ 统计表
+### 2.6 责任双树（AI 派单主数据）+ 统计表
 
 ```mermaid
 erDiagram
-    module_trees ||--o{ module_tree_nodes : "product(逻辑,同名产品)"
-    module_tree_nodes ||--o{ module_tree_edits : "product+func(逻辑)"
-    users ||--o{ module_tree_edits : "requester_id(逻辑)"
+    resp_trees ||--o{ resp_nodes : "tree_id"
+    resp_nodes ||--o{ resp_node_links : "node_id"
+    users ||--o{ resp_node_links : "user_id(逻辑)"
 
-    module_trees {
-        varchar product PK "产品名"
-        json tree_json "整树:产品→界面→功能"
-        datetime updated_at
-    }
-    module_tree_nodes {
+    resp_trees {
         int id PK
-        varchar product
-        varchar iface_name
-        int iface_order
-        varchar func_name "UQ(product,func_name)"
-        int func_order
+        varchar kind "org / skill"
+        varchar name
+        varchar status "draft / approved"
+        int revision "乐观锁"
+    }
+    resp_nodes {
+        int id PK
+        int tree_id FK
+        int parent_id "null=根"
+        varchar name
+        text description
         json keywords
         text anchor
-        json engineers "负责工程师 user_id 数组"
-        datetime updated_at
+        json owners "编制负责人 user_id 数组"
+        int linked_node_id "跨树弱关联"
+        varchar node_kind "umbrella/module/leaf/org/func"
+        varchar org_kind "company/department"
+        varchar vehicle_models
+        int sort_order
+        json legacy_ref
+        boolean is_deleted
     }
-    module_tree_edits {
+    resp_node_links {
         int id PK
-        varchar product
-        varchar iface_key
-        varchar func_key
-        json old_json
-        json new_json
-        varchar requester_id
-        json owner_ids "需同意的原负责人"
-        varchar status "pending/approved/rejected/cancelled"
-        varchar decider_id
-        datetime decided_at
+        varchar user_id
+        int node_id FK
+        varchar link_type "solid / dotted"
+        varchar role "leader/owner/specialist/member"
+        varchar source
+        float confidence
     }
     user_info {
         int id PK
@@ -668,8 +671,9 @@ erDiagram
 | `resources.owner_id` / `resources.folder_id` | `users.id` / `resource_folders.id` | |
 | `resource_folders.parent_id` | `resource_folders.id` | 自引用 |
 | `risk / project_daily_report / project_license / *_transport_efficiency*.project_code` | `project.code` | 交付域普遍用 **code 字符串**关联，非 id |
-| `module_tree_nodes.product`、`module_tree_edits.product` | `module_trees.product` | 产品名关联 |
-| `module_tree_nodes.engineers`（JSON 数组） | `users.id` | 负责工程师 |
+| `resp_nodes.tree_id` | `resp_trees.id` | 树节点归属 |
+| `resp_node_links.node_id` | `resp_nodes.id` | 人挂载节点 |
+| `resp_node_links.user_id` | `users.id` | 挂载工程师（逻辑关联） |
 
 ---
 
@@ -682,7 +686,7 @@ erDiagram
 5. **交付域用项目 code 而非 id 关联**：`project.code` = `project.id`，风险/日报/License/运输效率表全部以 `project_code` 关联，且大量字段是字符串时间（`String(20/30)`），非 DATETIME。
 6. **软删除三处**：`project.status='已删除'`（保留编号/名称占位）、`resources.deleted_at`、`resource_folders.deleted_at`。
 7. **冗余字段是刻意的**：`tasks.project_name/curr_step_name`、`risk.project_name`、`project_transport_efficiency_robot` 的明细列——为免联表直接展示，改主数据时需同步。
-8. **唯一约束清单**：`uq_task_source_external`(tasks)、`uq_task_read_user`、`uq_comment_read_user`、`uq_mapping_src_account`、`uq_task_spec_doc_task`、`uq_department_name_company`、`uq_module_tree_nodes_product_funcname`、`project.code`、`risk.risk_code`、`users.username`、`roles.name`、`permissions.code`、`resources.resource_hash_code`，以及交付域的 (project_code, report_date[+robot_model]) 组合唯一。
+8. **唯一约束清单**：`uq_task_source_external`(tasks)、`uq_task_read_user`、`uq_comment_read_user`、`uq_mapping_src_account`、`uq_task_spec_doc_task`、`uq_department_name_company`、`uq_resp_link_user_node`、`project.code`、`risk.risk_code`、`users.username`、`roles.name`、`permissions.code`、`resources.resource_hash_code`，以及交付域的 (project_code, report_date[+robot_model]) 组合唯一。
 
 ---
 

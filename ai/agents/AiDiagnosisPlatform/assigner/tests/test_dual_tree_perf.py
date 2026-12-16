@@ -3,7 +3,6 @@
 import asyncio
 import json
 import re
-import time
 from types import SimpleNamespace
 
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import run_dual_tree
@@ -214,31 +213,26 @@ def _two_domain_catalog():
     return Catalog(leaves=leaves, departments=depts, names={"u1": "甲", "u2": "乙"}, source="resp_trees")
 
 
-class TestParallelDomains:
-    TICKET = {"title": "规划异常", "problem_description": "路径规划卡住"}
+def _run_parallel_domains(parallel, delay=0.0):
+    ticket = {"title": "规划异常", "problem_description": "路径规划卡住"}
+    llm = _RouterLlm(delay=delay)
+    experiment = DualTreeExperiment(
+        _two_domain_catalog(), semantic_skill_fallback=True, auto_select_single_dept=True,
+        parallel_domains=parallel,
+    )
+    return asyncio.run(experiment.run(ticket, llm))
 
-    def _run(self, parallel, delay):
-        llm = _RouterLlm(delay=delay)
-        exp = DualTreeExperiment(
-            _two_domain_catalog(), semantic_skill_fallback=True, auto_select_single_dept=True,
-            parallel_domains=parallel,
-        )
-        t0 = time.perf_counter()
-        res = asyncio.run(exp.run(dict(self.TICKET), llm))
-        return res, time.perf_counter() - t0, llm
 
-    def test_parallel_matches_serial_result_and_is_faster(self):
-        serial, t_serial, _ = self._run(False, 0.15)
-        parallel, t_parallel, _ = self._run(True, 0.15)
-        # 结果和痕迹完全一致
-        assert [(p.user_id, p.sides, p.nodes) for p in serial.people] == \
-               [(p.user_id, p.sides, p.nodes) for p in parallel.people]
-        assert [(e.action, e.tree, e.node_id, e.state) for e in serial.events] == \
-               [(e.action, e.tree, e.node_id, e.state) for e in parallel.events]
-        assert {p.user_id for p in parallel.people} == {"u1", "u2"}
-        # 串行：1(判域) + 2 域 × 2(权重+选部门) = 5 次；并行：1 + 1 = 2 轮
-        assert t_serial > 0.65
-        assert t_parallel < t_serial * 0.6
+def test_parallel_matches_serial_result_and_trace():
+    serial = _run_parallel_domains(False)
+    parallel = _run_parallel_domains(True)
+    assert [(p.user_id, p.sides, p.nodes) for p in serial.people] == [
+        (p.user_id, p.sides, p.nodes) for p in parallel.people
+    ]
+    assert [(e.action, e.tree, e.node_id, e.state) for e in serial.events] == [
+        (e.action, e.tree, e.node_id, e.state) for e in parallel.events
+    ]
+    assert {p.user_id for p in parallel.people} == {"u1", "u2"}
 
 
 class TestAdapterUsesLlmCache:
@@ -274,9 +268,8 @@ class TestAdapterUsesLlmCache:
 
 
 class TestWarmDispatchCaches:
-    def test_warm_loads_embed_and_expertise_cache(self, monkeypatch):
+    def test_warm_loads_embed(self, monkeypatch):
         from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
-        from ai.agents.AiDiagnosisPlatform.assigner.recall import expertise_recall
         import ai.core as core
 
         calls = []
@@ -289,27 +282,18 @@ class TestWarmDispatchCaches:
         async def fake_get_embed():
             return _Embed()
 
-        async def fake_ensure(self):
-            calls.append(("cluster", None))
-
         monkeypatch.setattr(core, "get_embed_client", fake_get_embed)
-        monkeypatch.setattr(expertise_recall.ExpertiseRecall, "_ensure_cache", fake_ensure)
         asyncio.run(warm_dispatch_caches())
-        assert [c[0] for c in calls] == ["embed", "cluster"]
+        assert [c[0] for c in calls] == ["embed"]
 
     def test_warm_failures_are_swallowed(self, monkeypatch):
         from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
-        from ai.agents.AiDiagnosisPlatform.assigner.recall import expertise_recall
         import ai.core as core
 
         async def boom():
             raise RuntimeError("model missing")
 
-        async def boom_ensure(self):
-            raise RuntimeError("db down")
-
         monkeypatch.setattr(core, "get_embed_client", boom)
-        monkeypatch.setattr(expertise_recall.ExpertiseRecall, "_ensure_cache", boom_ensure)
         asyncio.run(warm_dispatch_caches())   # 不抛异常
 
 

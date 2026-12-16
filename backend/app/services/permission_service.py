@@ -32,17 +32,15 @@ PERM_KNOWLEDGE_CONTRIBUTION = "frontend:admin:knowledge:show"
 PERM_ANNOUNCEMENT = "frontend:admin:announcement:manage"
 PERM_LEARNING = "frontend:admin:learning:manage"
 
-# 智库（doc-service，挂在 /t/app/kb/ 下的独立服务）写权限。
-# 该服务账号统一走摇人吧登录态，由它服务端调 /api/auth/me 拿 permissions 后映射角色：
-#   有本码 → engineer（可编辑）；admin 账号直通；其他已登录用户 → guest（只读）。
+# 智库（doc-service）写权限码。文档服务看到本码时把新用户记成 engineer，
+# 但不附带任何模块写授权，写范围由文档管理员在智库里手工加。
+# admin 账号直通文档管理员；其他已登录用户 → guest（只读）。
 # 由 kb_portal_permissions.ensure_kb_portal_permission 在 permissions 的注册块写入，
 # 不在接口函数体内写（见该函数 docstring）。默认不派发给任何全局角色，需在权限管理显式勾选。
 PERM_KB_WRITE = "frontend:kb:write"
 
-# 智库管理员权限：映射为智库 role=admin（可编辑任意需求、管理用户与授权）。
-# 智库规则是「非 admin 只能编辑自己创建的需求」，所以只有写权限码的超管仍然改不了
-# 别人创建的需求——需要本码把超管正确映射过去。默认派生给全局角色「超级管理员」，
-# 也可在权限管理里单独勾给其他角色。
+# 智库管理员权限码仍随全局角色「超级管理员」下发，也可在权限管理里单独勾给其他角色。
+# 文档服务不再用本码把人建成或提成文档管理员，避免超级管理员登录后误改文档。
 PERM_KB_ADMIN = "frontend:kb:admin"
 
 # 「拥有哪个全局角色 → 额外获得哪些权限码」。开发者 / 超级管理员可编辑详情模板；

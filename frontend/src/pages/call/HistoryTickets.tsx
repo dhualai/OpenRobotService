@@ -24,8 +24,12 @@ import PersonArrow from '@/shared/components/PersonArrow';
 import { formatDateTime } from '@/shared/utils/url';
 import { navigateInWechat } from '@/shared/utils/wechatJsSdk';
 import type { UserItem } from '@/api/users';
+import { captureHistoryScrollFromDom, readHistoryScrollEntry, callHistoryScroll } from './callHistoryScroll';
 
 const PAGE_SIZE = 20;
+// 返回恢复滚动（ORS-1447）的补拉页数上限：防请求风暴；超限位置钳在已拉到的
+// 部分（恢复不了就放弃清档）。
+const MAX_CATCHUP_PAGES = 12;
 
 // 筛选状态持久化：跳转详情页会卸载本组件，返回时用 sessionStorage 恢复上次筛选，
 // 避免「返回后回到全部工单」而非保持筛选结果页。
@@ -72,8 +76,12 @@ const STATUS_META: Record<string, { label: string; color: string; bg: string }> 
 
 export default function HistoryTickets({ showHeader = true }: { showHeader?: boolean }) {
   const navigate = useNavigate();
+  // 最新列表长度 ref：进详情前抓「已加载深度」、恢复流程补拉循环都用它读取
+  const ticketsRef = useRef<AiTicketBrief[]>([]);
   // 点参与人头像 → 进详情页并定位到讨论区（DiscussionPanel.locateComment 同口径）
   const openParticipantDiscussion = useCallback((taskId: number | string, authorUsername: string) => {
+    // 进详情前抓滚动位置+已加载深度（PC 微信整页跳转也覆盖；见 callHistoryScroll）
+    captureHistoryScrollFromDom(ticketsRef.current.length);
     const qs = new URLSearchParams({ focus: 'discussion', author: authorUsername });
     // PC 微信不认 JS-SDK 分享 link、只认「最近一次整页加载时的 URL」，SPA 进详情会让转发卡片
     // 停留在旧工单，故统一走 navigateInWechat（PC 微信整页跳转，其他端等价 navigate）
@@ -90,8 +98,11 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
   useHorizontalScroll(tabsRef);
 
   const [tickets, setTickets] = useState<AiTicketBrief[]>([]);
+  ticketsRef.current = tickets;
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
   const [skip, setSkip] = useState(0);
   // 筛选状态初值从 sessionStorage 恢复（详情页返回后保持上次筛选结果）
   const [search, setSearch] = useState(() => readSession(HISTORY_FILTER_SEARCH_KEY, ''));
@@ -99,6 +110,26 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
   // 「我关注的」：与状态 tab 叠加的独立开关（关闭时不传该参数，后端行为与改造前一致）
   const [followedOnly, setFollowedOnly] = useState(() => readSession(HISTORY_FILTER_FOLLOWED_KEY, '') === '1');
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
+
+  // ── 返回恢复滚动（ORS-1447）──
+  // 挂载时读一次存档：有存档 = 从详情（或别处）回到列表，待数据到位后恢复；
+  // 恢复目标 = 抓取时的 scrollTop；恢复前先补拉到抓取时的已加载深度（触底加载列表）。
+  // scrollTop=0（在顶部进的详情）无需恢复，mount 即消费存档，免白跑补拉。
+  const [savedEntry] = useState(() => {
+    const entry = readHistoryScrollEntry();
+    if (!entry) return null;
+    if (entry.scrollTop <= 0) {
+      callHistoryScroll.clear();
+      return null;
+    }
+    return entry;
+  });
+  const pendingRestoreRef = useRef<{ targetLoaded: number } | null>(
+    savedEntry ? { targetLoaded: savedEntry.loadedCount ?? PAGE_SIZE } : null,
+  );
+  const restoringRef = useRef(false);
+  // loadInitial 定义在前、attemptRestore 定义在后：经 ref 中转调用
+  const attemptRestoreRef = useRef<(() => void) | null>(null);
 
   // 构造筛选参数：admin 不过滤，其余按当前用户过滤；「全部」= 除已关闭外全部
   const buildFilters = useCallback(() => {
@@ -118,6 +149,8 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
     if (followedOnly) f.followed = true;
     return f;
   }, [statusFilter, search, username, isAdmin, followedOnly]);
+  const buildFiltersRef = useRef(buildFilters);
+  buildFiltersRef.current = buildFilters;
 
   // 首屏 / 下拉刷新：重置分页
   const loadInitial = useCallback(async () => {
@@ -129,6 +162,10 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
       setTickets(items);
       setSkip(items.length);
       setHasMore(total > items.length);
+      // ref 在 render 期才同步，而尾部 attemptRestore 会在 re-render 前同步触发，
+      // 这里必须就地同步，否则补拉循环读到旧值（无更多/0 条）而直接退出
+      ticketsRef.current = items;
+      hasMoreRef.current = total > items.length;
       // 复用列表接口返回的各状态分布 + 除已关闭外总数，填充 tab 计数（无需额外统计接口）
       const d = res?.data;
       if (d?.by_status) setStatusCounts({ ...d.by_status, __active__: d.active_total ?? 0 });
@@ -137,10 +174,15 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
     } finally {
       setLoading(false);
     }
+    // 挂在这里而非 mount effect：任何刷新路径（首拉/下拉/store refreshKey）后都能续上恢复流程；
+    // 无待恢复存档时零开销直返。
+    attemptRestoreRef.current?.();
   }, [buildFilters]);
 
   // 触底加载更多：追加下一页
   const loadMore = useCallback(async () => {
+    // 恢复补拉进行中勿并发追加（两边各自游标会拉到同一页，key 重复崩 React）
+    if (restoringRef.current) return;
     const res = await qaListTickets(skip, PAGE_SIZE, buildFilters());
     const items = res?.data?.items || [];
     const total = res?.data?.total ?? 0;
@@ -148,6 +190,70 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
     setSkip((s) => s + items.length);
     setHasMore(total > skip + items.length);
   }, [skip, buildFilters]);
+  const loadMoreRef = useRef(loadMore);
+  loadMoreRef.current = loadMore;
+
+  // 恢复滚动（ORS-1447）：先补拉到进详情时的深度（触底加载列表不补拉撑不起旧
+  // scrollTop），数据到位后等容器高度撑起再写回（短轮询重试，同系统任务页 TasksView
+  // 的恢复口径）。筛选变更会把 pending 置空 → 循环与写回自动放弃。
+  const attemptRestore = useCallback(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending || restoringRef.current) return;
+    restoringRef.current = true;
+    void (async () => {
+      let pages = 0;
+      // 独立游标取数：不复用 loadMore（其 skip 读 state 闭包，连续 await 之间
+      // re-render 未发生时会重复请求同一页）
+      let fetched = ticketsRef.current.length;
+      try {
+        while (
+          pendingRestoreRef.current != null &&
+          fetched < pending.targetLoaded &&
+          hasMoreRef.current &&
+          pages < MAX_CATCHUP_PAGES
+        ) {
+          pages += 1;
+          const res = await qaListTickets(fetched, PAGE_SIZE, buildFiltersRef.current());
+          if (pendingRestoreRef.current == null) break; // 期间筛选被改，本页丢弃
+          const items = res?.data?.items || [];
+          if (!items.length) break; // 防空页空转
+          const total = res?.data?.total ?? 0;
+          setTickets((prev) => [...prev, ...items]);
+          setSkip((s) => s + items.length);
+          setHasMore(total > fetched + items.length);
+          hasMoreRef.current = total > fetched + items.length;
+          fetched += items.length;
+          ticketsRef.current = [...ticketsRef.current, ...items];
+        }
+      } finally {
+        let tries = 0;
+        const attempt = () => {
+          if (pendingRestoreRef.current == null) {
+            // 期间用户改了筛选（存档已随之清掉）→ 放弃恢复
+            restoringRef.current = false;
+            return;
+          }
+          if (callHistoryScroll.restoreIntoDom()) {
+            // 写回成功（内部已一次性消费存档）
+            pendingRestoreRef.current = null;
+            restoringRef.current = false;
+            return;
+          }
+          if (tries >= 8) {
+            // 高度始终撑不起（短列表/超上限钳底）也别把脏存档留给下次
+            callHistoryScroll.clear();
+            pendingRestoreRef.current = null;
+            restoringRef.current = false;
+            return;
+          }
+          tries += 1;
+          window.setTimeout(attempt, 50);
+        };
+        window.setTimeout(attempt, 0);
+      }
+    })();
+  }, []);
+  attemptRestoreRef.current = attemptRestore;
 
   // 联动加载：statusFilter 变 → 立即加载（含 keyword 联动）；search 变 → 防抖 400ms（非空）；search 空 → 立即
   const loadInitialRef = useRef(loadInitial);
@@ -158,11 +264,23 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
   useEffect(() => { writeSession(HISTORY_FILTER_FOLLOWED_KEY, followedOnly ? '1' : ''); }, [followedOnly]);
   const prevStatus = useRef(statusFilter);
   const prevFollowed = useRef(followedOnly);
+  const prevSearch = useRef(search);
+  const prevIsAdmin = useRef(isAdmin);
   useEffect(() => {
     const statusChanged = prevStatus.current !== statusFilter;
     const followedChanged = prevFollowed.current !== followedOnly;
+    const searchChanged = prevSearch.current !== search;
+    const adminChanged = prevIsAdmin.current !== isAdmin;
     prevStatus.current = statusFilter;
     prevFollowed.current = followedOnly;
+    prevSearch.current = search;
+    prevIsAdmin.current = isAdmin;
+    // 用户主动改筛选（或 admin 态异步回填）→ 旧滚动位置对新列表无意义：
+    // 丢弃存档并中止进行中的恢复流程
+    if (statusChanged || followedChanged || searchChanged || adminChanged) {
+      pendingRestoreRef.current = null;
+      callHistoryScroll.clear();
+    }
     // status / 我关注的 切换、或 search 为空 → 立即加载；search 非空 → 防抖（避免每次按键请求）
     if (statusChanged || followedChanged || !search.trim()) {
       loadInitialRef.current();
@@ -186,6 +304,12 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
     }
     if (followedOnly && !follow) loadInitialRef.current();
   }, [followedOnly]);
+
+  // 点工单卡片 → 进详情：先抓滚动位置+已加载深度，返回列表时恢复（ORS-1447）
+  const openTicketDetail = useCallback((t: AiTicketBrief) => {
+    captureHistoryScrollFromDom(ticketsRef.current.length);
+    navigateInWechat(navigate, `/call/ticket/db_${t.id}`);
+  }, [navigate]);
 
   // 后端已按 keyword 搜索，前端无需再过滤
   const displayedTickets = tickets;
@@ -440,7 +564,7 @@ export default function HistoryTickets({ showHeader = true }: { showHeader?: boo
             <div
               key={t.id}
               className="history-row"
-              onClick={() => navigateInWechat(navigate, `/call/ticket/db_${t.id}`)}
+              onClick={() => openTicketDetail(t)}
             >
               {/* 顶行（设计稿：类型 Tag + 标题 flex-1 截断 + 编号胶囊 + 日期） */}
               <div className="history-row__top">
