@@ -20,6 +20,10 @@ from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
 from app.modules.admin.services.product_versions import version_product
 from app.services.permission_service import PERM_KB_ADMIN, PERM_KB_WRITE
+from app.modules.tasks.usp_participant_sync import (
+    DEFAULT_PARTICIPANT_ROLES,
+    fetch_default_participants,
+)
 
 
 router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(require_usp_access)])
@@ -30,6 +34,7 @@ router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(re
 public_router = APIRouter(prefix="/usp", tags=["usp-product"])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
 MemberRole = Literal["负责人", "产品经理", "研发", "测试"]
+DefaultForTaskType = Literal["requirement", "fix"]
 
 
 class MemberBinding(BaseModel):
@@ -37,6 +42,8 @@ class MemberBinding(BaseModel):
 
     role: MemberRole
     user_id: str = Field(min_length=1, max_length=64)
+    # 该成员是否默认加入某些类型的工单：["requirement"] / ["fix"] / ["requirement","fix"] / [] / 未传
+    default_for: list[DefaultForTaskType] = Field(default_factory=list, max_length=2)
 
 
 class MembersUpdate(BaseModel):
@@ -135,13 +142,13 @@ def stored_member_configuration(db: Session, version_id: str, *, lock: bool = Fa
     settings = db.scalar(select(model).where(model.version_id == version_id).with_for_update().execution_options(populate_existing=True)) if lock else db.get(model, version_id)
     if version_product(version_id) == "ors":
         return MemberConfiguration(members=list(settings.members or []), members_configured=settings.members_configured) if settings else None
-    query = (select(UspVersionMember.role, UspVersionMember.user_id, UspVersionMember.updated_by)
+    query = (select(UspVersionMember.role, UspVersionMember.user_id, UspVersionMember.updated_by, UspVersionMember.default_for)
              .where(UspVersionMember.version_id == version_id)
              .order_by(UspVersionMember.role, UspVersionMember.user_id))
     if lock:
         query = query.with_for_update()
     members = [
-        {"role": row.role, "user_id": row.user_id, "updated_by": row.updated_by}
+        {"role": row.role, "user_id": row.user_id, "updated_by": row.updated_by, "default_for": list(row.default_for or [])}
         for row in db.execute(query)
     ]
     if settings is None and not members:
@@ -149,9 +156,10 @@ def stored_member_configuration(db: Session, version_id: str, *, lock: bool = Fa
     return MemberConfiguration(members=members, members_configured=bool(settings and settings.members_configured))
 
 
-def replace_compatibility_members(db: Session, version_id: str, members: list[dict[str, str]]) -> None:
+def replace_compatibility_members(db: Session, version_id: str, members: list[dict]) -> None:
     db.execute(delete(UspVersionMember).where(UspVersionMember.version_id == version_id))
-    db.add_all(UspVersionMember(version_id=version_id, **member) for member in members)
+    for member in members:
+        db.add(UspVersionMember(version_id=version_id, **member))
 
 
 def legacy_member_version_id(db: Session, version_id: str, *, lock: bool = False) -> str | None:
@@ -210,7 +218,13 @@ def member_response(db: Session, version_id: str, actor: dict[str, Any], fallbac
     items = []
     for member in sorted(members, key=lambda item: (item["role"], item["user_id"])):
         user = users.get(member["user_id"])
-        items.append({"role": member["role"], "user_id": member["user_id"], "name": (user.name or user.username or member["user_id"]) if user else member["user_id"], "username": (user.username or "") if user else ""})
+        items.append({
+            "role": member["role"],
+            "user_id": member["user_id"],
+            "name": (user.name or user.username or member["user_id"]) if user else member["user_id"],
+            "username": (user.username or "") if user else "",
+            "default_for": list(member.get("default_for") or []),
+        })
     return {
         "items": items,
         "can_edit": can_edit_members(actor),
@@ -538,6 +552,24 @@ def member_options(
     }
 
 
+@public_router.get("/default-participants")
+def get_default_participants(
+    task_type: Annotated[str, Query(min_length=1, max_length=32, description="工单类型：requirement 或 fix")],
+    usp_version: Annotated[str | None, Query(min_length=1, max_length=100, description="USP 版本号；不传则自动取当前版本")] = None,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(get_current_active_user_from_token),
+):
+    """查询某类工单（requirement / fix）的 USP 默认业务角色参与人。
+
+    返回结构：{ 工单角色名: [username...] }，已将 USP 角色映射为工单角色。
+    仅返回在 UspVersionMember 中 default_for 包含该 task_type 的成员。
+    所有登录用户可调用（public_router），用于工单创建时预填默认参与人。
+    """
+    normalized_version = normalize_version_id(usp_version, allow_legacy=True) if usp_version else None
+    result = fetch_default_participants(db, task_type, normalized_version)
+    return result
+
+
 @router.get("/versions/{version_id}/members")
 def get_members(
     version_id: VersionId,
@@ -578,9 +610,19 @@ def put_members(
                     raise HTTPException(400, detail="仅可选择智能规划研究院在职人员，请刷新人员列表")
             settings = editable_settings(db, version_id, actor)
             settings.members_configured = True
-            settings.members = [{"role": member.role, "user_id": member.user_id, "updated_by": actor.get("id") or actor["username"]} for member in body.items]
+            actor_id = actor.get("id") or actor["username"]
+            members_payload = [
+                {
+                    "role": member.role,
+                    "user_id": member.user_id,
+                    "updated_by": actor_id,
+                    "default_for": list(member.default_for or []),
+                }
+                for member in body.items
+            ]
+            settings.members = members_payload
             settings.version_meta = {key: value for key, value in (settings.version_meta or {}).items() if key != "members_inherited_from"}
-            replace_compatibility_members(db, version_id, settings.members)
+            replace_compatibility_members(db, version_id, members_payload)
             version_schedule.inherit_members(db, version_schedule.utcnow())
             db.commit()
             break

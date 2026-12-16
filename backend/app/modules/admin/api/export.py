@@ -154,14 +154,17 @@ async def export_project_meta(
 async def _resolve_apply_license_auth(
     request: Request,
     key: str,
+    project_code: str = "",
 ) -> tuple[Dict[str, Any], bool]:
     """两种鉴权通道任选其一，返回 (current_user, is_key_auth)。
 
     通道 A（URL ?key=）：key 匹配 settings.LICENSE_APPLY_API_KEY，
       跳过 JWT 与权限码校验，返回占位用户 is_key_auth=True。
-    通道 B（JWT）：沿用 get_current_active_user_from_token + PERM_LICENSE_APPLY 权限码。
-
-    两个通道都不通过时抛 HTTPException。
+    通道 B（JWT）：
+      - 先校验 PERM_LICENSE_APPLY 权限码，有则直接放行；
+      - 若权限码缺失，回退检查「当前用户是否为该项目的 contact_person_id」，
+        是则视为项目联系人自带申请资格，也可放行；
+      - 两者都不满足时抛 403。
     """
     expected_key = settings.LICENSE_APPLY_API_KEY
     if key and expected_key and key == expected_key:
@@ -180,10 +183,18 @@ async def _resolve_apply_license_auth(
             )
         raise e
 
-    if not has_permission_code(current_user, PERM_LICENSE_APPLY):
-        raise HTTPException(status_code=403, detail=f"权限不足: 缺少 {PERM_LICENSE_APPLY}")
+    if has_permission_code(current_user, PERM_LICENSE_APPLY):
+        return current_user, False
 
-    return current_user, False
+    # 权限码兜底：项目对接人自带申请资格
+    if project_code:
+        project = project_service.get_project_by_code(project_code)
+        user_id = str(current_user.get("id", "") or "")
+        project_cid = str((project or {}).get("contact_person_id", "") or "")
+        if project_cid and user_id and project_cid == user_id:
+            return current_user, False
+
+    raise HTTPException(status_code=403, detail=f"权限不足: 缺少 {PERM_LICENSE_APPLY}")
 
 
 @export_router.post("/apply_project_license", summary="申请项目授权")
@@ -196,7 +207,7 @@ async def apply_project_license(
     max_vehicles: int = Body(..., description="允许最大车数（必填）"),
     key: str = Query(default="", description="对外 API Key，匹配 LICENSE_APPLY_API_KEY 时跳过 JWT 鉴权"),
 ):
-    current_user, is_key_auth = await _resolve_apply_license_auth(request, key)
+    current_user, is_key_auth = await _resolve_apply_license_auth(request, key, project_code=project_code)
 
     user = current_user.get("username", "")
     user_name = current_user.get("name") or user
