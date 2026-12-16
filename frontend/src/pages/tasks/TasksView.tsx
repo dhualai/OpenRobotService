@@ -461,13 +461,13 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
               {t.curr_step_name}
             </span>
           )}
-          {/* 版本单：step 同样高亮突出（蓝色主题） */}
+          {/* 版本单：step 同样高亮突出（绿色主题） */}
           {t.ticket_type === 'release' && t.curr_step_name && (
             <span
               title={`版本单当前阶段：${t.curr_step_name}`}
               style={{
                 fontSize: 11.5, padding: '4px 10px', borderRadius: 999,
-                background: 'var(--blue-soft)', color: 'var(--blue-2)',
+                background: 'var(--release-soft)', color: 'var(--release-text)',
                 fontWeight: 700, whiteSpace: 'nowrap',
               }}
             >
@@ -670,12 +670,12 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
             {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '需求单'}
           </span>
         )}
-        {/* 版本单：类型标签从 header 右侧移到 meta 行中间，蓝色小胶囊 */}
+        {/* 版本单：类型标签从 header 右侧移到 meta 行中间，绿色小胶囊 */}
         {t.ticket_type === 'release' && (
           <span
             style={{
               fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--blue-soft)', color: 'var(--blue-2)',
+              background: 'var(--release-soft)', color: 'var(--release-text)',
               fontWeight: 600, whiteSpace: 'nowrap',
               letterSpacing: 1,
             }}
