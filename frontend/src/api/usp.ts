@@ -21,6 +21,9 @@ export type UspKnowledgeRelease = {
   version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string>;
   tip?: string; revision?: string; can_edit?: boolean; updated_by?: string | null; updated_by_name?: string | null;
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
+  draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
+  generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
+  published_at?: string | null;
 };
 export type UspReleaseUpdate = { content: string; tip: string; revision: string };
 export type UspReleaseHistoryItem = {
