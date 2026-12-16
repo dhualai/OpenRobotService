@@ -7654,13 +7654,23 @@ html, body, #root {
   background: #e8eaf0;
 }
 
-/* 谷歌登录按钮（ORS-1521）：自绘视觉层与登录页整体同款（48px 高、12px 圆角、浅灰底同 login-field），
-   透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮 40px 胶囊样式不可定制） */
+/* 谷歌登录按钮（ORS-1521）：亮白卡片观感——纯白底 + 极浅描边（内阴影模拟，不占尺寸）+ 柔和外投影，
+   与上方浅灰输入框拉开层次；透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮样式不可定制） */
 .google-login {
   position: relative;
   height: 48px;
   border-radius: 12px;
   overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px rgba(15, 23, 42, 0.10);
+  transition: box-shadow 0.15s ease;
+}
+
+.google-login:hover {
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08), 0 10px 24px rgba(15, 23, 42, 0.15);
+}
+
+.google-login:active {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 8px rgba(15, 23, 42, 0.10);
 }
 
 .google-login__view {
@@ -7670,7 +7680,8 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: var(--muted);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #eef1f6;
   color: var(--foreground);
   font-size: 15px;
   font-weight: 500;
@@ -7679,7 +7690,7 @@ html, body, #root {
 }
 
 .google-login:hover .google-login__view {
-  background: color-mix(in oklab, var(--muted) 92%, var(--foreground) 8%);
+  background: #f7faff;
 }
 
 .google-login__gis {
