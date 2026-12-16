@@ -4,7 +4,8 @@
   - docx：pandoc 转 GFM，内嵌图片抽出来上传到附件桶，引用改写为
     `/api/tasks/attachments/download?path=...`（与编辑器插图同一格式，
     审核通过时由 `_localize_images` 一并转存到知识库 media/）。
-  - pdf：pdfplumber 逐页抽文本（扫描版无文本时明确报错）。
+  - pdf：pdfplumber 逐页抽文本 + 内嵌图片（图片同样上传附件桶并插入 Markdown 对应位置；
+    内嵌流无法直接落盘或 CMYK 时渲染该区域转 PNG；纯扫描无文本但有图片时也能保留图片）。
   - txt / md：按 utf-8 → gb18030 → utf-16 解码。
 
 原件留底：转换成功后把上传的原文件存到 COMMENT_BUCKET
@@ -14,7 +15,9 @@
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import logging
 import mimetypes
 import os
 import re
@@ -28,6 +31,10 @@ from urllib.parse import quote
 MAX_DOC_BYTES = 30 * 1024 * 1024
 MAX_MD_CHARS = 200_000
 MAX_PDF_PAGES = 200
+MAX_PDF_IMAGES = int(os.getenv("MAX_PDF_IMAGES", "60"))
+MIN_PDF_IMAGE_PT = 16.0
+
+logger = logging.getLogger(__name__)
 
 # 附件统一放 helpdesk-comment 桶（与 backend settings.COMMENT_BUCKET /
 # ai/core/chat_snapshot.py 口径一致；AI 进程读不到 backend settings）。
@@ -240,24 +247,153 @@ def _convert_docx(data: bytes, docid: str) -> Tuple[str, int]:
         return _rewrite_images(md, root, docid)
 
 
-def _convert_pdf(data: bytes) -> Tuple[str, int]:
+def _pdf_raw_image_format(blob: bytes) -> str:
+    """常见可直接落盘的位图魔数；其余走页面渲染兜底。"""
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if blob.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if blob.startswith(b"BM"):
+        return "bmp"
+    return ""
+
+
+def _pdf_image_bytes(page, image: dict) -> Tuple[bytes, str]:
+    """优先取 PDF 内嵌原始图片流（保留原分辨率/透明），失败则渲染该区域。"""
+    stream = image.get("stream")
+    if stream is not None and not image.get("imagemask"):
+        try:
+            raw = bytes(stream.get_rawdata() or b"")
+        except Exception:  # noqa: BLE001
+            raw = b""
+        ext = _pdf_raw_image_format(raw)
+        # CMYK JPEG 浏览器常显示为反色，这类走页面渲染（转 RGB）
+        if ext and "CMYK" not in str(image.get("colorspace") or ""):
+            return raw, ext
+    x0 = max(0.0, min(float(page.width), float(image.get("x0", 0))))
+    top = max(0.0, min(float(page.height), float(image.get("top", 0))))
+    x1 = max(0.0, min(float(page.width), float(image.get("x1", 0))))
+    bottom = max(0.0, min(float(page.height), float(image.get("bottom", 0))))
+    if x1 - x0 < 1 or bottom - top < 1:
+        raise ValueError("invalid image bbox")
+    src = image.get("srcsize") or (0, 0)
+    width = x1 - x0
+    resolution = 150
+    if width > 0 and src[0]:
+        resolution = int(max(72, min(240, round(float(src[0]) * 72.0 / width))))
+    rendered = page.crop((x0, top, x1, bottom)).to_image(resolution=resolution).original
+    buf = io.BytesIO()
+    rendered.save(buf, format="PNG")
+    return buf.getvalue(), "png"
+
+
+def _pdf_image_markdown(data: bytes, ext: str, docid: str, page_no: int, index: int) -> str:
+    name = f"page{page_no}_img{index}.{ext}"
+    ctype = mimetypes.guess_type(name)[0] or f"image/{ext}"
+    obj = _upload_bytes(
+        data,
+        f"{COMMENT_BUCKET}/kb-supplement-doc/{docid}/media/{name}",
+        ctype,
+    )
+    return f"![第{page_no}页图片]({_attachment_url(obj)})"
+
+
+def _convert_pdf(data: bytes, docid: str) -> Tuple[str, int]:
     try:
         import pdfplumber
     except ImportError as e:
         raise DocConvertError("服务器缺少 PDF 解析组件") from e
-    parts = []
+
+    parts: list[str] = []
+    image_count = 0
+    seen_images: set[str] = set()
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            for page in pdf.pages[:MAX_PDF_PAGES]:
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    parts.append(txt)
+            for page_no, page in enumerate(pdf.pages[:MAX_PDF_PAGES], start=1):
+                blocks: list[tuple[float, float, str, str]] = []
+                lines = []
+                try:
+                    lines = page.extract_text_lines() or []
+                except Exception:  # noqa: BLE001
+                    lines = []
+                if not lines:
+                    text = (page.extract_text() or "").strip()
+                    lines = [
+                        {"text": row, "top": float(idx), "x0": 0.0}
+                        for idx, row in enumerate(text.splitlines())
+                        if row.strip()
+                    ]
+                for line in lines:
+                    text = str(line.get("text") or "").strip()
+                    if not text:
+                        continue
+                    blocks.append((
+                        float(line.get("top", 0) or 0),
+                        float(line.get("x0", 0) or 0),
+                        "text",
+                        text,
+                    ))
+
+                for idx, image in enumerate(page.images or [], start=1):
+                    if image_count >= MAX_PDF_IMAGES:
+                        break
+                    if image.get("imagemask"):
+                        continue
+                    try:
+                        x0 = float(image.get("x0", 0) or 0)
+                        x1 = float(image.get("x1", 0) or 0)
+                        top = float(image.get("top", 0) or 0)
+                        bottom = float(image.get("bottom", 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    width, height = abs(x1 - x0), abs(bottom - top)
+                    if width < MIN_PDF_IMAGE_PT or height < MIN_PDF_IMAGE_PT:
+                        continue
+                    try:
+                        blob, ext = _pdf_image_bytes(page, image)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[doc_convert] PDF 第 %s 页图片提取失败: %s", page_no, exc)
+                        continue
+                    digest = hashlib.sha1(blob).hexdigest()
+                    if digest in seen_images:
+                        continue
+                    seen_images.add(digest)
+                    try:
+                        token = _pdf_image_markdown(blob, ext, docid, page_no, idx)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[doc_convert] PDF 第 %s 页图片上传失败: %s", page_no, exc)
+                        continue
+                    image_count += 1
+                    blocks.append((top, x0, "image", token))
+
+                if not blocks:
+                    continue
+                blocks.sort(key=lambda item: (round(item[0], 1), item[1]))
+                page_parts: list[str] = []
+                text_buf: list[str] = []
+                for _top, _x0, kind, value in blocks:
+                    if kind == "text":
+                        text_buf.append(value)
+                    else:
+                        if text_buf:
+                            page_parts.append("\n".join(text_buf))
+                            text_buf = []
+                        page_parts.append(value)
+                if text_buf:
+                    page_parts.append("\n".join(text_buf))
+                if page_parts:
+                    parts.append("\n\n".join(page_parts))
+    except DocConvertError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise DocConvertError(f"PDF 解析失败：{str(e)[:120]}") from e
+
     md = "\n\n".join(parts).strip()
-    if len(md) < 20:
+    if not md or (image_count == 0 and len(md) < 20):
         raise DocConvertError("未提取到文字（可能是扫描版 PDF），建议上传原文档或截图")
-    return md, 0
+    return md, image_count
 
 
 def convert_document(filename: str, data: bytes) -> Dict[str, object]:
@@ -275,7 +411,7 @@ def convert_document(filename: str, data: bytes) -> Dict[str, object]:
     if suffix == ".docx":
         md, images = _convert_docx(data, docid)
     elif suffix == ".pdf":
-        md, images = _convert_pdf(data)
+        md, images = _convert_pdf(data, docid)
     elif suffix in (".md", ".markdown", ".txt"):
         md, images = _decode_text(data), 0
     else:

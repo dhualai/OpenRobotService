@@ -133,6 +133,22 @@ def test_pdf_without_text_rejected(monkeypatch):
         dc.convert_document("a.pdf", minimal)
 
 
+def test_pdf_extracts_embedded_image_as_markdown(monkeypatch):
+    """PDF 内嵌图片要抽出来上传，并在 Markdown 里插入附件下载链接。"""
+    pytest.importorskip("pdfplumber")
+    from PIL import Image
+
+    uploaded = []
+    monkeypatch.setattr(dc, "_upload_bytes", lambda data, path, ctype="": (uploaded.append(path) or path))
+    img = Image.new("RGB", (400, 200), "white")
+    buf = __import__("io").BytesIO()
+    img.save(buf, format="PDF")
+    out = dc.convert_document("带图.pdf", buf.getvalue())
+    assert out["images"] == 1
+    assert "![第1页图片](/api/tasks/attachments/download?path=" in out["markdown"]
+    assert any("/media/page1_img1." in path for path in uploaded)
+
+
 def test_heading_image_moved_out(monkeypatch):
     """Word 标题段落内嵌图片：pandoc 输出 `## 标题 ![](..)` 会让 ProseMirror 报错。"""
     monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
