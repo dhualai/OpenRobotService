@@ -304,12 +304,6 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
         curr_step_endtime = None
         deadline = None
 
-    # 业务专属日期列（从 metadata_info 提升到 tasks 表的强类型列）：
-    # 需求单期望交付 / 版本单计划发布 —— 前端传 ISO 或 YYYY-MM-DD，
-    # _parse_naive_utc 都能吃（纯日期 Python 3.7+ fromisoformat 直接解析为 00:00:00）
-    expected_delivery_date = _parse_naive_utc(ticket.get("expected_delivery_date"))
-    planned_release_at = _parse_naive_utc(ticket.get("planned_release_at"))
-
     return {
         "title": ticket.get("title", "") or "",
         "description": ticket.get("description", "") or "",
@@ -327,9 +321,6 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
         "tags": ["ai_generated"],
         "metadata_info": meta,
         "deadline_at": deadline,
-        # 业务专属时间列
-        "expected_delivery_date": expected_delivery_date,
-        "planned_release_at": planned_release_at,
         "curr_step_id": curr_step_id,
         "curr_step_name": curr_step_name,
         "curr_step_endtime": curr_step_endtime,
@@ -478,11 +469,6 @@ def upsert_task(ticket: dict, created_by: str = "",
             # 需求单指派：已指定处理人时写回（空值不清除，避免补充轮误清）
             if fields.get("assigned_to"):
                 existing.assigned_to = fields["assigned_to"]
-            # 业务专属日期列：显式传了才更新（None 表示用户没改，保持原值）
-            if fields.get("expected_delivery_date") is not None:
-                existing.expected_delivery_date = fields["expected_delivery_date"]
-            if fields.get("planned_release_at") is not None:
-                existing.planned_release_at = fields["planned_release_at"]
             # 如果传入的 created_by 非空且比已有值更准确（非 system/unknown），则更新
             if created_by and existing.created_by in ("system", "unknown", ""):
                 from app.core.user_identity import to_user_id
