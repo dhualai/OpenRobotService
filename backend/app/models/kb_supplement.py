@@ -52,6 +52,10 @@ class KbSupplementQuestion(Base):
     assignee_name = Column(String(128), nullable=True, comment="接单人显示名（快照）")
     review_comment = Column(String(512), nullable=True,
                             comment="最近一次审核意见（驳回原因，接单人在工单里可见）")
+    # 接单人退回（return）记录：管理员在待补充详情页可见（此前原因只写服务端日志、没落库）
+    return_reason = Column(String(512), nullable=True, comment="最近一次接单人退回原因")
+    returned_by = Column(String(128), nullable=True, comment="最近一次退回人显示名（快照）")
+    returned_at = Column(DateTime, nullable=True, comment="最近一次退回时间")
     # 奖励机制：提单时选定，审核通过后按此金额发奖励给接单人（单位：分）
     reward_cents = Column(
         Integer, nullable=False, default=0,

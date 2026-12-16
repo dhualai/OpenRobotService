@@ -472,3 +472,37 @@ def test_user_submission_detail_marks_reviewing_for_reviewer(make_client, db):
     db.commit.assert_awaited()
     assert resp.json()["data"]["source"] == "user"
     assert resp.json()["data"]["usp_version"] == "2.11.2"
+
+
+def test_return_saves_reason_and_resets_question(make_client, db):
+    """接单人退回：退回原因/退回人/时间落库（管理员详情页可见），知识点回待补充。"""
+    q = _q(status="ticketed", assignee_id="u-x", assignee_name="X")
+    db.get.return_value = q
+    with patch.object(ks, "_live_assignee", new=AsyncMock(return_value="u-x")), \
+         patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks, "_close_supplement_ticket", new=AsyncMock()) as close:
+        body = make_client(ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/return",
+            json={"reason": "与调度的关系不大"}).json()
+    assert body["code"] == 0
+    assert q.status == "open"
+    assert q.ticket_id is None and q.ticket_no is None
+    assert q.review_comment is None
+    assert q.return_reason == "与调度的关系不大"
+    assert q.returned_by == "X"
+    assert q.returned_at is not None
+    close.assert_awaited_once_with(5)
+    db.commit.assert_awaited()
+
+
+def test_detail_returns_return_reason(make_client, db):
+    """详情返回接单人退回原因/退回人/时间（服务号待补充详情页展示）。"""
+    q = _q(status="open", ticket_id=None, ticket_no=None)
+    q.return_reason = "与调度的关系不大"
+    q.returned_by = "徐浩南"
+    q.returned_at = datetime(2026, 12, 15, 17, 16, 56)
+    db.get.return_value = q
+    body = make_client(OPERATOR).get("/api/admin/kb/supplement-questions/q1").json()
+    assert body["data"]["return_reason"] == "与调度的关系不大"
+    assert body["data"]["returned_by"] == "徐浩南"
+    assert body["data"]["returned_at"].startswith("2026-12-15T17:16:56")

@@ -208,6 +208,10 @@ def _q_out(q: KbSupplementQuestion) -> Dict[str, Any]:
         "assignee_id": q.assignee_id or "", "assignee_name": q.assignee_name or "",
         # 最近一次审核意见（驳回原因）——接单人在补充工单里看
         "review_comment": q.review_comment or "",
+        # 最近一次接单人退回原因/退回人/时间（管理员在待补充详情看）
+        "return_reason": getattr(q, "return_reason", None) or "",
+        "returned_by": getattr(q, "returned_by", None) or "",
+        "returned_at": q.returned_at.isoformat() if getattr(q, "returned_at", None) else None,
         # 奖励（分）：提单时选定，审核通过后发给接单人
         "reward_cents": int(q.reward_cents or 0),
         "pushed_at": q.pushed_at.isoformat() if q.pushed_at else None,
@@ -1054,6 +1058,10 @@ async def return_supplement_ticket(
     q.assignee_name = None
     q.review_comment = None   # 退回即作废上一轮审核意见
     q.reward_cents = 0        # 奖励随单作废，重新提时再选
+    # 退回原因落库：此前只 logger.info，管理员在待补充详情页看不到（1215 实锤）
+    q.return_reason = reason[:500]
+    q.returned_by = str(user.get("name") or "") or _uname(user) or uid
+    q.returned_at = datetime.now()
     await db.commit()
     logger.info(f"[kb-supplement] {qid} 被 {user.get('name') or uid} 退回：{reason}")
     return {"code": 0, "reason": reason}
