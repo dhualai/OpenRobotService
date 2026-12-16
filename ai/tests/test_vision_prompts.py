@@ -39,8 +39,13 @@ def test_prompt_without_context():
     assert "未显示" in prompt
     assert "禁止反问用户意图" in prompt
     assert "不要给排查步骤" in prompt
-    for scene in ("地图编辑", "区域属性", "监控大屏", "任务列表", "错误弹窗"):
+    for scene in ("地图编辑", "区域属性", "监控大屏", "任务列表", "错误弹窗",
+                  "配置页面", "机器人报表/车端", "设备现场照", "聊天截图", "文档表格", "其他"):
         assert scene in prompt
+    # 字段按画面类型分支，不要求非地图画面套用路网字段
+    assert "只按【画面类型】对应的一行抽取" in prompt
+    # 非地图/监控画面不输出路网判读段
+    assert "其他画面类型不要输出【路网判读】" in prompt
 
 
 def test_prompt_network_reading_rules():

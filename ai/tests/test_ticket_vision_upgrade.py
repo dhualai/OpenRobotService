@@ -33,6 +33,8 @@ class _FakeLLM:
 def test_ticket_vision_prompt_has_network_and_resolution_rules():
     p = parser._build_vision_prompt("a.png", {})
     assert "【路网判读】" in p
+    assert "其他画面类型不要输出" in p
+    assert "配置页面" in p and "聊天截图" in p and "文档表格" in p
     assert "本可直连" in p
     assert "画面不足以判断" in p
     assert "分辨率不足" in p
