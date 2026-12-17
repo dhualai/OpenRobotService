@@ -2244,6 +2244,80 @@ export default function TaskDetailPage() {
               >
                 参与人
               </AppButton>
+              {/* 类型转换：BUG → FIX（基线缺陷） */}
+              {detail.ticket_type === 'bug' && hasPermission('backend:tasks:convert-bug-fix') && (
+                <AppButton
+                  size="small"
+                  theme="default"
+                  onClick={() => {
+                    Dialog.confirm?.({
+                      title: '转为基线缺陷？',
+                      content: '工单类型将从「BUG」升级为「基线缺陷（FIX）」，自动重置当前步骤进入修复进度流程。\n原有的复现步骤/预期结果/实际结果等缺陷字段将保留。确定继续？',
+                      confirmBtn: { content: '确认转换', theme: 'primary' },
+                      cancelBtn: '取消',
+                      onConfirm: async () => {
+                        try {
+                          await request(`/${detail.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ ticket_type: 'fix' }),
+                          });
+                          Toast({ message: '已转为基线缺陷，请启动工单进入修复进度', theme: 'success' });
+                          await refreshDetail();
+                        } catch (err) {
+                          Toast({ message: `转换失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+                        }
+                      },
+                    });
+                  }}
+                  className="detail-card__action-btn"
+                  style={{
+                    backgroundColor: 'var(--fix-soft)',
+                    color: 'var(--fix-text)',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 500,
+                  }}
+                >
+                  转基线缺陷
+                </AppButton>
+              )}
+              {/* 类型转换：FEATURE → REQUIREMENT（需求单） */}
+              {detail.ticket_type === 'feature' && hasPermission('backend:tasks:convert-feature-requirement') && (
+                <AppButton
+                  size="small"
+                  theme="default"
+                  onClick={() => {
+                    Dialog.confirm?.({
+                      title: '转为需求单？',
+                      content: '工单类型将从「功能需求」升级为「需求单（REQUIREMENT）」，自动重置当前步骤进入 8 阶段需求进度流程。确定继续？',
+                      confirmBtn: { content: '确认转换', theme: 'primary' },
+                      cancelBtn: '取消',
+                      onConfirm: async () => {
+                        try {
+                          await request(`/${detail.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ ticket_type: 'requirement' }),
+                          });
+                          Toast({ message: '已转为需求单，请启动工单进入需求进度', theme: 'success' });
+                          await refreshDetail();
+                        } catch (err) {
+                          Toast({ message: `转换失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+                        }
+                      },
+                    });
+                  }}
+                  className="detail-card__action-btn"
+                  style={{
+                    backgroundColor: 'var(--requirement-soft)',
+                    color: 'var(--requirement-text)',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 500,
+                  }}
+                >
+                  转需求单
+                </AppButton>
+              )}
             </div>
           </div>
           {/* 代他人提单：关系横幅（代理人「你代 X 提交」/ 被代理人「X 代你提交」+ 确认跟进） */}
