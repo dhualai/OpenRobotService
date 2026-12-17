@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from backend.tests.test_usp_version_members import client
@@ -14,6 +14,8 @@ from app.models.usp_version import UspVersion
 
 @pytest.fixture(autouse=True)
 def versions(client):
+    with client.engine.begin() as connection:
+        connection.execute(text("ALTER TABLE usp_version_members ADD COLUMN default_for JSON"))
     OrsVersion.__table__.create(client.engine)
 
     def database():
@@ -34,12 +36,13 @@ def body(kind="technical", **values):
 
 
 @pytest.mark.parametrize("product", ["usp", "ors"])
-@pytest.mark.parametrize("kind", ["technical", "bug"])
+@pytest.mark.parametrize("kind", ["technical", "test", "bug"])
 def test_create_edit_list_and_conflict_preserve_current_document(client, product, kind):
     base = endpoint(product)
     response = client.post(base, json=body(kind))
     assert response.status_code == 200, response.text
     document = response.json()
+    assert document["kind"] == ("test" if kind == "bug" else kind)
     assert document["updated_by"] == "editor"
     assert document["updated_by_name"] == "配置人"
     assert document["updated_at"] and document["revision"]
@@ -62,6 +65,104 @@ def test_documents_are_physically_product_and_version_isolated(client):
         assert "managed_documents" not in (session.get(UspVersion, "2.11.0").version_meta or {})
         assert len(session.get(OrsVersion, "ors:2.11.0").version_meta["managed_documents"]) == 1
         assert list(session.scalars(select(UspVersion.version_id))) == ["2.11.0"]
+
+
+@pytest.mark.parametrize("product", ["usp", "ors"])
+def test_legacy_bug_documents_remain_readable_and_editable_as_test_documents(client, product):
+    saved = client.post(endpoint(product), json=body()).json()
+    model, version_id = (UspVersion, "2.11.0") if product == "usp" else (OrsVersion, "ors:2.11.0")
+    with Session(client.engine) as session:
+        row = session.get(model, version_id)
+        previous = {**row.version_meta["managed_documents"][0], "kind": "bug"}
+        row.version_meta = {**row.version_meta, "managed_documents": [previous]}
+        session.commit()
+    listed = client.get(endpoint(product)).json()["items"][0]
+    assert listed["kind"] == "test"
+    assert listed["id"] == saved["id"] and listed["content"] == saved["content"]
+    assert listed["revision"] == saved["revision"]
+    with Session(client.engine) as session:
+        assert session.get(model, version_id).version_meta["managed_documents"][0] == previous
+    updated = client.put(endpoint(product) + "/" + saved["id"], json=body("test", revision=listed["revision"]))
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["kind"] == "test"
+
+
+@pytest.mark.parametrize("product", ["usp", "ors"])
+def test_topology_selection_is_kind_product_and_version_scoped_and_preserves_other_documents(client, product):
+    base = endpoint(product)
+    document = client.post(base, json=body()).json()
+    initial = client.get(base).json()
+    assert initial["topology_links"] == {"technical": [], "test": []}
+    refs = [{"type": "requirement", "id": "req-tech"}, {"type": "module", "id": "scheduling"}]
+    response = client.put(base + "/topology-links", json={"kind": "technical", "items": refs, "revision": initial["topology_revisions"]["technical"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"] == refs
+    latest = client.get(base).json()
+    assert latest["items"] == [document]
+    assert latest["topology_links"] == {"technical": refs, "test": []}
+    assert latest["topology_revisions"]["technical"] != initial["topology_revisions"]["technical"]
+    test_refs = [{"type": "requirement", "id": "req-tests"}]
+    assert client.put(base + "/topology-links", json={"kind": "test", "items": test_refs, "revision": initial["topology_revisions"]["test"]}).status_code == 200
+    assert client.get(base).json()["topology_links"] == {"technical": refs, "test": test_refs}
+    other = "ors" if product == "usp" else "usp"
+    assert client.get(endpoint(other)).json()["topology_links"] == {"technical": [], "test": []}
+    assert client.post("/api/admin/ors/versions", json={"version_id": "2.11.1"}).status_code == 200
+    assert client.get(endpoint("ors", "2.11.1")).json()["topology_links"] == {"technical": [], "test": []}
+    if product == "usp":
+        assert client.post("/api/admin/usp/versions", json={"version_id": "2.11.1"}).status_code == 200
+        assert client.get(endpoint("usp", "2.11.1")).json()["topology_links"] == {"technical": [], "test": []}
+    revision = client.get(base).json()["topology_revisions"]["technical"]
+    assert client.put(base + "/topology-links", json={"kind": "technical", "items": [], "revision": revision}).status_code == 200
+    assert client.get(base).json()["topology_links"]["technical"] == []
+    assert client.get(base).json()["topology_links"]["test"] == test_refs
+
+
+def test_topology_selection_rejects_conflicts_and_invalid_or_forged_payloads(client):
+    base = endpoint()
+    initial = client.get(base).json()
+    request = {"kind": "test", "items": [{"type": "module", "id": "test-plan"}], "revision": initial["topology_revisions"]["test"]}
+    assert client.put(base + "/topology-links", json=request).status_code == 200
+    assert client.put(base + "/topology-links", json={**request, "items": []}).status_code == 409
+    for invalid in (
+        {**request, "kind": "bug"},
+        {**request, "items": [{"type": "url", "id": "https://example.invalid"}]},
+        {**request, "items": [{"type": "module", "id": "test-plan", "title": "forged"}]},
+        {**request, "items": [{"type": "module", "id": ""}]},
+        {**request, "items": [{"type": "module", "id": " "}]},
+        {**request, "items": [{"type": "module", "id": "line\nbreak"}]},
+        {**request, "revision": "invalid"},
+        {**request, "items": request["items"] * 201},
+        {**request, "product": "ors"},
+    ):
+        assert client.put(base + "/topology-links", json=invalid).status_code == 422
+    current = client.get(base).json()
+    duplicates = {**request, "revision": current["topology_revisions"]["test"], "items": request["items"] * 2}
+    assert client.put(base + "/topology-links", json=duplicates).status_code == 400
+    client.actor["permissions"] = []
+    assert client.put(base + "/topology-links", json={**request, "revision": current["topology_revisions"]["test"]}).status_code == 403
+    assert client.get(base).json()["topology_links"]["test"] == request["items"]
+
+
+@pytest.mark.parametrize("product", ["usp", "ors"])
+def test_topology_selection_preserves_release_metadata_sources_and_local_edits(client, product):
+    model, version_id = (UspVersion, "2.11.0") if product == "usp" else (OrsVersion, "ors:2.11.0")
+    unrelated = {"release_ref": {"path": "history/release.md"}, "release_history": [{"id": "history-entry"}], "document_sources": [], "manual_version": True}
+    with Session(client.engine) as session:
+        row = session.get(model, version_id)
+        row.version_meta = {**row.version_meta, **unrelated}
+        session.commit()
+    base = endpoint(product)
+    initial = client.get(base).json()
+    document = client.post(base, json=body()).json()
+    refs = [{"type": "module", "id": "test-plan"}]
+    assert client.put(base + "/topology-links", json={"kind": "test", "items": refs, "revision": initial["topology_revisions"]["test"]}).status_code == 200
+    assert client.put(base + "/" + document["id"], json=body(content="刚修改的本地方案", revision=document["revision"])).status_code == 200
+    with Session(client.engine) as session:
+        row = session.get(model, version_id)
+        assert all(row.version_meta[key] == value for key, value in unrelated.items())
+        assert row.version_meta["topology_document_links"] == {"technical": [], "test": refs}
+        assert row.version_meta["managed_documents"][0]["content"] == "刚修改的本地方案"
+        assert row.updated_by == "editor"
 
 
 @pytest.mark.parametrize("product", ["usp", "ors"])
