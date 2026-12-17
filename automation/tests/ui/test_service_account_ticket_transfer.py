@@ -86,24 +86,12 @@ def _read_ticket(user, ticket_id, *, refresh=False):
     return detail
 
 
-def _transfer_ticket(handler, ticket_id, username, target_id, display_name):
+def _transfer_ticket(handler, ticket_id, username, target_id, display_name, assignable_choices):
     page = handler.page
-    page.get_by_role("button", name="重新指派", exact=True).click()
-    dialog = page.locator(".ticket-edit").filter(
-        has=page.get_by_role("heading", name="重新指派", exact=True),
-    )
-    expect(dialog).to_be_visible()
-    with page.expect_response(
-        lambda response: response.request.method == "GET"
-        and urlsplit(response.url).path.endswith("/api/tasks/assignable-users"),
-    ) as choices_result:
-        dialog.get_by_role("button", name="请选择处理人").click()
-    choices_response = choices_result.value
-    assert choices_response.ok, f"读取可指派用户失败: HTTP {choices_response.status}"
-    choices = choices_response.json()
-    assert isinstance(choices, list), "可指派用户列表响应格式错误"
+    assert assignable_choices, "未读取到可指派用户列表响应"
+    assert isinstance(assignable_choices, list), "可指派用户列表响应格式错误"
     matches = [
-        choice for choice in choices
+        choice for choice in assignable_choices
         if isinstance(choice, dict)
         and any(username.casefold() in str(choice.get(field) or "").casefold() for field in ("name", "username"))
         and (choice.get("name") or choice.get("username")) == display_name
@@ -113,6 +101,13 @@ def _transfer_ticket(handler, ticket_id, username, target_id, display_name):
         and matches[0].get("username") == username
         and str(matches[0].get("id")) == target_id
     ), "无法唯一确认可指派列表中的新处理人"
+
+    dialog = page.locator(".ticket-edit").filter(
+        has=page.get_by_role("heading", name="重新指派", exact=True),
+    )
+    page.get_by_role("button", name="重新指派", exact=True).click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="请选择处理人").click()
 
     picker = dialog.locator(".user-select__panel")
     picker.get_by_placeholder("搜索姓名 / 账号…", exact=True).fill(username)
@@ -155,6 +150,21 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
             evidence, group, f"{step_id} [{step.role}] {step.action}", complete=number in (6, 10, 16),
         )
 
+    assignable_choices: list = []
+
+    def capture_assignable(response):
+        if (
+            response.request.method == "GET"
+            and response.ok
+            and urlsplit(response.url).path.endswith("/api/tasks/assignable-users")
+        ):
+            try:
+                payload = response.json()
+            except Exception:
+                return
+            if isinstance(payload, list):
+                assignable_choices[:] = payload
+
     try:
         username = os.getenv("UI_REGRESSION_U3_USERNAME", "").strip()
         password = os.getenv("UI_REGRESSION_U3_PASSWORD", "")
@@ -164,6 +174,7 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
             runtime.u1_username.casefold(), runtime.u2_username.casefold(),
         }, "新处理人、原处理人和提单人必须是不同账号"
 
+        runtime.u2_page.on("response", capture_assignable)
         with runtime.browser.new_context(
             viewport=runtime.u2_page.viewport_size, locale="zh-CN", timezone_id="Asia/Shanghai",
         ) as new_context:
@@ -180,7 +191,9 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     _expect_handler_actions(new_handler, False)
 
                 with record_step(evidence, "transfer", "原处理人将同一张工单阶段转派给新处理人") as step:
-                    response = _transfer_ticket(handler, ticket_id, username, target_id, display_name)
+                    response = _transfer_ticket(
+                        handler, ticket_id, username, target_id, display_name, assignable_choices,
+                    )
                     step["http_status"] = response.status
                     assert response.ok, f"确认转派失败: HTTP {response.status}"
                     request_data = response.request.post_data_json
@@ -216,4 +229,8 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     _expect_status(reporter, "closed")
                     evidence["cleanup"] = "not_needed"
     finally:
+        try:
+            runtime.u2_page.remove_listener("response", capture_assignable)
+        except Exception:
+            pass
         write_evidence(Path(output), evidence)
