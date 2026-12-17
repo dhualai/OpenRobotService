@@ -79,7 +79,8 @@ class TestVagueSevereSkipsToStep7:
                patch.object(flow, "_resolve_creator_id", return_value=None), \
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=("u-cfg", "配置经理")):
+               patch.object(flow, "_config_project_manager", return_value=("u-cfg", "配置经理")), \
+               patch.object(flow, "_active_user_ids", return_value={"u1", "u-cfg"}):
                 return await flow.aassign(ticket, engs)
 
         result = asyncio.run(_go())
@@ -137,7 +138,8 @@ class TestDualTreeNoneFallsBackToStep7:
                patch.object(flow, "_resolve_creator_id", return_value=None), \
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None):
+               patch.object(flow, "_config_project_manager", return_value=None), \
+               patch.object(flow, "_active_user_ids", return_value={"u1"}):
                 return await flow.aassign(_ticket(), engs)
 
         result = asyncio.run(_go())

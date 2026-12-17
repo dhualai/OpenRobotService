@@ -109,7 +109,8 @@ class TestRunStep7:
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
         with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")):
+             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-pm", "u-cfg"}):
             out = flow._run_step7(
                 _ticket(), None, None, [_eng("u-other", "路人")], REASON_STEP6, "[派单:t-step7]",
             )
@@ -122,7 +123,8 @@ class TestRunStep7:
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
         with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=None):
+             patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
+             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-out", "u-pm"}):
             out = flow._run_step7(
                 _ticket(), "u-out", "编外对接", [_eng("u-other", "路人")],
                 REASON_STEP6, "[派单:t-step7]",
@@ -134,7 +136,8 @@ class TestRunStep7:
         """异常流程：对接人、项目经理、配置都空 → 未指派结果，写 tip 标记，不抛错。"""
         flow = DispatchFlow()
         with patch.object(DispatchFlow, "_load_project_row", return_value=None), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=None):
+             patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
+             patch.object(DispatchFlow, "_active_user_ids", return_value=set()):
             out = flow._run_step7(
                 _ticket(), None, None, [_eng("u-a", "甲")], REASON_STEP6, "[派单:t-step7]",
             )
@@ -142,6 +145,35 @@ class TestRunStep7:
         assert out.decision_type == "fallback"
         assert (out.profile or {}).get("unassignable") is True
         assert "对接人" in (out.reasoning or "")
+
+
+    def test_inactive_contact_is_skipped_to_project_pm(self):
+        """兜底人已不在 active 用户表时跳过，继续尝试下一级。"""
+        flow = DispatchFlow()
+        row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
+        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
+             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-pm", "u-cfg"}):
+            out = flow._run_step7(
+                _ticket(), "u-gone", "已离职对接", [_eng("u-a", "甲")],
+                REASON_STEP6, "[派单:t-step7]",
+            )
+        assert out.engineer_id == "u-pm"
+        assert out.engineer_name == "现场经理"
+
+    def test_all_inactive_fallbacks_return_unassignable(self):
+        """对接人、项目经理、配置项目经理都失效时返回未指派。"""
+        flow = DispatchFlow()
+        row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
+        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
+             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-other"}):
+            out = flow._run_step7(
+                _ticket(), "u-gone", "已离职对接", [_eng("u-a", "甲")],
+                REASON_STEP6, "[派单:t-step7]",
+            )
+        assert out.engineer_id == ""
+        assert (out.profile or {}).get("unassignable") is True
 
 
 class TestUnassignableTip:

@@ -4,8 +4,28 @@ import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 
 export const USP_MEMBER_ROLES = ['负责人', '产品经理', '研发', '测试'] as const;
 export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
-export type UspMemberBinding = { role: UspMemberRole; user_id: string };
-export type UspMember = UspMemberBinding & { name: string; username: string };
+
+/** 该成员可默认加入的工单类型 */
+export const DEFAULT_FOR_TASK_TYPES = ['requirement', 'fix'] as const;
+export type DefaultForTaskType = typeof DEFAULT_FOR_TASK_TYPES[number];
+
+/** USP 角色 → 工单业务角色 的映射（前端与后端保持一致） */
+export const USP_ROLE_TO_TASK_ROLES: Record<UspMemberRole, readonly string[]> = {
+  '负责人': ['产品经理'],
+  '产品经理': ['产品经理'],
+  '研发': ['开发'],
+  '测试': ['测试'],
+};
+
+/** 工单角色 → 可以由哪些 USP 角色提供（用于 ParticipantRolesModal 的过滤提示） */
+export const TASK_ROLE_FROM_USP_ROLES: Record<string, readonly UspMemberRole[]> = {
+  '产品经理': ['负责人', '产品经理'],
+  '开发': ['研发'],
+  '测试': ['测试'],
+};
+
+export type UspMemberBinding = { role: UspMemberRole; user_id: string; default_for?: DefaultForTaskType[] };
+export type UspMember = UspMemberBinding & { name: string; username: string; default_for: DefaultForTaskType[] };
 export type UspMembersResponse = { items: UspMember[]; can_edit: boolean };
 export type UspDocumentsResponse = { document_ids: string[]; can_edit: boolean };
 export type UspMemberOption = { id: string; name: string; username: string };
@@ -150,6 +170,21 @@ export function fetchUspMemberOptions(): Promise<UspMemberOptions> {
 
 export function saveUspMembers(versionId: string, items: UspMemberBinding[]): Promise<UspMembersResponse> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/members`, {
-    method: 'PUT', body: JSON.stringify({ items: items.map(({ role, user_id }) => ({ role, user_id })) }),
+    method: 'PUT',
+    body: JSON.stringify({
+      items: items.map(({ role, user_id, default_for }) => ({
+        role, user_id, default_for: default_for ?? [],
+      })),
+    }),
   });
+}
+
+/** 查询某类工单的 USP 默认业务角色参与人（公开接口，所有登录用户可调用） */
+export function fetchDefaultParticipants(
+  taskType: string,
+  uspVersion?: string,
+): Promise<Record<string, string[]>> {
+  const params = new URLSearchParams({ task_type: taskType });
+  if (uspVersion) params.set('usp_version', uspVersion);
+  return adminRequest(`/usp/default-participants?${params.toString()}`, { skipCache: true });
 }

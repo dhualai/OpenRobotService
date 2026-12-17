@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Popup, Toast, Loading } from 'tdesign-mobile-react';
 import { putParticipantRoles, DEFAULT_PARTICIPANT_ROLES } from '@/api/ticket';
+import { TASK_ROLE_FROM_USP_ROLES } from '@/api/usp';
 import { getUsers, type UserItem } from '@/api/users';
 
 interface Props {
@@ -287,16 +288,31 @@ export default function ParticipantRolesModal({
                 >
                   {row.role}
                   {row.isDefault && (
-                    <span
-                      style={{
-                        marginLeft: 6,
-                        fontSize: 10,
-                        fontWeight: 500,
-                        color: 'var(--muted-foreground)',
-                      }}
-                    >
-                      默认
-                    </span>
+                    <>
+                      <span
+                        style={{
+                          marginLeft: 6,
+                          fontSize: 10,
+                          fontWeight: 500,
+                          color: 'var(--muted-foreground)',
+                        }}
+                      >
+                        默认
+                      </span>
+                      {TASK_ROLE_FROM_USP_ROLES[row.role] && (
+                        <span
+                          style={{
+                            marginLeft: 6,
+                            fontSize: 10,
+                            fontWeight: 500,
+                            color: '#3d8fb6',
+                          }}
+                          title={`来自 USP 的 ${TASK_ROLE_FROM_USP_ROLES[row.role].join(' / ')} 角色`}
+                        >
+                          USP·{TASK_ROLE_FROM_USP_ROLES[row.role].join('/')}
+                        </span>
+                      )}
+                    </>
                   )}
                 </span>
                 {!row.isDefault && (

@@ -10,6 +10,7 @@ class UspVersionMember(Base):
     role = Column(String(16), primary_key=True)
     user_id = Column(String(64), primary_key=True)
     updated_by = Column(String(64), nullable=False)
+    default_for = Column(JSON, nullable=True, comment="该成员默认加入的工单类型列表，如 ['requirement', 'fix']")
 
 
 class UspVersionSettings(Base):

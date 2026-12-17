@@ -21,6 +21,10 @@ from app.services.user_service import user_service
 from app.core.user_identity import identity_keys, to_user_id, to_username
 from app.modules.tasks import participant_service
 from app.modules.tasks.participant_defaults import project_default_participants
+from app.modules.tasks.usp_participant_sync import (
+    fetch_default_participants_standalone,
+)
+from app.models.task import TaskParticipantRole
 
 logger = logging.getLogger(__name__)
 
@@ -489,6 +493,43 @@ class TicketService:
                 ticket_data.ticket_type, ticket_data.title,
             ):
                 db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
+
+            # ── USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
+            task_type_str = str(getattr(ticket_data.ticket_type, "value", ticket_data.ticket_type) or "").strip().lower()
+            if task_type_str in ("requirement", "fix"):
+                # 从 metadata_info 中提取 usp_version（关联版本号）
+                _meta = ticket_data.metadata_info or {}
+                _usp_vid = None
+                if isinstance(_meta, dict):
+                    _uv = _meta.get("usp_version")
+                    if isinstance(_uv, dict):
+                        _usp_vid = _uv.get("id") or _uv.get("semver")
+                    elif isinstance(_uv, str):
+                        _usp_vid = _uv
+                try:
+                    _defaults = await run_in_threadpool(
+                        fetch_default_participants_standalone,
+                        task_type_str,
+                        _usp_vid,
+                    )
+                    _set_by_username = created_by_name or created_by
+                    for _role, _usernames in _defaults.items():
+                        for _uname in _usernames:
+                            db.add(TaskParticipantRole(
+                                task_id=db_ticket.id,
+                                username=_uname,
+                                role=_role,
+                                set_by=_set_by_username,
+                            ))
+                    if any(_defaults.values()):
+                        logger.info(
+                            "create_ticket: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
+                            db_ticket.id, task_type_str,
+                            {r: len(v) for r, v in _defaults.items() if v},
+                        )
+                except Exception:
+                    # USP 默认参与人拉取失败不应阻塞工单创建
+                    logger.exception("create_ticket: 拉取 USP 默认参与人失败，已忽略")
 
             # 初始化协商节点
             # 优先级：前端显式传入的 curr_step_id → 后端按 ticket_type 自动取 TaskStep 模板第一个节点
