@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     topo_content_key: str = Field(..., min_length=32)
     debug: bool = False
     openapi_enabled: bool = False
+    # 启动自动执行 alembic upgrade head 的显式开关；默认关闭，迁移由专人单独执行。
+    auto_migrate: bool = False
     bind_host: str = "127.0.0.1"
     bind_port: int = 8767
     session_cookie: str = "topo_session"
@@ -29,7 +31,7 @@ class Settings(BaseSettings):
     # 摇人吧后端地址：账号统一校验（GET {ors_base_url}/api/auth/me）
     ors_base_url: str = "http://127.0.0.1:9400"
 
-    @field_validator("debug", "openapi_enabled", mode="before")
+    @field_validator("debug", "openapi_enabled", "auto_migrate", mode="before")
     @classmethod
     def _flag(cls, v):
         if isinstance(v, str):

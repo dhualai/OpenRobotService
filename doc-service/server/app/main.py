@@ -11,7 +11,6 @@ from app.api.v1.catalog import router as catalog_router
 from app.api.v1.drafts import router as drafts_router
 from app.doc_updates import doc_update_closed, migrated_notice, migrated_url
 from app.infra.db import configure
-from app.infra.models import Base
 from app.settings import get_settings
 
 
@@ -20,17 +19,11 @@ async def lifespan(_app: FastAPI):
     s = get_settings()
     configure(s.database_url)
     from app.infra import db as dbmod
-    from app.infra.schema import apply_schema
+    from app.infra.schema import ensure_schema
     from app.services.bootstrap import apply_directory
 
     assert dbmod.engine is not None and dbmod.SessionLocal is not None
-    try:
-        apply_schema(dbmod.engine)
-    except Exception:
-        import logging
-
-        logging.getLogger("topo.schema").exception("alembic upgrade failed; create_all fallback")
-        Base.metadata.create_all(dbmod.engine)
+    ensure_schema(dbmod.engine, auto_migrate=s.auto_migrate)
     db = dbmod.SessionLocal()
     try:
         apply_directory(db)
