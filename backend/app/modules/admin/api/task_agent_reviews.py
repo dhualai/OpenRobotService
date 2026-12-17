@@ -86,7 +86,8 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
             func.max(TaskComment.id).over(partition_by=TaskComment.task_id).label("latest_reply_id"),
             func.max(case((TaskAgentReplyOrigin.trigger == "mention", 1), else_=0))
             .over(partition_by=TaskComment.task_id).label("has_mention"),
-            func.max(case((TaskAgentReplyOrigin.trigger == "automatic_diagnosis", 1), else_=0))
+            # proactive=ai_summary 后 U老师 自主判断的主动回复，同属「系统自动」来源
+            func.max(case((TaskAgentReplyOrigin.trigger.in_(("automatic_diagnosis", "proactive")), 1), else_=0))
             .over(partition_by=TaskComment.task_id).label("has_automatic"),
             func.row_number().over(
                 partition_by=TaskComment.task_id,

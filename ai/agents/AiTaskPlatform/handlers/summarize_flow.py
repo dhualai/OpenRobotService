@@ -18,6 +18,21 @@ from ai.agents.AiTaskPlatform.prompts import (
 logger = get_logger("TASK_AGENT")
 
 
+async def enqueue_proactive_after_summary(task_id: str) -> bool:
+    """摘要更新后把工单送入主动介入队列（失败只告警，不影响摘要主流程）。"""
+    try:
+        from ai.config import proactive_reply_enabled
+        if not proactive_reply_enabled():
+            return False
+        from ai.agents.AiTaskPlatform.services.proactive_worker import (
+            enqueue_proactive_review,
+        )
+        return await enqueue_proactive_review(task_id)
+    except Exception as e:
+        logger.warning(f"[summarize] 主动介入入队失败 task={task_id}: {e}")
+        return False
+
+
 def _task_is_platform(task, title: str, desc: str) -> bool:
     """判断任务是否属于摇人吧服务号（平台）场景，用于选 U老师 role。"""
     try:
@@ -215,12 +230,17 @@ class SummarizeFlow:
         finally:
             db2.close()
 
-        logger.info(f"Summarize #{task_id}: 生成完成, new_comments={len(new_comments)}")
+        proactive_queued = await enqueue_proactive_after_summary(task_id)
+        logger.info(
+            f"Summarize #{task_id}: 生成完成, new_comments={len(new_comments)}, "
+            f"proactive_queued={proactive_queued}"
+        )
         return {
             "task_id": task_id,
             "summary": summary_text,
             "new_comments": len(new_comments),
             "skipped": False,
             "stored_in": "metadata_info.ai_summary",
+            "proactive_queued": proactive_queued,
             "_total_ms": round((time.perf_counter() - t0) * 1000),
         }

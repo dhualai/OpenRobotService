@@ -328,6 +328,24 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"工单状态刷新 Worker 启动失败: {e}", exc_info=True)
 
+    # 7.7 启动主动介入 Worker（ai_summary 更新后判断 U老师 是否主动加入讨论）。
+    # 无条件启动：是否启用由 ENABLE_PROACTIVE_REPLY 热控制，关闭时消费者只阻塞在 BRPOP。
+    proactive_worker = None
+    try:
+        from ai.agents.AiTaskPlatform.services.proactive_worker import (
+            proactive_worker_start,
+        )
+        proactive_worker, _proactive_task = proactive_worker_start()
+        _pvcfg = get_ai_config()
+        logger.info(
+            f"主动介入 Worker 已启动 "
+            f"(concurrency={_pvcfg.proactive_worker_concurrency}, "
+            f"queue={_pvcfg.proactive_worker_queue}, "
+            f"开关={_pvcfg.enable_proactive_reply})"
+        )
+    except Exception as e:
+        logger.error(f"主动介入 Worker 启动失败: {e}", exc_info=True)
+
     # 8. 企业微信 Smartsheet 集成状态
     try:
         _wcfg = get_ai_config()
@@ -357,6 +375,9 @@ async def lifespan(app: FastAPI):
     if agent_state_worker:
         logger.info("工单状态刷新 Worker 停止中...")
         await agent_state_worker.stop()
+    if proactive_worker:
+        logger.info("主动介入 Worker 停止中...")
+        await proactive_worker.stop()
     if knowledge_stop:
         knowledge_stop.set()
         logger.info("知识沉淀 Worker 停止中...")

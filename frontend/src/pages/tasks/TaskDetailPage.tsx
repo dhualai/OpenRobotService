@@ -16,6 +16,7 @@ import API_CONFIG from '@/config/api';
 import { readStored } from '@/stores/authStorage';
 import SafeHtml from '@/shared/components/SafeHtml';
 import DiscussionPanel from '@/shared/components/DiscussionPanel';
+import AiParticipationToggle from '@/shared/components/AiParticipationToggle';
 import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
@@ -32,7 +33,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import type { UserItem } from '@/api/users';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
-import { uploadCommentAttachment, getProxyRelations, type ProxyRelation } from '@/api/ticket';
+import { uploadCommentAttachment, getProxyRelations, type AiParticipationMode, type ProxyRelation } from '@/api/ticket';
 import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
@@ -363,6 +364,7 @@ export default function TaskDetailPage() {
 
   // AI 摘要（后端定时写入评论，前端从评论提取展示）
   const [aiSummary, setAiSummary] = useState('');
+  const [aiParticipationMode, setAiParticipationMode] = useState<AiParticipationMode>('active');
 
   // 公司/部门审核
   const [approving, setApproving] = useState(false);
@@ -466,6 +468,7 @@ export default function TaskDetailPage() {
         // 摘要存 metadata_info.ai_summary（不混入讨论区）
         const meta = t.metadata_info || {};
         setAiSummary(typeof meta.ai_summary === 'string' ? meta.ai_summary as string : '');
+        setAiParticipationMode(meta.ai_participation_mode === 'manual' ? 'manual' : 'active');
 
         // 拉取协商阶段模板（按工单 task_type），用于「工单阶段性处理」当前节点描述
         request<{ code: number; data: { steps: StepTemplate[] } }>(`/${detailId}/steps`)
@@ -1193,6 +1196,9 @@ export default function TaskDetailPage() {
     if (!detailId) return;
     const refreshed = await request<Ticket>(`/${detailId}?load_comments=true`, { skipCache: true });
     setDetail(refreshed);
+    const refreshedMeta = refreshed.metadata_info || {};
+    setAiSummary(typeof refreshedMeta.ai_summary === 'string' ? refreshedMeta.ai_summary as string : '');
+    setAiParticipationMode(refreshedMeta.ai_participation_mode === 'manual' ? 'manual' : 'active');
     refreshTasks();
   };
 
@@ -2029,6 +2035,7 @@ export default function TaskDetailPage() {
         setDetail(t);
         const meta = t.metadata_info || {};
         setAiSummary(typeof meta.ai_summary === 'string' ? meta.ai_summary as string : '');
+        setAiParticipationMode(meta.ai_participation_mode === 'manual' ? 'manual' : 'active');
         // 二次派单感知增强（M3）：未派到指定人时的完整话术（与「我要摇人」历史详情同口径）
         setRedispatchTipDetail(t.redispatch?.result?.tip_detail || '');
         // 二次派单感知增强：派单理由（后端对接单人/提单人/管理员返回 reasoning，非空即展示）
@@ -3015,7 +3022,12 @@ export default function TaskDetailPage() {
           onTaskUpdated={handleWsTaskUpdated}
           onMessagesClick={handleOpenReport}
           headerRight={
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <AiParticipationToggle
+                taskId={detail?.id}
+                mode={aiParticipationMode}
+                onChange={setAiParticipationMode}
+              />
               <ProjectDispatchBadge
                 projectId={detail?.project_id}
                 contactName={detail?.project_contact_person_name}
