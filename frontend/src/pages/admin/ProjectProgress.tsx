@@ -16,7 +16,7 @@ import { normalizeList } from '@/shared/utils/list';
 import { currentYearMonth, normalizeSettlementPeriod } from '@/shared/utils/settlement';
 import { calcLifecycleProgress, PROJECT_ABORTED } from '@/shared/utils/projectLifecycle';
 import { isMyProject } from '@/shared/utils/projectContact';
-import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
+import { useAuthStore, PERMISSION_VIEW_ALL, PERMISSION_PROJECT_DELETE } from '@/stores/auth';
 import { MacStat } from '@/shared/components/macaronBits';
 import { MacSearch, MacFolderClosed, MacCheck, MacChevronDown, MacX } from '@/shared/components/macaronIcons';
 
@@ -242,6 +242,7 @@ export default function ProjectProgress() {
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
   const { hasPermission, userId, name: currentUserName } = useAuthStore();
   const canViewAll = hasPermission(PERMISSION_VIEW_ALL);
+  const canDeleteProject = hasPermission(PERMISSION_PROJECT_DELETE);
 
   const fetchProjects = useCallback(async () => {
     setLoading(true);
@@ -820,17 +821,19 @@ export default function ProjectProgress() {
               {longPressProject && pinnedRank.has(longPressProject.id) ? '取消置顶' : '置顶'}
             </span>
           </button>
-          <button
-            type="button"
-            className="mac-list-item"
-            style={{ background: '#fbecec', color: '#ad4545' }}
-            onClick={() => {
-              setDeleteConfirmProject(longPressProject);
-              setLongPressProject(null);
-            }}
-          >
-            <span style={{ fontSize: 14, fontWeight: 500 }}>删除项目</span>
-          </button>
+          {(canDeleteProject || longPressProject?.contact_person_id === userId) && (
+            <button
+              type="button"
+              className="mac-list-item"
+              style={{ background: '#fbecec', color: '#ad4545' }}
+              onClick={() => {
+                setDeleteConfirmProject(longPressProject);
+                setLongPressProject(null);
+              }}
+            >
+              <span style={{ fontSize: 14, fontWeight: 500 }}>删除项目</span>
+            </button>
+          )}
           <div style={{ textAlign: 'right', marginTop: 12 }}>
             <button
               type="button"

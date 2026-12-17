@@ -94,6 +94,10 @@ PERMISSION_SEEDS = [
                code='backend:project:license:apply', name='授权申请',
                resource_type='backend', action='apply', enabled='true',
                description='发起项目新增 / 续签 License 申请'),
+    Permission(id='perm_backend_project_delete',
+               code='backend:project:delete', name='项目硬删除',
+               resource_type='backend', action='delete', enabled='true',
+               description='永久删除项目（级联清理 user_project_roles 等关联数据；不可恢复）'),
 
     # ── 工单 ──
     Permission(id='perm_backend_tasks_operate',
