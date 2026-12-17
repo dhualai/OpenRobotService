@@ -7725,6 +7725,15 @@ html, body, #root {
   margin: 0 !important;
 }
 
+/* 谷歌登录失败说明（ORS-1521）：放在按钮下方，小字灰色、与登录卡片提示同风格 */
+.google-login__error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
 /* 描述（设计稿：两行截断，12.5px/24px muted） */
 .history-row__summary {
