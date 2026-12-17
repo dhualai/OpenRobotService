@@ -773,14 +773,3 @@ class AssignmentWorker:
             except asyncio.TimeoutError:
                 logger.warning(f"派单 Worker 停止超时 ({timeout}s)")
 
-
-def start_assignment_worker(interval: int = 60) -> tuple:
-    """启动派单后台 Worker（便捷入口）
-
-    Returns:
-        (asyncio.Task, AssignmentWorker) — task 用于 await，worker 用于 stop()
-    """
-    worker = AssignmentWorker(interval=interval)
-    task = asyncio.create_task(worker.run())
-    worker._task = task
-    return task, worker
