@@ -22,11 +22,16 @@ Product = Literal["usp", "ors"]
 class DocumentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["technical", "bug"]
+    kind: Literal["technical", "test", "bug"]
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(max_length=65536)
     source_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @field_validator("kind")
+    @classmethod
+    def normalize_kind(cls, value):
+        return "test" if value == "bug" else value
 
     @field_validator("title")
     @classmethod
@@ -35,6 +40,28 @@ class DocumentInput(BaseModel):
         if not value:
             raise ValueError("文档标题不能为空")
         return value
+
+
+class TopologyReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["requirement", "module"]
+    id: str = Field(min_length=1, max_length=200)
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value):
+        if not value.strip() or value != value.strip() or any(ord(character) < 32 or ord(character) == 127 for character in value):
+            raise ValueError("无效的拓扑文档 ID")
+        return value
+
+
+class TopologyLinksInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["technical", "test"]
+    items: list[TopologyReference] = Field(max_length=200)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def resolve(db, product, version_id):
@@ -62,7 +89,8 @@ def transaction(db):
 @router.get("")
 def list_documents(product: Product, version_id: usp.VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access)):
     row = resolve(db, product, version_id)
-    return {"items": [documents.document_info(row, item) for item in documents.documents_of(row)], "can_edit": usp.can_edit_members(actor)}
+    links = documents.topology_links_of(row)
+    return {"items": [documents.document_info(row, item) for item in documents.documents_of(row)], "can_edit": usp.can_edit_members(actor), "topology_links": links, "topology_revisions": {kind: documents.topology_revision(items) for kind, items in links.items()}}
 
 
 @router.post("")
@@ -70,6 +98,13 @@ def create_document(product: Product, version_id: usp.VersionId, body: DocumentI
     require_editor(actor)
     with transaction(db):
         return documents.save_document(db, resolve(db, product, version_id), actor, body)
+
+
+@router.put("/topology-links")
+def update_topology_links(product: Product, version_id: usp.VersionId, body: TopologyLinksInput, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access)):
+    require_editor(actor)
+    with transaction(db):
+        return documents.save_topology_links(db, resolve(db, product, version_id), actor, body)
 
 
 @router.put("/{document_id}")
