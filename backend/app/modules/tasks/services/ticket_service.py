@@ -998,6 +998,10 @@ class TicketService:
             follower_subq = select(TaskFollower.task_id).where(
                 TaskFollower.username == current_username
             )
+            # op=ne/not_in：反向排除当前用户已关注（收藏）的工单
+            # （「与我相关」开启「隐藏已收藏」时使用）
+            if op in ('ne', 'not_in'):
+                return query.where(Ticket.id.notin_(follower_subq))
             return query.where(Ticket.id.in_(follower_subq))
 
         # 「我参与的」：同上，走 task_participants 表子查询。
