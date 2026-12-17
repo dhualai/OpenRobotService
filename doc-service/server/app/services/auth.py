@@ -56,13 +56,33 @@ def load_principal(db: Session, username: str, *, via: str = "session") -> Princ
     products = frozenset(
         r.product for r in db.scalars(select(UserProduct).where(UserProduct.username == username))
     )
-    if user.role == "admin":
+    if user.role in ("admin", "supervisor"):
         products = frozenset({"usp", "ors"}) | products
-    raw = [
-        (g.product, g.kind, g.resource_id)
-        for g in db.scalars(select(Grant).where(Grant.username == username))
-        if (g.perm or "write").strip().lower() == "write"
-    ]
+    write_rows: list[tuple[str, str, str]] = []
+    read_rows: list[tuple[str, str, str]] = []
+    for g in db.scalars(select(Grant).where(Grant.username == username)):
+        item = (g.product, g.kind, g.resource_id)
+        level = (g.perm or "write").strip().lower()
+        if level == "read":
+            read_rows.append(item)
+        elif level == "write":
+            write_rows.append(item)
+    grants = _expand_grants(db, write_rows)
+    reads = _expand_grants(db, read_rows)
+    from app.services.names import label
+
+    return Principal(
+        username=user.username,
+        role=user.role,
+        products=products,
+        grants=grants,
+        name=label(user.username, user.display_name),
+        via=via,
+        reads=reads,
+    )
+
+
+def _expand_grants(db: Session, raw: list[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
     seeds: dict[str, set[str]] = {}
     domain_seeds: dict[str, set[str]] = {}
     for product, kind, rid in raw:
@@ -81,17 +101,7 @@ def load_principal(db: Session, username: str, *, via: str = "session") -> Princ
             for did in domains:
                 for mid in expand_domain_grant_ids(db, product, did):
                     expanded.add((product, "module", mid))
-    grants = frozenset(expanded)
-    from app.services.names import label
-
-    return Principal(
-        username=user.username,
-        role=user.role,
-        products=products,
-        grants=grants,
-        name=label(user.username, user.display_name),
-        via=via,
-    )
+    return frozenset(expanded)
 
 
 def create_session(db: Session, username: str, hours: int) -> str:

@@ -16,6 +16,7 @@ from app.policy import (
     can_log_hours,
     can_manage_users,
     can_protect,
+    can_read_requirements,
     can_view_product,
 )
 from app.policy.engine import DOC_EDITOR_ROLES
@@ -102,6 +103,7 @@ def me(p: Principal = Depends(require_user), product: str = "usp"):
         "week": hours_svc.iso_week_id(),
         "can_log_hours": can_log_hours(p, product),
         "can_edit_requirements": can_edit_requirements(p),
+        "can_read_requirements": can_read_requirements(p),
         "can_manage_users": can_manage_users(p),
         "can_delete": can_delete(p),
         "can_protect": can_protect(p),

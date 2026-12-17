@@ -28,6 +28,7 @@ from app.policy import (
     can_edit_requirement,
     can_edit_requirements,
     can_link_requirements,
+    can_read_requirements,
     can_view_product,
     redact_title,
 )
@@ -262,6 +263,8 @@ def _list_item(
 
 
 def list_requirements(db: Session, crypto: ContentCrypto, product: str, principal: Principal) -> dict:
+    if not can_read_requirements(principal):
+        return {"ok": True, "items": []}
     rows = list(
         db.scalars(select(Requirement).where(Requirement.product == product).order_by(Requirement.updated_at.desc()))
     )
@@ -333,7 +336,7 @@ def get_requirement(
     row = db.get(Requirement, rid)
     if not row:
         return 404, {"ok": False, "error": "not_found"}
-    if not can_edit_requirements(principal) and principal.role == "guest":
+    if not can_read_requirements(principal):
         return 403, {"ok": False, "error": "forbidden"}
     doc = db.get(RequirementDoc, rid)
     body = crypto.decrypt_text(doc.body_blob, aad=f"requirement:{rid}") if doc else ""
@@ -497,7 +500,7 @@ def list_revisions(db: Session, principal: Principal, product: str, rid: str) ->
     row = db.get(Requirement, rid)
     if not row or row.product != product:
         return 404, {"ok": False, "error": "not_found"}
-    if not can_edit_requirements(principal) and principal.role == "guest":
+    if not can_read_requirements(principal):
         return 403, {"ok": False, "error": "forbidden"}
     rows = list(
         db.scalars(

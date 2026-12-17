@@ -17,8 +17,14 @@ from app.policy.engine import (
 )
 
 
-def _p(role: str, grants=(), products=("usp",)) -> Principal:
-    return Principal(username="u", role=role, products=frozenset(products), grants=frozenset(grants))
+def _p(role: str, grants=(), products=("usp",), reads=()) -> Principal:
+    return Principal(
+        username="u",
+        role=role,
+        products=frozenset(products),
+        grants=frozenset(grants),
+        reads=frozenset(reads),
+    )
 
 
 ENC = ModuleView("secret_mod", "usp", True, False, None, "feature")
@@ -29,7 +35,18 @@ PROT = ModuleView("sv_plan", "usp", False, True, None, "feature")
 def test_encrypted_hidden_without_grant():
     p = _p("engineer")
     assert can_browse_module(p, ENC) is False
-    assert can_browse_module(p, PUB) is True
+    assert can_browse_module(p, PUB) is False
+    reader = _p("engineer", reads=(("usp", "module", "biz"),))
+    assert can_browse_module(reader, PUB) is True
+    assert can_edit_module_content(reader, PUB) is False
+    guest = _p("guest", reads=(("usp", "module", "secret_mod"),), grants=(("usp", "module", "biz"),))
+    assert can_browse_module(guest, ENC) is False
+    assert can_browse_module(guest, PUB) is False
+    guest_read = _p("guest", reads=(("usp", "module", "biz"),))
+    assert can_browse_module(guest_read, PUB) is True
+    pm = _p("pm")
+    assert can_browse_module(pm, PUB) is False
+    assert can_browse_module(_p("pm", reads=(("usp", "product_all", ""),)), PUB) is True
 
 
 def test_module_write_can_browse_encrypted():
@@ -63,7 +80,7 @@ def test_protected_entity():
     assert can_protect(eng) is False
     assert can_manage_users(admin) is True
     assert can_manage_users(eng) is False
-    assert can_manage_users(_p("supervisor")) is False
+    assert can_manage_users(_p("supervisor")) is True
     assert can_delete_module_version(eng, PUB, version_protected=True) is False
     assert can_delete_module_version(eng, PUB, version_protected=False) is False
     assert can_delete_module_version(_p("engineer", grants=(("usp", "module", "biz"),)), PUB, version_protected=False) is True
@@ -82,7 +99,7 @@ def test_supervisor_edits_all_can_delete_unprotected():
     assert can_delete(_p("admin")) is True
     assert can_edit_requirements(_p("supervisor")) is True
     assert can_delete_requirement(_p("supervisor"), "u") is True
-    assert can_delete_requirement(_p("supervisor"), "other") is False
+    assert can_delete_requirement(_p("supervisor"), "other") is True
     assert can_delete_requirement(_p("admin"), "other") is True
     assert can_delete_requirement(_p("engineer"), "u") is True
     assert can_delete_requirement(_p("engineer"), "other") is False

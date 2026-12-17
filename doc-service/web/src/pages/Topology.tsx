@@ -19,7 +19,8 @@ export function TopologyPage() {
   const board = sp.get("board") || defaultBoard(product);
   const [help, setHelp] = useState(false);
   const [testErr, setTestErr] = useState("");
-  const view = sp.get("tab") === "reqs" ? "reqs" : "features";
+  const view =
+    sp.get("tab") === "reqs" && me.data?.can_read_requirements !== false ? "reqs" : "features";
   const tag = sp.get("tag") === "project" ? "project" : "product";
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v1/me"), staleTime: 0 });
   const graph = useQuery({
@@ -79,9 +80,11 @@ export function TopologyPage() {
           <button type="button" className={view === "features" ? "active" : ""} onClick={() => setView("features")}>
             功能
           </button>
-          <button type="button" className={view === "reqs" ? "active" : ""} onClick={() => setView("reqs")}>
-            需求
-          </button>
+          {me.data?.can_read_requirements === false ? null : (
+            <button type="button" className={view === "reqs" ? "active" : ""} onClick={() => setView("reqs")}>
+              需求
+            </button>
+          )}
         </div>
         <div className="topo-main">
           {view === "reqs" ? (

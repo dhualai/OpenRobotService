@@ -17,7 +17,7 @@ from __future__ import annotations
   - 权限含 ``admin``（摇人吧 admin 账号）→ role=admin，两产品 product_all + write
   - ``frontend:kb:write`` → role=engineer，加入两产品，不建写授权；模块写权限由文档管理员手工加
   - ``frontend:kb:admin`` 不映射为文档管理员
-  - 其他已登录用户 → role=guest，两产品 product_all + read（只读）
+  - 其他已登录用户 → role=guest，加入两产品，不授功能文档。讨论区仍可看。
 """
 
 import logging
@@ -202,7 +202,7 @@ def provision(db: Session, user: OrsUser) -> User:
     db.flush()
     for product in PRODUCTS:
         db.add(UserProduct(username=user.username, product=product))
-        if role == "engineer":
+        if role != "admin":
             continue
         db.add(
             Grant(
@@ -210,7 +210,7 @@ def provision(db: Session, user: OrsUser) -> User:
                 product=product,
                 kind="product_all",
                 resource_id="",
-                perm="write" if role == "admin" else "read",
+                perm="write",
             )
         )
     return row
