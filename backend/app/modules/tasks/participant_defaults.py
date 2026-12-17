@@ -29,12 +29,14 @@ EXCLUDED_PROJECT_NAMES = {
     if name.strip()
 }
 # 目的：只把与 USP 功能问题相关的项目工单给测试看，用于补测试用例。
-# 需求/版本类工单不是已实现功能的缺陷；项目评估、评审、跟进、周会等不是功能问题。
+# 对她有用的只有问题类工单（PROBLEM/BUG/FIX）；需求/版本类不是已实现功能的缺陷，
+# SUPPORT（支持/咨询/信息补充等）与 OTHER 也不是功能问题；
+# 项目评估、评审、跟进、周会等非功能问题按标题再筛一次。
 EXCLUDED_TASK_TYPES = {
     value.strip().upper()
     for value in os.getenv(
         "PROJECT_DEFAULT_PARTICIPANT_EXCLUDE_TASK_TYPES",
-        "FEATURE,REQUIREMENT,RELEASE",
+        "FEATURE,REQUIREMENT,RELEASE,SUPPORT,OTHER",
     ).split(",")
     if value.strip()
 }
@@ -62,7 +64,7 @@ def project_default_participants(
 
     - project_id 为空：不是项目工单，返回空
     - 命中排除项目（ID 或名称）：返回空
-    - 工单类型为需求/版本类：返回空
+    - 工单类型不是问题类（需求/版本/支持/其他）：返回空
     - 标题命中项目评估/评审/跟进/周会等非功能问题：返回空
     """
     pid = str(project_id or "").strip()
