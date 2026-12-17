@@ -4700,6 +4700,13 @@ html, body, #root {
   background: var(--foreground);
   color: var(--background);
 }
+/* 「与我相关」隐藏已收藏开关胶囊（星标 + 文字） */
+.tasks-view__filter-chip--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tasks-view__filter-chip--toggle svg { flex-shrink: 0; }
 /* 项目过滤下拉胶囊：标签 + 当前值 + 下拉箭头，与普通胶囊区分 */
 .tasks-view__filter-chip--dropdown {
   display: inline-flex;
@@ -7699,15 +7706,32 @@ html, body, #root {
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   opacity: 0;
   cursor: pointer;
   overflow: hidden;
 }
 
+/* GIS iframe 必须铺满自绘按钮整宽整高（点击代理）：
+   GIS 内联样式为 width = renderButton 传入宽度 + 20px、margin: -2px -10px、height: 44px，
+   内部按钮再内缩 10px，实际可点区 = 传入宽度（与宿主等宽）。
+   此前 width:100% !important 无视 GIS 的 margin -10px 与 20px 余量，把 iframe 压成宿主宽，
+   内部按钮顺着 flex 居中缩成约 240px，两侧各约 26px、上下约 2px 死区 → 点按钮边缘没反应。
+   这里宽度直接对齐 GIS 内联成品宽（宿主宽 + 20px）、去掉负 margin，并去掉父级居中挤压，
+   左右各多出 10px 落在内部按钮 10px 留白上，可点区与视觉层 48px 外框完全重合。 */
 .google-login__gis iframe {
-  width: 100% !important;
+  width: calc(100% + 20px) !important;
   height: 48px !important;
+  margin: 0 !important;
+}
+
+/* 谷歌登录失败说明（ORS-1521）：放在按钮下方，小字灰色、与登录卡片提示同风格 */
+.google-login__error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  text-align: center;
 }
 
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */

@@ -16,7 +16,12 @@ from app.core.security import verify_password, create_access_token, create_refre
 from app.core.config import settings
 from app.core.auth_service import AuthService, AuthServiceError, usp_password_hash
 from app.core import rate_limit
-from app.core.google_auth import GoogleAuthError, google_login_sync, store_google_avatar_async
+from app.core.google_auth import (
+    GoogleAuthError,
+    google_login_sync,
+    resolve_default_role_id,
+    store_google_avatar_async,
+)
 from app.models.identity import RegisterInvite
 from app.schemas.token import Token, RefreshToken
 from app.schemas.user import User, UserLogin, UserCreate
@@ -240,12 +245,13 @@ def register(user_data: RegisterRequest, request: Request):
         # users.email 为可空新列（schema_sync 自动同步）；update_user 动态 setattr 支持
         db_manager.update_user(user_id, email=email)
 
-    default_role_id = "role_e9351224"
+    # 默认角色动态解析（普通用户 → 系统角色 user）；此前硬编码 role_e9351224 在各环境都不存在
+    default_role_id = resolve_default_role_id()
     user_project_role_id = build_upr_id(user_id, None, default_role_id)
     try:
         db_manager.add_user_project_role(user_project_role_id, user_id, None, default_role_id)
     except Exception as role_err:
-        logger.error(f"[register] 新用户默认角色分配失败（不阻塞注册）: user_id={user_id!r} err={role_err}")
+        logger.error(f"[register] 新用户默认角色分配失败（不阻塞注册）: user_id={user_id!r} role_id={default_role_id!r} err={role_err}")
 
     # 邀请码绑定了项目 → 自动加入（role=user；失败不阻塞注册，管理员可后台补授权）
     if invite.project_id:

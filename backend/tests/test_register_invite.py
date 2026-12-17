@@ -81,6 +81,13 @@ def client(monkeypatch):
     monkeypatch.setattr(ar.db_manager, "update_user", lambda *a, **k: True, raising=False)
     add_upr = MagicMock()
     monkeypatch.setattr(ar.db_manager, "add_user_project_role", add_upr, raising=False)
+    # 默认角色动态解析（2026-12-17）：注册/谷歌首登不再写死 role_e9351224，
+    # 从 roles 里按名字取「普通用户」，测试给一个稳定的假角色，避免走真库查询
+    monkeypatch.setattr(
+        ar.db_manager, "get_all_roles",
+        lambda: [{"id": "role_default_test", "name": "普通用户", "role_type": "project"}],
+        raising=False,
+    )
     # 注册限流已迁 Redis（ORS-1521）：挂内存桩，用例间天然隔离（进程重启不再清零）
     monkeypatch.setattr(rl, "_client", FakeRedis())
     c = TestClient(app)

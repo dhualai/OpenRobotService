@@ -155,6 +155,16 @@ describe('buildRelevanceFilters', () => {
       { field: 'followedBy', op: 'eq', value: true },
     ]);
   });
+
+  it('related 默认不排除已收藏；开启 hideFollowed 后追加 followedBy ne', () => {
+    expect(hasCond(buildRelevanceFilters('related', 'u1', []), 'followedBy')).toBe(false);
+    const conds = buildRelevanceFilters('related', 'u1', [], { hideFollowed: true });
+    // 原有「与我相关」OR 分支保留
+    expect(conds.some((c) => Array.isArray(c.or))).toBe(true);
+    expect(conds.some((c) => c.field === 'followedBy' && c.op === 'ne' && c.value === true)).toBe(true);
+    // 只对 related 生效：其他分类不受 hideFollowed 影响
+    expect(hasCond(buildRelevanceFilters('mine', 'u1', [], { hideFollowed: true }), 'followedBy')).toBe(false);
+  });
 });
 
 const ALL_STATUSES = [...DEFAULT_TASK_STATUS_VALUES, 'closed', 'canceled', 'cancelled', 'archiving', 'archived'];
