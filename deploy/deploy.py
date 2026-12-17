@@ -483,7 +483,9 @@ def component_artifact(component, repo_root, out_path=None, dry_run=False):
         return new_local_tar(repo_root / "frontend" / "dist", ["."],
                              out_path=out_path, dry_run=dry_run), FRONTEND_TAR
     if component == "backend":
-        return new_local_tar(repo_root / "backend", ["app", "main.py"],
+        # requirements.txt 必须随产物一起走：--from-artifacts 部署不 checkout 源码，
+        # repo_root 是产物展开的临时目录，部署前依赖门禁要读它作为声明清单。
+        return new_local_tar(repo_root / "backend", ["app", "main.py", "requirements.txt"],
                              excludes=_BACKEND_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), BACKEND_TAR
     if component == "ai":
@@ -567,7 +569,7 @@ def stage_artifacts(artifact_dir, environment):
 
     自托管 runner 上不 checkout 源码，产物由 build job 打好并随 artifact 下载到
     本机；而 deploy_frontend/backend/ai 只认 repo_root 下的目录结构
-    （frontend/dist、backend/app+main.py、ai/）。因此这里只做「展开」，
+    （frontend/dist、backend/app+main.py+requirements.txt、ai/）。因此这里只做「展开」，
     解压覆盖、备份、重启、健康检查仍全部复用既有实现。
 
     BUILD_META.json 存在时校验 environment，防止 test 构建的产物被部署到 prod。
@@ -1069,7 +1071,7 @@ def deploy_frontend(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool
 
 
 def deploy_backend(cfg: SshConfig, repo_root: Path, env: dict, clean_remote: bool):
-    write_step("【后端】上传 app 与 main.py 并重启")
+    write_step("【后端】上传 app、main.py 与 requirements.txt 并重启")
 
     backend_dir = repo_root / "backend"
     tarball, tar_name = component_artifact("backend", repo_root, dry_run=cfg.dry_run)
