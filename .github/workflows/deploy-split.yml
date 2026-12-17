@@ -67,7 +67,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, frontend, backend, ai]
+        options: [all, frontend, backend, ai, kb]
       backup_id:
         description: "回滚目标备份 id（action=rollback 时必填，可填 latest）"
         type: string
@@ -191,7 +191,7 @@ jobs:
             *) echo "::error::action 只能是 deploy 或 rollback（收到 '$action'）"; exit 1 ;;
           esac
           case "$components" in
-            all|frontend|backend|ai) ;;
+            all|frontend|backend|ai|kb) ;;
             *) echo "::error::components 非法（收到 '$components'）"; exit 1 ;;
           esac
 
@@ -262,10 +262,11 @@ jobs:
 
           # 健康检查地址（由服务器本机 curl 探测）。
           # test 算法服务是 9401；9411 属于另一个服务 controlled-ai-api，勿混用。
+          # 智库（doc-service）独立 supervisor 进程：test 9420 / prod 9421。
           if [ "$env_name" = "test" ]; then
-            health="${HEALTH_TEST:-http://127.0.0.1:9400/api/health,http://127.0.0.1:9401/health,https://usp.ep-zl.com/t/app/}"
+            health="${HEALTH_TEST:-http://127.0.0.1:9400/api/health,http://127.0.0.1:9401/health,http://127.0.0.1:9420/api/v1/health,https://usp.ep-zl.com/t/app/}"
           else
-            health="${HEALTH_PROD:-http://127.0.0.1:8400/api/health,http://127.0.0.1:8401/health,https://usp.ep-zl.com/p/app/}"
+            health="${HEALTH_PROD:-http://127.0.0.1:8400/api/health,http://127.0.0.1:8401/health,http://127.0.0.1:9421/api/v1/health,https://usp.ep-zl.com/p/app/}"
           fi
 
           {
@@ -1464,7 +1465,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            doc-service/web/package-lock.json
 
       # plan 抓的 PR 列表；artifact 缺失/下载失败不阻断构建，
       # 后续 Generate 步骤因文件不存在而失败并回退人工版本。
@@ -1478,6 +1481,10 @@ jobs:
       - name: Install frontend deps
         if: ${{ needs.plan.outputs.components == 'all' || needs.plan.outputs.components == 'frontend' }}
         run: npm ci --prefix frontend
+
+      - name: Install knowledge portal deps
+        if: ${{ needs.plan.outputs.components == 'all' || needs.plan.outputs.components == 'kb' }}
+        run: npm ci --prefix doc-service/web
 
       - name: Build components
         env:

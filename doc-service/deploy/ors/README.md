@@ -19,8 +19,8 @@
                                     ORS_BASE_URL=127.0.0.1:9400（摇人吧 test 后端）
 ```
 
-> 本目录是「挂载适配」资产。**没有**改动摇人吧的 `deploy/deploy.py` 与 CI 流水线——
-> 那是有意的：先用手工步骤把链路跑通、验证稳定后，再评估是否并入正式部署流程。
+> 本目录保留首次搭建/应急手工步骤；日常代码与前端发布已并入摇人吧 `deploy/deploy.py`
+> 与 deploy-split 流水线的 `kb` 组件（见文末「已知待办」）。
 
 ## 硬约束（数据隔离）
 
@@ -173,7 +173,12 @@ TOPO_CONTENT_KEY='<该环境密钥>' \
 
 ## 已知待办
 
-1. **未并入 `deploy/deploy.py`**：目前是手工步骤，server 代码与前端 dist 需手工同步。
+1. **已并入 `deploy/deploy.py` 与 deploy-split 流水线**：`all` 包含 `kb` 组件（也可单独选择
+   `components=kb`）。自动构建 `doc-service/web`（按环境注入 `VITE_BASE`）、打包 server 代码与
+   `web-dist`，部署时覆盖 `server/{app,alembic,alembic.ini,pyproject.toml}` 与 `web-dist`
+   （保留远端 `.venv`/`.env`/`logs`），备份/回滚包含 `kb.tar.gz`，健康检查默认包含
+   9420/9421 的 `/api/v1/health`。`pyproject.toml` 依赖变化仍需人工同步服务器 `.venv`。
+   上方手工步骤保留用于首次搭建与应急恢复。
 2. **MySQL 上的完整用例**尚未在服务器实跑。本机可对库 `kb_test` 跑
    `doc-service/server` 的 pytest，不要把 `TOPO_TEST_DATABASE_URL` 指到 `helpdesk_724` 或
    `helpdesk_test`（单测会 drop_all，只允许 `kb_test` 开头库名）。

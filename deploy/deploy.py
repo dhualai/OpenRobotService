@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。
+OpenRobotService 一键部署脚本（前端 + 后端 + 算法 + 智库）。
 
 默认以图形界面启动：
   python deploy.py                       # 无参数即打开 GUI
@@ -13,6 +13,7 @@ OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。
   - 上传 dist 内容到 nginx html 目录
   - 上传 backend/app，重启 supervisor 后端服务
   - 上传 ai 代码（忽略 run.py），重启 supervisor 算法服务
+  - 上传智库（doc-service）server 代码与 web-dist，重启 supervisor 智库服务
   - 部署前自动备份远端现状，失败可一键回滚（--list-backups / --rollback / --no-backup）
 使用 tar 打包 + scp 上传 + ssh 远程执行，兼容 Windows 10+ 自带 OpenSSH 与 bsdtar。
 
@@ -448,10 +449,12 @@ def new_local_tar(source_dir, paths, excludes=None, dry_run=False, out_path=None
 FRONTEND_TAR = "frontend_dist.tar.gz"
 BACKEND_TAR = "backend_app.tar.gz"
 AI_TAR = "ai_code.tar.gz"
+KB_TAR = "kb_portal.tar.gz"
 _ARTIFACT_LAYOUT = (
     ("frontend", FRONTEND_TAR, "frontend/dist"),
     ("backend", BACKEND_TAR, "backend"),
     ("ai", AI_TAR, "ai"),
+    ("kb", KB_TAR, "doc-service"),
 )
 _ARTIFACT_TAR_NAME = {comp: tar_name for comp, tar_name, _ in _ARTIFACT_LAYOUT}
 
@@ -471,6 +474,8 @@ _AI_EXCLUDES = [
 ]
 _BACKEND_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
                      ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+_KB_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
+                ".pytest_cache", ".mypy_cache", ".ruff_cache"]
 
 
 def component_artifact(component, repo_root, out_path=None, dry_run=False):
@@ -491,7 +496,38 @@ def component_artifact(component, repo_root, out_path=None, dry_run=False):
     if component == "ai":
         return new_local_tar(repo_root / "ai", ["."], excludes=_AI_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), AI_TAR
+    if component == "kb":
+        # 只带 server 代码/迁移与构建好的 web/dist；.venv、.env、logs 留在服务器原地，
+        # 避免随部署覆盖导致密钥丢失或依赖被清掉。
+        return new_local_tar(
+            repo_root / "doc-service",
+            ["server/app", "server/alembic", "server/alembic.ini",
+             "server/pyproject.toml", "web/dist"],
+            excludes=_KB_EXCLUDES,
+            out_path=out_path, dry_run=dry_run,
+        ), KB_TAR
     raise RuntimeError(f"未知组件: {component}")
+
+
+def _build_kb_web(repo_root, env, skip_build, dry_run):
+    """构建智库前端（test 用 /t/app/kb/，prod 用 /p/app/kb/）。"""
+    web_dir = repo_root / "doc-service" / "web"
+    dist_dir = web_dir / "dist"
+    if skip_build:
+        write_info("已跳过智库前端构建（--skip-build），将打包现有 dist")
+    else:
+        if not (web_dir / "node_modules").exists():
+            write_info(f"未检测到 node_modules，先执行 npm install (在 {web_dir})")
+            if not dry_run and _run("npm install", cwd=str(web_dir)) != 0:
+                raise RuntimeError("智库前端 npm install 失败")
+        base = env["KbBase"]
+        write_info(f"执行 VITE_BASE={base} npm run build (在 {web_dir})")
+        if not dry_run:
+            rc = _run(f"VITE_BASE={shlex.quote(base)} npm run build", cwd=str(web_dir))
+            if rc != 0:
+                raise RuntimeError("智库前端构建失败")
+    if not dry_run and not dist_dir.exists():
+        raise RuntimeError(f"智库前端 dist 目录不存在: {dist_dir}（请先构建或去掉 --skip-build）")
 
 
 def _sha256_file(path):
@@ -529,6 +565,9 @@ def build_artifacts(repo_root, components, environment, npm_script, out_dir,
                 raise RuntimeError("前端构建失败")
     elif "frontend" in components:
         write_info("已跳过前端构建（--skip-build），将打包现有 dist")
+
+    if "kb" in components:
+        _build_kb_web(repo_root, get_env_config(environment), skip_build, dry_run)
 
     artifacts = {}
     for comp in components:
@@ -629,6 +668,9 @@ def get_env_config(environment):
             "CondaEnv": "test-ai",
             "SupBackend": "test-open-robot",
             "SupAi": "test-open-robot-ai",
+            "KbRemote": "/data/apps/TestOpenRobotService/kb-portal",
+            "SupKb": "test-open-robot-kb",
+            "KbBase": "/t/app/kb/",
             "NpmScript": "build:test",
             # 跑数据库结构校验用的解释器：必须能 import 后端模型（sqlalchemy/pymysql）。
             # 取后端实际运行的解释器最稳妥，deploy.py 会在不可用时按候选列表回退。
@@ -640,6 +682,9 @@ def get_env_config(environment):
             "NginxHtml": "/data/apps/OpenRobotService/nginx/html/prod",
             "BackendRemote": "/data/apps/OpenRobotService/backend",
             "AiRemote": "/data/apps/OpenRobotService/ai",
+            "KbRemote": "/data/apps/OpenRobotService/kb-portal",
+            "SupKb": "openrobot-kb",
+            "KbBase": "/p/app/kb/",
             "CondaEnv": "/data/workspace/ai",
             "SupBackend": "openrobot",
             "SupAi": "openrobotAI",
@@ -1132,10 +1177,51 @@ def deploy_ai(cfg: SshConfig, repo_root: Path, env: dict):
             pass
 
 
+def deploy_kb(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool):
+    write_step("【智库】构建与上传 server 代码、web-dist 并重启")
+
+    _build_kb_web(repo_root, env, skip_build, cfg.dry_run)
+    doc_service_dir = repo_root / "doc-service"
+    dist_dir = doc_service_dir / "web" / "dist"
+    if not cfg.dry_run and not dist_dir.exists():
+        raise RuntimeError(f"智库前端 dist 目录不存在: {dist_dir}（请先构建或去掉 --skip-build）")
+
+    tarball, tar_name = component_artifact("kb", repo_root, dry_run=cfg.dry_run)
+    remote_tar = send_tarball(cfg, tarball, tar_name)
+
+    kb_remote = env["KbRemote"]
+    # server 下只覆盖本次产物包含的代码/迁移，保留 .venv/.env/logs；
+    # web-dist 整体替换。进程重启时 app lifespan 会自动执行 alembic upgrade head。
+    extract_cmd = (
+        f'KB="{kb_remote}" && mkdir -p "$KB/server" "$KB/web-dist" '
+        f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
+        f'&& mkdir -p "$HOME/tmp/_ors_extract/kb" '
+        f'&& tar -xzf "{remote_tar}" -C "$HOME/tmp/_ors_extract/kb" -m --no-same-permissions --no-same-owner '
+        f'&& rm -rf "$KB/server/app" '
+        f'&& cp -rf "$HOME/tmp/_ors_extract/kb/server/." "$KB/server/" '
+        f'&& rm -rf "$KB/web-dist"/* '
+        f'&& cp -rf "$HOME/tmp/_ors_extract/kb/web/dist/." "$KB/web-dist/" '
+        f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
+        f'&& rm -f "{remote_tar}" && echo KB_UPLOAD_DONE'
+    )
+    write_info(f"远端解压到 {kb_remote}")
+    invoke_remote_cmd(cfg, extract_cmd)
+    write_ok("智库代码上传完成")
+
+    restart_supervisor(cfg, env["SupKb"])
+    write_ok("智库部署完成")
+
+    if tarball and os.path.exists(tarball):
+        try:
+            os.remove(tarball)
+        except OSError:
+            pass
+
+
 # ---------- 组件列表解析 ----------
 def parse_components(components):
     """支持逗号/分号/空格分隔，如 ["backend,ai"] / ["backend ai"] / ["all"]。"""
-    valid = ["frontend", "backend", "ai", "all"]
+    valid = ["frontend", "backend", "ai", "kb", "all"]
     joined = " ".join(components)
     parts = [p.strip() for p in re.split(r"[,;\s]+", joined) if p.strip()]
     if not parts:
@@ -1144,7 +1230,7 @@ def parse_components(components):
         if c not in valid:
             raise RuntimeError(f"无效组件: '{c}'（允许: {', '.join(valid)}）")
     if "all" in parts:
-        parts = ["frontend", "backend", "ai"]
+        parts = ["frontend", "backend", "ai", "kb"]
     return parts
 
 
@@ -1227,6 +1313,23 @@ def _backup_script(environment, env, components, backup_id):
             '  emit_bkfile ai.tar.gz',
             'else',
             '  echo "BACKUP_SKIP ai 远端目录不存在"',
+            'fi',
+        ]
+    if "kb" in components:
+        kb = env["KbRemote"]
+        lines += [
+            f'KB="{kb}"',
+            'KB_ITEMS=""',
+            'for item in server/app server/alembic server/alembic.ini '
+            'server/pyproject.toml web-dist; do',
+            '  if [ -e "$KB/$item" ]; then KB_ITEMS="$KB_ITEMS $item"; fi',
+            'done',
+            'if [ -n "$KB_ITEMS" ]; then',
+            f'  tar -czf "$BK/kb.tar.gz" -C "$KB" '
+            f'{_tar_exclude_args(_KB_EXCLUDES)} $KB_ITEMS',
+            '  emit_bkfile kb.tar.gz',
+            'else',
+            '  echo "BACKUP_SKIP kb 远端目录不存在"',
             'fi',
         ]
     lines.append("echo BACKUP_DONE")
@@ -1361,11 +1464,13 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
     """把远端还原到指定备份并重启受影响的服务。
 
     还原动作与部署动作保持对称：前端「清空后解压」、后端「删除 app 后解压」、
-    AI「覆盖解压（不动 kb/embed_models/.env 等数据目录）」。
+    AI「覆盖解压（不动 kb/embed_models/.env 等数据目录）」、智库「恢复 server 代码与 web-dist
+    （不动 .venv/.env/logs）」。
     """
     bid = validate_backup_id(backup_id)
     write_step(f"【回滚】还原到备份 {bid}")
     html, be, ai = env["NginxHtml"], env["BackendRemote"], env["AiRemote"]
+    kb = env["KbRemote"]
     lines = [
         "set -euo pipefail",
         f'BK="$HOME/{BACKUP_ROOT}/{environment}/{bid}"',
@@ -1390,6 +1495,13 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
         '  tar -xzf "$BK/ai.tar.gz" -C "$AI"',
         '  echo "ROLLBACK_APPLIED ai"',
         'fi',
+        f'KB="{kb}"',
+        'if [ -f "$BK/kb.tar.gz" ]; then',
+        '  mkdir -p "$KB"',
+        '  rm -rf "$KB/server/app" "$KB/web-dist"',
+        '  tar -xzf "$BK/kb.tar.gz" -C "$KB"',
+        '  echo "ROLLBACK_APPLIED kb"',
+        'fi',
         "echo ROLLBACK_DONE",
     ]
     out = run_remote_script(cfg, "\n".join(lines), label="回滚还原")
@@ -1402,6 +1514,8 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
         restart_supervisor(cfg, env["SupBackend"])
     if "ai" in applied:
         restart_supervisor(cfg, env["SupAi"])
+    if "kb" in applied:
+        restart_supervisor(cfg, env["SupKb"])
     write_ok(f"回滚完成（{bid}）: {', '.join(applied)}")
     return bid
 
@@ -1540,7 +1654,7 @@ def main_cli(args):
         # 仅查询备份 / 执行回滚时不构建前端，无需 npm；本机模式不需要 ssh/scp
         if build_dir:
             required_tools = ["tar"]
-            if "frontend" in components and not args.skip_build:
+            if any(c in components for c in ("frontend", "kb")) and not args.skip_build:
                 required_tools.append("npm")
         elif cfg.local:
             required_tools = ["tar"]
@@ -1643,6 +1757,8 @@ def main_cli(args):
             deploy_backend(cfg, repo_root, env, args.clean_remote)
         if "ai" in components:
             deploy_ai(cfg, repo_root, env)
+        if "kb" in components:
+            deploy_kb(cfg, repo_root, env, args.skip_build)
 
         # ---------- 部署后健康检查；未通过则自动回滚到本次部署前 ----------
         health_urls = _validate_health_urls(args.health_urls)
@@ -1676,12 +1792,13 @@ def main_cli(args):
 
 
 # ====================== 图形界面入口 ======================
-COMPONENT_LABELS = ["全部", "前端", "后端", "算法"]
+COMPONENT_LABELS = ["全部", "前端", "后端", "算法", "智库"]
 COMPONENT_MAP = {
     "全部": ["all"],
     "前端": ["frontend"],
     "后端": ["backend"],
     "算法": ["ai"],
+    "智库": ["kb"],
 }
 
 
@@ -1897,8 +2014,8 @@ class DeployApp:
                     f"即将部署到【生产环境】服务器 {cfg.host}，确认继续？"):
                 return
 
-        # backend/ai 重启 supervisor 需要 sudo 密码
-        needs_sudo = ("backend" in comps) or ("ai" in comps)
+        # backend/ai/kb 重启 supervisor 需要 sudo 密码
+        needs_sudo = any(c in comps for c in ("backend", "ai", "kb"))
         if needs_sudo and not cfg.sudo_password and not cfg.dry_run:
             messagebox.showerror("缺少 sudo 密码",
                                  "重启 supervisor 需要 sudo 权限，请先在配置中填写 sudo 密码。")
@@ -1938,6 +2055,8 @@ class DeployApp:
                 deploy_backend(cfg, repo_root, env, self.clean_remote_var.get())
             if "ai" in comps:
                 deploy_ai(cfg, repo_root, env)
+            if "kb" in comps:
+                deploy_kb(cfg, repo_root, env, self.skip_build_var.get())
 
             write_step("全部完成")
             write_ok(f"{environment} 环境部署结束: {', '.join(comps)}")
@@ -1972,14 +2091,14 @@ def run_gui():
 # ====================== 入口 ======================
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。"
+        description="OpenRobotService 一键部署脚本（前端 + 后端 + 算法 + 智库）。"
     )
     parser.add_argument("--gui", action="store_true",
                         help="启动图形界面（默认无参数即启动 GUI，此参数可显式指定）。")
     parser.add_argument("-e", "--environment", choices=["test", "prod"],
                         default="test", help="环境类型：test 或 prod。默认 test。")
     parser.add_argument("-c", "--components", nargs="+", default=["all"],
-                        help="要部署的组件：frontend, backend, ai, all。默认 all。")
+                        help="要部署的组件：frontend, backend, ai, kb, all。默认 all（含 kb）。")
     parser.add_argument("--ssh-host", dest="ssh_host", help="远程服务器地址（IP 或域名）。")
     parser.add_argument("--ssh-user", dest="ssh_user", help="SSH 用户名。")
     parser.add_argument("--ssh-port", dest="ssh_port", type=int, default=0,
@@ -1989,15 +2108,15 @@ def build_parser():
     parser.add_argument("--sudo-password", dest="sudo_password",
                         help="远端 sudo 密码（supervisorctl 需要 sudo）。")
     parser.add_argument("--skip-build", action="store_true",
-                        help="跳过前端构建（使用已存在的 frontend/dist）。")
+                        help="跳过前端构建（使用已存在的 frontend/dist 与 doc-service/web/dist）。")
     parser.add_argument("--no-clean-remote", dest="clean_remote", action="store_false",
                         help="部署前不清空远程 backend/app 目录。")
     parser.set_defaults(clean_remote=True)
     parser.add_argument("--project-path", dest="project_path",
-                        help="项目根目录（包含 frontend/backend/ai）。默认为脚本上一级目录。")
+                        help="项目根目录（包含 frontend/backend/ai/doc-service）。默认为脚本上一级目录。")
     parser.add_argument("--from-artifacts", dest="from_artifacts", metavar="DIR",
                         help="分离式部署：从 DIR 读取 build job 产出的组件 tar"
-                             "（frontend_dist.tar.gz / backend_app.tar.gz / ai_code.tar.gz）"
+                             "（frontend_dist.tar.gz / backend_app.tar.gz / ai_code.tar.gz / kb_portal.tar.gz）"
                              "并在本机直接部署；隐含本机模式与 --skip-build，无需 ssh/scp/npm。"
                              "供自托管 runner 不 checkout 源码时使用。")
     parser.add_argument("--build-artifacts", dest="build_artifacts", metavar="DIR",

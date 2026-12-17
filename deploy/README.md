@@ -1,6 +1,6 @@
 # 部署流水线（GitHub Actions 一键发布）
 
-在网页上点按钮即可把 **后端 / AI / 前端** 发布到 test 或生产环境，无需本地环境：
+在网页上点按钮即可把 **后端 / AI / 前端 / 智库** 发布到 test 或生产环境，无需本地环境：
 构建、备份、上传、重启、健康检查、失败自动回滚全部在流水线内完成。
 
 | 入口 | 位置 | 作用 |
@@ -77,10 +77,10 @@
 
 | 环境 | 检查项 |
 | --- | --- |
-| test | `http://127.0.0.1:9400/api/health`（后端）、`http://127.0.0.1:9411/health`（AI）、`https://usp.ep-zl.com/t/app/`（前端） |
-| prod | `http://127.0.0.1:8400/api/health`（后端）、`http://127.0.0.1:8401/health`（AI）、`https://usp.ep-zl.com/p/app/`（前端） |
+| test | `http://127.0.0.1:9400/api/health`（后端）、`http://127.0.0.1:9401/health`（AI）、`http://127.0.0.1:9420/api/v1/health`（智库）、`https://usp.ep-zl.com/t/app/`（前端） |
+| prod | `http://127.0.0.1:8400/api/health`（后端）、`http://127.0.0.1:8401/health`（AI）、`http://127.0.0.1:9421/api/v1/health`（智库）、`https://usp.ep-zl.com/p/app/`（前端） |
 
-由**服务器本机** curl 检查（后端/AI 未对公网开放），任一项失败即判定部署失败并自动回滚。
+由**服务器本机** curl 检查（后端/AI/智库未对公网开放），任一项失败即判定部署失败并自动回滚。
 
 ## 二、发布（Deploy）
 
@@ -89,7 +89,7 @@
 | 参数 | 说明 |
 | --- | --- |
 | `environment` | `test` / `prod`；选 prod 必须在 `confirm` 填 `DEPLOY-PROD` |
-| `components` | `all` / `frontend` / `backend` / `ai` |
+| `components` | `all` / `frontend` / `backend` / `ai` / `kb`（`all` 包含 `kb`） |
 | `git_ref` | 代码分支；留空则 test→`test`、prod→`dev` |
 | `skip_gate` | 紧急跳过测试门禁；日志 / 摘要 / 通知都会标注 |
 | `confirm` | 生产确认词 `DEPLOY-PROD` |
@@ -108,6 +108,13 @@
 5. Summary 与通知给出备份 id、是否发生回滚、Actions 链接；`deploy.log` 作为 artifact 保留 30 天。
 
 同一环境并发互斥（`concurrency`），不会出现两人同时发布互相覆盖。
+
+### 智库组件（`kb`）
+
+- **构建**：`doc-service/web` 按环境注入 `VITE_BASE`（test `/t/app/kb/`、prod `/p/app/kb/`）后执行 `npm run build`；server 源码与 `web/dist` 打成 `kb_portal.tar.gz`（不含 `.venv` / `.env` / `logs` / 测试）。
+- **部署**：覆盖 `kb-portal/server/app` 及迁移脚本（保留远端 `.venv` / `.env` / `logs`），整体替换 `kb-portal/web-dist`，随后重启 `test-open-robot-kb`（test）/ `openrobot-kb`（prod）；进程启动时自动执行 `alembic upgrade head`。
+- **备份/回滚**：`kb.tar.gz` 包含 `server/app`、`server/alembic`、`server/alembic.ini`、`server/pyproject.toml` 与 `web-dist`，回滚后同样重启智库 supervisor。
+- **注意**：`doc-service/server` 的 `pyproject.toml` 依赖尚未纳入 backend/ai 的依赖一致性门禁，依赖变更需人工同步服务器 `.venv`。
 
 ### 数据库结构门禁 / 自动补列（`--schema-mode`）
 
@@ -186,7 +193,7 @@
 
 ```
 $HOME/deploy_backups/test/20260923-152741-381030/
-├── frontend.tar.gz / backend.tar.gz / ai.tar.gz   # 仅本次要覆盖的组件
+├── frontend.tar.gz / backend.tar.gz / ai.tar.gz / kb.tar.gz   # 仅本次要覆盖的组件
 └── manifest.json                                  # id、环境、时间、来源(local|ci)、提交号、组件、各包大小与 sha256
 ```
 
