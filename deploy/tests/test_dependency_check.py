@@ -165,3 +165,28 @@ def test_probe_script_contains_expected_checks():
     assert "DEP_TOTAL=" in script
     # 探测脚本里的依赖缺失判定基于 dist-info（不依赖 pip）
     assert "metadata.version" in script
+
+
+def test_from_artifacts_stage_carries_backend_requirements(tmp_path, monkeypatch, remote):
+    """--from-artifacts 不 checkout 源码：后端产物必须带上 requirements.txt 供依赖门禁读取。"""
+    source = tmp_path / "repo"
+    (source / "backend" / "app").mkdir(parents=True)
+    (source / "backend" / "main.py").write_text("", encoding="utf-8")
+    (source / "backend" / "requirements.txt").write_text("fastapi>=0.139.1\n", encoding="utf-8")
+    (source / "backend" / "scripts").mkdir()
+    (source / "backend" / "scripts" / "schema_sync.py").write_text("print('schema')\n", encoding="utf-8")
+    artifact_dir = tmp_path / "artifacts"
+    deployment.build_artifacts(source, ["backend"], "test", "build:test", artifact_dir)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    monkeypatch.setattr(deployment, "tempfile", SimpleNamespace(mkdtemp=lambda **kwargs: str(stage)))
+    staged = deployment.stage_artifacts(artifact_dir, "test")
+    assert (staged / "backend" / "requirements.txt").read_text(encoding="utf-8") == "fastapi>=0.139.1\n"
+    cfg = deployment.SshConfig(
+        host="127.0.0.1", user="tester", port=22, identity="", sudo_password="",
+        dry_run=False, no_sudo=True, remote_tmp="~/tmp", local=True,
+    )
+    deployment.deploy_dependency_check(cfg, staged, {"CondaEnv": "/opt/ai", "SchemaPython": "/opt/be/bin/python"},
+                                       "check", ["backend"])
+    sent_paths = [p for p, _ in remote["sent"]]
+    assert str(staged / "backend" / "requirements.txt") in sent_paths
