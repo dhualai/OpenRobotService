@@ -2010,6 +2010,26 @@ async def update_task(
             if ticket.status == TicketStatus.RESOLVED and not roles.can_close:
                 raise HTTPException(status_code=400, detail="只允许发起人或被代理人确认已解决任务！")
 
+    # ── ticket_type 变更校验：仅限指定转换路径 + 独立权限码 ──
+    # 防止任意改 ticket_type 绕过步骤初始化/流程。
+    if ticket_update.ticket_type is not None and ticket_update.ticket_type != ticket.task_type:
+        _new_tt = ticket_update.ticket_type
+        _old_tt = ticket.task_type
+        # 1. BUG → FIX
+        if _old_tt == TicketType.BUG and _new_tt == TicketType.FIX:
+            if not has_permission_code(current_user, "backend:tasks:convert-bug-fix"):
+                raise HTTPException(403, detail="无权限执行 BUG 转基线缺陷操作")
+        # 2. FEATURE → REQUIREMENT
+        elif _old_tt == TicketType.FEATURE and _new_tt == TicketType.REQUIREMENT:
+            if not has_permission_code(current_user, "backend:tasks:convert-feature-requirement"):
+                raise HTTPException(403, detail="无权限执行功能需求转需求单操作")
+        # 其他转换路径一律禁止（避免未设计的跨类型流程）
+        else:
+            raise HTTPException(
+                400,
+                detail=f"不支持的工单类型转换：{_old_tt.value} → {_new_tt.value}",
+            )
+
     try:
         token = current_user.get('token')
         from_assignee = (getattr(ticket, "assigned_to", None) or "").strip()
@@ -2356,6 +2376,31 @@ async def submit_ticket_draft(
         )).first()
         if not exists:
             db.add(TaskParticipant(task_id=task_id, username=participant_username))
+
+    # ── 草稿转正式提交：USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
+    _tt_str = str(getattr(ticket.task_type, "value", ticket.task_type) or "").strip().lower()
+    if _tt_str in ("requirement", "fix"):
+        from app.modules.tasks.usp_participant_sync import fetch_default_participants_standalone
+        _usp_vid = None
+        _uv = meta.get("usp_version")
+        if isinstance(_uv, dict):
+            _usp_vid = _uv.get("id") or _uv.get("semver")
+        elif isinstance(_uv, str):
+            _usp_vid = _uv
+        try:
+            _defaults = await run_in_threadpool(fetch_default_participants_standalone, _tt_str, _usp_vid)
+            _set_by = actor_username(current_user) or "system"
+            for _role, _usernames in _defaults.items():
+                for _uname in _usernames:
+                    db.add(TaskParticipantRole(task_id=task_id, username=_uname, role=_role, set_by=_set_by))
+            if any(_defaults.values()):
+                logger.info(
+                    "submit-draft: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
+                    task_id, _tt_str, {r: len(v) for r, v in _defaults.items() if v},
+                )
+        except Exception:
+            logger.exception("submit-draft: 拉取 USP 默认参与人失败，已忽略")
+
     await db.commit()
     await db.refresh(ticket)
 
