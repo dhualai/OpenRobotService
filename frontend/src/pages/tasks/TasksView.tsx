@@ -1,7 +1,7 @@
 // 系统任务（供给视角）—— 上：AI 任务助手 / 下：工单卡片列表
 // 马卡龙极简风格（参考 macaron-minimal-ui 设计）：胶囊筛选 + 灰阶卡片信息层级；
 // 「待我处理」为按天时间轴。跨视图流转：消费 ticketDraft 自动建单。
-import { useState, useEffect, useCallback, useMemo, useRef, memo, Fragment } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
@@ -33,7 +33,7 @@ import { normalizeStatus, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, TICKET_TYPE_
 import { formatDateTime } from '@/shared/utils/url';
 // 相关性分类过滤条件：列表查询与分类角标计数共用（底部导航「待我处理」角标复用同一口径）
 import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_TASK_STATUS_VALUES, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
-import { Search, Calendar, SlidersHorizontal, ChevronDown, ChevronLeft, Star, Check, Plus, Minus, ArrowDown } from 'lucide-react';
+import { Search, Calendar, SlidersHorizontal, ChevronDown, ChevronLeft, Star, Check, CheckCheck, Plus, Minus, ArrowDown } from 'lucide-react';
 import type { DepRef, RelationRow } from './task-graph';
 import { buildFlatRefs, buildRelationRows, parentIds } from './task-graph';
 import PersonArrow from '@/shared/components/PersonArrow';
@@ -42,7 +42,7 @@ import { avatarUrl } from '@/api/profile';
 import { useHorizontalScroll } from '@/shared/hooks/useHorizontalScroll';
 import SubscriptionReminder from '@/shared/components/SubscriptionReminder';
 import { getMyProjects, type ProjectItem } from '@/api/projects';
-import { uploadCommentAttachment, getMyFollowupsCount } from '@/api/ticket';
+import { uploadCommentAttachment, getMyFollowupsCount, dismissRelatedTicket } from '@/api/ticket';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import ProjectSelect from '@/shared/components/ProjectSelect';
@@ -171,22 +171,6 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
 };
 
 const TASKS_VIEW_PREF_KEY = 'ors:tasks-list-view';
-// 「与我相关」筛选开关：隐藏已收藏（关注）的工单；按用户本地持久化，默认关闭
-const RELATED_HIDE_FOLLOWED_PREF_KEY = 'ors:tasks-related-hide-followed';
-
-function readStoredRelatedHideFollowed(userKey: string): boolean {
-  try {
-    return localStorage.getItem(`${RELATED_HIDE_FOLLOWED_PREF_KEY}:${userKey || 'anon'}`) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredRelatedHideFollowed(userKey: string, value: boolean): void {
-  try {
-    localStorage.setItem(`${RELATED_HIDE_FOLLOWED_PREF_KEY}:${userKey || 'anon'}`, value ? '1' : '0');
-  } catch { /* localStorage 不可用时仅本次会话生效 */ }
-}
 
 function parseTasksViewParam(raw: string | null): 'flat' | 'relation' | null {
   return raw === 'flat' || raw === 'relation' ? raw : null;
@@ -349,7 +333,7 @@ const buildFilterParams = (filter: {
 // 头像统一灰底白字（无头像时）/ 圆形头像图片（有 avatar_resource_id 时），
 // 信息层级靠字号与字重区分（参考 macaron-minimal-ui 设计）。
 // memo 包装：轮询回包数据不变时（sameTicketItems 复用旧引用）跳过卡片重渲染。
-const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number } }) {
+const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary, dismissible, onDismissRelated }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number }; dismissible?: boolean; onDismissRelated?: (id: string) => void }) {
   const creator = t.created_by_name || t.created_by || '-';
   const assignee = t.assigned_to_name || t.assigned_to || '-';
   // 收集需要从参与人堆叠中排除的身份 key：处理人 + 发起人（他们有独立展示区，
@@ -577,6 +561,18 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           {t.metadata_info?.ticket_kind !== 'kb_supplement' && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
             <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
           )}
+          {/* 仅「与我相关」视图：双勾图标标记已读后从我的列表移除（只影响当前用户） */}
+          {dismissible && onDismissRelated && (
+            <button
+              type="button"
+              className="task-card2__dismiss"
+              aria-label="标记已读，从与我相关移除"
+              title="标记已读，从「与我相关」移除"
+              onClick={(e) => { e.stopPropagation(); onDismissRelated(String(t.id)); }}
+            >
+              <CheckCheck size={17} strokeWidth={2} />
+            </button>
+          )}
           {/* 关注星标：stopPropagation 阻止冒泡到卡片 onClick（避免误开详情）；乐观更新由父层处理 */}
           {onToggleFollow && (
             <button
@@ -738,6 +734,8 @@ function RelationList({
   currentUsername,
   onToggleFollow,
   onLocateParticipant,
+  dismissible,
+  onDismissRelated,
 }: {
   rows: RelationRow<Ticket>[];
   collapsed: Set<string>;
@@ -748,6 +746,8 @@ function RelationList({
   currentUsername?: string;
   onToggleFollow?: (id: string, follow: boolean) => void;
   onLocateParticipant?: (id: string, p: ParticipantItem) => void;
+  dismissible?: boolean;
+  onDismissRelated?: (id: string) => void;
 }) {
   return (
     <div style={{ marginTop: 4 }}>
@@ -786,6 +786,8 @@ function RelationList({
                   : undefined
               }
               childSummary={r.childCount ? { done: r.childDone, total: r.childCount } : undefined}
+              dismissible={dismissible}
+              onDismissRelated={onDismissRelated}
             />
           </div>
         );
@@ -1069,11 +1071,6 @@ export default function TasksView() {
   useHorizontalScroll(filterChipsRef);
   const canViewAllTasks = hasPermission('frontend:task:all');
 
-  // 「与我相关」里的「隐藏已收藏」开关：按用户本地持久化，默认关闭
-  const relatedPrefUserKey = userId || username || '';
-  const [hideFollowedInRelated, setHideFollowedInRelated] = useState(
-    () => readStoredRelatedHideFollowed(relatedPrefUserKey),
-  );
   // 从 URL 初始化筛选状态
   const initialFilter = useRef(parseFilterFromUrl(searchParams));
   // 进详情再返回会卸掉本页；用内存缓存先画出上一屏，避免整页「加载中」
@@ -1083,7 +1080,6 @@ export default function TasksView() {
     user: userId || username || '',
     projects: projectIds || [],
     canViewAll: canViewAllTasks,
-    relatedHideFollowed: hideFollowedInRelated,
   })).current;
   const bootListCache = readTasksListCache(bootListCacheKey);
 
@@ -1489,9 +1485,7 @@ export default function TasksView() {
       // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致。
       const relevanceKey = relevanceFilter === 'global' && !canViewAllTasks ? 'all' : relevanceFilter;
       const filters: TicketFilterCondition[] = [
-        ...buildRelevanceFilters(relevanceKey, userId || username, projectIds, {
-          hideFollowed: relevanceKey === 'related' && hideFollowedInRelated,
-        }),
+        ...buildRelevanceFilters(relevanceKey, userId || username, projectIds),
         ...buildStatusFilterConditions(statusFilter, relevanceKey, ALL_STATUS_VALUES),
         ...listExtraFilters,
       ];
@@ -1532,7 +1526,6 @@ export default function TasksView() {
           user: userId || username || '',
           projects: projectIds || [],
           canViewAll: canViewAllTasks,
-          relatedHideFollowed: hideFollowedInRelated,
         }),
         tickets: items,
         total: data.total || 0,
@@ -1548,7 +1541,6 @@ export default function TasksView() {
       if (!silent) setLoading(false);
     }
   }, [page, listExtraFilters, relevanceFilter, username, userId, projectIds, sortBy, sortOrder, canViewAllTasks, view,
-    hideFollowedInRelated,
     search, statusFilter, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter,
     createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
@@ -1569,13 +1561,33 @@ export default function TasksView() {
     if (relevanceFilter === 'followed' && !follow) {
       fetchTicketsRef.current(true);
     }
-    // 「与我相关」开启「隐藏已收藏」时，收藏一张工单后它立即从当前列表移出（进入「我关注的」）
-    if (relevanceFilter === 'related' && hideFollowedInRelated && follow) {
-      setTickets((prev) => prev.filter((t) => t.id !== id));
+    // 「与我相关」里收藏 = 转移到「我关注的」：立即从当前「与我相关」列表移出（不再占用）
+    if (relevanceFilter === 'related' && follow) {
+      setTickets((prev) => prev.filter((t) => String(t.id) !== String(id)));
+      setRelatedTickets((prev) => prev.filter((t) => String(t.id) !== String(id)));
       setTotal((prev) => Math.max(0, prev - 1));
+      setRelevanceCounts((prev) => ({ ...prev, related: Math.max(0, (prev.related ?? 0) - 1) }));
       fetchTicketsRef.current(true);
     }
-  }, [relevanceFilter, hideFollowedInRelated]);
+  }, [relevanceFilter]);
+
+  // 「与我相关」已读/移除：仅当前列表移除，失败回滚重拉
+  const handleDismissRelated = useCallback(async (id: string) => {
+    const key = String(id);
+    setTickets((prev) => prev.filter((t) => String(t.id) !== key));
+    setRelatedTickets((prev) => prev.filter((t) => String(t.id) !== key));
+    setTotal((prev) => Math.max(0, prev - 1));
+    setRelevanceCounts((prev) => ({ ...prev, related: Math.max(0, (prev.related ?? 0) - 1) }));
+    try {
+      await dismissRelatedTicket(key);
+      Toast({ message: '已标记已读，从「与我相关」移除', theme: 'success' });
+      fetchCountsRef.current();
+    } catch (e) {
+      Toast({ message: `操作失败：${e instanceof Error ? e.message : ''}`, theme: 'error' });
+      fetchTicketsRef.current(true);
+      fetchCountsRef.current();
+    }
+  }, []);
 
   // 筛选状态变化时同步到 URL（搜索用即时值 searchInput，列表请求用防抖后的 search）
   useEffect(() => {
@@ -1725,9 +1737,7 @@ export default function TasksView() {
 
         return {
           filters: [
-            ...buildRelevanceFilters(key, userId || username, projectIds, {
-              hideFollowed: key === 'related' && hideFollowedInRelated,
-            }),
+            ...buildRelevanceFilters(key, userId || username, projectIds),
             // 状态口径按分类分别构建：归档补归档态；「与我相关」放宽已关闭补充单。
             ...buildStatusFilterConditions(statusFilter, key, ALL_STATUS_VALUES),
             ...listExtraFilters,
@@ -1754,7 +1764,7 @@ export default function TasksView() {
     } finally {
       countsFetchingRef.current = false;
     }
-  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks, hideFollowedInRelated]);
+  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks]);
   fetchCountsRef.current = fetchRelevanceCounts;
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
@@ -1792,16 +1802,6 @@ export default function TasksView() {
       // 从归档分类切回普通分类时，恢复默认状态筛选，避免归档状态把普通查询结果清空
       setStatusFilter([...DEFAULT_STATUS_VALUES]);
     }
-    setPage(1);
-  };
-
-  // 「隐藏已收藏」开关切换：只影响「与我相关」视图，偏好按用户本地持久化
-  const handleToggleHideFollowed = () => {
-    setHideFollowedInRelated((prev) => {
-      const next = !prev;
-      writeStoredRelatedHideFollowed(relatedPrefUserKey, next);
-      return next;
-    });
     setPage(1);
   };
 
@@ -2345,34 +2345,18 @@ export default function TasksView() {
           <div className="tasks-view__filter-row">
             <div ref={filterChipsRef} className="tasks-view__filter-chips">
               {relevanceOptions.map((option) => (
-                <Fragment key={option.value}>
-                  <button
-                    className={`tasks-view__filter-chip ${relevanceFilter === option.value ? 'is-active' : ''}`}
-                    onClick={() => { handleRelevanceChange(option.value); }}
-                  >
-                    {option.label}
-                    {typeof relevanceCounts[option.value] === 'number' && (
-                      <span className="tasks-count-badge">
-                        {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
-                      </span>
-                    )}
-                  </button>
-                  {option.value === 'related' && relevanceFilter === 'related' && (
-                    <button
-                      type="button"
-                      data-testid="tasks-hide-followed-toggle"
-                      aria-pressed={hideFollowedInRelated}
-                      title={hideFollowedInRelated
-                        ? '已隐藏我收藏的工单，点击恢复显示'
-                        : '已收藏的工单不再出现在「与我相关」'}
-                      className={`tasks-view__filter-chip tasks-view__filter-chip--toggle ${hideFollowedInRelated ? 'is-active' : ''}`}
-                      onClick={handleToggleHideFollowed}
-                    >
-                      <Star size={12} strokeWidth={2} fill={hideFollowedInRelated ? 'currentColor' : 'none'} />
-                      隐藏已收藏
-                    </button>
+                <button
+                  key={option.value}
+                  className={`tasks-view__filter-chip ${relevanceFilter === option.value ? 'is-active' : ''}`}
+                  onClick={() => { handleRelevanceChange(option.value); }}
+                >
+                  {option.label}
+                  {typeof relevanceCounts[option.value] === 'number' && (
+                    <span className="tasks-count-badge">
+                      {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
+                    </span>
                   )}
-                </Fragment>
+                </button>
               ))}
               <span className="tasks-view__filter-divider" aria-hidden="true" />
               <button
@@ -2531,6 +2515,8 @@ export default function TasksView() {
               currentUsername={username}
               onToggleFollow={handleToggleFollow}
               onLocateParticipant={openParticipantDiscussion}
+              dismissible={relevanceFilter === 'related'}
+              onDismissRelated={handleDismissRelated}
             />
           ) : (
             tickets.map((t) => (
@@ -2544,6 +2530,8 @@ export default function TasksView() {
                 onToggleFollow={handleToggleFollow}
                 onLocateParticipant={openParticipantDiscussion}
                 dep={flatRefs.get(t.id) ?? null}
+                dismissible={relevanceFilter === 'related'}
+                onDismissRelated={handleDismissRelated}
               />
             ))
           )}
