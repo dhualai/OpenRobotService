@@ -131,6 +131,22 @@
 - 含后端的 `--build-artifacts` 自动将 `backend/scripts/schema_sync.py` 放入产物的 `deploy/schema_sync.py`，不再仅依赖 workflow 额外复制；源文件缺失时构建立即失败。`--from-artifacts` 解包时将该脚本恢复到暂存目录的 `backend/scripts/`，优先使用与本次后端产物配套的版本，仍兼容旧版部署脚本同目录布局。
 - 校验脚本文件检查在远端备份前完成，缺失时列出查找路径并中止，不自动关闭结构门禁。旧产物缺少脚本时，需将修复合入实际部署的代码分支后重新触发完整构建/部署；仅重跑失败的 deploy job 会继续复用旧产物。
 
+### 依赖一致性门禁（`--dependency-mode`）
+
+**为什么需要**：2026-12-16 事故——`backend/app/core/google_auth.py` 顶部新增 `import jwt`，该模块被 `backend/app/__init__.py` 链式导入；AI 服务处理 `/api/ai/qa/ask/stream` 时延迟导入共享后端模块，prod 的 AI venv 没有 PyJWT，SSE 在 200 之后崩溃（`ERR_INCOMPLETE_CHUNKED_ENCODING`）。`ai/requirements.txt` 当天已补 `PyJWT>=2.13.0`，但**部署流水线只传代码不装依赖**，声明 ≠ 装上。该门禁把「requirements 声明 vs 目标 venv 实际安装」变成部署前校验。
+
+| 模式 | 行为 | 默认用于 |
+| --- | --- | --- |
+| `off` | 跳过 | 手动应急 |
+| `check` | 只读探测；任一目标缺包即**中止部署** | prod |
+| `sync` | 先 `--no-deps --ignore-installed` 定向补装缺失包并复测，仍缺才中止 | test |
+
+- 覆盖目标：`backend/requirements.txt` → 后端 venv 解释器（`SchemaPython`）；`ai/requirements.txt` → AI 解释器（`CondaEnv`，test 为 conda 环境名需拼绝对路径）。只统计不带 marker 或 marker 成立的运行时依赖；与 `pip` 无关，直接用 `importlib.metadata` 读 venv 的 dist-info。
+- 与结构门禁同口径：**在备份与上传代码之前**执行，失败时线上仍跑旧版；`sync` 只补 requirements 里声明且探测报告缺失的包，不会顺带升级其它依赖。
+- CI 用仓库 variable `DEPLOY_DEPENDENCY_MODE` 覆盖（`off|check|sync`）；摘要表格新增「依赖一致性」一行（来自 `DEPLOY_DEPENDENCY_SUMMARY=ai 缺=0/91 backend 缺=0/43`）。
+- 阈值对齐现状（2026-12-16 实测）：prod 本跑 `check`，当前实测阻断项为 `ai 缺 5/91`（`packaging==24.2(需>=26.2)、rich==13.9.4(需>=15.0)、colorlog/paramiko/pytest-asyncio 未安装`）与 `backend 缺 1/43`（`openpyxl` 未安装）——属既有漂移，需要先补齐环境或把 `DEPLOY_DEPENDENCY_MODE` 设为 `off` 再放开，否则下一次 prod 部署会被门禁拦下。
+- 解释器不存在 / 探测脚本异常（如 packaging 不可用）一律**中止**而不是静默放行。
+
 ## 三、回滚（Rollback）
 
 `workflow_dispatch` 的下拉选项是静态的，无法动态列出服务器上的备份，因此采用「先列后选」两步：
@@ -170,6 +186,8 @@ $HOME/deploy_backups/test/20260923-152741-381030/
 | 健康检查失败并自动回滚 | Summary 标注「自动回滚=是」，需人工确认服务；必要时再 Rollback 到更早备份 |
 | 部署前报「库结构落后于代码，已中止部署」 | 说明模型里有库中缺的列/索引。test 默认 `sync` 会自动补可空/有默认值的列；`需人工>0` 的项（NOT NULL 无默认值、改类型、删列等）需人工迁移（`backend/alembic/versions/` 或 `backend/scripts/apply_schema_patch.py`）。确认可忽略时用 `--schema-mode off`（或把 `DEPLOY_SCHEMA_MODE` 设为 `off`） |
 | 部署前报「缺少结构校验脚本」 | 这是产物依赖缺失，不是数据库结构差异。确认产物中有 `deploy/schema_sync.py`，使用包含修复的目标分支重新构建产物后部署；不要通过关闭数据库校验绕过，也不要只重跑旧产物的 deploy job |
+| 部署前报「依赖落后于代码，已中止部署」 | requirements 声明的包在目标 venv 里缺失或版本不符（日志列出缺哪些）。修复该环境后重跑部署；临时应急可把仓库 variable `DEPLOY_DEPENDENCY_MODE` 设为 `off`（或手动 `--dependency-mode off`），不建议长期挂 off |
+| 部署前报「依赖校验解释器不存在」或「探测脚本不可用」 | 环境配置/解释器路径有误，或 venv 里缺 `packaging`；不要绕过，先修环境 |
 | 没收到通知 | 未配置 `NOTIFY_WEBHOOKS` / `NOTIFY_WEBHOOK` 会跳过；Webhook 域名仅允许企业微信 / 飞书（防 SSRF）；某群策略与本次结果不匹配时也会跳过（如 `failure` 群在部署成功时不发）；目标配了 `envs` 且不在本次环境时同样跳过（如只配 `prod` 的群在 test 部署时不发）。日志会逐条打印每个目标的发送 / 跳过原因 |
 | 备份占用磁盘 | 调小 `DEPLOY_BACKUP_KEEP`，或到服务器清理 `~/deploy_backups/<env>/` |
 
@@ -181,7 +199,7 @@ $HOME/deploy_backups/test/20260923-152741-381030/
 
 （后端 `schema_sync.py` 的纯逻辑单测在 `backend/tests/test_schema_sync.py`，随 gate 的 `pytest` 一起跑。）
 
-结构校验脚本的打包、解包恢复、旧布局兼容及备份前缺文件拦截可单独验证：`python -m pytest deploy/tests/test_schema_artifacts.py -q`。全部使用本地临时文件并模拟远端调用，不连接数据库或服务器。
+结构校验脚本的打包、解包恢复、旧布局兼容及备份前缺文件拦截可单独验证：`python -m pytest deploy/tests/test_schema_artifacts.py -q`。全部使用本地临时文件并模拟远端调用，不连接数据库或服务器。依赖门禁的编排（缺包中止 / 补装复测 / 解释器缺失 / 探测异常 / 声明缺失）见 `deploy/tests/test_dependency_check.py`，同样全 mock。
 
 ```bash
 python -m pytest deploy/tests -q
