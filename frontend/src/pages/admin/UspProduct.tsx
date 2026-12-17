@@ -100,9 +100,12 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         )}
         {!releaseOnly && <>
         {activeId && <>
-        {!manual && <Link to={{ pathname: '/version-management/release', search: `?version=${encodeURIComponent(activeId)}` }}>查看版本 Release</Link>}
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
-        {manual && <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>}
+        <UspCard title="Release 与版本 tip" action={!manual && (
+          <Link className="usp-button" to="/version-management/release">查看全部 Release</Link>
+        )}>
+          <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
+        </UspCard>
         {manual ? <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}>
           <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
           <p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p>
