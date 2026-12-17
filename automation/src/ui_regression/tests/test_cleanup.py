@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from automation.src.ui_regression.cleanup import CleanupManager
 from automation.src.ui_regression.db_cleanup import (
@@ -178,13 +179,15 @@ def test_close_created_ticket_checks_persisted_status_after_closing_as_creator()
             return httpx.Response(200)
         assert request.url.path == "/t/api/tasks/837"
         status = "closed" if len(calls) == 4 else "in_progress"
-        return httpx.Response(200, json={"id": 837, "title": "return case", "status": status})
+        return httpx.Response(
+            200, json={"id": 837, "title": "return case", "project_id": "Leo_test", "status": status},
+        )
 
     with httpx.Client(
         base_url="http://backend.test/t", transport=httpx.MockTransport(handler),
     ) as client:
         manager = CleanupManager("http://backend.test/t", u1_username="u1", u1_password="pw", client=client)
-        result = manager.close_created_ticket(837, "return case")
+        result = manager.close_created_ticket(837, "return case", expected_project_id="Leo_test")
     assert result.outcome == "closed"
     assert result.previous_status == "in_progress"
     assert calls == [
@@ -211,19 +214,54 @@ def test_close_created_ticket_leaves_a_title_mismatch_untouched():
     assert result.previous_status is None
 
 
-def test_close_created_ticket_reports_failure_when_close_does_not_persist():
+@pytest.mark.parametrize("project_fields", [{"project_id": "another-project"}, {}])
+def test_close_created_ticket_leaves_wrong_or_missing_project_untouched(project_fields):
     def handler(request):
         if request.method == "POST":
             return httpx.Response(200, json={"access_token": "creator-token"})
-        if request.method == "PATCH":
-            return httpx.Response(200)
         assert request.method == "GET"
-        return httpx.Response(200, json={"id": 837, "title": "return case", "status": "in_progress"})
+        return httpx.Response(
+            200, json={"id": 837, "title": "return case", "status": "in_progress", **project_fields},
+        )
 
     with httpx.Client(
         base_url="http://backend.test", transport=httpx.MockTransport(handler),
     ) as client:
         manager = CleanupManager("http://backend.test", u1_username="u1", u1_password="pw", client=client)
-        result = manager.close_created_ticket(837, "return case")
+        result = manager.close_created_ticket(837, "return case", expected_project_id="Leo_test")
+    assert result.outcome == "failed"
+    assert result.previous_status is None
+
+
+@pytest.mark.parametrize(
+    ("readback_project_id", "readback_status"),
+    [("Leo_test", "in_progress"), ("another-project", "closed")],
+)
+def test_close_created_ticket_requires_readback_to_confirm_matching_closed_ticket(
+    readback_project_id, readback_status,
+):
+    patch_sent = False
+
+    def handler(request):
+        nonlocal patch_sent
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "creator-token"})
+        if request.method == "PATCH":
+            patch_sent = True
+            return httpx.Response(200)
+        assert request.method == "GET"
+        return httpx.Response(200, json={
+            "id": 837,
+            "title": "return case",
+            "project_id": readback_project_id if patch_sent else "Leo_test",
+            "status": readback_status if patch_sent else "in_progress",
+        })
+
+    with httpx.Client(
+        base_url="http://backend.test", transport=httpx.MockTransport(handler),
+    ) as client:
+        manager = CleanupManager("http://backend.test", u1_username="u1", u1_password="pw", client=client)
+        result = manager.close_created_ticket(837, "return case", expected_project_id="Leo_test")
+    assert patch_sent
     assert result.outcome == "failed"
     assert result.previous_status == "in_progress"

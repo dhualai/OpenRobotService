@@ -22,6 +22,7 @@ from .conftest import UiRegressionRuntime
 pytestmark = [pytest.mark.ui, pytest.mark.e2e]
 SCENARIO_ID = "service-ticket-lifecycle"
 PROJECT = "摇人吧服务号-测试"
+PROJECT_ID = "Leo_test"
 
 
 @contextmanager
@@ -86,7 +87,7 @@ def accepted_ticket(
     # Keep the chat request focused on creating the draft. The full problem details
     # are entered in the draft form, where the scenario verifies the ticket fields.
     question = (
-        f"我要在项目 Leo_test（{PROJECT}）提一个报障（problem）工单。"
+        f"我要在项目 {PROJECT_ID}（{PROJECT}）提一个报障（problem）工单。"
         f"标题：{title}。描述：[指定处理人：{assignee}]"
         "USP 使用问题，仅用于测试，无现场设备。"
         "请直接生成工单草稿。"
@@ -155,7 +156,9 @@ def accepted_ticket(
             try:
                 with allure.step("清理本次测试数据"):
                     if os.getenv("UI_REGRESSION_DEPLOYED") == "1" and ticket_id is not None:
-                        close = cleanup.close_created_ticket(ticket_id, title)
+                        close = cleanup.close_created_ticket(
+                            ticket_id, title, expected_project_id=PROJECT_ID,
+                        )
                         if trace is not None:
                             trace["status_before_cleanup"] = close.previous_status
                             already_closed = close.previous_status == close.outcome == "closed"

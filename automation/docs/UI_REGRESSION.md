@@ -1,5 +1,20 @@
 # 本地 UI 回归一键运行
 
+## 一键验收已部署的「我要摇人」17 步
+
+在仓库根目录用已安装自动化测试依赖的 Python 运行以下命令。首次使用需要在同一个 Python 环境执行 `python -m playwright install chromium`。
+
+```powershell
+python automation/scripts/run-ticket-lifecycle.py
+```
+
+- 脚本用 Playwright 直连摇人吧测试站，并执行与 GitHub UI Regression 共用的 [正式 17 步用例](testing/cases/UI-TICKET-LIFECYCLE-001.md)。运行会在 `Leo_test` 项目创建测试会话和工单。清理时先核对工单编号、标题和项目，再关闭符合条件的工单。
+- 默认使用提单人 `u1_auto`、处理人 `u2_auto`，处理人显示名为「自动化处理人」。使用其他测试账号时，可设置 `UI_REGRESSION_U1_USERNAME`、`UI_REGRESSION_U2_USERNAME` 和 `UI_REGRESSION_U2_DISPLAY_NAME`。
+- 口令可在终端隐藏输入，也可通过 `UI_REGRESSION_U1_PASSWORD` 和 `UI_REGRESSION_U2_PASSWORD` 提供。加 `--non-interactive` 时仅使用环境变量。加 `--headed` 可看到浏览器操作。
+- 终端显示本次执行结果和输出目录。每次运行的 JUnit 和 Allure 原始结果保存在 `automation/output/ticket-lifecycle/` 下各自的目录中。已安装 Allure CLI 时，可用 `allure serve` 打开本次的 `allure-results` 目录。
+
+以下章节说明本地 Gateway 联合回归入口。
+
 ## 1. 目标
 
 从干净终端运行一条命令，完成：
