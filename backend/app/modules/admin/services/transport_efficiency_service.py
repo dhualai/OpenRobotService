@@ -17,6 +17,10 @@ from app.modules.admin.models_das.models import (
     ProjectTransportEfficiencyRobot,
 )
 from app.modules.admin.services.data_service import DataService as AdminDataService
+from app.modules.admin.services.transport_efficiency_aggregate import (
+    aggregate_robots,
+    aggregate_summaries,
+)
 from app.modules.admin.utils_das.config import DATABASE_URL
 
 # 东八区时区常量（与 data_import_service._BEIJING_TZ 同源，但独立定义避免 import 循环）
@@ -133,6 +137,103 @@ class TransportEfficiencyService:
             return self._summary_to_dict(record) if record else None
         finally:
             db.close()
+
+    def get_range_efficiency(
+        self, project_code: str, start_date: str, end_date: str
+    ) -> Tuple[Optional[Dict], List[Dict], Optional[str]]:
+        """时间段聚合查询：把 [start_date, end_date] 内每天的数据聚合为一份 summary + robots。
+
+        数据来源优先级与单日查询一致：CollectionData（文件导入数据包）优先；
+        时间段内无 CollectionData 数据时回退到 ProjectTransportEfficiency / 明细表
+        （JSON 导入 / 旧 Excel 导入）。返回 (summary, robots, collection_time)。
+        """
+        summaries, robot_lists, collection_time = self._collection_range_daily(
+            project_code, start_date, end_date
+        )
+        if summaries:
+            return aggregate_summaries(summaries), aggregate_robots(robot_lists), collection_time
+
+        db = SessionLocal()
+        try:
+            summary_rows = (
+                db.query(ProjectTransportEfficiency)
+                .filter(
+                    ProjectTransportEfficiency.project_code == project_code,
+                    ProjectTransportEfficiency.report_date >= start_date,
+                    ProjectTransportEfficiency.report_date <= end_date,
+                )
+                .order_by(ProjectTransportEfficiency.report_date)
+                .all()
+            )
+            robot_rows = (
+                db.query(ProjectTransportEfficiencyRobot)
+                .filter(
+                    ProjectTransportEfficiencyRobot.project_code == project_code,
+                    ProjectTransportEfficiencyRobot.report_date >= start_date,
+                    ProjectTransportEfficiencyRobot.report_date <= end_date,
+                )
+                .order_by(ProjectTransportEfficiencyRobot.report_date)
+                .all()
+            )
+        finally:
+            db.close()
+
+        if not summary_rows and not robot_rows:
+            return None, [], None
+        summaries = [self._summary_to_dict(row) for row in summary_rows]
+        robot_lists = [[self._robot_to_dict(row) for row in robot_rows]] if robot_rows else []
+        return aggregate_summaries(summaries), aggregate_robots(robot_lists), None
+
+    def _collection_range_daily(
+        self, project_code: str, start_date: str, end_date: str
+    ) -> Tuple[List[Dict], List[List[Dict]], Optional[str]]:
+        """读取 CollectionData 时间段内每日的 GroupEfficiency 指标。
+
+        一次性按宽窗口查询（前后各放宽 1 天，原因同单日查询的时区错位说明），
+        再按记录自带 start_time 的北京时间归属日过滤出 [start_date, end_date] 内的记录；
+        同一天有多条记录时取第一条（与单日查询口径一致）。
+        """
+        day_start = datetime.strptime(start_date, "%Y-%m-%d")
+        day_end = datetime.strptime(end_date, "%Y-%m-%d")
+        start = (day_start - timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
+        end = (day_end + timedelta(days=2)).strftime("%Y-%m-%d 00:00:00")
+        result = AdminDataService.get_collection_data_for_indicators(
+            project=project_code,
+            tag="GroupEfficiency",
+            indicators=["*"],
+            start_time=start,
+            end_time=end,
+        )
+        content = result.get("content") if isinstance(result, dict) else None
+        collection_time = result.get("collection_time") if isinstance(result, dict) else None
+        if not content:
+            return [], [], collection_time
+
+        summaries: List[Dict] = []
+        robot_lists: List[List[Dict]] = []
+        seen_dates = set()
+        saw_dated_record = False
+        dateless_metrics = None
+        for data_obj in content:
+            found = _find_metrics(data_obj)
+            if not found:
+                continue
+            start_iso = data_obj.get("start_time") if isinstance(data_obj, dict) else None
+            if isinstance(start_iso, str) and len(start_iso) >= 10:
+                saw_dated_record = True
+                bj_date = _beijing_date_of_iso(start_iso) or start_iso[:10]
+                if start_date <= bj_date <= end_date and bj_date not in seen_dates:
+                    seen_dates.add(bj_date)
+                    summary, robots = self._metrics_to_summary_and_robots(found)
+                    summaries.append(summary)
+                    robot_lists.append(robots)
+            elif dateless_metrics is None:
+                dateless_metrics = found
+        if not summaries and not saw_dated_record and dateless_metrics is not None:
+            summary, robots = self._metrics_to_summary_and_robots(dateless_metrics)
+            summaries.append(summary)
+            robot_lists.append(robots)
+        return summaries, robot_lists, collection_time
 
     def get_robot_efficiency(self, project_code: str, report_date: str) -> List[Dict]:
         db = SessionLocal()
