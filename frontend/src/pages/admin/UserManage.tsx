@@ -219,7 +219,7 @@ export default function UserManage() {
   const [globalRoleSaving, setGlobalRoleSaving] = useState(false);
   // 项目角色（role_type='project'）+ 全部项目列表，用于项目角色编辑弹窗
   const [projectRoles, setProjectRoles] = useState<{ id: string; name: string }[]>([]);
-  const [allProjects, setAllProjects] = useState<{ id: string; name: string }[]>([]);
+  const [allProjects, setAllProjects] = useState<{ id: string; name: string; code?: string }[]>([]);
   const [projectRoleEditVisible, setProjectRoleEditVisible] = useState(false);
   const [projectRoleChecked, setProjectRoleChecked] = useState<Set<string>>(new Set());
   const [projectRoleSelProject, setProjectRoleSelProject] = useState<string>('');
@@ -268,12 +268,12 @@ export default function UserManage() {
         setSystemRoles(sysRoles);
         setProjectRoles(projRoles);
         const pMap = new Map<string, string>();
-        const projList: { id: string; name: string }[] = [];
+        const projList: { id: string; name: string; code?: string }[] = [];
         normalizeList<{ id?: string; project_code: string; name: string }>(projectsData).forEach((p) => {
           pMap.set(p.project_code, p.name);
           if (p.id) {
             pMap.set(p.id, p.name);
-            projList.push({ id: p.id, name: p.name });
+            projList.push({ id: p.id, name: p.name, code: p.project_code || p.id });
           }
         });
         setAllProjects(projList);
@@ -359,6 +359,19 @@ export default function UserManage() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteForm, setInviteForm] = useState({ count: 1, maxUses: 1, expiresDays: '', projectId: '', note: '' });
   const [inviteGenerating, setInviteGenerating] = useState(false);
+
+  // 绑定项目下拉：显示「名称（编码）」，搜索按名称/编码模糊匹配；提交仍用项目 id
+  const inviteProjectLabelOf = (p: { name: string; code?: string }) =>
+    p.code && p.code !== p.name ? `${p.name}（${p.code}）` : p.name;
+  const inviteProjectOptions = useMemo(() => allProjects.map(inviteProjectLabelOf), [allProjects]);
+  const inviteProjectLabel = useMemo(() => {
+    const hit = allProjects.find((p) => p.id === inviteForm.projectId);
+    return hit ? inviteProjectLabelOf(hit) : '';
+  }, [allProjects, inviteForm.projectId]);
+  const handleInviteProjectPick = (label: string) => {
+    const hit = allProjects.find((p) => inviteProjectLabelOf(p) === label);
+    setInviteForm((p) => ({ ...p, projectId: hit?.id || '' }));
+  };
 
   const loadInvites = async () => {
     setInviteLoading(true);
@@ -1440,13 +1453,16 @@ export default function UserManage() {
             </div>
           </div>
           <div className="mac-field">
-            <span className="mac-field__label">绑定项目 ID（选填，注册后自动加入）</span>
+            <span className="mac-field__label">绑定项目（选填，注册后自动加入）</span>
             <div className="mac-field__content">
-              <input
-                className="mac-input"
-                value={inviteForm.projectId}
-                onChange={(e) => setInviteForm((p) => ({ ...p, projectId: e.target.value }))}
-                placeholder="project id"
+              <FilterableSelect
+                value={inviteProjectLabel}
+                onChange={handleInviteProjectPick}
+                options={inviteProjectOptions}
+                placeholder="搜索项目名称/编码"
+                title="选择项目"
+                searchPlaceholder="搜索项目名称或编码…"
+                clearable
               />
             </div>
           </div>
@@ -1489,7 +1505,7 @@ export default function UserManage() {
                     <div style={{ fontWeight: 600, fontSize: 14 }}>{it.code}</div>
                     <div style={{ color: '#999', fontSize: 12, marginTop: 2 }}>
                       {it.status} · {it.used_count}/{it.max_uses} 次
-                      {it.project_id ? ` · 绑定项目 ${it.project_id}` : ''}
+                      {it.project_id ? ` · 绑定项目 ${projectNameMap.get(it.project_id) || it.project_id}` : ''}
                       {it.note ? ` · ${it.note}` : ''}
                     </div>
                   </div>
