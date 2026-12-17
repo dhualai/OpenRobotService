@@ -58,6 +58,12 @@ class DocumentsUpdate(BaseModel):
     document_ids: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(max_length=200)
 
 
+class ReleaseTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str | None = Field(default=None, max_length=32, pattern=r"^(?:[1-9][0-9]{0,18}|default:[1-4])$")
+
+
 class VersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -410,7 +416,8 @@ def get_weekly_release_task(
 
 @router.post("/versions/{version_id}/release-task")
 def trigger_weekly_release_task(
-    version_id: VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    version_id: VersionId, body: ReleaseTaskCreate | None = None,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
     from app.modules.admin.services.usp_weekly_release import ensure_release, release_task_state
 
@@ -426,7 +433,9 @@ def trigger_weekly_release_task(
             return state
         if not state["can_generate"]:
             raise HTTPException(409, detail=state["message"])
-        ensure_release(db, settings.version_id, now)
+        ticket = ensure_release(db, settings.version_id, now, step_id=body.step_id if body else None, actor=actor)
+        if ticket is None:
+            raise HTTPException(409, detail="版本单配置已变更，请刷新后重试")
         db.commit()
         return release_task_state(db, release_settings(db, version_id), now, can_edit=True)
     except IntegrityError:

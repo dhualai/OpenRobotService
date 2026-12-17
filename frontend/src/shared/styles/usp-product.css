@@ -49,6 +49,7 @@ ul.usp-feature__cell-scope { padding-left: 15px; }
 .usp-card { padding: 16px; min-width: 0; }
 .usp-card__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--mac-border, #e8eef1); }
 .usp-card__header h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.usp-release-task__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .usp-card__body { margin-top: 12px; min-width: 0; }
 .usp-card h3 { margin: 0 0 9px; font-size: 13px; font-weight: 600; }
 .usp-card h4 { margin: 12px 0 5px; font-size: 12px; font-weight: 600; }

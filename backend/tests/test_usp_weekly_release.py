@@ -106,7 +106,7 @@ def test_retry_and_restart_reuse_ticket_even_after_it_is_closed(database):
         assert len(list(db.scalars(select(TaskOperationLog)))) == 5
 
 
-@pytest.mark.parametrize("reason", ["missing", "inactive", "outside_department", "multiple", "missing_step"])
+@pytest.mark.parametrize("reason", ["missing", "inactive", "outside_department", "multiple"])
 def test_invalid_configuration_does_not_generate_unassigned_or_wrongly_assigned_ticket(database, reason):
     with Session(database.engine) as db:
         if reason == "missing":
@@ -119,8 +119,6 @@ def test_invalid_configuration_does_not_generate_unassigned_or_wrongly_assigned_
         elif reason == "multiple":
             db.execute(database.users.insert().values(id="pm2", username="second", name="第二位产品经理", status="active", department_id=usp.KB_DEPT_ID))
             db.add(UspVersionMember(version_id="2.11.1", role="产品经理", user_id="pm2", updated_by="editor"))
-        else:
-            db.query(TaskStep).filter(TaskStep.task_type == TaskType.RELEASE).delete()
         db.commit()
     run(database)
     with Session(database.engine) as db:

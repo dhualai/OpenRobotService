@@ -28,6 +28,13 @@ describe('USP API', () => {
     expect(requests.docs).not.toHaveBeenCalled();
   });
 
+  it('发送版本单携带选择的阶段，保持阶段 ID 字符串精度', async () => {
+    await triggerUspReleaseTask('2.11.1', '9007199254740993');
+    expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/2.11.1/release-task', {
+      method: 'POST', body: JSON.stringify({ step_id: '9007199254740993' }),
+    });
+  });
+
   it('历史分页、工单搜索和 AI 草稿使用受限业务接口和字符串 ID', async () => {
     await fetchUspReleaseHistory('legacy/version', { limit: 20, before: 'parent/id' });
     expect(requests.admin).toHaveBeenLastCalledWith('/usp/versions/legacy%2Fversion/release/history?limit=20&before=parent%2Fid', { skipCache: true });
