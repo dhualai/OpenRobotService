@@ -50,6 +50,9 @@ ul.usp-feature__cell-scope { padding-left: 15px; }
 .usp-card__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--mac-border, #e8eef1); }
 .usp-card__header h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .usp-release-task__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.usp-release-index-link { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 32px; padding: 0 8px; border-radius: 6px; color: #176582; font-size: 12px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.usp-release-index-link:hover { background: #e8f5f9; }
+.usp-release-index-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .usp-card__body { margin-top: 12px; min-width: 0; }
 .usp-card h3 { margin: 0 0 9px; font-size: 13px; font-weight: 600; }
 .usp-card h4 { margin: 12px 0 5px; font-size: 12px; font-weight: 600; }
@@ -145,15 +148,6 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .dashboard-product-entry { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; padding: 18px; color: #2e98be; background: #e0f6fc; border: 1px solid #d8eff6; border-radius: 16px; box-shadow: 0 2px 4px #233f570a; font-size: 13px; text-decoration: none; }
 .dashboard-product-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .dashboard-product-entry:hover { background: #d4f0fa; }
-.dashboard-product-entry--with-menu { position: relative; padding: 0; overflow: hidden; }
-.dashboard-product-entry__main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 88px; padding: 18px 96px; color: inherit; text-decoration: none; }
-.dashboard-product-entry__menu { position: absolute; top: 50%; right: 14px; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; color: #1f7fa3; font-size: 12px; text-decoration: none; white-space: nowrap; background: #fff; border: 1px solid #bfe3ef; border-radius: 999px; }
-.dashboard-product-entry__menu:hover { background: #f0fbfe; border-color: #8fd2e8; }
-@media (max-width: 720px) {
-  .dashboard-product-entry--with-menu { padding: 14px 10px; }
-  .dashboard-product-entry__main { min-height: 0; padding: 0 0 10px; }
-  .dashboard-product-entry__menu { position: static; transform: none; }
-}
 @media (max-width: 540px) {
   .usp-product__content { padding: 12px 10px 28px; gap: 12px; }
   .usp-card { padding: 14px; }
