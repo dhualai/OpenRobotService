@@ -1191,7 +1191,8 @@ def deploy_kb(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool):
 
     kb_remote = env["KbRemote"]
     # server 下只覆盖本次产物包含的代码/迁移，保留 .venv/.env/logs；
-    # web-dist 整体替换。进程重启时 app lifespan 会自动执行 alembic upgrade head。
+    # web-dist 整体替换。进程启动不会自动迁移（AUTO_MIGRATE 默认关闭），
+    # 含新迁移时需先由专人手工执行 alembic upgrade head，部署只负责覆盖代码与重启。
     extract_cmd = (
         f'KB="{kb_remote}" && mkdir -p "$KB/server" "$KB/web-dist" '
         f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
