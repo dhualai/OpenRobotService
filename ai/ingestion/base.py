@@ -456,16 +456,20 @@ class BaseIngester(ABC, Generic[T]):
     def _other_env_active_collections() -> set:
         """扫描相邻部署目录里的活跃集合指针，返回所有仍被引用的集合名。
 
-        部署布局是 `<apps>/<Deployment>/ai/kb/active_<domain>_collection.txt`，
-        KB 源目录是 `<apps>/<DataDir>/kb`（config._KB_DIR）。以 KB 目录的父级为
-        apps 根，收集所有 `*/ai/kb/active_*_collection.txt` 的取值；拿不到就返回空集
+        部署布局是 `<apps>/<Deployment>/ai/kb/active_<domain>_collection.txt`。
+        以本部署的 pointer 目录反推 apps 根（`<apps>/<Deployment>/ai/kb` → `<apps>`），
+        收集所有 `*/ai/kb/active_*_collection.txt` 的取值；拿不到就返回空集
         （单机开发只有一个部署，行为与旧版一致）。
+
+        不能用 `_KB_DIR` 反推：`/data/apps/OpenRobotService_Data` 是软链，
+        `_KB_DIR` 在 config 里已 `.resolve()` 成 `/data/apps/OpenRobotService-Data/kb`，
+        其父级里没有部署目录 → glob 永远为空 → 保护失效（1216 又删了生产 team/company 集合）。
         """
         refs: set = set()
         try:
-            from ai.config import _KB_DIR  # noqa: PLC0415
+            from ai.config import _POINTER_DIR  # noqa: PLC0415
 
-            apps_root = Path(_KB_DIR).resolve().parent
+            apps_root = Path(_POINTER_DIR).parents[2]  # <apps>/<Deployment>/ai/kb -> <apps>
             if not apps_root.is_dir():
                 return refs
             for p in apps_root.glob("*/ai/kb/active_*_collection.txt"):
