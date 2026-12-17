@@ -197,11 +197,7 @@ def test_new_super_admin_is_guest_without_write(db):
     db.commit()
 
     assert db.get(User, "sa").role == "guest"
-    perms = {
-        g.product: g.perm
-        for g in db.query(Grant).filter(Grant.username == "sa").all()
-    }
-    assert perms == {"usp": "read", "ors": "read"}
+    assert db.query(Grant).filter(Grant.username == "sa").count() == 0
 
 
 def test_new_ors_admin_account_still_doc_admin(db):

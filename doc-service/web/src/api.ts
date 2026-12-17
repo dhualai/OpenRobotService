@@ -133,6 +133,7 @@ export type Me = {
   week?: string;
   can_log_hours?: boolean;
   can_edit_requirements?: boolean;
+  can_read_requirements?: boolean;
   can_manage_users?: boolean;
   can_delete?: boolean;
   can_protect?: boolean;
