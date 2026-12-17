@@ -19,10 +19,10 @@ export function TopologyPage() {
   const board = sp.get("board") || defaultBoard(product);
   const [help, setHelp] = useState(false);
   const [testErr, setTestErr] = useState("");
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v1/me"), staleTime: 0 });
   const view =
     sp.get("tab") === "reqs" && me.data?.can_read_requirements !== false ? "reqs" : "features";
   const tag = sp.get("tag") === "project" ? "project" : "product";
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v1/me"), staleTime: 0 });
   const graph = useQuery({
     queryKey: ["graph", product, board],
     queryFn: () => api<Graph>(`/api/v1/products/${product}/graph?board=${encodeURIComponent(board)}`),
