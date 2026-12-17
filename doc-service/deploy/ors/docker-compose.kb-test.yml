@@ -1,4 +1,4 @@
 # 智库不再自带 Postgres。
-# 表建在摇人吧的 MySQL helpdesk_724，表名 kb_*。
+# test 环境表建在 helpdesk_test（账号 kb_test），prod 在 helpdesk_724（账号 kb_prod），表名 kb_*。
 # 连接串写在 supervisor-test-open-robot-kb.conf 的 DATABASE_URL。
 name: kb-portal-test
