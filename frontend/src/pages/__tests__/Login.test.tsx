@@ -61,6 +61,17 @@ describe('Login', () => {
     expect(screen.getByText(/机器人开源平台/)).toBeInTheDocument();
   });
 
+  it('隐私政策与服务条款链接指向部署前缀下的静态页（ORS-1521）', () => {
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole('link', { name: '隐私政策与服务条款' });
+    expect(link.getAttribute('href')).toBe(`${import.meta.env.BASE_URL}privacy.html`);
+    expect(link.getAttribute('target')).toBe('_blank');
+  });
+
   it('包含账号与密码输入框', () => {
     render(
       <MemoryRouter>

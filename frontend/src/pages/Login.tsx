@@ -385,9 +385,10 @@ export default function Login() {
         )}
       </form>
 
-        {/* 隐私政策与服务条款（ORS-1521）：登录方式底部小字，主流网站做法；相对路径 /p/app/ 与 /t/app/ 环境通用 */}
+        {/* 隐私政策与服务条款（ORS-1521）：登录方式底部小字，主流网站做法；
+            用 BASE_URL 拼绝对路径（/p/app/privacy.html、/t/app/privacy.html），避免嵌套路由下相对路径解析错位 */}
         <p className="login-card__hint">
-          <a href="privacy.html" target="_blank" rel="noreferrer" style={{ color: '#1a73e8' }}>
+          <a href={`${import.meta.env.BASE_URL}privacy.html`} target="_blank" rel="noreferrer" style={{ color: '#1a73e8' }}>
             隐私政策与服务条款
           </a>
         </p>
