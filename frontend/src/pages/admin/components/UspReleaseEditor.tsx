@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { UspKnowledgeRelease } from '@/api/usp';
 import { useProductApi } from './productApi';
 import UspReleaseDraftPicker from './UspReleaseDraftPicker';
+import UspReleaseFeatureReview from './UspReleaseFeatureReview';
 
 export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent, onSaved, onClose }: {
   snapshot: UspKnowledgeRelease; knowledgePath?: string; loadCurrent: () => Promise<UspKnowledgeRelease | null>;
@@ -11,6 +12,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   const [base, setBase] = useState(snapshot);
   const [content, setContent] = useState(snapshot.draft_content ?? snapshot.pending_content ?? snapshot.content ?? '');
   const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
+  const [featureChanges, setFeatureChanges] = useState(snapshot.feature_changes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -26,7 +28,8 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
     try {
       const saved = knowledgePath
         ? await saveUspKnowledgeReleaseByPath(knowledgePath, { content, revision: base.revision })
-        : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision, ...(publish ? { publish } : {}) });
+        : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision, ...(publish ? { publish } : {}),
+          ...(featureChanges ? { feature_changes: featureChanges } : {}) });
       if (active.current) onSaved(saved);
     } catch (failure) {
       if (!active.current) return;
@@ -71,7 +74,13 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       {!knowledgePath && <label className="usp-release-field">版本 tip<textarea aria-label="版本 tip" rows={3} value={tip} disabled={busy || picking} onChange={(event) => setTip(event.target.value)} /></label>}
       {knowledgePath && <p className="usp-hint">知识库编辑只更新正文，版本 tip 保持不变。</p>}
       {!picking && <button className="usp-button" type="button" disabled={busy} onClick={() => setPicking(true)}>从工单生成 AI 草稿</button>}
-      {picking && <UspReleaseDraftPicker versionId={base.version_id} onCancel={() => setPicking(false)} onDraft={(draft) => { setContent(draft); setPicking(false); }} />}
+      {picking && <UspReleaseDraftPicker versionId={base.version_id} onCancel={() => setPicking(false)} onDraft={(draft) => {
+        setContent(draft.content);
+        if (base.draft_supported && !knowledgePath) setFeatureChanges(draft.feature_changes ?? []);
+        setPicking(false);
+      }} />}
+      {base.draft_supported && !knowledgePath && !!featureChanges?.length && <UspReleaseFeatureReview
+        changes={featureChanges} content={content} disabled={busy || picking} onChange={setFeatureChanges} />}
       {error && <p className="usp-error" role="alert">{error}</p>}
       {needsRefresh && <button className="usp-button" type="button" disabled={busy || picking} onClick={refresh}>载入最新版本进行比较</button>}
       <div className="usp-editor__actions">

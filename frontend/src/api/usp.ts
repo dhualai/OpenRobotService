@@ -44,15 +44,20 @@ export type UspKnowledgeRelease = {
   draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;
+  feature_changes?: UspReleaseFeatureChange[];
 };
-export type UspReleaseUpdate = { content: string; tip: string; revision: string; publish?: boolean };
+export type UspReleaseFeatureChange = {
+  bullet: string; task_ids: string[]; feature_id?: string | null; related_feature_ids: string[];
+  name: string; platform: string; change_type: string; scope_additions: string[];
+};
+export type UspReleaseUpdate = { content: string; tip: string; revision: string; publish?: boolean; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseHistoryItem = {
   id: string; parent_id?: string | null; content: string; tip: string; updated_by?: string | null;
   updated_by_name?: string | null; updated_at?: string | null; source?: string;
 };
 export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
 export type UspReleaseWorkOrder = { id: string; title: string; status: string };
-export type UspReleaseDraft = { content: string; task_ids: string[] };
+export type UspReleaseDraft = { content: string; task_ids: string[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
   steps: { id: string; step_name: string }[]; using_default_steps: boolean;
@@ -115,9 +120,9 @@ export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledg
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }
 
-export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision, publish }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
+export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision, publish, feature_changes }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, {
-    method: 'PUT', body: JSON.stringify({ content, tip, revision, publish }),
+    method: 'PUT', body: JSON.stringify({ content, tip, revision, publish, feature_changes }),
   });
 }
 
