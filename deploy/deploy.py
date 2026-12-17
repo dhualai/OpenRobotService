@@ -693,13 +693,13 @@ def _schema_expected_dir(cfg: SshConfig, repo_root: Path) -> str:
 
 
 def _schema_result(output: str) -> dict:
-    """从脚本输出里抓取 SCHEMA_* 标记（键值对形式）。"""
+    """从脚本输出里抓取 SCHEMA_ / DEP_ 标记（键值对形式）。"""
     values = {}
     for line in output.splitlines():
         line = line.strip()
         if "=" in line:
             key, val = line.split("=", 1)
-            if key.startswith("SCHEMA_"):
+            if key.startswith(("SCHEMA_", "DEP_")):
                 values[key] = val.strip()
     return values
 
@@ -796,6 +796,224 @@ exit 0
         )
 
     write_ok(f"结构校验通过：{summary}")
+    return summary
+
+
+# ---------- 依赖一致性（部署前门禁，可选自动补齐） ----------
+DEPENDENCY_MODES = ("off", "check", "sync")
+
+# 环境目标：requirements 相对仓库根，python 取各环境实际运行的解释器（与 supervisor
+# program 的 command 一致）；pip 运行用 -m pip，保证装进该解释器而非 PATH 上的系统 pip。
+# 注意 test 的 CondaEnv 是 conda 环境名（不是路径），需拼成 miniconda 下的绝对路径。
+_DEPENDENCY_TARGETS = {
+    "ai": {
+        "requirements": "ai/requirements.txt",
+        "python": lambda env: (
+            f"{env['CondaEnv']}/bin/python"
+            if str(env["CondaEnv"]).startswith("/")
+            else f"/data/home/usp-a/miniconda3/envs/{env['CondaEnv']}/bin/python"
+        ),
+    },
+    "backend": {
+        "requirements": "backend/requirements.txt",
+        "python": lambda env: env["SchemaPython"],
+    },
+}
+
+# 运行环境里应有的「发行包名 -> 已装版本与 requirements 声明不符就报缺」检查，
+# 用 importlib.metadata 直接读 venv 的 dist-info，不依赖 pip 在不在 venv 里。
+# {req_json} 为 requirements 的绝对路径（JSON 引号→shell 安全字面量）。
+_REQUIREMENT_PROBE = r"""py={pym_json}
+if [ ! -x "$py" ] && ! command -v "$py" >/dev/null 2>&1; then echo "DEP_PY_MISSING=$py"; exit 0; fi
+"$py" - {req_json} <<'DEP_PROBE_2F3A_EOF'
+import sys
+from importlib import metadata
+from pathlib import Path
+
+try:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+except Exception as exc:
+    print("DEP_PROBE_ERROR=packaging 不可用: " + str(exc))
+    sys.exit(0)
+
+reqs = []
+for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = raw.split("#", 1)[0].strip()
+    if not line or line.startswith("-"):
+        continue
+    try:
+        req = Requirement(line)
+    except Exception:
+        continue
+    reqs.append(req)
+
+missing = []
+runtime = 0
+for req in reqs:
+    if req.marker is not None and not req.marker.evaluate():
+        continue
+    runtime += 1
+    name = canonicalize_name(req.name)
+    try:
+        ver = metadata.version(req.name)
+    except metadata.PackageNotFoundError:
+        missing.append(name + "(未安装)")
+        continue
+    if req.specifier and Version(ver) not in req.specifier:
+        missing.append(name + "==" + ver + "(需" + str(req.specifier) + ")")
+
+print("DEP_TOTAL=" + str(runtime))
+print("DEP_MISSING=" + str(len(missing)))
+print("DEP_MISSING_LIST=" + (",".join(missing[:8]) + (" ..." if len(missing) > 8 else "") or "无"))
+sys.exit(0)
+DEP_PROBE_2F3A_EOF
+exit 0
+"""
+
+
+_PKG_LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)=(.+)$")
+_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _split_missing(detail: str) -> tuple:
+    """把探测输出的 DEP_MISSING_LIST 拆为（未安装包名列表, 版本不符条目列表）。
+
+    「未安装」可安全自动补装（只增不改，不影响任何已装包）；
+    「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突
+    （2026-12-17 实证：ai/requirements 曾声明 rich>=15，而线上 httpx 要求
+    rich<14，自动升级会打断 LLM 调用链），必须人工核对后处理。
+    """
+    uninstalled, mismatched = [], []
+    for raw in detail.replace("...", "").split(","):
+        part = raw.strip()
+        if not part or part == "无":
+            continue
+        if "(未安装)" in part:
+            name = part[:part.find("(未安装)")].strip()
+            if _PKG_NAME_RE.match(name):
+                uninstalled.append(name)
+        elif "(需" in part and "==" in part:
+            mismatched.append(part)
+    return uninstalled, mismatched
+
+
+def _dependency_requirements_file(repo_root: Path, target: str) -> Path:
+    rel = _DEPENDENCY_TARGETS[target]["requirements"]
+    path = repo_root / rel
+    if not path.is_file():
+        raise RuntimeError(f"依赖门禁缺少声明文件: {rel}（请确认产物/仓库结构完整）")
+    return path
+
+
+def _dependency_markers(cfg: SshConfig, env: dict, repo_root: Path, targets: list) -> dict:
+    """把各目标需求的声明文件送上去并实测运行环境，返回 SCHEMA_ 风格的结果字典。"""
+    values = {}
+    for target in targets:
+        spec = _DEPENDENCY_TARGETS[target]
+        req_file = _dependency_requirements_file(repo_root, target)
+        # 文件放家目录固定名：覆盖式投递，避免切换目标（ai/backend）时旧文件残留
+        rel_remote = f"tmp/ors_dep_{target}.txt"
+        send_file(cfg, str(req_file), rel_remote)
+        python_bin = spec["python"](env)
+        probe = _REQUIREMENT_PROBE.format(
+            pym_json=json.dumps(python_bin),
+            req_json=json.dumps(f"$HOME/{rel_remote}"),
+        )
+        output = run_remote_script(cfg, probe, label=f"依赖一致性[{target}]")
+        result = _schema_result(output)
+        # 探测脚本自身异常（packaging 缺失等）→ 直接带详情上抛，便于定位
+        if not result.get("DEP_TOTAL") and not result.get("DEP_PY_MISSING") \
+                and not result.get("DEP_PROBE_ERROR"):
+            raise RuntimeError(f"依赖探测未返回结果（{target}）: {output.strip()[-500:]}")
+        values[target] = result
+    return values
+
+
+def deploy_dependency_check(cfg: SshConfig, repo_root: Path, env: dict, mode: str, targets: list) -> str:
+    """部署前置依赖门禁：比对 requirements 声明与目标 venv 实际安装。
+
+    check：只读探测，任何目标缺包即中止（此刻新代码尚未上传，线上仍跑旧版）。
+    sync ：先 --no-deps 补装缺失包并复测，仍缺才中止（已装同版本/更高版本不重装）。
+    返回一行摘要；解释器缺失按部署失败处理（配置或产物错误，不静默放行）。
+    """
+    write_step("【依赖】requirements 与运行环境一致性校验")
+    if mode not in DEPENDENCY_MODES:
+        raise RuntimeError(f"无效的依赖检查模式: {mode}")
+    if cfg.dry_run:
+        # 干跑不连远程；只校验声明文件在本地存在，避免把校验失败当成 dry-run 结果
+        for target in targets:
+            _dependency_requirements_file(repo_root, target)
+        write_info(f"[dryrun] 跳过依赖探测（模式={mode}，目标={','.join(targets)}）")
+        return f"（dry-run 未执行；模式={mode}）"
+
+    values = _dependency_markers(cfg, env, repo_root, targets)
+    for target in targets:
+        res = values.get(target, {})
+        if res.get("DEP_PY_MISSING"):
+            raise RuntimeError(f"依赖校验解释器不存在: {res['DEP_PY_MISSING']}（检查环境配置）")
+        if res.get("DEP_PROBE_ERROR"):
+            raise RuntimeError(
+                f"依赖探测脚本不可用（{target}）: {res['DEP_PROBE_ERROR']}；"
+                "请检查解释器环境后重试（勿静默跳过依赖门禁）"
+            )
+        missing = int(res.get("DEP_MISSING") or 0)
+        total = res.get("DEP_TOTAL", "?")
+        detail = res.get("DEP_MISSING_LIST", "")
+        if missing == 0:
+            write_ok(f"{target}: {total} 项依赖齐备")
+            continue
+        msg = f"{target}: 缺 {missing}/{total} 项（{detail}）"
+        uninstalled, mismatched = _split_missing(detail)
+        if mode == "check":
+            raise RuntimeError(
+                "依赖落后于代码，已中止部署以避免上线后 ImportError。\n"
+                f"        {msg}\n"
+                "        处理：修复环境后重试，或用 --dependency-mode off 应急跳过（不建议）"
+            )
+        # sync：只自动补「未安装」的包（--no-deps --ignore-installed，只增不改）；
+        # 「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突（rich 案例见
+        # _split_missing 注释），版本不符转人工，与 check 同样中止部署。
+        if uninstalled:
+            py = _DEPENDENCY_TARGETS[target]["python"](env)
+            names = [n for n in uninstalled if _PKG_NAME_RE.match(n)]
+            if not names:
+                raise RuntimeError(f"依赖自动补齐无法解析缺失包名（{target}）: {detail}")
+            write_info(f"{target} 补装 {len(names)} 个未安装包"
+                       f"（{' '.join(names)}，--no-deps，不动已装包）...")
+            fix_cmd = (
+                f'"{py}" -m pip install --no-deps --ignore-installed --disable-pip-version-check -q '
+                + " ".join(shlex.quote(n) for n in names)
+            )
+            invoke_remote_cmd(cfg, fix_cmd)
+            recheck = _dependency_markers(cfg, env, repo_root, [target]).get(target, {})
+            un2, mis2 = _split_missing(recheck.get("DEP_MISSING_LIST", ""))
+            if un2:
+                raise RuntimeError(
+                    f"依赖自动补齐失败，已中止部署：{target} 仍缺 {len(un2)} 个未安装包"
+                    f"（{' '.join(un2)}）。请人工检查 pip 源可达性"
+                )
+            if mis2:
+                mismatched = mis2
+            else:
+                values[target] = recheck
+                write_ok(f"{target}: 未安装包已补齐")
+        if mismatched:
+            raise RuntimeError(
+                f"{target} 依赖版本与声明不符，已中止部署（{len(mismatched)} 项："
+                f"{'; '.join(mismatched)}）。\n"
+                "        版本不符绝不自动升级：声明可能与线上其它包的约束冲突"
+                "（如 rich>=15 vs httpx rich<14），请人工核对后修声明或修环境。"
+            )
+
+    parts = []
+    for target in targets:
+        res = values.get(target, {})
+        parts.append(f"{target} 缺={res.get('DEP_MISSING', '?')}/{res.get('DEP_TOTAL', '?')}")
+    summary = " ".join(parts)
+    print(f"DEPLOY_DEPENDENCY_SUMMARY={summary}")
+    write_ok(f"依赖校验通过：{summary}")
     return summary
 
 
@@ -1409,6 +1627,14 @@ def main_cli(args):
             # 固定格式输出，供 CI 抓取后写进部署摘要与通知
             print(f"DEPLOY_SCHEMA_SUMMARY={schema_summary}")
 
+        # ---------- 依赖门禁（同样在传代码之前：缺包就中止，不让线上带病重启）----------
+        # 环境默认：test 自动补装（sync），prod 只读校验（check），与数据库结构门禁同口径；
+        # CI 可经 DEPLOY_DEPENDENCY_MODE 或 --dependency-mode 覆盖。
+        dep_targets = [c for c in ("backend", "ai") if c in components]
+        dep_mode = args.dependency_mode or ("sync" if args.environment == "test" else "check")
+        if dep_targets and dep_mode != "off":
+            deploy_dependency_check(cfg, repo_root, env, dep_mode, dep_targets)
+
         if "frontend" in components:
             deploy_frontend(cfg, repo_root, env, args.skip_build)
         if "backend" in components:
@@ -1796,6 +2022,11 @@ def build_parser():
                         help="部署后端的数据库结构处理：off=跳过；check=只读校验，库落后于"
                              "代码即中止（默认）；sync=先自动补齐可安全补的列/索引，"
                              "NOT NULL 等需人工的项仍中止。")
+    parser.add_argument("--dependency-mode", dest="dependency_mode", default="",
+                        choices=["off", "check", "sync", ""],
+                        help="部署前依赖一致性处理（backend/ai 的 requirements 与运行 venv 比对）："
+                             "off=跳过；check=只读校验，缺包即中止；sync=先自动补装再复测。"
+                             "留空时 test 用 sync、prod 用 check（由 CI 传入，与 --schema-mode 同口径）。")
     parser.add_argument("--no-backup", dest="no_backup", action="store_true",
                         help="跳过部署前自动备份（不推荐：将失去本次回滚能力）。")
     parser.add_argument("--backup-keep", dest="backup_keep", type=int,

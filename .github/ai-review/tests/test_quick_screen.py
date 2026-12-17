@@ -1,5 +1,5 @@
 """quick_screen 规则引擎测试：命中、分级、去重、误报抑制。"""
-from quick_screen import render_quick_markdown, screen
+from quick_screen import apply_requirements_patch, render_quick_markdown, screen
 
 
 def f(path, patch=""):
@@ -135,6 +135,82 @@ def test_render_markdown_has_marker_and_sections():
     assert "<!-- ors-ai-review:quick -->" in md
     assert "🔴 必须采纳（高危）" in md and "🟡 选择采纳（建议关注）" in md
     assert "不阻塞合并" in md
+
+
+# ---------- 未声明依赖审计（2026-12-16 PyJWT 事故门禁） ----------
+
+DECLARED = {"fastapi", "pydantic"}
+
+
+def _norm_dep(name):
+    import re as _re
+    return _re.sub(r"[-_]+", "", name.lower())
+
+
+def test_undeclared_import_flagged():
+    """import 未声明包 → warning「未声明依赖」（快筛口径告知提交者）。"""
+    r = screen([f("backend/app/core/google_auth.py",
+                  "+import jwt as pyjwt\n")],
+               declared=DECLARED)
+    deps = [it for it in r["warnings"] if it["label"] == "未声明依赖"]
+    assert len(deps) == 1
+    assert "jwt" in deps[0]["reason"] and "PyJWT" in deps[0]["reason"]
+
+
+def test_declared_alias_import_not_flagged():
+    """发行名走别名表（jwt→PyJWT）已声明时不报。"""
+    r = screen([f("backend/app/core/google_auth.py",
+                  "+import jwt as pyjwt\n")],
+               declared={"pyjwt"})
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_stdlib_and_repo_imports_not_flagged():
+    r = screen([f("backend/app/x.py",
+                  "+import logging\n+from app.modules.call import schemas\n")],
+               declared=DECLARED)
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_allow_marker_skips_dep_audit():
+    r = screen([f("ai/agents/x/parser.py",
+                  "+from docx import Document  # import-audit: allow\n")],
+               declared=DECLARED)
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_pr_requirements_addition_satisfies_import():
+    """PR 同时增补 requirements 声明行 → 新增 import 不报。"""
+    declared = apply_requirements_patch(DECLARED, [
+        f("backend/requirements.txt", "+PyJWT>=2.13.0\n"),
+    ])
+    r = screen([f("backend/app/core/google_auth.py",
+                  "+import jwt as pyjwt\n")], declared=declared)
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_pr_requirements_removal_reintroduces_gap():
+    declared = apply_requirements_patch({"paho-mqtt"}, [
+        f("backend/requirements.txt", "-paho-mqtt>=1.6.1\n"),
+    ])
+    r = screen([f("backend/app/utils/notification_utils.py",
+                  "+import paho.mqtt.client as mqtt\n")], declared=declared)
+    assert any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_declared_none_skips_dep_audit():
+    """拉不到 base 声明（declared=None）时静默跳过，绝不误报。"""
+    r = screen([f("backend/app/core/google_auth.py",
+                  "+import jwt as pyjwt\n")], declared=None)
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def test_non_py_and_self_dir_skipped_in_dep_audit():
+    r = screen([f("frontend/src/x.ts", "+import jwt from 'jsonwebtoken'\n"),
+                f(".github/ai-review/scripts/quick_screen.py",
+                 "+_IMPORT_TO_DIST = {'jwt': 'PyJWT'}\n")],
+               declared=DECLARED)
+    assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
 
 
 def _run_main(files, out_md, monkeypatch, tmp_path):

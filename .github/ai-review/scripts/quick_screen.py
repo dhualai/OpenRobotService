@@ -13,11 +13,12 @@ warning = 只落评论不吆喝。狼来了三次功能就死了，高危档宁�
 """
 import argparse
 import json
+import re
 import sys
 
 from ai_review_common import (
-    fetch_pr_files, guess_line_number, is_lock_file, now_display_str,
-    split_code_and_docs, strip_patch_noise,
+    fetch_pr_files, fetch_pr_meta, gh_api, guess_line_number, is_lock_file,
+    now_display_str, split_code_and_docs, strip_patch_noise,
 )
 
 EXIT_OK = 0
@@ -93,7 +94,125 @@ CONTENT_RULES = [
 ]
 
 
-def screen(files):
+# ---------- 未声明依赖检查（2026-12-16 PyJWT 事故，ORS-1521） ----------
+# 代码 import 了 requirements 未声明的包，部署环境缺包会在运行时 ImportError
+# （SSE 流 200 后崩溃那类）。此处只核对 PR 新增的 import 行，对照
+# 「base 版 requirements 声明集 + PR 对 requirements 的增删」。
+# 必须自包含：本脚本跑在 base 快照目录（防 PR 篡改），不能 import 部署侧的
+# deploy/import_audit.py；归一与别名口径与该文件保持同步（改这里必同步那边）。
+_IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_.]*)")
+_IMPORT_ALLOW_MARK = "import-audit: allow"
+_REPO_TOP_PACKAGES = {"app", "ai", "backend", "frontend", "deploy", "automation", "co"}
+_IMPORT_TO_DIST = {
+    "jwt": "PyJWT", "yaml": "PyYAML", "dotenv": "python-dotenv",
+    "pil": "pillow", "cv2": "opencv-python", "sklearn": "scikit-learn",
+    "dateutil": "python-dateutil", "crypto": "pycryptodome",
+    "docx": "python-docx", "pptx": "python-pptx", "fitz": "pymupdf",
+    "bs4": "beautifulsoup4", "openssl": "pyopenssl", "mysqldb": "mysqlclient",
+    "psycopg2": "psycopg2-binary", "git": "gitpython", "jose": "python-jose",
+    "telegram": "python-telegram-bot", "google": "protobuf", "grpc": "grpcio",
+    "multipart": "python-multipart", "paho": "paho-mqtt",
+}
+_REQUIREMENTS_RE = re.compile(r"^(?:backend|ai)/requirements[^/]*\.txt$")
+
+
+def _dep_normalize(name):
+    """PEP 503 强归一化：小写并去掉 - 与 _（pydantic_core == pydantic-core）。"""
+    return re.sub(r"[-_]+", "", name.lower())
+
+
+def parse_requirements_text(text):
+    """requirements 文本 → 发行包名集合（canonical 强归一化）。"""
+    declared = set()
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith(("-", "--")):
+            continue
+        m = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        if m:
+            declared.add(_dep_normalize(m.group(1)))
+    return declared
+
+
+def apply_requirements_patch(declared, files):
+    """PR 同时改了 requirements 时，把声明增删应用到 base 集合（+ 加 / - 删）。"""
+    declared = set(declared)
+    for f in files:
+        path = f.get("filename", "")
+        if not _REQUIREMENTS_RE.match(path):
+            continue
+        for line in (f.get("patch") or "").splitlines():
+            body = line[1:] if line[:1] in ("+", "-") else None
+            if body is None or line.startswith("+++") or line.startswith("---"):
+                continue
+            names = parse_requirements_text(body)
+            if line.startswith("+"):
+                declared |= names
+            else:
+                declared -= names
+    return declared
+
+
+def check_undeclared_imports(files, declared):
+    """对 PR 新增行里的 import 逐个核对声明，返回 finding 列表。"""
+    findings = []
+    seen = set()
+    for f in files:
+        path = f.get("filename", "")
+        if not path.endswith(".py") or path.startswith(".github/ai-review/"):
+            continue
+        patch = f.get("patch") or ""
+        line_no = guess_line_number(patch)
+        for added in strip_patch_noise(patch):
+            m = _IMPORT_LINE_RE.match(added)
+            if not m:
+                continue
+            top = m.group(1).split(".")[0]
+            key = (path, top)
+            if key in seen:
+                continue
+            if top in _REPO_TOP_PACKAGES or top.lower() in getattr(
+                    sys, "stdlib_module_names", frozenset()):
+                continue
+            if _IMPORT_ALLOW_MARK in added:
+                continue
+            n = _dep_normalize(top)
+            dist = _IMPORT_TO_DIST.get(top.lower())
+            if n in declared or (dist and _dep_normalize(dist) in declared):
+                continue
+            seen.add(key)
+            findings.append({
+                "path": path,
+                "line": line_no,
+                "label": "未声明依赖",
+                "reason": (f"import {top} 未在 backend/ai requirements 中声明"
+                           f"（{f'对应发行包 {dist}'}）；部署环境缺包会在运行时 "
+                           "ImportError（2026-12-16 PyJWT 事故同款）。请在对应 "
+                           "requirements.txt 增补声明，可选依赖行尾加 "
+                           "`# import-audit: allow` 豁免"),
+                "source": "依赖审计",
+            })
+    return findings
+
+
+def fetch_base_requirements(repo, base_sha, token):
+    """拉 base 提交的两组 requirements，返回声明集合；失败返回 None（跳过检查）。"""
+    declared = set()
+    for path in ("backend/requirements.txt", "ai/requirements.txt"):
+        status, data = gh_api(
+            repo, f"contents/{path}?ref={base_sha}", token)
+        if status != 200 or not isinstance(data, dict):
+            return None
+        try:
+            import base64
+            text = base64.b64decode(data["content"]).decode("utf-8")
+        except Exception:
+            return None
+        declared |= parse_requirements_text(text)
+    return declared
+
+
+def screen(files, declared=None):
     """对 PR 变更文件列表执行规则快筛。
 
     返回 dict：
@@ -101,6 +220,7 @@ def screen(files):
       blockers / warnings: [Finding]
       doc_only_files: 纯文档文件名列表
     Finding = {path, line, label, reason, source}
+    declared: base+PR 合成的 requirements 发行名集合；None 时跳过依赖审计。
     """
     # 自我豁免：检视器自身目录不参与快筛——规则源码里就有 drop_column 等
     # 正则字面量、测试里有假 key 桩，不豁免必然自我命中（PR #492 实测误报）。
@@ -147,6 +267,9 @@ def screen(files):
                         "source": "规则",
                         "evidence": added.strip()[:120],
                     })
+    # 未声明依赖审计（declared 为 None 时静默跳过，fetch 失败不误报）
+    if declared is not None:
+        result["warnings"].extend(check_undeclared_imports(files, declared))
     return result
 
 
@@ -230,7 +353,19 @@ def main():
             print(f"拉取 PR 文件失败：HTTP {status}", file=sys.stderr)
             return EXIT_ERROR
 
-    result = screen(files)
+    # 未声明依赖审计前置：拉 base 版 requirements 合成声明集；任一步失败则
+    # declared=None 跳过检查（绝不因审计自身问题制造误报）。
+    declared = None
+    try:
+        status_meta, meta = fetch_pr_meta(repo, pr, token)
+        if status_meta == 200 and isinstance(meta, dict):
+            base_sha = (meta.get("base") or {}).get("sha", "")
+            if base_sha:
+                declared = fetch_base_requirements(repo, base_sha, token)
+    except Exception as e:  # noqa: BLE001
+        print(f"依赖审计前置失败，跳过未声明依赖检查: {e}", file=sys.stderr)
+
+    result = screen(files, declared)
     md = render_quick_markdown(result, pr, args.sha)
 
     if args.out_json:
@@ -247,8 +382,9 @@ def main():
     if result["skipped"]:
         print("纯文档/无代码变更，快筛跳过")
     else:
+        dep_note = "依赖审计启用" if declared is not None else "依赖审计跳过（base 声明不可得）"
         print(f"快筛完成：blocker={len(result['blockers'])} "
-              f"warning={len(result['warnings'])}")
+              f"warning={len(result['warnings'])}；{dep_note}")
     return EXIT_HIT if hit else (EXIT_WARN if has_warn else EXIT_OK)
 
 

@@ -893,6 +893,17 @@ jobs:
         run: |
           pytest ai/tests ai/agents/AiTaskPlatform ai/agents/AiDiagnosisPlatform/assigner/tests ai/core -q -p no:cacheprovider --junitxml=ai-junit.xml
 
+      # 全量导入冒烟：fresh process 逐个 import backend/app 与 ai 运行时模块，
+      # 抓「声明了但没装」「动态导入漏网」的真实缺包（ModuleNotFoundError）。
+      # 本环境装了 backend + ai 两组 requirements，是云端唯一的全量依赖环境。
+      # 非阻塞（job 整体 continue-on-error），失败只红本步，结果进日志供排查。
+      - name: Import smoke (missing deps)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          HF_HUB_OFFLINE: "1"
+        run: |
+          python deploy/import_smoke.py
+
       - name: Prepare ai-unit deployment evidence
         id: evidence
         if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
@@ -1495,6 +1506,15 @@ jobs:
           fi
           ls -lh _artifacts/deploy
 
+      # 依赖声明审计（阻塞）：要上线的代码 import 了 requirements 未声明的包，
+      # 构建失败、产物不下发 → 部署自然不会发生（2026-12-16 PyJWT 事故门禁，
+      # 与部署机侧的 venv 实测比对互补：这里防「声明缺失」，那边防「环境没装」）。
+      - name: Import audit (blocking)
+        if: ${{ contains(needs.plan.outputs.components, 'backend') || contains(needs.plan.outputs.components, 'ai') }}
+        run: |
+          set -euo pipefail
+          python deploy/import_audit.py --root . --check
+
       # 上一次成功的发行说明：每次自动生成成功且部署成功，deploy job 都会把它滚存到
       # GitHub Release（tag=prod-release-notes）。这里优先读回来顶替 docs/RELEASE_NOTES.md
       # ——后者是手写累积清单（条目只增不减），窗口为空时照播会让人以为发了新东西。
@@ -1795,6 +1815,7 @@ jobs:
           BACKUP_KEEP: ${{ needs.plan.outputs.backup_keep }}
           HEALTH_URLS: ${{ needs.plan.outputs.health_urls }}
           SCHEMA_MODE_OVERRIDE: ${{ vars.DEPLOY_SCHEMA_MODE }}
+          DEP_MODE_OVERRIDE: ${{ vars.DEPLOY_DEPENDENCY_MODE }}
         run: |
           set -o pipefail
           # 数据库结构处理模式：仓库 variable DEPLOY_SCHEMA_MODE 可覆盖（off/check/sync）。
@@ -1804,6 +1825,13 @@ jobs:
             if [ "$ENV_NAME" = "prod" ]; then schema_mode="check"; else schema_mode="sync"; fi
           fi
           echo "数据库结构模式：$schema_mode"
+          # 依赖一致性模式：仓库 variable DEPLOY_DEPENDENCY_MODE 可覆盖（off/check/sync）。
+          # 默认 test 自动补装缺失包（sync）、prod 只读校验（check）——与结构门禁同口径。
+          dep_mode="${DEP_MODE_OVERRIDE:-}"
+          if [ -z "$dep_mode" ]; then
+            if [ "$ENV_NAME" = "prod" ]; then dep_mode="check"; else dep_mode="sync"; fi
+          fi
+          echo "依赖一致性模式：$dep_mode"
           # 健康检查窗口放宽到 40 × 5s = 200s：AI 启动含嵌入模型加载 + 外部服务探测 +
           # 启动期知识沉淀调用，实测可达 100s+，原 20 × 3s = 60s 会误判为未就绪而自动回滚。
           python3 _artifacts/deploy/deploy.py \
@@ -1816,7 +1844,8 @@ jobs:
             --health-urls "$HEALTH_URLS" \
             --health-retries 40 \
             --health-interval 5 \
-            --schema-mode "$schema_mode" 2>&1 | tee deploy.log
+            --schema-mode "$schema_mode" \
+            --dependency-mode "$dep_mode" 2>&1 | tee deploy.log
           rc=$?
           backup_id=$(grep -oE 'DEPLOY_BACKUP_ID=[0-9a-z-]+' deploy.log | tail -n1 | cut -d= -f2 || true)
           auto_rollback="no"
@@ -1824,12 +1853,15 @@ jobs:
           schema_summary=$(grep -oE 'DEPLOY_SCHEMA_SUMMARY=.*' deploy.log | tail -n1 | cut -d= -f2- || true)
           schema_blocked="no"
           if grep -q "库结构落后于代码" deploy.log; then schema_blocked="yes"; fi
+          dep_summary=$(grep -oE 'DEPLOY_DEPENDENCY_SUMMARY=.*' deploy.log | tail -n1 | cut -d= -f2- || true)
           {
             echo "DEPLOY_BACKUP_ID=$backup_id"
             echo "DEPLOY_AUTO_ROLLBACK=$auto_rollback"
             echo "DEPLOY_SCHEMA_MODE=$schema_mode"
             echo "DEPLOY_SCHEMA_SUMMARY=$schema_summary"
             echo "DEPLOY_SCHEMA_BLOCKED=$schema_blocked"
+            echo "DEPLOY_DEPENDENCY_MODE=$dep_mode"
+            echo "DEPLOY_DEPENDENCY_SUMMARY=$dep_summary"
           } >> "$GITHUB_ENV"
           exit "$rc"
 
@@ -1868,6 +1900,11 @@ jobs:
           if [ "${DEPLOY_SCHEMA_BLOCKED:-no}" = "yes" ]; then
             schema_info="**$schema_info —— 已中止部署**"
           fi
+          dep_info="${DEPLOY_DEPENDENCY_SUMMARY:-（本次未涉及后端/AI）}"
+          case "${DEPLOY_DEPENDENCY_MODE:-}" in
+            off) dep_info="已跳过（--dependency-mode off）" ;;
+            "") dep_info="（本次未涉及后端/AI）" ;;
+          esac
           {
             echo "### 部署结果：$JOB_STATUS"
             echo ""
@@ -1879,6 +1916,7 @@ jobs:
             echo "| 分支 | \`$GIT_REF\` @ \`${COMMIT_SHA:0:8}\` |"
             echo "| 测试门禁 | $gate_label |"
             echo "| 数据库结构 | $schema_info |"
+            echo "| 依赖一致性 | $dep_info |"
             echo "| 部署前备份 | \`$backup_id\` |"
             echo "| 发版前 DB 备份 | ${DEPLOY_DB_BACKUP:-（未执行，仅 prod 执行）} |"
             echo "| 自动回滚 | $rollback_label |"
