@@ -506,3 +506,92 @@ def test_detail_returns_return_reason(make_client, db):
     assert body["data"]["return_reason"] == "与调度的关系不大"
     assert body["data"]["returned_by"] == "徐浩南"
     assert body["data"]["returned_at"].startswith("2026-12-15T17:16:56")
+
+
+# ---- 审核权限按单收敛：接单人（即使在审核名单/管理员）不能审核自己提交的内容 ----
+
+REVIEWER_ASSIGNEE = {
+    "id": "u-x", "username": "x", "name": "白永奇", "permissions": [], "roles": {},
+}
+OTHER_REVIEWER = {
+    "id": "u-r2", "username": "r2", "name": "罗昊", "permissions": [], "roles": {},
+}
+
+
+def test_detail_hides_review_for_assignee_reviewer(make_client, db):
+    """提交审核后，原接单人即使属于审核名单也不能在工单详情看到审核权限。"""
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="白永奇")
+    t = _ticket(assigned_to="u-hu", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-hu": "胡健楠"})):
+        body = make_client(REVIEWER_ASSIGNEE).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+    assert body["me"]["can_review"] is False
+    assert body["me"]["can_review_ticket"] is False
+    assert body["me"]["can_write"] is False
+
+
+def test_detail_allows_ticket_reviewer_only_for_ticket(make_client, db):
+    """提单人（当前工单处理人）在工单详情可审；其他审核人只能在工作台审。"""
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="白永奇")
+    t = _ticket(assigned_to="u-hu", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-hu": "胡健楠"})):
+        owner_me = make_client(OPERATOR).get(
+            "/api/admin/kb/supplement-questions/q1").json()["me"]
+        other_me = make_client(OTHER_REVIEWER).get(
+            "/api/admin/kb/supplement-questions/q1").json()["me"]
+    assert owner_me["can_review"] is True
+    assert owner_me["can_review_ticket"] is True
+    assert other_me["can_review"] is True
+    assert other_me["can_review_ticket"] is False
+
+
+def test_approve_blocks_self_review(make_client, db):
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="白永奇")
+    db.get.return_value = q
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v):
+        resp = make_client(REVIEWER_ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/approve")
+    assert resp.status_code == 403
+    assert "自己" in resp.json()["detail"]
+    assert q.status == "reviewing"
+    db.commit.assert_not_awaited()
+
+
+def test_reject_blocks_self_review(make_client, db):
+    q = _q(status="reviewing", assignee_id="u-x", assignee_name="白永奇")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-hu", created_by="u-hu")
+    db.get.side_effect = lambda model, pk: q if model is KbSupplementQuestion else t
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "assign_ticket",
+                      new=AsyncMock()) as assign:
+        resp = make_client(REVIEWER_ASSIGNEE).post(
+            "/api/admin/kb/supplement-questions/q1/reject",
+            json={"reason": "自审"})
+    assert resp.status_code == 403
+    assert q.status == "reviewing"
+    assign.assert_not_awaited()
+    db.commit.assert_not_awaited()
+
+
+def test_self_review_matches_normalized_username():
+    q = _q(ticket_id=5, assignee_id="x-username")
+    with patch.object(ks, "to_user_id",
+                      side_effect=lambda v: "u-x" if v == "x-username" else v):
+        assert ks._is_supplement_submitter(q, REVIEWER_ASSIGNEE) is True
+    # 无关联工单的用户投稿不受工单接单人规则影响
+    assert ks._is_supplement_submitter(_q(ticket_id=None, assignee_id="u-x"),
+                                       REVIEWER_ASSIGNEE) is False

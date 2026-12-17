@@ -15,3 +15,16 @@ export function isKbSupplementEditable(
   return !!canWrite && !closed
     && KB_SUPPLEMENT_EDITABLE_STATUSES.includes(String(status || ''));
 }
+
+/**
+ * 补充工单详情页是否展示「通过并入库 / 驳回」。
+ * 只认后端按单算出的 can_review_ticket：提交后工单转到的审核人（提单人）且非原接单人；
+ * 不能只看全局 can_review（审核名单里的人被派单后不能自审）。
+ */
+export function canReviewKbSupplementTicket(
+  me: { can_review_ticket?: boolean | null } | null | undefined,
+  status: string | null | undefined,
+  closed: boolean,
+): boolean {
+  return !!me?.can_review_ticket && status === 'reviewing' && !closed;
+}
