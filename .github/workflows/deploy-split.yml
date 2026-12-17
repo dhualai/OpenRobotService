@@ -455,6 +455,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-test.txt
+            automation/pyproject.toml
 
       # 非阻塞（2026-10-08）：失败只红步骤、不红 job，deploy 照常放行（详见文件头说明）。
       # 上游用例漂移造成的红与本次发布源码无关，但必须留在日志里可查，故只降级不删除。
@@ -594,6 +599,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            automation/pyproject.toml
 
       - name: Install dependencies
         run: |
@@ -724,6 +733,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            automation/pyproject.toml
 
       - name: Install dependencies
         run: |
@@ -838,7 +851,8 @@ jobs:
   ai-tests:
     name: AI unit tests (non-blocking)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # 纯前端部署不涉及后端/AI 代码，跳过观测套件；非必选套件，不影响 Test Gate 判定。
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.components != 'frontend' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -851,6 +865,11 @@ jobs:
         with:
           # ai/requirements.txt 自身要求 Python >= 3.12
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-test.txt
+            ai/requirements.txt
 
       - name: Install dependencies
         run: |
@@ -1002,7 +1021,7 @@ jobs:
   ticket-acceptance:
     name: ${{ inputs.action == 'acceptance' && 'Single ticket functional cases' || 'Ticket functional cases (deploy range)' }}
     needs: [plan, manual-ticket-status]
-    if: ${{ !cancelled() && ((needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy') || (needs.manual-ticket-status.result == 'success' && needs.manual-ticket-status.outputs.eligible == 'true')) }}
+    if: ${{ !cancelled() && ((needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.components != 'frontend') || (needs.manual-ticket-status.result == 'success' && needs.manual-ticket-status.outputs.eligible == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # 非阻断：LLM 生成的候选用例断言不权威，失败只标注不拦部署（沿用 ticket-gate 哲学）
@@ -1052,6 +1071,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            automation/pyproject.toml
 
       - name: Install dependencies
         run: |
@@ -1266,7 +1289,8 @@ jobs:
   db-integration:
     name: DB integration (knowledge)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+    # 纯前端部署不涉及后端数据库，跳过该观测套件。
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && needs.plan.outputs.components != 'frontend' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -1292,6 +1316,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            automation/pyproject.toml
 
       - name: Install dependencies
         run: |
