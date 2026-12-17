@@ -5,6 +5,10 @@
 // - 样式：GIS 官方 iframe 按钮（40px 胶囊）尺寸/配色不可定制，故采用「自绘视觉层 + 透明 GIS iframe 点击代理」：
 //   视觉层与登录页输入框/login-btn 同规格（48px 高、12px 圆角、100% 宽、浅灰底 var(--muted)），
 //   透明 iframe 覆盖其上承接真实点击，触发 GIS 授权弹窗（回调逻辑不变）。
+// - 可点性保障：GIS 按钮本身在 iframe 内还有两层留白（外层 margin -10px / 内层 padding 10px），
+//   所以 iframe 必须按「宿主宽 + 20px」渲染（见 global.css 的 .google-login__gis iframe）；
+//   这里再补两件事：① 尺寸变化后等 iframe 实际尺寸落定再 renderButton，避免首帧量错；
+//   ② 在 GIS 就绪前显示占位、点击时给「正在连接 Google」反馈，iframe 挂不上内容时不再静默无反应。
 import { useEffect, useRef, useState } from 'react';
 import { GOOGLE_CONFIG } from '@/config/google';
 
@@ -56,6 +60,8 @@ export default function GoogleLoginButton({
   clientIdRef.current = effectiveClientId;
   // failed=true 整块隐藏：clientId 未配置、脚本加载失败或超时
   const [failed, setFailed] = useState(!effectiveClientId);
+  // 加载/初始化中的点位提示：GIS 就绪前点击先给反馈，不再「点了没反应」
+  const [pending, setPending] = useState(false);
 
   useEffect(() => {
     if (!clientIdRef.current) return undefined;
@@ -82,7 +88,9 @@ export default function GoogleLoginButton({
           width,
           locale: 'zh-CN',
         });
+        setPending(false);
       } catch {
+        setPending(false);
         setFailed(true);
       }
     };
@@ -96,7 +104,12 @@ export default function GoogleLoginButton({
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
     const script = existing ?? document.createElement('script');
     const handleLoad = () => render();
-    const handleError = () => { if (!cancelled) setFailed(true); };
+    const handleError = () => {
+      if (!cancelled) {
+        setPending(false);
+        setFailed(true);
+      }
+    };
     script.addEventListener('load', handleLoad);
     script.addEventListener('error', handleError);
     if (!existing) {
@@ -106,7 +119,10 @@ export default function GoogleLoginButton({
       document.head.appendChild(script);
     }
     const timer = window.setTimeout(() => {
-      if (!cancelled && !window.google) setFailed(true);
+      if (!cancelled && !window.google) {
+        setPending(false);
+        setFailed(true);
+      }
     }, GIS_LOAD_TIMEOUT_MS);
 
     return () => {
@@ -121,10 +137,23 @@ export default function GoogleLoginButton({
   return (
     <div className="google-login" data-testid="google-login">
       <div className="google-login__view" aria-hidden="true">
-        <GoogleGlyph />
-        <span>使用 Google 账号登录</span>
+        {pending ? (
+          <span>正在连接 Google…</span>
+        ) : (
+          <>
+            <GoogleGlyph />
+            <span>使用 Google 账号登录</span>
+          </>
+        )}
       </div>
-      <div ref={hostRef} className="google-login__gis" />
+      <div
+        ref={hostRef}
+        className="google-login__gis"
+        onClick={() => {
+          // 透明 GIS iframe 尚未就绪时，点击落在占位层上：给一次「正在连接」反馈
+          if (!document.querySelector('.google-login__gis iframe')) setPending(true);
+        }}
+      />
     </div>
   );
 }
