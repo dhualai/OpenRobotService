@@ -12,6 +12,7 @@ def source_tree(tmp_path):
     (source / 'backend' / 'app').mkdir(parents=True)
     (source / 'backend' / 'app' / '__init__.py').write_text('', encoding='utf-8')
     (source / 'backend' / 'main.py').write_text('', encoding='utf-8')
+    (source / 'backend' / 'requirements.txt').write_text('fastapi>=0.139.1\n', encoding='utf-8')
     (source / 'backend' / 'scripts').mkdir()
     (source / 'backend' / 'scripts' / 'schema_sync.py').write_text('print("schema helper")\n', encoding='utf-8')
     return source
@@ -28,6 +29,18 @@ def test_backend_build_bundles_schema_helper(source_tree, tmp_path):
     helper = artifact_dir / 'deploy' / 'schema_sync.py'
     assert helper.read_bytes() == (source_tree / 'backend' / 'scripts' / 'schema_sync.py').read_bytes()
     assert (artifact_dir / 'BUILD_META.json').is_file()
+
+
+def test_staged_backend_includes_requirements_for_dependency_gate(source_tree, tmp_path, monkeypatch):
+    """依赖门禁在展开后的暂存目录读取 backend/requirements.txt，产物必须带上。"""
+    artifact_dir = build_backend_artifacts(source_tree, tmp_path)
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    monkeypatch.setattr(deployment, 'tempfile', SimpleNamespace(mkdtemp=lambda **kwargs: str(stage)))
+    staged = deployment.stage_artifacts(artifact_dir, 'test')
+    req = deployment._dependency_requirements_file(staged, 'backend')
+    assert req == staged / 'backend' / 'requirements.txt'
+    assert req.read_text(encoding='utf-8') == 'fastapi>=0.139.1\n'
 
 
 def test_backend_build_rejects_missing_helper_before_packaging(tmp_path, monkeypatch):

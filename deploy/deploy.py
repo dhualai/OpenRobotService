@@ -483,7 +483,9 @@ def component_artifact(component, repo_root, out_path=None, dry_run=False):
         return new_local_tar(repo_root / "frontend" / "dist", ["."],
                              out_path=out_path, dry_run=dry_run), FRONTEND_TAR
     if component == "backend":
-        return new_local_tar(repo_root / "backend", ["app", "main.py"],
+        # requirements.txt 必须随产物：部署前依赖门禁要在展开后的暂存目录里读取
+        # backend/requirements.txt（只打 app/main.py 会导致「缺少声明文件」中止部署）。
+        return new_local_tar(repo_root / "backend", ["app", "main.py", "requirements.txt"],
                              excludes=_BACKEND_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), BACKEND_TAR
     if component == "ai":
