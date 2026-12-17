@@ -1,14 +1,15 @@
 // 谷歌登录按钮（ORS-1521）：封装 Google Identity Services（GIS）脚本加载与按钮渲染。
 // - clientId 未配置（VITE_GOOGLE_CLIENT_ID 为空）→ 不渲染；
-// - gsi/client 脚本加载失败（境内网络常见）→ 8 秒超时或 onerror 后整块隐藏，不影响账密通道；
+// - gsi/client 脚本加载失败（境内网络常见）→ 8 秒超时或 onerror 后保留按钮并显示不可用提示，点击可重试，不影响账密通道；
 // - onCredential 用 ref 持有，组件只在挂载时初始化一次 GIS，避免父级重渲染导致按钮重复渲染。
 // - 样式：GIS 官方 iframe 按钮（40px 胶囊）尺寸/配色不可定制，故采用「自绘视觉层 + 透明 GIS iframe 点击代理」：
 //   视觉层与登录页输入框/login-btn 同规格（48px 高、12px 圆角、100% 宽、浅灰底 var(--muted)），
 //   透明 iframe 覆盖其上承接真实点击，触发 GIS 授权弹窗（回调逻辑不变）。
 // - 可点性保障：GIS 按钮本身在 iframe 内还有两层留白（外层 margin -10px / 内层 padding 10px），
 //   所以 iframe 必须按「宿主宽 + 20px」渲染（见 global.css 的 .google-login__gis iframe）；
-//   这里再补两件事：① 尺寸变化后等 iframe 实际尺寸落定再 renderButton，避免首帧量错；
-//   ② 在 GIS 就绪前显示占位、点击时给「正在连接 Google」反馈，iframe 挂不上内容时不再静默无反应。
+//   这里再补三件事：① 尺寸变化后等 iframe 实际尺寸落定再 renderButton，避免首帧量错；
+//   ② 在 GIS 就绪前显示占位、点击时给「正在连接 Google」反馈，iframe 挂不上内容时不再静默无反应；
+//   ③ 脚本加载失败/渲染异常时保留按钮并提示「Google 登录暂不可用」，再次点击重新加载 GIS 重试。
 import { useEffect, useRef, useState } from 'react';
 import { GOOGLE_CONFIG } from '@/config/google';
 
@@ -58,14 +59,19 @@ export default function GoogleLoginButton({
   const effectiveClientId = (clientId ?? GOOGLE_CONFIG.clientId).trim();
   const clientIdRef = useRef(effectiveClientId);
   clientIdRef.current = effectiveClientId;
-  // failed=true 整块隐藏：clientId 未配置、脚本加载失败或超时
-  const [failed, setFailed] = useState(!effectiveClientId);
-  // 加载/初始化中的点位提示：GIS 就绪前点击先给反馈，不再「点了没反应」
+  // 未配置 clientId：整块隐藏；配置了则始终保留按钮
+  const hidden = !effectiveClientId;
+  // GIS 脚本加载中或等待渲染：点击后给「正在连接 Google…」反馈
   const [pending, setPending] = useState(false);
+  // GIS 不可用（脚本加载失败/超时/渲染异常）：保留按钮并显示提示，点击可重试
+  const [gisError, setGisError] = useState(false);
+  // 重试计数：变化时重建 GIS 加载生命周期
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!clientIdRef.current) return undefined;
     let cancelled = false;
+    setGisError(false);
 
     const render = () => {
       if (cancelled || !hostRef.current || !window.google) return;
@@ -89,9 +95,10 @@ export default function GoogleLoginButton({
           locale: 'zh-CN',
         });
         setPending(false);
+        setGisError(false);
       } catch {
         setPending(false);
-        setFailed(true);
+        setGisError(true);
       }
     };
 
@@ -100,15 +107,18 @@ export default function GoogleLoginButton({
       return () => { cancelled = true; };
     }
 
+    // 重试时先移除上次失败/超时的旧脚本，避免复用已死亡节点导致永远不再触发 load
+    const stale = document.querySelectorAll<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
+    stale.forEach((el) => { if (el.parentNode) el.parentNode.removeChild(el); });
+
     // 已有同源 script（其他页面先加载过）直接挂监听，否则新建
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
     const script = existing ?? document.createElement('script');
     const handleLoad = () => render();
     const handleError = () => {
-      if (!cancelled) {
-        setPending(false);
-        setFailed(true);
-      }
+      if (cancelled) return;
+      setPending(false);
+      setGisError(true);
     };
     script.addEventListener('load', handleLoad);
     script.addEventListener('error', handleError);
@@ -116,12 +126,13 @@ export default function GoogleLoginButton({
       script.src = GIS_SRC;
       script.async = true;
       script.defer = true;
+      script.onerror = handleError;
       document.head.appendChild(script);
     }
     const timer = window.setTimeout(() => {
       if (!cancelled && !window.google) {
         setPending(false);
-        setFailed(true);
+        setGisError(true);
       }
     }, GIS_LOAD_TIMEOUT_MS);
 
@@ -131,18 +142,25 @@ export default function GoogleLoginButton({
       script.removeEventListener('load', handleLoad);
       script.removeEventListener('error', handleError);
     };
-  }, []);
+  }, [attempt]);
 
-  if (failed) return null;
+  if (hidden) return null;
+  const text = gisError
+    ? 'Google 登录暂不可用，点击重试'
+    : pending
+      ? '正在连接 Google…'
+      : '使用 Google 账号登录';
   return (
     <div className="google-login" data-testid="google-login">
       <div className="google-login__view" aria-hidden="true">
-        {pending ? (
-          <span>正在连接 Google…</span>
+        {gisError ? (
+          <span>{text}</span>
+        ) : pending ? (
+          <span>{text}</span>
         ) : (
           <>
             <GoogleGlyph />
-            <span>使用 Google 账号登录</span>
+            <span>{text}</span>
           </>
         )}
       </div>
@@ -151,7 +169,13 @@ export default function GoogleLoginButton({
         className="google-login__gis"
         onClick={() => {
           // 透明 GIS iframe 尚未就绪时，点击落在占位层上：给一次「正在连接」反馈
-          if (!document.querySelector('.google-login__gis iframe')) setPending(true);
+          if (!document.querySelector('.google-login__gis iframe')) {
+            setGisError(false);
+            setPending(true);
+            if (gisError || !window.google) {
+              setAttempt((n) => n + 1);
+            }
+          }
         }}
       />
     </div>

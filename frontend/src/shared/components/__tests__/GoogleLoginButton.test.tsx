@@ -52,14 +52,15 @@ describe('GoogleLoginButton', () => {
     expect(document.querySelectorAll('script[src*="accounts.google.com"]').length).toBe(0);
   });
 
-  it('脚本加载失败时整块隐藏', async () => {
+  it('脚本加载失败时保留按钮并提示不可用', async () => {
     const { default: GoogleLoginButton } = await import('@/shared/components/GoogleLoginButton');
-    const { container } = render(<GoogleLoginButton onCredential={() => {}} clientId="cid-123" />);
+    render(<GoogleLoginButton onCredential={() => {}} clientId="cid-123" />);
     const script = document.querySelector('script[src*="accounts.google.com"]');
     expect(script).not.toBeNull();
     script?.dispatchEvent(new Event('error'));
     await waitFor(() => {
-      expect(container.querySelector('[data-testid="google-login"]')).toBeNull();
+      expect(document.querySelector('[data-testid="google-login"]')).not.toBeNull();
+      expect(screen.getByText('Google 登录暂不可用，点击重试')).not.toBeNull();
     });
   });
 
@@ -72,6 +73,31 @@ describe('GoogleLoginButton', () => {
     fireEvent.click(host as Element);
     await waitFor(() => {
       expect(screen.getByText('正在连接 Google…')).not.toBeNull();
+    });
+  });
+
+  it('失败后再次点击重试，脚本重新加载成功后恢复可用', async () => {
+    const { default: GoogleLoginButton } = await import('@/shared/components/GoogleLoginButton');
+    const { container } = render(<GoogleLoginButton onCredential={() => {}} clientId="cid-123" />);
+    const first = document.querySelector('script[src*="accounts.google.com"]');
+    expect(first).not.toBeNull();
+    first?.dispatchEvent(new Event('error'));
+    await waitFor(() => {
+      expect(screen.getByText('Google 登录暂不可用，点击重试')).not.toBeNull();
+    });
+    // 重试：移除旧脚本并插入新脚本
+    fireEvent.click(container.querySelector('.google-login__gis') as Element);
+    await waitFor(() => {
+      const scripts = document.querySelectorAll('script[src*="accounts.google.com"]');
+      expect(scripts.length).toBeGreaterThan(0);
+    });
+    const retried = document.querySelectorAll('script[src*="accounts.google.com"]');
+    expect(retried.length).toBe(1);
+    installGoogleApi();
+    retried[0].dispatchEvent(new Event('load'));
+    await waitFor(() => {
+      expect(gisState.renderCalls).toBe(1);
+      expect(screen.getByText('使用 Google 账号登录')).not.toBeNull();
     });
   });
 });
