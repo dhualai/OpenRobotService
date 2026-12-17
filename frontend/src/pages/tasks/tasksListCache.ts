@@ -48,7 +48,6 @@ export function buildTasksListCacheKeyFromState(s: {
   user: string;
   projects: string[];
   canViewAll: boolean;
-  relatedHideFollowed?: boolean;
 }): string {
   return buildTasksListCacheKey({
     search: s.search,
@@ -72,6 +71,5 @@ export function buildTasksListCacheKeyFromState(s: {
     user: s.user,
     projects: [...s.projects].sort(),
     canViewAll: s.canViewAll,
-    relatedHideFollowed: !!s.relatedHideFollowed,
   });
 }

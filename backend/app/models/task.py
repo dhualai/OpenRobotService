@@ -329,6 +329,25 @@ class TaskParticipant(Base):
         return f"<TaskParticipant(task_id={self.task_id}, username='{self.username}')>"
 
 
+class TaskRelatedDismissal(Base):
+    """「与我相关」列表的已读/移除记录（仅影响当前用户自己的「与我相关」视图）。
+
+    用户勾选某工单「已读」后写一条记录；列表查询 relevance=related 时排除这些 task_id，
+    其他相关性视图（全部/项目相关/待我处理/我关注的）不受影响。
+    """
+    __tablename__ = "task_related_dismissals"
+
+    id = Column(BigInteger, primary_key=True, index=True, comment="自增ID")
+    task_id = Column(BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"),
+                     nullable=False, index=True, comment="工单ID")
+    username = Column(String(100), nullable=False, index=True, comment="用户 username")
+    created_at = Column(DateTime, server_default=func.now(), nullable=False, comment="标记已读时间")
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "username", name="uq_task_related_dismissals"),
+    )
+
+
 class TaskParticipantRole(Base):
     """工单业务角色参与人：**手动分配**的角色 → 用户映射。
 

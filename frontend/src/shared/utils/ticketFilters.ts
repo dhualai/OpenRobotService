@@ -57,16 +57,10 @@ export function buildStatusFilterConditions(
   return [statusCondition];
 }
 
-export interface RelevanceFilterOptions {
-  /** 仅「与我相关」生效：排除当前用户已关注（收藏）的工单 */
-  hideFollowed?: boolean;
-}
-
 export const buildRelevanceFilters = (
   relevance: string,
   username: string,
   projectIds: string[],
-  opts?: RelevanceFilterOptions,
 ): TicketFilterCondition[] => {
   if (relevance === 'global') {
     // 「全部」：不过滤项目、人员相关性，直接拉全量
@@ -170,12 +164,14 @@ export const buildRelevanceFilters = (
       // 我是被代理人（含 pending / acknowledged / declined）：代提关系建立即与我相关
       { field: 'principalBy', op: 'eq', value: true },
     ];
-    const related: TicketFilterCondition[] = [{ or: userRelatedFilters }];
-    if (opts?.hideFollowed) {
-      // 收藏（关注）的工单不再出现在「与我相关」；后端按 token 用户解析 followedBy
-      related.push({ field: 'followedBy', op: 'ne', value: true });
-    }
-    return related;
+    // 「与我相关」只保留待处理项：
+    // - 已手动标记「已读」的无用工单不再展示（relatedDismissed=false）；
+    // - 已收藏的工单转移到「我关注的」，不再占用「与我相关」（followedBy != 当前用户关注）。
+    return [
+      { or: userRelatedFilters },
+      { field: 'relatedDismissed', op: 'eq', value: false },
+      { field: 'followedBy', op: 'ne', value: true },
+    ];
   }
 
   // 代他人提单：「待我跟进」= 我是被代理人 且 关系仍为 pending（尚未确认/拒绝）

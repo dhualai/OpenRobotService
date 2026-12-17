@@ -4120,6 +4120,30 @@ html, body, #root {
 .task-card2__star:active {
   background: rgba(245, 166, 35, 0.22);
 }
+.task-card2__dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  margin-left: 2px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #c0c4cc;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.task-card2__dismiss:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.task-card2__dismiss:active {
+  background: var(--blue-5);
+}
 .task-card2__star.is-followed {
   color: #f5a623;
 }
@@ -4700,13 +4724,6 @@ html, body, #root {
   background: var(--foreground);
   color: var(--background);
 }
-/* 「与我相关」隐藏已收藏开关胶囊（星标 + 文字） */
-.tasks-view__filter-chip--toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.tasks-view__filter-chip--toggle svg { flex-shrink: 0; }
 /* 项目过滤下拉胶囊：标签 + 当前值 + 下拉箭头，与普通胶囊区分 */
 .tasks-view__filter-chip--dropdown {
   display: inline-flex;
