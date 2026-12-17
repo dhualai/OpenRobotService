@@ -32,7 +32,8 @@ def _ai_url(path: str) -> str:
 async def _proxy(method: str, path: str, timeout: float, json: dict | None = None) -> dict:
     url = _ai_url(path)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        # 内部 AI 服务直连，不读取系统 HTTP(S)_PROXY（本机代理会劫持 localhost）
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             resp = await client.request(method, url, json=json)
             resp.raise_for_status()
             payload = resp.json()

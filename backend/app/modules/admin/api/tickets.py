@@ -29,7 +29,8 @@ async def _proxy_get(path: str, params: dict) -> dict:
     url = _build_ai_url(path)
     logger.info(f"代理请求 AI 服务: GET {url} params={params}")
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        # 内部 AI 服务直连，不读取系统 HTTP(S)_PROXY（本机代理会劫持 localhost）
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
             resp = await client.get(url, params={k: v for k, v in params.items() if v})
             resp.raise_for_status()
             return resp.json()
