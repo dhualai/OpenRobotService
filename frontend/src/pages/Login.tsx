@@ -362,7 +362,7 @@ export default function Login() {
           </button>
         )}
 
-        {/* 其他登录方式（ORS-1521）：谷歌（GIS 按钮加载失败自动隐藏）；微信扫码二期接入 */}
+        {/* 其他登录方式（ORS-1521）：谷歌（GIS 加载失败自动重试一次并给出可操作提示）；微信扫码二期接入 */}
         {!isWechat && mode === 'login' && (
           <>
             <div className="login-divider">其他登录方式</div>
