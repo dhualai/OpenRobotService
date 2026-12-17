@@ -16,7 +16,7 @@ from app.modules.admin.services.task_dashboard_service import task_dashboard_ser
 from app.modules.admin.services.permission_service import PermissionService
 from app.modules.admin.utils_das.config import security, DEBUG_MODE
 from app.core.database import db_manager, get_async_db as get_db
-from app.modules.admin.api.auth import get_request_actor_optional, require_permission
+from app.modules.admin.api.auth import get_request_actor_optional, require_permission, get_current_active_user_from_token, has_permission_code
 import logging
 
 logger = logging.getLogger("admin")
@@ -679,13 +679,29 @@ async def update_project(
 @project_router.delete("/{project_id}", summary="删除项目")
 async def delete_project(
     project_id: str,
-    credentials: Optional = Depends(security if not DEBUG_MODE else lambda: None)
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ) -> Dict[str, bool]:
     # 防御：project_id 可能带尾随空格（URL 编码或前端拼串残留）
     raw_pid = project_id
     project_id = (project_id or "").strip()
     if raw_pid != project_id:
         logger.warning(f"[delete_project] project_id 含空白字符，已 strip: raw={raw_pid!r} → cleaned={project_id!r}")
+
+    target = project_service.get_project(project_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    # 权限规则（OR 关系）：
+    #   1) 显式持有 backend:project:delete 权限码；
+    #   2) 或当前用户就是该项目的对接人（contact_person_id == users.id）
+    has_perm = has_permission_code(current_user, "backend:project:delete")
+    is_contact = (target.get("contact_person_id") or "").strip() == (current_user.get("id") or "").strip()
+    if not (has_perm or is_contact):
+        logger.warning(
+            "[delete_project] 拒绝: user_id=%s 无权删除 project_id=%s (contact_person_id=%s)",
+            current_user.get("id"), project_id, target.get("contact_person_id"),
+        )
+        raise HTTPException(status_code=403, detail="权限不足")
 
     try:
         success = project_service.delete_project(project_id)
