@@ -106,44 +106,42 @@ def test_usp_version_normalize_and_text_parse():
     assert _parse_usp_version_text("没有版本号") is None
 
 
-def test_build_quick_draft_bug_with_version():
-    state = AgentState(session_id="s1", problem_summary="车不动")
-    state.quick_ticket = {"ticket_type": "bug", "summary": "车在二楼不动"}
-    state.user_profile = {"name": "张三"}
-    draft = _build_quick_ticket_draft(
-        "s1", state, {"name": "USP产品", "code": "000"},
-        version={"id": "usp_v2103", "semver": "2.10.3"})
-    assert draft["type"] == "bug"
-    assert draft["title"] == "车在二楼不动"
-    assert draft["description"] == "车在二楼不动"
-    assert draft["project"] == "USP产品" and draft["project_id"] == "000"
-    assert draft["contact"] == "张三"
-    assert draft["usp_version"] == {"id": "usp_v2103", "semver": "2.10.3"}
-    assert draft["metadata_info"]["usp_version"]["semver"] == "2.10.3"
-    assert draft["version"] == "2.10.3"
-    assert draft["quick_intake"] is True
-
-
-def test_build_quick_draft_feature_without_version():
-    state = AgentState(session_id="s1")
-    state.quick_ticket = {"ticket_type": "feature", "summary": "希望支持夜间模式"}
-    draft = _build_quick_ticket_draft(
-        "s1", state, {"name": "客户A", "code": "1"})
-    assert draft["type"] == "feature"
-    assert "usp_version" not in draft
-    assert "metadata_info" not in draft
-
-
-def test_build_quick_draft_version_pending():
-    state = AgentState(session_id="s1")
-    state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
-    draft = _build_quick_ticket_draft(
-        "s1", state, {"name": "USP产品", "code": "000"},
-        version_pending=True)
-    assert draft["usp_version_pending"] is True
-    assert "usp_version" not in draft
-    assert draft["metadata_info"] == {"usp_version_pending": True}
-    assert draft["version"] == "待定"
+@pytest.mark.parametrize("case", [
+    "bug_with_version",
+    "feature_without_version",
+    "version_pending",
+])
+def test_build_quick_draft_variants(case):
+    state = AgentState(session_id="s1", problem_summary="车不动" if case == "bug_with_version" else "")
+    if case == "bug_with_version":
+        state.quick_ticket = {"ticket_type": "bug", "summary": "车在二楼不动"}
+        state.user_profile = {"name": "张三"}
+        draft = _build_quick_ticket_draft(
+            "s1", state, {"name": "USP产品", "code": "000"},
+            version={"id": "usp_v2103", "semver": "2.10.3"})
+        assert draft["type"] == "bug"
+        assert draft["title"] == "车在二楼不动"
+        assert draft["description"] == "车在二楼不动"
+        assert draft["project"] == "USP产品" and draft["project_id"] == "000"
+        assert draft["contact"] == "张三"
+        assert draft["usp_version"] == {"id": "usp_v2103", "semver": "2.10.3"}
+        assert draft["metadata_info"]["usp_version"]["semver"] == "2.10.3"
+        assert draft["version"] == "2.10.3"
+        assert draft["quick_intake"] is True
+    elif case == "feature_without_version":
+        state.quick_ticket = {"ticket_type": "feature", "summary": "希望支持夜间模式"}
+        draft = _build_quick_ticket_draft("s1", state, {"name": "客户A", "code": "1"})
+        assert draft["type"] == "feature"
+        assert "usp_version" not in draft
+        assert "metadata_info" not in draft
+    else:
+        state.quick_ticket = {"ticket_type": "bug", "summary": "充电桩搜不到"}
+        draft = _build_quick_ticket_draft(
+            "s1", state, {"name": "USP产品", "code": "000"}, version_pending=True)
+        assert draft["usp_version_pending"] is True
+        assert "usp_version" not in draft
+        assert draft["metadata_info"] == {"usp_version_pending": True}
+        assert draft["version"] == "待定"
 
 
 # ================================================================

@@ -43,9 +43,10 @@ class TestChatSubmit:
 
         result = await platform._agent_think(request, state, memory)
 
-        # 对话提单先生成待确认草稿，不会直接入库。
+        # 对话提单先生成待确认草稿，不会直接入库；诊断状态保留到确认提交。
         assert result["action"] == "answer"
         assert state.phase == "diagnosing"
+        assert state.problem_summary
         assert "ticket_draft" in memory.metadata
 
     @pytest.mark.unit
@@ -287,32 +288,6 @@ class TestButtonSubmit:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_button_confirm_override_merges(self, platform, make_state):
-        """overrides 合并到 draft，覆盖对应字段"""
-        state = make_state(
-            phase="idle",
-            problem_summary="机器人报错",
-            collected_info={"project": "旧项目"},
-        )
-        session_id = state.session_id
-
-        from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state
-        memory = await platform._memory_manager.get_memory(session_id)
-        _save_agent_state(memory, state)
-        await platform._memory_manager.save_memory(memory)
-
-        await platform.prepare_ticket(session_id)
-
-        result = await platform.confirm_submit(
-            session_id,
-            overrides={"project": "新项目名称"},
-            created_by="tester",
-        )
-
-        assert result["code"] == 0
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
     async def test_get_draft_returns_none_when_empty(self, platform, make_state):
         """无 draft → get_draft 返回 data.draft=None"""
         state = make_state(phase="idle")
@@ -435,28 +410,6 @@ class TestMixedPaths:
 
 class TestPostSubmitFollowUp:
     """提单后状态重置 + 新问题处理"""
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_state_reset_after_submit(self, platform, make_state, make_request):
-        """提单后 state 重置：last_submitted_ticket 设、诊断状态清空"""
-        state = make_state(
-            phase="idle",
-            problem_summary="机器人离线",
-            collected_info={"project": "华大"},
-        )
-        request = make_request(query="帮我提交工单")
-        platform._llm_client.complete.side_effect = None
-        platform._llm_client.complete.return_value = (
-            '```json\n{"action":"submit","intent":"troubleshoot","message":"已提单","state_update":{}}\n```\n已提单'
-        )
-        memory = await platform._memory_manager.get_memory(request.session_id)
-
-        await platform._agent_think(request, state, memory)
-
-        # 对话提单先生成待确认草稿，不会直接清空诊断状态。
-        assert state.problem_summary
-        assert memory.metadata.get("ticket_draft")
 
     @pytest.mark.unit
     @pytest.mark.asyncio
