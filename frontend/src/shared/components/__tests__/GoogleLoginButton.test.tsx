@@ -1,7 +1,7 @@
 // 谷歌登录按钮（ORS-1521）：GIS 加载/渲染/失败降级行为
 // 只认行为：按钮宿主出现（data-testid="google-login"）或整块消失；不断言实现细节。
 // clientId 走 prop 注入，不 mock 模块。
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type InitConfig = { client_id: string; callback: (r: { credential?: string }) => void };
@@ -60,6 +60,18 @@ describe('GoogleLoginButton', () => {
     script?.dispatchEvent(new Event('error'));
     await waitFor(() => {
       expect(container.querySelector('[data-testid="google-login"]')).toBeNull();
+    });
+  });
+
+  it('GIS 就绪前点击按钮给出连接中反馈', async () => {
+    const { default: GoogleLoginButton } = await import('@/shared/components/GoogleLoginButton');
+    const { container } = render(<GoogleLoginButton onCredential={() => {}} clientId="cid-123" />);
+    // 脚本尚未加载、iframe 尚未插入：此时点击应展示连接中占位而非静默无反应
+    const host = container.querySelector('.google-login__gis');
+    expect(host).not.toBeNull();
+    fireEvent.click(host as Element);
+    await waitFor(() => {
+      expect(screen.getByText('正在连接 Google…')).not.toBeNull();
     });
   });
 });
