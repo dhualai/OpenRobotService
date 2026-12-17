@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Toast } from 'tdesign-mobile-react';
 import { createRequest, ApiError } from '@/api/client';
 import API_CONFIG from '@/config/api';
@@ -37,83 +37,21 @@ export function useResolveTicket(
   const [resolutionSubmitting, setResolutionSubmitting] = useState(false);
   // 标记是否已"确认完成"成功（成功后关闭弹窗不应清除草稿；取消/遮罩关闭才清除）
   const resolveConfirmedRef = useRef(false);
-  // 轮询停止标志：取消/关闭时置 true，让异步轮询循环及时退出（state 无法中断 while 循环）
-  const resolvePollStopRef = useRef(false);
-
-  // 结束工单：轮询读取 metadata_info.resolution_summary（worker 后台生成后回填）
-  const pollResolutionSummary = async (force = false) => {
-    if (!taskId) return;
-    let attempts = 0;
-    const maxAttempts = 20; // 约 20 * 1.5s ≈ 30s 上限
-    setResolutionPolling(true);
-
-    // 重试时先带 force 强制重新入队（清除"无内容"标记）
-    if (force) {
-      try {
-        await request<{ status: string; resolution_summary?: string }>(`/${taskId}/resolution-summary`, {
-          method: 'POST',
-          body: JSON.stringify({ force: true }),
-          skipCache: true,
-        });
-      } catch {
-        setResolutionLoading(false);
-        setResolutionPolling(false);
-        setResolutionFailed(true);
-        return;
-      }
-    }
-
-    while (attempts < maxAttempts) {
-      attempts += 1;
-      await new Promise((r) => setTimeout(r, 1500));
-      // 取消/关闭时立即停止轮询
-      if (resolvePollStopRef.current) {
-        setResolutionPolling(false);
-        return;
-      }
-      try {
-        const res = await request<{ status: string; resolution_summary?: string }>(`/${taskId}/resolution-summary`, {
-          method: 'POST',
-          skipCache: true,
-        });
-        // 已取消 → 不再回填，直接退出
-        if (resolvePollStopRef.current) {
-          setResolutionPolling(false);
-          return;
-        }
-        const text = (res?.resolution_summary || '').trim();
-        // 已生成完成（有值、无内容、或 empty）→ 结束轮询
-        if (res?.status === 'empty') {
-          // AI 判定无解决方案
-          setResolutionLoading(false);
-          setResolutionFailed(false);
-          setResolutionNoSolution(true);
-          setResolutionPolling(false);
-          if (text) setResolutionText(text);
-          return;
-        }
-        if (res?.status === 'done' || res?.status === 'confirmed') {
-          if (text) setResolutionText(text);
-          setResolutionLoading(false);
-          setResolutionFailed(false);
-          setResolutionNoSolution(false);
-          setResolutionPolling(false);
-          return;
-        }
-        // status === 'pending' → 仍在生成中，继续轮询
-      } catch {
-        // 单次请求失败继续轮询
-      }
-    }
-    // 轮询超时仍未完成 → 置失败，提示用户手动补充/重试
-    setResolutionLoading(false);
-    setResolutionPolling(false);
-    setResolutionFailed(true);
+  // 取消、切换工单和重试时使上一轮异步响应失效。
+  const generation = useRef(0);
+  const deadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const invalidate = () => {
+    generation.current += 1;
+    clearTimeout(deadline.current);
   };
+  useEffect(() => () => {
+    generation.current += 1;
+    clearTimeout(deadline.current);
+  }, [taskId, detail?.id]);
 
   const handleResolveClick = () => {
     if (!detail?.id) return;
-    resolvePollStopRef.current = false; // 重置轮询停止标志
+    invalidate();
     resolveConfirmedRef.current = false; // 重置确认标志（新一次打开）
     setShowResolutionPopup(true);
     setResolutionText('');
@@ -123,62 +61,64 @@ export function useResolveTicket(
     setResolutionNoSolution(false);
   };
 
-  // 手动触发 AI 生成解决方式（点"帮我生成"时调用）
   const handleGenerateResolution = async () => {
-    if (!detail?.id) return;
-    resolvePollStopRef.current = false;
+    if (!detail?.id || resolutionLoading) return;
+    invalidate();
+    const run = generation.current;
     setResolutionLoading(true);
     setResolutionFailed(false);
     setResolutionPolling(false);
     setResolutionNoSolution(false);
-    try {
-      const res = await request<{ status: string; resolution_summary?: string }>(`/${detail.id}/resolution-summary`, {
-        method: 'POST',
-        body: JSON.stringify({ force: true }),
-        skipCache: true,
-      });
-      if (res) {
-        const text = (res.resolution_summary || '').trim();
-        if (text) {
-          setResolutionText(text);
-          setResolutionLoading(false);
-          setResolutionFailed(false);
-        } else if (res.status === 'pending') {
-          pollResolutionSummary();
-        } else if (res.status === 'empty') {
-          setResolutionLoading(false);
-          setResolutionFailed(false);
-          setResolutionNoSolution(true);
-        } else if (res.status === 'done') {
-          setResolutionLoading(false);
-          setResolutionFailed(false);
-          setResolutionNoSolution(false);
-        } else {
-          setResolutionLoading(false);
-          setResolutionFailed(true);
-        }
-      } else {
-        setResolutionLoading(false);
-        setResolutionFailed(true);
-      }
-    } catch {
+
+    const finish = (failed: boolean) => {
+      if (run !== generation.current) return;
+      invalidate();
       setResolutionLoading(false);
-      setResolutionFailed(true);
+      setResolutionPolling(false);
+      setResolutionFailed(failed);
+    };
+    // 总时限覆盖首次发起、等待轮询及网络请求本身。
+    deadline.current = setTimeout(() => finish(true), 30_000);
+    let start = true;
+    while (run === generation.current) {
+      try {
+        const res = await request<{ status: string; resolution_summary?: string }>(
+          `/${detail.id}/resolution-summary`,
+          { method: 'POST', body: start ? JSON.stringify({ force: true }) : undefined,
+            skipCache: true, timeout: 8000 },
+        );
+        if (run !== generation.current) return;
+        if (res?.status !== 'pending') {
+          const text = res?.resolution_summary?.trim();
+          if (text && (res?.status === 'done' || res?.status === 'confirmed')) {
+            setResolutionText(text);
+            finish(false);
+          } else if (res?.status === 'empty') {
+            setResolutionNoSolution(true);
+            finish(false);
+          } else {
+            finish(true);
+          }
+          return;
+        }
+      } catch {
+        if (run !== generation.current) return;
+        if (start) {
+          finish(true);
+          return;
+        }
+        // 暂时的网络错误只重试查询，不重新提交生成任务。
+      }
+      start = false;
+      setResolutionPolling(true);
+      await new Promise(resolve => setTimeout(resolve, 1500));
     }
   };
 
-  const handleRetryResolution = () => {
-    resolvePollStopRef.current = false;
-    setResolutionFailed(false);
-    setResolutionLoading(true);
-    setResolutionText('');
-    setResolutionNoSolution(false);
-    pollResolutionSummary(true);
-  };
+  const handleRetryResolution = handleGenerateResolution;
 
-  // 取消：停止轮询 + 清掉已保存的解决方式草稿，关闭弹窗（下次点击重新生成）
   const handleResolveCancel = async () => {
-    resolvePollStopRef.current = true;
+    invalidate();
     setResolutionPolling(false);
     setResolutionLoading(false);
     if (resolveConfirmedRef.current) {

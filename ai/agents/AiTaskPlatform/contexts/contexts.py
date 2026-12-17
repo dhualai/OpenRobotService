@@ -210,9 +210,11 @@ def load_task_context(task_id: str) -> TaskContext:
             # 诊断报告结构化摘要（metadata_info.diag_summary）
             ctx.diag_summary = d.get("diag_summary") or None
         else:
-            logger.warning(f"Task {task_id} not found in database (load_task_context_dict returned empty)")
+            raise LookupError(f"Task {task_id} not found in database")
     except Exception as e:
-        logger.warning(f"Failed to load task {task_id}: {e}")
+        # 读取失败不能视作工单内容为空，否则自动诊断会把误判写入评论。
+        logger.exception("Failed to load task %s", task_id)
+        raise RuntimeError("工单信息读取失败，请稍后重试。") from e
 
     return ctx
 

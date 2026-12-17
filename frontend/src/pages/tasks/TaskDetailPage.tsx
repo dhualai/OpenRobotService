@@ -3268,7 +3268,7 @@ export default function TaskDetailPage() {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <span className="ticket-edit-form__label" style={{ marginBottom: 0 }}>✅ 工单解决方式</span>
                 {resolve.resolutionFailed && (
-                  <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>自动总结出错，请手动补充</span>
+                  <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>总结失败或超时，请重试或手动填写</span>
                 )}
               </div>
               {/* ORS-1214：所见即所得富文本（持久化 Markdown，与 AI 生成格式一致），支持粘贴/拖拽/按钮插图 */}
