@@ -192,38 +192,6 @@ def resolve_ticket_roles(
     return roles
 
 
-def resolve_roles_batch(
-    tickets: Iterable[Any],
-    current_user: Any,
-    relations_map: Optional[Dict[int, Any]] = None,
-    *,
-    follower_ids: Optional[Iterable[int]] = None,
-    can_operate: Optional[bool] = None,
-) -> Dict[int, TicketRoles]:
-    """列表场景批量解析（避免 N+1：关系由调用方一次 IN 查询后传入）。
-
-    Args:
-        tickets: Task 实例列表。
-        relations_map: {task_id: TaskProxyRelation}，见 ProxyRelationService.get_relations_map。
-        follower_ids: 当前用户已关注的 task_id 集合。
-    """
-    relations_map = relations_map or {}
-    follower_set = set(follower_ids or [])
-    out: Dict[int, TicketRoles] = {}
-    for ticket in tickets or []:
-        tid = getattr(ticket, "id", None)
-        if tid is None:
-            continue
-        out[tid] = resolve_ticket_roles(
-            ticket,
-            current_user,
-            relations_map.get(tid),
-            is_follower=tid in follower_set,
-            can_operate=can_operate,
-        )
-    return out
-
-
 async def load_relation(db: Any, task_id: Optional[int]) -> Optional[Any]:
     """按 task_id 读取代理关系（无关系 / 异常均返回 None，不阻断主流程）。
 

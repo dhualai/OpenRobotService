@@ -468,43 +468,21 @@ class TestProjectPrefill:
         {"name": "华大制造基地", "code": "7"},
     ]
 
-    def test_match_by_exact_name(self):
-        """LLM 照抄列表 name（允许首尾空白）→ 命中"""
+    @pytest.mark.parametrize("choice,expected", [
+        (" 江苏常州多摩川混场项目 ", {"name": "江苏常州多摩川混场项目", "code": "13"}),
+        ("7", {"name": "华大制造基地", "code": "7"}),
+        ("江苏常州多摩川混场项目（编号: 13）", {"name": "江苏常州多摩川混场项目", "code": "13"}),
+        ("就给华大制造基地提", {"name": "华大制造基地", "code": "7"}),
+        # 近似/幻觉/空值 → 拒绝，宁可走弹窗
+        ("多摩川项目", None), ("华大基地", None), ("不存在的项目", None), ("多摩川", None),
+        ("", None), (None, None),
+    ])
+    def test_match_project_choice(self, choice, expected):
         from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
-        got = AiDiagnosisPlatform._match_project_choice(
-            " 江苏常州多摩川混场项目 ", self._PROJECTS)
-        assert got == {"name": "江苏常州多摩川混场项目", "code": "13"}
+        assert AiDiagnosisPlatform._match_project_choice(choice, self._PROJECTS) == expected
 
-    def test_match_by_code(self):
-        """LLM 抄了编号 → 命中（code 也是列表内精确值）"""
+    def test_match_project_choice_empty_list(self):
         from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
-        got = AiDiagnosisPlatform._match_project_choice("7", self._PROJECTS)
-        assert got == {"name": "华大制造基地", "code": "7"}
-
-    def test_no_fuzzy_match(self):
-        """近似但非精确（幻觉/抄错）→ 拒绝，宁可走弹窗"""
-        from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
-        assert AiDiagnosisPlatform._match_project_choice("多摩川项目", self._PROJECTS) is None
-        assert AiDiagnosisPlatform._match_project_choice("华大基地", self._PROJECTS) is None
-        assert AiDiagnosisPlatform._match_project_choice("不存在的项目", self._PROJECTS) is None
-
-    def test_display_format_stripped(self):
-        """照抄把展示格式整行带上（「名称（编号: code）」，live 实锤两次）→ 剥离取回完整 name；
-        近似值仍拒绝（宁空勿错不变）"""
-        from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
-        got = AiDiagnosisPlatform._match_project_choice(
-            "江苏常州多摩川混场项目（编号: 13）", self._PROJECTS)
-        assert got == {"name": "江苏常州多摩川混场项目", "code": "13"}
-        got2 = AiDiagnosisPlatform._match_project_choice(
-            "就给华大制造基地提", self._PROJECTS)
-        assert got2 == {"name": "华大制造基地", "code": "7"}
-        assert AiDiagnosisPlatform._match_project_choice("多摩川", self._PROJECTS) is None
-
-    def test_empty_choice_or_list(self):
-        """空 choice / 空列表 → None（降级现状）"""
-        from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
-        assert AiDiagnosisPlatform._match_project_choice("", self._PROJECTS) is None
-        assert AiDiagnosisPlatform._match_project_choice(None, self._PROJECTS) is None
         assert AiDiagnosisPlatform._match_project_choice("华大制造基地", []) is None
 
     @pytest.mark.unit
@@ -609,8 +587,16 @@ class TestPrefillWriteback:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_confirm_prefill_unchanged(self, platform_real_confirm, make_state):
-        """预填 + 用户不动项目直接确认 → project/project_id 原样入库"""
+    @pytest.mark.parametrize("overrides,expected_project,expected_id", [
+        ({}, "华大制造基地", "7"),                       # 不动项目直接确认
+        ({"project": "江苏常州多摩川混场项目", "project_id": "13"},
+         "江苏常州多摩川混场项目", "13"),                # 弹窗成对改成 B
+        ({"project": "摇人吧服务号提单", "project_id": ""},
+         "摇人吧服务号提单", ""),                        # 只改名 → 旧 code 不残留
+    ], ids=["unchanged", "changed", "name_only_clears_code"])
+    async def test_confirm_prefill_writeback(
+            self, platform_real_confirm, make_state, overrides,
+            expected_project, expected_id):
         state = make_state(
             phase="idle",
             problem_summary="机器人报错",
@@ -619,53 +605,11 @@ class TestPrefillWriteback:
         await self._prefilled_draft(platform_real_confirm, state)
 
         result = await platform_real_confirm.confirm_submit(
-            state.session_id, overrides={}, created_by="tester")
+            state.session_id, overrides=overrides, created_by="tester")
 
         assert result["code"] == 0
-        assert result["data"]["ticket"]["project"] == "华大制造基地"
-        assert result["data"]["ticket"]["project_id"] == "7"
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_confirm_user_changes_project(self, platform_real_confirm, make_state):
-        """预填 A + 用户弹窗改成 B（前端成对发送）→ 入库 B 的名和 code，
-        不残留 A 的 code"""
-        state = make_state(
-            phase="idle",
-            problem_summary="机器人报错",
-            collected_info={"project": "华大"},
-        )
-        await self._prefilled_draft(platform_real_confirm, state)
-
-        result = await platform_real_confirm.confirm_submit(
-            state.session_id,
-            overrides={"project": "江苏常州多摩川混场项目", "project_id": "13"},
-            created_by="tester")
-
-        assert result["code"] == 0
-        assert result["data"]["ticket"]["project"] == "江苏常州多摩川混场项目"
-        assert result["data"]["ticket"]["project_id"] == "13"
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_confirm_name_only_override_clears_stale_code(self, platform_real_confirm, make_state):
-        """预填 + overrides 只改 project 名不带 code（双工单兜底名 project_id=''
-        / 直调 API）→ 旧 code 不残留，project_id 置空（旧版行为）"""
-        state = make_state(
-            phase="idle",
-            problem_summary="机器人报错",
-            collected_info={"project": "华大"},
-        )
-        await self._prefilled_draft(platform_real_confirm, state)
-
-        result = await platform_real_confirm.confirm_submit(
-            state.session_id,
-            overrides={"project": "摇人吧服务号提单", "project_id": ""},
-            created_by="tester")
-
-        assert result["code"] == 0
-        assert result["data"]["ticket"]["project"] == "摇人吧服务号提单"
-        assert result["data"]["ticket"]["project_id"] == ""
+        assert result["data"]["ticket"]["project"] == expected_project
+        assert result["data"]["ticket"]["project_id"] == expected_id
 
 
 # ================================================================
@@ -1059,11 +1003,14 @@ class TestAttachmentBinding:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_build_selects_relevant_attachments(self, platform, make_state):
-        """LLM 输出 attach_files=[1] → draft 只带第 1 个；候选清单注入 prompt
-        （文件名 + VLM 摘要——对话里图片内容已被 sanitize_images 屏蔽）"""
-        state = make_state(phase="diagnosing", problem_summary="3号车离线",
-                           original_query="3号车不动了")
+    @pytest.mark.parametrize("attach_files,expected", [
+        ([1], ["fault_3号车.png"]),
+        (["2"], ["工单列表截图.jpg"]),          # 字符串数字宽松解析
+        ([], []),                                # 显式空数组：尊重
+        (None, ["fault_3号车.png", "工单列表截图.jpg"]),  # 字段缺失：降级全带
+    ], ids=["select_one", "string_index", "empty_selection", "missing_field"])
+    async def test_build_ticket_attachment_selection(self, platform, make_state, attach_files, expected):
+        state = make_state(phase="diagnosing", problem_summary="p")
         memory = await platform._memory_manager.get_memory(state.session_id)
         memory.metadata["agent_state"] = {
             "session_id": state.session_id, "attachments": [dict(a) for a in self._ATTS]}
@@ -1071,71 +1018,21 @@ class TestAttachmentBinding:
 
         async def _f(prompt: str = "", **kw):
             prompts.append(prompt)
-            return json.dumps({"type": "problem", "title": "3号车离线",
-                               "description": "3号车离线。", "priority": "中",
-                               "attach_files": [1]}, ensure_ascii=False)
+            data = {"type": "problem", "title": "t", "description": "d", "priority": "中"}
+            if attach_files is not None:
+                data["attach_files"] = attach_files
+            return json.dumps(data, ensure_ascii=False)
 
         platform._llm_client.complete.side_effect = _f
         draft = await platform._build_ticket(state.session_id, state, memory)
 
-        assert "## 附件候选" in prompts[0]
-        assert "fault_3号车.png" in prompts[0]
-        assert "界面显示3号车离线" in prompts[0]          # desc 是取舍信号
-        assert "attach_files" in prompts[0]
-        assert [a["filename"] for a in draft["attachments"]] == ["fault_3号车.png"]
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_string_indices_coerced(self, platform, make_state):
-        """LLM 偶尔输出字符串数字 ["2"] → 仍按序号 2 取（宽松解析不丢选）"""
-        state = make_state(phase="diagnosing", problem_summary="p")
-        memory = await platform._memory_manager.get_memory(state.session_id)
-        memory.metadata["agent_state"] = {
-            "session_id": state.session_id, "attachments": [dict(a) for a in self._ATTS]}
-
-        async def _f(prompt: str = "", **kw):
-            return json.dumps({"type": "problem", "title": "t", "description": "d",
-                               "priority": "中", "attach_files": ["2"]}, ensure_ascii=False)
-
-        platform._llm_client.complete.side_effect = _f
-        draft = await platform._build_ticket(state.session_id, state, memory)
-        assert [a["filename"] for a in draft["attachments"]] == ["工单列表截图.jpg"]
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_empty_selection_drops_all(self, platform, make_state):
-        """LLM 显式空数组（都与本单无关）→ 尊重，不带任何附件"""
-        state = make_state(phase="diagnosing", problem_summary="p")
-        memory = await platform._memory_manager.get_memory(state.session_id)
-        memory.metadata["agent_state"] = {
-            "session_id": state.session_id, "attachments": [dict(a) for a in self._ATTS]}
-
-        async def _f(prompt: str = "", **kw):
-            return json.dumps({"type": "problem", "title": "t", "description": "d",
-                               "priority": "中", "attach_files": []}, ensure_ascii=False)
-
-        platform._llm_client.complete.side_effect = _f
-        draft = await platform._build_ticket(state.session_id, state, memory)
-        assert draft["attachments"] == []
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_missing_field_keeps_all(self, platform, make_state):
-        """降级 = 现状：LLM 没输出 attach_files（字段缺失）→ 全带，
-        不静默丢证据（弹窗没有附件编辑 UI，漏带无法补救）"""
-        state = make_state(phase="diagnosing", problem_summary="p")
-        memory = await platform._memory_manager.get_memory(state.session_id)
-        memory.metadata["agent_state"] = {
-            "session_id": state.session_id, "attachments": [dict(a) for a in self._ATTS]}
-
-        async def _f(prompt: str = "", **kw):
-            return json.dumps({"type": "problem", "title": "t", "description": "d",
-                               "priority": "中"}, ensure_ascii=False)
-
-        platform._llm_client.complete.side_effect = _f
-        draft = await platform._build_ticket(state.session_id, state, memory)
-        assert [a["filename"] for a in draft["attachments"]] == \
-            [a["filename"] for a in self._ATTS]
+        assert [a["filename"] for a in draft["attachments"]] == expected
+        if attach_files is not None:
+            # 候选清单注入 prompt（文件名 + VLM 摘要）
+            assert "## 附件候选" in prompts[0]
+            assert "fault_3号车.png" in prompts[0]
+            assert "界面显示3号车离线" in prompts[0]
+            assert "attach_files" in prompts[0]
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -1244,26 +1141,15 @@ class TestResolveSeqChoice:
     S = staticmethod(_resolve_seq_choice)
     P = staticmethod(AiDiagnosisPlatform._parse_seq_reply) if hasattr(AiDiagnosisPlatform, "_parse_seq_reply") else None
 
-    def test_valid_seq_resolves(self):
-        handled, choice = self.S("2", self.CANDS)
-        assert handled and choice == {"name": "摇人吧服务号", "code": "Leo_test"}
-
-    def test_seq_variants(self):
-        for q in ("第2个", "2号", " 二 ", "2"):
+    def test_seq_choice_resolution(self):
+        for q in ("2", "第2个", "2号", " 二 "):
             handled, choice = self.S(q, self.CANDS)
-            assert handled and choice["name"] == "摇人吧服务号", q
-
-    def test_out_of_range_empty_choice(self):
-        """越界序号「7」→ handled + choice=None（不预填列表外项目——task835 情况2/3 回归）"""
-        handled, choice = self.S("7", self.CANDS)
-        assert handled and choice is None
-
-    def test_non_seq_not_handled(self):
-        """非纯序号（自由文字）→ 不接管，交回 LLM 照抄链路"""
-        handled, _ = self.S("就选摇人吧服务号", self.CANDS)
-        assert handled is False
-        handled, _ = self.S("2号库那边", self.CANDS)
-        assert handled is False
+            assert handled and choice == {"name": "摇人吧服务号", "code": "Leo_test"}, q
+        # 越界序号「7」→ handled + choice=None（不预填列表外项目——task835 回归）
+        assert self.S("7", self.CANDS) == (True, None)
+        # 非纯序号（自由文字）→ 不接管，交回 LLM 照抄链路
+        for q in ("就选摇人吧服务号", "2号库那边"):
+            assert self.S(q, self.CANDS)[0] is False, q
 
 
 class TestImageInfoBlock:

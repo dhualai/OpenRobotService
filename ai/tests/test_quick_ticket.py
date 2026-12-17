@@ -691,9 +691,13 @@ async def test_prepare_quick_ticket_rejects_unowned_project(
 # 入库映射
 # ================================================================
 
-def test_task_fields_store_usp_version(monkeypatch):
-    """metadata_info.usp_version 映射（隔离 backend DB：task_adapter 模块级
-    import app.core.db 会执行 create_all 连库，单测用桩模块替换）。"""
+@pytest.fixture
+def task_adapter(monkeypatch):
+    """隔离 backend DB 的 task_adapter 桩模块。
+
+    task_adapter 模块级 import app.core.db 会执行 create_all 连库；
+    单测用桩模块替换后重新导入。
+    """
     import sys
     import types
 
@@ -732,89 +736,56 @@ def test_task_fields_store_usp_version(monkeypatch):
     identity_mod.to_user_id = lambda raw: (raw or "").strip() or None
     monkeypatch.setitem(sys.modules, "app.core.user_identity", identity_mod)
 
+    participants_mod = types.ModuleType("app.modules.tasks.participant_defaults")
+    participants_mod.project_default_participants = lambda *a, **k: []
+    monkeypatch.setitem(sys.modules, "app.modules.tasks.participant_defaults", participants_mod)
+
     sys.modules.pop("ai.core.task_adapter", None)
     try:
-        from ai.core.task_adapter import ticket_dict_to_task_fields
-        ticket = {
-            "session_id": "s1", "type": "bug", "title": "t", "description": "d",
-            "project": "USP产品", "project_id": "000",
-            "usp_version": {"id": "usp_v2103", "semver": "2.10.3"},
-            "version": "2.10.3",
-        }
-        fields = ticket_dict_to_task_fields(ticket, created_by="tester")
-        assert fields["metadata_info"]["usp_version"] == {
-            "id": "usp_v2103", "semver": "2.10.3"}
-        assert fields["metadata_info"]["version"] == "2.10.3"
-        # 需求单指派：assigned_to 透传到 tasks.assigned_to
-        assigned = dict(ticket, assigned_to="user_123")
-        afields = ticket_dict_to_task_fields(assigned, created_by="tester")
-        assert afields["assigned_to"] == "user_123"
-        # 版本待定：只落 pending 标记，不写 usp_version
-        pending = dict(ticket, usp_version=None, usp_version_pending=True,
-                       version="待定")
-        pfields = ticket_dict_to_task_fields(pending, created_by="tester")
-        assert pfields["metadata_info"]["usp_version_pending"] is True
-        assert "usp_version" not in pfields["metadata_info"]
+        yield _TaskStatus
     finally:
         sys.modules.pop("ai.core.task_adapter", None)
 
 
-def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch):
+def test_task_fields_store_usp_version(task_adapter):
+    """metadata_info.usp_version 映射。"""
+    from ai.core.task_adapter import ticket_dict_to_task_fields
+    ticket = {
+        "session_id": "s1", "type": "bug", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "usp_version": {"id": "usp_v2103", "semver": "2.10.3"},
+        "version": "2.10.3",
+    }
+    fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+    assert fields["metadata_info"]["usp_version"] == {
+        "id": "usp_v2103", "semver": "2.10.3"}
+    assert fields["metadata_info"]["version"] == "2.10.3"
+    # 需求单指派：assigned_to 透传到 tasks.assigned_to
+    assigned = dict(ticket, assigned_to="user_123")
+    afields = ticket_dict_to_task_fields(assigned, created_by="tester")
+    assert afields["assigned_to"] == "user_123"
+    # 版本待定：只落 pending 标记，不写 usp_version
+    pending = dict(ticket, usp_version=None, usp_version_pending=True,
+                   version="待定")
+    pfields = ticket_dict_to_task_fields(pending, created_by="tester")
+    assert pfields["metadata_info"]["usp_version_pending"] is True
+    assert "usp_version" not in pfields["metadata_info"]
+
+
+def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_adapter):
     """保存草稿：assigned_to 移到 metadata.draft_assigned_to，清协商节点/截止时间。"""
-    import sys
-    import types
-
-    class _TaskType:
-        PROBLEM, BUG, FIX, FEATURE, REQUIREMENT, RELEASE, SUPPORT, OTHER = (
-            "problem", "bug", "fix", "feature", "requirement", "release",
-            "support", "other")
-
-    class _TaskPriority:
-        URGENT, HIGH, MEDIUM, LOW = ("urgent", "high", "medium", "low")
-
-    class _TaskStatus:
-        NEW = "new"
-        DRAFT = "draft"
-
-    db_mod = types.ModuleType("app.core.db")
-    db_mod.SessionLocal = lambda: None
-    monkeypatch.setitem(sys.modules, "app.core.db", db_mod)
-
-    task_mod = types.ModuleType("app.models.task")
-    task_mod.Task = object
-    task_mod.TaskStatus = _TaskStatus
-    task_mod.TaskPriority = _TaskPriority
-    task_mod.TaskType = _TaskType
-    task_mod.TaskOperationLog = object
-    task_mod.OperationType = object
-    task_mod.TaskStep = object
-    task_mod.TaskParticipant = object
-    monkeypatch.setitem(sys.modules, "app.models.task", task_mod)
-
-    database_mod = types.ModuleType("app.core.database")
-    database_mod.db_manager = types.SimpleNamespace(get_user=lambda u: None)
-    monkeypatch.setitem(sys.modules, "app.core.database", database_mod)
-
-    identity_mod = types.ModuleType("app.core.user_identity")
-    identity_mod.to_user_id = lambda raw: (raw or "").strip() or None
-    monkeypatch.setitem(sys.modules, "app.core.user_identity", identity_mod)
-
-    sys.modules.pop("ai.core.task_adapter", None)
-    try:
-        import ai.core.task_adapter as ta
-        monkeypatch.setattr(ta, "_resolve_step_name", lambda sid: "步骤")
-        fields = ta.ticket_dict_to_task_fields({
-            "session_id": "s1", "type": "feature", "title": "t", "description": "d",
-            "project": "USP产品", "project_id": "000", "quick_intake": True,
-            "assigned_to": "u9", "curr_step_id": 3,
-            "curr_step_endtime": "2026-12-10T10:00:00",
-        }, created_by="tester", status=_TaskStatus.DRAFT)
-        assert fields["status"] == "draft"
-        assert fields["assigned_to"] is None
-        assert fields["metadata_info"]["draft_assigned_to"] == "u9"
-        assert fields["curr_step_id"] is None
-        assert fields["curr_step_name"] is None
-        assert fields["curr_step_endtime"] is None
-        assert fields["deadline_at"] is None
-    finally:
-        sys.modules.pop("ai.core.task_adapter", None)
+    import ai.core.task_adapter as ta
+    monkeypatch.setattr(ta, "_resolve_step_name", lambda sid: "步骤")
+    fields = ta.ticket_dict_to_task_fields({
+        "session_id": "s1", "type": "feature", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000", "quick_intake": True,
+        "assigned_to": "u9", "curr_step_id": 3,
+        "curr_step_endtime": "2026-12-10T10:00:00",
+    }, created_by="tester", status=task_adapter.DRAFT)
+    assert fields["status"] == "draft"
+    assert fields["assigned_to"] is None
+    assert fields["metadata_info"]["draft_assigned_to"] == "u9"
+    assert fields["curr_step_id"] is None
+    assert fields["curr_step_name"] is None
+    assert fields["curr_step_endtime"] is None
+    assert fields["deadline_at"] is None
