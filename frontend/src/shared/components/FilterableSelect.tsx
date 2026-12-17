@@ -9,6 +9,8 @@ interface Props {
   placeholder?: string;
   title?: string;
   searchPlaceholder?: string;
+  /** 选填字段允许清空已选项（列表顶部出现「清空选择」） */
+  clearable?: boolean;
 }
 
 export default function FilterableSelect({
@@ -18,6 +20,7 @@ export default function FilterableSelect({
   placeholder = '请选择',
   title = '选择',
   searchPlaceholder = '搜索…',
+  clearable = false,
 }: Props) {
   const [visible, setVisible] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -59,6 +62,11 @@ export default function FilterableSelect({
               onChange={(e) => setKeyword(e.target.value)}
             />
             <div className="user-select__list">
+              {clearable && value && (
+                <div className="user-select__item" onClick={() => handlePick('')}>
+                  <div className="user-select__item-name">清空选择</div>
+                </div>
+              )}
               {filtered.length === 0 ? (
                 <div className="user-select__empty">未找到匹配项</div>
               ) : (
