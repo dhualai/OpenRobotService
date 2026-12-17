@@ -45,7 +45,7 @@ threadpoolctl>=3.6.0
 filelock>=3.30.0
 fsspec>=2026.6.0
 PyYAML>=6.0.3
-packaging>=26.2
+packaging>=24.2
 regex>=2026.7.10
 tqdm>=4.68.4
 networkx>=3.6.1
@@ -85,7 +85,9 @@ pypinyin>=0.55.0
 colorlog>=6.9.0
 typer>=0.27.0
 click>=8.4.2
-rich>=15.0.0
+# 声明对齐线上实况（2026-12-17 审计）：rich 13.9.4/packaging 24.2 被 httpx(rich<14)、
+# streamlit(rich<14, packaging<25) 约束，不能升到 >=15/>=26；依赖门禁以声明 vs 环境实测
+rich>=13.9.4
 rich-toolkit>=0.20.3
 markdown-it-py>=4.2.0
 mdurl>=0.1.2

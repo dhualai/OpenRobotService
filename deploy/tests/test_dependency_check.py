@@ -99,11 +99,29 @@ def test_sync_mode_installs_missing_then_rechecks(cfg, repo, remote, monkeypatch
     assert "requirements" not in cmd
 
 
-def test_missing_names_parser_handles_version_mismatch_and_truncation():
-    assert deployment._missing_package_names("pyjwt(未安装),rich==13.9.4(需>=15.0.0)") == ["pyjwt", "rich"]
-    assert deployment._missing_package_names("pyjwt(未安装) ...") == ["pyjwt"]
-    assert deployment._missing_package_names("a;rm -rf /") == []
-    assert deployment._missing_package_names("无") == []
+def test_sync_mode_never_upgrades_version_mismatch(cfg, repo, remote, monkeypatch):
+    """sync 只补「未安装」；「版本不符」绝不自动升级，转人工中止（rich 案例）。"""
+    outputs = [
+        _probe_output(missing=2, missing_list="colorlog(未安装),rich==13.9.4(需>=15.0.0)"),
+        _probe_output(missing=1, missing_list="rich==13.9.4(需>=15.0.0)"),
+    ]
+    monkeypatch.setattr(deployment, "run_remote_script",
+                        lambda cfg, script, *, label="远程脚本": outputs.pop(0))
+    with pytest.raises(RuntimeError, match="版本与声明不符"):
+        deployment.deploy_dependency_check(cfg, repo, {"CondaEnv": "/opt/ai", "SchemaPython": "/opt/be/bin/python"},
+                                           "sync", ["ai"])
+    assert len(remote["cmds"]) == 1
+    cmd = remote["cmds"][0]
+    # 补装命令只含未安装包，绝不出现版本不符的包名
+    assert "colorlog" in cmd
+    assert "rich" not in cmd
+
+
+def test_split_missing_classifies_uninstalled_and_mismatch():
+    un, mis = deployment._split_missing("colorlog(未安装),rich==13.9.4(需>=15.0.0) ...")
+    assert un == ["colorlog"] and mis == ["rich==13.9.4(需>=15.0.0)"]
+    assert deployment._split_missing("无") == ([], [])
+    assert deployment._split_missing("a;rm -rf /(未安装)") == ([], [])
 
 
 def test_sync_mode_fails_when_packages_still_missing(cfg, repo, remote, monkeypatch):

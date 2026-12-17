@@ -139,12 +139,16 @@
 | --- | --- | --- |
 | `off` | 跳过 | 手动应急 |
 | `check` | 只读探测；任一目标缺包即**中止部署** | prod |
-| `sync` | 先 `--no-deps --ignore-installed` 定向补装缺失包并复测，仍缺才中止 | test |
+| `sync` | 只自动补「**未安装**」的包（`--no-deps --ignore-installed`，只增不改）并复测；**「版本不符」绝不自动升级**，转人工核对后中止 | test |
 
 - 覆盖目标：`backend/requirements.txt` → 后端 venv 解释器（`SchemaPython`）；`ai/requirements.txt` → AI 解释器（`CondaEnv`，test 为 conda 环境名需拼绝对路径）。只统计不带 marker 或 marker 成立的运行时依赖；与 `pip` 无关，直接用 `importlib.metadata` 读 venv 的 dist-info。
 - 与结构门禁同口径：**在备份与上传代码之前**执行，失败时线上仍跑旧版；`sync` 只补 requirements 里声明且探测报告缺失的包，不会顺带升级其它依赖。
 - CI 用仓库 variable `DEPLOY_DEPENDENCY_MODE` 覆盖（`off|check|sync`）；摘要表格新增「依赖一致性」一行（来自 `DEPLOY_DEPENDENCY_SUMMARY=ai 缺=0/91 backend 缺=0/43`）。
-- 阈值对齐现状（2026-12-16 实测）：prod 本跑 `check`，当前实测阻断项为 `ai 缺 5/91`（`packaging==24.2(需>=26.2)、rich==13.9.4(需>=15.0)、colorlog/paramiko/pytest-asyncio 未安装`）与 `backend 缺 1/43`（`openpyxl` 未安装）——属既有漂移，需要先补齐环境或把 `DEPLOY_DEPENDENCY_MODE` 设为 `off` 再放开，否则下一次 prod 部署会被门禁拦下。
+- 阈值对齐现状（2026-12-17 实测清零）：prod `check` 全绿（ai 0/90、backend 0/47）。首轮曾报
+  ai 缺 5/91：`rich>=15`/`packaging>=26.2` 属**声明错误**（线上 httpx 要求 rich<14、streamlit
+  要求 packaging<25，声明已对齐为 >=13.9.4/>=24.2），`colorlog/paramiko/pytest-asyncio`（ai）
+  与 `openpyxl`（backend）为未安装已人工补齐；backend `paramiko`（usp_envs.py:462 延迟导入）
+  亦已补装。版本不符类缺失**绝不自动升级**（可能破坏线上消费者），sync 与 check 一律中止转人工。
 - 解释器不存在 / 探测脚本异常（如 packaging 不可用）一律**中止**而不是静默放行。
 
 ### import 声明审计（build 阻塞 step + 快筛 + 导入冒烟）

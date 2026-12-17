@@ -877,27 +877,26 @@ _PKG_LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)=(.+)$")
 _PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-def _missing_package_names(detail: str) -> list:
-    """从探测输出的 DEP_MISSING_LIST（`name(未安装)` / `name==ver(需spec)`）提取干净包名。
+def _split_missing(detail: str) -> tuple:
+    """把探测输出的 DEP_MISSING_LIST 拆为（未安装包名列表, 版本不符条目列表）。
 
-    只接收 [A-Za-z0-9._-] 的包名（防脏值被拼进远端 pip 命令）；`...` 截断标记与
-    无法识别的条目直接丢弃（仍走复测兜底）。
+    「未安装」可安全自动补装（只增不改，不影响任何已装包）；
+    「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突
+    （2026-12-17 实证：ai/requirements 曾声明 rich>=15，而线上 httpx 要求
+    rich<14，自动升级会打断 LLM 调用链），必须人工核对后处理。
     """
-    names = []
+    uninstalled, mismatched = [], []
     for raw in detail.replace("...", "").split(","):
         part = raw.strip()
-        if not part:
+        if not part or part == "无":
             continue
-        for sep in ("(未安装)", "(需"):
-            idx = part.find(sep)
-            if 0 < idx < len(part):
-                part = part[:idx].strip()
-                break
-        if "==" in part:
-            part = part.split("==", 1)[0].strip()
-        if _PKG_NAME_RE.match(part) and part not in names:
-            names.append(part)
-    return names
+        if "(未安装)" in part:
+            name = part[:part.find("(未安装)")].strip()
+            if _PKG_NAME_RE.match(name):
+                uninstalled.append(name)
+        elif "(需" in part and "==" in part:
+            mismatched.append(part)
+    return uninstalled, mismatched
 
 
 def _dependency_requirements_file(repo_root: Path, target: str) -> Path:
@@ -966,34 +965,47 @@ def deploy_dependency_check(cfg: SshConfig, repo_root: Path, env: dict, mode: st
             write_ok(f"{target}: {total} 项依赖齐备")
             continue
         msg = f"{target}: 缺 {missing}/{total} 项（{detail}）"
+        uninstalled, mismatched = _split_missing(detail)
         if mode == "check":
             raise RuntimeError(
                 "依赖落后于代码，已中止部署以避免上线后 ImportError。\n"
                 f"        {msg}\n"
                 "        处理：修复环境后重试，或用 --dependency-mode off 应急跳过（不建议）"
             )
-        # sync：仅补 requirements 里声明的缺失包（--no-deps，避免隐式升级传递依赖）。
-        # 缺失包名交给 pip 定向安装（--ignore-installed 强制覆盖版本不符的旧版），
-        # 不整份 -r 安装：避免要求更高版本的声明顺带升级其它包。
-        py = _DEPENDENCY_TARGETS[target]["python"](env)
-        names = _missing_package_names(detail)
-        if not names:
-            raise RuntimeError(f"依赖自动补齐无法解析缺失包名（{target}）: {detail}")
-        write_info(f"{target} 依赖不足（{len(names)} 个: {' '.join(names)}），自动补齐（--no-deps --ignore-installed）...")
-        fix_cmd = (
-            f'"{py}" -m pip install --no-deps --ignore-installed --disable-pip-version-check -q '
-            + " ".join(shlex.quote(n) for n in names)
-        )
-        invoke_remote_cmd(cfg, fix_cmd)
-        recheck = _dependency_markers(cfg, env, repo_root, [target]).get(target, {})
-        still = int(recheck.get("DEP_MISSING") or 0)
-        if still:
-            raise RuntimeError(
-                f"依赖自动补齐失败，已中止部署：{target} 仍缺 {still} 项"
-                f"（{recheck.get('DEP_MISSING_LIST', '')}）。请人工检查 requirements/pip 源"
+        # sync：只自动补「未安装」的包（--no-deps --ignore-installed，只增不改）；
+        # 「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突（rich 案例见
+        # _split_missing 注释），版本不符转人工，与 check 同样中止部署。
+        if uninstalled:
+            py = _DEPENDENCY_TARGETS[target]["python"](env)
+            names = [n for n in uninstalled if _PKG_NAME_RE.match(n)]
+            if not names:
+                raise RuntimeError(f"依赖自动补齐无法解析缺失包名（{target}）: {detail}")
+            write_info(f"{target} 补装 {len(names)} 个未安装包"
+                       f"（{' '.join(names)}，--no-deps，不动已装包）...")
+            fix_cmd = (
+                f'"{py}" -m pip install --no-deps --ignore-installed --disable-pip-version-check -q '
+                + " ".join(shlex.quote(n) for n in names)
             )
-        write_ok(f"{target}: 依赖已自动补齐（原缺 {missing} 项）")
-        values[target] = recheck
+            invoke_remote_cmd(cfg, fix_cmd)
+            recheck = _dependency_markers(cfg, env, repo_root, [target]).get(target, {})
+            un2, mis2 = _split_missing(recheck.get("DEP_MISSING_LIST", ""))
+            if un2:
+                raise RuntimeError(
+                    f"依赖自动补齐失败，已中止部署：{target} 仍缺 {len(un2)} 个未安装包"
+                    f"（{' '.join(un2)}）。请人工检查 pip 源可达性"
+                )
+            if mis2:
+                mismatched = mis2
+            else:
+                values[target] = recheck
+                write_ok(f"{target}: 未安装包已补齐")
+        if mismatched:
+            raise RuntimeError(
+                f"{target} 依赖版本与声明不符，已中止部署（{len(mismatched)} 项："
+                f"{'; '.join(mismatched)}）。\n"
+                "        版本不符绝不自动升级：声明可能与线上其它包的约束冲突"
+                "（如 rich>=15 vs httpx rich<14），请人工核对后修声明或修环境。"
+            )
 
     parts = []
     for target in targets:
