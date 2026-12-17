@@ -11,6 +11,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy.ext.compiler import compiles
@@ -288,17 +289,18 @@ class TestDualTreeProductionAlgorithm:
 class TestDualTreeAdapterAndArbitration:
     """adapter.run_dual_tree：单人直出、多人 LLM 裁决、重派避开原处理人、异常降级。"""
 
-    def _sample_catalog(self):
+    def _sample_catalog(self, *, with_leaves=True, members=("u1", "u2", "u_alt")):
+        leaves = [
+            SkillLeaf(
+                id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
+                keywords=["路径规划"], anchor="", engineer_ids=["u1", "u2"], domain="调度系统",
+                description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
+            ),
+        ] if with_leaves else []
         return Catalog(
-            leaves=[
-                SkillLeaf(
-                    id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                    keywords=["路径规划"], anchor="", engineer_ids=["u1", "u2"], domain="调度系统",
-                    description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
-                ),
-            ],
+            leaves=leaves,
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2", "u_alt"]),
+                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=list(members)),
             ],
             names={"u1": "徐浩南", "u2": "贾爽", "u_alt": "测试小号"},
             source="resp_trees",
@@ -376,14 +378,7 @@ class TestDualTreeAdapterAndArbitration:
         assert res.engineer_id == "u2"  # 避开 prev_assignee u1
 
     def test_org_only_filters_out_unprofiled_alt_accounts(self):
-        cat = Catalog(
-            leaves=[],
-            departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u_alt", "u1"]),
-            ],
-            names={"u1": "徐浩南", "u_alt": "测试小号"},
-            source="resp_trees",
-        )
+        cat = self._sample_catalog(with_leaves=False, members=["u_alt", "u1"])
         engs = [_eng("u1", "徐浩南")]
         llm = _MockLlm([
             '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
@@ -427,46 +422,35 @@ class TestDispatchFlowDualTreeFlow:
         assert out.profile["dual_tree"]["source"] == "resp_trees"
         assert out.candidates[0]["tags"] == ["双路命中"]
 
-    def test_dual_tree_none_falls_back_to_step7(self):
+    @staticmethod
+    def _run_step7_fallback(engs, ticket, contact_assignee, active_ids):
         flow = DispatchFlow()
         flow._config = _cfg()
-        engs = [_eng("u1", "甲"), _eng("u2", "乙")]
-
-        async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                AsyncMock(return_value=None),
-            ), patch.object(flow, "_resolve_contact_assignee", return_value="u2"), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
-               patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None), \
-               patch.object(flow, "_active_user_ids", return_value={"u2"}):
-                return await flow.aassign(_ticket(), engs)
-
-        out = asyncio.run(_go())
-        assert out.engineer_id == "u2"
-        assert out.decision_type == "fallback"
-
-    def test_severe_vague_honors_step7_without_dual_tree(self):
-        flow = DispatchFlow()
-        flow._config = _cfg()
-        engs = [_eng("u1", "甲")]
         dt_mock = AsyncMock(return_value=None)
 
         async def _go():
             with patch(
                 "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
                 dt_mock,
-            ), patch.object(flow, "_resolve_contact_assignee", return_value="u1"), \
+            ), patch.object(flow, "_resolve_contact_assignee", return_value=contact_assignee), \
                patch.object(flow, "_resolve_creator_id", return_value=None), \
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
                patch.object(flow, "_config_project_manager", return_value=None), \
-               patch.object(flow, "_active_user_ids", return_value={"u1"}):
-                return await flow.aassign(_ticket(dispatch_hint="severe"), engs)
+               patch.object(flow, "_active_user_ids", return_value=set(active_ids)):
+                return await flow.aassign(ticket, engs)
 
-        out = asyncio.run(_go())
+        return asyncio.run(_go()), dt_mock
+
+    def test_dual_tree_none_falls_back_to_step7(self):
+        out, _ = self._run_step7_fallback(
+            [_eng("u1", "甲"), _eng("u2", "乙")], _ticket(), "u2", ["u2"])
+        assert out.engineer_id == "u2"
+        assert out.decision_type == "fallback"
+
+    def test_severe_vague_honors_step7_without_dual_tree(self):
+        out, dt_mock = self._run_step7_fallback(
+            [_eng("u1", "甲")], _ticket(dispatch_hint="severe"), "u1", ["u1"])
         assert out.decision_type == "fallback"
         assert out.engineer_id == "u1"
         dt_mock.assert_not_awaited()
@@ -599,7 +583,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import PersonHit
 class TestDualTreeHistoryRoute:
     """第三路：历史相似工单。树没覆盖到的人，只要旧的相似单是他结的，也能进候选并被选中。"""
 
-    def _catalog(self):
+    def _catalog(self, members=("u1",)):
         return Catalog(
             leaves=[
                 SkillLeaf(
@@ -609,7 +593,7 @@ class TestDualTreeHistoryRoute:
                 ),
             ],
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1"]),
+                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=list(members)),
             ],
             names={"u1": "徐浩南", "u2": "夏泽龙"},
             source="resp_trees",
@@ -694,20 +678,7 @@ class TestDualTreeHistoryRoute:
         assert res.profile["dual_tree"]["history"]["hits"][0]["engineer_id"] == "u2"
 
     def test_org_only_candidate_can_win_over_dual_tree_hit_via_arbitration(self):
-        cat = Catalog(
-            leaves=[
-                SkillLeaf(
-                    id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                    keywords=["路径规划"], anchor="", engineer_ids=["u1"], domain="调度系统",
-                    description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
-                ),
-            ],
-            departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2"]),
-            ],
-            names={"u1": "徐浩南", "u2": "夏泽龙"},
-            source="resp_trees",
-        )
+        cat = self._catalog(members=["u1", "u2"])
         llm = _MockLlm([
             '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
             '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
@@ -743,20 +714,15 @@ class TestDualTreeHistoryRoute:
         assert all("技能判断" not in prompt for prompt in llm.prompts)
         assert res.profile["dual_tree"]["history"]["added"] == []
 
-    def test_history_disabled_by_config_never_touches_retriever(self):
-        cfg = SimpleNamespace(dual_tree_history={"enabled": False})
+    @pytest.mark.parametrize("enabled,side_effect", [
+        (False, AssertionError("不应被调用")),
+        (True, RuntimeError("qdrant down")),
+    ], ids=["disabled_by_config", "failure_swallowed"])
+    def test_history_disabled_or_failing_returns_empty(self, enabled, side_effect):
+        cfg = SimpleNamespace(dual_tree_history={"enabled": enabled}, history_recall={})
         with patch(
             "ai.agents.AiDiagnosisPlatform.assigner.recall.history_recall.HistoryRecall.arecall_with_hits",
-            AsyncMock(side_effect=AssertionError("不应被调用")),
-        ):
-            out = asyncio.run(_real_recall_history(_ticket(), cfg))
-        assert out == ({}, [])
-
-    def test_history_failure_is_swallowed(self):
-        cfg = SimpleNamespace(dual_tree_history={"enabled": True}, history_recall={})
-        with patch(
-            "ai.agents.AiDiagnosisPlatform.assigner.recall.history_recall.HistoryRecall.arecall_with_hits",
-            AsyncMock(side_effect=RuntimeError("qdrant down")),
+            AsyncMock(side_effect=side_effect),
         ):
             out = asyncio.run(_real_recall_history(_ticket(), cfg))
         assert out == ({}, [])
@@ -788,7 +754,5 @@ class TestHistoryRecallWithHits:
         assert [h["title"] for h in passed] == ["A"]
         assert scores == only_scores
         assert "u1" in scores and "u2" not in scores
-
-    def test_no_hits_returns_empty_pair(self):
-        r = self._recall([])
-        assert asyncio.run(r.arecall_with_hits(_ticket())) == ({}, [])
+        # 无命中 → 空对
+        assert asyncio.run(self._recall([]).arecall_with_hits(_ticket())) == ({}, [])
