@@ -93,6 +93,50 @@ def _verify_decrypt(dst_conn, crypto: ContentCrypto) -> list[str]:
                     crypto.decrypt(bytes(d["body_blob"]), aad=f"draft:{d['id']}")
                 except CryptoError:
                     problems.append(f"draft:{d['id']}")
+    revs = dst_conn.execute(
+        text("SELECT product, module_id, version, body_blob FROM kb_document_revisions")
+    ).mappings()
+    for r in revs:
+        try:
+            crypto.decrypt(
+                bytes(r["body_blob"]),
+                aad=f"document:{r['product']}:{r['module_id']}:{r['version']}",
+            )
+        except CryptoError:
+            problems.append(f"document_revision:{r['product']}:{r['module_id']}:{r['version']}")
+    rrevs = dst_conn.execute(
+        text("SELECT requirement_id, body_blob FROM kb_requirement_revisions")
+    ).mappings()
+    for r in rrevs:
+        try:
+            crypto.decrypt(bytes(r["body_blob"]), aad=f"requirement:{r['requirement_id']}")
+        except CryptoError:
+            problems.append(f"requirement_revision:{r['requirement_id']}")
+    rels = dst_conn.execute(
+        text("SELECT id, added_blob, fixed_blob, remark_blob FROM kb_product_releases")
+    ).mappings()
+    for rel in rels:
+        for field in ("added", "fixed", "remark"):
+            blob = rel[f"{field}_blob"]
+            if not blob:
+                continue
+            try:
+                crypto.decrypt_text(bytes(blob), aad=f"release.{field}:{rel['id']}")
+            except (CryptoError, UnicodeDecodeError):
+                problems.append(f"release.{field}:{rel['id']}")
+    notes = dst_conn.execute(
+        text("SELECT release_id, module_id, explanation_blob FROM kb_release_notes")
+    ).mappings()
+    for n in notes:
+        blob = n["explanation_blob"]
+        if not blob:
+            continue
+        try:
+            crypto.decrypt_text(
+                bytes(blob), aad=f"release.note:{n['release_id']}:{n['module_id']}"
+            )
+        except (CryptoError, UnicodeDecodeError):
+            problems.append(f"release.note:{n['release_id']}:{n['module_id']}")
     return problems
 
 
@@ -113,11 +157,16 @@ def main() -> int:
     if not src_db.startswith("topo") or "helpdesk" in src_db or "helpdesk" in source_url.lower().split("@")[-1].split("/")[0]:
         print(f"error: 源库名异常 {src_db!r}，拒绝执行", file=sys.stderr)
         return 2
-    if not dst_db.startswith(("helpdesk_", "kb_test")):
-        print(f"error: 目标库名 {dst_db!r} 不在允许范围", file=sys.stderr)
-        return 2
-    if dst_db == "helpdesk_724" and os.environ.get("ALLOW_PROD", "") != "1":
-        print("error: 目标为生产库 helpdesk_724；如确实要迁移请显式加 ALLOW_PROD=1", file=sys.stderr)
+    if dst_db == "helpdesk_724":
+        if os.environ.get("ALLOW_PROD", "") != "1":
+            print("error: 目标为生产库 helpdesk_724；如确实要迁移请显式加 ALLOW_PROD=1", file=sys.stderr)
+            return 2
+    elif dst_db != "helpdesk_test" and not dst_db.startswith("kb_test"):
+        print(
+            f"error: 目标库名 {dst_db!r} 不在允许范围（仅 helpdesk_test / kb_test*；"
+            "生产 helpdesk_724 需 ALLOW_PROD=1）",
+            file=sys.stderr,
+        )
         return 2
 
     src_engine = create_engine(source_url)

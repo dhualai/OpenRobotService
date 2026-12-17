@@ -27,7 +27,8 @@
 1. 智库表建在摇人吧同机的 MySQL 里，表名以 `kb_` 开头，迁移版本记在 `kb_alembic_version`，
    不写摇人吧自己的 `users` / `alembic_version` / `kb_supplement_*` 表。
 2. **一个环境一个库、一个账号**：`kb_test` 只有 `helpdesk_test.*` 权限，`kb_prod` 只有
-   `helpdesk_724.*` 权限，跨库访问会被 MySQL 拒绝。`root` 仅留给运维建表和应急，不写进服务配置。
+   `helpdesk_724.*` 权限，跨库访问会被 MySQL 拒绝。`root` 仅留给运维建表和应急，
+   不写进智库服务配置（摇人吧后端自身的数据库账号治理另行处理）。
 3. **两套密钥各自独立**：`TOPO_CONTENT_KEY` / `SESSION_SECRET` 按环境各生成一套，
    绝不能把生产密钥填到测试（混用会导致正文解密失败）。迁移旧数据时目标环境的
    `TOPO_CONTENT_KEY` 必须沿用该环境旧 Postgres 进程里那一把。
@@ -83,9 +84,16 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 - test 模板：`deploy/ors/supervisor-test-open-robot-kb.conf`（库 `helpdesk_test`）
 - prod 模板：`deploy/ors/supervisor-openrobot-kb.conf`（库 `helpdesk_724`）
 
+> ⚠️ 这两个模板只含 API 的 `[program:...]` 段，**不含旧 PG 的 `[program:*-pg]`**。
+> 如果目标机 `/etc/supervisor/conf.d/` 现有配置还包含 `[program:test-open-robot-kb-pg]` /
+> `[program:openrobot-kb-pg]` 且旧 PG 仍需保留，**不要直接整文件覆盖**；先合并现有 `*-pg` 段，
+> 或确认旧 PG 已退役后再替换。复制时必须使用确切的目标文件名，避免同 program 名冲突。
+
 ```bash
-sudo cp deploy/ors/supervisor-test-open-robot-kb.conf /etc/supervisor/conf.d/
-# 分别替换 CHANGE_ME_user、CHANGE_ME_pw、SESSION_SECRET、TOPO_CONTENT_KEY。
+# test（目标文件名必须与现网一致）
+sudo cp deploy/ors/supervisor-test-open-robot-kb.conf /etc/supervisor/conf.d/test-open-robot-kb.conf
+# prod 同理：sudo cp deploy/ors/supervisor-openrobot-kb.conf /etc/supervisor/conf.d/openrobot-kb.conf
+# 分别替换 CHANGE_ME_*、SESSION_SECRET、TOPO_CONTENT_KEY。
 supervisorctl -c /etc/supervisor/supervisord.conf reread
 supervisorctl -c /etc/supervisor/supervisord.conf update
 supervisorctl -c /etc/supervisor/supervisord.conf status test-open-robot-kb
@@ -132,7 +140,8 @@ TARGET_DATABASE_URL='mysql+pymysql://kb_test:<pw>@127.0.0.1:3306/helpdesk_test?c
 TOPO_CONTENT_KEY='<该环境密钥>' \
 .venv/bin/python ../deploy/ors/migrate_pg_to_mysql.py --dry-run
 
-# 核对无误后去掉 --dry-run 正式执行；目标为 helpdesk_724 时必须显式加 ALLOW_PROD=1
+# 核对无误后去掉 --dry-run 正式执行；目标仅允许 helpdesk_test / kb_test*，
+# 写生产 helpdesk_724 时必须显式加 ALLOW_PROD=1
 ```
 
 迁移完成后逐表核对行数、抽模块/文档解密、拉一次 `/api/v1/health` 与登录态校验，
