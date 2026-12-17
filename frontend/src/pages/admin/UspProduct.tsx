@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
-import { Bell, GitBranch } from 'lucide-react';
+import { Bell, ChevronRight, GitBranch } from 'lucide-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
 import { setOrsCurrentVersion } from '@/api/ors';
 import { useProductApi } from './components/productApi';
@@ -102,7 +102,9 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         {activeId && <>
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
         <UspCard title="Release 与版本 tip" action={!manual && (
-          <Link className="usp-button" to="/version-management/release">查看全部 Release</Link>
+          <Link className="usp-release-index-link" to="/version-management/release">
+            查看全部 Release <ChevronRight size={14} aria-hidden="true" />
+          </Link>
         )}>
           <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
         </UspCard>
