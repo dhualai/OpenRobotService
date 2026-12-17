@@ -668,6 +668,17 @@ jobs:
         run: |
           pytest ai/tests ai/agents/AiTaskPlatform ai/agents/AiDiagnosisPlatform/assigner/tests ai/core -q -p no:cacheprovider --junitxml=ai-junit.xml
 
+      # 全量导入冒烟：fresh process 逐个 import backend/app 与 ai 运行时模块，
+      # 抓「声明了但没装」「动态导入漏网」的真实缺包（ModuleNotFoundError）。
+      # 本环境装了 backend + ai 两组 requirements，是云端唯一的全量依赖环境。
+      # 非阻塞（job 整体 continue-on-error），失败只红本步，结果进日志供排查。
+      - name: Import smoke (missing deps)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          HF_HUB_OFFLINE: "1"
+        run: |
+          python deploy/import_smoke.py
+
       - name: Upload AI test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -985,6 +996,15 @@ jobs:
             cp docs/RELEASE_NOTES.md _artifacts/deploy/
           fi
           ls -lh _artifacts/deploy
+
+      # 依赖声明审计（阻塞）：要上线的代码 import 了 requirements 未声明的包，
+      # 构建失败、产物不下发 → 部署自然不会发生（2026-12-16 PyJWT 事故门禁，
+      # 与部署机侧的 venv 实测比对互补：这里防「声明缺失」，那边防「环境没装」）。
+      - name: Import audit (blocking)
+        if: ${{ contains(needs.plan.outputs.components, 'backend') || contains(needs.plan.outputs.components, 'ai') }}
+        run: |
+          set -euo pipefail
+          python deploy/import_audit.py --root . --check
 
       # 上一次成功的发行说明：每次自动生成成功且部署成功，deploy job 都会把它滚存到
       # GitHub Release（tag=prod-release-notes）。这里优先读回来顶替 docs/RELEASE_NOTES.md

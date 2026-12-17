@@ -39,6 +39,9 @@ PyYAML>=6.0.3
 SQLAlchemy[asyncio]>=2.0.31
 PyMySQL>=1.1.1
 asyncmy>=0.2.11
+# 企微回调加解密（wechat_crypto）与 usp_envs 加密列使用；prod venv 已装 3.23.0
+# 但此前未声明（2026-12-16 PyJWT 事故同款「装了没声明」，重建环境即崩）——审计补齐
+pycryptodome>=3.19.0
 starlette>=0.37.2
 typing_extensions>=4.16.0
 tzdata>=2026.2

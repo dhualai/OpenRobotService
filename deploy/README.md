@@ -147,6 +147,24 @@
 - 阈值对齐现状（2026-12-16 实测）：prod 本跑 `check`，当前实测阻断项为 `ai 缺 5/91`（`packaging==24.2(需>=26.2)、rich==13.9.4(需>=15.0)、colorlog/paramiko/pytest-asyncio 未安装`）与 `backend 缺 1/43`（`openpyxl` 未安装）——属既有漂移，需要先补齐环境或把 `DEPLOY_DEPENDENCY_MODE` 设为 `off` 再放开，否则下一次 prod 部署会被门禁拦下。
 - 解释器不存在 / 探测脚本异常（如 packaging 不可用）一律**中止**而不是静默放行。
 
+### import 声明审计（build 阻塞 step + 快筛 + 导入冒烟）
+
+**为什么需要**：依赖门禁防「声明了但环境没装」，本节防「代码 import 了 requirements 未声明的包」
+——2026-12-16 事故的另一半：新代码 `import jwt` 时若 requirements 不声明，venv 实测比对也拦不住
+（门禁比对的是声明文件，声明里压根没有这一项就不算「缺」）。三道检查共用一套归一与别名口径：
+
+| 检查 | 位置 | 阻塞面 | 实现 |
+| --- | --- | --- | --- |
+| **import 声明审计** | build job「Import audit (blocking)」step | **阻塞**（失败→产物不下发→部署不发生） | `deploy/import_audit.py`：AST 扫描运行时代码（backend/app、backend/main.py、ai 运行时目录），对照标准库/仓库内包/requirements 声明（归一化同名 + import→发行名别名表 + 环境真实映射），缺失即退出码 1 |
+| **快筛「未声明依赖」** | ai-review 快筛（PR 检视意见） | 非阻塞（warning 落评论告知 PR 提交者） | `quick_screen.py` 内嵌轻量版：只核对 PR 新增 import 行，对照 base 版 requirements + PR 对 requirements 的增删；base 声明拉取失败时静默跳过 |
+| **导入冒烟** | ai-tests job「Import smoke」step | 非阻塞（红标 + 日志） | `deploy/import_smoke.py`：fresh process 逐个 import backend/app 与 ai 运行时模块（拦截 SQLAlchemy 连库），抓 ModuleNotFoundError 并反查发行名建议 |
+
+- 豁免机制：可选依赖（如 parser.py 的 docx/PyPDF2 有提取失败兜底）在 import 行尾加
+  `# import-audit: allow`；**没有 `--fix` 自动改 requirements 的功能**（2026-12-17 拍板：
+  自动增补会产生无主 PR），缺失一律报告后由人工确认声明。
+- 存量处置记录（2026-12-17 首跑）：`paho` 误报已修别名表；`pycryptodome` 生产已装未声明
+  （事故同款）已补声明；`aiomysql`（asyncmy 回退）/`docx`/`PyPDF2`（有兜底）已加行级豁免。
+
 ## 三、回滚（Rollback）
 
 `workflow_dispatch` 的下拉选项是静态的，无法动态列出服务器上的备份，因此采用「先列后选」两步：
