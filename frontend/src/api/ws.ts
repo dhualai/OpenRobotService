@@ -1,7 +1,8 @@
 // 工单/任务评论区 WebSocket 客户端封装（轻量 IM 模式）
 //
-// 端点：/api/tasks/{task_id}/ws?token=<JWT>（同 REST 前缀，仅协议换 ws）
-// 鉴权：token 走 query（浏览器原生 WebSocket 不支持自定义 Header），全程 wss。
+// 端点：/api/tasks/{task_id}/ws（同 REST 前缀，仅协议换 ws）
+// 鉴权：首帧鉴权 —— 连接建立后先发 {type:'auth', token:'<JWT>'}，服务端校验通过
+//      才进入业务循环。这样 token 不进 URL，不会落 Nginx access log / Referer。
 // 能力：评论 CRUD 实时推送、在线状态(presence)、输入中(typing)、已读回执(read_receipt)、
 //       工单状态变更(task.updated)。
 // 设计：自动重连（指数退避）+ 心跳 ping/pong；断线期间消息由重连后的全量 GET 对齐兜底。
@@ -12,9 +13,8 @@ import API_CONFIG from '@/config/api';
 /** 由 REST base（/api/tasks 等）推导 WS URL（协议 http→ws，https→wss） */
 export function buildWsUrl(path: string): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const token = getToken() || '';
-  const sep = path.includes('?') ? '&' : '?';
-  return `${proto}://${location.host}${path}${sep}token=${encodeURIComponent(token)}`;
+  // 首帧鉴权模式：URL 里不再带 token，连好后 send auth 帧
+  return `${proto}://${location.host}${path}`;
 }
 
 export interface OnlineMember {
@@ -37,6 +37,7 @@ export interface ReadRecordDelta extends ReadRecord {
 }
 
 export type WsEvent =
+  | { type: 'auth_ok' }
   | { type: 'welcome'; you: string; online: OnlineMember[]; read_map: Record<string, number>; read_records?: Record<string, ReadRecord[]> }
   | { type: 'comment.created'; comment: CommentPayload }
   | { type: 'comment.updated'; comment: CommentPayload }
@@ -84,7 +85,11 @@ export class TaskRoomSocket {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempts = 0;
   private pingDeadline: ReturnType<typeof setTimeout> | null = null;
-  /** 待发队列：连接未就绪时用 sendReliable 投递的帧，onopen 后按序补发。
+  /** 是否已完成首帧鉴权（auth_ok）—— 在这之前除了 auth 帧外的业务帧不入队发送 */
+  private authed = false;
+  /** 鉴权超时定时器：连接后等 auth_ok 的时间上限 */
+  private authDeadline: ReturnType<typeof setTimeout> | null = null;
+  /** 待发队列：连接未就绪或未鉴权时用 sendReliable 投递的帧，onopen+auth_ok 后按序补发。
    *  已读回执必须可靠送达 —— 旧实现在 WS CONNECTING 时静默丢弃，导致
    *  「进入讨论区那一帧的已读上报永久丢失」。 */
   private outbox: string[] = [];
@@ -109,16 +114,44 @@ export class TaskRoomSocket {
 
   connect(): void {
     this.closedByUser = false;
+    this.authed = false;
     this.ws = new WebSocket(this.buildUrl());
     this.ws.onopen = () => {
       this.reconnectAttempts = 0;
-      this.startHeartbeat();
-      this.flushOutbox();
-      this.openHandlers.forEach((h) => h());
+      // 首帧鉴权：立刻发 auth 帧，服务端校验通过后才进入业务
+      const token = getToken();
+      if (token) {
+        this.ws!.send(JSON.stringify({ type: 'auth', token }));
+      }
+      // 鉴权超时：10 秒没收到 auth_ok 视为鉴权失败，主动 close 触发重连
+      if (this.authDeadline) clearTimeout(this.authDeadline);
+      this.authDeadline = setTimeout(() => {
+        if (!this.authed) {
+          console.warn('[ws] 首帧鉴权超时，关闭重连');
+          this.ws?.close();
+        }
+      }, 10000);
     };
     this.ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data) as WsEvent;
+        if (data.type === 'auth_ok') {
+          // 首帧鉴权通过：清掉超时定时器，开始心跳 + 刷新 outbox + 触发 openHandlers
+          if (this.authDeadline) {
+            clearTimeout(this.authDeadline);
+            this.authDeadline = null;
+          }
+          this.authed = true;
+          this.startHeartbeat();
+          this.flushOutbox();
+          this.openHandlers.forEach((h) => h());
+          return;
+        }
+        if (data.type === 'error') {
+          // 鉴权失败等服务端 error 帧
+          console.warn('[ws] 服务端 error:', data);
+          return;
+        }
         if (data.type === 'pong') {
           // 收到 pong → 清除等待定时器，避免掉线误判与定时器泄漏
           if (this.pingDeadline) {
@@ -133,6 +166,10 @@ export class TaskRoomSocket {
       }
     };
     this.ws.onclose = () => {
+      if (this.authDeadline) {
+        clearTimeout(this.authDeadline);
+        this.authDeadline = null;
+      }
       this.stopHeartbeat();
       if (!this.closedByUser) this.scheduleReconnect();
     };
@@ -250,8 +287,13 @@ export class TaskRoomSocket {
   close(): void {
     this.closedByUser = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.authDeadline) {
+      clearTimeout(this.authDeadline);
+      this.authDeadline = null;
+    }
     this.stopHeartbeat();
     this.outbox = [];
+    this.authed = false;
     this.ws?.close();
     this.handlers.clear();
     this.openHandlers.clear();

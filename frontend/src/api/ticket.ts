@@ -26,7 +26,7 @@ export interface TicketComment {
 }
 
 /** 工单类型（与后端 TicketType 枚举对齐） */
-export type TicketType = 'problem' | 'bug' | 'feature' | 'support' | 'other';
+export type TicketType = 'problem' | 'bug' | 'fix' | 'feature' | 'requirement' | 'release' | 'support' | 'other';
 /** 工单优先级（与后端 TicketPriority 枚举对齐） */
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 
@@ -82,6 +82,19 @@ export const cancelTicket = (ticketId: number | string) =>
   request(`/${Number(ticketId)}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'canceled' }),
+  });
+
+/** 快速提单草稿：更新提单字段（仅 DRAFT 状态、仅创建人）。 */
+export const updateTicketDraft = (ticketId: number | string, body: Record<string, unknown>) =>
+  request(`/${Number(ticketId)}/draft`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+
+/** 快速提单草稿：正式提交（DRAFT → 待处理/进行中，触发派单或通知）。 */
+export const submitTicketDraft = (ticketId: number | string) =>
+  request(`/${Number(ticketId)}/submit-draft`, {
+    method: 'POST',
   });
 
 /** 重新派单：强制工单回到待派单状态并触发 AI 智能派单重新推荐处理人。
@@ -410,3 +423,19 @@ export interface RelationTreeResponse {
 /** 获取工单完整关系树 */
 export const getRelationTree = (taskId: number | string, maxDepth = 8) =>
   request<RelationTreeResponse>(`/${Number(taskId)}/relations/tree?max_depth=${maxDepth}`);
+
+// ── 业务角色参与人（手动分配，与评论触发的 task_participants 解耦）──
+
+/** 默认业务角色（后端保证 GET 返回始终包含这四个 key） */
+export const DEFAULT_PARTICIPANT_ROLES: readonly string[] = ['产品经理', '开发', '测试', '关注'];
+
+/** GET /{task_id}/participants/roles —— 返回 { 角色名: [username...] } */
+export const getParticipantRoles = (taskId: number | string) =>
+  request<Record<string, string[]>>(`/${Number(taskId)}/participants/roles`);
+
+/** PUT /{task_id}/participants/roles —— 全量 replace；发送完整映射 */
+export const putParticipantRoles = (taskId: number | string, roles: Record<string, string[]>) =>
+  request<Record<string, string[]>>(`/${Number(taskId)}/participants/roles`, {
+    method: 'PUT',
+    body: JSON.stringify({ roles }),
+  });

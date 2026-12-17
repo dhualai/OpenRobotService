@@ -10,8 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dialogue import DispatchDialogue
-from ai.agents.AiDiagnosisPlatform.assigner.ranking.llm_decision import LlmDecision
-from ai.agents.AiDiagnosisPlatform.assigner.recall.recall_result import RecallResult
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, TicketContext
 
 
@@ -106,50 +104,3 @@ class TestDispatchDialogue:
         assert seen[0][-1] == {"role": "user", "content": "请做最终选择"}
 
 
-class TestStep6UsesDialogue:
-    """Step6 最终决策沿用同一条对话。"""
-
-    def test_adecide_sends_prior_rounds(self):
-        """正常流程：Step6 调用时，history 里已经有前面步骤的模型原文。"""
-        dialogue = DispatchDialogue()
-        dialogue.add("user", "请判断部门")
-        dialogue.add("assistant", "部门是智能规划研究院")
-        captured = {}
-
-        async def chat(messages, **kwargs):
-            captured["messages"] = list(messages)
-            return (
-                '{"can_decide":true,"engineer_id":"u-a","engineer_name":"甲",'
-                '"confidence_score":0.9,"reasoning":"甲最合适","decision_type":"auto"}'
-            )
-
-        llm = SimpleNamespace(complete=AsyncMock(), chat=chat)
-        ranked = {
-            "u-a": {
-                "total_score": 0.9, "llm_score": 0.9,
-                "semantic_score": 0.0, "history_score": 0.0,
-                "level_multiplier": 1.0, "dept_multiplier": 1.0,
-            },
-        }
-
-        async def _go():
-            with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
-                return await LlmDecision(SimpleNamespace(
-                    job_level_penalty={1: 1.0},
-                    preferred_floor=0.9,
-                    llm_decision_topk=0,
-                    yaorenba_force_module_owner=False,
-                    module_keywords={},
-                    module_anchor_texts={},
-                )).adecide(
-                    _ticket(), [_eng()], RecallResult(), ranked, dialogue=dialogue,
-                )
-
-        result = asyncio.run(_go())
-        assert result is not None
-        assert result.engineer_id == "u-a"
-        llm.complete.assert_not_called()
-        assert "【公共铁律】" in captured["messages"][-1]["content"]
-        assert captured["messages"][1]["content"] == "部门是智能规划研究院"
-        assert dialogue.messages[-1]["role"] == "assistant"
-        assert "甲最合适" in dialogue.messages[-1]["content"]

@@ -68,6 +68,26 @@ def test_shell_true_is_warning():
     assert any(it["label"] == "命令/动态执行" for it in r["warnings"])
 
 
+def test_python_exec_and_eval_still_flagged():
+    """收紧正则后，独立 exec()/eval() 调用仍须命中（不能放过真风险）。"""
+    r = screen([f("backend/app/x.py", "+exec(user_code)\n+result = eval(expr)\n")])
+    hits = [it for it in r["warnings"] if it["label"] == "命令/动态执行"]
+    assert len(hits) == 1  # 同文件同标签去重
+
+
+def test_js_regex_exec_not_flagged():
+    """JS 正则 .exec() 不是动态执行（PR #516 误报回归：前端仅重排行就中招）。"""
+    r = screen([f("frontend/src/x.ts",
+                  "+const m = /^\\/tasks\\/(\\d+)$/.exec(stripBase(url));\n")])
+    assert not any(it["label"] == "命令/动态执行" for it in r["warnings"])
+
+
+def test_method_named_exec_not_flagged():
+    """对象方法调用（obj.exec(...)）同属方法形态，不按动态执行误报。"""
+    r = screen([f("backend/app/x.py", "+runner.exec(cmd)\n")])
+    assert not any(it["label"] == "命令/动态执行" for it in r["warnings"])
+
+
 def test_deleted_lines_not_checked():
     """删除行不检查（误报抑制）。"""
     r = screen([f("backend/app/x.py", "-API_KEY = \"sk-abcdef1234567890abcdef\"\n")])
@@ -191,3 +211,44 @@ def test_non_py_and_self_dir_skipped_in_dep_audit():
                  "+_IMPORT_TO_DIST = {'jwt': 'PyJWT'}\n")],
                declared=DECLARED)
     assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
+
+
+def _run_main(files, out_md, monkeypatch, tmp_path):
+    """以 --files-json 模式跑 main()，返回 (exit_code, 评论文件内容)。"""
+    import json as _json
+    import sys
+    import quick_screen
+    fj = tmp_path / "files.json"
+    fj.write_text(_json.dumps(files, ensure_ascii=False), encoding="utf-8")
+    md_path = tmp_path / "quick.md"
+    monkeypatch.setattr(sys, "argv", [
+        "quick_screen.py", "--files-json", str(fj), "--out-md", str(md_path)])
+    code = quick_screen.main()
+    body = md_path.read_text(encoding="utf-8") if md_path.exists() else None
+    return code, body
+
+
+def test_warning_only_writes_comment_and_exit_20(monkeypatch, tmp_path):
+    """仅命中 warning 也必须落评论（exit 20）——PR #537/#539 静默回归。"""
+    code, body = _run_main(
+        [f("backend/app/x.py", "+now = datetime.now()\n")],
+        "quick.md", monkeypatch, tmp_path)
+    assert code == 20
+    assert body and "🟡 选择采纳（建议关注）" in body
+    assert "时间字段" in body
+
+
+def test_blocker_exit_10_and_comment(tmp_path, monkeypatch):
+    code, body = _run_main(
+        [f("backend/app/x.py", '+API_KEY = "sk-abcdef1234567890abcdef"\n')],
+        "quick.md", monkeypatch, tmp_path)
+    assert code == 10
+    assert body and "🔴 必须采纳（高危）" in body
+
+
+def test_clean_exit_0_no_comment(tmp_path, monkeypatch):
+    code, body = _run_main(
+        [f("backend/app/x.py", "+value = compute(x)\n")],
+        "quick.md", monkeypatch, tmp_path)
+    assert code == 0
+    assert body is None

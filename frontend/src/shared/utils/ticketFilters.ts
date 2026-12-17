@@ -11,10 +11,62 @@ export interface TicketFilterCondition {
 
 // 相关性分类（全部/项目相关/待我处理/与我相关/我关注的）的基础过滤条件，不含搜索/状态/优先级。
 // 待我处理/与我相关在缺少用户名时回退为项目维度，与列表行为一致。
+export const DEFAULT_TASK_STATUS_VALUES: string[] = [
+  'draft', 'new', 'in_progress', 'pending_requested', 'pending', 'resolved',
+];
+
+const sameStatusSet = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((value) => b.includes(value));
+
+/**
+ * 列表「状态」过滤条件（列表与分类角标共用，保证角标数 = 切过去能看到的总数）。
+ *
+ * - archive_mine / archive_review：自动补 archiving / archived，避免默认状态集挡掉归档单；
+ * - related + 默认状态集：额外保留「已关闭的知识补充单」。补充单审核通过即自动关单，
+ *   但提单人（审核人）和接单人都需要能回看审核结果，不能从「与我相关」里彻底消失；
+ * - 用户主动调整过状态筛选时，严格按用户选择，不做任何放宽。
+ */
+export function buildStatusFilterConditions(
+  statusFilter: string[],
+  relevance: string,
+  allStatusValues: string[],
+): TicketFilterCondition[] {
+  if (statusFilter.length === 0 || sameStatusSet(statusFilter, allStatusValues)) {
+    return [];
+  }
+  const archiveRelated = relevance === 'archive_mine' || relevance === 'archive_review';
+  const effective = archiveRelated
+    ? Array.from(new Set([...statusFilter, 'archiving', 'archived']))
+    : [...statusFilter];
+  const statusCondition: TicketFilterCondition = {
+    field: 'status', op: 'in', value: effective,
+  };
+  if (relevance === 'related' && sameStatusSet(statusFilter, DEFAULT_TASK_STATUS_VALUES)) {
+    return [{
+      or: [
+        statusCondition,
+        {
+          and: [
+            { field: 'status', op: 'eq', value: 'closed' },
+            { field: 'ticketKind', op: 'eq', value: 'kb_supplement' },
+          ],
+        },
+      ],
+    }];
+  }
+  return [statusCondition];
+}
+
+export interface RelevanceFilterOptions {
+  /** 仅「与我相关」生效：排除当前用户已关注（收藏）的工单 */
+  hideFollowed?: boolean;
+}
+
 export const buildRelevanceFilters = (
   relevance: string,
   username: string,
   projectIds: string[],
+  opts?: RelevanceFilterOptions,
 ): TicketFilterCondition[] => {
   if (relevance === 'global') {
     // 「全部」：不过滤项目、人员相关性，直接拉全量
@@ -37,6 +89,14 @@ export const buildRelevanceFilters = (
         {
           and: [
             { field: 'status', op: 'eq', value: 'resolved' },
+            { field: 'createdBy', op: 'eq', value: username },
+          ],
+        },
+        // 草稿：快速提单「保存草稿」后只出现在创建人的「待我处理」，
+        // 不按 assignedTo 归属（草稿的 assigned_to 恒为空）。
+        {
+          and: [
+            { field: 'status', op: 'eq', value: 'draft' },
             { field: 'createdBy', op: 'eq', value: username },
           ],
         },
@@ -63,20 +123,27 @@ export const buildRelevanceFilters = (
           ],
         },
         // 回合协商：接单人刚改过 step 且尚未协商一致，轮到提单人确认/答复
+        // 需求单/版本单不走协商流程，不再因此挂到待办里（它们的 step 推进是单向的，
+        // 由处理人从主卡片直接点击"当前阶段完成"，创建人不参与回合确认）。
         {
           and: [
             { or: workingStatusFilters },
             { field: 'createdBy', op: 'eq', value: username },
+            { field: 'ticketType', op: 'ne', value: 'requirement' },
+            { field: 'ticketType', op: 'ne', value: 'release' },
             { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
             { field: 'currStepAgreed', op: 'eq', value: false },
           ],
         },
         // 回合协商（被代理人，仅已确认跟进者参与）：接单人刚改过 step，轮到我答复
+        // 同样排除需求单/版本单
         {
           and: [
             { or: workingStatusFilters },
             { field: 'principalBy', op: 'eq', value: true },
             { field: 'proxyRelationStatus', op: 'eq', value: 'acknowledged' },
+            { field: 'ticketType', op: 'ne', value: 'requirement' },
+            { field: 'ticketType', op: 'ne', value: 'release' },
             { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
             { field: 'currStepAgreed', op: 'eq', value: false },
           ],
@@ -103,7 +170,12 @@ export const buildRelevanceFilters = (
       // 我是被代理人（含 pending / acknowledged / declined）：代提关系建立即与我相关
       { field: 'principalBy', op: 'eq', value: true },
     ];
-    return [{ or: userRelatedFilters }];
+    const related: TicketFilterCondition[] = [{ or: userRelatedFilters }];
+    if (opts?.hideFollowed) {
+      // 收藏（关注）的工单不再出现在「与我相关」；后端按 token 用户解析 followedBy
+      related.push({ field: 'followedBy', op: 'ne', value: true });
+    }
+    return related;
   }
 
   // 代他人提单：「待我跟进」= 我是被代理人 且 关系仍为 pending（尚未确认/拒绝）

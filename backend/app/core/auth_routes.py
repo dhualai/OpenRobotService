@@ -1,28 +1,124 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from typing import Dict, Any
-from pydantic import BaseModel
-from datetime import datetime
+from pydantic import BaseModel, Field
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+import copy
+import re
 import uuid
+import logging
+import asyncio
 
+from fastapi.concurrency import run_in_threadpool
 from app.core.database import db_manager, get_user_with_roles
+from app.core.db import SessionLocal
 from app.core.security import verify_password, create_access_token, create_refresh_token, decode_token, get_password_hash
 from app.core.config import settings
-from app.core.auth_service import AuthService, AuthServiceError
+from app.core.auth_service import AuthService, AuthServiceError, usp_password_hash
+from app.core import rate_limit
+from app.core.google_auth import (
+    GoogleAuthError,
+    google_login_sync,
+    resolve_default_role_id,
+    store_google_avatar_async,
+)
+from app.models.identity import RegisterInvite
 from app.schemas.token import Token, RefreshToken
 from app.schemas.user import User, UserLogin, UserCreate
 from app.schemas.response import SuccessResponse
 from app.services.working_time_service import WorkingTimeService, SYSTEM_DEFAULT_TIMEZONE
 from app.services.identity_service import build_upr_id
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+# ── 邀请码注册（ORS-1250）────────────────────────────────────────────
+# 注册接口历史上是无门槛开放端点（无验证无限流）——网页版上线后公网暴露面变大，
+# 借邀请码注册改造一并收紧：邀请码必填 + 按 IP 限流 + 用户名/密码规则。
+_USERNAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{2,31}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MIN_PASSWORD_LEN = 8
+# 注册限流（ORS-1521）：自 ORS-1250 的进程内内存实现迁 Redis（app/core/rate_limit.py），
+# 进程重启不再清零；登录/谷歌登录共用同 IP 窗口口径，见 rate_limit 模块头注释。
+
+
+def _consume_invite(code: str) -> RegisterInvite:
+    """校验并原子消费一次邀请码（行级 UPDATE 防并发超用）。
+
+    统一错误语不区分「不存在/已用尽/过期/停用」，避免泄露码的存在性。
+    """
+    db = SessionLocal()
+    try:
+        row = db.query(RegisterInvite).filter(RegisterInvite.code == (code or "").strip()).first()
+        if row is None:
+            raise HTTPException(status_code=400, detail="邀请码无效或已失效")
+        # 过期/停检在应用层判断（naive UTC 约定与项目其余时间列一致）
+        if not row.is_active:
+            raise HTTPException(status_code=400, detail="邀请码无效或已失效")
+        if row.expires_at is not None:
+            expires = row.expires_at if row.expires_at.tzinfo is None else row.expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+            if expires < datetime.utcnow():
+                raise HTTPException(status_code=400, detail="邀请码无效或已失效")
+        # 原子消费：UPDATE ... WHERE used_count < max_uses（并发下只有一个请求成功）
+        updated = (
+            db.query(RegisterInvite)
+            .filter(RegisterInvite.id == row.id, RegisterInvite.used_count < RegisterInvite.max_uses)
+            .update({"used_count": RegisterInvite.used_count + 1}, synchronize_session=False)
+        )
+        db.commit()
+        if updated == 0:
+            raise HTTPException(status_code=400, detail="邀请码无效或已失效")
+        db.refresh(row)
+        return row
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"[register] 邀请码校验异常: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="注册失败，请稍后再试")
+    finally:
+        db.close()
+
+
+class RegisterRequest(BaseModel):
+    """网页版邀请码注册（ORS-1250）。
+
+    与 UserCreate（管理员建号）分离：注册者不可自选 permissions/status，
+    email 可选收集（仅存不发），邀请码必填。
+    """
+    username: str = Field(..., max_length=32, description="账号名：字母开头，3~32 位字母/数字/下划线/连字符")
+    password: str = Field(..., min_length=8, max_length=64, description="密码：至少 8 位")
+    invite_code: str = Field(..., max_length=64, description="管理员发放的邀请码")
+    name: str = Field("", max_length=128, description="显示名（可选）")
+    email: str = Field("", max_length=128, description="邮箱（可选，仅收集不验证）")
+
+
+class ChangePasswordRequest(BaseModel):
+    """自助修改登录密码（ORS-1250）：旧密码验证通过才允许改。"""
+    old_password: str = Field(..., max_length=64)
+    new_password: str = Field(..., min_length=8, max_length=64)
 
 async def get_current_active_user_from_token(request: Request) -> Dict[str, Any]:
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
-    elif not token:
+    elif not token and settings.ALLOW_JWT_QUERY_PARAM:
+        # #10 修：仅当 config 开关打开时才从 URL 回退。
+        # 回退用在 <a href> / window.open / <img src> 等无法自定义 Header 的场景；
+        # 但 JWT 进 URL 会落浏览器历史 / Nginx access log / Referer，这里每次都打 WARNING 以便定位依赖路由。
         token = request.query_params.get("token", "")
+        if token:
+            import logging as _logging
+            _logging.getLogger("DAS").warning(
+                "[jwt] 通过 URL ?token= 回退（ALLOW_JWT_QUERY_PARAM=True）—— "
+                f"path={request.url.path} client={request.client.host if request.client else '-'} "
+                "生产请设 ALLOW_JWT_QUERY_PARAM=False 并用显式依赖替代"
+            )
+    elif not token and not settings.ALLOW_JWT_QUERY_PARAM:
+        # 生产模式：直接拒绝 URL 回退，让依赖它的路由 401
+        pass
     
     if not token:
         raise HTTPException(
@@ -102,68 +198,161 @@ def require_permission(required_permission: str, project_id: str = None):
     
     return Depends(permission_dependency)
 
-@router.post("/register", response_model=User, summary="用户注册")
-def register(user_data: UserCreate):
-    if db_manager.get_user(user_data.username):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="用户名已存在"
-        )
-    
-    user_id = user_data.user_id if user_data.user_id else f"user_{uuid.uuid4().hex[:8]}"
-    
+@router.post("/register", response_model=Token, summary="网页版邀请码注册")
+def register(user_data: RegisterRequest, request: Request):
+    """邀请码注册（ORS-1250）：校验邀请码 → 建号（status=active，permissions=["user"]）
+    → 可选邮箱落库 → 可选自动加入邀请码绑定的项目 → 直接签发登录态（免二次登录）。
+
+    用户名规则：字母开头 3~32 位（排除 wechat_ 前缀——那是微信 openid HMAC 账号的命名空间）；
+    密码 ≥8 位；同 IP 每小时最多 10 次尝试。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    # 注册限流（ORS-1521）：同 IP 一小时最多 10 次，先查后写；fail-open 由 rate_limit 兜底
+    if rate_limit.register_ip_would_exceed(client_ip) or rate_limit.register_ip_hit(client_ip):
+        raise HTTPException(status_code=429, detail="注册尝试过于频繁，请稍后再试")
+
+    username = user_data.username.strip()
+    if not _USERNAME_RE.match(username):
+        raise HTTPException(status_code=400, detail="账号名需字母开头、3~32 位字母/数字/下划线/连字符")
+    if username.lower().startswith("wechat"):
+        raise HTTPException(status_code=400, detail="该账号名不可用")
+    if len(user_data.password) < MIN_PASSWORD_LEN:
+        raise HTTPException(status_code=400, detail="密码至少 8 位")
+    email = (user_data.email or "").strip()
+    if email and not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+
+    invite = _consume_invite(user_data.invite_code)
+
+    if db_manager.get_user(username):
+        raise HTTPException(status_code=400, detail="账号名已被使用")
+
+    user_id = f"user_{uuid.uuid4().hex[:8]}"
     hashed_password = get_password_hash(user_data.password)
-    
+    # 注册用户直接 active（inactive 是管理员建号的默认待启用态；邀请码注册即用）
     success = db_manager.add_user(
         user_id=user_id,
-        username=user_data.username,
+        username=username,
         hashed_password=hashed_password,
-        name=user_data.name,
-        permissions=["user"]
+        permissions=["user"],
+        name=(user_data.name or "").strip() or None,
+        status="active",
     )
-    
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="用户注册失败"
-        )
-    
-    default_role_id = "role_e9351224"
+        raise HTTPException(status_code=500, detail="注册失败，请稍后再试")
+
+    if email:
+        # users.email 为可空新列（schema_sync 自动同步）；update_user 动态 setattr 支持
+        db_manager.update_user(user_id, email=email)
+
+    # 默认角色动态解析（普通用户 → 系统角色 user）；此前硬编码 role_e9351224 在各环境都不存在
+    default_role_id = resolve_default_role_id()
     user_project_role_id = build_upr_id(user_id, None, default_role_id)
-    
-    # 默认角色分配失败不应该阻塞注册流程 —— 用户创建成功是核心目标
     try:
-        db_manager.add_user_project_role(
-            user_project_role_id,
-            user_id,
-            None,
-            default_role_id
-        )
+        db_manager.add_user_project_role(user_project_role_id, user_id, None, default_role_id)
     except Exception as role_err:
-        logger.error(f"[auth_routes] ⚠️ 新用户默认角色分配失败（不阻塞注册）: user_id={user_id!r} err={role_err}", exc_info=True)
-    
-    user = get_user_with_roles(user_data.username)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="无法获取用户信息"
-        )
-    
-    return User(
-        id=user['id'],
-        username=user['username'],
-        name=user.get('name'),
-        status=user.get('status', 'inactive'),
-        permissions=user['permissions']
+        logger.error(f"[register] 新用户默认角色分配失败（不阻塞注册）: user_id={user_id!r} role_id={default_role_id!r} err={role_err}")
+
+    # 邀请码绑定了项目 → 自动加入（role=user；失败不阻塞注册，管理员可后台补授权）
+    if invite.project_id:
+        try:
+            db_manager.add_user_project_role(
+                build_upr_id(user_id, invite.project_id, "user"), user_id, invite.project_id, "user"
+            )
+        except Exception as bind_err:
+            logger.error(f"[register] 邀请码绑定项目失败（不阻塞注册）: user_id={user_id!r} project={invite.project_id!r} err={bind_err}")
+
+    logger.info(f"[register] 邀请码注册成功: username={username!r} invite_id={invite.id} ip={client_ip}")
+
+    # 注册即登录：直接签发与 /login 同构的 token，前端免二次输入
+    return Token(
+        access_token=create_access_token(data={"sub": username, "name": (user_data.name or "").strip() or username}),
+        refresh_token=create_refresh_token(data={"sub": username}),
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        username=username,
     )
 
+
+@router.post("/change-password", summary="自助修改登录密码")
+async def change_password(
+    data: ChangePasswordRequest,
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """登录态下自助改密。旧密码按这次登录会核对的那一列来验。
+
+    配了 USP 密码的，网页登录读的是 external_credentials.usp.password，
+    所以新密码写回这一列，改完立刻生效。没有 USP 密码的账号仍只改 password_hash。
+    """
+    username: str = current_user.get("username") or ""
+    user = db_manager.get_user(username)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    stored_usp = usp_password_hash(user)
+    old_hash = stored_usp or user.get("password_hash") or ""
+    if not verify_password(data.old_password, old_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    if len(data.new_password) < MIN_PASSWORD_LEN:
+        raise HTTPException(status_code=400, detail="新密码至少 8 位")
+    new_hash = get_password_hash(data.new_password)
+    updates: Dict[str, Any] = {"password_hash": new_hash}
+    if stored_usp:
+        creds = copy.deepcopy(user.get("external_credentials") or {})
+        usp = creds.get("usp")
+        if not isinstance(usp, dict):
+            usp = {}
+            creds["usp"] = usp
+        usp["password"] = new_hash
+        updates["external_credentials"] = creds
+    if not db_manager.update_user(user["id"], **updates):
+        raise HTTPException(status_code=500, detail="修改失败，请稍后再试")
+    return {"code": 200, "message": "密码已更新"}
+
 @router.post("/login", response_model=Token, summary="用户登录")
-def login(user_data: UserLogin):
+def login(user_data: UserLogin, request: Request):
+    """登录限流（ORS-1521）：同 IP 5 分钟 20 次 + 同账号连续失败 5 次锁 15 分钟。
+
+    先查后写：超限请求直接 429、不产生写入；Redis 不可达时 fail-open 放行
+    （限流组件故障不能挡登录）。账号失败锁由管理员后台重置密码清除（admin users 更新接口）。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    if rate_limit.login_ip_would_exceed(client_ip) or rate_limit.login_account_locked(user_data.username):
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    rate_limit.login_ip_hit(client_ip)
     try:
         result = AuthService.login(user_data.username, user_data.password)
-        return Token(**result)
     except AuthServiceError as e:
+        if e.status_code == 401:
+            rate_limit.login_record_failure(user_data.username)
         raise HTTPException(status_code=e.status_code, detail=e.detail)
+    rate_limit.login_record_success(user_data.username)
+    return Token(**result)
+
+
+class GoogleLoginRequest(BaseModel):
+    """谷歌登录（ORS-1521）：前端 Google Identity Services 按钮返回的 ID token。"""
+    credential: str = Field(..., max_length=4096, description="Google ID token（JWT）")
+
+
+@router.post("/google", summary="谷歌登录")
+async def google_login(data: GoogleLoginRequest, request: Request):
+    """谷歌账号登录：GIS ID token 验签 → 匹配/自动建号 → 签发与 /login 同构登录态。
+
+    限流与 /login 共用同 IP 窗口；验签与建号（同步 DB/JWKS 调用）跑线程池不阻塞事件循环；
+    响应额外带 username/name/avatar_resource_id，前端登录后回填 store 与头像。
+    头像转存 fire-and-forget（境内服务器访问 Google 图床可能超时，失败静默）。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    if rate_limit.login_ip_would_exceed(client_ip) or rate_limit.login_ip_hit(client_ip):
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
+    try:
+        result = await run_in_threadpool(google_login_sync, data.credential)
+    except GoogleAuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    if not result.get("avatar_resource_id") and result.get("picture"):
+        asyncio.create_task(store_google_avatar_async(result["username"], result["picture"]))
+    result.pop("picture", None)
+    return result
 
 @router.post("/refresh", response_model=Token, summary="刷新访问令牌")
 def refresh(refresh_token_data: RefreshToken):

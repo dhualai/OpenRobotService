@@ -7,6 +7,7 @@
 import API_CONFIG from '@/config/api';
 import { useAuthStore } from '@/stores/auth';
 import { kickToLogin } from '@/shared/utils/session';
+import { detectLanguage } from '@/shared/utils/clientMode';
 
 const BASE = API_CONFIG.AI.BASE_URL; // '/api/ai'
 
@@ -86,13 +87,46 @@ export interface QAAskRequest {
   session_id: string;
   query: string;
   skip_retrieval?: boolean;
+  /** 用户语言偏好（BCP-47 主码，如 en/zh）；AI 据此直出回答语言；缺省由 qaAskStream 自动注入 */
+  language?: string;
+  /** 用户是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网 */
+  web_search?: boolean;
+  /** 前端 Skill 选择器显式指定的能力 ID（ORS-1323）；旧后端忽略该字段 */
+  skill_id?: string;
+  /** Skill 使用的源附件路径（可选）；必须已在服务端会话 attachments 中 */
+  attachment_object_path?: string;
+}
+
+/** Skill 选择器能力清单（ORS-1323）。 */
+export interface AiSkill {
+  id: string;
+  title: string;
+  description: string;
+  scene: string;
+  icon: string;
+  enabled: boolean;
+  requires_attachment: boolean;
+  accepted_extensions: string[];
+  max_file_size: number;
+  prompt_example: string;
+  version: string;
+}
+
+/** 拉取我要摇人可用 Skill 能力列表。 */
+export async function listAiSkills(): Promise<AiSkill[]> {
+  const response = await fetchWithAuth(`${BASE}/qa/skills`, { method: 'GET' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json() as { code?: number; data?: { skills?: AiSkill[] } };
+  if (payload.code !== 0) throw new Error('获取 Skill 列表失败');
+  return Array.isArray(payload.data?.skills) ? payload.data!.skills! : [];
 }
 
 /** 流式问答（SSE）—— 返回 fetch Response，调用方自行读取 ReadableStream */
 export const qaAskStream = (body: QAAskRequest): Promise<Response> =>
   fetchWithAuth(`${BASE}/qa/ask/stream`, {
     method: 'POST',
-    body: JSON.stringify(body),
+    // 自动注入浏览器语言偏好，AI 按该语言直出回答（ORS-1250）；调用方显式传 language 可覆盖
+    body: JSON.stringify({ language: detectLanguage(), ...body }),
   });
 
 /** @U老师 讨论流式请求体 */
@@ -110,12 +144,32 @@ export interface TaskDiscussStreamHandlers {
   /** 评论已落库后的结果 */
   onResult?: (data: { task_id?: string; reply?: string; [k: string]: unknown }) => void;
   onDone?: (data: { total_ms?: number }) => void;
+  /** 服务端确认取消（POST /task/cancel 后由 SSE 通知，不是网络失败） */
+  onCancelled?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
 /**
+ * POST /task/cancel —— 取消本工单在跑的排查 / 帮我分析。
+ * 不带 runId 取消该工单所有在跑运行；取消不写 AI 评论。
+ */
+export const cancelTaskDiscuss = async (
+  taskId: string,
+  runId = '',
+): Promise<{ cancelled: boolean; run_ids: string[] }> => {
+  const res = await fetchWithAuth(`${BASE}/task/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ task_id: taskId, run_id: runId }),
+  });
+  if (!res.ok) throw new Error(`取消失败: ${res.status}`);
+  const data = await res.json();
+  if (data?.code !== 0) throw new Error(data?.message || '取消失败');
+  return data.data as { cancelled: boolean; run_ids: string[] };
+};
+
+/**
  * POST /task/discuss/stream —— @U老师 讨论 SSE。
- * 事件：token / rewrite / result / error / done（与后端 router 对齐）。
+ * 事件：token / rewrite / result / cancelled / error / done（与后端 router 对齐）。
  */
 export async function taskDiscussStream(
   body: TaskDiscussStreamBody,
@@ -170,6 +224,8 @@ export async function taskDiscussStream(
           handlers.onRewrite?.(String(obj.reply ?? ''));
         } else if (ev === 'result') {
           handlers.onResult?.(obj as { task_id?: string; reply?: string });
+        } else if (ev === 'cancelled') {
+          handlers.onCancelled?.(String(obj.message ?? '本轮排查已取消'));
         } else if (ev === 'error') {
           const msg = String(obj.message ?? obj.error ?? 'AI 回复失败');
           handlers.onError?.(msg);
@@ -284,7 +340,7 @@ export const qaSubmit = (sessionId: string) =>
 export interface TicketDraft {
   ticket_id?: string;
   session_id?: string;
-  type?: string;       // problem|bug|feature|support|other
+  type?: string;       // problem|bug|fix|feature|requirement|support|other
   title?: string;
   description?: string;
   priority?: string;   // 紧急|高|中|低
@@ -309,6 +365,10 @@ export interface TicketDraft {
   missing_fields?: string[];
   /** 最晚解决时间（ISO 字符串，转工单弹窗 antd DatePicker 选择 → overrides → confirm_submit 入库 → 落 Task.deadline_at） */
   deadline_at?: string;
+  /** 需求单：期望交付日期（ISO 或 YYYY-MM-DD，落 tasks.expected_delivery_date） */
+  expected_delivery_date?: string;
+  /** 版本单：计划发布时间（ISO 或 YYYY-MM-DD，落 tasks.planned_release_at） */
+  planned_release_at?: string;
   /** 协商阶段（当前步骤）ID：提单弹窗必选，落 Task.curr_step_id */
   curr_step_id?: number;
   /** 阶段完成时间（SLA，ISO 字符串）：提单弹窗必选，落 Task.curr_step_endtime */
@@ -318,6 +378,18 @@ export interface TicketDraft {
   on_behalf_of?: string;
   /** AI 识别的被代理人姓名（仅用于弹窗预填提示，不直接入库） */
   on_behalf_of_name?: string;
+  /** USP 产品版本（ORS-1332 快速提单）：{id: 后台版本 id, semver: 版本号}。
+   *  仅 USP产品 项目带此字段；普通项目单不出现。 */
+  usp_version?: { id: string; semver: string } | null;
+  /** USP 版本待定（提单人暂不知道版本）：落 metadata_info.usp_version_pending，
+   *  后续确认后在工单里关联。 */
+  usp_version_pending?: boolean;
+  /** 快速提单标记（一句话提 bug/需求）：前端可据此使用简化表单 */
+  quick_intake?: boolean;
+  /** 需求单：指派给谁（users.id） */
+  assigned_to?: string;
+  /** 需求单：相关参与人（username 列表） */
+  participants?: string[];
   [k: string]: unknown;
 }
 
@@ -360,14 +432,38 @@ export const qaPrepareTicket = (sessionId: string) =>
     '/qa/ticket/prepare', { session_id: sessionId },
   );
 
-/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户） */
-export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraft>) =>
+/** 快速提单（ORS-1332）：USP产品 版本面板选定版本后生成草稿。
+ *  服务端复核项目/版本，返回与 qaPrepareTicket 同形的 stage/draft。 */
+export interface QuickTicketPrepareBody {
+  session_id: string;
+  project: string;
+  project_id?: string;
+  usp_version?: { id: string; semver: string } | null;
+  /** 版本待定：USP产品 不传 usp_version，传 true */
+  usp_version_pending?: boolean;
+}
+
+export const qaPrepareQuickTicket = (body: QuickTicketPrepareBody) =>
+  aiPost<{
+    code: number;
+    data?: PrepareTicketResult;
+    message?: string;
+  }>('/qa/ticket/quick', { ...body, username: useAuthStore.getState().username });
+
+/** 确认提交工单（弹窗确认后：overrides 为用户编辑后的字段；显式传 username，token 失效时后端兜底绑定真实用户）。
+ *  opts.saveDraft=true 时只保存草稿（DRAFT 状态），不正式提交/不派单。 */
+export const qaConfirmTicket = (
+  sessionId: string,
+  overrides: Partial<TicketDraft>,
+  opts?: { saveDraft?: boolean },
+) =>
   aiPost<{
     code: number;
     data?: {
       ticket: TicketDraft;
       db_id: number;
       notice: string;
+      saved_as_draft?: boolean;
       /** 代他人提单：关系建立结果（未勾选代提时为 null） */
       proxy_relation?: {
         relation_id: number;
@@ -382,7 +478,12 @@ export const qaConfirmTicket = (sessionId: string, overrides: Partial<TicketDraf
     };
     message?: string;
     missing_fields?: string[];
-  }>('/qa/ticket/confirm', { session_id: sessionId, overrides, username: useAuthStore.getState().username });
+  }>('/qa/ticket/confirm', {
+    session_id: sessionId,
+    overrides,
+    username: useAuthStore.getState().username,
+    save_draft: Boolean(opts?.saveDraft),
+  });
 
 /** 获取待确认草稿（前端轮询兜底，如 SSE 中断后恢复） */
 export const qaGetDraft = (sessionId: string) =>
@@ -580,6 +681,16 @@ export interface UploadStreamCallbacks {
   onToken?: (token: string) => void;
   /** VLM 图片分析完成（desc 为完整描述） */
   onVisionDone?: (desc: string) => void;
+  /** VLM 图片分析失败（不阻断整轮，通常降级为不分析图片） */
+  onVisionError?: (msg: string) => void;
+  /** 过程状态（stage/label/tool）：联网搜索、工具执行、思考中等（1204）。
+   *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
+  onStatus?: (data: {
+    stage?: string; label?: string; tool?: string;
+    draft?: Record<string, unknown>;
+    missing_fields?: unknown;
+    force_submit?: unknown;
+  }) => void;
   /** 最终结果（不含附带文字时 = 确认回执；含文字时 = 诊断结果 {action, thinking, ticket}） */
   onResult?: (data: Record<string, unknown>) => void;
   /** 流结束 */
@@ -597,6 +708,8 @@ export const qaUploadStream = async (
   files: File[],
   message: string,
   cb: UploadStreamCallbacks,
+  webSearch = false,
+  options?: { skillId?: string; attachmentObjectPath?: string; signal?: AbortSignal },
 ): Promise<void> => {
   // 安全包装：回调在 SSE 读流循环内被调用，任何回调抛错都会中断整个流，
   // 导致"后端成功却前台显示失败"。这里统一吞掉回调异常，让流正常读完。
@@ -615,6 +728,13 @@ export const qaUploadStream = async (
   const doStream = async (tok: string | null): Promise<boolean> => {
     const formData = new FormData();
     formData.append('session_id', sessionId);
+    // AI 按用户语言直出回答（ORS-1250），与 qaAskStream 同一口径
+    formData.append('language', detectLanguage());
+    // 联网搜索开关（1204）
+    formData.append('web_search', webSearch ? '1' : '0');
+    // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
+    if (options?.skillId?.trim()) formData.append('skill_id', options.skillId.trim());
+    if (options?.attachmentObjectPath?.trim()) formData.append('attachment_object_path', options.attachmentObjectPath.trim());
     if (message.trim()) formData.append('message', message.trim());
     files.forEach((f) => formData.append('files', f));
 
@@ -622,7 +742,8 @@ export const qaUploadStream = async (
     const resp = await fetch(`${BASE}/qa/upload`, {
       method: 'POST',
       body: formData,
-      signal: controller.signal,
+      // 外部 signal（切会话/卸载）优先：上传/VLM 可能几十秒，必须可中断
+      signal: options?.signal ?? controller.signal,
       headers: {
         Accept: 'text/event-stream',
         ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
@@ -672,6 +793,11 @@ export const qaUploadStream = async (
             safe(cb.onToken)(String(data.token));
           } else if (currentEvent === 'vision_done' && typeof data.desc === 'string') {
             safe(cb.onVisionDone)(data.desc);
+          } else if (currentEvent === 'status') {
+            safe(cb.onStatus)(data as { stage?: string; label?: string; tool?: string });
+          } else if (currentEvent === 'vision_error' && data.error) {
+            // VLM 失败此前完全静默（用户只看到"没分析图片"）；单独回调提示，不当作整轮错误
+            safe(cb.onVisionError)(String(data.error));
           } else if (currentEvent === 'result') {
             safe(cb.onResult)(data);
           } else if (currentEvent === 'done') {

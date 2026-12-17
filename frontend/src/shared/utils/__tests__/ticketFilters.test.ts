@@ -6,7 +6,7 @@
 // 目的：消除「没轮到我却挂在待我处理、点开无可操作按钮」。
 import { describe, it, expect } from 'vitest';
 
-import { buildRelevanceFilters } from '../ticketFilters';
+import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_TASK_STATUS_VALUES } from '../ticketFilters';
 import type { TicketFilterCondition } from '../ticketFilters';
 
 type Cond = TicketFilterCondition;
@@ -25,6 +25,15 @@ const branchesOf = (conds: Cond[]): Cond[] => conds.flatMap((c) => c.or ?? []);
 const WORKING_STATUSES = ['new', 'in_progress', 'pending'];
 
 describe('buildRelevanceFilters', () => {
+  it('mine：自己的草稿进入「待我处理」（draft + createdBy）', () => {
+    const branches = branchesOf(buildRelevanceFilters('mine', 'u1', []));
+    const draftBranch = branches.find((b) => hasCond([b], 'status', 'draft'));
+    expect(draftBranch).toBeDefined();
+    expect(hasCond([draftBranch!], 'createdBy', 'u1')).toBe(true);
+    // 草稿不按 assignedTo 归属，避免出现在被指派人的待办
+    expect(hasCond([draftBranch!], 'assignedTo')).toBe(false);
+  });
+
   it('global：不做任何相关性限制', () => {
     expect(buildRelevanceFilters('global', 'u1', ['p1'])).toEqual([]);
   });
@@ -145,5 +154,54 @@ describe('buildRelevanceFilters', () => {
     expect(buildRelevanceFilters('followed', 'u1', [])).toEqual([
       { field: 'followedBy', op: 'eq', value: true },
     ]);
+  });
+
+  it('related 默认不排除已收藏；开启 hideFollowed 后追加 followedBy ne', () => {
+    expect(hasCond(buildRelevanceFilters('related', 'u1', []), 'followedBy')).toBe(false);
+    const conds = buildRelevanceFilters('related', 'u1', [], { hideFollowed: true });
+    // 原有「与我相关」OR 分支保留
+    expect(conds.some((c) => Array.isArray(c.or))).toBe(true);
+    expect(conds.some((c) => c.field === 'followedBy' && c.op === 'ne' && c.value === true)).toBe(true);
+    // 只对 related 生效：其他分类不受 hideFollowed 影响
+    expect(hasCond(buildRelevanceFilters('mine', 'u1', [], { hideFollowed: true }), 'followedBy')).toBe(false);
+  });
+});
+
+const ALL_STATUSES = [...DEFAULT_TASK_STATUS_VALUES, 'closed', 'canceled', 'cancelled', 'archiving', 'archived'];
+
+describe('buildStatusFilterConditions', () => {
+  it('related + 默认状态集：额外保留已关闭的知识补充单', () => {
+    const conds = buildStatusFilterConditions([...DEFAULT_TASK_STATUS_VALUES], 'related', ALL_STATUSES);
+    expect(conds).toHaveLength(1);
+    const branches = conds[0].or ?? [];
+    expect(branches.some((b) => b.field === 'status' && b.op === 'in')).toBe(true);
+    expect(
+      branches.some(
+        (b) => hasCond([b], 'status', 'closed') && hasCond([b], 'ticketKind', 'kb_supplement'),
+      ),
+    ).toBe(true);
+  });
+
+  it('mine + 默认状态集：不放宽已关闭工单', () => {
+    expect(buildStatusFilterConditions([...DEFAULT_TASK_STATUS_VALUES], 'mine', ALL_STATUSES)).toEqual([
+      { field: 'status', op: 'in', value: DEFAULT_TASK_STATUS_VALUES },
+    ]);
+  });
+
+  it('related 但用户主动选了状态：严格按用户选择', () => {
+    expect(buildStatusFilterConditions(['closed'], 'related', ALL_STATUSES)).toEqual([
+      { field: 'status', op: 'in', value: ['closed'] },
+    ]);
+  });
+
+  it('状态全选：不施加状态条件', () => {
+    expect(buildStatusFilterConditions([...ALL_STATUSES], 'related', ALL_STATUSES)).toEqual([]);
+  });
+
+  it('归档分类：自动补 archiving / archived', () => {
+    const conds = buildStatusFilterConditions([...DEFAULT_TASK_STATUS_VALUES], 'archive_mine', ALL_STATUSES);
+    const value = (conds[0].value as string[]) || [];
+    expect(value).toContain('archiving');
+    expect(value).toContain('archived');
   });
 });

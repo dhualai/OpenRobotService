@@ -26,6 +26,9 @@ class TicketBase(BaseModel):
     metadata_info: Optional[Dict[str, Any]] = Field(None, description="扩展元数据")
     attachments: Optional[List[AttachmentItem]] = Field(None, description="附件列表")
     deadline_at: Optional[datetime] = Field(None, description="截止时间")
+    # ── 业务专属时间（强类型，从 metadata_info 提升） ──
+    expected_delivery_date: Optional[datetime] = Field(None, description="需求单：期望交付日期")
+    planned_release_at: Optional[datetime] = Field(None, description="版本单：计划发布时间")
 
 
 class TicketCreate(TicketBase):
@@ -157,6 +160,21 @@ class TicketRedispatch(BaseModel):
     result: Optional[RedispatchResult] = Field(None, description="R3 本轮派单结果信息")
 
 
+class TicketParticipantItem(BaseModel):
+    """列表卡片「评论区参与人」头像堆叠元素（见 participant_service）。
+
+    - ``comment_count`` / ``last_comment_at``：供前端排序展示（评论数降序 → 评论时间降序），
+      排序已在后端完成，前端按数组顺序渲染即可。
+    - ``has_unread``：当前登录用户是否**未读**该参与者发的评论 → 头像右上角红点。
+    """
+    username: str
+    name: Optional[str] = None
+    avatar_resource_id: Optional[int] = None
+    comment_count: int = 0
+    last_comment_at: Optional[str] = None
+    has_unread: bool = False
+
+
 class TicketResponse(TicketBase):
     @field_serializer("archived_by")
     def private_reviewer(self, value):
@@ -199,25 +217,22 @@ class TicketResponse(TicketBase):
     reply_count: int
     view_count: int
     comments: Optional[List[TicketCommentResponse]] = []
+    # 详情页「相关参与人」/评论区参与人：由 GET /tasks/{id} 的 participants_service 回填。
+    # 之前只在列表响应里声明，详情接口 setattr 后被 Pydantic 丢弃 → 前端显示「—」。
+    participants: List[TicketParticipantItem] = Field(
+        default_factory=list,
+        description="评论区参与讨论人员（详情页「相关参与人」用）",
+    )
     current_archive_report: Optional["ArchiveReportResponse"] = Field(None, description="当前最新一版归档报告（无则为 None）")
+    # --- 业务角色参与人：手动分配的角色 → 用户映射（非评论触发的 TaskParticipant）---
+    participant_roles: Optional[Dict[str, List[str]]] = Field(
+        None,
+        description="角色参与人：{ '产品经理': ['alice'], '开发': ['bob','carol'], '测试': [], '关注': ['dave'] }。"
+                    "服务端全量返回，前端编辑后 PUT 回来全量 replace。",
+    )
 
     class Config:
         from_attributes = True
-
-
-class TicketParticipantItem(BaseModel):
-    """列表卡片「评论区参与人」头像堆叠元素（见 participant_service）。
-
-    - ``comment_count`` / ``last_comment_at``：供前端排序展示（评论数降序 → 评论时间降序），
-      排序已在后端完成，前端按数组顺序渲染即可。
-    - ``has_unread``：当前登录用户是否**未读**该参与者发的评论 → 头像右上角红点。
-    """
-    username: str
-    name: Optional[str] = None
-    avatar_resource_id: Optional[int] = None
-    comment_count: int = 0
-    last_comment_at: Optional[str] = None
-    has_unread: bool = False
 
 
 class TicketListItemResponse(TicketBase):
@@ -475,6 +490,34 @@ class TaskRelationBrief(BaseModel):
 class ProxyRelationDeclineRequest(BaseModel):
     """被代理人拒绝（与我无关）请求体。"""
     remark: str = Field(..., min_length=1, max_length=500, description="与本单无关的原因（必填）")
+
+
+# --- 业务角色参与人（手动分配）---
+
+DEFAULT_PARTICIPANT_ROLES = ("产品经理", "开发", "测试", "关注")
+
+
+class ParticipantRolesUpsertRequest(BaseModel):
+    """PUT /tasks/{id}/participants/roles —— 全量 replace。
+
+    客户端发送完整映射，后端按 task_id 先删后插，幂等。
+    空数组表示「该角色没有任何人」（会清掉旧记录）。
+    """
+    roles: Dict[str, List[str]] = Field(
+        ...,
+        description="{ '产品经理': ['alice'], '开发': ['bob','carol'], '测试': [], '关注': ['dave'] }",
+    )
+
+    def clean(self) -> Dict[str, List[str]]:
+        """规整：去空角色、去重 username、strip 字符串。"""
+        out: Dict[str, List[str]] = {}
+        for role, users in self.roles.items():
+            role_clean = (role or "").strip()
+            if not role_clean:
+                continue
+            dedup = list(dict.fromkeys((u or "").strip() for u in users if (u or "").strip()))
+            out[role_clean] = dedup
+        return out
 
 
 class TaskRelationResponse(BaseModel):

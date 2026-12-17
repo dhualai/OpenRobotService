@@ -10,32 +10,16 @@
     倾向人（连续两次同 ID → 直派；首次画像完整才准入）
         │
         ▼
-    【Step 1 候选收紧】部门(R2 LLM + R3 历史融合 + R-Audit) → 产品(项目标记>部门映射>默认)
+    【模糊强信号】dispatch_hint=severe → 直接进 Step7
         │
         ▼
-    【Step 2 打标】提单人 / 对接人 / 倾向接单人 / 原不满意（只打标，不踢人）
-        │ dispatch_hint=severe → 跳过 Step3–6，进 Step7
+    【双树派单】技能树 + 组织树（+ 历史相似工单）→ 候选池 → 单人直出 / 多人 LLM 裁决
+        │ (双树未出结果 / 失败)
         ▼
-    【Step 2.5–2.6 强制加回】对接人（≠提单人）/ 倾向人；原不满意只打标不加回
-        │ 项目经理不进此步（只做 Step7 兜底）
-        ▼
-    【Step 3 三路召回】
-        ├── 画像召回：看职责卡片推断谁能接
-        ├── 相似工单：近邻旧单的处理人（可空）
-        └── 问题簇：这类问题堆里的常客（可空）
-        │
-        ▼
-    【Step 4 精排】三路绝对 0～1 取最高；职级折扣 × 部门soft_prior；倾向人保底；对接/原不满意只打标
-        │
-        ▼
-    【Step 6 LLM 最终决策】铁律 + 产品附录；失败/很难决策/名单外 → None，不回精排#1
-        │
-        ▼ (None / 模糊截断)
-    【Step 7 兜底】本单对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip，不拔精排#1
+    【Step 7 兜底】本单对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip
 """
 
 import json, re
-import asyncio
 import random
 from typing import Dict, List, Optional, Tuple
 
@@ -43,24 +27,12 @@ from ai.core.logging import get_logger
 from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.fallback_decision import (
     FallbackDecision,
-    REASON_STEP6,
+    REASON_DUAL_TREE,
     REASON_VAGUE,
 )
-from ai.agents.AiDiagnosisPlatform.assigner.filtering.candidate_tightener import CandidateTightener
-from ai.agents.AiDiagnosisPlatform.assigner.filtering.product_router import is_yaorenba_field_entry
-from ai.agents.AiDiagnosisPlatform.assigner.filtering.routing_schemas import TightenResult
-from ai.agents.AiDiagnosisPlatform.assigner.ranking.llm_decision import LlmDecision
-from ai.agents.AiDiagnosisPlatform.assigner.ranking.ranker import Ranker
-from ai.agents.AiDiagnosisPlatform.assigner.recall.llm_recall import LlmRecall
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.tags import (
-    llm_person_label,
     match_vague_strong_signal,
     score_tag_labels,
-)
-from ai.agents.AiDiagnosisPlatform.assigner.recall.recall_result import RecallResult
-from ai.agents.AiDiagnosisPlatform.assigner.recall.history_recall import HistoryRecall
-from ai.agents.AiDiagnosisPlatform.assigner.recall.expertise_recall import (
-    ExpertiseRecall, invalidate_expertise_cache,
 )
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dialogue import DispatchDialogue
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
@@ -68,6 +40,32 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
 )
 
 logger = get_logger("ASSIGNER")
+
+_YAORENBA_PROJECT_MARKER = "摇人吧服务号"
+_FIELD_TEXT_MARKERS = (
+    "车号", "车端", "地图", "路径规划", "锁区", "任务下发",
+    "货叉", "现场任务", "雷达", "车辆",
+)
+_VEHICLE_ID = re.compile(r"[A-Za-z]{2,}-\d+")
+
+
+def _is_yaorenba_field_entry(ticket) -> bool:
+    """项目名被收成摇人吧，正文却是现场的车、地图或任务。只加提醒，不改派。"""
+    project = (getattr(ticket, "project_name", None) or "").replace(" ", "").replace("\u3000", "")
+    if _YAORENBA_PROJECT_MARKER not in project:
+        return False
+    if (getattr(ticket, "robot_type", None) or "").strip():
+        return True
+    if (getattr(ticket, "fault_code", None) or "").strip():
+        return True
+    text = "\n".join(
+        str(getattr(ticket, name, None) or "")
+        for name in ("title", "problem_description", "diagnosis_problem_summary", "location")
+    )
+    if _VEHICLE_ID.search(text):
+        return True
+    return any(marker in text for marker in _FIELD_TEXT_MARKERS)
+
 
 
 def _engineer_profile_dict(eng: "EngineerProfile") -> Dict:
@@ -153,12 +151,10 @@ def _profile_has_any(e: "EngineerProfile") -> bool:
 
 
 def _candidates_snapshot(ranked_scores, candidates: List["EngineerProfile"], topk: int = 10) -> List[Dict]:
-    """导出候选快照（供 task_dispatch_log.candidates，R2 弹窗数据源）。
+    """导出候选快照（供 task_dispatch_log.candidates，重派弹窗数据源）。
 
-    优先取精排 Top-N；当精排结果不足以填满候选时（ranked_scores 为空 / 太少，
-    例如 Step0 提单人指定直接返回、或精排被收紧）、或精排缺失时，
-    自动把当前可用候选人（candidates）兜底纳入——已入选的在前，其余按“有画像优先、无画像殿后”补齐，
-    保证重派弹窗永远有可选人，而不是显示“暂无精排候选”。
+    ranked_scores 为空时自动把当前可用候选人（candidates）兜底纳入，
+    按“有画像优先、无画像殿后”补齐，保证重派弹窗总有可选项。
     """
     emap = {e.id: e for e in candidates}
     shot: List[Dict] = []
@@ -198,19 +194,7 @@ def _dup_names(candidates: List["EngineerProfile"]) -> set:
 class DispatchFlow:
     def __init__(self, config: Optional[AssignerConfig] = None):
         self._config = config or AssignerConfig()
-        self._tightener = CandidateTightener(config=self._config)
-        self._llm_recall = LlmRecall(config=self._config)
-        self._history_recall = HistoryRecall(config=self._config)      # 相似工单：近邻聚人
-        self._expertise_recall = ExpertiseRecall(config=self._config)   # 问题簇：类型熟手
-        self._ranker = Ranker(config=self._config)
-        self._llm_decision = LlmDecision(config=self._config)
         self._fallback_decision = FallbackDecision(config=self._config)
-        self._last_tighten: Optional[TightenResult] = None
-
-    @property
-    def last_tighten(self) -> Optional[TightenResult]:
-        """最近一次派单的候选收紧结果（供 eval / debug）。"""
-        return self._last_tighten
 
     async def aassign(
         self,
@@ -251,7 +235,7 @@ class DispatchFlow:
         if specified_unresolved:
             logger.info(f"{ltag} Step0 指定人未命中，记下 specified_name={specified_unresolved!r} 进入后续")
 
-        # ── 项目对接人（Step 4 加权 / 强制保留用；可能为 None → 不加权不保留）──
+        # ── 项目对接人（双树候选标签 + Step7 兜底用；可能为 None）──
         contact_assignee_id = self._resolve_contact_assignee(ticket_context)
         contact_name = next(
             (e.name for e in engineer_profiles if e.id == contact_assignee_id),
@@ -262,7 +246,7 @@ class DispatchFlow:
 
         # ── 用户倾向处理人（前端传 ticket.preferred_assignee=users.id；未传不生效）──
         # 连续两次同一倾向人 ID → 无条件直派（不问画像全不全）。
-        # 首次：画像完整 → 精排保底/可强制加回；画像不全 → 不准入 + tip，请再重派一次。
+        # 首次：画像完整 → 进入双树候选；画像不全 → 不准入 + tip，请再重派一次。
         preferred_assignee_id = None
         pref_name = None
         pref_incomplete_first_guard = False
@@ -292,9 +276,7 @@ class DispatchFlow:
                     preferred_assignee_id = pref_raw
                     pref_name = in_pool.name
                     logger.info(
-                        f"{ltag} 用户倾向处理人: {pref_name}({pref_raw})"
-                        f"（精排保底 {getattr(self._config, 'preferred_floor', 0.9):.1f}"
-                        f"{'，强制保留进候选' if self._config.preferred_assignee_force_keep else ''}）"
+                        f"{ltag} 用户倾向处理人: {pref_name}({pref_raw})（进入双树候选）"
                     )
                 else:
                     pref_incomplete_first_guard = True
@@ -305,231 +287,74 @@ class DispatchFlow:
                         f"（上次 preferred_id={prev_pref or '-'}）"
                     )
 
-        # ── Step 1: 候选收紧（部门 → 产品 → 模块）──
-        tighten: TightenResult = await self._tightener.tighten(
-            ticket=ticket_context, engineers=engineer_profiles, dialogue=dialogue,
-        )
-        self._last_tighten = tighten
-        candidates = tighten.candidates
-        if not candidates:
-            logger.warning(f"{ltag} Step1 收紧后无候选人，回退全量")
-            candidates = engineer_profiles
-        logger.info(
-            f"{ltag} Step1 候选收紧 {tighten.before_count}→{tighten.after_count}人 | "
-            f"部门={tighten.dept.mode}({tighten.dept.primary_dept or '-'}) | "
-            f"产品={tighten.product.product or '-'} | 模块层=已移除(不收紧)"
-        )
-        dialogue.note(
-            "Step1 收紧",
-            f"部门={tighten.dept.mode}（{tighten.dept.primary_dept or '未定'}）"
-            f" {tighten.dept.reasoning or ''}\n"
-            f"产品={tighten.product.product or '未定'}\n"
-            f"候选人 {tighten.before_count}→{tighten.after_count}",
-        )
-
-        # ── Step 2: 解析身份 ID（打标在 Step4 Ranker；此处只解析 + 模糊截断）──
+        # ── 模糊强信号 / 双树派单 ──
         creator_id = self._resolve_creator_id(ticket_context)
         prev_assignee_id = self._resolve_prev_assignee_id(ticket_context)
-        if creator_id:
-            logger.info(f"{ltag} Step2 提单人={creator_id}（打标，不踢人）")
-        if prev_assignee_id:
-            logger.info(f"{ltag} Step2 原接单人={prev_assignee_id}（在候选则打标避开，不加回）")
-        identity_lines = []
-        if creator_id:
-            identity_lines.append(f"提单人={creator_id}")
-        if contact_assignee_id:
-            identity_lines.append(f"项目对接人={contact_name}({contact_assignee_id})")
-        if preferred_assignee_id:
-            identity_lines.append(f"倾向接单人={pref_name}({preferred_assignee_id})")
-        if prev_assignee_id:
-            identity_lines.append(f"原接单人={prev_assignee_id}")
-        if specified_unresolved:
-            identity_lines.append(f"指定了但未匹配={specified_unresolved}")
-        if identity_lines:
-            dialogue.note("Step2 身份", "\n".join(identity_lines))
-        skip_recall = match_vague_strong_signal(ticket_context, self._config)
-        if skip_recall:
-            logger.info(f"{ltag} Step2 模糊强信号(dispatch_hint=severe) → 跳过 Step3–6，进 Step7")
+        if match_vague_strong_signal(ticket_context, self._config):
+            logger.info(f"{ltag} 模糊强信号(dispatch_hint=severe) → 直接进 Step7")
             result = self._run_step7(
                 ticket_context, contact_assignee_id, contact_name,
                 engineer_profiles, REASON_VAGUE, ltag,
             )
-            return self._finalize_assignment(
-                ticket_context, result, candidates, {},
+            return await self._finalize_assignment(
+                ticket_context, result, engineer_profiles, {},
                 "Step7兜底", ltag, specified_unresolved, engineer_profiles,
                 pref_incomplete_first_guard=pref_incomplete_first_guard,
             )
 
-        # ── Step 2.5–2.6: 被 Step1 滤掉但身份仍需进窗口 → 从准入池加回 ──
-        # 对接人：仅当 ≠ 提单人时加回。倾向人：force_keep。
-        # 原不满意：只打标、不加回（不在收紧后候选里则 Step6 看不到该标签）。
-        # 项目经理：不加回、不打标（仅 Step7 兜底）。
-        if contact_assignee_id and contact_assignee_id != creator_id:
-            kept = self._force_keep_engineer(
-                candidates, engineer_profiles, contact_assignee_id,
-            )
-            if kept is not None:
-                logger.info(
-                    f"{ltag} Step2.5 强制加回对接人 {contact_name}({contact_assignee_id})"
-                    f" -> 候选 {len(candidates)}人"
-                )
-        elif contact_assignee_id and contact_assignee_id == creator_id:
-            logger.info(
-                f"{ltag} Step2.5 对接人==提单人({contact_assignee_id})，不加回对接人身份"
-            )
-
-        if preferred_assignee_id and self._config.preferred_assignee_force_keep:
-            kept = self._force_keep_engineer(
-                candidates, engineer_profiles, preferred_assignee_id,
-            )
-            if kept is not None:
-                logger.info(
-                    f"{ltag} Step2.6 强制加回倾向接单人 {pref_name}({preferred_assignee_id})"
-                    f" -> 候选 {len(candidates)}人"
-                )
-
-        # ── Step 3: 三路召回（画像 / 相似工单 / 问题簇），后两路可空 ──
-        recall_result = RecallResult()
-        sim_fb: Dict[str, Dict[str, str]] = {}
-        try:
-            l1_fut, sim_fut, clu_fut = await asyncio.gather(
-                self._llm_recall.arecall(
-                    ticket=ticket_context,
-                    engineers=candidates,
-                    dialogue=dialogue,
-                    product=getattr(tighten.product, "product", "") or "",
-                ),
-                self._history_recall.arecall(ticket=ticket_context, feedback=sim_fb),
-                self._expertise_recall.arecall(ticket=ticket_context),
-                return_exceptions=True,
-            )
-        except Exception as e:
-            logger.warning(f"{ltag} Step3 并行召回批次异常: {e}")
-            l1_fut = sim_fut = clu_fut = {}
-
-        if isinstance(l1_fut, Exception):
-            logger.warning(f"{ltag} Step3 画像召回异常: {l1_fut}")
-            recall_result.llm_recall = {}
-            recall_result.llm_reasons = {}
-        else:
-            scores, reasons = LlmRecall.unpack_arecall(l1_fut)
-            recall_result.llm_recall = scores
-            recall_result.llm_reasons = reasons
-            self._log_recall_top(
-                ltag, "画像", recall_result.llm_recall, candidates, "画像召回(逐人置信)", count=8,
-            )
-
-        if isinstance(sim_fut, Exception):
-            logger.warning(f"{ltag} Step3 相似工单召回异常: {sim_fut}")
-            recall_result.similar_recall = {}
-        else:
-            recall_result.similar_recall = sim_fut or {}
-            recall_result.misassign_confirmed = dict(sim_fb.get("confirmed") or {})
-            recall_result.misassign_rejected = dict(sim_fb.get("rejected") or {})
-            self._log_recall_top(
-                ltag, "相似", recall_result.similar_recall, candidates, "相似工单(可空)", count=8,
-            )
-        if not recall_result.similar_recall:
-            logger.info(f"{ltag} Step3 相似工单: 空")
-
-        if isinstance(clu_fut, Exception):
-            logger.warning(f"{ltag} Step3 问题簇召回异常: {clu_fut}")
-            recall_result.cluster_recall = {}
-        else:
-            recall_result.cluster_recall = clu_fut or {}
-            self._log_recall_top(
-                ltag, "问题簇", recall_result.cluster_recall, candidates, "问题簇(可空)", count=8,
-            )
-        if not recall_result.cluster_recall:
-            logger.info(f"{ltag} Step3 问题簇: 空")
-        dialogue.note(
-            "Step3 相似工单与问题簇",
-            f"相似工单命中 {len(recall_result.similar_recall)} 人；"
-            f"问题簇命中 {len(recall_result.cluster_recall)} 人",
-        )
-
-        # ── Step 4: 精排 + 职级折扣（对接人只打标；倾向人 max(分, preferred_floor)）──
-        ranked_scores = self._ranker.rank(
-            recall_result, engineers=candidates,
-            contact_assignee_id=contact_assignee_id,
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import run_dual_tree
+        dt_result = await run_dual_tree(
+            ticket_context,
+            engineer_profiles,
             preferred_assignee_id=preferred_assignee_id,
-            creator_id=creator_id,
             prev_assignee_id=prev_assignee_id,
-            dept_routing=tighten.dept,
+            contact_assignee_id=contact_assignee_id,
+            creator_id=creator_id,
+            config=self._config,
         )
-        # 三路并集：历史捞回但不在收紧名单的人，补进候选交给 Step6，并标明来源。
-        cand_ids = {e.id for e in candidates}
-        for eid in list(ranked_scores):
-            if eid in cand_ids:
-                continue
-            extra = next((e for e in engineer_profiles if e.id == eid), None)
-            if extra is None:
-                logger.info(f"{ltag} Step4 并集命中 {eid} 但不在工程师画像，跳过")
-                ranked_scores.pop(eid, None)
-                continue
-            candidates.append(extra)
-            cand_ids.add(eid)
-            ranked_scores[eid]["outside_tighten"] = True
+        if dt_result is not None:
             logger.info(
-                f"{ltag} Step4 并集补入 {extra.name}({eid})（不在收紧名单，历史捞回）"
+                f"{ltag} 双树派单 → {dt_result.engineer_name}"
+                f"({dt_result.engineer_id}) 置信={dt_result.confidence_score:.2f}"
             )
-        self._log_ranked(ltag, ranked_scores, candidates, prefix="Step4 精排Top")
-        rank_lines = []
-        for rank, (eid, detail) in enumerate(list(ranked_scores.items())[:5], 1):
-            if not isinstance(detail, dict):
-                continue
-            name = next((e.name for e in candidates if e.id == eid), eid)
-            rank_lines.append(f"#{rank} {name} 总分={float(detail.get('total_score') or 0):.2f}")
-        dialogue.note("Step4 精排", "\n".join(rank_lines) or "没有可排的人")
-
-        # ── Step 6: LLM 综合决策 ──
-        result: Optional[AssignmentResult] = None
-        decision_source = ""
-        try:
-            llm_result = await self._llm_decision.adecide(
-                ticket=ticket_context, engineers=candidates,
-                recall_result=recall_result, ranked_scores=ranked_scores,
-                product=getattr(tighten.product, "product", "") or "",
-                dialogue=dialogue,
+            return await self._finalize_assignment(
+                ticket_context, dt_result, engineer_profiles, {},
+                "双树派单", ltag, specified_unresolved, engineer_profiles,
+                pref_incomplete_first_guard=pref_incomplete_first_guard,
             )
-            if llm_result is not None:
-                result = llm_result
-                decision_source = "LLM决策"
-                _reason = (result.reasoning or "")
-                logger.info(
-                    f"{ltag} Step6 LLM决策 → {result.engineer_name}({result.engineer_id}) "
-                    f"置信={result.confidence_score:.2f} 类型={result.decision_type} "
-                    f"理由={_reason[:120]}"
-                )
-            else:
-                logger.info(f"{ltag} Step6 交不出人 → 交 Step7")
-        except Exception as e:
-            logger.warning(f"{ltag} Step6 LLM决策失败: {e} → 交 Step7")
 
-        # ── Step 7: 对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip ──
-        if result is None:
-            result = self._run_step7(
-                ticket_context, contact_assignee_id, contact_name,
-                engineer_profiles, REASON_STEP6, ltag,
-            )
-            decision_source = "Step7兜底"
-
-        return self._finalize_assignment(
-            ticket_context, result, candidates, ranked_scores,
-            decision_source, ltag, specified_unresolved, engineer_profiles,
+        logger.info(f"{ltag} 双树未出结果 → 进 Step7 兜底")
+        result = self._run_step7(
+            ticket_context, contact_assignee_id, contact_name,
+            engineer_profiles, REASON_DUAL_TREE, ltag,
+        )
+        return await self._finalize_assignment(
+            ticket_context, result, engineer_profiles, {},
+            "Step7兜底", ltag, specified_unresolved, engineer_profiles,
             pref_incomplete_first_guard=pref_incomplete_first_guard,
         )
 
     def _run_step7(
         self, ticket, contact_id, contact_name, engineers, reason, ltag,
     ) -> AssignmentResult:
-        """对接人 → 本单项目经理 → 配置项目经理。都空则返回未指派结果（写 tip，不编精排 #1）。
+        """对接人 → 本单项目经理 → 配置项目经理。都空则返回未指派结果（写 tip，不编造接单人）。
 
         这三人都是配置的兜底人，不看智能派单准入门槛（画像可以不完整）。
         """
         row = self._load_project_row(ticket)
         project_pm_id, project_pm_name = self._pm_from_row(row, engineers)
         cfg_pm = self._config_project_manager()
+        active_ids = self._active_user_ids()
+        if active_ids is not None:
+            if contact_id and str(contact_id) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效项目对接人 {contact_id}")
+                contact_id, contact_name = None, None
+            if project_pm_id and str(project_pm_id) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效项目项目经理 {project_pm_id}")
+                project_pm_id, project_pm_name = None, None
+            if cfg_pm and str(cfg_pm[0]) not in active_ids:
+                logger.info(f"{ltag} Step7 跳过失效配置项目经理 {cfg_pm[0]}")
+                cfg_pm = None
         result = self._fallback_decision.decide(
             contact_id=contact_id,
             contact_name=contact_name,
@@ -541,7 +366,7 @@ class DispatchFlow:
         )
         if result is None:
             logger.error(
-                f"{ltag} Step7 对接人与项目经理都空，派单失败（不拔精排#1，写 tip 不派人）"
+                f"{ltag} Step7 对接人与项目经理都空，派单失败（写 tip 不派人）"
             )
             return AssignmentResult(
                 engineer_id="",
@@ -556,7 +381,7 @@ class DispatchFlow:
         )
         return result
 
-    def _finalize_assignment(
+    async def _finalize_assignment(
         self, ticket, result, candidates, ranked_scores, source, ltag,
         specified_unresolved, engineer_profiles,
         pref_incomplete_first_guard: bool = False,
@@ -573,8 +398,14 @@ class DispatchFlow:
                     (e for e in engineer_profiles if e.id == result.engineer_id), None,
                 )
         if winner is not None:
-            result.profile = _engineer_profile_dict(winner)
-            result.candidates = _candidates_snapshot(ranked_scores, candidates, topk=10)
+            existing_prof = dict(result.profile or {})
+            merged_prof = _engineer_profile_dict(winner)
+            if "dual_tree" in existing_prof:
+                merged_prof["dual_tree"] = existing_prof["dual_tree"]
+            result.profile = merged_prof
+            # 双树主链已自带完整候选快照时予以保留；Step7 兜底则用候选人补齐
+            if not result.candidates or ranked_scores:
+                result.candidates = _candidates_snapshot(ranked_scores, candidates, topk=10)
         pref = (getattr(ticket, "preferred_assignee", "") or "").strip()
         if pref:
             try:
@@ -592,74 +423,18 @@ class DispatchFlow:
             prof = dict(result.profile or {})
             prof["pref_incomplete_first_guard"] = True
             result.profile = prof
-        if getattr(self._config, "dept_profiles_missing", False):
-            prof = dict(result.profile or {})
-            prof["no_dept_profile"] = True
-            result.profile = prof
+
         return self._stamp_yaorenba_field_entry(ticket, result)
 
     def _stamp_yaorenba_field_entry(self, ticket, result):
         """摇人吧项目名碰上现场内容时只打提醒标记，不改派。"""
-        if not is_yaorenba_field_entry(ticket, self._config):
+        if not _is_yaorenba_field_entry(ticket):
             return result
         prof = dict(result.profile or {})
         prof["yaorenba_field_entry"] = True
         result.profile = prof
         logger.info(f"[派单:{getattr(ticket, 'id', '')}] 摇人吧入口与现场内容不一致，已写提醒")
         return result
-
-    def _log_recall_top(self, ltag, name, scores, candidates, tag_desc, count=8):
-        """记录一路召回的结果：人数 + Top-N 候选（名 + 分数 + 归属模块）。"""
-        if not scores:
-            logger.info(f"{ltag} Step3 {name}召回 命中=0人（{tag_desc} 无命中）")
-            return
-        emap = {e.id: e for e in candidates}
-        top = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:count]
-        parts = []
-        for eid, sc in top:
-            eng = emap.get(eid)
-            nm = llm_person_label(eng=eng) if eng else llm_person_label(eid, "未知")
-            mod = ""
-            if eng:
-                flat = []
-                for p, by_iface in eng.responsibility_modules.items():
-                    if isinstance(by_iface, dict):
-                        flat.append(f"{p}:{{" + ','.join(
-                            f"{i}:{','.join(fs[:3])}" for i, fs in by_iface.items()
-                        ) + "}")
-                    else:
-                        flat.append(f"{p}:{','.join(by_iface[:3])}")
-                mod = f"[{';'.join(flat)}]"
-            parts.append(f"{nm}={sc:.2f}{mod}")
-        logger.info(
-            f"{ltag} Step3 {name}召回 | 命中={len(scores)}人（{tag_desc}）| "
-            + " | ".join(parts)
-        )
-
-    def _log_ranked(self, ltag, ranked_scores, candidates, count=5, prefix="精排Top"):
-        """记录精排后的 Top 候选（含各维度分与总分）。"""
-        if not ranked_scores:
-            logger.info(f"{ltag} {prefix}: 无排名数据")
-            return
-        # 同名检测：候选集合存在同名时，日志该名追加 (id) 以便区分（同名光看姓名分不清）
-        _dup = _dup_names(candidates)
-        emap = {e.id: e for e in candidates}
-        parts = []
-        for rank, (eid, d) in enumerate(list(ranked_scores.items())[:count], 1):
-            eng = emap.get(eid)
-            nm = eng.name if eng else "未知"
-            if eng and nm in _dup:
-                nm = f"{nm}({eng.id})"
-            tag = "".join(f" [{t}]" for t in score_tag_labels(d))
-            parts.append(
-                f"#{rank} {nm}(L{d.get('job_level','?')}) "
-                f"总={d.get('total_score',0):.2f} "
-                f"LLM={d.get('llm_score',0):.2f} "
-                f"相似={d.get('similar_score', d.get('history_score',0)):.2f} "
-                f"簇={d.get('cluster_score',0):.2f}"
-                f"{tag}"
-            )
-        logger.info(f"{ltag} {prefix} | " + " | ".join(parts))
 
     def _log_assignment_result(
         self,
@@ -723,19 +498,8 @@ class DispatchFlow:
             logger.info(f"{ltag} 排名: 无候选排名数据")
 
     @staticmethod
-    def _force_keep_engineer(candidates, pool, eid):
-        """若 eid 不在 candidates 且在准入池，则 append 并返回该人；否则 None。"""
-        if not eid or any(e.id == eid for e in candidates):
-            return None
-        hit = next((e for e in pool if e.id == eid), None)
-        if hit is None:
-            return None
-        candidates.append(hit)
-        return hit
-
-    @staticmethod
     def _resolve_creator_id(ticket: TicketContext) -> Optional[str]:
-        """识别提单人 users.id；保留在候选并打 [提单人]，由 Step6 判断可否接。"""
+        """识别提单人 users.id，供双树裁决打标签。"""
         creator = (ticket.creator or "").strip()
         if not creator:
             return None
@@ -802,6 +566,19 @@ class DispatchFlow:
             looked = self._lookup_user_name(pmid)
             name = looked or pmid
         return pmid, name
+
+    @staticmethod
+    def _active_user_ids() -> Optional[set]:
+        """当前 active 用户 ID 集合；查询失败返回 None（此时不阻断兜底）。"""
+        try:
+            from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import (
+                _fetch_from_users_table,
+            )
+            rows = _fetch_from_users_table() or []
+            return {str(row.get("id")) for row in rows if row and row.get("id")}
+        except Exception as e:
+            logger.warning(f"[派单] 校验兜底人有效性失败，跳过校验: {e}")
+            return None
 
     def _lookup_user_name(self, user_id: str) -> Optional[str]:
         try:
@@ -1483,15 +1260,7 @@ class DispatchFlow:
 
     def reload_config(self):
         self._config.reload()
-        invalidate_expertise_cache()
-        from ai.agents.AiDiagnosisPlatform.assigner.sync.history_sync import (
-            invalidate_cache as invalidate_history_sync,
-        )
         from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import (
             invalidate_cache as invalidate_personnel,
         )
-        invalidate_history_sync()
         invalidate_personnel()
-        rec = getattr(self, "_expertise_recall", None)
-        if rec is not None and hasattr(rec, "reload_cluster_params"):
-            rec.reload_cluster_params()

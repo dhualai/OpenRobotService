@@ -1,4 +1,4 @@
-// 派单开发者模式：看问题簇、重建簇、一键补索引、转派指标、派单测试。
+// 派单开发者模式：一键补索引、转派指标、派单测试。
 // 入口在「其他」，权限 frontend:admin:dispatch-dev:show（admin 直通仍可见）。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -12,13 +12,12 @@ import UspEnvPanel from '@/pages/admin/UspEnvPanel';
 import MemoryPanel from '@/pages/admin/MemoryPanel';
 import ArchiveReviewersPanel from '@/pages/admin/ArchiveReviewersPanel';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
+import { FunnelBridge, FunnelStepRow, funnelWidthPct, pct, rateOf } from '@/shared/components/funnelBits';
+import DarFunnelPanel from './DarFunnelPanel';
+import TaskAgentEvaluationPanel, { TASK_AGENT_EVALUATION_TITLE } from './TaskAgentEvaluationPanel';
 
 export { PERM_DISPATCH_DEV };
 
-function pct(v: number | null | undefined): string {
-  if (v == null || Number.isNaN(Number(v))) return '—';
-  return `${(Number(v) * 100).toFixed(1)}%`;
-}
 
 function formatPytestTime(ts: number | string | null | undefined): string {
   if (ts == null) return '';
@@ -47,34 +46,6 @@ function TicketLink({ taskId, title }: { taskId: number; title?: string }) {
   );
 }
 
-interface ClusterPerson { engineer_id: string; name: string; count: number }
-interface ClusterTicket { ticket_id: string; title: string; engineer_id: string; engineer_name?: string }
-interface Cluster {
-  id: number;
-  titles: string[];
-  ticket_count: number;
-  people: ClusterPerson[];
-  tickets: ClusterTicket[];
-}
-interface ClusterPoint {
-  ticket_id: string;
-  title: string;
-  engineer_id: string;
-  engineer_name?: string;
-  cluster_id: number;
-  x: number;
-  y: number;
-}
-interface ClusterSnap {
-  ready: boolean;
-  ticket_total: number;
-  clustered: number;
-  noise: number;
-  clusters: Cluster[];
-  points?: ClusterPoint[];
-  params?: Record<string, number | string | undefined>;
-  error?: string;
-}
 interface HistoryTicket {
   ticket_id: string;
   title: string;
@@ -90,9 +61,8 @@ interface HistorySnap {
   qdrant_collection: string;
   qdrant_points: number;
   tickets: HistoryTicket[];
-  params?: Record<string, number | string | undefined>;
 }
-interface Overview { clusters: ClusterSnap; history: HistorySnap; reassign?: ReassignSnap }
+interface Overview { history: HistorySnap; reassign?: ReassignSnap }
 interface ReindexResult { total: number; indexed: number; skipped: number; collection: string }
 interface ReassignMetrics {
   signal_total: number;
@@ -312,86 +282,11 @@ function formatHopTime(iso: string): string {
 }
 
 /** 层宽相对本漏斗顶层真实数量。0 仍画一条细缝，避免层块消失。 */
-function funnelWidthPct(value: number, base: number): number {
-  if (!base || base <= 0) return 100;
-  const raw = (Math.max(0, value) / base) * 100;
-  if (value <= 0) return 8;
-  return Math.min(100, raw);
-}
 
 /** 漏斗层间：只放扣除说明，不画收窄的过渡面。 */
-function FunnelBridge(props: {
-  deductLabel: string;
-  deduct: number;
-  remainLabel?: string;
-  remain: number;
-  unit?: string;
-  expose?: boolean;
-  onDeductClick?: () => void;
-  deductActive?: boolean;
-}) {
-  const unit = props.unit || '张';
-  const remainLabel = props.remainLabel || '剩余';
-  const short = props.expose
-    ? `仅曝光 ${props.deductLabel} ${props.deduct}${unit}`
-    : `−${props.deduct}${unit} ${props.deductLabel}`;
-  const full = `${props.expose ? '仅曝光' : '扣除'} ${props.deductLabel} −${props.deduct}${unit}，${remainLabel} ${props.remain}${unit}`;
-  const cls = `dispatch-dev__funnel-link${props.expose ? ' is-expose' : ''}${props.deductActive ? ' is-active' : ''}`;
-  const bridgeCls = `dispatch-dev__funnel-bridge${props.expose ? ' is-expose' : ''}`;
-  const chip = props.onDeductClick ? (
-    <button type="button" className={cls} title={full} onClick={props.onDeductClick}>{short}</button>
-  ) : (
-    <span className={cls} title={full}>{short}</span>
-  );
-  return (
-    <div className={bridgeCls}>
-      {chip}
-    </div>
-  );
-}
 
 /** 漏斗一层：名称在左，纯色条按数量居中，错派率在右。 */
-function FunnelStepRow(props: {
-  widthPct: number;
-  title: string;
-  countLabel: string;
-  rate: number | null;
-  rateHint: string;
-  tone?: 'neutral' | 'mid' | 'warn';
-  active?: boolean;
-  onClick?: () => void;
-}) {
-  const stepClass = [
-    'dispatch-dev__funnel-step',
-    props.tone === 'mid' ? 'is-mid' : '',
-    props.tone === 'warn' ? 'is-warn' : '',
-    props.active ? 'is-active' : '',
-  ].filter(Boolean).join(' ');
-  const bar = props.onClick ? (
-    <button type="button" className={stepClass} style={{ width: `${props.widthPct}%` }} onClick={props.onClick}>
-      <strong>{props.countLabel}</strong>
-    </button>
-  ) : (
-    <div className={stepClass} style={{ width: `${props.widthPct}%` }}>
-      <strong>{props.countLabel}</strong>
-    </div>
-  );
-  return (
-    <div className="dispatch-dev__funnel-row">
-      <div className="dispatch-dev__funnel-name">{props.title}</div>
-      <div className="dispatch-dev__funnel-track">{bar}</div>
-      <div className="dispatch-dev__funnel-rate" title={props.rateHint}>
-        <em>错派 {pct(props.rate)}</em>
-        <i>{props.rateHint}</i>
-      </div>
-    </div>
-  );
-}
 
-function rateOf(num: number, den: number): number | null {
-  if (!den) return null;
-  return num / den;
-}
 
 function unlabeledGroupsFromSnap(reassign: ReassignSnap | null): UnlabeledGroup[] {
   if (reassign?.unlabeled_groups?.length) return reassign.unlabeled_groups;
@@ -413,23 +308,6 @@ function unlabeledGroupsFromSnap(reassign: ReassignSnap | null): UnlabeledGroup[
   return out;
 }
 
-const CLUSTER_COLORS = [
-  '#227197',
-  '#e37318',
-  '#2ba471',
-  '#7b61ff',
-  '#d4537e',
-  '#c9a227',
-  '#0f9d91',
-  '#c45c26',
-];
-const NOISE_COLOR = '#c9d4d9';
-
-function clusterColor(id: number): string {
-  if (id < 0) return NOISE_COLOR;
-  return CLUSTER_COLORS[id % CLUSTER_COLORS.length];
-}
-
 const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
 
 function unwrap<T>(raw: unknown): T {
@@ -442,6 +320,7 @@ function unwrap<T>(raw: unknown): T {
 // ── 派单测试面板 ──
 
 interface TestScenario {
+  id?: string;
   label?: string;
   title: string;
   desc?: string;
@@ -456,6 +335,8 @@ interface TestScenario {
   creator?: string;
   repeat?: number;
   expected_branch?: string;
+  expect_domain?: string;
+  expect_skill?: string;
   note?: string;
 }
 interface BranchChild {
@@ -483,6 +364,7 @@ interface BranchTreeData {
   pytest_cache_hit?: boolean;
   cache_age_seconds?: number;
   ttl_seconds?: number;
+  dual_tree_examples?: TestScenario[];
 }
 interface HitPathNode {
   step: string;
@@ -524,6 +406,102 @@ const PRESET_TICKETS: TestScenario[] = [
   { label: '车型+故障', title: 'S20 车辆故障', desc: '车停了不动', robot_type: 'S20', fault_code: 'E2002' },
 ];
 
+const CUSTOM_EXAMPLES_KEY = 'dispatch-dev:custom-examples:v1';
+const CUSTOM_EXAMPLES_MAX = 30;
+
+interface CustomExample extends TestScenario {
+  id: string;
+  saved_at: number;
+  last_engineer?: string;
+}
+
+function loadCustomExamples(): CustomExample[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_EXAMPLES_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? (list as CustomExample[]).filter((x) => x && x.id && x.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomExamples(list: CustomExample[]) {
+  try {
+    window.localStorage.setItem(CUSTOM_EXAMPLES_KEY, JSON.stringify(list));
+  } catch {
+    // 存储满/被禁用时静默跳过，不影响跑派单
+  }
+}
+
+function customExampleKey(p: Record<string, string>): string {
+  return [
+    p.title, p.problem_description, p.robot_type, p.fault_code, p.dispatch_hint,
+    p.preferred_assignee, p.preferred_assignee_remark, p.prev_assignee, p.contact, p.creator,
+  ].map((v) => (v || '').trim()).join('\u0001');
+}
+
+/** 接口暂不可用时的双树验证兜底；文案与 ai/.../debug_scenarios.build_dual_tree_verify_examples 对齐 */
+const DUAL_TREE_PRESET_FALLBACK: TestScenario[] = [
+  {
+    id: 'dual-usp-cotek',
+    label: '双树·科钛适配',
+    title: '科钛车任务下发失败',
+    desc: '现场科钛车连不上调度，车端对接科钛适配器报错，任务一直不下发。',
+    expect_domain: '调度系统',
+    expect_skill: '科钛适配',
+  },
+  {
+    id: 'dual-usp-cross-floor',
+    label: '双树·跨楼层路径',
+    title: '跨楼层路径规划异常',
+    desc: '多楼层任务路径规划-跨楼层一直在转圈，电梯口卡住不下发路径。',
+    expect_domain: '调度系统',
+    expect_skill: '跨楼层行为',
+  },
+  {
+    id: 'dual-usp-slot',
+    label: '双树·库位地图',
+    title: '库位可视化编辑异常',
+    desc: '地图编辑里库位管理-可视化编辑保存失败，库区尺寸对不上。',
+    expect_domain: '调度系统',
+    expect_skill: '库位与尺寸',
+  },
+  {
+    id: 'dual-yaoren',
+    label: '双树·摇人吧',
+    title: '摇人吧服务号后台打不开',
+    desc: '摇人吧服务号后台管理页面白屏，工单列表进不去，需要平台同学看。',
+    robot_type: '摇人吧服务号',
+    expect_domain: '摇人吧',
+    expect_skill: '后台管理',
+  },
+  {
+    id: 'dual-sw-obstacle',
+    label: '双树·车端避障',
+    title: '车端感知避障误检',
+    desc: '车端软件感知避障经常误识别障碍物，雷达识别障碍物后停住不走。',
+    expect_domain: '车端软件',
+    expect_skill: '感知避障',
+  },
+  {
+    id: 'dual-sw-localize',
+    label: '双树·车端定位',
+    title: '定位漂移重定位失败',
+    desc: '车端定位2模块频繁定位漂移，重定位失败需要下车端软件看。',
+    expect_domain: '车端软件',
+    expect_skill: '定位导航',
+  },
+  {
+    id: 'dual-hw-elec',
+    label: '双树·车体电气',
+    title: '车体电气电源异常',
+    desc: '车体硬件电气电源跳闸，整车上不了电，需要硬件同事排查。',
+    expect_domain: '车体硬件',
+    expect_skill: '电气电源',
+  },
+];
+
 // 一键跑全部场景：覆盖所有派单分支
 const ALL_SCENARIOS: TestScenario[] = [
   // Step 0 — 指定人
@@ -532,20 +510,11 @@ const ALL_SCENARIOS: TestScenario[] = [
   // 倾向人
   { label: '倾向人连续确认', title: '车辆故障', desc: '车不动了', preferred_assignee: '1' },
   { label: '倾向人画像不完整', title: '车辆故障', desc: '车不动了', preferred_assignee: '999' },
-  // Step 1 — 部门收紧
-  { label: 'Step1 部门硬过滤', title: 'S20 车辆故障', desc: '车停了不动', robot_type: 'S20', fault_code: 'E2002' },
-  { label: 'Step1 无部门信号', title: '车辆报错', desc: '车辆无法启动', fault_code: 'E1001' },
-  // Step 2 — severe 跳过
-  { label: 'Step2 severe 跳Step7', title: '坏了', desc: '不知道啥情况', dispatch_hint: 'severe' },
-  { label: 'Step2 正常流程', title: '车辆故障', desc: '车不动了' },
-  // Step 3 — 三路召回
-  { label: 'Step3 画像召回', title: 'S20 车辆故障', desc: '车停了不动', robot_type: 'S20', fault_code: 'E2002' },
-  { label: 'Step3 相似工单', title: '车辆无法启动', desc: '故障码 E1001，启动不了' },
-  { label: 'Step3 问题簇', title: '车辆在站点停下不动', desc: '到站后不动，指示灯闪红灯' },
-  // Step 4 — 精排
-  { label: 'Step4 倾向人保底', title: '车辆故障', desc: '车不动了', preferred_assignee: '1' },
-  // Step 6 — LLM 决策
-  { label: 'Step6 LLM成功', title: 'S20 车辆故障', desc: '车停了不动，故障码E2002', robot_type: 'S20', fault_code: 'E2002' },
+  // 模糊强信号 — severe 跳过
+  { label: 'severe 跳Step7', title: '坏了', desc: '不知道啥情况', dispatch_hint: 'severe' },
+  // 双树派单
+  { label: '双树·调度路径', title: 'S20 车辆故障', desc: '车停了不动，故障码E2002', robot_type: 'S20', fault_code: 'E2002' },
+  { label: '双树·相似工单', title: '车辆无法启动', desc: '故障码 E1001，启动不了' },
   // Step 7 — 兜底
   { label: 'Step7 派对接人', title: '车辆故障', desc: '车不动了', contact: '对接人' },
   { label: 'Step7 无法指派', title: '未知问题', desc: '不清楚什么情况' },
@@ -574,6 +543,67 @@ function DispatchTestPanel() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; label: string }>({ current: 0, total: 0, label: '' });
+  const [activeExpect, setActiveExpect] = useState<{ domain?: string; skill?: string; note?: string } | null>(null);
+
+  const [customExamples, setCustomExamples] = useState<CustomExample[]>(() => loadCustomExamples());
+
+  const rememberCustomExample = (payload: Record<string, string>, data: TestRunData | null) => {
+    if (!payload.title?.trim()) return;
+    const key = customExampleKey(payload);
+    const engineer = data?.result?.engineer_name || '';
+    setCustomExamples((prev) => {
+      const rest = prev.filter((x) => customExampleKey({
+        title: x.title,
+        problem_description: x.problem_description || x.desc || '',
+        robot_type: x.robot_type || '',
+        fault_code: x.fault_code || '',
+        dispatch_hint: x.dispatch_hint || '',
+        preferred_assignee: x.preferred_assignee || '',
+        preferred_assignee_remark: x.preferred_assignee_remark || '',
+        prev_assignee: x.prev_assignee || '',
+        contact: x.contact || '',
+        creator: x.creator || '',
+      }) !== key);
+      const title = payload.title.trim();
+      const entry: CustomExample = {
+        id: `custom-${Date.now()}`,
+        label: `我的·${title.length > 14 ? `${title.slice(0, 14)}…` : title}`,
+        title,
+        problem_description: payload.problem_description || '',
+        robot_type: payload.robot_type,
+        fault_code: payload.fault_code,
+        dispatch_hint: payload.dispatch_hint,
+        preferred_assignee: payload.preferred_assignee,
+        preferred_assignee_remark: payload.preferred_assignee_remark,
+        prev_assignee: payload.prev_assignee,
+        contact: payload.contact,
+        creator: payload.creator,
+        saved_at: Date.now(),
+        last_engineer: engineer || undefined,
+      };
+      const next = [entry, ...rest].slice(0, CUSTOM_EXAMPLES_MAX);
+      saveCustomExamples(next);
+      return next;
+    });
+  };
+
+  const removeCustomExample = (id: string) => {
+    setCustomExamples((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      saveCustomExamples(next);
+      return next;
+    });
+  };
+
+  const clearCustomExamples = () => {
+    setCustomExamples([]);
+    saveCustomExamples([]);
+  };
+
+  const dualTreePresets = useMemo(() => {
+    const fromApi = branches?.dual_tree_examples;
+    return fromApi && fromApi.length ? fromApi : DUAL_TREE_PRESET_FALLBACK;
+  }, [branches]);
 
   const loadBranches = useCallback(async () => {
     setBranchesLoading(true);
@@ -621,6 +651,15 @@ function DispatchTestPanel() {
     setPrevAssignee(preset.prev_assignee || '');
     setContact(preset.contact || '');
     setCreator(preset.creator || '');
+    if (preset.expect_domain || preset.expect_skill || preset.note) {
+      setActiveExpect({
+        domain: preset.expect_domain,
+        skill: preset.expect_skill,
+        note: preset.note,
+      });
+    } else {
+      setActiveExpect(null);
+    }
   };
 
   const payloadFromScenario = (scenario: TestScenario): Record<string, string> => {
@@ -669,8 +708,11 @@ function DispatchTestPanel() {
     setRunError('');
     setRunResult(null);
     try {
-      const data = await runPayload(currentPayload());
+      const payload = currentPayload();
+      const data = await runPayload(payload);
       if (data) setRunResult(data);
+      // 手动模拟提单成功后，自动沉淀进「我的例子」（可删除）
+      rememberCustomExample(payload, data);
       // 跑完自动刷新分支覆盖树
       loadBranches();
     } catch (e) {
@@ -860,6 +902,77 @@ function DispatchTestPanel() {
             </button>
           ))}
         </div>
+        <p className="dispatch-dev__hint" style={{ marginTop: 12 }}>
+          双树验证（灌数后点例子再「跑派单」，对照期望域/技能；不依赖真实工单）
+        </p>
+        <div className="dispatch-test__presets">
+          {dualTreePresets.map((p) => (
+            <button
+              key={p.id || p.label}
+              type="button"
+              className="dispatch-dev__btn dispatch-dev__btn--ghost"
+              onClick={() => applyPreset(p)}
+              title={[p.expect_domain, p.expect_skill].filter(Boolean).join(' / ') || p.note || ''}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="dispatch-dev__head" style={{ marginTop: 12 }}>
+          <span className="dispatch-dev__hint" style={{ margin: 0 }}>
+            我的例子（手动跑派单成功后自动加入，仅保存在本浏览器）
+          </span>
+          {customExamples.length ? (
+            <button
+              type="button"
+              className="dispatch-dev__btn dispatch-dev__btn--ghost"
+              onClick={clearCustomExamples}
+            >
+              清空
+            </button>
+          ) : null}
+        </div>
+        {customExamples.length ? (
+          <div className="dispatch-test__presets">
+            {customExamples.map((p) => (
+              <span
+                key={p.id}
+                style={{ display: 'inline-flex', alignItems: 'stretch', gap: 2 }}
+              >
+                <button
+                  type="button"
+                  className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                  onClick={() => applyPreset(p)}
+                  title={[p.title, p.last_engineer ? `上次派给：${p.last_engineer}` : ''].filter(Boolean).join('\n')}
+                >
+                  {p.label}
+                </button>
+                <button
+                  type="button"
+                  className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                  aria-label={`删除例子 ${p.title}`}
+                  title="删除这个例子"
+                  onClick={() => removeCustomExample(p.id)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="dispatch-dev__hint" style={{ marginTop: 6 }}>
+            还没有。填写工单并点「跑派单」成功后，会自动出现在这里。
+          </p>
+        )}
+        {activeExpect ? (
+          <p className="dispatch-dev__hint">
+            期望对照：
+            {activeExpect.domain ? `域「${activeExpect.domain}」` : ''}
+            {activeExpect.domain && activeExpect.skill ? ' · ' : ''}
+            {activeExpect.skill ? `技能「${activeExpect.skill}」` : ''}
+            {activeExpect.note ? `（${activeExpect.note}）` : ''}
+          </p>
+        ) : null}
         <div className="dispatch-test__form">
           <label>
             <span>标题</span>
@@ -954,6 +1067,15 @@ function DispatchTestPanel() {
               ))}
             </div>
           </div>
+          {activeExpect?.domain || activeExpect?.skill ? (
+            <p className="dispatch-dev__hint" style={{ marginTop: 8 }}>
+              期望对照：
+              {activeExpect.domain ? `域「${activeExpect.domain}」` : ''}
+              {activeExpect.domain && activeExpect.skill ? ' · ' : ''}
+              {activeExpect.skill ? `技能「${activeExpect.skill}」` : ''}
+              （仅提示，不自动判定对错）
+            </p>
+          ) : null}
           {/* 结果详情 */}
           <div className="dispatch-test__result">
             <div className="dispatch-test__result-row">
@@ -993,36 +1115,24 @@ export default function DispatchDev() {
   const allowed = useAuthStore((s) => s.hasPermission(PERM_DISPATCH_DEV));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [clusters, setClusters] = useState<ClusterSnap | null>(null);
   const [history, setHistory] = useState<HistorySnap | null>(null);
-  const [openId, setOpenId] = useState<number | null>(null);
-  const [rebuilding, setRebuilding] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [indexHint, setIndexHint] = useState('');
   const [reassign, setReassign] = useState<ReassignSnap | null>(null);
   const [reviewingId, setReviewingId] = useState<number | null>(null);
-  const [mergeInput, setMergeInput] = useState('');
-  const [assignInput, setAssignInput] = useState('');
-  const [minSizeInput, setMinSizeInput] = useState('');
-  const [savingParams, setSavingParams] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [redispatchNormalOpen, setRedispatchNormalOpen] = useState(false);
   const [listKey, setListKey] = useState<FunnelListKey | null>(null);
   const [funnelWeek, setFunnelWeek] = useState<string>('latest');
-  const [mainTab, setMainTab] = useState<'metrics' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>('metrics');
+  const [mainTab, setMainTab] = useState<'metrics' | 'dar' | 'task-agent' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>('metrics');
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const data = unwrap<Overview>(await request('/dispatch-dev/overview', { skipCache: true }));
-      setClusters(data.clusters);
       setHistory(data.history);
       setReassign(data.reassign || null);
-      const p = data.clusters?.params || data.history?.params || {};
-      if (p.cluster_merge != null) setMergeInput(String(p.cluster_merge));
-      if (p.cluster_assign != null) setAssignInput(String(p.cluster_assign));
-      if (p.cluster_min_size != null) setMinSizeInput(String(p.cluster_min_size));
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败');
     } finally {
@@ -1037,26 +1147,6 @@ export default function DispatchDev() {
     }
     load();
   }, [allowed, load, navigate]);
-
-  const rebuild = async () => {
-    setRebuilding(true);
-    try {
-      const data = unwrap<ClusterSnap>(await request('/dispatch-dev/clusters/rebuild', {
-        method: 'POST',
-        timeout: 180000,
-      }));
-      setClusters(data);
-      const p = data.params || {};
-      if (p.cluster_merge != null) setMergeInput(String(p.cluster_merge));
-      if (p.cluster_assign != null) setAssignInput(String(p.cluster_assign));
-      if (p.cluster_min_size != null) setMinSizeInput(String(p.cluster_min_size));
-      Toast({ message: data.ready ? `已重建 ${data.clusters.length} 个簇` : '已重建，当前没有簇', theme: 'success' });
-    } catch (e) {
-      Toast({ message: e instanceof Error ? e.message : '重建失败', theme: 'error' });
-    } finally {
-      setRebuilding(false);
-    }
-  };
 
   const reindex = async () => {
     setReindexing(true);
@@ -1098,88 +1188,6 @@ export default function DispatchDev() {
       setReviewingId(null);
     }
   };
-
-  const saveClusterParams = async () => {
-    setSavingParams(true);
-    try {
-      const data = unwrap<ClusterSnap>(
-        await request('/dispatch-dev/clusters/params', {
-          method: 'POST',
-          timeout: 180000,
-          body: JSON.stringify({
-            ...(Number.isFinite(Number(mergeInput)) && Number(mergeInput) >= 0.1
-              ? { cluster_merge: Number(mergeInput) } : {}),
-            ...(Number.isFinite(Number(assignInput)) && Number(assignInput) >= 0.1
-              ? { cluster_assign: Number(assignInput) } : {}),
-            ...(Number(minSizeInput) >= 2 ? { cluster_min_size: Number(minSizeInput) } : {}),
-          }),
-        }),
-      );
-      setClusters(data);
-      const p = data.params || {};
-      if (p.cluster_merge != null) setMergeInput(String(p.cluster_merge));
-      if (p.cluster_assign != null) setAssignInput(String(p.cluster_assign));
-      if (p.cluster_min_size != null) setMinSizeInput(String(p.cluster_min_size));
-      Toast({ message: data.ready ? `已按新门槛重建 ${data.clusters.length} 个簇` : '已保存并重建', theme: 'success' });
-    } catch (e) {
-      Toast({ message: e instanceof Error ? e.message : '保存失败', theme: 'error' });
-    } finally {
-      setSavingParams(false);
-    }
-  };
-
-  const scatterOption = useMemo(() => {
-    const pts = clusters?.points || [];
-    const clusterList = clusters?.clusters || [];
-    const series = clusterList.map((c) => ({
-      name: `簇${c.id + 1}`,
-      type: 'scatter' as const,
-      symbolSize: 14,
-      itemStyle: { color: clusterColor(c.id) },
-      data: pts.filter((p) => p.cluster_id === c.id).map((p) => ({
-        value: [p.x, p.y],
-        cluster_id: p.cluster_id,
-        title: p.title,
-        person: p.engineer_name || p.engineer_id,
-      })),
-    }));
-    const noise = pts.filter((p) => p.cluster_id < 0);
-    if (noise.length) {
-      series.push({
-        name: '未进簇',
-        type: 'scatter',
-        symbolSize: 10,
-        itemStyle: { color: NOISE_COLOR },
-        data: noise.map((p) => ({
-          value: [p.x, p.y],
-          cluster_id: -1,
-          title: p.title,
-          person: p.engineer_name || p.engineer_id,
-        })),
-      });
-    }
-    return {
-      color: CLUSTER_COLORS,
-      tooltip: {
-        trigger: 'item',
-        formatter: (item: { data?: { title?: string; person?: string }; seriesName?: string }) => {
-          const d = item?.data || {};
-          return `${item?.seriesName || ''}<br/>${d.title || '（无标题）'}<br/>${d.person || ''}`;
-        },
-      },
-      legend: {
-        type: 'scroll',
-        top: 0,
-        itemWidth: 10,
-        itemHeight: 10,
-        textStyle: { color: '#888d8f', fontSize: 11 },
-      },
-      grid: { left: 12, right: 12, top: 32, bottom: 8, containLabel: true },
-      xAxis: { type: 'value', min: -1.15, max: 1.15, splitLine: { lineStyle: { color: '#f1f4f4' } }, axisLabel: { show: false } },
-      yAxis: { type: 'value', min: -1.15, max: 1.15, splitLine: { lineStyle: { color: '#f1f4f4' } }, axisLabel: { show: false } },
-      series,
-    };
-  }, [clusters]);
 
   const weeklyOption = useMemo(() => {
     const weeks = reassign?.funnel_weekly || [];
@@ -1277,13 +1285,11 @@ export default function DispatchDev() {
 
   if (!allowed) return null;
 
-  const params = clusters?.params || history?.params || {};
   const unlabeledGroups = unlabeledGroupsFromSnap(reassign);
   const unlabeledRemain = unlabeledGroups.reduce(
     (n, g) => n + g.hops.filter((h) => h.reviewable !== false).length,
     0,
   );
-  const hasScatter = (clusters?.points || []).length > 0;
   const funnelWeeks = reassign?.funnel_weekly || [];
   const activeFunnel: DispatchFunnel | null = (() => {
     if (funnelWeek === 'all') return (reassign?.funnel as DispatchFunnel) || null;
@@ -1372,6 +1378,20 @@ export default function DispatchDev() {
         </button>
         <button
           type="button"
+          className={`dispatch-dev__tab${mainTab === 'dar' ? ' is-active' : ''}`}
+          onClick={() => setMainTab('dar')}
+        >
+          AI 直答率
+        </button>
+        <button
+          type="button"
+          className={`dispatch-dev__tab${mainTab === 'task-agent' ? ' is-active' : ''}`}
+          onClick={() => setMainTab('task-agent')}
+        >
+          {TASK_AGENT_EVALUATION_TITLE}
+        </button>
+        <button
+          type="button"
           className={`dispatch-dev__tab${mainTab === 'test' ? ' is-active' : ''}`}
           onClick={() => setMainTab('test')}
         >
@@ -1406,7 +1426,11 @@ export default function DispatchDev() {
           知识沉淀审核
         </button>
       </div>
-      {mainTab === 'atlas' ? (
+      {mainTab === 'dar' ? (
+        <DarFunnelPanel />
+      ) : mainTab === 'task-agent' ? (
+        <TaskAgentEvaluationPanel />
+      ) : mainTab === 'atlas' ? (
         <UiAtlasPanel />
       ) : mainTab === 'memory' ? (
         <MemoryPanel />
@@ -1869,133 +1893,7 @@ export default function DispatchDev() {
             ) : null}
           </section>
 
-          <section className="dispatch-dev__card">
-            <div className="dispatch-dev__head">
-              <span className="dispatch-dev__title">问题簇</span>
-              <button type="button" className="dispatch-dev__btn" disabled={rebuilding || savingParams} onClick={rebuild}>
-                {rebuilding ? '重建中…' : '重建簇'}
-              </button>
-            </div>
-            <p className="dispatch-dev__hint">
-              已解决/已关闭工单全量自动聚簇。改门槛后点「保存并重建」，立刻按新值聚，不用改 yaml。
-            </p>
-            <div className="dispatch-dev__params">
-              <label>
-                合并门槛
-                <input
-                  type="number"
-                  min={0.1}
-                  max={0.99}
-                  step={0.01}
-                  value={mergeInput}
-                  onChange={(e) => setMergeInput(e.target.value)}
-                />
-              </label>
-              <label>
-                进簇门槛
-                <input
-                  type="number"
-                  min={0.1}
-                  max={0.99}
-                  step={0.01}
-                  value={assignInput}
-                  onChange={(e) => setAssignInput(e.target.value)}
-                />
-              </label>
-              <label>
-                最小团
-                <input
-                  type="number"
-                  min={2}
-                  max={20}
-                  step={1}
-                  value={minSizeInput}
-                  onChange={(e) => setMinSizeInput(e.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="dispatch-dev__btn"
-                disabled={savingParams || rebuilding}
-                onClick={saveClusterParams}
-              >
-                {savingParams ? '保存重建中…' : '保存并重建'}
-              </button>
-            </div>
-            <p className="dispatch-dev__hint">
-              合并、进簇都可以调到 0.10～0.99。点「保存并重建」后看下面「当前生效」；没保存成功数字不会变。
-              合并：两张历史单有多像才并成一团。进簇：新单离簇中心多近才算这个簇。最小团：少于这么张丢掉。
-            </p>
-            <div className="dispatch-dev__stats">
-              <span>当前生效 合并 {params.cluster_merge ?? '—'}</span>
-              <span>进簇 {params.cluster_assign ?? '—'}</span>
-              <span>最小团 {params.cluster_min_size ?? '—'}</span>
-              <span>簇 {clusters?.clusters.length ?? 0} 个</span>
-              <span>进簇 {clusters?.clustered ?? 0}</span>
-              <span>未进簇 {clusters?.noise ?? 0}</span>
-              <span>窗口 {clusters?.ticket_total ?? 0}</span>
-            </div>
-            <div className="dispatch-dev__chart">
-              <span className="dispatch-dev__sub">向量分布（PCA 二维，轴无业务含义）</span>
-              {hasScatter ? (
-                <ReactECharts
-                  option={scatterOption}
-                  style={{ height: 300 }}
-                  notMerge
-                  onEvents={{
-                    click: (item: { data?: { cluster_id?: number } }) => {
-                      const cid = item?.data?.cluster_id;
-                      if (typeof cid === 'number' && cid >= 0) setOpenId(cid);
-                    },
-                  }}
-                />
-              ) : (
-                <div className="dispatch-dev__empty-row">再点一次「重建簇」后才能看到分布图</div>
-              )}
-            </div>
-            {(clusters?.clusters || []).length === 0 ? (
-              <div className="dispatch-dev__empty-row">
-                {clusters?.error
-                  ? clusters.error
-                  : clusters?.ready
-                    ? `窗口 ${clusters?.ticket_total ?? 0} 张，当前门槛下没聚出簇。把合并门槛再降一点，或把最小团降到 2，再点保存并重建。`
-                    : '还没有簇缓存，点「重建簇」'}
-              </div>
-            ) : (
-              (clusters?.clusters || []).map((c) => {
-                const open = openId === c.id;
-                return (
-                  <div key={c.id} className="dispatch-dev__cluster" style={{ borderColor: clusterColor(c.id) }}>
-                    <button type="button" className="dispatch-dev__cluster-head" onClick={() => setOpenId(open ? null : c.id)}>
-                      <span className="dispatch-dev__cluster-title">
-                        <i className="dispatch-dev__dot" style={{ background: clusterColor(c.id) }} />
-                        #{c.id + 1} {c.titles.slice(0, 2).join(' / ') || '（无标题）'}
-                      </span>
-                      <span className="dispatch-dev__cluster-meta">
-                        {c.ticket_count} 张 · {c.people.map((p) => `${p.name}×${p.count}`).join('、') || '无人'}
-                        {open ? ' ▴' : ' ▾'}
-                      </span>
-                    </button>
-                    {open ? (
-                      <ul className="dispatch-dev__list">
-                        {c.tickets.map((t, i) => (
-                          <li key={`${t.ticket_id}-${i}`}>
-                            {t.ticket_id && /^\d+$/.test(String(t.ticket_id)) ? (
-                              <TicketLink taskId={Number(t.ticket_id)} title={t.title || '（无标题）'} />
-                            ) : (
-                              <strong>{t.title || '（无标题）'}</strong>
-                            )}
-                            <em>{t.engineer_name || t.engineer_id || '无人'}</em>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
-          </section>
-        </>
+                  </>
       )}
     </div>
   );

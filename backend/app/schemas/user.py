@@ -2,8 +2,8 @@
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, EmailStr
 
-# 责任模块：目标三层结构 {产品: {界面: [功能]} }（与 module_trees 责任树口径一致）。
-# 迁移期兼容旧两层 {产品: [模块]} 与旧扁平列表；故类型用宽松 Dict[str, Any]，
+# 责任模块：旧单责任树口径的兼容字段，目标结构 {产品: {界面: [功能]}}。
+# 兼容旧两层 {产品: [模块]} 与旧扁平列表；故类型用宽松 Dict[str, Any]，
 # 避免 Pydantic 对嵌套值严格校验而拒绝历史数据。
 ResponsibilityModules = Dict[str, Any]
 
@@ -12,6 +12,7 @@ class UserBase(BaseModel):
     name: Optional[str] = None
     status: Optional[str] = "inactive"
     avatar_resource_id: Optional[int] = None
+    usp_product_visible: Optional[bool] = None
 
 class UserCreate(UserBase):
     user_id: Optional[str] = None
@@ -30,6 +31,7 @@ class UserCreate(UserBase):
     supervisor_id: Optional[str] = None
 
 class UserUpdate(BaseModel):
+    usp_product_visible: Optional[bool] = None
     password: Optional[str] = None
     permissions: Optional[List[str]] = None
     name: Optional[str] = None
@@ -65,6 +67,7 @@ class UserInDB(UserBase):
         from_attributes = True
 
 class User(UserBase):
+    usp_product_access: bool = False
     id: str
     permissions: List[str]
     roles: Dict[str, List[str]] = {}

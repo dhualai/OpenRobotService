@@ -179,6 +179,24 @@ async function doConfigOnce(pageUrl: string, jsApiList: string[]): Promise<boole
   }
 }
 
+/** 失败重试的等待间隔：给后端签名接口留出刷新 access_token/jsapi_ticket 的时间 */
+const RETRY_DELAY_MS = 800;
+
+/**
+ * 带一次自动重试的 wx.config。
+ * 「第一次调不起相机、再点一次就好」的两类成因都在此兜底：
+ * 1) 后端签名接口首次请求要刷新 access_token/jsapi_ticket（最坏近 10s，可能超过前端
+ *    8s 超时），失败时后端凭证已就绪，重试一次即可秒回；
+ * 2) iOS 微信偶发首次 config 失败（ready 不触发 / invalid signature 误报），
+ *    二次 config 一般即可成功。
+ */
+async function doConfigWithRetry(pageUrl: string, jsApiList: string[]): Promise<boolean> {
+  const ok = await doConfigOnce(pageUrl, jsApiList);
+  if (ok) return true;
+  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+  return doConfigOnce(pageUrl, jsApiList);
+}
+
 /**
  * 初始化微信 JS-SDK（串行、按 URL 重签）。
  * 默认关闭（VITE_WECHAT_JSSDK_ENABLED !== 'true' 时直接返回 false），便于测试环境跳过。
@@ -204,7 +222,7 @@ export async function initWechatJsSdk(jsApiList: string[] = []): Promise<boolean
     if (wxConfigured && lastConfigUrl === pageUrl && jsApiList.every((api) => lastApiList.includes(api))) {
       return true;
     }
-    return doConfigOnce(pageUrl, mergedApiList);
+    return doConfigWithRetry(pageUrl, mergedApiList);
   });
   return configChain;
 }

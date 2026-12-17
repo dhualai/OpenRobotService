@@ -15,10 +15,12 @@ export interface ProjectItem {
   contact_person_id?: string | null;
 }
 
-// 模糊搜索项目（keyword 为空时返回全量，默认 200 条）。
+// 模糊搜索项目（keyword 为空时返回全量，默认 9999 条）。
+// limit 缺省曾为 200：新建工单弹窗的绑定项目下拉取全量列表，项目数超过 200 后
+// 目标项目不在前 200 条里就搜不到/选不到，故放宽到 9999（后端 le=999999999 兜底）。
 // includePending=true 时把台账里「待定」（未承接）的项目一并返回：后端默认只给已承接项目，
 // 录入信息页的选择器要能选到全部台账项目（2026-09-30）。
-export async function getProjects(keyword = '', skip = 0, limit = 200, includePending = false): Promise<ProjectItem[]> {
+export async function getProjects(keyword = '', skip = 0, limit = 9999, includePending = false): Promise<ProjectItem[]> {
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '项目服务');
   const params = new URLSearchParams({
     skip: String(skip),

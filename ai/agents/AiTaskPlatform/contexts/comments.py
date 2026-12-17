@@ -415,7 +415,18 @@ def load_discussion(task_id: str, limit: int = 20) -> str:
     return "\n".join(lines[-limit:])
 
 
-def add_diagnosis_comment(task_id: int, draft, created_by: str = "U老师") -> bool:
+def _save_reply_origin(db, comment, trigger: str | None) -> None:
+    if trigger is None:
+        return
+    from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
+
+    db.flush()
+    db.add(TaskAgentReplyOrigin(comment_id=comment.id, trigger=trigger))
+
+
+def add_diagnosis_comment(
+    task_id: int, draft, created_by: str = "U老师", *, trigger: str | None = None,
+) -> bool:
     """将 AI 诊断结果写入 task_comments 表。
 
     Args:
@@ -444,6 +455,7 @@ def add_diagnosis_comment(task_id: int, draft, created_by: str = "U老师") -> b
             is_public=True,
         )
         db.add(comment)
+        _save_reply_origin(db, comment, trigger)
         db.commit()
         return True
     except Exception as e:
@@ -453,7 +465,7 @@ def add_diagnosis_comment(task_id: int, draft, created_by: str = "U老师") -> b
         db.close()
 
 
-def add_diagnosis_comment_short(task_id: int, content: str) -> Optional[int]:
+def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None) -> Optional[int]:
     """简短回复写入 task_comments（用于 @AI 讨论/摘要/诊断），返回 comment_id。
 
     写库后回调后端 WS 广播（实时上屏，best-effort）。
@@ -466,6 +478,7 @@ def add_diagnosis_comment_short(task_id: int, content: str) -> Optional[int]:
         comment = TaskComment(task_id=task_id, content=content,
                               created_by="U老师", is_public=True)
         db.add(comment)
+        _save_reply_origin(db, comment, trigger)
         db.commit()
         db.refresh(comment)
         cid = comment.id

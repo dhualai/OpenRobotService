@@ -486,6 +486,18 @@ class ProjectService:
         finally:
             db.close()
 
+    def get_project_by_code(self, project_code: str) -> Optional[Dict]:
+        """按项目编号查询项目（含 contact_person_id，供授权/权限校验场景使用）。"""
+        db = SessionLocal()
+        try:
+            project = db.query(Project).filter(
+                Project.code == project_code,
+                Project.status != PROJECT_DELETED,
+            ).first()
+            return self._convert_to_dict(project) if project else None
+        finally:
+            db.close()
+
     def get_project_include_deleted(self, project_id) -> Optional[Dict]:
         """按 id 查询项目，包含软删除行。
 

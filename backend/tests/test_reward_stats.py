@@ -103,3 +103,18 @@ class TestRewardStats(IsolatedAsyncioTestCase):
         self.assertEqual(stats.withdrawing_amount, sum(self.withdrawing_amounts[2:]))
         self.assertEqual(stats.withdrawing_count, 23)
         self.assertEqual(stats.pending_amount, sum(self.pending_amounts) + self.withdrawing_amounts[1])
+
+    async def test_list_rewards_accepts_comma_separated_multi_status(self):
+        """用户端「待提现」tab 用 pending,withdrawing 同时拉两类。"""
+        stats = await RewardService.stats(self.db, 'current-user')
+        rows, total = await RewardService.list_rewards(
+            self.db, 'current-user', 'pending,withdrawing', page=1, size=100
+        )
+        self.assertEqual(total, stats.pending_count + stats.withdrawing_count)
+        self.assertEqual(
+            sum(r.amount for r in rows),
+            stats.pending_amount + stats.withdrawing_amount,
+        )
+        # 不应混入其它状态
+        for r in rows:
+            self.assertIn(r.status, (RewardStatus.PENDING, RewardStatus.WITHDRAWING))

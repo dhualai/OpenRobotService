@@ -21,7 +21,7 @@ class SolutionFlow:
     # analyze（非流式）
     # ============================================================
 
-    async def analyze(self, request: TaskAnalyzeRequest) -> SolutionDraft:
+    async def analyze(self, request: TaskAnalyzeRequest, *, trigger: str | None = None) -> SolutionDraft:
         """非流式分析工单 → 返回结构化方案草稿"""
         t0 = time.perf_counter()
         self._pop_trace()  # 清理上次请求的残留
@@ -83,7 +83,7 @@ class SolutionFlow:
         t6 = time.perf_counter()
         try:
             task_id_int = int(request.task_id)
-            self._add_diagnosis_comment(task_id_int, draft)
+            self._add_diagnosis_comment(task_id_int, draft, trigger=trigger)
             self._add_trace(self.NODE_COMMENT, "ok",
                             elapsed_ms=round((time.perf_counter() - t6) * 1000))
         except Exception:

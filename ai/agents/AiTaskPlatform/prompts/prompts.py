@@ -48,7 +48,10 @@ DIAGNOSE_SYSTEM_PROMPT = """你是工业移动机器人（AGV/AMR）领域的技
 - 有明确结论就先说结论，信息不足就老实说不足
 - 最多给 3 条具体建议，每条一句话"""
 
-DIAGNOSE_USER_TEMPLATE = """## 工单信息
+DIAGNOSE_USER_TEMPLATE = """## 排查前置（程序生成，先看这里）
+{investigation_context}
+
+## 工单信息
 标题: {title}
 描述: {description}
 类型: {task_type} | 优先级: {priority}
@@ -266,6 +269,7 @@ RESOLUTION_SYSTEM_PROMPT = """你是负责给工单提炼"问题解决方式"的
 ## 输出要求
 - 若存在真正解决方式：一句话总结（≤80字），直接给结论，只说"怎么解决的"
 - 若**不存在**真正解决方式：**只输出 NO_SOLUTION**，不要输出任何其它内容
+- 讨论记录里的图片/文件/附件消息只显示为占位符（如"[图片]"），无法提炼，直接忽略；绝不要把"[图片]"等占位符写进输出
 - 禁止：不要复述问题、不要分析过程、不要给后续建议、不要列"已做/已同意/需确认"清单"""
 
 RESOLUTION_FULL_TEMPLATE = """## 工单

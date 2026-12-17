@@ -3,7 +3,8 @@
 
 用法：
   CI：  python3 quick_screen.py            # env: REPO / PR_NUMBER / GH_TOKEN
-        命中时把评论段落写到 --out-md 指定文件，并以 exit 10 表示「命中高危」。
+        命中时把评论段落写到 --out-md 指定文件，并以 exit 码表达结果：
+        10 = 命中高危（blocker，推企微）；20 = 仅关注档（warning，只落评论）。
   库内复用：from quick_screen import screen
 
 规则与 docs/ai-review/rules.md 保持同步（本文件是执行源，文档是镜像）。
@@ -22,6 +23,7 @@ from ai_review_common import (
 
 EXIT_OK = 0
 EXIT_HIT = 10          # 命中高危（blocker）
+EXIT_WARN = 20         # 仅命中关注档（warning）——落评论但不推企微
 EXIT_ERROR = 1
 
 # 检视器自身目录（含本脚本与测试），screen() 一律跳过
@@ -73,7 +75,10 @@ CONTENT_RULES = [
     (r"(?i)alter\s+table[^\n]*(?:modify|change)\s+column", "blocker", "改列风险",
      "schema 门禁不覆盖改类型/改名，需确认新旧字段兼容"),
     # 高危写法
-    (r"\bos\.system\(|subprocess\.[^\n]*shell\s*=\s*True|\beval\(|\bexec\(",
+    # eval/exec 加否定后瞻 (?<![.\w])：只抓独立函数调用（Python 内建 exec()/eval()），
+    # 排除 .exec(/.eval( 方法调用形态——PR #516 实测误报：前端 JS 正则
+    # `/re/.exec(str)` 被 \bexec\( 当成动态执行，原行仅因重新缩进进 diff 就中招。
+    (r"\bos\.system\(|subprocess\.[^\n]*shell\s*=\s*True|(?<![.\w])eval\(|(?<![.\w])exec\(",
      "warning", "命令/动态执行",
      "存在命令注入或动态执行风险（安全红线：命令注入/反序列化）"),
     (r"(?i)[fF]?[\"'][^\n]*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^\n]*[\"']\s*(?:\.format|%|\+|f)",
@@ -367,7 +372,10 @@ def main():
         with open(args.out_json, "w", encoding="utf-8") as fh:
             json.dump(result, fh, ensure_ascii=False, indent=2)
     hit = bool(result["blockers"])
-    if hit and args.out_md:
+    has_warn = bool(result["warnings"])
+    # 规则文档口径「warning = 只落评论不吆喝」：仅有 warning 时也要落评论
+    # 文件并返回 EXIT_WARN，否则 warning 档完全沉默（PR #537/#539 实测暴露）。
+    if (hit or has_warn) and args.out_md:
         with open(args.out_md, "w", encoding="utf-8") as fh:
             fh.write(md)
 
@@ -377,7 +385,7 @@ def main():
         dep_note = "依赖审计启用" if declared is not None else "依赖审计跳过（base 声明不可得）"
         print(f"快筛完成：blocker={len(result['blockers'])} "
               f"warning={len(result['warnings'])}；{dep_note}")
-    return EXIT_HIT if hit else EXIT_OK
+    return EXIT_HIT if hit else (EXIT_WARN if has_warn else EXIT_OK)
 
 
 if __name__ == "__main__":

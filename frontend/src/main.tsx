@@ -15,6 +15,7 @@ import ReactDOM from 'react-dom/client';
 import '@ant-design/v5-patch-for-react-19';
 import { RouterProvider, createBrowserRouter, Navigate, Outlet, useRouteError, useLocation } from 'react-router-dom';
 import { AuthGuard } from '@/shared/utils/authGuard';
+import { UspAccessGuard } from '@/router/UspAccessGuard';
 import { RAW_BASE } from '@/config/api';
 import 'tdesign-mobile-react/es/style/index.css';
 import '@/shared/styles/global.css';
@@ -117,14 +118,22 @@ const TasksView = lazyImport(() => import('@/pages/tasks/TasksView'));
 const TaskDetailPage = lazyImport(() => import('@/pages/tasks/TaskDetailPage'));
 const OperationLogsPage = lazyImport(() => import('@/pages/tasks/OperationLogsPage'));
 const LearnerHome = lazyImport(() => import('@/pages/learning/LearnerHome'));
+const LearningReviewDetail = lazyImport(() => import('@/pages/learning/LearningReviewDetail'));
 const LearnerStudy = lazyImport(() => import('@/pages/learning/LearnerStudy'));
 const LearnerWrongbook = lazyImport(() => import('@/pages/learning/LearnerWrongbook'));
 // 我的历史奖励（微信商家转账 · 提现入口）：直挂根路由，保留底部 Tab 可点
 const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
+const KnowledgeContribute = lazyImport(() => import('@/pages/knowledge/KnowledgeContribute'));
+const KnowledgeMySubmissions = lazyImport(() => import('@/pages/knowledge/KnowledgeMySubmissions'));
 // 奖励管理（微信商家转账 · 管理端）：后台管理 → 其他 → 奖励管理
 const WxpayRewardManage = lazyImport(() => import('@/pages/admin/WxpayRewardManage'));
 
 const Dashboard = lazyImport(() => import('@/pages/admin/Dashboard'));
+const UspProduct = lazyImport(() => import('@/pages/admin/UspProduct'));
+const UspRelease = lazyImport(() => import('@/pages/admin/UspRelease'));
+const UspFeatures = lazyImport(() => import('@/pages/admin/UspFeatures'));
+const VersionManagement = lazyImport(() => import('@/pages/admin/VersionManagement'));
+const OrsProduct = lazyImport(() => import('@/pages/admin/OrsProduct'));
 // 工单数据看板：工单监测/类型分布/接单人响应时间三张看板（首页「工单数据看板」小节的「其他数据统计」进入）
 const TicketDashboard = lazyImport(() => import('@/pages/admin/TicketDashboard'));
 const KnowledgeCenter = lazyImport(() => import('@/pages/admin/KnowledgeCenter'));
@@ -176,7 +185,6 @@ const RiskEdit = lazyImport(() => import('@/pages/admin/RiskEdit'));
 const ReportsAnalytics = lazyImport(() => import('@/pages/admin/ReportsAnalytics'));
 const UserManage = lazyImport(() => import('@/pages/admin/UserManage'));
 const ModuleTreeManage = lazyImport(() => import('@/pages/admin/ModuleTreeManage'));
-const DualTreeTrial = lazyImport(() => import('@/pages/admin/DualTreeTrial'));
 const OrgChart = lazyImport(() => import('@/pages/admin/OrgChart'));
 const RoleManage = lazyImport(() => import('@/pages/admin/RoleManage'));
 const AssignRole = lazyImport(() => import('@/pages/admin/AssignRole'));
@@ -184,6 +192,10 @@ const UserSetup = lazyImport(() => import('@/pages/admin/UserSetup'));
 const PermissionManage = lazyImport(() => import('@/pages/admin/PermissionManage'));
 const ResourceManage = lazyImport(() => import('@/pages/admin/ResourceManage'));
 const FileExplorer = lazyImport(() => import('@/pages/admin/FileExplorer'));
+const KnowledgeBase = lazyImport(() => import('@/pages/admin/KnowledgeBase'));
+const KnowledgeSupplement = lazyImport(() => import('@/pages/admin/KnowledgeSupplement'));
+const KnowledgeSupplementDetail = lazyImport(() => import('@/pages/admin/KnowledgeSupplementDetail'));
+const AnswerFeedback = lazyImport(() => import('@/pages/admin/AnswerFeedback'));
 const DailyReportManage = lazyImport(() => import('@/pages/admin/DailyReportManage'));
 const DailySummaryAgent = lazyImport(() => import('@/pages/admin/DailySummaryAgent'));
 const WechatManage = lazyImport(() => import('@/pages/admin/WechatManage'));
@@ -197,6 +209,16 @@ function AdminFallback() {
   return <Navigate to="/admin" replace />;
 }
 
+function VersionManagementRedirect({ page }: { page: 'release' | 'features' }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: `/version-management/${page}`, search, hash }} replace />;
+}
+
+function VersionManagementIndex() {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: 'release', search, hash }} replace />;
+}
+
 const router = createBrowserRouter([
   {
     // 根级错误边界：捕获任意子路由渲染错误（含懒加载 chunk 失效），
@@ -205,6 +227,15 @@ const router = createBrowserRouter([
     children: [
       { path: '/login', element: <Login /> },
       { path: '/no-permission', element: <NoPermission /> },
+      {
+        path: '/version-management',
+        element: <AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement /></React.Suspense></AuthGuard>,
+        children: [
+          { index: true, element: <VersionManagementIndex /> },
+          { path: 'release', element: <UspAccessGuard><UspRelease /></UspAccessGuard> },
+          { path: 'features', element: <UspAccessGuard><UspFeatures /></UspAccessGuard> },
+        ],
+      },
 
       // 工作台主入口：底部三 Tab（我要摇人 / 系统任务 / 后台管理）
       {
@@ -216,15 +247,20 @@ const router = createBrowserRouter([
           { path: 'call/history', element: <HistoryTicketsPage /> },
           { path: 'call/ticket/:id', element: <TicketDetailPage /> },
           { path: 'tasks', element: <TasksView /> },
+          { path: 'tasks/reviews/:taskId', element: <LearningReviewDetail /> },
           // 学习中心（做题人端）—— 放 tasks/:id 之前避免被 :id 贪婪匹配
           { path: 'tasks/learning', element: <LearnerHome /> },
+          { path: 'tasks/learning/reviews/:taskId', element: <LearningReviewDetail /> },
           { path: 'tasks/learning/wrongbook', element: <LearnerWrongbook /> },
           { path: 'tasks/learning/:articleId', element: <LearnerStudy /> },
           { path: 'tasks/:id', element: <TaskDetailPage /> },
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
           // 我的历史奖励（微信商家转账 · 立即提现）
           { path: 'rewards', element: <MyRewards /> },
-          // 责任模块树（临时）：从系统任务入口进入，绕开依赖微信后台壳
+          // 用户自助知识补充（ORS-1332）
+          { path: 'knowledge/contribute', element: <KnowledgeContribute /> },
+          { path: 'knowledge/mine', element: <KnowledgeMySubmissions /> },
+          // 责任双树（临时）：从系统任务入口进入，绕开依赖微信后台壳
           { path: 'module-tree', element: <ModuleTreeManage /> },
           {
             path: 'admin',
@@ -232,6 +268,10 @@ const router = createBrowserRouter([
             children: [
               // 默认首页：上中下三段式仪表盘（工单数据看板 / 跨项目看板 / 更多功能）
               { index: true, element: <Dashboard /> },
+              { path: 'usp', element: <UspAccessGuard><UspProduct /></UspAccessGuard> },
+              { path: 'usp-release', element: <VersionManagementRedirect page="release" /> },
+              { path: 'usp-features', element: <VersionManagementRedirect page="features" /> },
+              { path: 'ors', element: <UspAccessGuard><OrsProduct /></UspAccessGuard> },
               { path: 'knowledge', element: <KnowledgeCenter /> },
               { path: 'knowledge/challenges', element: <KnowledgeChallenges /> },
               { path: 'knowledge/challenges/:challengeId', element: <KnowledgeChallengeDetail /> },
@@ -294,7 +334,8 @@ const router = createBrowserRouter([
                   { path: 'reports', element: <ReportsAnalytics /> },
                   { path: 'users', element: <UserManage /> },
                   { path: 'module-tree', element: <ModuleTreeManage /> },
-                  { path: 'dual-tree', element: <DualTreeTrial /> },
+                  // 责任双树已并入管理页的标签；保留旧地址做重定向
+                  { path: 'dual-tree', element: <Navigate to="/admin/module-tree?tab=dual" replace /> },
                   { path: 'org-chart', element: <OrgChart /> },
                   { path: 'roles', element: <RoleManage /> },
                   { path: 'assign-role', element: <AssignRole /> },
@@ -302,6 +343,10 @@ const router = createBrowserRouter([
                   { path: 'permissions', element: <PermissionManage /> },
                   { path: 'resources', element: <ResourceManage /> },
                   { path: 'file-explorer', element: <FileExplorer /> },
+                  { path: 'kb', element: <KnowledgeBase /> },
+                  { path: 'kb/supplement', element: <KnowledgeSupplement /> },
+                  { path: 'kb/supplement/:id', element: <KnowledgeSupplementDetail /> },
+                  { path: 'kb/feedback', element: <AnswerFeedback /> },
                   { path: 'wechat', element: <WechatManage /> },
                   { path: 'profile', element: <UserProfile /> },
                   // 奖励管理：转账测试 + 转账单/奖励记录运维（与「其他」入口页同一个 AdminLayout 壳）

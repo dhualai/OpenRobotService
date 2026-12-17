@@ -55,7 +55,10 @@ async def current_user(request: Request, db: AsyncSession = Depends(get_db)) -> 
 
 @router.get("/", response_model=RewardListOut, summary="我的历史奖励")
 async def list_rewards(
-    status: Optional[str] = Query(None, description="pending/withdrawing/success/expired"),
+    status: Optional[str] = Query(
+        None,
+        description="单值 pending|withdrawing|success|expired，或逗号分隔多值如 'pending,withdrawing'",
+    ),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),

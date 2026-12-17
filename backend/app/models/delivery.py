@@ -12,6 +12,7 @@ project_daily_report / project_license / project_transport_efficiency /
 project_transport_efficiency_robot
 """
 from sqlalchemy import Column, Integer, BigInteger, Boolean, String, Text, Float, Index, JSON
+from sqlalchemy.dialects.mysql import LONGTEXT
 
 from app.models.base import Base
 
@@ -77,7 +78,7 @@ class CollectionData(Base):
     indicator = Column(String(100), nullable=False)
     start_time_int = Column(BigInteger, nullable=False, comment='数据采集开始时间戳用于查询')
     end_time_int = Column(BigInteger, nullable=False, comment='数据采集结束时间戳用于查询')
-    data = Column(Text, nullable=False)
+    data = Column(LONGTEXT, nullable=False)
     collection_time = Column(String(50), nullable=False)
     record_time = Column(String(50), nullable=False)
     time_str = Column(String(100), nullable=False)

@@ -17,6 +17,7 @@ vi.mock('react-router-dom', async () => {
 vi.mock('@/shared/utils/url', () => ({
   getUrlParams: vi.fn(() => null),
   buildWechatAuthUrl: vi.fn(() => 'https://open.weixin.qq.com/connect/oauth2/authorize?appid=test'),
+  buildStateFromPath: vi.fn(() => 'STATE'),
   checkUrlTokens: vi.fn(),
 }));
 
@@ -41,6 +42,20 @@ vi.mock('@/stores/auth', () => ({
   },
 }));
 
+// ORS-1250 双端分流：微信 UA → OAuth；浏览器 UA → 账密页。端模式可由用例切换。
+let mockLoginEnabled = false;
+let mockClientMode: 'wechat' | 'web' = 'web';
+vi.mock('@/config/wechat', () => ({
+  WECHAT_CONFIG: {
+    get loginEnabled() {
+      return mockLoginEnabled;
+    },
+  },
+}));
+vi.mock('@/shared/utils/clientMode', () => ({
+  getClientMode: () => mockClientMode,
+}));
+
 import { AuthGuard } from '../authGuard';
 
 const renderAuthGuard = (props: { requireAdmin?: boolean; children?: ReactNode } = {}) => {
@@ -57,10 +72,13 @@ describe('AuthGuard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     mockNavigate.mockClear();
     mockIsLoggedIn = false;
     mockIsLoading = false;
     mockIsAdmin = false;
+    mockLoginEnabled = false;
+    mockClientMode = 'web';
   });
 
   describe('loading state', () => {
@@ -116,6 +134,42 @@ describe('AuthGuard', () => {
       renderAuthGuard({ requireAdmin: true });
 
       expect(screen.getByTestId('protected-content')).toBeInTheDocument();
+    });
+  });
+
+  describe('client mode routing（ORS-1250 双端分流）', () => {
+    it('微信 UA + 启用微信登录 → 整页跳 OAuth，不走 SPA navigate', async () => {
+      mockLoginEnabled = true;
+      mockClientMode = 'wechat';
+      mockIsLoggedIn = false;
+      mockIsLoading = false;
+      // jsdom 不支持真实导航，stub 掉 location 捕获赋值
+      vi.stubGlobal('location', { href: '' });
+      renderAuthGuard();
+
+      await waitFor(() => {
+        expect(window.location.href).toBe(
+          'https://open.weixin.qq.com/connect/oauth2/authorize?appid=test',
+        );
+      });
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('浏览器 UA（web）+ 启用微信登录 → 跳账密登录页，不碰微信 OAuth', async () => {
+      mockLoginEnabled = true;
+      mockClientMode = 'web';
+      mockIsLoggedIn = false;
+      mockIsLoading = false;
+      vi.stubGlobal('location', { href: '' });
+      renderAuthGuard();
+
+      await waitFor(() => {
+        expect(mockNavigate).toHaveBeenCalledWith(
+          '/login?from=%2Fapp%2Fcall',
+          { replace: true },
+        );
+      });
+      expect(window.location.href).not.toContain('open.weixin.qq.com');
     });
   });
 });

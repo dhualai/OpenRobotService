@@ -36,6 +36,14 @@ class CleanupResult:
         return not self.warnings
 
 
+@dataclass(frozen=True)
+class TestTicketCloseResult:
+    """Observed state before separately closing an exact UI-generated test ticket."""
+
+    outcome: str
+    previous_status: str | None = None
+
+
 class CleanupManager:
     """Delete test tickets and conversations using authorized test accounts."""
 
@@ -112,6 +120,45 @@ class CleanupManager:
 
         self._attach(result)
         return result
+
+    def close_created_ticket(self, ticket_id: int, expected_title: str) -> TestTicketCloseResult:
+        """Close only the matching test ticket as its submitter and verify persisted state."""
+        if not self.u1_username or not self.u1_password:
+            return TestTicketCloseResult("failed")
+
+        previous_status = None
+        try:
+            token = self._login(self.u1_username, self.u1_password, CleanupResult(), "U1")
+            if not token:
+                return TestTicketCloseResult("failed")
+            headers = {"Authorization": f"Bearer {token}"}
+            path = f"/api/tasks/{ticket_id}"
+            current = self.client.get(path, headers=headers)
+            if current.status_code != 200:
+                return TestTicketCloseResult("failed")
+            ticket = current.json()
+            if (
+                not isinstance(ticket, dict)
+                or ticket.get("id") != ticket_id
+                or ticket.get("title") != expected_title
+            ):
+                return TestTicketCloseResult("failed")
+            previous_status = ticket.get("status")
+            if previous_status not in ("new", "in_progress", "pending", "resolved", "closed"):
+                return TestTicketCloseResult("failed")
+            if previous_status != "closed":
+                response = self.client.patch(f"{path}/status", headers=headers, json={"status": "closed"})
+                if response.status_code != 200:
+                    return TestTicketCloseResult("failed", previous_status)
+                verified = self.client.get(path, headers=headers)
+                if verified.status_code != 200:
+                    return TestTicketCloseResult("failed", previous_status)
+                ticket = verified.json()
+            if isinstance(ticket, dict) and ticket.get("id") == ticket_id and ticket.get("status") == "closed":
+                return TestTicketCloseResult("closed", previous_status)
+        except (httpx.HTTPError, ValueError):
+            pass
+        return TestTicketCloseResult("failed", previous_status)
 
     def _login(
         self,

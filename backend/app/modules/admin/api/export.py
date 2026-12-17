@@ -7,12 +7,11 @@ from fastapi import APIRouter, Depends, Query, HTTPException, Request, Body, Hea
 from typing import Any, Optional, Dict, List
 from pydantic import BaseModel
 from app.core.config import settings
-from app.modules.admin.utils_das.config import security, DEBUG_MODE, AUTH_SERVICE_BASE_URL
+from app.modules.admin.utils_das.config import AUTH_SERVICE_BASE_URL
 from app.modules.admin.services.project_service import project_service
 from app.modules.admin.services.permission_service import PermissionService
 from app.modules.admin.utils_das.mqtt import publish_to_mqtt
 from app.modules.admin.api.auth import (
-    require_permission,
     has_permission_code,
 )
 from app.core.security import decode_token
@@ -48,12 +47,11 @@ def _verify_export_auth(
     if internal_auth:
         return None
 
-    # JWT 通道
+    # JWT 通道：只从 Authorization Header 取 —— 这个文件已有 X-API-Key Header 通道作为外部服务的替代，
+    # 不再读 URL ?token=（#10 修，防止 JWT 进浏览器历史 / Nginx access log / Referer 头）
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
-    if not token:
-        token = request.query_params.get("token", "")
     payload = decode_token(token) if token else None
     current_user = None
     if payload and payload.get("sub"):
@@ -153,24 +151,70 @@ async def export_project_meta(
     return result
 
 
+async def _resolve_apply_license_auth(
+    request: Request,
+    key: str,
+    project_code: str = "",
+) -> tuple[Dict[str, Any], bool]:
+    """两种鉴权通道任选其一，返回 (current_user, is_key_auth)。
+
+    通道 A（URL ?key=）：key 匹配 settings.LICENSE_APPLY_API_KEY，
+      跳过 JWT 与权限码校验，返回占位用户 is_key_auth=True。
+    通道 B（JWT）：
+      - 先校验 PERM_LICENSE_APPLY 权限码，有则直接放行；
+      - 若权限码缺失，回退检查「当前用户是否为该项目的 contact_person_id」，
+        是则视为项目联系人自带申请资格，也可放行；
+      - 两者都不满足时抛 403。
+    """
+    expected_key = settings.LICENSE_APPLY_API_KEY
+    if key and expected_key and key == expected_key:
+        return {"username": "api_key", "name": "API Key"}, True
+
+    # 通道 B：JWT
+    from app.modules.admin.api.auth import get_current_active_user_from_token
+    try:
+        current_user = await get_current_active_user_from_token(request)
+    except HTTPException as e:
+        if key and not expected_key:
+            # 调用方传了 key 但后端未配置 LICENSE_APPLY_API_KEY，给出明确提示
+            raise HTTPException(
+                status_code=401,
+                detail="LICENSE_APPLY_API_KEY 未配置，key 通道不可用；请走 JWT 鉴权",
+            )
+        raise e
+
+    if has_permission_code(current_user, PERM_LICENSE_APPLY):
+        return current_user, False
+
+    # 权限码兜底：项目对接人自带申请资格
+    if project_code:
+        project = project_service.get_project_by_code(project_code)
+        user_id = str(current_user.get("id", "") or "")
+        project_cid = str((project or {}).get("contact_person_id", "") or "")
+        if project_cid and user_id and project_cid == user_id:
+            return current_user, False
+
+    raise HTTPException(status_code=403, detail=f"权限不足: 缺少 {PERM_LICENSE_APPLY}")
+
+
 @export_router.post("/apply_project_license", summary="申请项目授权")
 async def apply_project_license(
+    request: Request,
     project_code: str = Body(..., description="项目代码"),
     mac: str = Body(..., description="MAC 地址"),
     start_date: str = Body(..., description="开始日期"),
     end_date: str = Body(..., description="结束日期"),
-    max_vehicles: Optional[int] = Body(None, description="允许最大车数，为空表示不限制"),
-    credentials: Optional = Depends(security),
-    request: Request = None,
-    current_user: Dict[str, Any] = require_permission(PERM_LICENSE_APPLY),
+    max_vehicles: int = Body(..., description="允许最大车数（必填）"),
+    key: str = Query(default="", description="对外 API Key，匹配 LICENSE_APPLY_API_KEY 时跳过 JWT 鉴权"),
 ):
-    # require_permission 已完成认证与权限校验，current_user 含 username/name 等字段
+    current_user, is_key_auth = await _resolve_apply_license_auth(request, key, project_code=project_code)
+
     user = current_user.get("username", "")
     user_name = current_user.get("name") or user
 
-    # 仍调用 AUTH 服务获取最新 name（与原逻辑保持一致，失败则回退到 current_user.name）
+    # 仅 JWT 通道尝试调用 AUTH 服务获取最新 name；key 通道用占位值即可
     token = request.headers.get("Authorization", "").replace("Bearer ", "")
-    if user and token:
+    if not is_key_auth and user and token:
         try:
             url = f"{AUTH_SERVICE_BASE_URL}/users/{user}/detail"
             headers = {"Authorization": f"Bearer {token}"}

@@ -54,6 +54,8 @@ from app.models.task import (
     RelationType,
     SystemConfig,
     ArchiveReport,
+    TaskParticipant,
+    TaskParticipantRole,
 )
 
 # 公告（活动中心：首页公告条 + 抽屉公告全文）
@@ -105,11 +107,6 @@ from app.models.work_calendar import CompanyHoliday
 # 通知排程（Outbox）
 from app.models.notification import NotificationOutbox
 
-# 「产品→界面→功能」责任模块树（DB 主数据，导出到 config 供 AI Assigner）
-from app.models.module_tree import ModuleTree
-from app.models.module_tree_edit import ModuleTreeEdit
-from app.models.module_tree_node import ModuleTreeNode
-
 # 责任双树（组织树 + 技能树 + 人挂载）：双树试做页的唯一真相源
 from app.models.resp_tree import (
     RespTree,
@@ -138,6 +135,23 @@ from app.models.wechat_qrcode import WechatQrcode, QrcodeStatus, QrcodeType
 
 # 可达 USP 内网环境
 from app.models.usp_env import UspEnv
+from app.models.usp_version import UspVersion, UspVersionMember, UspVersionSettings
+from app.models.ors_version import OrsVersion
+from app.models.usp_release_workbench import (
+    UspReleasePlatform,
+    UspReleaseSourceItem,
+    UspReleaseItem,
+    UspReleaseItemSource,
+    UspReleaseDocument,
+)
+from app.models.usp_feature import (
+    UspFeature,
+    UspFeatureChange,
+    UspFeatureChangeFeature,
+    UspFeatureChangeSource,
+    UspFeatureReview,
+    UspFeatureCandidate,
+)
 
 # 企业微信表格数据源 + 记录镜像
 from app.models.wecom_sheet import WecomSheetSource, ExternalRecord
@@ -148,6 +162,12 @@ from app.models.knowledge_challenge import (
 
 # 直答率周报（ORS-#981：AI 直答率上服务号后台）
 from app.models.dar_report import DarWeeklyReport
+from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
+from app.models.task_agent_review import TaskAgentReview
+from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
+
+# AI 回答反馈（1203：服务号「我要摇人」回答后的不满意反馈）
+from app.models.ai_feedback import AiAnswerFeedback
 
 # 微信支付（奖励记录 + 转账单 + 回调流水）
 from app.models.wxpay import (
@@ -160,6 +180,21 @@ from app.models.wxpay import (
 )
 
 __all__ = [
+    "UspVersion",
+    "UspVersionMember",
+    "UspVersionSettings",
+    "OrsVersion",
+    "UspReleasePlatform",
+    "UspReleaseSourceItem",
+    "UspReleaseItem",
+    "UspReleaseItemSource",
+    "UspReleaseDocument",
+    "UspFeature",
+    "UspFeatureChange",
+    "UspFeatureChangeFeature",
+    "UspFeatureChangeSource",
+    "UspFeatureReview",
+    "UspFeatureCandidate",
     "KnowledgeChallenge", "KnowledgeChallengeAnswer", "KnowledgeChallengeAttachment", "KnowledgeChallengeLike",
     "KnowledgeChallengeLikeEvent", "KnowledgeChallengeAudit",
     "KnowledgePublication", "KnowledgeLike", "KnowledgeLikeEvent",
@@ -181,6 +216,7 @@ __all__ = [
     # task
     "Task", "TaskComment", "TaskStatus", "TaskPriority", "TaskType", "TaskUserMapping", "TaskStep",
     "TaskRelation", "RelationType", "SystemConfig", "ArchiveReport",
+    "TaskParticipant", "TaskParticipantRole",
     # announcement
     "Announcement", "AnnouncementStatus",
     # task dispatch log
@@ -201,8 +237,6 @@ __all__ = [
     "CompanyHoliday",
     # notification outbox
     "NotificationOutbox",
-    # module tree
-    "ModuleTree", "ModuleTreeEdit", "ModuleTreeNode",
     # 责任双树
     "RespTree", "RespNode", "RespNodeLink",
     "NODE_KINDS", "LINK_TYPES", "LINK_ROLES", "LINK_SOURCES",
@@ -221,6 +255,11 @@ __all__ = [
     # wecom sheet source / mirror
     "WecomSheetSource", "ExternalRecord",
     "DarWeeklyReport",
+    "TaskAgentReplyOrigin",
+    "TaskAgentReview",
+    # kb supplement (ORS-1159)
+    "KbSupplementQuestion", "KbSupplementDraft",
+    "AiAnswerFeedback",
     # wxpay
     "RewardRecord", "RewardStatus", "TransferBill", "TransferBillState",
     "WxpayNotifyLog", "derive_reward_status",

@@ -1,4 +1,4 @@
-"""开发者模式：代理 AI 派单调试接口（簇 / 历史索引）。"""
+"""开发者模式：代理 AI 派单调试接口（历史索引 / 转派统计 / 派单测试）。"""
 from typing import Any, Dict
 
 import httpx
@@ -71,15 +71,6 @@ async def overview(
     return DataResponse(code=0, message="success", data=data)
 
 
-@router.post("/clusters/rebuild", response_model=DataResponse, summary="重建问题簇")
-async def rebuild_clusters(
-    current_user: Dict[str, Any] = require_permission(PERM),
-):
-    ensure_dispatch_dev_permission()
-    data = await _proxy("POST", "/api/ai/assigner/debug/clusters/rebuild", timeout=180.0)
-    return DataResponse(code=0, message="success", data=data)
-
-
 @router.post("/history/reindex", response_model=DataResponse, summary="一键补索引")
 async def reindex_history(
     current_user: Dict[str, Any] = require_permission(PERM),
@@ -107,18 +98,6 @@ async def reassign_review(
     ensure_dispatch_dev_permission()
     data = await _proxy(
         "POST", "/api/ai/assigner/debug/reassign-review", timeout=30.0, json=payload or {},
-    )
-    return DataResponse(code=0, message="success", data=data)
-
-
-@router.post("/clusters/params", response_model=DataResponse, summary="保存簇门槛并重建")
-async def save_cluster_params(
-    payload: Dict[str, Any],
-    current_user: Dict[str, Any] = require_permission(PERM),
-):
-    ensure_dispatch_dev_permission()
-    data = await _proxy(
-        "POST", "/api/ai/assigner/debug/clusters/params", timeout=180.0, json=payload or {},
     )
     return DataResponse(code=0, message="success", data=data)
 

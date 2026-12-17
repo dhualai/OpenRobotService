@@ -4,13 +4,14 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuthStore, isManualLogout } from '@/stores/auth';
 import { isLoggingOut } from '@/api/client';
 import { checkUrlTokens, buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
+import { getClientMode } from '@/shared/utils/clientMode';
 import { WECHAT_CONFIG } from '@/config/wechat';
 
 const DISABLE_AUTH_GUARD = import.meta.env.VITE_DISABLE_AUTH_GUARD === 'true';
 
-// 未登录时的跳转策略：
-//   - 启用微信登录（VITE_WECHAT_LOGIN_ENABLED=true）→ 跳微信 OAuth 授权
-//   - 未启用（测试环境默认）→ 跳 /login 账密登录页，无需跳转微信
+// 未登录时的跳转策略（ORS-1250 双端分流）：
+//   - 微信 UA（getClientMode()='wechat'）且启用微信登录 → 跳微信 OAuth 授权
+//   - 浏览器 UA（网页版）或未启用微信登录 → 跳 /login 账密登录页
 //   - 登出流程中（loggingOut）或同一会话内已手动登出（manual_logout）→ 一律跳 /login?reason=logout，
 //     禁止微信静默 OAuth 自动登录，把用户固定在登录页（由用户手动重新登录）
 function redirectUnauthenticated(
@@ -21,7 +22,9 @@ function redirectUnauthenticated(
     navigate('/login?reason=logout', { replace: true });
     return;
   }
-  if (WECHAT_CONFIG.loginEnabled) {
+  // 分流只看 UA（同步可靠），不看地域：国内用户用 Chrome 打开同样落账密页，
+  // 避免被整页跳去 open.weixin.qq.com 后卡「请在微信客户端打开链接」死路。
+  if (WECHAT_CONFIG.loginEnabled && getClientMode() === 'wechat') {
     // state 携带完整目标地址（origin + 部署前缀 + 路由路径）的 base64url 编码，
     // 后端 /wechat/callback 解码后原样回跳，避免丢失 /p/app 前缀。
     const state = buildStateFromPath(target);

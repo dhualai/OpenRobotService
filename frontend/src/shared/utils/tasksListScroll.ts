@@ -5,11 +5,21 @@
  * 不是外层 `.tabbar-shell__content`（tasks-view 自身 overflow:hidden）。
  * 列表与详情同级路由会卸掉 TasksView；PC 微信还是整页跳转。
  * 用 sessionStorage 记住列表滚动，返回时再写回去。
+ *
+ * ORS-1447 起存储与读写细节下沉到通用工厂 listScroll.ts（createListScrollStore），
+ * 本文件只保留系统任务页的 key/选择器/路径判断，对外导出签名不变（存储格式
+ * 升级为 JSON，读回兼容旧的纯数字格式）。
  */
+import { createListScrollStore } from './listScroll';
 
 export const TASKS_LIST_SCROLL_KEY = 'ors:tasks-list-scroll';
 /** 系统任务页唯一纵向滚动容器（见 global.css .tasks-list-section） */
 export const TASKS_LIST_SCROLL_SELECTOR = '.tasks-list-section';
+
+const store = createListScrollStore({
+  storageKey: TASKS_LIST_SCROLL_KEY,
+  scrollSelector: TASKS_LIST_SCROLL_SELECTOR,
+});
 
 export function isTasksListPath(pathname: string): boolean {
   return pathname === '/tasks' || pathname === '/tasks/';
@@ -43,50 +53,24 @@ export function tasksScrollAction(from: string, to: string): TasksScrollAction {
 }
 
 export function saveTasksListScroll(scrollTop: number, opts?: { force?: boolean }): void {
-  try {
-    const next = Math.max(0, Math.round(scrollTop));
-    // 列表卸掉后内容变矮，scrollTop 会被钳成 0；此时勿覆盖点进前已抓到的真实位置。
-    // force：列表点击当下的真实位置（含滚在顶部的 0）必须写入。
-    if (next === 0 && !opts?.force) {
-      const existing = sessionStorage.getItem(TASKS_LIST_SCROLL_KEY);
-      const prev = existing == null || existing === '' ? null : Number(existing);
-      if (prev != null && Number.isFinite(prev) && prev > 0) return;
-    }
-    sessionStorage.setItem(TASKS_LIST_SCROLL_KEY, String(next));
-  } catch {
-    /* 隐私模式等写失败时忽略 */
-  }
+  store.save({ scrollTop }, opts);
 }
 
 export function readTasksListScroll(): number | null {
-  try {
-    const raw = sessionStorage.getItem(TASKS_LIST_SCROLL_KEY);
-    if (raw == null || raw === '') return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : null;
-  } catch {
-    return null;
-  }
+  return store.read()?.scrollTop ?? null;
 }
 
 export function clearTasksListScroll(): void {
-  try {
-    sessionStorage.removeItem(TASKS_LIST_SCROLL_KEY);
-  } catch {
-    /* ignore */
-  }
+  store.clear();
 }
 
 export function getTasksListScrollEl(): HTMLElement | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector(TASKS_LIST_SCROLL_SELECTOR);
-  return el instanceof HTMLElement ? el : null;
+  return store.getEl();
 }
 
 /** 从列表滚动容器读取并保存（点进详情前调用；覆盖 PC 微信整页跳转） */
 export function captureTasksListScrollFromDom(): void {
-  const el = getTasksListScrollEl();
-  if (el) saveTasksListScroll(el.scrollTop, { force: true });
+  store.captureFromDom();
 }
 
 /**
@@ -94,13 +78,5 @@ export function captureTasksListScrollFromDom(): void {
  * 成功则清掉存储，避免下次误跳。
  */
 export function restoreTasksListScrollFromDom(): boolean {
-  const saved = readTasksListScroll();
-  if (saved == null || saved <= 0) return false;
-  const el = getTasksListScrollEl();
-  if (!el) return false;
-  el.scrollTop = saved;
-  // 高度仍不够时先别清，留给下一次 tickets 更新后再试
-  if (el.scrollHeight <= el.clientHeight + 8) return false;
-  clearTasksListScroll();
-  return true;
+  return store.restoreIntoDom();
 }

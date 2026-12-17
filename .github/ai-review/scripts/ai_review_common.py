@@ -28,19 +28,35 @@ LOCK_PATTERNS = (
 DOC_SUFFIXES = (".md", ".rst", ".txt")
 
 
+# ---------- 意见处置标记（verdict.py 打标 / ledger.py 统计，共用防漂移） ----------
+VERDICT_ADOPT_MARK = "✅ **采纳**"
+VERDICT_REJECT_MARK = "❌ **不予采纳**"
+# 处置标记起点：... ✅ **采纳**（@login MM-DD）/ ... ❌ **不予采纳**：原因（@login MM-DD）。
+# 标记只应出现在意见行尾；剥离用「起点截断」——从第一个标记起整段截掉，
+# 不用行尾锚定正则（reason 含括号或多标记堆积时锚定式会失配残留）。
+VERDICT_MARK_START_RE = re.compile(
+    r"\s*(?:✅ \*\*采纳\*\*|❌ \*\*不予采纳\*\*：)")
+
+
+def strip_verdict_marks(text):
+    """剥离意见行尾的处置标记区（从第一个标记起点截断）。"""
+    m = VERDICT_MARK_START_RE.search(text)
+    return text[:m.start()].rstrip() if m else text.rstrip()
+
+
 def utc_now_str():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def now_display_str():
-    """报告展示用时间：上海时区（UTC+8，无夏令时），不带 UTC 标注。
+    """报告展示用时间：上海时区（UTC+8，无夏令时），精确到秒。
 
     注意：这只影响「展示」（runner 时区是 UTC，必须显式转换）；
     落库时间仍一律 UTC，两者互不冲突。
     """
     from datetime import timedelta
     tz_sh = timezone(timedelta(hours=8))
-    return datetime.now(tz_sh).strftime("%Y-%m-%d %H:%M")
+    return datetime.now(tz_sh).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def gh_api(repo, path, token, method="GET", body=None, accept=None):

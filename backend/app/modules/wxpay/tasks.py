@@ -71,7 +71,7 @@ async def _flush_pending_rewards_to_withdraw() -> dict:
                 result["skipped_bill_open"] += 1
                 continue
             # 无 openid → 跳过（用户未绑定微信）
-            if not r.openid:
+            if not r.openid and r.source_type != "learning_review":
                 result["skipped_no_openid"] += 1
                 continue
             pending_rewards.append(r)

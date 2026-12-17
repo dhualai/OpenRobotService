@@ -4,6 +4,7 @@
 import { getApiBaseUrl } from '../config/api';
 import { WECHAT_CONFIG } from '../config/wechat';
 import { buildWechatAuthUrl, buildStateFromPath } from '../shared/utils/url';
+import { getClientMode } from '../shared/utils/clientMode';
 import { persistAuthTokens, readStored, removeStored } from '../stores/authStorage';
 
 const MAX_RETRIES = 2;
@@ -266,8 +267,11 @@ export function createRequest(baseUrl: string, _serviceName = 'API') {
           }
         } catch { /* ignore */ }
 
-        // 401 → Token刷新
-        if (response.status === 401 && retries < MAX_RETRIES) {
+        // 401 → Token刷新。
+        // skipAuth 请求（登录/注册）的 401 是业务失败（如「用户名或密码错误」），
+        // 不进刷新链：否则无存量 refresh token 的网页版用户输错密码会被当成
+        // 「token 过期」→ 刷新失败 → 整页跳微信 OAuth，真实错误被吞成「未知错误」。
+        if (response.status === 401 && retries < MAX_RETRIES && !options.skipAuth) {
           if (!isRefreshing) {
             isRefreshing = true;
             try {
@@ -291,14 +295,21 @@ export function createRequest(baseUrl: string, _serviceName = 'API') {
                 removeStored('REFRESH_TOKEN');
                 removeStored('TOKEN_EXPIRES_AT');
               } catch { /* SSR safe */ }
-              if (WECHAT_CONFIG.loginEnabled) {
+              // 跳转按端分流（与 authGuard 的 ORS-1250 口径一致）：
+              // 只有微信 UA 才跳微信 OAuth；网页版（浏览器）凭证失效一律回账密登录页，
+              // 桌面浏览器被带去 open.weixin.qq.com 是死路。
+              // 已在登录页（含 ?debug 表单）时不整页跳转，避免打断用户输入、丢失 ?debug 参数。
+              const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+              const onLoginPage = window.location.pathname === `${base}/login`;
+              if (!onLoginPage && WECHAT_CONFIG.loginEnabled && getClientMode() === 'wechat') {
                 const state = buildStateFromPath(window.location.pathname);
                 window.location.href = buildWechatAuthUrl(state);
-              } else {
-                const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+              } else if (!onLoginPage) {
                 window.location.href = `${base}/login`;
               }
-              throw refreshError;
+              // 刷新失败对用户是「登录态失效」而非未知故障：包装成明确文案的 ApiError，
+              // 不再被外层兜底成「请求过程中发生未知错误」。
+              throw new ApiError('登录状态已过期，请重新登录', 401, refreshError);
             } finally {
               isRefreshing = false;
             }

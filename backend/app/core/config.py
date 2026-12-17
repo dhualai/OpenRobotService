@@ -19,16 +19,29 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(default="")
     JWT_SECRET: str = Field(default="")
     ALGORITHM: str = Field(default="HS256")
+    # #11 修：JWT claims 绑定 —— 签发时写入 iss/aud，解码时校验。
+    # 目的：确保当前服务签的 token 不会被其他系统（拿到同一 SECRET_KEY）冒用。
+    JWT_ISSUER: str = Field(default="usp-backend")
+    JWT_AUDIENCE: str = Field(default="usp-clients")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7)
-    
-    BACKEND_CORS_ORIGINS: List[str] = Field(default=["*"])
+
+    # 是否允许 JWT 通过 URL query 参数（?token=）传入。
+    # 设计原因：<a href> / window.open / <img src> 等浏览器原生请求无法自定义 Authorization 头。
+    # 风险：JWT 进 URL 会落浏览器历史 / Nginx access log / Referer 头。
+    # 默认 False：所有业务端点必须从 Authorization Header 取 token；
+    # 例外：MINIO 头像下载端点（resource.py download）独立放行 query param —— 因为 <img src>
+    # 标签硬伤无法带 Header，且头像 URL 敏感度低、JWT 有效期短。
+    ALLOW_JWT_QUERY_PARAM: bool = Field(default=False)
+
+    BACKEND_CORS_ORIGINS: List[str] = Field(default=[], description="CORS 允许的源；生产环境必须显式配置，不能留空或 '*'。多个源用 JSON 数组或逗号分隔字符串（pydantic-settings 支持两种写法）。")
     FRONTEND_BASE_URL: str = Field(default="http://127.0.0.1:5173")
     
     DATABASE_URL: Optional[str] = Field(default=None)
     
     ADMIN_USERNAME: str = Field(default="admin")
-    ADMIN_PASSWORD: str = Field(default="usp2026@EP")
+    # 默认管理员密码；生产环境必须在 .env 显式设置，留空时 init_users_db 不会自动播种 admin。
+    ADMIN_PASSWORD: str = Field(default="")
     
     @property
     def DB_CONFIG(self) -> dict:
@@ -89,6 +102,11 @@ class Settings(BaseSettings):
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
     REDIS_DB: int = Field(default=0)
+
+    # 谷歌登录（ORS-1521）：client_id 为空时 /auth/google 直接 503 关闭；
+    # JWKS 默认 Google 官方端点，境内服务器出网不通时配置中继地址（如 Cloudflare Worker）
+    GOOGLE_OAUTH_CLIENT_ID: str = Field(default="", description="Google OAuth Web client_id；空=关闭谷歌登录")
+    GOOGLE_JWKS_URL: str = Field(default="https://www.googleapis.com/oauth2/v3/certs", description="Google JWKS 端点（境内可配中继）")
     
     AI_MODEL_URL: str = Field(default="https://api.deepseek.com")
     AI_MODEL_NAME: str = Field(default="deepseek-v4-flash")
@@ -166,6 +184,7 @@ class Settings(BaseSettings):
     HELPDESK_SYNC_API_KEY: str = Field(default="")          # 外部任务源同步接口 API Key（Airflow 用，X-API-Key）
     ROBOT_ALARM_API_KEY: str = Field(default="")            # 设备报警提醒对外接口 API Key（URL ?key= 方式鉴权）
     USP_PROJECT_SYNC_KEY: str = Field(default="")           # 项目导出接口内部服务鉴权（X-API-Key Header，跳过 JWT 权限码校验）
+    LICENSE_APPLY_API_KEY: str = Field(default="")          # 项目授权申请对外 API Key（URL ?key= 方式鉴权，跳过 JWT 权限码校验；32 位推荐）
 
     # ===== 项目在线状态监控（/api/health?project_code=xxx 心跳判定）=====
     # 超过此秒数未收到心跳视为离线（默认 5 分钟）
@@ -296,6 +315,13 @@ class Settings(BaseSettings):
                 errors.append("WECHAT_APP_ID is required in production")
             if not self.WECHAT_APP_SECRET:
                 errors.append("WECHAT_APP_SECRET is required in production")
+            if not self.BACKEND_CORS_ORIGINS:
+                errors.append("BACKEND_CORS_ORIGINS must be explicitly set in production (cannot be empty)")
+            if any(o == "*" for o in self.BACKEND_CORS_ORIGINS):
+                errors.append("BACKEND_CORS_ORIGINS must not contain '*' in production — list concrete origins")
+            if self.ALLOW_JWT_QUERY_PARAM:
+                # 生产环境拒绝把 JWT 放进 URL 作为默认行为 —— 先让它起不来，运维才会记得设 False
+                errors.append("ALLOW_JWT_QUERY_PARAM must be False in production (JWT in URL leaks into history / access logs / Referer)")
             if errors:
                 raise ValueError(f"Production configuration errors: {', '.join(errors)}")
         return self

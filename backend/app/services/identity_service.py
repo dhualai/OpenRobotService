@@ -11,6 +11,7 @@ from app.models.delivery import UNDERTAKE_YES, PROJECT_DELETED
 from app.models.organization import Company, Department
 from app.core.security import get_password_hash, verify_password
 from app.services.permission_service import invalidate_user_roles_cache
+from app.core.usp_access import has_usp_product_access
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,26 @@ def build_rp_id(role_id: str, perm_id: str, extra_suffix: str = "") -> str:
     return fallback
 
 
+def choose_usp_login_user(users: List[Dict[str, Any]], account_name: str = "") -> Optional[Dict[str, Any]]:
+    """external_credentials 里这个账户名对应的那一行。一个人只有这一行账户。
+
+    正常只有一行。多行都写了同一个账户名时，优先 users.username 与账户名相同的那一行；
+    否则用唯一的微信登记行。luohao2 这种后缀是另一个账户名，不会进这个列表。
+    """
+    if not users:
+        return None
+    if len(users) == 1:
+        return users[0]
+    name = (account_name or "").strip()
+    exact = [user for user in users if str(user.get("username") or "") == name]
+    if len(exact) == 1:
+        return exact[0]
+    wechat = [user for user in users if str(user.get("username") or "").startswith("wechat_")]
+    if len(wechat) == 1:
+        return wechat[0]
+    return sorted(users, key=lambda user: str(user.get("username") or ""))[0]
+
+
 def normalize_external_credentials(ec: Any) -> Dict[str, Dict[str, Any]]:
     """清洗 external_credentials 中嵌套的 None 值（service 层单一拦截点）。
 
@@ -148,6 +169,8 @@ class IdentityService:
             "password_hash": db_user.password_hash,
             "name": getattr(db_user, "name", None),
             "status": getattr(db_user, "status", "inactive"),
+            "usp_product_visible": getattr(db_user, "usp_product_visible", None),
+            "usp_product_access": has_usp_product_access(db_user),
             "external_credentials": ec,
             "avatar_resource_id": getattr(db_user, "avatar_resource_id", None),
             "permissions": ["admin"] if db_user.username == "admin" else ["user"],
@@ -176,6 +199,8 @@ class IdentityService:
         company: Optional[str] = None, department: Optional[str] = None, responsibility_modules: Optional[Dict[str, Dict[str, List[str]]]] = None,
         job_level: Optional[int] = 1, duty_text: Optional[str] = None,
         supervisor_id: Optional[str] = None,
+        usp_product_visible: Optional[bool] = None,
+        company_id: Optional[str] = None, department_id: Optional[str] = None,
     ) -> bool:
         db = IdentityService._get_db()
         try:
@@ -189,6 +214,8 @@ class IdentityService:
                 company=company, department=department, responsibility_modules=responsibility_modules or {},
                 job_level=job_level if job_level is not None else 1, duty_text=duty_text,
                 supervisor_id=supervisor_id,
+                usp_product_visible=usp_product_visible,
+                company_id=company_id, department_id=department_id,
             )
             db.add(db_user)
             db.commit()
@@ -202,6 +229,10 @@ class IdentityService:
 
     @staticmethod
     def get_user(username: str) -> Optional[Dict[str, Any]]:
+        # 账户名在 external_credentials 里。有这一行就用它，不再落到同名的另一行。
+        by_account = IdentityService.get_user_by_usp_username(username)
+        if by_account:
+            return by_account
         db = IdentityService._get_db()
         try:
             db_user = db.query(UserDB).filter(UserDB.username == username).first()
@@ -211,6 +242,98 @@ class IdentityService:
                 )
                 return IdentityService._user_dict(db_user, org_names)
             return None
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_user_by_usp_username(usp_username: str) -> Optional[Dict[str, Any]]:
+        """网页登录的账户名只查 external_credentials.usp.username。命中的那一行就是这个账户。"""
+        name = (usp_username or "").strip()
+        if not name:
+            return None
+        db = IdentityService._get_db()
+        try:
+            id_rows = db.execute(
+                text(
+                    "SELECT id FROM users "
+                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.usp.username')) = :usp_name"
+                ),
+                {"usp_name": name},
+            ).fetchall()
+            ids = [row[0] for row in id_rows if row and row[0]]
+            if not ids:
+                return None
+            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return choose_usp_login_user(found, name)
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_user_by_google_sub(google_sub: str) -> Optional[Dict[str, Any]]:
+        """按 external_credentials.google.sub 找谷歌登录绑定行（ORS-1521）。
+
+        sub 是 Google 账号全局唯一标识，正常至多命中一行；多行时取第一行（理论不可达）。
+        """
+        sub = (google_sub or "").strip()
+        if not sub:
+            return None
+        db = IdentityService._get_db()
+        try:
+            id_rows = db.execute(
+                text(
+                    "SELECT id FROM users "
+                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.google.sub')) = :sub"
+                ),
+                {"sub": sub},
+            ).fetchall()
+            ids = [row[0] for row in id_rows if row and row[0]]
+            if not ids:
+                return None
+            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return found[0] if found else None
+        finally:
+            db.close()
+
+    @staticmethod
+    def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+        """按 users.email 找用户（ORS-1521 谷歌登录邮箱关联；email 列来自 ORS-1250 注册收集）。
+
+        email 在库里无唯一约束，多行时优先微信行（同 choose_usp_login_user 的口径），
+        其次取字典序最小，保证同一邮箱多次登录命中同一行。
+        """
+        mail = (email or "").strip()
+        if not mail:
+            return None
+        db = IdentityService._get_db()
+        try:
+            db_users = db.query(UserDB).filter(UserDB.email == mail).all()
+            if not db_users:
+                return None
+            found: List[Dict[str, Any]] = []
+            for db_user in db_users:
+                org_names = IdentityService._resolve_org_names(
+                    db,
+                    getattr(db_user, "company_id", None),
+                    getattr(db_user, "department_id", None),
+                )
+                found.append(IdentityService._user_dict(db_user, org_names))
+            return choose_usp_login_user(found, mail)
         finally:
             db.close()
 

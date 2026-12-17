@@ -251,6 +251,8 @@ def collect():
         "backup_id": env("BACKUP_ID"),
         "health": health_summary(),
         "run_url": env("RUN_URL"),
+        # 领导看的业务验收报告链接（Test Gate 运行页；无则为空，消息里不出现）
+        "test_report_url": env("TEST_REPORT_URL"),
         "pr_no": env("PR_NO"),
         "pr_title": env("PR_TITLE"),
         "release_notes": notes,
@@ -306,6 +308,10 @@ def build_card(c):
         card["sub_title_text"] = clip(f"{c['git_ref']} @ {c['sha']}", 60)
     if c["run_url"]:
         card["jump_list"] = [{"type": 1, "url": c["run_url"], "title": "查看运行日志"}]
+        if c.get("test_report_url"):
+            card["jump_list"].append(
+                {"type": 1, "url": c["test_report_url"], "title": "查看测试报告"},
+            )
     return {"msgtype": "template_card", "template_card": card}
 
 
@@ -356,6 +362,8 @@ def build_markdown(c):
         lines += ["", "⚠️ 请到 Actions 日志查看失败原因"]
     if c["run_url"]:
         lines += ["", f"[查看运行日志]({c['run_url']})"]
+    if c.get("test_report_url"):
+        lines += ["", f"[查看测试报告]({c['test_report_url']})"]
     return {"msgtype": "markdown_v2", "markdown_v2": {"content": "\n".join(lines)}}
 
 
@@ -392,6 +400,8 @@ def build_text(c):
         lines.append("请到 Actions 日志查看失败原因")
     if c["run_url"]:
         lines.append(f"详情: {c['run_url']}")
+    if c.get("test_report_url"):
+        lines.append(f"测试报告: {c['test_report_url']}")
     return "\n".join(lines)
 
 
@@ -416,8 +426,13 @@ def build_image(png):
 
 
 def build_link_text(c):
-    """图片不可点击，补一条只含运行链接的文本消息。"""
-    return {"msgtype": "text", "text": {"content": f"查看运行日志：{c['run_url']}"}}
+    """图片不可点击，在补发的文本消息中提供运行日志和测试报告链接。"""
+    links = []
+    if c["run_url"]:
+        links.append(f"查看运行日志：{c['run_url']}")
+    if c.get("test_report_url"):
+        links.append(f"查看测试报告：{c['test_report_url']}")
+    return {"msgtype": "text", "text": {"content": "\n".join(links)}}
 
 
 def post(webhook, payload):
@@ -437,16 +452,26 @@ def wecom_accepted(body):
 
 
 def follow_up_link(webhook, c):
-    """图片消息不能点击，补发一条只含运行链接的文本；失败只告警。"""
-    if not c["run_url"]:
-        return
+    """图片消息不能点击，补发可点击地址并返回企业微信接收状态。"""
+    if not (c["run_url"] or c.get("test_report_url")):
+        return False
     try:
-        post(webhook, build_link_text(c))
+        status, body = post(webhook, build_link_text(c))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"  运行链接补发失败（不影响通知主体）: {exc}")
+        print(f"  图片通知链接补发失败（{type(exc).__name__}，图片已发）")
+        return False
+    if not (200 <= status < 300 and wecom_accepted(body)):
+        print(f"  图片通知链接补发失败（HTTP {status}，企业微信未接受，图片已发）")
+        return False
+    print("  图片通知链接补发成功")
+    return True
 
 
-def deliver(provider, webhook, c, style):
+class NotificationNotAccepted(RuntimeError):
+    """The notification provider did not accept the message containing the report."""
+
+
+def deliver(provider, webhook, c, style, *, require_report=False):
     """发送；图片/卡片被拒或渲染不可用时逐级降级（image → card → markdown）。
     返回实际使用的样式。"""
     if provider == "feishu":
@@ -461,7 +486,9 @@ def deliver(provider, webhook, c, style):
         else:
             status, body = post(webhook, build_image(png))
             if wecom_accepted(body):
-                follow_up_link(webhook, c)
+                accepted = follow_up_link(webhook, c)
+                if require_report and not accepted:
+                    raise NotificationNotAccepted("报告链接补发未获企业微信接收回执")
                 return "image", status, body
             print(f"  图片样式被拒（{body[:120]}），降级为模板卡片")
 
@@ -519,9 +546,13 @@ def wants(policy, ok):
     return policy == "always" or policy == ("success" if ok else "failure")
 
 
-def main():
-    ok = env("NOTIFY_STATUS", "success") == "success"
-    env_name = env("ENV_NAME", "test")   # 路由用：workflow 总会传，缺省按 test
+def main(context=None):
+    require_report = context is not None
+    if require_report:
+        ok, env_name = context["ok"], context["env_name"]
+    else:
+        ok = env("NOTIFY_STATUS", "success") == "success"
+        env_name = env("ENV_NAME", "test")
 
     raw = env("NOTIFY_WEBHOOKS")
     if raw:
@@ -530,12 +561,12 @@ def main():
         single = env("NOTIFY_WEBHOOK")
         if not single:
             print("未配置 NOTIFY_WEBHOOKS / NOTIFY_WEBHOOK，跳过通知")
-            return 0
+            return int(require_report)
         targets = [(single, "always", "", set())]
 
     if not targets:
         print("NOTIFY_WEBHOOKS 未解析出有效目标，跳过通知")
-        return 0
+        return int(require_report)
 
     provider = env("NOTIFY_PROVIDER", "wecom").lower()
     if provider not in ("wecom", "feishu"):
@@ -547,7 +578,7 @@ def main():
         print(f"NOTIFY_STYLE 取值非法（{style}），按 card 处理")
         style = "card"
 
-    c = collect()
+    c = collect() if context is None else context
     sent = skipped = 0
     for index, (url, policy, label, envs) in enumerate(targets, 1):
         name = label or f"#{index}"
@@ -571,14 +602,18 @@ def main():
             skipped += 1
             continue
         try:
-            used, status, body = deliver(provider, url, c, style)
+            used, status, body = deliver(provider, url, c, style, require_report=require_report)
+            if require_report and (
+                not 200 <= status < 300 or (provider == "wecom" and not wecom_accepted(body))
+            ):
+                raise NotificationNotAccepted(f"通知服务未接受报告消息（HTTP {status}）")
             print(f"[{name}] 已发送（{provider}/{used} → {masked(url)}）: "
                   f"HTTP {status} {body[:200]}")
             sent += 1
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, NotificationNotAccepted) as exc:
             print(f"[{name}] 发送失败（{masked(url)}，不影响部署结果）: {exc}")
     print(f"通知完成：目标 {len(targets)} 个，已发送 {sent} 个，跳过 {skipped} 个")
-    return 0
+    return int(require_report and sent == 0)
 
 
 if __name__ == "__main__":

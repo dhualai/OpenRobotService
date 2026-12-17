@@ -1,5 +1,6 @@
 // 状态映射
 export const STATUS_DISPLAY_MAP: Record<string, string> = {
+  draft: '草稿',
   new: '待处理',
   in_progress: '进行中',
   pending_requested: '暂停请求中',
@@ -14,6 +15,7 @@ export const STATUS_DISPLAY_MAP: Record<string, string> = {
 };
 
 export const STATUS_VALUE_MAP: Record<string, string> = {
+  '草稿': 'draft',
   '待处理': 'new',
   '进行中': 'in_progress',
   '暂停请求中': 'pending_requested',
@@ -68,18 +70,24 @@ export function normalizePriority(priority?: string | null): string | null {
 
 export const TICKET_TYPE_DISPLAY_MAP: Record<string, string> = {
   bug: '缺陷',
+  fix: '基线缺陷',
   feature: '功能',
   support: '支持',
   question: '问题',
   problem: '问题',
+  requirement: '需求单',
+  release: '版本单',
   other: '其他',
 };
 
 export const TICKET_TYPE_VALUE_MAP: Record<string, string> = {
   '缺陷': 'bug',
+  '基线缺陷': 'fix',
   '功能': 'feature',
   '支持': 'support',
   '问题': 'problem',
+  '需求单': 'requirement',
+  '版本单': 'release',
   '其他': 'other',
 };
 
@@ -164,6 +172,7 @@ export function canEditPriority(status: TicketStatusLike): boolean {
 
 // ===== 状态颜色（TaskDetailPage / TasksView / TicketDetailPage 共用）=====
 export const STATUS_COLOR_MAP: Record<string, string> = {
+  draft: '#8b5cf6',
   new: '#0052d9',
   in_progress: '#2ba471',
   pending_requested: '#c25a99',

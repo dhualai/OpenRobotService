@@ -1,0 +1,46 @@
+{
+  "run": {
+    "commit": "cf732ca807c25259da2984255cb435b69e6c107a",
+    "run_url": "https://github.com/dhualai/OpenRobotService/actions/runs/47244515547",
+    "run_id": "47244515547",
+    "attempt": "1",
+    "environment": "service-account-test",
+    "deployment_commit": "e866e9fe2fae8a25e7bb1ea1fbd67c23ee3afeea",
+    "application_trees_match": true,
+    "deployment_drift": false
+  },
+  "flow": {
+    "steps": {
+      "submit": {
+        "outcome": "passed"
+      },
+      "accept": {
+        "outcome": "passed"
+      },
+      "permissions_before": {
+        "outcome": "passed"
+      },
+      "transfer": {
+        "http_status": 200,
+        "outcome": "passed"
+      },
+      "permissions_after": {
+        "outcome": "passed"
+      },
+      "resolve": {
+        "outcome": "passed"
+      },
+      "close": {
+        "outcome": "passed"
+      },
+      "readback": {
+        "outcome": "passed"
+      }
+    },
+    "cleanup": "not_needed",
+    "ticket_id": 960
+  },
+  "account": {
+    "temporary_actor": "disabled"
+  }
+}

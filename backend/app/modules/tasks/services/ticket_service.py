@@ -1,7 +1,7 @@
 import logging
 import threading
 from typing import List, Optional, Dict, Any
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, date, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, and_, case
@@ -20,6 +20,11 @@ from app.utils.image_processor import ImageProcessor
 from app.services.user_service import user_service
 from app.core.user_identity import identity_keys, to_user_id, to_username
 from app.modules.tasks import participant_service
+from app.modules.tasks.participant_defaults import project_default_participants
+from app.modules.tasks.usp_participant_sync import (
+    fetch_default_participants_standalone,
+)
+from app.models.task import TaskParticipantRole
 
 logger = logging.getLogger(__name__)
 
@@ -373,7 +378,14 @@ class TicketService:
         return principal_id
 
     @staticmethod
-    async def create_ticket(db: AsyncSession, ticket_data: TicketCreate, created_by: str, comment_attachment_map: dict, token: Optional[str] = None) -> Ticket:
+    async def create_ticket(db: AsyncSession, ticket_data: TicketCreate, created_by: str, comment_attachment_map: dict, token: Optional[str] = None,
+                            notify_project_label: Optional[str] = None,
+                            notify_number_label: Optional[str] = None) -> Ticket:
+        """notify_project_label / notify_number_label：仅用于「新建工单提醒」的展示。
+
+        知识补充这类没有项目的专属单：编号位传 kb-n（模板是字符型字段，中文会被微信拒），
+        项目位传「知识补充」，让接单人在通知里一眼区分；不传则用真实 ticket.id /
+        ticket.project_name（项目为空时通知层兜底「无」）。链接始终按真实 id 打开。"""
         processed_attachments = []
         for attachment in ticket_data.attachments or []:
             # dict 附件（{object_path, filename} 结构，如远程截图）已是最终结构，直接落库；
@@ -396,6 +408,47 @@ class TicketService:
         created_by_id = to_user_id(created_by) or created_by
         assigned_to_raw = ticket_data.assigned_to
         # 前端显式传了 assigned_to → 用它；没传 → 留 None，创建后立即触发 AI 派单
+
+        # ── 业务专属时间字段：从 metadata_info 或 schema 顶层字段规整 ──
+        meta = ticket_data.metadata_info or {}
+
+        def _parse_date(raw) -> Optional[datetime]:
+            """解析日期字符串或 datetime，规整成 naive datetime（UTC 会话下会被 convert_to_shanghai_time 处理）。"""
+            if raw is None:
+                return None
+            if isinstance(raw, datetime):
+                return raw
+            if isinstance(raw, date):
+                return datetime.combine(raw, datetime.min.time())
+            if not isinstance(raw, str):
+                return None
+            s = raw.strip()
+            if not s:
+                return None
+            # 支持 ISO 8601 / YYYY-MM-DD / YYYY/MM/DD 等
+            for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S",
+                        "%Y-%m-%d", "%Y/%m/%d"):
+                try:
+                    return datetime.strptime(s.replace("Z", "+00:00") if fmt.startswith("%Y-%m-%dT%H:%M:%S") else s, fmt)
+                except ValueError:
+                    continue
+            return None
+
+        # 需求单期望交付：schema 顶层优先，兜底 metadata_info.expected_date（兼容旧前端）
+        expected_date_val = ticket_data.expected_delivery_date \
+            or _parse_date(meta.get("expected_date"))
+        # 版本单计划发布时间：schema 顶层优先，兜底 metadata_info.planned_release_at
+        planned_release_val = ticket_data.planned_release_at \
+            or _parse_date(meta.get("planned_release_at"))
+
+        # metadata_info 里的两个旧字段：如果已经解析成功、schema 顶层有值，就把旧字段删掉避免双写
+        cleaned_meta = dict(meta)
+        if ticket_data.expected_delivery_date or "expected_date" in meta:
+            cleaned_meta.pop("expected_date", None)
+        if ticket_data.planned_release_at or "planned_release_at" in meta:
+            cleaned_meta.pop("planned_release_at", None)
+        # 如果 metadata_info 里还剩业务专属字段，保留它们；旧字段清完就不写 JSON 了
+        metadata_info_to_store = cleaned_meta if cleaned_meta else None
         assigned_to_id = (to_user_id(assigned_to_raw) or assigned_to_raw) if assigned_to_raw else None
 
         user_map = await TicketService._get_user_map(token)
@@ -416,10 +469,13 @@ class TicketService:
                 related_resource_id=ticket_data.related_resource_id,
                 created_by=created_by_id,
                 tags=ticket_data.tags,
-                metadata_info=ticket_data.metadata_info,
+                metadata_info=metadata_info_to_store,
                 project_name=ticket_data.project_name,
                 project_id=ticket_data.project_id,
                 deadline_at=convert_to_shanghai_time(ticket_data.deadline_at),
+                # 业务专属时间列（从 metadata_info 提升的强类型字段）
+                expected_delivery_date=convert_to_shanghai_time(expected_date_val),
+                planned_release_at=convert_to_shanghai_time(planned_release_val),
                 # 接单人：尊重前端传入的 assigned_to（兜底双工单场景下工单2 直接指定项目负责人）；
                 # 未传时回退为创建人（原有行为）。传了 assigned_to 说明已明确派单，状态置为 IN_PROGRESS，
                 # 否则工单会留在 NEW 被派单 Worker 再次派单。
@@ -431,13 +487,61 @@ class TicketService:
             db.add(db_ticket)
             await db.flush()
 
+            # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
+            for _participant_username in project_default_participants(
+                ticket_data.project_id, ticket_data.project_name,
+                ticket_data.ticket_type, ticket_data.title,
+            ):
+                db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
+
+            # ── USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
+            task_type_str = str(getattr(ticket_data.ticket_type, "value", ticket_data.ticket_type) or "").strip().lower()
+            if task_type_str in ("requirement", "fix"):
+                # 从 metadata_info 中提取 usp_version（关联版本号）
+                _meta = ticket_data.metadata_info or {}
+                _usp_vid = None
+                if isinstance(_meta, dict):
+                    _uv = _meta.get("usp_version")
+                    if isinstance(_uv, dict):
+                        _usp_vid = _uv.get("id") or _uv.get("semver")
+                    elif isinstance(_uv, str):
+                        _usp_vid = _uv
+                try:
+                    _defaults = await run_in_threadpool(
+                        fetch_default_participants_standalone,
+                        task_type_str,
+                        _usp_vid,
+                    )
+                    _set_by_username = created_by_name or created_by
+                    for _role, _usernames in _defaults.items():
+                        for _uname in _usernames:
+                            db.add(TaskParticipantRole(
+                                task_id=db_ticket.id,
+                                username=_uname,
+                                role=_role,
+                                set_by=_set_by_username,
+                            ))
+                    if any(_defaults.values()):
+                        logger.info(
+                            "create_ticket: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
+                            db_ticket.id, task_type_str,
+                            {r: len(v) for r, v in _defaults.items() if v},
+                        )
+                except Exception:
+                    # USP 默认参与人拉取失败不应阻塞工单创建
+                    logger.exception("create_ticket: 拉取 USP 默认参与人失败，已忽略")
+
             # 初始化协商节点
             # 优先级：前端显式传入的 curr_step_id → 后端按 ticket_type 自动取 TaskStep 模板第一个节点
             step_id = ticket_data.curr_step_id if ticket_data.curr_step_id is not None else db_ticket.curr_step_id
             if step_id is None:
+                # 只取正常业务步骤（sequence >= 0），排除特殊 step（等待外部条件/前置工单）
                 step_result = await db.execute(
                     select(TaskStep)
-                    .where(TaskStep.task_type == ticket_data.ticket_type)
+                    .where(
+                        TaskStep.task_type == ticket_data.ticket_type,
+                        TaskStep.sequence >= 0,
+                    )
                     .order_by(TaskStep.sequence.asc())
                     .limit(1)
                 )
@@ -492,11 +596,12 @@ class TicketService:
                 await NotificationUtils.send_ticket_create_notification(
                     ticket_id=ticket.id,
                     title=ticket.title or "",
-                    project_name=ticket.project_name or "",
+                    project_name=notify_project_label or ticket.project_name or "",
                     operator=created_by_name,
                     deadline_at=ticket.deadline_at,
                     user_names=[assigned_to_id or ticket_data.assigned_to],
                     token=token,
+                    number_label=notify_number_label,
                 )
                 logger.info(f"新建工单通知已发送: ticket_id={ticket.id}, assignee={ticket_data.assigned_to}")
             except Exception as e:
@@ -893,6 +998,10 @@ class TicketService:
             follower_subq = select(TaskFollower.task_id).where(
                 TaskFollower.username == current_username
             )
+            # op=ne/not_in：反向排除当前用户已关注（收藏）的工单
+            # （「与我相关」开启「隐藏已收藏」时使用）
+            if op in ('ne', 'not_in'):
+                return query.where(Ticket.id.notin_(follower_subq))
             return query.where(Ticket.id.in_(follower_subq))
 
         # 「我参与的」：同上，走 task_participants 表子查询。
@@ -1107,6 +1216,10 @@ class TicketService:
             'archiveCreatedBy': (None, 'archive_creator'),
             # 「待我审核」：走 archive_reports 表子查询，reviewer 双键匹配 + submit_status='submitted'
             'archiveReviewerPending': (None, 'archive_reviewer_pending'),
+            # 知识补充单标记（metadata_info.ticket_kind）：
+            # 补充单审核通过会自动关单，列表需要它把「已关闭的补充单」保留在「与我相关」里，
+            # 否则提单人/接单人审核完就再也找不到这张工单了。
+            'ticketKind': (Ticket.metadata_info["ticket_kind"].as_string(), 'text'),
         }
         # 注意：新增字段必须进白名单（不接受任意字段名），并在此处集中校验（见 _build_single_filter）。
 
@@ -1209,13 +1322,14 @@ class TicketService:
             for ticket in tickets:
                 setattr(ticket, "is_followed", ticket.id in followed_ids)
 
-        # 批量回填「评论区参与人」：一次 IN 聚合（评论数 + 未读红点），避免 N+1。
+        # 批量回填「参与人」（评论参与人 + 业务角色参与人合并，不区分来源）：
+        # 一次 IN 聚合（评论数 + 未读红点），避免 N+1。
         # participant_service 是同步 Session 操作（与 read_receipt 同构），
         # 这里丢进线程池执行，避免阻塞事件循环。
-        # 见 participant_service.fetch_participants_map（含排序与红点口径）。
+        # 见 participant_service.fetch_participants_map_merged（含排序与红点口径）。
         if tickets:
             participants_map = await run_in_threadpool(
-                participant_service.fetch_participants_map,
+                participant_service.fetch_participants_map_merged,
                 [t.id for t in tickets],
                 current_username,
             )
@@ -1361,6 +1475,11 @@ class TicketService:
             exclude_unset=True,
             exclude={'operation_type', 'reassign_kind', 'reassign_reason'},
         )
+
+        if ticket.source == "learning_review" and {"status", "metadata_info", "ticket_type", "assigned_to"}.intersection(update_data):
+            from fastapi import HTTPException
+
+            raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
         for field, value in update_data.items():
             if field == "deadline_at":
@@ -1652,10 +1771,21 @@ class TicketService:
         pause_reason: Optional[str] = None,
         reject_reason: Optional[str] = None,
         unsolvable_reason: Optional[str] = None,
+        assigned_to: Optional[str] = None,   # DRAFT→NEW 启动时可选：手动指派处理人；不传则走 AI 派单
     ) -> Optional[Ticket]:
         ticket = await TicketService.get_ticket_by_id(db, ticket_id)
         if not ticket:
             return None
+
+        # ── 版本单/需求单说明 ──
+        # 版本单 (TaskType.RELEASE) 和需求单 (TaskType.REQUIREMENT) 的子阶段
+        # 由 task_steps / curr_step_name 承载，TaskStatus 使用通用枚举
+        # （NEW / IN_PROGRESS / RESOLVED / CLOSED），此处不再做版本专属状态校验。
+
+        if ticket.source == "learning_review":
+            from fastapi import HTTPException
+
+            raise HTTPException(422, "请在系统任务 → 工单任务中通过审核操作完成题目审核工单")
 
         if status == TicketStatus.ARCHIVED:
             from fastapi import HTTPException
@@ -1670,7 +1800,21 @@ class TicketService:
                 raise HTTPException(409, "该工单须在奖励管理中完成财务审核后才能知识沉淀")
         
         ticket.status = status
-        
+
+        # ── 回到 NEW（待处理）状态 → 清空当前 step，让工单像刚创建时一样「待启动」 ──
+        # 场景：FIX 工单在「问题确认」步骤标记"不是问题"后回到 NEW，此时应能重新启动
+        if status == TicketStatus.NEW:
+            ticket.curr_step_id = None
+            ticket.curr_step_name = None
+            ticket.curr_step_endtime = None
+
+        # ── DRAFT→NEW 启动：可选手动指派处理人 ──
+        # 前端启动草稿时，如果用户选了处理人 → 这里直接写 assigned_to；
+        # 如果没选 → assigned_to 参数为 None，后续 step 初始化完会触发 AI 派单 Worker。
+        if assigned_to:
+            from app.core.user_identity import to_user_id
+            ticket.assigned_to = to_user_id(assigned_to) or assigned_to
+
         if status == TicketStatus.RESOLVED:
             ticket.resolved_at = func.now()
         elif status == TicketStatus.CLOSED:
@@ -1678,8 +1822,8 @@ class TicketService:
         elif status == TicketStatus.ARCHIVED:
             ticket.archived_at = func.now()
 
-        # 工单进入最终态（已解决/已关闭/已归档/无法解决）→ 后台清理该工单的日志附件缓存（AI 侧）
-        if status in (TicketStatus.RESOLVED, TicketStatus.CLOSED, TicketStatus.ARCHIVED, TicketStatus.UNSOLVABLE):
+        # 工单进入最终态（已解决/已关闭/已归档/无法解决/已取消）→ 后台清理该工单的日志附件缓存（AI 侧）
+        if status in (TicketStatus.RESOLVED, TicketStatus.CLOSED, TicketStatus.ARCHIVED, TicketStatus.UNSOLVABLE, TicketStatus.CANCELED):
             spawn_log_cache_cleanup(ticket_id)
 
         # 结束工单（resolved）时，若带解决方式，则写入 metadata_info.resolution_summary
@@ -1729,65 +1873,111 @@ class TicketService:
             meta.pop("unsolvable_reason", None)
             meta.pop("unsolvable_reason_at", None)
         ticket.metadata_info = meta
-        
+
+        # ── 启动工单（→ IN_PROGRESS）时自动初始化第一个 step ──
+        # 背景：DRAFT 草稿创建时、或 NEW 状态（回退/标记不是问题）时都不初始化 curr_step，
+        # 前端「启动工单」按钮触发 DRAFT/NEW → IN_PROGRESS 状态变更后补做 step 初始化。
+        if ticket.status == TicketStatus.IN_PROGRESS and ticket.curr_step_id is None:
+            from sqlalchemy import select as sa_select
+            step_row = (await db.execute(sa_select(TaskStep).where(
+                TaskStep.task_type == ticket.ticket_type,
+                TaskStep.sequence >= 0,
+            ).order_by(TaskStep.sequence.asc()).limit(1))).scalar_one_or_none()
+            if step_row is not None:
+                ticket.curr_step_id = step_row.id
+                ticket.curr_step_name = step_row.step_name or ''
+                ticket.curr_step_endtime = (
+                    ticket.deadline_at
+                    if ticket.deadline_at is not None
+                    else datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=7)
+                )
+                # 若 deadline_at 还没填，用 curr_step_endtime 镜像
+                if ticket.deadline_at is None:
+                    ticket.deadline_at = ticket.curr_step_endtime
+
+        # ── 启动后未手动指派 → 触发 AI 派单 Worker ──
+        # 仅在进入 IN_PROGRESS 时触发（NEW 是待启动态，不派单）。
+        if ticket.status == TicketStatus.IN_PROGRESS and not ticket.assigned_to:
+            try:
+                await _publish_new_ticket_to_assigner(ticket.id)
+            except Exception:
+                logger.warning("[update_ticket_status] AI 派单触发失败(忽略): ticket_id=%s", ticket.id, exc_info=True)
+
         ticket.updated_at = func.now()
         
         await db.commit()
 
-        # 进入终态（含撤回）后，尚未发出的逾期/临期提醒不再打扰
+        # ── 进入终态（含撤回）后，尚未发出的逾期/临期提醒不再打扰 ──
         if status in _REMINDER_CANCELLED_STATUSES:
             _cancel_reminders_safely(ticket_id)
-        
+
+        # ── 通知发送：轻量路径 → 立即执行；重量 pymysql 用户表查询(_get_user_map) → 后台 fire-and-forget ──
+        # 背景：原实现同步 await _get_user_map（pymysql 全量用户表），冷启动/无缓存时阻塞 2-10s。
+        # 优化：通知发送内部 send_ticket_update_notification 已是 run_in_executor 立即返回（不阻塞），
+        # 但它之前的 _get_user_map 是同步 pymysql 查询（run_in_threadpool），冷启动时慢。
+        # 这里把 _get_user_map 也放进后台，让主流程 db.commit() 完立即 return。
         try:
-            notify_users = []
+            import asyncio as _aio
+            ticket_id_copy = ticket_id
             if ticket.created_by:
-                notify_users.append(ticket.created_by)
-            if ticket.assigned_to:
-                notify_users.append(ticket.assigned_to)
-            # 同 update_ticket：customer 不再作为收件人，改收被代理人（仅已确认跟进者）
-            principal_key = await TicketService._notify_principal_key(db, ticket.id)
-            if principal_key:
+                notify_users = [ticket.created_by]
+                if ticket.assigned_to:
+                    notify_users.append(ticket.assigned_to)
+                notify_users = list(set(notify_users))
+                if operator_id:
+                    notify_users = [u for u in notify_users if u not in set(identity_keys(operator_id))]
+            else:
+                notify_users = []
+
+            # principal_key 查询轻量（单条 proxy_relation SELECT），留在主流程
+            principal_key = await TicketService._notify_principal_key(db, ticket_id_copy)
+            if principal_key and principal_key not in notify_users:
                 notify_users.append(principal_key)
-            notify_users = list(set(notify_users))
-            if operator_id:
-                operator_keys = set(identity_keys(operator_id))
-                notify_users = [u for u in notify_users if u not in operator_keys]
-            
+
             if notify_users:
-                user_map = await TicketService._get_user_map(token)
-                operator_name = user_map.get(operator_id, operator_id or '系统')
-                update_content = f"status: {status.value}"
-                
-                # resolved 终态：整组收件人（提单人+被代理人均属 creator 侧）统一追加验证提醒
-                # 注：notify_users 已剔除 operator（assigned_to 处理人自己），
-                #     剩余集合 = {created_by, principal}，均属 creator 侧
+                op_id_copy = operator_id
+                token_copy = token
                 suffix = '，请及时验证确认' if status == TicketStatus.RESOLVED else ''
-                await NotificationUtils.send_ticket_update_notification(
-                    ticket_id=ticket_id,
-                    title=ticket.title,
-                    operator=operator_name,
-                    project_name=ticket.project_name,
-                    update_content=update_content,
-                    reason_suffix=suffix,
-                    user_names=notify_users,
-                    token=token
-                )
-        except Exception as e:
-            logger = logging.getLogger(__name__)
-            logger.error(f"Failed to send notification for ticket {ticket_id}: {str(e)}")
-        
+                _status_value = status.value
+
+                async def _notify_bg():
+                    try:
+                        # 后台自行查 user_map（pymysql 冷启动可能 2-5s，不阻塞主请求）
+                        umap = await TicketService._get_user_map(token_copy)
+                        op_name = umap.get(op_id_copy, op_id_copy or '系统')
+                        await NotificationUtils.send_ticket_update_notification(
+                            ticket_id=ticket_id_copy,
+                            title=ticket.title,
+                            operator=op_name,
+                            project_name=ticket.project_name,
+                            update_content=f"status: {_status_value}",
+                            reason_suffix=suffix,
+                            user_names=notify_users,
+                            token=token_copy,
+                        )
+                    except Exception as _e:
+                        logger = logging.getLogger(__name__)
+                        logger.warning(f"后台通知失败 ticket={ticket_id_copy}: {_e}")
+
+                _aio.create_task(_notify_bg())
+        except Exception:
+            pass
+
+        # 返回给 PATCH /status 接口：轻量查询，不带 joinedload（评论列表在前端 fetch 详情时单独拉）
         result = await db.execute(
-            select(Ticket)
-            .where(Ticket.id == ticket_id)
-            .options(joinedload(Ticket.comments))
+            select(Ticket).where(Ticket.id == ticket_id)
         )
-        return result.unique().scalar_one_or_none()
+        return result.scalar_one_or_none()
 
     @staticmethod
     async def assign_ticket(db: AsyncSession, ticket_id: int, user_id: str) -> Optional[Ticket]:
         ticket = await TicketService.get_ticket_by_id(db, ticket_id)
         if not ticket:
             return None
+        if ticket.source == "learning_review":
+            from fastapi import HTTPException
+
+            raise HTTPException(422, "请在题目审核详情中转派，审核奖金随工单保留")
 
         # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
         ticket.assigned_to = to_user_id(user_id) or user_id

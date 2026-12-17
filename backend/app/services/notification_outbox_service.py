@@ -304,16 +304,30 @@ class NotificationOutboxService:
                 logger.warning(f"工单 {task_id} 不存在，通知 {record.get('id')} 标记失败")
                 return {"ok": False, "retryable": False, "error": "工单不存在"}
 
+            if notify_type == NotificationUtils.NEW_TICKET:
+                if ticket.assigned_to != target_user:
+                    return {"ok": False, "retryable": False, "error": "工单已转派，不再向原处理人推送新建通知"}
+                if getattr(ticket.status, "value", ticket.status) in {"resolved", "closed", "canceled", "archiving", "archived", "unsolvable"}:
+                    return {"ok": False, "retryable": False, "error": "工单已结束，不再补发新建通知"}
+                result = await NotificationUtils.send_ticket_create_notification(
+                    ticket_id=task_id, title=ticket.title or "", project_name=ticket.project_name or "",
+                    operator=(record.get("payload") or {}).get("operator_name") or "系统任务",
+                    deadline_at=ticket.deadline_at, user_names=[target_user], token=None, wait=True,
+                )
+                ok, retryable, error = cls._interpret_send_result(result, target_user)
+                return {"ok": ok, "retryable": retryable, "error": error}
+
             user_map = await TicketService._get_user_map(None)
             assigned_name = user_map.get(target_user, target_user)
 
-            # 逾期天数：统一按 UTC 比较（修正原实现用本地 naive now 与 UTC deadline 比较的偏差）
+            # 逾期天数：统一按 UTC 时差向下取整（与 DAG 的 int(overdue_hours // 24) 口径一致）
+            # 只舍弃不进位，不足 24 小时显示 0 天
             yuqi_day = ""
             deadline_utc = WorkingTimeService.to_utc(getattr(ticket, "deadline_at", None))
             if deadline_utc:
                 now_utc = WorkingTimeService.now_utc()
                 if now_utc > deadline_utc:
-                    yuqi_day = f"{(now_utc - deadline_utc).total_seconds() / 86400:.0f}"
+                    yuqi_day = str(int((now_utc - deadline_utc).total_seconds() / 86400))
 
             # 模板里的时间按接收人时区渲染（海外用户看到的才是他的本地时间）
             user_ctx = WorkingTimeService.get_user_context(target_user) or {}

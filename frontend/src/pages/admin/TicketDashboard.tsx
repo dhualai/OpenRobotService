@@ -6,23 +6,160 @@
 // 入口：后台管理首页「工单数据看板」小节右侧「其他数据统计」→ /admin/ticket-dashboard。
 // 数据走 /dashboard/summary-all 聚合接口，与首页共用 dashboardCache
 // （先渲染上次快照、返回后覆盖刷新）；②③④ 沿用原首页权限（frontend:admin:other:show），① 所有人可见。
+//
+// 时间窗口（2026-12 需求）：顶部「全部 / 日 / 周 / 月 / 季 / 年」分段切换。
+//   「全部」= 原有全量口径（上面的 summary-all）；其余粒度走 /dashboard/tickets/period-stats。
+//   时间筛选（粒度 + 时间窗 + 前后翻页）只作用于趋势图：趋势图横坐标 = 窗口内各期，
+//   窗口多大就显示多少期；四张环图/条形图保持全量口径不变（不随筛选变化）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Navbar } from 'tdesign-mobile-react';
 import { useNavigate } from 'react-router-dom';
 import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/dashboard';
 import {
-  fetchDashboardSummaryAll, fetchDarLatest, fetchTicketCreatorOrgAnalysis,
+  fetchDashboardSummaryAll, fetchTicketCreatorOrgAnalysis, fetchTicketPeriodStats,
   type TicketSummary, type TicketSourceAnalysis, type TicketResponseTime, type TicketAvgCloseTime,
-  type DarReportSummary, type TicketCreatorOrgAnalysis,
+  type TicketCreatorOrgAnalysis, type TicketPeriodStats,
 } from '@/api/dashboard';
 import { TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 import { MacDonut, MacLegend, macTone } from '@/shared/components/macaronBits';
 import { MacChevronRight } from '@/shared/components/macaronIcons';
 import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
 import QuestionModuleCard from './QuestionModuleCard';
+import TicketTrendChart from './TicketTrendChart';
+import {
+  DEFAULT_WINDOW_SIZE, GRANULARITY_OPTIONS, MAX_WINDOW_SIZE, WINDOW_SIZE_OPTIONS, clampWindowSize,
+  shiftWindowAnchor, todayIso, windowSizeLabel, windowSizeUnit, type DashboardGranularity,
+} from './ticketPeriod';
 import {
   buildDashboardFilterKey, loadDashboardCache, saveDashboardCache,
 } from '@/stores/dashboardCache';
+
+// 粒度分段 + 时间窗大小（自定义输入/快捷预设） + 周期导航（‹ 标题 ›，回到本期）
+function PeriodBar({
+  granularity, onGranularityChange, title, loading, error,
+  canGoNext, isCurrent, onPrev, onNext, onReset,
+  windowSize, onWindowSizeChange,
+}: {
+  granularity: DashboardGranularity;
+  onGranularityChange: (g: DashboardGranularity) => void;
+  title: string;
+  loading: boolean;
+  error: boolean;
+  canGoNext: boolean;
+  isCurrent: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onReset: () => void;
+  /** 当前时间窗大小（周期数），1=单周期；「全部」粒度不展示 */
+  windowSize: number;
+  onWindowSizeChange: (size: number) => void;
+}) {
+  // 自定义输入：数字框任意输入（防抖提交），失焦/回车立即提交；外部窗口值变化（切粒度重置/快捷预设）时同步
+  const [input, setInput] = useState(String(windowSize));
+  const inputTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => { setInput(String(windowSize)); }, [windowSize]);
+
+  const commitInput = (raw: string) => {
+    if (granularity === 'all') return; // 「全部」粒度不展示时间窗，无需提交
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      onWindowSizeChange(clampWindowSize(granularity, n));
+    } else {
+      setInput(String(windowSize)); // 非法输入恢复当前窗口值
+    }
+  };
+  const handleInputChange = (raw: string) => {
+    setInput(raw);
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    inputTimer.current = setTimeout(() => commitInput(raw), 500);
+  };
+  const handleInputBlur = () => {
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    commitInput(input);
+  };
+  const applyPreset = (size: number) => {
+    if (inputTimer.current) clearTimeout(inputTimer.current);
+    setInput(String(size));
+    onWindowSizeChange(size);
+  };
+
+  return (
+    <section className="mac-card mac-card--pad mac-period-bar" data-testid="period-bar">
+      <div className="mac-period-bar__seg" role="tablist" aria-label="统计周期">
+        {GRANULARITY_OPTIONS.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            role="tab"
+            aria-selected={granularity === opt.key}
+            className={`mac-period-bar__btn${granularity === opt.key ? ' is-active' : ''}`}
+            onClick={() => onGranularityChange(opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      {granularity !== 'all' && (
+        <div className="mac-period-nav">
+          <button type="button" className="mac-period-nav__arrow" aria-label="上一周期" onClick={onPrev}>‹</button>
+          <span className="mac-period-nav__title" data-testid="period-title">
+            {title || (loading ? '加载中…' : error ? '加载失败' : '')}
+            {loading && title && <i className="mac-period-nav__loading">更新中</i>}
+          </span>
+          <button
+            type="button"
+            className="mac-period-nav__arrow"
+            aria-label="下一周期"
+            disabled={!canGoNext}
+            onClick={onNext}
+          >
+            ›
+          </button>
+          {!isCurrent && (
+            <button type="button" className="mac-period-nav__reset" onClick={onReset}>回到本期</button>
+          )}
+        </div>
+      )}
+      {granularity !== 'all' && (
+        <div className="mac-period-window" role="group" aria-label="时间窗大小">
+          <span className="mac-period-window__label">时间窗</span>
+          <input
+            className="mac-period-window__input"
+            type="number"
+            min={1}
+            max={MAX_WINDOW_SIZE[granularity]}
+            value={input}
+            aria-label="自定义时间窗大小"
+            data-testid="window-size-input"
+            title={`1 - ${MAX_WINDOW_SIZE[granularity]} ${windowSizeUnit(granularity)}`}
+            onChange={(e) => handleInputChange(e.target.value)}
+            onBlur={handleInputBlur}
+            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+          />
+          <span className="mac-period-window__unit">{windowSizeUnit(granularity)}</span>
+          <span className="mac-period-window__divider" aria-hidden="true" />
+          {WINDOW_SIZE_OPTIONS[granularity].map((size) => (
+            <button
+              key={size}
+              type="button"
+              aria-pressed={windowSize === size}
+              className={`mac-period-window__btn${windowSize === size ? ' is-active' : ''}`}
+              onClick={() => applyPreset(size)}
+            >
+              {windowSizeLabel(granularity, size)}
+            </button>
+          ))}
+        </div>
+      )}
+      {granularity !== 'all' && (
+        <div className="mac-period-bar__hint">
+          时间窗可自定义 · 同比 = 对比去年同期同起止（上限 {MAX_WINDOW_SIZE[granularity]} {windowSizeUnit(granularity)}）
+        </div>
+      )}
+    </section>
+  );
+}
 
 // 工单分布类卡片：类型分布按固定色阶（同类颜色稳定），响应时间按 快到慢 递进取色
 const SOURCE_TONES = ['blue-1', 'blue-2', 'blue-3', 'blue-4', 'blue-5'];
@@ -38,8 +175,9 @@ const RESPONSE_TONE_MAP: Record<string, string> = {
 // 提单人组织分布 tone：组织按工单数排序循环取 status 蓝阶（与全页同族蓝、亮度等距拉开），
 // 「其他/未分配公司/未分配部门」归灰色，与真实组织区分
 const ORG_TONES = ['status-1', 'status-2', 'status-3', 'status-4', 'status-5', 'status-6'];
+const GRAY_ORG_LABELS = new Set(['其他', '未分配公司', '未分配部门']);
 function orgTone(label: string, index: number): string {
-  return label === '其他' || label === '未分配公司' || label === '未分配部门'
+  return GRAY_ORG_LABELS.has(label)
     ? 'gray'
     : ORG_TONES[index % ORG_TONES.length];
 }
@@ -51,32 +189,43 @@ function typeTone(key: string): string {
     : 'gray';
 }
 
+// 同比堆叠柱多色相调色板（马卡龙柔和色）：工单类型分布 / 提单人公司分布两张趋势图
+// 的堆叠段用不同色相区分，不能同色系；「其他/未分配」仍归灰，与环图口径一致
+const STACK_TONES = ['#3697c3', '#45b8a8', '#f0a25e', '#a58ad8', '#e88fa7', '#96bf60', '#e6c34d', '#dd8a6c'];
+const STACK_GRAY = '#888d8f';
+// 组织堆叠段颜色：按接口返回顺序循环取色相（灰色特例同 orgTone）
+function stackOrgColor(label: string, index: number): string {
+  return GRAY_ORG_LABELS.has(label)
+    ? STACK_GRAY
+    : STACK_TONES[index % STACK_TONES.length];
+}
+
 // 工单分布类卡片：环形图 + 可选图例的组合块（环图中心=总数，图例含百分比/数量）
 function SourceDonut({
   title,
   items,
   centerLabel = '工单数',
-  showPercentLabels = false,
   showLegend = true,
+  header,
 }: {
   title: string;
-  items: { label: string; value: number; tone: string }[];
+  items: { label: string; value: number; tone: string; extra?: ReactNode }[];
   centerLabel?: string;
-  /** 在环图扇区中点上渲染百分比标签 */
-  showPercentLabels?: boolean;
-  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比已标在扇区上，省略图例 */
+  /** 是否渲染右侧图例（百分比/数量）；类型分布图百分比标在下方颜色图例行，省略侧图例 */
   showLegend?: boolean;
+  /** 标题下附加内容（周期模式的本期/去年同期对照行） */
+  header?: ReactNode;
 }) {
   const total = items.reduce((s, i) => s + i.value, 0);
   return (
     <div className="mac-source-block">
       <h4 className="mac-source-block__title">{title}</h4>
+      {header}
       <div className="mac-source-block__body">
         <MacDonut
           segments={items.map((i) => ({ value: i.value, tone: i.tone }))}
           centerValue={total}
           centerLabel={centerLabel}
-          percentLabels={showPercentLabels}
         />
         {showLegend && (
           <MacLegend
@@ -86,6 +235,7 @@ function SourceDonut({
               value: i.value,
               tone: i.tone,
               percent: total > 0 ? Math.round((i.value / total) * 100) : 0,
+              extra: i.extra,
             }))}
           />
         )}
@@ -195,19 +345,105 @@ export default function TicketDashboard() {
 
   useEffect(() => { loadOrg(); }, [loadOrg]);
 
-  // AI 直答率周报（dar_weekly 自动推送到后端，最新一期；无数据时区块整体隐藏）
-  const [dar, setDar] = useState<DarReportSummary | null>(null);
+  // ===== 限定时间窗（日/周/月/季/年）+ 同比 =====
+  // 'all' 维持原有全量口径，不请求 period-stats；其余粒度按 anchor 所在周期往前 window_size 个周期拉取。
+  // 切粒度/窗口/翻页期间沿用上一次结果继续显示（带「更新中」提示），请求序号防乱序覆盖。
+  const [granularity, setGranularity] = useState<DashboardGranularity>('all');
+  const [anchor, setAnchor] = useState<string>(() => todayIso());
+  // 时间窗大小（周期数）：默认 10 期（用户口径）；切粒度时重置为默认值
+  const [windowSize, setWindowSize] = useState<number>(DEFAULT_WINDOW_SIZE);
+  const [periodStats, setPeriodStats] = useState<TicketPeriodStats | null>(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  const [periodError, setPeriodError] = useState(false);
+  const periodSeq = useRef(0);
+  const isPeriodMode = granularity !== 'all';
+
+  const handleGranularityChange = useCallback((g: DashboardGranularity) => {
+    setGranularity(g);
+    setWindowSize(DEFAULT_WINDOW_SIZE);
+  }, []);
+
   useEffect(() => {
-    if (!canAccessAdminEntries) return;
-    fetchDarLatest('prod').then(setDar);
-  }, [canAccessAdminEntries]);
+    if (granularity === 'all') return;
+    const seq = ++periodSeq.current;
+    setPeriodLoading(true);
+    setPeriodError(false);
+    const filterIds = canViewAll ? undefined : projectIds;
+    fetchTicketPeriodStats(granularity, anchor, windowSize, filterIds, orgCompanyId || undefined)
+      .then((data) => {
+        if (seq !== periodSeq.current) return;
+        setPeriodStats(data);
+      })
+      .catch(() => {
+        if (seq !== periodSeq.current) return;
+        setPeriodError(true);
+      })
+      .finally(() => {
+        if (seq === periodSeq.current) setPeriodLoading(false);
+      });
+  }, [granularity, anchor, windowSize, projectIds, canViewAll, orgCompanyId]);
+
+  // 周期模式下仅趋势图用窗口内各期数据（period.trend）；结果粒度与当前选择不一致（刚切换还没回来）时趋势图按空态隐藏
+  const period = isPeriodMode && periodStats && periodStats.granularity === granularity ? periodStats : null;
+  // 四张环图/条形图保持全量口径：时间筛选（粒度/窗口/翻页）只影响趋势图
+  const shownTickets = ticketSummary;
+  const shownSource = sourceAnalysis;
+  const shownAvgClose = avgCloseTime;
+  const shownResponse = responseTime;
+  const shownOrg = orgAnalysis;
+  const orgTotal = (shownOrg?.by_org ?? []).reduce((s, o) => s + o.count, 0);
+  const typeLabels = useMemo(
+    () => Object.fromEntries((period?.trend.source.keys ?? []).map((k) => [k, TICKET_TYPE_DISPLAY_MAP[k] ?? k])),
+    [period],
+  );
+  // 堆叠柱颜色：类型按固定顺序取色相（同类颜色稳定），组织按接口顺序循环取色相
+  const typeColors = useMemo(
+    () => Object.fromEntries(
+      (period?.trend.source.keys ?? []).map((k) => [
+        k,
+        TYPE_TONE_ORDER.includes(k) ? STACK_TONES[TYPE_TONE_ORDER.indexOf(k)] : STACK_GRAY,
+      ]),
+    ),
+    [period],
+  );
+  const orgColors = useMemo(
+    () => Object.fromEntries(
+      (period?.trend.creator_org.keys ?? []).map((k, i) => [k, stackOrgColor(k, i)]),
+    ),
+    [period],
+  );
+  const formatMinutes = useCallback((v: number) => formatDuration(Math.round(v * 60)), []);
+
+  // 下一周期：本期窗口已经覆盖今天则不能再往后翻（end 不含，> 今天即含今天）
+  const today = todayIso();
+  const canGoNext = !!period && period.window.end <= today;
+  const isCurrentPeriod = !period || (period.window.start <= today && period.window.end > today);
+  const shiftPeriod = (delta: number) => {
+    if (granularity === 'all') return;
+    // 翻页按整个时间窗长度平移（如 7 天窗口 ‹ 往前 7 天）
+    setAnchor((a) => shiftWindowAnchor(granularity, a, windowSize, delta));
+  };
 
   return (
     <div>
       <Navbar title="工单数据看板" leftArrow onLeftClick={() => navigate(-1)} fixed />
       <div style={{ padding: '16px 16px 32px', paddingTop: 64 }}>
+        <PeriodBar
+          granularity={granularity}
+          onGranularityChange={handleGranularityChange}
+          title={period?.window.title ?? ''}
+          loading={periodLoading}
+          error={periodError}
+          canGoNext={canGoNext}
+          isCurrent={isCurrentPeriod}
+          onPrev={() => shiftPeriod(-1)}
+          onNext={() => shiftPeriod(1)}
+          onReset={() => setAnchor(todayIso())}
+          windowSize={windowSize}
+          onWindowSizeChange={setWindowSize}
+        />
         {/* ============ ① 工单监测：状态分布环图 + 图例（点图例下钻该状态工单明细） ============ */}
-        <section className="mac-card mac-card--pad">
+        <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
           <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>工单监测</span>
             <span
@@ -221,16 +457,16 @@ export default function TicketDashboard() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <MacDonut
               segments={TICKET_STATUS_LIST.map((s) => ({
-                value: getTicketStatusCount(ticketSummary?.by_status, s),
+                value: getTicketStatusCount(shownTickets?.by_status, s),
                 tone: s.tone,
               }))}
-              centerValue={ticketSummary?.total ?? 0}
+              centerValue={shownTickets?.total ?? 0}
               centerLabel="工单总数"
             />
             <MacLegend
               items={TICKET_STATUS_LIST.map((s) => {
-                const value = getTicketStatusCount(ticketSummary?.by_status, s);
-                const total = ticketSummary?.total ?? 0;
+                const value = getTicketStatusCount(shownTickets?.by_status, s);
+                const total = shownTickets?.total ?? 0;
                 return {
                   key: s.key,
                   label: s.label,
@@ -243,10 +479,20 @@ export default function TicketDashboard() {
               onItemClick={(key) => navigate(`/admin/dashboard/tickets/${key}`)}
             />
           </div>
+          {period && (
+            <TicketTrendChart
+              periods={period.trend.periods}
+              comparePeriods={period.trend.compare_periods}
+              series={period.trend.tickets}
+              mode="line"
+              metricKey="total"
+              minInterval={1}
+            />
+          )}
         </section>
 
-        {/* ============ ② 工单类型分布（左环图，百分比标在扇区上）+ 各类型平均完单耗时（右条形图） ============ */}
-        {/* 环图小扇区（<8%）数字放在色块侧边渲染，图例同样补上百分比，双保险保证手机端数字可读 */}
+        {/* ============ ② 工单类型分布（左环图，百分比标在下方颜色图例行）+ 各类型平均完单耗时（右条形图） ============ */}
+        {/* 环图只呈现类型构成，百分比统一在下方颜色图例行读取，扇区上不放数字 */}
         {canAccessAdminEntries && (
           <>
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
@@ -254,9 +500,8 @@ export default function TicketDashboard() {
                 <div className="mac-source-split__col">
                   <SourceDonut
                     title="工单类型分布"
-                    showPercentLabels
                     showLegend={false}
-                    items={(sourceAnalysis?.by_type ?? []).map((t) => ({
+                    items={(shownSource?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
                       value: t.count,
                       tone: typeTone(t.key),
@@ -267,7 +512,7 @@ export default function TicketDashboard() {
                   {/* 完单耗时 = 关闭时间 - 创建时间，按类型取平均 */}
                   <AvgCloseBars
                     title="平均完单耗时"
-                    items={(avgCloseTime?.by_type ?? []).map((t) => ({
+                    items={(shownAvgClose?.by_type ?? []).map((t) => ({
                       label: TICKET_TYPE_DISPLAY_MAP[t.key] ?? t.key,
                       value: t.avg_seconds,
                       tone: typeTone(t.key),
@@ -276,9 +521,9 @@ export default function TicketDashboard() {
                 </div>
               </div>
               {/* 颜色图例：不同颜色代表不同工单类型，一排均分整行；每项附占比，
-                  与环图扇区上的百分比同口径（Math.round），小扇区在图例上也能读到数字 */}
+                  与环图口径一致（Math.round），小扇区在图例上也能读到数字 */}
               <div className="mac-donut-legend">
-                {(sourceAnalysis?.by_type ?? []).map((t, _i, arr) => {
+                {(shownSource?.by_type ?? []).map((t, _i, arr) => {
                   const total = arr.reduce((s, x) => s + x.count, 0);
                   return (
                     <span key={t.key} className="mac-donut-legend__item">
@@ -289,25 +534,46 @@ export default function TicketDashboard() {
                   );
                 })}
               </div>
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.source}
+                  labels={typeLabels}
+                  colors={typeColors}
+                  mode="stack"
+                  minInterval={1}
+                />
+              )}
             </section>
             {/* ============ ③ 接单人响应时间（处理人第一次点开工单时间 - 新建时间，按区间分桶） ============ */}
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
               <SourceDonut
                 title="接单人响应时间"
                 centerLabel="已响应工单"
-                items={(responseTime?.by_bucket ?? []).map((b) => ({
+                items={(shownResponse?.by_bucket ?? []).map((b) => ({
                   label: b.label,
                   value: b.count,
                   tone: RESPONSE_TONE_MAP[b.key] ?? 'gray',
                 }))}
               />
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.response_time}
+                  mode="line"
+                  metricKey="avg_minutes"
+                  formatValue={formatMinutes}
+                />
+              )}
             </section>
             {/* ============ ④ 提单人公司/部门分布（按提单人公司/部门归组累加工单数量；
                  下拉不选默认按公司统计，选择公司后按该公司下的部门统计；范围与全页一致） ============ */}
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
               <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{orgAnalysis?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}</span>
-                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度 */}
+                <span>{shownOrg?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}</span>
+                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度（全量/周期两套接口同步重拉） */}
                 <select
                   value={orgCompanyId}
                   onChange={(e) => setOrgCompanyId(e.target.value)}
@@ -318,120 +584,42 @@ export default function TicketDashboard() {
                   }}
                 >
                   <option value="">全部公司</option>
-                  {(orgAnalysis?.companies ?? []).map((c) => (
+                  {((shownOrg ?? orgAnalysis)?.companies ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
               </div>
               <div className="mac-source-block__body">
                 <MacDonut
-                  segments={(orgAnalysis?.by_org ?? []).map((o, i) => ({
+                  segments={(shownOrg?.by_org ?? []).map((o, i) => ({
                     value: o.count,
                     tone: orgTone(o.label, i),
                   }))}
-                  centerValue={(orgAnalysis?.by_org ?? []).reduce((s, o) => s + o.count, 0)}
+                  centerValue={orgTotal}
                   centerLabel="工单数"
                 />
                 <MacLegend
-                  items={(orgAnalysis?.by_org ?? []).map((o, i) => {
-                    const total = (orgAnalysis?.by_org ?? []).reduce((s, x) => s + x.count, 0);
-                    return {
-                      key: o.label,
-                      label: o.label,
-                      value: o.count,
-                      tone: orgTone(o.label, i),
-                      percent: total > 0 ? Math.round((o.count / total) * 100) : 0,
-                    };
-                  })}
+                  items={(shownOrg?.by_org ?? []).map((o, i) => ({
+                    key: o.label,
+                    label: o.label,
+                    value: o.count,
+                    tone: orgTone(o.label, i),
+                    percent: orgTotal > 0 ? Math.round((o.count / orgTotal) * 100) : 0,
+                  }))}
                 />
               </div>
+              {period && (
+                <TicketTrendChart
+                  periods={period.trend.periods}
+                  comparePeriods={period.trend.compare_periods}
+                  series={period.trend.creator_org}
+                  colors={orgColors}
+                  mode="stack"
+                  minInterval={1}
+                />
+              )}
             </section>
           </>
-        )}
-        {canAccessAdminEntries && dar && (
-          <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
-            <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>AI 直答率</span>
-              <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>
-                {dar.week_date.slice(0, 4)}-{dar.week_date.slice(4, 6)}-{dar.week_date.slice(6, 8)} 周报
-              </span>
-            </div>
-            {(() => {
-              const wb = dar.workbench;
-              if (wb?.hero?.length) {
-                // 有工作台快照：整块按工作台首页那张卡渲染，数字与工作台完全一致。
-                // 1106：去掉口径说明副标题与标注进度/数据版本——后台只给数字，
-                // 说明文字（"与漏斗同口径…真值…"）和内部进度不该展示给领导看。
-                const main = wb.hero.find((c) => c.label.includes('L2')) || wb.hero[0];
-                const rest = [...wb.hero.filter((c) => c !== main), ...(wb.small || [])];
-                return (
-                  <>
-                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '10px 0 2px' }}>
-                      <span style={{ fontSize: 34, fontWeight: 700, color: 'var(--primary)', lineHeight: 1 }}>
-                        {main.value}
-                      </span>
-                      <span style={{ fontSize: 13, color: 'var(--muted-foreground, #98a2b3)' }}>
-                        {main.label} · 端到端直答率
-                      </span>
-                    </div>
-                    <div
-                      className="mac-stat-row"
-                      style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))' }}
-                    >
-                      {rest.map((c) => (
-                        <div key={c.label}>
-                          <div style={{ fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>{c.label}</div>
-                          <div style={{ fontSize: 16, fontWeight: 600 }}>{c.value}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                );
-              }
-              const wowL2 = dar.wow?.['L2_人工'];
-              const up = wowL2 ? wowL2.delta >= 0 : true;
-              return (
-                <>
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '10px 0 2px' }}>
-                    {/* 主口径：端到端直答率（L2 人工，同分母环比取整） */}
-                    <span style={{ fontSize: 34, fontWeight: 700, color: 'var(--primary)', lineHeight: 1 }}>
-                      {wowL2 ? `${wowL2.curr.toFixed(1)}%` : (dar.dar_rates?.['L2_人工'] || '—').split('｜')[0].replace('端到端 ', '')}
-                    </span>
-                    <span style={{ fontSize: 13, color: 'var(--muted-foreground, #98a2b3)' }}>端到端直答率（人工口径）</span>
-                    {wowL2 && (
-                      <span style={{ fontSize: 13, fontWeight: 600, color: up ? '#1f8a5a' : '#d9534f' }}>
-                        {up ? '↑' : '↓'} {Math.abs(wowL2.delta).toFixed(1)}pp
-                      </span>
-                    )}
-                  </div>
-                  <div className="mac-stat-row" style={{ marginTop: 10 }}>
-                    {wowL2 && (
-                      <div>
-                        <div style={{ fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>上周</div>
-                        <div style={{ fontSize: 16, fontWeight: 600 }}>{wowL2.prev.toFixed(1)}%</div>
-                      </div>
-                    )}
-                    {dar.wow?.['L3_AI同段'] && (
-                      <div>
-                        <div style={{ fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>L3 AI 参考</div>
-                        <div style={{ fontSize: 16, fontWeight: 600 }}>{dar.wow['L3_AI同段'].curr.toFixed(1)}%</div>
-                      </div>
-                    )}
-                    <div>
-                      <div style={{ fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>KB 缺口率</div>
-                      <div style={{ fontSize: 16, fontWeight: 600 }}>{(dar.kb_gap || '—').split('（')[0]}</div>
-                    </div>
-                    {dar.this_week?.n_segs != null && (
-                      <div>
-                        <div style={{ fontSize: 12, color: 'var(--muted-foreground, #98a2b3)' }}>本周新增</div>
-                        <div style={{ fontSize: 16, fontWeight: 600 }}>{dar.this_week.n_convs ?? '—'} 会话 / {dar.this_week.n_segs} 段</div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              );
-            })()}
-          </section>
         )}
         {canViewAll && <QuestionModuleCard key={username} />}
       </div>

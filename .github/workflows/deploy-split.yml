@@ -34,6 +34,14 @@ name: Deploy (split build/deploy)
 #   2. 失败信息不隐藏：gate 把两步 outcome 作为 job output 传给 deploy，摘要与企微
 #      通知的「测试门禁」栏显示「有失败用例（非阻塞放行）」，不谎报「已通过」。
 #      真正的硬失败（如「分支缺少流水线参数」校验）仍是硬拦，不受此改动影响。
+#
+# 2026-12-04 图形可读性修正（依据同日 run 47246932284 被误读为「观测链也拦部署」）：
+#   Actions 的 job 图会把「同层并行、互不依赖」的 job 画进同一张卡片，出线为合并
+#   渲染，视觉上像两条链都汇入 Deploy。实际判定拓扑只有两条，改后如下：
+#     部署准入：plan → [pytest + vitest + build 并行] → deploy
+#     观测报告：plan → [automation + real-smoke + ai-tests + ticket-acceptance] → allure-report
+#   观测类 job 不进 deploy 的 needs、不拦部署；名字统一带 (non-blocking) 后缀，
+#   且带 job 级 continue-on-error，失败不把 run 总状态染红（仅 job 自身显示红 X）。
 
 on:
   workflow_dispatch:
@@ -45,11 +53,15 @@ on:
         default: test
         options: [test, prod]
       action:
-        description: "deploy=部署；rollback=回滚到指定备份"
+        description: "deploy=部署；rollback=回滚；acceptance=单工单验收（不部署）"
         type: choice
         required: true
         default: deploy
-        options: [deploy, rollback]
+        options: [deploy, rollback, acceptance]
+      ticket_id:
+        description: "仅 acceptance 使用，填写单个已转正工单编号（如 ORS-1053）"
+        type: string
+        required: false
       components:
         description: "部署组件"
         type: choice
@@ -91,9 +103,9 @@ permissions:
   contents: read
   actions: read
 
-# 同一环境串行执行且不自动取消，避免两次发布互相覆盖
+# 同一环境的部署串行执行，单工单验收使用独立并发组。
 concurrency:
-  group: split-deploy-${{ inputs.environment || 'test' }}
+  group: ${{ inputs.action == 'acceptance' && format('ticket-acceptance-{0}', github.run_id) || format('split-deploy-{0}', inputs.environment || 'test') }}
   cancel-in-progress: false
 
 env:
@@ -108,6 +120,7 @@ jobs:
   # ---------------- 输入校验与参数解析 ----------------
   plan:
     name: Resolve plan
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'acceptance') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只读仓库与 PR 列表：后者用于取「部署分支上最近一条已合并 PR」当通知主旨
@@ -138,7 +151,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # fetch-depth 0（完整历史）：Resolve release window 要用
+          # `git rev-list 上次部署点..分支` 生成拓扑窗口的提交 sha 集合，
+          # 浅克隆拿不到上次部署点的祖先链。
+          fetch-depth: 0
 
       - name: Validate and resolve
         id: resolve
@@ -207,9 +223,14 @@ jobs:
           sha=$(git ls-remote origin "refs/heads/$ref" | cut -f1)
           if [ -z "$sha" ]; then echo "::error::无法解析分支 $ref 的提交号"; exit 1; fi
 
-          # 提交标题随通知推送，群里一眼看出这次发了什么；拿不到不阻断部署
+          # 提交标题随通知推送，群里一眼看出这次发了什么；拿不到不阻断部署。
+          # 注意：这里绝不能带 --depth 1！checkout 已是完整历史，而 shallow fetch
+          # 会把 origin/<分支> 的视图重新截成 1 层（写 .git/shallow），后续 Resolve
+          # release window 的 rev-list 只能看到顶端 1 个提交且退出码 0（run
+          # 48499332789 实证：18 个提交的窗口只算出 1 个，发行说明静默漏条目）。
+          # 完整克隆下普通 fetch 同样轻量，不会拉重复对象。
           commit_msg=""
-          if git fetch --depth 1 -q origin "refs/heads/$ref" >/dev/null 2>&1; then
+          if git fetch -q origin "refs/heads/$ref" >/dev/null 2>&1; then
             commit_msg=$(git log -1 --format=%s FETCH_HEAD 2>/dev/null || true)
           fi
 
@@ -296,7 +317,7 @@ jobs:
           mkdir -p release_prs
           fetch_prs() {
             gh pr list --repo "$GITHUB_REPOSITORY" --base "$1" --state merged \
-              --limit 200 --json number,title,body,url,mergedAt,labels,headRefName
+              --limit 200 --json number,title,body,url,mergedAt,labels,headRefName,mergeCommit
           }
           for base in test dev; do
             file="release_prs/$base.json"
@@ -330,15 +351,18 @@ jobs:
           DEPLOY_ENV: ${{ steps.resolve.outputs.environment }}
         run: |
           set -uo pipefail
-          # 起点：最近一次成功的同环境部署
+          # 起点：最近一次成功的同环境部署（时间戳只做展示/兜底，拓扑窗口用 sha）
           since=""
+          prev_sha=""
           for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=$DEPLOY_ENV&per_page=8" \
                         --jq '.[].id' 2>/dev/null || true); do
             ok=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" \
                    --jq '[.[] | select(.state == "success")] | length' 2>/dev/null || echo 0)
             if [ "${ok:-0}" != "0" ]; then
-              since=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" \
-                        --jq '.created_at' 2>/dev/null || true)
+              prev=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" \
+                       --jq '{created_at: .created_at, sha: .sha}' 2>/dev/null || true)
+              since=$(printf '%s' "$prev" | jq -r '.created_at // empty' 2>/dev/null || true)
+              prev_sha=$(printf '%s' "$prev" | jq -r '.sha // empty' 2>/dev/null || true)
               break
             fi
           done
@@ -348,6 +372,28 @@ jobs:
                     --jq '.commit.committer.date' 2>/dev/null || true)
           echo "since=$since" >> "$GITHUB_OUTPUT"
           echo "until=$until" >> "$GITHUB_OUTPUT"
+          # 拓扑窗口：部署分支较上次部署点新增的提交 sha 集合。判据是「PR 的
+          # merge commit 是否在本次部署的代码里」，不依赖合并时间戳——GitHub
+          # 标记 PR merged 比创建 merge commit 晚 1~2 秒，「合并后马上部署」时
+          # 最后一条 PR 会被时间窗口闭区间上界排除（run 48207702923 实证）。
+          # 文件生成不了就不留，脚本读不到自动退回时间窗口，绝不阻断部署。
+          # 防御自检：任何步骤若引入过 shallow fetch，.git/shallow 会留下截断边界，
+          # rev-list 会静默少算提交且退出码 0（不触发下面的失败告警）。发现就先
+          # 补全历史再算；unshallow 失败不阻断，至少把现状打进日志留痕。
+          if [ -f .git/shallow ]; then
+            echo "::warning::检测到浅克隆残留（.git/shallow），补全历史后再计算拓扑窗口"
+            git fetch --unshallow -q origin || echo "::warning::unshallow 失败，拓扑窗口可能偏小"
+          fi
+          if [ -n "$prev_sha" ]; then
+            if git rev-list "$prev_sha..origin/$GIT_REF" > release_prs/ancestor_shas.txt 2>/dev/null; then
+              echo "拓扑窗口：较上次部署点 ${prev_sha:0:8} 新增 $(wc -l < release_prs/ancestor_shas.txt) 个提交"
+            else
+              rm -f release_prs/ancestor_shas.txt
+              echo "::warning::rev-list 拓扑窗口生成失败，发行说明退回时间窗口"
+            fi
+          else
+            echo "::warning::没取到上次 $DEPLOY_ENV 成功部署的 sha，发行说明退回时间窗口"
+          fi
           if [ -n "$since" ]; then
             echo "上次 $DEPLOY_ENV 发布：$since（本次只统计此后的 PR）"
           else
@@ -364,26 +410,30 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.resolve.outputs.pr_artifact_name }}
-          path: release_prs/release_prs.json
+          # 整个目录：release_prs.json 之外还有拓扑窗口的 ancestor_shas.txt
+          # （可能不存在——rev-list 失败/冷启动时不生成，脚本自动退回时间窗口）
+          path: release_prs
           if-no-files-found: warn
           retention-days: 1
 
   # ---------------- 测试门禁（托管 runner） ----------------
-  gate:
-    name: Test gate (pytest + vitest)
+  # 后端单测与前端单测原本串行在一个 job 里（84s + 123s = 218s），是部署墙钟的
+  # 主要瓶颈：deploy 要等 gate，而 gate 里两步互相不依赖。拆成两个并行 job 后
+  # 关键路径降到约 123s，两步仍然是「非阻塞、只标注」的语义不变。
+  gate_backend:
+    name: Backend tests (pytest)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.skip_gate != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # 两步测试的 outcome 交给 deploy 标注：continue-on-error 后 job 结果恒为 success，
+    # outcome 交给 deploy 标注：continue-on-error 后 job 结果恒为 success，
     # 只有 outcome 能区分「真跑过且通过」与「跑过但有失败用例」。
     outputs:
       pytest_outcome: ${{ steps.pytest.outcome }}
-      vitest_outcome: ${{ steps.vitest.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       # 分支尚未包含流水线改动时给出明确指引，避免出现难以理解的参数报错
       - name: Verify deploy script supports CI flags
@@ -406,12 +456,6 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
       # 非阻塞（2026-10-08）：失败只红步骤、不红 job，deploy 照常放行（详见文件头说明）。
       # 上游用例漂移造成的红与本次发布源码无关，但必须留在日志里可查，故只降级不删除。
       - name: Backend tests (pytest)
@@ -427,29 +471,92 @@ jobs:
           pip install -r requirements.txt -r requirements-test.txt
           pytest --ignore=tests/tasks -q
 
+      - name: AI component notice
+        if: ${{ needs.plan.outputs.components == 'ai' }}
+        run: echo "::notice::AI 组件无自动门禁（ai/tests 依赖外部服务），本次跳过测试，请确认已人工验证"
+
+      - name: Prepare backend-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_BACKEND_UNIT: ${{ steps.pytest.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish backend-unit
+
+      - name: Upload backend-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-backend-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  gate_frontend:
+    name: Frontend tests (vitest)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.skip_gate != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      vitest_outcome: ${{ steps.vitest.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
       # 同上：前端 vitest 也非阻塞（该套件无法只排除单条用例，故在 job 层面降级）。
       - name: Frontend tests (vitest)
         id: vitest
         continue-on-error: true
         if: ${{ needs.plan.outputs.components == 'all' || needs.plan.outputs.components == 'frontend' }}
-        env:
-          CI: "true"
         run: |
           set -euo pipefail
           npm ci --prefix frontend
           npm run test --prefix frontend
 
-      - name: AI component notice
-        if: ${{ needs.plan.outputs.components == 'ai' }}
-        run: echo "::notice::AI 组件无自动门禁（ai/tests 依赖外部服务），本次跳过测试，请确认已人工验证"
-
   # ---------------- 自动化质量门禁（框架自测 + 业务回归 Mock） ----------------
   # 原 test.yml 的 test-infra + test-api 合并而来；与 build 并行，非阻断
   #（沿用 gate 哲学：结果写入 Summary，不拦部署）。
+
+      - name: Prepare frontend-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_FRONTEND_UNIT: ${{ steps.vitest.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish frontend-unit
+
+      - name: Upload frontend-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-frontend-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   quality-gate:
-    name: Automation quality gate
+    # 观测性质：不在 deploy needs、不拦部署，结果只进 Allure 报告。
+    # 历史名「Automation quality gate」带 gate 字样易误读为部署门禁，故去 gate 化。
+    name: Automation tests (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X 如实反映），
+    # 与 ai-tests 同口径。run 结论只由准入链（plan/pytest/vitest/build/deploy）决定。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -482,7 +589,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -493,6 +600,10 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
+      - name: Validate workflow steps structure
+        if: ${{ needs.plan.outputs.environment == 'test' }}
+        run: python automation/scripts/check_workflow_structure.py
+
       - name: Init test DB schema
         env:
           DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/openrobot
@@ -501,17 +612,59 @@ jobs:
           python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
 
       - name: Run automation framework tests
+        id: quality-infra
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/quality-infra' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
         run: |
-          pytest automation/config/tests/ automation/src/logger/tests/ automation/src/clients/tests/ automation/src/assertions/tests/ automation/src/fixtures/tests/ automation/src/ai_metrics/tests/ automation/src/runtime/tests/ automation/src/client/tests/ automation/src/contract/tests/ automation/src/remote/tests/ automation/src/ticket_pipeline/tests/ automation/src/reporting/tests/ automation/ci_ai_gen/tests/ automation/mcp_server/tests/ automation/tests/infrastructure/ automation/src/mocks/tests/ -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-quality-infra.xml
+          pytest automation/config/tests/ automation/src/logger/tests/ automation/src/clients/tests/ automation/src/assertions/tests/ automation/src/fixtures/tests/ automation/src/ai_metrics/tests/ automation/src/runtime/tests/ automation/src/client/tests/ automation/src/contract/tests/ automation/src/remote/tests/ automation/src/ticket_pipeline/tests/ automation/src/reporting/tests/ automation/src/ui_regression/tests/ automation/ci_ai_gen/tests/ automation/mcp_server/tests/ automation/tests/infrastructure/ automation/src/mocks/tests/ -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-quality-infra.xml
 
-      - name: Run API mock tests
+      # Deploy test gathers both main-flow and advisory API evidence for the deployment report.
+      # 清单按 node id 列出：用例改名或删除时 pytest 直接报错，不会静默漏跑。
+      - name: Run main-flow API tests
+        id: quality-api
+        env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/quality-api' || 'automation/output/allure-results' }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mapfile -t FLOW < automation/ci/flow-tests.txt
+          echo "main-flow api cases: ${#FLOW[@]}"
+          pytest "${FLOW[@]}" -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-quality-api.xml
+
+      - name: Run remaining API tests (advisory)
+        id: quality-detail
+        if: ${{ !cancelled() && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          pytest automation/tests/ -m api -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-quality-api.xml
+          pytest automation/tests/ -m "api and not flow" -q \
+            --alluredir=automation/output/allure-results/quality-detail \
+            --junitxml=automation/output/junit-quality-detail.xml
+
+      - name: Prepare quality deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_QUALITY_INFRA: ${{ steps.quality-infra.outcome }}
+          OUTCOME_QUALITY_API: ${{ steps.quality-api.outcome }}
+          OUTCOME_QUALITY_DETAIL: ${{ steps.quality-detail.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish quality
+
+      - name: Upload quality deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-quality
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Allure results
         if: always()
@@ -525,9 +678,14 @@ jobs:
   # ---------------- 真实后端冒烟 + 契约冒烟 ----------------
   # 原 test.yml 的 test-real 合并而来；非阻断。
   real-smoke:
-    name: Real backend smoke + contract
+    # 观测性质：结果只进 Allure 报告，不拦部署。
+    name: Real backend smoke (non-blocking)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    # job 级 continue-on-error：失败不把 run 总状态染红（job 自身仍显示红 X）。
+    # 2026-12-04 前 run 曾因本 job 失败整体显示 Failure，被误读为「部署失败」，
+    # 实际部署照常成功（本 job 不在 deploy needs）。与 ai-tests 同口径。
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -561,7 +719,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -572,11 +730,34 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Start backend
         run: |
@@ -594,18 +775,21 @@ jobs:
           exit 1
 
       - name: Run real backend smoke tests
+        id: real
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/real' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_ADMIN_USERNAME: admin
-          REAL_ADMIN_PASSWORD: usp2026@EP
         run: |
-          pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-real.xml
+          REAL_ADMIN_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real -m smoke -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-real.xml
 
       - name: Run OpenAPI contract smoke
+        id: contract
         env:
+          ALLURE_RESULTS_DIR: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-results/contract' || 'automation/output/allure-results' }}
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
           CONTRACT_TEST_ENABLED: "1"
@@ -617,7 +801,28 @@ jobs:
           CONTRACT_INCLUDE_PATH_REGEX: ^/api/health$
           CONTRACT_MAX_EXAMPLES: "5"
         run: |
-          pytest automation/tests/contract -m contract -q --alluredir=automation/output/allure-results --junitxml=automation/output/junit-contract.xml
+          pytest automation/tests/contract -m contract -q --alluredir="$ALLURE_RESULTS_DIR" --junitxml=automation/output/junit-contract.xml
+
+      - name: Prepare real deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_REAL: ${{ steps.real.outcome }}
+          OUTCOME_CONTRACT: ${{ steps.contract.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish real
+
+      - name: Upload real deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-real
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Allure results
         if: always()
@@ -640,7 +845,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -661,6 +866,7 @@ jobs:
           fi
 
       - name: Run AI unit tests
+        id: ai-unit
         env:
           PYTHONPATH: ${{ github.workspace }}
           AI_PLAN_EXECUTE: "1"
@@ -679,6 +885,26 @@ jobs:
         run: |
           python deploy/import_smoke.py
 
+      - name: Prepare ai-unit deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_AI_UNIT: ${{ steps.ai-unit.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish ai-unit
+
+      - name: Upload ai-unit deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-ai-unit
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload AI test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -688,17 +914,110 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # 生产凭据只进入独立查询作业。验收作业使用另一个 runner 和临时数据库。
+  manual-ticket-status:
+    name: Read one production ticket status
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'acceptance' }}
+    # 只查工单状态：走云服务器上的只读 API（HTTPS + token），
+    # CI 不再持有 SSH 私钥或数据库口令，也不需要隧道。
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    outputs:
+      ticket_id: ${{ steps.validate.outputs.ticket_id }}
+      eligible: ${{ steps.lookup.outputs.eligible }}
+    steps:
+      - name: Validate single-ticket input
+        id: validate
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          TARGET_REF: ${{ inputs.git_ref }}
+          TICKET_INPUT: ${{ inputs.ticket_id }}
+          API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 先用一句人话挡住：这个入口目前依赖尚未部署的服务，
+          # 否则报「缺 Secret」，会被当成配置故障去排查。
+          if [[ -z "${API_URL}" || -z "${API_TOKEN}" ]]; then
+            echo '::error::单工单验收功能尚未启用（需要先部署只读 API 服务并配置 TICKET_STATUS_API_URL / TICKET_STATUS_API_TOKEN）。需求恢复后会随工单一并启用。'
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != 'refs/heads/test' || "$TARGET_ENV" != 'test' || -n "$TARGET_REF" ]]; then
+            echo '::error::单工单验收仅支持 test 分支和 test 环境，git_ref 请留空。'
+            exit 1
+          fi
+          if [[ ! "$TICKET_INPUT" =~ ^(ORS-)?([1-9][0-9]{0,9})$ ]]; then
+            echo '::error::请填写一个工单编号，例如 ORS-1053。'
+            exit 1
+          fi
+          echo "ticket_id=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify promoted test exists
+        id: promoted
+        env:
+          TICKET_ID: ${{ steps.validate.outputs.ticket_id }}
+        run: |
+          set -euo pipefail
+          dir="automation/references/promoted-cases/$TICKET_ID"
+          if [[ ! -f "$dir/test_gen.py" || ! -f "$dir/manifest.json" ]] ||
+            ! jq -e --arg id "$TICKET_ID" '.review_status == "approved" and (.ticket_id | tostring) == $id' "$dir/manifest.json" >/dev/null; then
+            echo "::error::ORS-$TICKET_ID 没有已转正的测试脚本。"
+            exit 1
+          fi
+          project_id=$(jq -er '.project_id | select(type == "string" and test("^[A-Za-z0-9_-]+$"))' "$dir/manifest.json")
+          echo "project_id=$project_id" >> "$GITHUB_OUTPUT"
+      - name: Read ticket status from the read-only API
+        id: lookup
+        env:
+          TICKET_ID: ${{ steps.validate.outputs.ticket_id }}
+          TICKET_PROJECT_ID: ${{ steps.promoted.outputs.project_id }}
+          TICKET_STATUS_API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          TICKET_STATUS_API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TICKET_STATUS_API_URL}" || -z "${TICKET_STATUS_API_TOKEN}" ]]; then
+            echo '::error::单工单验收功能尚未启用（缺少 TICKET_STATUS_API_URL / TICKET_STATUS_API_TOKEN）。'
+            exit 1
+          fi
+          body=$(bash automation/services/ticket-status/query.sh "${TICKET_ID}") || {
+            echo '::error::工单状态查询失败（网络或服务不可用）。'
+            exit 1
+          }
+          echo "响应：${body}"
+          eligible=$(printf '%s' "${body}" | python3 -c 'import json,sys; print("true" if json.load(sys.stdin).get("eligible") else "false")')
+          status=$(printf '%s' "${body}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+          project=$(printf '%s' "${body}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("project_id",""))')
+          # 工单必须属于本次验收的项目，否则一张别的项目的已关闭工单也能让验收通过。
+          if [[ -n "${TICKET_PROJECT_ID}" && "${project}" != "${TICKET_PROJECT_ID}" ]]; then
+            echo "::error::工单 ORS-${TICKET_ID} 属于项目 '${project}'，与本次验收项目 '${TICKET_PROJECT_ID}' 不一致。"
+            exit 1
+          fi
+          # 验收是「人来确认这张单可以验」，工单没关闭就直接失败，
+          # 否则 run 会显示成功但其实什么都没跑。
+          if [[ "${eligible}" != "true" ]]; then
+            echo "::error::工单 ORS-${TICKET_ID} 当前状态为 '${status}'，不是 resolved/closed，验收中止。"
+            echo "工单 ORS-${TICKET_ID} 状态：${status}，不满足验收条件（需 resolved 或 closed）" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "eligible=${eligible}" >> "$GITHUB_OUTPUT"
+          echo "工单 ORS-${TICKET_ID} 状态：${status}，eligible=${eligible}" >> "$GITHUB_STEP_SUMMARY"
+
   # ---------------- 工单验收（部署范围，非阻断） ----------------
   # 原 ticket-gate.yml 合并而来：工单号改为从「上次成功部署点 → 本次部署点」
   # 的提交范围提取（Deployments API 记录滚动范围）。
   ticket-acceptance:
-    name: Ticket functional cases (deploy range)
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' }}
+    name: ${{ inputs.action == 'acceptance' && 'Single ticket functional cases' || 'Ticket functional cases (deploy range)' }}
+    needs: [plan, manual-ticket-status]
+    if: ${{ !cancelled() && ((needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy') || (needs.manual-ticket-status.result == 'success' && needs.manual-ticket-status.outputs.eligible == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # 非阻断：LLM 生成的候选用例断言不权威，失败只标注不拦部署（沿用 ticket-gate 哲学）
-    continue-on-error: true
+    continue-on-error: ${{ inputs.action != 'acceptance' }}
     permissions:
       contents: read
       deployments: read
@@ -737,8 +1056,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ inputs.action == 'acceptance' && github.sha || (needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref) }}
           fetch-depth: 0
+          persist-credentials: ${{ inputs.action != 'acceptance' }}
 
       - uses: actions/setup-python@v5
         with:
@@ -749,17 +1069,40 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Seed automation environment
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
-          SEED_BOT_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
-          SEED_PLAIN_PASSWORD: ${{ secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
+          SEED_BOT_PASSWORD: ${{ inputs.action == 'acceptance' && 'Automation@2026' || secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
+          SEED_PLAIN_PASSWORD: ${{ inputs.action == 'acceptance' && 'Passw0rd!' || secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
         run: |
           python backend/scripts/seed_automation_env.py
 
@@ -779,22 +1122,54 @@ jobs:
           exit 1
 
       - name: Run real scenario tests（业务场景 ③④⑦，依赖 plain_user 种子）
+        id: scenarios
+        if: ${{ inputs.action != 'acceptance' }}
         env:
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_U1_USERNAME: admin
-          REAL_U1_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
           REAL_U2_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           REAL_U2_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
           REAL_U3_USERNAME: ${{ env.SEED_PLAIN_USERNAME }}
           REAL_U3_PASSWORD: ${{ secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
         run: |
-          pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+          REAL_U1_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+
+      - name: Run service account business rules
+        id: service-account-rules
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest automation/tests/test_service_account_rules.py -q --allure-no-capture \
+            --alluredir=automation/output/allure-results-service-account-rules
+
+      - name: Prepare scenarios deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_SCENARIOS: ${{ steps.scenarios.outcome }}
+          OUTCOME_SERVICE_ACCOUNT_RULES: ${{ steps.service-account-rules.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish scenarios
+
+      - name: Upload scenarios deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-scenarios
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload scenario test results
-        if: always()
+        if: ${{ always() && inputs.action != 'acceptance' }}
         uses: actions/upload-artifact@v4
         with:
           name: scenario-test-results
@@ -804,18 +1179,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Prepare SSH key
-        env:
-          PROD_TICKET_SSH_PRIVATE_KEY: ${{ secrets.PROD_TICKET_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$PROD_TICKET_SSH_PRIVATE_KEY"
-          install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$PROD_TICKET_SSH_PRIVATE_KEY" | tr -d '\r' > "$HOME/.ssh/prod_ticket_key"
-          chmod 600 "$HOME/.ssh/prod_ticket_key"
-          echo "PROD_TICKET_SSH_KEY=$HOME/.ssh/prod_ticket_key" >> "$GITHUB_ENV"
-
       - name: Resolve previous deployment sha
+        if: ${{ inputs.action != 'acceptance' }}
         id: prev
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -838,6 +1203,7 @@ jobs:
           fi
 
       - name: Capture commit messages (deploy range)
+        if: ${{ inputs.action != 'acceptance' }}
         run: |
           set -uo pipefail
           prev="${{ steps.prev.outputs.prev_sha }}"
@@ -856,6 +1222,7 @@ jobs:
           cat commit-message.txt
 
       - name: Run ticket acceptance gate
+        if: ${{ inputs.action != 'acceptance' }}
         env:
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
@@ -863,16 +1230,37 @@ jobs:
           TEST_BASE_URL: "http://localhost:8400"
           TEST_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           TEST_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
-          PROD_TICKET_SSH_HOST: ${{ secrets.PROD_TICKET_SSH_HOST }}
-          PROD_TICKET_SSH_PORT: ${{ secrets.PROD_TICKET_SSH_PORT }}
-          PROD_TICKET_SSH_USER: ${{ secrets.PROD_TICKET_SSH_USER }}
-          PROD_TICKET_DB_USER: ${{ secrets.PROD_TICKET_DB_USER }}
-          PROD_TICKET_DB_PASSWORD: ${{ secrets.PROD_TICKET_DB_PASSWORD }}
+          TICKET_STATUS_API_URL: ${{ secrets.TICKET_STATUS_API_URL }}
+          TICKET_STATUS_API_TOKEN: ${{ secrets.TICKET_STATUS_API_TOKEN }}
         run: |
           python automation/scripts/cli-ticket-gate.py \
             --message-file commit-message.txt \
             --require-resolved \
             --no-regression
+
+      - name: Run only the selected promoted ticket tests
+        if: ${{ inputs.action == 'acceptance' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          TICKET_ID: ${{ needs.manual-ticket-status.outputs.ticket_id }}
+          AUTOMATION_ENV: local
+          USE_MOCK: "0"
+          TEST_BASE_URL: http://127.0.0.1:8400
+          TEST_USERNAME: ${{ env.SEED_BOT_USERNAME }}
+          TEST_PASSWORD: Automation@2026
+        run: |
+          echo "ORS-$TICKET_ID accepted: using the CI runner's temporary MySQL and local backend."
+          pytest "automation/references/promoted-cases/$TICKET_ID/test_gen.py" \
+            --import-mode=importlib -p no:cacheprovider -q \
+            --junitxml=automation/output/junit-ticket-gate-functional.xml \
+            --alluredir=automation/output/allure-results
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse("automation/output/junit-ticket-gate-functional.xml")
+          if not any(case.find("skipped") is None for case in report.iter("testcase")):
+              raise SystemExit("No ticket tests executed")
+          PY
 
       - name: Upload ticket gate results
         if: always()
@@ -886,11 +1274,91 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  db-integration:
+    name: DB integration (knowledge)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: "123456"
+          MYSQL_DATABASE: helpdesk_test
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.git_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install -r backend/requirements.txt
+          pip install -e automation/
+
+      - name: Init test DB schema
+        env:
+          DATABASE_URL: mysql+pymysql://root:123456@127.0.0.1:3306/helpdesk_test
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: |
+          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+
+      - name: Run DB integration tests
+        id: db
+        env:
+          AUTOMATION_ENV: local
+          AUTOMATION_DB_NAME: helpdesk_test
+        run: |
+          pytest automation/tests/ -m db -q \
+            --alluredir=automation/output/allure-results-db \
+            --junitxml=automation/output/junit-db.xml
+
+      - name: Prepare db deployment evidence
+        id: evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          PYTHONPATH: ${{ github.workspace }}
+          OUTCOME_DB: ${{ steps.db.outcome }}
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence publish db
+
+      - name: Upload db deployment evidence
+        if: ${{ !cancelled() && needs.plan.outputs.action == 'deploy' && needs.plan.outputs.environment == 'test' && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: deploy-technical-${{ github.run_attempt }}-db
+          path: automation/output/deploy-technical-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------- Allure 汇总发布 ----------------
   allure-report:
     name: Allure report
     if: ${{ always() && needs.plan.result == 'success' }}
-    needs: [plan, quality-gate, real-smoke]
+    # needs 收全四条观测链：job 图上观测线全部汇入本报告卡片（而非 Deploy），
+    # 避免观测链与部署准入链在图上混淆。报告收集范围仍以 allure-results-* 为准。
+    needs: [plan, quality-gate, real-smoke, ai-tests, ticket-acceptance]
+    # 观测性质：与上方观测链四 job 同口径。报告发布失败不该把 run 染成红叉——
+    # 该 action 每次构建 Docker 镜像都要从 Maven Central 下载 allure-commandline，
+    # 外网限流（2026-12-11 run #258/#259/#260 三连 429）就会整体红，用户会据此
+    # 误判「部署失败」，而发行说明/通知又显示部署成功，状态混淆。job 自身仍
+    # 显示红 X 如实反映，run 结论只由准入链（plan/pytest/vitest/build/deploy）决定。
+    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       # Pages 发布需要写权限（推送 gh-pages 分支）
@@ -902,15 +1370,27 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: allure-results-*
-          merge-multiple: true
-          path: automation/output/allure-results
+          merge-multiple: ${{ needs.plan.outputs.environment != 'test' }}
+          path: ${{ needs.plan.outputs.environment == 'test' && 'automation/output/allure-artifacts' || 'automation/output/allure-results' }}
+
+      - name: Collect suite results for the Deploy report
+        if: ${{ needs.plan.outputs.environment == 'test' }}
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_REF: ${{ needs.plan.outputs.git_ref }}
+        run: |
+          GITHUB_SHA="$DEPLOYMENT_SHA" GITHUB_REF_NAME="$DEPLOYMENT_REF" python3 - <<'PY'
+          from pathlib import Path
+          from automation.src.reporting.gate_verdict import merge_allure_artifacts
+
+          output = Path("automation/output")
+          merge_allure_artifacts(output / "allure-artifacts", output / "allure-results")
+          PY
 
       - name: Generate Allure report
-        uses: simple-elf/allure-report-action@v1.15
-        with:
-          allure_results: automation/output/allure-results
-          allure_history: allure-history
-          keep_reports: 20
+        run: |
+          python3 automation/ci/scripts/generate_allure_report.py \
+            --results automation/output/allure-results --output allure-history
 
       - name: Deploy report to GitHub Pages
         if: needs.plan.outputs.environment == 'test'
@@ -942,10 +1422,11 @@ jobs:
       # auto = 本次由 LLM 生成；其他 = 沿用上次发行说明或人工版。
       # deploy 只在 auto 时滚存，避免把同一份内容反复写回。
       notes_source: ${{ steps.notes.outputs.source }}
+      actions_report_url: ${{ steps.test_report.outputs.actions_report_url }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.git_ref }}
+          ref: ${{ needs.plan.outputs.environment == 'test' && needs.plan.outputs.git_sha || needs.plan.outputs.git_ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -1050,7 +1531,8 @@ jobs:
                --prs _release_prs/release_prs.json \
                --out _artifacts/deploy/RELEASE_NOTES.auto.md \
                --since "${{ needs.plan.outputs.release_since }}" \
-               --until "${{ needs.plan.outputs.release_until }}"; then
+               --until "${{ needs.plan.outputs.release_until }}" \
+               --ancestor-shas _release_prs/ancestor_shas.txt; then
             mv _artifacts/deploy/RELEASE_NOTES.auto.md _artifacts/deploy/RELEASE_NOTES.md
             echo "source=auto" >> "$GITHUB_OUTPUT"
             echo "已用自动生成的发行说明覆盖兜底内容（部署成功后会滚存为下次的兜底）"
@@ -1069,6 +1551,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Look up the Test Gate report
+        id: test_report
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          report_sha="$(git rev-parse HEAD)"
+          if ! report_url="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/test-gate.yml/runs?head_sha=${report_sha}&per_page=1" \
+            --jq '.workflow_runs[0].html_url // empty')"; then
+            echo "::warning::无法查询提交 ${report_sha} 的 Test Gate 运行"
+            report_url=""
+          fi
+          echo "actions_report_url=${report_url}" >> "$GITHUB_OUTPUT"
+
       - name: Summary
         if: always()
         run: |
@@ -1085,10 +1582,10 @@ jobs:
   # ---------------- 下载 artifact + 本机部署（自托管 runner） ----------------
   deploy:
     name: Deploy (self-hosted)
-    # gate 与 build 并行后，deploy 同时等两者：build 产物到位 + gate 结果为准入
-    # （skip_gate=true 时 gate 为 skipped，走 needs.plan.outputs.skip_gate 分支）。
-    needs: [plan, gate, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.action == 'deploy' && (needs.plan.outputs.skip_gate == 'true' || needs.gate.result == 'success') }}
+    # build 与两个单测 job 并行后，deploy 等三者：build 产物到位 + 单测结果为准入
+    # （skip_gate=true 时单测 job 为 skipped，走 needs.plan.outputs.skip_gate 分支）。
+    needs: [plan, gate_backend, gate_frontend, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.action == 'deploy' && (needs.plan.outputs.skip_gate == 'true' || (needs.gate_backend.result == 'success' && needs.gate_frontend.result == 'success')) }}
     runs-on: [self-hosted, ors-verify]
     timeout-minutes: 30
     environment: ${{ needs.plan.outputs.environment }}
@@ -1099,6 +1596,7 @@ jobs:
       deployments: write
     outputs:
       deploy_log: ${{ steps.export_log.outputs.deploy_log }}
+      test_notice: ${{ steps.test-notice.outputs.request }}
     steps:
       # 自托管 runner 的 workspace 不会在两次运行之间清空，download-artifact
       # 也只覆盖同名文件。残留的上一次 tar 会被 --from-artifacts 一起展开，
@@ -1347,8 +1845,8 @@ jobs:
           GIT_REF: ${{ needs.plan.outputs.git_ref }}
           COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
           SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
-          PYTEST_OUTCOME: ${{ needs.gate.outputs.pytest_outcome }}
-          VITEST_OUTCOME: ${{ needs.gate.outputs.vitest_outcome }}
+          PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
+          VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
           JOB_STATUS: ${{ job.status }}
         run: |
           set -uo pipefail
@@ -1426,12 +1924,66 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "已导出 deploy.log（$(wc -c < deploy.log) 字节）到 job output"
 
-      - name: Notify
+      - name: Resolve test report link
+        id: report
         if: always()
+        continue-on-error: true
+        env:
+          REPORT_PAGE_URL: ${{ vars.TEST_REPORT_PAGE_URL }}
+          REPORT_ACTIONS_URL: ${{ needs.build.outputs.actions_report_url }}
+        run: |
+          set -uo pipefail
+          # 保留部署环境的 Pages 配置，未配置时使用构建任务查到的同提交报告。
+          url="${REPORT_PAGE_URL:-$REPORT_ACTIONS_URL}"
+          echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
+          echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
+
+      - name: Capture test deployment notification
+        id: test-notice
+        if: ${{ success() && needs.plan.outputs.environment == 'test' }}
+        continue-on-error: true
+        env:
+          NOTIFY_STATUS: success
+          NOTIFY_TITLE: 部署
+          PR_NO: ${{ needs.plan.outputs.pr_no }}
+          PR_TITLE: ${{ needs.plan.outputs.pr_title }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_MSG: ${{ needs.plan.outputs.commit_msg }}
+          RUN_STARTED_AT: ${{ github.run_started_at }}
+          HEALTH_URLS: ${{ needs.plan.outputs.health_urls }}
+          ENV_NAME: test
+          RELEASE_NOTES_FILE: _artifacts/deploy/RELEASE_NOTES.md
+          COMPONENTS: ${{ needs.plan.outputs.components }}
+          GIT_REF: ${{ needs.plan.outputs.git_ref }}
+          COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
+          SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
+          PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
+          VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
+          AUTO_ROLLBACK: ${{ env.DEPLOY_AUTO_ROLLBACK }}
+          SCHEMA_MODE: ${{ env.DEPLOY_SCHEMA_MODE }}
+          SCHEMA_SUMMARY: ${{ env.DEPLOY_SCHEMA_SUMMARY }}
+          SCHEMA_BLOCKED: ${{ env.DEPLOY_SCHEMA_BLOCKED }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "_artifacts/deploy")
+          from notify import collect
+          data = dict(run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                      sha=os.environ["COMMIT_SHA"], context=collect())
+          request = json.dumps(data, ensure_ascii=False)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"request={request}", file=output)
+          PY
+
+      - name: Notify
+        if: ${{ always() && (needs.plan.outputs.environment != 'test' || job.status != 'success') }}
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 部署
@@ -1448,8 +2000,8 @@ jobs:
           GIT_REF: ${{ needs.plan.outputs.git_ref }}
           COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
           SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
-          PYTEST_OUTCOME: ${{ needs.gate.outputs.pytest_outcome }}
-          VITEST_OUTCOME: ${{ needs.gate.outputs.vitest_outcome }}
+          PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
+          VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
           AUTO_ROLLBACK: ${{ env.DEPLOY_AUTO_ROLLBACK }}
           # 数据库结构处理结果：通知卡片据此展示「自动补列 / 已中止」等状态
           SCHEMA_MODE: ${{ env.DEPLOY_SCHEMA_MODE }}
@@ -1495,6 +2047,9 @@ jobs:
       - name: Record deployment
         # 为「下次部署」的工单验收提供范围起点：ticket-acceptance 用
         # Deployments API 找最近一次 success 部署的 sha。失败不阻断部署。
+        # ref 一律传本次部署的确切 sha：传分支名时 API 会解析成「创建请求那一刻
+        # 的分支 HEAD」，部署进行中若有新合并，sha 会漂移到没部署过的提交上，
+        # 下次的拓扑窗口/工单验收范围起点就错了。
         if: ${{ steps.apply.outcome == 'success' }}
         continue-on-error: true
         uses: actions/github-script@v7
@@ -1503,12 +2058,62 @@ jobs:
             await github.rest.repos.createDeployment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              ref: '${{ needs.plan.outputs.git_ref }}',
+              ref: '${{ needs.plan.outputs.git_sha }}',
               environment: '${{ needs.plan.outputs.environment }}',
               auto_merge: false,
               required_contexts: [],
               transient_environment: true,
             });
+
+  # 只交接，报告等待在独立 Test Gate 运行中，释放同环境部署并发组。
+  queue-test-report-notification:
+    name: Queue test report notification
+    needs: [plan, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.plan.outputs.environment == 'test' && needs.plan.outputs.action == 'deploy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Restore successful test deployment context
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ needs.deploy.outputs.test_notice }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUEST" ]; then
+            echo "::error::缺少测试部署通知上下文，未提交报告请求"
+            exit 1
+          fi
+          printf '%s' "$REQUEST" > test-deploy-notification.json
+          attempt=$(jq -er '.run_attempt | select(test("^[1-9][0-9]*$"))' test-deploy-notification.json)
+          test "$(jq -r '.run_id' test-deploy-notification.json)" = "$GITHUB_RUN_ID"
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=test-deploy-notification-$attempt" \
+            --jq '[.artifacts[] | select(.expired == false)] | length')
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+          echo "existing=$existing" >> "$GITHUB_OUTPUT"
+
+      - name: Publish test deployment context
+        if: ${{ steps.request.outputs.existing == '0' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-deploy-notification-${{ steps.request.outputs.attempt }}
+          path: test-deploy-notification.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Queue Test Gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ steps.request.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          jq -n --arg sha "$DEPLOYMENT_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$DEPLOYMENT_RUN_ATTEMPT" \
+            '{ref: "test", inputs: {deployment_sha: $sha, deployment_run_id: $run, deployment_run_attempt: $attempt}}' |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/test-gate.yml/dispatches" --input -
 
   # ---------------- 回滚（自托管 runner，复用上次缓存的部署脚本） ----------------
   rollback:
@@ -1597,6 +2202,7 @@ jobs:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
           NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          TEST_REPORT_URL: ${{ steps.report.outputs.test_report_url }}
           NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_TITLE: 回滚
@@ -1623,7 +2229,7 @@ jobs:
   # 日志本体不走网络：deploy/rollback job 用 if: always() 把日志 base64 单行
   # 写进 job output（部署失败现场也导出），本 job 还原后用官方 action 上传，
   # artifact 名称/30 天保留/页面可直接下载的体验与改造前完全一致。
-  # 本 job 失败不影响部署结论与通知（通知已在 deploy/rollback job 末尾先行发出）。
+  # 本 job 失败不影响部署结论、独立报告通知或原地失败/回滚通知。
   upload-logs:
     name: Upload logs (hosted)
     needs: [plan, deploy, rollback]

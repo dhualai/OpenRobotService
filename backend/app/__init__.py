@@ -86,6 +86,14 @@ async def startup_event():
     except Exception as e:  # noqa: BLE001
         print(f"[项目信息节点] 播种失败（不影响启动）: {e}")
 
+    # admin 权限自动补齐：permissions 表缺失的编码 + role_permissions 缺失的绑定，
+    # 全新数据库 / 权限新增上线时后端启动自动补全，管理员无需手工执行 SQL。
+    try:
+        from app.modules.admin.services.admin_permission_seed import ensure_admin_permissions
+        ensure_admin_permissions()
+    except Exception as e:  # noqa: BLE001
+        print(f"[admin权限] 自动播种失败（不影响启动）: {e}")
+
     # 确保对象存储 bucket 存在（MinIO 未启动仅告警，不阻塞启动）
     try:
         from app.utils.minio_client import ensure_minio_buckets
@@ -102,6 +110,10 @@ async def startup_event():
     from app.modules.admin.services.knowledge_challenge_tasks import start_scheduler, stop_scheduler
     start_scheduler()
     _shutdown_hooks.append(stop_scheduler)
+
+    from app.modules.admin.services.usp_version_tasks import start_scheduler as start_usp_versions, stop_scheduler as stop_usp_versions
+    start_usp_versions()
+    _shutdown_hooks.append(stop_usp_versions)
 
     # 微信支付兜底任务：查单刷新 / 奖励过期 / 一致性巡检
     # （未启用 WXPAY_ENABLED 时内部自行跳过，不影响启动）
@@ -130,12 +142,33 @@ async def shutdown_event():
             print(f"[wxpay] 停止调度器异常: {e}")
     stop_notification_outbox_worker()
 
+# CORS 中间件：
+# - allow_origins 由 settings.BACKEND_CORS_ORIGINS 驱动，生产校验已禁止 ["*"] 和空列表；
+# - allow_methods / allow_headers 收紧为业务常用方法，去掉 ["*"] 通配符；
+# - 若配置为空且 APP_ENV != 'production'（本地开发 / 临时联调），这里挂 allow_origins=['*']
+#   并打 WARNING 让本地快速跑起来，但同时提示上线前必须在 .env 设置具体源。
+if settings.APP_ENV == "production" and not settings.BACKEND_CORS_ORIGINS:
+    # 生产在 config 校验已经拦截，这里再兜底一下防止意外启动
+    raise RuntimeError("BACKEND_CORS_ORIGINS cannot be empty in production")
+
+_cors_origins = settings.BACKEND_CORS_ORIGINS if settings.BACKEND_CORS_ORIGINS else ["*"]
+if _cors_origins == ["*"]:
+    import logging as _logging
+    _logging.getLogger("DAS").warning(
+        "BACKEND_CORS_ORIGINS 未配置或为空，当前使用 ['*'] allow 所有源 —— 本地调试可接受，"
+        "上线前务必在 backend/.env 里设为具体前端域名（生产校验已禁止 '*'）。"
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.BACKEND_CORS_ORIGINS,
+    allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allow_headers=[
+        "Authorization", "Content-Type", "Accept",
+        "X-API-Key", "X-Requested-With",
+    ],
+    expose_headers=["Content-Disposition", "X-Total-Count"],
 )
 
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["认证"])

@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""ledger.py 台账生成：判定表解析与准确率聚合的单测。"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+import ledger  # noqa: E402
+
+
+def test_load_verdicts_parse(tmp_path):
+    md = """# AI Review 误报台账（观察期）
+
+## 观察期意见台账
+
+| 日期 | PR | 级别 | 意见摘要 | 判定（有效/误报/无法判定） | 备注 |
+|---|---|---|---|---|---|
+| 2026-11-23 | #492 | 高危(快筛) | 删列风险+疑似密钥 ×3 | 误报 | 自命中 |
+| 2026-11-23 | #492 | 高危(快筛) | ai-review.yml 工作流提醒 | 有效 | 信息性 |
+| 2026-11-23 | #501 | 高危(快筛) | workflow 变更 ×2 | 有效 | 提示成立 |
+| 2026-11-23 | #495 | 高危(AI) | UTC 锚点提醒 | 有效 | 方向正确 |
+| | | | | | |
+
+## 观察期小结
+"""
+    p = tmp_path / "evaluation.md"
+    p.write_text(md, encoding="utf-8")
+    v = ledger.load_verdicts(str(p))
+    assert v[492]["快筛"] == [("误报", 3), ("有效", 1)]
+    assert v[501]["快筛"] == [("有效", 2)]
+    assert v[495]["AI"] == [("有效", 1)]      # 级别列含 AI → AI 层
+
+
+def test_render_accuracy_weighted():
+    verdicts = {492: {"快筛": [("误报", 3), ("有效", 1)]},
+                501: {"快筛": [("有效", 2)]},
+                516: {"快筛": [("误报", 1)]}}
+    data = [{"pr": 492, "created": "2026-11-23T06:08", "runs": 2,
+             "sentinel": 0, "report": True,
+             "items": [{"level": "快筛", "path": "a.yml",
+                        "desc": "工作流提醒"}]},
+            {"pr": 501, "created": "2026-11-23T10:03", "runs": 1,
+             "sentinel": 0, "report": True, "items": []},
+            {"pr": 516, "created": "2026-11-25T04:54", "runs": 1,
+             "sentinel": 0, "report": True, "items": []}]
+    block = ledger.render(data, "2026-11-23T06:00Z", verdicts)
+    assert "有效 3 / 误报 4 = 43%" in block   # (1+2)/(3+1+2+1) 按条数加权
+    assert "误报（×3） / 有效（×1）" in block   # 流水行拼接多批次判定
+    assert "#516 | 快筛" not in block          # 无 items 的 PR 不进流水
+    assert "快筛自检率 | 3/3 = 100%" in block
+
+
+REPORT_BODY = """<!-- ors-ai-review:fp=abc12345 -->
+### 🔴 必须采纳
+
+- `backend/app/services/x.py:281`：SQL 拼接——疑似字符串拼接 SQL ✅ **采纳**（@junlei.zhang 12-03）
+- 📍 `backend/app/services/x.py:556`：宽表查询未分页 ❌ **不予采纳**：误报（@junlei.zhang 12-03）
+
+### 🟡 选择采纳（建议关注）
+
+- `.github/workflows/test-gate.yml`：CI/CD 工作流——工作流变更影响门禁行为
+"""
+
+
+def test_parse_report_items_extracts_verdicts():
+    items = ledger.parse_report_items(REPORT_BODY)
+    assert [it["verdict"] for it in items] == ["adopt", "reject", None]
+    # 处置标记从 desc 展示中剥离
+    assert items[0]["desc"] == "SQL 拼接——疑似字符串拼接 SQL"
+    assert items[1]["path"] == "backend/app/services/x.py:556"   # 📍 行也进流水
+
+
+def test_parse_report_items_level_by_section():
+    body = ("### 🔴 规则快筛命中 1 项高危\n\n"
+            "- `.github/workflows/a.yml`：工作流——变更影响门禁\n"
+            "### 🔴 必须采纳\n\n"
+            "- `b.py:1`：SQL 拼接——风险\n")
+    items = ledger.parse_report_items(body)
+    assert [it["level"] for it in items] == ["快筛", "AI"]
+
+
+def test_render_verdict_progress_row():
+    data = [{"pr": 607, "created": "2026-12-03T02:00", "runs": 1,
+             "sentinel": 0, "report": True, "items": [
+                 {"level": "AI", "path": "a.py:281", "desc": "SQL 拼接",
+                  "verdict": "adopt"},
+                 {"level": "AI", "path": "a.py:556", "desc": "未分页",
+                  "verdict": "reject"},
+                 {"level": "AI", "path": "b.yml", "desc": "工作流提醒",
+                  "verdict": None}]}]
+    block = ledger.render(data, "2026-11-23T06:00Z", {})
+    assert "意见处置 | 已判 2 / 3（采纳 1 · 不予采纳 1）" in block
+    assert "#607 | AI | `a.py:281` SQL 拼接 | ✅ 采纳 |" in block
+    assert "#607 | AI | `b.yml` 工作流提醒 | 待判定 |" in block
+
+
+def test_render_verdict_mark_overrides_manual_table():
+    # PR 评论处置标记优先于人工台账表判定
+    data = [{"pr": 516, "created": "2026-11-25T04:54", "runs": 1,
+             "sentinel": 0, "report": True,
+             "items": [{"level": "快筛", "path": "a.tsx",
+                        "desc": "命令/动态执行", "verdict": "adopt"}]}]
+    verdicts = {516: {"快筛": [("误报", 1)]}}
+    block = ledger.render(data, "2026-11-23T06:00Z", verdicts)
+    assert "`a.tsx` 命令/动态执行 | ✅ 采纳 |" in block

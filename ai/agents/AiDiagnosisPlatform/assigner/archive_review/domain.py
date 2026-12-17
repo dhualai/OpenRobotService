@@ -14,7 +14,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.archive_review.domains import (
     PRODUCT_DOMAIN,
 )
 
-# 产品名别名 → 标准产品（与 product_routing / PRODUCT_DOMAIN 对齐）
+# 产品名别名 → 标准产品（与 dual_tree PRODUCT_DOMAIN 对齐）
 _PRODUCT_ALIASES = {
     "摇人吧服务号": "摇人吧服务号",
     "服务号": "摇人吧服务号",

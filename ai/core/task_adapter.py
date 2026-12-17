@@ -13,10 +13,14 @@ legacy tickets 表，本模块让 AI 改为读写 tasks 表，与 backend 工单
 2. (source, external_id) 唯一约束 → 同 session 重复 submit 走 upsert。
 """
 import hashlib
+import logging
+
+logger = logging.getLogger("AI.task_adapter")
 
 from app.core.db import SessionLocal
-from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep
+from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep, TaskParticipant
 from app.core.database import db_manager
+from app.modules.tasks.participant_defaults import project_default_participants
 
 
 def _normalize_task_attachments(items: list) -> list:
@@ -93,7 +97,9 @@ _ENUM_TO_PRIORITY_CN = {
 _TYPE_TO_ENUM = {
     "problem": TaskType.PROBLEM,
     "bug": TaskType.BUG,
+    "fix": TaskType.FIX,                       # USP快速提单"基线缺陷"勾选后使用
     "feature": TaskType.FEATURE,
+    "requirement": TaskType.REQUIREMENT,   # USP快速提单"安排入基线"勾选后使用
     "support": TaskType.SUPPORT,
     "other": TaskType.OTHER,
 }
@@ -168,8 +174,61 @@ def _resolve_step_name(step_id) -> "str | None":
         db.close()
 
 
-def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
-    """ticket dict → 可 Task(**fields) 的字段字典（不含 id / 时间戳，交给 server_default）。"""
+def _init_task_step_sync(db, rec, fields_deadline_at):
+    """为 AI 新建工单初始化协商节点（sync 版本，与 backend ticket_service::create_ticket L486-525 口径一致）。
+
+    - 只取正常业务步骤（sequence >= 0），排除特殊 step（等待外部条件/前置工单）。
+    - 优先级：rec 上已有的 curr_step_id（前端传了就尊重）→ 自动取 TaskStep 模板第一个正常节点。
+    - TaskStep 表中若该 task_type 无匹配模板（极少数类型可能没有），则跳过，不报错。
+    - 节点结束时间：显式传入 > rec.deadline_at > +7 天兜底。
+    - DRAFT 状态跳过：草稿工单不初始化 step（与 ticket_dict_to_task_fields L293-298 语义一致），
+      由用户点"启动工单"触发 update_ticket_status DRAFT→NEW 时再初始化（见 ticket_service.py::update_ticket_status）。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    # DRAFT 草稿不初始化 step — 等用户点击"启动工单"时再初始化
+    if rec.status == TaskStatus.DRAFT:
+        return
+
+    # 如果前端显式传了 curr_step_id，尊重；否则自动取第一个正常节点
+    if rec.curr_step_id is None:
+        row = (
+            db.query(TaskStep)
+            .filter(
+                TaskStep.task_type == rec.task_type,
+                TaskStep.sequence >= 0,
+            )
+            .order_by(TaskStep.sequence.asc())
+            .first()
+        )
+        if row is None:
+            return  # 该 task_type 没有匹配的 step 模板 → 跳过
+        rec.curr_step_id = row.id
+        rec.curr_step_name = row.step_name or ''
+
+    # 节点结束时间：前端显式传的 fields_deadline_at > rec.deadline_at > +7 天兜底
+    if rec.curr_step_endtime is None:
+        if fields_deadline_at is not None:
+            rec.curr_step_endtime = fields_deadline_at
+        elif rec.deadline_at is not None:
+            rec.curr_step_endtime = rec.deadline_at
+        else:
+            rec.curr_step_endtime = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=7)
+
+    # 若前端没传 deadline_at，用节点结束时间反填（下游 deadline_at 镜像 curr_step_endtime）
+    if rec.deadline_at is None:
+        rec.deadline_at = rec.curr_step_endtime
+
+    db.commit()
+
+
+def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
+                               status: TaskStatus = TaskStatus.NEW) -> dict:
+    """ticket dict → 可 Task(**fields) 的字段字典（不含 id / 时间戳，交给 server_default）。
+
+    ``status`` 默认 NEW；快速提单「保存草稿」传 DRAFT。
+    """
+    is_draft = status == TaskStatus.DRAFT
     meta = {
         "session_id": ticket.get("session_id", ""),
         "ticket_ai_id": ticket.get("ticket_id", ""),
@@ -186,6 +245,21 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     # → ticket_dict_to_task_fields 落库。值约定：todesk / sunflower / other / ''。
     if ticket.get("remote_type"):
         meta["remote_type"] = ticket["remote_type"]
+    # USP 产品版本（ORS-1332）：快速提单选定的版本 {id, semver}，供详情页展示/
+    # 版本维度筛选。只收结构化对象，格式不对不落库（防止前端传任意值）。
+    _usp_ver = ticket.get("usp_version")
+    if isinstance(_usp_ver, dict):
+        _vid = str(_usp_ver.get("id") or "").strip()
+        _vsv = str(_usp_ver.get("semver") or "").strip()
+        if _vid and _vsv:
+            meta["usp_version"] = {"id": _vid, "semver": _vsv}
+    # 版本待定（ORS-1332）：提单时不知道版本，先落标记；后续确认版本后
+    # 在工单里关联（metadata_info.usp_version + 清掉 pending）。
+    if not meta.get("usp_version") and ticket.get("usp_version_pending"):
+        meta["usp_version_pending"] = True
+    # USP产品快速提单标记：详情页据此走专属精简界面（无协商节点）
+    if ticket.get("quick_intake"):
+        meta["quick_intake"] = True
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
@@ -196,6 +270,16 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
         ext_id = f"{ext_id}#{ticket['ticket_seq']}"
     from app.core.user_identity import to_user_id
     created_by_id = to_user_id(created_by) or created_by or ""
+    # 快速提单需求单：弹窗里「指派给谁」选定的用户 → tasks.assigned_to。
+    # 已预指派的任务不会被 AI 派单 Worker 重新派（Worker 只扫 assigned_to 为空的 new 单）。
+    _assigned_raw = str(ticket.get("assigned_to") or "").strip()
+    _assigned_to = (to_user_id(_assigned_raw) or _assigned_raw) if _assigned_raw else None
+    if is_draft:
+        # 草稿不写 tasks.assigned_to：否则会出现在被指派人的「待我处理」。
+        # 目标处理人存 metadata.draft_assigned_to，正式提交时再写回。
+        if _assigned_to:
+            meta["draft_assigned_to"] = _assigned_to
+        _assigned_to = None
 
     # 协商阶段（当前步骤）：提单弹窗必填，前端传 curr_step_id；step_name 由后端
     # 按 id 反查 task_steps 模板补齐（防前端传名被篡改/与模板不一致）。
@@ -213,14 +297,27 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
     curr_step_endtime = _parse_naive_utc(ticket.get("curr_step_endtime"))
     # deadline_at 对用户不可见，镜像 curr_step_endtime（阶段截止时间）；显式传了 deadline_at 则优先。
     deadline = _parse_naive_utc(ticket.get("deadline_at")) or curr_step_endtime
+    if is_draft:
+        # 草稿没有正式提单的协商节点/截止时间，避免列表出现「时间节点待确认」
+        curr_step_id = None
+        curr_step_name = None
+        curr_step_endtime = None
+        deadline = None
+
+    # 业务专属日期列（从 metadata_info 提升到 tasks 表的强类型列）：
+    # 需求单期望交付 / 版本单计划发布 —— 前端传 ISO 或 YYYY-MM-DD，
+    # _parse_naive_utc 都能吃（纯日期 Python 3.7+ fromisoformat 直接解析为 00:00:00）
+    expected_delivery_date = _parse_naive_utc(ticket.get("expected_delivery_date"))
+    planned_release_at = _parse_naive_utc(ticket.get("planned_release_at"))
 
     return {
         "title": ticket.get("title", "") or "",
         "description": ticket.get("description", "") or "",
         "task_type": _type_to_enum(ticket.get("type")),
         "priority": _priority_to_enum(ticket.get("priority")),
-        "status": TaskStatus.NEW,
+        "status": status,
         "created_by": created_by_id,
+        "assigned_to": _assigned_to,
         "source": AI_SOURCE,
         "project_name": ticket.get("project", "") or "",
     "project_id": ticket.get("project_id", "") or "",
@@ -230,6 +327,9 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "") -> dict:
         "tags": ["ai_generated"],
         "metadata_info": meta,
         "deadline_at": deadline,
+        # 业务专属时间列
+        "expected_delivery_date": expected_delivery_date,
+        "planned_release_at": planned_release_at,
         "curr_step_id": curr_step_id,
         "curr_step_name": curr_step_name,
         "curr_step_endtime": curr_step_endtime,
@@ -307,13 +407,53 @@ def task_to_dict(task: Task) -> dict:
     }
 
 
-def upsert_task(ticket: dict, created_by: str = "") -> Task:
+def _sync_task_participants(db, task_id: int, participants, project_id: str = "", project_name: str = "", task_type=None, title: str = "") -> None:
+    """需求单「相关参与人」落 task_participants（幂等追加，不清除已有）。
+
+    入参兼容 username 字符串或 {id, username, name} 字典；表里存 username
+    （与评论端点写入口径一致）。项目工单额外追加默认相关参与人（不发通知）。
+    失败由调用方吞掉，不阻塞提单。
+    """
+    usernames = []
+    for p in (participants or []):
+        if isinstance(p, dict):
+            u = str(p.get("username") or p.get("id") or "").strip()
+        else:
+            u = str(p or "").strip()
+        if u and u not in usernames:
+            usernames.append(u)
+    for u in project_default_participants(project_id, project_name, task_type, title):
+        if u not in usernames:
+            usernames.append(u)
+    if not usernames:
+        return
+    for u in usernames:
+        exists = db.query(TaskParticipant).filter(
+            TaskParticipant.task_id == task_id,
+            TaskParticipant.username == u,
+        ).first()
+        if not exists:
+            db.add(TaskParticipant(task_id=task_id, username=u))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
+def upsert_task(ticket: dict, created_by: str = "",
+                status: TaskStatus | None = None, draft: bool = False) -> Task:
     """按 (source='ai', external_id) 幂等写入 task。
 
     同一 session_id 重复 submit 只更新同一行（修复重复提单）；不存在则新建。
     metadata_info 整体替换以保证 SQLAlchemy JSON 列感知变更。
+
+    ``draft=True`` 时新建草稿（DRAFT），已有行也只允许草稿更新；
+    ``status`` 为 None 时沿用旧行为（新建 NEW、已有行不改状态）。
     """
-    fields = ticket_dict_to_task_fields(ticket, created_by)
+    target_status = TaskStatus.DRAFT if draft else (
+        status if status is not None else TaskStatus.NEW)
+    fields = ticket_dict_to_task_fields(ticket, created_by, target_status)
     db = SessionLocal()
     try:
         existing = db.query(Task).filter(
@@ -335,6 +475,14 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
             existing.curr_step_name = fields.get("curr_step_name")
             if fields.get("curr_step_endtime") is not None:
                 existing.curr_step_endtime = fields["curr_step_endtime"]
+            # 需求单指派：已指定处理人时写回（空值不清除，避免补充轮误清）
+            if fields.get("assigned_to"):
+                existing.assigned_to = fields["assigned_to"]
+            # 业务专属日期列：显式传了才更新（None 表示用户没改，保持原值）
+            if fields.get("expected_delivery_date") is not None:
+                existing.expected_delivery_date = fields["expected_delivery_date"]
+            if fields.get("planned_release_at") is not None:
+                existing.planned_release_at = fields["planned_release_at"]
             # 如果传入的 created_by 非空且比已有值更准确（非 system/unknown），则更新
             if created_by and existing.created_by in ("system", "unknown", ""):
                 from app.core.user_identity import to_user_id
@@ -343,16 +491,37 @@ def upsert_task(ticket: dict, created_by: str = "") -> Task:
             db.refresh(existing)
             # 问题文档：不存在则创建（已存在不覆盖，保护接单人的补充）
             _create_spec_doc_if_absent(db, existing.id, ticket.get("spec_doc"), created_by)
+            try:
+                _sync_task_participants(db, existing.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
+            except Exception:
+                logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
+                               existing.id, exc_info=True)
+            # _sync_task_participants 内部 commit 会过期 existing 的属性，先 refresh 再
+            # expunge，否则调用方访问 record.id 触发 DetachedInstanceError
+            # （重复提单/保存草稿且带参与人时必现）。
+            db.refresh(existing)
             db.expunge(existing)  # 脱离 session，避免返回后 DetachedInstanceError
             return existing
         rec = Task(**fields)
         db.add(rec)
         db.commit()
+        # 初始化协商节点（与 backend ticket_service.py::create_ticket 口径一致）：
+        # AI 服务直写 tasks 表，不经过 create_ticket，原逻辑在 AI 链路里是缺的，
+        # 导致 AI 创建的 BUG/FIX/FEATURE 等工单 curr_step_id=null → 前端「工单阶段性处理」卡片整卡隐藏。
+        try:
+            _init_task_step_sync(db, rec, fields.get("deadline_at"))
+        except Exception:
+            logger.warning("[task_adapter] 步骤初始化失败(忽略): task_id=%s", rec.id, exc_info=True)
         db.refresh(rec)
         # 写入操作日志：创建工单 + 初始状态变更（source='ai' 的工单也补日志）
         _log_task_creation(db, rec, created_by)
         # 问题文档落库（提单时上传/在线编写的完整问题文档）
         _create_spec_doc_if_absent(db, rec.id, ticket.get("spec_doc"), created_by)
+        try:
+            _sync_task_participants(db, rec.id, ticket.get("participants"), fields.get("project_id", "") if fields.get("status") != TaskStatus.DRAFT else "", fields.get("project_name", ""), fields.get("task_type"), fields.get("title", ""))
+        except Exception:
+            logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
+                           rec.id, exc_info=True)
         # _log_task_creation 内部的 commit 会过期 rec 的属性，需先 refresh 再 expunge，
         # 否则返回后调用方访问 record.id 会触发 DetachedInstanceError（首次提单报错、二次成功）
         db.refresh(rec)

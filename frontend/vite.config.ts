@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import { defineConfig, loadEnv } from 'vite';
+import { configDefaults } from 'vitest/config';
 import type { ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -28,10 +29,17 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, CONFIG_DIR, '');
   const DEV_BACKEND_TARGET = process.env.VITE_DEV_BACKEND_TARGET || env.VITE_DEV_BACKEND_TARGET || 'http://localhost:8400';
   const DEV_AI_TARGET = process.env.VITE_DEV_AI_TARGET || env.VITE_DEV_AI_TARGET || 'http://localhost:8401';
+  const DEV_KB_TARGET = process.env.VITE_DEV_KB_TARGET || env.VITE_DEV_KB_TARGET || 'http://127.0.0.1:8767';
+  const kbPortalPath = new URL(process.env.VITE_KB_PORTAL_URL || env.VITE_KB_PORTAL_URL || '/t/app/kb/', 'http://localhost').pathname.replace(/\/+$/, '');
 
   // 仅 dev(serve) 生效的代理；build 不启动 dev server，生产走 nginx 分发
   // 显式标注类型：否则空对象分支会被推断为 { '/api/ai'?: undefined } 联合类型，与 server.proxy 不兼容
   const proxy: Record<string, ProxyOptions> = command === 'serve' ? {
+    [`${kbPortalPath}/api`]: {
+      target: DEV_KB_TARGET,
+      changeOrigin: true,
+      rewrite: (requestPath) => requestPath.slice(kbPortalPath.length),
+    },
     // AI 服务（/api/ai/*，含 SSE 流式）→ 8401；须排在 /api 之前，保证最长前缀优先命中
     '/api/ai': {
       target: DEV_AI_TARGET,
@@ -114,6 +122,7 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     test: {
+      exclude: [...configDefaults.exclude, '**/macaron-minimal-ui-main/**'],
       globals: true,
       environment: 'jsdom',
       setupFiles: ['./src/test/setup.ts'],

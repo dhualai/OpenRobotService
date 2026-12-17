@@ -1,0 +1,2009 @@
+{
+  "format": "dual-tree-trial",
+  "version": 1,
+  "saved_at": "2026-10-23 10:23:50",
+  "saved_by": "admin",
+  "nodes": [
+    {
+      "id": "dom_xb6j60s1",
+      "parentId": null,
+      "kind": "domain",
+      "name": "调度系统",
+      "description": "调度、任务、地图、交通与车端适配。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_vxnp6hp5",
+      "parentId": null,
+      "kind": "domain",
+      "name": "车体硬件",
+      "description": "机械、驱动、电气与安全件。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_dc1u30je",
+      "parentId": null,
+      "kind": "domain",
+      "name": "车端软件",
+      "description": "车上控制器、定位、通信一类问题。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_fea79ycm",
+      "parentId": null,
+      "kind": "domain",
+      "name": "网络通信",
+      "description": "现场无线、有线与链路质量。六域里的 NET。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_xth3qc05",
+      "parentId": null,
+      "kind": "domain",
+      "name": "上游对接",
+      "description": "WMS/MES、PLC/产线信号、许可与部署。六域里的 IF。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_szn9aam6",
+      "parentId": null,
+      "kind": "domain",
+      "name": "现场环境",
+      "description": "地面、光照、障碍、温湿度粉尘。六域里的 ENV。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_fr3o78pu",
+      "parentId": null,
+      "kind": "domain",
+      "name": "摇人吧",
+      "description": "服务号、工单与平台自身问题。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_ynn7b6w3",
+      "parentId": null,
+      "kind": "domain",
+      "name": "实施工具",
+      "description": "现场实施、部署和调试用的工具与流程。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "dom_cn2ldd1t",
+      "parentId": null,
+      "kind": "domain",
+      "name": "售前",
+      "description": "方案、选型、报价，以及交付前的咨询。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_jhuinj56",
+      "parentId": "dom_dc1u30je",
+      "kind": "skill",
+      "name": "控制器",
+      "description": "综合下面各项控制器技能。领导挂在这一级。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_b7espjrm",
+      "parentId": "sk_9tpv5wh9",
+      "kind": "skill",
+      "name": "运动控制",
+      "description": "运动控制相关的故障与咨询。专人挂在这一级。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_6prat6op",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "杭州物集数行科技有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_yhazou35",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "浙江科钛机器人股份有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_nj1w3fsd",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "浙江中力机械股份有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_mld7xzak",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "自动工业车辆事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_jnr2p9af",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "智能移动研究院",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_s0mlwtq9",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "顶升事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_xkl6bwa8",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "市场部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_jl7zuoh2",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "数字新仓事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_4iugwspe",
+      "parentId": "dom_xb6j60s1",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "智能规划研究院",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_aazts2vd",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "外包",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_s7qkcvym",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "数智飞仓事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_2ev8i800",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "机器人事业部",
+      "description": "【负责】车体硬件、机械结构、电池/电机/底盘、货叉/升降等行走与执行机构故障。\n【不负责】调度系统、路径规划、SLAM/定位、服务号软件、地图编辑。\n【典型现象】无法开机、充不进电、轮子脱落/卡死、车体碰撞变形、货叉不动。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_wp9yand7",
+      "parentId": "dom_xth3qc05",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "DAS部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_7giuyisy",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "海外销售部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_m1bmi0ar",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "数智仓储事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_5luqm192",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "郑州润腾智能科技有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_eyhgonjf",
+      "parentId": "org_5luqm192",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "系统集成部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_1j2vdlw1",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "国内销售部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_v2lxvvsz",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "弘业陶瓷发展有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_ehflly86",
+      "parentId": "org_v2lxvvsz",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "成型",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_g3vkg7pt",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "湖北中力机械有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_4h23x7pk",
+      "parentId": "org_g3vkg7pt",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "工艺技术部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_sbw8d7dv",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "苏州创世宏能传动设备技术有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_5ip80tps",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "浙江杭州艾序信息技术有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_nf0ujp62",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "EP Equipment",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_vokdg35a",
+      "parentId": "org_nf0ujp62",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "欧分",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_laaxou9u",
+      "parentId": "org_6prat6op",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "杭州物集数行科技有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_gqjjxexe",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "质量部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_xm9e4j74",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "智能物流事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_lfhr2vkv",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "前移式事业部",
+      "description": "负责特定车型的车体部分与机器人套件，并完成组装",
+      "vehicleModels": "XQE122"
+    },
+    {
+      "id": "org_fcy8xngf",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "结构事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_lma7yb95",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "测试中心",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_0vur0pg3",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "中力",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_zeec59pp",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "杭州杭可",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_ob4vnxo3",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "杭州物集数行",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_as2j0rk7",
+      "parentId": "org_ob4vnxo3",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "项目管理部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_ydcyyygn",
+      "parentId": "dom_dc1u30je",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "云尖信息技术股份有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_htun5243",
+      "parentId": "org_ydcyyygn",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "综合产品线",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_3hycnoxh",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "综合管理部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ct06ib7p",
+      "parentId": "dom_xb6j60s1",
+      "kind": "skill",
+      "name": "调度统筹",
+      "description": "职责：对调度域端到端结果负责，协调任务、算法、基础、适配与周边平台，对跨模块争议做最终裁断。\n一张单怎么走完：任务进调度 → 基础把单交给算法做分配/规划 → 基础把结果变成车上的指令 → 适配层说到车能懂的话 → 车执行；车的状态再原路回传，供下一次分配与规划。\n分工：算法负责「算」；基础负责「跑起来、发得出去、状态收得回」；适配层负责「各厂家协议」；任务流负责「单从哪来、结果回哪去」。\n不含：车体硬件、现场网络、上位系统字段定义、非调度侧现场实施。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_3uh0hv2e",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "算法服务",
+      "description": "算法运行时的可用性与正确性。\n边界：不替代任务流入池，不替代适配层协议转换，不替代地图平台改图。\n典型问题：分配失败、该充不充、跨层不触发、规划超时、上轨失败、AI 地图生成失败。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_hmo3o420",
+      "parentId": "sk_3uh0hv2e",
+      "kind": "skill",
+      "name": "动态地图",
+      "description": "职责：维护运行期动态地图（DynamicMap）：机器人状态刷新、上轨定位、连通性与路网约束生效。\n边界：不负责地图编辑器改图；图结构变更归地图平台。\n典型问题：cur_node 为空、非强连通、地图加载/裁剪异常。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_xu633upz",
+      "parentId": "sk_hmo3o420",
+      "kind": "skill",
+      "name": "上轨定位",
+      "description": "职责：将车辆物理位姿映射到路网节点。未上轨时，不得进入任务分配与路径规划。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_sfb9gaaa",
+      "parentId": "sk_hmo3o420",
+      "kind": "skill",
+      "name": "连通性校验",
+      "description": "职责：按车型校验路网强连通性；输出孤立点、断线与未启用车型原因。不直接修改地图数据。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_z2c4bet2",
+      "parentId": "sk_hmo3o420",
+      "kind": "skill",
+      "name": "路网约束",
+      "description": "职责：落实限速、禁行、避障及车体可通过性等运行约束，供分配与规划使用。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_x1x45ke0",
+      "parentId": "sk_hmo3o420",
+      "kind": "skill",
+      "name": "环境建模",
+      "description": "职责：为规划与分配提供运行环境模型（车、货、静态障碍），而非单一点位抽象。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_266ekuxd",
+      "parentId": "sk_x1x45ke0",
+      "kind": "skill",
+      "name": "机器人实体",
+      "description": "职责：在路网上表达车辆占用；障碍态可外扩占用，不改变点边拓扑。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_b5u9ohmk",
+      "parentId": "sk_x1x45ke0",
+      "kind": "skill",
+      "name": "载具合并外形",
+      "description": "职责：按车型与载具合并外形判定通行。仅挡货不挡车亦视为不可通行。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_d5xv1utk",
+      "parentId": "sk_x1x45ke0",
+      "kind": "skill",
+      "name": "静态实体",
+      "description": "职责：维护墙、柱、长期禁行等静态约束，作为分配与规划的稳定背景。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_jnzr8sgx",
+      "parentId": "sk_3uh0hv2e",
+      "kind": "skill",
+      "name": "任务管理",
+      "description": "职责：负责任务匹配与能量策略（TaskManager）：业务分配、充电/休息触发、跨层转移拍卖。\n边界：任务未入池时不在本职责；路径几何归路径规划，是否真正发到车归基础。\n典型问题：无可用车、单分不出去、该充不充、跨层不 Commit。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_uvd55qk3",
+      "parentId": "sk_jnzr8sgx",
+      "kind": "skill",
+      "name": "任务分配",
+      "description": "职责：在候选车辆中完成任务—车辆匹配（过滤、匈牙利匹配及优先级规则）。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_29pqmt52",
+      "parentId": "sk_uvd55qk3",
+      "kind": "skill",
+      "name": "业务分配",
+      "description": "职责：对同批业务任务与可用车辆做最优匹配；占用计算含当前任务与任务栈。电量不足应走充电，不得强派业务单。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_za2xdxcj",
+      "parentId": "sk_uvd55qk3",
+      "kind": "skill",
+      "name": "任务分配优先级",
+      "description": "职责：定义多任务竞争同一车辆时的排序：等级、紧迫度、插单规则。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_zd53vh1s",
+      "parentId": "sk_uvd55qk3",
+      "kind": "skill",
+      "name": "任务间依赖链",
+      "description": "职责：维护任务先后依赖与同车多段取送约束，保证链式任务不被拆散到错误车辆。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_lu1ei19h",
+      "parentId": "sk_uvd55qk3",
+      "kind": "skill",
+      "name": "资源平衡",
+      "description": "职责：控制同层派单与跨层调配的代价—收益；避免车辆与充电资源长期失衡。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_xt4fs70s",
+      "parentId": "sk_jnzr8sgx",
+      "kind": "skill",
+      "name": "充电与休息",
+      "description": "职责：决定充电与回休息点的触发时机、选桩与让行策略。自动充电/休息开关关闭时，整类策略不生效。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_pk0udg87",
+      "parentId": "sk_xt4fs70s",
+      "kind": "skill",
+      "name": "忙时充电",
+      "description": "职责：高负荷时仅在电量危及接单能力时触发充电，避免业务窗口被充电占满。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_8anhaky7",
+      "parentId": "sk_xt4fs70s",
+      "kind": "skill",
+      "name": "闲时充电",
+      "description": "职责：低负荷且空闲足够时主动补电，为下一波高峰预留电量。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_9l3gsvr3",
+      "parentId": "sk_xt4fs70s",
+      "kind": "skill",
+      "name": "时段充电",
+      "description": "职责：按班前/班后等时间窗抬升车队电量；具体选桩仍遵循充电策略。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_wjia4smu",
+      "parentId": "sk_xt4fs70s",
+      "kind": "skill",
+      "name": "休息策略",
+      "description": "职责：无业务任务时引导车辆回休息点；电量偏低时优先充电，不进入休息。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bmt1hnv3",
+      "parentId": "sk_jnzr8sgx",
+      "kind": "skill",
+      "name": "跨层调度",
+      "description": "职责：执行跨楼层转移拍卖（AuctionCenter）。仅有 cost/profit 无 Commit 时，视为收益不足而未成交。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_09nnesxi",
+      "parentId": "sk_3uh0hv2e",
+      "kind": "skill",
+      "name": "路径规划",
+      "description": "职责：负责单车/多车路径计算、冲突处理及与下发衔接（DPP/TMS）。\n边界：未上轨、无子任务、车型缺失的车辆不进入规划；「路算出来有没有真正发到车」归基础·指令下发，本模块负责把路算对。\n典型问题：无新路径、规划超时/失败、蓝路径长期不变绿。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_51li8ggj",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "单车路径规划",
+      "description": "职责：按行驶时间为单车求解带占用区域的路径。未上轨、无当前子任务或车型为空时跳过该车。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_mhhls8s8",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "分布式多车路径规划",
+      "description": "职责：各车独立求最短路；规划阶段不提前锁定他车资源点。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_jfvsl8nu",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "中心化多车路径规划",
+      "description": "职责：多车联合规划，消解点/边/跟随冲突，并校验占用区域不相交。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_9d1yf65r",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "路径下发",
+      "description": "职责：确认规划结果已具备交给基础下发的条件。界面蓝路径多为已规划未真正发到车，绿路径为已下发；未发到车则问题常在基础「指令下发」而非再算一条路。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_hkufdasq",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "跨楼层行为",
+      "description": "职责：处理层间无边、经电梯口衔接的跨层路径；到达目标层后须仍可继续规划。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_hexsuyyx",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "目标点不可达",
+      "description": "职责：在目标不可达时定位断点与车体占用原因，禁止仅返回笼统失败。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_cv5zsvu8",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "动态锁区",
+      "description": "职责：管理禁行、消防、第三方混行与障碍锁区。混行区可规划穿越，执行前须完成对方许可。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_m7u12yh7",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "路径通行优先级",
+      "description": "职责：规定窄道、跟随、交会时的让行顺序。属路径通行权，非任务接单优先级。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_329muo51",
+      "parentId": "sk_09nnesxi",
+      "kind": "skill",
+      "name": "无环检查",
+      "description": "职责：在路径真正授出前校验多车是否形成互相等待环，防止死锁下发。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_1fs9qowu",
+      "parentId": "sk_3uh0hv2e",
+      "kind": "skill",
+      "name": "地图预处理",
+      "description": "职责：预计算规划所需几何与冲突表，运行期只查表不重算。表未就绪时距离与冲突结果不可信。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bootiuuz",
+      "parentId": "sk_1fs9qowu",
+      "kind": "skill",
+      "name": "扫掠体与距离",
+      "description": "职责：为每条边维护车体扫掠占用区及按行驶时间的距离表。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_0wvp8il6",
+      "parentId": "sk_1fs9qowu",
+      "kind": "skill",
+      "name": "冲突表",
+      "description": "职责：预判两边占用区是否相交，供多车规划冲突查询。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_rklqnt6m",
+      "parentId": "sk_1fs9qowu",
+      "kind": "skill",
+      "name": "L-MAPF",
+      "description": "职责：计算待命外形与沿边扫掠外形，并将两端待命外形并入边占用。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_djcjz23s",
+      "parentId": "sk_1fs9qowu",
+      "kind": "skill",
+      "name": "载具分级",
+      "description": "职责：在车型×载具组合过多时按外形归并为有限等级，再计算占区。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_w5fk6ah3",
+      "parentId": "sk_3uh0hv2e",
+      "kind": "skill",
+      "name": "AI地图",
+      "description": "职责：负责 AIMap 的地图生成、障碍识别与校验。\n典型问题：生成长时间转圈或失败。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_i6wpt348",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "任务流",
+      "description": "职责：负责任务流平台（TaskFlowPlatform :6054）的任务创建、编排、Worker 执行与 WCS 回调。\n边界：单未入调度池前，不归因于算法分配。\n典型问题：任务流卡住、回调积压、Worker 异常退出。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_1lsl5r5b",
+      "parentId": "sk_i6wpt348",
+      "kind": "skill",
+      "name": "订单拆任务",
+      "description": "职责：将上游订单拆解为可调度任务（搬运、充电、移库等），明确起终点与任务类型。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_37ine290",
+      "parentId": "sk_i6wpt348",
+      "kind": "skill",
+      "name": "任务入池",
+      "description": "职责：将任务推进调度任务池。池中不存在该任务时，不得先查分配算法。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_mkqb5avw",
+      "parentId": "sk_i6wpt348",
+      "kind": "skill",
+      "name": "任务状态",
+      "description": "职责：维护任务生命周期状态（待分配、执行中、完成、失败）并定位卡点。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_vamovi1v",
+      "parentId": "sk_i6wpt348",
+      "kind": "skill",
+      "name": "优先级与插单",
+      "description": "职责：定义任务执行顺序、紧急插单与优先级覆盖规则。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_7r39v27l",
+      "parentId": "sk_i6wpt348",
+      "kind": "skill",
+      "name": "上游回传",
+      "description": "职责：将任务结果回调 WMS/产线。回调积压时，调度侧已结束不等于上游已感知。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_3217wwwu",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "地图平台",
+      "description": "职责：负责地图平台（MapPlatform :6052）的路网编辑、导入导出与编辑锁。\n边界：与算法「动态地图」分立——本平台改图画图；上轨与运行连通性归动态地图。\n典型问题：编辑异常、编辑锁超时、地图无法打开。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_fxlajbw7",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "路网拓扑",
+      "description": "职责：维护点、节点、边拓扑；同车型共用有向图，不同车型不得混用。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_8bhg8ed3",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "绘制地图",
+      "description": "职责：支持手工绘制、保存与导入；地图无法打开时优先排查本能力。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ar12w5y8",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "地图生成",
+      "description": "职责：从点云、图纸或扫描生成可供调度使用的路网。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_eo6461ou",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "自动地图",
+      "description": "职责：在卡车/集装箱等场景扫描后，于底图上自动补临时库位与进出路径。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_6zi2yzu5",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "地图评估",
+      "description": "职责：评估路网连通性、通行代价与可调度性；本步骤不修改地图。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_nu0boty4",
+      "parentId": "sk_3217wwwu",
+      "kind": "skill",
+      "name": "地图优化",
+      "description": "职责：在既有图上优化连通、边代价、单向与禁行配置。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_oj5kvger",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "适配层",
+      "description": "职责：负责 RobotAdapter：调度标准协议（如 VDA5050）与各厂商私有协议的双向转换。\n边界：不负责分配/规划算法本身；连接中断导致的「车不动」优先查本层。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_p374ldq8",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "订单与状态",
+      "description": "职责：保证标准订单下发与车辆状态回传完整可达。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ar7ylgb1",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "动作与区域",
+      "description": "职责：映射取放货、充电等动作，以及限速区、禁行区等区域语义。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_sr3v6i1g",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "已确认路线",
+      "description": "职责：区分车必须执行段与可协商段（VDA5050 base / horizon）。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_o7np37wy",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "自研车适配",
+      "description": "职责：海豚之星（EP）适配器：标准订单↔自研协议，状态回传标准化。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_1mz2nlo3",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "科钛适配",
+      "description": "职责：科钛（Cotek）适配器：独立报文与连接，与其它厂家隔离。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_kc90fq13",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "睿芯行适配",
+      "description": "职责：睿芯行（RBrain）适配器：独立报文与连接，与其它厂家隔离。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_4vfgzosn",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "有光适配",
+      "description": "职责：有光适配器：独立报文与连接，与其它厂家隔离。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_4g546my4",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "连接保持",
+      "description": "职责：维护各适配器 MQTT/链路存活。断连将导致指令无法下发、状态无法上报。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_fjslxica",
+      "parentId": "sk_oj5kvger",
+      "kind": "skill",
+      "name": "手持下发",
+      "description": "职责：支持现场平板创建/下发任务。与车端是否收到路径分属不同职责。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_t4bujs7j",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "库位平台",
+      "description": "职责：负责库位平台（StoragePlatform :6053）的库位、库区、载具主数据与尺寸规则。\n典型问题：库位数据错误、导入失败、连接泄漏。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ort2gj2p",
+      "parentId": "sk_t4bujs7j",
+      "kind": "skill",
+      "name": "库位与尺寸",
+      "description": "职责：维护库位长宽高、操作高度及载具外形尺寸。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_vbh1ave5",
+      "parentId": "sk_t4bujs7j",
+      "kind": "skill",
+      "name": "车与载具匹配",
+      "description": "职责：判定指定车型是否可搬运指定载具/货物。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bqv2q22m",
+      "parentId": "sk_t4bujs7j",
+      "kind": "skill",
+      "name": "车型差异",
+      "description": "职责：维护车型库（尺寸、货叉、可执行动作）。非某厂家协议适配。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_qnrh7r1g",
+      "parentId": "sk_t4bujs7j",
+      "kind": "skill",
+      "name": "多点接驳",
+      "description": "职责：支持单库位多车型、多载具、多停车点的接驳配置。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_uzazizbh",
+      "parentId": "sk_t4bujs7j",
+      "kind": "skill",
+      "name": "定位点推算",
+      "description": "职责：按出入库方向与少量参数，推算不同车型/载具在同一库位的停车点。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_mrwlskbz",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "设备平台",
+      "description": "职责：负责设备平台（DevicePlatform :6051）对门、电梯、输送线、交通灯等的调度侧控制。\n典型问题：设备控制失败、硬件通信异常、门控关闭导致门口等待。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_hia3rpxy",
+      "parentId": "sk_mrwlskbz",
+      "kind": "skill",
+      "name": "设备开关",
+      "description": "职责：执行门、电梯、输送线、交通灯等设备的开闭与到位控制。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_6ozc711f",
+      "parentId": "sk_mrwlskbz",
+      "kind": "skill",
+      "name": "设备报文",
+      "description": "职责：配置并维护与设备通信的协议报文内容。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_cgx87f7z",
+      "parentId": "sk_mrwlskbz",
+      "kind": "skill",
+      "name": "设备时机",
+      "description": "职责：定义在何种任务、何种路径步骤触发设备动作。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_x8p2qhlb",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "仿真",
+      "description": "职责：负责仿真平台（SimulatorPlatform）中的任务、车辆与外设仿真验证。\n典型问题：仿真车不移动、仿真场景异常。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_l8gew7s3",
+      "parentId": "sk_x8p2qhlb",
+      "kind": "skill",
+      "name": "单车仿真",
+      "description": "职责：验证单车按规划路径完成单任务的闭环。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_5givflcm",
+      "parentId": "sk_x8p2qhlb",
+      "kind": "skill",
+      "name": "多车仿真",
+      "description": "职责：验证多车并发下的抢路、冲突与通行表现。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_5goikzx1",
+      "parentId": "sk_x8p2qhlb",
+      "kind": "skill",
+      "name": "调度评价",
+      "description": "职责：以完成时间、绕路、等待等指标评估算法与配置效果。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_36o220ff",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "监控平台",
+      "description": "职责：负责监控平台（MonitorPlatform :6070）的鉴权、审计、运行看板，以及故障初判与跨服务日志串联入口。\n边界：不代替算法算出分配/路径，负责观察与定位。\n典型问题：看板不刷新、鉴权失败、操作日志缺失。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_evl2tcwq",
+      "parentId": "sk_36o220ff",
+      "kind": "skill",
+      "name": "状态看板",
+      "description": "职责：展示车辆位置、任务停滞点与系统存活状态。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_j81y77s8",
+      "parentId": "sk_36o220ff",
+      "kind": "skill",
+      "name": "回放与日志",
+      "description": "职责：按时间点回放路径与状态，对齐调度与车端日志。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_jn34os0b",
+      "parentId": "sk_36o220ff",
+      "kind": "skill",
+      "name": "按症状分流",
+      "description": "职责：按「车不动 / 分不出 / 不充电 / 不跨层 / 不连通」等症状，初判应归属的服务模块。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_0js2o5jd",
+      "parentId": "sk_36o220ff",
+      "kind": "skill",
+      "name": "跨服务串联",
+      "description": "职责：以车号、任务号、子任务号、地图号串联任务流、算法与适配层证据链。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_vb6oy17c",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "基础",
+      "description": "职责：调度底座能力——任务进得来、算法叫得动、指令发得出、车的状态收得回；整平台挂了或全员离线，先看这里。\n边界：不负责算出该派谁、该走哪条路（归算法）；不负责各厂家私有协议（归适配层）；不负责上游订单怎么拆、结果怎么回 WMS（归任务流）。\n典型问题：平台整体不可用、全员离线、有蓝路径但车一直收不到、单车反复不上线、门前一直等却没去叫门。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bgybjibf",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "平台存活",
+      "description": "职责：保证调度基础整体可用。基础不可用则分配、规划、下发全部停摆，应先恢复再查算法。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_sidqxhgq",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "任务接入",
+      "description": "职责：把任务流送来的单接进调度侧，按策略筛选后交给算法做分配；单进了任务流但调度侧没有，先查本项。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_wbkiaw0k",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "叫算法与回收结果",
+      "description": "职责：向算法提交车辆状态与待分配任务，并收回分配/规划结果交给后续下发。算法调不通时，表现为调度停摆而非「算错」。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_xgn7sjsu",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "指令下发",
+      "description": "职责：把已规划路径变成车上可执行的指令并发出去。有规划结果但车不动、蓝路径不变绿，优先查本项，而不是再改算法参数。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_hqt4le23",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "车辆在线与可调度",
+      "description": "职责：判定哪些车在线、可参与调度。车不在可调度集合里，就不会被分单；单车反复上下线，需与现场网络、适配层断连区分。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_we3za5nd",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "状态回传",
+      "description": "职责：持续收回车的位置、任务进度与调度状态，供界面展示并反馈给算法下一轮计算。状态收不回来，会表现为车「假死」或分配依据过时。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_on6jvk8g",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "运行中叫设备",
+      "description": "职责：车走到门、电梯等节点时，由基础发起叫门/叫梯等动作。门前一直等，先确认是否触发了设备请求，再查设备平台本身。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_2o8jftul",
+      "parentId": "sk_vb6oy17c",
+      "kind": "skill",
+      "name": "运行画面推送",
+      "description": "职责：把车辆与任务运行态推到监控画面。算法仍在算、车仍在动，但看板不刷新时，查本项。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_8pwm2p8t",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "调度部署",
+      "description": "职责：负责 USP/调度侧环境配置、版本升级与库表迁移（含 SystemUpdate 等）。\n边界：属调度系统运维，不含现场实施交付与产线网络施工。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_064r3hsh",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "数据分析",
+      "description": "职责：负责数据分析平台（DataAnalysisPlatform）的调度相关报表与数据看板。\n典型问题：报表数据异常、数据看板不可用。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_mpola7ji",
+      "parentId": "sk_ct06ib7p",
+      "kind": "skill",
+      "name": "许可证",
+      "description": "职责：负责许可证平台（LicensePlatform）的许可证生成与校验。\n典型问题：系统提示许可证无效或过期。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_y5zlb53y",
+      "parentId": "dom_vxnp6hp5",
+      "kind": "skill",
+      "name": "车体统筹",
+      "description": "管「车身上能动的、带电的、保安全的」实物故障，不管定位算法、调度算路、现场 WiFi。\n分流：异响/变形/货叉顶升卡 → 机械结构；走不动/打滑/电机减速机 → 驱动行走；充不进电/掉电/线束虚接 → 电气电源；急停防撞一直触发 → 安全硬件。\n易误派：撞门先问通道是否变窄（现场环境）；充不进电要能区分是桩、接触还是电池；线束断了会像软件坏，别直接甩车端。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_is2zq0kn",
+      "parentId": "sk_y5zlb53y",
+      "kind": "skill",
+      "name": "机械结构",
+      "description": "车架、外壳、货叉、顶升、导向与轮系安装。异响、卡死、变形、货叉不到位、顶升卡滞、安装偏、轴承异响，都归这一块。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_kmxbgcbj",
+      "parentId": "sk_y5zlb53y",
+      "kind": "skill",
+      "name": "驱动行走",
+      "description": "电机、减速机、差速/舵轮、轮系。走不动、打滑、单侧无力、过热堵转、减速机漏油、舵轮转向不到位，都归这一块。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ewwtwadx",
+      "parentId": "sk_y5zlb53y",
+      "kind": "skill",
+      "name": "电气电源",
+      "description": "电池、BMS、充电接触、线束与 IO。电量跳变、保护关机、充不进电、触点氧化、断线虚接、看起来像软件坏，先看这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_byir2i2a",
+      "parentId": "sk_y5zlb53y",
+      "kind": "skill",
+      "name": "安全硬件",
+      "description": "急停、防撞条、安全激光、声光指示。触发后车不能动时，先确认是不是真触发、复位后是否仍报故障。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_9tpv5wh9",
+      "parentId": "dom_dc1u30je",
+      "kind": "skill",
+      "name": "车端统筹",
+      "description": "管车上跑的软件能力：知不知道自己在哪、看不看得见障碍、跟不跟得住轨迹、能不能和调度把话说清。不管车体零件、现场无线、调度算法本身。\n分流：不知道在哪/对不上图 → 定位导航；误停漏检/雷达相机异常 → 感知避障；跟线抖/动作指令不对/控制器报错 → 运动控制；心跳状态上报/固件版本 → 车载通信。\n易误派：定位漂先排除反光粉尘（现场环境）；整片区掉线先排除网络；调度不派车不是车端问题。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_lno6xxh6",
+      "parentId": "sk_9tpv5wh9",
+      "kind": "skill",
+      "name": "定位导航",
+      "description": "SLAM、建图、重定位、里程计与地图匹配。建图漂移、开机对不上图、轮速/惯导与激光对不上，车不知道自己在哪，都归这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_y0u75vb1",
+      "parentId": "sk_9tpv5wh9",
+      "kind": "skill",
+      "name": "感知避障",
+      "description": "激光雷达、相机、超声与障碍判定。点云异常、遮挡标定偏、误停、漏检、该停不停，都归这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_ykkq4kwn",
+      "parentId": "sk_9tpv5wh9",
+      "kind": "skill",
+      "name": "车载通信",
+      "description": "车内网关、与调度的心跳/状态上报、固件与版本。和现场 WiFi/交换机分开：这里是车端怎么说话。断线表象先排除网络域。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_1oi7en29",
+      "parentId": "dom_fea79ycm",
+      "kind": "skill",
+      "name": "网络统筹",
+      "description": "管车到调度之间的通路是否通：无线覆盖、交换机、链路丢包时延。不管车端协议怎么解析，也不管调度算不算得出路。\n分流：某区域/拐角/电梯口才断 → 现场无线；机房口 down、VLAN 不通 → 有线交换；能连上但抖、超时、MQTT 反复断 → 链路质量。\n先做范围判定：一片车全挂多半是网；一台车全场都挂再怀疑车端或单车无线模组。\n易误派：「车不动」经常是断连表象，先确认链路再查适配器；别和车载通信、调度车端对接混成一单。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_kqstsvyp",
+      "parentId": "sk_1oi7en29",
+      "kind": "skill",
+      "name": "现场无线",
+      "description": "WiFi 覆盖、漫游、AP、干扰与信道。某库区/电梯口信号弱、跨 AP 掉线、同频干扰，车走走停停进某区就断，先看这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bdse13it",
+      "parentId": "sk_1oi7en29",
+      "kind": "skill",
+      "name": "有线交换",
+      "description": "交换机、端口、VLAN。口 down、错包、环路，或车/调度/上游不在同一可达网段，归这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_pa41ugvg",
+      "parentId": "sk_1oi7en29",
+      "kind": "skill",
+      "name": "链路质量",
+      "description": "丢包、时延抖动、MQTT/长连接会话。指令偶发丢、超时重连、看起来像车不动——先确认是链路还是车端适配器。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_luaqqi2u",
+      "parentId": "dom_xth3qc05",
+      "kind": "skill",
+      "name": "对接统筹",
+      "description": "管调度外侧怎么把单接进来、状态怎么回出去：上位系统、产线 PLC 信号、许可与部署环境。调度池里已有单之后的分车算路，不归这里。\n分流：WMS/MES 字段、回传、状态机对不齐 → 上位系统；进车出车/呼叫联锁/点表 → 产线信号；license、账号、换环境地址版本 → 许可与部署。\n铁律：池里没有这张单，不要先怪调度分配；调度已完成上位还不知道，先看回传与回调，不是路径规划。\n易误派：叫门叫梯若是调度外设任务走调度；产线侧信号不到走这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_y6all0c1",
+      "parentId": "sk_luaqqi2u",
+      "kind": "skill",
+      "name": "上位系统",
+      "description": "WMS/MES 下单字段、状态回传、双方状态机。订单点位对不上、调度已完成上位还不知道、完成/失败定义不一致，都归这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_b60uqn13",
+      "parentId": "sk_luaqqi2u",
+      "kind": "skill",
+      "name": "产线信号",
+      "description": "PLC、进车/出车、呼叫与联锁、点表时序。和调度「叫门叫梯」相邻，但责任在对接侧信号。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_h2beuscv",
+      "parentId": "sk_luaqqi2u",
+      "kind": "skill",
+      "name": "许可与部署",
+      "description": "License、对接账号证书、环境地址、接口版本与映射表。换环境后接口全挂、许可过期、权限不足，归这里。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_qortv3bn",
+      "parentId": "dom_szn9aam6",
+      "kind": "skill",
+      "name": "环境统筹",
+      "description": "管车外面的现场条件，不修车也不改算法。很多「车坏了」「定位丢了」其实是现场变了。\n分流：坑洼油污坡度通道窄 → 地面通道；强光玻璃金属反光 → 光照反光；堆货行人叉车 → 障碍混行；粉尘温湿度凝露 → 气候粉尘。\n开口先问：最近地面/通道/堆放/光照有没有变？有变优先环境，再决定要不要带硬件或车端。\n易误派：撞门别只派机械；定位漂别只派 SLAM——反光粉尘常是根因。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bas7zgy3",
+      "parentId": "sk_qortv3bn",
+      "kind": "skill",
+      "name": "地面通道",
+      "description": "坑洼、积水、油污、坡度、地坪接缝、通道过窄。撞门、打滑、卡轮常从这里起，可连带车体硬件。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_g2kwo2bw",
+      "parentId": "sk_qortv3bn",
+      "kind": "skill",
+      "name": "光照反光",
+      "description": "强光、阴影、玻璃/金属/地面反光。视觉或激光退化、定位漂，看起来像车端软件问题。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_47zzl04j",
+      "parentId": "sk_qortv3bn",
+      "kind": "skill",
+      "name": "障碍混行",
+      "description": "临时堆放、行人、叉车混行。纸箱托盘占道、频繁停避，先问现场有没有变。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_vh59yoqw",
+      "parentId": "sk_qortv3bn",
+      "kind": "skill",
+      "name": "气候粉尘",
+      "description": "粉尘烟雾遮挡镜头/激光，过冷过热、凝露影响电池与电气。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_r1hzrh0a",
+      "parentId": "dom_ynn7b6w3",
+      "kind": "skill",
+      "name": "实施统筹",
+      "description": "管交付落地：能不能装上、调通、验过并移交，不是售后排障主入口。线上已跑起来的故障应按六域分流，不要堆在实施。\n分流：装机、环境准备、基础连通 → 部署安装；标定联调、验收清单、移交材料 → 调试验收。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_tlmixz4b",
+      "parentId": "sk_r1hzrh0a",
+      "kind": "skill",
+      "name": "部署安装",
+      "description": "现场装机、环境准备、基础连通。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_bw2ywi0e",
+      "parentId": "sk_r1hzrh0a",
+      "kind": "skill",
+      "name": "调试验收",
+      "description": "标定、联调、上线清单、验收项与移交材料。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_tnw5qpqh",
+      "parentId": "dom_cn2ldd1t",
+      "kind": "skill",
+      "name": "售前统筹",
+      "description": "管成交前：方案是否可行、怎么配、怎么报，以及交付前咨询。已签约进场后的故障不归售前硬扛。\n分流：车型与方案边界、可行性答疑 → 方案选型；报价口径与配置清单 → 报价商务。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_okrqfus4",
+      "parentId": "sk_tnw5qpqh",
+      "kind": "skill",
+      "name": "方案选型",
+      "description": "车型、方案可行性、边界条件、交付前答疑。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "sk_h65dfn8a",
+      "parentId": "sk_tnw5qpqh",
+      "kind": "skill",
+      "name": "报价商务",
+      "description": "报价口径、配置清单。",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_ai3y1mo4",
+      "parentId": "dom_vxnp6hp5",
+      "kind": "org",
+      "orgKind": "company",
+      "name": "浙江中力机械股份有限公司",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_0v4la6nu",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "电动车事业部",
+      "description": "",
+      "vehicleModels": "XSC121、XS081、XSC201、XCS151、EXP20、XPL201P"
+    },
+    {
+      "id": "org_dhoey0hw",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "电叉事业部",
+      "description": "",
+      "vehicleModels": "XFO151"
+    },
+    {
+      "id": "org_qs6bqsc6",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "E车事业部",
+      "description": "",
+      "vehicleModels": "XS1152、XP201"
+    },
+    {
+      "id": "org_3rawrt77",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "EZ事业部",
+      "description": "",
+      "vehicleModels": "EXP15、XCD101、XPG151、XFC001"
+    },
+    {
+      "id": "org_uqkkdwiw",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "智能规划研究院",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_h8tfqaa3",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "机器人事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_968hubfe",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "DAS部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_yjilwxsn",
+      "parentId": "org_nj1w3fsd",
+      "kind": "org",
+      "orgKind": "department",
+      "name": "前移式事业部",
+      "description": "",
+      "vehicleModels": ""
+    },
+    {
+      "id": "org_0xd3e2wy",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "name": "电叉事业部",
+      "description": "",
+      "vehicleModels": "XFO151"
+    },
+    {
+      "id": "org_20xc5m9s",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "name": "E车事业部",
+      "description": "",
+      "vehicleModels": "XS1152、XP201"
+    },
+    {
+      "id": "org_wcktu7nz",
+      "parentId": "org_ai3y1mo4",
+      "kind": "org",
+      "name": "EZ事业部",
+      "description": "",
+      "vehicleModels": "EXP15、XCD101、XPG151、XFC001"
+    }
+  ],
+  "mounts": [
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3a6ru85QY_WObaZ4Lvye_XM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3dkpTOSM4_eVMhgeAJwC7nY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3dpnlcz0RxuUAcr94niKaO0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3cU84mPxIn6cQFyHt2vNUUc",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3e8Lpa689OQHmGRV-kVcVIc",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3ehhsk124jvTqhpNSX6xLqo",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3erOs9Tku1jOpFCpASvNu28",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3RNsDC5cN0igT7h-j2sdu9Q",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3f_XqVL75qkCns1hblJ-8UM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3S7gz7vt7c-unlV67_Yym18",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3ScbUCoqVgyVfYBnfEMwJa4",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3UFIDX0JjxxINgJKPPdfdwA",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3T0vqcFTr9act5aFFPD3v0E",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3Vy77OFJhhuPoLQ-yUVlPZE",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3WmUBkYm1ea7fkLg9Igp4r0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3WrfvAMoMi7STw8uFy4lHJY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3X3zAm_chmq7XVtyhrbNjFk",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3Zu0l5jFSOsorAqoTNrlleM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3ZegPAIBfliE1PdQG3R6SU0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3YT421uj6JL4cqc1QAU4V7U",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3YF_JieCp7bXyCaFA26lsrs",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_2ev8i800",
+      "userId": "user_77d3ac3f",
+      "role": "owner"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3a6ru85QY_WObaZ4Lvye_XM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3dkpTOSM4_eVMhgeAJwC7nY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3dpnlcz0RxuUAcr94niKaO0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3cU84mPxIn6cQFyHt2vNUUc",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3e8Lpa689OQHmGRV-kVcVIc",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3ehhsk124jvTqhpNSX6xLqo",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3erOs9Tku1jOpFCpASvNu28",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3RNsDC5cN0igT7h-j2sdu9Q",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3f_XqVL75qkCns1hblJ-8UM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3S7gz7vt7c-unlV67_Yym18",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3ScbUCoqVgyVfYBnfEMwJa4",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3UFIDX0JjxxINgJKPPdfdwA",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3T0vqcFTr9act5aFFPD3v0E",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3Vy77OFJhhuPoLQ-yUVlPZE",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3WmUBkYm1ea7fkLg9Igp4r0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3WrfvAMoMi7STw8uFy4lHJY",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3X3zAm_chmq7XVtyhrbNjFk",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3Zu0l5jFSOsorAqoTNrlleM",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3ZegPAIBfliE1PdQG3R6SU0",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3YT421uj6JL4cqc1QAU4V7U",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_uqkkdwiw",
+      "userId": "oD5oY3YF_JieCp7bXyCaFA26lsrs",
+      "role": "member"
+    },
+    {
+      "nodeId": "org_4iugwspe",
+      "userId": "oD5oY3UFIDX0JjxxINgJKPPdfdwA",
+      "role": "owner"
+    },
+    {
+      "nodeId": "sk_evl2tcwq",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_9d1yf65r",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_cv5zsvu8",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_hkufdasq",
+      "userId": "oD5oY3S7gz7vt7c-unlV67_Yym18",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_51li8ggj",
+      "userId": "oD5oY3f_XqVL75qkCns1hblJ-8UM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_jfvsl8nu",
+      "userId": "oD5oY3Zu0l5jFSOsorAqoTNrlleM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_9d1yf65r",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_wjia4smu",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_pk0udg87",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_29pqmt52",
+      "userId": "oD5oY3dpnlcz0RxuUAcr94niKaO0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_51li8ggj",
+      "userId": "oD5oY3UQttdWFOnN14pDx-R9z7vM",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_7r39v27l",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_1lsl5r5b",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_evl2tcwq",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_za2xdxcj",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_z2c4bet2",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_1mz2nlo3",
+      "userId": "oD5oY3d06jOMSf_bkd-1DjDkZByY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_o7np37wy",
+      "userId": "oD5oY3WrfvAMoMi7STw8uFy4lHJY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_kc90fq13",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_ort2gj2p",
+      "userId": "oD5oY3ScbUCoqVgyVfYBnfEMwJa4",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_ort2gj2p",
+      "userId": "oD5oY3WrfvAMoMi7STw8uFy4lHJY",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_ort2gj2p",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_qnrh7r1g",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_uzazizbh",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_vbh1ave5",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_8bhg8ed3",
+      "userId": "oD5oY3ScbUCoqVgyVfYBnfEMwJa4",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_w5fk6ah3",
+      "userId": "oD5oY3X3zAm_chmq7XVtyhrbNjFk",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_fxlajbw7",
+      "userId": "oD5oY3X3zAm_chmq7XVtyhrbNjFk",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_z2c4bet2",
+      "userId": "oD5oY3ScbUCoqVgyVfYBnfEMwJa4",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_5givflcm",
+      "userId": "oD5oY3erOs9Tku1jOpFCpASvNu28",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_l8gew7s3",
+      "userId": "oD5oY3erOs9Tku1jOpFCpASvNu28",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_hia3rpxy",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_oj5kvger",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_cgx87f7z",
+      "userId": "oD5oY3bb9zbatEt4xXZf5HBffJW0",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_5goikzx1",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_fxlajbw7",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_5givflcm",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_bqv2q22m",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_4g546my4",
+      "userId": "oD5oY3bC57Jug8w_uzmAHB375NJI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_jn34os0b",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_j81y77s8",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_0js2o5jd",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_evl2tcwq",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_9l3gsvr3",
+      "userId": "oD5oY3YFm77vT_qe3Z9b0IpgKrLI",
+      "role": "specialist"
+    },
+    {
+      "nodeId": "sk_fjslxica",
+      "userId": "oD5oY3erOs9Tku1jOpFCpASvNu28",
+      "role": "specialist"
+    }
+  ]
+}

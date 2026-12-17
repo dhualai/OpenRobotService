@@ -15,6 +15,13 @@ export interface KnowledgePoint {
   source_excerpt: string;
 }
 
+export interface ArticleMedia {
+  id: string;
+  kind: 'image' | 'video';
+  name: string;
+  caption: string;
+}
+
 export interface ArticleContent {
   title: string;
   category: string;
@@ -26,10 +33,11 @@ export interface ArticleContent {
   cautions: string;
   example: string;
   warnings: string[];
+  media?: ArticleMedia[];
 }
 
 export interface SourceTask { id: string; title: string; status: 'closed' | 'archiving' | 'archived'; summary: string }
-export interface SourceRecommendations { source: SourceTask; items: SourceTask[]; matching_method: 'text' }
+export interface SourceRecommendations { source: SourceTask; items: SourceTask[]; matching_method: 'vector'; retrieval_status: 'ok' | 'unavailable' }
 export interface Material { name: string; text: string; provenance: string }
 export interface SourceInput { task_ids: (number | string)[]; materials: Material[] }
 export interface SourceSnapshot {
@@ -64,6 +72,8 @@ export interface LearningQuestion {
   article_title?: string;
   current_version?: number;
   article_enabled?: boolean;
+  review_task_id?: string;
+  review_revision?: number;
 }
 
 export interface Generation {
@@ -111,6 +121,9 @@ export interface LearningPreview {
 }
 export interface PreviewResult { is_correct: boolean; correct_answer: string[]; explanation: string; source_excerpt: string }
 export interface PageResult<Item> { items: Item[]; total: number }
+export interface LearningReviewer {
+  id: string; username: string; name: string; department_id: string | null; department: string;
+}
 
 const request = <Result>(path: string, options: RequestOptions = {}) =>
   createRequest(API_CONFIG.ADMIN.BASE_URL, '知识点与题库')<Result>(`/learning${path}`, { skipCache: true, ...options });
@@ -137,14 +150,37 @@ export const generateLearning = (id: string, body: {
   question_types?: QuestionType[]; difficulty?: keyof typeof DIFFICULTIES;
 }) => write<Generation>(`/articles/${id}/generate`, body, 'POST', 180000);
 export const getLearningGeneration = (id: string, requestId: string) => request<Generation>(`/articles/${id}/generations/${requestId}`);
+export const uploadLearningMedia = (articleId: string, file: File, reviewId?: string) => {
+  const body = new FormData();
+  body.append('file', file);
+  return createRequest(API_CONFIG.TASKS.BASE_URL, '文章媒体')<ArticleMedia>(
+    `/learning/articles/${encodeURIComponent(articleId)}/media${reviewId ? `?review_id=${encodeURIComponent(reviewId)}` : ''}`,
+    { method: 'POST', body, skipCache: true, timeout: 180000 });
+};
+export const getLearningMediaUrl = (articleId: string, mediaId: string, reviewId?: string) =>
+  createRequest(API_CONFIG.TASKS.BASE_URL, '文章媒体')<{ url: string }>(
+    `/learning/articles/${encodeURIComponent(articleId)}/media/${encodeURIComponent(mediaId)}${reviewId ? `?review_id=${encodeURIComponent(reviewId)}` : ''}`,
+    { skipCache: true }).then((result) => ({ ...result,
+      url: result.url.startsWith('/learning/') ? `${API_CONFIG.TASKS.BASE_URL}${result.url}` : result.url,
+    }));
 export const adoptLearningArticle = (id: string, requestId: string, revision: number) =>
   write<ArticleDetail>(`/articles/${id}/generations/${requestId}/adopt`, { revision });
 export const listLearningQuestions = (keyword = '', state = '', page = 1) =>
   request<PageResult<LearningQuestion>>(`/questions?${query(keyword, state, page)}`);
+export const listLearningReviewers = () => request<{ items: LearningReviewer[] }>('/reviewers');
 export const saveLearningQuestion = (id: string, revision: number, content: QuestionContent) =>
   write<LearningQuestion>(`/questions/${id}`, { revision, content }, 'PUT');
-export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '') =>
-  write<LearningQuestion>(`/questions/${id}/actions`, { revision, action, reason, verified: action === 'approve' });
+export const createLearningQuestion = (articleId: string, revision: number, content: QuestionContent) =>
+  write<LearningQuestion>(`/articles/${encodeURIComponent(articleId)}/questions`, { revision, content });
+export const deleteLearningQuestion = (id: string, revision: number) =>
+  write<{ id: string; deleted: boolean }>(`/questions/${encodeURIComponent(id)}`, { revision }, 'DELETE');
+export const submitLearningArticleReview = (articleId: string, revision: number, reviewerId?: string, rewardAmount = 0) =>
+  write<{ review_task_id: string; review_revision: number; question_count: number }>(`/articles/${encodeURIComponent(articleId)}/review`, { revision, reviewer_id: reviewerId ?? null, reward_amount: rewardAmount });
+export const actLearningQuestion = (id: string, revision: number, action: 'submit' | 'approve' | 'reject' | 'enable' | 'disable', reason = '', reviewerId?: string, reviewRevision?: number, rewardAmount = 0) =>
+  write<LearningQuestion & { review_task_id?: string }>(`/questions/${id}/actions`, {
+    revision, action, reason, verified: action === 'approve', ...(action === 'submit' ? { reviewer_id: reviewerId ?? null, reward_amount: rewardAmount } : {}),
+    ...(reviewRevision !== undefined ? { review_revision: reviewRevision } : {}),
+  });
 export const getLearningPreview = (id: string, availableOnly = false) =>
   request<LearningPreview>(`/articles/${id}/preview?available_only=${availableOnly}`);
 export const answerLearningPreview = (id: string, questionId: string, answers: string[]) =>

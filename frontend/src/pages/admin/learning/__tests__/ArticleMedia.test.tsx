@@ -1,0 +1,72 @@
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as api from '@/api/learning';
+import ArticleMediaEditor, { ArticleMediaGallery } from '../ArticleMedia';
+
+vi.mock('@/api/learning', async (original) => ({ ...await original<typeof import('@/api/learning')>(),
+  uploadLearningMedia: vi.fn(), getLearningMediaUrl: vi.fn() }));
+
+const image = { id: `${'a'.repeat(32)}.png`, kind: 'image' as const, name: '检查图.png', caption: '接线示意' };
+const video = { id: `${'b'.repeat(32)}.mp4`, kind: 'video' as const, name: '操作视频.mp4', caption: '' };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  URL.createObjectURL = vi.fn(() => 'blob:uploaded-media');
+  URL.revokeObjectURL = vi.fn();
+  vi.mocked(api.getLearningMediaUrl).mockResolvedValue({ url: 'https://storage.example/signed' });
+});
+
+describe('文章人工媒体', () => {
+  it('上传后追加而非替换已有内容，并支持说明和移除', async () => {
+    vi.mocked(api.uploadLearningMedia).mockResolvedValue(video);
+    const changed = vi.fn();
+    const busy = vi.fn();
+    const { rerender } = render(<ArticleMediaEditor articleId="article-1" value={[image]} onChange={changed} onBusyChange={busy} />);
+    const file = new File(['video'], '操作视频.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByLabelText('上传图片或视频'), { target: { files: [file] } });
+    await waitFor(() => expect(changed).toHaveBeenCalledWith([image, video]));
+    expect(api.uploadLearningMedia).toHaveBeenCalledWith('article-1', file, undefined);
+    expect(busy).toHaveBeenLastCalledWith(false);
+    rerender(<ArticleMediaEditor articleId="article-1" value={[image, video]} onChange={changed} />);
+    fireEvent.change(screen.getByRole('textbox', { name: '媒体说明1' }), { target: { value: '人工补充说明' } });
+    expect(changed).toHaveBeenLastCalledWith([{ ...image, caption: '人工补充说明' }, video]);
+    fireEvent.click(screen.getByRole('button', { name: '移除媒体1' }));
+    expect(changed).toHaveBeenLastCalledWith([video]);
+    await waitFor(() => expect(screen.queryByLabelText('正在加载操作视频.mp4')).not.toBeInTheDocument());
+  });
+
+  it('上传失败保留已有媒体并允许重试', async () => {
+    vi.mocked(api.uploadLearningMedia).mockRejectedValueOnce(new Error('上传失败'));
+    const changed = vi.fn();
+    render(<ArticleMediaEditor articleId="article-1" value={[image]} onChange={changed} />);
+    fireEvent.change(screen.getByLabelText('上传图片或视频'), { target: { files: [new File(['x'], 'test.png')] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('上传失败');
+    expect(changed).not.toHaveBeenCalled();
+    expect(screen.getByText('检查图.png')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '添加图片 / 视频' })).toBeEnabled();
+  });
+
+  it('预览同时显示图片和可播放视频，使用授权后的临时地址', async () => {
+    const { container } = render(<ArticleMediaGallery articleId="article-1" reviewId="123" media={[image, video]} />);
+    expect(await screen.findByAltText('接线示意')).toHaveAttribute('src', 'https://storage.example/signed');
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('controls'));
+    expect(container.querySelector('video')).toHaveAttribute('preload', 'metadata');
+    expect(api.getLearningMediaUrl).toHaveBeenCalledWith('article-1', image.id, '123');
+    expect(api.getLearningMediaUrl).toHaveBeenCalledWith('article-1', video.id, '123');
+  });
+
+  it('审核人尚未保存的上传使用本地预览，不提前访问文章版本中的私有媒体', async () => {
+    vi.mocked(api.uploadLearningMedia).mockResolvedValue(image);
+    function Editor() {
+      const [media, setMedia] = useState<api.ArticleMedia[]>([]);
+      return <ArticleMediaEditor articleId="article-1" reviewId="123" value={media} onChange={setMedia} />;
+    }
+    const { unmount } = render(<Editor />);
+    fireEvent.change(screen.getByLabelText('上传图片或视频'), { target: { files: [new File(['x'], '检查图.png')] } });
+    expect(await screen.findByAltText('接线示意')).toHaveAttribute('src', 'blob:uploaded-media');
+    expect(api.getLearningMediaUrl).not.toHaveBeenCalled();
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:uploaded-media');
+  });
+});

@@ -12,6 +12,7 @@ import {
   PERMISSION_VIEW_ALL,
   PERMISSION_LICENSE_EXPORT,
   PERMISSION_USER_EXPORT,
+  PERMISSION_LICENSE_APPLY,
 } from '@/stores/auth';
 import ProjectImport from './ProjectImport';
 import ProjectAuth from './ProjectAuth';
@@ -21,7 +22,7 @@ import {
   MacFolderClosed, MacWallet, MacKeyRound, MacUsers,
 } from '@/shared/components/macaronIcons';
 
-interface Project { id?: string; project_code?: string; name: string; }
+interface Project { id?: string; project_code?: string; name: string; contact_person_id?: string | null; }
 
 // 可折叠区域：点击标题切换展开/收起（参考 macaron CollapsibleSection：
 // card/nested 两变体 + grid-template-rows 高度过渡动画）
@@ -49,7 +50,7 @@ const CollapsibleSection = ({ icon, title, variant = 'card', open, onToggle, chi
 
 export default function ProjectManage() {
   const request = createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin');
-  const { hasPermission } = useAuthStore();
+  const { hasPermission, userId } = useAuthStore();
   const canViewAll = hasPermission(PERMISSION_VIEW_ALL);
   // 基于权限代码管控导出按钮：license / users 各自独立，all 需两者皆有
   const canExportLicense = hasPermission(PERMISSION_LICENSE_EXPORT);
@@ -62,6 +63,11 @@ export default function ProjectManage() {
   const [projectSearch, setProjectSearch] = useState('');
   const [projectLoading, setProjectLoading] = useState(true);
   const [projectPickerVisible, setProjectPickerVisible] = useState(false);
+
+  // 申请授权资格：有权限码 或 当前选中项目的对接人为当前用户（项目联系人自带申请资格）
+  // 放在 selectedProject useState 声明之后，避免 const TDZ 白屏
+  const canApplyLicense = hasPermission(PERMISSION_LICENSE_APPLY)
+    || Boolean(selectedProject?.contact_person_id && userId && selectedProject.contact_person_id === userId);
 
   // 两个区域折叠状态（默认展开）
   const [sectionImportOpen, setSectionImportOpen] = useState(true);
@@ -161,9 +167,11 @@ export default function ProjectManage() {
           )}
         </div>
 
-        <CollapsibleSection variant="nested" icon={<MacKeyRound size={16} />} title="项目licences授权" open={subLicensesOpen} onToggle={() => setSubLicensesOpen((v) => !v)}>
-          <ProjectAuth selectedProject={selectedProject} />
-        </CollapsibleSection>
+        {canApplyLicense && (
+          <CollapsibleSection variant="nested" icon={<MacKeyRound size={16} />} title="项目licences授权" open={subLicensesOpen} onToggle={() => setSubLicensesOpen((v) => !v)}>
+            <ProjectAuth selectedProject={selectedProject} />
+          </CollapsibleSection>
+        )}
 
         <CollapsibleSection variant="nested" icon={<MacUsers size={16} />} title="项目人员授权" open={subPeopleOpen} onToggle={() => setSubPeopleOpen((v) => !v)}>
           <ProjectPeople selectedProject={selectedProject} />

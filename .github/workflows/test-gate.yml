@@ -7,6 +7,7 @@
 #   - ui-smoke 不并入（环境重、失败隔离价值高），仍由 ui-smoke.yml 按前端路径独立触发
 #   - 所有凭据用 secrets/vars 回落，不新增明文
 name: Test Gate (push test)
+run-name: ${{ inputs.deployment_sha && format('Test Gate for deployment {0} ({1}/{2})', inputs.deployment_sha, inputs.deployment_run_id, inputs.deployment_run_attempt) || github.event.head_commit.message || 'Test Gate' }}
 
 on:
   push:
@@ -16,53 +17,136 @@ on:
       - "backend/**"
       - "frontend/**"
       - "ai/**"
+      - "dags/notification_dag.py"
       - ".github/workflows/test-gate.yml"
   workflow_dispatch:
+    inputs:
+      ui_evidence_run_id:
+        description: "同一提交的 UI Regression 运行编号，用于关联页面证据"
+        type: string
+        required: false
+      learner_evidence_run_id:
+        description: "学员答题实跑的 UI Regression 运行编号"
+        type: string
+        required: false
+      ticket_return_evidence_run_id:
+        description: "提单至退回关闭的 UI Regression 运行编号"
+        type: string
+        required: false
+      deployment_run_id:
+        description: "部署工作流交接使用的原部署运行号"
+        type: string
+        required: false
+      deployment_run_attempt:
+        description: "部署工作流交接使用的原部署尝试次数"
+        type: string
+        required: false
+      deployment_sha:
+        description: "部署工作流交接使用的完整部署提交"
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: test-gate-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ inputs.deployment_run_id && format('test-gate-notify-{0}-{1}', inputs.deployment_run_id, inputs.deployment_run_attempt) || format('test-gate-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.deployment_run_id }}
 
 env:
   PYTHON_VERSION: "3.11"
+  TEST_GATE_SHA: ${{ inputs.deployment_sha || github.sha }}
 
 jobs:
+  prepare-deployment-report:
+    name: Validate the successful test deployment
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.deployment_run_id != '' || inputs.deployment_run_attempt != '' || inputs.deployment_sha != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      already_notified: ${{ steps.prepare.outputs.already_notified }}
+    steps:
+      - name: Validate deployment report inputs
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/test || ! "$DEPLOYMENT_RUN_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$DEPLOYMENT_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ || ! "$DEPLOYMENT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::测试部署通知要求 test 分支、完整部署提交和原部署运行编号"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download original deployment context
+        uses: actions/download-artifact@v4
+        with:
+          name: test-deploy-notification-${{ inputs.deployment_run_attempt }}
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/test-deploy-notice
+
+      - name: Verify deployment origin and notification state
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+        run: python3 deploy/test_report_notice.py prepare "$RUNNER_TEMP/test-deploy-notice/test-deploy-notification.json"
+
+  test-site-ui:
+    name: Test-site acceptance
+    needs: prepare-deployment-report
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
+    uses: ./.github/workflows/ui-regression.yml
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    with:
+      deployment_commit: ${{ inputs.deployment_sha }}
+      deployment_run_id: ${{ inputs.deployment_run_id }}
+      deployment_run_attempt: ${{ inputs.deployment_run_attempt }}
+      direct_test_site: true
+      report_suite: true
+    secrets:
+      REAL_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+      REAL_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
+      UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
+
   # ---------------- 1. workflow 结构自检 ----------------
   structure-guard:
     name: Workflow structure guard
+    needs: prepare-deployment-report
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - name: Validate workflow steps structure
         run: |
           pip install pyyaml -q
-          python - <<'PY'
-          import pathlib, sys
-          import yaml
-          errors = []
-          for f in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
-              data = yaml.safe_load(f.read_text(encoding='utf-8'))
-              for jname, job in (data.get('jobs') or {}).items():
-                  for i, step in enumerate(job.get('steps') or []):
-                      has_uses = 'uses' in step
-                      has_run = 'run' in step
-                      if has_uses == has_run:
-                          errors.append(f'{f.name}:{jname}[{i}] step must have exactly one of uses/run')
-          if errors:
-              print('\n'.join(errors))
-              sys.exit(1)
-          print('All workflow steps have exactly one of uses/run')
-          PY
+          python automation/scripts/check_workflow_structure.py
 
   # ---------------- 2. 框架库 + API mock ----------------
+  # 普通运行会跳过交接任务。各套件显式以结构检查结果为准，避免跳过状态沿依赖链传播。
   quality-gate:
     name: Automation quality gate
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -94,6 +178,9 @@ jobs:
           - "6334:6334"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -115,14 +202,45 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           AUTOMATION_ENV: local
-        run: |
-          pytest automation/config/tests/ automation/src/logger/tests/ automation/src/clients/tests/ automation/src/assertions/tests/ automation/src/fixtures/tests/ automation/src/ai_metrics/tests/ automation/src/runtime/tests/ automation/src/client/tests/ automation/src/contract/tests/ automation/src/remote/tests/ automation/src/ticket_pipeline/tests/ automation/src/reporting/tests/ automation/ci_ai_gen/tests/ automation/mcp_server/tests/ automation/tests/infrastructure/ automation/src/mocks/tests/ -q --alluredir=automation/output/allure-results/quality-infra --junitxml=automation/output/junit-quality-infra.xml
+        run: >-
+          pytest
+          automation/config/tests/
+          automation/src/logger/tests/
+          automation/src/clients/tests/
+          automation/src/assertions/tests/
+          automation/src/fixtures/tests/
+          automation/src/ai_metrics/tests/
+          automation/src/runtime/tests/
+          automation/src/client/tests/
+          automation/src/contract/tests/
+          automation/src/remote/tests/
+          automation/src/ticket_pipeline/tests/
+          automation/src/reporting/tests/
+          automation/src/ui_regression/tests/
+          automation/ci_ai_gen/tests/
+          automation/mcp_server/tests/
+          automation/tests/infrastructure/
+          automation/src/mocks/tests/
+          -q
+          --alluredir=automation/output/allure-results/quality-infra
+          --junitxml=automation/output/junit-quality-infra.xml
 
-      - name: Run API mock tests
+      # 三层口径见 automation/docs/task-test-gate-three-tier.md：
+      # 主流程（-m flow）阻塞门禁；其余接口用例只进报告技术明细，不阻塞。
+      - name: Run main-flow API tests
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          pytest automation/tests/ -m api -q --alluredir=automation/output/allure-results/quality-api --junitxml=automation/output/junit-quality-api.xml
+          pytest automation/tests/ -m flow -q --alluredir=automation/output/allure-results/quality-api --junitxml=automation/output/junit-quality-api.xml
+
+      - name: Run remaining API tests (advisory)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        continue-on-error: true
+        run: |
+          pytest automation/tests/ -m "api and not flow" -q \
+            --alluredir=automation/output/allure-results/quality-detail \
+            --junitxml=automation/output/junit-quality-detail.xml
 
       - name: Upload Allure results
         if: always()
@@ -154,6 +272,7 @@ jobs:
   db-integration:
     name: DB integration (knowledge)
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -172,6 +291,9 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -211,6 +333,7 @@ jobs:
   real-smoke:
     name: Real backend smoke + contract
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -243,6 +366,9 @@ jobs:
           - "6333:6333"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -253,11 +379,34 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Start backend
         run: |
@@ -281,9 +430,8 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_ADMIN_USERNAME: admin
-          REAL_ADMIN_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
         run: |
-          pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results/real --junitxml=automation/output/junit-real.xml
+          REAL_ADMIN_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real -m smoke -q --alluredir=automation/output/allure-results/real --junitxml=automation/output/junit-real.xml
 
       - name: Run OpenAPI contract smoke
         env:
@@ -327,6 +475,7 @@ jobs:
   scenarios:
     name: Ticket functional cases
     needs: structure-guard
+    if: ${{ !cancelled() && needs.structure-guard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     continue-on-error: true
@@ -364,6 +513,9 @@ jobs:
           - "6333:6333"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -374,11 +526,34 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e automation/
 
-      - name: Init test DB schema
+      - name: Init test DB schema and seed CI admin
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: |
-          python -c "from app.core.db import engine; from app.models import Base; Base.metadata.create_all(engine)"
+          set -euo pipefail
+          ci_password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '::add-mask::%s\n' "$ci_password"
+          export ADMIN_PASSWORD="$ci_password"
+          # Seed the disposable database explicitly. Older deployment refs still ignore
+          # ADMIN_PASSWORD in their startup seed, and must use the same CI credential.
+          python - <<'PY'
+          import os
+
+          from app.core.database import db_manager
+          from app.core.db import engine
+          from app.core.security import get_password_hash
+          from app.models import Base
+
+          Base.metadata.create_all(engine)
+          if not db_manager.add_user(
+              user_id="user_admin",
+              username="admin",
+              hashed_password=get_password_hash(os.environ["ADMIN_PASSWORD"]),
+              permissions=["admin", "permissions:*", "users:*"],
+          ):
+              raise SystemExit("Could not seed the CI admin in the temporary database")
+          PY
+          printf 'ADMIN_PASSWORD=%s\n' "$ci_password" >> "$GITHUB_ENV"
 
       - name: Seed automation environment
         env:
@@ -410,13 +585,28 @@ jobs:
           USE_MOCK: "0"
           REAL_API_BASE_URL: http://localhost:8400
           REAL_U1_USERNAME: admin
-          REAL_U1_PASSWORD: ${{ secrets.REAL_ADMIN_PASSWORD || vars.REAL_ADMIN_PASSWORD || 'usp2026@EP' }}
           REAL_U2_USERNAME: ${{ env.SEED_BOT_USERNAME }}
           REAL_U2_PASSWORD: ${{ secrets.SEED_BOT_PASSWORD || vars.SEED_BOT_PASSWORD || 'Automation@2026' }}
           REAL_U3_USERNAME: ${{ env.SEED_PLAIN_USERNAME }}
           REAL_U3_PASSWORD: ${{ secrets.SEED_PLAIN_PASSWORD || vars.SEED_PLAIN_PASSWORD || 'Passw0rd!' }}
         run: |
-          pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+          REAL_U1_PASSWORD="${ADMIN_PASSWORD:?CI admin was not seeded}" pytest automation/tests/real/test_ticket_scenarios.py -q --alluredir=automation/output/allure-results-scenarios --junitxml=automation/output/junit-scenarios.xml
+
+      - name: Run service account business rules
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest automation/tests/test_service_account_rules.py -q --allure-no-capture \
+            --alluredir=automation/output/allure-results-service-account-rules
+
+      - name: Upload service account business rules
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-results-service-account-rules
+          path: automation/output/allure-results-service-account-rules
+          if-no-files-found: warn
 
       - name: Upload scenario Allure results
         if: always()
@@ -442,19 +632,26 @@ jobs:
   # ---------------- 6. Allure 汇总 ----------------
   allure-report:
     name: Allure report
-    needs: [structure-guard, quality-gate, db-integration, real-smoke, scenarios]
-    if: always()
+    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios, test-site-ui]
+    if: ${{ always() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
+    outputs:
+      business_artifact_id: ${{ steps.report-commit-upload.outputs.artifact-id && steps.business-upload.outputs.artifact-id }}
+      report_attempt: ${{ steps.report-identity.outputs.attempt }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       # 发布到 gh-pages 分支需要写权限
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TEST_GATE_SHA }}
+          persist-credentials: false
 
       - name: Download Allure artifacts by job
         uses: actions/download-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' }}
         continue-on-error: true
         with:
           pattern: allure-results-*
@@ -463,26 +660,123 @@ jobs:
 
       - name: Download required JUnit artifacts
         uses: actions/download-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && inputs.deployment_run_id == '' }}
         continue-on-error: true
         with:
           pattern: gate-junit-*
           merge-multiple: true
           path: automation/output/gate-junit
 
+      # 用工作流版本的渲染器核验证据，实际测试仍使用部署提交的源码。
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        with:
+          ref: ${{ github.sha }}
+          path: .report-template
+          persist-credentials: false
+
+      - name: Wait for this deployment's technical artifacts
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_RUN_ID"
+          prefix="deploy-technical-$DEPLOYMENT_RUN_ATTEMPT-"
+          for _ in {1..12}; do
+            count=$(timeout 5s gh api --paginate "$api/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired == false) | .name' \
+              | awk -v prefix="$prefix" 'index($0, prefix) == 1 {n++} END {print n+0}') || count=0
+            if [[ "$count" =~ ^[0-9]+$ ]] && (( count >= 7 )); then break; fi
+            status=$(timeout 5s gh api "$api" --jq .status || true)
+            if [ "$status" = completed ]; then break; fi
+            sleep 5
+          done
+
+      - name: Download this deployment's technical evidence
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          pattern: deploy-technical-${{ inputs.deployment_run_attempt }}-*
+          merge-multiple: false
+          path: automation/output/deploy-technical-downloads
+
+      - name: Accept technical evidence for this deployment attempt
+        id: deploy-technical
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: python3 -P -m automation.src.reporting.deploy_technical_evidence import
+
+      - name: Download this deployment's browser results
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence-${{ github.run_attempt }}
+          path: automation/output/ui-deployment-evidence
+
+      - name: Accept UI evidence for this deployment and report attempt
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: python3 -P -m automation.src.reporting.deployment_ui_evidence
+
+      - name: Download approved UI run evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.ui_evidence_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence
+          path: automation/output/ui-business-evidence
+          run-id: ${{ inputs.ui_evidence_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download learner UI run evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.learner_evidence_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence
+          path: automation/output/ui-learner-evidence
+          run-id: ${{ inputs.learner_evidence_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download ticket return UI run evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.deployment_run_id == '' && inputs.ticket_return_evidence_run_id != '' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: service-account-ui-evidence
+          path: automation/output/ui-ticket-return-evidence
+          run-id: ${{ inputs.ticket_return_evidence_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Evaluate required suites
         id: gate-verdict
         if: always()
         continue-on-error: true
         env:
-          QUALITY_JOB_RESULT: ${{ needs.quality-gate.result }}
-          REAL_JOB_RESULT: ${{ needs.real-smoke.result }}
+          QUALITY_JOB_RESULT: ${{ inputs.deployment_run_id != '' && (steps.deploy-technical.outputs.quality_job || 'missing') || needs.quality-gate.result }}
+          REAL_JOB_RESULT: ${{ inputs.deployment_run_id != '' && (steps.deploy-technical.outputs.real_job || 'missing') || needs.real-smoke.result }}
         run: |
-          python3 automation/src/reporting/gate_verdict.py \
+          GITHUB_SHA="$TEST_GATE_SHA" python3 automation/src/reporting/gate_verdict.py \
             --junit-dir automation/output/gate-junit \
             --allure-artifacts-dir automation/output/allure-artifacts \
             --quality-job "$QUALITY_JOB_RESULT" \
-            --real-job "$REAL_JOB_RESULT"
+            --real-job "$REAL_JOB_RESULT" \
+            --report-context automation/output/test-gate-report.json
 
       - name: Prepare Allure files for reports
         id: prepare-reports
@@ -502,11 +796,15 @@ jobs:
         id: allure-html
         if: always()
         continue-on-error: true
-        uses: simple-elf/allure-report-action@v1.15
-        with:
-          allure_results: automation/output/allure-results
-          allure_history: allure-history
-          keep_reports: 20
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+        run: |
+          renderer=automation/ci/scripts/generate_allure_report.py
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            renderer=".report-template/$renderer"
+          fi
+          python3 "$renderer" --results automation/output/allure-results \
+            --output allure-history --pages-subpath test-gate
 
       - name: Upload Allure HTML report
         id: allure-upload
@@ -519,139 +817,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Publish report to gh-pages
-        # 推到 gh-pages/test-gate 子目录，keep_files 保留 deploy-split 的根目录报告，
-        # 两者互不覆盖。GitHub Pages 启用前该步骤只写分支、不产生可访问 URL。
-        id: publish-pages
-        if: ${{ always() && steps.allure-html.outcome == 'success' }}
-        continue-on-error: true
-        uses: peaceiris/actions-gh-pages@v3
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: allure-history
-          destination_dir: test-gate
-          keep_files: true
-
       - name: Case-level summary from Allure results
-        # 直接解析 Allure result JSON，把用例级统计写进 run 页面 Summary，
-        # 无需下载 artifact 即可看到通过/失败数量与失败用例名。
-        # tee 让内容同时进入 step 日志，便于排查（否则 summary 内容在日志里看不到）。
         if: always()
         continue-on-error: true
         run: |
-          python - <<'PY' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          import json, pathlib, collections
-          root = pathlib.Path('automation/output/allure-results')
-          cnt = collections.Counter()
-          bad = []
-          if root.is_dir():
-              for f in root.rglob('*-result.json'):
-                  try:
-                      d = json.loads(f.read_text(encoding='utf-8'))
-                  except Exception:
-                      continue
-                  st = str(d.get('status') or 'unknown')
-                  cnt[st] += 1
-                  if st in ('failed', 'broken'):
-                      bad.append((st, d.get('fullName') or d.get('name') or '?'))
-          total = sum(cnt.values())
-          print('')
-          print('### 用例统计（来自 Allure 结果）')
-          print('')
-          print(f'- 合计：{total}')
-          for k in ('passed', 'failed', 'broken', 'skipped', 'unknown'):
-              if cnt.get(k):
-                  print(f'- {k}：{cnt[k]}')
-          if total == 0:
-              print('')
-              print('> ⚠️ 未解析到任何用例结果：可能是上游 job 未产出 Allure 文件，')
-              print('> 或报告步骤自身失败（如外部 action 下载失败）。**不代表测试通过。**')
-              print('> 请查看各测试 job 的日志确认。')
-          elif bad:
-              print('')
-              print('### 失败用例')
-              print('')
-              for st, name in bad[:40]:
-                  print(f'- `{name}`（{st}）')
-              if len(bad) > 40:
-                  print(f'- …另有 {len(bad) - 40} 条，见下方 Allure 报告')
-          PY
+          set -o pipefail
+          GITHUB_SHA="$TEST_GATE_SHA" python3 -m automation.src.reporting.standalone_report \
+            --results automation/output/allure-results --summary | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build standalone HTML report
-        # Allure 报告靠 JS fetch 读取 data/*.json，file:// 打开会被浏览器 CORS 拦截而空白，
-        # 必须起 http 服务。此步骤额外生成一份数据全内联的单文件 HTML，双击即可查看。
         id: standalone-html
         if: always()
         continue-on-error: true
         run: |
-          python - <<'PY'
-          import json, pathlib, collections, html
-
-          root = pathlib.Path('automation/output/allure-results')
-          cnt = collections.Counter()
-          rows = []
-          if root.is_dir():
-              for f in sorted(root.rglob('*-result.json')):
-                  try:
-                      d = json.loads(f.read_text(encoding='utf-8'))
-                  except Exception:
-                      continue
-                  st = str(d.get('status') or 'unknown')
-                  cnt[st] += 1
-                  full = d.get('fullName') or d.get('name') or f.stem
-                  short = full.split('#')[-1] if '#' in full else full.split('.')[-1]
-                  dur = max(0, int((d.get('stop') or 0) - (d.get('start') or 0)))
-                  detail = ((d.get('statusDetails') or {}).get('message') or '').strip()
-                  rows.append((st, short, full, dur, detail))
-
-          total = sum(cnt.values())
-          order = {'failed': 0, 'broken': 1, 'passed': 2, 'skipped': 3, 'unknown': 4}
-          rows.sort(key=lambda r: (order.get(r[0], 9), r[2]))
-          color = {'passed': '#1a7f37', 'failed': '#cf222e', 'broken': '#9a6700',
-                   'skipped': '#6e7781', 'unknown': '#6e7781'}
-
-          def esc(x):
-              return html.escape(str(x), quote=True)
-
-          out_parts = ['<!DOCTYPE html>',
-                       '<html lang="zh-CN"><head><meta charset="utf-8"><title>测试报告</title>',
-                       '<style>',
-                       'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;padding:24px;color:#1f2328;background:#fff}',
-                       'h1{font-size:20px;margin:0 0 4px}',
-                       '.meta{color:#6e7781;font-size:12px;margin-bottom:16px}',
-                       '.stats{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}',
-                       '.card{border:1px solid #d1d9e0;border-radius:8px;padding:10px 16px;min-width:96px}',
-                       '.card b{display:block;font-size:22px;line-height:1.3}',
-                       '.card span{font-size:12px;color:#6e7781}',
-                       'table{border-collapse:collapse;width:100%;font-size:13px}',
-                       'th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eaeef2;vertical-align:top}',
-                       'th{background:#f6f8fa}',
-                       'td.st{white-space:nowrap;font-weight:600}',
-                       'code{font-size:12px;color:#57606a;word-break:break-all}',
-                       'tr:hover td{background:#f6f8fa}',
-                       '</style></head><body>',
-                       '<h1>测试报告</h1>',
-                       f'<div class="meta">用例合计 {total} 条</div>',
-                       '<div class="stats">']
-          for k in ('passed', 'failed', 'broken', 'skipped', 'unknown'):
-              if cnt.get(k):
-                  out_parts.append(f'<div class="card"><b style="color:{color[k]}">{cnt[k]}</b><span>{k}</span></div>')
-          out_parts.append('</div>')
-          out_parts.append('<table><thead><tr><th>状态</th><th>用例</th><th>耗时</th><th>失败信息</th></tr></thead><tbody>')
-          for st, short, full, dur, detail in rows:
-              c = color.get(st, '#6e7781')
-              detail_html = '<code>' + esc(detail) + '</code>' if detail else ''
-              out_parts.append(
-                  '<tr><td class="st" style="color:' + c + '">' + esc(st) + '</td>'
-                  + '<td><div>' + esc(short) + '</div><code>' + esc(full) + '</code></td>'
-                  + '<td>' + str(dur) + ' ms</td><td>' + detail_html + '</td></tr>')
-          out_parts.append('</tbody></table></body></html>')
-
-          out = pathlib.Path('automation/output/test-report.html')
-          out.parent.mkdir(parents=True, exist_ok=True)
-          out.write_text('\n'.join(out_parts), encoding='utf-8')
-          print(f'standalone report: {out} ({out.stat().st_size} bytes, {total} cases)')
-          PY
+          GITHUB_SHA="$TEST_GATE_SHA" python3 -m automation.src.reporting.standalone_report \
+            --results automation/output/allure-results \
+            --context automation/output/test-gate-report.json --expect-gate \
+            --out automation/output/test-report.html
 
       - name: Upload standalone HTML report
         id: standalone-upload
@@ -664,16 +846,97 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Collect API results for this deployment
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          PYTHONPATH: .report-template
+        run: |
+          set -euo pipefail
+          jobs_file="$RUNNER_TEMP/deployment-api-jobs.json"
+          path="repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_RUN_ID/attempts/$DEPLOYMENT_RUN_ATTEMPT/jobs"
+          if ! timeout 15s gh api --paginate --slurp "$path?per_page=100" > "$jobs_file"; then
+            printf '[]\n' > "$jobs_file"
+          fi
+          python3 -P - "$jobs_file" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          from automation.src.reporting.api_acceptance_evidence import collect_api_evidence
+          from automation.src.reporting.api_acceptance_report import api_log_links
+
+          output = Path("automation/output")
+          evidence = collect_api_evidence(
+              output, run_id=os.environ["DEPLOYMENT_RUN_ID"], attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
+              commit=os.environ["TEST_GATE_SHA"], flow_inventory=Path("automation/ci/flow-tests.txt"),
+          )
+          pages = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          evidence["log_links"] = api_log_links(evidence, pages, os.environ["GITHUB_REPOSITORY"])
+          (output / "api-acceptance-evidence.json").write_text(
+              json.dumps(evidence, ensure_ascii=False), encoding="utf-8",
+          )
+          PY
+
       - name: Build business report
         # 面向非技术读者的四层报告：模块 → 功能 → 场景 → 步骤（含入参/出参/断言）。
         # 脚本位于 automation/src/reporting/business_report.py，仅依赖标准库。
         id: business-html
         if: always()
         continue-on-error: true
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
         run: |
-          python3 automation/src/reporting/business_report.py \
+          renderer=automation/src/reporting/business_report.py
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            renderer=.report-template/$renderer
+          fi
+          ui_args=(--service-account-ui-environment service-account-test --show-ticket-transfer)
+          if [ -f automation/output/ui-business-evidence/service-account-ui-run.json ]; then
+            ui_args+=(--service-account-ui-results automation/output/ui-business-evidence)
+          fi
+          if [ -f automation/output/ui-learner-evidence/learner-course-run.json ]; then
+            ui_args+=(--service-account-learner-results automation/output/ui-learner-evidence)
+          elif [ -z "$DEPLOYMENT_RUN_ID" ]; then
+            ui_args+=(--service-account-learner-results automation/references/acceptance-evidence)
+          fi
+          if [ -f automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json ]; then
+            ui_args+=(--ticket-return-evidence automation/output/ui-ticket-return-evidence/p0-ticket-return-evidence.json)
+          fi
+          if [ -f automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json ]; then
+            ui_args+=(--ticket-transfer-evidence automation/output/ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json)
+          fi
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
+            api_evidence=automation/output/api-acceptance-evidence.json
+            if [ -s "$api_evidence" ]; then
+              ui_args+=(--api-acceptance-evidence "$api_evidence")
+            fi
+            rework=automation/output/ui-ticket-rework-evidence/p0-ticket-rework-evidence.json
+            if [ -f "$rework" ]; then
+              ui_args+=(--ticket-rework-evidence "$rework")
+            fi
+          fi
+          GITHUB_SHA="$TEST_GATE_SHA" python3 "$renderer" \
             --results automation/output/allure-results \
-            --out automation/output/test-report-business.html
+            --context automation/output/test-gate-report.json --expect-gate \
+            --out automation/output/test-report-business.html \
+            --summary-out automation/output/business-summary.md \
+            "${ui_args[@]}"
+
+      - name: Append business summary to the run page
+        if: always()
+        run: |
+          if [ -f automation/output/business-summary.md ]; then
+            cat automation/output/business-summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'business summary not generated' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload business report
         id: business-upload
@@ -683,8 +946,147 @@ jobs:
         with:
           name: test-report-business
           path: automation/output/test-report-business.html
+          overwrite: true
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Record the deployed commit in the report
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        run: |
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$TEST_GATE_SHA"
+          printf '%s\n' "$actual_sha" > automation/output/test-report-commit.txt
+
+      - name: Upload report commit marker
+        id: report-commit-upload
+        if: ${{ always() && inputs.deployment_run_id != '' && steps.business-upload.outputs.artifact-id != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-commit-${{ env.TEST_GATE_SHA }}
+          path: automation/output/test-report-commit.txt
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Identify the report attempt
+        id: report-identity
+        if: ${{ !cancelled() && inputs.deployment_run_id != '' && steps.report-commit-upload.outcome == 'success' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Stage report for Pages
+        id: stage-pages
+        if: ${{ !cancelled() && steps.business-html.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_JOB_RESULT: ${{ needs.test-site-ui.result }}
+          ALLURE_HTML_OUTCOME: ${{ steps.allure-html.outcome }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TEST_GATE_SHA"
+          stage_dir=$(mktemp -d "$RUNNER_TEMP/test-gate-pages.XXXXXX")
+          summary="$stage_dir/reports/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/summary.html"
+          details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT#artifacts"
+          details_label='查看 Allure 和测试明细（Actions 产物）'
+          publish_latest=false
+          template_root=.
+          ui_jobs_file="$RUNNER_TEMP/report-ui-jobs.json"
+          printf '[]\n' > "$ui_jobs_file"
+          if [ -n "$DEPLOYMENT_RUN_ID" ]; then
+            template_root=.report-template
+            path="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+            if ! timeout 12s gh api --paginate --slurp "$path?per_page=100" > "$ui_jobs_file"; then
+              printf '[]\n' > "$ui_jobs_file"
+            fi
+          elif [ "$ALLURE_HTML_OUTCOME" = success ] && test -s "allure-history/$GITHUB_RUN_NUMBER/index.html"; then
+            cp -R -- allure-history/. "$stage_dir/"
+            details_url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/test-gate/$GITHUB_RUN_NUMBER/"
+            details_label='查看 Allure 用例明细'
+            publish_latest=true
+          fi
+
+          python3 - "$template_root" "$summary" "$details_url" "$details_label" "$ui_jobs_file" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          template, destination, details_url, details_label, ui_jobs_file = sys.argv[1:]
+          sys.path.insert(0, str(Path(template).resolve()))
+          from automation.src.reporting.business_report import (
+              browser_acceptance_log_links, business_summary_page, load_current_learner_course,
+              load_service_account_ui, load_ticket_return_evidence,
+              load_ticket_transfer_evidence, load_ticket_rework_evidence,
+          )
+          from automation.src.reporting.report_data import load_results, read_object
+
+          commit = os.environ["TEST_GATE_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          run_number = os.environ["GITHUB_RUN_NUMBER"]
+          output = Path("automation/output")
+          source = output / "test-report-business.html"
+          ui_run = load_service_account_ui(
+              output / "ui-business-evidence", commit=commit, environment="service-account-test",
+          )
+          ticket_return = load_ticket_return_evidence(
+              output / "ui-ticket-return-evidence/p0-ticket-return-evidence.json", commit=commit,
+          )
+          ticket_transfer = load_ticket_transfer_evidence(
+              output / "ui-ticket-transfer-evidence/p0-ticket-transfer-evidence.json", commit=commit,
+          )
+          ticket_rework = load_ticket_rework_evidence(
+              output / "ui-ticket-rework-evidence/p0-ticket-rework-evidence.json", commit=commit,
+          )
+          learner = load_current_learner_course(output / "ui-learner-evidence", commit=commit)
+          deployment_run = os.environ["DEPLOYMENT_RUN_ID"]
+          browser_logs = browser_acceptance_log_links(
+              json.loads(Path(ui_jobs_file).read_text(encoding="utf-8")),
+              os.environ["GITHUB_REPOSITORY"], run_id, attempt,
+          ) if deployment_run else None
+          label = f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行"
+          if deployment_run and os.environ["UI_JOB_RESULT"] != "success":
+              label += " · 页面回归有未通过或未完成的步骤，详见本次结果"
+          target = Path(destination)
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_text(
+              business_summary_page(
+                  source.read_text(encoding="utf-8"),
+                  run_label=label,
+                  commit=commit, run_id=run_id, run_attempt=attempt,
+                  details_url=details_url, details_label=details_label,
+                  results=load_results(output / "allure-results"), service_account_ui=ui_run,
+                  ticket_return_evidence=ticket_return, learner_course=learner,
+                  ticket_transfer_evidence=ticket_transfer,
+                  show_ticket_transfer=True,
+                  ticket_rework_evidence=ticket_rework, show_ticket_rework=bool(deployment_run),
+                  deployment_run_id=deployment_run,
+                  deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
+                  api_evidence=read_object(output / "api-acceptance-evidence.json"),
+                  browser_logs=browser_logs,
+              ),
+              encoding="utf-8",
+          )
+          PY
+          test -s "$summary"
+          if "$publish_latest"; then
+            install -m 644 -- "$summary" "$stage_dir/summary.html"
+          fi
+          printf 'publish_dir=%s\n' "$stage_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Publish report to gh-pages
+        # 普通运行更新在线入口，部署补跑只追加本次固定摘要。
+        id: publish-pages
+        if: ${{ !cancelled() && github.ref == 'refs/heads/test' && steps.stage-pages.outcome == 'success' }}
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ${{ steps.stage-pages.outputs.publish_dir }}
+          destination_dir: test-gate
+          keep_files: true
 
       - name: Job summary
         if: always()
@@ -692,6 +1094,7 @@ jobs:
         env:
           REPORT_PREPARE: ${{ steps.prepare-reports.outcome }}
           ALLURE_HTML: ${{ steps.allure-html.outcome }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           ALLURE_ARTIFACT: ${{ steps.allure-upload.outputs.artifact-id }}
           STANDALONE_HTML: ${{ steps.standalone-html.outcome }}
           STANDALONE_ARTIFACT: ${{ steps.standalone-upload.outputs.artifact-id }}
@@ -703,11 +1106,13 @@ jobs:
             if [ -n "$1" ]; then printf '已上传'; else printf '未上传'; fi
           }
           {
-            printf '\n### 测试作业\n\n| Job | 结果 |\n| --- | --- |\n'
-            printf '| quality-gate | %s |\n' '${{ needs.quality-gate.result }}'
-            printf '| real-smoke | %s |\n' '${{ needs.real-smoke.result }}'
-            printf '| db-integration（观察） | %s |\n' '${{ needs.db-integration.result }}'
-            printf '| scenarios（观察） | %s |\n' '${{ needs.scenarios.result }}'
+            if [ -z "$DEPLOYMENT_RUN_ID" ]; then
+              printf '\n### 测试作业\n\n| Job | 结果 |\n| --- | --- |\n'
+              printf '| quality-gate | %s |\n' '${{ needs.quality-gate.result }}'
+              printf '| real-smoke | %s |\n' '${{ needs.real-smoke.result }}'
+              printf '| db-integration（观察） | %s |\n' '${{ needs.db-integration.result }}'
+              printf '| scenarios（观察） | %s |\n' '${{ needs.scenarios.result }}'
+            fi
             printf '\n### 报告状态\n\n| 步骤 | 结果 | 下载产物 |\n| --- | --- | --- |\n'
             printf '| 整理 Allure 文件 | %s | — |\n' "${REPORT_PREPARE:-skipped}"
             printf '| Allure HTML | %s | %s |\n' "${ALLURE_HTML:-skipped}" "$(artifact_status "$ALLURE_ARTIFACT")"
@@ -732,3 +1137,61 @@ jobs:
           esac
           echo "::error::Test Gate 未通过，请查看必跑套件判定"
           exit 1
+
+  notify-test-deployment:
+    name: Notify test deployment with its report
+    needs: [prepare-deployment-report, allure-report]
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' }}
+    runs-on: ubuntu-latest
+    # Allow the Pages publication window plus job setup and webhook delivery.
+    timeout-minutes: 15
+    environment:
+      name: test
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Confirm business report availability
+        env:
+          BUSINESS_ARTIFACT: ${{ needs.allure-report.outputs.business_artifact_id }}
+          BUSINESS_REPORT_ATTEMPT: ${{ needs.allure-report.outputs.report_attempt }}
+        run: |
+          if [ -z "$BUSINESS_ARTIFACT" ] || [ "$BUSINESS_REPORT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::本次验收运行的业务报告未生成，部署通知未发送"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download original deployment context
+        uses: actions/download-artifact@v4
+        with:
+          name: test-deploy-notification-${{ inputs.deployment_run_attempt }}
+          run-id: ${{ inputs.deployment_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/test-deploy-notice
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install notification image dependency
+        continue-on-error: true
+        run: python3 -m pip install --disable-pip-version-check Pillow
+
+      - name: Send test deployment notification
+        env:
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+          REPORT_RUN_ID: ${{ github.run_id }}
+          REPORT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
+          NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
+          NOTIFY_PROVIDER: ${{ vars.NOTIFY_PROVIDER || 'wecom' }}
+          NOTIFY_STYLE: ${{ vars.NOTIFY_STYLE || 'card' }}
+        run: python3 deploy/test_report_notice.py send "$RUNNER_TEMP/test-deploy-notice/test-deploy-notification.json"

@@ -14,18 +14,18 @@ def upgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
     tables = set(insp.get_table_names())
-    if "drafts" not in tables:
+    if "kb_drafts" not in tables:
         return
-    cols = {c["name"] for c in insp.get_columns("drafts")}
+    cols = {c["name"] for c in insp.get_columns("kb_drafts")}
     if "status" not in cols:
-        op.add_column("drafts", sa.Column("status", sa.String(16), nullable=False, server_default="draft"))
+        op.add_column("kb_drafts", sa.Column("status", sa.String(16), nullable=False, server_default="draft"))
     if "audience" not in cols:
-        op.add_column("drafts", sa.Column("audience", sa.String(16), nullable=False, server_default="listed"))
-    if "draft_viewers" not in tables:
+        op.add_column("kb_drafts", sa.Column("audience", sa.String(16), nullable=False, server_default="listed"))
+    if "kb_draft_viewers" not in tables:
         op.create_table(
-            "draft_viewers",
+            "kb_draft_viewers",
             sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-            sa.Column("draft_id", sa.String(32), sa.ForeignKey("drafts.id", ondelete="CASCADE"), nullable=False),
+            sa.Column("draft_id", sa.String(32), sa.ForeignKey("kb_drafts.id", ondelete="CASCADE"), nullable=False),
             sa.Column("username", sa.String(64), nullable=False),
             sa.UniqueConstraint("draft_id", "username"),
         )
@@ -35,11 +35,11 @@ def downgrade() -> None:
     bind = op.get_bind()
     insp = inspect(bind)
     tables = set(insp.get_table_names())
-    if "draft_viewers" in tables:
-        op.drop_table("draft_viewers")
-    if "drafts" in tables:
-        cols = {c["name"] for c in insp.get_columns("drafts")}
+    if "kb_draft_viewers" in tables:
+        op.drop_table("kb_draft_viewers")
+    if "kb_drafts" in tables:
+        cols = {c["name"] for c in insp.get_columns("kb_drafts")}
         if "audience" in cols:
-            op.drop_column("drafts", "audience")
+            op.drop_column("kb_drafts", "audience")
         if "status" in cols:
-            op.drop_column("drafts", "status")
+            op.drop_column("kb_drafts", "status")

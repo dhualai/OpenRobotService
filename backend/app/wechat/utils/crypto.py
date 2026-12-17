@@ -1,5 +1,7 @@
 import hashlib
 import logging
+import os
+import base64
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +28,16 @@ def verify_wechat_signature(signature: str, timestamp: str, nonce: str, token: s
         return False
 
 
+# 密码派生策略变更说明：
+# 原实现 return openid[:32] —— 密码为 openid 的确定性截断，等于把登录凭据公开给任何知道 openid 的人。
+# 现在改为每次调用都返回 32 字节随机值（base64url 编码，43 字符），存库即 hash。
+# 由于 get_wechat_user_token 内部已不再走账密 verify 链路（openid 来自可信入口：
+# 微信 OAuth code 兑换 / 微信网关消息回调），此密码仅作为 DB 中记录完整性的兜底存在，
+# 不会影响正常登录流程。
+
 def generate_wechat_user_password(openid: str) -> str:
-    return openid[:32]
+    """为微信用户生成随机密码，不再从 openid 确定性派生。"""
+    return base64.urlsafe_b64encode(os.urandom(32)).decode('ascii').rstrip('=')
 
 
 def generate_wechat_username(openid: str) -> str:

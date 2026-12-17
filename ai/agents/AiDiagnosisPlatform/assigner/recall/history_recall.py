@@ -1,9 +1,7 @@
-"""Step3·相似工单：Qdrant 检索近邻历史单 → 按处理人聚合。
+"""历史相似工单（双树第三路）：Qdrant 检索近邻历史单 → 按处理人聚合。
 
 看的是「像这张单的旧单上当时谁结的」。一张极像的旧单就能把人捞上来。
 数据源：Qdrant dispatch_history；结单增量写入，开发者模式可全量补索引。
-
-与 [问题簇] 并行：那边看的是一类问题堆里的常客。两路独立进精排，本路可空。
 """
 
 from datetime import datetime, timezone
@@ -62,7 +60,7 @@ def score_similar_hits(
 ) -> Tuple[Dict[str, float], Dict[str, str], Dict[str, str]]:
     """把检索命中聚成人分。纠错样本加减分；相似单上发生过派错了也压原处理人。
 
-    与 Step4 各乘一次 reject_factor（现行 0.7）。若将来只保留一处压分，产品口径改为 0.5。
+    错派人分 × reject_factor（现行 0.7）。
 
     extra_pairs: [{from_id, to_id, reason}]，由相似命中的 ticket_id 反查操作日志。
     """
@@ -193,15 +191,24 @@ class HistoryRecall:
 
         feedback 若传入，写入 confirmed / rejected（派错纠正样本）。
         """
+        his, _hits = await self.arecall_with_hits(ticket, feedback)
+        return his
+
+    async def arecall_with_hits(
+        self,
+        ticket: TicketContext,
+        feedback: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> Tuple[Dict[str, float], List[dict]]:
+        """同 arecall，另外返回过阈值的原始命中（含标题、处理人、相似度），供双树裁决给 LLM 看证据。"""
         retriever = await self._get_retriever()
         q = self._build_query_text(ticket)
         if not q.strip():
-            return {}
+            return {}, []
 
         hits = await retriever.retrieve_dispatch_history(q, top_k=self._retrieve_top_k)
         if not hits:
             logger.debug(f"[派单:{ticket.id}] Step3 相似工单: 无检索命中")
-            return {}
+            return {}, []
 
         extra_pairs = []
         try:
@@ -237,4 +244,5 @@ class HistoryRecall:
             f"(过阈值{sum(1 for h in hits if float(h.get('score',0)) >= self._sim_threshold)}) "
             f"聚人={len(his)}人{extra}"
         )
-        return his
+        passed = [h for h in hits if float(h.get("score", 0.0)) >= self._sim_threshold]
+        return his, passed

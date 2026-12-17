@@ -6,6 +6,7 @@
   /api/ai/task/*  任务 Agent
 """
 import json
+import re
 import time
 import os
 import uuid
@@ -27,6 +28,15 @@ from ai.core.logging import get_logger
 logger = get_logger()
 
 from ai.core import get_llm_client, get_memory_manager
+# 正式对话上传看图 prompt（Vision 2.0）统一在 ai.core.vision_prompts 维护
+from ai.core.vision_prompts import (
+    CHAT_UPLOAD_VISION_SYSTEM,
+    build_chat_upload_vision_user_prompt,
+)
+# 看图前小图放大（VLM 对输入分辨率敏感；实测小图放大后路网细节可读性明显提升）
+from ai.core.vision_image import upscale_data_uris
+# VLM 结构化字段解析（【字段】→ 检索词，供诊断侧检索消费）
+from ai.core.vision_facts import parse_vision_output, build_image_search_query, extract_image_error_codes
 from ai.config import get_ai_config
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     get_diagnosis_platform, AiDiagnosisPlatform, DiagnosisRequest,
@@ -109,6 +119,47 @@ class QAAskRequest(BaseModel):
     # 旧前端不传此标志 → 行为完全不变（兼容灰度期新旧版本混跑）。
     persist_user_message: bool = Field(default=False, description="True=后端确保 user 消息已落库（幂等复用优先，缺失则代建）")
     client_message_id: Optional[str] = Field(default=None, max_length=64, description="本轮消息幂等键（前端本地乐观气泡 id）")
+    # 用户语言偏好（BCP-47 主码，如 en/zh，ORS-1250）：非中文时 AI 按该语言直出回答。
+    # 旧前端不传 → 空 → 中文（行为不变），完全向后兼容。
+    language: str = Field(default="", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文）")
+    # 用户本轮是否打开「联网搜索」（1204）；后端还需 AI_WEB_SEARCH_ENABLED=1 才真正联网。
+    web_search: bool = Field(default=False, description="联网搜索开关（用户输入框按钮）")
+    # 前端 Skill 选择器显式指定的能力 ID（ORS-1323）：非空时优先于关键词匹配；
+    # 旧前端不传 → 空，继续走自然语言触发，行为不变。
+    skill_id: str = Field(default="", max_length=128, description="显式调用的 Skill ID")
+    # 用户显式指定的源附件路径（可选）；必须能在服务端会话 attachments 中找到。
+    attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
+
+
+def _meta_client_message_id(raw_meta) -> str:
+    """从 messages.metadata_ 取 client_message_id，兼容多层 JSON 编码。
+
+    前端 appendMessage 把 metadata 作为 JSON 字符串提交，后端 MessageService
+    又 safe_json_dumps 一次 → 库里是双层编码的 JSON 字符串（值里的引号带反斜杠），
+    直接 SQL LIKE '%"<id>"%' 匹配不到，会重复插入 user 消息。
+    """
+    v = raw_meta
+    for _ in range(3):
+        if isinstance(v, dict):
+            return str(v.get("client_message_id") or "").strip()
+        if not isinstance(v, str) or not v.strip():
+            return ""
+        try:
+            v = json.loads(v)
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def _pick_existing_user_message_id(rows, client_id: str) -> Optional[int]:
+    """在候选 user 消息中按 client_message_id 找到前端已落库的那行。"""
+    cid = str(client_id or "").strip()
+    if not cid:
+        return None
+    for row in rows or []:
+        if _meta_client_message_id(getattr(row, "metadata_", None)) == cid:
+            return getattr(row, "id", None)
+    return None
 
 
 class QASubmitRequest(BaseModel):
@@ -126,6 +177,19 @@ class TicketConfirmRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
     overrides: dict = Field(default_factory=dict, description="用户修改后的字段")
     username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
+    save_draft: bool = Field(False, description="True=保存草稿（DRAFT 状态），不正式提交")
+
+
+class QuickTicketPrepareRequest(BaseModel):
+    """快速提单（ORS-1332）：版本面板选定后生成草稿。"""
+    session_id: str = Field(..., min_length=1, max_length=128)
+    project: str = Field(..., min_length=1, max_length=255, description="项目名称")
+    project_id: str = Field(default="", max_length=255, description="项目编码（可空，服务端复核）")
+    usp_version: Optional[dict] = Field(
+        default=None, description="USP 版本 {id, semver}；USP产品 必填（或 usp_version_pending=true）")
+    usp_version_pending: bool = Field(
+        default=False, description="USP 版本待定：提单人暂不知道版本，后续在工单里关联")
+    username: str = Field(default="", description="前端显式传的当前登录用户（兜底：token 失效时用）")
 
 
 async def get_pipeline() -> AiDiagnosisPlatform:
@@ -133,6 +197,288 @@ async def get_pipeline() -> AiDiagnosisPlatform:
 
 
 archive_router = APIRouter(prefix="/api/ai/archive", tags=["archive-ai"])
+
+kb_router = APIRouter(prefix="/api/ai/kb", tags=["kb-ai"])
+
+_SUPPLEMENT_MERGE_PROMPT = """你是仓储物流机器人售后知识库的编辑。下面是同一知识点下多位工程师分别写的答案草稿，请汇总成一份标准答案。
+
+知识点：{title}
+知识点说明：{description}
+
+草稿：
+{drafts}
+
+要求：
+1. 合并所有有价值的信息；同一事实只保留一处；不同草稿说法冲突时用更保守/更具体的表述并注明适用条件，禁止臆造草稿之外的内容
+2. 结构：先用 1~2 句给出结论或判断，再给排查/操作步骤（有序列表），最后写注意事项（如有）
+3. 不要出现「有工程师认为」「根据草稿」这类元信息，直接给答案
+4. 保留草稿中的具体参数、命令、界面路径、故障码、车型等关键实体
+5. 输出 markdown 正文即可，不要一级标题（外层会自动加 H1）"""
+
+
+class SupplementMergeReq(BaseModel):
+    title: str
+    description: str = ""
+    drafts: List[dict] = []
+
+
+async def _dense_search_best_domain(service, query: str, top_k: int, tag: str) -> list:
+    """向量检索 team/company，取 top1 更高的那个域的 top_k（搜索框只给最相关的一个域）。"""
+    per_domain = []
+    for domain in ("team", "company"):
+        try:
+            part = await asyncio.wait_for(
+                service.retrieve_dense_domain(query, domain, top_k=top_k),
+                timeout=8,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{tag}] {domain} 检索失败: {type(e).__name__}: {str(e)[:200]}")
+            part = []
+        items = []
+        seen = set()
+        for r in part or []:
+            source_file = str(getattr(r, "source_file", "") or "")
+            if source_file.startswith(".") or "/." in source_file or "_bak_" in source_file:
+                continue
+            title = str(getattr(r, "title", "") or "").strip()
+            key = (source_file, title)
+            if key in seen:
+                continue
+            seen.add(key)
+            score = max(0.0, min(1.0, float(getattr(r, "vector_score", 0) or getattr(r, "score", 0) or 0)))
+            items.append({
+                "id": str(getattr(r, "id", "") or ""),
+                "title": title,
+                "content": str(getattr(r, "content", "") or "").strip(),
+                "domain": str(getattr(r, "domain", "") or domain),
+                "sub_domain": str(getattr(r, "sub_domain", "") or ""),
+                "source_file": source_file,
+                "score": round(score, 4),
+            })
+        items.sort(key=lambda item: item["score"], reverse=True)
+        per_domain.append((domain, items[:top_k]))
+    _, best_items = max(per_domain, key=lambda pair: pair[1][0]["score"] if pair[1] else -1)
+    return best_items
+
+
+@kb_router.get("/similar", summary="知识补充：相似知识检索（用户先搜后补）")
+async def kb_similar(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=500),
+    top_k: int = Query(3, ge=1, le=10),
+):
+    """按用户输入做纯向量检索（team/company 取匹配更好的域），返回 top3 标题/摘要/相似度。"""
+    username, _ = _current_user(request)
+    if not username:
+        raise HTTPException(401, "未登录")
+    query = (q or "").strip()
+    if len(query) < 2:
+        return {"items": []}
+    try:
+        from ai.core.retrieval import get_retrieval_service
+
+        service = await get_retrieval_service()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-similar] 检索服务初始化失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"items": []}
+    hits = await _dense_search_best_domain(service, query, top_k, "kb-similar")
+    items = [{
+        "kind": "kb",
+        "id": hit["id"],
+        "title": hit["title"],
+        "snippet": hit["content"][:240],
+        "domain": hit["domain"],
+        "sub_domain": hit["sub_domain"],
+        "source_file": hit["source_file"],
+        "score": hit["score"],
+    } for hit in hits[:top_k]]
+    return {"items": items}
+
+
+class KbAnswerPreviewReq(BaseModel):
+    q: str = Field(..., min_length=1, max_length=500)
+    top_k: int = Field(3, ge=1, le=5)
+
+
+@kb_router.post("/answer-preview", summary="知识补充：检索 + 大模型预览「我要摇人」会怎么回答")
+async def kb_answer_preview(request: Request, req: KbAnswerPreviewReq):
+    """用现有知识库向量检索 top3 + 轻量模型，生成「我要摇人」对被搜标题的回答预览。"""
+    username, _ = _current_user(request)
+    if not username:
+        raise HTTPException(401, "未登录")
+    query = (req.q or "").strip()
+    if len(query) < 2:
+        return {"answer": "", "sources": [], "has_knowledge": False}
+    try:
+        from ai.core.retrieval import get_retrieval_service
+
+        service = await get_retrieval_service()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-answer-preview] 检索服务初始化失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"answer": "", "sources": [], "has_knowledge": False, "degraded": True}
+
+    items = await _dense_search_best_domain(service, query, req.top_k, "kb-answer-preview")
+    if not items:
+        return {"answer": "", "sources": [], "has_knowledge": False}
+    # 召回置信度不够高时直接判定知识库没有相关内容，不浪费一次大模型调用
+    min_score = float(os.getenv("KB_ANSWER_MIN_SCORE", "0.55"))
+    if float(items[0].get("score") or 0) < min_score:
+        return {"answer": "", "sources": [], "has_knowledge": False}
+
+    context = "\n\n".join(
+        f"【{item['title'] or '未命名'}】\n{item['content'][:1200]}" for item in items
+    )
+    try:
+        from ai.core import get_intent_client
+
+        llm = await get_intent_client()
+        out = await asyncio.wait_for(
+            llm.complete(
+                prompt=(
+                    "下面是知识库检索到的资料。请以「我要摇人」知识助手的口吻，仅基于这些资料"
+                    f"回答用户问题：{query}\n\n资料：\n{context}\n\n"
+                    "要求：直接回答问题，给出关键步骤/结论；资料不足时明确说现有知识库没有相关内容，"
+                    "不要编造资料之外的信息；控制在 300 字以内。"
+                ),
+                system_prompt="你是仓储物流机器人售后知识助手，只基于给定资料回答。",
+                max_tokens=450, temperature=0.2, thinking=False,
+            ),
+            timeout=25,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-answer-preview] LLM 生成失败: {type(e).__name__}: {str(e)[:200]}")
+        return {"answer": "", "sources": items, "has_knowledge": True, "degraded": True}
+    answer = (out or "").strip()
+    return {
+        "answer": answer,
+        "sources": [{k: v for k, v in item.items() if k != "content"} for item in items],
+        "has_knowledge": True,
+        "degraded": not bool(answer),
+    }
+
+
+@kb_router.post("/supplement/merge", summary="知识补充：多份答案草稿 → AI 汇总标准答案")
+async def kb_supplement_merge(req: SupplementMergeReq):
+    """知识补充多人协作的汇总步：只做信息融合与结构化，不新增事实。"""
+    drafts = [d for d in (req.drafts or []) if (d.get("content") or "").strip()]
+    if not drafts:
+        raise HTTPException(400, "草稿为空")
+    body = "\n\n".join(
+        f"【{d.get('author') or '成员'}】\n{(d.get('content') or '').strip()[:3000]}"
+        for d in drafts)
+    from ai.core.solution_distiller import _get_distill_llm  # 知识质量用 pro（SOLUTION_DISTILL_MODEL）
+    llm = await _get_distill_llm()
+    try:
+        out = await asyncio.wait_for(
+            llm.complete(
+                prompt=_SUPPLEMENT_MERGE_PROMPT.format(
+                    title=req.title[:120], description=(req.description or "")[:500], drafts=body),
+                max_tokens=3000, temperature=0.2, thinking=False),
+            timeout=150)
+    except Exception as e:
+        raise HTTPException(502, f"汇总失败: {type(e).__name__}: {e}")
+    text = (out or "").strip()
+    # 去掉模型可能自带的一级标题（外层按知识点标题加 H1）
+    text = re.sub(r"^#\s+.+\n+", "", text, count=1)
+    if not text:
+        raise HTTPException(502, "汇总结果为空")
+    return {"content_md": text}
+
+
+class KBIngestFileReq(BaseModel):
+    path: str  # 相对 kb 根，如 team/kb_supplement/xxx.md
+
+
+@kb_router.post("/ingest/file", summary="增量入库单个 KB 文件（团队知识按篇更新）")
+async def kb_ingest_file(req: KBIngestFileReq):
+    """只把这一篇的 chunk 嵌进当前活跃 team 集合：先按 source_file 删旧块，再 upsert。
+
+    不重建集合、不切指针，秒级完成——用于「审核通过后立刻能在我要摇人里问到」。
+    全量重建只在换 embedding 模型/文档大改时做。
+    """
+    from ai import config as ai_config
+    from ai.config import get_active_collection_for
+    from ai.ingestion.parsers.kb_markdown import KBDomainIngester
+    from qdrant_client import QdrantClient
+    from qdrant_client import models as qm
+
+    rel = (req.path or "").strip().lstrip("/")
+    # 允许 team 域下任意 md：知识补充（kb_supplement/）与内容修订（如 USP/faq/faq.md）
+    # 都能按篇增量更新；仍限制在 team 域、必须是 .md，防止越权写其它域。
+    if not rel.startswith("team/") or not rel.endswith(".md"):
+        raise HTTPException(400, "只允许入库 team 域下的 .md 文件")
+
+    kb_dir = ai_config._KB_DIR  # noqa: SLF001
+    abs_path = (kb_dir / rel).resolve()
+    if kb_dir not in abs_path.parents or not abs_path.is_file():
+        raise HTTPException(404, "文件不存在")
+
+    col = get_active_collection_for("team")
+    if not col:
+        raise HTTPException(500, "team 域活跃集合为空，无法增量入库")
+
+    wanted = rel[len("team/"):]  # payload.source_file 是相对 kb/team 的路径
+    ing = KBDomainIngester("team", kb_root=kb_dir)
+    # 按篇增量：KBDomainIngester 默认 rebuild=True，embed_and_upsert 会先删掉整个集合再写，
+    # 只入库一篇却清空全库（曾把生产 team 集合清成 0 点）。这里必须关掉。
+    ing.rebuild = False
+    entries = [e for e in ing.parse() if str(e.source_file) == wanted]
+    chunks = [ing.to_chunk(e) for e in entries]
+
+    cfg = get_ai_config()
+    client = QdrantClient(host=cfg.qdrant_host, port=cfg.qdrant_port,
+                          timeout=cfg.qdrant_timeout)
+    try:
+        # 同一文件重新入库：先删旧块，避免改短后残留
+        try:
+            client.delete(
+                collection_name=col,
+                points_selector=qm.FilterSelector(filter=qm.Filter(must=[
+                    qm.FieldCondition(key="source_file", match=qm.MatchValue(value=wanted)),
+                ])),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[kb-ingest] 删除旧块失败（继续 upsert）: {e}")
+        if chunks:
+            await ing.embed_and_upsert(chunks, col, client=client)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+    logger.info(f"[kb-ingest] {wanted} → {col}，chunks={len(chunks)}")
+    return {"code": 0, "collection": col, "chunks": len(chunks), "source_file": wanted}
+
+
+@kb_router.post("/convert-document", summary="知识补充：上传文档 → Markdown（原件留底）")
+async def kb_convert_document(
+    http_req: Request,
+    file: UploadFile = File(..., description="docx / pdf / txt / md，≤30MB"),
+):
+    """把接单人上传的文档转成 Markdown 插入答案编辑器。
+
+    - docx 用 pandoc 转 GFM，内嵌图片抽出来传附件桶并改写为附件链接；
+    - pdf 用 pdfplumber 抽文本（扫描版明确报错）；
+    - 原件存附件桶留底，返回 object_path（审核通过时一并转存到知识库 media/）。
+    仅登录用户可调用；转换是阻塞 IO，放线程池跑。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.core.doc_convert import MAX_DOC_BYTES, DocConvertError, convert_document
+
+    data = await file.read(MAX_DOC_BYTES + 1)
+    if len(data) > MAX_DOC_BYTES:
+        raise HTTPException(status_code=413, detail="文件不能超过 30MB")
+    try:
+        out = await run_in_threadpool(convert_document, file.filename or "", data)
+    except DocConvertError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-doc] 文档转换失败 {file.filename}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="文档转换失败，请换一个文件重试")
+    return {"code": 0, "data": out}
 
 
 class ArchiveGenerateRequest(BaseModel):
@@ -202,6 +548,22 @@ def _current_user_from_header(authorization: str) -> tuple[str, bool]:
     return username, is_admin
 
 
+@qa_router.get("/skills", summary="我要摇人可用 Skill 能力列表")
+async def list_qa_skills(http_req: Request) -> dict:
+    """输出前端 Skill 选择器可展示的公开能力清单。
+
+    这里只返回展示与调用引导所需字段，不暴露 object_path、内部实现或配置。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    from ai.agents.AiDiagnosisPlatform.skills import skill_registry
+    return {
+        "code": 0,
+        "data": {"skills": skill_registry.list_manifests(scene="call", enabled_only=True)},
+    }
+
+
 @qa_router.post("/ask", summary="统一问答（含诊断追问与提单）")
 async def ask_question(
     qa_req: QAAskRequest,
@@ -213,7 +575,10 @@ async def ask_question(
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -241,9 +606,14 @@ async def ask_question_stream(
 
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,
-                           skip_retrieval=qa_req.skip_retrieval, created_by=username)
+                           skip_retrieval=qa_req.skip_retrieval, created_by=username,
+                           language=(qa_req.language or "").strip(),
+                           web_search=qa_req.web_search,
+                           skill_id=(qa_req.skill_id or "").strip(),
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
         first = False
         _sse_trace: list[str] = []
+        _stream_failed = False
         _sse_token_count = 0
         import asyncio  # producer-consumer 解耦：Queue/create_task/CancelledError
 
@@ -267,16 +637,63 @@ async def ask_question_stream(
         # 旧前端不传 persist_user_message → 走原逻辑（只建 assistant 占位），行为不变。
         if qa_req.conversation_id:
             try:
+                from sqlalchemy import select as _select, update as _update
+                from app.modules.call.models.message import (
+                    Message as _Message, MessageRole as _MessageRole)
                 db = AsyncSessionLocal()
+                _cid = int(qa_req.conversation_id)
+                _client_id = (qa_req.client_message_id or "").strip()
+                # 1) user 消息：persist_user_message=True 时确保存在——前端已写
+                #    （metadata 含 client_message_id）则复用，否则代建。这样前端
+                #    append 失败也不会出现「只有回答没有问题」，重试同键不重复。
+                if qa_req.persist_user_message and _client_id:
+                    # metadata_ 是双层编码 JSON 字符串，不能用 LIKE 匹配引号；
+                    # 取最近 100 条 user 消息解析出 client_message_id 精确比对。
+                    _user_rows = await db.execute(
+                        _select(_Message)
+                        .where(
+                            _Message.conversation_id == _cid,
+                            _Message.role == _MessageRole.USER,
+                        )
+                        .order_by(_Message.id.desc())
+                        .limit(100))
+                    user_msg_id = _pick_existing_user_message_id(
+                        _user_rows.scalars().all(), _client_id)
+                    if user_msg_id is None:
+                        _um = await MessageService.create_message(db, MessageCreate(
+                            conversation_id=_cid,
+                            role="user",
+                            content=qa_req.query,
+                            message_type="text",
+                            metadata_=json.dumps(
+                                {"client_message_id": _client_id}, ensure_ascii=False),
+                        ))
+                        user_msg_id = _um.id
+                # 2) assistant 占位：同一 user 下已有占位（上次重试遗留）则复用，
+                #    避免重复请求产生多条相同回答；复用时清空旧内容重新流式写入。
                 if persist_msg_id is None:
-                    msg = await MessageService.create_message(db, MessageCreate(
-                        conversation_id=qa_req.conversation_id,
-                        role="assistant",
-                        content="",
-                        message_type="text",
-                    ))
-                    persist_msg_id = msg.id
-                    yield f"event: message_created\ndata: {json.dumps({'message_id': persist_msg_id}, ensure_ascii=False)}\n\n"
+                    _reused_assistant = None
+                    if user_msg_id is not None:
+                        _reused_assistant = await db.scalar(
+                            _select(_Message.id).where(
+                                _Message.conversation_id == _cid,
+                                _Message.role == _MessageRole.ASSISTANT,
+                                _Message.parent_message_id == user_msg_id,
+                            ).order_by(_Message.id.desc()).limit(1))
+                    if _reused_assistant is not None:
+                        persist_msg_id = _reused_assistant
+                        await db.execute(_update(_Message).where(
+                            _Message.id == persist_msg_id).values(content=""))
+                    else:
+                        msg = await MessageService.create_message(db, MessageCreate(
+                            conversation_id=_cid,
+                            role="assistant",
+                            content="",
+                            message_type="text",
+                            parent_message_id=user_msg_id,
+                        ))
+                        persist_msg_id = msg.id
+                    yield f"event: message_created\ndata: {json.dumps({'message_id': persist_msg_id, 'user_message_id': user_msg_id}, ensure_ascii=False)}\n\n"
             except Exception as e:
                 logger.warning(f"[sse] 建 assistant 消息失败（降级为不持久化） sid={qa_req.session_id[:8]}: {e}")
                 if db is not None:
@@ -376,7 +793,7 @@ async def ask_question_stream(
                         # 出题轮 metadata 全部写入失败即此因。
                         _meta_payload = {}
                         for _meta_key in ("project_choices", "vehicle_choices",
-                                          "vehicle_sop_docs"):
+                                         "vehicle_sop_docs", "artifacts"):
                             _meta_vals = (event.get('data') or {}).get(_meta_key)
                             if isinstance(_meta_vals, list) and _meta_vals:
                                 _meta_payload[_meta_key] = _meta_vals
@@ -400,6 +817,8 @@ async def ask_question_stream(
                             _meta_task = asyncio.create_task(_persist_choices_meta())
                             _persist_tasks.add(_meta_task)
                             _meta_task.add_done_callback(_persist_tasks.discard)
+                        if _meta_payload.get("artifacts") and persist_msg_id is not None:
+                            await _meta_task
                     await queue.put(event)
                 # 流结束：先排空后台节流任务再写终态。
                 # 0825 事故（补充轮只剩单字「已」）：pipeline 兜底路径逐字符 yield，
@@ -417,9 +836,11 @@ async def ask_question_stream(
                 # 标题异步生成：流结束后等它落地（上限 8s），补发 event: title。
                 # 前端 ChatPanel 靠这个事件刷新会话标题;异步化后 result.title 恒空,
                 # 不补发前端就永远显示「新建会话」。超时/失败静默降级。
+                # 只等 2s：标题慢时不能把 done 拖住（旧值 8s，长回答尾延迟叠加
+                # 更明显）；DB 侧 _title_bg 仍会写完，前端流结束后会刷新会话列表。
                 try:
                     _title = await asyncio.wait_for(
-                        pipeline.collect_title(qa_req.session_id), timeout=8.0)
+                        pipeline.collect_title(qa_req.session_id), timeout=2.0)
                 except Exception:
                     _title = ""
                 if _title:
@@ -463,16 +884,26 @@ async def ask_question_stream(
                         return
 
             async def _drain_paced():
-                """按节奏小块重放缓冲中的 token（每次最多 _PACER_CHARS 字）。"""
+                """按节奏小块重放缓冲中的 token（每次最多 _PACER_CHARS 字）。
+
+                只有真实积压（缓冲 ≥ _PACER_CHARS 字）才限速。旧实现每收到一个
+                token 事件就 sleep 40ms，而真流式每个事件通常只有 1–4 个字，
+                输出被压到 25–50 字/秒（1211 生产实测 47.6 字/秒）——1500 字
+                回答生成完还要再等 30–40 秒才显示完，用户感知为「一直思考中」。
+                缓冲不足一档时直接放行，前端自身有打字机负责平滑。
+                """
                 nonlocal _last_emit
                 while _tok_buf:
-                    now = time.perf_counter()
-                    wait = _PACER_INTERVAL - (now - _last_emit)
-                    if wait > 0:
-                        await asyncio.sleep(wait)
-                    out = []
-                    while _tok_buf and len(out) < _PACER_CHARS:
-                        out.append(_tok_buf.popleft())
+                    if len(_tok_buf) >= _PACER_CHARS:
+                        now = time.perf_counter()
+                        wait = _PACER_INTERVAL - (now - _last_emit)
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                    out, chars = [], 0
+                    while _tok_buf and chars < _PACER_CHARS:
+                        item = _tok_buf.popleft()
+                        out.append(item)
+                        chars += len(item)
                     _last_emit = time.perf_counter()
                     yield f"data: {json.dumps({'token': ''.join(out)}, ensure_ascii=False)}\n\n"
 
@@ -497,6 +928,7 @@ async def ask_question_stream(
                     logger.error(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
                                  f"→ {' | '.join(_sse_trace)} | ERROR: {err_msg}")
                     yield f"event: error\ndata: {json.dumps({'error': err_msg})}\n\n"
+                    _stream_failed = True
                     break
                 ev_type = event.get("event")
                 if ev_type == "token":
@@ -524,10 +956,12 @@ async def ask_question_stream(
                     _sse_trace.append(f"status{{{stage}}}")
                     yield f"event: status\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
             _flush_tokens()
-            total_ms = round((time.perf_counter() - t0) * 1000)
-            logger.info(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
-                        f"→ {' | '.join(_sse_trace)} | done({total_ms}ms)")
-            yield f"event: done\ndata: {json.dumps({'total_ms': total_ms})}\n\n"
+            # 出错后不再补发 done：error/done 双终态会让客户端把截断流当成功。
+            if not _stream_failed:
+                total_ms = round((time.perf_counter() - t0) * 1000)
+                logger.info(f"[sse] sid={qa_req.session_id[:8]} q={qa_req.query[:80]} "
+                            f"→ {' | '.join(_sse_trace)} | done({total_ms}ms)")
+                yield f"event: done\ndata: {json.dumps({'total_ms': total_ms})}\n\n"
         except asyncio.CancelledError:
             # 客户端断连（刷新/关页）：consumer 取消，但 producer 后台继续生成 + 落库。
             # 不 await producer_task（会被取消），让它独立完成；刷新后前端从 DB 读到完整回复。
@@ -668,6 +1102,36 @@ async def prepare_ticket(
         return {"code": 1, "message": str(e)}
 
 
+@qa_router.post("/ticket/quick", summary="快速提单：版本面板选定后生成草稿（ORS-1332）")
+async def prepare_quick_ticket(
+    request: Request,
+    body: QuickTicketPrepareRequest,
+    pipeline: AiDiagnosisPlatform = Depends(get_pipeline),
+) -> dict:
+    """USP产品 快速提单：前端版本面板选定版本后调用，服务端复核项目/版本并
+    生成草稿（stage=draft_ready），前端复用现有确认弹窗提交。"""
+    username, _ = _current_user(request)
+    if not username:
+        username = (getattr(body, "username", "") or "").strip()
+    try:
+        result = await pipeline.prepare_quick_ticket(
+            session_id=body.session_id,
+            project_name=body.project,
+            project_id=body.project_id,
+            usp_version=body.usp_version,
+            usp_version_pending=body.usp_version_pending,
+            created_by=username,
+        )
+        # 业务错误（无快速单状态/项目不在名下/缺版本）直接返回 code=1，
+        # 前端按 message 提示；成功才包 data（与 /ticket/prepare 同形）。
+        if isinstance(result, dict) and result.get("code") == 1:
+            return result
+        return {"code": 0, "data": result}
+    except Exception as e:
+        logger.error(f"prepare_quick_ticket 异常: {e}", exc_info=True)
+        return {"code": 1, "message": str(e)}
+
+
 @qa_router.post("/ticket/confirm", summary="确认提交工单（路径1：弹窗确认后）")
 async def confirm_ticket(
     request: Request,
@@ -681,7 +1145,8 @@ async def confirm_ticket(
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     try:
         return await pipeline.confirm_submit(
-            session_id=body.session_id, overrides=body.overrides, created_by=username,
+            session_id=body.session_id, overrides=body.overrides,
+            created_by=username, save_draft=body.save_draft,
         )
     except Exception as e:
         logger.error(f"confirm_ticket 异常: {e}", exc_info=True)
@@ -774,6 +1239,9 @@ async def _upload_events(
     files: List[UploadFile],
     message: str,
     authorization: str,
+    web_search: bool = False,
+    skill_id: str = "",
+    attachment_object_path: str = "",
 ):
     """上传核心流水线，逐步产出内部事件（供 SSE / JSON 两种传输复用）。
 
@@ -786,6 +1254,7 @@ async def _upload_events(
     from ai.core import get_llm_client
     import base64
 
+    upload_username, _ = _current_user_from_header(authorization)
     _bucket = get_ai_config().minio_bucket
     t_upload_start = time.perf_counter()
     logger.info(
@@ -855,6 +1324,7 @@ async def _upload_events(
     image_desc = ""
     _vlm_full = ""   # 要点+回应（用户可见的完整回执）
     _vlm_reply = ""  # 【回应】段单独留存，供 ack 拼接
+    vision_facts: dict = {}  # VLM 输出解析出的画面类型/字段（参与后续检索）
     _MIME_MAP = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                  ".png": "image/png", ".bmp": "image/bmp",
                  ".gif": "image/gif", ".webp": "image/webp"}
@@ -902,12 +1372,18 @@ async def _upload_events(
             llm = await get_llm_client()
             names = ", ".join(n for n, _ in data_uris)
             uris = [u for _, u in data_uris]
+            # 小图放大后再送 VLM：实测 242×527 的调度地图截图，原图只能读出「蓝线/绿线/红点」；
+            # 放大到约 2K 长边后能读出路径走向、禁用节点与直连通路判断。落库/展示仍用原图。
+            vision_uris = await run_in_threadpool(upscale_data_uris, uris)
+            if any(v != u for v, u in zip(vision_uris, uris)):
+                logger.info(f"[upload] 小图已放大后送 VLM: images={len(uris)}")
             logger.info(
                 f"[upload] 开始VLM调用: session={session_id[:12]}, "
                 f"image_count={len(data_uris)}, names={names}"
             )
             # 拉取最近对话上下文，让 VLM 知道图片是在什么排查场景下截的。
-            # 正式上传保持这段原文。开发者模式的图鉴对照是试验，确认更好之前不要改这里。
+            # 提示词本身在 ai/core/vision_prompts.py（Vision 2.0：允许受约束判读 +
+            # 按画面类型抽字段 + 图-only 给方向），开发模式对照页共用同一份。
             vlm_context = ""
             try:
                 mgr = await get_memory_manager()
@@ -919,40 +1395,18 @@ async def _upload_events(
                         role = "用户" if t["role"] == "user" else "AI"
                         c = t.get("content", "")[:200]
                         lines.append(f"{role}：{c}")
-                    vlm_context = "以下是最近的对话记录，供你理解图片背景：\n" + "\n".join(lines) + "\n"
+                    vlm_context = "\n".join(lines)
             except Exception:
                 pass
             yield {"event": "vision_start", "names": names}
-            prompt = (
-                f"分析图片 {names}。\n"
-                f"{vlm_context}"
-                f"⚠️ 上面的对话记录只用于理解图片的排查场景；画面要点以**图片上真实可见**"
-                f"的内容为准——可见的内容必须写（哪怕与对话重复），图片上没有的禁止补全。\n"
-                f"请用**结构化要点**输出，总字数 ≤ 200 字：\n"
-                f"- 画面类型：调度界面截图 / 聊天对话截图 / 设备现场照 / 文档表格 / 其他"
-                f"（五选一；禁止附加任何用途推断或「这是XX操作页面」式的定性）\n"
-                f"- 画面上可见的关键内容：可见的文字/按钮/列表项**逐字原样抄录**"
-                f"（含错误码、机器人ID），看不清的写「（模糊）」，禁止推测补全，"
-                f"禁止总结画面用途\n"
-                f"- 仅当画面上有明确的错误提示/告警标识时，原样转述该提示文字；画面正常就写「画面无报错提示」\n"
-                f"要点之后另起一行写「【回应】」加一句话（≤40 字）：\n"
-                f"- 对话背景里用户已明确表达意图（报错/要求提单/补充信息）→ 只确认收到，"
-                f"如「截图已看到，问题已记录」，🚫 禁止反问用户意图\n"
-                f"- 确实看不出用户目的 → 一句话问清意图（要查图上的报错，还是问这个界面怎么操作）\n"
-                f"要点部分禁止推测故障原因和界面用途；回应部分不要给排查步骤、不要下诊断结论。"
-            )
+            prompt = build_chat_upload_vision_user_prompt(
+                image_name=names, dialog_context=vlm_context)
             try:
                 async for tok in llm.stream_vision(
                     prompt=prompt,
-                    images=uris,
-                    system_prompt=(
-                        "你是 AGV/AMR 调度系统的图片转述员，只做客观转述、不做分析判断："
-                        "把画面上真实可见的内容（文字、数值、状态、错误码）逐字抄录成要点，"
-                        "总字数 ≤ 200 字。看不清的注明「（模糊）」，禁止编造画面上没有的信息，"
-                        "禁止推测故障原因，禁止对界面用途下定性结论（只抄看到的，不定性这是"
-                        "「什么操作页面」）。最后按 prompt 要求在「【回应】」行用一句话回应用户。"
-                    ),
-                    max_tokens=600,
+                    images=vision_uris,
+                    system_prompt=CHAT_UPLOAD_VISION_SYSTEM,
+                    max_tokens=1024,
                     temperature=0.3,
                 ):
                     image_desc += tok
@@ -967,12 +1421,17 @@ async def _upload_events(
                     image_desc = _body.strip()
                     _vlm_reply = _vlm_reply.strip()
                     _vlm_full = image_desc + (f"\n\n{_vlm_reply}" if _vlm_reply else "")
+                vision_facts = parse_vision_output(image_desc)
+                _img_q = build_image_search_query(vision_facts)
                 vlm_ms = round((time.perf_counter() - t_vlm) * 1000)
                 logger.info(
                     f"[upload] VLM调用完成: session={session_id[:12]}, "
                     f"elapsed={vlm_ms}ms, desc_len={len(image_desc)}, "
                     f"reply_len={len(_vlm_reply)}, "
-                    f"desc_empty={not image_desc}, desc前80字={image_desc[:80]}"
+                    f"desc_empty={not image_desc}, desc前80字={image_desc[:80]}, "
+                    f"screen_type={vision_facts.get('screen_type', '')!r}, "
+                    f"fields={list((vision_facts.get('fields') or {}).keys())}, "
+                    f"image_query={_img_q[:80]!r}"
                 )
             except Exception as e:
                 logger.error(f"[upload] VLM失败: {e}", exc_info=True)
@@ -1030,7 +1489,8 @@ async def _upload_events(
         # 「附件与本单问题是否相关」的唯一内容信号。多图批次共享同一段摘要。
         if image_desc:
             _new = [{**s, "desc": image_desc[:160]} for s in _new]
-        _new = [{**s, "uploaded_at": _uploaded_at, "upload_message": upload_message}
+        _new = [{**s, "uploaded_by": upload_username, "uploaded_at": _uploaded_at,
+                 "upload_message": upload_message}
                 for s in _new]
         state["attachments"] = existing + _new
         if image_desc:
@@ -1039,6 +1499,20 @@ async def _upload_events(
             ci["image_description"] = (prev + "\n" + image_desc).strip() if prev else image_desc
             state["collected_info"] = ci
         memory.metadata["agent_state"] = state
+        # VLM 抽取的字段随记忆落 metadata（独立于 10 轮滑动窗口）：诊断侧检索时
+        # 用【字段】里的错误码/区域名/车型等直接多查一路，参与知识库召回。
+        _img_facts_q = build_image_search_query(vision_facts) if image_desc else ""
+        if _img_facts_q:
+            _vf_list = list(memory.metadata.get("vision_facts") or [])
+            _vf_list.append({
+                "screen_type": vision_facts.get("screen_type", ""),
+                "fields": vision_facts.get("fields") or {},
+                "error_codes": extract_image_error_codes(vision_facts),
+                "search_query": _img_facts_q,
+                "uploaded_at": time.time(),
+                "upload_message": upload_message,
+            })
+            memory.metadata["vision_facts"] = _vf_list[-5:]
         await mgr.save_memory(memory)
         memory_after = await mgr.get_memory(session_id)
         logger.info(
@@ -1097,6 +1571,10 @@ async def upload_files(
     session_id: str = Form(..., description="会话 ID"),
     files: List[UploadFile] = File(..., description="附件文件"),
     message: str = Form("", description="附带文字（可选，有则直接走诊断）"),
+    language: str = Form("", max_length=16, description="用户语言偏好（BCP-47 主码，如 en/zh；空=中文，ORS-1250）"),
+    web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
+    skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
+    attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1105,6 +1583,7 @@ async def upload_files(
     合并自原 /upload 与 /upload/stream。
     """
     wants_stream = "text/event-stream" in accept
+    web_search_on = (web_search or "").strip().lower() in ("1", "true", "yes", "on")
 
     # ── 鉴权前置：在开启 SSE 流之前先校验 token ──
     # 若在此处校验失败，可直接返回真正的 401；若放到流开始之后再抛 HTTPException，
@@ -1133,6 +1612,10 @@ async def upload_files(
             session_id=session_id,
             query=message.strip(),
             created_by=username,
+            language=(language or "").strip(),
+            web_search=web_search,
+            skill_id=(skill_id or "").strip(),
+            attachment_object_path=(attachment_object_path or "").strip(),
         )
         async for event in pipeline.run_stream(request):
             yield event
@@ -1140,7 +1623,12 @@ async def upload_files(
     async def sse():
         try:
             ack = None
-            async for ev in _heartbeat_agen(_upload_events(session_id, files, message, authorization)):
+            async for ev in _heartbeat_agen(_upload_events(
+                session_id, files, message, authorization,
+                web_search=web_search_on,
+                skill_id=skill_id,
+                attachment_object_path=attachment_object_path,
+            )):
                 if ev is None:
                     yield _HEARTBEAT_SSE
                     continue
@@ -1206,7 +1694,12 @@ async def upload_files(
     ack_message = ""
     ai_response = None
     try:
-        async for ev in _upload_events(session_id, files, message, authorization):
+        async for ev in _upload_events(
+            session_id, files, message, authorization,
+            web_search=web_search_on,
+            skill_id=skill_id,
+            attachment_object_path=attachment_object_path,
+        ):
             if ev["event"] == "file_saved":
                 saved.extend(ev["saved"])  # 逐文件回执，需累积（不能覆盖）
             elif ev["event"] == "memory_written":
@@ -1231,6 +1724,7 @@ async def upload_files(
                 "action": result_payload.get("action", ""),
                 "thinking": result_payload.get("thinking", ""),
                 "ticket": result_payload.get("ticket"),
+                "artifacts": result_payload.get("artifacts") or [],
             }
         except Exception as e:
             logger.error(f"上传附带文字诊断失败: {e}", exc_info=True)
@@ -1263,6 +1757,8 @@ async def media_describe(body: MediaDescribeRequest) -> dict:
     uris = [u for u in (body.images or []) if isinstance(u, str) and u.strip()][:3]
     if not uris:
         return {"code": 1, "message": "images 不能为空"}
+    # 小图放大再送 VLM（与聊天上传链路同一预处理）
+    uris = await run_in_threadpool(upscale_data_uris, uris)
     prompt = (
         "客观描述这张（组）客服工单评论里的图片：截图类原样摘录其中的报错"
         "文本、弹窗、界面状态；现场照片类描述设备/环境/可见现象。不要猜测"
@@ -1779,6 +2275,12 @@ class TaskDiscussInjectRequest(BaseModel):
     text: str = Field(default="", description="插入当前排查轮次的补充文字")
     lane: str = Field(default="steer", description="steer=插入本轮；followup=结束后跟进，不进入当前排查")
 
+
+class TaskCancelRequest(BaseModel):
+    task_id: str = Field(..., description="工单 ID")
+    run_id: str = Field(default="", description="只取消指定运行；为空取消该工单所有在跑运行")
+    username: str = Field(default="", description="当前用户（后端从 token 解析，前端可不传）")
+
 @task_agent_router.post("/diagnose", summary="诊断报告（[帮我分析] 按钮）")
 async def task_diagnose(body: TaskDiagnoseRequest, request: Request) -> dict:
     """全能力诊断 → 即时返回报告（不存库）"""
@@ -1890,6 +2392,10 @@ async def task_discuss_stream(body: TaskDiscussRequest, request: Request):
                 on_rewrite=on_rewrite,
             )
             await queue.put(("result", result if isinstance(result, dict) else {"reply": str(result)}))
+        except asyncio.CancelledError:
+            # /task/cancel 或进程收尾：让前端区分「取消」与「失败」，不弹失败提示
+            await queue.put(("cancelled", "本轮排查已取消。"))
+            raise
         except Exception as e:
             logger.exception(
                 f"[discuss.stream] 失败: task_id={body.task_id}, query={query_preview}"
@@ -1913,6 +2419,9 @@ async def task_discuss_stream(body: TaskDiscussRequest, request: Request):
                     data.pop("reasoning_trace", None)
                     data.pop("_trace", None)
                     yield f"event: result\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                elif kind == "cancelled":
+                    yield f"event: cancelled\ndata: {json.dumps({'message': payload}, ensure_ascii=False)}\n\n"
+                    break
                 elif kind == "error":
                     yield f"event: error\ndata: {json.dumps({'message': payload}, ensure_ascii=False)}\n\n"
                 elif kind == "done":
@@ -1951,6 +2460,34 @@ async def task_discuss_inject(body: TaskDiscussInjectRequest, request: Request) 
     except Exception as e:
         logger.exception(f"[discuss.inject] 失败: task_id={body.task_id}")
         return {"code": 1, "message": str(e)}
+
+
+@task_agent_router.post("/cancel", summary="取消本工单正在进行的排查")
+async def task_cancel(body: TaskCancelRequest, request: Request) -> dict:
+    """取消排查 / 帮我分析。
+
+    - 不带 run_id：取消该工单下所有在跑的运行（工单级「停止」）；
+    - 带 run_id：只取消指定运行（过程区事件里带 run_id，可按需回传）。
+    排队中的查询立即出队；已在执行的远端命令等它退出才释放主机名额，
+    不会出现「取消后同一台机并发开两条 SSH 会话」。结果里不写 AI 评论。
+    """
+    import logging
+    logger = logging.getLogger("TASK_AGENT")
+    username, _ = _current_user(request)
+    if not username:
+        username = (body.username or "").strip()
+    try:
+        from ai.agents.AiTaskPlatform.runtime import run_registry
+        runs = run_registry.cancel(ticket_id=body.task_id, run_id=body.run_id or "")
+    except Exception as e:
+        logger.exception(f"[cancel] 失败: task_id={body.task_id}")
+        return {"code": 1, "message": str(e)}
+    run_ids = [r.run_id for r in runs]
+    logger.info(
+        f"[cancel] task_id={body.task_id} user={username} "
+        f"run_id={body.run_id or '-'} cancelled={run_ids or '无'}"
+    )
+    return {"code": 0, "data": {"cancelled": bool(run_ids), "run_ids": run_ids}}
 
 
 @task_agent_router.get("/tickets/similar", summary="@# 相似工单（向量）")

@@ -10,14 +10,14 @@ from alembic.operations import Operations
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import inspect, select, text
+from sqlalchemy import String, event, func, inspect, select, text
 
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.database import get_async_db
 from app.models.base import Base
 from app.models.identity import Permission
 from app.models.learning import LearningAnswer, LearningArticle, LearningArticleVersion, LearningAudit, LearningGeneration, LearningQuestion
-from app.models.task import TaskStatus
+from app.models.task import Task, TaskStatus, TaskType
 from app.modules.admin.api.learning import (
     ConfirmArticle, CreateArticle, Generate, QuestionAction, SaveArticle, SaveQuestion, router,
 )
@@ -35,13 +35,25 @@ def administrator():
 
 
 @pytest.fixture
-def learning_db(db):
+def learning_db(db, monkeypatch):
+    from app.services import learning_reviews
+
+    monkeypatch.setattr(learning_reviews, "notify_review", AsyncMock())
+
+    def task_id_for_sqlite(mapper, connection, target):
+        if target.id is None:
+            target.id = (connection.execute(select(func.max(Task.id))).scalar() or 0) + 1
+
+    event.listen(Task, "before_insert", task_id_for_sqlite)
     for name in (
         "learning_articles", "learning_article_versions", "learning_questions", "learning_generations", "learning_audits",
         "learning_answers", "learning_wrongbook",
     ):
         Base.metadata.tables[name].create(db.session.get_bind(), checkfirst=True)
-    return db
+    try:
+        yield db
+    finally:
+        event.remove(Task, "before_insert", task_id_for_sqlite)
 
 
 def content():
@@ -217,6 +229,98 @@ async def test_rejects_unclosed_tasks_and_anonymous_review_bypass(learning_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [TaskStatus.CLOSED, TaskStatus.ARCHIVING, TaskStatus.ARCHIVED])
+@pytest.mark.parametrize("approval_type", ["new_company", "new_department", "new_project", "future_approval"])
+async def test_source_listing_excludes_approval_tasks(learning_db, status, approval_type):
+    task, _ = seed(learning_db, 1)
+    task.title, task.task_type, task.status = "技术审核流程故障", TaskType.OTHER, status
+    approval, _ = seed(learning_db, 2)
+    approval.title, approval.task_type, approval.status = "新项目录入审核", TaskType.OTHER, status
+    approval.metadata_info = {"approval_type": approval_type}
+    learning_db.session.commit()
+    for keyword in ("", "审核"):
+        result = await service.source_listing(learning_db, administrator(), keyword)
+        assert result["total"] == 1
+        assert [item["id"] for item in result["items"]] == ["1"]
+    for keyword in ("2", "录入审核"):
+        assert await service.source_listing(learning_db, administrator(), keyword) == {"total": 0, "items": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [None, {}, {"approval_type": None}, {"approval_type": ""}, {"technical_review": True}])
+async def test_source_listing_keeps_non_approval_other_tasks(learning_db, metadata):
+    task, _ = seed(learning_db)
+    task.task_type, task.metadata_info = TaskType.OTHER, metadata
+    learning_db.session.commit()
+    result = await service.source_listing(learning_db, administrator())
+    assert result["total"] == 1
+    assert result["items"][0]["id"] == "1"
+    article = await service.create(learning_db, administrator(), CreateArticle(title="提炼知识", sources={"task_ids": [1]}))
+    assert article["sources"][0]["id"] == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "save"])
+async def test_direct_source_selection_rejects_approval_tasks(learning_db, operation):
+    task, _ = seed(learning_db)
+    task.metadata_info = {"approval_type": "new_project"}
+    learning_db.session.commit()
+    article = await new_article(learning_db) if operation == "save" else None
+    with pytest.raises(HTTPException) as error:
+        if operation == "create":
+            await service.create(learning_db, administrator(), CreateArticle(title="提炼知识", sources={"task_ids": [1]}))
+        else:
+            await service.save(learning_db, administrator(), article["id"], SaveArticle(
+                revision=article["revision"], content=content(), sources={"task_ids": [1]}))
+    assert error.value.status_code == 422
+    assert "审核类工单" in error.value.detail
+    if article:
+        assert (await service.detail(learning_db, administrator(), article["id"]))["sources"] == article["sources"]
+
+
+@pytest.mark.asyncio
+async def test_similar_sources_exclude_approval_tasks_before_limiting(learning_db, monkeypatch):
+    approval_types = {2: "new_company", 3: "new_department", 4: "new_project"}
+    for task_id in range(1, 7):
+        task, _ = seed(learning_db, task_id)
+        if task_id in approval_types:
+            task.metadata_info = {"approval_type": approval_types[task_id]}
+    learning_db.session.commit()
+    fetch = AsyncMock(return_value=([{"task_id": task_id, "score": 0.9} for task_id in (2, 5, 3, 4, 6)], "ok"))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
+    result = await service.similar_source_tasks(learning_db, administrator(), 1, limit=2)
+    assert [item["id"] for item in result["items"]] == ["5", "6"]
+
+
+@pytest.mark.asyncio
+async def test_similar_sources_reject_approval_anchor_without_retrieval(learning_db, monkeypatch):
+    task, _ = seed(learning_db)
+    task.metadata_info = {"approval_type": "new_company"}
+    learning_db.session.commit()
+    fetch = AsyncMock(return_value=([], "ok"))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
+    with pytest.raises(HTTPException) as error:
+        await service.similar_source_tasks(learning_db, administrator(), 1)
+    assert error.value.status_code == 422
+    fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generation_rechecks_approval_marker_on_saved_sources(learning_db, monkeypatch):
+    task, _ = seed(learning_db)
+    article = await service.create(learning_db, administrator(), CreateArticle(title="提炼知识", sources={"task_ids": [1]}))
+    task.metadata_info = {"approval_type": "new_project"}
+    learning_db.session.commit()
+    client = SimpleNamespace(complete=AsyncMock())
+    monkeypatch.setattr(service, "get_llm_client", lambda: client)
+    with pytest.raises(HTTPException) as error:
+        await service.generate(learning_db, administrator(), article["id"], Generate(
+            request_id="approval-source-check", revision=article["revision"], kind="article"))
+    assert error.value.status_code == 422
+    client.complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_source_previews_are_brief_and_redacted(learning_db):
     task, _ = seed(learning_db)
     task.title = "秘密项目充电桩故障"
@@ -235,12 +339,14 @@ async def test_source_previews_are_brief_and_redacted(learning_db):
 
 
 @pytest.mark.asyncio
-async def test_similar_sources_rank_content_and_filter_ineligible_tasks(learning_db):
-    for task_id in range(1, 8):
+async def test_similar_sources_reuse_vector_order_and_filter_ineligible_tasks(learning_db, monkeypatch):
+    for task_id in range(1, 9):
         task, report = seed(learning_db, task_id)
         task.title = "充电桩无法启动"
         task.description = "充电桩断电导致供电中断。秘密项目 secret@example.com"
-        if task_id == 3:
+        if task_id == 2:
+            task.title, task.description = "补能模块接触不良", "供电端子松动，重新连接后恢复。"
+        elif task_id == 3:
             task.title = "充电桩接触不良"
             task.description = "充电桩供电时触点接触不良"
         elif task_id == 4:
@@ -255,20 +361,33 @@ async def test_similar_sources_rank_content_and_filter_ineligible_tasks(learning
             task.title, task.description = "充电桩供电中断", "充电桩断电"
             learning_db.session.delete(report)
     learning_db.session.commit()
+    hits = [
+        {"task_id": 5, "score": 0.99}, {"task_id": 6, "score": 0.99}, {"task_id": 999, "score": 0.99},
+        {"task_id": 3, "score": 0.55, "summary": "秘密项目 secret@example.com", "reviewer": "private-reviewer"},
+        {"task_id": "2", "score": 0.94}, {"task_id": 3, "score": 0.99},
+        {"task_id": 1, "score": 0.99}, {"task_id": 8, "score": 0.54},
+    ]
+    fetch = AsyncMock(return_value=(hits, "ok"))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
     result = await service.similar_source_tasks(learning_db, administrator(), 1)
     ids = [item["id"] for item in result["items"]]
-    assert ids[0] == "2"
-    assert set(ids) == {"2", "3", "7"}
+    assert ids == ["3", "2"]
+    fetch.assert_awaited_once_with(1, 30)
     assert result["source"]["id"] == "1"
-    assert result["matching_method"] == "text"
+    assert result["matching_method"] == "vector"
+    assert result["retrieval_status"] == "ok"
     assert all(item["summary"] for item in result["items"])
     assert "秘密项目" not in json.dumps(result, ensure_ascii=False)
     assert "secret@example.com" not in json.dumps(result, ensure_ascii=False)
-    assert len((await service.similar_source_tasks(learning_db, administrator(), 1, limit=1))["items"]) == 1
+    assert "private-reviewer" not in json.dumps(result, ensure_ascii=False)
+    assert all(set(item) == {"id", "title", "status", "summary"} for item in result["items"])
+    assert (await service.similar_source_tasks(learning_db, administrator(), 1, limit=1))["items"][0]["id"] == "3"
 
 
 @pytest.mark.asyncio
-async def test_similar_sources_enforce_anchor_access_and_handle_empty_text(learning_db):
+async def test_similar_sources_enforce_anchor_access_and_handle_empty_text(learning_db, monkeypatch):
+    fetch = AsyncMock(return_value=([], "ok"))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
     task, report = seed(learning_db)
     with pytest.raises(HTTPException) as error:
         await service.similar_source_tasks(learning_db, actor("voter"), 1)
@@ -283,12 +402,28 @@ async def test_similar_sources_enforce_anchor_access_and_handle_empty_text(learn
     with pytest.raises(HTTPException) as error:
         await service.similar_source_tasks(learning_db, administrator(), 1)
     assert error.value.status_code == 403
+    fetch.assert_not_awaited()
     task.status, report.submit_status = TaskStatus.ARCHIVED, "approved"
     task.title, task.description = "", ""
     learning_db.session.commit()
     result = await service.similar_source_tasks(learning_db, administrator(), 1)
     assert result["items"] == []
     assert result["source"]["summary"] == ""
+    fetch.assert_awaited_once_with(1, 30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retrieval_status", ["ok", "unavailable"])
+async def test_similar_sources_do_not_fall_back_to_text_search(learning_db, monkeypatch, retrieval_status):
+    seed(learning_db, 1)
+    seed(learning_db, 2)
+    fetch = AsyncMock(return_value=([], retrieval_status))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
+    result = await service.similar_source_tasks(learning_db, administrator(), 1)
+    assert result["items"] == []
+    assert result["retrieval_status"] == retrieval_status
+    assert result["matching_method"] == "vector"
+    assert (await service.source_listing(learning_db, administrator()))["total"] == 2
 
 
 @pytest.mark.asyncio
@@ -322,6 +457,57 @@ async def test_redacts_before_model_and_preserves_candidate_until_adopted(learni
     assert client.complete.await_count == 1
     adopted = await service.adopt(learning_db, administrator(), article["id"], job["id"], article["revision"])
     assert adopted["draft"]["summary"] == content().summary
+
+
+@pytest.mark.asyncio
+async def test_incomplete_draft_can_be_saved_before_article_generation(learning_db, monkeypatch):
+    article = await new_article(learning_db)
+    partial = ArticleContent(title="先保存的新主题")
+    saved = await service.save(learning_db, administrator(), article["id"],
+        SaveArticle(revision=article["revision"], content=partial))
+    assert saved["draft"] == partial.model_dump()
+    assert saved["active_version"] == 0 and not saved["enabled"]
+    client = SimpleNamespace(complete=AsyncMock(return_value=content().model_dump_json()))
+    monkeypatch.setattr(service, "get_llm_client", lambda: client)
+    job = await service.generate(learning_db, administrator(), article["id"], Generate(
+        request_id="partial-draft-article", revision=saved["revision"], kind="article"))
+    assert job["state"] == "succeeded"
+    assert json.loads(client.complete.call_args.args[0])["topic"] == partial.title
+    assert (await service.detail(learning_db, administrator(), article["id"]))["draft"] == partial.model_dump()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["title", "category", "summary", "applicability", "key_points"])
+async def test_partial_draft_is_saved_but_cannot_be_confirmed(learning_db, missing):
+    article = await new_article(learning_db)
+    partial = content().model_dump()
+    partial[missing] = [] if missing == "key_points" else "  "
+    saved = await service.save(learning_db, administrator(), article["id"],
+        SaveArticle(revision=article["revision"], content=ArticleContent(**partial)))
+    assert saved["draft"][missing] == partial[missing]
+    with pytest.raises(HTTPException) as rejected:
+        await service.confirm(learning_db, administrator(), article["id"],
+            ConfirmArticle(revision=saved["revision"], verified=True))
+    assert rejected.value.status_code == 422 and "请补齐" in rejected.value.detail
+    unchanged = await service.detail(learning_db, administrator(), article["id"])
+    assert unchanged["draft"] == saved["draft"] and unchanged["revision"] == saved["revision"]
+    assert unchanged["active_version"] == 0 and not unchanged["enabled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("points", [
+    [{"id": "KP1", "text": "重复知识点"}, {"id": "KP1", "text": "同一标识"}],
+    [{"id": "KP1", "text": "来源无效", "source_markers": ["S999"]}],
+    [{"id": "KP1", "text": "依据无效", "source_excerpt": "材料中不存在的结论"}],
+])
+async def test_partial_draft_still_validates_point_structure_and_evidence(learning_db, points):
+    article = await new_article(learning_db)
+    with pytest.raises(HTTPException) as rejected:
+        await service.save(learning_db, administrator(), article["id"], SaveArticle(
+            revision=article["revision"], content=ArticleContent(title="待完善主题", key_points=points)))
+    assert rejected.value.status_code == 422
+    unchanged = await service.detail(learning_db, administrator(), article["id"])
+    assert unchanged["draft"] == article["draft"] and unchanged["revision"] == article["revision"]
 
 
 @pytest.mark.asyncio
@@ -562,10 +748,12 @@ def test_api_denies_unprivileged_direct_requests(learning_db):
     app.dependency_overrides.clear()
 
 
-def test_source_recommendation_http_contract_and_limits(learning_db):
+def test_source_recommendation_http_contract_and_limits(learning_db, monkeypatch):
     task_id = 9007199254740993
     seed(learning_db, task_id)
     seed(learning_db, 2)
+    fetch = AsyncMock(return_value=([{"task_id": 2, "score": 0.72}], "ok"))
+    monkeypatch.setattr(service.similar_tickets, "fetch_similar_ticket_hits", fetch)
     app = FastAPI()
     app.include_router(router, prefix="/api/admin")
     app.dependency_overrides[get_current_active_user_from_token] = administrator
@@ -579,6 +767,9 @@ def test_source_recommendation_http_contract_and_limits(learning_db):
         assert response.json()["source"]["id"] == str(task_id)
         assert response.json()["items"][0]["id"] == "2"
         assert "summary" in response.json()["items"][0]
+        assert response.json()["matching_method"] == "vector"
+        assert response.json()["retrieval_status"] == "ok"
+        fetch.assert_awaited_once_with(task_id, 30)
         assert client.get(f"/api/admin/learning/sources/{task_id}/similar?limit=11").status_code == 422
         assert client.get(f"/api/admin/learning/sources/{task_id}/similar?limit=0").status_code == 422
     app.dependency_overrides.clear()
@@ -634,6 +825,20 @@ def test_migration_creates_five_tables_and_permission_idempotently(learning_db):
             migration.upgrade()
             migration.upgrade()
             assert "learning_articles" in inspect(connection).get_table_names()
+            status = LearningQuestion.__table__.c.review_status
+            assert type(status.type) is String and status.type.length == 24
+            columns = inspect(connection).get_columns("learning_questions")
+            migrated_status = next(column for column in columns if column["name"] == "review_status")
+            assert isinstance(migrated_status["type"], String) and migrated_status["type"].length == 24
+            assert not any("review_status" in constraint["sqltext"].lower()
+                for constraint in inspect(connection).get_check_constraints("learning_questions"))
+            connection.execute(LearningQuestion.__table__.insert().values(id="deleted-schema-check",
+                article_id="schema-article", article_version=1, payload=question(), review_status="deleted",
+                enabled=False, revision=1, created_at=service.utcnow(), updated_at=service.utcnow()))
+            assert connection.execute(select(LearningQuestion.id).where(
+                LearningQuestion.review_status == "deleted")).scalars().all() == ["deleted-schema-check"]
+            assert not connection.execute(select(LearningQuestion.id).where(
+                LearningQuestion.review_status != "deleted")).first()
             permissions = connection.execute(select(Permission.code).where(Permission.code == PERM_LEARNING)).scalars().all()
             assert permissions == [PERM_LEARNING]
             migration.downgrade()

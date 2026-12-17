@@ -9,7 +9,7 @@ import yaml
 
 from automation.config.models import ApiConfig
 from automation.src.clients.api_client import ApiClient
-from automation.src.reporting.business_report import main
+from automation.src.reporting.business_report import business_summary_page, main
 
 
 @pytest.mark.asyncio
@@ -134,14 +134,14 @@ def test_scenario_artifact_matches_allure_download_and_keeps_results_flat():
         step for step in scenario_steps
         if step.get("uses", "").startswith("actions/upload-artifact@")
     ]
-    [allure_upload] = [
-        step for step in uploads if fnmatchcase(step["with"]["name"], download["pattern"])
-    ]
-    assert allure_upload["if"] == "always()"
-    # A directory-only upload puts its files at the artifact root, where Allure expects them.
-    allure_path = allure_upload["with"]["path"]
-    assert allure_path == "automation/output/allure-results-scenarios"
-    assert any(f"--alluredir={allure_path}" in step.get("run", "") for step in scenario_steps)
+    for name in ("allure-results-scenarios", "allure-results-service-account-rules"):
+        [allure_upload] = [step for step in uploads if step["with"]["name"] == name]
+        assert fnmatchcase(name, download["pattern"])
+        assert allure_upload["if"] == "always()"
+        # A directory-only upload puts its files at the artifact root.
+        allure_path = allure_upload["with"]["path"]
+        assert allure_path == f"automation/output/{name}"
+        assert any(f"--alluredir={allure_path}" in step.get("run", "") for step in scenario_steps)
     assert any(
         step["with"]["path"] == "automation/output/safe-junit/junit-scenarios.xml"
         for step in uploads
@@ -152,3 +152,30 @@ def test_scenario_artifact_matches_allure_download_and_keeps_results_flat():
         and step["if"] == "always()"
         for step in scenario_steps
     )
+
+
+def test_leadership_summary_keeps_verdicts_and_version_without_case_payloads():
+    sample = (
+        '<details class="business-scenario"><summary>'
+        '<span class="module-name">工单</span><strong>提单到关闭</strong>'
+        '<span class="business-status success">通过</span>'
+        '<span class="coverage">页面实跑</span></summary>'
+        '<div>PRIVATE_PAYLOAD</div></details>'
+        '<details class="business-scenario"><summary>'
+        '<span class="module-name">知识库</span><strong>归档奖励</strong>'
+        '<span class="business-status neutral">部分验证</span>'
+        '<span class="coverage">接口</span>'
+        '<span class="business-snapshot">本次验证 · 1 步<br>卡点 · 财务审核待验证</span>'
+        '</summary></details>'
+    )
+    page = business_summary_page(
+        sample, commit="a" * 40, run_id="123", run_attempt="2",
+        details_url="https://example.test/allure/?a=1&b=2", details_label="查看 Allure",
+    )
+    assert f'<meta name="report-commit" content="{"a" * 40}">' in page
+    assert '<meta name="report-run-id" content="123">' in page
+    assert '<meta name="report-run-attempt" content="2">' in page
+    assert "通过 1 条 · 部分验证 1 条" in page
+    assert "财务审核待验证" in page
+    assert "PRIVATE_PAYLOAD" not in page
+    assert '<a href="https://example.test/allure/?a=1&amp;b=2">查看 Allure</a>' in page

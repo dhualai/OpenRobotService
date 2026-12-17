@@ -459,16 +459,149 @@ export async function fetchDashboardSummaryAll(projectIds?: string[]): Promise<D
   }
 }
 
+// ============================================================
+// 五、工单数据看板 —— 限定时间窗（日/周/月/季/年）统计 + 同比趋势
+// ============================================================
+
+/** 统计粒度：日 / 周（ISO 周一起）/ 月 / 季 / 年 */
+export type PeriodGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year';
+
+/** 周期/窗口描述：key 稳定标识（2026-12 / 2026-W50 / 2026-Q4），label 趋势图横轴短标签，title 导航栏完整标题 */
+export interface PeriodInfo {
+  key: string;
+  label: string;
+  title: string;
+  start: string; // YYYY-MM-DD（东八区自然日，含）
+  end: string;   // YYYY-MM-DD（不含）
+  size?: number; // 时间窗大小（周期数）：1=单周期；window/compare_window 专有，趋势图各期无
+}
+
+/** 趋势序列：keys 为分组键（类型/组织/指标名），current/last_year 每键一条与 periods 等长的序列 */
+export interface PeriodTrendSeries {
+  keys: string[];
+  current: Record<string, (number | null)[]>;
+  last_year: Record<string, (number | null)[]>;
+}
+
+/** 周期窗口内四张卡片的统计（结构与全量接口一致，响应时间多一个平均秒数） */
+export interface PeriodWindowStats {
+  tickets: TicketSummary;
+  source: TicketSourceAnalysis;
+  avg_close_time: TicketAvgCloseTime;
+  response_time: TicketResponseTime & { avg_seconds: number | null };
+  creator_org: TicketCreatorOrgAnalysis;
+}
+
+export interface TicketPeriodStats {
+  granularity: PeriodGranularity;
+  window: PeriodInfo;          // 本期
+  compare_window: PeriodInfo;  // 去年同期
+  current: PeriodWindowStats;
+  compare: PeriodWindowStats;
+  trend: {
+    periods: PeriodInfo[];          // 最近 N 期（含本期），时间正序
+    compare_periods: PeriodInfo[];  // 对应的去年同期
+    tickets: PeriodTrendSeries;       // keys: ['total'] 新增工单数
+    source: PeriodTrendSeries;        // keys: 工单类型
+    response_time: PeriodTrendSeries; // keys: ['avg_minutes', 'responded']
+    creator_org: PeriodTrendSeries;   // keys: 组织标签（Top N + 其他）
+  };
+}
+
+/**
+ * GET /api/admin/dashboard/tickets/period-stats?granularity=month&anchor=2026-12-08&window_size=2&project_ids=..&company_id=..
+ * 响应：{ code: 0, data: TicketPeriodStats }
+ * 以 日/周/月/季/年 为单位，返回时间窗（anchor 所在周期往前 window_size 个周期）的四张卡片聚合统计、
+ * 去年同期同起止同长度对照和最近 N 期趋势，见 backend ticket_period_stats_service.get_period_stats。
+ * 工单归属周期按创建时间（东八区）。
+ * 接口失败抛错由页面保持当前展示（不像全量接口那样退回空结构，避免切周期失败时把图清空）。
+ */
+export async function fetchTicketPeriodStats(
+  granularity: PeriodGranularity,
+  anchor: string,
+  windowSize = 1,
+  projectIds?: string[],
+  companyId?: string,
+): Promise<TicketPeriodStats> {
+  const params = new URLSearchParams({ granularity, anchor, window_size: String(windowSize) });
+  if (projectIds !== undefined) params.set('project_ids', projectIds.join(','));
+  if (companyId) params.set('company_id', companyId);
+  const res = await adminRequest<{ code: number; data: TicketPeriodStats }>(
+    `/dashboard/tickets/period-stats?${params}`,
+  );
+  if (res.code === 0 && res.data) return res.data;
+  throw new Error('周期统计加载失败');
+}
+
 // ==================== AI 直答率周报（ORS-#981） ====================
 // 数据链：本地 dar_weekly SOP 生成周报 → report 步自动 POST 到后端
 // （dar_weekly 读 DAR_PUSH_BASE/USER/PASS）→ 本接口给「工单数据看板」页
 // AI 直答率区块展示。摘要不含 fails 明细（含用户对话，不上服务号）。
+
+/** 六层漏斗计数（与直答率同口径：已判定三层是直答率分母） */
+export interface DarFunnelBlock {
+  total: number;        // 全部段
+  tester: number;       // 测试会话段
+  chitchat: number;     // 闲聊段
+  suggested: number;    // 推荐池混合段
+  real: number;         // 真实咨询
+  ticket: number;       // 直接转工单（旁支）
+  undetermined: number; // 未判定
+  judged: number;       // 已判定（直答率分母）
+  correct: number;      // 直答正确
+  wrong: number;        // 未直答
+  uncovered: number;    // 未覆盖
+  layers?: Record<string, number>;
+}
+
+export interface DarFailTopItem {
+  type: string; n: number;
+  wrong?: number; uncovered?: number;
+  /** 样例：k=未直答/未覆盖，q=问题首句；未覆盖只取「检索没命中」的真缺口 */
+  samples?: Array<{ k: string; q: string }>;
+}
 
 export interface DarReportSummary {
   week_date: string;
   env: string;
   /** 三口径文本（L1/L2/L3），dar_weekly 原样 */
   dar_rates: Record<string, string>;
+  /** 同分母三口径文本："29.2%（312/1069）"——分子分母就从这个原文里取 */
+  dar_rates_same_base?: Record<string, string>;
+  /** 直答率（工作台口径）：分母=漏斗已判定三层，与工作台首页那张卡同数 */
+  l2_funnel?: { base?: string; L2_人工?: string };
+  /** 上周（自然周：上周一~上周日）的同分母口径，dar_weekly 生成时算好 */
+  last_week?: {
+    from: string;
+    to: string;
+    base?: string;
+    L1_段级?: string;
+    L2_人工?: string;
+    L3_AI同段?: string;
+  };
+  /** 最近 8 个完整自然周的同分母口径（时间正序），周选择 + 趋势图 */
+  weekly_series?: Array<{
+    from: string;
+    to: string;
+    base?: string;
+    L1_段级?: string;
+    L2_人工?: string;
+    L3_AI同段?: string;
+  }>;
+  /** 六层漏斗（累计）：全部段 → 真实咨询 → 进入问答 → 已判定 */
+  funnel?: DarFunnelBlock;
+  /** 六层漏斗（按周，含本周 partial 标记） */
+  funnel_weekly?: Array<{
+    week: string;
+    label: string;
+    week_start: string;
+    partial?: boolean;
+    funnel: DarFunnelBlock;
+    /** 该周的未直答 Top 品类（切周时跟着变） */
+    fail_top?: DarFailTopItem[];
+  }>;
+  /** 未直答 Top 品类（只带类型/条数/问题样例） */
+  fail_top?: DarFailTopItem[];
   /** 环比（同分母）：{ "L2_人工": { prev, curr, delta }, ... } */
   wow: Record<string, { prev: number; curr: number; delta: number }>;
   kb_gap: string | null;

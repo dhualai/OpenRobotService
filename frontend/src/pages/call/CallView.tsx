@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Toast, Navbar } from 'tdesign-mobile-react';
-import { Menu, CalendarDays } from 'lucide-react';
+import { Menu, CalendarDays, BookOpen } from 'lucide-react';
 
 import ChatPanel from '@/shared/components/ChatPanel';
 import ConversationDrawer from '@/shared/components/ConversationDrawer';
@@ -19,6 +19,7 @@ import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
 import { setShareMeta, shareImageUrl } from '@/shared/utils/shareMeta';
 import { setupWechatShare } from '@/shared/utils/wechatJsSdk';
+import { getClientMode } from '@/shared/utils/clientMode';
 
 /** 新人红包弹窗「已提示」标记：同一浏览器只弹一次（后端也会按「已领取」拦第二次） */
 const BONUS_PROMPT_KEY = 'ors1086_newcomer_bonus_prompted';
@@ -90,6 +91,8 @@ export default function CallView() {
     (async () => {
       try {
         if (window.localStorage.getItem(BONUS_PROMPT_KEY)) return;
+        // 网页版（浏览器）不弹新人红包：提现走微信商家转账，仅微信内可用（ORS-1250/E13）
+        if (getClientMode() !== 'wechat') return;
         const status = await fetchNewcomerBonusStatus();
         if (!status?.eligible || status.claimed) return;
         setBonusStatus(status);
@@ -177,9 +180,19 @@ export default function CallView() {
             title={<span className="call-navbar-title">{conversationTitle}</span>}
             fixed
             left={
-              <button className="navbar-menu-btn" onClick={() => setDrawerOpen(!drawerOpen)} aria-label="会话列表">
-                <Menu size={20} strokeWidth={2} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button className="navbar-menu-btn" onClick={() => setDrawerOpen(!drawerOpen)} aria-label="会话列表">
+                  <Menu size={20} strokeWidth={2} />
+                </button>
+                <button
+                  className="navbar-history-btn"
+                  onClick={() => navigate('/knowledge/contribute')}
+                  aria-label="补充知识"
+                  title="补充知识，审核通过有奖励"
+                >
+                  <BookOpen size={20} strokeWidth={2} />
+                </button>
+              </div>
             }
             right={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

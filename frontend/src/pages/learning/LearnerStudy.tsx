@@ -4,6 +4,7 @@ import { Loading, Toast } from 'tdesign-mobile-react';
 import { ArrowLeft, Check, X, BookOpen, Lightbulb, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getLearnerArticle, submitLearnerAnswer, type LearnerArticleDetail } from '@/api/learner';
 import './learner.css';
+import { ArticleMediaGallery } from '@/pages/admin/learning/ArticleMedia';
 
 export default function LearnerStudy() {
   const navigate = useNavigate();
@@ -56,14 +57,18 @@ export default function LearnerStudy() {
   }, [currentIndex]);
 
   const toggleOption = useCallback((key: string) => {
-    if (!question || showResult || isAnswered) return;
+    if (!question || submitting) return;
+    if (showResult) {
+      setShowResult(false);
+      setLastResult(null);
+    }
     const isMultiple = question.question_type === 'multiple_choice';
     if (isMultiple) {
       setSelected((prev) => prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]);
     } else {
       setSelected([key]);
     }
-  }, [question, showResult, isAnswered]);
+  }, [question, showResult, submitting]);
 
   const handleSubmit = useCallback(async () => {
     if (!question || selected.length === 0 || submitting) return;
@@ -87,6 +92,15 @@ export default function LearnerStudy() {
       setSubmitting(false);
     }
   }, [articleId, question, selected, submitting]);
+
+  // 智能返回：优先历史栈，直接打开 URL 时 fallback 到学习中心
+  const handleBack = useCallback(() => {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate('/tasks/learning', { replace: true });
+    }
+  }, [navigate]);
 
   const goPrev = useCallback(() => {
     if (currentIndex > 0) setCurrentIndex((i) => i - 1);
@@ -120,7 +134,7 @@ export default function LearnerStudy() {
     <div className="learner-study">
       {/* 顶栏 */}
       <header className="learner-study__header">
-        <button className="learner-study__back" onClick={() => navigate('/tasks/learning')} aria-label="返回学习中心">
+        <button className="learner-study__back" onClick={handleBack} aria-label="返回">
           <ArrowLeft size={20} />
         </button>
         <div className="learner-study__title-area">
@@ -178,6 +192,7 @@ export default function LearnerStudy() {
               <p style={{ whiteSpace: 'pre-wrap' }}>{content.example}</p>
             </div>
           )}
+          <ArticleMediaGallery media={content.media} articleId={detail.article.id} />
           {content.tags?.length > 0 && (
             <div className="learner-section learner-tags">
               {content.tags.map((tag) => (

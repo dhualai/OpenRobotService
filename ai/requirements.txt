@@ -13,6 +13,7 @@ pydantic>=2.13.4
 pydantic_core>=2.46.4
 annotated-types>=0.7.0
 python-multipart>=0.0.32
+PyJWT>=2.13.0
 
 # ---- HTTP / 网络 ----
 httpx>=0.28.1
