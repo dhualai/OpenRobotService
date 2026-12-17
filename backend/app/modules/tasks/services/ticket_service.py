@@ -1477,8 +1477,14 @@ class TicketService:
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
-        # ── 记录变更前的 ticket_type（用于后面判断是否跨类型转换） ──
+        # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
         _prev_ticket_type = getattr(ticket, "task_type", None)
+
+        # 外部字段名 → SQLAlchemy model 属性名的显式映射
+        # （TicketUpdate schema 用 ticket_type，数据库列叫 task_type；
+        #  模型上虽然有 ticket_type property 做了转发，但这里显式处理更安全，
+        #  避免对 property setter 隐式行为的依赖）
+        _field_to_model_attr = {"ticket_type": "task_type"}
 
         for field, value in update_data.items():
             if field == "deadline_at":
@@ -1488,12 +1494,18 @@ class TicketService:
                 ticket.deadline_at = value  # 阶段截止时间更新 → 同步镜像 deadline_at（对用户不可见）
             if field == "assigned_to" and value:
                 value = to_user_id(value) or value
-            setattr(ticket, field, value)
+            model_attr = _field_to_model_attr.get(field, field)
+            setattr(ticket, model_attr, value)
 
-        # ── ticket_type 变更 → 清理协商/步骤字段 ──
+        # ── task_type 变更 → 清理协商/步骤字段 ──
         # 跨类型转换（如 BUG→FIX、FEATURE→REQUIREMENT）时，新类型有专属步骤模板，
         # 旧 curr_step_id 指向的步骤模板不匹配，必须清空让工单回到 NEW 待启动状态。
-        if "ticket_type" in update_data and _prev_ticket_type is not None and ticket.task_type != _prev_ticket_type:
+        _task_type_changed = "ticket_type" in update_data and _prev_ticket_type is not None and ticket.task_type != _prev_ticket_type
+        logger.info(
+            "[类型转换检查] 工单 %s: update_data_keys=%s, _prev_ticket_type=%s, ticket.task_type=%s, _task_type_changed=%s",
+            ticket_id, list(update_data.keys()), _prev_ticket_type, ticket.task_type, _task_type_changed,
+        )
+        if _task_type_changed:
             _new_type = ticket.task_type
             _prev_type = _prev_ticket_type
             logger.info(
