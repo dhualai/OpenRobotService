@@ -99,6 +99,9 @@ def finish_generation(db, job, result):
         meta["release_draft"] = draft_record(
             result["content"], published_release(meta).get("tip", ""),
             {"username": "release-ai", "name": "AI Release"}, source="ai", task_ids=result["task_ids"],
+            feature_changes=result.get("feature_changes", ()), trusted_task_ids=[
+                task_id for change in result.get("feature_changes", ()) for task_id in change["task_ids"]
+            ],
         )
         meta["release_generation"] = {"task_id": task_id, "status": "completed"}
     elif meta.get("release_draft"):

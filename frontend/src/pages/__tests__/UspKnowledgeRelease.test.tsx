@@ -7,6 +7,9 @@ const api = vi.hoisted(() => ({
   saveUspKnowledgeReleaseByPath: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
 }));
 vi.mock('@/api/usp', () => api);
+vi.mock('../admin/components/uspFeaturePreview', () => ({
+  loadUspFeaturePreview: async () => ({ items: [], can_edit: true, local_pilot: false }),
+}));
 
 const snapshot = {
   version_id: '2.11.0', content: '# 原始说明', tip: '原始 tip', revision: 'rev-1', can_edit: true,
@@ -81,6 +84,22 @@ describe('Release 人工编辑与审阅草稿', () => {
       content: '# 已审核新版', tip: '原始 tip', revision: 'rev-2', publish: true,
     }));
     expect(await screen.findByText('已审核新版')).toBeInTheDocument();
+  });
+
+  it('修改正文后可重新关联功能变化，发布时一起提交', async () => {
+    const change = { bullet: '支持语言包导入', task_ids: ['1'], name: '语言包导入', platform: '通用支持',
+      change_type: '新增', related_feature_ids: [], scope_additions: ['Excel 导入语言包'] };
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true,
+      draft_content: '- 支持语言包导入', feature_changes: [change] });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const editor = within(await openEditor());
+    fireEvent.change(editor.getByRole('textbox', { name: 'Release 内容' }), { target: { value: '- 支持从 Excel 导入语言包' } });
+    fireEvent.change(editor.getByRole('combobox', { name: '对应正文条目' }), { target: { value: '支持从 Excel 导入语言包' } });
+    fireEvent.click(editor.getByRole('button', { name: '确认发布' }));
+    await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', {
+      content: '- 支持从 Excel 导入语言包', tip: '原始 tip', revision: 'rev-1', publish: true,
+      feature_changes: [{ ...change, bullet: '支持从 Excel 导入语言包' }],
+    }));
   });
 
   it('409 保留草稿，显式载入当前版本后以新 revision 人工保存', async () => {

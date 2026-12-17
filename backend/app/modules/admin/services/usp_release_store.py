@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.modules.admin.services.usp_release_content import (
     MAX_CONTENT_BYTES, PUBLIC_NOTICE, digest, locked_row, public_version_id,
 )
+from app.modules.admin.services.usp_release_features import publish_catalog_changes, release_bullets
 
 
 def utc_timestamp():
@@ -53,14 +54,15 @@ def release_view(row, *, can_edit=False):
             draft_supported=True,
             draft_content=draft.get("content"),
             draft_tip=draft.get("tip"),
+            feature_changes=(draft if "content" in draft else published).get("feature_changes", []),
             generation_status=(meta.get("release_generation") or {}).get("status"),
             revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}"),
         )
     return result
 
 
-def draft_record(content, tip, actor, *, source, task_ids=()):
-    return {
+def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=(), trusted_task_ids=()):
+    record = {
         "head": uuid4().hex,
         "content": content,
         "tip": tip,
@@ -70,9 +72,14 @@ def draft_record(content, tip, actor, *, source, task_ids=()):
         "updated_by": actor.get("id") or actor.get("username"),
         "updated_by_name": actor.get("name") or actor.get("username"),
     }
+    if feature_changes:
+        record["feature_changes"] = list(feature_changes)
+    if trusted_task_ids:
+        record["trusted_task_ids"] = list(trusted_task_ids)
+    return record
 
 
-def save_draft(db, row, actor, content, tip, revision, *, publish=False):
+def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature_changes=None):
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES or len(tip) > 10000:
         raise HTTPException(422, "Release 不超过 128 KiB，版本 tip 不超过 10000 字")
     if publish and not content.strip():
@@ -81,11 +88,27 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False):
     if release_view(row, can_edit=True)["revision"] != revision:
         raise HTTPException(409, "Release 已更新，请载入最新版本后核对")
     meta = dict(row.version_meta or {})
-    draft = meta.get("release_draft") or {}
-    record = draft_record(content, tip, actor, source="usp_editor", task_ids=draft.get("task_ids", ()))
+    previous = published_release(meta)
+    draft = meta.get("release_draft") or previous
+    suggestions = draft.get("feature_changes", []) if feature_changes is None else feature_changes
+    trusted = draft.get("trusted_task_ids", ())
+    bullets = release_bullets(content)
+    suggestions = [change for change in suggestions if change["bullet"] in bullets]
+    task_ids = dict.fromkeys([*draft.get("task_ids", ()), *(task_id for change in suggestions for task_id in change["task_ids"])])
+    record = draft_record(content, tip, actor, source="usp_editor", task_ids=task_ids,
+                          feature_changes=suggestions, trusted_task_ids=trusted)
     if publish:
-        previous = meta.get("release_state") or {}
-        history_head = previous.get("history_head") if previous.get("published_at") else previous.get("head")
+        catalog_changes = publish_catalog_changes(db, row, content, suggestions, previous.get("catalog_changes", []), actor, set(trusted))
+        if catalog_changes:
+            record["catalog_changes"] = catalog_changes
+            resolved = {tuple(change["task_ids"]): change for change in catalog_changes}
+            record["feature_changes"] = [
+                {**change, "feature_id": resolved[key]["feature_id"], "change_type": resolved[key]["change_type"]}
+                if (key := tuple(sorted(set(change["task_ids"])))) in resolved else change
+                for change in suggestions
+            ]
+        previous_state = meta.get("release_state") or {}
+        history_head = previous_state.get("history_head") if previous_state.get("published_at") else previous_state.get("head")
         meta["release_state"] = {**record, "published_at": record["updated_at"], "history_head": history_head}
         meta.pop("release_draft", None)
     else:

@@ -3890,127 +3890,81 @@ async def get_resolution_summary(
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    """结束工单确认弹窗：获取工单问题 + AI 解决方式草案。
-
-    - 若 clear=true → 仅清除已保存的 resolution_summary 与生成状态（不入队不生成），供"取消"使用。
-    - 若 metadata_info.resolution_summary 已有（worker 生成的草案或已确认值）→ 直接返回。
-    - 若 force=true → 视为重试，清掉"无内容"标记并重新入队生成。
-    - 若无 → 把任务 LPUSH 到 Redis 队列，由 ai 侧 resolution worker 异步生成（前端轮询回读）。
-    """
+    """force 启动或重试，clear 取消草稿，普通轮询只读，不增加浏览量。"""
     import logging
-    _logger = logging.getLogger(__name__)
-    _user = (current_user or {}).get('username', '?')
-    _logger.info(f"[resolution-summary] 接口被调用: task_id={task_id}, force={force}, clear={clear}, user={_user}")
+    from uuid import uuid4
+    from app.models.task import Task
 
-    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    log = logging.getLogger(__name__)
+    query = select(Task).where(Task.id == task_id)
+    if force or clear:
+        # 与 worker 回写共用行锁，串行化并发点击和取消。
+        query = query.with_for_update().execution_options(populate_existing=True)
+    ticket = (await db.execute(query)).scalar_one_or_none()
     if not ticket:
-        _logger.warning(f"[resolution-summary] task_id={task_id} 不存在 (404)")
         raise HTTPException(status_code=404, detail="任务未找到")
 
-    meta = ticket.metadata_info or {}
+    meta = dict(ticket.metadata_info or {})
+    problem = {"title": ticket.title or "", "description": ticket.description or ""}
 
-    # 取消：清除已保存的解决方式草稿与生成状态（不重新生成，下次点击再生成）
+    def response(status: str, summary: str = "") -> dict:
+        return {"task_id": task_id, "problem": problem, "resolution_summary": summary,
+                "has_ai": bool(summary), "status": status}
+
+    state = meta.get("resolution_gen_state")
+    summary = meta.get("resolution_summary") or ""
+    if state == "confirmed":
+        return response("done", summary)
     if clear:
-        # 复制新 dict 再赋回，强制 SQLAlchemy 检测 JSON 列变化（原地 pop 可能不触发 UPDATE）
-        new_meta = dict(meta)
-        new_meta.pop("resolution_summary", None)
-        new_meta.pop("resolution_summary_at", None)
-        new_meta.pop("resolution_gen_state", None)
-        new_meta.pop("resolution_requested_at", None)
-        new_meta.pop("resolution_empty_at", None)
-        new_meta.pop("resolution_status", None)  # 清理历史遗留的旧字段名残留
-        ticket.metadata_info = new_meta
+        for key in ("resolution_summary", "resolution_summary_at", "resolution_gen_state",
+                    "resolution_requested_at", "resolution_request_id", "resolution_empty_at",
+                    "resolution_status", "resolution_claimed"):
+            meta.pop(key, None)
+        ticket.metadata_info = meta
         await db.commit()
-        _logger.debug(f"[resolution-summary] task_id={task_id} clear=true 已清除解决方式草稿与生成状态, 剩余 keys={list(new_meta.keys())}")
-        return {
-            "task_id": task_id,
-            "problem": {"title": ticket.title or "", "description": ticket.description or ""},
-            "resolution_summary": "",
-            "has_ai": False,
-            "status": "cleared",
-        }
+        return response("cleared")
+    if summary:
+        return response("done", summary)
 
-    _logger.debug(f"[resolution-summary] task_id={task_id} metadata keys={list(meta.keys())}, resolution_gen_state={meta.get('resolution_gen_state')}, has_summary={bool(meta.get('resolution_summary'))}")
+    now = datetime.now(timezone.utc)
+    if state == "pending":
+        try:
+            started = datetime.fromisoformat(meta["resolution_requested_at"])
+            # 老版本使用服务器本地时间，新请求使用带时区的 UTC 时间。
+            age = (now - started.astimezone(timezone.utc)).total_seconds()
+        except (KeyError, ValueError, TypeError):
+            age = None
+        if age is not None and 0 <= age < 30:
+            return response("pending")
+        state = "failed"
+    if not force:
+        return response(state if state in ("empty", "failed") else "idle")
 
-    # 强制重试：清掉"无内容(done)"标记，允许重新入队
-    if force:
-        if meta.get("resolution_gen_state") in ("done", "empty") and not meta.get("resolution_summary"):
-            meta.pop("resolution_gen_state", None)
-            _m = dict(meta)
-            ticket.metadata_info = _m
-            await db.commit()
-            meta = _m
-            _logger.debug(f"[resolution-summary] task_id={task_id} force=true 已清除无内容标记，放行重新入队")
+    request_id = uuid4().hex
+    meta.update(resolution_gen_state="pending", resolution_requested_at=now.isoformat(),
+                resolution_request_id=request_id)
+    meta.pop("resolution_empty_at", None)
+    meta.pop("resolution_claimed", None)
+    # 先持久化请求并释放行锁，Redis 只负责加速唤醒。即使推送失败，扫描也能领取。
+    ticket.metadata_info = meta
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        log.exception("[resolution-summary] task_id=%s 保存请求失败", task_id)
+        return response("failed")
 
-    # 已有解决方式（草案/已确认）→ 直接返回
-    if meta.get("resolution_summary"):
-        _logger.debug(f"[resolution-summary] task_id={task_id} 命中已有解决方式，直接返回 (status=done)")
-        return {
-            "task_id": task_id,
-            "problem": {"title": ticket.title or "", "description": ticket.description or ""},
-            "resolution_summary": meta["resolution_summary"],
-            "has_ai": True,
-            "status": "done",
-        }
-
-    # 状态 done/empty 但无内容（worker 曾判定无材料）→ 非 force 时直接返回空，不再重复入队
-    # （有内容的 done 已在上面命中 resolution_summary 分支返回，不会走到这里）
-    # 只有 force=true（用户主动重试）时才会清除状态走下面的重新入队分支。
-    if meta.get("resolution_gen_state") == "empty":
-        _logger.debug(f"[resolution-summary] task_id={task_id} 生成状态 empty（无材料），直接返回 (status=empty)，不重复入队")
-        return {
-            "task_id": task_id,
-            "problem": {"title": ticket.title or "", "description": ticket.description or ""},
-            "resolution_summary": "",
-            "has_ai": False,
-            "status": "empty",
-        }
-
-    # 已在生成中（此前已入队，worker 正在异步总结）→ 只读返回，不重复入队
-    if meta.get("resolution_gen_state") == "pending":
-        _logger.debug(f"[resolution-summary] task_id={task_id} 生成状态 pending（生成中），返回空 (status=pending)")
-        return {
-            "task_id": task_id,
-            "problem": {"title": ticket.title or "", "description": ticket.description or ""},
-            "resolution_summary": "",
-            "has_ai": False,
-            "status": "pending",
-        }
-
-    # 状态 done 且无内容（历史遗留，非 empty）→ 放行重新入队一次（兼容旧数据）
-    if meta.get("resolution_gen_state") == "done":
-        _logger.debug(f"[resolution-summary] task_id={task_id} 生成状态 done 但无内容，放行重新入队")
-
-    # 无解决方式且未在生成 → 触发 ai worker 异步生成（LPUSH 到 Redis 队列）
-    from datetime import datetime
-    enqueue_status = "pending"
     try:
         import redis.asyncio as aioredis
-        r = aioredis.from_url(
-            f"redis://{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}"
-        )
-        try:
-            await r.lpush(RESOLUTION_WORKER_QUEUE, str(int(task_id)))
-            meta["resolution_gen_state"] = "pending"
-            meta["resolution_requested_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            ticket.metadata_info = meta
-            await db.commit()
-            _logger.info(f"[resolution-summary] task_id={task_id} 已入队到 {RESOLUTION_WORKER_QUEUE} 触发 worker 生成")
-        finally:
-            await r.aclose()
-    except Exception as e:
-        # 入队失败不影响弹窗；前端 placeholder 兜底提示
-        enqueue_status = "failed"
-        _logger.error(f"[resolution-summary] task_id={task_id} 入队失败: {e}")
-
-    _logger.info(f"[resolution-summary] task_id={task_id} 返回 enqueue_status={enqueue_status}")
-    return {
-        "task_id": task_id,
-        "problem": {"title": ticket.title or "", "description": ticket.description or ""},
-        "resolution_summary": "",
-        "has_ai": False,
-        "status": enqueue_status,
-    }
+        async with aioredis.from_url(
+            f"redis://{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}",
+            socket_connect_timeout=2, socket_timeout=2,
+        ) as client:
+            await asyncio.wait_for(client.lpush(RESOLUTION_WORKER_QUEUE, f"{task_id}:{request_id}"), 3)
+        log.info("[resolution-summary] task_id=%s 已入队到 %s", task_id, RESOLUTION_WORKER_QUEUE)
+    except Exception as exc:
+        log.warning("[resolution-summary] task_id=%s Redis 通知失败，等待数据库扫描: %s", task_id, exc)
+    return response("pending")
 
 
 @router.patch("/{task_id}/assign", response_model=TicketResponse)

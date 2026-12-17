@@ -83,13 +83,15 @@ def test_catalog_changes_sources_and_review(database):
     change = after["FLOW-1"]["changes"][0]
     assert change["confirmed"]
     assert change["review"]["reviewer"] == "reviewer-1"
-    assert after["FLOW-1"]["first_release_version"] == "2.11.1"
+    assert after["FLOW-1"]["first_release_version"] is None
     with pytest.raises(HTTPException) as conflict:
         store.review_change(db, "change-1", "rejected", "reviewer-2", "")
     assert conflict.value.status_code == 409
 
     reuse = store.release_context(db, "2.11.1")
-    assert reuse and reuse[0]["feature_id"] in {"FLOW-1", "MAP-1"}
+    assert {item["feature_id"] for item in reuse} == {"FLOW-1", "MAP-1"}
+    assert all(not item["changes"] for item in reuse)
+    assert all(item["changes"] for item in store.release_context(db, "2.11.2"))
 
 
 @pytest.mark.parametrize("status", ["计划中", "待处理", "开发中", "测试中", "测试通过"])

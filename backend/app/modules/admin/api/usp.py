@@ -16,6 +16,7 @@ from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_content, usp_release_store
+from app.modules.admin.services.usp_release_features import MAX_CHANGES, ReleaseFeatureChange, rename_published_changes
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
 from app.modules.admin.services.product_versions import version_product
@@ -81,6 +82,7 @@ class ReleaseUpdate(BaseModel):
     tip: str = Field(max_length=10000)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     publish: bool = False
+    feature_changes: list[ReleaseFeatureChange] | None = Field(default=None, max_length=MAX_CHANGES)
 
 
 class KnowledgeReleaseUpdate(BaseModel):
@@ -331,6 +333,7 @@ def rename_version(
         bindings = [{"role": member["role"], "user_id": member["user_id"], "updated_by": updated_by} for member in members]
         meta = version_schedule.manual_metadata(settings, version_schedule.utcnow(), source_ids)
         meta["previous_ids"] = [alias for alias in meta.get("previous_ids", []) if version_schedule.canonical_id(alias) != target_id]
+        rename_published_changes(db, meta, version_id, target_id)
         db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by, version_meta=meta))
         db.flush()
         replace_compatibility_members(db, target_id, bindings)
@@ -456,7 +459,14 @@ def put_release(
 ):
     require_release_editor(actor)
     settings = release_settings(db, version_id)
-    usp_release_store.save_draft(db, settings, actor, body.content, body.tip, body.revision, publish=body.publish)
+    try:
+        usp_release_store.save_draft(
+            db, settings, actor, body.content, body.tip, body.revision, publish=body.publish,
+            feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
+        )
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Release 或功能表已更新，请刷新后重试") from None
     return release_response(db, settings, actor)
 
 
