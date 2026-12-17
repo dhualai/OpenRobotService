@@ -1,7 +1,7 @@
 // 系统任务（供给视角）—— 上：AI 任务助手 / 下：工单卡片列表
 // 马卡龙极简风格（参考 macaron-minimal-ui 设计）：胶囊筛选 + 灰阶卡片信息层级；
 // 「待我处理」为按天时间轴。跨视图流转：消费 ticketDraft 自动建单。
-import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, memo, Fragment } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
@@ -171,6 +171,22 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
 };
 
 const TASKS_VIEW_PREF_KEY = 'ors:tasks-list-view';
+// 「与我相关」筛选开关：隐藏已收藏（关注）的工单；按用户本地持久化，默认关闭
+const RELATED_HIDE_FOLLOWED_PREF_KEY = 'ors:tasks-related-hide-followed';
+
+function readStoredRelatedHideFollowed(userKey: string): boolean {
+  try {
+    return localStorage.getItem(`${RELATED_HIDE_FOLLOWED_PREF_KEY}:${userKey || 'anon'}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredRelatedHideFollowed(userKey: string, value: boolean): void {
+  try {
+    localStorage.setItem(`${RELATED_HIDE_FOLLOWED_PREF_KEY}:${userKey || 'anon'}`, value ? '1' : '0');
+  } catch { /* localStorage 不可用时仅本次会话生效 */ }
+}
 
 function parseTasksViewParam(raw: string | null): 'flat' | 'relation' | null {
   return raw === 'flat' || raw === 'relation' ? raw : null;
@@ -1053,6 +1069,11 @@ export default function TasksView() {
   useHorizontalScroll(filterChipsRef);
   const canViewAllTasks = hasPermission('frontend:task:all');
 
+  // 「与我相关」里的「隐藏已收藏」开关：按用户本地持久化，默认关闭
+  const relatedPrefUserKey = userId || username || '';
+  const [hideFollowedInRelated, setHideFollowedInRelated] = useState(
+    () => readStoredRelatedHideFollowed(relatedPrefUserKey),
+  );
   // 从 URL 初始化筛选状态
   const initialFilter = useRef(parseFilterFromUrl(searchParams));
   // 进详情再返回会卸掉本页；用内存缓存先画出上一屏，避免整页「加载中」
@@ -1062,6 +1083,7 @@ export default function TasksView() {
     user: userId || username || '',
     projects: projectIds || [],
     canViewAll: canViewAllTasks,
+    relatedHideFollowed: hideFollowedInRelated,
   })).current;
   const bootListCache = readTasksListCache(bootListCacheKey);
 
@@ -1467,7 +1489,9 @@ export default function TasksView() {
       // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致。
       const relevanceKey = relevanceFilter === 'global' && !canViewAllTasks ? 'all' : relevanceFilter;
       const filters: TicketFilterCondition[] = [
-        ...buildRelevanceFilters(relevanceKey, userId || username, projectIds),
+        ...buildRelevanceFilters(relevanceKey, userId || username, projectIds, {
+          hideFollowed: relevanceKey === 'related' && hideFollowedInRelated,
+        }),
         ...buildStatusFilterConditions(statusFilter, relevanceKey, ALL_STATUS_VALUES),
         ...listExtraFilters,
       ];
@@ -1508,6 +1532,7 @@ export default function TasksView() {
           user: userId || username || '',
           projects: projectIds || [],
           canViewAll: canViewAllTasks,
+          relatedHideFollowed: hideFollowedInRelated,
         }),
         tickets: items,
         total: data.total || 0,
@@ -1523,6 +1548,7 @@ export default function TasksView() {
       if (!silent) setLoading(false);
     }
   }, [page, listExtraFilters, relevanceFilter, username, userId, projectIds, sortBy, sortOrder, canViewAllTasks, view,
+    hideFollowedInRelated,
     search, statusFilter, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter,
     createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
@@ -1543,7 +1569,13 @@ export default function TasksView() {
     if (relevanceFilter === 'followed' && !follow) {
       fetchTicketsRef.current(true);
     }
-  }, [relevanceFilter]);
+    // 「与我相关」开启「隐藏已收藏」时，收藏一张工单后它立即从当前列表移出（进入「我关注的」）
+    if (relevanceFilter === 'related' && hideFollowedInRelated && follow) {
+      setTickets((prev) => prev.filter((t) => t.id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+      fetchTicketsRef.current(true);
+    }
+  }, [relevanceFilter, hideFollowedInRelated]);
 
   // 筛选状态变化时同步到 URL（搜索用即时值 searchInput，列表请求用防抖后的 search）
   useEffect(() => {
@@ -1693,7 +1725,9 @@ export default function TasksView() {
 
         return {
           filters: [
-            ...buildRelevanceFilters(key, userId || username, projectIds),
+            ...buildRelevanceFilters(key, userId || username, projectIds, {
+              hideFollowed: key === 'related' && hideFollowedInRelated,
+            }),
             // 状态口径按分类分别构建：归档补归档态；「与我相关」放宽已关闭补充单。
             ...buildStatusFilterConditions(statusFilter, key, ALL_STATUS_VALUES),
             ...listExtraFilters,
@@ -1720,7 +1754,7 @@ export default function TasksView() {
     } finally {
       countsFetchingRef.current = false;
     }
-  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks]);
+  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks, hideFollowedInRelated]);
   fetchCountsRef.current = fetchRelevanceCounts;
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
@@ -1758,6 +1792,16 @@ export default function TasksView() {
       // 从归档分类切回普通分类时，恢复默认状态筛选，避免归档状态把普通查询结果清空
       setStatusFilter([...DEFAULT_STATUS_VALUES]);
     }
+    setPage(1);
+  };
+
+  // 「隐藏已收藏」开关切换：只影响「与我相关」视图，偏好按用户本地持久化
+  const handleToggleHideFollowed = () => {
+    setHideFollowedInRelated((prev) => {
+      const next = !prev;
+      writeStoredRelatedHideFollowed(relatedPrefUserKey, next);
+      return next;
+    });
     setPage(1);
   };
 
@@ -2301,18 +2345,34 @@ export default function TasksView() {
           <div className="tasks-view__filter-row">
             <div ref={filterChipsRef} className="tasks-view__filter-chips">
               {relevanceOptions.map((option) => (
-                <button
-                  key={option.value}
-                  className={`tasks-view__filter-chip ${relevanceFilter === option.value ? 'is-active' : ''}`}
-                  onClick={() => { handleRelevanceChange(option.value); }}
-                >
-                  {option.label}
-                  {typeof relevanceCounts[option.value] === 'number' && (
-                    <span className="tasks-count-badge">
-                      {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
-                    </span>
+                <Fragment key={option.value}>
+                  <button
+                    className={`tasks-view__filter-chip ${relevanceFilter === option.value ? 'is-active' : ''}`}
+                    onClick={() => { handleRelevanceChange(option.value); }}
+                  >
+                    {option.label}
+                    {typeof relevanceCounts[option.value] === 'number' && (
+                      <span className="tasks-count-badge">
+                        {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
+                      </span>
+                    )}
+                  </button>
+                  {option.value === 'related' && relevanceFilter === 'related' && (
+                    <button
+                      type="button"
+                      data-testid="tasks-hide-followed-toggle"
+                      aria-pressed={hideFollowedInRelated}
+                      title={hideFollowedInRelated
+                        ? '已隐藏我收藏的工单，点击恢复显示'
+                        : '已收藏的工单不再出现在「与我相关」'}
+                      className={`tasks-view__filter-chip tasks-view__filter-chip--toggle ${hideFollowedInRelated ? 'is-active' : ''}`}
+                      onClick={handleToggleHideFollowed}
+                    >
+                      <Star size={12} strokeWidth={2} fill={hideFollowedInRelated ? 'currentColor' : 'none'} />
+                      隐藏已收藏
+                    </button>
                   )}
-                </button>
+                </Fragment>
               ))}
               <span className="tasks-view__filter-divider" aria-hidden="true" />
               <button

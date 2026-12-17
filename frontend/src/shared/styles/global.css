@@ -4700,6 +4700,13 @@ html, body, #root {
   background: var(--foreground);
   color: var(--background);
 }
+/* 「与我相关」隐藏已收藏开关胶囊（星标 + 文字） */
+.tasks-view__filter-chip--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tasks-view__filter-chip--toggle svg { flex-shrink: 0; }
 /* 项目过滤下拉胶囊：标签 + 当前值 + 下拉箭头，与普通胶囊区分 */
 .tasks-view__filter-chip--dropdown {
   display: inline-flex;
