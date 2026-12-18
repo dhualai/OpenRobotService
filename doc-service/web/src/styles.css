@@ -1409,16 +1409,27 @@ td.num input { width: 4.8em; text-align: right; }
 }
 .perm-chip:hover { border-color: var(--accent); }
 .perm-chip span { color: var(--muted); }
+.perm-cols,
 .perm-row {
-  display: grid; grid-template-columns: 1.4em minmax(0, 1fr);
+  display: grid; grid-template-columns: 1.4em minmax(0, 1fr) 4.6em 4.6em;
   gap: 4px; align-items: center; padding: 3px 4px; border-radius: 4px;
 }
-.perm-row:hover { background: var(--chip); }
-.perm-row label {
-  display: flex; gap: 8px; align-items: center; margin: 0; min-width: 0;
-  font-size: 13px; color: var(--text); cursor: pointer;
+.perm-cols.no-write,
+.perm-row.no-write { grid-template-columns: 1.4em minmax(0, 1fr) 4.6em; }
+.perm-cols {
+  position: sticky; top: 0; z-index: 2; background: var(--panel);
+  font-size: 12px; color: var(--muted); font-weight: 600;
 }
-.perm-row .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perm-cols span:nth-child(n + 3) { text-align: right; padding-right: 6px; }
+.perm-row:hover { background: var(--chip); }
+.perm-row label,
+.perm-flag {
+  display: inline-flex; gap: 4px; align-items: center; justify-content: flex-end;
+  margin: 0; font-size: 12px; color: var(--muted); cursor: pointer;
+}
+.perm-row .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.perm-domain { margin-top: 6px; }
+.perm-domain .t { color: var(--muted); font-size: 12px; }
 .perm-node.is-group > .perm-row .t { color: var(--muted); }
 .perm-row .n { font-size: 11px; color: var(--muted); font-weight: 500; }
 .perm-lock { width: 12px; height: 12px; flex-shrink: 0; color: var(--muted); }

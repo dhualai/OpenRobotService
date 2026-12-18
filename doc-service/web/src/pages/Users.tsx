@@ -95,7 +95,7 @@ function PermNode({
   depth,
   ancestors,
   all,
-  domainOn,
+  readLocked,
   checked,
   reads,
   open,
@@ -110,7 +110,7 @@ function PermNode({
   depth: number;
   ancestors: string[];
   all: boolean;
-  domainOn: boolean;
+  readLocked: boolean;
   checked: Set<string>;
   reads: Set<string>;
   open: Record<string, boolean>;
@@ -123,16 +123,18 @@ function PermNode({
   if (!nodeMatch(n, q)) return null;
   const kids = (n.children || []).filter((c) => nodeMatch(c, q));
   const kidIds = descendants(n);
-  const inherited = all || domainOn || ancestors.some((a) => checked.has(a));
-  const on = inherited || checked.has(n.id);
-  const some = !on && kidIds.some((id) => checked.has(id));
+  const inheritedWrite = all || ancestors.some((a) => checked.has(a));
+  const writeOn = inheritedWrite || checked.has(n.id);
+  const someWrite = !writeOn && kidIds.some((id) => checked.has(id));
+  const inheritedRead = readLocked || ancestors.some((a) => reads.has(a));
+  const readOn = writeOn || inheritedRead || reads.has(n.id);
   const hasKids = (n.children || []).length > 0;
-  const autoOpen = Boolean(q) || kidIds.some((id) => checked.has(id));
+  const autoOpen = Boolean(q) || kidIds.some((id) => checked.has(id) || reads.has(id));
   const isOpen = hasKids && (open[n.id] ?? autoOpen);
-  const locked = all || domainOn || inherited;
+  const readDisabled = writeOn || inheritedRead || (guest && n.encrypted);
   return (
     <div className={`perm-node${n.kind === "group" ? " is-group" : ""}`}>
-      <div className="perm-row" style={{ paddingLeft: 8 + depth * 16 }}>
+      <div className={`perm-row${showWrite ? "" : " no-write"}`} style={{ paddingLeft: 8 + depth * 16 }}>
         {hasKids ? (
           <button type="button" className="twist" onClick={() => setOpen(n.id, !isOpen)}>
             {isOpen ? "▼" : "▶"}
@@ -140,29 +142,35 @@ function PermNode({
         ) : (
           <span className="twist is-leaf" />
         )}
-        <label>
-          {showWrite ? (
-            <input
-              type="checkbox"
-              disabled={locked}
-              checked={on}
-              ref={(el) => {
-                if (el) el.indeterminate = some;
-              }}
-              onChange={(e) => onToggle(n, e.target.checked)}
-            />
-          ) : null}
+        <span className="t">
+          {n.title}
+          {n.encrypted ? <LockMark /> : null}
+          {hasKids && !q ? <span className="n">{kidIds.length}</span> : null}
+        </span>
+        <label className="perm-flag">
+          <span>读</span>
           <input
             type="checkbox"
-            disabled={locked || (guest && n.encrypted) || on}
-            checked={on || reads.has(n.id) || ancestors.some((a) => reads.has(a))}
+            disabled={readDisabled}
+            checked={readOn}
             onChange={(e) => onRead(n, e.target.checked)}
             title={guest && n.encrypted ? "加密文档不能授给访客" : "读"}
           />
-          <span className="t">{n.title}</span>
-          {n.encrypted ? <LockMark /> : null}
-          {hasKids && !q ? <span className="n">{kidIds.length}</span> : null}
         </label>
+        {showWrite ? (
+          <label className="perm-flag">
+            <span>写</span>
+            <input
+              type="checkbox"
+              disabled={inheritedWrite}
+              checked={writeOn}
+              ref={(el) => {
+                if (el) el.indeterminate = someWrite;
+              }}
+              onChange={(e) => onToggle(n, e.target.checked)}
+            />
+          </label>
+        ) : null}
       </div>
       {hasKids && isOpen
         ? kids.map((c) => (
@@ -173,7 +181,7 @@ function PermNode({
               depth={depth + 1}
               ancestors={[...ancestors, n.id]}
               all={all}
-              domainOn={domainOn}
+              readLocked={readLocked}
               checked={checked}
               reads={reads}
               open={open}
@@ -199,9 +207,11 @@ export function UsersPage() {
   const [disp, setDisp] = useState("");
   const [prods, setProds] = useState<string[]>(["usp"]);
   const [all, setAll] = useState(false);
+  const [allRead, setAllRead] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [reads, setReads] = useState<Set<string>>(new Set());
   const [domainAlls, setDomainAlls] = useState<Set<string>>(new Set());
+  const [domainReads, setDomainReads] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const users = useQuery({
@@ -245,11 +255,19 @@ export function UsersPage() {
 
   function hydrate(u: User, product: string, tree: CatBranch[]) {
     const perms = u.module_perms || {};
-    setAll(perms[productAll(product)] === "write" || perms["*"] === "write" || perms.all === "write");
+    const productLevel = perms[productAll(product)];
+    const writeAll = productLevel === "write" || perms["*"] === "write" || perms.all === "write";
+    setAll(writeAll);
+    setAllRead(writeAll || productLevel === "read");
     const d = new Set<string>();
+    const dr = new Set<string>();
     const c = new Set<string>();
     tree.forEach((b) => {
-      if (perms[domainAllKey(product, b.id)] === "write") d.add(b.id);
+      const level = perms[domainAllKey(product, b.id)];
+      if (level === "write") {
+        d.add(b.id);
+        dr.add(b.id);
+      } else if (level === "read") dr.add(b.id);
     });
     const r = new Set<string>();
     walkIds(tree.flatMap((b) => b.nodes)).forEach((id) => {
@@ -257,6 +275,7 @@ export function UsersPage() {
       else if (perms[id] === "read") r.add(id);
     });
     setDomainAlls(d);
+    setDomainReads(dr);
     setChecked(c);
     setReads(r);
     setQ("");
@@ -282,7 +301,9 @@ export function UsersPage() {
 
   const readOnlyRole = role === "guest" || role === "pm" || role === "pjm";
   const showWrite = !readOnlyRole;
-  const blanket = all && role !== "guest";
+  const writeBlanket = showWrite && all;
+  const readBlanket = allRead && !showWrite && role !== "guest";
+  const blanket = writeBlanket || readBlanket;
 
   function toggleRead(n: CatNode, on: boolean) {
     const next = new Set(reads);
@@ -298,6 +319,9 @@ export function UsersPage() {
     if (on) {
       next.add(n.id);
       ids.slice(1).forEach((id) => next.delete(id));
+      const readNext = new Set(reads);
+      ids.forEach((id) => readNext.add(id));
+      setReads(readNext);
     } else {
       ids.forEach((id) => next.delete(id));
     }
@@ -317,21 +341,32 @@ export function UsersPage() {
       }
       if (!shown.has(k)) keep[k] = v;
     });
-    if (all) keep[productAll(catProduct)] = "write";
+    if (showWrite && all) keep[productAll(catProduct)] = "write";
     else {
-      domainAlls.forEach((d) => {
-        keep[domainAllKey(catProduct, d)] = "write";
+      if (allRead && role !== "guest") keep[productAll(catProduct)] = "read";
+      if (showWrite) {
+        domainAlls.forEach((d) => {
+          keep[domainAllKey(catProduct, d)] = "write";
+        });
+      }
+      domainReads.forEach((d) => {
+        if (role === "guest" || (showWrite && domainAlls.has(d))) return;
+        keep[domainAllKey(catProduct, d)] = "read";
       });
       const explicit = pruneImplied(checked, branches);
       const domainOfId = new Map<string, string>();
       branches.forEach((b) => walkIds(b.nodes).forEach((id) => domainOfId.set(id, b.id)));
       explicit.forEach((id) => {
         const dom = domainOfId.get(id);
-        if (dom && domainAlls.has(dom)) return;
+        if (dom && showWrite && domainAlls.has(dom)) return;
         keep[id] = "write";
       });
       reads.forEach((id) => {
-        if (!keep[id]) keep[id] = "read";
+        if (keep[id]) return;
+        const dom = domainOfId.get(id);
+        if (allRead && role !== "guest") return;
+        if (dom && domainReads.has(dom)) return;
+        keep[id] = "read";
       });
     }
     if (role === "guest" || role === "pm" || role === "pjm") {
@@ -475,10 +510,31 @@ export function UsersPage() {
                 </div>
                 {role === "guest" ? null : (
                   <label className="chip">
-                    <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-                    {readOnlyRole ? "全部可读" : "全部"}
+                    <input
+                      type="checkbox"
+                      checked={allRead || all}
+                      disabled={showWrite && all}
+                      onChange={(e) => {
+                        setAllRead(e.target.checked);
+                        if (!e.target.checked) setAll(false);
+                      }}
+                    />
+                    全部可读
                   </label>
                 )}
+                {showWrite ? (
+                  <label className="chip">
+                    <input
+                      type="checkbox"
+                      checked={all}
+                      onChange={(e) => {
+                        setAll(e.target.checked);
+                        if (e.target.checked) setAllRead(true);
+                      }}
+                    />
+                    全部可写
+                  </label>
+                ) : null}
               </div>
               {!all && picked.length ? (
                 <div className="perm-picked">
@@ -511,57 +567,97 @@ export function UsersPage() {
               ) : null}
               <div className="mod-scroll">
                 {blanket ? (
-                  <p className="mod-empty">{readOnlyRole ? "该产品全部可读" : "该产品全部可写"}</p>
+                  <p className="mod-empty">{writeBlanket ? "该产品全部可写" : "该产品全部可读"}</p>
                 ) : (
-                  branches.map((d) => {
-                    const nodes = (d.nodes || []).filter((n) => nodeMatch(n, needle));
-                    if (needle && !nodes.length && !domainAlls.has(d.id)) return null;
-                    return (
-                      <div key={d.id} className="mod-domain">
-                        <div className="mod-domain-h">
-                          {d.tag}
-                          {role === "guest" ? null : (
-                            <label className="chip">
-                              <input
-                                type="checkbox"
-                                checked={domainAlls.has(d.id)}
-                                onChange={(e) => {
-                                  const next = new Set(domainAlls);
-                                  if (e.target.checked) next.add(d.id);
-                                  else next.delete(d.id);
-                                  setDomainAlls(next);
-                                }}
+                  <>
+                    <div className={`perm-cols${showWrite ? "" : " no-write"}`}>
+                      <span />
+                      <span />
+                      <span>读</span>
+                      {showWrite ? <span>写</span> : null}
+                    </div>
+                    {branches.map((d) => {
+                      const nodes = (d.nodes || []).filter((n) => nodeMatch(n, needle));
+                      const domainWrite = showWrite && domainAlls.has(d.id);
+                      const domainRead = domainReads.has(d.id) || domainWrite;
+                      if (needle && !nodes.length && !domainRead && !domainWrite) return null;
+                      return (
+                        <div key={d.id} className="mod-domain">
+                          <div className={`perm-row perm-domain${showWrite ? "" : " no-write"}`}>
+                            <span className="twist is-leaf" />
+                            <span className="t">{d.tag}</span>
+                            {role === "guest" ? (
+                              <span />
+                            ) : (
+                              <label className="perm-flag">
+                                <span>读</span>
+                                <input
+                                  type="checkbox"
+                                  checked={domainRead}
+                                  disabled={domainWrite}
+                                  onChange={(e) => {
+                                    const next = new Set(domainReads);
+                                    if (e.target.checked) next.add(d.id);
+                                    else {
+                                      next.delete(d.id);
+                                      const writes = new Set(domainAlls);
+                                      writes.delete(d.id);
+                                      setDomainAlls(writes);
+                                    }
+                                    setDomainReads(next);
+                                  }}
+                                />
+                              </label>
+                            )}
+                            {showWrite ? (
+                              <label className="perm-flag">
+                                <span>写</span>
+                                <input
+                                  type="checkbox"
+                                  checked={domainWrite}
+                                  onChange={(e) => {
+                                    const writes = new Set(domainAlls);
+                                    const next = new Set(domainReads);
+                                    if (e.target.checked) {
+                                      writes.add(d.id);
+                                      next.add(d.id);
+                                    } else writes.delete(d.id);
+                                    setDomainAlls(writes);
+                                    setDomainReads(next);
+                                  }}
+                                />
+                              </label>
+                            ) : null}
+                          </div>
+                          {domainWrite ? (
+                            <p className="mod-empty">该领域全部可写</p>
+                          ) : domainRead && !showWrite ? (
+                            <p className="mod-empty">该领域全部可读</p>
+                          ) : (
+                            nodes.map((n) => (
+                              <PermNode
+                                key={n.id}
+                                n={n}
+                                q={needle}
+                                depth={0}
+                                ancestors={[]}
+                                all={false}
+                                readLocked={domainRead || allRead}
+                                checked={checked}
+                                reads={reads}
+                                open={open}
+                                setOpen={(id, v) => setOpen((s) => ({ ...s, [id]: v }))}
+                                onToggle={toggleNode}
+                                onRead={toggleRead}
+                                showWrite={showWrite}
+                                guest={role === "guest"}
                               />
-                              {readOnlyRole ? "全部可读" : "全部"}
-                            </label>
+                            ))
                           )}
                         </div>
-                        {domainAlls.has(d.id) ? (
-                          <p className="mod-empty">{readOnlyRole ? "该领域全部可读" : "该领域全部可写"}</p>
-                        ) : (
-                          nodes.map((n) => (
-                            <PermNode
-                              key={n.id}
-                              n={n}
-                              q={needle}
-                              depth={0}
-                              ancestors={[]}
-                              all={all}
-                              domainOn={false}
-                              checked={checked}
-                              reads={reads}
-                              open={open}
-                              setOpen={(id, v) => setOpen((s) => ({ ...s, [id]: v }))}
-                              onToggle={toggleNode}
-                              onRead={toggleRead}
-                              showWrite={showWrite}
-                              guest={role === "guest"}
-                            />
-                          ))
-                        )}
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </>
                 )}
               </div>
               <p className="row" style={{ marginTop: 12 }}>
