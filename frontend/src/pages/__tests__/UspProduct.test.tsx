@@ -23,6 +23,10 @@ vi.mock('@/api/productDocuments', () => ({
   saveProductDocument: vi.fn(), importProductDocument: vi.fn(), summarizeProductDocument: vi.fn(), downloadProductDocumentSource: vi.fn(),
 }));
 
+vi.mock('@/api/productTestReports', () => ({
+  fetchProductTestReports: async () => ({ items: [], next_cursor: null, environments: [] }),
+}));
+
 const api = vi.hoisted(() => ({
   fetchUspVersions: vi.fn(), fetchUspRelease: vi.fn(), fetchUspKnowledgeRelease: vi.fn(), fetchUspRequirements: vi.fn(),
   fetchUspGraph: vi.fn(), fetchUspMembers: vi.fn(), fetchUspMemberOptions: vi.fn(), saveUspMembers: vi.fn(),
@@ -211,7 +215,8 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText(/64%|312|#901|Rose Luo|点击模块查看功能描述/)).not.toBeInTheDocument();
     expect(screen.getByText('需求单和 Bug 单明细暂未接入')).toBeInTheDocument();
-    expect(screen.getByText('自动化测试与通知尚未接入')).toBeInTheDocument();
+    expect(await screen.findByText('暂无测试报告')).toBeInTheDocument();
+    expect(screen.getByText('通知暂未接入')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /新增分支|添加 tip/ })).not.toBeInTheDocument();
   });
 

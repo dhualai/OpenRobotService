@@ -35,6 +35,8 @@ async def get_presigned_url(
             "object_name": object_name,
             "expires_in_minutes": expires_minutes
         }
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         error_detail = f"获取预签名URL失败: {str(e)}\n{traceback.format_exc()}"

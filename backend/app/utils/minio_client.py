@@ -8,6 +8,7 @@ import logging
 import urllib3
 from urllib3.util.retry import Retry
 from urllib.parse import urlparse, urlunparse
+from app.utils.private_objects import ensure_generic_object
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ def _local_safe_key(object_name: str) -> str:
     例如 xxx.zip → xxx.zip.localproxy（URL 不再以 .zip 结尾，绕开 nginx deny all）。
     上传/读取统一走此归一化，保证对象名一致、能正常读写。
     """
+    ensure_generic_object(object_name)
     if not _via_proxy():
         return object_name
     low = object_name.lower()

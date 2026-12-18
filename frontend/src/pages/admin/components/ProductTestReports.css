@@ -1,0 +1,21 @@
+.usp-report-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.usp-report-filter { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.usp-report-filter select { padding: 7px 10px; max-width: 240px; border: 1px solid #dce7ed; border-radius: 9px; color: inherit; background: #fff; }
+.usp-report-notification { display: flex; gap: 6px; align-items: center; color: #87959e; font-size: 11px; }
+.usp-report-summary { display: grid; gap: 8px; padding: 16px; background: #f5f9fb; border-radius: 13px; font-size: 12px; overflow-wrap: anywhere; }
+.usp-report-summary p { margin: 0; line-height: 1.7; }
+.usp-report-result { font-size: 15px; }
+.usp-report-result[data-status="passed"] { color: #20845a; }
+.usp-report-result[data-status="failed"], .usp-report-result[data-status="error"] { color: #ba3e3e; }
+.usp-report-result[data-status="incomplete"] { color: #946200; }
+.usp-report-detail { border-top: 1px solid #dce7ed; margin-top: 16px; padding-top: 10px; font-size: 12px; overflow-wrap: anywhere; }
+.usp-report-detail h3 { margin: 0; font-size: 14px; }
+.usp-report-detail .usp-report-toolbar { justify-content: space-between; }
+.usp-report-table { overflow: auto; max-height: 480px; margin-top: 12px; border: 1px solid #dce7ed; border-radius: 10px; }
+.usp-report-table table { width: 100%; min-width: 580px; border-collapse: collapse; text-align: left; }
+.usp-report-table th, .usp-report-table td { padding: 10px; border-bottom: 1px solid #e8eef2; vertical-align: top; }
+.usp-report-table th { background: #f5f9fb; position: sticky; top: 0; }
+.usp-report-table pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.usp-report-reference { display: block; color: #657786; margin-top: 7px; }
+.usp-report-history { display: grid; gap: 8px; margin-top: 12px; }
+.usp-report-history-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; border: 1px solid #e3ebf0; border-radius: 9px; background: #fff; padding: 11px; text-align: left; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }

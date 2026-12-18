@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.utils.minio_client import minio_client
+from app.utils.private_objects import ensure_generic_object
 
 # Windows 下 mimetypes 读注册表，可能缺 .mov/.m4v 等映射（返回 None → 落到
 # application/octet-stream，浏览器不识别为视频）。统一补齐常见视频 MIME。
@@ -91,6 +92,7 @@ def minio_ranged_response(
     206 响应带 Content-Range 与精确 Content-Length；200 响应带 Accept-Ranges: bytes，
     告知浏览器（尤其 iOS Safari）本端点支持 Range，<video> 才能正常拉流播放。
     """
+    ensure_generic_object(obj)
     try:
         rng = parse_single_range(range_header, size)
     except ValueError:
