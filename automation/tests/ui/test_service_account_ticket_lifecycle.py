@@ -186,7 +186,7 @@ def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_s
         reporter.accept_current_step()
         _expect_stage(reporter, "临时解决", "已达成一致")
     with step("S13"):
-        _reopen(handler, ticket_id)
+        handler.open_ticket_fresh(ticket_id)
         _expect_stage(handler, "临时解决", "已达成一致")
         handler.complete_current_step(next_step_name="最终解决", end_time=default_end_time(3))
         _expect_stage(handler, "最终解决", "待对方确认")

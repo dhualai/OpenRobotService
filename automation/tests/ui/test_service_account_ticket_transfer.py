@@ -110,7 +110,7 @@ def _transfer_ticket(handler, ticket_id, username, target_id, display_name, assi
     dialog.get_by_role("button", name="请选择处理人").click()
 
     picker = dialog.locator(".user-select__panel")
-    picker.get_by_placeholder("搜索姓名 / 账号…", exact=True).fill(username)
+    picker.get_by_role("textbox").fill(username)
     option = picker.locator(".user-select__item").filter(
         has=page.locator(".user-select__item-name").get_by_text(display_name, exact=True),
     )

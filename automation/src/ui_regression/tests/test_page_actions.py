@@ -91,3 +91,67 @@ def test_date_picker_waits_for_calendar_cells():
             assert page.locator("#popup").is_hidden()
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "detail_id", "expected_error"),
+    [
+        (200, 42, None),
+        (403, 42, "HTTP 403"),
+        (200, 41, "本次工单号不一致"),
+    ],
+)
+def test_open_ticket_fresh_requires_the_requested_detail(status, detail_id, expected_error):
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except PlaywrightError as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        try:
+            page = browser.new_page()
+            base_url = "https://ui-fixture.test/t/app"
+            seen = []
+
+            def serve_detail(route):
+                seen.append(route.request.url)
+                if route.request.url.endswith("/42?load_comments=true"):
+                    route.fulfill(status=status, json={"id": detail_id})
+                else:
+                    route.fulfill(json={"id": 41})
+
+            page.route("**/api/tasks/*", serve_detail)
+            page.route(f"{base_url}/start", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body="""
+                    <button data-testid="nav-item-tasks"
+                            onclick="document.querySelector('#list').hidden = false">
+                        系统任务
+                    </button>
+                    <section id="list" hidden>
+                        <input data-testid="tasks-search"
+                               oninput="document.querySelector('#card').hidden = this.value !== '42'">
+                        <button id="card" data-testid="task-card-42" hidden>工单 42</button>
+                    </section>
+                    <div id="preview" data-testid="task-status" hidden>处理中</div>
+                    <script>
+                        document.querySelector('#card').onclick = async () => {
+                            history.pushState(null, '', '/t/app/tasks/42');
+                            document.querySelector('#preview').hidden = false;
+                            await fetch('/t/api/tasks/41?load_comments=true');
+                            await fetch('/t/api/tasks/42?load_comments=false');
+                            await fetch('/t/api/tasks/42?load_comments=true');
+                        };
+                    </script>
+                """,
+            ))
+            page.goto(f"{base_url}/start")
+            actions = UiPageActions(page, base_url)
+            if expected_error:
+                with pytest.raises(AssertionError, match=expected_error):
+                    actions.open_ticket_fresh(42)
+            else:
+                actions.open_ticket_fresh(42)
+            assert page.get_by_test_id("task-status").is_visible()
+            assert seen[-1].endswith("/42?load_comments=true")
+        finally:
+            browser.close()
