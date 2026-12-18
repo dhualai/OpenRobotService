@@ -81,22 +81,45 @@ describe.each(['usp', 'ors'] as const)('%s 研发二级人员配置', (product) 
     }
   });
 
-  it('保留历史研发人员但不能再直接向研发分配人员', async () => {
+  it('不展示历史研发卡片，重新分类保存时丢弃旧绑定并保留其他角色', async () => {
+    api.fetchUspMembers.mockResolvedValue({ items: [
+      { role: '研发', user_id: 'u2', name: '李工', username: 'bob', default_for: ['fix'] },
+      { role: '负责人', user_id: 'u1', name: '张工', username: 'alice', default_for: ['requirement'] },
+    ], can_edit: true });
+    renderMembers();
+    const development = await screen.findByRole('group', { name: '研发' });
+    expect(within(development).queryByRole('group', { name: '未细分（历史）' })).not.toBeInTheDocument();
+    expect(within(development).queryByText('李工')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '编辑参与人员' }));
+    const dialog = screen.getByRole('dialog', { name: '配置版本参与人员' });
+    expect(within(dialog).queryByRole('group', { name: '未细分（历史）' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: '移除研发李工' })).not.toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '配置角色' }), { target: { value: '研发' } });
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '研发分类' }), { target: { value: '数据' } });
+    const candidate = await within(dialog).findByRole('checkbox', { name: /李工/ });
+    expect(candidate).not.toBeChecked();
+    fireEvent.click(candidate);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', [
+      { role: '负责人', user_id: 'u1', default_for: ['requirement'] },
+      { role: '数据', user_id: 'u2', default_for: [] },
+    ]));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(within(screen.getByRole('group', { name: '数据' })).getByText('李工')).toBeInTheDocument();
+  });
+
+  it('仅有历史研发人员时直接保存为空配置', async () => {
     api.fetchUspMembers.mockResolvedValue({ items: [
       { role: '研发', user_id: 'u2', name: '李工', username: 'bob', default_for: ['fix'] },
     ], can_edit: true });
     renderMembers();
-    expect(await screen.findByRole('group', { name: '未细分（历史）' })).toHaveTextContent('李工');
-    fireEvent.click(screen.getByRole('button', { name: '编辑参与人员' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑参与人员' }));
     const dialog = screen.getByRole('dialog', { name: '配置版本参与人员' });
-    fireEvent.change(within(dialog).getByRole('combobox', { name: '配置角色' }), { target: { value: '研发' } });
-    expect(within(dialog).getByRole('combobox', { name: '研发分类' })).toHaveValue('前端');
-    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /张工/ }));
+    await within(dialog).findByRole('checkbox', { name: /李工/ });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
-    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', [
-      { role: '研发', user_id: 'u2', default_for: ['fix'] },
-      { role: '前端', user_id: 'u1', default_for: [] },
-    ]));
+    await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', []));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByText('李工')).not.toBeInTheDocument();
   });
 
   it('移除一个二级分类的人员不影响同一人的其他分类', async () => {
