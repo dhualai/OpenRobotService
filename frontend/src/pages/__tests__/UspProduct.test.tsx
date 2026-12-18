@@ -37,6 +37,7 @@ vi.mock('@/api/usp', () => ({
   DEFAULT_FOR_TASK_TYPES: ['requirement', 'fix'],
   ...api,
   USP_MEMBER_ROLES: ['负责人', '产品经理', '研发', '测试'],
+  USP_DEVELOPMENT_ROLES: ['前端', '后端', '算法', '数据'],
   uspPortalUrl: (resource = 'usp') => `/t/app/kb/${resource}`,
 }));
 vi.mock('tdesign-mobile-react', () => ({

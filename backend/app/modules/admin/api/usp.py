@@ -34,7 +34,7 @@ router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(re
 # 仍要求登录；编辑类接口继续走上面的受保护 router。
 public_router = APIRouter(prefix="/usp", tags=["usp-product"])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
-MemberRole = Literal["负责人", "产品经理", "研发", "测试"]
+MemberRole = Literal["负责人", "产品经理", "研发", "前端", "后端", "算法", "数据", "测试"]
 DefaultForTaskType = Literal["requirement", "fix"]
 
 
