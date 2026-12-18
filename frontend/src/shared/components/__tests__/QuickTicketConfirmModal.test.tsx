@@ -11,6 +11,8 @@ vi.mock('@/api/usp', () => ({
 
 import QuickTicketConfirmModal from '../QuickTicketConfirmModal';
 import type { TicketDraft } from '@/api/ai';
+import { useAuthStore } from '@/stores/auth';
+import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
 
 const BUG_DRAFT: TicketDraft = {
   type: 'bug',
@@ -37,6 +39,7 @@ function fillBugFields() {
 describe('QuickTicketConfirmModal', () => {
   beforeEach(() => {
     cleanup();
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID });
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue({
       items: [{ version_id: '2.11.1' }, { version_id: '2.10.3' }, { version_id: '2.10.2' }],
@@ -68,7 +71,8 @@ describe('QuickTicketConfirmModal', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const ov = onSubmit.mock.calls[0][0] as Record<string, unknown>;
-    expect(ov.type).toBe('bug');
+    // 有具体 USP 版本自动升级为基线缺陷（fix）
+    expect(ov.type).toBe('fix');
     expect(ov.steps_to_reproduce).toBe('点击外设事件编辑');
     expect(ov.expected_result).toBe('正常打开编辑面板');
     expect(ov.actual_result).toBe('前端卡住');
@@ -183,7 +187,7 @@ describe('QuickTicketConfirmModal', () => {
     await waitFor(() => expect(onSaveDraft).toHaveBeenCalled());
     expect(onSubmit).not.toHaveBeenCalled();
     const ov = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
-    expect(ov.type).toBe('bug');
+    expect(ov.type).toBe('fix'); // 有具体版本自动入基线
     expect(ov.priority).toBe('中');
   });
 
@@ -193,5 +197,97 @@ describe('QuickTicketConfirmModal', () => {
     );
     await waitFor(() => expect(mockFetchVersions).toHaveBeenCalled());
     expect(screen.queryByText('保存草稿')).toBeNull();
+  });
+
+  it('智能规划研究院成员：具体版本自动升级 requirement/fix，版本待定保持普通单', async () => {
+    const onSaveDraft = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={{ ...BUG_DRAFT, type: 'feature' }}
+        onSubmit={vi.fn()}
+        onSaveDraft={onSaveDraft}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText('版本：v2.11.1')).toBeTruthy();
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalled());
+    expect(onSaveDraft.mock.calls[0][0].type).toBe('requirement');
+
+    cleanup();
+    const onSaveDraft2 = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={BUG_DRAFT}
+        onSubmit={vi.fn()}
+        onSaveDraft={onSaveDraft2}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft2).toHaveBeenCalled());
+    expect(onSaveDraft2.mock.calls[0][0].type).toBe('fix');
+
+    cleanup();
+    const onSaveDraft3 = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={{ ...BUG_DRAFT, type: 'feature', usp_version: null, usp_version_pending: true }}
+        onSubmit={vi.fn()}
+        onSaveDraft={onSaveDraft3}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft3).toHaveBeenCalled());
+    expect(onSaveDraft3.mock.calls[0][0].type).toBe('feature');
+    expect(onSaveDraft3.mock.calls[0][0].usp_version_pending).toBe(true);
+  });
+
+  it('非智能规划研究院成员：只能版本待定，提交普通 bug/feature（不能入基线）', async () => {
+    useAuthStore.setState({ departmentId: 'other-dept' });
+    const onSaveDraft = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={{ ...BUG_DRAFT, type: 'feature' }}
+        onSubmit={vi.fn()}
+        onSaveDraft={onSaveDraft}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText('版本：待定')).toBeTruthy();
+    expect(screen.getByText(/非本部门只能提交版本待定的普通工单/)).toBeTruthy();
+    const versionSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
+    // 版本下拉只有「版本待定」一个选项
+    expect(Array.from(versionSelect.options).map((o) => o.value)).toEqual(['__pending__']);
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalled());
+    const ov = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
+    expect(ov.type).toBe('feature');
+    expect(ov.usp_version).toBeNull();
+    expect(ov.usp_version_pending).toBe(true);
+
+    cleanup();
+    const onSaveDraft2 = vi.fn().mockResolvedValue(true);
+    render(
+      <QuickTicketConfirmModal
+        visible
+        draft={BUG_DRAFT}
+        onSubmit={vi.fn()}
+        onSaveDraft={onSaveDraft2}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onSaveDraft2).toHaveBeenCalled());
+    const ov2 = onSaveDraft2.mock.calls[0][0] as Record<string, unknown>;
+    expect(ov2.type).toBe('bug');
+    expect(ov2.usp_version).toBeNull();
+    expect(ov2.usp_version_pending).toBe(true);
+    expect(ov2.version).toBe('待定');
   });
 });

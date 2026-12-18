@@ -619,6 +619,9 @@ async def test_prepare_quick_ticket_usp_builds_versioned_draft(
     monkeypatch.setattr(
         platform, "_get_usp_product_project",
         AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}))
 
     result = await platform.prepare_quick_ticket(
         state.session_id, "USP产品", "000",
@@ -789,3 +792,152 @@ def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_ada
     assert fields["curr_step_name"] is None
     assert fields["curr_step_endtime"] is None
     assert fields["deadline_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_confirm_submit_blocks_usp_baseline_for_non_dept(
+        platform, make_state, monkeypatch):
+    """USP 入基线需求/基线缺陷：非智能规划研究院成员提交被拒（含保存草稿）。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = None
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "requirement", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000", "quick_intake": True,
+        "usp_version_pending": True, "assigned_to": "u1",
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    called = {"upsert": 0}
+
+    class _FakeRec:
+        id = 999
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by="", status=None, draft=False):
+        called["upsert"] += 1
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}),
+    )
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={}, created_by="outsider")
+    assert res["code"] == 1
+    assert "智能规划研究院" in res["message"]
+    assert called["upsert"] == 0
+
+    # 保存草稿同样拦截
+    res2 = await real_confirm(state.session_id, overrides={}, created_by="outsider",
+                              save_draft=True)
+    assert res2["code"] == 1
+    assert called["upsert"] == 0
+
+
+@pytest.mark.asyncio
+async def test_confirm_submit_allows_usp_baseline_for_dept(
+        platform, make_state, monkeypatch):
+    """智能规划研究院成员可提交 USP 入基线需求。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = None
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "requirement", "title": "t", "description": "d",
+        "project": "USP产品", "project_id": "000", "quick_intake": True,
+        "usp_version_pending": True, "assigned_to": "u1",
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    captured = {}
+
+    class _FakeRec:
+        id = 1002
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by="", status=None, draft=False):
+        captured.update(ticket)
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+    monkeypatch.setattr(platform, "_memory_manager", platform._memory_manager)
+    monkeypatch.setattr(platform._memory_manager, "publish_new_ticket", AsyncMock())
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+    )
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={}, created_by="insider")
+    assert res["code"] == 0, res
+    assert captured["type"] == "requirement"
+
+
+@pytest.mark.asyncio
+async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
+        platform, make_state, monkeypatch):
+    """非智能规划研究院在版本面板选具体 USP 版本会入基线 → 拒绝；可选版本待定走普通单。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    memory = await _seed_quick_state(platform, state)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}))
+
+    res = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000",
+        {"id": "usp_v2103", "semver": "2.10.3"}, created_by="outsider")
+    assert res["code"] == 1
+    assert "智能规划研究院" in res["message"]
+    assert "版本待定" in res["message"]
+    assert "ticket_draft" not in memory.metadata
+
+    # 版本待定可正常生成普通 feature 草稿
+    res2 = await platform.prepare_quick_ticket(
+        state.session_id, "USP产品", "000",
+        usp_version=None, usp_version_pending=True, created_by="outsider")
+    assert res2["code"] == 0, res2
+    draft = res2["draft"]
+    assert draft["type"] == "feature"
+    assert draft["usp_version_pending"] is True
+    assert "usp_version" not in draft

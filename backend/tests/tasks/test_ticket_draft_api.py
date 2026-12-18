@@ -17,6 +17,8 @@ from app.modules.tasks.services.ticket_service import TicketService
 
 USER = {
     "id": "u1", "username": "u1", "name": "创建人",
+    "department_id": "34555bff-3321-4628-9a21-31d3beb5a0d0",
+    "department": "智能规划研究院",
     "permissions": ["backend:tasks:operate"], "roles": {},
 }
 
