@@ -18,7 +18,7 @@ type JudgeFilter = 'all' | 'pending' | 'judged';
 /** 不予采纳快捷模板：点击填入原因输入框（可继续修改），再次点击清空。 */
 const REJECT_TEMPLATES = [
   '误报：规则/环境不适用，该场景不会触发',
-  '报对但不改：快筛意见正确，但本次改动明确需要修改对应源文件，需要放行',
+  '快筛意见正确，但本次改动明确需要修改对应源文件，需要放行',
 ] as const;
 
 function shortWeek(week: string) {
