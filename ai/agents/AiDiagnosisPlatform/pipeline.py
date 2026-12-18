@@ -4452,6 +4452,49 @@ class AiDiagnosisPlatform:
         return {"title": stem,
                 "url": f"{self.config.media_url_prefix}/kb/{dom}/{sf}"}
 
+    async def _model_catalog_retrieve(self, query: str) -> list:
+        """型号目录定向召回（XP1 → product_catalog/XP1*.md）。
+
+        用户用不完整型号提问（「XP1的通道要求」）时，稠密/稀疏检索会被手册、
+        工单经验等噪音淹没（生产实锤：company 域 dense top8 无一条产品目录、
+        sparse top8 是汇总目录 index.md + 工单），产品页进不了精排候选池，
+        回答只能拿通用的国标安全规范凑，说「没有 XP1 的通道要求」。
+        这里按型号前缀确定性匹配产品目录文件，再带 source_file 过滤做一次
+        company 域检索，结果直接进精排池（是否进 prompt 仍由 reranker 决定）。
+        """
+        try:
+            from ai.core.model_catalog import match_catalog_models, catalog_source_files
+            models = match_catalog_models(query)
+            if not models:
+                return []
+            files = catalog_source_files(models)
+            from qdrant_client import models as qm
+            flt = qm.Filter(must=[qm.FieldCondition(
+                key="source_file", match=qm.MatchAny(any=files))])
+            dense_res, sparse_res = await asyncio.wait_for(
+                self._retriever.retrieve_domain_dual(
+                    query, "company", top_k=max(4, min(10, len(files) + 2)),
+                    query_filter=flt),
+                timeout=10.0,
+            )
+            out, seen = [], set()
+            for r in list(dense_res) + list(sparse_res):
+                if r.id in seen:
+                    continue
+                seen.add(r.id)
+                r.domain = "company"
+                if not r.sub_domain:
+                    r.sub_domain = "product_catalog"
+                out.append(r)
+            _brief = ", ".join(
+                f"{(r.title or '')[:18]}@{r.vector_score or r.sparse_score:.3f}" for r in out[:4])
+            logger.info(
+                f"[retrieve] 型号目录定向召回: models={models[:6]} → {len(out)} 条 ({_brief})")
+            return out
+        except Exception as e:
+            logger.warning(f"[retrieve] 型号目录定向召回失败（忽略）: {type(e).__name__}: {str(e)[:200]}")
+            return []
+
     async def _three_way_retrieve(self, query: str, domains=None) -> list:
         """三路并行域检索（team/company/industry），异常降级为空列表。
         每域「稠密 top5 + 稀疏 top5 保送」进候选池——不再 RRF 早融合，
@@ -4864,7 +4907,19 @@ class AiDiagnosisPlatform:
         # 第 5+」无解（v2 审计 70% 覆盖率的主因）；cross-encoder 语义判断把池内
         # 真相关的顶进 top6。码保送与同节 cap 不变；reranker 失败时
         # _rerank_results 内部降级为候选原序。
+        # 型号目录定向召回（XP1 → product_catalog/XP1*.md）：产品页不靠稠密/稀疏
+        # 碰运气进池——型号前缀匹配是确定性的；候选仍由 reranker 决定去留。
+        _model_results = await self._model_catalog_retrieve(search_query)
+        if not _model_results and _rw:
+            _model_results = await self._model_catalog_retrieve(_rw)
+
         _balanced, _seen_bal = [], set()
+        # 型号目录定向召回结果排最前：_rerank_results 只取前 8 个候选做精排，
+        # 放在末尾会被域保底/双路 top4 挤掉（白召回）。是否进 prompt 仍由 reranker 决定。
+        for r in _model_results:
+            if r.id not in _seen_bal:
+                _seen_bal.add(r.id)
+                _balanced.append(r)
         # 域保底（0904 生产实锤）：改写检索词被其他域标题字面碰瓷（「调度上线」）
         # 时，team 域正确章节（自研车上线 0.614）在三域合并稠密排序中排第 6，
         # 进不了「稠密 top4」候选池——flash 只拿到错域资料，如实答「手册未收录」。
