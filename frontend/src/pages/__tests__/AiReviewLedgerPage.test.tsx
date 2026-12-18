@@ -131,6 +131,30 @@ describe('AiReviewLedgerPage', () => {
     expect(screen.getByText('误报：误判')).toBeInTheDocument();
   });
 
+  it('不予采纳快捷模板可填入、再次点击清空并可确认回写', async () => {
+    const tpl = '误报：规则/环境不适用，该场景不会触发';
+    mockSet.mockResolvedValue({
+      ...PENDING_ITEM, verdict: 'reject', verdict_source: 'page',
+      verdict_by: 'bob', verdict_at: '2026-12-18T02:00:00Z', verdict_reason: tpl,
+    });
+    render(<AiReviewLedgerPage />);
+    await screen.findByText('修复台账');
+    fireEvent.click(screen.getByRole('button', { name: '不予采纳 #701 backend/a.py:12' }));
+    expect(
+      screen.getByRole('button', { name: '报对但不改：快筛意见正确，但本次改动明确需要修改对应源文件，需要放行' }),
+    ).toBeInTheDocument();
+    const input = screen.getByLabelText('不予采纳原因');
+    fireEvent.click(screen.getByRole('button', { name: tpl }));
+    expect(input).toHaveValue(tpl);
+    fireEvent.click(screen.getByRole('button', { name: tpl }));
+    expect(input).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: tpl }));
+    fireEvent.click(screen.getByRole('button', { name: '确认不予采纳' }));
+    await waitFor(() => {
+      expect(mockSet).toHaveBeenCalledWith(101, 'reject', tpl);
+    });
+  });
+
   it('点采纳直接调用回写接口', async () => {
     mockSet.mockResolvedValue({
       ...PENDING_ITEM, verdict: 'adopt', verdict_source: 'page', verdict_by: 'bob',
