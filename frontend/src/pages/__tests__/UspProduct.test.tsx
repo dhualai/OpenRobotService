@@ -518,7 +518,7 @@ describe('USP 产品页', () => {
   it('Release 接口失败不影响日期版本和配置入口', async () => {
     api.fetchUspVersions.mockRejectedValue(new Error('Release 暂不可用'));
     renderPage();
-    expect(await screen.findByText('Release 暂不可用')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '重试人员版本映射' })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
     expect(await screen.findByRole('button', { name: '配置产品文档' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '编辑参与人员' })).toBeInTheDocument();
@@ -839,10 +839,16 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('button', { name: '修改版本号' })).not.toBeInTheDocument();
   });
 
-  it('Release 映射失败时禁止改号，避免丢失未知的历史人员配置', async () => {
-    api.fetchUspVersions.mockRejectedValue(new Error('Release 暂不可用'));
+  it.each(['forbidden', 'Release 暂不可用'])('Release 映射失败（%s）时在人员卡片提示，避免额外生成历史人员关联卡片', async (message) => {
+    api.fetchUspVersions.mockRejectedValue(new Error(message));
     renderPage();
-    await screen.findByText('Release 暂不可用');
+    const members = await screen.findByRole('region', { name: '版本参与人员' });
+    expect(await within(members).findByRole('button', { name: '重试人员版本映射' })).toBeInTheDocument();
+    expect(within(members).getByText(/旧版人员配置可能未完整读取/)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '历史人员关联' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重试历史人员映射' })).not.toBeInTheDocument();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.0', undefined);
     expect(screen.getByRole('button', { name: '修改版本号' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '新增版本' })).toBeEnabled();
   });
