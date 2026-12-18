@@ -48,6 +48,26 @@ python verdict.py --pr 607 --item 2 --reject --reason "误报：正则把 .exec(
 - AI 重新检视会整体更新报告评论，旧标记随之被覆盖，需按新报告重判；
 - 本地试标记效果可加 `--dry-run`（只打印新评论体，不写回 GitHub）。
 
+## 后台台账页（周维度）
+
+后台「系统工具 → AI 检视台账」（`/admin/ai-review-ledger`，权限 `frontend:admin:ai-review:show`）
+按 UTC+8 自然周展示 PR 覆盖、红档意见与采纳率，可直接点 ✅/❌ 判定
+（先回写 PR 评论行尾标记，再落库 `ai_review_ledger_prs/items` 两张表）。
+
+数据由 `ledger.py` 生成并推送到后端（需后端配置 `AI_REVIEW_INGEST_TOKEN`；
+页面判定回写另需 `AI_REVIEW_GITHUB_TOKEN`）：
+
+```bash
+cd .github/ai-review/scripts
+# 近 4 个自然周（含本周）→ 推送入库
+python ledger.py --weeks 4 \
+  --push https://<host>/p/api/admin/ai-review/ledger/ingest
+# token 也可放环境变量 AI_REVIEW_LEDGER_TOKEN，或 --json 仅导出本地文件
+```
+
+判定口径：采纳率 = 采纳 /（采纳 + 不予采纳），待判定不计入；PR 评论标记为权威，
+AI 重新检视覆盖评论后旧标记失效，需按新报告重判。
+
 ## 已知限制
 
 - 部署机/服务器上的深度检视增强（如 PR 评论命令 `/ai-review`）为二期候选，

@@ -66,6 +66,9 @@ async def get_all_permissions(
         # 智库写权限：同样只在读权限列表时注册（原因见各 ensure 函数 docstring）
         from app.modules.admin.services.kb_portal_permissions import ensure_kb_portal_permission
         ensure_kb_portal_permission()
+        # AI 检视台账：同样只在读权限列表时注册，避免接口 403 先挡住自锁
+        from app.modules.admin.api.ai_review_ledger import ensure_ai_review_ledger_permission
+        ensure_ai_review_ledger_permission()
         permissions = db_manager.get_all_permissions()
         return DataResponse(
             code=0,

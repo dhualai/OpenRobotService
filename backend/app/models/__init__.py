@@ -167,6 +167,8 @@ from app.models.dar_report import DarWeeklyReport
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_agent_review import TaskAgentReview
 from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
+# AI 检视台账（后台「系统工具 → AI 检视台账」）
+from app.models.ai_review_ledger import AiReviewLedgerPR, AiReviewLedgerItem
 
 # AI 回答反馈（1203：服务号「我要摇人」回答后的不满意反馈）
 from app.models.ai_feedback import AiAnswerFeedback
@@ -259,6 +261,8 @@ __all__ = [
     "DarWeeklyReport",
     "TaskAgentReplyOrigin",
     "TaskAgentReview",
+    # AI 检视台账
+    "AiReviewLedgerPR", "AiReviewLedgerItem",
     # kb supplement (ORS-1159)
     "KbSupplementQuestion", "KbSupplementDraft",
     "AiAnswerFeedback",
