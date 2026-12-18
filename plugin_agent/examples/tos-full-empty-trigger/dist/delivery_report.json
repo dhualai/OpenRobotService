@@ -1,0 +1,171 @@
+{
+  "plugin_id": "tos-full-empty-trigger",
+  "name": "TOS 空满触发搬运插件",
+  "version": "0.1.0",
+  "type": "service",
+  "description": "韩国 TOS 项目：任一起点库位有货(FULL)且至少一个终点库位有空位(EMPTY)时，自动创建 pick→drop 搬运任务，并按在途任务去重避免重复下单。",
+  "requirement": "韩国 TOS 项目：现场有两个输送线接任务的起点和两个输送线搬运的目标终点，起点和终点都装有 PLC 光电检测空满状态。要求任一起点有货（库位状态 FULL）且至少有一个终点有空位（库位状态 EMPTY）时，自动触发一条搬运任务：从有货的起点 pick，搬运到有空位的终点 drop。同一搬运需求不要重复下单。请做一个 Service 插件实现这一逻辑：起点/终点库位列表、轮询间隔等可通过插件配置指定。",
+  "skill_version": "0.1.0",
+  "interface_doc": "V2.5",
+  "model": "deepseek-flash",
+  "interfaces": [
+    {
+      "id": "storage.query",
+      "method": "POST",
+      "path": "/storagePlatform/storage/queryStorage",
+      "usage": "按 occupyState=FULL/EMPTY 查询库位空满状态，与配置的起点/终点库位列表求交集"
+    },
+    {
+      "id": "task.query",
+      "method": "GET",
+      "path": "/api/tasks",
+      "usage": "按在途状态（CREATED/SCHEDULING/PROCESSING/PAUSED）查询在途任务，解析 pick/drop 库位用于幂等去重"
+    },
+    {
+      "id": "task.create",
+      "method": "POST",
+      "path": "/api/wcs/task",
+      "usage": "创建 pick(FULL 起点) → drop(EMPTY 终点) 的搬运任务"
+    }
+  ],
+  "files": [
+    {
+      "path": "config.example.json",
+      "bytes": 560,
+      "sha256": "74af478dd18e0546f5b600992ee2d1d7dff3c109bb3ac140cdb0879dc9e5c7e6"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 3677,
+      "sha256": "7f8887719dec1e653b1f41a9432afb79ab406ac8a138365810fad7b465c1a99c"
+    },
+    {
+      "path": "plugin.py",
+      "bytes": 15864,
+      "sha256": "7be2ef3cff4b09f063da2d0916533a8cd241cb07879ec7e6c2b73bf501f0af81"
+    },
+    {
+      "path": "README.md",
+      "bytes": 7417,
+      "sha256": "88639ac029e4931322b361eff33fe59124fceef5c1716fe976b167328f2beeb7"
+    },
+    {
+      "path": "tests/test_plugin.py",
+      "bytes": 11085,
+      "sha256": "20af5407543cdb0e7e040efeec3cf014c3ca10883d32f5f91e49311e91380679"
+    },
+    {
+      "path": "usp_client.py",
+      "bytes": 3305,
+      "sha256": "e29bd406d3225e3e89c681864770f83e305908aa651d9cd3c8d7ac86293fc805"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "checks": [
+      {
+        "name": "structure",
+        "ok": true,
+        "detail": "目录结构完整"
+      },
+      {
+        "name": "python_syntax",
+        "ok": true,
+        "detail": "3 个 .py 文件语法通过"
+      },
+      {
+        "name": "interface_literals",
+        "ok": true,
+        "detail": "代码中出现的 3 个接口路径均在接口目录中"
+      },
+      {
+        "name": "manifest_and_static",
+        "ok": true,
+        "detail": "manifest 字段、接口声明与代码静态检查通过"
+      },
+      {
+        "name": "pytest",
+        "ok": true,
+        "detail": "16 passed in 1.38s"
+      }
+    ],
+    "errors": [],
+    "warnings": []
+  },
+  "smoke": {
+    "ok": true,
+    "scenario": "full_empty_trigger",
+    "cycles_requested": 2,
+    "checks": [
+      {
+        "name": "plugin_runs",
+        "ok": true,
+        "detail": "2 轮 run_once 正常返回"
+      },
+      {
+        "name": "documented_endpoints_only",
+        "ok": true,
+        "detail": "全部请求都命中接口目录"
+      },
+      {
+        "name": "usp_calls_succeeded",
+        "ok": true,
+        "detail": "USP 返回码均为 0"
+      },
+      {
+        "name": "no_duplicate_active_tasks",
+        "ok": true,
+        "detail": "无重复在途搬运任务"
+      },
+      {
+        "name": "exactly_one_task_created",
+        "ok": true,
+        "detail": "连续 2 轮（库位状态不变）期望恰好创建 1 条任务，实际 1 条"
+      },
+      {
+        "name": "valid_transfer_task",
+        "ok": true,
+        "detail": "pick=storage-01(FULL) -> drop=storage-03(EMPTY)"
+      }
+    ],
+    "tasks_created": [
+      {
+        "id": "mock-task-001",
+        "status": "SCHEDULING",
+        "name": "TOS-TRANSFER-storage-01-storage-03",
+        "nodes": [
+          {
+            "storageLocationId": "storage-01",
+            "action": "pick"
+          },
+          {
+            "storageLocationId": "storage-03",
+            "action": "drop"
+          }
+        ]
+      }
+    ],
+    "requests_summary": [
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "POST /api/wcs/task -> HTTP 200 code=0",
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0",
+      "GET /api/tasks -> HTTP 200 code=0"
+    ]
+  },
+  "package": {
+    "path": "dist/tos-full-empty-trigger-0.1.0.zip",
+    "filename": "tos-full-empty-trigger-0.1.0.zip",
+    "bytes": 15562,
+    "sha256": "fbb0b791507223a8388d210d13424b359fec6d63d090b869f654b921e45aeed7"
+  },
+  "generated_at": "2026-12-18T11:21:57+00:00"
+}

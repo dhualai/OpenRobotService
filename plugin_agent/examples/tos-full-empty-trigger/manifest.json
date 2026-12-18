@@ -1,0 +1,75 @@
+{
+  "id": "tos-full-empty-trigger",
+  "name": "TOS 空满触发搬运插件",
+  "version": "0.1.0",
+  "type": "service",
+  "entry": "plugin:run_once",
+  "description": "韩国 TOS 项目：任一起点库位有货(FULL)且至少一个终点库位有空位(EMPTY)时，自动创建 pick→drop 搬运任务，并按在途任务去重避免重复下单。",
+  "usp_compat": {
+    "interface_doc": "V2.5",
+    "min_usp_version": null
+  },
+  "interfaces": [
+    {
+      "id": "storage.query",
+      "method": "POST",
+      "path": "/storagePlatform/storage/queryStorage",
+      "usage": "按 occupyState=FULL/EMPTY 查询库位空满状态，与配置的起点/终点库位列表求交集"
+    },
+    {
+      "id": "task.query",
+      "method": "GET",
+      "path": "/api/tasks",
+      "usage": "按在途状态（CREATED/SCHEDULING/PROCESSING/PAUSED）查询在途任务，解析 pick/drop 库位用于幂等去重"
+    },
+    {
+      "id": "task.create",
+      "method": "POST",
+      "path": "/api/wcs/task",
+      "usage": "创建 pick(FULL 起点) → drop(EMPTY 终点) 的搬运任务"
+    }
+  ],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "usp_base_url": {"type": "string", "description": "USP 服务地址，如 http://127.0.0.1:8080"},
+      "usp_token": {"type": "string", "description": "USP Bearer Token（可选）"},
+      "http_timeout_seconds": {"type": "number", "minimum": 1, "description": "HTTP 超时时间（秒）"},
+      "poll_interval_seconds": {"type": "number", "minimum": 0.5, "description": "常驻模式轮询间隔（秒）"},
+      "source_storage_ids": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "起点输送线库位 id 列表（PLC 光电检测空满的库位，需与 USP 库位 id 一致）"
+      },
+      "destination_storage_ids": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "终点输送线库位 id 列表（搬运目标库位）"
+      },
+      "max_tasks_per_cycle": {"type": "integer", "minimum": 1, "description": "每轮最多创建的搬运任务条数"},
+      "task_priority": {"type": "integer", "description": "创建任务的优先级，数值越大优先级越高"},
+      "task_name_prefix": {"type": "string", "description": "创建任务名称前缀"},
+      "storage_query_page_size": {"type": "integer", "minimum": 1, "description": "库位查询每页数量"},
+      "active_task_page_size": {"type": "integer", "minimum": 1, "description": "在途任务查询每页数量"},
+      "active_task_statuses": {
+        "type": "array",
+        "items": {"type": "string", "enum": ["CREATED", "SCHEDULING", "PROCESSING", "PAUSED"]},
+        "description": "视为“在途”的任务状态列表（这些任务会占用其 pick/drop 库位）"
+      },
+      "allow_multiple_tasks_per_destination": {
+        "type": "boolean",
+        "description": "是否允许同一终点库位被多条在途任务同时占用（默认 false）"
+      },
+      "notification_url": {"type": "string", "description": "可选：任务回调地址（写入 task.create 的 notificationUrl）"}
+    },
+    "required": ["usp_base_url", "source_storage_ids", "destination_storage_ids"]
+  },
+  "permissions": ["http:usp:read", "http:usp:write:task"],
+  "acknowledged_danger": false,
+  "notes": "仅使用接口目录中非危险接口：storage.query / task.query / task.create。库位 id 需与 USP 平台库位 id 一致。",
+  "generated_by": {
+    "agent": "usp-plugin-dev-agent",
+    "skill_version": "0.1.0",
+    "model": "deepseek-flash"
+  }
+}

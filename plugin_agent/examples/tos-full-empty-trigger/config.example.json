@@ -1,0 +1,16 @@
+{
+  "usp_base_url": "http://127.0.0.1:8080",
+  "usp_token": "",
+  "http_timeout_seconds": 10,
+  "poll_interval_seconds": 5,
+  "source_storage_ids": ["storage-01", "storage-02"],
+  "destination_storage_ids": ["storage-03", "storage-04"],
+  "max_tasks_per_cycle": 1,
+  "task_priority": 0,
+  "task_name_prefix": "TOS-TRANSFER",
+  "storage_query_page_size": 100,
+  "active_task_page_size": 100,
+  "active_task_statuses": ["CREATED", "SCHEDULING", "PROCESSING", "PAUSED"],
+  "allow_multiple_tasks_per_destination": false,
+  "notification_url": ""
+}
