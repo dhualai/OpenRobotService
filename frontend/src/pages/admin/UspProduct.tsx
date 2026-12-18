@@ -108,10 +108,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         {manual ? <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}>
           <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
           <p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p>
-        </UspCard> : <UspReleaseTask key={activeId} versionId={activeId} onEdit={() => setSelectedId(activeId)}>
-          <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
-          <p className="usp-empty">需求单和 Bug 单明细暂未接入</p>
-        </UspReleaseTask>}
+        </UspCard> : <UspReleaseTask key={activeId} versionId={activeId} onEdit={() => setSelectedId(activeId)} />}
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
         <UspTopology />

@@ -62,12 +62,16 @@ export type UspReleaseHistoryItem = {
 };
 export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
 export type UspReleaseWorkOrder = { id: string; title: string; status: string };
+export type UspReleaseSubtask = UspReleaseWorkOrder & { ticket_type: 'requirement' | 'bug' | 'fix' };
 export type UspReleaseDraft = { content: string; task_ids: string[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
   steps: { id: string; step_name: string }[]; using_default_steps: boolean;
   product_manager: { id: string; name: string } | null;
-  task: { id: string; title: string; status: string; step_name: string | null; assignee_id?: string | null; assignee_name: string | null } | null;
+  task: UspReleaseWorkOrder & {
+    step_name: string | null; assignee_id?: string | null; assignee_name: string | null;
+    subtasks: UspReleaseSubtask[];
+  } | null;
 };
 export type UspRequirement = { id: string; title: string; status?: string };
 export type UspGraphNode = {

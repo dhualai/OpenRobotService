@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { fetchUspReleaseTask, triggerUspReleaseTask, type UspReleaseTask as ReleaseTaskState } from '@/api/usp';
+import { fetchUspReleaseTask, triggerUspReleaseTask, type UspReleaseSubtask, type UspReleaseTask as ReleaseTaskState } from '@/api/usp';
+import { getStatusColor, normalizeStatus } from '@/shared/constants/ticket';
 import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
@@ -77,7 +78,30 @@ function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
   </div>;
 }
 
-export default function UspReleaseTask({ versionId, children, onEdit }: { versionId: string; children?: ReactNode; onEdit?: () => void }) {
+function ReleaseSubtasks({ items }: { items: UspReleaseSubtask[] }) {
+  const requirements = items.filter((item) => item.ticket_type === 'requirement');
+  const bugs = items.filter((item) => item.ticket_type === 'bug' || item.ticket_type === 'fix');
+  const [showBugs, setShowBugs] = useState(!requirements.length && bugs.length > 0);
+  const visible = showBugs ? bugs : requirements;
+
+  return <>
+    <div className="usp-ticket-tabs" role="group" aria-label="版本子工单">
+      <button type="button" aria-pressed={!showBugs} onClick={() => setShowBugs(false)}>需求单 {requirements.length}</button>
+      <button type="button" aria-pressed={showBugs} onClick={() => setShowBugs(true)}>Bug 单 {bugs.length}</button>
+    </div>
+    {visible.length ? <ul className="usp-subtasks" aria-label={showBugs ? 'Bug 单' : '需求单'}>
+      {visible.map((item) => <li key={item.id}>
+        <Link to={`/tasks/${item.id}`}><span>#{item.id}</span> {item.title}</Link>
+        <span className="usp-subtasks__status">
+          <span aria-hidden="true" style={{ backgroundColor: getStatusColor(item.status) }} />
+          {normalizeStatus(item.status)}
+        </span>
+      </li>)}
+    </ul> : <p className="usp-empty">{showBugs ? '暂无 Bug 单' : '暂无需求单'}</p>}
+  </>;
+}
+
+export default function UspReleaseTask({ versionId, onEdit }: { versionId: string; onEdit?: () => void }) {
   const loader = useCallback(() => fetchUspReleaseTask(versionId), [versionId]);
   const resource = useUspResource(loader, true);
   const [editing, setEditing] = useState<ReleaseTaskState | null>(null);
@@ -106,7 +130,7 @@ export default function UspReleaseTask({ versionId, children, onEdit }: { versio
         </>}
       </>}
     </section>
-    {children}
+    {state?.task?.subtasks && <ReleaseSubtasks key={state.task.id} items={state.task.subtasks} />}
     {editing && <ReleaseTaskEditor versionId={versionId} state={editing} onClose={() => setEditing(null)} onSaved={(response) => {
       resource.setState({ data: response, loading: false, error: '' });
       setEditing(null);

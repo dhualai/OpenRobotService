@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app.models.identity import UserDB
 from app.models.notification import NotificationOutbox
-from app.models.task import OperationType, Task, TaskOperationLog, TaskStatus, TaskStep, TaskType
+from app.models.task import OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
 from app.models.usp_version import UspVersion
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.services.usp_version_schedule import SYSTEM_EDITOR, canonical_id, canonical_rows, current_slot, local_time, lock_version_rows, slot_for_row, version_listing
@@ -97,6 +97,24 @@ def initial_release_step(db, step_id=None):
     raise ValueError("选择的版本单阶段已失效，请刷新后重新选择正常阶段")
 
 
+def release_subtasks(db, release_id):
+    query = (
+        select(Task.id, Task.title, Task.task_type, Task.status)
+        .join(TaskRelation, TaskRelation.target_task_id == Task.id)
+        .where(
+            TaskRelation.source_task_id == release_id,
+            TaskRelation.relation_type == RelationType.SUBTASK,
+            Task.task_type.in_((TaskType.REQUIREMENT, TaskType.BUG, TaskType.FIX)),
+            Task.status != TaskStatus.DRAFT,
+        )
+        .order_by(Task.id)
+    )
+    return [
+        {"id": str(child.id), "title": child.title, "ticket_type": child.task_type.value, "status": child.status.value}
+        for child in db.execute(query)
+    ]
+
+
 def release_task_state(db, row, now, *, can_edit=False):
     ticket = release_task(db, row)
     steps = normal_release_steps(db)
@@ -106,7 +124,8 @@ def release_task_state(db, row, now, *, can_edit=False):
         assignee = db.execute(select(UserDB.name, UserDB.username).where(UserDB.id == ticket.assigned_to)).first()
         task = {"id": str(ticket.id), "title": ticket.title, "status": ticket.status.value,
                 "step_name": ticket.curr_step_name, "assignee_id": ticket.assigned_to,
-                "assignee_name": (assignee.name or assignee.username) if assignee else ticket.assigned_to}
+                "assignee_name": (assignee.name or assignee.username) if assignee else ticket.assigned_to,
+                "subtasks": release_subtasks(db, ticket.id)}
         message = "已关联系统任务中的版本单"
         eligible = False
     elif not can_schedule(db, row, now):

@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.models.notification import NotificationOutbox
 from app.models.ors_version import OrsVersion
-from app.models.task import OperationType, Task, TaskOperationLog, TaskStatus, TaskStep, TaskType
+from app.models.task import OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.api import usp
 
@@ -26,7 +26,7 @@ MONDAY = datetime(2026, 12, 14, 1, tzinfo=timezone.utc)
 def database(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
-    for model in (UspVersion, UspVersionMember, OrsVersion, Task, TaskStep, TaskOperationLog, NotificationOutbox):
+    for model in (UspVersion, UspVersionMember, OrsVersion, Task, TaskRelation, TaskStep, TaskOperationLog, NotificationOutbox):
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
             if isinstance(column.type, BigInteger):
@@ -257,11 +257,53 @@ def test_manual_trigger_and_read_reuse_existing_detail_and_do_not_duplicate(data
     response = client.post("/api/admin/usp/versions/2.11.1/release-task")
     assert response.status_code == 200, response.text
     task_id = response.json()["task"]["id"]
+    assert response.json()["task"]["subtasks"] == []
     assert response.json()["task"]["step_name"] == "版本规划"
     assert client.post("/api/admin/usp/versions/2.11.1/release-task").json()["task"]["id"] == task_id
     assert client.get("/api/admin/usp/versions/2.11.1/release-task").json()["task"]["id"] == task_id
     actor["permissions"] = []
     assert client.post("/api/admin/usp/versions/2.11.1/release-task").status_code == 403
+
+
+def test_release_lists_only_direct_requirement_and_defect_children_with_their_own_status(database, api):
+    run(database)
+    with Session(database.engine) as db:
+        release = ticket_for(db)
+        other_release = ticket_for(db, "2.11.2")
+
+        def add_child(parent, title, kind, status, relation=RelationType.SUBTASK):
+            child = Task(title=title, description="", created_by="dev", task_type=kind, status=status)
+            db.add(child)
+            db.flush()
+            db.add(TaskRelation(source_task_id=parent.id, target_task_id=child.id, relation_type=relation))
+            return child
+
+        requirement = add_child(release, "路径优化", TaskType.REQUIREMENT, TaskStatus.PENDING)
+        bug = add_child(release, "地图闪退", TaskType.BUG, TaskStatus.RESOLVED)
+        fix = add_child(release, "基线修复", TaskType.FIX, TaskStatus.CLOSED)
+        add_child(release, "其他类型", TaskType.FEATURE, TaskStatus.NEW)
+        add_child(release, "前置需求", TaskType.REQUIREMENT, TaskStatus.NEW, RelationType.PREDECESSOR)
+        add_child(release, "重复缺陷", TaskType.BUG, TaskStatus.NEW, RelationType.DUPLICATE)
+        add_child(release, "未提交的草稿", TaskType.BUG, TaskStatus.DRAFT)
+        add_child(requirement, "下一级缺陷", TaskType.BUG, TaskStatus.NEW)
+        add_child(other_release, "其他版本需求", TaskType.REQUIREMENT, TaskStatus.NEW)
+        requirement_id, bug_id, fix_id = requirement.id, bug.id, fix.id
+        db.commit()
+
+    client, actor = api
+    actor["permissions"] = []
+    url = "/api/admin/usp/versions/2.11.1/release-task"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.json()["task"]["subtasks"] == [
+        {"id": str(requirement_id), "ticket_type": "requirement", "title": "路径优化", "status": "pending"},
+        {"id": str(bug_id), "ticket_type": "bug", "title": "地图闪退", "status": "resolved"},
+        {"id": str(fix_id), "ticket_type": "fix", "title": "基线修复", "status": "closed"},
+    ]
+    with Session(database.engine) as db:
+        db.get(Task, requirement_id).status = TaskStatus.IN_PROGRESS
+        db.commit()
+    assert client.get(url).json()["task"]["subtasks"][0]["status"] == "in_progress"
 
 
 def test_manual_trigger_allows_future_version_and_product_access_is_required(database, api):
