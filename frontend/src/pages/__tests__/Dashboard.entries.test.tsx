@@ -57,10 +57,11 @@ describe('后台首页其他入口权限', () => {
     expect(screen.getByText('USP 产品详情')).toBeInTheDocument();
   });
 
-  it('后台首页仅提供 USP 产品入口', async () => {
+  it('USP 产品入口旁提供版本全景入口', async () => {
     useAuthStore.setState({ uspProductAccess: true });
     await act(async () => { renderDashboard(); });
     expect(screen.getByRole('link', { name: /USP 调度产品/ })).toHaveAttribute('href', '/admin/usp');
+    expect(screen.getByRole('link', { name: /版本全景/ })).toHaveAttribute('href', '/version-management');
     expect(screen.queryByRole('link', { name: /版本管理/ })).not.toBeInTheDocument();
   });
 
@@ -69,11 +70,13 @@ describe('后台首页其他入口权限', () => {
     await act(async () => { renderDashboard(); });
     expect(screen.queryByRole('link', { name: /USP 调度产品/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /ORS 服务号/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /版本管理/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /版本全景/ })).not.toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: true }); });
     expect(screen.getByRole('link', { name: /USP 调度产品/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /版本全景/ })).toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: false }); });
     expect(screen.queryByRole('link', { name: /USP 调度产品/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /版本全景/ })).not.toBeInTheDocument();
   });
 
   it.each([
