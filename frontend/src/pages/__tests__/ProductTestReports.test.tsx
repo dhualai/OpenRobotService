@@ -28,6 +28,17 @@ describe('自动化测试报告卡片', () => {
     expect(api.fetchProductTestReports).toHaveBeenCalledWith(product, '1.1.2', { environment: '' });
   });
 
+  it('摘要显示上传账号姓名，详情显示账号标识', async () => {
+    const identity = { uploaded_by_id: 'user-1', uploaded_by_username: 'alice', uploaded_by_name: '张工' };
+    api.fetchProductTestReports.mockResolvedValue({ items: [{ ...report, ...identity }], next_cursor: null, environments: ['regression'] });
+    api.fetchProductTestReport.mockResolvedValue({ ...detail, ...identity });
+    renderPage();
+    expect(await screen.findByText(/上传人：张工/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    const details = await screen.findByRole('region', { name: '测试报告详情' });
+    expect(within(details).getByText(/上传人：张工.*账号：alice/)).toBeInTheDocument();
+  });
+
   it('展开详情并安全显示证据和下载原件', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));

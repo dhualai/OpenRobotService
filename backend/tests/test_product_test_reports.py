@@ -1,8 +1,6 @@
 import copy
-import hashlib
 import json
 import re
-import secrets
 from pathlib import Path
 
 import pytest
@@ -36,26 +34,32 @@ def reports(client, monkeypatch):
     for product in ("usp", "ors"):
         for version in ("2.11.0", "2.11.1"):
             assert client.post(f"/api/admin/{product}/versions", json={"version_id": version}).status_code == 200
-    token = "orsr_" + secrets.token_urlsafe(32)
-    source = {"source_id": "test-runner", "name": "回归测试程序", "token_sha256": hashlib.sha256(token.encode()).hexdigest(), "products": ["usp"], "scopes": ["versions:read", "test-reports:write", "test-reports:read"]}
+    from app.core.security import create_access_token
+
     monkeypatch.setitem(settings.__dict__, "PRODUCT_TEST_REPORTS_ENABLED", True)
-    monkeypatch.setitem(settings.__dict__, "PRODUCT_TEST_REPORT_SOURCES", json.dumps([source]))
     monkeypatch.setitem(settings.__dict__, "PRODUCT_TEST_REPORT_RATE_LIMIT", 0)
     objects = {}
     monkeypatch.setattr(uploads, "put_object", lambda key, data: objects.__setitem__(key, data))
     monkeypatch.setattr(uploads, "get_object", lambda key, size: objects[key])
     monkeypatch.setattr(uploads, "remove_object", lambda key: objects.pop(key, None))
 
-    async def current_actor(request):
-        return client.actor
+    def current_user(username):
+        with client.engine.connect() as connection:
+            row = connection.execute(text("SELECT * FROM users WHERE username=:username"), {"username": username}).mappings().first()
+        return {**client.actor, **row} if row else None
 
-    monkeypatch.setattr(auth, "get_current_active_user_from_token", current_actor)
+    monkeypatch.setattr(auth, "get_user_with_roles", current_user)
+
+    def sign_in(username):
+        client.report_headers = {"Authorization": f"Bearer {create_access_token({'sub': username})}"}
+        client.headers.update(client.report_headers)
+
+    client.sign_in = sign_in
+    sign_in("editor")
     document = (Path(__file__).resolve().parents[2] / "docs/product-test-report-api.md").read_text(encoding="utf-8")
     manifest = json.loads(next(block for block in re.findall(r"```json\n(.*?)```", document, re.S) if '"schema_version"' in block))
     client.report_manifest = manifest
-    client.report_headers = {"Authorization": f"Bearer {token}"}
     client.report_objects = objects
-    client.report_source = source
     return client
 
 
@@ -75,7 +79,9 @@ def test_complete_business_report_and_replay(reports):
     assert replay.json()["replayed"] is True
     detail = reports.get(BASE + "/" + saved["report_id"])
     assert len(detail.json()["cases"]) == 18
-    assert detail.json()["uploaded_by_name"] == "回归测试程序"
+    assert detail.json()["uploaded_by_name"] == "配置人"
+    assert detail.json()["uploaded_by_id"] == "editor"
+    assert detail.json()["uploaded_by_username"] == "editor"
     assert len(reports.get(BASE).json()["items"]) == 1
 
 
@@ -142,20 +148,45 @@ def test_invalid_manifest_is_rejected_without_saved_record(reports, invalid):
     assert reports.get(BASE).json()["items"] == []
 
 
-def test_upload_requires_machine_credentials_and_product_scope(reports):
-    assert upload(reports, headers={}).status_code == 401
+def test_upload_requires_personal_login(reports):
+    assert upload(reports, headers={"Authorization": ""}).status_code == 401
     assert upload(reports, headers={"Authorization": "Bearer orsr_invalid"}).status_code == 401
-    assert upload(reports, base=BASE.replace("/usp/", "/ors/")).status_code == 403
-    reports.report_source["scopes"] = ["test-reports:read"]
-    settings.PRODUCT_TEST_REPORT_SOURCES = json.dumps([reports.report_source])
-    assert upload(reports).status_code == 403
+    assert upload(reports, headers={"Authorization": "Bearer invalid-login"}).status_code == 401
 
 
-def test_machine_version_directory_does_not_relax_existing_routes(reports):
+def test_existing_account_password_login_can_upload_report(reports, monkeypatch):
+    import secrets
+    from types import SimpleNamespace
+    from app.core import auth_routes, auth_service
+    from app.core.security import get_password_hash
+
+    password = secrets.token_urlsafe(32)
+    user = {**reports.actor, 'password_hash': get_password_hash(password)}
+    monkeypatch.setattr(auth_service, 'db_manager', SimpleNamespace(
+        get_user_by_usp_username=lambda username: None,
+        get_user=lambda username: user if username == 'editor' else None,
+    ))
+    monkeypatch.setattr(auth_routes.rate_limit, 'login_ip_would_exceed', lambda address: False)
+    monkeypatch.setattr(auth_routes.rate_limit, 'login_account_locked', lambda username: False)
+    for action in ('login_ip_hit', 'login_record_failure', 'login_record_success'):
+        monkeypatch.setattr(auth_routes.rate_limit, action, lambda value: None)
+    reports.app.include_router(auth_routes.router, prefix='/api/auth')
+    assert reports.post('/api/auth/login', json={'username': 'editor', 'password': secrets.token_urlsafe(32)}).status_code == 401
+    login = reports.post('/api/auth/login', json={'username': 'editor', 'password': password})
+    assert login.status_code == 200, login.text
+    response = upload(reports, headers={'Authorization': 'Bearer ' + login.json()['access_token']})
+    assert response.status_code == 201, response.text
+    assert response.json()['uploaded_by_id'] == 'editor'
+
+
+def test_account_version_directory_checks_product_access(reports):
     response = reports.get("/api/admin/usp/test-report-versions", headers=reports.report_headers)
     assert response.status_code == 200, response.text
     assert "2.11.0" in {item["version_id"] for item in response.json()["items"]}
-    assert reports.get("/api/admin/ors/test-report-versions", headers=reports.report_headers).status_code == 403
+    assert reports.get("/api/admin/ors/test-report-versions").status_code == 200
+    reports.sign_in("other")
+    assert reports.get("/api/admin/usp/test-report-versions").status_code == 403
+    assert reports.get("/api/admin/ors/test-report-versions").status_code == 403
 
 
 def test_attachments_are_saved_once_and_downloaded_with_scope(reports):
@@ -283,8 +314,6 @@ def test_renamed_version_keeps_history_and_idempotency(reports):
 
 
 def test_ors_report_uses_ors_versions_and_survives_manual_rename(reports):
-    reports.report_source["products"] = ["ors"]
-    settings.PRODUCT_TEST_REPORT_SOURCES = json.dumps([reports.report_source])
     base = BASE.replace("/usp/", "/ors/")
     saved = upload(reports, base=base)
     assert saved.status_code == 201, saved.text
@@ -301,12 +330,10 @@ def test_malformed_cursor_object_is_a_validation_error(reports):
     assert reports.get(BASE, params={"cursor": cursor}).status_code == 422
 
 
-def test_machine_read_scope_and_file_size_limit(reports, monkeypatch):
+def test_account_reads_and_file_size_limit(reports, monkeypatch):
     from app.modules.admin.services import product_report_uploads as uploads
 
-    reports.report_source["scopes"] = ["test-reports:write"]
-    settings.PRODUCT_TEST_REPORT_SOURCES = json.dumps([reports.report_source])
-    assert reports.get(BASE, headers=reports.report_headers).status_code == 403
+    assert reports.get(BASE).status_code == 200
     monkeypatch.setattr(uploads, "MAX_FILE_BYTES", 2)
     payload = copy.deepcopy(reports.report_manifest)
     payload["artifacts"] = [{"key": "full", "filename": "report.md", "kind": "full_report"}]
@@ -325,13 +352,156 @@ def test_upload_rate_limit_and_unavailable_limiter_fail_closed(reports, monkeypa
     assert reports.get(BASE).json()['items'] == []
 
 
-def test_machine_configuration_validation_and_revocation(reports, monkeypatch):
-    monkeypatch.setitem(settings.__dict__, 'PRODUCT_TEST_REPORT_SOURCES', '{}')
-    assert upload(reports).status_code == 503
-    monkeypatch.setitem(settings.__dict__, 'PRODUCT_TEST_REPORT_SOURCES', json.dumps([reports.report_source, reports.report_source]))
-    assert upload(reports).status_code == 503
-    monkeypatch.setitem(settings.__dict__, 'PRODUCT_TEST_REPORT_SOURCES', '[]')
-    assert upload(reports).status_code == 401
+@pytest.mark.parametrize("product", ["usp", "ors"])
+@pytest.mark.parametrize("username", ["other", "inactive"])
+def test_account_without_active_product_access_cannot_operate_reports(reports, product, username):
+    reports.sign_in(username)
+    base = BASE.replace("/usp/", f"/{product}/")
+    assert upload(reports, base=base).status_code == 403
+    assert reports.get(base).status_code == 403
+    assert reports.get(base + "/unknown").status_code == 403
+    assert reports.get(base + "/unknown/artifacts/unknown").status_code == 403
+    assert reports.get(f"/api/admin/{product}/test-report-versions").status_code == 403
+    assert reports.report_objects == {}
+
+
+def test_account_is_rechecked_after_product_access_is_revoked(reports):
+    assert upload(reports).status_code == 201
+    with reports.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET usp_product_visible=0 WHERE id='editor'"))
+    assert upload(reports).status_code == 403
+    assert reports.get(BASE).status_code == 403
+
+
+def test_upload_identity_is_server_owned_and_stays_with_original_account(reports):
+    saved = upload(reports)
+    assert saved.status_code == 201, saved.text
+    original = saved.json()
+    reports.sign_in("alice")
+    second = upload(reports)
+    assert second.status_code == 201, second.text
+    assert second.json()["uploaded_by_id"] == "u1"
+    assert second.json()["uploaded_by_name"] == "张工"
+    assert second.json()["report_id"] != original["report_id"]
+    with reports.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET name='已改名' WHERE id='editor'"))
+    detail = reports.get(BASE + "/" + original["report_id"]).json()
+    assert detail["uploaded_by_id"] == "editor"
+    assert detail["uploaded_by_username"] == "editor"
+    assert detail["uploaded_by_name"] == "配置人"
+
+
+def test_same_account_rename_keeps_original_upload_and_replay(reports):
+    original = upload(reports).json()
+    with reports.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET name='新姓名' WHERE id='editor'"))
+    reports.sign_in('editor')
+    replay = upload(reports)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['report_id'] == original['report_id']
+    assert replay.json()['uploaded_by_name'] == '配置人'
+
+
+def test_legacy_machine_report_keeps_source_without_inventing_personal_identity(reports):
+    from sqlalchemy.orm import Session
+    from app.models.product_test_report import ProductTestReport
+
+    original = upload(reports).json()
+    with Session(reports.engine) as session:
+        row = session.get(ProductTestReport, original['report_id'])
+        row.payload = {name: value for name, value in row.payload.items() if name != 'uploaded_by'}
+        row.source_id = 'legacy-runner'
+        row.source_name = '历史回归程序'
+        session.commit()
+    detail = reports.get(BASE + '/' + original['report_id']).json()
+    assert detail['uploaded_by_id'] is None
+    assert detail['uploaded_by_username'] is None
+    assert detail['uploaded_by_name'] == '历史回归程序'
+    assert upload(reports).status_code == 201
+
+
+def test_upload_rate_limit_is_scoped_to_current_account(reports, monkeypatch):
+    from app.core import rate_limit
+
+    counts = {}
+
+    def hit(key, seconds):
+        counts[key] = counts.get(key, 0) + 1
+        return counts[key]
+
+    monkeypatch.setitem(settings.__dict__, 'PRODUCT_TEST_REPORT_RATE_LIMIT', 1)
+    monkeypatch.setattr(rate_limit, '_hit', hit)
+    assert upload(reports).status_code == 201
+    assert upload(reports).status_code == 429
+    reports.sign_in('alice')
+    assert upload(reports).status_code == 201
+
+
+@pytest.mark.parametrize("field,value", [("uploaded_by", {"id": "u2"}), ("uploaded_by_id", "u2"), ("uploaded_by_name", "李工"), ("source_id", "another-user")])
+def test_manifest_cannot_impersonate_another_account(reports, field, value):
+    payload = copy.deepcopy(reports.report_manifest)
+    payload[field] = value
+    assert upload(reports, payload).status_code == 422
+    assert reports.get(BASE).json()["items"] == []
+
+
+def test_reports_reject_query_login_and_refresh_credentials(reports, monkeypatch):
+    from datetime import timedelta
+    from app.core import security
+    from app.core.security import create_access_token, create_refresh_token
+
+    monkeypatch.setattr(security, 'is_refresh_token_blacklisted', lambda identifier: False)
+    refresh = create_refresh_token({"sub": "editor"})
+    expired = create_access_token({"sub": "editor"}, expires_delta=timedelta(seconds=-1))
+    for credential in (refresh, expired):
+        assert upload(reports, headers={"Authorization": f"Bearer {credential}"}).status_code == 401
+    assert reports.get(BASE, params={"token": reports.report_headers["Authorization"][7:]}, headers={"Authorization": ""}).status_code == 401
+
+
+def test_old_machine_credentials_no_longer_grant_report_access(reports, monkeypatch):
+    import hashlib
+    import secrets
+
+    token = 'orsr_' + secrets.token_urlsafe(32)
+    source = {"source_id": "legacy-runner", "name": "旧程序", "token_sha256": hashlib.sha256(token.encode()).hexdigest(), "products": ["usp"], "scopes": ["versions:read", "test-reports:read", "test-reports:write"]}
+    monkeypatch.setitem(settings.__dict__, 'PRODUCT_TEST_REPORT_SOURCES', json.dumps([source]))
+    headers = {"Authorization": f"Bearer {token}"}
+    assert upload(reports, headers=headers).status_code == 401
+    assert reports.get(BASE, headers=headers).status_code == 401
+    assert reports.get('/api/admin/usp/test-report-versions', headers=headers).status_code == 401
+
+
+def test_report_operations_record_current_account_without_credentials(reports, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger='AAS.operation')
+    payload = copy.deepcopy(reports.report_manifest)
+    payload['artifacts'] = [{"key": "full", "filename": "report.md", "kind": "full_report"}]
+    files = [("files", ("report.md", b"# regression", "text/markdown"))]
+    saved = upload(reports, payload, attachments=files)
+    assert saved.status_code == 201, saved.text
+    report_id = saved.json()['report_id']
+    assert upload(reports, payload, attachments=files).status_code == 200
+    reports.sign_in('alice')
+    assert reports.get('/api/admin/usp/test-report-versions').status_code == 200
+    assert reports.get(BASE).status_code == 200
+    detail = reports.get(BASE + '/' + report_id).json()
+    artifact_id = detail['artifacts'][0]['artifact_id']
+    assert reports.get(BASE + '/' + report_id + '/artifacts/' + artifact_id).content == b'# regression'
+    events = [json.loads(record.message) for record in caplog.records if record.name == 'AAS.operation']
+    by_action = {event['action']: event for event in events}
+    assert set(by_action) == {'upload', 'replay', 'versions', 'list', 'view', 'download'}
+    assert by_action['upload']['user_id'] == 'editor'
+    assert by_action['replay']['user_id'] == 'editor'
+    for action in ('versions', 'list', 'view', 'download'):
+        assert by_action[action]['user_id'] == 'u1'
+        assert by_action[action]['username'] == 'alice'
+        assert by_action[action]['user_name'] == '张工'
+        assert by_action[action]['occurred_at']
+    assert by_action['download']['report_id'] == report_id
+    assert by_action['download']['artifact_id'] == artifact_id
+    assert reports.report_headers['Authorization'][7:] not in caplog.text
+    assert '# regression' not in caplog.text
 
 
 def test_malformed_multipart_is_a_client_error(reports):

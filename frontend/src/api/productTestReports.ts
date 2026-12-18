@@ -16,7 +16,7 @@ export type TestReportSummary = {
   target_version: string; environment: { name: string; container?: string | null; target_url?: string | null };
   started_at: string; finished_at: string; received_at: string; duration_ms: number; status: ReportStatus;
   summary: { expected: number; total: number; missing: number; passed: number; failed: number; errors: number; skipped: number; blocked: number; pass_rate: number };
-  upgrade: TestReportUpgrade | null; source_name: string; uploaded_by_name: string; artifact_count: number;
+  upgrade: TestReportUpgrade | null; source_name: string; uploaded_by_name: string; uploaded_by_id?: string | null; uploaded_by_username?: string | null; artifact_count: number;
   full_report?: TestReportArtifact | null;
 };
 export type TestReportDetail = TestReportSummary & {

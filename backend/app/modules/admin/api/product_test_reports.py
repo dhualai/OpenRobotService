@@ -10,40 +10,30 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.db import get_db
-from app.modules.admin.api import auth, ors, usp
-from app.modules.admin.api.usp_scope import require_usp_access
+from app.modules.admin.api import ors, usp
 from app.modules.admin.schemas.product_test_reports import ReportManifest
 from app.modules.admin.services import product_report_uploads as uploads
 from app.modules.admin.services import product_test_reports as reports
-from app.modules.admin.services.product_report_auth import fail, limit_upload, machine_actor, require_enabled
+from app.modules.admin.services.product_report_auth import account_actor, fail, limit_upload, record_operation
 
 
 router = APIRouter(tags=["product-test-reports"])
 BASE = "/{product}/versions/{version_id}/test-reports"
 
 
-def writer(request: Request, product: str):
-    return machine_actor(request, product, "test-reports:write")
-
-
 async def reader(request: Request, product: str, db: Session = Depends(get_db)):
-    require_enabled()
-    if product not in {"usp", "ors"}:
-        fail(404, "VERSION_NOT_FOUND", "产品不存在")
-    if request.headers.get("Authorization", "").startswith("Bearer orsr_"):
-        return machine_actor(request, product, "test-reports:read")
-    actor = await auth.get_current_active_user_from_token(request)
-    return require_usp_access(actor=actor, db=db)
+    return await account_actor(request, product, db)
 
 
 @router.get("/{product}/test-report-versions")
-def version_options(request: Request, product: str, db: Session = Depends(get_db)):
-    machine_actor(request, product, "versions:read")
-    return ors.get_versions(db, {}) if product == "ors" else usp.get_versions(db, {})
+def version_options(product: str, actor: dict = Depends(reader), db: Session = Depends(get_db)):
+    result = ors.get_versions(db, actor) if product == "ors" else usp.get_versions(db, actor)
+    record_operation(actor, 'versions', product)
+    return result
 
 
 @router.post(BASE, openapi_extra={"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {"type": "object", "required": ["manifest"], "properties": {"manifest": {"type": "string", "description": "UTF-8 JSON ReportManifest"}, "files": {"type": "array", "items": {"type": "string", "format": "binary"}}}}}}}})
-async def upload_report(request: Request, product: str, version_id: str, actor: dict = Depends(writer), db: Session = Depends(get_db)):
+async def upload_report(request: Request, product: str, version_id: str, actor: dict = Depends(reader), db: Session = Depends(get_db)):
     await run_in_threadpool(limit_upload, actor)
     await run_in_threadpool(reports.require_schema, db)
     size = request.headers.get("Content-Length")
@@ -69,6 +59,7 @@ async def upload_report(request: Request, product: str, version_id: str, actor: 
                 fail(400, "INVALID_MULTIPART", "files必须为文件字段")
             contents = await uploads.read_files(manifest, files)
             body, status = await run_in_threadpool(reports.save_report, db, product, version_id, actor, manifest, contents)
+            record_operation(actor, 'replay' if body['replayed'] else 'upload', product, body['version_id'], body['report_id'])
             return JSONResponse(body, status_code=status)
     except StarletteHTTPException as error:
         if error.status_code == 400 and not isinstance(error.detail, dict):
@@ -78,20 +69,24 @@ async def upload_report(request: Request, product: str, version_id: str, actor: 
 
 @router.get(BASE)
 def list_reports(product: str, version_id: str, environment: Annotated[str | None, Query(max_length=64)] = None, target_version: Annotated[str | None, Query(max_length=100)] = None, status: Literal["passed", "failed", "error", "incomplete"] | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 20, cursor: Annotated[str | None, Query(max_length=1024)] = None, actor: dict = Depends(reader), db: Session = Depends(get_db)):
-    return reports.list_reports(db, product, version_id, environment, target_version, status, limit, cursor)
+    result = reports.list_reports(db, product, version_id, environment, target_version, status, limit, cursor)
+    record_operation(actor, 'list', product, version_id)
+    return result
 
 
 @router.get(BASE + "/{report_id}")
 def report_detail(product: str, version_id: str, report_id: str, actor: dict = Depends(reader), db: Session = Depends(get_db)):
     row, canonical = reports.report_row(db, product, version_id, report_id)
+    record_operation(actor, 'view', product, canonical, report_id)
     return reports.public_info(row, canonical, detail=True)
 
 
 @router.get(BASE + "/{report_id}/artifacts/{artifact_id}")
 def download_artifact(product: str, version_id: str, report_id: str, artifact_id: str, actor: dict = Depends(reader), db: Session = Depends(get_db)):
-    row, _ = reports.report_row(db, product, version_id, report_id)
+    row, canonical = reports.report_row(db, product, version_id, report_id)
     artifact = next((item for item in row.artifacts if item["artifact_id"] == artifact_id), None)
     if artifact is None:
         fail(404, "ARTIFACT_NOT_FOUND", "报告下未找到该附件")
     data = uploads.download(artifact)
+    record_operation(actor, 'download', product, canonical, report_id, artifact_id)
     return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(artifact['filename'], safe='')}", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
