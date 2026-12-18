@@ -215,13 +215,32 @@ const sameCounts = (a: Record<string, number>, b: Record<string, number>) => {
 // 创建时间起止统一使用原生 datetime-local：PC 为浏览器日期面板，移动端自动唤起系统原生滚轮选择器
 //（tdesign DateTimePicker 拖动时存在跳变问题，已弃用）
 
-// 创建时间边界值归一化为后端可比的秒级 datetime 串：
-//   - 仅日期（YYYY-MM-DD）→ 起始 00:00:00 / 结束 23:59:59
-//   - 含时分（YYYY-MM-DDTHH:mm）→ 起始补 :00、结束补 :59（含所选分钟）
+// 创建/解决/关单时间边界值归一化为后端可比的 **naive UTC datetime 串**：
+//
+// 背景：
+//   前端 datetime-local 输入是浏览器本地时间（无时区），比如北京用户选 10:00 实际是 UTC 02:00；
+//   后端 DB DATETIME 列存的是 naive UTC（会话 SET time_zone='+00:00'）；
+//   之前直接把本地时间拼串传给后端 → 跟 UTC 列比较 → 差 8 小时，有工单被错误过滤。
+//
+// 修复：按本地时间补完秒级边界 → 用 getUTC*() 提取 UTC 年月日时分秒 → 拼为 naive UTC 串。
+// 输出格式 "YYYY-MM-DDTHH:mm:ss"，与 DB DATETIME 列存储格式完全一致，后端现有字符串比较逻辑无需改动。
+//
+// 例（北京时区 +8）：
+//   用户选 2026-12-18T10:00（起始）→ 输出 "2026-12-18T02:00:00"
+//   用户选 2026-12-18（仅日期）（结束）→ 输出 "2026-12-18T15:59:59"
 const toBoundaryISO = (v: string, end: boolean): string => {
   if (!v) return '';
-  if (v.length === 10) return end ? `${v}T23:59:59` : `${v}T00:00:00`;
-  return end ? `${v}:59` : `${v}:00`;
+  // 补完秒级边界：仅日期 → 本地 00:00:00 / 23:59:59；含时分 → 本地补 :00 / :59
+  const local = v.length === 10
+    ? `${v}T${end ? '23:59:59' : '00:00:00'}`
+    : `${v}${end ? ':59' : ':00'}`;
+  // 无时区字符串 → 浏览器按本地时间解析（正是我们要的）
+  const d = new Date(local);
+  if (isNaN(d.getTime())) return '';
+  // 提取 UTC 各分量，拼为 naive datetime 串（与 DB DATETIME 列格式完全一致）
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+    + `T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 };
 // 安全调用原生 datetime-local 的 showPicker（点击整框即弹起选择器，浏览器不支持时静默回退到点击默认行为）
 const openNativePicker = (el: HTMLInputElement | null) => {
