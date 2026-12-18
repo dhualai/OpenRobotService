@@ -88,7 +88,10 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const currentLabel = visibleMenuItems.find((item) => item.path === activePath)?.label || '后台管理';
 
   return (
-    <div className="mobile-shell" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div
+      className="mobile-shell admin-shell"
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%', width: '100%' }}
+    >
       <Navbar
         title={currentLabel}
         leftArrow
@@ -97,7 +100,20 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         fixed
       />
 
-      <div ref={scrollRef} className="admin-scroll" style={{ flex: 1, overflow: 'auto', paddingTop: 48, paddingBottom: 16 }}>
+      {/* 单滚动容器：只由 .admin-scroll 纵向滚动，避免与 .tabbar-shell__content 形成双层滚动条；
+          横向溢出直接裁剪，页面内各模块自行适配宽度（不再出现整页横向滚动条）。 */}
+      <div
+        ref={scrollRef}
+        className="admin-scroll"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          paddingTop: 48,
+          paddingBottom: 16,
+        }}
+      >
         <Suspense fallback={<Loading text="加载中..." />}>
           {children || <Outlet />}
         </Suspense>
