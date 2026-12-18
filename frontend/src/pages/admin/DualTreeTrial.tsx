@@ -1,5 +1,5 @@
 // 责任双树试做页：节点级 CRUD 直连 DB（resp_trees/nodes/links）+ revision 乐观锁。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Loading, Toast } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
@@ -21,6 +21,7 @@ import { buildSnapshot, parseSnapshot, snapshotBrief, snapshotFileName } from '.
 import type { TrialSnapshot } from './dualTreeTrialSnapshot';
 import { buildBootstrapSnapshot } from './dualTreeBootstrap';
 import {
+  canMoveTrialNode,
   payloadsToTrial,
   resolveOrgParentId,
   type TrialMount,
@@ -58,7 +59,7 @@ function firstLevelOpen(nodes: TrialNode[]) {
 function nodePeople(mounts: Mount[], nodeId: number, role: MountRole, personName: (id: string) => string) {
   return mounts
     .filter((m) => m.nodeId === nodeId && m.role === role)
-    .map((m) => ({ id: m.userId, name: personName(m.userId) }));
+    .map((m) => ({ id: m.userId, name: `${personName(m.userId)}${m.dotted ? '（技能覆盖）' : ''}` }));
 }
 
 function NodeFacts({
@@ -69,12 +70,11 @@ function NodeFacts({
   personName: (id: string) => string;
 }) {
   const heads = nodePeople(mounts, node.id, 'owner', personName);
-  const leaders = node.kind === 'skill' ? nodePeople(mounts, node.id, 'leader', personName) : [];
   const body = nodePeople(mounts, node.id, node.kind === 'skill' ? 'specialist' : 'member', personName);
   const duty = node.description.trim();
   const vehicles = node.vehicleModels.trim();
   const rich = node.kind !== 'domain';
-  if (!rich && !duty && heads.length === 0 && leaders.length === 0) return null;
+  if (!rich && !duty && heads.length === 0) return null;
   const bodyLabel = node.kind === 'skill' ? '专人' : '成员';
   return (
     <div className="dt-facts">
@@ -95,14 +95,6 @@ function NodeFacts({
           <span className="dt-fact-k">负责人</span>
           {heads.length > 0
             ? <span className="dt-people">{heads.map((p) => <span key={p.id} className="dt-person dt-person--head">{p.name}</span>)}</span>
-            : <span className="dt-fact-miss">未指定</span>}
-        </div>
-      )}
-      {node.kind === 'skill' && (rich || leaders.length > 0) && (
-        <div className="dt-fact">
-          <span className="dt-fact-k">领导</span>
-          {leaders.length > 0
-            ? <span className="dt-people">{leaders.map((p) => <span key={p.id} className="dt-person dt-person--head">{p.name}</span>)}</span>
             : <span className="dt-fact-miss">未指定</span>}
         </div>
       )}
@@ -142,7 +134,7 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
   const [keyword, setKeyword] = useState('');
   const [pickRole, setPickRole] = useState<MountRole>('member');
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
-  const dragOrgRef = useRef<number | null>(null);
+  const dragNodeRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const skillTreeIdRef = useRef(0);
@@ -411,53 +403,57 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
     });
   };
 
-  const blockedDockIds = (orgId: number) => {
-    const blocked = new Set<number>([orgId]);
-    const walk = (cur: number) => {
-      nodes.filter((n) => n.parentId === cur).forEach((n) => {
-        blocked.add(n.id);
-        walk(n.id);
-      });
-    };
-    walk(orgId);
-    return blocked;
-  };
-
-  const canDock = (orgId: number, parentId: number) => {
-    if (!orgId || orgId === parentId) return false;
-    const org = nodes.find((n) => n.id === orgId);
-    const parent = nodes.find((n) => n.id === parentId);
-    if (!org || org.kind !== 'org' || !parent) return false;
-    if (parent.kind !== 'org' && parent.kind !== 'domain') return false;
-    if (org.parentId === parentId) return false;
-    return !blockedDockIds(orgId).has(parentId);
-  };
-
-  const dockOrg = (orgId: number, parentId: number) => {
-    if (!canDock(orgId, parentId)) return;
-    const org = nodes.find((n) => n.id === orgId);
-    if (!org) return;
-    const clash = nodes.some((n) => n.id !== orgId && n.parentId === parentId && n.kind === 'org' && n.name === org.name);
+  const moveNode = (nodeId: number, parentId: number, kind: 'skill' | 'org') => {
+    if (!canMoveTrialNode(nodes, nodeId, parentId, kind)) return;
+    const node = nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const clash = nodes.some((n) => n.parentId === parentId && n.kind === kind && n.name === node.name);
     if (clash) {
-      Toast({ message: '这一层已经有同名组织', theme: 'warning' });
-      setDropTargetId(null);
+      Toast({ message: kind === 'skill' ? '这一层已经有同名技能' : '这一层已经有同名组织', theme: 'warning' });
       return;
     }
     void runWrite(async () => {
-      const dbParent = resolveOrgParentId(parentId, orgDomainMapRef.current, nodesRef.current);
+      const dbParent = kind === 'org' ? resolveOrgParentId(parentId, orgDomainMapRef.current, nodesRef.current) : parentId;
       if (dbParent == null) throw new Error('找不到目标父节点');
-      const res = await patchRespNode(orgId, {
+      const res = await patchRespNode(nodeId, {
         parent_id: dbParent,
-        expected_revision: orgRevRef.current,
+        expected_revision: kind === 'skill' ? skillRevRef.current : orgRevRef.current,
       });
-      bumpRev('org', res.revision);
-      await reloadFromDb(orgId);
+      bumpRev(kind, res.revision);
+      await reloadFromDb(nodeId);
       setExpanded((prev) => ({ ...prev, [parentId]: true }));
-      setDropTargetId(null);
+      setBranchOpen((prev) => ({ ...prev, [`${kind}-${parentId}`]: true }));
     });
   };
 
-  const nodeMounts = selected ? mounts.filter((m) => m.nodeId === selected.id) : [];
+  const endNodeDrag = () => {
+    dragNodeRef.current = null;
+    setDropTargetId(null);
+  };
+
+  const dropHandlers = (parentId: number, kind: 'skill' | 'org') => ({
+    onDragOver: (event: DragEvent<HTMLDivElement>) => {
+      const nodeId = dragNodeRef.current;
+      if (nodeId == null || !canMoveTrialNode(nodes, nodeId, parentId, kind)) {
+        setDropTargetId(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      setDropTargetId(parentId);
+    },
+    onDrop: (event: DragEvent<HTMLDivElement>) => {
+      const nodeId = dragNodeRef.current;
+      if (nodeId == null) return;
+      event.preventDefault();
+      endNodeDrag();
+      moveNode(nodeId, parentId, kind);
+    },
+  });
+
+  const nodeMounts = selected ? mounts.filter((m) => (
+    m.nodeId === selected.id && (selected.kind !== 'skill' || m.role !== 'leader')
+  )) : [];
   const headRole: MountRole = 'owner';
   const headMounts = nodeMounts.filter((m) => m.role === headRole);
   const otherMounts = nodeMounts.filter((m) => m.role !== headRole);
@@ -625,44 +621,23 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
       return (
         <li key={n.id}>
           <div
-            className={`dt-card ${selectedId === n.id ? 'is-on' : ''} ${n.kind === 'org' && dropTargetId === n.id ? 'is-drop' : ''}`}
-            onDragOver={n.kind === 'org' ? (e) => {
-              const from = dragOrgRef.current;
-              if (!from || !canDock(from, n.id)) return;
-              e.preventDefault();
-              e.stopPropagation();
-              if (dropTargetId !== n.id) setDropTargetId(n.id);
-            } : undefined}
-            onDrop={n.kind === 'org' ? (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              const raw = e.dataTransfer.getData('text/plain');
-              const from = Number(raw || dragOrgRef.current || 0);
-              dockOrg(from, n.id);
-              dragOrgRef.current = null;
-              setDropTargetId(null);
-            } : undefined}
+            className={`dt-card ${kind === 'skill' && kids ? 'dt-card--skill-parent' : ''} ${selectedId === n.id ? 'is-on' : ''} ${dropTargetId === n.id ? 'is-drop' : ''}`}
+            {...dropHandlers(n.id, kind)}
           >
             <div className="dt-row">
-              {n.kind === 'org' && (
-                <span
-                  className="dt-grip"
-                  draggable
-                  title="拖到另一个组织上，成为它的下级"
-                  onDragStart={(e) => {
-                    e.stopPropagation();
-                    dragOrgRef.current = n.id;
-                    e.dataTransfer.setData('text/plain', String(n.id));
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onDragEnd={() => {
-                    dragOrgRef.current = null;
-                    setDropTargetId(null);
-                  }}
-                >
-                  ⋮⋮
-                </span>
-              )}
+              <span
+                className="dt-grip"
+                draggable
+                title={kind === 'skill' ? '拖到另一项技能下' : '拖到另一个组织下'}
+                onDragStart={(e) => {
+                  dragNodeRef.current = n.id;
+                  e.dataTransfer.setData('text/plain', String(n.id));
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={endNodeDrag}
+              >
+                ⋮⋮
+              </span>
               <button
                 type="button"
                 className="dt-twist"
@@ -689,7 +664,7 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
             {open && <NodeFacts node={n} mounts={mounts} personName={personName} />}
           </div>
           {kids && open && (
-            <ul>{renderNodes(n.id, kind)}</ul>
+            <ul className={kind === 'skill' ? 'dt-skill-children' : undefined}>{renderNodes(n.id, kind)}</ul>
           )}
         </li>
       );
@@ -727,22 +702,8 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
           <ul>
             <li>
               <div
-                className={`dt-row dt-row--branch ${dropTargetId === domain.id ? 'is-drop' : ''}`}
-                onDragOver={(e) => {
-                  const from = dragOrgRef.current;
-                  if (!from || !canDock(from, domain.id)) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (dropTargetId !== domain.id) setDropTargetId(domain.id);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const from = Number(e.dataTransfer.getData('text/plain') || dragOrgRef.current || 0);
-                  dockOrg(from, domain.id);
-                  dragOrgRef.current = null;
-                  setDropTargetId(null);
-                }}
+                className={`dt-row dt-row--branch ${dropTargetId === domain.id && nodes.some((n) => n.id === dragNodeRef.current && n.kind === 'org') ? 'is-drop' : ''}`}
+                {...dropHandlers(domain.id, 'org')}
               >
                 <button
                   type="button"
@@ -768,7 +729,10 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
               )}
             </li>
             <li>
-              <div className="dt-row dt-row--branch">
+              <div
+                className={`dt-row dt-row--branch ${dropTargetId === domain.id && nodes.some((n) => n.id === dragNodeRef.current && n.kind === 'skill') ? 'is-drop' : ''}`}
+                {...dropHandlers(domain.id, 'skill')}
+              >
                 <button
                   type="button"
                   className="dt-twist"
@@ -814,7 +778,7 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
   if (loading) return <Loading text="加载责任双树..." />;
 
   const orgRoles: MountRole[] = ['member', 'owner'];
-  const skillRoles: MountRole[] = ['specialist', 'owner', 'leader'];
+  const skillRoles: MountRole[] = ['specialist', 'owner'];
   const roleChoices = selected?.kind === 'org' ? orgRoles : skillRoles;
 
   return (
@@ -866,12 +830,49 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
           width: 11px;
           border-top: 1px solid #c5d3db;
         }
+        .dt-forest .dt-skill-children {
+          --dt-skill-indent: 28px;
+          --dt-skill-line: #879eab;
+          position: relative;
+          margin-left: 18px;
+          padding-top: 8px;
+        }
+        .dt-forest .dt-skill-children::before {
+          content: '';
+          position: absolute;
+          top: -1px;
+          left: 0;
+          height: 9px;
+          border-left: 2px solid var(--dt-skill-line);
+        }
+        .dt-forest .dt-skill-children > li {
+          display: flow-root;
+          padding-left: var(--dt-skill-indent);
+        }
+        .dt-forest .dt-skill-children > li::before {
+          left: 0;
+          border-left: 2px solid var(--dt-skill-line);
+        }
+        .dt-forest .dt-skill-children > li::after {
+          left: 0;
+          width: var(--dt-skill-indent);
+          border-top: 2px solid var(--dt-skill-line);
+        }
+        @media (max-width: 720px) {
+          .dt-forest .dt-skill-children { --dt-skill-indent: 18px; margin-left: 12px; }
+        }
         .dt-card {
           margin: 4px 4px 8px 0;
           border: 1px solid #e4eef2;
           border-radius: 10px;
           background: #fff;
         }
+        .dt-card--skill-parent {
+          border-left: 3px solid #879eab;
+          background: #f5f9fb;
+        }
+        .dt-card--skill-parent:has(+ .dt-skill-children) { margin-bottom: 0; }
+        .dt-card--skill-parent > .dt-row .dt-label { font-weight: 650; }
         .dt-card.is-on { border-color: #7eb6d4; box-shadow: inset 0 0 0 1px #d7eef8; }
         .dt-card.is-drop, .dt-row.is-drop { outline: 2px solid #3697c3; background: #f3fafd; }
         .dt-grip {
@@ -1032,7 +1033,7 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
               <div style={{ fontSize: 12, color: '#3697c3', marginBottom: 8 }}>
                 {selected.kind === 'domain' && '这是问题领域。组织树与技能树分挂两侧，改动即时落库。'}
                 {selected.kind === 'org' && '这一级是组织。拖左侧手柄或改上级，即可调整挂靠。'}
-                {selected.kind === 'skill' && '技能节点：挂专人 / 负责人 / 领导。'}
+                {selected.kind === 'skill' && '实线负责人和专人参与派单，技能覆盖用于展示经验。'}
               </div>
               {orgPick && (
                 <OrgCatalog
@@ -1066,23 +1067,26 @@ export default function DualTreeTrial({ embedded = false }: DualTreeTrialProps =
                   style={{ width: '100%', marginTop: 6, padding: 8, borderRadius: 8, border: '1px solid #e4e8ea' }}
                 />
               </label>
-              {selected.kind === 'org' && (
+              {selected.kind !== 'domain' && (
                 <label style={{ display: 'block', marginTop: 10 }}>
                   <div className="mac-field__label">上级</div>
                   <select
                     value={selected.parentId ?? ''}
-                    onChange={(e) => dockOrg(selected.id, Number(e.target.value))}
+                    onChange={(e) => {
+                      if (selected.kind !== 'domain') moveNode(selected.id, Number(e.target.value), selected.kind);
+                    }}
                     style={{ width: '100%', marginTop: 6, padding: 8, borderRadius: 8, border: '1px solid #e4e8ea', background: '#fff' }}
                   >
                     {(() => {
                       const domainId = domainIdOf(selected.id);
                       const domain = nodes.find((n) => n.id === domainId);
-                      const blocked = blockedDockIds(selected.id);
                       const rows: { id: number; label: string }[] = [];
                       if (domain) rows.push({ id: domain.id, label: `直接挂在「${domain.name}」下` });
                       const walk = (pid: number, depth: number) => {
                         nodes
-                          .filter((n) => n.parentId === pid && n.kind === 'org' && !blocked.has(n.id))
+                          .filter((n) => n.parentId === pid && n.kind === selected.kind && (
+                            n.id === selected.parentId || canMoveTrialNode(nodes, selected.id, n.id, selected.kind as 'org' | 'skill')
+                          ))
                           .forEach((n) => {
                             rows.push({ id: n.id, label: `${'\u3000'.repeat(depth)}${n.name || '未命名'}` });
                             walk(n.id, depth + 1);
@@ -1315,7 +1319,7 @@ function PersonBlock({
       </div>
       <div style={{ maxHeight: 240, overflow: 'auto' }}>
         {people.slice(0, 80).map((p) => {
-          const on = mounts.some((m) => m.userId === p.id && m.role === role);
+          const mount = mounts.find((m) => m.userId === p.id && m.role === role);
           return (
             <button
               key={p.id}
@@ -1341,7 +1345,9 @@ function PersonBlock({
                   ) : null;
                 })()}
               </span>
-              <span style={{ color: on ? '#227197' : '#888', flexShrink: 0 }}>{on ? '已激活' : '激活'}</span>
+              <span style={{ color: mount ? '#227197' : '#888', flexShrink: 0 }}>
+                {mount?.dotted ? '技能覆盖' : mount ? '已挂载' : '挂载'}
+              </span>
             </button>
           );
         })}
