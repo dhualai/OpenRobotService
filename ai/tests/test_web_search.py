@@ -242,3 +242,88 @@ def test_request_plumbing_accepts_flag():
     req = DiagnosisRequest(session_id="s", query="q", web_search=True)
     assert req.web_search is True
     assert DiagnosisRequest(session_id="s", query="q").web_search is False
+
+
+def test_parse_llm_keep_variants():
+    assert ws._parse_llm_keep('{"keep": [2, 1, 2, 9]}', 3) == [2, 1]
+    assert ws._parse_llm_keep('```json\n{"keep": []}\n```', 3) == []
+    assert ws._parse_llm_keep('结果如下：{"keep":[3]} 完', 3) == [3]
+    assert ws._parse_llm_keep("not-json", 3) is None
+    assert ws._parse_llm_keep('{"keep": "x"}', 3) is None
+
+
+def test_llm_filter_results_keeps_selected(monkeypatch):
+    results = [
+        {"title": "无关新闻", "url": "https://a.com/1", "snippet": "公交新闻"},
+        {"title": "公交车模式说明", "url": "https://b.com/2",
+         "snippet": "公交车模式是……"},
+    ]
+
+    class _FakeLLM:
+        async def complete(self, *a, **k):
+            return '{"keep": [2]}'
+
+    async def _fake_client():
+        return _FakeLLM()
+
+    monkeypatch.setattr("ai.core.llm.get_intent_client", _fake_client)
+    out = _run(ws._llm_filter_results("什么是公交车模式", results))
+    assert [r["url"] for r in out] == ["https://b.com/2"]
+
+
+def test_llm_filter_results_fail_open(monkeypatch):
+    results = [
+        {"title": "A", "url": "https://a.com/1", "snippet": "x"},
+    ]
+
+    async def _boom():
+        raise RuntimeError("llm down")
+
+    monkeypatch.setattr("ai.core.llm.get_intent_client", _boom)
+    assert _run(ws._llm_filter_results("q", results)) == results
+
+    class _BadFormatLLM:
+        async def complete(self, *a, **k):
+            return "无法判断"
+
+    async def _bad_client():
+        return _BadFormatLLM()
+
+    monkeypatch.setattr("ai.core.llm.get_intent_client", _bad_client)
+    assert _run(ws._llm_filter_results("q", results)) == results
+
+
+def test_search_web_llm_filter_and_cache(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "bocha")
+    monkeypatch.setenv("BOCHA_API_KEY", "k")
+
+    async def fake_bocha(query, count, timeout):
+        return [
+            {"title": "今天天气", "url": "https://a.com/1",
+             "snippet": "晴", "site": "a.com", "date": ""},
+            {"title": "相关说明", "url": "https://b.com/2",
+             "snippet": "内容", "site": "b.com", "date": ""},
+        ]
+
+    calls = {"n": 0}
+
+    async def fake_llm_filter(query, results, timeout=4.0):
+        calls["n"] += 1
+        return [r for r in results if "b.com" in r["url"]]
+
+    monkeypatch.setattr(ws, "_bocha_results", fake_bocha)
+    monkeypatch.setattr(ws, "_llm_filter_results", fake_llm_filter)
+    out1 = _run(ws.search_web("今天天气", llm_filter=True))
+    out2 = _run(ws.search_web("今天天气", llm_filter=True))
+    assert [r["url"] for r in out1] == ["https://b.com/2"]
+    assert [r["url"] for r in out2] == ["https://b.com/2"]
+    assert calls["n"] == 1  # 命中 LLM 过滤后的缓存
+
+
+def test_pick_web_search_query_prefers_planner_query():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _pick_web_search_query
+    plan = [("route", {"intent": "diagnosis"}),
+            ("search_kb", {"query": "公交车模式 是什么意思 功能说明"})]
+    assert _pick_web_search_query("公交车模式啥意思", plan) == "公交车模式 是什么意思 功能说明"
+    assert _pick_web_search_query("公交车模式啥意思", [("lookup_ticket", {})]) == "公交车模式啥意思"
+    assert _pick_web_search_query("  原话  ", None) == "原话"

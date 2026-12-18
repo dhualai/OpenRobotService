@@ -1971,6 +1971,19 @@ _TOOL_STATUS_LABELS = {
 }
 
 
+def _pick_web_search_query(raw_query: str, plan: Optional[list]) -> str:
+    """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。"""
+    for item in plan or []:
+        if not (isinstance(item, tuple) and len(item) == 2):
+            continue
+        name, args = item
+        if name in ("search_kb", "search_history_tickets") and isinstance(args, dict):
+            q = str(args.get("query") or "").strip()
+            if q:
+                return q
+    return (raw_query or "").strip()
+
+
 
 # ============================================================
 # 流式 JSON 过滤：检测 JSON→自然语言边界
@@ -4273,7 +4286,7 @@ class AiDiagnosisPlatform:
                         f"session={session_id}")
             return ""
         try:
-            results = await search_web(query)
+            results = await search_web(query, llm_filter=True)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[web_search] 搜索失败，降级不联网: session={session_id} "
                            f"err={type(e).__name__}: {e}")
@@ -7361,7 +7374,9 @@ class AiDiagnosisPlatform:
                 else:
                     kb_docs, web_docs = await asyncio.gather(
                         _kb_docs(),
-                        self._web_search_reference(request.query, request.session_id),
+                        self._web_search_reference(
+                            _pick_web_search_query(request.query, _plan),
+                            request.session_id),
                     )
                     docs = f"{kb_docs}\n\n{web_docs}" if web_docs else kb_docs
                 # 查询型工具结果优先；有它就不再重复注入 always-on 版本块
@@ -7652,7 +7667,8 @@ class AiDiagnosisPlatform:
                         # 本轮不查知识库，但用户开了联网搜索 → 只补外部资料
                         if getattr(request, "web_search", False):
                             reference_docs = await self._web_search_reference(
-                                request.query, request.session_id)
+                                _pick_web_search_query(request.query, _plan),
+                                request.session_id)
                     async for ev in self._diagnosis_oneshot_branch(
                             request, state, memory, reference_docs, fill_problem_summary=True):
                         yield ev
