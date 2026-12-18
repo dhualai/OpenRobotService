@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Google 登录</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font: 15px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #475569;
+      background: #fff;
+    }
+    p { margin: 0; padding: 0 24px; text-align: center; }
+  </style>
+</head>
+<body>
+  <p id="status">正在完成 Google 登录…</p>
+  <script>
+    (function () {
+      var statusEl = document.getElementById('status');
+      try {
+        var params = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+        var payload = {
+          type: 'ors-google-oauth-result',
+          idToken: params.get('id_token') || '',
+          state: params.get('state') || '',
+          error: params.get('error') || ''
+        };
+        // 立即清掉地址栏 fragment，避免凭证残留在历史记录/复制链接里
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(payload, window.location.origin);
+          statusEl.textContent = payload.idToken ? '登录成功，正在返回…' : '登录未完成，正在返回…';
+          window.setTimeout(function () { window.close(); }, 60);
+        } else {
+          statusEl.textContent = payload.idToken
+            ? '登录成功，请关闭此窗口并回到登录页重试'
+            : '登录未完成，请关闭此窗口回到登录页重试';
+        }
+      } catch (e) {
+        statusEl.textContent = '登录回调处理失败，请关闭此窗口重试';
+      }
+    })();
+  </script>
+</body>
+</html>
