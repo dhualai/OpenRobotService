@@ -15,6 +15,12 @@ export { PERM_AI_REVIEW_LEDGER };
 type LevelFilter = 'all' | '快筛' | 'AI';
 type JudgeFilter = 'all' | 'pending' | 'judged';
 
+/** 不予采纳快捷模板：点击填入原因输入框（可继续修改），再次点击清空。 */
+const REJECT_TEMPLATES = [
+  '误报：规则/环境不适用，该场景不会触发',
+  '报对但不改：快筛意见正确，但本次改动明确需要修改对应源文件，需要放行',
+] as const;
+
 function shortWeek(week: string) {
   return week.slice(5);
 }
@@ -452,11 +458,24 @@ export default function AiReviewLedgerPage() {
                               </div>
                               {rejectFor === it.id && (
                                 <div className="airv__reject-box">
+                                  <div className="airv__templates" role="group" aria-label="不予采纳快捷模板">
+                                    {REJECT_TEMPLATES.map((tpl) => (
+                                      <button
+                                        key={tpl}
+                                        type="button"
+                                        className={`airv__template${rejectReason === tpl ? ' is-on' : ''}`}
+                                        aria-pressed={rejectReason === tpl}
+                                        onClick={() => setRejectReason((prev) => (prev === tpl ? '' : tpl))}
+                                      >
+                                        {tpl}
+                                      </button>
+                                    ))}
+                                  </div>
                                   <input
                                     className="airv__reject-input"
                                     value={rejectReason}
                                     onChange={(e) => setRejectReason(e.target.value)}
-                                    placeholder="不予采纳原因（必填，如：误报：… / 报对但不改：…）"
+                                    placeholder="不予采纳原因（必填，可点上方模板或手工填写）"
                                     aria-label="不予采纳原因"
                                     autoFocus
                                     onKeyDown={(e) => {
