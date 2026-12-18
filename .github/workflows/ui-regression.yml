@@ -13,6 +13,9 @@ on:
       deployment_run_attempt:
         type: string
         required: true
+      deployment_id:
+        type: string
+        required: false
       direct_test_site:
         type: boolean
         default: true
@@ -214,13 +217,34 @@ jobs:
           UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
           UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/check-active-ui-deployment.sh" <<'BASH'
           set -euo pipefail
           [[ "$UI_DEPLOYMENT_COMMIT" =~ ^[a-f0-9]{40}$ ]]
           base="repos/$GITHUB_REPOSITORY"
-          deployments=$(gh api "$base/deployments?environment=test&per_page=10" --jq '.[].id')
+          if [[ -n "$UI_DEPLOYMENT_ID" ]]; then
+            [[ "$UI_DEPLOYMENT_ID" =~ ^[1-9][0-9]*$ ]]
+          fi
+          for attempt in 1 2 3 4 5; do
+            deployments=$(gh api "$base/deployments?environment=test&per_page=10" --jq '.[].id')
+            if [[ -z "$UI_DEPLOYMENT_ID" ]]; then
+              break
+            fi
+            if grep -Fxq "$UI_DEPLOYMENT_ID" <<< "$deployments"; then
+              state=$(gh api "$base/deployments/$UI_DEPLOYMENT_ID/statuses?per_page=1" --jq '.[0].state // ""')
+              if [[ "$state" == success ]]; then
+                break
+              fi
+            fi
+            if [[ "$attempt" == 5 ]]; then
+              echo "::error::The recorded test deployment is missing or has no successful status." >&2
+              exit 1
+            fi
+            sleep 3
+          done
+          latest_deployment_id=$(head -n 1 <<< "$deployments")
           for id in $deployments; do
             status=$(gh api "$base/deployments/$id/statuses?per_page=1")
             state=$(jq -r '.[0].state // ""' <<< "$status")
@@ -229,12 +253,23 @@ jobs:
               exit 1
             fi
             [[ "$state" = success ]] || continue
+            if [[ -n "$UI_DEPLOYMENT_ID" && "$id" != "$UI_DEPLOYMENT_ID" ]]; then
+              echo "::error::A different test deployment is active." >&2
+              exit 1
+            fi
             active=$(gh api "$base/deployments/$id" --jq .sha)
             if [[ "$active" != "$UI_DEPLOYMENT_COMMIT" ]]; then
               echo "::error::The selected SHA differs from the active test deployment." >&2
               exit 1
             fi
-            if [[ -n "$UI_DEPLOYMENT_RUN_ID" ]]; then
+            if [[ -n "$UI_DEPLOYMENT_ID" ]]; then
+              log_url=$(jq -r '.[0].log_url // ""' <<< "$status")
+              expected_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$UI_DEPLOYMENT_RUN_ID/attempts/$UI_DEPLOYMENT_RUN_ATTEMPT"
+              if [[ "$log_url" != "$expected_url" ]]; then
+                echo "::error::The test deployment record is not from the requested deploy attempt." >&2
+                exit 1
+              fi
+            elif [[ -n "$UI_DEPLOYMENT_RUN_ID" ]]; then
               jobs=$(gh api --paginate "$base/actions/runs/$UI_DEPLOYMENT_RUN_ID/attempts/$UI_DEPLOYMENT_RUN_ATTEMPT/jobs?per_page=100")
               deploy_jobs=$(jq -r '.jobs[] | select(.name == "Deploy (self-hosted)" and .conclusion == "success") | .id' <<< "$jobs")
               log_url=$(jq -r '.[0].log_url // ""' <<< "$status")
@@ -250,20 +285,21 @@ jobs:
                 exit 1
               fi
             fi
-            printf '%s\n' "$id"
+            printf '%s:%s\n' "$id" "$latest_deployment_id"
             exit 0
           done
           echo "::error::No active successful test deployment was found." >&2
           exit 1
           BASH
-          deployment_id=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          deployment_snapshot=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
           git fetch --no-tags --depth=1 origin "$UI_DEPLOYMENT_COMMIT"
           if ! git diff --quiet "$UI_DEPLOYMENT_COMMIT" HEAD -- frontend backend ai deploy doc-service; then
             echo "::error::The deployed application source differs from the workflow checkout."
             exit 1
           fi
           echo "app_matches=true" >> "$GITHUB_OUTPUT"
-          echo "deployment_id=$deployment_id" >> "$GITHUB_OUTPUT"
+          echo "deployment_id=${deployment_snapshot%%:*}" >> "$GITHUB_OUTPUT"
+          echo "deployment_snapshot=$deployment_snapshot" >> "$GITHUB_OUTPUT"
 
       - name: Run UI regression
         if: ${{ !inputs.ticket_transfer_only }}
@@ -318,7 +354,8 @@ jobs:
           UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
           UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
-          UI_EXPECTED_DEPLOYMENT_ID: ${{ steps.verify-deployment.outputs.deployment_id }}
+          UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          UI_DEPLOYMENT_SNAPSHOT: ${{ steps.verify-deployment.outputs.deployment_snapshot }}
           UI_REGRESSION_DEPLOYED: "1"
           UI_TICKET_TRANSFER_RESULT: automation/output/p0-ticket-transfer-result.json
           UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
@@ -331,8 +368,8 @@ jobs:
             echo '::error::The deployed revision does not contain the ticket transfer regression.'
             exit 1
           fi
-          deployment_id=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
-          if [[ "$deployment_id" != "$UI_EXPECTED_DEPLOYMENT_ID" ]]; then
+          deployment_snapshot=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          if [[ "$deployment_snapshot" != "$UI_DEPLOYMENT_SNAPSHOT" ]]; then
             echo '::error::The test deployment changed before the transfer suite.'
             exit 1
           fi
@@ -350,11 +387,12 @@ jobs:
           UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
           UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
-          UI_EXPECTED_DEPLOYMENT_ID: ${{ steps.verify-deployment.outputs.deployment_id }}
+          UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          UI_DEPLOYMENT_SNAPSHOT: ${{ steps.verify-deployment.outputs.deployment_snapshot }}
         run: |
           set -euo pipefail
-          deployment_id=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
-          if [[ "$deployment_id" != "$UI_EXPECTED_DEPLOYMENT_ID" ]]; then
+          deployment_snapshot=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          if [[ "$deployment_snapshot" != "$UI_DEPLOYMENT_SNAPSHOT" ]]; then
             echo "::error::The test deployment changed while running the UI cases."
             exit 1
           fi

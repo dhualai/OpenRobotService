@@ -39,6 +39,7 @@ def test_prepare_checks_original_attempt_and_does_not_request_old_reports(tmp_pa
     request = tmp_path / "request.json"
     request.write_text(json.dumps({
         "run_id": "12", "run_attempt": attempt, "sha": SHA,
+        "deployment_id": "563",
         "context": {"env_name": "test", "ok": True, "sha": SHA[:8]},
     }), encoding="utf-8")
     for key, value in {
@@ -72,7 +73,7 @@ def test_prepare_checks_original_attempt_and_does_not_request_old_reports(tmp_pa
     monkeypatch.setattr(notice, "github_api", api)
     monkeypatch.setattr(notice, "output", outputs.__setitem__)
     assert notice.process("prepare", request) == 0
-    assert outputs == ({"already_notified": "true"} if attempt == "1" else {})
+    assert outputs == ({"already_notified": "true"} if attempt == "1" else {"deployment_id": "563"})
     assert not any("artifacts" in path or "head_sha" in path for path in paths)
 
 
@@ -100,7 +101,7 @@ def test_request_must_match_its_successful_test_deployment(tmp_path):
         "context": {"env_name": "test", "ok": True, "sha": SHA[:8]},
     }
     request.write_text(json.dumps(payload), encoding="utf-8")
-    assert notice.deployment_request(request, "12", "2", SHA) == payload["context"]
+    assert notice.deployment_request(request, "12", "2", SHA) == (payload["context"], "")
     with pytest.raises(ValueError):
         notice.deployment_request(request, "12", "1", SHA)
     with pytest.raises(ValueError):
@@ -108,6 +109,17 @@ def test_request_must_match_its_successful_test_deployment(tmp_path):
     payload["context"]["env_name"] = "prod"
     request.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError):
+        notice.deployment_request(request, "12", "2", SHA)
+
+
+@pytest.mark.parametrize("deployment_id", [None, 563, "0", "563\nignored=true"])
+def test_request_rejects_invalid_deployment_record_id(tmp_path, deployment_id):
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run_id": "12", "run_attempt": "2", "sha": SHA, "deployment_id": deployment_id,
+        "context": {"env_name": "test", "ok": True, "sha": SHA[:8]},
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="部署记录编号无效"):
         notice.deployment_request(request, "12", "2", SHA)
 
 
