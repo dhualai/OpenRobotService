@@ -103,3 +103,55 @@ def test_render_verdict_mark_overrides_manual_table():
     verdicts = {516: {"快筛": [("误报", 1)]}}
     block = ledger.render(data, "2026-11-23T06:00Z", verdicts)
     assert "`a.tsx` 命令/动态执行 | ✅ 采纳 |" in block
+
+
+def test_week_start_for_utc8_monday_boundary():
+    # 周日 23:59（UTC+8）仍属上周；周一 00:00（UTC+8）起算新一周
+    assert ledger.week_start_for("2026-12-13T15:59:00Z") == "2026-12-07"
+    assert ledger.week_start_for("2026-12-13T16:00:00Z") == "2026-12-14"
+
+
+def test_week_bounds_rejects_non_monday():
+    import pytest
+    assert ledger.week_bounds("2026-12-14") == (
+        "2026-12-13T16:00:00Z", "2026-12-20T16:00:00Z")
+    with pytest.raises(ValueError):
+        ledger.week_bounds("2026-12-15")
+
+
+def test_parse_report_items_index_and_verdict_meta():
+    body = (
+        "### 🔴 规则快筛命中（确定性）\n\n"
+        "- `.github/workflows/a.yml`：工作流变更 ❌ **不予采纳**：误报（@junlei.zhang 12-03）\n\n"
+        "### 🔴 必须采纳\n\n"
+        "- 📍 `backend/x.py:281`：SQL 拼接 ✅ **采纳**（@junlei.zhang 12-04）\n"
+    )
+    items = ledger.parse_report_items(body)
+    assert [it["item_index"] for it in items] == [1, 2]
+    assert [it["level"] for it in items] == ["快筛", "AI"]
+    assert items[0]["verdict"] == "reject"
+    assert items[0]["verdict_reason"] == "误报"
+    assert items[0]["verdict_by"] == "junlei.zhang"
+    assert items[1]["path"] == "backend/x.py:281"
+    assert items[1]["line"] == 281
+    assert items[1]["verdict"] == "adopt"
+
+
+def test_parse_quick_items_default_level():
+    body = ("<!-- ors-ai-review:quick -->\n**🔴 必须采纳（高危）**\n\n"
+            "- `frontend/package.json`：依赖变更——前端依赖引入需要确认\n")
+    items = ledger.parse_report_items(body, default_level="快筛")
+    assert items[0]["level"] == "快筛"
+    assert items[0]["item_index"] == 1
+
+
+def test_build_payload_weeks():
+    data = [
+        {"pr": 1, "week_start": "2026-12-07", "items": []},
+        {"pr": 2, "week_start": "2026-12-14", "items": []},
+        {"pr": 3, "week_start": "2026-12-07", "items": []},
+    ]
+    payload = ledger.build_payload(data, "2026-12-06T16:00:00Z")
+    assert payload["weeks"] == ["2026-12-07", "2026-12-14"]
+    assert len(payload["prs"]) == 3
+    assert payload["generated_at"].endswith("Z")

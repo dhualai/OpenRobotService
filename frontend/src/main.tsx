@@ -151,6 +151,7 @@ const WecomSheetManage = lazyImport(() => import('@/pages/admin/WecomSheetManage
 // 公告管理：活动中心（首页公告条 + 优质问题榜）的数据源，运营自助发布
 const AnnouncementManage = lazyImport(() => import('@/pages/admin/AnnouncementManage'));
 const WorkCalendarManage = lazyImport(() => import('@/pages/admin/WorkCalendarManage'));
+const AiReviewLedgerPage = lazyImport(() => import('@/pages/admin/AiReviewLedgerPage'));
 const AdminLayout = lazyImport(() => import('@/shared/components/AdminLayout'));
 
 // 仪表盘下钻明细
@@ -320,6 +321,8 @@ const router = createBrowserRouter([
                   { path: 'announcements', element: <AnnouncementManage /> },
                   // 公司工作日历：工作时间 + 法定节假日/调休（工单提醒按接收人工作时间推送）
                   { path: 'work-calendar', element: <WorkCalendarManage /> },
+                  // AI 检视台账：周维度 PR 检视覆盖 / 红档意见 / 判定回写
+                  { path: 'ai-review-ledger', element: <AiReviewLedgerPage /> },
                   // { path: 'progress', element: <ProgressBoard /> },       // 已并入 ProjectProgress
                   // { path: 'personnel', element: <PersonnelBoard /> },     // 已从导航移除
                   { path: 'project-edit/:id?', element: <ProjectEdit /> },
