@@ -11,7 +11,7 @@
   python ledger.py --days 4
   python ledger.py --week 2026-12-14                # UTC+8 自然周（周一 00:00 起）
   python ledger.py --weeks 6 --json ledger.json     # 近 6 周（含本周）
-  python ledger.py --weeks 6 --push https://<host>/p/api/admin/ai-review/ledger/ingest
+  python ledger.py --weeks 6 --push https://<host>/p/api/admin/ai-review/ingest
     （推送 token 取 --token 或环境变量 AI_REVIEW_LEDGER_TOKEN，请求头 X-AI-Review-Token）
 
 口径：

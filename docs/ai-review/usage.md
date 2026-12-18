@@ -61,7 +61,7 @@ python verdict.py --pr 607 --item 2 --reject --reason "误报：正则把 .exec(
 cd .github/ai-review/scripts
 # 近 4 个自然周（含本周）→ 推送入库
 python ledger.py --weeks 4 \
-  --push https://<host>/p/api/admin/ai-review/ledger/ingest
+  --push https://<host>/p/api/admin/ai-review/ingest
 # token 也可放环境变量 AI_REVIEW_LEDGER_TOKEN，或 --json 仅导出本地文件
 ```
 
