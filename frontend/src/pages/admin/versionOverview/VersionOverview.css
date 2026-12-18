@@ -24,7 +24,7 @@
   -webkit-text-size-adjust: 100%;
 }
 .version-overview * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-.version-overview button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.version-overview :where(button) { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .version-overview input, .version-overview select { font: inherit; color: inherit; }
 .version-overview code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
 .version-overview summary { list-style: none; }
@@ -248,4 +248,70 @@ details.vo-vgroup[open] > summary .vo-chev { transform: rotate(90deg); }
   .vo-topbar h1 { font-size: 18px; }
   .vo-stat__v { font-size: 21px; }
   .vo-vtitle__ver { font-size: 28px; }
+}
+
+/* ---------- 手机/默认基础补充 ---------- */
+.vo-cmp-field { display: contents; }
+
+/* ---------- 桌面（网页版）布局 ---------- */
+@media (min-width: 960px) {
+  .version-overview { --maxw: 1200px; }
+
+  /* 顶栏：标题 + 页签 一行，搜索靠右 */
+  .vo-topbar__in {
+    display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "title tabs search";
+    align-items: center; column-gap: 18px; padding: 0 24px;
+  }
+  .vo-topbar__row { grid-area: title; }
+  .vo-tabs { grid-area: tabs; margin-top: 0; justify-self: start; }
+  .vo-tab { flex: 0 0 auto; padding: 14px 14px 12px; font-size: 14px; }
+  .vo-gqwrap { grid-area: search; margin-top: 0; width: 340px; max-width: 100%; justify-self: end; }
+  .vo-gqwrap .vo-gq { height: 36px; font-size: 13.5px; }
+  .vo-gq-cancel { font-size: 13px; }
+
+  .vo-main { padding: 20px 24px 44px; gap: 16px; }
+  .vo-foot { padding: 0 26px 32px; }
+  .vo-card { padding: 18px 22px; }
+
+  /* 版本：左选择栏（sticky）+ 右详情 */
+  .vo-main[data-view="versions"] {
+    display: grid; grid-template-columns: 280px minmax(0, 1fr); align-items: start; gap: 16px;
+  }
+  .vo-main[data-view="versions"] .vo-error { grid-column: 1 / -1; }
+  .vo-main[data-view="versions"] .vo-vpick { position: sticky; top: 68px; }
+  .vo-main[data-view="versions"] .vo-vpick .vo-chipbar { flex-wrap: wrap; overflow: visible; }
+  .vo-main[data-view="versions"] .vo-vcard { min-width: 0; padding: 20px 24px; }
+  .vo-main[data-view="versions"] .vo-vtitle__ver { font-size: 30px; }
+  .vo-main[data-view="versions"] .vo-stats { margin-top: 16px; }
+  .vo-main[data-view="versions"] .vo-stat__v { font-size: 22px; }
+
+  /* 对比：A / 交换 / B 一行；差异三栏 */
+  .vo-cmp-pick {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: "a swap b" "presets presets presets";
+    align-items: end; column-gap: 12px; row-gap: 12px;
+  }
+  .vo-cmp-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .vo-cmp-field--a { grid-area: a; }
+  .vo-cmp-field--b { grid-area: b; }
+  .vo-cmp-pick .vo-swapbtn { grid-area: swap; padding: 0 6px 12px; align-self: end; }
+  .vo-cmp-pick .vo-cmp-presets { grid-area: presets; }
+  .vo-stats--3 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .vo-diffgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 24px; align-items: start; }
+  .vo-diffgrid .vo-diffsec { margin-top: 0; }
+
+  /* 页面 / 功能：筛选条横排，分组两栏 */
+  .vo-filters { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
+  .vo-filters > .vo-search { flex: 0 1 340px; }
+  .vo-filters > .vo-chipbar { flex: 1 1 320px; }
+  .vo-grouplist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .vo-grouplist .vo-vgroup { min-width: 0; }
+  .vo-platgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+  .vo-platgrid .vo-platrow { border-top: 0; border-bottom: 1px solid var(--line-soft); padding: 15px 18px; }
+  .vo-platgrid .vo-platrow:nth-child(odd) { border-right: 1px solid var(--line-soft); }
+  .vo-platgrid .vo-platrow:hover { background: #f7f9fc; }
+  .vo-featgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+  .vo-featgrid .vo-fitem { border-top: 0; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+  .vo-featgrid .vo-fitem:nth-child(odd) { border-right: 1px solid var(--line-soft); }
+  .vo-searchpane { align-self: center; width: 100%; max-width: 900px; }
 }
