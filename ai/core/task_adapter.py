@@ -558,9 +558,11 @@ def upsert_task(ticket: dict, created_by: str = "",
             except Exception:
                 logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                                existing.id, exc_info=True)
-            # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人
-            if fields.get("status") != TaskStatus.DRAFT:
-                _fill_usp_default_participant_roles(db, existing.id, fields.get("task_type"), fields.get("metadata_info"))
+            # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人。
+            # 不再跳过 DRAFT：快速提单默认走草稿保存，跳过会导致 requirement/fix
+            # 永远没默认参与人；函数内部已有幂等判重 + task_type 白名单（仅 requirement/fix），
+            # 草稿阶段填好，启动/转正时不会覆盖用户可能做的手动编辑。
+            _fill_usp_default_participant_roles(db, existing.id, fields.get("task_type"), fields.get("metadata_info"))
             # _sync_task_participants / _fill_usp_default_participant_roles 内部 commit 会过期
             # existing 的属性，先 refresh 再 expunge，否则调用方访问 record.id 触发 DetachedInstanceError
             db.refresh(existing)
@@ -586,9 +588,9 @@ def upsert_task(ticket: dict, created_by: str = "",
         except Exception:
             logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                            rec.id, exc_info=True)
-        # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人
-        if fields.get("status") != TaskStatus.DRAFT:
-            _fill_usp_default_participant_roles(db, rec.id, fields.get("task_type"), fields.get("metadata_info"))
+        # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人。
+        # 不再跳过 DRAFT（同更新路径：函数内部幂等 + task_type 白名单）。
+        _fill_usp_default_participant_roles(db, rec.id, fields.get("task_type"), fields.get("metadata_info"))
         # _log_task_creation / _sync_task_participants / _fill_usp_default_participant_roles 内部的 commit
         # 会过期 rec 的属性，需先 refresh 再 expunge，否则返回后调用方访问 record.id 会触发
         # DetachedInstanceError（首次提单报错、二次成功）

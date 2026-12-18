@@ -74,7 +74,7 @@ export type UspGraphNode = {
   id: string; title: string; x: number; y: number; w?: number; h?: number;
   version?: string; band?: string; kind?: string; nested_board?: string | null;
 };
-export type UspGraphGroup = { id: string; title?: string; x: number; y: number; w: number; h: number };
+export type UspGraphGroup = { id: string; title?: string; x: number; y: number; w: number; h: number; members?: string[] };
 export type UspGraphEdge = { from: string; to: string; from_side?: string; to_side?: string; from_t?: number; to_t?: number };
 export type UspGraph = {
   board: string; node_w: number; node_h: number; nodes: UspGraphNode[];

@@ -114,17 +114,20 @@ async def test_learner_submits_and_reopens_only_own_latest_progress(learning_db,
     article_path = f"/tasks/learning/articles/{article_id}"
 
     with TestClient(app) as client:
+        assert client.get("/tasks/learning/question-count").json() == {"count": 1}
         before = client.get(article_path).json()
         assert before["answers"] == []
         assert "correct_answer" not in before["questions"][0]
         invalid = client.post(f"{article_path}/answer", json={"question_id": question_id, "answers": ["Z"]})
         assert invalid.status_code == 422
         assert client.get(article_path).json()["answers"] == []
+        assert client.get("/tasks/learning/question-count").json() == {"count": 1}
         for option, correct in (("B", False), ("A", True)):
             result = client.post(f"{article_path}/answer", json={"question_id": question_id, "answers": [option]})
             assert result.status_code == 200, result.text
             assert result.json()["is_correct"] is correct
             assert result.json()["correct_answer"] == ["A"]
+            assert client.get("/tasks/learning/question-count").json() == {"count": 0}
         reopened = client.get(article_path).json()
         assert reopened["questions"][0]["has_answer"] is True
         [answer] = reopened["answers"]
@@ -140,10 +143,35 @@ async def test_learner_submits_and_reopens_only_own_latest_progress(learning_db,
         app.dependency_overrides[get_current_active_user_from_token] = lambda: actor("bob")
         assert client.get(article_path).json()["answers"] == []
         assert client.get("/tasks/learning/progress").json()["answered_questions"] == 0
+        assert client.get("/tasks/learning/question-count").json() == {"count": 1}
 
     with pytest.raises(HTTPException) as rejected:
         await service.preview_answer(learning_db, learner, article_id, question_id, ["A"])
     assert rejected.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer_scope, expected", [
+    ("current", 1), ("other_user", 2), ("old_version", 2), ("other_article", 2),
+])
+async def test_learner_badge_deduplicates_only_own_current_answers(learning_db, monkeypatch, answer_scope, expected):
+    article_id, question_id = await published_question(learning_db, monkeypatch)
+    created_at = learner_service.utcnow()
+    learning_db.add(LearningQuestion(
+        article_id=article_id, article_version=1, payload=question(), review_status="approved", enabled=True,
+        created_at=created_at, updated_at=created_at,
+    ))
+    for is_correct in (False, True):
+        learning_db.add(LearningAnswer(
+            user_id="bob" if answer_scope == "other_user" else "alice",
+            article_id="other-article" if answer_scope == "other_article" else article_id,
+            article_version=0 if answer_scope == "old_version" else 1,
+            question_id=question_id, answers=["A"] if is_correct else ["B"],
+            is_correct=is_correct, created_at=created_at,
+        ))
+    await learning_db.commit()
+
+    assert await learner_service.question_count(learning_db, actor("alice")) == {"count": expected}
 
 
 @pytest.mark.asyncio

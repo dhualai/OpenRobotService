@@ -3,12 +3,14 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Loading, Toast } from 'tdesign-mobile-react';
 import { ArrowLeft, Check, X, BookOpen, Lightbulb, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { getLearnerArticle, submitLearnerAnswer, type LearnerArticleDetail } from '@/api/learner';
+import { useTaskCounts } from '@/shared/components/TaskCountsContext';
 import './learner.css';
 import { ArticleMediaGallery } from '@/pages/admin/learning/ArticleMedia';
 
 export default function LearnerStudy() {
   const navigate = useNavigate();
   const { articleId } = useParams<{ articleId: string }>();
+  const { refresh: refreshCounts } = useTaskCounts();
   const [detail, setDetail] = useState<LearnerArticleDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -85,13 +87,14 @@ export default function LearnerStudy() {
           question_id: question.id, answers: selected, is_correct: result.is_correct, created_at: new Date().toISOString(),
         }],
       } : prev);
+      refreshCounts();
       Toast({ message: result.is_correct ? '回答正确！🎉' : '答错了，看看解析吧', theme: result.is_correct ? 'success' : 'warning' });
     } catch (err) {
       Toast({ message: `提交失败：${err instanceof Error ? err.message : ''}`, theme: 'error' });
     } finally {
       setSubmitting(false);
     }
-  }, [articleId, question, selected, submitting]);
+  }, [articleId, question, selected, submitting, refreshCounts]);
 
   // 智能返回：优先历史栈，直接打开 URL 时 fallback 到学习中心
   const handleBack = useCallback(() => {

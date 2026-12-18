@@ -133,7 +133,7 @@ def article_media_content(request: Request, article_id: str, media_id: str,
 
 @router.get("/question-count")
 async def question_count(db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
-    return await service.question_count(db)
+    return await service.question_count(db, actor)
 
 
 @router.get("/articles")

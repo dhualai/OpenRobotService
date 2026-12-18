@@ -6,8 +6,9 @@ import { UspCard, UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 type Box = { x: number; y: number; w: number; h: number };
+type Point = [number, number];
 
-function anchor(box: Box, side: string, offset = 0.5): [number, number] {
+function anchor(box: Box, side: string, offset = 0.5): Point {
   const position = Math.max(0.08, Math.min(0.92, offset));
   if (side === 'left') return [box.x, box.y + box.h * position];
   if (side === 'top') return [box.x + box.w * position, box.y];
@@ -15,9 +16,9 @@ function anchor(box: Box, side: string, offset = 0.5): [number, number] {
   return [box.x + box.w, box.y + box.h * position];
 }
 
-function edgePath(edge: UspGraphEdge, boxes: Map<string, Box>): string | null {
-  const source = boxes.get(edge.from);
-  const target = boxes.get(edge.to);
+function edgeCurve(edge: UspGraphEdge, nodes: Map<string, Box>, groups: Map<string, Box>) {
+  const source = nodes.get(edge.from) ?? groups.get(edge.from);
+  const target = nodes.get(edge.to) ?? groups.get(edge.to);
   if (!source || !target) return null;
   const deltaX = target.x + target.w / 2 - source.x - source.w / 2;
   const deltaY = target.y + target.h / 2 - source.y - source.h / 2;
@@ -27,43 +28,78 @@ function edgePath(edge: UspGraphEdge, boxes: Map<string, Box>): string | null {
   const start = anchor(source, fromSide, edge.from_t);
   const end = anchor(target, toSide, edge.to_t);
   const bend = Math.max(30, Math.hypot(end[0] - start[0], end[1] - start[1]) * 0.35);
-  const control = (point: [number, number], side: string) => [
+  const control = (point: Point, side: string): Point => [
     point[0] + (side === 'right' ? bend : side === 'left' ? -bend : 0),
     point[1] + (side === 'bottom' ? bend : side === 'top' ? -bend : 0),
   ];
   const first = control(start, fromSide);
   const second = control(end, toSide);
-  return `M ${start.join(' ')} C ${first.join(' ')}, ${second.join(' ')}, ${end.join(' ')}`;
+  return {
+    points: [start, first, second, end],
+    path: `M ${start.join(' ')} C ${first.join(' ')}, ${second.join(' ')}, ${end.join(' ')}`,
+  };
 }
 
 function GraphCanvas({ graph, zoom, onNested }: { graph: UspGraph; zoom: number; onNested: (board: string) => void }) {
   const markerId = useId().replace(/:/g, '');
-  const { boxes, bounds } = useMemo(() => {
-    const boxes = new Map<string, Box>();
-    graph.groups.forEach((group) => boxes.set(group.id, group));
-    graph.nodes.forEach((node) => boxes.set(node.id, { ...node, w: node.w || graph.node_w || 160, h: node.h || graph.node_h || 52 }));
-    const all = [...boxes.values()];
-    const left = Math.min(0, ...all.map((box) => box.x - 28));
-    const top = Math.min(0, ...all.map((box) => box.y - 28));
-    return { boxes, bounds: { left, top, width: Math.max(320, ...all.map((box) => box.x + box.w + 28)) - left, height: Math.max(180, ...all.map((box) => box.y + box.h + 28)) - top } };
+  const { nodes, groups, curves, bounds } = useMemo(() => {
+    const nodes = new Map<string, Box>();
+    graph.nodes.forEach((node) => nodes.set(node.id, { ...node, w: node.w || graph.node_w || 160, h: node.h || graph.node_h || 52 }));
+    const groups = new Map<string, Box>();
+    graph.groups.forEach((group) => {
+      const members = (group.members || []).map((id) => nodes.get(id)).filter((node): node is Box => Boolean(node));
+      if ((!group.w || !group.h) && members.length) {
+        const padding = 18;
+        const labelHeight = 22;
+        const x = Math.min(...members.map((node) => node.x)) - padding;
+        const y = Math.min(...members.map((node) => node.y)) - padding - labelHeight;
+        groups.set(group.id, {
+          x, y,
+          w: Math.max(...members.map((node) => node.x + node.w)) + padding - x,
+          h: Math.max(...members.map((node) => node.y + node.h)) + padding - y,
+        });
+      } else {
+        groups.set(group.id, group);
+      }
+    });
+    const curves = graph.edges.flatMap((edge, index) => {
+      const curve = edgeCurve(edge, nodes, groups);
+      return curve ? [{ ...curve, key: `${edge.from}-${edge.to}-${index}` }] : [];
+    });
+    const content = [
+      ...nodes.values(), ...groups.values(),
+      ...curves.flatMap(({ points }) => points.map(([x, y]) => ({ x, y, w: 0, h: 0 }))),
+    ];
+    const left = Math.min(...content.map((box) => box.x - 28));
+    const top = Math.min(...content.map((box) => box.y - 28));
+    return {
+      nodes, groups, curves,
+      bounds: {
+        left, top,
+        width: Math.max(320, ...content.map((box) => box.x + box.w + 28 - left)),
+        height: Math.max(180, ...content.map((box) => box.y + box.h + 28 - top)),
+      },
+    };
   }, [graph]);
 
   return (
     <div className="usp-topology-scroll" role="region" aria-label="USP 功能拓扑画布" tabIndex={0}>
       <svg role="img" aria-label="USP 功能拓扑图" viewBox={`${bounds.left} ${bounds.top} ${bounds.width} ${bounds.height}`} width={bounds.width} height={bounds.height} style={{ width: `${zoom * 100}%`, height: 'auto' }}>
         <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#90a4b0" /></marker></defs>
-        {graph.groups.map((group) => (
-          <g key={group.id}>
-            <rect x={group.x} y={group.y} width={group.w} height={group.h} rx="8" fill="#f8fbfd" stroke="#acbdca" strokeDasharray="5 4" />
-            <text x={group.x + 10} y={group.y + 18} fill="#4083ac" fontSize="12">{group.title || group.id}</text>
-          </g>
-        ))}
-        {graph.edges.map((edge, index) => {
-          const path = edgePath(edge, boxes);
-          return path ? <path key={`${edge.from}-${edge.to}-${index}`} d={path} fill="none" stroke="#90a4b0" strokeWidth="1.4" markerEnd={`url(#${markerId})`} /> : null;
+        {graph.groups.map((group) => {
+          const box = groups.get(group.id)!;
+          return (
+            <g key={group.id}>
+              <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" fill="#f8fbfd" stroke="#acbdca" strokeDasharray="5 4" />
+              <text x={box.x + 10} y={box.y + 18} fill="#4083ac" fontSize="12">{group.title || group.id}</text>
+            </g>
+          );
         })}
+        {curves.map(({ key, path }) => (
+          <path key={key} d={path} fill="none" stroke="#90a4b0" strokeWidth="1.4" markerEnd={`url(#${markerId})`} />
+        ))}
         {graph.nodes.map((node) => {
-          const box = boxes.get(node.id)!;
+          const box = nodes.get(node.id)!;
           return (
             <g key={node.id} className={`usp-topology-node${node.nested_board ? ' is-nested' : ''}`}>
               <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="5" fill={node.band === 'done' ? '#e7f3ed' : '#eaf5fc'} stroke={node.band === 'done' ? '#72ab8a' : '#74b9e5'} strokeWidth="1.5" />

@@ -7679,14 +7679,25 @@ html, body, #root {
 }
 
 /* 谷歌登录按钮（ORS-1521）：亮白卡片观感——纯白底 + 极浅描边（内阴影模拟，不占尺寸）+ 柔和外投影，
-   与上方浅灰输入框拉开层次；透明 GIS iframe 覆盖其上承接真实点击（GIS 官方按钮样式不可定制） */
+   与上方浅灰输入框拉开层次；原生 <button>，点击直接弹 Google OAuth 弹窗（不再依赖 GIS iframe） */
 .google-login {
   position: relative;
+  display: block;
+  width: 100%;
   height: 48px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px rgba(15, 23, 42, 0.10);
   transition: box-shadow 0.15s ease;
+}
+
+.google-login:disabled {
+  cursor: wait;
 }
 
 .google-login:hover {
@@ -7715,31 +7726,6 @@ html, body, #root {
 
 .google-login:hover .google-login__view {
   background: #f7faff;
-}
-
-.google-login__gis {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  opacity: 0;
-  cursor: pointer;
-  overflow: hidden;
-}
-
-/* GIS iframe 必须铺满自绘按钮整宽整高（点击代理）：
-   GIS 内联样式为 width = renderButton 传入宽度 + 20px、margin: -2px -10px、height: 44px，
-   内部按钮再内缩 10px，实际可点区 = 传入宽度（与宿主等宽）。
-   此前 width:100% !important 无视 GIS 的 margin -10px 与 20px 余量，把 iframe 压成宿主宽，
-   内部按钮顺着 flex 居中缩成约 240px，两侧各约 26px、上下约 2px 死区 → 点按钮边缘没反应。
-   这里宽度直接对齐 GIS 内联成品宽（宿主宽 + 20px）、去掉负 margin，并去掉父级居中挤压，
-   左右各多出 10px 落在内部按钮 10px 留白上，可点区与视觉层 48px 外框完全重合。 */
-.google-login__gis iframe {
-  width: calc(100% + 20px) !important;
-  height: 48px !important;
-  margin: 0 !important;
 }
 
 /* 谷歌登录失败说明（ORS-1521）：放在按钮下方，小字灰色、与登录卡片提示同风格 */
