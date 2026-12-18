@@ -296,7 +296,9 @@ export default function AiReviewLedgerPage() {
                 <span className="airv__card-title">周趋势</span>
                 <span className="airv__card-note">PR 数 / 红档意见 / 采纳率（右轴）</span>
               </div>
-              <ReactECharts option={chartOption} style={{ height: 220, width: '100%' }} notMerge />
+              <div className="airv__chart">
+                <ReactECharts option={chartOption} style={{ height: 220, width: '100%' }} notMerge />
+              </div>
             </section>
           )}
 
