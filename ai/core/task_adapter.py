@@ -407,6 +407,61 @@ def task_to_dict(task: Task) -> dict:
     }
 
 
+def _fill_usp_default_participant_roles(db, task_id: int, task_type, metadata_info: dict) -> None:
+    """需求单/基线缺陷单自动填充 USP 版本配置的默认业务角色参与人。
+
+    与 backend ticket_service::create_ticket / submit_ticket_draft 的逻辑完全同构——
+    AI 侧 upsert_task 直写 tasks 表，不经过 backend HTTP 接口，所以这里必须自己补。
+    失败不阻塞提单（异常被吞掉）。
+    """
+    try:
+        from app.modules.tasks.usp_participant_sync import fetch_default_participants
+        from app.models.task import TaskParticipantRole
+
+        _tt_val = getattr(task_type, "value", str(task_type)).lower() if task_type else ""
+        if _tt_val not in ("requirement", "fix"):
+            return
+
+        _usp = metadata_info or {}
+        _usp_ver = _usp.get("usp_version") if isinstance(_usp, dict) else None
+        _vid = ""
+        if isinstance(_usp_ver, dict):
+            _vid = str(_usp_ver.get("id") or "").strip()
+        if not _vid:
+            return
+
+        defaults = fetch_default_participants(db, _tt_val, _vid)
+        if not defaults:
+            return
+
+        total_rows = 0
+        for role_name, usernames in defaults.items():
+            if not usernames:
+                continue
+            for username in usernames:
+                exists = db.query(TaskParticipantRole).filter(
+                    TaskParticipantRole.task_id == task_id,
+                    TaskParticipantRole.username == username,
+                    TaskParticipantRole.role == role_name,
+                ).first()
+                if exists:
+                    continue
+                db.add(TaskParticipantRole(
+                    task_id=task_id,
+                    username=username,
+                    role=role_name,
+                    set_by="usp_default",
+                ))
+                total_rows += 1
+        if total_rows > 0:
+            db.commit()
+            logger.info("[task_adapter] 工单 %s (type=%s) 预填 USP 默认参与人 %d 条",
+                        task_id, _tt_val, total_rows)
+    except Exception:
+        logger.warning("[task_adapter] 拉取 USP 默认参与人失败(忽略): task_id=%s",
+                       task_id, exc_info=True)
+
+
 def _sync_task_participants(db, task_id: int, participants, project_id: str = "", project_name: str = "", task_type=None, title: str = "") -> None:
     """需求单「相关参与人」落 task_participants（幂等追加，不清除已有）。
 
@@ -496,9 +551,11 @@ def upsert_task(ticket: dict, created_by: str = "",
             except Exception:
                 logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                                existing.id, exc_info=True)
-            # _sync_task_participants 内部 commit 会过期 existing 的属性，先 refresh 再
-            # expunge，否则调用方访问 record.id 触发 DetachedInstanceError
-            # （重复提单/保存草稿且带参与人时必现）。
+            # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人
+            if fields.get("status") != TaskStatus.DRAFT:
+                _fill_usp_default_participant_roles(db, existing.id, fields.get("task_type"), fields.get("metadata_info"))
+            # _sync_task_participants / _fill_usp_default_participant_roles 内部 commit 会过期
+            # existing 的属性，先 refresh 再 expunge，否则调用方访问 record.id 触发 DetachedInstanceError
             db.refresh(existing)
             db.expunge(existing)  # 脱离 session，避免返回后 DetachedInstanceError
             return existing
@@ -522,8 +579,12 @@ def upsert_task(ticket: dict, created_by: str = "",
         except Exception:
             logger.warning("[task_adapter] 参与人写入失败(忽略): task_id=%s",
                            rec.id, exc_info=True)
-        # _log_task_creation 内部的 commit 会过期 rec 的属性，需先 refresh 再 expunge，
-        # 否则返回后调用方访问 record.id 会触发 DetachedInstanceError（首次提单报错、二次成功）
+        # AI 侧直写 DB，绕过 backend HTTP 接口，需自己补 USP 默认业务角色参与人
+        if fields.get("status") != TaskStatus.DRAFT:
+            _fill_usp_default_participant_roles(db, rec.id, fields.get("task_type"), fields.get("metadata_info"))
+        # _log_task_creation / _sync_task_participants / _fill_usp_default_participant_roles 内部的 commit
+        # 会过期 rec 的属性，需先 refresh 再 expunge，否则返回后调用方访问 record.id 会触发
+        # DetachedInstanceError（首次提单报错、二次成功）
         db.refresh(rec)
         db.expunge(rec)  # 脱离 session，避免返回后 DetachedInstanceError
         return rec
