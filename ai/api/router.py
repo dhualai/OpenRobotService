@@ -588,6 +588,18 @@ async def ask_question(
     return result
 
 
+def _load_backend_chat_deps():
+    """懒加载后端共享会话落库依赖（保持 AI 启动不装配 backend app）。
+
+    单独成函数便于 SSE 生成器捕获导入异常：若在 async generator 内裸抛，
+    Starlette 已发出 HTTP 200 响应头，前端只能收到空流并停在「思考中」。
+    """
+    from app.core.db import AsyncSessionLocal
+    from app.modules.call.schemas.message import MessageCreate, MessageUpdate
+    from app.modules.call.services.message_service import MessageService
+    return AsyncSessionLocal, MessageCreate, MessageUpdate, MessageService
+
+
 @qa_router.post("/ask/stream", summary="流式问答（SSE）")
 async def ask_question_stream(
     qa_req: QAAskRequest,
@@ -600,9 +612,20 @@ async def ask_question_stream(
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
     async def sse():
-        from app.core.db import AsyncSessionLocal
-        from app.modules.call.schemas.message import MessageCreate, MessageUpdate
-        from app.modules.call.services.message_service import MessageService
+        try:
+            (
+                AsyncSessionLocal, MessageCreate, MessageUpdate, MessageService,
+            ) = _load_backend_chat_deps()
+        except Exception as e:  # noqa: BLE001
+            err_msg = f"AI 服务初始化失败: {type(e).__name__}: {e}"
+            logger.exception(
+                f"[sse] sid={qa_req.session_id[:8]} 后端依赖加载失败"
+            )
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': err_msg}, ensure_ascii=False)}\n\n"
+            )
+            return
 
         t0 = time.perf_counter()
         qa_request = DiagnosisRequest(session_id=qa_req.session_id, query=qa_req.query,

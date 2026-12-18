@@ -36,7 +36,7 @@ def test_login_then_open_call_workspace():
 
     try:
         from playwright.sync_api import Error as PlaywrightError
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
     except ImportError:
         pytest.skip("playwright is not installed")
 
@@ -48,14 +48,12 @@ def test_login_then_open_call_workspace():
         page = browser.new_page()
         try:
             page.goto(f"{_BASE_URL}/login", wait_until="domcontentloaded")
-            page.get_by_placeholder("请输入账号").fill(_USERNAME)
-            page.get_by_placeholder("请输入密码").fill(_PASSWORD)
-            page.get_by_text("登录", exact=True).first.click()
+            page.get_by_test_id("login-username").fill(_USERNAME)
+            page.get_by_test_id("login-password").fill(_PASSWORD)
+            page.get_by_test_id("login-submit").click()
             page.wait_for_url(lambda url: "/login" not in url, timeout=15000)
 
             page.goto(f"{_BASE_URL}/call", wait_until="domcontentloaded")
-            chat_input = page.get_by_placeholder("发消息…")
-            assert chat_input.count() > 0
-            assert chat_input.first.is_visible()
+            expect(page.get_by_test_id("chat-input").first).to_be_visible(timeout=15_000)
         finally:
             browser.close()

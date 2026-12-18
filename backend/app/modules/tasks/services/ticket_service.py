@@ -10,7 +10,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.tasks.models.ticket import Ticket, TicketComment, TicketStatus, TicketPriority, TicketType
-from app.models.task import TaskFollower, TaskParticipant, TaskRelation, RelationType, TaskStep, ArchiveReport
+from app.models.task import TaskFollower, TaskParticipant, TaskRelatedDismissal, TaskRelation, RelationType, TaskStep, ArchiveReport
 from app.models.task_proxy_relation import TaskProxyRelation, ProxyRelationStatus
 from app.models.identity import UserDB
 from app.modules.tasks.schemas.ticket import TicketCreate, TicketUpdate, TicketCommentCreate, TicketCommentUpdate, TicketQueryParams, TicketFilterRequest, TicketListItemResponse, QuotedComment
@@ -998,6 +998,10 @@ class TicketService:
             follower_subq = select(TaskFollower.task_id).where(
                 TaskFollower.username == current_username
             )
+            # op=ne/not_in：反向排除当前用户已关注（收藏）的工单
+            # （「与我相关」排除已收藏，收藏的工单只留在「我关注的」）
+            if op in ('ne', 'not_in'):
+                return query.where(Ticket.id.notin_(follower_subq))
             return query.where(Ticket.id.in_(follower_subq))
 
         # 「我参与的」：同上，走 task_participants 表子查询。
@@ -1009,6 +1013,17 @@ class TicketService:
                 TaskParticipant.username == current_username
             )
             return query.where(Ticket.id.in_(participant_subq))
+
+        # 「与我相关」人工已读/移除：仅 related 视图带此条件，排除当前用户已标记的工单
+        if field_type == 'related_dismissed':
+            if not current_username:
+                return query.where(Ticket.id.is_(None))
+            dismissed_subq = select(TaskRelatedDismissal.task_id).where(
+                TaskRelatedDismissal.username == current_username
+            )
+            if op == 'eq' and value:
+                return query.where(Ticket.id.in_(dismissed_subq))
+            return query.where(Ticket.id.notin_(dismissed_subq))
 
         # 「我是被代理人的」：走 task_proxy_relation 表子查询。
         # 安全：忽略前端 value，统一用服务端解析的 current_username，杜绝越权看他人代提关系。
@@ -1202,6 +1217,8 @@ class TicketService:
             'followedBy': (None, 'followed'),
             # 「我参与的」：column 留空，特殊类型 participated 走参与人表子查询
             'participatedBy': (None, 'participated'),
+            # 「与我相关」人工已读/移除：排除当前用户标记过的工单
+            'relatedDismissed': (None, 'related_dismissed'),
             # 「我代提的」：created_by 即代理人，语义与 createdBy 相同但语义更清晰
             'agentBy': (Ticket.created_by, 'text'),
             # 「我是被代理人的」：column 留空，特殊类型 principal 走关系表子查询
@@ -1477,6 +1494,15 @@ class TicketService:
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
+        # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
+        _prev_ticket_type = getattr(ticket, "task_type", None)
+
+        # 外部字段名 → SQLAlchemy model 属性名的显式映射
+        # （TicketUpdate schema 用 ticket_type，数据库列叫 task_type；
+        #  模型上虽然有 ticket_type property 做了转发，但这里显式处理更安全，
+        #  避免对 property setter 隐式行为的依赖）
+        _field_to_model_attr = {"ticket_type": "task_type"}
+
         for field, value in update_data.items():
             if field == "deadline_at":
                 value = convert_to_shanghai_time(value)
@@ -1485,7 +1511,37 @@ class TicketService:
                 ticket.deadline_at = value  # 阶段截止时间更新 → 同步镜像 deadline_at（对用户不可见）
             if field == "assigned_to" and value:
                 value = to_user_id(value) or value
-            setattr(ticket, field, value)
+            model_attr = _field_to_model_attr.get(field, field)
+            setattr(ticket, model_attr, value)
+
+        # ── task_type 变更 → 清理协商/步骤字段 ──
+        # 跨类型转换（如 BUG→FIX、FEATURE→REQUIREMENT）时，新类型有专属步骤模板，
+        # 旧 curr_step_id 指向的步骤模板不匹配，必须清空让工单回到 NEW 待启动状态。
+        _task_type_changed = "ticket_type" in update_data and _prev_ticket_type is not None and ticket.task_type != _prev_ticket_type
+        logger.info(
+            "[类型转换检查] 工单 %s: update_data_keys=%s, _prev_ticket_type=%s, ticket.task_type=%s, _task_type_changed=%s",
+            ticket_id, list(update_data.keys()), _prev_ticket_type, ticket.task_type, _task_type_changed,
+        )
+        if _task_type_changed:
+            _new_type = ticket.task_type
+            _prev_type = _prev_ticket_type
+            logger.info(
+                "[类型转换] 工单 %s ticket_type 从 %s → %s，清理步骤字段 + 状态置 NEW",
+                ticket_id, _prev_type, _new_type,
+            )
+            ticket.curr_step_id = None
+            ticket.curr_step_name = None
+            ticket.curr_step_endtime = None
+            ticket.step_last_updated_by = None
+            ticket.step_last_updated_at = None
+            ticket.step_negotiation_round = 0
+            ticket.step_phase_round = 0
+            ticket.curr_step_agreed = False
+            # 状态置为 NEW（待启动），让 FIX/REQUIREMENT/RELEASE 类型后续走"启动工单"流程
+            if ticket.status not in (TicketStatus.DRAFT, TicketStatus.NEW):
+                ticket.status = TicketStatus.NEW
+                if "status" not in update_data:
+                    update_data["status"] = TicketStatus.NEW
 
         if "status" in update_data:
             if update_data["status"] == TicketStatus.RESOLVED and "resolved_at" not in update_data:
@@ -1551,7 +1607,6 @@ class TicketService:
                         token=token
                     )
         except Exception as e:
-            logger = logging.getLogger(__name__)
             logger.error(f"Failed to send notification for ticket {ticket_id}: {str(e)}")
             notification_result = {
                 "code": 500,

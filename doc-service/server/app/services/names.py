@@ -40,6 +40,29 @@ def label(username: str | None, stored: str | None = None) -> str:
     return DIRECTORY.get(u, u)
 
 
+def allocate_unique_name(base: str, taken: set[str]) -> str:
+    """重名从 2 起递增。张三还在时，下一个是张三2，再下一个是张三3。"""
+    name = (base or "").strip()
+    if not name or name not in taken:
+        return name
+    n = 2
+    while f"{name}{n}" in taken:
+        n += 1
+    return f"{name}{n}"
+
+
+def taken_labels(db: Session, exclude: str | None = None) -> set[str]:
+    """别人当前页面上的名字。没填显示名时，目录里的姓名也算。"""
+    taken: set[str] = set()
+    for row in db.scalars(select(User)):
+        if exclude and row.username == exclude:
+            continue
+        shown = label(row.username, row.display_name)
+        if shown:
+            taken.add(shown)
+    return taken
+
+
 def map_db(db: Session) -> dict[str, str]:
     out = dict(DIRECTORY)
     for u in db.scalars(select(User)):

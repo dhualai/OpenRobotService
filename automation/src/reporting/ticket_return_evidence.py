@@ -21,8 +21,8 @@ TICKET_RETURN_STEPS = {
     "submit": BusinessStep("提单人", "提交测试工单", "系统创建待处理工单并返回工单号"),
     "accept": BusinessStep("普通处理人", "打开同一张工单并接单", "工单进入处理中"),
     "return": BusinessStep("普通处理人", "填写原因并确认退回", "系统接受退回请求"),
-    "receive": BusinessStep("提单人", "回查退回状态、处理人与原因", "工单已挂起，退回给提单人，原因可查"),
-    "close": BusinessStep("提单人", "关闭退回的工单", "同一张工单进入已关闭"),
+    "receive": BusinessStep("提单人", "回查退回状态、处理人与原因", "工单回到待处理，退回给提单人，原因可查"),
+    "close": BusinessStep("提单人", "重新启动并关闭退回的工单", "同一张工单进入已关闭"),
     "readback": BusinessStep("提单人", "刷新并回查工单", "工单号一致，仍为已关闭"),
 }
 STEP_OUTCOMES = ("passed", "failed", "broken")

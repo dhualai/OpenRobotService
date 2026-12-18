@@ -16,7 +16,8 @@ from typing import Optional
 from io import BytesIO
 import urllib3
 from urllib3.util.retry import Retry
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
+from posixpath import normpath
 
 from ai.config import get_ai_config
 from ai.core.logging import get_logger
@@ -63,6 +64,9 @@ def _read_key_candidates(object_name: str) -> list[str]:
 
     线上评论附件是 `.zip`；本地经代理上传的是 `.zip.localproxy`。两边都要能命中。
     """
+    normalized = normpath(unquote(unquote(object_name)).replace('\\', '/')).lstrip('/')
+    if normalized == 'product-test-reports' or normalized.startswith('product-test-reports/'):
+        raise ValueError('Private report objects require the product report download API')
     keys: list[str] = []
 
     def _add(key: str) -> None:

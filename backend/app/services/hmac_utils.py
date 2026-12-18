@@ -52,12 +52,3 @@ def generate_password(input_str, secret_key="usp-zl-mf", length=8):
         password_chars[pos] = specials[special_idx]
     
     return ''.join(password_chars[:length])
-
-def generate_pinyin_password_pair(chinese_str, secret_key="usp-zl-mf", password_length=8):
-    username = chinese_to_pinyin(chinese_str)
-    password = generate_password(username, secret_key, password_length)
-    
-    return {
-        "username": username,
-        "password": password
-    }

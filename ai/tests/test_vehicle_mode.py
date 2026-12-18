@@ -184,23 +184,17 @@ async def test_register_mode_success(vehicle_db, kb_tmp, mock_memory, monkeypatc
     assert mode["location"] == "上海"
 
 
-async def test_register_mode_unknown_scene_blocks(vehicle_db, mock_memory):
+@pytest.mark.parametrize("seed_kwargs,scene", [
+    (None, "999"),               # 查无此码
+    ({"status": "init"}, "101"),  # 码存在但未发布（未出厂）
+])
+async def test_register_mode_unusable_scene_blocks(vehicle_db, mock_memory, seed_kwargs, scene):
     from ai.api import vehicle_mode as vm
 
-    # 查无此码 → code=1 报错拦住（实验阶段不降级），且不写 metadata
-    resp = await vm.register_mode(_make_request(scene="999"), memory_manager=mock_memory)
-    assert resp["code"] == 1
-    assert "未录入信息或不可用" in resp["message"]
-    mem = await mock_memory.get_memory("sess-xqe-1")
-    assert "vehicle_mode" not in mem.metadata
-
-
-async def test_register_mode_non_published_blocks(vehicle_db, mock_memory):
-    from ai.api import vehicle_mode as vm
-
-    # 码存在但未发布（未出厂）→ 同样拦住，不降级
-    _seed_qrcode(vehicle_db, status="init")
-    resp = await vm.register_mode(_make_request(), memory_manager=mock_memory)
+    if seed_kwargs is not None:
+        _seed_qrcode(vehicle_db, **seed_kwargs)
+    # 实验阶段不降级：code=1 报错拦住，且不写 metadata
+    resp = await vm.register_mode(_make_request(scene=scene), memory_manager=mock_memory)
     assert resp["code"] == 1
     assert "未录入信息或不可用" in resp["message"]
     mem = await mock_memory.get_memory("sess-xqe-1")
@@ -443,76 +437,32 @@ def kb_dirs(tmp_path):
     return tmp_path
 
 
-def test_resolve_model_dirs_exact(kb_dirs):
+@pytest.mark.parametrize("model,expected_family,expected_dirs,expected_files,expected_primary", [
+    ("XQE", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    # 型号 → 车系目录：XQE122 / xqe122-2 / XQE-151 / XQE151 全部归到 XQE（生产主力）
+    ("XQE122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    ("xqe122-2", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    ("XQE-151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    ("XQE151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    ("XQE 122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+    # 车系无目录 → 平铺目录 + 文件名白名单（XQC → product_catalog 三款，排除其它车型）
+    ("XQC", "XQC", ["product_catalog"],
+     {"product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]}, "product_catalog"),
+    # 具体型号在平铺目录里 → 同样落到 product_catalog + 单文件白名单
+    ("XFL201", "XFL", ["product_catalog"], {"product_catalog": ["XFL201.md"]}, "product_catalog"),
+    # KB 里彻底没有的车型 → 回退原值当目录名（不阻塞注册，手册空 + 0 召回）
+    ("ZZZ999", "ZZZ", ["vehicle_models/ZZZ999"], {}, "vehicle_models/ZZZ999"),
+    ("", "", [], {}, ""),
+])
+def test_resolve_model_dirs(kb_dirs, model, expected_family, expected_dirs,
+                            expected_files, expected_primary):
     from ai.api.vehicle_mode import resolve_model_dirs
 
-    r = resolve_model_dirs("XQE", kb_root=kb_dirs)
-    assert r["family"] == "XQE"
-    assert r["dirs"] == ["vehicle_models/XQE"]
-    assert r["files"] == {}
-    assert r["primary"] == "vehicle_models/XQE"
-
-
-def test_resolve_model_dirs_model_to_series(kb_dirs):
-    """型号 → 车系目录：XQE122 / xqe122-2 / XQE-151 / XQE151 全部归到 XQE。
-
-    这是生产上占比最大的一类（XQE122 16 条 + 小写变体 3 条），旧口径全部
-    落空——手册清单空、分叉树空、检索 filter 空集，整条 SOP 失效。
-    """
-    from ai.api.vehicle_mode import resolve_model_dirs
-
-    for model in ("XQE122", "xqe122-2", "XQE-151", "XQE151", "XQE 122"):
-        r = resolve_model_dirs(model, kb_root=kb_dirs)
-        assert r["dirs"] == ["vehicle_models/XQE"], model
-        assert r["files"] == {}, model
-        assert r["primary"] == "vehicle_models/XQE", model
-        assert r["family"] == "XQE", model
-
-
-def test_resolve_model_dirs_series_to_flat_models(kb_dirs):
-    """车系无目录 → 平铺目录 + 文件名白名单（XQC → product_catalog 三款）。
-
-    白名单是刚需：product_catalog 下 66 款车型平铺，不收窄就会把 XFL/XCD
-    等其它车型资料一起当成 XQC 的手册。
-    """
-    from ai.api.vehicle_mode import resolve_model_dirs
-
-    r = resolve_model_dirs("XQC", kb_root=kb_dirs)
-    assert r["family"] == "XQC"
-    assert r["dirs"] == ["product_catalog"]
-    assert r["files"] == {"product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]}
-    assert r["primary"] == "product_catalog"
-
-
-def test_resolve_model_dirs_model_in_flat_catalog(kb_dirs):
-    """具体型号在平铺目录里 → 同样落到 product_catalog + 单文件白名单。"""
-    from ai.api.vehicle_mode import resolve_model_dirs
-
-    r = resolve_model_dirs("XFL201", kb_root=kb_dirs)
-    assert r["dirs"] == ["product_catalog"]
-    assert r["files"] == {"product_catalog": ["XFL201.md"]}
-
-
-def test_resolve_model_dirs_unknown_falls_back(kb_dirs):
-    """KB 里彻底没有的车型 → 回退原值当目录名。
-
-    兜底口径与旧版一致：不阻塞注册（手册空 + 检索 0 召回，AI 如实说未收录）。
-    """
-    from ai.api.vehicle_mode import resolve_model_dirs
-
-    r = resolve_model_dirs("ZZZ999", kb_root=kb_dirs)
-    assert r["dirs"] == ["vehicle_models/ZZZ999"]
-    assert r["files"] == {}
-    assert r["primary"] == "vehicle_models/ZZZ999"
-
-
-def test_resolve_model_dirs_empty_model(kb_dirs):
-    from ai.api.vehicle_mode import resolve_model_dirs
-
-    r = resolve_model_dirs("", kb_root=kb_dirs)
-    assert r["dirs"] == []
-    assert r["primary"] == ""
-    assert r["family"] == ""
+    r = resolve_model_dirs(model, kb_root=kb_dirs)
+    assert r["family"] == expected_family
+    assert r["dirs"] == expected_dirs
+    assert r["files"] == expected_files
+    assert r["primary"] == expected_primary
 
 
 def test_model_family_extraction():
@@ -553,19 +503,23 @@ def test_list_manual_docs_multi_dirs_and_whitelist(kb_dirs):
     assert list_manual_docs_multi(["NOPE"], None, kb_root=kb_dirs) == []
 
 
-async def test_register_mode_fuzzy_model_to_series(vehicle_db, kb_dirs, mock_memory,
-                                                   monkeypatch):
-    """录入 XQE122（生产主力车型）→ 解析到车系目录，手册/分叉树不再是空的。"""
+@pytest.mark.parametrize("model,expected_model", [
+    ("XQE122", "XQE122"),        # 生产主力车型
+    ("xqe122-2", "XQE122-2"),    # 小写 + 后缀（生产有 3 条）
+])
+async def test_register_mode_model_resolves_to_series(
+        vehicle_db, kb_dirs, mock_memory, monkeypatch, model, expected_model):
+    """录入车型模糊解析到车系目录，手册/分叉树不再是空的。"""
     from ai.api import vehicle_mode as vm
 
-    _seed_qrcode(vehicle_db, qr_id=101, model="XQE122")
+    _seed_qrcode(vehicle_db, qr_id=303, model=model)
     monkeypatch.setattr(vm, "_default_kb_root", lambda: kb_dirs)
 
-    resp = await vm.register_mode(_make_request(scene="101", model="XQE122"),
+    resp = await vm.register_mode(_make_request(scene="303", model=model),
                                   memory_manager=mock_memory)
     assert resp["code"] == 0
-    assert resp["data"]["model"] == "XQE122"       # 展示/追溯用录入串
-    assert resp["data"]["model_raw"] == "XQE122"
+    assert resp["data"]["model"] == expected_model   # 展示/追溯用归一后录入串
+    assert resp["data"]["model_raw"] == model
     assert resp["data"]["model_family"] == "XQE"
     assert resp["data"]["model_dirs"] == ["vehicle_models/XQE"]
     assert resp["data"]["model_primary"] == "vehicle_models/XQE"
@@ -575,7 +529,7 @@ async def test_register_mode_fuzzy_model_to_series(vehicle_db, kb_dirs, mock_mem
 
     mem = await mock_memory.get_memory("sess-xqe-1")
     mode = mem.metadata["vehicle_mode"]
-    assert mode["model"] == "XQE122"
+    assert mode["model"] == expected_model
     assert mode["model_dirs"] == ["vehicle_models/XQE"]
     assert mode["model_primary"] == "vehicle_models/XQE"
 
@@ -605,20 +559,3 @@ async def test_register_mode_xqc_flat_catalog(vehicle_db, kb_dirs, mock_memory,
     # 车型介绍按钮只出本族三款（不把 66 款全塞进来）
     assert resp["data"]["vehicle_guide"]["choices"] == [
         "XQC161 车型介绍", "XQC163 车型介绍", "XQC201 车型介绍"]
-
-
-async def test_register_mode_lowercase_model_resolves(vehicle_db, kb_dirs,
-                                                       mock_memory, monkeypatch):
-    """小写 + 后缀录入（xqe122-2，生产有 3 条）同样归到车系目录。"""
-    from ai.api import vehicle_mode as vm
-
-    _seed_qrcode(vehicle_db, qr_id=303, model="xqe122-2")
-    monkeypatch.setattr(vm, "_default_kb_root", lambda: kb_dirs)
-
-    resp = await vm.register_mode(_make_request(scene="303", model="xqe122-2"),
-                                  memory_manager=mock_memory)
-    assert resp["code"] == 0
-    assert resp["data"]["model"] == "XQE122-2"
-    assert resp["data"]["model_family"] == "XQE"
-    assert resp["data"]["model_dirs"] == ["vehicle_models/XQE"]
-    assert resp["data"]["manual_docs"], "手册不能为空（旧口径这里是空）"

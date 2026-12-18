@@ -33,7 +33,6 @@ function renderDashboard() {
         <Route path="/admin/entries/:category" element={<AdminEntries />} />
         <Route path="/admin/question-generation" element={<p>题目生成页面</p>} />
         <Route path="/admin/usp" element={<p>USP 产品详情</p>} />
-        <Route path="/version-management" element={<p>版本管理页面</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -58,13 +57,12 @@ describe('后台首页其他入口权限', () => {
     expect(screen.getByText('USP 产品详情')).toBeInTheDocument();
   });
 
-  it('版本管理嵌套在 USP 调度产品入口内并可进入', async () => {
+  it('USP 产品入口旁提供版本全景入口', async () => {
     useAuthStore.setState({ uspProductAccess: true });
     await act(async () => { renderDashboard(); });
-    const versionLink = screen.getByRole('link', { name: /版本管理/ });
-    expect(versionLink).toHaveAttribute('href', '/version-management');
-    fireEvent.click(versionLink);
-    expect(screen.getByText('版本管理页面')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /USP 调度产品/ })).toHaveAttribute('href', '/admin/usp');
+    expect(screen.getByRole('link', { name: /版本全景/ })).toHaveAttribute('href', '/version-management');
+    expect(screen.queryByRole('link', { name: /版本管理/ })).not.toBeInTheDocument();
   });
 
   it('未获 USP 授权时隐藏入口，管理员也不自动放行', async () => {
@@ -72,11 +70,13 @@ describe('后台首页其他入口权限', () => {
     await act(async () => { renderDashboard(); });
     expect(screen.queryByRole('link', { name: /USP 调度产品/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /ORS 服务号/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /版本管理/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /版本全景/ })).not.toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: true }); });
     expect(screen.getByRole('link', { name: /USP 调度产品/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /版本全景/ })).toBeInTheDocument();
     act(() => { useAuthStore.setState({ uspProductAccess: false }); });
     expect(screen.queryByRole('link', { name: /USP 调度产品/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /版本全景/ })).not.toBeInTheDocument();
   });
 
   it.each([

@@ -49,6 +49,8 @@ export const PERMISSION_LICENSE_EXPORT = 'backend:project:license:export';
 export const PERMISSION_USER_EXPORT = 'backend:project:user:export';
 /** 申请项目 licence 授权 */
 export const PERMISSION_LICENSE_APPLY = 'backend:project:license:apply';
+/** 项目硬删除（永久删除项目及级联数据；不可恢复） */
+export const PERMISSION_PROJECT_DELETE = 'backend:project:delete';
 
 /** 资源管理：查看资源/文件夹列表/搜索/统计 */
 export const PERMISSION_RESOURCE_READ = 'backend:resource:base:read';

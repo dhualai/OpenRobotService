@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { UspReleaseWorkOrder } from '@/api/usp';
+import type { UspReleaseDraft, UspReleaseWorkOrder } from '@/api/usp';
 import { useProductApi } from './productApi';
 import { UspResourceState } from './UspCard';
 import { useUspResource } from './uspResource';
 
 export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: {
-  versionId: string; onDraft: (content: string) => void; onCancel: () => void;
+  versionId: string; onDraft: (draft: UspReleaseDraft) => void; onCancel: () => void;
 }) {
   const { api: { fetchUspReleaseWorkOrders, generateUspReleaseDraft } } = useProductApi();
   const [query, setQuery] = useState('');
@@ -21,7 +21,7 @@ export default function UspReleaseDraftPicker({ versionId, onDraft, onCancel }: 
     setError('');
     try {
       const draft = await generateUspReleaseDraft(versionId, selected.map((item) => item.id));
-      if (active.current) onDraft(draft.content);
+      if (active.current) onDraft(draft);
     } catch (failure) {
       if (active.current) setError(failure instanceof Error ? failure.message : '生成失败，请重试');
     } finally {

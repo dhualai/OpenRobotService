@@ -399,7 +399,7 @@ def _extract_doc_bytes(raw: bytes, ext: str) -> Optional[str]:
 
 def _extract_docx(raw: bytes) -> str:
     try:
-        from docx import Document
+        from docx import Document  # import-audit: allow（可选依赖，缺包有提取失败兜底）
         doc = Document(io.BytesIO(raw))
         paragraphs = []
         for para in doc.paragraphs:
@@ -428,7 +428,7 @@ def _extract_pdf(raw: bytes) -> str:
         logger.debug(f"pdfplumber 提取失败，回退 PyPDF2: {e}")
 
     try:
-        from PyPDF2 import PdfReader
+        from PyPDF2 import PdfReader  # import-audit: allow（可选依赖，pdfplumber 为主）
         reader = PdfReader(io.BytesIO(raw))
         text_parts = []
         for page in reader.pages[:20]:

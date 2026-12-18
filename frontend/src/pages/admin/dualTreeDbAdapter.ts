@@ -25,6 +25,30 @@ export interface TrialMount {
   nodeId: number;
   userId: string;
   role: TrialMountRole;
+  dotted?: boolean;
+}
+
+export function canMoveTrialNode(
+  nodes: Pick<TrialNode, 'id' | 'parentId' | 'kind'>[],
+  nodeId: number,
+  parentId: number,
+  kind: 'skill' | 'org',
+): boolean {
+  const node = nodes.find((item) => item.id === nodeId);
+  const parent = nodes.find((item) => item.id === parentId);
+  if (node?.kind !== kind || !parent || (parent.kind !== kind && parent.kind !== 'domain')) return false;
+  if (node.parentId === parentId) return false;
+
+  const ancestors = new Set<number>();
+  let ancestor = parent;
+  while (true) {
+    if (ancestor.id === nodeId || ancestors.has(ancestor.id)) return false;
+    if (ancestor.kind === 'domain') return true;
+    ancestors.add(ancestor.id);
+    const next = nodes.find((item) => item.id === ancestor.parentId);
+    if (!next) return false;
+    ancestor = next;
+  }
 }
 
 export interface TrialView {
@@ -65,7 +89,10 @@ export function dedupeMounts(links: RespLinkDto[]): TrialMount[] {
     const key = `${link.user_id}::${link.node_id}`;
     const prev = picked.get(key);
     if (!prev || (ROLE_RANK[role] || 0) > (ROLE_RANK[prev.role] || 0)) {
-      picked.set(key, { nodeId: link.node_id, userId: link.user_id, role });
+      picked.set(key, {
+        nodeId: link.node_id, userId: link.user_id, role,
+        ...(link.link_type === 'dotted' ? { dotted: true } : {}),
+      });
     }
   });
   return [...picked.values()];

@@ -33,7 +33,31 @@ logger = logging.getLogger(__name__)
 
 _GOOGLE_ISSUER = "https://accounts.google.com"
 _JWKS_CACHE_TTL = 6 * 3600
-_DEFAULT_ROLE_ID = "role_e9351224"  # 与邀请码注册一致
+# 默认角色解析（2026-12-17 修）：此前硬编码 role_e9351224，但各环境 roles 表里都没有这个 id
+# （prod 普通用户=role_1af8c2d2、test 普通用户=role_ef0c8cf7，后 8 位随机生成），
+# 导致 google 首登自动建号的默认角色分配恒失败（被 catch 不阻塞，但新号没有任何角色）。
+# 解析顺序：① roles 中 name='普通用户'（各环境真实角色）→ ② 系统角色 'user'（两环境均有，
+# 管理员建号/微信首登同口径）→ ③ 兜底 None（仅记日志，不阻塞登录）。
+_DEFAULT_ROLE_NAME = "普通用户"
+_FALLBACK_ROLE_ID = "user"
+
+
+def resolve_default_role_id() -> str:
+    """动态解析新用户默认全局角色 ID（不硬编码各环境随机生成的 role_*）。
+
+    roles 表按环境随机生成 id，不能写死；优先「普通用户」角色，缺失则退回系统角色 user。
+    查询异常时返回空串，由调用方降级处理（记日志、不阻塞注册/登录）。
+    """
+    try:
+        roles = db_manager.get_all_roles() or []
+    except Exception as exc:
+        logger.warning(f"[google_auth] 解析默认角色失败，退回系统角色: {exc}")
+        return _FALLBACK_ROLE_ID
+    for role in roles:
+        if (role.get("name") or "").strip() == _DEFAULT_ROLE_NAME:
+            return role.get("id") or _FALLBACK_ROLE_ID
+    return _FALLBACK_ROLE_ID
+
 
 _jwks_cache: Dict[str, Any] = {"keys": None, "fetched_at": 0.0}
 
@@ -139,13 +163,15 @@ def _create_google_user(claims: Dict[str, Any], sub: str, email: str) -> Dict[st
         raise GoogleAuthError("注册失败，请稍后再试", status_code=500)
     if email:
         db_manager.update_user(user_id, email=email)
-    # 默认角色分配失败不阻塞登录（与邀请码注册口径一致，管理员可后台补授权）
+    # 默认角色分配失败不阻塞登录（与邀请码注册口径一致，管理员可后台补授权）。
+    # 角色 ID 按当前库动态解析（普通用户 → 系统角色 user），不再写死 role_e9351224。
+    default_role_id = resolve_default_role_id()
     try:
         db_manager.add_user_project_role(
-            build_upr_id(user_id, None, _DEFAULT_ROLE_ID), user_id, None, _DEFAULT_ROLE_ID
+            build_upr_id(user_id, None, default_role_id), user_id, None, default_role_id
         )
     except Exception as role_err:
-        logger.error(f"[google_auth] 新用户默认角色分配失败（不阻塞）: user_id={user_id!r} err={role_err}")
+        logger.error(f"[google_auth] 新用户默认角色分配失败（不阻塞）: user_id={user_id!r} role_id={default_role_id!r} err={role_err}")
     user = db_manager.get_user(username)
     if not user:
         raise GoogleAuthError("注册失败，请稍后再试", status_code=500)

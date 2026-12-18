@@ -14,6 +14,7 @@ import { PERM_WECOM_SHEETS } from '@/api/wecomSheets';
 import { PERM_WXPAY_ADMIN } from '@/api/wxpay';
 import { PERM_ANNOUNCEMENT } from '@/api/announcement';
 import { PERM_WORK_CALENDAR } from '@/api/workCalendar';
+import { PERM_AI_REVIEW_LEDGER } from '@/api/aiReviewLedger';
 import { PERM_LEARNING } from '@/api/learning';
 
 const AdminUserStatistics = lazy(() => import('./AdminUserStatistics'));
@@ -86,6 +87,7 @@ const entryGroups: EntryGroup[] = [
     entries: [
       { path: '/admin/operation-logs', label: '操作记录', desc: '操作日志审计与追溯', icon: <MacScrollText />, tone: 'blue-4' },
       { path: '/admin/dispatch-dev', label: '开发者模式', desc: '派单调试、界面图鉴、可达环境、长期记忆', icon: <MacClipboardList />, tone: 'blue-4' },
+      { path: '/admin/ai-review-ledger', label: 'AI 检视台账', desc: '每周 PR 检视覆盖、红档意见、采纳率与判定回写', icon: <MacScrollText />, tone: 'blue-4' },
     ],
   },
   {
@@ -119,6 +121,7 @@ export default function AdminEntries() {
   const canShowWxpayRewards = useAuthStore((state) => state.hasPermission(PERM_WXPAY_ADMIN));
   const canShowAnnouncement = useAuthStore((state) => state.hasPermission(PERM_ANNOUNCEMENT));
   const canShowWorkCalendar = useAuthStore((state) => state.hasPermission(PERM_WORK_CALENDAR));
+  const canShowAiReviewLedger = useAuthStore((state) => state.hasPermission(PERM_AI_REVIEW_LEDGER));
   const canManageLearning = useAuthStore((state) => state.hasPermission(PERM_LEARNING));
   const canManageChallenges = useAuthStore((state) => state.canManageKnowledgeChallenges);
   const visibleGroups = entryGroups.map((group) => ({
@@ -130,6 +133,7 @@ export default function AdminEntries() {
       (entry.path !== '/admin/wxpay-rewards' || canShowWxpayRewards) &&
       (entry.path !== '/admin/knowledge/challenges?view=manage' || canManageChallenges) &&
       (entry.path !== '/admin/work-calendar' || canShowWorkCalendar) &&
+      (entry.path !== '/admin/ai-review-ledger' || canShowAiReviewLedger) &&
       (entry.path !== '/admin/question-generation' || canManageLearning) &&
       (entry.path !== '/admin/announcements' || canShowAnnouncement),
     ),

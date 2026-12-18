@@ -74,6 +74,8 @@ export interface SupplementDraft {
 export interface SupplementMe {
   can_write: boolean;
   can_review: boolean;
+  /** 能否在当前补充工单详情页审核：仅提交后工单转到的审核人，且非提交人本人 */
+  can_review_ticket?: boolean;
   /** 能否发起补充工单（知识库管理员） */
   can_ticket?: boolean;
   user_id: string;

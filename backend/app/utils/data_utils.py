@@ -28,14 +28,6 @@ def generate_content_preview(content: str, max_length: int = 100) -> str:
     return content[:max_length] + "..."
 
 
-def ensure_list(value: Any) -> List[Any]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return value
-    return [value]
-
-
 def sanitize_input(text: Optional[str], max_length: Optional[int] = None) -> str:
     if text is None:
         return ""

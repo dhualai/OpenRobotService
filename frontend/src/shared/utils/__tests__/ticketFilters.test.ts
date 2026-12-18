@@ -150,10 +150,28 @@ describe('buildRelevanceFilters', () => {
     expect(hasCond(conds, 'principalBy', true)).toBe(true);
   });
 
+  it('related：排除当前用户已标记已读/移除的工单', () => {
+    const conds = buildRelevanceFilters('related', 'u1', []);
+    expect(conds).toContainEqual({ field: 'relatedDismissed', op: 'eq', value: false });
+    // 其他分类不带此条件
+    expect(hasCond(buildRelevanceFilters('all', 'u1', ['p1']), 'relatedDismissed')).toBe(false);
+    expect(hasCond(buildRelevanceFilters('mine', 'u1', []), 'relatedDismissed')).toBe(false);
+  });
+
   it('followed：以 followedBy 占位，真实用户由后端按 token 解析', () => {
     expect(buildRelevanceFilters('followed', 'u1', [])).toEqual([
       { field: 'followedBy', op: 'eq', value: true },
     ]);
+  });
+
+  it('related：始终排除已收藏（转移到「我关注的」），其他分类不受影响', () => {
+    const conds = buildRelevanceFilters('related', 'u1', []);
+    // 原有「与我相关」OR 分支保留
+    expect(conds.some((c) => Array.isArray(c.or))).toBe(true);
+    expect(conds.some((c) => c.field === 'followedBy' && c.op === 'ne' && c.value === true)).toBe(true);
+    // 其他分类不带「排除已收藏」条件
+    expect(hasCond(buildRelevanceFilters('mine', 'u1', []), 'followedBy')).toBe(false);
+    expect(hasCond(buildRelevanceFilters('followed', 'u1', []), 'followedBy', false)).toBe(false);
   });
 });
 

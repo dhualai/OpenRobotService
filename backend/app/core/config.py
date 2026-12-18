@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     AUTH_STR: str = Field(default="/auth")
     
     APP_ENV: str = Field(default="dev")
+    PRODUCT_TEST_REPORTS_ENABLED: bool = Field(default=False)
+    PRODUCT_TEST_REPORT_RATE_LIMIT: int = Field(default=10, ge=0)
     KNOWLEDGE_CHALLENGES_ENABLED: bool = Field(default=True, description="高价值问题参与及到期自动评奖开关")
 
     # 服务监听端口（main.py 启动时读取，优先来自 backend/.env）
@@ -113,6 +115,11 @@ class Settings(BaseSettings):
     AI_API_KEY: str = Field(default="")
     
     AI_SERVICE_PROVIDER: str = Field(default="openai")
+    # AI 检视台账：后台页面判定回写 PR 评论用的 GitHub token（需 issues/pull_requests 写权限）
+    AI_REVIEW_GITHUB_TOKEN: str = Field(default="")
+    AI_REVIEW_GITHUB_REPO: str = Field(default="dhualai/OpenRobotService")
+    # ledger.py --push 推送台账数据用的共享 token（请求头 X-AI-Review-Token）
+    AI_REVIEW_INGEST_TOKEN: str = Field(default="")
     LLM_API_KEY: str = Field(default="")
     LLM_API_URL: str = Field(default="https://api.deepseek.com/chat/completions")
     LLM_MODEL_NAME: str = Field(default="deepseek-v4-flash")

@@ -197,11 +197,7 @@ def test_new_super_admin_is_guest_without_write(db):
     db.commit()
 
     assert db.get(User, "sa").role == "guest"
-    perms = {
-        g.product: g.perm
-        for g in db.query(Grant).filter(Grant.username == "sa").all()
-    }
-    assert perms == {"usp": "read", "ors": "read"}
+    assert db.query(Grant).filter(Grant.username == "sa").count() == 0
 
 
 def test_new_ors_admin_account_still_doc_admin(db):
@@ -217,6 +213,53 @@ def test_new_ors_admin_account_still_doc_admin(db):
         for g in db.query(Grant).filter(Grant.username == "admin").all()
     }
     assert perms == {"usp": "write", "ors": "write"}
+
+
+def test_allocate_unique_name_starts_at_two():
+    """第一个保持原名，从 2 往下排，不出现张三1。"""
+    from app.services.names import allocate_unique_name
+
+    assert allocate_unique_name("张三", set()) == "张三"
+    assert allocate_unique_name(" 张三 ", {"张三"}) == "张三2"
+    assert allocate_unique_name("张三", {"张三", "张三2"}) == "张三3"
+    assert allocate_unique_name("  ", {"张三"}) == ""
+
+
+def test_provision_suffixes_only_display_name(db):
+    """后来的人显示名递增，USP 账户名保持不变，已经写上的同名也不改。"""
+    from app.infra.models import User
+
+    db.add(User(username="uniq_zhang_a", password_hash="", role="engineer", display_name="张三"))
+    db.add(User(username="uniq_zhang_b", password_hash="", role="guest", display_name="张三"))
+    db.commit()
+
+    ors_auth.provision(db, OrsUser("uniq_zhang_a", "张三", ("frontend:kb:write",)))
+    ors_auth.provision(db, OrsUser("uniq_zhang_c", "张三", ("frontend:kb:write",)))
+    ors_auth.provision(db, OrsUser("uniq_zhang_d", "张三", ("frontend:kb:write",)))
+    db.commit()
+
+    assert db.get(User, "uniq_zhang_a").display_name == "张三"
+    assert db.get(User, "uniq_zhang_b").display_name == "张三"
+    assert db.get(User, "uniq_zhang_c").username == "uniq_zhang_c"
+    assert db.get(User, "uniq_zhang_c").display_name == "张三2"
+    assert db.get(User, "uniq_zhang_d").display_name == "张三3"
+
+
+def test_provision_blank_name_skips_self_and_directory(db):
+    """补空白显示名时，自己目录里的姓名不算占用；别人已经显示这个名字才递增。"""
+    from app.infra.models import User
+
+    db.add(User(username="donghualai", password_hash="", role="engineer"))
+    db.commit()
+
+    ors_auth.provision(db, OrsUser("donghualai", "董华来", ("frontend:kb:write",)))
+    ors_auth.provision(db, OrsUser("uniq_dong_2", "董华来", ("frontend:kb:write",)))
+    db.commit()
+
+    assert db.get(User, "donghualai").username == "donghualai"
+    assert db.get(User, "donghualai").display_name == "董华来"
+    assert db.get(User, "uniq_dong_2").username == "uniq_dong_2"
+    assert db.get(User, "uniq_dong_2").display_name == "董华来2"
 
 
 def test_admin_not_downgraded_without_kb_admin(db):

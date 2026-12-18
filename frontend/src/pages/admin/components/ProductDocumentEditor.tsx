@@ -20,7 +20,7 @@ export default function ProductDocumentEditor({ product, versionId, kind, docume
   const active = useRef(true);
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const label = kind === 'technical' ? '技术方案文档' : 'Bug 记录文档';
+  const label = kind === 'technical' ? '技术方案文档' : '测试文档';
 
   useEffect(() => {
     active.current = true;
@@ -114,7 +114,7 @@ export default function ProductDocumentEditor({ product, versionId, kind, docume
       <label className="usp-document-upload">上传文档或会议纪要<input ref={fileRef} aria-label="上传文档或会议纪要" type="file" accept=".docx,.pdf,.md,.markdown,.txt" disabled={busy} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void upload(file); }} /><small>支持 DOCX、文字 PDF、Markdown、TXT，最大 30MB；扫描 PDF 暂不支持 OCR。</small></label>
       {imported && <section className="usp-document-draft" aria-label="上传内容预览"><h3>上传内容预览 · {imported.source.filename}</h3><pre>{imported.content}</pre><button className="usp-button" type="button" disabled={busy} onClick={() => { setContent(imported.content); setSource(imported.source); if (!title.trim()) setTitle(imported.title); setImported(null); setAiDraft(null); }}>采用上传内容</button></section>}
       <button className="usp-button" type="button" disabled={busy || !(imported?.content || content).trim()} onClick={() => { void summarize(); }}>AI 提炼核心内容</button>
-      <p className="usp-hint">提炼结论、技术方案、关键决策、影响与待办；未明确的负责人、时间列为待确认。请先移除不应提交给 AI 的敏感内容。</p>
+      <p className="usp-hint">提炼结论、{kind === 'test' ? '测试范围、用例与结果' : '技术方案'}、关键决策、影响与待办；未明确的负责人、时间列为待确认。请先移除不应提交给 AI 的敏感内容。</p>
       {aiDraft && <section className="usp-document-draft" aria-label="AI 草稿预览"><h3>AI 草稿预览，请审阅</h3><pre>{aiDraft.content}</pre><button className="usp-button" type="button" disabled={busy} onClick={() => { setContent(aiDraft.content); setSource(aiDraft.source); if (!title.trim()) setTitle(aiDraft.title); setAiDraft(null); setImported(null); }}>采用 AI 草稿</button></section>}
       <label className="usp-release-field">文档正文<textarea aria-label="文档正文" rows={14} value={content} maxLength={65536} disabled={busy} onChange={(event) => setContent(event.target.value)} /></label>
       <p className="usp-hint">支持 Markdown，正文最多 65536 字符 / 128 KiB。{source && `关联原件：${source.filename}`}</p>

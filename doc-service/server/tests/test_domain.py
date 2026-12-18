@@ -700,16 +700,16 @@ def test_admin_users_forbidden(client):
     assert client.get("/api/v1/admin/users").status_code == 403
 
 
-def test_supervisor_cannot_manage_users_or_audit(client, db):
+def test_supervisor_has_admin_powers(client, db):
     db.add(User(username="boss", password_hash=hash_password("boss-secret"), role="supervisor"))
     db.add(UserProduct(username="boss", product="usp"))
     db.commit()
     login(client, "boss", "boss-secret")
     me = client.get("/api/v1/me").json()
-    assert me["can_manage_users"] is False
-    assert client.get("/api/v1/admin/users").status_code == 403
-    assert client.get("/api/v1/admin/audit").status_code == 403
-    assert client.get("/api/v1/admin/visits").status_code == 403
+    assert me["can_manage_users"] is True
+    assert client.get("/api/v1/admin/users").status_code == 200
+    assert client.get("/api/v1/admin/audit").status_code == 200
+    assert client.get("/api/v1/admin/visits").status_code == 200
 
 
 def test_admin_users_grant(client):

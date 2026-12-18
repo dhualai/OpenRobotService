@@ -77,7 +77,7 @@ def _write_evidence(path, evidence):
 
 
 @allure.feature("摇人吧服务号")
-@allure.title("P0：提单 → 接单 → 退回 → 提单人关闭 → 刷新回查")
+@allure.title("P0：提单 → 接单 → 退回 → 提单人重新启动并关闭 → 刷新回查")
 @pytest.mark.deployment_acceptance
 def test_service_account_ticket_return(ui_regression_runtime: UiRegressionRuntime):
     runtime = ui_regression_runtime
@@ -140,7 +140,7 @@ def test_service_account_ticket_return(ui_regression_runtime: UiRegressionRuntim
 
         with _step(evidence, "receive", "提单人接回同一工单并回查退回原因"):
             _reopen(reporter, ticket_id)
-            _expect_status(reporter, "pending")
+            _expect_status(reporter, "new")
             expect(reporter.page.get_by_role("heading", name=title, exact=True)).to_be_visible()
             creator = reporter.page.locator(".detail-info-item").filter(
                 has=reporter.page.get_by_text("创建人", exact=True),
@@ -151,10 +151,18 @@ def test_service_account_ticket_return(ui_regression_runtime: UiRegressionRuntim
             expect(reporter.page.get_by_text(f"退回原因：{RETURN_REASON}", exact=True)).to_be_visible(
                 timeout=20_000,
             )
+            expect(reporter.page.get_by_role("button", name="启动工单", exact=True)).to_be_visible()
 
-        with _step(evidence, "close", "提单人在页面关闭工单") as step:
+        with _step(evidence, "close", "提单人重新启动工单并关闭") as step:
+            reporter.page.get_by_role("button", name="启动工单", exact=True).click()
             with reporter.page.expect_response(_status_update(ticket_id)) as result:
-                reporter.page.get_by_role("button", name="关闭工单", exact=True).click()
+                reporter.page.get_by_role("button", name="跳过，自动派单", exact=True).click()
+            _record_http_result(result.value, step, "启动工单")
+            _expect_status(reporter, "in_progress")
+            reporter.resolve_ticket("自动化验收：退回后创建人重新启动并关闭工单。")
+            _expect_status(reporter, "resolved")
+            with reporter.page.expect_response(_status_update(ticket_id)) as result:
+                reporter.page.get_by_role("button", name="确认关闭", exact=True).click()
             _record_http_result(result.value, step, "关闭工单")
             _expect_status(reporter, "closed")
 

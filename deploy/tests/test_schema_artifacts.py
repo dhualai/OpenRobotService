@@ -12,6 +12,7 @@ def source_tree(tmp_path):
     (source / 'backend' / 'app').mkdir(parents=True)
     (source / 'backend' / 'app' / '__init__.py').write_text('', encoding='utf-8')
     (source / 'backend' / 'main.py').write_text('', encoding='utf-8')
+    (source / 'backend' / 'requirements.txt').write_text('fastapi>=0.139.1\n', encoding='utf-8')
     (source / 'backend' / 'scripts').mkdir()
     (source / 'backend' / 'scripts' / 'schema_sync.py').write_text('print("schema helper")\n', encoding='utf-8')
     return source

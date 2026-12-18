@@ -127,6 +127,17 @@ def _is_assignee(uid: str, assignee: str | None) -> bool:
     return bool(assignee and uid == str(to_user_id(assignee) or assignee))
 
 
+def _is_supplement_submitter(q: KbSupplementQuestion,
+                             user: Dict[str, Any]) -> bool:
+    """工单制补充：q.assignee_id 是提交答案的原接单人快照。
+
+    接单人提交后可通过小程序完成填写，禁止他再以审核人身份通过/驳回自己提交的内容。
+    """
+    if not q.ticket_id:
+        return False
+    return _is_assignee(_uid(user), q.assignee_id)
+
+
 async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
     """自动派单的补充单：派完后 tasks.assigned_to 已写回，但知识点上的接单人快照可能为空。
 
@@ -377,9 +388,11 @@ async def question_detail(
     ticket_deadline_at = None
     ticket_assignee_id = None
     ticket_assignee_name = None
+    ticket_obj = None
     if q.ticket_id:
         t = await db.get(Ticket, int(q.ticket_id))
         if t is not None:
+            ticket_obj = t
             if t.deadline_at:
                 ticket_deadline_at = t.deadline_at.isoformat()
             if t.assigned_to:
@@ -394,6 +407,15 @@ async def question_detail(
                     q.assignee_id = t.assigned_to
                     q.assignee_name = ticket_assignee_name
                     await db.commit()
+    can_review_role = bool(_is_reviewer(user) or _is_admin(user))
+    # 审核权限按单收敛：接单人不能审核自己提交的内容；审核列表权限仅代表可进入工作台
+    can_review = bool(can_review_role and not _is_supplement_submitter(q, user))
+    # 工单详情页的审核按钮只给「提交审核后工单转到的审核人（提单人）」，与工作台审核区分
+    ticket_reviewer = bool(
+        ticket_obj is not None and ticket_obj.assigned_to
+        and _is_assignee(me_uid, ticket_obj.assigned_to)
+    )
+    can_review_ticket = bool(can_review and (not q.ticket_id or ticket_reviewer))
     return {
         "code": 0,
         "data": {
@@ -406,7 +428,8 @@ async def question_detail(
         "me": {
             # 提单制：填写权归这张单的接单人；没在途单时回退部门成员（管理员直通）
             "can_write": can_write,
-            "can_review": bool(_is_reviewer(user) or _is_admin(user)),
+            "can_review": can_review,
+            "can_review_ticket": can_review_ticket,
             "can_ticket": bool(_is_operator(user) or _is_admin(user)),
             "user_id": me_uid, "name": str(user.get("name") or "") or _uname(user),
         },
@@ -684,6 +707,7 @@ def _localize_images(content: str, media_dir: Path) -> str:
     下载失败保留原链接，不阻断入库。
     """
     from app.utils.minio_client import minio_client
+    from app.utils.private_objects import ensure_generic_object
 
     def _repl(m: "re.Match[str]") -> str:
         raw = m.group(1)
@@ -702,6 +726,7 @@ def _localize_images(content: str, media_dir: Path) -> str:
         fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
         dest = media_dir / fname
         try:
+            ensure_generic_object(key)
             if not dest.exists():
                 resp = minio_client.client.get_object(bucket, key)
                 try:
@@ -759,6 +784,8 @@ async def approve_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
+    if _is_supplement_submitter(q, user):
+        raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库")
     is_user = (getattr(q, "source", "gap") or "gap") == "user"
@@ -858,6 +885,8 @@ async def reject_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
+    if _is_supplement_submitter(q, user):
+        raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库，不能驳回")
     q.status = "rejected"

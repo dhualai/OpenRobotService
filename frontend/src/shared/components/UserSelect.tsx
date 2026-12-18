@@ -1,7 +1,8 @@
-// 用户选择器：下拉展开用户列表 + 模糊搜索（按姓名/账号过滤）
+// 用户选择器：下拉展开用户列表 + 模糊搜索（按姓名/账号/拼音过滤）
 // 用于「升级」「项目负责人」等需要指定目标用户的场景。浮层用原生 fixed 实现，
 // 避免与页面已有的 tdesign Popup（如工单详情）嵌套冲突。
 import { useEffect, useMemo, useState } from 'react';
+import { pinyin } from 'pinyin-pro';
 import { Toast } from 'tdesign-mobile-react';
 import { getUsers } from '@/api/users';
 import type { UserItem } from '@/api/users';
@@ -90,12 +91,35 @@ export default function UserSelect({
     [pinUserIds],
   );
 
+  /** 姓名 → 拼音（全拼无空格 + 首字母），一次转换返回两个字段复用 */
+  const namePinyinMap = useMemo(() => {
+    const map = new Map<string, { py: string; initials: string }>();
+    for (const u of source) {
+      const name = u.name || '';
+      if (!name) { map.set(u.id, { py: '', initials: '' }); continue; }
+      try {
+        const py = pinyin(name, { pattern: 'pinyin', toneType: 'none', type: 'array' }).join('');
+        const initials = pinyin(name, { pattern: 'first', toneType: 'none', type: 'array' }).join('');
+        map.set(u.id, { py: py.toLowerCase(), initials: initials.toLowerCase() });
+      } catch {
+        map.set(u.id, { py: '', initials: '' });
+      }
+    }
+    return map;
+  }, [source]);
+
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     const matched = kw
-      ? source.filter(
-          (u) => (u.name || '').toLowerCase().includes(kw) || (u.username || '').toLowerCase().includes(kw),
-        )
+      ? source.filter((u) => {
+          const name = (u.name || '').toLowerCase();
+          const username = (u.username || '').toLowerCase();
+          if (name.includes(kw) || username.includes(kw)) return true;
+          const { py, initials } = namePinyinMap.get(u.id) || { py: '', initials: '' };
+          if (py.includes(kw)) return true;       // 全拼：zhangwenxing / zhangwen / zhang
+          if (initials.includes(kw)) return true; // 首字母：zw / zwx
+          return false;
+        })
       : [...source];
     const list = memberIds.size
       ? [
@@ -154,7 +178,7 @@ export default function UserSelect({
             </div>
             <input
               className="tasks-search user-select__search"
-              placeholder="搜索姓名 / 账号…"
+              placeholder="搜索姓名 / 账号 / 拼音…"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />

@@ -94,6 +94,10 @@ PERMISSION_SEEDS = [
                code='backend:project:license:apply', name='授权申请',
                resource_type='backend', action='apply', enabled='true',
                description='发起项目新增 / 续签 License 申请'),
+    Permission(id='perm_backend_project_delete',
+               code='backend:project:delete', name='项目硬删除',
+               resource_type='backend', action='delete', enabled='true',
+               description='永久删除项目（级联清理 user_project_roles 等关联数据；不可恢复）'),
 
     # ── 工单 ──
     Permission(id='perm_backend_tasks_operate',
@@ -104,6 +108,14 @@ PERMISSION_SEEDS = [
                code='backend:tasks:delete', name='工单硬删除',
                resource_type='backend', action='delete', enabled='true',
                description='硬删除工单（含评论、附件、参与人等关联数据）；无此权限仅能软删除（关单）'),
+    Permission(id='perm_backend_tasks_convert_bug_fix',
+               code='backend:tasks:convert-bug-fix', name='BUG转基线缺陷',
+               resource_type='backend', action='operate', enabled='true',
+               description='将 BUG 工单升级为基线缺陷（FIX），自动重置步骤进入修复进度流程'),
+    Permission(id='perm_backend_tasks_convert_feature_requirement',
+               code='backend:tasks:convert-feature-requirement', name='功能需求转需求单',
+               resource_type='backend', action='operate', enabled='true',
+               description='将功能需求工单升级为需求单（REQUIREMENT），自动重置步骤进入需求进度流程'),
 
     # ── 知识沉淀 / 高价值问题 / 知识榜 ──
     Permission(id='perm_backend_archive_report_write',

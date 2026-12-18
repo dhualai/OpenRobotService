@@ -110,8 +110,3 @@ async def get_reranker_client() -> Optional[RerankerClient]:
                     )
                 # 未配置时保持 None
     return _reranker_client
-
-
-async def close_reranker_client() -> None:
-    global _reranker_client
-    _reranker_client = None

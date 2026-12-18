@@ -1,6 +1,6 @@
 # 部署流水线（GitHub Actions 一键发布）
 
-在网页上点按钮即可把 **后端 / AI / 前端** 发布到 test 或生产环境，无需本地环境：
+在网页上点按钮即可把 **后端 / AI / 前端 / 智库** 发布到 test 或生产环境，无需本地环境：
 构建、备份、上传、重启、健康检查、失败自动回滚全部在流水线内完成。
 
 | 入口 | 位置 | 作用 |
@@ -77,10 +77,10 @@
 
 | 环境 | 检查项 |
 | --- | --- |
-| test | `http://127.0.0.1:9400/api/health`（后端）、`http://127.0.0.1:9411/health`（AI）、`https://usp.ep-zl.com/t/app/`（前端） |
-| prod | `http://127.0.0.1:8400/api/health`（后端）、`http://127.0.0.1:8401/health`（AI）、`https://usp.ep-zl.com/p/app/`（前端） |
+| test | `http://127.0.0.1:9400/api/health`（后端）、`http://127.0.0.1:9401/health`（AI）、`http://127.0.0.1:9420/api/v1/health`（智库）、`https://usp.ep-zl.com/t/app/`（前端） |
+| prod | `http://127.0.0.1:8400/api/health`（后端）、`http://127.0.0.1:8401/health`（AI）、`http://127.0.0.1:9421/api/v1/health`（智库）、`https://usp.ep-zl.com/p/app/`（前端） |
 
-由**服务器本机** curl 检查（后端/AI 未对公网开放），任一项失败即判定部署失败并自动回滚。
+由**服务器本机** curl 检查（后端/AI/智库未对公网开放），任一项失败即判定部署失败并自动回滚。
 
 ## 二、发布（Deploy）
 
@@ -89,7 +89,7 @@
 | 参数 | 说明 |
 | --- | --- |
 | `environment` | `test` / `prod`；选 prod 必须在 `confirm` 填 `DEPLOY-PROD` |
-| `components` | `all` / `frontend` / `backend` / `ai` |
+| `components` | `all` / `frontend` / `backend` / `ai` / `kb`（`all` 包含 `kb`） |
 | `git_ref` | 代码分支；留空则 test→`test`、prod→`dev` |
 | `skip_gate` | 紧急跳过测试门禁；日志 / 摘要 / 通知都会标注 |
 | `confirm` | 生产确认词 `DEPLOY-PROD` |
@@ -108,6 +108,18 @@
 5. Summary 与通知给出备份 id、是否发生回滚、Actions 链接；`deploy.log` 作为 artifact 保留 30 天。
 
 同一环境并发互斥（`concurrency`），不会出现两人同时发布互相覆盖。
+
+### 智库组件（`kb`）
+
+- **构建**：`doc-service/web` 按环境注入 `VITE_BASE`（test `/t/app/kb/`、prod `/p/app/kb/`）后执行 `npm run build`；server 源码与 `web/dist` 打成 `kb_portal.tar.gz`（不含 `.venv` / `.env` / `logs` / 测试）。
+- **部署**：覆盖 `kb-portal/server/app` 及迁移脚本（保留远端 `.venv` / `.env` / `logs`），整体替换 `kb-portal/web-dist`，随后重启 `test-open-robot-kb`（test）/ `openrobot-kb`（prod）。
+- **数据库迁移（不随部署自动执行）**：迁移脚本会随产物覆盖到远端，但智库进程启动**默认不执行迁移**（`AUTO_MIGRATE` 默认关闭）；启动时只做只读版本比对，库结构落后于代码会拒绝启动并提示先由专人执行：
+  ```bash
+  cd <环境>/kb-portal/server && .venv/bin/alembic upgrade head
+  ```
+  确认迁移完成后再部署/重启新代码。`AUTO_MIGRATE=1` 仅为临时排障用的显式开关，不要在部署环境默认配置。
+- **备份/回滚**：`kb.tar.gz` 包含 `server/app`、`server/alembic`、`server/alembic.ini`、`server/pyproject.toml` 与 `web-dist`，回滚后同样重启智库 supervisor。**备份与回滚只覆盖代码和前端，不包含也不回退数据库**：若新版已经执行过迁移，回滚代码后库结构仍停留在新版本（进程会告警但继续启动，是否兼容需人工确认）；需要回退库结构时由专人评估（逆迁移风险不可控），或按发版前数据库备份恢复，不要指望 `--rollback` 自动处理。
+- **注意**：`doc-service/server` 的 `pyproject.toml` 依赖尚未纳入 backend/ai 的依赖一致性门禁，依赖变更需人工同步服务器 `.venv`。
 
 ### 数据库结构门禁 / 自动补列（`--schema-mode`）
 
@@ -131,6 +143,44 @@
 - 含后端的 `--build-artifacts` 自动将 `backend/scripts/schema_sync.py` 放入产物的 `deploy/schema_sync.py`，不再仅依赖 workflow 额外复制；源文件缺失时构建立即失败。`--from-artifacts` 解包时将该脚本恢复到暂存目录的 `backend/scripts/`，优先使用与本次后端产物配套的版本，仍兼容旧版部署脚本同目录布局。
 - 校验脚本文件检查在远端备份前完成，缺失时列出查找路径并中止，不自动关闭结构门禁。旧产物缺少脚本时，需将修复合入实际部署的代码分支后重新触发完整构建/部署；仅重跑失败的 deploy job 会继续复用旧产物。
 
+### 依赖一致性门禁（`--dependency-mode`）
+
+**为什么需要**：2026-12-16 事故——`backend/app/core/google_auth.py` 顶部新增 `import jwt`，该模块被 `backend/app/__init__.py` 链式导入；AI 服务处理 `/api/ai/qa/ask/stream` 时延迟导入共享后端模块，prod 的 AI venv 没有 PyJWT，SSE 在 200 之后崩溃（`ERR_INCOMPLETE_CHUNKED_ENCODING`）。`ai/requirements.txt` 当天已补 `PyJWT>=2.13.0`，但**部署流水线只传代码不装依赖**，声明 ≠ 装上。该门禁把「requirements 声明 vs 目标 venv 实际安装」变成部署前校验。
+
+| 模式 | 行为 | 默认用于 |
+| --- | --- | --- |
+| `off` | 跳过 | 手动应急 |
+| `check` | 只读探测；任一目标缺包即**中止部署** | prod |
+| `sync` | 只自动补「**未安装**」的包（`--no-deps --ignore-installed`，只增不改）并复测；**「版本不符」绝不自动升级**，转人工核对后中止 | test |
+
+- 覆盖目标：`backend/requirements.txt` → 后端 venv 解释器（`SchemaPython`）；`ai/requirements.txt` → AI 解释器（`CondaEnv`，test 为 conda 环境名需拼绝对路径）。只统计不带 marker 或 marker 成立的运行时依赖；与 `pip` 无关，直接用 `importlib.metadata` 读 venv 的 dist-info。
+- 与结构门禁同口径：**在备份与上传代码之前**执行，失败时线上仍跑旧版；`sync` 只补 requirements 里声明且探测报告缺失的包，不会顺带升级其它依赖。
+- CI 用仓库 variable `DEPLOY_DEPENDENCY_MODE` 覆盖（`off|check|sync`）；摘要表格新增「依赖一致性」一行（来自 `DEPLOY_DEPENDENCY_SUMMARY=ai 缺=0/91 backend 缺=0/43`）。
+- 阈值对齐现状（2026-12-17 实测清零）：prod `check` 全绿（ai 0/90、backend 0/47）。首轮曾报
+  ai 缺 5/91：`rich>=15`/`packaging>=26.2` 属**声明错误**（线上 httpx 要求 rich<14、streamlit
+  要求 packaging<25，声明已对齐为 >=13.9.4/>=24.2），`colorlog/paramiko/pytest-asyncio`（ai）
+  与 `openpyxl`（backend）为未安装已人工补齐；backend `paramiko`（usp_envs.py:462 延迟导入）
+  亦已补装。版本不符类缺失**绝不自动升级**（可能破坏线上消费者），sync 与 check 一律中止转人工。
+- 解释器不存在 / 探测脚本异常（如 packaging 不可用）一律**中止**而不是静默放行。
+
+### import 声明审计（build 阻塞 step + 快筛 + 导入冒烟）
+
+**为什么需要**：依赖门禁防「声明了但环境没装」，本节防「代码 import 了 requirements 未声明的包」
+——2026-12-16 事故的另一半：新代码 `import jwt` 时若 requirements 不声明，venv 实测比对也拦不住
+（门禁比对的是声明文件，声明里压根没有这一项就不算「缺」）。三道检查共用一套归一与别名口径：
+
+| 检查 | 位置 | 阻塞面 | 实现 |
+| --- | --- | --- | --- |
+| **import 声明审计** | build job「Import audit (blocking)」step | **阻塞**（失败→产物不下发→部署不发生） | `deploy/import_audit.py`：AST 扫描运行时代码（backend/app、backend/main.py、ai 运行时目录），对照标准库/仓库内包/requirements 声明（归一化同名 + import→发行名别名表 + 环境真实映射），缺失即退出码 1 |
+| **快筛「未声明依赖」** | ai-review 快筛（PR 检视意见） | 非阻塞（warning 落评论告知 PR 提交者） | `quick_screen.py` 内嵌轻量版：只核对 PR 新增 import 行，对照 base 版 requirements + PR 对 requirements 的增删；base 声明拉取失败时静默跳过 |
+| **导入冒烟** | ai-tests job「Import smoke」step | 非阻塞（红标 + 日志） | `deploy/import_smoke.py`：fresh process 逐个 import backend/app 与 ai 运行时模块（拦截 SQLAlchemy 连库），抓 ModuleNotFoundError 并反查发行名建议 |
+
+- 豁免机制：可选依赖（如 parser.py 的 docx/PyPDF2 有提取失败兜底）在 import 行尾加
+  `# import-audit: allow`；**没有 `--fix` 自动改 requirements 的功能**（2026-12-17 拍板：
+  自动增补会产生无主 PR），缺失一律报告后由人工确认声明。
+- 存量处置记录（2026-12-17 首跑）：`paho` 误报已修别名表；`pycryptodome` 生产已装未声明
+  （事故同款）已补声明；`aiomysql`（asyncmy 回退）/`docx`/`PyPDF2`（有兜底）已加行级豁免。
+
 ## 三、回滚（Rollback）
 
 `workflow_dispatch` 的下拉选项是静态的，无法动态列出服务器上的备份，因此采用「先列后选」两步：
@@ -148,13 +198,14 @@
 
 ```
 $HOME/deploy_backups/test/20260923-152741-381030/
-├── frontend.tar.gz / backend.tar.gz / ai.tar.gz   # 仅本次要覆盖的组件
+├── frontend.tar.gz / backend.tar.gz / ai.tar.gz / kb.tar.gz   # 仅本次要覆盖的组件
 └── manifest.json                                  # id、环境、时间、来源(local|ci)、提交号、组件、各包大小与 sha256
 ```
 
 - 备份 id 形如 `YYYYMMDD-HHMMSS-<6位随机>`，服务端做白名单校验（防路径穿越 / 命令注入）；
 - 每次部署前自动备份，保留最近 N 份（`DEPLOY_BACKUP_KEEP`，默认 10），超出部分自动清理；
 - 备份排除 `ai/kb`、`ai/embed_models`、`.venv`、日志、`uploads` 等非代码内容，体积可控（实测前端包约 9.5 MB）；
+- 备份**不包含数据库**；智库代码回滚不会回退已执行的 `alembic` 迁移，数据库处理见「智库组件」一节；
 - 只有包含 `manifest.json` 的目录才视为有效备份；
 - **备份或复核失败会中止部署**，不会在没有备份的情况下覆盖线上。
 
@@ -170,6 +221,8 @@ $HOME/deploy_backups/test/20260923-152741-381030/
 | 健康检查失败并自动回滚 | Summary 标注「自动回滚=是」，需人工确认服务；必要时再 Rollback 到更早备份 |
 | 部署前报「库结构落后于代码，已中止部署」 | 说明模型里有库中缺的列/索引。test 默认 `sync` 会自动补可空/有默认值的列；`需人工>0` 的项（NOT NULL 无默认值、改类型、删列等）需人工迁移（`backend/alembic/versions/` 或 `backend/scripts/apply_schema_patch.py`）。确认可忽略时用 `--schema-mode off`（或把 `DEPLOY_SCHEMA_MODE` 设为 `off`） |
 | 部署前报「缺少结构校验脚本」 | 这是产物依赖缺失，不是数据库结构差异。确认产物中有 `deploy/schema_sync.py`，使用包含修复的目标分支重新构建产物后部署；不要通过关闭数据库校验绕过，也不要只重跑旧产物的 deploy job |
+| 部署前报「依赖落后于代码，已中止部署」 | requirements 声明的包在目标 venv 里缺失或版本不符（日志列出缺哪些）。修复该环境后重跑部署；临时应急可把仓库 variable `DEPLOY_DEPENDENCY_MODE` 设为 `off`（或手动 `--dependency-mode off`），不建议长期挂 off |
+| 部署前报「依赖校验解释器不存在」或「探测脚本不可用」 | 环境配置/解释器路径有误，或 venv 里缺 `packaging`；不要绕过，先修环境 |
 | 没收到通知 | 未配置 `NOTIFY_WEBHOOKS` / `NOTIFY_WEBHOOK` 会跳过；Webhook 域名仅允许企业微信 / 飞书（防 SSRF）；某群策略与本次结果不匹配时也会跳过（如 `failure` 群在部署成功时不发）；目标配了 `envs` 且不在本次环境时同样跳过（如只配 `prod` 的群在 test 部署时不发）。日志会逐条打印每个目标的发送 / 跳过原因 |
 | 备份占用磁盘 | 调小 `DEPLOY_BACKUP_KEEP`，或到服务器清理 `~/deploy_backups/<env>/` |
 
@@ -181,7 +234,7 @@ $HOME/deploy_backups/test/20260923-152741-381030/
 
 （后端 `schema_sync.py` 的纯逻辑单测在 `backend/tests/test_schema_sync.py`，随 gate 的 `pytest` 一起跑。）
 
-结构校验脚本的打包、解包恢复、旧布局兼容及备份前缺文件拦截可单独验证：`python -m pytest deploy/tests/test_schema_artifacts.py -q`。全部使用本地临时文件并模拟远端调用，不连接数据库或服务器。
+结构校验脚本的打包、解包恢复、旧布局兼容及备份前缺文件拦截可单独验证：`python -m pytest deploy/tests/test_schema_artifacts.py -q`。全部使用本地临时文件并模拟远端调用，不连接数据库或服务器。依赖门禁的编排（缺包中止 / 补装复测 / 解释器缺失 / 探测异常 / 声明缺失）见 `deploy/tests/test_dependency_check.py`，同样全 mock。
 
 ```bash
 python -m pytest deploy/tests -q

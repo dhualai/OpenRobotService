@@ -121,7 +121,13 @@ class CleanupManager:
         self._attach(result)
         return result
 
-    def close_created_ticket(self, ticket_id: int, expected_title: str) -> TestTicketCloseResult:
+    def close_created_ticket(
+        self,
+        ticket_id: int,
+        expected_title: str,
+        *,
+        expected_project_id: str | None = None,
+    ) -> TestTicketCloseResult:
         """Close only the matching test ticket as its submitter and verify persisted state."""
         if not self.u1_username or not self.u1_password:
             return TestTicketCloseResult("failed")
@@ -141,6 +147,10 @@ class CleanupManager:
                 not isinstance(ticket, dict)
                 or ticket.get("id") != ticket_id
                 or ticket.get("title") != expected_title
+                or (
+                    expected_project_id is not None
+                    and ticket.get("project_id") != expected_project_id
+                )
             ):
                 return TestTicketCloseResult("failed")
             previous_status = ticket.get("status")
@@ -154,7 +164,18 @@ class CleanupManager:
                 if verified.status_code != 200:
                     return TestTicketCloseResult("failed", previous_status)
                 ticket = verified.json()
-            if isinstance(ticket, dict) and ticket.get("id") == ticket_id and ticket.get("status") == "closed":
+            if (
+                isinstance(ticket, dict)
+                and ticket.get("id") == ticket_id
+                and ticket.get("status") == "closed"
+                and (
+                    expected_project_id is None
+                    or (
+                        ticket.get("project_id") == expected_project_id
+                        and ticket.get("title") == expected_title
+                    )
+                )
+            ):
                 return TestTicketCloseResult("closed", previous_status)
         except (httpx.HTTPError, ValueError):
             pass

@@ -157,6 +157,7 @@ def seed(db, crypto):
     db.add(User(username="pm1", password_hash=hash_password("pm-secret"), role="pm"))
     for u, prod in (("admin", "usp"), ("eng", "usp"), ("guest", "usp"), ("pm1", "usp")):
         db.add(UserProduct(username=u, product=prod))
+    db.add(Grant(username="eng", product="usp", kind="product_all", resource_id="", perm="write"))
     db.add(Grant(username="eng", product="usp", kind="module", resource_id="secret_mod", perm="write"))
     db.add(
         Board(

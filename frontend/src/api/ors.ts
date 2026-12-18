@@ -11,6 +11,7 @@ const versionPath = (versionId: string) => `/ors/versions/${encodeURIComponent(v
 export const orsProductApi: Omit<
   typeof import('./usp'),
   | 'USP_MEMBER_ROLES'
+  | 'USP_DEVELOPMENT_ROLES'
   | 'DEFAULT_FOR_TASK_TYPES'
   | 'USP_ROLE_TO_TASK_ROLES'
   | 'TASK_ROLE_FROM_USP_ROLES'

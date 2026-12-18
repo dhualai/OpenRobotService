@@ -32,6 +32,7 @@ def database():
     tasks = Table(
         "tasks", metadata,
         Column("id", BigInteger, primary_key=True),
+        Column("external_id", String(64)),
         Column("title", String(255)),
         Column("description", Text),
         Column("status", Task.status.type),
@@ -107,6 +108,91 @@ def generate(database, task_ids, actor=None, version_id="2.11.0"):
     return asyncio.run(service().generate_release_draft(
         database.db, ACTOR if actor is None else actor, version_id, task_ids,
     ))
+
+
+def test_published_release_updates_catalog_used_by_next_version(database, ai):
+    from app.models import usp_feature as features
+    from app.models.usp_version import UspVersion
+    from app.modules.admin.services import usp_feature_catalog, usp_release_generation, usp_release_store
+
+    for model in (UspVersion, features.UspFeature, features.UspFeatureChange, features.UspFeatureChangeFeature,
+                  features.UspFeatureChangeSource, features.UspFeatureReview, features.UspFeatureCandidate):
+        model.__table__.create(database.db.get_bind())
+    add_task(database, 90, task_type=TaskType.RELEASE)
+    add_task(database, 91, task_type=TaskType.REQUIREMENT, title="Excel 语言包导入")
+    add_task(database, 92, task_type=TaskType.BUG, title="重启后 Excel 语言包导入结果丢失")
+    add_task(database, 93, task_type=TaskType.REQUIREMENT, status=TaskStatus.IN_PROGRESS, title="计划新增日语")
+    add_task(database, 94, task_type=TaskType.REQUIREMENT, title="语言包导入支持预览")
+    database.db.execute(database.relations.insert(), [
+        {"id": 1, "source_task_id": 90, "target_task_id": 91},
+        {"id": 2, "source_task_id": 90, "target_task_id": 93},
+    ])
+    first = UspVersion(version_id="2.11.0", updated_by="alice", version_meta={"release_generation": {"token": "test"}})
+    second = UspVersion(version_id="2.11.1", updated_by="alice", version_meta={})
+    database.db.add_all([first, second])
+    database.db.commit()
+
+    original = "支持通过 Excel 导入语言包。"
+    content = f"# USP 2.11.0 版本说明\n\n## 新增功能\n- {original}"
+    ai.complete.return_value = json.dumps({"markdown": content, "feature_changes": [
+        {"bullet": original, "task_ids": ["91"], "change_type": "新增", "name": "语言包导入",
+         "platform": "通用支持", "scope_additions": ["通过 Excel 导入语言包"]},
+        {"bullet": original, "task_ids": ["93"], "change_type": "新增", "name": "日语", "platform": "通用支持"},
+    ]}, ensure_ascii=False)
+    draft = asyncio.run(service().generate_release_draft(database.db, None, "2.11.0", ["90"]))
+    assert len(draft["feature_changes"]) == 1
+    usp_release_generation.finish_generation(database.db, {"token": "test", "task_id": 90}, draft)
+    first_view = usp_release_store.release_view(first, can_edit=True)
+    assert first_view["feature_changes"] == draft["feature_changes"]
+    assert usp_feature_catalog.catalog(database.db) == []
+
+    published = usp_release_store.save_draft(database.db, first, ACTOR, content, "", first_view["revision"], publish=True)
+    created, = usp_feature_catalog.catalog(database.db)
+    feature_id = created["feature_id"]
+    assert created["first_release_version"] == "2.11.0"
+    assert created["scope"] == "通过 Excel 导入语言包"
+    assert created["changes"][0]["sources"][0]["task_id"] == 91
+    assert usp_feature_catalog.release_context(database.db, "2.11.0") == []
+
+    usp_release_store.save_draft(database.db, first, ACTOR, content, "新 tip", published["revision"], publish=True)
+    assert len(usp_feature_catalog.catalog(database.db)[0]["changes"]) == 1
+
+    fix = "修复重启后未加载最新导入的语言包的问题。"
+    enhancement = "支持在导入语言包前预览翻译内容。"
+    next_content = f"# USP 2.11.1 版本说明\n\n## 问题修复\n- {fix}\n\n## 功能优化\n- {enhancement}"
+    ai.complete.return_value = json.dumps({"markdown": next_content, "feature_changes": [
+        {"bullet": fix, "task_ids": ["92"], "change_type": "修复", "feature_id": feature_id},
+        {"bullet": enhancement, "task_ids": ["94"], "change_type": "增强", "feature_id": feature_id,
+         "scope_additions": ["导入前预览翻译内容"]},
+    ]}, ensure_ascii=False)
+    next_draft = generate(database, ["92", "94"], version_id=second.version_id)
+    prompt = json.loads(ai.complete.await_args.kwargs["prompt"])
+    assert prompt["confirmed_feature_catalog"][0]["feature_id"] == feature_id
+    assert prompt["confirmed_feature_catalog"][0]["changes"][0]["version_id"] == "2.11.0"
+    second_view = usp_release_store.release_view(second, can_edit=True)
+    usp_release_store.save_draft(database.db, second, ACTOR, "# Edited\n- 其他改动", "", second_view["revision"],
+                                 feature_changes=next_draft["feature_changes"])
+    edited = usp_release_store.release_view(second, can_edit=True)
+    assert edited["feature_changes"] == []
+    database.db.execute(database.tasks.update().where(database.tasks.c.id == 94).values(status=TaskStatus.IN_PROGRESS))
+    database.db.commit()
+    with pytest.raises(HTTPException, match="来源工单未完成"):
+        usp_release_store.save_draft(database.db, second, ACTOR, next_content, "", edited["revision"], publish=True,
+                                     feature_changes=next_draft["feature_changes"])
+    database.db.rollback()
+    assert usp_release_store.release_view(second)["content"] is None
+    assert len(usp_feature_catalog.catalog(database.db)[0]["changes"]) == 1
+    database.db.execute(database.tasks.update().where(database.tasks.c.id == 94).values(status=TaskStatus.RESOLVED))
+    database.db.commit()
+    usp_release_store.save_draft(database.db, second, ACTOR, next_content, "", edited["revision"], publish=True,
+                                 feature_changes=next_draft["feature_changes"])
+    current, = usp_feature_catalog.catalog(database.db)
+    assert current["feature_id"] == feature_id
+    assert current["scope"] == "通过 Excel 导入语言包\n导入前预览翻译内容"
+    assert {change["change_type"] for change in current["changes"]} == {"新增", "修复", "增强"}
+    old_context, = usp_feature_catalog.release_context(database.db, "2.11.1")
+    assert {change["version_id"] for change in old_context["changes"]} == {"2.11.0"}
+    assert old_context["scope"] == created["scope"]
 
 
 def test_ors_draft_uses_ors_product_prompt_and_manual_version(database, ai):
@@ -262,6 +348,8 @@ def test_only_manual_sources_and_allowlisted_columns_reach_llm(database, ai):
     for secret in ("MUST_NOT_AUTO_INCLUDE", "METADATA_SECRET", "ATTACHMENT_SECRET", "CUSTOMER_SECRET"):
         assert secret not in prompt
     for statement in database.statements:
+        if statement.lstrip().upper().startswith("PRAGMA ") and ".table_info(" in statement:
+            continue
         assert statement.lstrip().upper().startswith("SELECT")
         projected = statement.lower().split("from tasks", 1)[0]
         assert not any(field in projected for field in (
@@ -414,7 +502,8 @@ def test_no_writes_or_autoflush_even_with_pending_caller_changes(database, ai, m
     assert pending in database.db.new
     assert database.db.get_transaction() is caller_transaction
     assert caller_transaction.is_active
-    assert all(statement.lstrip().upper().startswith("SELECT") for statement in database.statements)
+    assert all(statement.lstrip().upper().startswith("SELECT") or ".table_info(" in statement
+               for statement in database.statements)
 
 
 def test_candidate_results_are_bounded_and_do_not_use_descriptions_for_search(database):

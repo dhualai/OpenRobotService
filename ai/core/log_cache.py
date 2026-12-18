@@ -90,34 +90,3 @@ def cleanup_task_log_cache(task_id: Optional[str]) -> int:
     except Exception as e:
         logger.warning(f"[log_cache] 清理内存索引缓存失败 task={task_id}: {e}")
     return removed
-
-
-def cleanup_log_cache_root(max_age_days: Optional[int] = None, dry_run: bool = False) -> int:
-    """兜底清理：删除整个日志缓存根目录（或按最后访问时间清理过期项）。
-
-    Args:
-        max_age_days: 仅删除超过该天数的任务子目录；None 表示全部清空。
-        dry_run: True 只统计不删除。
-
-    Returns:
-        清理/将清理的目录数。
-    """
-    if not LOG_CACHE_ROOT.exists():
-        return 0
-    import time as _t
-    now = _t.time()
-    removed = 0
-    for child in LOG_CACHE_ROOT.iterdir():
-        if not child.is_dir():
-            continue
-        if max_age_days is not None:
-            try:
-                st = child.stat()
-                if now - st.st_mtime < max_age_days * 86400:
-                    continue
-            except Exception:
-                continue
-        if not dry_run:
-            shutil.rmtree(child, ignore_errors=True)
-        removed += 1
-    return removed

@@ -4120,6 +4120,30 @@ html, body, #root {
 .task-card2__star:active {
   background: rgba(245, 166, 35, 0.22);
 }
+.task-card2__dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  margin-left: 2px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #c0c4cc;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.task-card2__dismiss:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.task-card2__dismiss:active {
+  background: var(--blue-5);
+}
 .task-card2__star.is-followed {
   color: #f5a623;
 }
@@ -7699,15 +7723,32 @@ html, body, #root {
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   opacity: 0;
   cursor: pointer;
   overflow: hidden;
 }
 
+/* GIS iframe 必须铺满自绘按钮整宽整高（点击代理）：
+   GIS 内联样式为 width = renderButton 传入宽度 + 20px、margin: -2px -10px、height: 44px，
+   内部按钮再内缩 10px，实际可点区 = 传入宽度（与宿主等宽）。
+   此前 width:100% !important 无视 GIS 的 margin -10px 与 20px 余量，把 iframe 压成宿主宽，
+   内部按钮顺着 flex 居中缩成约 240px，两侧各约 26px、上下约 2px 死区 → 点按钮边缘没反应。
+   这里宽度直接对齐 GIS 内联成品宽（宿主宽 + 20px）、去掉负 margin，并去掉父级居中挤压，
+   左右各多出 10px 落在内部按钮 10px 留白上，可点区与视觉层 48px 外框完全重合。 */
 .google-login__gis iframe {
-  width: 100% !important;
+  width: calc(100% + 20px) !important;
   height: 48px !important;
+  margin: 0 !important;
+}
+
+/* 谷歌登录失败说明（ORS-1521）：放在按钮下方，小字灰色、与登录卡片提示同风格 */
+.google-login__error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  text-align: center;
 }
 
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
@@ -7791,14 +7832,25 @@ html, body, #root {
   margin-bottom: 12px;
   box-shadow: var(--shadow-soft);
 }
-.detail-card__header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.detail-card__header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 8px;
+}
 .detail-card__meta { display: flex; align-items: center; gap: 8px; }
-.detail-card__action-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+.detail-card__action-btns { display: flex; gap: 8px; }
+.detail-card__action-btn {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
 .detail-card__action-btn,
 .detail-card__action-btn::before,
 .detail-card__action-btn::after,
 .detail-card__action-btn > * {
-  padding: 2px 8px !important;
+  padding: 2px 4px !important;
   border-radius: 10px !important;
   font-size: 12px !important;
   font-weight: 500 !important;
@@ -7810,6 +7862,7 @@ html, body, #root {
   outline: none !important;
   background-image: none !important;
 }
+.detail-card__action-btn > * { padding: 0 !important; }
 .detail-card__action-btn::after {
   display: none !important;
   content: none !important;
@@ -9042,6 +9095,7 @@ html, body, #root {
 .user-select__search { margin: 12px 16px; width: auto; }
 .user-select__list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 0 8px 16px;
   -webkit-overflow-scrolling: touch;

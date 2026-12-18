@@ -162,11 +162,6 @@ class DatabaseManager:
 db_manager = DatabaseManager()
 
 
-def init_db():
-    """创建所有数据表（兼容独立入口 app/main.py 的 lifespan 调用）。"""
-    Base.metadata.create_all(bind=engine)
-
-
 def init_users_db():
     """播种全局 admin 用户（仅当 admin 不存在时）。
 
@@ -198,15 +193,6 @@ def init_users_db():
         hashed_password=get_password_hash(admin_password),
         permissions=admin_permissions
     )
-
-
-def get_projects_from_db() -> Dict[str, str]:
-    projects = {}
-    all_projects = db_manager.get_all_projects()
-    for project in all_projects:
-        projects[project['id']] = project['name']
-
-    return projects
 
 
 def get_user_with_roles(username: str, *, use_cache: bool = True) -> Optional[Dict[str, Any]]:

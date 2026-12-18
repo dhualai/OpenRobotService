@@ -17,7 +17,7 @@ from __future__ import annotations
   - 权限含 ``admin``（摇人吧 admin 账号）→ role=admin，两产品 product_all + write
   - ``frontend:kb:write`` → role=engineer，加入两产品，不建写授权；模块写权限由文档管理员手工加
   - ``frontend:kb:admin`` 不映射为文档管理员
-  - 其他已登录用户 → role=guest，两产品 product_all + read（只读）
+  - 其他已登录用户 → role=guest，加入两产品，不授功能文档。讨论区仍可看。
 """
 
 import logging
@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.infra.models import Grant, User, UserProduct
 from app.policy import Principal
 from app.services import auth as auth_svc
+from app.services.names import allocate_unique_name, taken_labels
 from app.settings import get_settings
 
 log = logging.getLogger("topo.ors_auth")
@@ -173,12 +174,21 @@ def _upgrade_readonly(db: Session, row: User, user: OrsUser) -> None:
         _set_product_perm(db, row.username, product, "write")
 
 
+def _unique_display_name(db: Session, user: OrsUser, base: str) -> str | None:
+    """显示名来自摇人吧姓名。撞上别人正在用的名字时从 2 递增，账户名不动。"""
+    shown = allocate_unique_name(base, taken_labels(db, user.username))
+    return shown or None
+
+
 def provision(db: Session, user: OrsUser) -> User:
-    """确保本地有该用户。已有行沿用 role/Grant（只读账号可被权限码提权），新行按权限码映射建档。"""
+    """确保本地有该用户。已有行沿用 role/Grant（只读账号可被权限码提权），新行按权限码映射建档。
+
+    已写上的显示名保持原样。只有新建，或旧行还没有显示名时，才按摇人吧姓名避开重名。
+    """
     row = db.get(User, user.username)
     if row:
         if user.name and not (row.display_name or "").strip():
-            row.display_name = user.name
+            row.display_name = _unique_display_name(db, user, user.name)
         _upgrade_readonly(db, row, user)
         return row
     role = role_for(user.permissions)
@@ -186,13 +196,13 @@ def provision(db: Session, user: OrsUser) -> User:
         username=user.username,
         password_hash="",
         role=role,
-        display_name=user.name or user.username,
+        display_name=_unique_display_name(db, user, user.name or user.username),
     )
     db.add(row)
     db.flush()
     for product in PRODUCTS:
         db.add(UserProduct(username=user.username, product=product))
-        if role == "engineer":
+        if role != "admin":
             continue
         db.add(
             Grant(
@@ -200,7 +210,7 @@ def provision(db: Session, user: OrsUser) -> User:
                 product=product,
                 kind="product_all",
                 resource_id="",
-                perm="write" if role == "admin" else "read",
+                perm="write",
             )
         )
     return row

@@ -1,0 +1,48 @@
+.ai-participation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 999px;
+  background: var(--card, #fff);
+  color: var(--muted-foreground, #6b7280);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-participation-toggle:active {
+  transform: translateY(0.5px);
+}
+
+.ai-participation-toggle:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.ai-participation-toggle.is-active {
+  border-color: var(--blue-4, #9ec5ff);
+  background: var(--blue-5, #eef5ff);
+  color: var(--blue-2, #266fe8);
+}
+
+.ai-participation-toggle__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted-foreground, #9ca3af);
+  flex: 0 0 auto;
+}
+
+.ai-participation-toggle.is-active .ai-participation-toggle__dot {
+  background: var(--blue-2, #266fe8);
+}
+
+.ai-participation-toggle__state {
+  font-weight: 600;
+}

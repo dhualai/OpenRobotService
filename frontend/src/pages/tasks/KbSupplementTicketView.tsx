@@ -12,7 +12,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import DispatchFold from '@/shared/components/DispatchFold';
 import type { UserItem } from '@/api/users';
 import { formatDateTime } from '@/shared/utils/url';
-import { isKbSupplementEditable } from '@/shared/utils/kbSupplement';
+import { canReviewKbSupplementTicket, isKbSupplementEditable } from '@/shared/utils/kbSupplement';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import {
@@ -323,8 +323,9 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
   };
   const descBody = (ticket.description || '').replace(DESC_TITLE_LINE, '').trim();
   const st = q?.status || '';
-  // 审核人视角：提交审核后工单转给提单人，答案在这里直接可审（不必跳知识库）
-  const reviewMode = !!me?.can_review && st === 'reviewing' && !closed;
+  // 审核人视角：提交审核后工单转给提单人，答案在这里直接可审（不必跳知识库）；
+  // 权限按单由后端算出，避免审核名单里的原接单人看到自己的审核按钮
+  const reviewMode = canReviewKbSupplementTicket(me, st, closed);
   // 自动派单还没派到人：状态显示「待派单」，别显示「待填写」（此时没人能填）
   const waitingDispatch =
     st === 'ticketed' && !ticket.assigned_to_name && !q?.assignee_name;

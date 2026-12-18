@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
-import { Bell, GitBranch } from 'lucide-react';
+import { GitBranch } from 'lucide-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
 import { setOrsCurrentVersion } from '@/api/ors';
 import { useProductApi } from './components/productApi';
@@ -15,6 +15,7 @@ import UspVersionProgress from './components/UspVersionProgress';
 import UspVersionEditor from './components/UspVersionEditor';
 import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 import UspReleaseTask from './components/UspReleaseTask';
+import ProductTestReports from './components/ProductTestReports';
 import '@/shared/styles/usp-product.css';
 
 export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
@@ -100,20 +101,22 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         )}
         {!releaseOnly && <>
         {activeId && <>
-        {!manual && <Link to={{ pathname: '/version-management/release', search: `?version=${encodeURIComponent(activeId)}` }}>查看版本 Release</Link>}
         <UspCard title="版本定制分支" action={<GitBranch size={17} className="usp-muted" />}><p className="usp-empty usp-empty--compact">定制分支本次暂不接入</p></UspCard>
-        {manual && <UspCard title="Release 与版本 tip"><UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} /></UspCard>}
-        <UspCard title="开发进度与工单" action={<span className="usp-badge">{manual ? '待接入' : '每周自动建单'}</span>}>
-          {!manual && <UspReleaseTask key={activeId} versionId={activeId} />}
-          <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
-          <p className="usp-empty">{manual ? '暂无版本工单，待接入“版本”类型工单' : '需求单和 Bug 单明细暂未接入'}</p>
+        <UspCard title="Release 与版本 tip">
+          <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
         </UspCard>
+        {manual ? <UspCard title="开发进度与工单" action={<span className="usp-badge">待接入</span>}>
+          <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
+          <p className="usp-empty">暂无版本工单，待接入“版本”类型工单</p>
+        </UspCard> : <UspReleaseTask key={activeId} versionId={activeId} onEdit={() => setSelectedId(activeId)}>
+          <div className="usp-ticket-tabs"><span>需求单 —</span><span>Bug 单 —</span></div>
+          <p className="usp-empty">需求单和 Bug 单明细暂未接入</p>
+        </UspReleaseTask>}
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
         <UspTopology />
         {activeId && <>
-        <UspCard title="自动化测试与通知" action={<Bell size={17} className="usp-muted" />}><p className="usp-empty">自动化测试与通知尚未接入</p></UspCard>
-        {resource.error && <UspCard title="历史人员关联"><UspResourceState {...resource} label="历史人员映射" /></UspCard>}
+        <ProductTestReports versionId={activeId} />
         {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
         </>}
         </>}

@@ -36,10 +36,12 @@ from app.modules.admin.api.usp_features import router as usp_features_router
 from app.modules.admin.api.usp_release import router as usp_release_router
 from app.modules.admin.api.ors import router as ors_product_router
 from app.modules.admin.api.product_documents import router as product_documents_router
+from app.modules.admin.api.product_test_reports import router as product_test_reports_router
 from app.modules.admin.api.qrcode import router as qrcode_router
 from app.modules.admin.api.wecom_sheets import admin_router as wecom_sheets_router
 from app.modules.admin.api.announcement import router as announcement_router
 from app.modules.admin.api.work_calendar import router as work_calendar_router
+from app.modules.admin.api.ai_review_ledger import router as ai_review_ledger_router
 
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
 admin_router.include_router(knowledge_router)
@@ -77,7 +79,9 @@ admin_router.include_router(usp_features_router)
 admin_router.include_router(usp_release_router)
 admin_router.include_router(ors_product_router)
 admin_router.include_router(product_documents_router)
+admin_router.include_router(product_test_reports_router)
 admin_router.include_router(qrcode_router)
 admin_router.include_router(wecom_sheets_router)
 admin_router.include_router(announcement_router)
 admin_router.include_router(work_calendar_router)
+admin_router.include_router(ai_review_ledger_router)

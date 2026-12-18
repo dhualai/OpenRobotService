@@ -45,7 +45,7 @@ def _actor_name(actor) -> str:
 
 def _version_key(version_id: str):
     try:
-        return tuple(int(part) for part in version_id.split("."))
+        return tuple(int(part) for part in canonical_id(version_id).split("."))
     except (AttributeError, ValueError):
         return (0,)
 
@@ -339,16 +339,18 @@ def review_change(db, change_id: str, decision: str, reviewer: str, note: str):
     if decision == "approved":
         change.approved_by = reviewer
         change.approved_at = now
-        links = db.execute(select(UspFeatureChangeFeature.feature_id).where(
+        links = db.execute(select(UspFeatureChangeFeature.feature_id, UspFeatureChangeFeature.role).where(
             UspFeatureChangeFeature.change_id == change_id,
-        )).scalars().all()
-        for feature_id in links:
+        )).all()
+        for feature_id, role in links:
             feature = db.get(UspFeature, feature_id)
             if feature is None:
                 continue
             if feature.status == "draft":
                 feature.status = "active"
-            if not feature.first_release_version or _version_key(change.version_id) < _version_key(feature.first_release_version):
+            if role == "primary" and change.change_type == "新增" and (
+                not feature.first_release_version or _version_key(change.version_id) < _version_key(feature.first_release_version)
+            ):
                 feature.first_release_version = change.version_id
             feature.updated_by = reviewer
             feature.updated_at = now
@@ -553,12 +555,18 @@ def ignore_candidate(db, candidate_id: int, reason: str, actor=None) -> dict:
     return _candidate_dict(candidate)
 
 
-def release_context(db, version_id: str) -> list[dict]:
+def release_context(db, version_id: str, source_text: str = "") -> list[dict]:
     """给 Release AI 生成用的已确认功能上下文；保持有界长度。
 
     只投影生成所需列，避免把审计字段带进模型上下文。
     """
+    from app.modules.admin.services.usp_release_features import release_scopes
+
     target_key = _version_key(version_id) if version_id else (0,)
+    if not all(inspect(db.connection()).has_table(model.__tablename__) for model in (
+        UspFeature, UspFeatureChange, UspFeatureChangeFeature, UspFeatureChangeSource,
+    )):
+        return []
     try:
         features = db.execute(select(
             UspFeature.feature_id, UspFeature.platform, UspFeature.name,
@@ -573,8 +581,6 @@ def release_context(db, version_id: str) -> list[dict]:
             UspFeatureChange.summary, UspFeatureChange.approved_by,
         ).join(UspFeatureChange, UspFeatureChange.change_id == UspFeatureChangeFeature.change_id)
          .where(UspFeatureChangeFeature.feature_id.in_(feature_ids))).all()
-        if not change_rows:
-            return []
         change_ids = {row.change_id for row in change_rows}
         source_rows = db.execute(select(
             UspFeatureChangeSource.change_id, UspFeatureChangeSource.original_status,
@@ -589,16 +595,21 @@ def release_context(db, version_id: str) -> list[dict]:
         statuses = sources_by_change.get(row.change_id, [])
         if not row.approved_by or not statuses or any(status not in COMPLETED_SOURCE_STATUSES for status in statuses):
             continue
-        if target_key and _version_key(row.version_id) > target_key:
+        if target_key and _version_key(row.version_id) >= target_key:
             continue
         changes_by_feature[row.feature_id].append(row)
+    scopes = release_scopes(db, target_key)
     items = []
     for feature in features:
+        if feature.first_release_version and _version_key(feature.first_release_version) >= target_key:
+            continue
         changes = sorted(changes_by_feature.get(feature.feature_id, []),
                          key=lambda row: _version_key(row.version_id), reverse=True)[:3]
-        if not changes:
-            continue
         items.append((feature, changes))
+    query = source_text.casefold()
+    items.sort(key=lambda item: (item[0].name.casefold() in query,
+                                item[0].platform.casefold() in query,
+                                _version_key(item[1][0].version_id) if item[1] else (0,)), reverse=True)
     entries = []
     used = 2
     for feature, changes in items:
@@ -606,7 +617,7 @@ def release_context(db, version_id: str) -> list[dict]:
             "feature_id": feature.feature_id,
             "platform": feature.platform,
             "name": feature.name,
-            "scope": (feature.scope or "").split("。资料：", 1)[0][:160],
+            "scope": (scopes.get(feature.feature_id, feature.scope) or "").split("。资料：", 1)[0][:160],
             "changes": [
                 {"version_id": row.version_id, "change_type": row.change_type, "summary": row.summary[:120]}
                 for row in changes

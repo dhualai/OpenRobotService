@@ -16,6 +16,7 @@ from app.modules.admin.services.usp_release_classification import (
     section_guidance,
 )
 from app.modules.admin.services.usp_feature_catalog import release_context
+from app.modules.admin.services.usp_release_features import parse_suggestions
 
 
 MAX_SOURCE_TASKS = 30
@@ -66,6 +67,16 @@ SYSTEM_PROMPT = (
 )
 
 COMPLETED_STATUSES = {TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVED}
+
+USP_FEATURE_OUTPUT = (
+    "Return JSON with two keys: markdown (the release note described above), and feature_changes (an array). "
+    "Each feature change must contain bullet (exact bullet text without '- '), task_ids (array of source ID strings), "
+    "change_type (新增, 补全, 增强, 修复, 回归修复, 依赖变化, or 功能变更). For an existing feature include feature_id from "
+    "the supplied catalog, and optionally related_feature_ids from that same catalog. For a genuinely new capability "
+    "use change_type 新增 and include its concise name and platform. Leave feature_id empty when unsure. "
+    "Use scope_additions (array of short strings) only for newly supported capabilities, never for fixes or generic improvements. "
+    "Use each work order in at most one feature change. Keep IDs and internal metadata out of markdown."
+)
 
 REDACTIONS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
@@ -236,7 +247,9 @@ async def generate_release_draft(
         })
     if product not in {"usp", "ors"}:
         raise HTTPException(422, "未知产品")
-    feature_context = release_context(db, version_id) if product == "usp" else []
+    source_text = "\n".join(f"{source['title']} {source['description']}" for source in sources)
+    with db.no_autoflush:
+        feature_context = release_context(db, version_id, source_text) if product == "usp" else []
     prompt = json.dumps({
         "product": product.upper(),
         "version_id": version_id,
@@ -246,6 +259,8 @@ async def generate_release_draft(
         "confirmed_feature_catalog": feature_context,
     }, ensure_ascii=False)
     system_prompt = SYSTEM_PROMPT.replace("USP", product.upper())
+    if product == "usp":
+        system_prompt = system_prompt.removesuffix("Return the release note Markdown only; do not claim it is published.") + USP_FEATURE_OUTPUT
     if len(prompt) + len(system_prompt) > MAX_PROMPT_CHARS:
         raise HTTPException(422, "所选工单内容超过 AI 输入长度限制，请减少选择数量")
     try:
@@ -254,10 +269,27 @@ async def generate_release_draft(
         )
     except llm_client.LLMError:
         raise HTTPException(503, "AI 草稿服务暂时不可用，请稍后重试") from None
-    if not isinstance(result, str) or not result.strip() or len(result) > MAX_DRAFT_CHARS:
+    if not isinstance(result, str) or not result.strip() or len(result) > (MAX_DRAFT_CHARS * 3 if product == "usp" else MAX_DRAFT_CHARS):
         raise HTTPException(502, "AI 返回的草稿为空、过长或格式无效，请重试")
-    content = _dedupe_release_items(_redact(result.strip()))
+    feature_changes = []
+    raw = result.strip()
+    if product == "usp" and (raw.startswith("{") or raw.startswith("```json")):
+        try:
+            payload = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+            raw = payload["markdown"]
+            feature_changes = payload.get("feature_changes", [])
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise HTTPException(502, "AI 返回的 Release 结构无效，请重试") from None
+    if not isinstance(raw, str) or len(raw) > MAX_DRAFT_CHARS:
+        raise HTTPException(502, "AI 返回的草稿为空、过长或格式无效，请重试")
+    content = _dedupe_release_items(_redact(raw.strip()))
     if not content or len(content) > MAX_DRAFT_CHARS:
         raise HTTPException(502, "AI 返回的草稿无效或超过长度限制，请重试")
     included_ids = version_tasks.union(content_ids)
-    return {"content": content, "task_ids": [str(task_id) for task_id in source_ids if task_id in included_ids]}
+    draft = {"content": content, "task_ids": [str(task_id) for task_id in source_ids if task_id in included_ids]}
+    if feature_changes:
+        draft["feature_changes"] = parse_suggestions(
+            feature_changes, content, {str(task_id) for task_id in content_ids},
+            {feature["feature_id"] for feature in feature_context}, _redact,
+        )
+    return draft

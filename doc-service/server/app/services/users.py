@@ -40,6 +40,26 @@ def _perms_of(db: Session, username: str) -> dict[str, str]:
     return out
 
 
+def _grants_for_role(
+    db: Session, role: str, perms: list[tuple[str, str, str, str]]
+) -> list[tuple[str, str, str, str]]:
+    """访客只能得到未加密模块的读授权。项目经理和产品经理的功能文档授权也只保留读。"""
+    if role not in ("guest", "pm", "pjm"):
+        return perms
+    kept: list[tuple[str, str, str, str]] = []
+    for product, kind, resource_id, perm in perms:
+        if perm != "read":
+            continue
+        if role == "guest":
+            if kind != "module":
+                continue
+            module = db.scalar(select(Module).where(Module.product == product, Module.id == resource_id))
+            if module is None or module.encrypted:
+                continue
+        kept.append((product, kind, resource_id, "read"))
+    return kept
+
+
 def public_user(db: Session, user: User) -> dict:
     return {
         "username": user.username,
@@ -157,7 +177,8 @@ def save_user(
         if not isinstance(module_perms, dict):
             return 400, {"ok": False, "error": "invalid_perms"}
         db.execute(delete(Grant).where(Grant.username == uname))
-        for product, kind, resource_id, perm in _parse_perms(db, module_perms, products_now):
+        parsed = _grants_for_role(db, user.role, _parse_perms(db, module_perms, products_now))
+        for product, kind, resource_id, perm in parsed:
             db.add(
                 Grant(
                     username=uname,

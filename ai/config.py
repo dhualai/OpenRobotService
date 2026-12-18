@@ -130,6 +130,23 @@ def agent_state_debug_dump() -> bool:
     """
     return _hot_bool("AGENT_STATE_DEBUG_DUMP", False)
 
+
+# ── 工单 Agent 主动介入的运行时开关（热生效）──────────────────
+
+def proactive_reply_enabled() -> bool:
+    """ai_summary 更新后是否允许 U老师 判断并主动回复（默认开）。"""
+    return _hot_bool("ENABLE_PROACTIVE_REPLY", True)
+
+
+def proactive_reply_cooldown_minutes() -> int:
+    """同一工单两次主动回复的最小间隔（分钟，默认 30）。"""
+    return _hot_int("PROACTIVE_REPLY_COOLDOWN_MINUTES", 30)
+
+
+def proactive_reply_max_per_day() -> int:
+    """同一工单每天最多主动回复次数（默认 3）。"""
+    return _hot_int("PROACTIVE_REPLY_MAX_PER_DAY", 3)
+
 # .md 源文件目录（OpenRobotService_Data/kb/）
 _KB_DIR = (Path(__file__).resolve().parent.parent.parent / "OpenRobotService_Data" / "kb").resolve()
 
@@ -265,6 +282,25 @@ class AIConfig(BaseModel):
         description="用户引用某条评论再 @U老师 时，前后各取几条作为语境注入",
     )
 
+    # ========== 工单 Agent 主动介入（ai_summary 更新后判断是否主动回复）==========
+    # 开关与限额的热生效读取函数见 proactive_reply_enabled() 等。
+    enable_proactive_reply: bool = Field(
+        default=True,
+        description="主动介入总开关：默认开；关时 ai_summary 更新后不入队、不主动回复",
+    )
+    proactive_worker_concurrency: int = Field(
+        default=1, description="主动介入 Worker 最大并行数"
+    )
+    proactive_worker_queue: str = Field(
+        default="ors:proactive", description="主动介入任务队列（Redis List）"
+    )
+    proactive_reply_cooldown_minutes: int = Field(
+        default=30, description="同一工单两次主动回复的最小间隔（分钟）"
+    )
+    proactive_reply_max_per_day: int = Field(
+        default=3, description="同一工单每天最多主动回复次数"
+    )
+
     # ========== MinIO 对象存储（附件图片读取）==========
     minio_endpoint: str = Field(default="localhost:9000")
     minio_access_key: str = Field(default="")
@@ -332,37 +368,12 @@ def get_active_faq_collection() -> str:
     return get_active_collection_for("team")
 
 
-def get_active_platform_faq_collection() -> str:
-    return get_active_collection_for("team")
-
-
 def get_active_cheduan_collection() -> str:
     return get_active_collection_for("company")
 
 
-def get_active_translation_collection() -> str:
-    return get_active_collection_for("team")
-
-
-def get_active_usp_diagnosis_collection() -> str:
-    return get_active_collection_for("team")
-
-
 def get_active_troubleshooting_collection() -> str:
     return get_active_collection_for("team")
-
-
-def get_active_cheduan_manual_collection() -> str:
-    return get_active_collection_for("company")
-
-
-def get_active_task_resolutions_collection() -> str:
-    return get_active_collection_for("project")
-
-
-def get_active_dispatch_history_collection() -> str:
-    """派单历史工单向量库活跃集合（L3-A 路，独立 domain "dispatch"）。"""
-    return get_active_collection_for("dispatch")
 
 
 # writer 别名（lambda 实现，避免重复 try/except 逻辑）
@@ -471,6 +482,12 @@ def get_ai_config() -> AIConfig:
         enable_agent_state=os.getenv("ENABLE_AGENT_STATE", "1").strip().lower() in ("1", "true", "yes", "on"),
         agent_state_raw_window=int(os.getenv("AGENT_STATE_RAW_WINDOW", "10") or 10),
         discuss_quoted_context_k=int(os.getenv("DISCUSS_QUOTED_CONTEXT_K", "5") or 5),
+        # 主动介入（热生效读取函数：proactive_reply_enabled 等）
+        enable_proactive_reply=os.getenv("ENABLE_PROACTIVE_REPLY", "1").strip().lower() in ("1", "true", "yes", "on"),
+        proactive_worker_concurrency=int(os.getenv("PROACTIVE_WORKER_CONCURRENCY", "1") or 1),
+        proactive_worker_queue=os.getenv("PROACTIVE_WORKER_QUEUE", "ors:proactive"),
+        proactive_reply_cooldown_minutes=int(os.getenv("PROACTIVE_REPLY_COOLDOWN_MINUTES", "30") or 30),
+        proactive_reply_max_per_day=int(os.getenv("PROACTIVE_REPLY_MAX_PER_DAY", "3") or 3),
         # 派单后台
         assign_scan_interval=int(os.getenv("ASSIGN_SCAN_INTERVAL", "120")),
         # Debug

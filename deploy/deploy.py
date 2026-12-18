@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。
+OpenRobotService 一键部署脚本（前端 + 后端 + 算法 + 智库）。
 
 默认以图形界面启动：
   python deploy.py                       # 无参数即打开 GUI
@@ -13,6 +13,7 @@ OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。
   - 上传 dist 内容到 nginx html 目录
   - 上传 backend/app，重启 supervisor 后端服务
   - 上传 ai 代码（忽略 run.py），重启 supervisor 算法服务
+  - 上传智库（doc-service）server 代码与 web-dist，重启 supervisor 智库服务
   - 部署前自动备份远端现状，失败可一键回滚（--list-backups / --rollback / --no-backup）
 使用 tar 打包 + scp 上传 + ssh 远程执行，兼容 Windows 10+ 自带 OpenSSH 与 bsdtar。
 
@@ -448,10 +449,12 @@ def new_local_tar(source_dir, paths, excludes=None, dry_run=False, out_path=None
 FRONTEND_TAR = "frontend_dist.tar.gz"
 BACKEND_TAR = "backend_app.tar.gz"
 AI_TAR = "ai_code.tar.gz"
+KB_TAR = "kb_portal.tar.gz"
 _ARTIFACT_LAYOUT = (
     ("frontend", FRONTEND_TAR, "frontend/dist"),
     ("backend", BACKEND_TAR, "backend"),
     ("ai", AI_TAR, "ai"),
+    ("kb", KB_TAR, "doc-service"),
 )
 _ARTIFACT_TAR_NAME = {comp: tar_name for comp, tar_name, _ in _ARTIFACT_LAYOUT}
 
@@ -471,6 +474,8 @@ _AI_EXCLUDES = [
 ]
 _BACKEND_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
                      ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+_KB_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
+                ".pytest_cache", ".mypy_cache", ".ruff_cache"]
 
 
 def component_artifact(component, repo_root, out_path=None, dry_run=False):
@@ -483,13 +488,46 @@ def component_artifact(component, repo_root, out_path=None, dry_run=False):
         return new_local_tar(repo_root / "frontend" / "dist", ["."],
                              out_path=out_path, dry_run=dry_run), FRONTEND_TAR
     if component == "backend":
-        return new_local_tar(repo_root / "backend", ["app", "main.py"],
+        # requirements.txt 必须随产物一起走：--from-artifacts 部署不 checkout 源码，
+        # repo_root 是产物展开的临时目录，部署前依赖门禁要读它作为声明清单。
+        return new_local_tar(repo_root / "backend", ["app", "main.py", "requirements.txt"],
                              excludes=_BACKEND_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), BACKEND_TAR
     if component == "ai":
         return new_local_tar(repo_root / "ai", ["."], excludes=_AI_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), AI_TAR
+    if component == "kb":
+        # 只带 server 代码/迁移与构建好的 web/dist；.venv、.env、logs 留在服务器原地，
+        # 避免随部署覆盖导致密钥丢失或依赖被清掉。
+        return new_local_tar(
+            repo_root / "doc-service",
+            ["server/app", "server/alembic", "server/alembic.ini",
+             "server/pyproject.toml", "web/dist"],
+            excludes=_KB_EXCLUDES,
+            out_path=out_path, dry_run=dry_run,
+        ), KB_TAR
     raise RuntimeError(f"未知组件: {component}")
+
+
+def _build_kb_web(repo_root, env, skip_build, dry_run):
+    """构建智库前端（test 用 /t/app/kb/，prod 用 /p/app/kb/）。"""
+    web_dir = repo_root / "doc-service" / "web"
+    dist_dir = web_dir / "dist"
+    if skip_build:
+        write_info("已跳过智库前端构建（--skip-build），将打包现有 dist")
+    else:
+        if not (web_dir / "node_modules").exists():
+            write_info(f"未检测到 node_modules，先执行 npm install (在 {web_dir})")
+            if not dry_run and _run("npm install", cwd=str(web_dir)) != 0:
+                raise RuntimeError("智库前端 npm install 失败")
+        base = env["KbBase"]
+        write_info(f"执行 VITE_BASE={base} npm run build (在 {web_dir})")
+        if not dry_run:
+            rc = _run(f"VITE_BASE={shlex.quote(base)} npm run build", cwd=str(web_dir))
+            if rc != 0:
+                raise RuntimeError("智库前端构建失败")
+    if not dry_run and not dist_dir.exists():
+        raise RuntimeError(f"智库前端 dist 目录不存在: {dist_dir}（请先构建或去掉 --skip-build）")
 
 
 def _sha256_file(path):
@@ -527,6 +565,9 @@ def build_artifacts(repo_root, components, environment, npm_script, out_dir,
                 raise RuntimeError("前端构建失败")
     elif "frontend" in components:
         write_info("已跳过前端构建（--skip-build），将打包现有 dist")
+
+    if "kb" in components:
+        _build_kb_web(repo_root, get_env_config(environment), skip_build, dry_run)
 
     artifacts = {}
     for comp in components:
@@ -567,7 +608,7 @@ def stage_artifacts(artifact_dir, environment):
 
     自托管 runner 上不 checkout 源码，产物由 build job 打好并随 artifact 下载到
     本机；而 deploy_frontend/backend/ai 只认 repo_root 下的目录结构
-    （frontend/dist、backend/app+main.py、ai/）。因此这里只做「展开」，
+    （frontend/dist、backend/app+main.py+requirements.txt、ai/）。因此这里只做「展开」，
     解压覆盖、备份、重启、健康检查仍全部复用既有实现。
 
     BUILD_META.json 存在时校验 environment，防止 test 构建的产物被部署到 prod。
@@ -627,6 +668,9 @@ def get_env_config(environment):
             "CondaEnv": "test-ai",
             "SupBackend": "test-open-robot",
             "SupAi": "test-open-robot-ai",
+            "KbRemote": "/data/apps/TestOpenRobotService/kb-portal",
+            "SupKb": "test-open-robot-kb",
+            "KbBase": "/t/app/kb/",
             "NpmScript": "build:test",
             # 跑数据库结构校验用的解释器：必须能 import 后端模型（sqlalchemy/pymysql）。
             # 取后端实际运行的解释器最稳妥，deploy.py 会在不可用时按候选列表回退。
@@ -638,6 +682,9 @@ def get_env_config(environment):
             "NginxHtml": "/data/apps/OpenRobotService/nginx/html/prod",
             "BackendRemote": "/data/apps/OpenRobotService/backend",
             "AiRemote": "/data/apps/OpenRobotService/ai",
+            "KbRemote": "/data/apps/OpenRobotService/kb-portal",
+            "SupKb": "openrobot-kb",
+            "KbBase": "/p/app/kb/",
             "CondaEnv": "/data/workspace/ai",
             "SupBackend": "openrobot",
             "SupAi": "openrobotAI",
@@ -693,13 +740,13 @@ def _schema_expected_dir(cfg: SshConfig, repo_root: Path) -> str:
 
 
 def _schema_result(output: str) -> dict:
-    """从脚本输出里抓取 SCHEMA_* 标记（键值对形式）。"""
+    """从脚本输出里抓取 SCHEMA_ / DEP_ 标记（键值对形式）。"""
     values = {}
     for line in output.splitlines():
         line = line.strip()
         if "=" in line:
             key, val = line.split("=", 1)
-            if key.startswith("SCHEMA_"):
+            if key.startswith(("SCHEMA_", "DEP_")):
                 values[key] = val.strip()
     return values
 
@@ -799,6 +846,224 @@ exit 0
     return summary
 
 
+# ---------- 依赖一致性（部署前门禁，可选自动补齐） ----------
+DEPENDENCY_MODES = ("off", "check", "sync")
+
+# 环境目标：requirements 相对仓库根，python 取各环境实际运行的解释器（与 supervisor
+# program 的 command 一致）；pip 运行用 -m pip，保证装进该解释器而非 PATH 上的系统 pip。
+# 注意 test 的 CondaEnv 是 conda 环境名（不是路径），需拼成 miniconda 下的绝对路径。
+_DEPENDENCY_TARGETS = {
+    "ai": {
+        "requirements": "ai/requirements.txt",
+        "python": lambda env: (
+            f"{env['CondaEnv']}/bin/python"
+            if str(env["CondaEnv"]).startswith("/")
+            else f"/data/home/usp-a/miniconda3/envs/{env['CondaEnv']}/bin/python"
+        ),
+    },
+    "backend": {
+        "requirements": "backend/requirements.txt",
+        "python": lambda env: env["SchemaPython"],
+    },
+}
+
+# 运行环境里应有的「发行包名 -> 已装版本与 requirements 声明不符就报缺」检查，
+# 用 importlib.metadata 直接读 venv 的 dist-info，不依赖 pip 在不在 venv 里。
+# {req_json} 为 requirements 的绝对路径（JSON 引号→shell 安全字面量）。
+_REQUIREMENT_PROBE = r"""py={pym_json}
+if [ ! -x "$py" ] && ! command -v "$py" >/dev/null 2>&1; then echo "DEP_PY_MISSING=$py"; exit 0; fi
+"$py" - {req_json} <<'DEP_PROBE_2F3A_EOF'
+import sys
+from importlib import metadata
+from pathlib import Path
+
+try:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+except Exception as exc:
+    print("DEP_PROBE_ERROR=packaging 不可用: " + str(exc))
+    sys.exit(0)
+
+reqs = []
+for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = raw.split("#", 1)[0].strip()
+    if not line or line.startswith("-"):
+        continue
+    try:
+        req = Requirement(line)
+    except Exception:
+        continue
+    reqs.append(req)
+
+missing = []
+runtime = 0
+for req in reqs:
+    if req.marker is not None and not req.marker.evaluate():
+        continue
+    runtime += 1
+    name = canonicalize_name(req.name)
+    try:
+        ver = metadata.version(req.name)
+    except metadata.PackageNotFoundError:
+        missing.append(name + "(未安装)")
+        continue
+    if req.specifier and Version(ver) not in req.specifier:
+        missing.append(name + "==" + ver + "(需" + str(req.specifier) + ")")
+
+print("DEP_TOTAL=" + str(runtime))
+print("DEP_MISSING=" + str(len(missing)))
+print("DEP_MISSING_LIST=" + (",".join(missing[:8]) + (" ..." if len(missing) > 8 else "") or "无"))
+sys.exit(0)
+DEP_PROBE_2F3A_EOF
+exit 0
+"""
+
+
+_PKG_LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)=(.+)$")
+_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _split_missing(detail: str) -> tuple:
+    """把探测输出的 DEP_MISSING_LIST 拆为（未安装包名列表, 版本不符条目列表）。
+
+    「未安装」可安全自动补装（只增不改，不影响任何已装包）；
+    「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突
+    （2026-12-17 实证：ai/requirements 曾声明 rich>=15，而线上 httpx 要求
+    rich<14，自动升级会打断 LLM 调用链），必须人工核对后处理。
+    """
+    uninstalled, mismatched = [], []
+    for raw in detail.replace("...", "").split(","):
+        part = raw.strip()
+        if not part or part == "无":
+            continue
+        if "(未安装)" in part:
+            name = part[:part.find("(未安装)")].strip()
+            if _PKG_NAME_RE.match(name):
+                uninstalled.append(name)
+        elif "(需" in part and "==" in part:
+            mismatched.append(part)
+    return uninstalled, mismatched
+
+
+def _dependency_requirements_file(repo_root: Path, target: str) -> Path:
+    rel = _DEPENDENCY_TARGETS[target]["requirements"]
+    path = repo_root / rel
+    if not path.is_file():
+        raise RuntimeError(f"依赖门禁缺少声明文件: {rel}（请确认产物/仓库结构完整）")
+    return path
+
+
+def _dependency_markers(cfg: SshConfig, env: dict, repo_root: Path, targets: list) -> dict:
+    """把各目标需求的声明文件送上去并实测运行环境，返回 SCHEMA_ 风格的结果字典。"""
+    values = {}
+    for target in targets:
+        spec = _DEPENDENCY_TARGETS[target]
+        req_file = _dependency_requirements_file(repo_root, target)
+        # 文件放家目录固定名：覆盖式投递，避免切换目标（ai/backend）时旧文件残留
+        rel_remote = f"tmp/ors_dep_{target}.txt"
+        send_file(cfg, str(req_file), rel_remote)
+        python_bin = spec["python"](env)
+        probe = _REQUIREMENT_PROBE.format(
+            pym_json=json.dumps(python_bin),
+            req_json=json.dumps(f"$HOME/{rel_remote}"),
+        )
+        output = run_remote_script(cfg, probe, label=f"依赖一致性[{target}]")
+        result = _schema_result(output)
+        # 探测脚本自身异常（packaging 缺失等）→ 直接带详情上抛，便于定位
+        if not result.get("DEP_TOTAL") and not result.get("DEP_PY_MISSING") \
+                and not result.get("DEP_PROBE_ERROR"):
+            raise RuntimeError(f"依赖探测未返回结果（{target}）: {output.strip()[-500:]}")
+        values[target] = result
+    return values
+
+
+def deploy_dependency_check(cfg: SshConfig, repo_root: Path, env: dict, mode: str, targets: list) -> str:
+    """部署前置依赖门禁：比对 requirements 声明与目标 venv 实际安装。
+
+    check：只读探测，任何目标缺包即中止（此刻新代码尚未上传，线上仍跑旧版）。
+    sync ：先 --no-deps 补装缺失包并复测，仍缺才中止（已装同版本/更高版本不重装）。
+    返回一行摘要；解释器缺失按部署失败处理（配置或产物错误，不静默放行）。
+    """
+    write_step("【依赖】requirements 与运行环境一致性校验")
+    if mode not in DEPENDENCY_MODES:
+        raise RuntimeError(f"无效的依赖检查模式: {mode}")
+    if cfg.dry_run:
+        # 干跑不连远程；只校验声明文件在本地存在，避免把校验失败当成 dry-run 结果
+        for target in targets:
+            _dependency_requirements_file(repo_root, target)
+        write_info(f"[dryrun] 跳过依赖探测（模式={mode}，目标={','.join(targets)}）")
+        return f"（dry-run 未执行；模式={mode}）"
+
+    values = _dependency_markers(cfg, env, repo_root, targets)
+    for target in targets:
+        res = values.get(target, {})
+        if res.get("DEP_PY_MISSING"):
+            raise RuntimeError(f"依赖校验解释器不存在: {res['DEP_PY_MISSING']}（检查环境配置）")
+        if res.get("DEP_PROBE_ERROR"):
+            raise RuntimeError(
+                f"依赖探测脚本不可用（{target}）: {res['DEP_PROBE_ERROR']}；"
+                "请检查解释器环境后重试（勿静默跳过依赖门禁）"
+            )
+        missing = int(res.get("DEP_MISSING") or 0)
+        total = res.get("DEP_TOTAL", "?")
+        detail = res.get("DEP_MISSING_LIST", "")
+        if missing == 0:
+            write_ok(f"{target}: {total} 项依赖齐备")
+            continue
+        msg = f"{target}: 缺 {missing}/{total} 项（{detail}）"
+        uninstalled, mismatched = _split_missing(detail)
+        if mode == "check":
+            raise RuntimeError(
+                "依赖落后于代码，已中止部署以避免上线后 ImportError。\n"
+                f"        {msg}\n"
+                "        处理：修复环境后重试，或用 --dependency-mode off 应急跳过（不建议）"
+            )
+        # sync：只自动补「未安装」的包（--no-deps --ignore-installed，只增不改）；
+        # 「版本不符」绝不自动升级——声明可能与线上其它包的约束冲突（rich 案例见
+        # _split_missing 注释），版本不符转人工，与 check 同样中止部署。
+        if uninstalled:
+            py = _DEPENDENCY_TARGETS[target]["python"](env)
+            names = [n for n in uninstalled if _PKG_NAME_RE.match(n)]
+            if not names:
+                raise RuntimeError(f"依赖自动补齐无法解析缺失包名（{target}）: {detail}")
+            write_info(f"{target} 补装 {len(names)} 个未安装包"
+                       f"（{' '.join(names)}，--no-deps，不动已装包）...")
+            fix_cmd = (
+                f'"{py}" -m pip install --no-deps --ignore-installed --disable-pip-version-check -q '
+                + " ".join(shlex.quote(n) for n in names)
+            )
+            invoke_remote_cmd(cfg, fix_cmd)
+            recheck = _dependency_markers(cfg, env, repo_root, [target]).get(target, {})
+            un2, mis2 = _split_missing(recheck.get("DEP_MISSING_LIST", ""))
+            if un2:
+                raise RuntimeError(
+                    f"依赖自动补齐失败，已中止部署：{target} 仍缺 {len(un2)} 个未安装包"
+                    f"（{' '.join(un2)}）。请人工检查 pip 源可达性"
+                )
+            if mis2:
+                mismatched = mis2
+            else:
+                values[target] = recheck
+                write_ok(f"{target}: 未安装包已补齐")
+        if mismatched:
+            raise RuntimeError(
+                f"{target} 依赖版本与声明不符，已中止部署（{len(mismatched)} 项："
+                f"{'; '.join(mismatched)}）。\n"
+                "        版本不符绝不自动升级：声明可能与线上其它包的约束冲突"
+                "（如 rich>=15 vs httpx rich<14），请人工核对后修声明或修环境。"
+            )
+
+    parts = []
+    for target in targets:
+        res = values.get(target, {})
+        parts.append(f"{target} 缺={res.get('DEP_MISSING', '?')}/{res.get('DEP_TOTAL', '?')}")
+    summary = " ".join(parts)
+    print(f"DEPLOY_DEPENDENCY_SUMMARY={summary}")
+    write_ok(f"依赖校验通过：{summary}")
+    return summary
+
+
 # ---------- 各组件部署 ----------
 def deploy_frontend(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool):
     write_step("【前端】构建与上传")
@@ -851,7 +1116,7 @@ def deploy_frontend(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool
 
 
 def deploy_backend(cfg: SshConfig, repo_root: Path, env: dict, clean_remote: bool):
-    write_step("【后端】上传 app 与 main.py 并重启")
+    write_step("【后端】上传 app、main.py 与 requirements.txt 并重启")
 
     backend_dir = repo_root / "backend"
     tarball, tar_name = component_artifact("backend", repo_root, dry_run=cfg.dry_run)
@@ -912,10 +1177,52 @@ def deploy_ai(cfg: SshConfig, repo_root: Path, env: dict):
             pass
 
 
+def deploy_kb(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool):
+    write_step("【智库】构建与上传 server 代码、web-dist 并重启")
+
+    _build_kb_web(repo_root, env, skip_build, cfg.dry_run)
+    doc_service_dir = repo_root / "doc-service"
+    dist_dir = doc_service_dir / "web" / "dist"
+    if not cfg.dry_run and not dist_dir.exists():
+        raise RuntimeError(f"智库前端 dist 目录不存在: {dist_dir}（请先构建或去掉 --skip-build）")
+
+    tarball, tar_name = component_artifact("kb", repo_root, dry_run=cfg.dry_run)
+    remote_tar = send_tarball(cfg, tarball, tar_name)
+
+    kb_remote = env["KbRemote"]
+    # server 下只覆盖本次产物包含的代码/迁移，保留 .venv/.env/logs；
+    # web-dist 整体替换。进程启动不会自动迁移（AUTO_MIGRATE 默认关闭），
+    # 含新迁移时需先由专人手工执行 alembic upgrade head，部署只负责覆盖代码与重启。
+    extract_cmd = (
+        f'KB="{kb_remote}" && mkdir -p "$KB/server" "$KB/web-dist" '
+        f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
+        f'&& mkdir -p "$HOME/tmp/_ors_extract/kb" '
+        f'&& tar -xzf "{remote_tar}" -C "$HOME/tmp/_ors_extract/kb" -m --no-same-permissions --no-same-owner '
+        f'&& rm -rf "$KB/server/app" '
+        f'&& cp -rf "$HOME/tmp/_ors_extract/kb/server/." "$KB/server/" '
+        f'&& rm -rf "$KB/web-dist"/* '
+        f'&& cp -rf "$HOME/tmp/_ors_extract/kb/web/dist/." "$KB/web-dist/" '
+        f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
+        f'&& rm -f "{remote_tar}" && echo KB_UPLOAD_DONE'
+    )
+    write_info(f"远端解压到 {kb_remote}")
+    invoke_remote_cmd(cfg, extract_cmd)
+    write_ok("智库代码上传完成")
+
+    restart_supervisor(cfg, env["SupKb"])
+    write_ok("智库部署完成")
+
+    if tarball and os.path.exists(tarball):
+        try:
+            os.remove(tarball)
+        except OSError:
+            pass
+
+
 # ---------- 组件列表解析 ----------
 def parse_components(components):
     """支持逗号/分号/空格分隔，如 ["backend,ai"] / ["backend ai"] / ["all"]。"""
-    valid = ["frontend", "backend", "ai", "all"]
+    valid = ["frontend", "backend", "ai", "kb", "all"]
     joined = " ".join(components)
     parts = [p.strip() for p in re.split(r"[,;\s]+", joined) if p.strip()]
     if not parts:
@@ -924,7 +1231,7 @@ def parse_components(components):
         if c not in valid:
             raise RuntimeError(f"无效组件: '{c}'（允许: {', '.join(valid)}）")
     if "all" in parts:
-        parts = ["frontend", "backend", "ai"]
+        parts = ["frontend", "backend", "ai", "kb"]
     return parts
 
 
@@ -1007,6 +1314,23 @@ def _backup_script(environment, env, components, backup_id):
             '  emit_bkfile ai.tar.gz',
             'else',
             '  echo "BACKUP_SKIP ai 远端目录不存在"',
+            'fi',
+        ]
+    if "kb" in components:
+        kb = env["KbRemote"]
+        lines += [
+            f'KB="{kb}"',
+            'KB_ITEMS=""',
+            'for item in server/app server/alembic server/alembic.ini '
+            'server/pyproject.toml web-dist; do',
+            '  if [ -e "$KB/$item" ]; then KB_ITEMS="$KB_ITEMS $item"; fi',
+            'done',
+            'if [ -n "$KB_ITEMS" ]; then',
+            f'  tar -czf "$BK/kb.tar.gz" -C "$KB" '
+            f'{_tar_exclude_args(_KB_EXCLUDES)} $KB_ITEMS',
+            '  emit_bkfile kb.tar.gz',
+            'else',
+            '  echo "BACKUP_SKIP kb 远端目录不存在"',
             'fi',
         ]
     lines.append("echo BACKUP_DONE")
@@ -1141,11 +1465,13 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
     """把远端还原到指定备份并重启受影响的服务。
 
     还原动作与部署动作保持对称：前端「清空后解压」、后端「删除 app 后解压」、
-    AI「覆盖解压（不动 kb/embed_models/.env 等数据目录）」。
+    AI「覆盖解压（不动 kb/embed_models/.env 等数据目录）」、智库「恢复 server 代码与 web-dist
+    （不动 .venv/.env/logs）」。
     """
     bid = validate_backup_id(backup_id)
     write_step(f"【回滚】还原到备份 {bid}")
     html, be, ai = env["NginxHtml"], env["BackendRemote"], env["AiRemote"]
+    kb = env["KbRemote"]
     lines = [
         "set -euo pipefail",
         f'BK="$HOME/{BACKUP_ROOT}/{environment}/{bid}"',
@@ -1170,6 +1496,13 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
         '  tar -xzf "$BK/ai.tar.gz" -C "$AI"',
         '  echo "ROLLBACK_APPLIED ai"',
         'fi',
+        f'KB="{kb}"',
+        'if [ -f "$BK/kb.tar.gz" ]; then',
+        '  mkdir -p "$KB"',
+        '  rm -rf "$KB/server/app" "$KB/web-dist"',
+        '  tar -xzf "$BK/kb.tar.gz" -C "$KB"',
+        '  echo "ROLLBACK_APPLIED kb"',
+        'fi',
         "echo ROLLBACK_DONE",
     ]
     out = run_remote_script(cfg, "\n".join(lines), label="回滚还原")
@@ -1182,6 +1515,8 @@ def rollback_to_backup(cfg: SshConfig, environment, env, backup_id):
         restart_supervisor(cfg, env["SupBackend"])
     if "ai" in applied:
         restart_supervisor(cfg, env["SupAi"])
+    if "kb" in applied:
+        restart_supervisor(cfg, env["SupKb"])
     write_ok(f"回滚完成（{bid}）: {', '.join(applied)}")
     return bid
 
@@ -1320,7 +1655,7 @@ def main_cli(args):
         # 仅查询备份 / 执行回滚时不构建前端，无需 npm；本机模式不需要 ssh/scp
         if build_dir:
             required_tools = ["tar"]
-            if "frontend" in components and not args.skip_build:
+            if any(c in components for c in ("frontend", "kb")) and not args.skip_build:
                 required_tools.append("npm")
         elif cfg.local:
             required_tools = ["tar"]
@@ -1409,12 +1744,22 @@ def main_cli(args):
             # 固定格式输出，供 CI 抓取后写进部署摘要与通知
             print(f"DEPLOY_SCHEMA_SUMMARY={schema_summary}")
 
+        # ---------- 依赖门禁（同样在传代码之前：缺包就中止，不让线上带病重启）----------
+        # 环境默认：test 自动补装（sync），prod 只读校验（check），与数据库结构门禁同口径；
+        # CI 可经 DEPLOY_DEPENDENCY_MODE 或 --dependency-mode 覆盖。
+        dep_targets = [c for c in ("backend", "ai") if c in components]
+        dep_mode = args.dependency_mode or ("sync" if args.environment == "test" else "check")
+        if dep_targets and dep_mode != "off":
+            deploy_dependency_check(cfg, repo_root, env, dep_mode, dep_targets)
+
         if "frontend" in components:
             deploy_frontend(cfg, repo_root, env, args.skip_build)
         if "backend" in components:
             deploy_backend(cfg, repo_root, env, args.clean_remote)
         if "ai" in components:
             deploy_ai(cfg, repo_root, env)
+        if "kb" in components:
+            deploy_kb(cfg, repo_root, env, args.skip_build)
 
         # ---------- 部署后健康检查；未通过则自动回滚到本次部署前 ----------
         health_urls = _validate_health_urls(args.health_urls)
@@ -1448,12 +1793,13 @@ def main_cli(args):
 
 
 # ====================== 图形界面入口 ======================
-COMPONENT_LABELS = ["全部", "前端", "后端", "算法"]
+COMPONENT_LABELS = ["全部", "前端", "后端", "算法", "智库"]
 COMPONENT_MAP = {
     "全部": ["all"],
     "前端": ["frontend"],
     "后端": ["backend"],
     "算法": ["ai"],
+    "智库": ["kb"],
 }
 
 
@@ -1669,8 +2015,8 @@ class DeployApp:
                     f"即将部署到【生产环境】服务器 {cfg.host}，确认继续？"):
                 return
 
-        # backend/ai 重启 supervisor 需要 sudo 密码
-        needs_sudo = ("backend" in comps) or ("ai" in comps)
+        # backend/ai/kb 重启 supervisor 需要 sudo 密码
+        needs_sudo = any(c in comps for c in ("backend", "ai", "kb"))
         if needs_sudo and not cfg.sudo_password and not cfg.dry_run:
             messagebox.showerror("缺少 sudo 密码",
                                  "重启 supervisor 需要 sudo 权限，请先在配置中填写 sudo 密码。")
@@ -1710,6 +2056,8 @@ class DeployApp:
                 deploy_backend(cfg, repo_root, env, self.clean_remote_var.get())
             if "ai" in comps:
                 deploy_ai(cfg, repo_root, env)
+            if "kb" in comps:
+                deploy_kb(cfg, repo_root, env, self.skip_build_var.get())
 
             write_step("全部完成")
             write_ok(f"{environment} 环境部署结束: {', '.join(comps)}")
@@ -1744,14 +2092,14 @@ def run_gui():
 # ====================== 入口 ======================
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="OpenRobotService 一键部署脚本（前端 + 后端 + 算法）。"
+        description="OpenRobotService 一键部署脚本（前端 + 后端 + 算法 + 智库）。"
     )
     parser.add_argument("--gui", action="store_true",
                         help="启动图形界面（默认无参数即启动 GUI，此参数可显式指定）。")
     parser.add_argument("-e", "--environment", choices=["test", "prod"],
                         default="test", help="环境类型：test 或 prod。默认 test。")
     parser.add_argument("-c", "--components", nargs="+", default=["all"],
-                        help="要部署的组件：frontend, backend, ai, all。默认 all。")
+                        help="要部署的组件：frontend, backend, ai, kb, all。默认 all（含 kb）。")
     parser.add_argument("--ssh-host", dest="ssh_host", help="远程服务器地址（IP 或域名）。")
     parser.add_argument("--ssh-user", dest="ssh_user", help="SSH 用户名。")
     parser.add_argument("--ssh-port", dest="ssh_port", type=int, default=0,
@@ -1761,15 +2109,15 @@ def build_parser():
     parser.add_argument("--sudo-password", dest="sudo_password",
                         help="远端 sudo 密码（supervisorctl 需要 sudo）。")
     parser.add_argument("--skip-build", action="store_true",
-                        help="跳过前端构建（使用已存在的 frontend/dist）。")
+                        help="跳过前端构建（使用已存在的 frontend/dist 与 doc-service/web/dist）。")
     parser.add_argument("--no-clean-remote", dest="clean_remote", action="store_false",
                         help="部署前不清空远程 backend/app 目录。")
     parser.set_defaults(clean_remote=True)
     parser.add_argument("--project-path", dest="project_path",
-                        help="项目根目录（包含 frontend/backend/ai）。默认为脚本上一级目录。")
+                        help="项目根目录（包含 frontend/backend/ai/doc-service）。默认为脚本上一级目录。")
     parser.add_argument("--from-artifacts", dest="from_artifacts", metavar="DIR",
                         help="分离式部署：从 DIR 读取 build job 产出的组件 tar"
-                             "（frontend_dist.tar.gz / backend_app.tar.gz / ai_code.tar.gz）"
+                             "（frontend_dist.tar.gz / backend_app.tar.gz / ai_code.tar.gz / kb_portal.tar.gz）"
                              "并在本机直接部署；隐含本机模式与 --skip-build，无需 ssh/scp/npm。"
                              "供自托管 runner 不 checkout 源码时使用。")
     parser.add_argument("--build-artifacts", dest="build_artifacts", metavar="DIR",
@@ -1796,6 +2144,11 @@ def build_parser():
                         help="部署后端的数据库结构处理：off=跳过；check=只读校验，库落后于"
                              "代码即中止（默认）；sync=先自动补齐可安全补的列/索引，"
                              "NOT NULL 等需人工的项仍中止。")
+    parser.add_argument("--dependency-mode", dest="dependency_mode", default="",
+                        choices=["off", "check", "sync", ""],
+                        help="部署前依赖一致性处理（backend/ai 的 requirements 与运行 venv 比对）："
+                             "off=跳过；check=只读校验，缺包即中止；sync=先自动补装再复测。"
+                             "留空时 test 用 sync、prod 用 check（由 CI 传入，与 --schema-mode 同口径）。")
     parser.add_argument("--no-backup", dest="no_backup", action="store_true",
                         help="跳过部署前自动备份（不推荐：将失去本次回滚能力）。")
     parser.add_argument("--backup-keep", dest="backup_keep", type=int,

@@ -16,6 +16,7 @@ import API_CONFIG from '@/config/api';
 import { readStored } from '@/stores/authStorage';
 import SafeHtml from '@/shared/components/SafeHtml';
 import DiscussionPanel from '@/shared/components/DiscussionPanel';
+import AiParticipationToggle from '@/shared/components/AiParticipationToggle';
 import ProjectDispatchBadge from '@/shared/components/ProjectDispatchBadge';
 import TicketDynamicsCard from '@/shared/components/TicketDynamicsCard';
 import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
@@ -32,7 +33,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import type { UserItem } from '@/api/users';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
-import { uploadCommentAttachment, getProxyRelations, type ProxyRelation } from '@/api/ticket';
+import { uploadCommentAttachment, getProxyRelations, type AiParticipationMode, type ProxyRelation } from '@/api/ticket';
 import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
@@ -363,6 +364,7 @@ export default function TaskDetailPage() {
 
   // AI 摘要（后端定时写入评论，前端从评论提取展示）
   const [aiSummary, setAiSummary] = useState('');
+  const [aiParticipationMode, setAiParticipationMode] = useState<AiParticipationMode>('active');
 
   // 公司/部门审核
   const [approving, setApproving] = useState(false);
@@ -466,6 +468,7 @@ export default function TaskDetailPage() {
         // 摘要存 metadata_info.ai_summary（不混入讨论区）
         const meta = t.metadata_info || {};
         setAiSummary(typeof meta.ai_summary === 'string' ? meta.ai_summary as string : '');
+        setAiParticipationMode(meta.ai_participation_mode === 'manual' ? 'manual' : 'active');
 
         // 拉取协商阶段模板（按工单 task_type），用于「工单阶段性处理」当前节点描述
         request<{ code: number; data: { steps: StepTemplate[] } }>(`/${detailId}/steps`)
@@ -1193,6 +1196,9 @@ export default function TaskDetailPage() {
     if (!detailId) return;
     const refreshed = await request<Ticket>(`/${detailId}?load_comments=true`, { skipCache: true });
     setDetail(refreshed);
+    const refreshedMeta = refreshed.metadata_info || {};
+    setAiSummary(typeof refreshedMeta.ai_summary === 'string' ? refreshedMeta.ai_summary as string : '');
+    setAiParticipationMode(refreshedMeta.ai_participation_mode === 'manual' ? 'manual' : 'active');
     refreshTasks();
   };
 
@@ -2029,6 +2035,7 @@ export default function TaskDetailPage() {
         setDetail(t);
         const meta = t.metadata_info || {};
         setAiSummary(typeof meta.ai_summary === 'string' ? meta.ai_summary as string : '');
+        setAiParticipationMode(meta.ai_participation_mode === 'manual' ? 'manual' : 'active');
         // 二次派单感知增强（M3）：未派到指定人时的完整话术（与「我要摇人」历史详情同口径）
         setRedispatchTipDetail(t.redispatch?.result?.tip_detail || '');
         // 二次派单感知增强：派单理由（后端对接单人/提单人/管理员返回 reasoning，非空即展示）
@@ -2244,6 +2251,80 @@ export default function TaskDetailPage() {
               >
                 参与人
               </AppButton>
+              {/* 类型转换：BUG → FIX（基线缺陷） */}
+              {detail.ticket_type === 'bug' && hasPermission('backend:tasks:convert-bug-fix') && (
+                <AppButton
+                  size="small"
+                  theme="default"
+                  onClick={() => {
+                    Dialog.confirm?.({
+                      title: '转为基线缺陷？',
+                      content: '工单类型将从「BUG」升级为「基线缺陷（FIX）」，自动重置当前步骤进入修复进度流程。\n原有的复现步骤/预期结果/实际结果等缺陷字段将保留。确定继续？',
+                      confirmBtn: { content: '确认转换', theme: 'primary' },
+                      cancelBtn: '取消',
+                      onConfirm: async () => {
+                        try {
+                          await request(`/${detail.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ ticket_type: 'fix' }),
+                          });
+                          Toast({ message: '已转为基线缺陷，请启动工单进入修复进度', theme: 'success' });
+                          await refreshDetail();
+                        } catch (err) {
+                          Toast({ message: `转换失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+                        }
+                      },
+                    });
+                  }}
+                  className="detail-card__action-btn"
+                  style={{
+                    backgroundColor: 'var(--fix-soft)',
+                    color: 'var(--fix-text)',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 500,
+                  }}
+                >
+                  转基线缺陷
+                </AppButton>
+              )}
+              {/* 类型转换：FEATURE → REQUIREMENT（需求单） */}
+              {detail.ticket_type === 'feature' && hasPermission('backend:tasks:convert-feature-requirement') && (
+                <AppButton
+                  size="small"
+                  theme="default"
+                  onClick={() => {
+                    Dialog.confirm?.({
+                      title: '转为需求单？',
+                      content: '工单类型将从「功能需求」升级为「需求单（REQUIREMENT）」，自动重置当前步骤进入 8 阶段需求进度流程。确定继续？',
+                      confirmBtn: { content: '确认转换', theme: 'primary' },
+                      cancelBtn: '取消',
+                      onConfirm: async () => {
+                        try {
+                          await request(`/${detail.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ ticket_type: 'requirement' }),
+                          });
+                          Toast({ message: '已转为需求单，请启动工单进入需求进度', theme: 'success' });
+                          await refreshDetail();
+                        } catch (err) {
+                          Toast({ message: `转换失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+                        }
+                      },
+                    });
+                  }}
+                  className="detail-card__action-btn"
+                  style={{
+                    backgroundColor: 'var(--requirement-soft)',
+                    color: 'var(--requirement-text)',
+                    borderRadius: '999px',
+                    border: 'none',
+                    fontWeight: 500,
+                  }}
+                >
+                  转需求单
+                </AppButton>
+              )}
             </div>
           </div>
           {/* 代他人提单：关系横幅（代理人「你代 X 提交」/ 被代理人「X 代你提交」+ 确认跟进） */}
@@ -2941,7 +3022,12 @@ export default function TaskDetailPage() {
           onTaskUpdated={handleWsTaskUpdated}
           onMessagesClick={handleOpenReport}
           headerRight={
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <AiParticipationToggle
+                taskId={detail?.id}
+                mode={aiParticipationMode}
+                onChange={setAiParticipationMode}
+              />
               <ProjectDispatchBadge
                 projectId={detail?.project_id}
                 contactName={detail?.project_contact_person_name}
@@ -3268,7 +3354,7 @@ export default function TaskDetailPage() {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <span className="ticket-edit-form__label" style={{ marginBottom: 0 }}>✅ 工单解决方式</span>
                 {resolve.resolutionFailed && (
-                  <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>自动总结出错，请手动补充</span>
+                  <span style={{ color: 'var(--apricot)', fontSize: '12px' }}>总结失败或超时，请重试或手动填写</span>
                 )}
               </div>
               {/* ORS-1214：所见即所得富文本（持久化 Markdown，与 AI 生成格式一致），支持粘贴/拖拽/按钮插图 */}

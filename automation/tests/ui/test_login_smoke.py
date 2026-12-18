@@ -56,10 +56,10 @@ def test_login_page_loads(login_page):
 def test_login_form_controls_visible(login_page):
     from playwright.sync_api import expect
 
-    username = login_page.get_by_placeholder("请输入账号")
-    password = login_page.get_by_placeholder("请输入密码")
-    submit = login_page.get_by_text("登录", exact=True)
+    username = login_page.get_by_test_id("login-username")
+    password = login_page.get_by_test_id("login-password")
+    submit = login_page.get_by_test_id("login-submit")
 
-    expect(username.first).to_be_visible(timeout=_UI_TIMEOUT_MS)
-    expect(password.first).to_be_visible(timeout=_UI_TIMEOUT_MS)
-    expect(submit.first).to_be_visible(timeout=_UI_TIMEOUT_MS)
+    expect(username).to_be_visible(timeout=_UI_TIMEOUT_MS)
+    expect(password).to_be_visible(timeout=_UI_TIMEOUT_MS)
+    expect(submit).to_be_visible(timeout=_UI_TIMEOUT_MS)

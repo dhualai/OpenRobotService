@@ -164,7 +164,14 @@ export const buildRelevanceFilters = (
       // 我是被代理人（含 pending / acknowledged / declined）：代提关系建立即与我相关
       { field: 'principalBy', op: 'eq', value: true },
     ];
-    return [{ or: userRelatedFilters }];
+    // 「与我相关」只保留待处理项：
+    // - 已手动标记「已读」的无用工单不再展示（relatedDismissed=false）；
+    // - 已收藏的工单转移到「我关注的」，不再占用「与我相关」（followedBy != 当前用户关注）。
+    return [
+      { or: userRelatedFilters },
+      { field: 'relatedDismissed', op: 'eq', value: false },
+      { field: 'followedBy', op: 'ne', value: true },
+    ];
   }
 
   // 代他人提单：「待我跟进」= 我是被代理人 且 关系仍为 pending（尚未确认/拒绝）

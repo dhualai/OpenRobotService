@@ -130,6 +130,7 @@ class _FakeDb:
         if existing:
             self._users[existing["username"]] = existing
         self.added = None
+        self.last_upr_args = None
 
     def get_user(self, username):
         return self._users.get(username)
@@ -149,7 +150,14 @@ class _FakeDb:
         return True
 
     def add_user_project_role(self, *args, **kwargs):
+        self.last_upr_args = args
         return True
+
+    def get_all_roles(self):
+        return [
+            {"id": "role_prod_user_1234", "name": "普通用户", "role_type": "project"},
+            {"id": "user", "name": "用户", "role_type": "system"},
+        ]
 
 
 def _patch_lookup(monkeypatch, by_sub=None, by_email=None):
@@ -180,6 +188,47 @@ def test_login_sync_auto_provisions_new_user(monkeypatch):
     assert fake_db.added is not None
     assert fake_db.added["external_credentials"]["google"]["sub"] == _SUB
     assert fake_db.added["status"] == "active"
+    # 默认角色走运行时解析（普通用户），不能再写死 role_e9351224
+    assert fake_db.last_upr_args is not None
+    assert fake_db.last_upr_args[3] == "role_prod_user_1234"
+
+
+def test_resolve_default_role_prefers_plain_user(monkeypatch):
+    from app.core import google_auth
+
+    class _Roles:
+        def get_all_roles(self):
+            return [
+                {"id": "role_random_a", "name": "项目经理", "role_type": "project"},
+                {"id": "role_random_b", "name": "普通用户", "role_type": "project"},
+                {"id": "user", "name": "用户", "role_type": "system"},
+            ]
+
+    monkeypatch.setattr(google_auth, "db_manager", _Roles())
+    assert google_auth.resolve_default_role_id() == "role_random_b"
+
+
+def test_resolve_default_role_falls_back_to_system_user(monkeypatch):
+    from app.core import google_auth
+
+    class _Roles:
+        def get_all_roles(self):
+            return [{"id": "role_x", "name": "项目经理", "role_type": "project"}]
+
+    monkeypatch.setattr(google_auth, "db_manager", _Roles())
+    assert google_auth.resolve_default_role_id() == "user"
+
+
+def test_resolve_default_role_handles_db_error(monkeypatch):
+    from app.core import google_auth
+
+    class _Broken:
+        def get_all_roles(self):
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(google_auth, "db_manager", _Broken())
+    # 解析失败不抛异常，退回系统角色 user（后续插入若再失败由外层 catch 记日志）
+    assert google_auth.resolve_default_role_id() == "user"
 
 
 def test_login_sync_matches_bound_sub(monkeypatch):

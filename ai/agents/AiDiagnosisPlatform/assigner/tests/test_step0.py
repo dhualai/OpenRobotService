@@ -139,61 +139,40 @@ class TestStep0DetectPreferred:
 class TestStep0StrongPhrases:
     """强信号文案：提单 Agent 写入描述的几种写法都要抽出人名。"""
 
-    def test_extract_variants(self):
-        """正常流程：指定处理人 / 指定人 / 半角冒号 / 方括号。"""
-        # 热更正则后清缓存，避免同进程旧 pattern
-        DispatchFlow._PREFERRED_STRONG_RE = None
-        DispatchFlow._PREFERRED_SUGGEST_RE = None
-        extract = DispatchFlow._extract_strong_preferred
-        assert extract("指定处理人：张三") == "张三"
-        assert extract("指定处理人:张三") == "张三"
-        assert extract("[指定处理人：张三] 现场报障") == "张三"
-        assert extract("指定人：李四") == "李四"
-        assert extract("指定人员：王五") == "王五"
-        assert extract("[指定处理人：张三、李四]") == "张三"
-        assert extract("[指定处理人：张三、李四、王五]") == "张三"
-        assert extract("车辆定位漂移") is None
-        assert extract("转给张三") is None
-
-    def test_extract_strips_trailing_period(self):
-        """边界：人名后粘了句号/叹号时剥掉，避免『罗昊。』走拼音。"""
-        DispatchFlow._PREFERRED_STRONG_RE = None
-        DispatchFlow._PREFERRED_SUGGEST_RE = None
-        extract = DispatchFlow._extract_strong_preferred
-        assert extract("用户指定处理人：罗昊。") == "罗昊"
-        assert extract(
-            "可通过不同的人更新进信息树。用户指定处理人：罗昊。"
-        ) == "罗昊"
-        assert extract("指定处理人：张三！") == "张三"
-        assert extract("指定处理人：李四...") == "李四"
-        assert extract("[指定处理人：王五。]") == "王五"
-
-    def test_extract_suggest_by_someone(self):
-        """正常流程：建议由/让/请某人处理 → 当强信号抽人名，不调 LLM。"""
-        DispatchFlow._PREFERRED_STRONG_RE = None
-        DispatchFlow._PREFERRED_SUGGEST_RE = None
-        DispatchFlow._PREFERRED_OWNER_RE = None
-        extract = DispatchFlow._extract_strong_preferred
-        assert extract("这个问题建议由罗昊处理") == "罗昊"
-        assert extract("建议让张三跟进一下") == "张三"
-        assert extract("建议请李四看一下地图") == "李四"
-        assert extract("建议交给王五") == "王五"
-        assert extract("建议安排给赵六负责") == "赵六"
-        # 无「由/让…」的纯版本建议，不误抽
-        assert extract("建议最早2.5.0要更新掉") is None
-
-    def test_extract_owner_phrase(self):
-        """正常流程：某某才是负责… / 应该是某某负责（重派备注常见）。"""
+    @pytest.mark.parametrize("text,expected", [
+        ("指定处理人：张三", "张三"),
+        ("指定处理人:张三", "张三"),
+        ("[指定处理人：张三] 现场报障", "张三"),
+        ("指定人：李四", "李四"),
+        ("指定人员：王五", "王五"),
+        ("[指定处理人：张三、李四]", "张三"),
+        ("[指定处理人：张三、李四、王五]", "张三"),
+        ("车辆定位漂移", None),
+        ("转给张三", None),
+        ("用户指定处理人：罗昊。", "罗昊"),
+        ("可通过不同的人更新进信息树。用户指定处理人：罗昊。", "罗昊"),
+        ("指定处理人：张三！", "张三"),
+        ("指定处理人：李四...", "李四"),
+        ("[指定处理人：王五。]", "王五"),
+        ("这个问题建议由罗昊处理", "罗昊"),
+        ("建议让张三跟进一下", "张三"),
+        ("建议请李四看一下地图", "李四"),
+        ("建议交给王五", "王五"),
+        ("建议安排给赵六负责", "赵六"),
+        ("建议最早2.5.0要更新掉", None),
+        ("罗昊才是负责这个的", "罗昊"),
+        ("张三才是负责地图编辑的", "张三"),
+        ("应该是李四负责", "李四"),
+        ("应该由王五来负责这块", "王五"),
+        ("其实是赵六负责的", "赵六"),
+        ("【重新派单备注】钱七才是负责人", "钱七"),
+    ])
+    def test_extract_strong_preferred_phrases(self, text, expected):
+        """强信号文案（指定/建议/负责/句末标点）统一抽人名。"""
         DispatchFlow._PREFERRED_STRONG_RE = None
         DispatchFlow._PREFERRED_SUGGEST_RE = None
         DispatchFlow._PREFERRED_OWNER_RE = None
-        extract = DispatchFlow._extract_strong_preferred
-        assert extract("罗昊才是负责这个的") == "罗昊"
-        assert extract("张三才是负责地图编辑的") == "张三"
-        assert extract("应该是李四负责") == "李四"
-        assert extract("应该由王五来负责这块") == "王五"
-        assert extract("其实是赵六负责的") == "赵六"
-        assert extract("【重新派单备注】钱七才是负责人") == "钱七"
+        assert DispatchFlow._extract_strong_preferred(text) == expected
 
     def test_owner_phrase_assigns_on_redispatch_remark(self):
         """正常流程：重派备注写『某某才是负责的』→ 直接派此人。"""
@@ -851,65 +830,31 @@ class TestStep0BlocksRedispatch:
 class TestStep0LlmJson:
     """弱信号 JSON：中文引号也能解析。"""
 
-    def test_cn_quotes(self):
-        """边界：模型用中文引号包 JSON 仍能抽出人名。"""
-        data = DispatchFlow._loads_llm_json(
-            "好的\n{“has_preference”: true, “preferred_name”: “张三”}"
-        )
+    @pytest.mark.parametrize("raw,expected", [
+        ("好的\n{“has_preference”: true, “preferred_name”: “张三”}", "张三"),
+        ('{"has_preference": true, "preferred_name": "李四"}', "李四"),
+    ])
+    def test_loads_json_with_quotes_and_plain(self, raw, expected):
+        """标准 JSON 与中文引号包 JSON 都能抽出人名。"""
+        data = DispatchFlow._loads_llm_json(raw)
         assert data is not None
         assert data.get("has_preference") is True
-        assert data.get("preferred_name") == "张三"
-
-    def test_plain_json(self):
-        """正常流程：标准 JSON。"""
-        data = DispatchFlow._loads_llm_json(
-            '{"has_preference": true, "preferred_name": "李四"}'
-        )
-        assert data["preferred_name"] == "李四"
+        assert data.get("preferred_name") == expected
 
 
 class TestAdmissionJobLevel:
-    """智能派单准入：职级也要有。"""
+    """智能派单准入：职级也要有，旧单责任树空不影响准入。"""
 
-    def test_skip_zero_job_level(self):
-        """边界：有部门有模块但职级为 0 → 不进准入池。"""
+    @pytest.mark.parametrize("row,expected_id", [
+        ({"id": "u-0", "name": "零级", "department": "智能规划研究院", "job_level": 0,
+          "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}}}, None),
+        ({"id": "u-1", "name": "一线", "department": "智能规划研究院", "job_level": 1,
+          "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}}}, "u-1"),
+        ({"id": "u-2", "name": "一线", "department": "智能规划研究院", "job_level": 1,
+          "responsibility_modules": {}}, "u-2"),
+    ])
+    def test_build_profiles_enforces_job_level(self, row, expected_id):
         from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
 
-        rows = [{
-            "id": "u-0",
-            "name": "零级",
-            "department": "智能规划研究院",
-            "job_level": 0,
-            "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}},
-        }]
-        assert _build_profiles(rows) == []
-
-    def test_keep_job_level_one(self):
-        """正常流程：职级 1 且部门模块齐全 → 进池。"""
-        from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
-
-        rows = [{
-            "id": "u-1",
-            "name": "一线",
-            "department": "智能规划研究院",
-            "job_level": 1,
-            "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}},
-        }]
-        out = _build_profiles(rows)
-        assert len(out) == 1
-        assert out[0].id == "u-1"
-
-    def test_keep_without_legacy_modules(self):
-        """旧单责任树删除后：不再因 responsibility_modules 为空把人挡在准入池外。"""
-        from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
-
-        rows = [{
-            "id": "u-2",
-            "name": "一线",
-            "department": "智能规划研究院",
-            "job_level": 1,
-            "responsibility_modules": {},
-        }]
-        out = _build_profiles(rows)
-        assert len(out) == 1
-        assert out[0].id == "u-2"
+        out = _build_profiles([row])
+        assert [p.id for p in out] == ([expected_id] if expected_id else [])

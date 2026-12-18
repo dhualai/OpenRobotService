@@ -1343,7 +1343,3 @@ def summarize_reassign_stats() -> dict:
         ),
     }
 
-
-async def classify_reassign_stats(*, use_llm: bool = False, persist: bool = False, force: bool = False) -> dict:
-    """保留旧入口；分类已改为只读固定信号，不再调 LLM。"""
-    return summarize_reassign_stats()

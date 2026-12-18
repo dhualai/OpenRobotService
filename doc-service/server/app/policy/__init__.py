@@ -24,6 +24,7 @@ from app.policy.engine import (
     can_mutate_entity,
     can_protect,
     can_publish_version,
+    can_read_requirements,
     can_view_product,
     redact_title,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "can_mutate_entity",
     "can_protect",
     "can_publish_version",
+    "can_read_requirements",
     "can_view_product",
     "redact_title",
 ]

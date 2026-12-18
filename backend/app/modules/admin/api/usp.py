@@ -16,6 +16,7 @@ from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_content, usp_release_store
+from app.modules.admin.services.usp_release_features import MAX_CHANGES, ReleaseFeatureChange, rename_published_changes
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
 from app.modules.admin.services.product_versions import version_product
@@ -33,7 +34,7 @@ router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(re
 # 仍要求登录；编辑类接口继续走上面的受保护 router。
 public_router = APIRouter(prefix="/usp", tags=["usp-product"])
 VersionId = Annotated[str, Path(min_length=1, max_length=100)]
-MemberRole = Literal["负责人", "产品经理", "研发", "测试"]
+MemberRole = Literal["负责人", "产品经理", "研发", "前端", "后端", "算法", "数据", "测试"]
 DefaultForTaskType = Literal["requirement", "fix"]
 
 
@@ -58,6 +59,12 @@ class DocumentsUpdate(BaseModel):
     document_ids: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(max_length=200)
 
 
+class ReleaseTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str | None = Field(default=None, max_length=32, pattern=r"^(?:[1-9][0-9]{0,18}|default:[1-4])$")
+
+
 class VersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -75,6 +82,7 @@ class ReleaseUpdate(BaseModel):
     tip: str = Field(max_length=10000)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     publish: bool = False
+    feature_changes: list[ReleaseFeatureChange] | None = Field(default=None, max_length=MAX_CHANGES)
 
 
 class KnowledgeReleaseUpdate(BaseModel):
@@ -325,6 +333,7 @@ def rename_version(
         bindings = [{"role": member["role"], "user_id": member["user_id"], "updated_by": updated_by} for member in members]
         meta = version_schedule.manual_metadata(settings, version_schedule.utcnow(), source_ids)
         meta["previous_ids"] = [alias for alias in meta.get("previous_ids", []) if version_schedule.canonical_id(alias) != target_id]
+        rename_published_changes(db, meta, version_id, target_id)
         db.add(UspVersion(version_id=target_id, members=bindings, document_ids=document_ids, members_configured=members_configured, updated_by=updated_by, version_meta=meta))
         db.flush()
         replace_compatibility_members(db, target_id, bindings)
@@ -410,7 +419,8 @@ def get_weekly_release_task(
 
 @router.post("/versions/{version_id}/release-task")
 def trigger_weekly_release_task(
-    version_id: VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    version_id: VersionId, body: ReleaseTaskCreate | None = None,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
     from app.modules.admin.services.usp_weekly_release import ensure_release, release_task_state
 
@@ -426,7 +436,9 @@ def trigger_weekly_release_task(
             return state
         if not state["can_generate"]:
             raise HTTPException(409, detail=state["message"])
-        ensure_release(db, settings.version_id, now)
+        ticket = ensure_release(db, settings.version_id, now, step_id=body.step_id if body else None, actor=actor)
+        if ticket is None:
+            raise HTTPException(409, detail="版本单配置已变更，请刷新后重试")
         db.commit()
         return release_task_state(db, release_settings(db, version_id), now, can_edit=True)
     except IntegrityError:
@@ -447,7 +459,14 @@ def put_release(
 ):
     require_release_editor(actor)
     settings = release_settings(db, version_id)
-    usp_release_store.save_draft(db, settings, actor, body.content, body.tip, body.revision, publish=body.publish)
+    try:
+        usp_release_store.save_draft(
+            db, settings, actor, body.content, body.tip, body.revision, publish=body.publish,
+            feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
+        )
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Release 或功能表已更新，请刷新后重试") from None
     return release_response(db, settings, actor)
 
 

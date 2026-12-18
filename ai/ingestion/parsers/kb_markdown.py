@@ -1010,7 +1010,3 @@ def _extract_images(md_text: str) -> List[str]:
         m.group(1)
         for m in re.finditer(r'!\[[^\]]*\]\((?:\./)?(media/[^)]+)\)', md_text)
     ]
-
-
-def create_domain_ingester(domain: str, kb_root: Optional[Path] = None) -> KBDomainIngester:
-    return KBDomainIngester(domain=domain, kb_root=kb_root)

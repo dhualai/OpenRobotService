@@ -21,7 +21,7 @@ try:
     import asyncmy  # noqa: F401
     _ASYNC_DIALECT = "mysql+asyncmy"
 except ModuleNotFoundError:
-    import aiomysql  # noqa: F401
+    import aiomysql  # noqa: F401  # import-audit: allow（asyncmy 的回退驱动，可不声明）
     _ASYNC_DIALECT = "mysql+aiomysql"
 ASYNC_DATABASE_URL = DATABASE_URL.replace('mysql+pymysql', _ASYNC_DIALECT)
 async_engine = create_async_engine(

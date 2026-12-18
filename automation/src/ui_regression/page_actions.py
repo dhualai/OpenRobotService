@@ -257,7 +257,7 @@ class UiPageActions:
         target.click()
 
         days = self.page.locator("td.ant-picker-cell[title]")
-        popup = self.page.locator(".ant-picker-dropdown:visible").filter(has=days).last
+        popup = self.page.locator(".ant-picker-dropdown:not(.ant-picker-dropdown-hidden)").filter(has=days).last
         day_cells = popup.locator("td.ant-picker-cell[title]")
 
         target_date = datetime.strptime(value, "%Y-%m-%d %H:%M").date()
@@ -269,6 +269,11 @@ class UiPageActions:
             visible_dates = day_cells.evaluate_all(
                 r"(cells) => cells.map(cell => cell.title).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))"
             )
+            if not visible_dates:
+                self.page.wait_for_timeout(300)
+                visible_dates = day_cells.evaluate_all(
+                    r"(cells) => cells.map(cell => cell.title).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))"
+                )
             if not visible_dates:
                 raise AssertionError("日期控件未显示可选日期")
             direction = _calendar_month_direction(target_date, visible_dates)

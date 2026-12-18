@@ -8,6 +8,7 @@
 Wave 2.1 完成：双 Project 合并为单一 `Project` 类（表 `project`，String 主键 `code`）。
 """
 from app.models.base import Base
+from app.models.product_test_report import ProductTestReport
 from app.models.learning import LearningArticle, LearningArticleVersion, LearningQuestion, LearningGeneration, LearningAudit
 from app.models.knowledge import (
     KnowledgePublication, KnowledgeLike, KnowledgeLikeEvent,
@@ -56,6 +57,7 @@ from app.models.task import (
     ArchiveReport,
     TaskParticipant,
     TaskParticipantRole,
+    TaskRelatedDismissal,
 )
 
 # 公告（活动中心：首页公告条 + 抽屉公告全文）
@@ -165,6 +167,8 @@ from app.models.dar_report import DarWeeklyReport
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_agent_review import TaskAgentReview
 from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
+# AI 检视台账（后台「系统工具 → AI 检视台账」）
+from app.models.ai_review_ledger import AiReviewLedgerPR, AiReviewLedgerItem
 
 # AI 回答反馈（1203：服务号「我要摇人」回答后的不满意反馈）
 from app.models.ai_feedback import AiAnswerFeedback
@@ -216,7 +220,7 @@ __all__ = [
     # task
     "Task", "TaskComment", "TaskStatus", "TaskPriority", "TaskType", "TaskUserMapping", "TaskStep",
     "TaskRelation", "RelationType", "SystemConfig", "ArchiveReport",
-    "TaskParticipant", "TaskParticipantRole",
+    "TaskParticipant", "TaskParticipantRole", "TaskRelatedDismissal",
     # announcement
     "Announcement", "AnnouncementStatus",
     # task dispatch log
@@ -257,6 +261,8 @@ __all__ = [
     "DarWeeklyReport",
     "TaskAgentReplyOrigin",
     "TaskAgentReview",
+    # AI 检视台账
+    "AiReviewLedgerPR", "AiReviewLedgerItem",
     # kb supplement (ORS-1159)
     "KbSupplementQuestion", "KbSupplementDraft",
     "AiAnswerFeedback",
