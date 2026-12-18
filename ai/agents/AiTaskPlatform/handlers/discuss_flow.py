@@ -338,12 +338,16 @@ class DiscussFlow:
         is_cancelled=None,
         on_token=None,
         on_rewrite=None,
+        trigger: str = "mention",
     ) -> dict:
         """@U老师 讨论入口：登记运行（同工单同问题去重）后执行。
 
         去重覆盖双击、主动模式重复触发、多标签页 / 两个用户同时提交：第二个请求
         不另起一遍排查、不重复写评论，直接说明结果会回复在同一工单。
         运行状态由 runtime/run_registry 统一维护，异常路径也会标记 failed。
+
+        trigger: 回复来源（mention=用户显式@ / proactive=系统主动介入），
+        写入 task_agent_reply_origins 供开发者模式统计。
         """
         t0 = time.perf_counter()
 
@@ -357,6 +361,7 @@ class DiscussFlow:
                 on_token=on_token,
                 on_rewrite=on_rewrite,
                 run=run,
+                trigger=trigger,
             )
 
         def _duplicate(dup):
@@ -387,6 +392,7 @@ class DiscussFlow:
         on_token=None,
         on_rewrite=None,
         run=None,
+        trigger: str = "mention",
     ) -> dict:
         """@U老师 讨论：基于讨论历史 + 工单上下文 + 按需附件/历史工单 回复。
 
@@ -1366,8 +1372,11 @@ class DiscussFlow:
             comment_reply = "本轮排查步骤已跑完，但没有生成文字结论。请再 @U老师 一次，或根据过程区步骤补充问题。"
             reply = comment_reply
             await _emit_discuss_hook(on_rewrite, reply)
+        comment_id = None
         try:
-            self._add_diagnosis_comment_short(int(task_id), comment_reply, trigger="mention")
+            comment_id = self._add_diagnosis_comment_short(
+                int(task_id), comment_reply, trigger=trigger or "mention",
+            )
         except Exception as e:
             logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
@@ -1395,7 +1404,7 @@ class DiscussFlow:
         return {
             "task_id": task_id,
             "reply": reply.strip(),
-            "comment_id": None,
+            "comment_id": comment_id,
             "reasoning_trace": reasoning_trace,  # 透明化 planning（G6）
             "_trace": self._pop_trace(),
             "_total_ms": total_ms,

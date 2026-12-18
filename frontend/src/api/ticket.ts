@@ -449,3 +449,14 @@ export async function dismissRelatedTicket(taskId: string | number): Promise<voi
 export async function restoreRelatedTicket(taskId: string | number): Promise<void> {
   await request(`/${Number(taskId)}/related-dismiss`, { method: 'DELETE' });
 }
+
+// ── U老师 主动回复模式（工单级开关）─────────────────────────────
+
+export type AiParticipationMode = 'active' | 'manual';
+
+/** PATCH /{task_id}/ai-participation-mode —— 切换本工单是否允许 U老师 主动回复 */
+export const setAiParticipationMode = (ticketId: string | number, mode: AiParticipationMode) =>
+  request<{ code?: number; data?: { task_id?: number; ai_participation_mode?: AiParticipationMode } }>(
+    `/${Number(ticketId)}/ai-participation-mode`,
+    { method: 'PATCH', body: JSON.stringify({ mode }) },
+  );

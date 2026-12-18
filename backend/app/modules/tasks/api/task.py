@@ -1915,6 +1915,51 @@ class UspVersionUpdate(BaseModel):
     pending: bool = Field(False, description="true=版本待定（清除已关联版本）")
 
 
+class AiParticipationModeUpdate(BaseModel):
+    """工单级 U老师 主动回复开关：active=主动介入 / manual=仅显式 @U老师。"""
+    mode: str = Field(..., pattern="^(active|manual)$", description="active 或 manual")
+
+
+@router.patch("/{task_id}/ai-participation-mode", summary="更新 U老师 主动回复模式")
+async def update_task_ai_participation_mode(
+    task_id: int,
+    body: AiParticipationModeUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """切换本工单 U老师 是否主动加入讨论。
+
+    manual 时主动介入 Worker 只记录水位线、不主动回复（用户显式 @U老师 不受影响）；
+    active 时恢复 ai_summary 更新后的主动判断。权限与工单更新一致：相关人或管理员。
+    """
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="任务未找到")
+    can_operate = has_permission_code(current_user, "backend:tasks:operate")
+    roles = await get_ticket_roles(db, ticket, current_user)
+    if not can_operate and not (roles and roles.is_related):
+        raise HTTPException(status_code=403, detail="无权限修改此工单的 AI 参与模式")
+
+    meta = dict(ticket.metadata_info or {})
+    if body.mode == "manual":
+        meta["ai_participation_mode"] = "manual"
+    else:
+        meta.pop("ai_participation_mode", None)  # 缺省即 active
+    ticket.metadata_info = meta
+    await db.commit()
+    await db.refresh(ticket)
+    try:
+        await ws_broadcast_task_updated(task_id, ticket)
+    except Exception:
+        pass
+    logger.info(
+        f"[ai_participation] task={task_id} mode={body.mode} operator={actor_username(current_user)}")
+    return {"code": 0, "data": {
+        "task_id": task_id,
+        "ai_participation_mode": body.mode,
+    }}
+
+
 @router.patch("/{task_id}/usp-version", summary="关联/更新 USP 产品版本")
 async def update_task_usp_version(
     task_id: int,
