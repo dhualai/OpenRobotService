@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MainLayout from '../MainLayout';
@@ -68,6 +68,22 @@ describe('系统任务及两类任务角标', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新数量' }));
     await waitFor(() => expect(screen.getByTestId('nav-badge-tasks')).toHaveTextContent('7'));
     expect(screen.getByTestId('task-category-count-tickets')).toHaveTextContent('5');
+  });
+
+  it('旧计数响应晚于答题后的刷新返回时，不恢复已清除的学习提醒', async () => {
+    renderCounts();
+    await waitFor(() => expect(screen.getByTestId('nav-badge-tasks')).toHaveTextContent('9'));
+    let resolveOldCount: (value: { count: number }) => void = () => {};
+    const oldCount = new Promise<{ count: number }>((resolve) => { resolveOldCount = resolve; });
+    mocks.questionCount.mockReturnValueOnce(oldCount).mockResolvedValue({ count: 0 });
+    fireEvent.click(screen.getByRole('button', { name: '刷新数量' }));
+    await waitFor(() => expect(mocks.questionCount).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: '刷新数量' }));
+    await waitFor(() => expect(screen.getByTestId('nav-badge-tasks')).toHaveTextContent('5'));
+
+    await act(async () => { resolveOldCount({ count: 4 }); });
+    expect(screen.getByTestId('nav-badge-tasks')).toHaveTextContent('5');
+    expect(screen.queryByTestId('task-category-count-learning')).not.toBeInTheDocument();
   });
 
   it('零数量不展示角标，大数量显示999+', async () => {

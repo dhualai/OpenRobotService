@@ -346,21 +346,25 @@ async def test_review_edit_enforces_assignee_state_and_revisions(learning_db, mo
 @pytest.mark.asyncio
 async def test_learning_question_badge_counts_only_current_approved_enabled_questions(learning_db, monkeypatch):
     article, pending, task = await submit(learning_db, monkeypatch)
-    assert await learner_service.question_count(learning_db) == {"count": 0}
+    assert await learner_service.question_count(learning_db, actor("alice")) == {"count": 0}
     result = await reviews.decide(learning_db, actor("alice"), task.id,
         ReviewDecision(revision=pending["revision"], action="approve", verified=True))
-    assert await learner_service.question_count(learning_db) == {"count": 0}
+    assert await learner_service.question_count(learning_db, actor("alice")) == {"count": 0}
     item = await service.question_action(learning_db, administrator(), pending["id"],
         QuestionAction(revision=result["revision"] + 1, action="enable"))
-    assert await learner_service.question_count(learning_db) == {"count": 1}
+    assert await learner_service.question_count(learning_db, actor("alice")) == {"count": 1}
+    assert await learner_service.question_count(learning_db, actor("bob")) == {"count": 1}
+    await learner_service.submit_answer(learning_db, actor("alice"), article["id"], item["id"], ["A"])
+    assert await learner_service.question_count(learning_db, actor("alice")) == {"count": 0}
+    assert await learner_service.question_count(learning_db, actor("bob")) == {"count": 1}
     row = await learning_db.get(LearningQuestion, item["id"])
     row.article_version = 999
     await learning_db.commit()
-    assert await learner_service.question_count(learning_db) == {"count": 0}
+    assert await learner_service.question_count(learning_db, actor("bob")) == {"count": 0}
     row.article_version = 1
     (await learning_db.get(LearningArticle, article["id"])).enabled = False
     await learning_db.commit()
-    assert await learner_service.question_count(learning_db) == {"count": 0}
+    assert await learner_service.question_count(learning_db, actor("bob")) == {"count": 0}
 
 
 @pytest.mark.asyncio

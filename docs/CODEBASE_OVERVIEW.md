@@ -66,7 +66,7 @@
 - 共享逻辑位于 `backend/app/services/learning_reviews.py`：复用 `tasks`、`task_operation_logs` 和现有 Assigner Worker 发布入口，不新增表或迁移；题目状态和审核工单原子创建，派单/通知在提交之后执行。保持共享服务在中立层，避免后台管理和任务模块循环导入。
 - 新增 `/api/tasks/learning/reviews`、`/{task_id}`、`/{task_id}/decision`、`/{task_id}/content`；列表仅当前审核人可见，详情按提交人/当前审核人授权。审核工单归工单任务，详情路由为 `/tasks/reviews/:taskId`，兼容历史 `/tasks/learning/reviews/:taskId`；普通工单/通知详情自动转入专用审核页。学习任务不再嵌入审核列表。
 - 审核人可直接通过或编辑题目和脱敏文章，双修订号防覆盖。文章编辑创建新版本并使其他题目及审核失效，当前工单保留并重新绑定新快照；审核结果关闭工单，通过不自动启用题目。历史/编辑快照取自受限 `LearningAudit`，通用工单接口不能改审核关联元数据或直接完成审核。
-- `/api/tasks/learning/question-count` 仅统计启用文章当前版本的已审核且启用题目。`MainLayout` 统一轮询工单与题目计数，通过 `TaskCountsContext` 向两个分类入口共享，`TaskCategoryTabs` 显示各自角标；底部系统任务角标为两类总和，学习审核单只在工单侧计一次。
+- `/api/tasks/learning/question-count` 按当前登录用户统计启用文章当前版本中已审核且启用、本人未提交答案的题目；复用学习进度统计口径，重复提交不重复扣减，他人及旧版本答题不影响待答数。`MainLayout` 统一轮询工单与题目计数，通过 `TaskCountsContext` 向两个分类入口共享，`TaskCategoryTabs` 显示各自角标；`LearnerStudy` 答题成功后立即刷新计数，全部答完隐藏学习角标。底部系统任务角标为两类总和，学习审核单只在工单侧计一次。
 
 ### 2026-11-20 增量：后台题目生成与知识点维护
 

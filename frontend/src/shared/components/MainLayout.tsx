@@ -95,6 +95,7 @@ export default function MainLayout() {
   // 无用户名时无法计算「待我处理」，不展示角标。
   const [mineTicketCount, setMineTicketCount] = useState<number | null>(null);
   const [learningQuestionCount, setLearningQuestionCount] = useState<number | null>(null);
+  const learningCountRequestRef = useRef(0);
   const [countRefreshKey, setCountRefreshKey] = useState(0);
   const refreshTaskCounts = useCallback(() => setCountRefreshKey((current) => current + 1), []);
   const countOwner = userId || username;
@@ -140,10 +141,13 @@ export default function MainLayout() {
   }, [username, userId, projectIds]);
 
   const fetchLearningQuestionCount = useCallback(async () => {
+    const requestId = ++learningCountRequestRef.current;
     if (!username && !userId) return;
     try {
       const { count } = await getLearningQuestionCount();
-      if (countOwnerRef.current === (userId || username)) setLearningQuestionCount(count);
+      if (requestId === learningCountRequestRef.current && countOwnerRef.current === (userId || username)) {
+        setLearningQuestionCount(count);
+      }
     } catch { return; }
   }, [username, userId]);
 

@@ -212,12 +212,10 @@ async def get_progress(db, actor):
     }
 
 
-async def question_count(db):
-    query = _enabled_questions().join(LearningArticle, LearningQuestion.article_id == LearningArticle.id).where(
-        LearningArticle.enabled.is_(True), LearningArticle.active_version > 0,
-        LearningQuestion.article_version == LearningArticle.active_version,
-    )
-    return {"count": (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()}
+async def question_count(db, actor):
+    article_ids = (await db.execute(_published_articles().with_only_columns(LearningArticle.id))).scalars().all()
+    counts = await _course_counts(db, _actor_id(actor), article_ids)
+    return {"count": sum(total - answered for total, answered, _ in counts.values())}
 
 
 async def list_wrongbook(db, actor, status: str = ""):
