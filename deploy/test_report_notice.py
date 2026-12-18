@@ -37,6 +37,7 @@ def deployment_request(path, run_id, attempt, sha):
 
     request = json.loads(Path(path).read_text(encoding="utf-8"))
     context = request["context"]
+    deployment_id = request.get("deployment_id", "")
     if (
         request["run_id"] != run_id
         or request["run_attempt"] != attempt
@@ -46,7 +47,9 @@ def deployment_request(path, run_id, attempt, sha):
         or context["sha"] != sha[:8]
     ):
         raise ValueError("报告请求与成功的测试部署不匹配")
-    return context
+    if not isinstance(deployment_id, str) or (deployment_id and not ID.fullmatch(deployment_id)):
+        raise ValueError("报告请求中的测试部署记录编号无效")
+    return context, deployment_id
 
 
 def verify_source(api, run_id, attempt, repository):
@@ -131,7 +134,7 @@ def process(command, path):
     run_id = os.environ["DEPLOYMENT_RUN_ID"]
     attempt = os.environ["DEPLOYMENT_RUN_ATTEMPT"]
     sha = os.environ["DEPLOYMENT_SHA"]
-    context = deployment_request(path, run_id, attempt, sha)
+    context, deployment_id = deployment_request(path, run_id, attempt, sha)
     current_run = int(os.environ["GITHUB_RUN_ID"])
     current_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     if command == "prepare":
@@ -141,6 +144,8 @@ def process(command, path):
             print(f"测试部署 {run_id}/{attempt} 已发送通知，跳过重复通知")
             return 0
 
+        if deployment_id:
+            output("deployment_id", deployment_id)
         print(f"为测试部署 {run_id}/{attempt}（{sha}）运行本次自动化验收")
         return 0
 

@@ -1973,6 +1973,43 @@ jobs:
           echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
           echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
 
+      - name: Record deployment
+        id: record-deployment
+        # 记录实际发布的 SHA。环境 job 自动创建的记录使用触发工作流时的 SHA。
+        if: ${{ steps.apply.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_ENVIRONMENT: ${{ needs.plan.outputs.environment }}
+        with:
+          script: |
+            const repository = { owner: context.repo.owner, repo: context.repo.repo };
+            const sha = process.env.DEPLOYMENT_SHA;
+            const environment = process.env.DEPLOYMENT_ENVIRONMENT;
+            const { data: deployment } = await github.rest.repos.createDeployment({
+              ...repository,
+              ref: sha,
+              environment,
+              auto_merge: false,
+              required_contexts: [],
+              transient_environment: true,
+            });
+            if (environment === 'test') {
+              if (deployment.sha !== sha || !Number.isSafeInteger(deployment.id) || deployment.id < 1) {
+                throw new Error('创建的部署记录与实际发布提交不一致');
+              }
+              const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+              await github.rest.repos.createDeploymentStatus({
+                ...repository,
+                deployment_id: deployment.id,
+                state: 'success',
+                log_url: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}`,
+                auto_inactive: false,
+              });
+              core.setOutput('deployment_id', String(deployment.id));
+            }
+
       - name: Capture test deployment notification
         id: test-notice
         if: ${{ success() && needs.plan.outputs.environment == 'test' }}
@@ -1991,6 +2028,7 @@ jobs:
           COMPONENTS: ${{ needs.plan.outputs.components }}
           GIT_REF: ${{ needs.plan.outputs.git_ref }}
           COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_ID: ${{ steps.record-deployment.outputs.deployment_id }}
           SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
           PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
           VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
@@ -2006,7 +2044,8 @@ jobs:
           sys.path.insert(0, "_artifacts/deploy")
           from notify import collect
           data = dict(run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
-                      sha=os.environ["COMMIT_SHA"], context=collect())
+                      sha=os.environ["COMMIT_SHA"], deployment_id=os.environ["DEPLOYMENT_ID"],
+                      context=collect())
           request = json.dumps(data, ensure_ascii=False)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"request={request}", file=output)
@@ -2078,27 +2117,6 @@ jobs:
                   -H "Content-Type: application/json" -d "$payload" "$api" > /dev/null
             echo "已创建发行说明 Release（tag=prod-release-notes，$(wc -c < "$f") 字节）"
           fi
-
-      - name: Record deployment
-        # 为「下次部署」的工单验收提供范围起点：ticket-acceptance 用
-        # Deployments API 找最近一次 success 部署的 sha。失败不阻断部署。
-        # ref 一律传本次部署的确切 sha：传分支名时 API 会解析成「创建请求那一刻
-        # 的分支 HEAD」，部署进行中若有新合并，sha 会漂移到没部署过的提交上，
-        # 下次的拓扑窗口/工单验收范围起点就错了。
-        if: ${{ steps.apply.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.repos.createDeployment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: '${{ needs.plan.outputs.git_sha }}',
-              environment: '${{ needs.plan.outputs.environment }}',
-              auto_merge: false,
-              required_contexts: [],
-              transient_environment: true,
-            });
 
   # 只交接，报告等待在独立 Test Gate 运行中，释放同环境部署并发组。
   queue-test-report-notification:

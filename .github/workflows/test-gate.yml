@@ -68,6 +68,7 @@ jobs:
       actions: read
     outputs:
       already_notified: ${{ steps.prepare.outputs.already_notified }}
+      deployment_id: ${{ steps.prepare.outputs.deployment_id }}
     steps:
       - name: Validate deployment report inputs
         env:
@@ -116,6 +117,7 @@ jobs:
       deployment_commit: ${{ inputs.deployment_sha }}
       deployment_run_id: ${{ inputs.deployment_run_id }}
       deployment_run_attempt: ${{ inputs.deployment_run_attempt }}
+      deployment_id: ${{ needs.prepare-deployment-report.outputs.deployment_id }}
       direct_test_site: true
       report_suite: true
     secrets:
@@ -1042,13 +1044,25 @@ jobs:
           )
           learner = load_current_learner_course(output / "ui-learner-evidence", commit=commit)
           deployment_run = os.environ["DEPLOYMENT_RUN_ID"]
+          ui_jobs = json.loads(Path(ui_jobs_file).read_text(encoding="utf-8"))
           browser_logs = browser_acceptance_log_links(
-              json.loads(Path(ui_jobs_file).read_text(encoding="utf-8")),
+              ui_jobs,
               os.environ["GITHUB_REPOSITORY"], run_id, attempt,
           ) if deployment_run else None
           label = f"测试提交 {commit[:8]} · Test Gate #{run_number} · 第 {attempt} 次运行"
           if deployment_run and os.environ["UI_JOB_RESULT"] != "success":
-              label += " · 页面回归有未通过或未完成的步骤，详见本次结果"
+              failed_ui_steps = {
+                  step["name"]
+                  for page in ui_jobs for job in page["jobs"]
+                  if job["name"].startswith("Test-site acceptance / ")
+                  for step in job.get("steps", []) if step["conclusion"] == "failure"
+              }
+              if "Verify active test deployment" in failed_ui_steps:
+                  label += " · 部署成功，页面验收因版本未核验而未执行"
+              elif "Recheck the active test deployment before accepting evidence" in failed_ui_steps:
+                  label += " · 运行后无法确认部署版本，页面结果记为本次未验证"
+              else:
+                  label += " · 页面回归有未通过或未完成的步骤，详见本次结果"
           target = Path(destination)
           target.parent.mkdir(parents=True, exist_ok=True)
           target.write_text(
