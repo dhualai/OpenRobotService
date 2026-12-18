@@ -3,7 +3,8 @@ import API_CONFIG from '@/config/api';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 
 export const USP_MEMBER_ROLES = ['负责人', '产品经理', '研发', '测试'] as const;
-export type UspMemberRole = typeof USP_MEMBER_ROLES[number];
+export const USP_DEVELOPMENT_ROLES = ['前端', '后端', '算法', '数据'] as const;
+export type UspMemberRole = typeof USP_MEMBER_ROLES[number] | typeof USP_DEVELOPMENT_ROLES[number];
 
 /** 该成员可默认加入的工单类型 */
 export const DEFAULT_FOR_TASK_TYPES = ['requirement', 'fix'] as const;
@@ -14,13 +15,17 @@ export const USP_ROLE_TO_TASK_ROLES: Record<UspMemberRole, readonly string[]> = 
   '负责人': ['产品经理'],
   '产品经理': ['产品经理'],
   '研发': ['开发'],
+  '前端': ['开发'],
+  '后端': ['开发'],
+  '算法': ['开发'],
+  '数据': ['开发'],
   '测试': ['测试'],
 };
 
 /** 工单角色 → 可以由哪些 USP 角色提供（用于 ParticipantRolesModal 的过滤提示） */
 export const TASK_ROLE_FROM_USP_ROLES: Record<string, readonly UspMemberRole[]> = {
   '产品经理': ['负责人', '产品经理'],
-  '开发': ['研发'],
+  '开发': ['研发', ...USP_DEVELOPMENT_ROLES],
   '测试': ['测试'],
 };
 
