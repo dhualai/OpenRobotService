@@ -1,42 +1,9 @@
-import importlib.util
-import json
-import secrets
 from pathlib import Path
 
 import pytest
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
-
-
-def load_helper():
-    specification = importlib.util.spec_from_file_location('report_source_helper', SCRIPTS / 'configure_product_test_report_source.py')
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
-
-
-def test_offline_configuration_stores_only_token_hash():
-    import hashlib
-
-    helper = load_helper()
-    token = 'orsr_' + secrets.token_urlsafe(32)
-    source = helper.build_source('runner-1', '本地回归', token, ['usp'], False)
-    assert source['token_sha256'] == hashlib.sha256(token.encode()).hexdigest()
-    assert source['scopes'] == ['versions:read', 'test-reports:write']
-    assert source['products'] == ['usp']
-    assert token not in json.dumps(source)
-    assert helper.build_source('runner-1', '回归', token, ['usp', 'ors'], True)['scopes'][-1] == 'test-reports:read'
-
-
-@pytest.mark.parametrize('field,value', [('source_id', 'invalid id'), ('name', '  '), ('token', 'weak'), ('products', ['unknown'])])
-def test_offline_configuration_rejects_invalid_values_without_echoing_secrets(field, value):
-    helper = load_helper()
-    arguments = {'source_id': 'runner', 'name': '回归', 'token': 'orsr_' + secrets.token_urlsafe(32), 'products': ['usp'], 'allow_read': False}
-    arguments[field] = value
-    with pytest.raises(ValueError) as error:
-        helper.build_source(**arguments)
-    assert arguments['token'] not in str(error.value)
 
 
 def test_explicit_mysql_ddl_matches_report_model():

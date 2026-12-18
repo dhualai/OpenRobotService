@@ -17,6 +17,7 @@ function ReportOverview({ report }: { report: TestReportSummary }) {
     <span>环境：{report.environment.name} · 被测版本：{report.target_version}</span>
     <p>计划{count.expected} / 通过{count.passed} / 失败{count.failed} / 异常{count.errors} / 跳过{count.skipped} / 阻塞{count.blocked} / 缺失{count.missing}</p>
     <p>执行：{date(report.started_at)} — {date(report.finished_at)} · 耗时：{duration(report.duration_ms)}</p>
+    <p>上传人：{report.uploaded_by_name} · 上传时间：{date(report.received_at)}</p>
     {report.upgrade && <p>升级：{report.upgrade.from_version || '未知'} → {report.upgrade.actual_version || '未知'} · {labels[report.upgrade.status]}</p>}
   </div>;
 }
@@ -41,7 +42,7 @@ function ReportDetails({ product, versionId, reportId, close }: { product: Repor
     <UspResourceState {...resource} label="报告详情" />
     {detail && <section className="usp-report-detail" aria-label="测试报告详情">
       <div className="usp-report-toolbar"><h3>{detail.title}</h3><button className="usp-button" type="button" onClick={close}>收起详情</button></div>
-      <p>来源：{detail.source_name} · 上传人：{detail.uploaded_by_name} · 接收时间：{date(detail.received_at)}</p>
+      <p>上传人：{detail.uploaded_by_name} · 账号：{detail.uploaded_by_username || '历史程序上传（未绑定个人账号）'} · 接收时间：{date(detail.received_at)}</p>
       {detail.upgrade && <section aria-label="升级检查"><h4>升级检查</h4>{detail.upgrade.checks.map((check) => <p key={check.check_id}>{check.check_id} · {labels[check.status]} · {check.evidence}</p>)}</section>}
       <section aria-label="执行阶段"><h4>执行阶段</h4>{detail.stages.map((stage) => <p key={stage.stage_id}>{stage.title} · {labels[stage.status]} · 退出码 {stage.exit_code ?? '—'}</p>)}</section>
       <label className="usp-report-filter">用例结果<select aria-label="用例结果" value={filter} onChange={(event) => setFilter(event.target.value as CaseStatus | '')}><option value="">全部结果</option>{(['passed', 'failed', 'error', 'skipped', 'blocked'] as const).map((status) => <option key={status} value={status}>{labels[status]}</option>)}</select></label>

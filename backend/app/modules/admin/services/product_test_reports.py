@@ -76,6 +76,8 @@ def public_info(row, version_id, detail=False):
     start = datetime.fromisoformat(payload["started_at"])
     finish = datetime.fromisoformat(payload["finished_at"])
     result = {"report_id": row.id, "product": row.product, "version_id": version_id, "run_id": row.run_id, "title": payload["title"], "target_version": payload["target_version"], "environment": payload["environment"], "started_at": payload["started_at"], "finished_at": payload["finished_at"], "duration_ms": int((finish - start).total_seconds() * 1000), "status": row.status, "summary": row.summary, "upgrade": payload["upgrade"], "source_name": row.source_name, "uploaded_by_name": row.source_name, "received_at": row.received_at.replace(tzinfo=timezone.utc).isoformat(), "artifact_count": len(row.artifacts)}
+    uploader = payload.get('uploaded_by') or {}
+    result.update(uploaded_by_id=uploader.get('id'), uploaded_by_username=uploader.get('username'))
     if detail:
         result.update(schema_version=payload["schema_version"], stages=payload["stages"], cases=payload["cases"], artifacts=[{key: value for key, value in item.items() if key != "object_key"} for item in row.artifacts])
     full = next((item for item in row.artifacts if item["kind"] == "full_report"), None)
@@ -99,6 +101,7 @@ def save_report(db, product, version_id, actor, manifest, files):
     previous = db.scalar(lookup)
     if previous:
         return replay(previous, content_hash, aliases, canonical), 200
+    payload['uploaded_by'] = {'id': actor['id'], 'username': actor['username'], 'name': actor['name']}
     report_id = uuid4().hex
     artifacts = []
     uploaded = []
