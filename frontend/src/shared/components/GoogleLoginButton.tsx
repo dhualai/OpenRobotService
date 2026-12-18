@@ -1,43 +1,36 @@
-// 谷歌登录按钮（ORS-1521）：封装 Google Identity Services（GIS）脚本加载与按钮渲染。
-// - clientId 未配置（VITE_GOOGLE_CLIENT_ID 为空）→ 不渲染；
-// - gsi/client 脚本加载失败（境内网络常见）→ 10 秒超时或 onerror 后自动重试一次，仍失败则保留按钮并给出可操作的失败提示，点击可再重试，不影响账密通道；
-// - onCredential 用 ref 持有，组件只在挂载时初始化一次 GIS，避免父级重渲染导致按钮重复渲染。
-// - 样式：GIS 官方 iframe 按钮（40px 胶囊）尺寸/配色不可定制，故采用「自绘视觉层 + 透明 GIS iframe 点击代理」：
-//   视觉层与登录页输入框/login-btn 同规格（48px 高、12px 圆角、100% 宽、浅灰底 var(--muted)），
-//   透明 iframe 覆盖其上承接真实点击，触发 GIS 授权弹窗（回调逻辑不变）。
-// - 可点性保障：GIS 按钮本身在 iframe 内还有两层留白（外层 margin -10px / 内层 padding 10px），
-//   所以 iframe 必须按「宿主宽 + 20px」渲染（见 global.css 的 .google-login__gis iframe）；
-//   这里再补三件事：① 尺寸变化后等 iframe 实际尺寸落定再 renderButton，避免首帧量错；
-//   ② 在 GIS 就绪前显示占位、点击时给「正在连接 Google」反馈，iframe 挂不上内容时不再静默无反应；
-//   ③ 脚本加载失败/渲染异常时自动重试一次，仍失败则保留按钮并提示具体原因（连不上 Google、可检查网络/代理或用账密登录），再次点击重新加载 GIS 重试；
-//   ④ 自动重试次数有上限（每轮最多 1 次），避免网络持续不可用时无限刷新脚本。
-import { useEffect, useRef, useState } from 'react';
+// 谷歌登录按钮（ORS-1521）：点击直接打开 Google OAuth 2.0 授权弹窗，不依赖 GIS 脚本。
+// 为什么放弃 GIS：accounts.google.com/gsi/client 脚本境内经代理冷加载常要 6~10 秒，
+// 脚本加载完成前没有真正的 Google 按钮，用户点击只能干等（「点了没反应」）；
+// 直接 window.open 授权端点：点击即同步开弹窗（不会被拦截），Google 页面加载/授权都在弹窗内完成。
+// 流程：window.open(accounts.google.com/o/oauth2/v2/auth?response_type=id_token&...) →
+//   Google 回调到本站静态页 google-oauth-callback.html（id_token 在 URL fragment，不进服务端日志/Referer）→
+//   回调页同源 postMessage 回传 {type, idToken, state, error} → 本组件校验 state → onCredential(idToken)
+//   → Login 页 POST /auth/google（后端仍用 JWKS 镜验签，链路不变）→ 回调页/本组件关闭弹窗。
+// 前置配置：Google Cloud Console 该 OAuth 客户端需登记 Authorized redirect URI：
+//   `https://usp.ep-zl.com/t/app/google-oauth-callback.html`（test）、
+//   `https://usp.ep-zl.com/p/app/google-oauth-callback.html`（prod）、
+//   `https://usp.ep-zl.com/d/app/google-oauth-callback.html`（dev，按需）。
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GOOGLE_CONFIG } from '@/config/google';
 
-interface GoogleCredentialResponse {
-  credential?: string;
+const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+const OAUTH_CALLBACK_FILE = 'google-oauth-callback.html';
+const OAUTH_MESSAGE_TYPE = 'ors-google-oauth-result';
+const POPUP_NAME = 'ors-google-oauth';
+const POPUP_POLL_MS = 500;
+// 弹窗关闭后给回调页 postMessage 留的到达时间（避免「消息刚到就被判取消」的竞态）
+const POPUP_CANCEL_GRACE_MS = 300;
+const POPUP_WIDTH = 480;
+const POPUP_HEIGHT = 640;
+
+interface OAuthResultMessage {
+  type?: string;
+  idToken?: string;
+  state?: string;
+  error?: string;
 }
 
-interface GoogleIdApi {
-  initialize: (config: { client_id: string; callback: (response: GoogleCredentialResponse) => void }) => void;
-  renderButton: (parent: HTMLElement, options: Record<string, unknown>) => void;
-}
-
-declare global {
-  interface Window {
-    google?: { accounts: { id: GoogleIdApi } };
-  }
-}
-
-const GIS_SRC = 'https://accounts.google.com/gsi/client';
-// 境内经受代理访问 accounts.google.com 耗时波动大（实测 6~8 秒），旧值 8000 偏紧
-const GIS_LOAD_TIMEOUT_MS = 10000;
-// 首次失败后自动重试一次，间隔 1.5 秒给网络恢复窗户；自动重试仍失败才进入「点击重试」
-const GIS_AUTO_RETRY_DELAY_MS = 1500;
-// 一次「失败周期」内最多自动重试 1 次，避免网络持续不通时无限循环
-const GIS_MAX_AUTO_RETRIES = 1;
-
-// 官方 Google「G」四色图标（品牌规范要求自绘按钮保留原色，不随主题改色）
+// 官方 Google「G」四色图标（品牌规范要求保留原色，不随主题改色）
 function GoogleGlyph() {
   return (
     <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
@@ -49,169 +42,192 @@ function GoogleGlyph() {
   );
 }
 
+function normalizeBase(base: string): string {
+  if (!base) return '/';
+  return base.endsWith('/') ? base : `${base}/`;
+}
+
+function buildRedirectUri(explicit?: string): string {
+  const trimmed = (explicit ?? GOOGLE_CONFIG.redirectUri ?? '').trim();
+  if (trimmed) return trimmed;
+  return `${window.location.origin}${normalizeBase(import.meta.env.BASE_URL || '/')}${OAUTH_CALLBACK_FILE}`;
+}
+
+function randomState(): string {
+  try {
+    const buf = new Uint8Array(16);
+    window.crypto.getRandomValues(buf);
+    return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+function buildAuthUrl(clientId: string, redirectUri: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'id_token',
+    scope: 'openid email profile',
+    state,
+    nonce: state,
+  });
+  return `${GOOGLE_AUTH_ENDPOINT}?${params.toString()}`;
+}
+
 export default function GoogleLoginButton({
   onCredential,
   clientId,
+  redirectUri,
 }: {
-  onCredential: (credential: string) => void;
+  onCredential: (credential: string) => void | Promise<void>;
   /** 可注入 client_id（测试用）；缺省读全局配置 VITE_GOOGLE_CLIENT_ID */
   clientId?: string;
+  /** 可注入回调地址（测试/本地调试用）；缺省 `${origin}${BASE_URL}google-oauth-callback.html` */
+  redirectUri?: string;
 }) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  // 回调经 ref 透传：GIS initialize 一次注册，后续父级刷新回调身份变化也始终取最新
+  const effectiveClientId = (clientId ?? GOOGLE_CONFIG.clientId).trim();
+  const hidden = !effectiveClientId;
+  const [phase, setPhase] = useState<'idle' | 'waiting' | 'submitting'>('idle');
+  const [errorMsg, setErrorMsg] = useState('');
+  const popupRef = useRef<Window | null>(null);
+  const stateRef = useRef('');
+  const pollRef = useRef<number | null>(null);
+  const graceRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const credentialRef = useRef(onCredential);
   credentialRef.current = onCredential;
-  // 挂载期固化一次（登录页生命周期内配置不变）；空 = 未配置，整块隐藏
-  const effectiveClientId = (clientId ?? GOOGLE_CONFIG.clientId).trim();
-  const clientIdRef = useRef(effectiveClientId);
-  clientIdRef.current = effectiveClientId;
-  // 未配置 clientId：整块隐藏；配置了则始终保留按钮
-  const hidden = !effectiveClientId;
-  // GIS 脚本加载中或等待渲染：点击后给「正在连接 Google…」反馈
-  const [pending, setPending] = useState(false);
-  // GIS 不可用（脚本加载失败/超时/渲染异常）：保留按钮并显示提示，点击可重试
-  const [gisError, setGisError] = useState(false);
-  // 重试计数：变化时重建 GIS 加载生命周期
-  const [attempt, setAttempt] = useState(0);
-  // 本轮连续自动重试次数（成功渲染或用户手动点击后清零），用于封顶 GIS_MAX_AUTO_RETRIES
-  const autoRetriesRef = useRef(0);
-  // 定时器句柄：卸载或新一轮 attempt 时清理，避免陈旧回调触发重试
-  const autoRetryTimerRef = useRef<number | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    if (graceRef.current !== null) {
+      window.clearTimeout(graceRef.current);
+      graceRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
-    if (!clientIdRef.current) return undefined;
-    let cancelled = false;
-    setGisError(false);
-
-    const clearAutoRetryTimer = () => {
-      if (autoRetryTimerRef.current !== null) {
-        window.clearTimeout(autoRetryTimerRef.current);
-        autoRetryTimerRef.current = null;
-      }
-    };
-
-    const render = () => {
-      if (cancelled || !hostRef.current || !window.google) return;
-      try {
-        window.google.accounts.id.initialize({
-          client_id: clientIdRef.current,
-          callback: (response) => {
-            if (!cancelled && response?.credential) credentialRef.current(response.credential);
-          },
-        });
-        // width 传容器实际宽度：GIS 内部按钮宽度与 iframe 视口对齐，保证透明覆盖层整宽可点
-        // （jsdom 测量为 0 时兜底 332，与登录卡片桌面内容同宽）
-        const hostWidth = hostRef.current.getBoundingClientRect().width;
-        const width = Math.max(200, Math.min(400, Math.floor(hostWidth || 332)));
-        window.google.accounts.id.renderButton(hostRef.current, {
-          theme: 'outline',
-          size: 'large',
-          text: 'signin_with',
-          shape: 'rectangular',
-          width,
-          locale: 'zh-CN',
-        });
-        setPending(false);
-        setGisError(false);
-        autoRetriesRef.current = 0;
-      } catch {
-        setPending(false);
-        setGisError(true);
-      }
-    };
-
-    // 加载/超时失败统一入口：还有自动重试额度则延迟重建脚本，否则进入失败态等待手动点击重试
-    const fail = () => {
-      if (cancelled) return;
-      setPending(false);
-      if (autoRetriesRef.current < GIS_MAX_AUTO_RETRIES) {
-        autoRetriesRef.current += 1;
-        clearAutoRetryTimer();
-        autoRetryTimerRef.current = window.setTimeout(() => {
-          autoRetryTimerRef.current = null;
-          if (!cancelled) setAttempt((n) => n + 1);
-        }, GIS_AUTO_RETRY_DELAY_MS);
+    mountedRef.current = true;
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as OAuthResultMessage | null;
+      if (!data || data.type !== OAUTH_MESSAGE_TYPE) return;
+      // state 防伪：只接受本次点击发起的那一轮回调
+      if (!stateRef.current || data.state !== stateRef.current) return;
+      stateRef.current = '';
+      clearTimers();
+      popupRef.current = null;
+      if (!data.idToken) {
+        setPhase('idle');
+        setErrorMsg(data.error === 'access_denied' ? '已取消 Google 登录' : 'Google 登录未完成，请重试');
         return;
       }
-      setGisError(true);
+      setErrorMsg('');
+      setPhase('submitting');
+      Promise.resolve()
+        .then(() => credentialRef.current(data.idToken as string))
+        .catch(() => { /* 错误提示由调用方 Toast 处理 */ })
+        .finally(() => {
+          if (mountedRef.current) setPhase('idle');
+        });
     };
-
-    if (window.google) {
-      render();
-      return () => { cancelled = true; clearAutoRetryTimer(); };
-    }
-
-    // 重试时先移除上次失败/超时的旧脚本，避免复用已死亡节点导致永远不再触发 load
-    const stale = document.querySelectorAll<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
-    stale.forEach((el) => { if (el.parentNode) el.parentNode.removeChild(el); });
-
-    // 已有同源 script（其他页面先加载过）直接挂监听，否则新建
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
-    const script = existing ?? document.createElement('script');
-    const handleLoad = () => render();
-    const handleError = () => fail();
-    script.addEventListener('load', handleLoad);
-    script.addEventListener('error', handleError);
-    if (!existing) {
-      script.src = GIS_SRC;
-      script.async = true;
-      script.defer = true;
-      document.head.appendChild(script);
-    }
-    const timer = window.setTimeout(() => {
-      if (!cancelled && !window.google) fail();
-    }, GIS_LOAD_TIMEOUT_MS);
-
+    window.addEventListener('message', handleMessage);
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      clearAutoRetryTimer();
-      script.removeEventListener('load', handleLoad);
-      script.removeEventListener('error', handleError);
+      mountedRef.current = false;
+      window.removeEventListener('message', handleMessage);
+      clearTimers();
+      try { popupRef.current?.close(); } catch { /* ignore */ }
+      popupRef.current = null;
+      stateRef.current = '';
     };
-  }, [attempt]);
+  }, [clearTimers]);
 
   if (hidden) return null;
-  const text = gisError
-    ? 'Google 登录暂不可用，点击重试'
-    : pending
-      ? '正在连接 Google…'
+
+  const handleClick = () => {
+    if (phase !== 'idle') return;
+    setErrorMsg('');
+    const state = randomState();
+    stateRef.current = state;
+    const url = buildAuthUrl(effectiveClientId, buildRedirectUri(redirectUri), state);
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - POPUP_WIDTH) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2));
+    const features = `popup=yes,width=${POPUP_WIDTH},height=${POPUP_HEIGHT},left=${left},top=${top},menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes`;
+    let popup: Window | null = null;
+    try {
+      popup = window.open('about:blank', POPUP_NAME, features);
+    } catch {
+      popup = null;
+    }
+    if (!popup) {
+      stateRef.current = '';
+      setErrorMsg('登录窗口被浏览器拦截，请允许本站弹出窗口后重试');
+      return;
+    }
+    popupRef.current = popup;
+    // 先给弹窗写个同源加载中页面（弹窗立即有内容，不像白屏）；随后跳转 Google 授权页
+    try {
+      popup.document.title = 'Google 登录';
+      popup.document.body.textContent = '正在连接 Google 登录…';
+      popup.document.body.style.cssText = 'margin:0;min-height:90vh;display:flex;align-items:center;justify-content:center;font:15px/1.6 system-ui,sans-serif;color:#475569;';
+    } catch { /* 部分浏览器不允许改新窗口文档，忽略 */ }
+    try {
+      popup.location.href = url;
+    } catch { /* ignore */ }
+    setPhase('waiting');
+
+    // 用户手动关闭弹窗（没走回调）→ 复位按钮，给出「已取消」提示
+    clearTimers();
+    pollRef.current = window.setInterval(() => {
+      const p = popupRef.current;
+      if (!p || !p.closed) return;
+      clearTimers();
+      popupRef.current = null;
+      graceRef.current = window.setTimeout(() => {
+        graceRef.current = null;
+        if (!stateRef.current) return; // 已收到回调结果
+        stateRef.current = '';
+        if (mountedRef.current) {
+          setPhase('idle');
+          setErrorMsg('已取消 Google 登录');
+        }
+      }, POPUP_CANCEL_GRACE_MS);
+    }, POPUP_POLL_MS);
+  };
+
+  const text = phase === 'waiting'
+    ? '正在等待 Google 登录…'
+    : phase === 'submitting'
+      ? '正在完成登录…'
       : '使用 Google 账号登录';
+
   return (
     <>
-      <div className="google-login" data-testid="google-login">
-        <div className="google-login__view" aria-hidden="true">
-          {gisError ? (
-            <span>{text}</span>
-          ) : pending ? (
-            <span>{text}</span>
-          ) : (
+      <button
+        type="button"
+        className="google-login"
+        data-testid="google-login"
+        onClick={handleClick}
+        disabled={phase !== 'idle'}
+        aria-busy={phase !== 'idle'}
+      >
+        <span className="google-login__view">
+          {phase === 'idle' ? (
             <>
               <GoogleGlyph />
               <span>{text}</span>
             </>
+          ) : (
+            <span>{text}</span>
           )}
-        </div>
-        <div
-          ref={hostRef}
-          className="google-login__gis"
-          onClick={() => {
-            // 透明 GIS iframe 尚未就绪时，点击落在占位层上：给一次「正在连接」反馈
-            if (!document.querySelector('.google-login__gis iframe')) {
-              setGisError(false);
-              setPending(true);
-              // 手动点击视为开启新周期：清零自动重试计数，允许再自动重试一次
-              autoRetriesRef.current = 0;
-              if (gisError || !window.google) {
-                setAttempt((n) => n + 1);
-              }
-            }
-          }}
-        />
-      </div>
-      {gisError && (
+        </span>
+      </button>
+      {errorMsg && (
         <p className="google-login__error" role="status">
-          无法连接 Google 服务，请检查网络或代理后点击上方按钮重试，也可以使用账号密码登录。
+          {errorMsg}
         </p>
       )}
     </>
