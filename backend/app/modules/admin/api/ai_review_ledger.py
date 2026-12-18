@@ -25,8 +25,9 @@ from app.models.ai_review_ledger import AiReviewLedgerItem, AiReviewLedgerPR
 from app.modules.admin.api.auth import require_permission
 from app.modules.admin.services.ai_review_ledger import write_verdict_comment
 from app.services.identity_service import IdentityService
+from app.services.permission_service import PERM_AI_REVIEW_LEDGER
 
-PERM_CODE = "frontend:admin:ai-review:show"
+PERM_CODE = PERM_AI_REVIEW_LEDGER
 router = APIRouter(prefix="/ai-review", tags=["admin-ai-review"])
 TZ_CN = timezone(timedelta(hours=8))
 
