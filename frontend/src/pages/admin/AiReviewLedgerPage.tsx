@@ -338,7 +338,7 @@ export default function AiReviewLedgerPage() {
             {filteredPrs.length === 0 ? (
               <div className="airv__empty">
                 {prs.length === 0
-                  ? '该周期暂无台账数据：先运行 ledger.py --weeks N --push <backend>/api/admin/ai-review/ledger/ingest 推送'
+                  ? '该周期暂无台账数据：先运行 ledger.py --weeks N --push <backend>/api/admin/ai-review/ingest 推送'
                   : '没有符合筛选条件的 PR'}
               </div>
             ) : (

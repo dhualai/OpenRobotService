@@ -31,6 +31,8 @@ PERM_KNOWLEDGE_CONTRIBUTION = "frontend:admin:knowledge:show"
 # 在 permissions 的注册块里写入，不会在接口函数体内写（见该函数 docstring）。
 PERM_ANNOUNCEMENT = "frontend:admin:announcement:manage"
 PERM_LEARNING = "frontend:admin:learning:manage"
+# 后台「系统工具 → AI 检视台账」查看与判定回写；随全局角色「超级管理员」下发（admin 账号直通）。
+PERM_AI_REVIEW_LEDGER = "frontend:admin:ai-review:show"
 
 # 智库（doc-service）写权限码。文档服务看到本码时把新用户记成 engineer，
 # 但不附带任何模块写授权，写范围由文档管理员在智库里手工加。
@@ -53,6 +55,7 @@ _GLOBAL_ROLE_DERIVED_PERMISSIONS: Dict[str, tuple] = {
         PERM_ANNOUNCEMENT,
         PERM_LEARNING,
         PERM_KB_ADMIN,
+        PERM_AI_REVIEW_LEDGER,
     ),
 }
 _user_roles_cache: Dict[str, Dict[str, Any]] = {}
