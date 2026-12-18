@@ -179,11 +179,8 @@ class TestCatalogFromRespTrees:
             assert "u3" in path_leaf.dotted_engineer_ids
             assert path_leaf.effective_engineer_ids() == ["u1"]
 
-            # 仅挂 leader 的统筹节点，effective_engineer_ids 返回 leader u2；
-            # 但 module 分组节点不能作为技能可取人叶子。
-            coord_leaf = next(l for l in cat.leaves if l.name == "调度统筹")
-            assert coord_leaf.effective_engineer_ids() == ["u2"]
-            assert coord_leaf.is_actionable is False
+            # 只有旧领导挂载的统筹分组不参与技能取人。
+            assert all(l.name != "调度统筹" for l in cat.leaves)
             assert path_leaf.is_actionable is True
 
             # 组织节点：虚线 u3 不进 member_ids

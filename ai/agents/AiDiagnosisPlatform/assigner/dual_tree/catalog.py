@@ -57,14 +57,11 @@ class SkillLeaf:
         return kind in ("leaf", "func") and bool(self.effective_engineer_ids())
 
     def effective_engineer_ids(self) -> list[str]:
-        """取人名单：同节点同时有专人/负责人和领导时，优先取非领导；仅挂领导时才返回领导。"""
-        if not self.engineer_ids:
-            return []
-        non_leaders = [
+        """技能侧仅从实际承担技能职责的挂载取人。"""
+        return [
             uid for uid in self.engineer_ids
             if self.role_by_user.get(uid, "specialist") != "leader"
         ]
-        return non_leaders if non_leaders else list(self.engineer_ids)
 
 
 @dataclass
@@ -198,10 +195,13 @@ def _load_from_resp_trees(
         domain = skill_domain_of.get(n.id, "")
         if not domain:
             continue
-        raw_solid = solid_links_by_node.get(n.id, [])
+        raw_solid = [
+            (user_id, role) for user_id, role in solid_links_by_node.get(n.id, [])
+            if role != "leader"
+        ]
         has_children = bool(skill_children.get(n.id))
-        # 既有子节点又没挂人的纯分组目录跳过，保持候选精炼
-        if has_children and not raw_solid:
+        # 纯分组目录跳过。可直派的责任模块即使暂缺人员，也保留其职责。
+        if has_children and not raw_solid and n.node_kind != "func":
             continue
 
         # 按角色优先级排序去重

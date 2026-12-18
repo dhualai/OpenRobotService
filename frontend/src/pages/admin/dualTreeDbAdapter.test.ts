@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { RespTreePayload } from '@/api/respTree';
 import {
+  canMoveTrialNode,
   dedupeMounts,
   payloadsToTrial,
   resolveOrgParentId,
   trialKindOf,
 } from './dualTreeDbAdapter';
+import type { TrialNode } from './dualTreeDbAdapter';
 
 function payload(
   kind: 'skill' | 'org',
@@ -22,15 +24,35 @@ function payload(
 }
 
 describe('dualTreeDbAdapter', () => {
-  it('dedupeMounts 保留更高角色', () => {
+  it('允许技能改挂到其他技能或领域，禁止跨树和循环挂载', () => {
+    const nodes: Pick<TrialNode, 'id' | 'parentId' | 'kind'>[] = [
+      { id: 1, parentId: null, kind: 'domain' },
+      { id: 2, parentId: 1, kind: 'skill' },
+      { id: 3, parentId: 1, kind: 'skill' },
+      { id: 4, parentId: 2, kind: 'skill' },
+      { id: 5, parentId: 1, kind: 'org' },
+      { id: 6, parentId: 5, kind: 'org' },
+    ];
+
+    expect(canMoveTrialNode(nodes, 2, 3, 'skill')).toBe(true);
+    expect(canMoveTrialNode(nodes, 4, 1, 'skill')).toBe(true);
+    expect(canMoveTrialNode(nodes, 2, 1, 'skill')).toBe(false);
+    expect(canMoveTrialNode(nodes, 2, 2, 'skill')).toBe(false);
+    expect(canMoveTrialNode(nodes, 2, 4, 'skill')).toBe(false);
+    expect(canMoveTrialNode(nodes, 2, 5, 'skill')).toBe(false);
+    expect(canMoveTrialNode(nodes, 6, 1, 'org')).toBe(true);
+    expect(canMoveTrialNode(nodes, 4, 1, 'org')).toBe(false);
+  });
+
+  it('dedupeMounts 保留更高角色与虚线挂载标记', () => {
     const mounts = dedupeMounts([
       { user_id: 'u1', node_id: 10, link_type: 'solid', role: 'member', source: 'manual' },
       { user_id: 'u1', node_id: 10, link_type: 'solid', role: 'owner', source: 'manual' },
-      { user_id: 'u2', node_id: 10, link_type: 'solid', role: 'specialist', source: 'manual' },
+      { user_id: 'u2', node_id: 10, link_type: 'dotted', role: 'specialist', source: 'manual' },
     ]);
     expect(mounts).toEqual([
       { nodeId: 10, userId: 'u1', role: 'owner' },
-      { nodeId: 10, userId: 'u2', role: 'specialist' },
+      { nodeId: 10, userId: 'u2', role: 'specialist', dotted: true },
     ]);
   });
 
