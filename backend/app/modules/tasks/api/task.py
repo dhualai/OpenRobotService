@@ -2971,11 +2971,15 @@ async def update_task_status(
             unsolvable_reason = None
 
         if status_enum == TicketStatus.RESOLVED:
-            # 必填校验：去空白后非空（占位提示由前端 placeholder 控制，不入值）
-            rs = (resolution_summary or "").strip()
-            if not rs:
-                raise HTTPException(status_code=400, detail="结束工单必须填写解决方式")
-            resolution_summary = rs
+            # 需求单/版本单/基线缺陷走独立进度闭环，完成工单不强制填写解决方式
+            _tt_str = str(getattr(ticket.task_type, "value", ticket.task_type) or "").strip().lower()
+            _no_resolution_types = {"requirement", "release", "fix"}
+            if _tt_str not in _no_resolution_types:
+                # 普通工单（bug/feature/support/problem/other）：必填校验，去空白后非空
+                rs = (resolution_summary or "").strip()
+                if not rs:
+                    raise HTTPException(status_code=400, detail="结束工单必须填写解决方式")
+                resolution_summary = rs
 
         if status_enum == TicketStatus.PENDING_REQUESTED:
             # 请求暂停必填理由
