@@ -210,8 +210,9 @@ export default function ParticipantRolesModal({
           display: 'flex',
           flexDirection: 'column',
           gap: 12,
-          maxHeight: '85vh',
+          height: '85vh',
           overflow: 'hidden',
+          boxSizing: 'border-box',
         }}
       >
         {/* Header */}
@@ -252,12 +253,15 @@ export default function ParticipantRolesModal({
         {/* 角色行列表 */}
         <div
           style={{
+            flex: 1,
+            minHeight: 0,
             overflowY: 'auto',
             display: 'flex',
             flexDirection: 'column',
             gap: 12,
             paddingRight: 4,
             marginTop: 8,
+            WebkitOverflowScrolling: 'touch',
           }}
         >
           {rows.map((row, idx) => (
@@ -558,9 +562,11 @@ export default function ParticipantRolesModal({
             </div>
             <div
               style={{
-                overflowY: 'auto',
                 flex: 1,
+                minHeight: 0,
+                overflowY: 'auto',
                 paddingBottom: 8,
+                WebkitOverflowScrolling: 'touch',
               }}
             >
               {usersLoading ? (
