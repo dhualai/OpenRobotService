@@ -13,12 +13,12 @@ const DEFAULT_FOR_LABELS: Record<DefaultForTaskType, string> = {
   fix: '基线缺陷单',
 };
 
-function MemberRoleGroups({ hasLegacyDevelopment, renderPeople }: {
-  hasLegacyDevelopment: boolean; renderPeople: (role: UspMemberRole) => ReactNode;
+function MemberRoleGroups({ renderPeople }: {
+  renderPeople: (role: UspMemberRole) => ReactNode;
 }) {
-  const renderRow = (role: UspMemberRole, label: string = role) => (
-    <div className="usp-member-row" key={role} role="group" aria-label={label}>
-      <span className="usp-member-row__role">{label}</span>
+  const renderRow = (role: UspMemberRole) => (
+    <div className="usp-member-row" key={role} role="group" aria-label={role}>
+      <span className="usp-member-row__role">{role}</span>
       <div className="usp-member-row__people">{renderPeople(role)}</div>
     </div>
   );
@@ -28,7 +28,6 @@ function MemberRoleGroups({ hasLegacyDevelopment, renderPeople }: {
       <span className="usp-member-row__role">研发</span>
       <div className="usp-member-group">
         {USP_DEVELOPMENT_ROLES.map((specialty) => renderRow(specialty))}
-        {hasLegacyDevelopment && renderRow('研发', '未细分（历史）')}
       </div>
     </div>
   ) : renderRow(role));
@@ -39,7 +38,9 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
 }) {
   const { api: { fetchUspMemberOptions, saveUspMembers } } = useProductApi();
   const options = useUspResource(fetchUspMemberOptions);
-  const [draft, setDraft] = useState<UspMemberBinding[]>(() => members.map(({ role, user_id, default_for }) => ({ role, user_id, default_for: default_for || [] })));
+  const [draft, setDraft] = useState<UspMemberBinding[]>(() => members
+    .filter(({ role }) => role !== '研发')
+    .map(({ role, user_id, default_for }) => ({ role, user_id, default_for: default_for || [] })));
   const [roleGroup, setRoleGroup] = useState<typeof USP_MEMBER_ROLES[number]>('负责人');
   const [developmentRole, setDevelopmentRole] = useState<typeof USP_DEVELOPMENT_ROLES[number]>('前端');
   const role = roleGroup === '研发' ? developmentRole : roleGroup;
@@ -135,7 +136,7 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
         </div>}
         <div className="usp-editor__selected">
           <p className="usp-hint" style={{ margin: '0 0 8px' }}>勾选下方标记后，此人员将在创建对应类型工单时自动加入「业务角色参与人」。</p>
-          <MemberRoleGroups hasLegacyDevelopment={draft.some((member) => member.role === '研发')} renderPeople={(item) => <>
+          <MemberRoleGroups renderPeople={(item) => <>
               {draft.filter((member) => member.role === item).map((member) => {
                 const person = available.find((candidate) => candidate.id === member.user_id) || members.find((candidate) => candidate.user_id === member.user_id);
                 const activeDefaults = member.default_for || [];
@@ -184,7 +185,7 @@ export default function UspMembers({ versionId, fallbackVersionId, legacyUnverif
         {product === 'usp' && <p className="usp-hint">产品经理、负责人（领导）、研发等人员配置一次后，后续未单独配置的版本默认沿用此人员配置；调整某个版本后，其后续未单独配置的版本沿用新配置。已生成版本单的处理人请在系统任务中转派。</p>}
         {legacyUnverified && <div className="usp-legacy-warning"><p>发布版本列表加载失败，旧版人员配置可能未完整读取，暂不能确认未配置的角色。</p><button className="usp-button" type="button" onClick={onRetryVersions}>重试人员版本映射</button></div>}
         <UspResourceState {...resource} label="参与人员" />
-        {resource.data && <div className="usp-members"><MemberRoleGroups hasLegacyDevelopment={resource.data.items.some((person) => person.role === '研发')} renderPeople={(role) => {
+        {resource.data && <div className="usp-members"><MemberRoleGroups renderPeople={(role) => {
           const people = resource.data!.items.filter((person) => person.role === role);
           return people.length ? people.map((person) => <span className="usp-member-chip" key={person.user_id}>{person.name}</span>) : <span className="usp-muted">{legacyUnverified ? '配置待确认' : '未配置'}</span>;
         }} /></div>}

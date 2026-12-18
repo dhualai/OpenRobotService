@@ -749,12 +749,16 @@ describe('USP 产品页', () => {
     await waitFor(() => expect(api.saveUspMembers).toHaveBeenCalledWith('2.11.0', [{ role: '负责人', user_id: 'u1', default_for: [] }]));
   });
 
-  it('重试 Release 映射后恢复旧人员，而不写入空配置', async () => {
+  it('重试 Release 映射后恢复其他角色人员，不展示历史研发或写入空配置', async () => {
     api.fetchUspVersions.mockRejectedValueOnce(new Error('Release 暂不可用'));
-    api.fetchUspMembers.mockImplementation(async (_versionId: string, fallbackId?: string) => ({ items: fallbackId ? [{ role: '研发', user_id: 'u1', name: '旧版已配人员', username: 'alice' }] : [], can_edit: true }));
+    api.fetchUspMembers.mockImplementation(async (_versionId: string, fallbackId?: string) => ({ items: fallbackId ? [
+      { role: '负责人', user_id: 'u1', name: '旧版已配人员', username: 'alice' },
+      { role: '研发', user_id: 'u2', name: '旧研发人员', username: 'bob' },
+    ] : [], can_edit: true }));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: '重试人员版本映射' }));
     expect(await screen.findByText('旧版已配人员')).toBeInTheDocument();
+    expect(screen.queryByText('旧研发人员')).not.toBeInTheDocument();
     expect(api.saveUspMembers).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: '重试人员版本映射' })).not.toBeInTheDocument();
   });
