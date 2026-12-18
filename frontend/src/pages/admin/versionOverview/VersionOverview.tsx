@@ -479,15 +479,19 @@ export default function VersionOverview() {
     return (
       <>
         <div className="vo-card vo-cmp-pick">
-          <label className="vo-field" htmlFor="vo-cmp-a">基准版本 A（旧）</label>
-          <select id="vo-cmp-a" className="vo-select" aria-label="基准版本 A" value={cmpA} onChange={(e) => changeA(Number(e.target.value))}>
-            {versions.map((x, i) => <option key={x.id} value={i}>{x.label}（{x.date}）{x.has_snapshot ? '' : ' · 无前端快照'}</option>)}
-          </select>
+          <div className="vo-cmp-field vo-cmp-field--a">
+            <label className="vo-field" htmlFor="vo-cmp-a">基准版本 A（旧）</label>
+            <select id="vo-cmp-a" className="vo-select" aria-label="基准版本 A" value={cmpA} onChange={(e) => changeA(Number(e.target.value))}>
+              {versions.map((x, i) => <option key={x.id} value={i}>{x.label}（{x.date}）{x.has_snapshot ? '' : ' · 无前端快照'}</option>)}
+            </select>
+          </div>
           <button type="button" className="vo-swapbtn" onClick={() => { setCmpA(cmpB); setCmpB(cmpA); }}>⇅ 交换 A / B</button>
-          <label className="vo-field" htmlFor="vo-cmp-b">对比版本 B（新）</label>
-          <select id="vo-cmp-b" className="vo-select" aria-label="对比版本 B" value={cmpB} onChange={(e) => changeB(Number(e.target.value))}>
-            {versions.map((x, i) => <option key={x.id} value={i}>{x.label}（{x.date}）{x.has_snapshot ? '' : ' · 无前端快照'}</option>)}
-          </select>
+          <div className="vo-cmp-field vo-cmp-field--b">
+            <label className="vo-field" htmlFor="vo-cmp-b">对比版本 B（新）</label>
+            <select id="vo-cmp-b" className="vo-select" aria-label="对比版本 B" value={cmpB} onChange={(e) => changeB(Number(e.target.value))}>
+              {versions.map((x, i) => <option key={x.id} value={i}>{x.label}（{x.date}）{x.has_snapshot ? '' : ' · 无前端快照'}</option>)}
+            </select>
+          </div>
           <div className="vo-cmp-presets">
             {PRESETS.map((p) => {
               const active = staticIdx(p.a) === cmpA && staticIdx(p.b) === cmpB;
@@ -510,9 +514,11 @@ export default function VersionOverview() {
         </div>
 
         <div className="vo-card">
-          {diffSec(single ? '本版本新增页面' : '前端页面 · 新增', 'vo-dot--add', newPages.map((p) => diffRowPage(p, 'add')), '无新增页面')}
-          {diffSec(single ? '本版本下线页面' : '前端页面 · 下线', 'vo-dot--del', gonePages.map((p) => diffRowPage(p, 'del')), '无下线页面')}
-          {diffSec(single ? '本版本首次收录功能' : '功能表 · 新增', 'vo-dot--blue', newFeats.map((f) => diffRowFeat(f)), '无新增功能')}
+          <div className="vo-diffgrid">
+            {diffSec(single ? '本版本新增页面' : '前端页面 · 新增', 'vo-dot--add', newPages.map((p) => diffRowPage(p, 'add')), '无新增页面')}
+            {diffSec(single ? '本版本下线页面' : '前端页面 · 下线', 'vo-dot--del', gonePages.map((p) => diffRowPage(p, 'del')), '无下线页面')}
+            {diffSec(single ? '本版本首次收录功能' : '功能表 · 新增', 'vo-dot--blue', newFeats.map((f) => diffRowFeat(f)), '无新增功能')}
+          </div>
 
           {spanNotes.length > 0 && (
             <details className="vo-acc vo-acc--card">
@@ -653,20 +659,24 @@ export default function VersionOverview() {
           <span>{ql || pageStatus ? `筛选出 ${list.length} / ${PAGES.length} 个页面` : `共 ${PAGES.length} 个页面，按首次出现版本分组`}</span>
           <span>点版本展开 · 点页面看详情</span>
         </div>
-        {list.length === 0 ? <div className="vo-card vo-empty">没有匹配的页面</div> : order.map((vi) => {
-          const rows = (groups.get(vi) || []).slice().sort((x, y) => x.name.localeCompare(y.name, 'zh-CN') || x.route.localeCompare(y.route));
-          return (
-            <details key={vi} className="vo-vgroup" open={forceOpen || focusGroup === vi}>
-              <summary className="vo-vgroup__h">
-                <span className="vo-vgroup__ver">{versions[vi].id}</span>
-                <span className="vo-vgroup__date">{versions[vi].date}</span>
-                <span className="vo-vgroup__count">{rows.length} 个页面</span>
-                <span className="vo-vgroup__chev">›</span>
-              </summary>
-              <div className="vo-vgroup__body">{rows.map((p) => renderPageDetails(p, false))}</div>
-            </details>
-          );
-        })}
+        {list.length === 0 ? <div className="vo-card vo-empty">没有匹配的页面</div> : (
+          <div className="vo-grouplist">
+            {order.map((vi) => {
+              const rows = (groups.get(vi) || []).slice().sort((x, y) => x.name.localeCompare(y.name, 'zh-CN') || x.route.localeCompare(y.route));
+              return (
+                <details key={vi} className="vo-vgroup" open={forceOpen || focusGroup === vi}>
+                  <summary className="vo-vgroup__h">
+                    <span className="vo-vgroup__ver">{versions[vi].id}</span>
+                    <span className="vo-vgroup__date">{versions[vi].date}</span>
+                    <span className="vo-vgroup__count">{rows.length} 个页面</span>
+                    <span className="vo-vgroup__chev">›</span>
+                  </summary>
+                  <div className="vo-vgroup__body">{rows.map((p) => renderPageDetails(p, false))}</div>
+                </details>
+              );
+            })}
+          </div>
+        )}
       </>
     );
   };
@@ -689,7 +699,7 @@ export default function VersionOverview() {
             <input type="search" className="vo-search" placeholder="搜索功能名、编号或说明…" aria-label="搜索功能" value={ftQ} onChange={(e) => { setFtQ(e.target.value); setFtFocus(null); }} />
             <div className="vo-chipbar" aria-label="按平台筛选">{chipNodes}</div>
           </div>
-          <div className="vo-card vo-card--flush">
+          <div className="vo-card vo-card--flush vo-platgrid">
             {platformsSorted.map((p) => {
               const st = platformStats.get(p) || { all: 0, ver: 0 };
               const pending = st.all - st.ver;
@@ -729,7 +739,7 @@ export default function VersionOverview() {
           {plat && <button type="button" className="vo-linkbtn" onClick={() => { setFtPlat(''); setFtQ(''); setFtFocus(null); }}>‹ 全部平台</button>}
         </div>
         {rows.length === 0 ? <div className="vo-card vo-empty">没有匹配的功能</div> : (
-          <div className="vo-card vo-card--flush">
+          <div className="vo-card vo-card--flush vo-featgrid">
             {rows.map((f) => renderFeatureDetails(f, !plat, true))}
           </div>
         )}
@@ -816,7 +826,7 @@ export default function VersionOverview() {
           </nav>
         </div>
       </header>
-      <main className="vo-main">
+      <main className="vo-main" data-view={searching ? 'search' : loading ? 'loading' : tab}>
         {loadError && <div className="vo-card vo-error" role="alert">{loadError}</div>}
         {loading && <div className="vo-card vo-hint">正在加载版本与功能数据…</div>}
         {!loading && (
