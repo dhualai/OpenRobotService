@@ -205,6 +205,58 @@ describe('USP 产品页', () => {
     expect(screen.getByText(/构建.*后续处理人/)).toBeInTheDocument();
   });
 
+  it('按需求和 Bug 展示当前版本的子工单、详情链接及各自状态，切换版本后清空旧数据', async () => {
+    const task = { id: '42', title: 'USP 版本单', status: 'in_progress', step_name: '规划', assignee_name: '产品经理' };
+    api.fetchUspReleaseTask.mockImplementation(async (versionId: string) => ({
+      ...releaseTaskOptions, version_id: versionId, can_generate: false, message: '已关联',
+      task: versionId === '2.11.0' ? { ...task, subtasks: [
+        { id: '43', title: '路径优化', ticket_type: 'requirement', status: 'pending' },
+        { id: '44', title: '地图闪退', ticket_type: 'bug', status: 'resolved' },
+        { id: '45', title: '基线修复', ticket_type: 'fix', status: 'closed' },
+      ] } : { ...task, id: '41', subtasks: [] },
+    }));
+    renderPage();
+    const card = within(await screen.findByRole('region', { name: '开发进度与工单' }));
+    const requirement = await card.findByRole('link', { name: /路径优化/ });
+    expect(requirement).toHaveAttribute('href', '/tasks/43');
+    expect(requirement.closest('li')).toHaveTextContent('已挂起');
+    expect(card.getByRole('button', { name: '需求单 1', pressed: true })).toBeInTheDocument();
+    expect(card.queryByText(/地图闪退/)).not.toBeInTheDocument();
+    fireEvent.click(card.getByRole('button', { name: 'Bug 单 2' }));
+    expect(card.queryByText(/路径优化/)).not.toBeInTheDocument();
+    const bug = card.getByRole('link', { name: /地图闪退/ });
+    expect(bug).toHaveAttribute('href', '/tasks/44');
+    expect(bug.closest('li')).toHaveTextContent('已解决');
+    expect(card.getByRole('link', { name: /基线修复/ }).closest('li')).toHaveTextContent('已关闭');
+
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
+    expect(await screen.findByText('暂无需求单')).toBeInTheDocument();
+    expect(screen.queryByText(/地图闪退/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Bug 单 0' }));
+    expect(screen.getByText('暂无 Bug 单')).toBeInTheDocument();
+  });
+
+  it('每分钟刷新子工单状态并保持正在查看的 Bug 列表', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let status = 'new';
+    api.fetchUspReleaseTask.mockImplementation(async () => ({
+      ...releaseTaskOptions, version_id: '2.11.0', can_generate: false, message: '已关联',
+      task: { id: '42', title: 'USP 版本单', status: 'pending', subtasks: [
+        { id: '43', title: '路径优化', ticket_type: 'requirement', status: 'closed' },
+        { id: '44', title: '地图闪退', ticket_type: 'bug', status },
+      ] },
+    }));
+    renderPage();
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Bug 单 1' }));
+    const row = () => screen.getByRole('link', { name: /地图闪退/ }).closest('li');
+    expect(row()).toHaveTextContent('待处理');
+    status = 'in_progress';
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(row()).toHaveTextContent('进行中');
+  });
+
   it('展示真实数据和需求链接，不显示示例工单、进度或测试数据', async () => {
     renderPage();
     expect(await screen.findByText('真实路径规划')).toBeInTheDocument();
@@ -215,7 +267,8 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('option', { name: 'v3.0.0（计划中）' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.queryByText(/64%|312|#901|Rose Luo|点击模块查看功能描述/)).not.toBeInTheDocument();
-    expect(screen.getByText('需求单和 Bug 单明细暂未接入')).toBeInTheDocument();
+    expect(screen.queryByText('需求单和 Bug 单明细暂未接入')).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '版本子工单' })).not.toBeInTheDocument();
     expect(await screen.findByText('暂无测试报告')).toBeInTheDocument();
     expect(screen.getByText('通知暂未接入')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /新增分支|添加 tip/ })).not.toBeInTheDocument();

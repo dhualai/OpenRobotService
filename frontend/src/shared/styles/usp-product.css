@@ -90,8 +90,17 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .usp-markdown table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
 .usp-markdown th, .usp-markdown td { padding: 5px 8px; border: 1px solid #e3eaed; }
 .usp-ticket-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: 18px; color: #92a1ac; background: #f5f8f9; font-size: 12px; text-align: center; }
-.usp-ticket-tabs span { padding: 6px; }
-.usp-ticket-tabs span:first-child { background: #fff; border-radius: 14px; color: #599fbe; box-shadow: 0 1px 3px #233f5712; }
+.usp-ticket-tabs span, .usp-ticket-tabs button { padding: 6px; }
+.usp-ticket-tabs button { border: 0; border-radius: 14px; color: #586d7b; background: transparent; font: inherit; cursor: pointer; }
+.usp-ticket-tabs span:first-child, .usp-ticket-tabs button[aria-pressed='true'] { background: #fff; border-radius: 14px; color: #267798; box-shadow: 0 1px 3px #233f5712; }
+.usp-subtasks { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.usp-subtasks li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 4px; }
+.usp-subtasks li + li { border-top: 1px solid #edf1f3; }
+.usp-subtasks a { min-width: 0; color: #236e92; text-decoration: none; overflow-wrap: anywhere; }
+.usp-subtasks a:hover { text-decoration: underline; }
+.usp-subtasks a span { color: #687b88; font-size: 12px; }
+.usp-subtasks__status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 14px; color: #415461; background: #f5f8f9; font-size: 12px; white-space: nowrap; }
+.usp-subtasks__status span { width: 7px; height: 7px; border-radius: 50%; }
 .usp-doc-group + .usp-doc-group { margin-top: 16px; }
 .usp-managed-documents { display: grid; gap: 16px; margin-top: 16px; }
 .usp-managed-documents .usp-doc-group { margin-top: 0; min-width: 0; }
