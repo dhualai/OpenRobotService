@@ -70,41 +70,6 @@ def register(
     )
 
 
-def find_parser_for_file(file_path: Path) -> Optional[Type[BaseIngester]]:
-    """
-    根据文件路径查找匹配的 Ingester。
-
-    匹配规则：
-      1. 精确路径匹配（source_path 中直接包含此文件）
-      2. Glob 匹配（source_path 中的 glob 能匹配此文件）
-    """
-    file_str = str(file_path)
-
-    for meta in _registry.values():
-        for pattern in meta.source_patterns:
-            # 精确匹配
-            if pattern == file_str or Path(pattern) == file_path:
-                return meta.ingester_cls
-            # 文件名匹配（跨平台安全）
-            try:
-                pp = Path(pattern)
-                if pp.name == file_path.name:
-                    return meta.ingester_cls
-            except Exception:
-                pass
-
-    return None
-
-
-def find_parsers_by_type(collection_type: str) -> List[Type[BaseIngester]]:
-    """按集合类型查找所有 Ingester。"""
-    return [
-        meta.ingester_cls
-        for meta in _registry.values()
-        if meta.collection_type == collection_type
-    ]
-
-
 def list_registered() -> List[IngesterMeta]:
     """列出所有已注册的 ingester。"""
     return list(_registry.values())
@@ -182,24 +147,3 @@ def discover_parsers() -> List[str]:
                 discovered.append(f"{py_file.stem}.{attr_name}")
 
     return discovered
-
-
-# ================================================================
-# 一键注册所有内置 parser
-# ================================================================
-
-def register_builtin_parsers() -> None:
-    """
-    显式注册所有内置 parser（不依赖自动发现）。
-
-    当前只有统一的 kb_markdown 解析器。
-    """
-    builtin_modules = [
-        "ai.ingestion.parsers.kb_markdown",
-    ]
-
-    for mod_name in builtin_modules:
-        try:
-            __import__(mod_name)
-        except ImportError:
-            pass  # parser 模块可能尚未创建

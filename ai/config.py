@@ -332,37 +332,12 @@ def get_active_faq_collection() -> str:
     return get_active_collection_for("team")
 
 
-def get_active_platform_faq_collection() -> str:
-    return get_active_collection_for("team")
-
-
 def get_active_cheduan_collection() -> str:
     return get_active_collection_for("company")
 
 
-def get_active_translation_collection() -> str:
-    return get_active_collection_for("team")
-
-
-def get_active_usp_diagnosis_collection() -> str:
-    return get_active_collection_for("team")
-
-
 def get_active_troubleshooting_collection() -> str:
     return get_active_collection_for("team")
-
-
-def get_active_cheduan_manual_collection() -> str:
-    return get_active_collection_for("company")
-
-
-def get_active_task_resolutions_collection() -> str:
-    return get_active_collection_for("project")
-
-
-def get_active_dispatch_history_collection() -> str:
-    """派单历史工单向量库活跃集合（L3-A 路，独立 domain "dispatch"）。"""
-    return get_active_collection_for("dispatch")
 
 
 # writer 别名（lambda 实现，避免重复 try/except 逻辑）

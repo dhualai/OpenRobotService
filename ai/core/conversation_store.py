@@ -92,20 +92,6 @@ def rename_conversation(session_id: str, title: str) -> None:
         db.close()
 
 
-def get_conversation_title(session_id: str) -> str:
-    """读取会话当前 DB 标题。用于 AI 生成标题前判断用户是否已手动重命名（避免覆盖）。"""
-    from ai.core.database import Conversation
-    db = _get_session()
-    try:
-        row = db.query(Conversation).filter(
-            Conversation.service_ticket_id == session_id,
-            Conversation.is_deleted.is_(False),  # 软删会话不复用、不可改标题（用户已删除）
-        ).first()
-        return row.title if row else ""
-    finally:
-        db.close()
-
-
 def save_message(
     session_id: str,
     role: str,        # "user" / "assistant"
@@ -178,48 +164,6 @@ def get_history(session_id: str) -> List[dict]:
                 "metadata_": r.metadata_,
             }
             for r in rows
-        ]
-    finally:
-        db.close()
-
-
-def list_sessions(user_id: str = "", limit: int = 50) -> List[dict]:
-    """列出会话列表（侧边栏用）。
-
-    Returns:
-        [{"id": 1, "session_id": "xxx", "title": "...", "created_at": "...", "msg_count": 3}, ...]
-    """
-    from ai.core.database import Conversation, Message
-    from sqlalchemy import func as sa_func
-    db = _get_session()
-    try:
-        q = db.query(
-            Conversation.id,
-            Conversation.service_ticket_id,
-            Conversation.title,
-            Conversation.scene_type,
-            Conversation.created_at,
-            sa_func.count(Message.id).label("msg_count"),
-        ).outerjoin(Message, Message.conversation_id == Conversation.id)
-
-        if user_id:
-            q = q.filter(Conversation.user_id == user_id)
-        q = q.filter(Conversation.is_deleted.is_(False))
-
-        q = q.group_by(Conversation.id).order_by(
-            Conversation.updated_at.desc()
-        ).limit(limit)
-
-        return [
-            {
-                "id": r.id,
-                "session_id": r.service_ticket_id,
-                "title": r.title,
-                "scene_type": r.scene_type,
-                "created_at": r.created_at.isoformat() if r.created_at else "",
-                "msg_count": r.msg_count,
-            }
-            for r in q.all()
         ]
     finally:
         db.close()

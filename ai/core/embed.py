@@ -307,9 +307,3 @@ async def embed_text(text: str) -> np.ndarray:
     """快捷调用单条向量化"""
     client = await get_embed_client()
     return await client.embed(text)
-
-
-async def embed_texts(texts: List[str]) -> List[np.ndarray]:
-    """快捷调用批量向量化"""
-    client = await get_embed_client()
-    return await client.embed_batch(texts)

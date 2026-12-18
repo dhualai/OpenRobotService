@@ -33,6 +33,68 @@ def _ctx(query: str, *, session_id: str = "", version: str = "",
     )
 
 
+async def _run_pipeline_stream(monkeypatch, session_id, query, *,
+                               plan_result=("diagnosis", []),
+                               skill_id="", token="主回复器回答"):
+    """用最小假 Memory 跑一轮 _agent_think_stream，返回 (captured, events)。
+
+    captured 记录主回复器收到的 reference_docs 以及规划器是否被调用。
+    """
+    import ai.agents.AiDiagnosisPlatform.pipeline as pm
+
+    memory = SimpleNamespace(
+        session_id=session_id, turns=[],
+        metadata={"agent_state": {"attachments": []}},
+    )
+
+    class _MemoryManager:
+        max_turns = 20
+
+        async def add_turn(self, sid, role, content):
+            memory.turns.append({"role": role, "content": content})
+            return memory
+
+        async def get_memory(self, sid):
+            return memory
+
+        async def save_memory(self, mem):
+            return None
+
+    captured = {"planner_called": False}
+    pipeline = object.__new__(pm.AiDiagnosisPlatform)
+    pipeline._memory_manager = _MemoryManager()
+    pipeline._kb_image_allowlist = {}
+    pipeline._vehicle_manuals = {}
+    pipeline._retrieval_cache = {}
+
+    async def _fake_plan(request, state, mem):
+        captured["planner_called"] = True
+        return plan_result
+
+    pipeline._plan_tools = _fake_plan
+
+    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
+        captured["docs"] = reference_docs
+        yield {"event": "token", "data": token}
+        yield {"event": "result", "data": {"message": token}}
+
+    pipeline._diagnosis_oneshot_branch = _fake_oneshot
+
+    async def _fake_finalize(session_id, state, thinking, action, message,
+                             streaming=False, vehicle_choices=None):
+        return {"action": action, "message": message, "title": ""}
+
+    pipeline._finalize_diagnosis = _fake_finalize
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+
+    request = pm.DiagnosisRequest(
+        session_id=session_id, query=query, created_by="alice", skill_id=skill_id)
+    state = pm.AgentState(session_id=session_id)
+    state.original_query = query
+    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    return captured, events
+
+
 def test_data_file_loaded():
     data = load_version_data()
     assert data["versions"]
@@ -136,61 +198,9 @@ async def test_no_match_with_version_also_falls_back():
 @pytest.mark.asyncio
 async def test_explicit_selector_no_match_falls_back(monkeypatch):
     """前端选中 Skill 后用户只回「好的」：不能把「暂未找到」模板句当回答。"""
-    import ai.agents.AiDiagnosisPlatform.pipeline as pm
-
-    memory = SimpleNamespace(
-        session_id="sess_selector_fallback",
-        turns=[
-            {"role": "user", "content": "2.10.0支持跨楼层休息吗"},
-            {"role": "assistant", "content": "您当前的 2.10.0 不支持跨楼层自动休息，需升级到 v2.11.0 或更高。"},
-        ],
-        metadata={"agent_state": {"attachments": []}},
-    )
-
-    class _MemoryManager:
-        max_turns = 20
-
-        async def add_turn(self, session_id, role, content):
-            memory.turns.append({"role": role, "content": content})
-            return memory
-
-        async def get_memory(self, session_id):
-            return memory
-
-        async def save_memory(self, memory):
-            return None
-
-    captured: dict = {}
-    pipeline = object.__new__(pm.AiDiagnosisPlatform)
-    pipeline._memory_manager = _MemoryManager()
-    pipeline._kb_image_allowlist = {}
-    pipeline._vehicle_manuals = {}
-    pipeline._retrieval_cache = {}
-
-    async def _fake_plan(request, state, mem):
-        return "diagnosis", []
-
-    pipeline._plan_tools = _fake_plan
-
-    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
-        captured["docs"] = reference_docs
-        yield {"event": "token", "data": "好的，升级后有问题随时找我。"}
-        yield {"event": "result", "data": {"message": "好的，升级后有问题随时找我。"}}
-
-    pipeline._diagnosis_oneshot_branch = _fake_oneshot
-
-    async def _fake_finalize(session_id, state, thinking, action, message,
-                             streaming=False, vehicle_choices=None):
-        return {"action": action, "message": message, "title": ""}
-
-    pipeline._finalize_diagnosis = _fake_finalize
-    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
-
-    request = pm.DiagnosisRequest(
-        session_id="sess_selector_fallback", query="好的", created_by="alice",
-        skill_id="usp_version_lookup")
-    state = pm.AgentState(session_id="sess_selector_fallback")
-    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    _, events = await _run_pipeline_stream(
+        monkeypatch, "sess_selector_fallback", "好的",
+        skill_id="usp_version_lookup", token="好的，升级后有问题随时找我。")
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert not any("暂未" in t for t in tokens)
     assert any("好的" in t for t in tokens)
@@ -283,80 +293,16 @@ async def test_with_version_reference_appends_and_dedupes():
 @pytest.mark.asyncio
 async def test_pipeline_injects_version_block_into_oneshot_docs(monkeypatch):
     """无 search_kb 的单轮分支也要拿到版本参考块。"""
-    import ai.agents.AiDiagnosisPlatform.pipeline as pm
-
-    memory = SimpleNamespace(
-        session_id="sess_ref3", turns=[],
-        metadata={"agent_state": {"attachments": []}},
-    )
-
-    class _MemoryManager:
-        max_turns = 10
-
-        async def add_turn(self, session_id, role, content):
-            return memory
-
-    captured: dict = {}
-
-    pipeline = object.__new__(pm.AiDiagnosisPlatform)
-    pipeline._memory_manager = _MemoryManager()
-
-    async def _fake_plan(request, state, mem):
-        return "diagnosis", []
-
-    pipeline._plan_tools = _fake_plan
-
-    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
-        captured["docs"] = reference_docs
-        yield {"event": "result", "data": {"message": "ok"}}
-
-    pipeline._diagnosis_oneshot_branch = _fake_oneshot
-    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
-
-    request = pm.DiagnosisRequest(
-        session_id="sess_ref3", query="为什么车在一楼不会自动去二楼休息",
-        created_by="alice")
-    state = pm.AgentState(session_id="sess_ref3")
-    _ = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    captured, _ = await _run_pipeline_stream(
+        monkeypatch, "sess_ref3", "为什么车在一楼不会自动去二楼休息")
     assert "【版本参考】" in captured["docs"]
     assert "v2.11.0" in captured["docs"]
 
 
 @pytest.mark.asyncio
 async def test_pipeline_does_not_inject_for_config_query(monkeypatch):
-    import ai.agents.AiDiagnosisPlatform.pipeline as pm
-
-    memory = SimpleNamespace(
-        session_id="sess_ref4", turns=[],
-        metadata={"agent_state": {"attachments": []}},
-    )
-
-    class _MemoryManager:
-        max_turns = 10
-
-        async def add_turn(self, session_id, role, content):
-            return memory
-
-    captured: dict = {}
-    pipeline = object.__new__(pm.AiDiagnosisPlatform)
-    pipeline._memory_manager = _MemoryManager()
-
-    async def _fake_plan(request, state, mem):
-        return "diagnosis", []
-
-    pipeline._plan_tools = _fake_plan
-
-    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
-        captured["docs"] = reference_docs
-        yield {"event": "result", "data": {"message": "ok"}}
-
-    pipeline._diagnosis_oneshot_branch = _fake_oneshot
-    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
-
-    request = pm.DiagnosisRequest(
-        session_id="sess_ref4", query="充电桩怎么配置", created_by="alice")
-    state = pm.AgentState(session_id="sess_ref4")
-    _ = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    captured, _ = await _run_pipeline_stream(
+        monkeypatch, "sess_ref4", "充电桩怎么配置")
     assert "【版本参考】" not in captured["docs"]
 
 
@@ -399,55 +345,9 @@ async def test_plan_tools_exposes_version_skill_and_accepts_call(monkeypatch):
 @pytest.mark.asyncio
 async def test_explicit_selector_augment_goes_to_main_responder(monkeypatch):
     """显式选工具且命中：执行工具后直接交主回复器，不走规划器、不返回模板。"""
-    import ai.agents.AiDiagnosisPlatform.pipeline as pm
-
-    memory = SimpleNamespace(
-        session_id="sess_selector_augment", turns=[],
-        metadata={"agent_state": {"attachments": []}},
-    )
-
-    class _MemoryManager:
-        max_turns = 10
-
-        async def add_turn(self, session_id, role, content):
-            return memory
-
-    captured: dict = {"planner_called": False}
-    pipeline = object.__new__(pm.AiDiagnosisPlatform)
-    pipeline._memory_manager = _MemoryManager()
-    pipeline._kb_image_allowlist = {}
-    pipeline._vehicle_manuals = {}
-    pipeline._retrieval_cache = {}
-
-    async def _fake_plan(request, state, mem):
-        captured["planner_called"] = True
-        return "diagnosis", []
-
-    pipeline._plan_tools = _fake_plan
-
-    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
-        captured["docs"] = reference_docs
-        yield {"event": "token", "data": "主回复器回答：2.10.0 不支持，需升级到 v2.11.0。"}
-        yield {"event": "result", "data": {"message": "主回复器回答"}}
-
-    pipeline._diagnosis_oneshot_branch = _fake_oneshot
-
-    async def _fake_finalize(session_id, state, thinking, action, message,
-                             streaming=False, vehicle_choices=None):
-        return {"action": action, "message": message, "title": ""}
-
-    pipeline._finalize_diagnosis = _fake_finalize
-    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
-
-    request = pm.DiagnosisRequest(
-        session_id="sess_selector_augment",
-        query="2.10.0 支持跨楼层自动休息吗",
-        created_by="alice",
-        skill_id="usp_version_lookup",
-    )
-    state = pm.AgentState(session_id="sess_selector_augment")
-    state.original_query = request.query
-    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+    captured, events = await _run_pipeline_stream(
+        monkeypatch, "sess_selector_augment", "2.10.0 支持跨楼层自动休息吗",
+        skill_id="usp_version_lookup", token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。")
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert tokens and "主回复器回答" in tokens[0]
     assert captured["planner_called"] is False
@@ -460,53 +360,13 @@ async def test_explicit_selector_augment_goes_to_main_responder(monkeypatch):
 @pytest.mark.asyncio
 async def test_pipeline_passes_tool_args_and_augments_main_responder(monkeypatch):
     """规划器选版本 Skill 时，args 必须进 SkillContext；结果交主回复器而非模板短路。"""
-    import ai.agents.AiDiagnosisPlatform.pipeline as pm
-
-    memory = SimpleNamespace(
-        session_id="sess_version", turns=[],
-        metadata={"agent_state": {"attachments": []}},
-    )
-
-    class _MemoryManager:
-        max_turns = 10
-
-        async def add_turn(self, session_id, role, content):
-            return memory
-
-    captured: dict = {}
-    pipeline = object.__new__(pm.AiDiagnosisPlatform)
-    pipeline._memory_manager = _MemoryManager()
-    pipeline._kb_image_allowlist = {}
-    pipeline._vehicle_manuals = {}
-    pipeline._retrieval_cache = {}
-
-    async def _fake_plan(request, state, mem):
-        return "diagnosis", [(
+    captured, events = await _run_pipeline_stream(
+        monkeypatch, "sess_version", "2.10.0 版本支持跨楼层自动休息吗",
+        plan_result=("diagnosis", [(
             "usp_version_lookup",
             {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"},
-        )]
-
-    pipeline._plan_tools = _fake_plan
-
-    async def _fake_oneshot(request, state, mem, reference_docs="", **kwargs):
-        captured["docs"] = reference_docs
-        yield {"event": "token", "data": "主回复器回答：2.10.0 不支持，需升级到 v2.11.0。"}
-        yield {"event": "result", "data": {"message": "主回复器回答"}}
-
-    pipeline._diagnosis_oneshot_branch = _fake_oneshot
-
-    async def _finalize(session_id, state, thinking, action, message, streaming=False,
-                        vehicle_choices=None):
-        return {"action": action, "message": message, "title": ""}
-
-    pipeline._finalize_diagnosis = _finalize
-    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
-
-    request = pm.DiagnosisRequest(
-        session_id="sess_version", query="2.10.0 版本支持跨楼层自动休息吗",
-        created_by="alice")
-    state = pm.AgentState(session_id="sess_version")
-    events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
+        )]),
+        token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。")
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert tokens and "主回复器回答" in tokens[0]
     assert "【工具查询结果】" in captured["docs"]

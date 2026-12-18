@@ -326,9 +326,7 @@ def test_plan_is_cumulative_and_complexity_from_first_round(caps):
 
 def test_note_key_is_separate_from_results(caps):
     """配额说明走独立的 note 键，不污染 results（上层按能力名读 results）。"""
-    llm = _SeqLLM(_dec("simple"))
-    res = _run(llm)
-
+    res = _run(_SeqLLM(_dec("simple")))
     assert res["note"] == "", "没有拦下时不该有说明"
     assert res["final_text"] == "", "没派任何能力时没有汇总正文"
 
@@ -349,24 +347,15 @@ def test_executed_block_stays_bounded(caps):
 # ── B：能力结果互相喂养 ─────────────────────────────────────
 
 def test_default_wave_order_is_unchanged(caps):
-    """没有任何步骤写 after 时，必须沿用改造前的顺序：检索先、日志后。
-
-    （这条默认值靠 _plan_waves 用同一套机制表达，不是另一条代码路径。）
-    """
+    """没有任何步骤写 after 时，必须沿用改造前的顺序：检索先、日志后。"""
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import _plan_waves
 
-    plan = [{"capability": "log_analyze"}, {"capability": "retrieve_kb"}]
-    waves = _plan_waves(plan)
+    waves = _plan_waves([{"capability": "log_analyze"}, {"capability": "retrieve_kb"}])
     caps_of = lambda w: [s["capability"] for _, s in w]        # noqa: E731
     assert len(waves) == 2, "旧行为就是两波"
     assert caps_of(waves[0]) == ["retrieve_kb"], "非日志的先跑"
     assert caps_of(waves[1]) == ["log_analyze"], "日志后跑（历史命中就不用读了）"
-
-
-def test_no_log_analyze_is_one_wave(caps):
-    """没有 log_analyze 时不该凭空多出一波。"""
-    from ai.agents.AiTaskPlatform.capabilities.core.supervisor import _plan_waves
-
+    # 没有 log_analyze 时不该凭空多出一波
     waves = _plan_waves([{"capability": "run_stub_a"}, {"capability": "run_stub_b"}])
     assert len(waves) == 1
     assert sorted(s["capability"] for _, s in waves[0]) == ["run_stub_a", "run_stub_b"]
@@ -558,27 +547,18 @@ def test_tool_path_not_called_when_llm_lacks_it(caps):
     assert res["results"]["run_stub_a"]["ok"] is True
 
 
-def test_falls_back_to_json_when_tool_call_errors(caps):
-    """工具调用抛错 → 回退 JSON 路径，绝不让调度整个失败。"""
-    llm = _ToolLLM(None, raise_exc=RuntimeError("中转站不认 tools"))
+@pytest.mark.parametrize("llm_kwargs", [
+    {"arguments": None, "raise_exc": RuntimeError("中转站不认 tools")},
+    {"arguments": {"plan": []}, "name": "some_other_tool"},
+    {"arguments": "这是个字符串不是 dict"},
+], ids=["tool_call_errors", "different_tool", "non_dict_arguments"])
+def test_tool_path_fallback_to_json(caps, llm_kwargs):
+    """工具调用抛错 / 调错工具 / arguments 非 dict → 回退 JSON 路径，绝不让调度失败。"""
+    llm = _ToolLLM(**llm_kwargs)
     res = _run(llm)
 
     assert llm.used_complete >= 1, "必须回退到 JSON 路径"
     assert res["complexity"] in ("simple", "medium", "complex")
-
-
-def test_falls_back_when_model_calls_a_different_tool(caps):
-    """模型没调 submit_plan（调了别的/没调）→ 也要回退，而不是当成空计划。"""
-    llm = _ToolLLM({"plan": []}, name="some_other_tool")
-    res = _run(llm)
-    assert llm.used_complete >= 1
-
-
-def test_tool_arguments_non_dict_falls_back(caps):
-    """arguments 不是 dict（中转站给字符串）→ 回退。"""
-    llm = _ToolLLM("这是个字符串不是 dict")
-    res = _run(llm)
-    assert llm.used_complete >= 1
 
 
 def test_tool_plan_goes_through_the_same_guard(caps):

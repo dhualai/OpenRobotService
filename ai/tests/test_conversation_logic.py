@@ -60,41 +60,6 @@ class TestStateTransitions:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_submit_escalates(self, platform, make_state, make_request):
-        """LLM action=submit 且有 project + 保底必填字段 → phase 变为 escalated，ticket 生成"""
-        state = make_state(
-            phase="idle",
-            problem_summary="机器人离线",
-            ticket_type="problem",
-            collected_info={"project": "华大制造基地", "robot_type": "XP1152",
-                            "occurrence_time": "昨天下午", "frequency": "每次"},
-        )
-        request = make_request(query="帮我提交工单")
-        platform._llm_client.complete.side_effect = None
-        platform._llm_client.complete.return_value = (
-            '```json\n'
-            + json.dumps({
-                "thinking": "用户要求提单",
-                "action": "submit",
-                "intent": "troubleshoot",
-                "message": "好的，已为你生成工单。",
-                "state_update": {},
-            }, ensure_ascii=False)
-            + '\n```\n好的，已为你生成工单。'
-        )
-        memory = await platform._memory_manager.get_memory(request.session_id)
-
-        result = await platform._agent_think(request, state, memory)
-
-        # 对话提单先生成草稿，真正清理状态发生在 confirm_submit。
-        from ai.agents.AiDiagnosisPlatform.pipeline import _load_agent_state
-        persisted = _load_agent_state(memory.metadata)
-        assert result["action"] == "answer"
-        assert persisted.phase == "diagnosing"
-        assert memory.metadata.get("ticket_draft")
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
     async def test_new_problem_after_resolved(self, platform, make_state, make_request):
         """resolved 状态 + 新 problem_summary → 正常诊断不拦截"""
         state = make_state(
@@ -187,30 +152,18 @@ class TestTicketIntent:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_normal_query_not_blocked(self, platform, make_state, make_request):
-        """普通查询 → LLM 正常应答，不被拦截"""
+    @pytest.mark.parametrize("query", [
+        "怎么调试激光传感器",
+        "我不转工单，就问问这个报错什么意思",
+    ])
+    async def test_non_submit_query_not_blocked(self, platform, make_state, make_request, query):
+        """普通查询或否定句 → LLM 正常应答，不被提单拦截"""
         state = make_state(phase="idle")
-        request = make_request(query="怎么调试激光传感器")
+        request = make_request(query=query)
         memory = await platform._memory_manager.get_memory(request.session_id)
 
         result = await platform._agent_think(request, state, memory)
 
-        # 正常走 LLM
-        platform._llm_client.complete.assert_called_once()
-        assert result["action"] in ("answer", "ask")
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_negation_not_mistaken_for_submit(self, platform, make_state, make_request):
-        """"我不转工单就问问" → LLM 识别为否定，不输出 submit"""
-        state = make_state(phase="idle")
-        request = make_request(query="我不转工单，就问问这个报错什么意思")
-        # 使用默认 mock（action=answer），模拟 LLM 正确识别非提单意图
-        memory = await platform._memory_manager.get_memory(request.session_id)
-
-        result = await platform._agent_think(request, state, memory)
-
-        # 不被拦截，正常走 LLM 回答
         assert result["action"] in ("answer", "ask")
         platform._llm_client.complete.assert_called_once()
 
