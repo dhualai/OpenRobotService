@@ -176,9 +176,12 @@ class ImageProcessor:
 
     @classmethod
     def download_from_minio(cls, object_path: str) -> bytes:
+        from app.utils.private_objects import ensure_generic_object
+
         try:
             bucket_name = object_path.split('/')[0]
             object_name = '/'.join(object_path.split('/')[1:])
+            ensure_generic_object(object_name)
 
             response = minio_client.client.get_object(bucket_name, object_name)
             return response.read()

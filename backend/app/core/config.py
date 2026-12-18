@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     AUTH_STR: str = Field(default="/auth")
     
     APP_ENV: str = Field(default="dev")
+    PRODUCT_TEST_REPORTS_ENABLED: bool = Field(default=False)
+    PRODUCT_TEST_REPORT_SOURCES: str = Field(default="[]")
+    PRODUCT_TEST_REPORT_RATE_LIMIT: int = Field(default=10, ge=0)
     KNOWLEDGE_CHALLENGES_ENABLED: bool = Field(default=True, description="高价值问题参与及到期自动评奖开关")
 
     # 服务监听端口（main.py 启动时读取，优先来自 backend/.env）

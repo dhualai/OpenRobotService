@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
-import { Bell, ChevronRight, GitBranch } from 'lucide-react';
+import { ChevronRight, GitBranch } from 'lucide-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
 import { setOrsCurrentVersion } from '@/api/ors';
 import { useProductApi } from './components/productApi';
@@ -15,6 +15,7 @@ import UspVersionProgress from './components/UspVersionProgress';
 import UspVersionEditor from './components/UspVersionEditor';
 import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 import UspReleaseTask from './components/UspReleaseTask';
+import ProductTestReports from './components/ProductTestReports';
 import '@/shared/styles/usp-product.css';
 
 export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
@@ -119,7 +120,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         </>}
         <UspTopology />
         {activeId && <>
-        <UspCard title="自动化测试与通知" action={<Bell size={17} className="usp-muted" />}><p className="usp-empty">自动化测试与通知尚未接入</p></UspCard>
+        <ProductTestReports versionId={activeId} />
         {resource.error && <UspCard title="历史人员关联"><UspResourceState {...resource} label="历史人员映射" /></UspCard>}
         {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
         </>}

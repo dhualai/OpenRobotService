@@ -707,6 +707,7 @@ def _localize_images(content: str, media_dir: Path) -> str:
     下载失败保留原链接，不阻断入库。
     """
     from app.utils.minio_client import minio_client
+    from app.utils.private_objects import ensure_generic_object
 
     def _repl(m: "re.Match[str]") -> str:
         raw = m.group(1)
@@ -725,6 +726,7 @@ def _localize_images(content: str, media_dir: Path) -> str:
         fname = f"{hashlib.sha1(obj.encode('utf-8')).hexdigest()[:8]}_{name}"
         dest = media_dir / fname
         try:
+            ensure_generic_object(key)
             if not dest.exists():
                 resp = minio_client.client.get_object(bucket, key)
                 try:
