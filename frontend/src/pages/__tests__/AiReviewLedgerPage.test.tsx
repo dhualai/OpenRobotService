@@ -141,7 +141,7 @@ describe('AiReviewLedgerPage', () => {
     await screen.findByText('修复台账');
     fireEvent.click(screen.getByRole('button', { name: '不予采纳 #701 backend/a.py:12' }));
     expect(
-      screen.getByRole('button', { name: '报对但不改：快筛意见正确，但本次改动明确需要修改对应源文件，需要放行' }),
+      screen.getByRole('button', { name: '快筛意见正确，但本次改动明确需要修改对应源文件，需要放行' }),
     ).toBeInTheDocument();
     const input = screen.getByLabelText('不予采纳原因');
     fireEvent.click(screen.getByRole('button', { name: tpl }));
