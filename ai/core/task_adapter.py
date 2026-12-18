@@ -458,6 +458,13 @@ def _fill_usp_default_participant_roles(db, task_id: int, task_type, metadata_in
             logger.info("[task_adapter] 工单 %s (type=%s) 预填 USP 默认参与人 %d 条",
                         task_id, _tt_val, total_rows)
     except Exception:
+        # SQLAlchemy 异常后 session 进入 rollback-required 状态，必须 rollback
+        # 才能让后续 db.refresh()/db.expunge() 正常执行，否则会抛
+        # PendingRollbackError；同时避免已 db.add() 的半截数据被后续 commit 带出。
+        try:
+            db.rollback()
+        except Exception:
+            pass  # rollback 本身失败（如 session 已 close），彻底放弃
         logger.warning("[task_adapter] 拉取 USP 默认参与人失败(忽略): task_id=%s",
                        task_id, exc_info=True)
 
