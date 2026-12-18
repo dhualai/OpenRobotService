@@ -121,7 +121,6 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         <UspTopology />
         {activeId && <>
         <ProductTestReports versionId={activeId} />
-        {resource.error && <UspCard title="历史人员关联"><UspResourceState {...resource} label="历史人员映射" /></UspCard>}
         {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
         </>}
         </>}
