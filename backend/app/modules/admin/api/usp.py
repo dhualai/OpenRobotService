@@ -412,7 +412,7 @@ def get_weekly_release_task(
     from app.modules.admin.services.usp_weekly_release import release_task_state
 
     try:
-        return release_task_state(db, release_settings(db, version_id), version_schedule.utcnow(), can_edit=can_edit_members(actor))
+        return release_task_state(db, release_settings(db, version_id), version_schedule.utcnow(), can_edit=can_edit_members(actor), actor=actor)
     except ValueError as error:
         raise HTTPException(409, detail=str(error)) from None
 
@@ -431,7 +431,7 @@ def trigger_weekly_release_task(
         version_schedule.sync_versions(db, now, kb_browse.KB_ROOT)
         db.flush()
         settings = release_settings(db, version_id)
-        state = release_task_state(db, settings, now, can_edit=True)
+        state = release_task_state(db, settings, now, can_edit=True, actor=actor)
         if state["task"] is not None:
             return state
         if not state["can_generate"]:
@@ -440,10 +440,10 @@ def trigger_weekly_release_task(
         if ticket is None:
             raise HTTPException(409, detail="版本单配置已变更，请刷新后重试")
         db.commit()
-        return release_task_state(db, release_settings(db, version_id), now, can_edit=True)
+        return release_task_state(db, release_settings(db, version_id), now, can_edit=True, actor=actor)
     except IntegrityError:
         db.rollback()
-        state = release_task_state(db, release_settings(db, version_id), now, can_edit=True)
+        state = release_task_state(db, release_settings(db, version_id), now, can_edit=True, actor=actor)
         if state["task"] is not None:
             return state
         raise HTTPException(409, detail="版本单配置发生并发变更，请刷新后重试") from None

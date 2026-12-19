@@ -62,7 +62,17 @@ export type UspReleaseHistoryItem = {
 };
 export type UspReleaseHistory = { items: UspReleaseHistoryItem[]; next_before?: string | null };
 export type UspReleaseWorkOrder = { id: string; title: string; status: string };
-export type UspReleaseSubtask = UspReleaseWorkOrder & { ticket_type: 'requirement' | 'bug' | 'fix' };
+export type UspReleaseSubtaskRelation = {
+  kind: 'parent' | 'child' | 'predecessor' | 'successor' | 'duplicate';
+  task_id: string;
+};
+export type UspReleaseSubtask = UspReleaseWorkOrder & {
+  ticket_type: 'requirement' | 'bug' | 'fix';
+  step_name?: string | null;
+  assignee_name?: string | null;
+  progress_percent?: number | null;
+  relations?: UspReleaseSubtaskRelation[];
+};
 export type UspReleaseDraft = { content: string; task_ids: string[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
