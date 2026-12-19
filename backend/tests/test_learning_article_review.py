@@ -35,6 +35,17 @@ async def pending_article(db):
 
 
 @pytest.mark.asyncio
+async def test_delete_article_cancels_pending_review_and_retires_its_questions(learning_db):
+    article, first, second, submitted = await pending_article(learning_db)
+    await service.delete_article(learning_db, administrator(), article["id"], article["revision"])
+    task = await learning_db.get(Task, int(submitted["review_task_id"]))
+    assert task.status == TaskStatus.CANCELED
+    for row in (first, second):
+        await learning_db.refresh(row)
+        assert row.review_status == "deleted" and not row.enabled
+
+
+@pytest.mark.asyncio
 async def test_submitting_one_question_submits_entire_article_in_one_task(learning_db):
     article, first, second, submitted = await pending_article(learning_db)
     await learning_db.refresh(second)

@@ -58,7 +58,7 @@ async def review_content(db, actor, article_id, review_id, *, editing=False):
 
 async def upload(db, actor, article_id, file, review_id=None):
     article = await db.get(LearningArticle, article_id)
-    if not article:
+    if not article or article.deleted_at is not None:
         raise HTTPException(404, "知识点文章不存在")
     if review_id is not None:
         await review_content(db, actor, article_id, review_id, editing=True)
@@ -104,7 +104,8 @@ async def upload(db, actor, article_id, file, review_id=None):
 async def url(db, actor, article_id, media_id, review_id=None):
     path = object_path(article_id, media_id)
     if has_permission_code(actor, PERM_LEARNING):
-        if not await db.get(LearningArticle, article_id):
+        article = await db.get(LearningArticle, article_id)
+        if not article or article.deleted_at is not None:
             raise HTTPException(404, "知识点文章不存在")
     else:
         if review_id is not None:

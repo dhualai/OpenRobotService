@@ -34,7 +34,8 @@
 .learning-article-card h2 { margin: 16px 0 18px; font-size: 16px; line-height: 1.6; font-weight: 600; overflow-wrap: anywhere; }
 .learning-article-stats { display: flex; gap: 20px; color: var(--muted-foreground); font-size: 12px; margin-top: auto; }
 .learning-article-stats span { display: flex; gap: 5px; align-items: center; }
-.learning-article-card-footer { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-top: 18px; padding-top: 9px; border-top: 1px solid var(--border); }
+.learning-article-card-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; margin-top: 18px; padding-top: 9px; border-top: 1px solid var(--border); }
+.learning-article-card-footer > .ant-space { margin-left: auto; }
 .learning-article-card-footer > span { font-size: 11px; color: var(--gray); }
 .learning-article-card-footer .ant-btn { font-size: 12px; padding-inline: 6px; }
 .learning-empty { text-align: center; padding: 42px 12px; }
@@ -133,7 +134,6 @@
   .learning-list-total { margin-left: 2px; }
   .learning-article-grid { grid-template-columns: 1fr; }
   .learning-article-card { padding: 16px 14px 8px; }
-  .learning-article-card-footer { flex-wrap: wrap; }
   .learning-scope-note { align-items: flex-start; font-size: 11px; line-height: 1.8; }
   .learning-scope-note svg { flex-shrink: 0; margin-top: 2px; }
   .learning-form-grid { grid-template-columns: 1fr; gap: 0; }

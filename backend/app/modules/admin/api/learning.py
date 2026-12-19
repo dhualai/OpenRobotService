@@ -121,6 +121,11 @@ async def detail(article_id: str, db=Depends(get_async_db), actor=Depends(get_cu
     return await service.detail(db, actor, article_id)
 
 
+@router.delete("/articles/{article_id}")
+async def delete_article(article_id: str, body: Revision, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
+    return await service.delete_article(db, actor, article_id, body.revision)
+
+
 @router.put("/articles/{article_id}")
 async def save(article_id: str, body: SaveArticle, db=Depends(get_async_db), actor=Depends(get_current_active_user_from_token)):
     return await service.save(db, actor, article_id, body)

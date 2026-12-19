@@ -17,7 +17,7 @@ import learningStyles from '../learning.css?raw';
 vi.mock('@/api/learning', async (original) => ({
   ...await original<typeof import('@/api/learning')>(),
   listLearningArticles: vi.fn(), listLearningQuestions: vi.fn(), listSourceTasks: vi.fn(), getSimilarSourceTasks: vi.fn(),
-  getLearningArticle: vi.fn(), createLearningArticle: vi.fn(), saveLearningArticle: vi.fn(),
+  getLearningArticle: vi.fn(), createLearningArticle: vi.fn(), saveLearningArticle: vi.fn(), deleteLearningArticle: vi.fn(),
   generateLearning: vi.fn(), getLearningGeneration: vi.fn(), adoptLearningArticle: vi.fn(),
   confirmLearningArticle: vi.fn(), getLearningPreview: vi.fn(), answerLearningPreview: vi.fn(),
   actLearningQuestion: vi.fn(), saveLearningQuestion: vi.fn(), listLearningReviewers: vi.fn(),
@@ -40,7 +40,7 @@ const detail = (overrides: Partial<api.ArticleDetail> = {}): api.ArticleDetail =
   id: 'article-1', title: content.title, category: content.category, draft: structuredClone(content), sources: [{ type: 'manual', marker: 'S1', label: '维护规范', content: '先检查供电，再检查触点。', provenance: 'v1' }],
   active_version: 0, enabled: false, revision: 1, created_at: '2026-11-20T01:00:00', versions: [], questions: [], generations: [], audits: [], ...overrides,
 });
-const summary: api.ArticleSummary = { id: 'article-1', title: content.title, category: content.category, has_draft: true, active_version: 0, enabled: false, question_count: 0, updated_at: '2026-11-20T01:00:00' };
+const summary: api.ArticleSummary = { id: 'article-1', title: content.title, category: content.category, has_draft: true, active_version: 0, enabled: false, revision: 3, question_count: 0, updated_at: '2026-11-20T01:00:00' };
 const sourceTask: api.SourceTask = { id: '1', title: '充电故障', status: 'archived', summary: '充电桩断电，检查供电后仍无法启动。' };
 const relatedTask: api.SourceTask = { id: '2', title: '充电接触不良', status: 'closed', summary: '充电触点松动，设备无法正常充电。' };
 const taskSnapshots = (tasks: api.SourceTask[]): api.SourceSnapshot[] => tasks.map((task) => ({ type: 'work_order', id: task.id, marker: `S${task.id}`, label: task.title, content: task.summary }));
@@ -85,6 +85,44 @@ describe('题目生成管理页', () => {
     const button = await screen.findByRole('button', { name: /维护内容/ });
     expect(button).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' });
     expect(screen.getByRole('button', { name: '新建知识点' })).toHaveStyle({ backgroundColor: '#3697c3', color: '#fff' });
+  });
+
+  it('删除知识点前显示标题和关联题数，取消不发请求', async () => {
+    vi.mocked(api.listLearningArticles).mockResolvedValue({ items: [{ ...summary, question_count: 5 }], total: 1 });
+    wrap(<QuestionGeneration />);
+    fireEvent.click(await screen.findByRole('button', { name: /删除知识点/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(content.title)).toBeInTheDocument();
+    expect(dialog.getByText(/5 道关联题目/)).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: /取\s*消/ }));
+    expect(api.deleteLearningArticle).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: content.title })).toBeInTheDocument();
+  });
+
+  it('删除知识点失败可重试，成功后刷新列表和总数', async () => {
+    vi.mocked(api.deleteLearningArticle).mockRejectedValueOnce(new Error('删除暂不可用')).mockResolvedValue({ id: summary.id, deleted: true });
+    wrap(<QuestionGeneration />);
+    fireEvent.click(await screen.findByRole('button', { name: /删除知识点/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: '确认删除' }));
+    expect(await dialog.findByText('删除暂不可用')).toBeInTheDocument();
+    expect(api.listLearningArticles).toHaveBeenCalledOnce();
+    vi.mocked(api.listLearningArticles).mockResolvedValue({ items: [], total: 0 });
+    fireEvent.click(dialog.getByRole('button', { name: '确认删除' }));
+    expect(await screen.findByText(/还没有知识点/)).toBeInTheDocument();
+    expect(screen.getByText('共 0 篇文章')).toBeInTheDocument();
+    expect(api.deleteLearningArticle).toHaveBeenLastCalledWith(summary.id, summary.revision);
+  });
+
+  it('删除知识点后若当前页已空则回到上一页', async () => {
+    vi.mocked(api.listLearningArticles).mockResolvedValue({ items: [summary], total: 21 });
+    vi.mocked(api.deleteLearningArticle).mockResolvedValue({ id: summary.id, deleted: true });
+    wrap(<QuestionGeneration />);
+    fireEvent.click(await screen.findByTitle('2'));
+    await waitFor(() => expect(api.listLearningArticles).toHaveBeenLastCalledWith('', '', 2));
+    fireEvent.click(await screen.findByRole('button', { name: /删除知识点/ }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(api.listLearningArticles).toHaveBeenLastCalledWith('', '', 1));
   });
 
   it('无权限时拒绝直接访问，且不请求内容', async () => {

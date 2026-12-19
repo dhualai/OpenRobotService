@@ -161,7 +161,8 @@ async def prepare_sources(db, actor, body):
 
 async def article_row(db, actor, article_id):
     manager(actor)
-    article = (await db.execute(select(LearningArticle).where(LearningArticle.id == article_id).with_for_update()
+    article = (await db.execute(select(LearningArticle).where(LearningArticle.id == article_id,
+        LearningArticle.deleted_at.is_(None)).with_for_update()
         .execution_options(populate_existing=True))).scalar_one_or_none()
     if not article:
         raise HTTPException(404, "知识点文章不存在")
@@ -237,7 +238,7 @@ async def detail(db, actor, article_id):
 
 async def listing(db, actor, keyword="", state="", page=1):
     manager(actor)
-    query = select(LearningArticle)
+    query = select(LearningArticle).where(LearningArticle.deleted_at.is_(None))
     if keyword.strip():
         query = query.where(LearningArticle.title.contains(keyword.strip(), autoescape=True))
     if state == "draft":
@@ -254,6 +255,7 @@ async def listing(db, actor, keyword="", state="", page=1):
     count_map = dict(counts)
     return {"total": total, "items": [{"id": article.id, "title": article.title, "category": article.category,
         "has_draft": article.draft is not None, "active_version": article.active_version, "enabled": article.enabled,
+        "revision": article.revision,
         "question_count": count_map.get(article.id, 0), "updated_at": article.updated_at.isoformat()} for article in articles]}
 
 
@@ -267,6 +269,20 @@ async def create(db, actor, body):
     audit(db, actor, article.id, "article.create", {"source_count": len(sources)})
     await db.commit()
     return await detail(db, actor, article.id)
+
+
+async def delete_article(db, actor, article_id, revision):
+    article = await article_row(db, actor, article_id)
+    now = utcnow()
+    await change_article(db, article, revision, enabled=False, deleted_at=now)
+    result = await db.execute(update(LearningQuestion).where(LearningQuestion.article_id == article_id,
+        LearningQuestion.review_status != "deleted").values(review_status="deleted", enabled=False,
+        revision=LearningQuestion.revision + 1, updated_at=now))
+    await reviews.finish_reviews(db, actor, article_id=article_id, reason="知识点已删除")
+    audit(db, actor, article_id, "article.delete", {"title": article.title, "revision": revision,
+        "question_count": result.rowcount})
+    await db.commit()
+    return {"id": article_id, "deleted": True}
 
 
 async def save(db, actor, article_id, body):
@@ -656,7 +672,8 @@ async def apply_question_action(db, actor, article, question, body, *, assigned_
 async def question_listing(db, actor, keyword="", state="", page=1):
     manager(actor)
     query = select(LearningQuestion, LearningArticle).join(LearningArticle,
-        LearningArticle.id == LearningQuestion.article_id).where(LearningQuestion.review_status != "deleted")
+        LearningArticle.id == LearningQuestion.article_id).where(LearningArticle.deleted_at.is_(None),
+        LearningQuestion.review_status != "deleted")
     if keyword.strip():
         query = query.where(or_(LearningArticle.title.contains(keyword.strip(), autoescape=True),
             LearningQuestion.payload["stem"].as_string().contains(keyword.strip(), autoescape=True)))

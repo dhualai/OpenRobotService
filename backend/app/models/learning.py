@@ -19,6 +19,7 @@ class LearningArticle(Base):
     sources = Column(JSON, nullable=False)
     active_version = Column(Integer, nullable=False, default=0)
     enabled = Column(Boolean, nullable=False, default=False)
+    deleted_at = Column(DateTime, nullable=True)
     revision = Column(Integer, nullable=False, default=1)
     created_by = Column(String(64), nullable=False)
     created_at = Column(DateTime, nullable=False)
