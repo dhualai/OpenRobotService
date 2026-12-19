@@ -71,6 +71,7 @@ from app.services.notification_outbox_service import NotificationOutboxService
 from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
+from app.core.usp_access import is_usp_baseline_dept_member, is_usp_baseline_ticket
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
     build_redispatch_tip,
@@ -751,6 +752,13 @@ async def create_task(
 ):
     import logging
     logger = logging.getLogger(__name__)
+
+    if (is_usp_baseline_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type)
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+        )
     
     try:
         username = actor_username(current_user) if current_user else "system"
@@ -2060,6 +2068,12 @@ async def update_task(
     if ticket_update.ticket_type is not None and ticket_update.ticket_type != ticket.task_type:
         _new_tt = ticket_update.ticket_type
         _old_tt = ticket.task_type
+        if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _new_tt)
+                and not is_usp_baseline_dept_member(current_user)):
+            raise HTTPException(
+                status_code=403,
+                detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+            )
         # 1. BUG → FIX
         if _old_tt == TicketType.BUG and _new_tt == TicketType.FIX:
             if not has_permission_code(current_user, "backend:tasks:convert-bug-fix"):
@@ -2283,6 +2297,13 @@ async def update_ticket_draft(
     """编辑快速提单草稿（仅 DRAFT 状态，不改状态/不触发派单）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
+    _final_type = body.type if body.type in ("bug", "feature", "fix", "requirement") else ticket.task_type
+    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+        )
 
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
@@ -2382,6 +2403,12 @@ async def submit_ticket_draft(
     """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
+    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+        )
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):
         # BUG 和 FIX 共享 bug 专属字段（复现步骤/预期/实际）
