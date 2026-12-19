@@ -2,7 +2,7 @@ from datetime import timedelta, timezone
 import logging
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from app.models.identity import UserDB
 from app.models.notification import NotificationOutbox
@@ -32,6 +32,11 @@ def can_schedule(db, row, now):
     return start is not None and (start > current_slot(now) or is_current_week(db, row, now))
 
 
+def _version_ids(row):
+    previous_ids = (row.version_meta or {}).get("previous_ids", [])
+    return {canonical_id(row.version_id)} | {canonical_id(previous_id) for previous_id in previous_ids if previous_id}
+
+
 def release_task(db, row, *, lock=False):
     start = slot_for_row(row)
     key = (row.version_meta or {}).get("release_task_key")
@@ -48,8 +53,7 @@ def release_task(db, row, *, lock=False):
     if ticket is not None:
         binding = (ticket.metadata_info or {}).get("usp_version") or {}
         bound_id = canonical_id(str(binding.get("id") or "")) if isinstance(binding, dict) else canonical_id(str(binding))
-        aliases = {canonical_id(row.version_id)} | {canonical_id(previous_id) for previous_id in (row.version_meta or {}).get("previous_ids", [])}
-        if bound_id not in aliases:
+        if bound_id not in _version_ids(row):
             if key:
                 raise ValueError(f"版本单 #{ticket.id} 已绑定其他版本 {bound_id}，请核对归属")
             return None
@@ -97,15 +101,27 @@ def initial_release_step(db, step_id=None):
     raise ValueError("选择的版本单阶段已失效，请刷新后重新选择正常阶段")
 
 
-def release_subtasks(db, release_id):
-    query = (
-        select(Task.id, Task.title, Task.task_type, Task.status)
-        .join(TaskRelation, TaskRelation.target_task_id == Task.id)
-        .where(
+def release_subtasks(db, row, release_id=None):
+    version = Task.metadata_info["usp_version"]
+    version_number = func.coalesce(
+        func.nullif(func.trim(version["semver"].as_string()), ""),
+        func.trim(version["id"].as_string()),
+    )
+    aliases = {prefix + number for number in _version_ids(row) for prefix in ("", "v", "V")}
+    matches = version_number.in_(aliases)
+    if release_id is not None:
+        child_ids = select(TaskRelation.target_task_id).where(
             TaskRelation.source_task_id == release_id,
             TaskRelation.relation_type == RelationType.SUBTASK,
+        )
+        matches = or_(matches, Task.id.in_(child_ids))
+    query = (
+        select(Task.id, Task.title, Task.task_type, Task.status)
+        .where(
             Task.task_type.in_((TaskType.REQUIREMENT, TaskType.BUG, TaskType.FIX)),
             Task.status != TaskStatus.DRAFT,
+            Task.metadata_info["usp_version_pending"].as_boolean().is_not(True),
+            matches,
         )
         .order_by(Task.id)
     )
@@ -125,7 +141,7 @@ def release_task_state(db, row, now, *, can_edit=False):
         task = {"id": str(ticket.id), "title": ticket.title, "status": ticket.status.value,
                 "step_name": ticket.curr_step_name, "assignee_id": ticket.assigned_to,
                 "assignee_name": (assignee.name or assignee.username) if assignee else ticket.assigned_to,
-                "subtasks": release_subtasks(db, ticket.id)}
+                "subtasks": release_subtasks(db, row, ticket.id)}
         message = "已关联系统任务中的版本单"
         eligible = False
     elif not can_schedule(db, row, now):
@@ -138,9 +154,12 @@ def release_task_state(db, row, now, *, can_edit=False):
     options = [{"id": str(step.id), "step_name": step.step_name} for step in steps] if steps else [
         {"id": f"default:{index}", "step_name": name} for index, name in enumerate(DEFAULT_RELEASE_STEPS, 1)
     ]
-    return {"version_id": canonical_id(row.version_id), "task": task, "can_generate": can_edit and eligible,
-            "can_edit": can_edit, "message": message, "steps": options, "using_default_steps": not steps,
-            "product_manager": {"id": manager.id, "name": manager.name or manager.username} if manager else None}
+    state = {"version_id": canonical_id(row.version_id), "task": task, "can_generate": can_edit and eligible,
+             "can_edit": can_edit, "message": message, "steps": options, "using_default_steps": not steps,
+             "product_manager": {"id": manager.id, "name": manager.name or manager.username} if manager else None}
+    if task is None:
+        state["subtasks"] = release_subtasks(db, row)
+    return state
 
 
 def ensure_weekly_release(db, now):

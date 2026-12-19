@@ -114,6 +114,7 @@ export default function UspReleaseTask({ versionId, onEdit }: { versionId: strin
   }, [reload, editing]);
 
   const state = resource.data;
+  const subtasks = state?.task?.subtasks ?? state?.subtasks;
   const action = <div className="usp-release-task__actions">
     <span className="usp-badge">每周自动建单</span>
     {state?.task ? <Link className="usp-button" to={`/tasks/${state.task.id}`}>查看版本单</Link> : state?.can_edit && <button className="usp-button usp-button--primary" type="button" disabled={!state.can_generate || resource.loading || Boolean(resource.error)} title={state.message} onClick={() => { onEdit?.(); setEditing(state); }}>发送版本单</button>}
@@ -130,7 +131,7 @@ export default function UspReleaseTask({ versionId, onEdit }: { versionId: strin
         </>}
       </>}
     </section>
-    {state?.task?.subtasks && <ReleaseSubtasks key={state.task.id} items={state.task.subtasks} />}
+    {subtasks && (state?.task || subtasks.length > 0) && <ReleaseSubtasks items={subtasks} />}
     {editing && <ReleaseTaskEditor versionId={versionId} state={editing} onClose={() => setEditing(null)} onSaved={(response) => {
       resource.setState({ data: response, loading: false, error: '' });
       setEditing(null);
