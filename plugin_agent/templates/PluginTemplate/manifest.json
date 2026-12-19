@@ -1,0 +1,30 @@
+{
+  "id": "__PLUGIN_ID__",
+  "name": "__PLUGIN_NAME__",
+  "version": "0.1.0",
+  "type": "__PLUGIN_TYPE__",
+  "entry": "plugin:run_once",
+  "description": "__PLUGIN_DESCRIPTION__",
+  "usp_compat": {
+    "interface_doc": "V2.5",
+    "min_usp_version": null
+  },
+  "interfaces": [],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "usp_base_url": {"type": "string"},
+      "usp_token": {"type": "string"},
+      "http_timeout_seconds": {"type": "number"},
+      "poll_interval_seconds": {"type": "number"}
+    },
+    "required": ["usp_base_url"]
+  },
+  "permissions": ["http:usp:read"],
+  "acknowledged_danger": false,
+  "generated_by": {
+    "agent": "usp-plugin-dev-agent",
+    "skill_version": "__SKILL_VERSION__",
+    "model": "__MODEL__"
+  }
+}
