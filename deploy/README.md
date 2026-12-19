@@ -39,7 +39,7 @@
 | `DEPLOY_TEST_HEALTH_URLS` | Variable | 否 | 见「健康检查默认地址」 |
 | `DEPLOY_PROD_HEALTH_URLS` | Variable | 否 | 见「健康检查默认地址」 |
 | `DEPLOY_BACKUP_KEEP` | Variable | 否 | 保留备份份数，缺省 `10` |
-| `DEPLOY_SCHEMA_MODE` | Variable | 否 | 后端部署前的数据库结构处理：`off` / `check`（默认 prod）/ `sync`（默认 test）。见「数据库结构门禁」 |
+| `DEPLOY_SCHEMA_MODE` | Variable | 否 | 后端/智库部署前的数据库结构处理：`off` / `check`（默认 prod）/ `sync`（默认 test）。见「数据库结构门禁」 |
 | `RELEASE_LLM_API_KEY` | Secret | 否 | 自动发行说明用的 OpenAI 兼容 LLM Key。**缺省=不自动生成**，继续沿用人工维护的 `docs/RELEASE_NOTES.md` |
 | `RELEASE_LLM_BASE_URL` | Variable | 否 | LLM 根地址，缺省 `https://api.deepseek.com`（只允许公网 https，防 SSRF） |
 | `RELEASE_LLM_MODEL` | Variable | 否 | 模型名，缺省 `deepseek-v4-flash` |
@@ -113,11 +113,14 @@
 
 - **构建**：`doc-service/web` 按环境注入 `VITE_BASE`（test `/t/app/kb/`、prod `/p/app/kb/`）后执行 `npm run build`；server 源码与 `web/dist` 打成 `kb_portal.tar.gz`（不含 `.venv` / `.env` / `logs` / 测试）。
 - **部署**：覆盖 `kb-portal/server/app` 及迁移脚本（保留远端 `.venv` / `.env` / `logs`），整体替换 `kb-portal/web-dist`，随后重启 `test-open-robot-kb`（test）/ `openrobot-kb`（prod）。
-- **数据库迁移（不随部署自动执行）**：迁移脚本会随产物覆盖到远端，但智库进程启动**默认不执行迁移**（`AUTO_MIGRATE` 默认关闭）；启动时只做只读版本比对，库结构落后于代码会拒绝启动并提示先由专人执行：
-  ```bash
-  cd <环境>/kb-portal/server && .venv/bin/alembic upgrade head
-  ```
-  确认迁移完成后再部署/重启新代码。`AUTO_MIGRATE=1` 仅为临时排障用的显式开关，不要在部署环境默认配置。
+- **数据库迁移（已纳入 `--schema-mode` 门禁，与后端同口径）**：迁移脚本随产物覆盖到远端，部署流程在上传代码之前用「本次待部署的新版代码」比对目标库 `kb_alembic_version` 与代码 head：
+  - `sync`（test 默认）：库落后（含未初始化）时自动用新版代码执行 `alembic upgrade head`（复用 `app.infra.schema.apply_schema`，含缺版本表时的存量库引导），升级后复核到 head 才继续部署；
+  - `check`（prod 默认）：只读比对，库落后即**中止部署**（线上仍跑旧版），需先由专人执行：
+    ```bash
+    cd <环境>/kb-portal/server && .venv/bin/alembic upgrade head
+    ```
+  - `off`：跳过（手动应急/回滚场景）。
+  进程启动的 `AUTO_MIGRATE` 仍默认关闭（启动时只做只读版本比对、落后拒绝启动，作为最后一道兜底）；`AUTO_MIGRATE=1` 仅临时排障用，不要在部署环境默认配置。
 - **备份/回滚**：`kb.tar.gz` 包含 `server/app`、`server/alembic`、`server/alembic.ini`、`server/pyproject.toml` 与 `web-dist`，回滚后同样重启智库 supervisor。**备份与回滚只覆盖代码和前端，不包含也不回退数据库**：若新版已经执行过迁移，回滚代码后库结构仍停留在新版本（进程会告警但继续启动，是否兼容需人工确认）；需要回退库结构时由专人评估（逆迁移风险不可控），或按发版前数据库备份恢复，不要指望 `--rollback` 自动处理。
 - **注意**：`doc-service/server` 的 `pyproject.toml` 依赖尚未纳入 backend/ai 的依赖一致性门禁，依赖变更需人工同步服务器 `.venv`。
 
@@ -125,13 +128,14 @@
 
 **为什么需要**：`Base.metadata.create_all` 只会建新表、**不会给已有表加新列**，而部署健康检查是纯探活、不查库，
 所以「代码比库新」时流水线照样绿灯，直到业务接口报 `1054 Unknown column` 才暴露。该步骤在**上传代码之前**
-比对「本次要部署的后端代码（SQLAlchemy 模型）」与「目标库 information_schema」，把这类漂移变成部署前的硬门禁。
+比对「本次要部署的后端代码（SQLAlchemy 模型）」与「目标库 information_schema」（智库则比对 `kb_alembic_version`
+与新代码迁移 head），把这类漂移变成部署前的硬门禁。后端与智库共用同一 `--schema-mode` 与 `DEPLOY_SCHEMA_MODE`。
 
 | 模式 | 行为 | 默认用于 |
 | --- | --- | --- |
 | `off` | 跳过（`--schema-mode off`） | 手动应急 |
-| `check` | 只读比对；库结构落后于代码即**中止部署** | prod |
-| `sync` | 先自动补齐**可安全补**的项，补齐后仍缺才中止 | test |
+| `check` | 只读比对；库结构落后于代码即**中止部署**（智库需人工先 `alembic upgrade head`） | prod |
+| `sync` | 先自动补齐**可安全补**的项（后端补列/建索引；智库执行 `alembic upgrade head`），仍落后才中止 | test |
 
 - **只加不减**：自动修补范围仅限「新增列 / 新增索引」，且仅当该列可空或有 `server_default`（即加列不会
   影响存量数据）。主键、自增列、`NOT NULL` 且无默认值、改类型 / 改枚举 / 改约束、删列 —— 一律标为
@@ -140,7 +144,7 @@
 - **中止即零影响**：门禁在**上传代码之前**执行，失败时线上仍跑旧版；DDL 执行不可回滚（回滚只还原代码，不含库结构）。
 - **幂等**：靠 `information_schema` 判重，重复执行不会重复补列。
 - 结果写进部署摘要的「数据库结构」一行，并随通知卡片展示（自动补了几列 / 是否因结构中止）。
-- 含后端的 `--build-artifacts` 自动将 `backend/scripts/schema_sync.py` 放入产物的 `deploy/schema_sync.py`，不再仅依赖 workflow 额外复制；源文件缺失时构建立即失败。`--from-artifacts` 解包时将该脚本恢复到暂存目录的 `backend/scripts/`，优先使用与本次后端产物配套的版本，仍兼容旧版部署脚本同目录布局。
+- 含后端的 `--build-artifacts` 自动将 `backend/scripts/schema_sync.py` 放入产物的 `deploy/schema_sync.py`，含智库的自动将 `doc-service/scripts/kb_schema_sync.py` 放入产物的 `deploy/kb_schema_sync.py`，不再仅依赖 workflow 额外复制；源文件缺失时构建立即失败。`--from-artifacts` 解包时分别恢复到暂存目录的 `backend/scripts/`、`doc-service/scripts/`，优先使用与本次产物配套的版本，仍兼容旧版部署脚本同目录布局。
 - 校验脚本文件检查在远端备份前完成，缺失时列出查找路径并中止，不自动关闭结构门禁。旧产物缺少脚本时，需将修复合入实际部署的代码分支后重新触发完整构建/部署；仅重跑失败的 deploy job 会继续复用旧产物。
 
 ### 依赖一致性门禁（`--dependency-mode`）

@@ -551,6 +551,9 @@ def build_artifacts(repo_root, components, environment, npm_script, out_dir,
     schema_script = repo_root / "backend" / "scripts" / "schema_sync.py" if "backend" in components else None
     if schema_script is not None and not schema_script.is_file():
         raise RuntimeError(f"缺少结构校验脚本: {schema_script}。请更新部署源码后重新构建产物")
+    kb_schema_script = repo_root / "doc-service" / "scripts" / "kb_schema_sync.py" if "kb" in components else None
+    if kb_schema_script is not None and not kb_schema_script.is_file():
+        raise RuntimeError(f"缺少智库迁移校验脚本: {kb_schema_script}。请更新部署源码后重新构建产物")
 
     if "frontend" in components and not skip_build:
         frontend_dir = repo_root / "frontend"
@@ -588,6 +591,11 @@ def build_artifacts(repo_root, components, environment, npm_script, out_dir,
         script_dest = out_dir / "deploy" / "schema_sync.py"
         script_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(schema_script, script_dest)
+
+    if kb_schema_script is not None:
+        kb_script_dest = out_dir / "deploy" / "kb_schema_sync.py"
+        kb_script_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(kb_schema_script, kb_script_dest)
 
     meta = {
         "environment": environment,
@@ -653,6 +661,11 @@ def stage_artifacts(artifact_dir, environment):
         script_dest = stage / "backend" / "scripts" / "schema_sync.py"
         script_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(schema_script, script_dest)
+    kb_schema_script = artifact_dir / "deploy" / "kb_schema_sync.py"
+    if (stage / "doc-service" / "server").is_dir() and kb_schema_script.is_file():
+        kb_script_dest = stage / "doc-service" / "scripts" / "kb_schema_sync.py"
+        kb_script_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(kb_schema_script, kb_script_dest)
     return stage
 
 
@@ -740,13 +753,13 @@ def _schema_expected_dir(cfg: SshConfig, repo_root: Path) -> str:
 
 
 def _schema_result(output: str) -> dict:
-    """从脚本输出里抓取 SCHEMA_ / DEP_ 标记（键值对形式）。"""
+    """从脚本输出里抓取 SCHEMA_ / DEP_ / KB_SCHEMA_ 标记（键值对形式）。"""
     values = {}
     for line in output.splitlines():
         line = line.strip()
         if "=" in line:
             key, val = line.split("=", 1)
-            if key.startswith(("SCHEMA_", "DEP_")):
+            if key.startswith(("SCHEMA_", "DEP_", "KB_SCHEMA_")):
                 values[key] = val.strip()
     return values
 
@@ -843,6 +856,126 @@ exit 0
         )
 
     write_ok(f"结构校验通过：{summary}")
+    return summary
+
+
+def _kb_schema_sync_script(repo_root: Path) -> Path:
+    candidates = (
+        repo_root / "doc-service" / "scripts" / "kb_schema_sync.py",
+        Path(__file__).resolve().parent / "kb_schema_sync.py",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    checked = "、".join(str(candidate) for candidate in candidates)
+    raise RuntimeError(f"缺少智库迁移校验脚本，已检查: {checked}。请更新部署源码后重新构建产物，勿跳过数据库校验")
+
+
+def _kb_schema_expected_dir(cfg: SshConfig, repo_root: Path) -> str:
+    """准备「本次要部署的智库 server 代码」并返回目标机上可访问的目录。
+
+    与后端结构校验同源：版本 head 与迁移文件必须取自新代码，不能取自目标机旧版。
+    local（自托管 runner 即目标机）时 artifact 展开的 repo_root/doc-service/server 直接可用；
+    否则只打包 server 代码/迁移投递到暂存目录解压。
+    """
+    src = repo_root / "doc-service" / "server"
+    if not (src / "app").is_dir() or not (src / "alembic").is_dir():
+        raise RuntimeError(f"找不到智库 server 源码/迁移文件（迁移校验用）: {src}")
+
+    if cfg.local:
+        return str(src)
+
+    tarball = new_local_tar(
+        repo_root / "doc-service",
+        ["server/app", "server/alembic", "server/alembic.ini", "server/pyproject.toml"],
+        excludes=_KB_EXCLUDES,
+        dry_run=cfg.dry_run,
+    )
+    remote_tar = send_tarball(cfg, tarball, "kb_schema_src.tar.gz")
+    bash_tmp = to_bash_path(validate_remote_path(cfg.remote_tmp, "远端暂存目录"))
+    remote_dir = f"{bash_tmp}/_ors_kb_schema_src"
+    run_remote_script(
+        cfg,
+        f'mkdir -p "{remote_dir}" && tar -xzf "{remote_tar}" -C "{remote_dir}" '
+        f'-m --no-same-permissions --no-same-owner && rm -f "{remote_tar}" '
+        f'&& echo KB_SCHEMA_SRC_READY',
+        label="投递智库源码（迁移校验用）",
+    )
+    return f"{remote_dir}/server"
+
+
+def deploy_kb_schema_sync(cfg: SshConfig, repo_root: Path, env: dict, mode: str) -> str:
+    """部署前智库数据库迁移版本门禁 / 自动迁移，返回一行摘要。
+
+    与后端 deploy_schema_sync 同一套 --schema-mode 口径（CI 默认 test=sync / prod=check）：
+    - check：只读比对 kb_alembic_version 与新代码 head，落后（含未初始化）即中止部署；
+    - sync ：落后时先用新代码执行 alembic upgrade head，升级失败或仍未到 head 即中止。
+
+    在备份之后、上传代码之前执行；失败时线上仍跑旧版。脚本退出码：
+    0 通过；2 库落后（中止）；1 执行失败（中止）；3 目标机缺智库 venv 解释器。
+    """
+    write_step("【数据库】智库迁移版本校验")
+    if mode not in SCHEMA_MODES:
+        raise RuntimeError(f"无效的 schema 模式: {mode}")
+
+    script_local = _kb_schema_sync_script(repo_root)
+    expected_dir = _kb_schema_expected_dir(cfg, repo_root)
+
+    rel_script = "tmp/ors_kb_schema_sync.py"
+    send_file(cfg, str(script_local), rel_script)
+    script_path = f"$HOME/{rel_script}"
+
+    kb_remote = env["KbRemote"]
+    kb_server = f"{kb_remote}/server"
+    kb_python = f"{kb_server}/.venv/bin/python"
+    remote_script = f"""set -uo pipefail
+KB_SERVER={shlex.quote(kb_server)}
+PY="$KB_SERVER/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  echo "KB_SCHEMA_EXIT=3"
+  exit 0
+fi
+"$PY" "{script_path}" --server-root {shlex.quote(expected_dir)} --env-dir "$KB_SERVER" --mode {shlex.quote(mode)}
+rc=$?
+echo "KB_SCHEMA_EXIT=$rc"
+exit 0
+"""
+    write_info(f"模式={mode}；期望迁移版本取={expected_dir}；解释器={kb_python}")
+    if cfg.dry_run:
+        return f"（dry-run 未执行；模式={mode}）"
+    output = run_remote_script(cfg, remote_script, label="智库迁移版本校验")
+
+    values = _schema_result(output)
+    exit_code = values.get("KB_SCHEMA_EXIT")
+    if exit_code is None:
+        raise RuntimeError("智库迁移版本校验未返回结果（远端执行异常，详见上方输出）")
+
+    state = values.get("KB_SCHEMA_STATE", "?")
+    state_text = {"ok": "一致", "behind": "落后", "ahead": "领先"}.get(state, state)
+    summary = (
+        f"智库库={values.get('KB_SCHEMA_DATABASE', '?')} "
+        f"当前={values.get('KB_SCHEMA_CURRENT', '?')} "
+        f"目标={values.get('KB_SCHEMA_HEAD', '?')} "
+        f"状态={state_text} "
+        f"已迁移={values.get('KB_SCHEMA_APPLIED', '0')}"
+    )
+
+    if exit_code == "3":
+        raise RuntimeError(f"目标机找不到智库虚拟环境解释器: {kb_python}")
+    if exit_code == "1":
+        raise RuntimeError(f"智库迁移版本校验执行失败（连库或迁移出错），详见上方输出。{summary}")
+    if exit_code == "2":
+        raise RuntimeError(
+            f"智库库结构落后于代码，已中止部署。{summary}\n"
+            "        处理：test 环境默认 --schema-mode sync 会自动执行 alembic upgrade head；"
+            "prod（check）需先由专人执行 "
+            "cd <环境>/kb-portal/server && .venv/bin/alembic upgrade head 后再部署；"
+            "确认可忽略时加 --schema-mode off。"
+        )
+
+    write_ok(f"智库迁移版本校验通过：{summary}")
+    if state == "ahead":
+        write_info("智库库结构版本领先于当前代码（常见于代码回滚），仅告警放行，请人工确认兼容性")
     return summary
 
 
@@ -1191,8 +1324,8 @@ def deploy_kb(cfg: SshConfig, repo_root: Path, env: dict, skip_build: bool):
 
     kb_remote = env["KbRemote"]
     # server 下只覆盖本次产物包含的代码/迁移，保留 .venv/.env/logs；
-    # web-dist 整体替换。进程启动不会自动迁移（AUTO_MIGRATE 默认关闭），
-    # 含新迁移时需先由专人手工执行 alembic upgrade head，部署只负责覆盖代码与重启。
+    # web-dist 整体替换。数据库迁移前置由 deploy_kb_schema_sync 按 --schema-mode 处理
+    # （test sync 自动 upgrade / prod check 只读校验），进程启动 AUTO_MIGRATE 仍默认关闭。
     extract_cmd = (
         f'KB="{kb_remote}" && mkdir -p "$KB/server" "$KB/web-dist" '
         f'&& rm -rf "$HOME/tmp/_ors_extract/kb" '
@@ -1716,6 +1849,8 @@ def main_cli(args):
 
         if "backend" in components and args.schema_mode != "off":
             _schema_sync_script(repo_root)
+        if "kb" in components and args.schema_mode != "off":
+            _kb_schema_sync_script(repo_root)
 
         dest_desc = "本机" if cfg.local else f"{cfg.user}@{cfg.host}:{cfg.port}"
         if args.environment == "prod" and not args.dry_run and not args.yes:
@@ -1739,8 +1874,18 @@ def main_cli(args):
             print(f"DEPLOY_BACKUP_ID={backup_id}")
 
         # ---------- 数据库结构门禁（放在上传代码之前：失败即中止，线上仍在跑旧版）----------
+        # 后端按模型比对补列/建索引，智库按 alembic 版本比对/自动 upgrade，共用 --schema-mode；
+        # CI 口径一致：test 默认 sync、prod 默认 check（可用 DEPLOY_SCHEMA_MODE 覆盖）。
+        schema_parts = []
         if "backend" in components and args.schema_mode != "off":
-            schema_summary = deploy_schema_sync(cfg, repo_root, env, args.schema_mode)
+            schema_parts.append(("后端", deploy_schema_sync(cfg, repo_root, env, args.schema_mode)))
+        if "kb" in components and args.schema_mode != "off":
+            schema_parts.append(("智库", deploy_kb_schema_sync(cfg, repo_root, env, args.schema_mode)))
+        if schema_parts:
+            if len(schema_parts) == 1:
+                schema_summary = schema_parts[0][1]
+            else:
+                schema_summary = "；".join(f"{label}[{text}]" for label, text in schema_parts)
             # 固定格式输出，供 CI 抓取后写进部署摘要与通知
             print(f"DEPLOY_SCHEMA_SUMMARY={schema_summary}")
 
@@ -2141,9 +2286,9 @@ def build_parser():
                              "家目录亦不可写时可用绝对路径覆盖。")
     parser.add_argument("--schema-mode", dest="schema_mode", default="check",
                         choices=["off", "check", "sync"],
-                        help="部署后端的数据库结构处理：off=跳过；check=只读校验，库落后于"
-                             "代码即中止（默认）；sync=先自动补齐可安全补的列/索引，"
-                             "NOT NULL 等需人工的项仍中止。")
+                        help="部署后端/智库的数据库结构处理：off=跳过；check=只读校验，库落后于"
+                             "代码即中止（默认）；sync=自动补齐（后端补可安全加的列/索引，"
+                             "智库执行 alembic upgrade head），仍需人工的项仍中止。")
     parser.add_argument("--dependency-mode", dest="dependency_mode", default="",
                         choices=["off", "check", "sync", ""],
                         help="部署前依赖一致性处理（backend/ai 的 requirements 与运行 venv 比对）："

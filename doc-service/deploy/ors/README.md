@@ -68,9 +68,11 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/alembic upgrade head          # 建 kb_* 全部表与 kb_alembic_version
 ```
 
-> **迁移由专人单独执行，部署不自动跑迁移**：进程启动时 `AUTO_MIGRATE` 默认关闭，只做只读版本
-> 比对；库结构落后于代码时进程拒绝启动并提示先执行 `.venv/bin/alembic upgrade head`。
-> 已有代码发布包含新迁移时，务必先手工执行升级再部署/重启新代码。
+> **已并入部署流水线门禁（与摇人吧后端同口径）**：`deploy/deploy.py --schema-mode` 在上传代码前
+> 对新版代码迁移 head 与目标库 `kb_alembic_version` 做比对——test 默认 `sync` 自动执行
+> `alembic upgrade head`，prod 默认 `check` 只读校验、落后即中止部署（需先由专人手工执行
+> `.venv/bin/alembic upgrade head` 再部署）。进程启动时 `AUTO_MIGRATE` 仍默认关闭，只做只读版本
+> 比对、落后拒绝启动，作为最后兜底。
 
 ### 3. 配环境变量
 
@@ -183,8 +185,10 @@ TOPO_CONTENT_KEY='<该环境密钥>' \
    `web-dist`，部署时覆盖 `server/{app,alembic,alembic.ini,pyproject.toml}` 与 `web-dist`
    （保留远端 `.venv`/`.env`/`logs`），备份/回滚包含 `kb.tar.gz`（不含数据库，回滚不回退迁移），
    健康检查默认包含 9420/9421 的 `/api/v1/health`。`pyproject.toml` 依赖变化仍需人工同步服务器 `.venv`。
-   进程启动默认不执行迁移（`AUTO_MIGRATE` 默认关闭，仅显式设为 `1` 才在启动时自动
-   `alembic upgrade head`），迁移由专人按上文手工执行。上方手工步骤保留用于首次搭建与应急恢复。
+   数据库迁移由部署前 `--schema-mode` 门禁处理（test `sync` 自动 `alembic upgrade head`、
+   prod `check` 只读校验并拦截落后库；与后端同一 `DEPLOY_SCHEMA_MODE`），进程启动的
+   `AUTO_MIGRATE` 仍默认关闭（仅显式设为 `1` 才在启动时自动 `alembic upgrade head`）。
+   上方手工步骤保留用于首次搭建、prod 迁移与应急恢复。
 2. **MySQL 上的完整用例**尚未在服务器实跑。本机可对库 `kb_test` 跑
    `doc-service/server` 的 pytest，不要把 `TOPO_TEST_DATABASE_URL` 指到 `helpdesk_724` 或
    `helpdesk_test`（单测会 drop_all，只允许 `kb_test` 开头库名）。
