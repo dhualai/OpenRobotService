@@ -66,6 +66,7 @@ export type UspReleaseSubtask = UspReleaseWorkOrder & { ticket_type: 'requiremen
 export type UspReleaseDraft = { content: string; task_ids: string[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
+  subtasks?: UspReleaseSubtask[];
   steps: { id: string; step_name: string }[]; using_default_steps: boolean;
   product_manager: { id: string; name: string } | null;
   task: UspReleaseWorkOrder & {

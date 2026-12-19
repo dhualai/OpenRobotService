@@ -236,6 +236,20 @@ describe('USP 产品页', () => {
     expect(screen.getByText('暂无 Bug 单')).toBeInTheDocument();
   });
 
+  it('未建版本单时也显示已选定版本的工单，不影响发送版本单', async () => {
+    api.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '2.11.0', task: null,
+      can_generate: true, message: '待建单', subtasks: [
+        { id: '56', title: '提前绑定的缺陷', ticket_type: 'fix', status: 'in_progress' },
+      ] });
+    renderPage();
+    const bug = await screen.findByRole('link', { name: /提前绑定的缺陷/ });
+    expect(bug).toHaveAttribute('href', '/tasks/56');
+    expect(bug.closest('li')).toHaveTextContent('进行中');
+    expect(screen.getByRole('button', { name: 'Bug 单 1', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发送版本单' })).toBeEnabled();
+    expect(screen.queryByRole('link', { name: '查看版本单' })).not.toBeInTheDocument();
+  });
+
   it('每分钟刷新子工单状态并保持正在查看的 Bug 列表', async () => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

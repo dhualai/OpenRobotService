@@ -306,6 +306,61 @@ def test_release_lists_only_direct_requirement_and_defect_children_with_their_ow
     assert client.get(url).json()["task"]["subtasks"][0]["status"] == "in_progress"
 
 
+def test_release_combines_explicit_version_and_child_links_without_duplicates(database, api):
+    run(database)
+    with Session(database.engine) as db:
+        release = ticket_for(db)
+        version = db.get(UspVersion, "2.11.1")
+        version.version_meta = {**version.version_meta, "previous_ids": ["2.10.9"]}
+        binding = {"usp_version": {"id": "release-123", "semver": "v2.11.1"}}
+
+        def add(title, kind, meta, status=TaskStatus.NEW):
+            ticket = Task(title=title, description="", created_by="dev", task_type=kind, status=status, metadata_info=meta)
+            db.add(ticket)
+            db.flush()
+            return ticket.id
+
+        requirement = add("只选版本", TaskType.REQUIREMENT, binding, TaskStatus.IN_PROGRESS)
+        add("仅有版本号 ID", TaskType.BUG, {"usp_version": {"id": "2.11.1"}})
+        add("改号前的绑定", TaskType.FIX, {"usp_version": {"semver": "2.10.9"}})
+        both = add("两种关联", TaskType.BUG, binding)
+        pending = add("版本待定", TaskType.FIX, {**binding, "usp_version_pending": True})
+        for child_id in (both, pending):
+            db.add(TaskRelation(source_task_id=release.id, target_task_id=child_id, relation_type=RelationType.SUBTASK))
+        add("其他版本", TaskType.BUG, {"usp_version": {"id": "2.11.2", "semver": "2.11.2"}})
+        add("普通版本文本", TaskType.BUG, {"version": "2.11.1"})
+        add("非需求类型", TaskType.FEATURE, binding)
+        add("草稿", TaskType.REQUIREMENT, binding, TaskStatus.DRAFT)
+        db.commit()
+
+    client, _ = api
+    url = "/api/admin/usp/versions/2.11.1/release-task"
+    items = client.get(url).json()["task"]["subtasks"]
+    assert [item["title"] for item in items] == ["只选版本", "仅有版本号 ID", "改号前的绑定", "两种关联"]
+    assert items[0]["status"] == "in_progress"
+    with Session(database.engine) as db:
+        db.get(Task, requirement).metadata_info = {"usp_version": {"id": "2.11.2", "semver": "2.11.2"}}
+        db.commit()
+    assert "只选版本" not in [item["title"] for item in client.get(url).json()["task"]["subtasks"]]
+    other = client.get("/api/admin/usp/versions/2.11.2/release-task").json()
+    assert [item["title"] for item in other["task"]["subtasks"]] == ["只选版本", "其他版本"]
+
+
+def test_version_binding_is_visible_before_release_exists_without_creating_relations(database, api):
+    with Session(database.engine) as db:
+        db.add(Task(title="提前绑定", description="", created_by="dev", task_type=TaskType.FIX,
+                    metadata_info={"usp_version": {"id": "2.11.1", "semver": "2.11.1"}}))
+        db.commit()
+    client, _ = api
+    url = "/api/admin/usp/versions/2.11.1/release-task"
+    state = client.get(url).json()
+    assert state["task"] is None and state["can_generate"]
+    assert [item["title"] for item in state["subtasks"]] == ["提前绑定"]
+    assert client.post(url).json()["task"]["subtasks"] == state["subtasks"]
+    with Session(database.engine) as db:
+        assert db.scalar(select(TaskRelation.id)) is None
+
+
 def test_manual_trigger_allows_future_version_and_product_access_is_required(database, api):
     client, actor = api
     run(database)
