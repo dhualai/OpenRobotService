@@ -1,0 +1,2 @@
+Allure CLI download failed from primary.
+Using Allure CLI 2.44.0 from backup.
