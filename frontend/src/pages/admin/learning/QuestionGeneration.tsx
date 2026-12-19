@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Empty, Input, Pagination, Result, Select, Space, Spin, Tabs, Tag } from 'antd';
-import { ArrowLeft, ArrowUpRight, BookOpen, FileText, ListChecks, Plus, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
-import { createLearningArticle, listLearningArticles, listLearningQuestions, PERM_LEARNING,
+import { Alert, Button, Empty, Input, Modal, Pagination, Result, Select, Space, Spin, Tabs, Tag } from 'antd';
+import { ArrowLeft, ArrowUpRight, BookOpen, FileText, ListChecks, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { createLearningArticle, deleteLearningArticle, listLearningArticles, listLearningQuestions, PERM_LEARNING,
   type ArticleSummary, type LearningQuestion } from '@/api/learning';
 import { useAuthStore } from '@/stores/auth';
 import ArticleEditor from './ArticleEditor';
@@ -30,10 +30,26 @@ function QuestionGenerationContent() {
   const [error, setError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ArticleSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [articleId, setArticleId] = useState<string | null>(null);
   const [question, setQuestion] = useState<LearningQuestion | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const refresh = useCallback(() => setRefreshKey((current) => current + 1), []);
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true); setDeleteError('');
+    try {
+      await deleteLearningArticle(deleteTarget.id, deleteTarget.revision);
+      setDeleteTarget(null);
+      if (articles.length === 1 && page > 1) setPage(page - 1);
+      else refresh();
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : '删除失败，请稍后重试');
+    } finally { setDeleting(false); }
+  };
 
   useEffect(() => {
     if (!allowed) return;
@@ -80,13 +96,30 @@ function QuestionGenerationContent() {
         {tab === 'articles' ? articles.length ? <div className="learning-article-grid">{articles.map((article) => <article className="learning-article-card" key={article.id}>
           <div className="learning-card-meta"><Tag>{article.category}</Tag><Space size={0}><Tag color={article.enabled ? 'success' : 'default'}>{article.enabled ? '已启用' : '未启用'}</Tag>{article.has_draft && <Tag color="warning">有草稿</Tag>}</Space></div>
           <h2>{article.title}</h2><div className="learning-article-stats"><span><FileText size={14} />{article.active_version ? `已确认 v${article.active_version}` : '等待确认文章'}</span><span><ListChecks size={14} />{article.question_count} 道关联题目</span></div>
-          <div className="learning-article-card-footer"><span>更新于 {new Date(`${article.updated_at}Z`).toLocaleDateString()}</span><Space><Button type="text" disabled={!article.active_version} onClick={() => setPreviewId(article.id)}>开卷预览</Button><Button type="primary" onClick={() => setArticleId(article.id)}>维护内容<ArrowUpRight size={14} /></Button></Space></div>
+          <div className="learning-article-card-footer">
+            <span>更新于 {new Date(`${article.updated_at}Z`).toLocaleDateString()}</span>
+            <Space wrap>
+              <Button type="text" danger icon={<Trash2 size={14} />} aria-label={`删除知识点：${article.title}`}
+                onClick={() => { setDeleteError(''); setDeleteTarget(article); }}>删除</Button>
+              <Button type="text" disabled={!article.active_version} onClick={() => setPreviewId(article.id)}>开卷预览</Button>
+              <Button type="primary" onClick={() => setArticleId(article.id)}>维护内容<ArrowUpRight size={14} /></Button>
+            </Space>
+          </div>
         </article>)}</div> : <div className="learning-empty"><Empty description={keyword || state ? '没有匹配的知识点文章，试试调整筛选条件' : '还没有知识点，从一组相似工单或技术材料开始'} />{!keyword && !state && <Button type="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>新建知识点</Button>}</div>
           : <QuestionList questions={questions} onEdit={setQuestion} onChanged={refresh} onArticle={setArticleId} />}
         {!!total && <Pagination className="learning-pagination" current={page} total={total} pageSize={20} showSizeChanger={false} onChange={setPage} />}
       </>}
     </section>
     <p className="learning-scope-note"><ShieldCheck size={14} />提交审核后在工单任务中生成审核工单；学习任务仅展示学习题目，学习和审核均不展示原始工单。</p>
+    <Modal open={!!deleteTarget} title="删除知识点？" okText="确认删除" cancelText="取消" okButtonProps={{ danger: true }}
+      onOk={confirmDelete} confirmLoading={deleting} closable={!deleting} maskClosable={!deleting} keyboard={!deleting}
+      cancelButtonProps={{ disabled: deleting }} onCancel={() => { if (!deleting) setDeleteTarget(null); }}>
+      <p>{deleteTarget?.title}</p>
+      <Alert type="warning" showIcon message={deleteTarget?.question_count
+        ? `该知识点及 ${deleteTarget.question_count} 道关联题目将不再展示，进行中的审核将取消。历史审核和答题记录会保留。`
+        : '删除后，该知识点将不再展示，也无法在此页面恢复。'} />
+      {deleteError && <Alert type="error" role="alert" message={deleteError} />}
+    </Modal>
     <SourceModal open={creating} onClose={() => setCreating(false)} onSubmit={async (title, sources) => {
       const article = await createLearningArticle(title, sources);
       setCreating(false); setArticleId(article.id); refresh();

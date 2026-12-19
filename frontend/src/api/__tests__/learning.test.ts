@@ -41,6 +41,12 @@ describe('知识点与题库API协议', () => {
       vi.resetModules();
     }
   });
+  it('删除知识点携带列表中的文章版本号', async () => {
+    await learning.deleteLearningArticle('article/1', 3);
+    expect(mocks.request).toHaveBeenCalledWith('/learning/articles/article%2F1',
+      expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ revision: 3 }) }));
+  });
+
   it('支持手动新增、逻辑删除题目及按文章提交审核', async () => {
     const content = { question_type: 'true_false' as const, stem: '检查供电是否正确？',
       options: [{ key: 'T', text: '正确' }, { key: 'F', text: '错误' }], correct_answer: ['T'],

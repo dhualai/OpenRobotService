@@ -98,6 +98,54 @@ async def published_question(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_delete_article_hides_published_content_without_losing_history(learning_db, monkeypatch):
+    article_id, question_id = await published_question(learning_db, monkeypatch)
+    learner = actor("alice")
+    await learner_service.submit_answer(learning_db, learner, article_id, question_id, ["B"])
+    assert (await learner_service.list_wrongbook(learning_db, learner))["summary"]["total"] == 1
+    other = await new_article(learning_db)
+    app = FastAPI()
+    app.include_router(router, prefix="/api/admin")
+    app.dependency_overrides[get_current_active_user_from_token] = administrator
+    app.dependency_overrides[admin_actor] = administrator
+    app.dependency_overrides[get_async_db] = lambda: learning_db
+    articles = "/api/admin/learning/articles"
+    with TestClient(app) as client:
+        summary = next(row for row in client.get(articles).json()["items"] if row["id"] == article_id)
+        path = f"{articles}/{article_id}"
+        assert summary["revision"] == client.get(path).json()["revision"]
+        stale = client.request("DELETE", path, json={"revision": summary["revision"] - 1})
+        assert stale.status_code == 409
+        assert client.get(path).json()["questions"][0]["enabled"]
+        response = client.request("DELETE", path, json={"revision": summary["revision"]})
+        assert response.json() == {"id": article_id, "deleted": True}
+        assert client.get(path).status_code == 404
+        assert client.get(path + "/preview").status_code == 404
+        assert [row["id"] for row in client.get(articles).json()["items"]] == [other["id"]]
+        assert client.get("/api/admin/learning/questions").json()["total"] == 0
+    assert (await learner_service.list_articles(learning_db, learner))["total"] == 0
+    wrongbook = await learner_service.list_wrongbook(learning_db, learner)
+    assert wrongbook["items"] == [] and wrongbook["summary"]["total"] == 0
+    with pytest.raises(HTTPException) as missing:
+        await learner_service.get_article(learning_db, learner, article_id)
+    assert missing.value.status_code == 404
+    assert learning_db.session.scalar(select(LearningAnswer).where(LearningAnswer.question_id == question_id))
+    assert learning_db.session.scalar(select(LearningArticleVersion).where(LearningArticleVersion.article_id == article_id))
+    assert learning_db.session.scalar(select(LearningAudit).where(
+        LearningAudit.article_id == article_id, LearningAudit.action == "article.delete"))
+
+
+@pytest.mark.asyncio
+async def test_delete_draft_article_requires_management_permission(learning_db):
+    draft = await new_article(learning_db)
+    with pytest.raises(HTTPException) as forbidden:
+        await service.delete_article(learning_db, actor("alice"), draft["id"], draft["revision"])
+    assert forbidden.value.status_code == 403
+    await service.delete_article(learning_db, administrator(), draft["id"], draft["revision"])
+    assert (await service.listing(learning_db, administrator(), state="draft"))["total"] == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_answers", [False, True])
 async def test_learner_submits_and_reopens_only_own_latest_progress(learning_db, monkeypatch, legacy_answers):
     if legacy_answers:
@@ -837,6 +885,22 @@ def test_admin_http_flow_creates_confirms_generates_and_previews(learning_db, mo
         assert "sources" not in preview["article"]
         assert model.complete.await_count == 1
     app.dependency_overrides.clear()
+
+
+def test_article_deletion_migration_preserves_existing_articles(learning_db):
+    path = Path(__file__).parents[1] / "alembic/versions/d84a23be91fc_learning_article_soft_delete.py"
+    spec = importlib.util.spec_from_file_location("article_delete_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with learning_db.session.get_bind().begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            assert "deleted_at" not in {col["name"] for col in inspect(connection).get_columns("learning_articles")}
+            connection.execute(LearningArticle.__table__.insert().values(id="legacy", title="现有知识点", sources=[],
+                created_by="admin", created_at=service.utcnow(), updated_at=service.utcnow()))
+            migration.upgrade()
+            migration.upgrade()
+            assert connection.execute(select(LearningArticle.id, LearningArticle.deleted_at)).one() == ("legacy", None)
 
 
 def test_migration_creates_five_tables_and_permission_idempotently(learning_db):
