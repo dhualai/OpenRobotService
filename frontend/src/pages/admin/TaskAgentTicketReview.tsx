@@ -22,6 +22,7 @@ type Discussion = {
   content: string;
   author: string;
   is_teacher: boolean;
+  trigger?: string | null;
   created_at: string;
   reply_to: string | null;
 };
@@ -42,25 +43,6 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 const statusLabels: Record<string, string> = { archiving: '归档中', archived: '已归档' };
 
-function keyDiscussion(comments: Discussion[], anchor: string, evidenceId: string | null) {
-  const visibleIds = new Set([anchor, evidenceId]);
-  let previous: Discussion | undefined;
-  let teacherSeen = false;
-  const followUps: Discussion[] = [];
-  for (const comment of comments) {
-    if (comment.is_teacher) {
-      visibleIds.add(comment.id);
-      visibleIds.add(comment.reply_to ?? previous?.id ?? null);
-      teacherSeen = true;
-    } else {
-      previous = comment;
-      if (teacherSeen) followUps.push(comment);
-    }
-  }
-  for (const comment of followUps.slice(-3)) visibleIds.add(comment.id);
-  return comments.filter((comment) => visibleIds.has(comment.id));
-}
-
 export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavingChange }: {
   ticket: AuditTicket;
   labels: Record<Outcome, string>;
@@ -70,7 +52,6 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
   const [context, setContext] = useState<TicketContext | null>(null);
   const [contextError, setContextError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [showAll, setShowAll] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | ''>(ticket.outcome ?? '');
   const [note, setNote] = useState(ticket.evidence);
   const [evidenceId, setEvidenceId] = useState(ticket.evidence_comment_id);
@@ -88,8 +69,6 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
     return () => { active = false; };
   }, [ticket.task_id, retry]);
 
-  const keyComments = context ? keyDiscussion(context.comments, ticket.comment_id, evidenceId) : [];
-  const shown = showAll ? context?.comments ?? [] : keyComments;
   const optionalEvidence = outcome === 'no_progress' || outcome === 'undetermined' || outcome === 'out_of_scope';
   const selectedEvidence = context?.comments.find((comment) => comment.id === evidenceId);
   const needsConfirmation = outcome === 'resolved' && selectedEvidence?.is_teacher;
@@ -127,48 +106,46 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
         <Link className="dispatch-dev__ticket-link" target="_blank" rel="noopener noreferrer"
           to={`/tasks/${ticket.task_id}?focus=discussion&commentId=${ticket.comment_id}`}>打开原工单</Link>
       </div>
-      {!context && !contextError && <div className="dispatch-dev__empty"><Loading text="加载工单讨论…" /></div>}
-      {contextError && (
-        <div role="alert">
-          <p className="dispatch-dev__hint dispatch-dev__hint--error">{contextError}</p>
-          <button className="dispatch-dev__btn" type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>
-        </div>
-      )}
-      {context && (
-        <>
-          {status && <p className="dispatch-dev__hint">{status}</p>}
-          {context.description && (
-            <details open>
-              <summary>工单描述</summary>
-              <MarkdownRenderer content={context.description} compact breaks />
-            </details>
-          )}
-          <ul className="task-agent-evaluation__list task-agent-evaluation__discussion">
-            {shown.map((comment) => (
-              <li key={comment.id} className={evidenceId === comment.id ? 'is-evidence' : undefined}>
-                <div className="dispatch-dev__head">
-                  <span>
-                    <strong>{comment.author}</strong> · <time dateTime={comment.created_at}>{dateFormat.format(new Date(comment.created_at))}</time>
-                    {comment.id === ticket.comment_id && ' · 审核关联回复'}
-                  </span>
-                  <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
-                    aria-pressed={evidenceId === comment.id} disabled={saving}
-                    onClick={() => setEvidenceId(evidenceId === comment.id ? null : comment.id)}>
-                    {evidenceId === comment.id ? '已选为依据' : '用作依据'}
-                  </button>
-                </div>
-                <MarkdownRenderer content={comment.content} compact breaks />
-              </li>
-            ))}
-          </ul>
-          {keyComments.length < context.comments.length && (
-            <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button" aria-expanded={showAll}
-              onClick={() => setShowAll((value) => !value)}>
-              {showAll ? '收起其他讨论' : `展开完整讨论（${context.comments.length} 条）`}
-            </button>
-          )}
-        </>
-      )}
+      <div className="task-agent-evaluation__reader" role="region" aria-label="工单描述与讨论" tabIndex={0}>
+        {!context && !contextError && <div className="dispatch-dev__empty"><Loading text="加载工单讨论…" /></div>}
+        {contextError && (
+          <div role="alert">
+            <p className="dispatch-dev__hint dispatch-dev__hint--error">{contextError}</p>
+            <button className="dispatch-dev__btn" type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>
+          </div>
+        )}
+        {context && (
+          <>
+            {status && <p className="dispatch-dev__hint">{status}</p>}
+            {context.description && (
+              <details open>
+                <summary>工单描述</summary>
+                <MarkdownRenderer content={context.description} compact breaks />
+              </details>
+            )}
+            <strong className="task-agent-evaluation__discussion-title">全部公开讨论 · {context.comments.length} 条</strong>
+            <ul className="task-agent-evaluation__list task-agent-evaluation__discussion">
+              {context.comments.map((comment) => (
+                <li key={comment.id} className={evidenceId === comment.id ? 'is-evidence' : undefined}>
+                  <div className="dispatch-dev__head">
+                    <span>
+                      <strong>{comment.author}</strong> · <time dateTime={comment.created_at}>{dateFormat.format(new Date(comment.created_at))}</time>
+                      {comment.is_teacher && comment.trigger === 'mention' && <strong className="task-agent-evaluation__mention">手动 @ 触发</strong>}
+                      {comment.id === ticket.comment_id && ' · 审核关联回复'}
+                    </span>
+                    <button className="dispatch-dev__btn dispatch-dev__btn--ghost" type="button"
+                      aria-pressed={evidenceId === comment.id} disabled={saving}
+                      onClick={() => setEvidenceId(evidenceId === comment.id ? null : comment.id)}>
+                      {evidenceId === comment.id ? '已选为依据' : '用作依据'}
+                    </button>
+                  </div>
+                  <MarkdownRenderer content={comment.content} compact breaks />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
       <form className="task-agent-evaluation__form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset disabled={saving || !context} className="task-agent-evaluation__outcomes">
           <legend>审核结论</legend>

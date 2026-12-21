@@ -2,7 +2,7 @@
 
 import re
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Literal
+from typing import Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
@@ -10,11 +10,12 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
-from app.models.task import Task, TaskComment, TaskStatus, TaskType
+from app.models.task import ArchiveReport, Task, TaskComment, TaskStatus, TaskType
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_agent_review import TaskAgentReview
 from app.modules.admin.api.auth import require_permission
 from app.modules.admin.api.dispatch_dev import PERM
+from app.modules.admin.services.knowledge_service import actor_identities
 from app.modules.tasks.services.knowledge_review import raw_access_guard
 from app.modules.tasks.services.ticket_service import TicketService
 
@@ -42,7 +43,7 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _eligible_ticket():
+def _submitted_ticket():
     return (
         Task.source.in_(("ai", "manual")),
         Task.task_type.in_((TaskType.PROBLEM, TaskType.BUG, TaskType.SUPPORT)),
@@ -50,15 +51,19 @@ def _eligible_ticket():
     )
 
 
+def _eligible_ticket():
+    return (*_submitted_ticket(), Task.status != TaskStatus.CANCELED)
+
+
 def _published_reply():
     return TaskComment.created_by == "U老师", TaskComment.is_public.is_(True)
 
 
-def _review_queries(week: date | None, scope: Literal["week", "all"]):
+def _review_scope(week: date | None, scope: Literal["week", "all"]):
     now = _utc_now()
     today = (now + BEIJING_OFFSET).date()
     current_week = today - timedelta(days=today.weekday())
-    ticket_filters = [*_eligible_ticket(), Task.created_at <= now]
+    ticket_filters = [*_submitted_ticket(), Task.created_at <= now]
     reply_filters = [*_published_reply(), TaskComment.created_at <= now]
     if scope == "week":
         week = week or current_week - timedelta(weeks=1)
@@ -70,15 +75,17 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
         ticket_filters.extend((Task.created_at >= start, Task.created_at < end))
     elif week is not None:
         raise HTTPException(status_code=422, detail="整体累计无需指定统计周")
-    cohort = (
-        select(Task.id)
-        .where(*ticket_filters)
-        .subquery()
-    )
+    return current_week, week, ticket_filters, reply_filters
+
+
+def _review_queries(week: date | None, scope: Literal["week", "all"]):
+    current_week, week, ticket_filters, reply_filters = _review_scope(week, scope)
+    pool = select(Task.id, Task.created_at, Task.status).where(*ticket_filters).subquery()
     replies = (
         select(
             TaskComment.id.label("comment_id"),
             TaskComment.task_id,
+            pool.c.created_at.label("ticket_created_at"),
             TaskComment.created_at,
             TaskAgentReview.outcome,
             TaskAgentReview.evidence,
@@ -91,16 +98,16 @@ def _review_queries(week: date | None, scope: Literal["week", "all"]):
             .over(partition_by=TaskComment.task_id).label("has_automatic"),
             func.row_number().over(
                 partition_by=TaskComment.task_id,
-                order_by=(TaskAgentReview.reviewed_at.desc(), TaskComment.id.desc()),
+                order_by=(TaskAgentReview.outcome.is_(None), TaskAgentReview.reviewed_at.desc(), TaskComment.id.desc()),
             ).label("review_rank"),
         )
-        .join(cohort, cohort.c.id == TaskComment.task_id)
+        .join(pool, pool.c.id == TaskComment.task_id)
         .outerjoin(TaskAgentReview, TaskAgentReview.comment_id == TaskComment.id)
         .outerjoin(TaskAgentReplyOrigin, TaskAgentReplyOrigin.comment_id == TaskComment.id)
-        .where(*reply_filters)
+        .where(pool.c.status != TaskStatus.CANCELED, *reply_filters)
         .subquery()
     )
-    return current_week, week, cohort, replies
+    return current_week, week, pool, replies
 
 
 def _review_item(row):
@@ -121,6 +128,27 @@ def _review_item(row):
     }
 
 
+def _reply_groups(replies):
+    outcome = replies.c.outcome
+    mention = replies.c.has_mention == 1
+    automatic = replies.c.has_automatic == 1
+    advanced = outcome.in_(ADVANCED)
+    return {
+        "judged_tickets": outcome.in_(JUDGED),
+        "advanced_tickets": advanced,
+        "resolved_tickets": outcome == "resolved",
+        "unreviewed": outcome.is_(None),
+        **{key: outcome == key for key in get_args(Outcome)},
+        "mention_only": mention & ~automatic,
+        "automatic_only": ~mention & automatic,
+        "mixed": mention & automatic,
+        "unknown": ~mention & ~automatic,
+        "mentioned": mention,
+        "not_advanced": or_(outcome.is_(None), ~advanced),
+        "not_resolved": advanced & (outcome != "resolved"),
+    }
+
+
 @router.get("/evaluation", summary="排查分析统计和人工审核列表")
 async def evaluation(
     week: date | None = None,
@@ -128,44 +156,97 @@ async def evaluation(
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=50),
     pending_only: bool = False,
+    reply_source: Literal["all", "mentioned", "mention_only", "mixed", "automatic_only", "unknown"] = "all",
+    order: Literal["oldest", "newest", "latest_reply"] = "latest_reply",
     db: AsyncSession = Depends(get_async_db),
     _user: dict = require_permission(PERM),
 ):
-    current_week, week, cohort, replies = _review_queries(week, scope)
-    tickets = await db.scalar(select(func.count()).select_from(cohort))
-    has_mention = replies.c.has_mention == 1
-    has_automatic = replies.c.has_automatic == 1
-    # 每张工单只用所选范围内最后保存的审核结果。未审核时，以最新回复作为审核锚点。
+    current_week, week, pool, replies = _review_queries(week, scope)
+    tickets, canceled = (await db.execute(select(
+        func.count(case((pool.c.status != TaskStatus.CANCELED, 1))),
+        func.count(case((pool.c.status == TaskStatus.CANCELED, 1))),
+    ))).one()
+    groups = _reply_groups(replies)
+    queue_filter = replies.c.review_rank == 1
+    if reply_source != "all":
+        queue_filter &= groups[reply_source]
+    if pending_only:
+        queue_filter &= or_(groups["unreviewed"], groups["undetermined"])
+    # 统计和明细共用同一张工单的审核锚点及分类条件。
     counts = (await db.execute(select(
         func.count().label("participated"),
-        func.count(case((replies.c.outcome.in_(JUDGED), 1))).label("judged_tickets"),
-        func.count(case((replies.c.outcome.in_(ADVANCED), 1))).label("advanced_tickets"),
-        func.count(case((replies.c.outcome == "resolved", 1))).label("resolved_tickets"),
+        func.count(case((queue_filter, 1))).label("queue_total"),
         func.coalesce(func.sum(replies.c.reply_count), 0).label("replies"),
-        func.count(case((replies.c.outcome.is_(None), 1))).label("unreviewed"),
-        func.count(case((replies.c.outcome == "undetermined", 1))).label("undetermined"),
-        func.count(case((replies.c.outcome == "misleading", 1))).label("misleading"),
-        func.count(case((has_mention & ~has_automatic, 1))).label("mention_only"),
-        func.count(case((~has_mention & has_automatic, 1))).label("automatic_only"),
-        func.count(case((has_mention & has_automatic, 1))).label("mixed"),
-        func.count(case((~has_mention & ~has_automatic, 1))).label("unknown"),
+        *(func.count(case((groups[key], 1))).label(key) for key in (
+            "judged_tickets", "advanced_tickets", "resolved_tickets", "unreviewed",
+            *get_args(Outcome), "mention_only", "automatic_only", "mixed", "unknown",
+        )),
     ).select_from(replies).where(replies.c.review_rank == 1))).mappings().one()
     counts = dict(counts)
     reply_sources = {key: counts.pop(key) for key in ("mention_only", "automatic_only", "mixed", "unknown")}
 
-    listing = select(replies).where(replies.c.review_rank == 1)
-    if pending_only:
-        listing = listing.where(or_(replies.c.outcome.is_(None), replies.c.outcome == "undetermined"))
-    rows = (await db.execute(
-        listing.order_by(replies.c.latest_reply_id.desc()).offset(offset).limit(limit)
-    )).mappings().all()
+    listing = select(replies).where(queue_filter)
+    # 按提单时间稳定分页，新增讨论不改变工单位置。旧客户端仍按最新回复排序。
+    if order == "oldest":
+        listing = listing.order_by(replies.c.ticket_created_at, replies.c.task_id)
+    elif order == "newest":
+        listing = listing.order_by(replies.c.ticket_created_at.desc(), replies.c.task_id.desc())
+    else:
+        listing = listing.order_by(replies.c.latest_reply_id.desc())
+    rows = (await db.execute(listing.offset(offset).limit(limit))).mappings().all()
     return {"code": 0, "data": {
         "week_start": week.isoformat() if week else None,
         "current_week_start": current_week.isoformat(),
+        "queue_total": counts.pop("queue_total"),
         "counts": {"tickets": tickets, **counts},
+        "excluded_canceled": canceled,
         "reply_sources": reply_sources,
         "items": [_review_item(row) for row in rows],
     }}
+
+
+@router.get("/evaluation/drill/{kind}", summary="排查漏斗分类工单明细")
+async def evaluation_drill(
+    kind: Literal[
+        "total", "canceled", "tickets", "unanswered", "participated",
+        "automatic_only", "mentioned", "mention_only", "mixed", "unknown",
+        "judged_tickets", "not_advanced", "advanced_tickets", "not_resolved", "resolved_tickets",
+        "unreviewed", Outcome,
+    ],
+    week: date | None = None,
+    scope: Literal["week", "all"] = "week",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=50),
+    db: AsyncSession = Depends(get_async_db),
+    user: dict = require_permission(PERM),
+):
+    _, _, pool, replies = _review_queries(week, scope)
+    if kind in ("total", "canceled", "tickets", "unanswered"):
+        ids = select(pool.c.id)
+        if kind == "canceled":
+            ids = ids.where(pool.c.status == TaskStatus.CANCELED)
+        elif kind != "total":
+            ids = ids.where(pool.c.status != TaskStatus.CANCELED)
+        if kind == "unanswered":
+            ids = ids.where(~select(replies.c.task_id).where(replies.c.task_id == pool.c.id).exists())
+    else:
+        ids = select(replies.c.task_id).where(replies.c.review_rank == 1)
+        if kind != "participated":
+            ids = ids.where(_reply_groups(replies)[kind])
+    # 盲审中的工单保留计数，不向审核人暴露原始标题。
+    blind = select(ArchiveReport.id).where(
+        ArchiveReport.task_id == Task.id, ArchiveReport.submit_status != "approved",
+        ArchiveReport.reviewer.in_(await actor_identities(db, user)),
+    ).exists()
+    items = (await db.execute(
+        select(Task.id, case((blind, None), else_=Task.title).label("title"), Task.created_at)
+        .where(Task.id.in_(ids))
+        .order_by(Task.created_at.desc(), Task.id.desc()).offset(offset).limit(limit)
+    )).all()
+    return {"code": 0, "data": [
+        {"task_id": str(row.id), "title": row.title, "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat()}
+        for row in items
+    ]}
 
 
 @router.get("/evaluation/next", summary="取下一张待审核工单")
@@ -213,7 +294,9 @@ async def review_context(
         raise HTTPException(status_code=404, detail="找不到可审核的工单")
 
     comments = (await db.execute(
-        select(TaskComment.id, TaskComment.content, TaskComment.created_by, TaskComment.created_at, TaskComment.reply_to)
+        select(TaskComment.id, TaskComment.content, TaskComment.created_by, TaskComment.created_at,
+               TaskComment.reply_to, TaskAgentReplyOrigin.trigger)
+        .outerjoin(TaskAgentReplyOrigin, TaskAgentReplyOrigin.comment_id == TaskComment.id)
         .where(TaskComment.task_id == task_id, TaskComment.is_public.is_(True))
         .order_by(TaskComment.created_at, TaskComment.id)
     )).all()
@@ -228,6 +311,7 @@ async def review_context(
                 "content": comment.content,
                 "author": authors.get(comment.created_by, comment.created_by),
                 "is_teacher": comment.created_by == "U老师",
+                "trigger": comment.trigger,
                 "created_at": comment.created_at.replace(tzinfo=timezone.utc).isoformat(),
                 "reply_to": str(comment.reply_to) if comment.reply_to is not None else None,
             }

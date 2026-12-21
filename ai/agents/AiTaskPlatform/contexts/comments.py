@@ -11,6 +11,7 @@
 
 import re
 import threading
+from datetime import datetime, timezone
 from typing import Optional
 
 from ai.core.logging import get_logger
@@ -18,6 +19,19 @@ from ai.core.logging import get_logger
 logger = get_logger("TASK_AGENT")
 
 _HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def comments_after_summary(comments, meta, *, legacy_tz=None):
+    """按已读评论 ID 取增量。旧摘要由 time.strftime 写入，按原服务本地时间解释。"""
+    cursor = meta.get("ai_summary_last_comment_id")
+    if isinstance(cursor, int) and cursor > 0:
+        return [c for c in comments if c.id > cursor]
+    try:
+        local = datetime.strptime(meta.get("ai_summary_at", ""), "%Y-%m-%d %H:%M:%S")
+        cutoff = local.replace(tzinfo=legacy_tz).astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, TypeError, OSError, OverflowError):
+        return comments
+    return [c for c in comments if not c.created_at or c.created_at > cutoff]
 
 
 def _plain_comment_text(raw: str, limit: int | None = 800) -> str:

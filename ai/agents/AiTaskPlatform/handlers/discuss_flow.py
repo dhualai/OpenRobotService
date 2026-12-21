@@ -1285,6 +1285,13 @@ class DiscussFlow:
             max_tokens = 600
 
         prompt = await _append_round_supplements(task_id, runtime_ctx, prompt)
+        if trigger == "proactive":
+            system_prompt += (
+                "\n主动回复时，摘要和本轮提问只作线索，以原始讨论、日志和可核实资料为准。"
+                "直接对讨论者说话，区分已证实原因、计划和未知项。没有直接依据时，不要建议重启、停机等操作。"
+                "配置值是否正确和修改后如何生效是两个问题。生效机制未知时，既不能说必须重启，也不能说无需重启，"
+                "即使提问中已有此类断言。请说明如何从运行记录核对实际生效值和判定结果，不保证问题必然解决。"
+            )
 
         # 注入用户画像到 system prompt（有画像时追加，无画像保持原样）
         if user_profile_block:
