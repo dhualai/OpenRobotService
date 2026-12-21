@@ -2198,9 +2198,9 @@ html, body, #root {
   margin-top: 18px;
   padding: 10px 14px;
   border-radius: 12px;
-  border: 1px solid #bfdbfe;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border: 1px solid var(--mac-blue-4);
+  background: var(--mac-blue-soft);
+  color: var(--mac-blue-2);
   font-size: 13.5px;
   line-height: 1.4;
   cursor: pointer;
