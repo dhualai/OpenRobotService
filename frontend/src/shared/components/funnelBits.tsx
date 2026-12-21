@@ -71,7 +71,8 @@ export function FunnelStepRow(props: {
     props.active ? 'is-active' : '',
   ].filter(Boolean).join(' ');
   const bar = props.onClick ? (
-    <button type="button" className={stepClass} style={{ width: `${props.widthPct}%` }} onClick={props.onClick}>
+    <button type="button" className={stepClass} style={{ width: `${props.widthPct}%` }} onClick={props.onClick}
+      aria-label={`${props.title} ${props.countLabel}`} aria-expanded={props.active}>
       <strong>{props.countLabel}</strong>
     </button>
   ) : (

@@ -1,12 +1,176 @@
+.task-agent-evaluation__mention {
+  margin-left: 8px;
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: #12604f;
+  background: #dcf5ec;
+}
+
 .task-agent-evaluation__funnel {
   margin-top: 12px;
+}
+
+.task-agent-evaluation__results {
+  margin: 10px 0 14px;
+  padding: 12px 0;
+  border-block: 1px solid #e4eaed;
+  font-size: 12px;
+  color: #596c75;
+}
+
+.task-agent-evaluation__results-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.task-agent-evaluation__results-heading strong {
+  color: #263d47;
+  font-size: 14px;
+}
+
+.task-agent-evaluation__outcomes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 9px 0;
+}
+
+.task-agent-evaluation__outcomes button {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: #f1f4f6;
+  color: #3c515c;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.task-agent-evaluation__outcomes button:is([data-outcome='resolved'], [data-outcome='root_cause'], [data-outcome='advanced']) {
+  background: #e8f6f1;
+  color: #176451;
+}
+
+.task-agent-evaluation__outcomes button[data-outcome='misleading'] {
+  background: #fff0ec;
+  color: #a33f30;
+}
+
+.task-agent-evaluation__outcomes button[data-outcome='no_progress'] {
+  background: #fff6e5;
+  color: #825719;
+}
+
+.task-agent-evaluation__outcomes button:is(:hover, [aria-expanded='true']) {
+  border-color: currentColor;
+}
+
+.task-agent-evaluation__outcomes strong {
+  margin-left: auto;
+  font-size: 14px;
+}
+
+.task-agent-evaluation__outcomes small {
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .task-agent-evaluation__outcomes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-agent-evaluation__outcomes span { width: 100%; text-align: left; }
+  .task-agent-evaluation__outcomes strong { margin-left: 0; }
+}
+
+.task-agent-evaluation__drill-link {
+  background: none;
+  border: 0;
+  padding: 3px 0;
+  color: #296687;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.task-agent-evaluation__drill-link:hover,
+.task-agent-evaluation__drill-link[aria-expanded='true'] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.task-agent-evaluation__drill-link + .task-agent-evaluation__drill-link {
+  margin-left: 14px;
+}
+
+.task-agent-evaluation__source-filter {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-agent-evaluation .dispatch-dev__drill {
+  margin: 4px 0 12px;
+}
+
+.task-agent-evaluation .dispatch-dev__drill-head {
+  flex-wrap: wrap;
+}
+
+.task-agent-evaluation .dispatch-dev__list {
+  max-height: min(42vh, 420px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.task-agent-evaluation .dispatch-dev__list li {
+  flex-flow: row wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
 }
 
 .task-agent-evaluation__funnel .dispatch-dev__funnel-rate i {
   display: block;
 }
 
+.task-agent-evaluation__split .dispatch-dev__funnel-step {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.task-agent-evaluation__split .dispatch-dev__funnel-step > span {
+  display: flex;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.task-agent-evaluation__discussion-title {
+  display: block;
+  margin-top: 16px;
+  font-size: 13px;
+  color: #3c474a;
+}
+
+.task-agent-evaluation__reply-sources li {
+  white-space: nowrap;
+}
+
+.task-agent-evaluation__reply-sources i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  box-shadow: inset 0 0 0 1px #234b651a;
+  border-radius: 2px;
+  margin-right: 4px;
+}
+
 .task-agent-evaluation__reply-sources {
+  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -16,6 +180,15 @@
   list-style: none;
   font-size: 12px;
   color: #526065;
+}
+
+.task-agent-evaluation__review-head {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.task-agent-evaluation__review-head h2 {
+  margin-right: auto;
 }
 
 .task-agent-evaluation__filter {
@@ -39,9 +212,44 @@
 
 .task-agent-evaluation__workbench {
   display: grid;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 2.4fr);
-  gap: 16px;
+  grid-template-columns: clamp(164px, 22%, 248px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: clamp(440px, calc(100dvh - 146px), 1000px);
+  border: 1px solid #dfe7eb;
+  border-radius: 12px;
+  overflow: hidden;
   margin-top: 12px;
+}
+
+.task-agent-evaluation__sidebar,
+.task-agent-evaluation__detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.task-agent-evaluation__sidebar {
+  background: #f6f9fb;
+  border-right: 1px solid #dfe7eb;
+  padding: 8px;
+}
+
+.task-agent-evaluation__queue,
+.task-agent-evaluation__reader {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.task-agent-evaluation__queue li {
+  padding: 2px;
+  border: 0;
+}
+
+.task-agent-evaluation__queue button[aria-pressed='true'] {
+  box-shadow: inset 3px 0 #227197;
+  background: #dfedf6;
 }
 
 .task-agent-evaluation__queue button {
@@ -55,8 +263,28 @@
   font-size: 11px;
 }
 
-.task-agent-evaluation__detail {
-  min-width: 0;
+.task-agent-evaluation__detail > .dispatch-dev__head {
+  padding: 10px 14px;
+  border-bottom: 1px solid #e4eaee;
+}
+
+.task-agent-evaluation__detail .dispatch-dev__title {
+  margin: 0;
+  overflow-wrap: anywhere;
+  max-height: 3.2em;
+  overflow: auto;
+}
+
+.task-agent-evaluation__reader {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
+.task-agent-evaluation__reader summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
 }
 
 .task-agent-evaluation__discussion {
@@ -90,7 +318,29 @@
 }
 
 .task-agent-evaluation__form {
-  margin-top: 14px;
+  padding: 10px 14px;
+  border-top: 1px solid #dfe7eb;
+  max-height: 45%;
+  overflow: auto;
+  background: #fafcfd;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.task-agent-evaluation__form > :is(fieldset, p) {
+  grid-column: 1 / -1;
+}
+
+.task-agent-evaluation__form textarea {
+  min-width: 0;
+  resize: vertical;
+  background: white;
+}
+
+.task-agent-evaluation__form button[type='submit'] {
+  background: #227197;
+  color: white;
+  padding: 10px 14px;
 }
 
 .task-agent-evaluation__outcomes {
@@ -116,12 +366,30 @@
 }
 
 @media (max-width: 720px) {
+  .task-agent-evaluation__reply-sources {
+    grid-column: 1 / -1;
+  }
+
   .task-agent-evaluation__workbench {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: max(530px, calc(100dvh - 92px));
+  }
+
+  .task-agent-evaluation__sidebar {
+    padding: 4px;
+    border-right: 0;
+    border-bottom: 1px solid #dfe7eb;
+  }
+
+  .task-agent-evaluation__sidebar .dispatch-dev__review-btns {
+    justify-content: center;
+    margin-top: 2px;
   }
 
   .task-agent-evaluation__queue {
     display: flex;
+    flex: none;
     gap: 6px;
     overflow-x: auto;
   }

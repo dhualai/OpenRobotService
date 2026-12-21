@@ -5,9 +5,11 @@ summarize = 后端触发，扫描活跃工单，逐条判断是否生成摘要�
 """
 
 import time
+from datetime import datetime, timezone
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.contexts import author_display_name
+from ai.agents.AiTaskPlatform.contexts.comments import comments_after_summary
 from ai.agents.AiTaskPlatform.prompts import (
     SUMMARIZE_SYSTEM_PROMPT,
     SUMMARIZE_FULL_TEMPLATE,
@@ -125,7 +127,7 @@ class SummarizeFlow:
         try:
             comments = db.query(TaskComment).filter(
                 TaskComment.task_id == tid_int
-            ).order_by(TaskComment.created_at.asc()).all()
+            ).order_by(TaskComment.created_at.asc(), TaskComment.id.asc()).all()
 
             task = db.query(Task).filter(Task.id == tid_int).first()
             task_title = task.title if task else ""
@@ -137,27 +139,12 @@ class SummarizeFlow:
             # 取工单处理人/创建人作为"当前用户"注入画像（摘要按处理人身份调整侧重点）
             task_username = (task.assigned_to or task.created_by or "").strip() if task else ""
 
-            last_summary_at_str = meta.get("ai_summary_at", "")
             last_summary_text = meta.get("ai_summary", "") or ""
-            last_summary_at = None
-            if last_summary_at_str:
-                try:
-                    from datetime import datetime as dt
-                    last_summary_at = dt.strptime(last_summary_at_str, "%Y-%m-%d %H:%M:%S")
-                except Exception:
-                    pass
-
-            # 触发判断：只累计"非 U老师"的摘要后新评论（U老师的自答不算他人进展）
-            new_comments = []
-            # 摘要内容素材：摘要之后的全部评论（含 U老师，让 AI 的回复/诊断也参与提炼）
-            summary_comments = []
-            for c in comments:
-                if last_summary_at and c.created_at and c.created_at <= last_summary_at:
-                    continue
-                if c.content is not None and str(c.content or "").strip():
-                    summary_comments.append(c)
-                    if c.created_by != "U老师":
-                        new_comments.append(c)
+            summary_comments = [
+                c for c in comments_after_summary(comments, meta) if (c.content or "").strip()
+            ]
+            # U老师的回复参与摘要，但不计入触发门槛。
+            new_comments = [c for c in summary_comments if c.created_by != "U老师"]
         finally:
             db.close()
 
@@ -198,6 +185,10 @@ class SummarizeFlow:
 
         # 用户画像注入（按工单处理人身份调整摘要侧重点）
         system_prompt = _select_system_prompt(_task_is_platform(task, task_title, task_desc), "summarize")
+        system_prompt += (
+            "\n区分已证实事实、个人推测和计划。计划只能标为拟尝试，不能改写为必需步骤、"
+            "已完成操作或验证结论。不得补写讨论中没有依据的生效方式或操作。"
+        )
         if task_username:
             try:
                 from ai.core.user_profile import resolve_user_profile, format_user_profile_block
@@ -214,6 +205,8 @@ class SummarizeFlow:
             max_tokens=300, temperature=0.3,
         )
         summary_text = summary.strip()
+        if not summary_text:
+            return {"task_id": task_id, "skipped": True, "reason": "empty_summary"}
 
         # ── 存入 metadata_info.ai_summary（不写 task_comments）──
         from app.models.task import Task as _Task
@@ -224,7 +217,8 @@ class SummarizeFlow:
             if task:
                 meta = dict(task.metadata_info or {})
                 meta["ai_summary"] = summary_text
-                meta["ai_summary_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                meta["ai_summary_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                meta["ai_summary_last_comment_id"] = max(c.id for c in summary_comments)
                 task.metadata_info = meta
                 db2.commit()
         finally:

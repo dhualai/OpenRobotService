@@ -43,7 +43,7 @@ async def _summarize_resolution(task_id: int, llm, request_id: str | None = None
     """
     from app.models.task import Task, TaskComment
     from app.core.db import SessionLocal
-    from datetime import datetime as dt
+    from ai.agents.AiTaskPlatform.contexts.comments import comments_after_summary
 
     db = SessionLocal()
     task = None
@@ -68,28 +68,8 @@ async def _summarize_resolution(task_id: int, llm, request_id: str | None = None
 
         # ai_summary 是历史讨论的浓缩结论；解决方式在其基础上 + 摘要之后的新评论提炼（含 AI/U老师）
         last_summary_text = meta.get("ai_summary", "") or ""
-        last_summary_at = None
-        _at_str = meta.get("ai_summary_at", "")
-        if _at_str:
-            try:
-                last_summary_at = dt.strptime(_at_str, "%Y-%m-%d %H:%M:%S")
-            except Exception:
-                pass
-
-        if last_summary_text:
-            # 有 ai_summary：只取摘要之后的新评论（含 U老师）作为增量素材
-            new_comments = []
-            for c in comments:
-                if last_summary_at and c.created_at and c.created_at <= last_summary_at:
-                    continue
-                if (c.content or "").strip():
-                    new_comments.append(c)
-        else:
-            # 无 ai_summary：读全部有效评论（含 U老师）兜底
-            new_comments = []
-            for c in comments:
-                if (c.content or "").strip():
-                    new_comments.append(c)
+        rows = comments_after_summary(comments, meta) if last_summary_text else comments
+        new_comments = [c for c in rows if (c.content or "").strip()]
     finally:
         db.close()
 
