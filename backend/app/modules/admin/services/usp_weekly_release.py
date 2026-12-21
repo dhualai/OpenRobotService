@@ -1,12 +1,14 @@
+from collections import defaultdict
 from datetime import timedelta, timezone
 import logging
 from uuid import uuid4
 
 from sqlalchemy import func, or_, select
 
+from app.core.user_identity import user_keys
 from app.models.identity import UserDB
 from app.models.notification import NotificationOutbox
-from app.models.task import OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
+from app.models.task import ArchiveReport, OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
 from app.models.usp_version import UspVersion
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.services.usp_version_schedule import SYSTEM_EDITOR, canonical_id, canonical_rows, current_slot, local_time, lock_version_rows, slot_for_row, version_listing
@@ -101,37 +103,110 @@ def initial_release_step(db, step_id=None):
     raise ValueError("选择的版本单阶段已失效，请刷新后重新选择正常阶段")
 
 
-def release_subtasks(db, row, release_id=None):
+def _subtask_progress(child, steps):
+    if child.status in (TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVING, TaskStatus.ARCHIVED):
+        return 100
+    if child.status == TaskStatus.NEW:
+        return 0
+    if child.status != TaskStatus.IN_PROGRESS or child.curr_step_id not in steps:
+        return None
+    current = steps[child.curr_step_id]
+    completed = sum(sequence < current for sequence in steps.values())
+    return (100 * completed + len(steps) // 2) // len(steps)
+
+
+def _subtask_relations(db, task_ids, release_id):
+    endpoints = task_ids | ({release_id} if release_id is not None else set())
+    query = select(TaskRelation.source_task_id, TaskRelation.target_task_id, TaskRelation.relation_type).where(
+        TaskRelation.source_task_id.in_(endpoints), TaskRelation.target_task_id.in_(endpoints),
+    )
+    directions = {
+        RelationType.SUBTASK: ("child", "parent"),
+        RelationType.PREDECESSOR: ("predecessor", "successor"),
+        RelationType.DUPLICATE: ("duplicate", "duplicate"),
+    }
+    relations = defaultdict(set)
+    for source, target, relation_type in db.execute(query):
+        if source == target:
+            continue
+        outgoing, incoming = directions[relation_type]
+        if source in task_ids:
+            relations[source].add((outgoing, target))
+        if target in task_ids:
+            relations[target].add((incoming, source))
+    return relations
+
+
+def release_subtasks(db, row, release_id=None, *, actor=None):
     version = Task.metadata_info["usp_version"]
     version_number = func.coalesce(
         func.nullif(func.trim(version["semver"].as_string()), ""),
-        func.trim(version["id"].as_string()),
+        func.nullif(func.trim(version["id"].as_string()), ""),
+        func.nullif(func.trim(version.as_string()), ""),
     )
     aliases = {prefix + number for number in _version_ids(row) for prefix in ("", "v", "V")}
-    matches = version_number.in_(aliases)
+    bound_here = version_number.in_(aliases)
+    can_inherit = or_(bound_here, version_number.is_(None))
+    matches = bound_here
     if release_id is not None:
         child_ids = select(TaskRelation.target_task_id).where(
             TaskRelation.source_task_id == release_id,
             TaskRelation.relation_type == RelationType.SUBTASK,
         )
         matches = or_(matches, Task.id.in_(child_ids))
-    query = (
-        select(Task.id, Task.title, Task.task_type, Task.status)
-        .where(
-            Task.task_type.in_((TaskType.REQUIREMENT, TaskType.BUG, TaskType.FIX)),
-            Task.status != TaskStatus.DRAFT,
-            Task.metadata_info["usp_version_pending"].as_boolean().is_not(True),
-            matches,
-        )
-        .order_by(Task.id)
+    eligible = (
+        Task.task_type.in_((TaskType.REQUIREMENT, TaskType.BUG, TaskType.FIX)),
+        Task.status != TaskStatus.DRAFT,
+        Task.metadata_info["usp_version_pending"].as_boolean().is_not(True),
     )
+    selected = select(Task.id, can_inherit.label("can_inherit")).where(*eligible, matches).cte(
+        "usp_release_children", recursive=True
+    )
+    selected = selected.union(
+        select(Task.id, can_inherit)
+        .join(TaskRelation, TaskRelation.target_task_id == Task.id)
+        .join(selected, selected.c.id == TaskRelation.source_task_id)
+        .where(*eligible, TaskRelation.relation_type == RelationType.SUBTASK, selected.c.can_inherit, can_inherit)
+    )
+    children = db.execute(
+        select(Task.id, Task.title, Task.task_type, Task.status, Task.curr_step_id, Task.curr_step_name, Task.assigned_to)
+        .join(selected, selected.c.id == Task.id)
+        .order_by(Task.id)
+    ).all()
+    if not children:
+        return []
+
+    steps_by_type = defaultdict(dict)
+    step_query = select(TaskStep.task_type, TaskStep.id, TaskStep.sequence).where(
+        TaskStep.task_type.in_({child.task_type for child in children}), TaskStep.sequence >= 0,
+    )
+    for task_type, step_id, sequence in db.execute(step_query):
+        steps_by_type[task_type][step_id] = sequence
+
+    reviewer_keys = user_keys(actor)
+    if actor and actor.get("wechat_openid"):
+        reviewer_keys.add(actor["wechat_openid"])
+    assigned_ids = {child.id for child in children if child.assigned_to}
+    anonymous = set(db.scalars(select(ArchiveReport.task_id).where(
+        ArchiveReport.task_id.in_(assigned_ids), ArchiveReport.reviewer.in_(reviewer_keys),
+        ArchiveReport.submit_status != "approved",
+    ))) if assigned_ids and reviewer_keys else set()
+    assignee_ids = {child.assigned_to for child in children if child.assigned_to and child.id not in anonymous}
+    assignees = {actor_id: name or username for actor_id, name, username in db.execute(
+        select(UserDB.id, UserDB.name, UserDB.username).where(UserDB.id.in_(assignee_ids))
+    )} if assignee_ids else {}
+    relations = _subtask_relations(db, {child.id for child in children}, release_id)
     return [
-        {"id": str(child.id), "title": child.title, "ticket_type": child.task_type.value, "status": child.status.value}
-        for child in db.execute(query)
+        {"id": str(child.id), "title": child.title, "ticket_type": child.task_type.value, "status": child.status.value,
+         "step_name": child.curr_step_name,
+         "assignee_name": None if child.id in anonymous else assignees.get(child.assigned_to, child.assigned_to),
+         "progress_percent": _subtask_progress(child, steps_by_type[child.task_type]),
+         "relations": [{"kind": kind, "task_id": str(task_id)} for kind, task_id in sorted(relations[child.id])]}
+        for child in children
     ]
 
 
-def release_task_state(db, row, now, *, can_edit=False):
+def release_task_state(db, row, now, *, can_edit=False, actor=None):
     ticket = release_task(db, row)
     steps = normal_release_steps(db)
     manager, manager_message = manager_configuration(db, row) if ticket is None else (None, "")
@@ -141,7 +216,7 @@ def release_task_state(db, row, now, *, can_edit=False):
         task = {"id": str(ticket.id), "title": ticket.title, "status": ticket.status.value,
                 "step_name": ticket.curr_step_name, "assignee_id": ticket.assigned_to,
                 "assignee_name": (assignee.name or assignee.username) if assignee else ticket.assigned_to,
-                "subtasks": release_subtasks(db, row, ticket.id)}
+                "subtasks": release_subtasks(db, row, ticket.id, actor=actor)}
         message = "已关联系统任务中的版本单"
         eligible = False
     elif not can_schedule(db, row, now):
@@ -158,7 +233,7 @@ def release_task_state(db, row, now, *, can_edit=False):
              "can_edit": can_edit, "message": message, "steps": options, "using_default_steps": not steps,
              "product_manager": {"id": manager.id, "name": manager.name or manager.username} if manager else None}
     if task is None:
-        state["subtasks"] = release_subtasks(db, row)
+        state["subtasks"] = release_subtasks(db, row, actor=actor)
     return state
 
 

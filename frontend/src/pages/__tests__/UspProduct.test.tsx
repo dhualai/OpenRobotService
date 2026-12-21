@@ -124,7 +124,7 @@ describe('USP 产品页', () => {
     expect(await screen.findByRole('link', { name: /USP 本周版本单/ })).toHaveAttribute('href', '/tasks/9007199254740993');
     expect(screen.getByText(/版本规划.*产品经理/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '发送版本单' })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '查看版本单' })).toHaveAttribute('href', '/tasks/9007199254740993');
+    expect(within(screen.getByRole('region', { name: '版本单' })).getAllByRole('link')).toHaveLength(1);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -153,7 +153,7 @@ describe('USP 产品页', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.11.1' } });
     fireEvent.click(await screen.findByRole('button', { name: '发送版本单' }));
     fireEvent.click(screen.getByRole('button', { name: '确认发送' }));
-    expect(await screen.findByRole('link', { name: 'USP 版本单 · 2.11.1' })).toHaveAttribute('href', '/tasks/42');
+    expect(await screen.findByRole('link', { name: /USP 版本单 · 2.11.1/ })).toHaveAttribute('href', '/tasks/42');
     expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.1', '101');
 
   });
@@ -201,7 +201,7 @@ describe('USP 产品页', () => {
       id: '42', title: 'USP 版本单 · 2.11.0', status: 'pending', step_name: '构建', assignee_name: '后续处理人',
     } }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '查看版本单' })).toHaveAttribute('href', '/tasks/42');
+    expect(screen.getByRole('link', { name: /USP 版本单 · 2.11.0/ })).toHaveAttribute('href', '/tasks/42');
     expect(screen.getByText(/构建.*后续处理人/)).toBeInTheDocument();
   });
 
@@ -247,7 +247,47 @@ describe('USP 产品页', () => {
     expect(bug.closest('li')).toHaveTextContent('进行中');
     expect(screen.getByRole('button', { name: 'Bug 单 1', pressed: true })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '发送版本单' })).toBeEnabled();
-    expect(screen.queryByRole('link', { name: '查看版本单' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: '版本单' })).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('置顶版本单，展示各单百分比，以及同栏层级与跨栏关系', async () => {
+    const parentId = '9007199254740993';
+    api.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '2.11.0', can_generate: false,
+      task: { id: '42', title: 'USP 发布', status: 'in_progress', subtasks: [
+        { id: '43', title: '子需求', ticket_type: 'requirement', status: 'in_progress', step_name: '开发',
+          assignee_name: '张三', progress_percent: 33, relations: [
+            { kind: 'parent', task_id: parentId }, { kind: 'successor', task_id: '44' },
+          ] },
+        { id: '44', title: '地图闪退', ticket_type: 'bug', status: 'resolved', progress_percent: 100,
+          relations: [{ kind: 'predecessor', task_id: '43' }] },
+        { id: '45', title: '暂停的缺陷', ticket_type: 'fix', status: 'pending', progress_percent: null, relations: [] },
+        { id: parentId, title: '父需求', ticket_type: 'requirement', status: 'new', progress_percent: 0,
+          relations: [{ kind: 'child', task_id: '43' }] },
+      ] },
+    });
+    renderPage();
+    const version = await screen.findByRole('link', { name: /#42.*USP 发布/ });
+    const parent = screen.getByRole('link', { name: /父需求/ });
+    const child = screen.getByRole('link', { name: /子需求/ });
+    expect(version).toHaveAttribute('href', '/tasks/42');
+    expect(version.compareDocumentPosition(parent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(parent.compareDocumentPosition(child) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const childCard = within(child.closest('li')!);
+    expect(childCard.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '33');
+    expect(childCard.getByText('33%')).toBeInTheDocument();
+    expect(childCard.getByText('开发')).toBeInTheDocument();
+    expect(childCard.getByText('张三')).toBeInTheDocument();
+    expect(childCard.getByRole('link', { name: `父工单 #${parentId}` })).toHaveAttribute('href', `/tasks/${parentId}`);
+    expect(childCard.getByRole('link', { name: '后置 #44' })).toHaveAttribute('href', '/tasks/44');
+    expect(within(parent.closest('li')!).getByRole('progressbar', { name: /父需求/ })).toHaveAttribute('aria-valuenow', '0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bug 单 2' }));
+    expect(screen.getByRole('progressbar', { name: /地图闪退/ })).toHaveAttribute('aria-valuenow', '100');
+    expect(screen.getByRole('link', { name: '前置 #43' })).toHaveAttribute('href', '/tasks/43');
+    const paused = screen.getByRole('link', { name: /暂停的缺陷/ }).closest('li')!;
+    expect(paused).toHaveTextContent('已挂起');
+    expect(within(paused).queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(within(paused).getByText('—')).toBeInTheDocument();
   });
 
   it('每分钟刷新子工单状态并保持正在查看的 Bug 列表', async () => {
