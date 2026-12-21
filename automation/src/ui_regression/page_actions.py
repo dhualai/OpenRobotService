@@ -27,6 +27,14 @@ def _calendar_month_direction(target: date, visible_dates: list[str]) -> str:
     return "prev" if target < first_shown else "next"
 
 
+class StepAdvanceError(AssertionError):
+    """An HTTP failure during the stage transition initiated by the browser."""
+
+    def __init__(self, response: Response):
+        super().__init__(f"推进阶段失败: HTTP {response.status}")
+        self.response = response
+
+
 class UiPageActions:
     """Wrap real page interactions without bypassing the frontend."""
 
@@ -180,6 +188,7 @@ class UiPageActions:
         *,
         next_step_name: str | None = None,
         end_time: str | None = None,
+        ticket_id: int | None = None,
     ) -> None:
         self._click_test_id("task-complete-step")
         step_select = self.page.get_by_test_id("task-step-next")
@@ -208,14 +217,15 @@ class UiPageActions:
 
         self._fill_date_picker("task-step-endtime", end_time or default_end_time())
         expect(self._click_target("task-step-submit")).to_be_enabled(timeout=10_000)
+        path = f"/api/tasks/{ticket_id}/complete-step" if ticket_id is not None else "/complete-step"
         with self.page.expect_response(
-            lambda response: "/complete-step" in response.url
+            lambda response: response.request.method == "POST"
+            and urlsplit(response.url).path.endswith(path),
         ) as response_info:
             self._click_test_id("task-step-submit")
-        if response_info.value.status != 200:
-            raise AssertionError(
-                f"推进阶段失败: HTTP {response_info.value.status}"
-            )
+        response = response_info.value
+        if response.status != 200:
+            raise StepAdvanceError(response)
 
     def resolve_ticket(self, summary: str) -> None:
         self._click_test_id("task-resolve")

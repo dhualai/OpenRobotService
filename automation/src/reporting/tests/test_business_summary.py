@@ -12,6 +12,8 @@ from automation.src.reporting.business_report import (
     business_summary_page,
     load_current_learner_course,
     load_learner_course,
+    load_s13_bug_result,
+    main,
     render_business_scenarios,
 )
 from automation.src.reporting.business_scenarios import SOURCE_LABELS
@@ -325,3 +327,93 @@ def test_historical_learner_does_not_set_current_report_verdict_or_steps(tmp_pat
         report = render(html, learner_course=old)
         assert "提交答案受阻" not in report
         assert public_flow_steps(report, "service-learning")[-1] == "本次未验证"
+
+
+_S13_IDENTITY = {
+    "deployment_commit": "a" * 40,
+    "deployment_id": "31",
+    "deployment_run_id": "32",
+    "deployment_run_attempt": "1",
+    "gate_run_id": "33",
+    "gate_run_attempt": "2",
+}
+_S13_EXPECTED = {
+    "commit": _S13_IDENTITY["deployment_commit"],
+    "deployment_id": _S13_IDENTITY["deployment_id"],
+    "deployment_run_id": _S13_IDENTITY["deployment_run_id"],
+    "deployment_run_attempt": _S13_IDENTITY["deployment_run_attempt"],
+    "run_id": _S13_IDENTITY["gate_run_id"],
+    "run_attempt": _S13_IDENTITY["gate_run_attempt"],
+}
+_S13_TICKET_LINK = "https://usp.ep-zl.com/t/app/call/ticket/db_871"
+
+
+def test_current_s13_bug_is_in_full_report_and_summaries(tmp_path, monkeypatch):
+    for name, value in {
+        "GITHUB_SHA": _S13_EXPECTED["commit"],
+        "DEPLOYMENT_ID": _S13_EXPECTED["deployment_id"],
+        "DEPLOYMENT_RUN_ID": _S13_EXPECTED["deployment_run_id"],
+        "DEPLOYMENT_RUN_ATTEMPT": _S13_EXPECTED["deployment_run_attempt"],
+        "GITHUB_RUN_ID": _S13_EXPECTED["run_id"],
+        "GITHUB_RUN_ATTEMPT": _S13_EXPECTED["run_attempt"],
+    }.items():
+        monkeypatch.setenv(name, value)
+    evidence = tmp_path / "s13-bug-result.json"
+    evidence.write_text(json.dumps({
+        **_S13_IDENTITY, "status": "created", "ticket_id": 871,
+        "ticket_url": "https://untrusted.invalid/bug", "affected": ["lifecycle", "rework", "transfer"],
+    }), encoding="utf-8")
+    results = tmp_path / "allure"
+    results.mkdir()
+    report = tmp_path / "report.html"
+    markdown = tmp_path / "summary.md"
+    summary = tmp_path / "summary.html"
+    main([
+        "--results", str(results), "--out", str(report),
+        "--summary-out", str(markdown), "--summary-html-out", str(summary),
+        "--s13-bug-result", str(evidence), "--deployment-commit", _S13_EXPECTED["commit"],
+    ])
+    for output in (report, markdown, summary):
+        content = output.read_text(encoding="utf-8")
+        assert "已新建测试 Bug" in content
+        assert _S13_TICKET_LINK in content
+        assert "我要摇人、打回重验、转派" in content
+        assert "untrusted.invalid" not in content
+
+
+@pytest.mark.parametrize("wrong_field", list(_S13_IDENTITY) + ["ticket_id"])
+def test_s13_report_omits_previous_runs_and_invalid_ticket_links(tmp_path, wrong_field):
+    evidence = tmp_path / "s13-bug-result.json"
+    evidence.write_text(json.dumps({
+        **_S13_IDENTITY, "status": "linked", "ticket_id": 871, wrong_field: "99",
+    }), encoding="utf-8")
+    result = load_s13_bug_result(evidence, **_S13_EXPECTED)
+    report = business_summary_page(CARD, s13_bug_result=result)
+    assert "自动提单" not in report
+    assert _S13_TICKET_LINK not in report
+
+
+def test_report_without_s13_candidate_omits_filing_section(tmp_path):
+    result = load_s13_bug_result(tmp_path / "s13-bug-result.json", **_S13_EXPECTED)
+    report = business_summary_page(CARD, s13_bug_result=result)
+    assert "自动提单" not in report
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "text"),
+    [
+        ("linked", "existing", "已关联已有测试 Bug"),
+        ("not_confirmed", "no_matching_recheck", "未确认同一缺陷"),
+        ("failed", "lookup_failed", "提单失败"),
+        ("unconfirmed", "create_uncertain", "提单结果未确认"),
+    ],
+)
+def test_s13_report_distinguishes_publication_results(tmp_path, status, reason, text):
+    evidence = tmp_path / "s13-bug-result.json"
+    evidence.write_text(json.dumps({
+        **_S13_IDENTITY, "status": status, "reason": reason, "ticket_id": 871,
+    }), encoding="utf-8")
+    result = load_s13_bug_result(evidence, **_S13_EXPECTED)
+    report = business_summary_page(CARD, s13_bug_result=result)
+    assert text in report
+    assert (_S13_TICKET_LINK in report) == (status == "linked")

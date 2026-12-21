@@ -212,7 +212,9 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     _expect_status(new_handler, "in_progress")
                     _expect_stage(new_handler, "初步诊断", "已达成一致")
 
-                resolve_accepted_ticket(reporter, new_handler, ticket_id, NEW_RESOLUTION, step=initial_step)
+                resolve_accepted_ticket(
+                    reporter, new_handler, ticket_id, NEW_RESOLUTION, step=initial_step, scenario="transfer",
+                )
 
                 with record_step(evidence, "close", "提单人验收新处理人的结果并关闭"):
                     detail = _read_ticket(new_handler, ticket_id, refresh=True)

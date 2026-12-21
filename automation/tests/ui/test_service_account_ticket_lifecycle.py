@@ -14,7 +14,12 @@ from playwright.sync_api import expect
 from automation.src.reporting.business_scenarios import SCENARIOS, TICKET_TRACE_ATTACHMENT, record_check_outcome
 from automation.src.ui_regression.cleanup import CleanupManager
 from automation.src.ui_regression.db_cleanup import DatabaseCleanup
-from automation.src.ui_regression.page_actions import UiPageActions, default_end_time
+from automation.src.ui_regression.page_actions import (
+    StepAdvanceError,
+    UiPageActions,
+    default_end_time,
+)
+from automation.src.ui_regression.s13_defect import record_s13_failure
 
 from .conftest import UiRegressionRuntime
 
@@ -175,7 +180,9 @@ def accepted_ticket(
                 cleanup.client.close()
 
 
-def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_step):
+def resolve_accepted_ticket(
+    reporter, handler, ticket_id, resolution, *, step=_step, scenario="lifecycle",
+):
     """Complete the agreed stages and verify the resolution as the reporter."""
     with step("S11"):
         handler.complete_current_step(next_step_name="临时解决", end_time=default_end_time(2))
@@ -188,7 +195,13 @@ def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_s
     with step("S13"):
         handler.open_ticket_fresh(ticket_id)
         _expect_stage(handler, "临时解决", "已达成一致")
-        handler.complete_current_step(next_step_name="最终解决", end_time=default_end_time(3))
+        try:
+            handler.complete_current_step(
+                next_step_name="最终解决", end_time=default_end_time(3), ticket_id=ticket_id,
+            )
+        except StepAdvanceError as error:
+            record_s13_failure(error.response, ticket_id, scenario)
+            raise
         _expect_stage(handler, "最终解决", "待对方确认")
     with step("S14"):
         _reopen(reporter, ticket_id)
@@ -208,11 +221,19 @@ def resolve_accepted_ticket(reporter, handler, ticket_id, resolution, *, step=_s
 
 @contextmanager
 def resolved_ticket(
-    runtime: UiRegressionRuntime, *, step=_step, on_cleanup=None, problem=None, trace=None,
+    runtime: UiRegressionRuntime,
+    *,
+    step=_step,
+    on_cleanup=None,
+    problem=None,
+    trace=None,
+    scenario="lifecycle",
 ):
     """Run the shared page journey until the reporter can verify first resolution."""
     with accepted_ticket(runtime, step=step, on_cleanup=on_cleanup, problem=problem, trace=trace) as ticket:
-        resolve_accepted_ticket(*ticket, "测试环境双角色回归，模拟故障已解决。", step=step)
+        resolve_accepted_ticket(
+            *ticket, "测试环境双角色回归，模拟故障已解决。", step=step, scenario=scenario,
+        )
         yield ticket
 
 
