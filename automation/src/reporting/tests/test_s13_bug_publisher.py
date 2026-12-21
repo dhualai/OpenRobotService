@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from automation.src.reporting import s13_bug_publisher as bug
-from automation.src.ui_regression.s13_defect import S13_ERROR_DETAIL
+from automation.src.reporting.s13_defect import S13_ERROR_DETAIL
 
 
 ORIGIN = {

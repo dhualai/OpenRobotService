@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from automation.src.ui_regression.s13_defect import S13_ERROR_DETAIL, load_confirmed_s13
+from automation.src.reporting.s13_defect import S13_ERROR_DETAIL, load_confirmed_s13
 
 
 TEST_SITE = "https://usp.ep-zl.com/t"

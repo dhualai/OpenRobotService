@@ -19,7 +19,7 @@ from automation.src.ui_regression.page_actions import (
     UiPageActions,
     default_end_time,
 )
-from automation.src.ui_regression.s13_defect import record_s13_failure
+from automation.src.reporting.s13_defect import record_s13_failure
 
 from .conftest import UiRegressionRuntime
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from automation.src.ui_regression.s13_defect import (
+from automation.src.reporting.s13_defect import (
     S13_ERROR_DETAIL,
     initial_observations,
     load_confirmed_s13,

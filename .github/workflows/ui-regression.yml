@@ -404,7 +404,7 @@ jobs:
             exit 0
           fi
           candidate=0
-          python -m automation.src.ui_regression.s13_defect needs-recheck "$UI_S13_EVIDENCE_FILE" || candidate=$?
+          python -m automation.src.reporting.s13_defect needs-recheck "$UI_S13_EVIDENCE_FILE" || candidate=$?
           if [[ "$candidate" = 1 ]]; then
             exit 0
           fi
@@ -459,7 +459,7 @@ jobs:
           import os
           from pathlib import Path
 
-          from automation.src.ui_regression.s13_defect import read_s13_observations
+          from automation.src.reporting.s13_defect import read_s13_observations
 
           output = Path("automation/output")
           data = {
