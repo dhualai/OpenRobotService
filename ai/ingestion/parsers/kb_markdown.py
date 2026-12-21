@@ -16,7 +16,7 @@ sub_domain 自动推断规则（相对 kb/{domain}/ 的父目录路径，正斜�
     kb/team/USP/faq/faq.md        → sub_domain = "USP/faq"
     kb/team/USP/manual/manual.md  → sub_domain = "USP/manual"
     kb/company/vehicle_errors/    → sub_domain = "vehicle_errors"（2026-09-01 前 cheduan_errors）
-（消费端 pipeline._sub_labels / retrieval._sub_labels 两处同步维护标签映射）
+（消费端标签映射统一在 ai/core/kb_taxonomy.py 的 SUB_DOMAIN_LABELS 单一注册表）
 """
 import re
 from pathlib import Path
@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from ai.config import _KB_DIR, write_active_collection_for, get_active_collection_for
 from ai.ingestion.base import BaseIngester, Chunk
+from ai.core.kb_taxonomy import get_doc_meta
 
 
 @dataclass
@@ -36,6 +37,11 @@ class KBEntry:
     source_file: str
     order: int
     images: List[str] = field(default_factory=list)
+    # 文档级元数据（kb_taxonomy / _meta/kb_manifest.json）
+    doc_type: str = ""
+    module: str = ""
+    applicable_version: str = ""
+    owner: str = ""
     # 仅 usp_manual 使用
     section: str = ""
     chapter: str = ""
@@ -53,6 +59,11 @@ class KBEntry:
     symptom_terms: List[str] = field(default_factory=list)
     related_cards: List[str] = field(default_factory=list)
     anchor_error_codes: List[str] = field(default_factory=list)
+    ui_paths: List[str] = field(default_factory=list)
+    log_patterns: List[str] = field(default_factory=list)
+    modules: List[str] = field(default_factory=list)
+    code_refs: List[str] = field(default_factory=list)
+    version_min: str = ""
     embed_text: str = ""
     # 控制器品牌（company 域）：错误码按节「自研+华睿」/「科钛」，其余由 to_chunk 路径推断
     brand: str = ""
@@ -140,7 +151,14 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             else:
                 file_entries = self._split_generic(content, sub_domain, source_file)
 
-            entries.extend(self._split_oversize(file_entries))
+            file_entries = self._split_oversize(file_entries)
+            meta = get_doc_meta(self._domain, source_file, kb_root=self._kb_root)
+            for e in file_entries:
+                e.doc_type = e.doc_type or meta["doc_type"]
+                e.module = e.module or meta["module"]
+                e.applicable_version = e.applicable_version or meta["applicable_version"]
+                e.owner = e.owner or meta["owner"]
+            entries.extend(file_entries)
 
         # 兜底切分会产生同 order 子块，统一按最终顺序重排（order 只用于
         # chunk_id 唯一性与展示排序，重排零风险；每次入库都是新集合）
@@ -837,15 +855,15 @@ class KBDomainIngester(BaseIngester[KBEntry]):
 
     def _split_kb_cards(self, content: str, source_file: str) -> List[KBEntry]:
         """USP 诊断知识卡片（diagnostic-kb）：一张卡片 = 一个故障现象的完整
-        排查闭环（现象/影响/原因/排查/处理/售后），整卡一个 chunk——按 ## 拆开
+        排查闭环（现象/影响/原因/排查/处理/何时联系研发），整卡一个 chunk——按 ## 拆开
         会把「现象」和「排查步骤」切进不同向量，检索到现象却带不出处理方法。
 
         - sub_domain 固定 "usp_cards"（忽略 robot/task 等子目录，检索过滤与
-          标签统一）
+          标签统一；原领域信息存 payload.card_domain / module）
         - symptom_terms（用户口语同义词）并入嵌入文本：「车掉线」这类口语与
           卡片正文措辞差异大，靠它桥接语义检索
-        - frontmatter 锚点（error_codes 等）进 payload，供未来错误码精确匹配
-          过滤（卡片库 SCHEMA 的「精确优先」分层）
+        - frontmatter 锚点（error_codes / log_patterns / ui_paths / modules /
+          code_refs / version_min）全部进 payload，供过滤与检索加权
         """
         m = re.match(r"^---\s*\n(.*?)\n---\s*\n?", content, re.DOTALL)
         if not m:
@@ -854,22 +872,7 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             meta = {}
         else:
             fm_text, body = m.group(1), content[m.end():]
-            meta = {}
-            for key in ("id", "title", "domain", "severity"):
-                mm = re.search(rf"^{key}:\s*(.+)$", fm_text, re.MULTILINE)
-                if mm:
-                    meta[key] = mm.group(1).strip().strip("\"'")
-            meta["symptom_terms"] = self._fm_inline_list(fm_text, "symptom_terms")
-            meta["related_cards"] = self._fm_inline_list(fm_text, "related_cards")
-            # anchors.error_codes：行内 [...] 或块状 - "X:1" 两种写法
-            codes = self._fm_inline_list(fm_text, "error_codes")
-            if not codes:
-                mm = re.search(
-                    r"^\s*error_codes:\s*\n((?:\s*-\s*.+\n?)+)", fm_text, re.MULTILINE)
-                if mm:
-                    codes = [ln.strip().lstrip("-").strip().strip("\"'")
-                             for ln in mm.group(1).strip().splitlines() if ln.strip()]
-            meta["error_codes"] = codes
+            meta = self._parse_frontmatter(fm_text)
 
         title = meta.get("title") or Path(source_file).stem
         symptom = meta.get("symptom_terms") or []
@@ -890,8 +893,62 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             symptom_terms=symptom,
             related_cards=meta.get("related_cards") or [],
             anchor_error_codes=meta.get("error_codes") or [],
+            ui_paths=meta.get("ui_paths") or [],
+            log_patterns=meta.get("log_patterns") or [],
+            modules=meta.get("modules") or [],
+            code_refs=meta.get("code_refs") or [],
+            version_min=meta.get("version_min", ""),
             embed_text=embed_text,
         )]
+
+    @classmethod
+    def _parse_frontmatter(cls, fm_text: str) -> dict:
+        """解析诊断卡 YAML frontmatter 为 dict（字段名归一化到 KBEntry 用的键）。"""
+        fm = {}
+        try:
+            import yaml
+            loaded = yaml.safe_load(fm_text)
+            if isinstance(loaded, dict):
+                fm = loaded
+        except Exception:
+            fm = {}
+        if not fm:
+            # PyYAML 不可用/解析失败时的兜底：只取简单标量与行内列表
+            for key in ("id", "title", "domain", "severity", "version_min"):
+                mm = re.search(rf"^{key}:\s*(.+)$", fm_text, re.MULTILINE)
+                if mm:
+                    fm[key] = mm.group(1).strip().strip("\"'")
+            for key in ("symptom_terms", "related_cards", "modules", "ui_paths", "code_refs",
+                        "log_patterns"):
+                fm[key] = cls._fm_inline_list(fm_text, key)
+        anchors = fm.get("anchors") if isinstance(fm.get("anchors"), dict) else {}
+        out = {
+            "id": str(fm.get("id") or "").strip(),
+            "title": str(fm.get("title") or "").strip(),
+            "domain": str(fm.get("domain") or "").strip(),
+            "severity": str(fm.get("severity") or "").strip(),
+            "version_min": str(fm.get("version_min") or "").strip(),
+            "symptom_terms": cls._as_str_list(fm.get("symptom_terms")),
+            "related_cards": cls._as_str_list(fm.get("related_cards")),
+            "modules": cls._as_str_list(fm.get("modules")),
+            "ui_paths": cls._as_str_list(fm.get("ui_paths"))
+                        or cls._as_str_list(anchors.get("ui_paths")),
+            "code_refs": cls._as_str_list(fm.get("code_refs"))
+                         or cls._as_str_list(anchors.get("code_refs")),
+            "log_patterns": cls._as_str_list(anchors.get("log_patterns"))
+                            or cls._as_str_list(fm.get("log_patterns")),
+            "error_codes": cls._as_str_list(anchors.get("error_codes"))
+                           or cls._as_str_list(fm.get("error_codes")),
+        }
+        return out
+
+    @staticmethod
+    def _as_str_list(value) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            return [str(x).strip() for x in value if str(x).strip()]
+        return [x.strip() for x in str(value).split(",") if x.strip()]
 
     @staticmethod
     def _fm_inline_list(fm_text: str, key: str) -> List[str]:
@@ -923,6 +980,15 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             "source_file": str(entry.source_file),
             "order": entry.order,
         }
+        # 文档级元数据（kb_taxonomy / _meta/kb_manifest.json）
+        if entry.doc_type:
+            payload["doc_type"] = entry.doc_type
+        if entry.module:
+            payload["module"] = entry.module
+        if entry.applicable_version:
+            payload["applicable_version"] = entry.applicable_version
+        if entry.owner:
+            payload["owner"] = entry.owner
         # 车端文档按控制器品牌打标（公司域限定）——检索/展示按品牌筛选用。
         # 判定规则按 0916 用户定稿：实施类按目录，原理/参数类自研专属，错误码/IO 通用。
         if self._domain == "company":
@@ -950,7 +1016,7 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             payload["description_cn"] = entry.description_cn
         if entry.solution_cn:
             payload["solution_cn"] = entry.solution_cn
-        # 诊断知识卡片专用字段（error_codes 供未来精确匹配 payload filter）
+        # 诊断知识卡片专用字段（锚点全量入 payload，供精确匹配过滤/加权）
         if entry.card_id:
             payload["card_id"] = entry.card_id
             payload["card_domain"] = entry.card_domain
@@ -962,6 +1028,16 @@ class KBDomainIngester(BaseIngester[KBEntry]):
                 payload["related_cards"] = entry.related_cards
             if entry.anchor_error_codes:
                 payload["error_codes"] = entry.anchor_error_codes
+            if entry.ui_paths:
+                payload["ui_paths"] = entry.ui_paths
+            if entry.log_patterns:
+                payload["log_patterns"] = entry.log_patterns
+            if entry.modules:
+                payload["modules"] = entry.modules
+            if entry.code_refs:
+                payload["code_refs"] = entry.code_refs
+            if entry.version_min:
+                payload["version_min"] = entry.version_min
 
         return Chunk(id=chunk_id, text=text, payload=payload)
 
