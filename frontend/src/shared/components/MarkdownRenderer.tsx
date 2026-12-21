@@ -33,6 +33,14 @@ import { loadAuthImage, getAuthImgCache, setAuthImgCache } from '@/shared/utils/
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)(\?.*)?$/i;
 /** 视频扩展名 */
 const VIDEO_EXT_RE = /\.(mp4|webm|ogg|mov|avi|mkv|flv|wmv)(\?.*)?$/i;
+const LEARNING_MEDIA_RE = /\/learning\/articles\/[^/]+\/media\/([^/?#]+)\/content(?:[?#]|$)/i;
+
+function getLearningMediaKind(url: string): 'image' | 'video' | null {
+  const mediaId = url.match(LEARNING_MEDIA_RE)?.[1] || '';
+  if (/\.(png|jpe?g|gif|webp)$/i.test(mediaId)) return 'image';
+  if (/\.(mp4|webm|ogg|mov|avi|mkv|flv|wmv)$/i.test(mediaId)) return 'video';
+  return null;
+}
 /** 已知图片 MIME-type Content-Type 前缀 */
 const IMAGE_MIME_RE = /^image\//;
 /** 已知视频 MIME-type Content-Type 前缀 */
@@ -775,10 +783,11 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
         );
       }
       const isExternal = /^https?:\/\//i.test(url);
-      const isMediaUrl = IMAGE_EXT_RE.test(url) || VIDEO_EXT_RE.test(url);
+      const learningMediaKind = getLearningMediaKind(url);
+      const isMediaUrl = IMAGE_EXT_RE.test(url) || VIDEO_EXT_RE.test(url) || learningMediaKind !== null;
 
       if (isMediaUrl) {
-        if (VIDEO_EXT_RE.test(url)) {
+        if (VIDEO_EXT_RE.test(url) || learningMediaKind === 'video') {
           return (
             <span className="md-media-wrap" style={{ display: 'block', margin: '8px 0' }}>
               <video

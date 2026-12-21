@@ -183,7 +183,8 @@ export default function ArticleEditor({ articleId, refreshKey, onClose, onChange
                 <Button type="primary" icon={<Eye size={15} />} disabled={!latestArticleCandidate} onClick={() => setCandidate(latestArticleCandidate || null)}>查看候选内容</Button>
               </Space></div>
               <Form name="learning-article" form={form} layout="vertical" disabled={disabled} onValuesChange={() => setDirty(true)}>
-                <ArticleFields form={form} sources={data.sources} articleId={data.id} onMediaBusyChange={setMediaBusy} mediaDisabled={disabled} />
+                <ArticleFields form={form} sources={data.sources} articleId={data.id} onMediaBusyChange={setMediaBusy}
+                  mediaDisabled={disabled} onContentChanged={() => setDirty(true)} />
                 <Form.Item name="warnings" label="待核实事项" extra="存在待核实事项时不能确认文章。请先核实并修正内容，再移除对应事项。"><Select mode="tags" placeholder="无待核实事项时留空" /></Form.Item>
               </Form>
             </> : <><div className="learning-section-heading"><h3>当前生效文章 · v{data.active_version}</h3><Button type="primary" disabled={disabled} onClick={() => mutate(() => forkLearningArticle(data.id, data.revision))}>创建修改草稿</Button></div>

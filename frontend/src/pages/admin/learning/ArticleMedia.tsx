@@ -1,7 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Image, Input, Space, Spin } from 'antd';
 import { getLearningMediaUrl, uploadLearningMedia, type ArticleMedia } from '@/api/learning';
 import './learning-media.css';
+
+const INLINE_MEDIA_RE = /!\[([^\]]*)\]\(media:\/\/([a-f0-9]{32}\.(?:png|jpg|jpeg|gif|webp))\)/g;
+
+export function inlineMediaToken(item: ArticleMedia) {
+  const alt = (item.caption || item.name).replace(/[\[\]]/g, '').trim() || '文章图片';
+  return `![${alt}](media://${item.id})`;
+}
+
+export function extractInlineMediaIds(values: string[]) {
+  const ids = new Set<string>();
+  values.forEach((value) => {
+    INLINE_MEDIA_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = INLINE_MEDIA_RE.exec(value || '')) !== null) ids.add(match[2]);
+  });
+  return [...ids];
+}
+
+export function replaceInlineMediaTokens(value: string, urls: Record<string, string>) {
+  INLINE_MEDIA_RE.lastIndex = 0;
+  return (value || '').replace(INLINE_MEDIA_RE, (_full, alt, id) => {
+    const url = urls[id];
+    return url ? `![${alt}](${url})` : alt || '图片';
+  });
+}
+
+export function useInlineMediaUrls(values: string[], articleId?: string, reviewId?: string) {
+  const contentKey = values.join('\u0000');
+  const ids = useMemo(() => extractInlineMediaIds(values), [contentKey]);
+  const idKey = ids.join(',');
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let active = true;
+    setUrls({});
+    if (!articleId || !idKey) return () => { active = false; };
+    Promise.all(idKey.split(',').map(async (id) => {
+      try {
+        const result = await getLearningMediaUrl(articleId, id, reviewId);
+        return [id, result.url] as const;
+      } catch {
+        return [id, ''] as const;
+      }
+    })).then((entries) => {
+      if (active) setUrls(Object.fromEntries(entries));
+    });
+    return () => { active = false; };
+  }, [articleId, reviewId, idKey]);
+  return urls;
+}
 
 function MediaItem({ item, articleId, reviewId, previewUrl }: { item: ArticleMedia; articleId: string; reviewId?: string; previewUrl?: string }) {
   const [url, setUrl] = useState('');
@@ -33,6 +82,40 @@ export function ArticleMediaGallery({ media = [], articleId, reviewId, previewUr
     <h3>图片与视频</h3>
     {media.map((item) => <MediaItem key={item.id} item={item} articleId={articleId} reviewId={reviewId} previewUrl={previewUrls[item.id]} />)}
   </section>;
+}
+
+export function ArticleImageInsertButton({ articleId, reviewId, media = [], onChange, onBusyChange, onInserted,
+  disabled = false, label }: {
+  articleId: string; reviewId?: string; media?: ArticleMedia[]; onChange: (media: ArticleMedia[]) => void;
+  onBusyChange?: (busy: boolean) => void; onInserted: (item: ArticleMedia) => void; disabled?: boolean; label: string;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const active = useRef(true);
+  const uploading = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => { active.current = false; }, []);
+  const upload = async (file: File) => {
+    if (uploading.current || disabled || media.length >= 20) return;
+    uploading.current = true; setBusy(true); setError(''); onBusyChange?.(true);
+    try {
+      const item = await uploadLearningMedia(articleId, file, reviewId);
+      if (item.kind !== 'image') throw new Error('正文中只能插入图片，请选择图片文件');
+      if (active.current) { onChange([...media, item]); onInserted(item); }
+    } catch (cause) {
+      if (active.current) setError(cause instanceof Error ? cause.message : '图片上传失败，请重试');
+    } finally {
+      uploading.current = false;
+      if (active.current) { setBusy(false); onBusyChange?.(false); }
+    }
+  };
+  return <span className="learning-inline-media-control">
+    <input ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp" aria-label={`上传${label}中的图片`} disabled={disabled || busy}
+      onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file); }} />
+    <Button type="link" size="small" loading={busy} disabled={disabled || busy || media.length >= 20}
+      aria-label={`在${label}中插入图片`} onClick={() => input.current?.click()}>插入图片</Button>
+    {error && <span className="learning-error-text" role="alert">{error}</span>}
+  </span>;
 }
 
 export default function ArticleMediaEditor({ articleId, reviewId, value = [], onChange, onBusyChange, disabled = false }: {
