@@ -835,9 +835,10 @@ const MessageBubble = memo(function MessageBubble({
             )
           ) : (
             (() => {
-              const text = msg.statusText || '思考中…';
+              // statusText === '' 表示「首帧等待中」：只转圈不写文案（规划器阶段不先闪「思考中」）
+              const text = msg.statusText ?? '思考中…';
               return (
-                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                <div className="chat-bubble__typing" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
                   <Loading size="small" />
                   {Array.from(text).map((ch, i) => (
                     <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
@@ -2491,9 +2492,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
             )));
           } else if (stage === 'retrieving') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
-            )));
+            // 附件上传请求（图片/文件）：识别完成后统一进入「思考中…」，不再切到「检索资料中…」；
+            // 若当前已是具体动作文案（如联网搜索中…）则保留，不把动作提示覆盖掉。
+            setMessages((prev) => prev.map((m) => {
+              if (m.id !== assistantId) return m;
+              const cur = (m.statusText || '').trim();
+              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
+              return keepSpecific ? m : { ...m, statusText: '思考中…' };
+            }));
           } else if (stage === 'analyzing' || stage === 'diagnosing') {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '思考中…' } : m
@@ -2779,7 +2785,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 已切走就不往当前消息列表塞 assistant 占位（否则 B 会话会多出一个气泡）；
       // 回复由后端按 sentConvId 落库，切回 A 时从 DB 恢复。
       if (convRef.current === sentConvId) {
-        setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', content: '', streaming: true, timestamp: new Date().toISOString() }]);
+        // 文本问答：首帧只转圈不写文案（规划器阶段不先闪「思考中…」）；
+        // 后端下发 retrieving 显示「检索资料中…」，主回答器 analyzing 再切「思考中…」。
+        setMessages((prev) => [...prev, {
+          id: assistantId, role: 'assistant', content: '', statusText: '', streaming: true,
+          timestamp: new Date().toISOString(),
+        }]);
       }
 
       // 提单 Agent
@@ -2978,9 +2989,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
               )));
             } else if (stage === 'retrieving') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
-              )));
+              // 已有具体工具动作文案（联网搜索中/查询工单中等）时保留，不要切回通用「检索资料中…」再切思考
+              setMessages((prev) => prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const cur = (m.statusText || '').trim();
+                const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
+                return keepSpecific ? m : { ...m, statusText: '检索资料中…' };
+              }));
             } else if (stage === 'analyzing') {
               setMessages((prev) => prev.map((m) => (
                 m.id === assistantId ? { ...m, statusText: '思考中…' } : m

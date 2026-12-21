@@ -1985,7 +1985,8 @@ _PLANNER_SYSTEM = (
 # 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
 # 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
 _TOOL_STATUS_LABELS = {
-    "search_kb": "查询知识库中…",
+    # search_kb 不单独发工具状态：知识库检索由 retrieving 统一表达，
+    # 避免前端出现「检索资料中… → 查询知识库中… → 检索资料中…」重复切换。
     "lookup_ticket": "查询工单中…",
     "search_history_tickets": "查询历史工单中…",
     "list_user_projects": "查询项目中…",
