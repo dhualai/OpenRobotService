@@ -25,6 +25,10 @@ def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def operator_username(actor):
+    return str(actor.get("username") or actor.get("id") or "")
+
+
 async def reviewers(db):
     rows = (await db.execute(select(UserDB, Department).outerjoin(
         Department, UserDB.department_id == Department.id
@@ -78,12 +82,12 @@ def question_snapshot(row):
 
 def audit(db, actor, article_id, action, value, question_id=None):
     db.add(LearningAudit(article_id=article_id, question_id=question_id,
-        operator_id=str(actor.get("id") or actor.get("username")), action=action,
+        operator_id=operator_username(actor), action=action,
         snapshot=deepcopy(value), created_at=utcnow()))
 
 
 def snapshot(db, actor, task, article, questions):
-    db.add(LearningAudit(article_id=article.id, operator_id=str(actor.get("id") or actor.get("username")),
+    db.add(LearningAudit(article_id=article.id, operator_id=operator_username(actor),
         action="article.review_snapshot", snapshot={"review_task_id": str(task.id),
             "review_revision": review_revision(task), "article_version": article.active_version,
             "questions": [question_snapshot(row) for row in questions]}, created_at=utcnow()))
@@ -479,7 +483,7 @@ async def edit(db, actor, task_id, body):
         article.updated_at = now
         db.add(LearningArticleVersion(article_id=article.id, version=next_version,
             snapshot={"content": content, "sources": deepcopy(version.snapshot["sources"])},
-            confirmed_by=await actor_id(db, actor), created_at=now))
+            confirmed_by=operator_username(actor), created_at=now))
         await db.execute(update(LearningQuestion).where(LearningQuestion.article_id == article.id,
             LearningQuestion.id.not_in(list(mapping)), LearningQuestion.review_status != "deleted").values(
                 review_status="draft", enabled=False, revision=LearningQuestion.revision + 1, updated_at=now)

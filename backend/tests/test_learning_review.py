@@ -1,4 +1,5 @@
 from unittest.mock import AsyncMock
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -11,15 +12,40 @@ from app.models.identity import UserDB
 from app.models.learning import LearningArticle, LearningArticleVersion, LearningAudit, LearningQuestion
 from app.models.organization import Department
 from app.models.task import Task, TaskStatus
-from app.modules.admin.api.learning import ConfirmArticle, QuestionAction, SaveArticle, SaveQuestion, router as admin_router
+from app.modules.admin.api.learning import CreateArticle, ConfirmArticle, QuestionAction, SaveArticle, SaveQuestion, router as admin_router
 from app.modules.admin.api.auth import get_current_active_user_from_token as admin_actor
 from app.modules.admin.services import learning_service as service
+from app.services.permission_service import PERM_LEARNING
 from app.modules.tasks.api.learning import ReviewDecision, ReviewEdit, router
 from app.modules.tasks.services import learning_learner_service as learner_service
 from app.services import learning_reviews as reviews
 from app.modules.tasks.services.ticket_service import TicketService
 from backend.tests.test_knowledge import actor, db
 from backend.tests.test_learning import administrator, confirmed_article, content, generated_question, learning_db, question
+
+
+@pytest.mark.asyncio
+async def test_new_learning_records_store_username_instead_of_wechat_id(learning_db):
+    current_actor = {"id": "wechat-openid", "username": "alice", "permissions": [PERM_LEARNING]}
+    article = await service.create(learning_db, current_actor, CreateArticle(title="用户名审计文章", sources={
+        "materials": [{"name": "维护规范", "text": "检查供电后再检查充电触点。不得带电操作。", "provenance": "维护规范v1"}],
+    }))
+    saved = await service.save(learning_db, current_actor, article["id"], SaveArticle(
+        revision=article["revision"], content=content()))
+    await service.confirm(learning_db, current_actor, article["id"], ConfirmArticle(
+        revision=saved["revision"], verified=True))
+
+    reviews.audit(learning_db, current_actor, article["id"], "test.review_audit", {})
+    reviews.snapshot(learning_db, current_actor, SimpleNamespace(id=123, metadata_info={}),
+        SimpleNamespace(id=article["id"], active_version=1), [])
+    await learning_db.flush()
+
+    version = learning_db.session.scalar(select(LearningArticleVersion).where(
+        LearningArticleVersion.article_id == article["id"], LearningArticleVersion.version == 1))
+    records = learning_db.session.scalars(select(LearningAudit).where(
+        LearningAudit.article_id == article["id"])).all()
+    assert version.confirmed_by == "alice"
+    assert {record.operator_id for record in records} == {"alice"}
 
 
 async def submit(db, monkeypatch, reviewer_id="alice"):
@@ -112,7 +138,7 @@ async def test_assigned_non_admin_can_review_only_own_task_and_close_it(learning
     item = await learning_db.get(LearningQuestion, pending["id"])
     assert item.review_status == "approved" and not item.enabled
     audit = learning_db.session.scalar(select(LearningAudit).where(LearningAudit.action == "question.approve"))
-    assert audit.operator_id == "alice"
+    assert audit.operator_id == "alice-account"
     with pytest.raises(HTTPException) as duplicate:
         await reviews.decide(learning_db, actor("alice"), task.id,
             ReviewDecision(revision=pending["revision"], action="approve", verified=True))
