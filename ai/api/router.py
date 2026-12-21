@@ -1278,6 +1278,35 @@ def _build_image_only_query(image_desc: str, vision_facts: dict) -> str:
     return f"{base}。图片要点：{key_points}" if key_points else base
 
 
+def _merge_vision_facts(facts_list: List[dict]) -> dict:
+    """多张图片分别分析后的结构化字段合并（画面类型去重、同名字段值合并）。"""
+    screen_types: List[str] = []
+    fields: Dict[str, str] = {}
+    raw_fields: Dict[str, str] = {}
+    for facts in facts_list or ():
+        if not isinstance(facts, dict):
+            continue
+        st = str(facts.get("screen_type") or "").strip()
+        if st and st not in screen_types:
+            screen_types.append(st)
+        for key, value in (facts.get("fields") or {}).items():
+            val = str(value or "").strip()
+            if not val:
+                continue
+            if key in fields:
+                if val not in fields[key]:
+                    fields[key] = f"{fields[key]}、{val}"[:80]
+            else:
+                fields[key] = val
+        for key, value in (facts.get("raw_fields") or {}).items():
+            raw_fields.setdefault(key, value)
+    return {
+        "screen_type": "、".join(screen_types),
+        "fields": fields,
+        "raw_fields": raw_fields,
+    }
+
+
 async def _upload_events(
     session_id: str,
     files: List[UploadFile],
@@ -1443,34 +1472,72 @@ async def _upload_events(
             except Exception:
                 pass
             yield {"event": "vision_start", "names": names}
-            prompt = build_chat_upload_vision_user_prompt(
-                image_name=names, dialog_context=vlm_context)
-            try:
-                async for tok in llm.stream_vision(
+
+            async def _describe_one(image_name: str, image_uri: str) -> str:
+                prompt = build_chat_upload_vision_user_prompt(
+                    image_name=image_name, dialog_context=vlm_context)
+                return await llm.complete_vision(
                     prompt=prompt,
-                    images=vision_uris,
+                    images=[image_uri],
                     system_prompt=CHAT_UPLOAD_VISION_SYSTEM,
                     max_tokens=1024,
                     temperature=0.3,
-                ):
-                    image_desc += tok
-                    yield {"event": "vision_token", "token": tok}
-                image_desc = image_desc.strip()
-                # 【回应】段拆分：要点进 upload_message（主模型只看纯转述，不被回应话术
-                # 带偏），要点+回应进 ack_message（用户看到的回执，图片+反问自然衔接）
-                _vlm_full = image_desc
-                _vlm_reply = ""
-                if "【回应】" in image_desc:
-                    _body, _, _vlm_reply = image_desc.partition("【回应】")
-                    image_desc = _body.strip()
-                    _vlm_reply = _vlm_reply.strip()
-                    _vlm_full = image_desc + (f"\n\n{_vlm_reply}" if _vlm_reply else "")
-                vision_facts = parse_vision_output(image_desc)
+                )
+
+            try:
+                # 多图逐张独立调用 VLM（并发）：每张图都要真正被分析，不把两张图塞进
+                # 一次请求只得到一份合并结果（实测第二张容易被忽略/描述不全）。
+                results = await asyncio.gather(
+                    *[_describe_one(fname, uri) for (fname, _), uri in zip(data_uris, vision_uris)],
+                    return_exceptions=True,
+                )
+                parsed: list = []
+                errors: list = []
+                for (fname, _), res in zip(data_uris, results):
+                    if isinstance(res, Exception):
+                        errors.append((fname, res))
+                        logger.warning(f"[upload] 图片分析失败: name={fname}, error={res}")
+                        continue
+                    raw_text = str(res or "").strip()
+                    if not raw_text:
+                        continue
+                    body, reply = raw_text, ""
+                    if "【回应】" in raw_text:
+                        body, _, reply = raw_text.partition("【回应】")
+                        body = body.strip()
+                        reply = reply.strip()
+                    if body or reply:
+                        parsed.append((fname, body, reply))
+
+                if not parsed:
+                    err = errors[0][1] if errors else RuntimeError("VLM 未返回有效内容")
+                    raise err
+
+                if len(parsed) == 1:
+                    _fname, body, reply = parsed[0]
+                    image_desc = body
+                    _vlm_reply = reply
+                    _vlm_full = body + (f"\n\n{reply}" if reply else "")
+                    vision_facts = parse_vision_output(body)
+                else:
+                    image_desc = "\n\n".join(
+                        f"【图片 {idx}：{fname}】\n{body}"
+                        for idx, (fname, body, _reply) in enumerate(parsed, 1)
+                    )
+                    _vlm_reply = "\n".join(reply for _f, _b, reply in parsed if reply)
+                    _vlm_full = "\n\n".join(
+                        f"【图片 {idx}：{fname}】\n{body}" + (f"\n\n{reply}" if reply else "")
+                        for idx, (fname, body, reply) in enumerate(parsed, 1)
+                    )
+                    vision_facts = _merge_vision_facts(
+                        [parse_vision_output(body) for _f, body, _r in parsed]
+                    )
                 _img_q = build_image_search_query(vision_facts)
                 vlm_ms = round((time.perf_counter() - t_vlm) * 1000)
                 logger.info(
                     f"[upload] VLM调用完成: session={session_id[:12]}, "
-                    f"elapsed={vlm_ms}ms, desc_len={len(image_desc)}, "
+                    f"elapsed={vlm_ms}ms, analyzed={len(parsed)}/{len(data_uris)}, "
+                    f"failed={len(errors)}, desc_len={len(image_desc)}, "
                     f"reply_len={len(_vlm_reply)}, "
                     f"desc_empty={not image_desc}, desc前80字={image_desc[:80]}, "
                     f"screen_type={vision_facts.get('screen_type', '')!r}, "
@@ -1479,6 +1546,10 @@ async def _upload_events(
                 )
             except Exception as e:
                 logger.error(f"[upload] VLM失败: {e}", exc_info=True)
+                image_desc = ""
+                _vlm_full = ""
+                _vlm_reply = ""
+                vision_facts = {}
                 yield {"event": "vision_error", "error": str(e)}
             yield {"event": "vision_done", "desc": _vlm_full}
     else:

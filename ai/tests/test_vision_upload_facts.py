@@ -48,17 +48,18 @@ class _FakeLLM:
     def __init__(self):
         self.images = None
         self.prompt = None
+        self.calls = []
 
-    def stream_vision(self, prompt, images, system_prompt=None, max_tokens=3072, temperature=0.3):
+    async def complete_vision(self, prompt, images, system_prompt=None, max_tokens=3072, temperature=0.3):
         self.images = images
         self.prompt = prompt
-
-        async def _gen():
-            yield "【画面类型】错误弹窗\n"
-            yield "【可见要点】错误码 4201，车型 XQE-169\n"
-            yield "【字段】\n- 错误码：4201\n- 车型：XQE-169\n"
-            yield "【回应】截图已看到，重点信息记下了。"
-        return _gen()
+        self.calls.append((prompt, list(images)))
+        return (
+            "【画面类型】错误弹窗\n"
+            "【可见要点】错误码 4201，车型 XQE-169\n"
+            "【字段】\n- 错误码：4201\n- 车型：XQE-169\n"
+            "【回应】截图已看到，重点信息记下了。"
+        )
 
 
 @pytest.mark.asyncio
@@ -127,16 +128,23 @@ async def test_upload_image_only_runs_main_diagnosis_sse():
     from ai.api import router as ai_router
 
     class _DoubleLLM(_FakeLLM):
-        def stream_vision(self, prompt, images, system_prompt=None, max_tokens=3072, temperature=0.3):
+        async def complete_vision(self, prompt, images, system_prompt=None, max_tokens=3072, temperature=0.3):
             self.images = images
             self.prompt = prompt
-
-            async def _gen():
-                yield "【画面类型】错误弹窗\n"
-                yield "【可见要点】错误码 4201，车型 XQE-169\n"
-                yield "【字段】\n- 错误码：4201\n- 车型：XQE-169\n"
-                yield "【回应】截图已看到，重点信息记下了。"
-            return _gen()
+            self.calls.append((prompt, list(images)))
+            if "shot1.png" in prompt:
+                return (
+                    "【画面类型】错误弹窗\n"
+                    "【可见要点】错误码 4201，车型 XQE-169\n"
+                    "【字段】\n- 错误码：4201\n- 车型：XQE-169\n"
+                    "【回应】第一张图记下了。"
+                )
+            return (
+                "【画面类型】配置页面\n"
+                "【可见要点】页面：地图配置，保存失败提示\n"
+                "【字段】\n- 页面/功能名：地图配置\n"
+                "【回应】第二张图记下了。"
+            )
 
     class _FakePipeline:
         def __init__(self):
@@ -174,10 +182,17 @@ async def test_upload_image_only_runs_main_diagnosis_sse():
             chunks.append(chunk.decode() if isinstance(chunk, bytes) else chunk)
         body = "".join(chunks)
 
-    assert len(llm.images) == 2
+    assert len(llm.calls) == 2, "两张图片必须分别调用 VLM 分析"
+    assert all(len(imgs) == 1 for _p, imgs in llm.calls)
     assert fake_pipeline.queries, "纯图片上传必须触发主诊断"
     q = fake_pipeline.queries[0]
+    # 两张图的画面字段都要进入主诊断检索词
     assert "错误弹窗" in q and "4201" in q
+    assert "配置页面" in q and "地图配置" in q
+    # 两张图的描述都要写入上传轮，供主模型阅读
+    upload_turn = mgr.mem.turns[0]["content"]
+    assert "shot1.png" in upload_turn and "shot2.png" in upload_turn
+    assert "错误码 4201" in upload_turn and "地图配置" in upload_turn
     assert "根据截图，错误码 4201 可能是" in body
     assert "event: result" in body
     assert '"message": "根据截图，错误码 4201 可能是车辆定位模块异常，先检查……"' in body
