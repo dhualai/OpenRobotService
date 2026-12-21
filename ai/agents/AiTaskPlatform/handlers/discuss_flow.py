@@ -21,6 +21,7 @@ from ai.agents.AiTaskPlatform.contexts import (
     extract_referenced_task_ids,
     format_referenced_tickets,
     format_quoted_comment_block,
+    load_quoted_comment,
     load_ticket_comment_rows,
     render_comment_lines,
 )
@@ -507,12 +508,47 @@ class DiscussFlow:
         # 2b. 讨论区「引用这句话」：用户引用某条评论后再 @U老师。
         #     与 @# 同款预加载，单独成段，避免淹没在最近 10 条历史里。
         quoted_comment = ""
+        _quoted_attachment_paths: set[str] = set()
         try:
             from ai.config import discuss_quoted_context_k as _qk
             quoted_comment = format_quoted_comment_block(context or {}, k=_qk())
         except Exception as _q_e:
             logger.warning(f"[discuss] 引用评论注入失败: {_q_e}")
             quoted_comment = ""
+
+        # 2b-2. 被引用评论自带的图片/文件附件并入 ctx.attachments：
+        #       引用的图片可能不在最近评论窗口里，且要能真正交给 image_analyze / attachment_parse。
+        try:
+            _q_ctx = context or {}
+            _q_reply_to = _q_ctx.get("reply_to")
+            _q_payload = _q_ctx.get("quoted_comment")
+            _q_id = _q_reply_to or (_q_payload.get("id") if isinstance(_q_payload, dict) else None)
+            if _q_id:
+                _q_atts = (load_quoted_comment(_q_id) or {}).get("attachments") or []
+                if _q_atts:
+                    from ai.core.task_adapter import normalize_comment_attachments
+                    _q_norm = normalize_comment_attachments(_q_atts)
+                    _existing = {
+                        (a.get("object_path") or a.get("path"))
+                        for a in (ctx.attachments or [])
+                        if isinstance(a, dict)
+                    }
+                    _missing = [
+                        a for a in _q_norm
+                        if (a.get("object_path") or a.get("path")) not in _existing
+                    ]
+                    for _a in _q_norm:
+                        _p = _a.get("object_path") or _a.get("path")
+                        if _p:
+                            _quoted_attachment_paths.add(_p)
+                    if _missing:
+                        ctx.attachments = list(ctx.attachments or []) + _missing
+                        logger.info(
+                            f"[discuss] 引用评论附件并入上下文 task={task_id} "
+                            f"count={len(_missing)} names={[_a.get('filename') for _a in _missing][:6]}"
+                        )
+        except Exception as _q_atts_e:
+            logger.warning(f"[discuss] 引用评论附件并入失败: {_q_atts_e}")
 
         # 2c. 长期记忆：用户明确「记住 XX」则写入；召回注入 prompt（失败不阻断）。
         memory_block = ""
@@ -1000,8 +1036,17 @@ class DiscussFlow:
             # 导致"分析全部附件"时截图不被识别。但**不做成无条件的**：用户没明确要求全面分析
             # 图片时，是否派 image_analyze 尊重 Supervisor/用户自己的意图（如用户单独说"分析一下图片"）。
             _ask_all_media = any(kw in query for kw in ("全部", "所有", "全部附件", "所有附件", "分析全部"))
+            # 引用的评论带了图片：必须看图说明，不能因为 Supervisor 没派 image_analyze 就丢掉
+            # 注意 _img_paths 里是附件 dict，不是字符串，要取 object_path/path 再比对
+            _quoted_has_image = any(
+                isinstance(a, dict)
+                and (a.get("object_path") or a.get("path") or "") in _quoted_attachment_paths
+                for a in _img_paths
+            )
+            if _quoted_has_image:
+                logger.info(f"[discuss] 引用评论含图片，确保 image_analyze 覆盖: task={task_id}")
             if (
-                _ask_all_media
+                (_ask_all_media or _quoted_has_image)
                 and "image_analyze" in available_caps
                 and _img_paths
                 and "image_analyze" not in sup_result.get("results", {})
@@ -1036,12 +1081,19 @@ class DiscussFlow:
                 except Exception as e:
                     logger.warning(f"[discuss] 强制 image_analyze 失败: {e}")
 
-            # 用户点名日志/全面分析，但 Supervisor 没读文档附件（常见：只有对话记录.md）
-            # 若本轮已拉到 USP 算法日志，不要再强推对话记录解析抢叙事（容易胡说「没有车端日志」）
+            # 用户点名日志/全面分析，或本轮/引用里带 #clipboard(N行)（超长粘贴落盘的 txt 附件），
+            # 但 Supervisor 没读文档附件（常见：只有对话记录.md / clipboard(N行).txt）
+            # 若本轮已拉到 USP 算法日志，不要再强推对话记录解析抢叙事（容易胡说「没有车端日志」）；
+            # 但剪贴板引用是用户本轮贴的正文，必须读出来。
             _ask_logs = any(kw in (query or "") for kw in ("日志", "附件", "全面分析", "分析一下"))
+            _ask_clipboard = "#clipboard(" in (query or "") or "#clipboard(" in (quoted_comment or "")
+            _quoted_has_non_image = any(
+                kind_of.get(p) in ("log", "doc", "other") for p in _quoted_attachment_paths
+            )
+            _force_att_parse = _ask_clipboard or _quoted_has_non_image
             if (
-                _ask_logs
-                and not runtime_ctx.get("log_path")
+                (_ask_logs or _force_att_parse)
+                and (not runtime_ctx.get("log_path") or _force_att_parse)
                 and "attachment_parse" in available_caps
                 and "attachment_parse" not in (sup_result.get("results") or {})
                 and (runtime_ctx.get("attachments") or _cap_all)

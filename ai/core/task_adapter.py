@@ -906,6 +906,14 @@ def _normalize_comment_attachment_items(items: list, presign=True) -> list:
     return result
 
 
+def normalize_comment_attachments(items: list) -> list:
+    """评论附件原始 JSON 条目 → AI 可用的 {filename, path, object_path}（含 presign）。
+
+    供 discuss 合并“被引用评论”的图片/文件附件使用，与最近评论附件收集同一套归一逻辑。
+    """
+    return _normalize_comment_attachment_items(items)
+
+
 def _collect_comment_attachments(db, task_id: int) -> list:
     """收集该工单最近评论里上传的附件，转成 AI 可解析的附件 dict 列表。
 
