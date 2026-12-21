@@ -2394,15 +2394,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
         },
         onToken: (tok) => {
-          if (!visionDone && hasMessage) {
-            return;
-          }
+          // VLM 画面转述只作为主诊断的输入，不再直接展示给用户；统一等 vision_done 后展示主回答
+          if (!visionDone) return;
           acc += tok;
           schedulePaint();
         },
         onVisionDone: () => {
           visionDone = true;
-          if (hasMessage) paint();
+          paint();
         },
         onResult: (data) => {
           hasResult = true;
@@ -2491,7 +2490,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
             )));
-          } else if (stage === 'analyzing') {
+          } else if (stage === 'analyzing' || stage === 'diagnosing') {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '思考中…' } : m
             )));

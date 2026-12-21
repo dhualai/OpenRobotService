@@ -1257,6 +1257,27 @@ async def clear_draft(
         return {"code": 1, "message": str(e)}
 
 
+def _build_image_only_query(image_desc: str, vision_facts: dict) -> str:
+    """用户只发图片、没配文字时，组装送入主诊断链路的查询。
+
+    VLM 只负责把画面转述成结构化文本（【画面类型】【字段】等），真正的分析交给
+    主诊断模型；这里把画面字段拼成检索关键词，并明确提示主模型「根据图片内容分析」。
+    VLM 未产出有效画面描述时返回空串（保持原来的纯回执降级行为）。
+    """
+    desc = (image_desc or "").strip()
+    if not desc:
+        return ""
+    facts = vision_facts if isinstance(vision_facts, dict) else {}
+    try:
+        key_points = build_image_search_query(facts)
+    except Exception:
+        key_points = ""
+    if not key_points:
+        key_points = " ".join(desc.split())[:200]
+    base = "我刚上传了图片，没有配文字，请根据图片内容帮我分析可能的问题并给出下一步建议"
+    return f"{base}。图片要点：{key_points}" if key_points else base
+
+
 async def _upload_events(
     session_id: str,
     files: List[UploadFile],
@@ -1548,7 +1569,12 @@ async def _upload_events(
         logger.error(f"[upload] 写记忆/agent_state 失败（不阻塞上传响应）: {e}", exc_info=True)
         ack_message = image_desc if image_desc else f"已收到 {len(saved)} 个文件（{filenames}）。"
 
-    yield {"event": "memory_written", "ack_message": ack_message}
+    _diagnosis_query = _build_image_only_query(image_desc, vision_facts)
+    yield {
+        "event": "memory_written",
+        "ack_message": ack_message,
+        "diagnosis_query": _diagnosis_query,
+    }
 
     total_ms = round((time.perf_counter() - t_upload_start) * 1000)
     logger.info(
@@ -1623,7 +1649,7 @@ async def upload_files(
     # 注意：必须定义为 async generator（内部 await + yield 转发 run_stream 事件），
     # 调用方 async for 直接消费；若定义为 async def 返回 run_stream 生成器，
     # async for 拿到的会是 coroutine（报 _aiter_ 错误）；定义为同步 def 则 await 不合法。
-    async def _run_diagnosis():
+    async def _run_diagnosis(query: str):
         # 鉴权已在进入 SSE 流之前（upload_files 开头）校验过；此处为兜底。
         # 注意：流开始后不能再抛 HTTPException（会触发 "response already started"），
         # 故此处改为抛普通异常，由 sse() 的 except Exception 转为 SSE error 事件。
@@ -1633,7 +1659,7 @@ async def upload_files(
         pipeline = await get_pipeline()
         request = DiagnosisRequest(
             session_id=session_id,
-            query=message.strip(),
+            query=query.strip(),
             created_by=username,
             language=(language or "").strip(),
             web_search=web_search,
@@ -1646,6 +1672,7 @@ async def upload_files(
     async def sse():
         try:
             ack = None
+            diagnosis_query = ""
             async for ev in _heartbeat_agen(_upload_events(
                 session_id, files, message, authorization,
                 web_search=web_search_on,
@@ -1667,14 +1694,17 @@ async def upload_files(
                     yield f"event: vision_done\ndata: {json.dumps({'desc': ev['desc']}, ensure_ascii=False)}\n\n"
                 elif ev["event"] == "memory_written":
                     ack = ev["ack_message"]
-            # ── 附带文字 → 流式诊断；否则回执即可 ──
-            if message.strip():
+                    diagnosis_query = ev.get("diagnosis_query") or ""
+            # ── 有附带文字 → 流式诊断；纯图片（VLM 识别成功）→ 用画面要点驱动主诊断；
+            #    既无文字也无有效画面内容 → 沿用回执 ──
+            final_query = message.strip() or diagnosis_query
+            if final_query:
                 # 先推一个 status 保活，避免 _run_diagnosis 启动前的间隙（get_memory+检索）
                 # 导致 SSE 长时间无数据 → nginx proxy_read_timeout 断连 → 前端 NetworkError
                 yield f"event: status\ndata: {json.dumps({'stage': 'diagnosing', 'round': 1}, ensure_ascii=False)}\n\n"
                 result_payload = None
                 try:
-                    async for event in _heartbeat_agen(_run_diagnosis()):
+                    async for event in _heartbeat_agen(_run_diagnosis(final_query)):
                         if event is None:
                             yield _HEARTBEAT_SSE
                             continue
@@ -1715,6 +1745,7 @@ async def upload_files(
     # ── 非流式回退：跑完同一生成器，收集成旧 JSON 响应 ──
     saved: list = []
     ack_message = ""
+    diagnosis_query = ""
     ai_response = None
     try:
         async for ev in _upload_events(
@@ -1727,19 +1758,21 @@ async def upload_files(
                 saved.extend(ev["saved"])  # 逐文件回执，需累积（不能覆盖）
             elif ev["event"] == "memory_written":
                 ack_message = ev["ack_message"]
+                diagnosis_query = ev.get("diagnosis_query") or ""
     except HTTPException as e:
         raise
     except Exception as e:
         logger.error(f"[upload] 非流式上传异常: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"上传失败：{e}")
 
-    if message.strip():
+    final_query = message.strip() or diagnosis_query
+    if final_query:
         username, _ = _current_user_from_header(authorization)
         if not username:
             raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
         try:
             result_payload = {}
-            async for event in _run_diagnosis():
+            async for event in _run_diagnosis(final_query):
                 if event.get("event") == "result":
                     result_payload = event.get("data", {})
             ai_response = {
