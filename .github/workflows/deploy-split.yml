@@ -1505,6 +1505,8 @@ jobs:
           cp deploy/deploy.py deploy/notify.py deploy/notify_image.py _artifacts/deploy/
           # 数据库结构校验脚本：部署前置门禁由 deploy.py 从同目录调用
           cp backend/scripts/schema_sync.py _artifacts/deploy/
+          # 智库迁移版本校验脚本：与后端结构门禁同口径（test sync / prod check）
+          cp doc-service/scripts/kb_schema_sync.py _artifacts/deploy/
           cp -r deploy/assets _artifacts/deploy/assets
           # 发布说明：test/prod 部署成功时通知「更新日志」卡片的内容来源
           #（缺失不阻断构建，此时 notify.py 会自动退回默认版面）
@@ -1826,7 +1828,8 @@ jobs:
         run: |
           set -o pipefail
           # 数据库结构处理模式：仓库 variable DEPLOY_SCHEMA_MODE 可覆盖（off/check/sync）。
-          # 默认 test 自动补列（sync）、prod 只读校验（check）——先观察 prod 误报率再放开。
+          # 后端（补列/索引）与智库（alembic 迁移）共用此口径：默认 test 自动同步（sync）、
+          # prod 只读校验（check）——先观察 prod 误报率再放开。
           schema_mode="${SCHEMA_MODE_OVERRIDE:-}"
           if [ -z "$schema_mode" ]; then
             if [ "$ENV_NAME" = "prod" ]; then schema_mode="check"; else schema_mode="sync"; fi
@@ -1899,10 +1902,10 @@ jobs:
           fi
           rollback_label="否"
           if [ "$auto_rollback" = "yes" ]; then rollback_label="**是（健康检查未通过，已回滚）**"; fi
-          schema_info="${DEPLOY_SCHEMA_SUMMARY:-（本次未涉及后端）}"
+          schema_info="${DEPLOY_SCHEMA_SUMMARY:-（本次未涉及后端/智库）}"
           case "${DEPLOY_SCHEMA_MODE:-}" in
             off) schema_info="已跳过（--schema-mode off）" ;;
-            "") schema_info="（本次未涉及后端）" ;;
+            "") schema_info="（本次未涉及后端/智库）" ;;
           esac
           if [ "${DEPLOY_SCHEMA_BLOCKED:-no}" = "yes" ]; then
             schema_info="**$schema_info —— 已中止部署**"

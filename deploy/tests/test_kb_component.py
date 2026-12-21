@@ -24,6 +24,9 @@ def _make_doc_service(root):
     (web / "dist" / "assets" / "app.js").write_text("", encoding="utf-8")
     (web / "node_modules" / "pkg").mkdir(parents=True)
     (web / "node_modules" / "pkg" / "index.js").write_text("", encoding="utf-8")
+    scripts = root / "doc-service" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "kb_schema_sync.py").write_text("# kb schema helper\n", encoding="utf-8")
 
 
 def test_parse_components_includes_kb_in_all():
