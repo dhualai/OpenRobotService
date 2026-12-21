@@ -5421,8 +5421,8 @@ async def create_task_relation(
     if not ticket:
         raise HTTPException(status_code=404, detail="工单不存在")
 
-    # 权限：复用 backend:tasks:operate
-    if not has_permission_code(current_user, 'backend:tasks:operate'):
+    # 权限：独立权限码
+    if not has_permission_code(current_user, 'backend:tasks:relation'):
         raise HTTPException(status_code=403, detail="无权限创建工单关联")
 
     # 校验目标工单存在
@@ -5525,8 +5525,8 @@ async def delete_task_relation(
     if not ticket:
         raise HTTPException(status_code=404, detail="工单不存在")
 
-    # 权限：复用 backend:tasks:operate
-    if not has_permission_code(current_user, 'backend:tasks:operate'):
+    # 权限：独立权限码
+    if not has_permission_code(current_user, 'backend:tasks:relation'):
         raise HTTPException(status_code=403, detail="无权限删除工单关联")
 
     result = await db.execute(
