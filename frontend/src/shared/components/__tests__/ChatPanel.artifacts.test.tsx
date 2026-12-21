@@ -185,6 +185,74 @@ describe('ChatPanel Skill 生成文件', () => {
     await flush();
   });
 
+  it('文本问答首帧不先闪「思考中…」，依次显示「检索资料中…」→「思考中…」', async () => {
+    const gates: Array<(() => void) | undefined> = [];
+    const waitGate = (index: number) => new Promise<void>((resolve) => { gates[index] = resolve; });
+    const chunks = [
+      `event: message_created
+data: {"message_id":59}
+
+`,
+      `event: status
+data: {"stage":"retrieving"}
+
+`,
+      `event: status
+data: {"stage":"analyzing"}
+
+`,
+      `data: {"token":"最终答案"}
+
+`,
+      `event: result
+data: {"action":"answer","message":"最终答案"}
+
+`,
+      `event: done
+data: {}
+
+`,
+    ];
+    const encoder = new TextEncoder();
+    let step = 0;
+    mockAskStream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (step === 0) await waitGate(0);
+            if (step === 2) await waitGate(2);
+            if (step === 3) await waitGate(3);
+            if (step >= chunks.length) return { done: true, value: undefined };
+            const value = encoder.encode(chunks[step]);
+            step += 1;
+            return { done: false, value };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('机器人报错 4201 怎么处理');
+
+    // 首帧（规划器阶段）：只转圈，不先显示「思考中…」
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 正在处理')).toBeTruthy());
+    expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull();
+
+    await act(async () => { gates[0]?.(); await Promise.resolve(); });
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 检索资料中…')).toBeTruthy());
+    expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull();
+
+    await act(async () => { gates[2]?.(); await Promise.resolve(); });
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 思考中…')).toBeTruthy());
+    await act(async () => { gates[3]?.(); await Promise.resolve(); });
+    await waitFor(() => expect(within(view.container).getByText('最终答案')).toBeTruthy());
+    await flush();
+  });
+
   it('status 事件 → 依次显示「联网搜索中…」「思考中…」再出答案', async () => {
     let release: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => { release = resolve; });
