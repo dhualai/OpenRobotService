@@ -4645,6 +4645,50 @@ class AiDiagnosisPlatform:
             logger.warning(f"[retrieve] 型号目录定向召回失败（忽略）: {type(e).__name__}: {str(e)[:200]}")
             return []
 
+    async def _version_history_retrieve(self, query: str) -> list:
+        """版本号定向召回（v2.8.3 → USP/release_notes/版本历史/* v2.8.3 功能与问题.md）。
+
+        「版本历史」目录下另有「USP版本号速查.md」（76 个一行 chunk，标题就是
+        「v2.8.3（2026-09-18）」）。问「v2.8.3 修复了哪些问题」时稠密/稀疏 top4
+        被速查短句占满，详细版历史页（长 chunk）进不了精排池，只能拿到汇总句。
+        这里按版本号确定性匹配对应版本文件，带 source_file 过滤做一次 team 域
+        检索放进精排池（是否进 prompt 仍由 reranker 决定）。
+        """
+        try:
+            from ai.core.version_catalog import match_release_versions, version_source_files
+            versions = match_release_versions(query)
+            if not versions:
+                return []
+            files = version_source_files(versions)
+            if not files:
+                return []
+            from qdrant_client import models as qm
+            flt = qm.Filter(must=[qm.FieldCondition(
+                key="source_file", match=qm.MatchAny(any=files))])
+            dense_res, sparse_res = await asyncio.wait_for(
+                self._retriever.retrieve_domain_dual(
+                    query, "team", top_k=max(4, min(10, len(files) + 2)),
+                    query_filter=flt),
+                timeout=10.0,
+            )
+            out, seen = [], set()
+            for r in list(dense_res) + list(sparse_res):
+                if r.id in seen:
+                    continue
+                seen.add(r.id)
+                r.domain = "team"
+                if not r.sub_domain:
+                    r.sub_domain = "USP/release_notes/版本历史"
+                out.append(r)
+            _brief = ", ".join(
+                f"{(r.title or '')[:18]}@{r.vector_score or r.sparse_score:.3f}" for r in out[:4])
+            logger.info(
+                f"[retrieve] 版本历史定向召回: versions={versions[:4]} → {len(out)} 条 ({_brief})")
+            return out
+        except Exception as e:
+            logger.warning(f"[retrieve] 版本历史定向召回失败（忽略）: {type(e).__name__}: {str(e)[:200]}")
+            return []
+
     async def _three_way_retrieve(self, query: str, domains=None) -> list:
         """三路并行域检索（team/company/industry），异常降级为空列表。
         每域「稠密 top5 + 稀疏 top5 保送」进候选池——不再 RRF 早融合，
@@ -4906,37 +4950,11 @@ class AiDiagnosisPlatform:
                         f"其中原词/改写词未命中{len(_img_new)}条"
                         + (f": {_img_desc}" if _img_new else "（无新增）"))
 
-        # sub_domain → 标签映射
-        _sub_labels = {
-            "platform": "🎫 服务号", "yaorenba": "🎫 服务号", "ORS": "🎫 服务号",
-            "faq": "📋 FAQ", "usp_faq": "📋 FAQ", "usp/faq": "📋 FAQ",
-            "USP/faq": "📋 FAQ",
-            "cheduan_errors": "🚗 车端", "cheduan_implementation": "🚗 车端",
-            "cheduan_calibration": "🚗 车端", "cheduan_io": "🚗 车端",
-            "motion_control": "🚗 车端",
-            "vehicle_errors": "🚗 车端", "vehicle_implementation": "🚗 车端",
-            "vehicle_calibration": "🚗 车端", "vehicle_io": "🚗 车端",
-            "vehicle_implementation/自研车实施": "🚚 自研",
-            "vehicle_implementation/华睿VDA5050接入": "🤖 华睿",
-            "vehicle_implementation/科钛VDA5050接入": "🤖 科钛",
-            "vehicle_motion": "🚗 车端",
-            "translation": "🌐 翻译", "USP/translation": "🌐 翻译",
-            "diagnosis": "🏭 诊断", "usp/diagnosis": "🏭 诊断",
-            "USP/diagnosis": "🏭 诊断", "USP/troubleshooting": "🏭 排查树",
-            "usp_manual": "📖 手册", "usp/manual": "📖 手册", "USP/manual": "📖 手册",
-            "usp_cards": "🔍 诊断卡",
-            "usp/overview": "📘 模块文档", "USP/overview": "📘 模块文档",
-            "usp/error_codes": "🚨 平台错误码", "USP/error_codes": "🚨 平台错误码",
-            "usp/ui_pages": "🧭 页面导航", "USP/ui_pages": "🧭 页面导航",
-            "usp/terminology": "🔤 术语表", "USP/terminology": "🔤 术语表",
-            "usp/algorithm": "🧮 算法", "USP/algorithm": "🧮 算法",
-            "huarui": "🤖 华睿", "USP/huarui": "🤖 华睿",
-            "product_catalog": "🏢 产品", "vda5050_protocol": "🏢 协议",
-            "navigation": "📐 导航", "standards": "📐 标准",
-        }
+        # sub_domain → 标签映射（单一注册表：ai/core/kb_taxonomy.py）
+        from ai.core.kb_taxonomy import sub_domain_label
 
         def _label(r) -> str:
-            return _sub_labels.get(r.sub_domain, f"📄 {r.sub_domain or '知识库'}")
+            return sub_domain_label(r.sub_domain)
 
         # error code extraction + targeted cheduan retrieval
         # 截图【错误码】字段同样参与精确检索（此前只能靠用户手打）；只取错误码字段，
@@ -5062,11 +5080,15 @@ class AiDiagnosisPlatform:
         _model_results = await self._model_catalog_retrieve(search_query)
         if not _model_results and _rw:
             _model_results = await self._model_catalog_retrieve(_rw)
+        # 版本号定向召回（v2.8.3 → 对应版本历史页，避免速查短句占满精排池）
+        _version_results = await self._version_history_retrieve(search_query)
+        if not _version_results and _rw:
+            _version_results = await self._version_history_retrieve(_rw)
 
         _balanced, _seen_bal = [], set()
-        # 型号目录定向召回结果排最前：_rerank_results 只取前 8 个候选做精排，
+        # 定向召回结果排最前：_rerank_results 只取前 8 个候选做精排，
         # 放在末尾会被域保底/双路 top4 挤掉（白召回）。是否进 prompt 仍由 reranker 决定。
-        for r in _model_results:
+        for r in list(_model_results) + list(_version_results):
             if r.id not in _seen_bal:
                 _seen_bal.add(r.id)
                 _balanced.append(r)
