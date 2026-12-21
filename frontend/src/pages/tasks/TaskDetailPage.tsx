@@ -2627,7 +2627,7 @@ export default function TaskDetailPage() {
             ticketType={detail.ticket_type}
             parentPriority={detail.priority}
             parentDeadlineAt={detail.deadline_at ?? null}
-            canOperate={hasPermission('backend:tasks:operate')}
+            canOperate={hasPermission('backend:tasks:relation')}
             blockedError={blockedError}
           />
         )}
@@ -2880,7 +2880,7 @@ export default function TaskDetailPage() {
             ticketType={detail.ticket_type}
             parentPriority={detail.priority}
             parentDeadlineAt={detail.deadline_at ?? null}
-            canOperate={hasPermission('backend:tasks:operate')}
+            canOperate={hasPermission('backend:tasks:relation')}
             blockedError={blockedError}
           />
         )}
