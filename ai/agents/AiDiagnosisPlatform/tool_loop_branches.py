@@ -17,6 +17,8 @@ import os
 import time
 from typing import Dict, Optional
 
+from ai.agents.AiDiagnosisPlatform.proper_noun_guard import PROPER_NOUN_PROMPT_RULE
+
 logger = logging.getLogger(__name__)
 
 
@@ -95,6 +97,7 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
         "补充信息这一轮就调用工具（不要先回一句「好的我记录」而不调，"
         "那样会被当作中途放弃）。\n"
         f"- 当前提单上下文（如果非空，说明用户已在提单流程中，不要当成新会话重新问问题）：\n{_state_text}\n"
+        + PROPER_NOUN_PROMPT_RULE
     )
     if _user_projects:
         _proj_lines = "\n".join(
@@ -449,6 +452,7 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
         "禁止说「已提交」「工单已生成」等完成时话术，不要播报项目预填情况。\n"
         f"当前上下文（非空说明用户在提单流程中）：问题={state.problem_summary or '无'}，"
         f"已收集={json.dumps(state.collected_info, ensure_ascii=False) if state.collected_info else '无'}\n"
+        + PROPER_NOUN_PROMPT_RULE
     )
     if _user_projects:
         _proj_lines = "\n".join(

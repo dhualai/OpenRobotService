@@ -21,6 +21,11 @@ from ai.core import get_llm_client, get_intent_client, get_retrieval_service, ge
 from ai.core.logging import get_logger
 from ai.core.project_matcher import get_project_matcher, ProjectMatch
 from ai.core.vision_facts import parse_vision_output, extract_image_error_codes
+from ai.agents.AiDiagnosisPlatform.proper_noun_guard import (
+    PROPER_NOUN_PROMPT_RULE,
+    ProperNounGuard,
+    extract_protected_terms,
+)
 
 logger = get_logger("AI")
 
@@ -2124,6 +2129,11 @@ class AiDiagnosisPlatform:
         # 随 result 事件下发，前端在回答气泡下渲染手册 chips（点击看全文）。
         # 非车型会话恒为空列表（顺带清掉上一轮残留）。
         self._vehicle_manuals: dict = {}
+        # 会话级专有名词保护：本轮用户原话抽取的专有名词（见 proper_noun_guard）
+        # 及其异步抽取任务；流式输出和 _finalize_diagnosis 共用同一份结果。
+        self._noun_guard_tasks: dict = {}
+        # 可注入的抽取客户端（测试/定制）；None 时走 get_intent_client()
+        self._noun_extract_client = None
 
     # 缺 media/ 段的 KB 图片 URL 兜底：LLM 回答里偶发把 /kb/{domain}/{sub}/{file}
     # 拼成少了 /media/ 的坏 URL（如 .../manual/image111.png → 静态挂载 404）。
@@ -2136,6 +2146,111 @@ class AiDiagnosisPlatform:
         re.IGNORECASE)
     # 从检索资料文本里抽全部 KB 图片 URL（注入 prompt 的即合法）
     _KB_IMG_URL_RE = re.compile(r'/api/ai/media/kb/[^\s)\]]+')
+
+    # ------------------------------------------------------------------
+    # 用户原话专有名词保真校验（工单 1615 实锤：耿洪秀小号 → 龚洪秀小号）
+    # ------------------------------------------------------------------
+    def _start_noun_guard_task(self, session_id: str, query: str):
+        """启动本轮专有名词抽取（并发，不阻塞主链路）。"""
+        async def _run():
+            try:
+                client = getattr(self, "_noun_extract_client", None)
+                terms = await extract_protected_terms(query, llm_client=client)
+                return tuple(terms or ())
+            except Exception as e:  # noqa: BLE001 校验失败不能影响问答
+                logger.warning(f"[noun_guard] 抽取任务异常（跳过校验）: {e}")
+                return ()
+
+        task = asyncio.create_task(_run())
+        tasks = getattr(self, "_noun_guard_tasks", None)
+        if tasks is None:
+            tasks = {}
+            self._noun_guard_tasks = tasks
+        tasks[session_id] = task
+        # 异常中断的会话任务可能未在 finalize 取出；超过上限时清理最旧的一批
+        if len(tasks) > 256:
+            for key in list(tasks.keys())[:-128]:
+                stale = tasks.pop(key, None)
+                if stale is not None and not stale.done():
+                    stale.cancel()
+        return task
+
+    async def _await_noun_guard_task(self, task, timeout: float, session_id: str) -> tuple:
+        if task is None:
+            return ()
+        try:
+            terms = await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+            return tuple(terms or ())
+        except asyncio.TimeoutError:
+            logger.warning(f"[noun_guard] 等待专有名词抽取超时，本轮跳过校验: {session_id}")
+            if not task.done():
+                task.cancel()
+            return ()
+        except asyncio.CancelledError:
+            return ()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[noun_guard] 专有名词抽取结果异常（跳过校验）: {e}")
+            return ()
+
+    async def _consume_noun_guard_terms(self, session_id: str) -> tuple:
+        """_finalize_diagnosis 用：取出本轮抽取结果（若无任务/未命中返回空）。"""
+        tasks = getattr(self, "_noun_guard_tasks", {}) or {}
+        task = tasks.pop(session_id, None)
+        return await self._await_noun_guard_task(task, timeout=2.0, session_id=session_id)
+
+    async def _guard_stream_events(self, events, guard_task, session_id: str):
+        """包装 _agent_think_stream：对 token 流和 result.message 做专有名词纠错。
+
+        抽取任务与主回答并发；首个 token 到达时最多等 0.8s（通常早已完成），
+        仍未完成则取消抽取、本轮跳过校验，绝不为了校验拖慢回答。
+        """
+        guard = None
+        terms = None
+        resolved = False
+
+        async def _ensure_guard():
+            nonlocal guard, terms, resolved
+            if resolved:
+                return guard
+            resolved = True
+            terms = await self._await_noun_guard_task(
+                guard_task, timeout=0.8, session_id=session_id)
+            guard = ProperNounGuard(terms) if terms else None
+            return guard
+
+        async for ev in events:
+            et = ev.get("event") if isinstance(ev, dict) else None
+            if et == "token":
+                g = await _ensure_guard()
+                data = ev.get("data", "") or ""
+                out = g.feed(data) if g is not None else data
+                if out:
+                    yield {"event": "token", "data": out}
+            elif et == "result":
+                g = await _ensure_guard()
+                data = ev.get("data")
+                if isinstance(data, dict):
+                    data = dict(data)
+                    if g is not None:
+                        tail = g.flush()
+                        if tail:
+                            yield {"event": "token", "data": tail}
+                        message = data.get("message")
+                        if isinstance(message, str) and message:
+                            fixed = g.fix_text(message)
+                            if fixed != message:
+                                data["message"] = fixed
+                yield {"event": "result", "data": data}
+            else:
+                if guard is not None:
+                    tail = guard.flush()
+                    if tail:
+                        yield {"event": "token", "data": tail}
+                yield ev
+        if guard is not None:
+            tail = guard.flush()
+            if tail:
+                yield {"event": "token", "data": tail}
 
     def _cleanup_kb_image_urls(self, text: str) -> str:
         """对最终回答里的 KB 图片 URL 做兜底清洗：补回缺失的 /media/ 段。
@@ -2293,6 +2408,7 @@ class AiDiagnosisPlatform:
                 _save_agent_state(memory, agent_state)
                 await self._memory_manager.save_memory(memory)
 
+        self._start_noun_guard_task(request.session_id, request.query)
         result = await self._agent_think(request, agent_state, memory)
         total_ms = (time.perf_counter() - t0) * 1000
         logger.debug(f"[run] total={total_ms:.0f}ms init={t_init:.0f}ms")
@@ -3583,6 +3699,20 @@ class AiDiagnosisPlatform:
         message = self._cleanup_kb_image_urls(message)
         # 再拦白名单外图片（先修复 /media/ 缺段再比对，两种清洗顺序不能反）
         message = self._strip_unknown_kb_images(message, session_id)
+        # 专有名词保真兜底：模型偶发把用户原话里的姓名/型号等写成形近字（1615 实锤），
+        # 落库/返回前按本轮保护词再校一遍，前端 token 流由 run_stream 包装同步修正。
+        try:
+            _noun_terms = await self._consume_noun_guard_terms(session_id)
+            if _noun_terms and message:
+                _noun_guard = ProperNounGuard(_noun_terms)
+                _noun_fixed = _noun_guard.fix_text(message)
+                if _noun_fixed != message:
+                    logger.info(
+                        f"[noun_guard] 修正回答中疑似写错的专有名词: session={session_id}, "
+                        f"pairs={_noun_guard.replacements[:5]}")
+                    message = _noun_fixed
+        except Exception as e:  # noqa: BLE001 校验异常不影响正常落库/返回
+            logger.warning(f"[noun_guard] 最终校验失败（忽略）: {e}")
 
         # 手动添加 turn + 更新 agent_state，一次 save_memory 完成。
         # 不再手工截断 turns：交给 save_memory 统一截断并按丢弃条数前移
@@ -3751,7 +3881,8 @@ class AiDiagnosisPlatform:
             "不要写分析段。\n"
             "  · 概念解释、信息查询、闲聊问候：直接回答。\n"
             "  分析段要短（两三句），是对照判断，不是复述资料原文\n"
-            "- 🔴 对话里「图片主要内容为：…」是图像识别生成的画面转述，不是用户亲口说的话："
+            + PROPER_NOUN_PROMPT_RULE
+            + "- 🔴 对话里「图片主要内容为：…」是图像识别生成的画面转述，不是用户亲口说的话："
             "识别可能出错，其中的推测措辞（可能/疑似）不是事实，与用户文字矛盾时以用户文字为准；"
             "用户只发图没配文字时不要默认在报障——先判断意图（查图上的错 / 问界面怎么操作 / 告知情况），"
             "判断不了就一句话确认后再深入，描述里没有报错提示时禁止自行推测故障\n"
@@ -7134,7 +7265,10 @@ class AiDiagnosisPlatform:
                 _save_agent_state(memory, agent_state)
                 await self._memory_manager.save_memory(memory)
 
-        async for event in self._agent_think_stream(request, agent_state, memory):
+        _noun_guard_task = self._start_noun_guard_task(request.session_id, request.query)
+        async for event in self._guard_stream_events(
+                self._agent_think_stream(request, agent_state, memory),
+                _noun_guard_task, request.session_id):
             yield event
 
     async def _agent_think_stream(self, request: DiagnosisRequest, state: AgentState, memory):
