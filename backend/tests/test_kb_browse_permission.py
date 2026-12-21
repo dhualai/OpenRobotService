@@ -28,6 +28,11 @@ def make_client(tmp_path, monkeypatch):
     (tmp_path / "a" / "media").mkdir()
     (tmp_path / "a" / "media" / "p.png").write_bytes(b"\x89PNG fake")
     (tmp_path / "a" / "x.md").write_text("# x\n\n![p](media/p.png)\n", encoding="utf-8")
+    # 知识库治理内部目录（备份/元数据）不得出现在前端目录树
+    (tmp_path / "_backup").mkdir()
+    (tmp_path / "_backup" / "manual.md.bak_20261217").write_text("old", encoding="utf-8")
+    (tmp_path / "_meta").mkdir()
+    (tmp_path / "_meta" / "kb_manifest.json").write_text("{}", encoding="utf-8")
 
     clients = []
 
@@ -63,7 +68,9 @@ def test_department_member_can_browse(make_client):
     client = make_client(DEPT)
     root = client.get("/api/admin/kb/tree").json()
     assert root["code"] == 0
-    assert any(d["name"] == "a" for d in root["data"]["dirs"])
+    dir_names = [d["name"] for d in root["data"]["dirs"]]
+    assert "a" in dir_names
+    assert "_backup" not in dir_names and "_meta" not in dir_names
     sub = client.get("/api/admin/kb/tree", params={"path": "a"}).json()
     names = [f["name"] for f in sub["data"]["files"]]
     assert "x.md" in names
