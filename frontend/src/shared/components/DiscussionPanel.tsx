@@ -19,6 +19,7 @@ import { createRequest } from '@/api/client';
 import { avatarUrl } from '@/api/profile';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { parseUtcDate } from '@/shared/utils/url';
+import { formatChatDividerTime, shouldShowTimeDivider } from '@/shared/utils/chatTimeDivider';
 import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import { TEXT_INPUT_LIMIT, spillOverLimit, makeSpillFile, insertSpillName, appendAttachmentNames, readClipboardText, clipboardLabel } from '@/shared/utils/textOverflowAttachment';
 import { attachmentPreviewKind, commentFileProxyUrl } from '@/shared/utils/attachmentPreview';
@@ -183,31 +184,6 @@ const stripHtml = (html: string): string => {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
   return (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
-};
-
-/** 聊天时间分隔格式化：当天显示 HH:MM，非当天显示 M月D日 HH:MM */
-const formatChatDividerTime = (dateString: string): string => {
-  const date = parseUtcDate(dateString);
-  if (!date) return '';
-  const now = new Date();
-  const isSameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const hh = pad(date.getHours());
-  const mm = pad(date.getMinutes());
-  if (isSameDay) return `${hh}:${mm}`;
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
-};
-
-/** 是否在当前评论前插入居中时间分隔：首条消息或与上一条间隔≥5分钟 */
-const shouldShowTimeDivider = (cur: string, prev?: string): boolean => {
-  if (!prev) return true;
-  const curDate = parseUtcDate(cur);
-  const prevDate = parseUtcDate(prev);
-  if (!curDate || !prevDate) return true;
-  return curDate.getTime() - prevDate.getTime() >= 5 * 60 * 1000;
 };
 
 /** 评论时间格式化（姓名旁，非本人消息）：X月X日 HH:MM:SS */
@@ -1394,7 +1370,7 @@ export default function DiscussionPanel({
               (c.created_by_name?.toLowerCase() === name?.toLowerCase());
             // 聊天历史记录模式：首条消息或与上一条间隔≥5分钟，插入居中时间分隔
             const prevCreatedAt = idx > 0 ? displayComments[idx - 1].created_at : undefined;
-            const showDivider = shouldShowTimeDivider(c.created_at, prevCreatedAt);
+            const showDivider = shouldShowTimeDivider(c.created_at, prevCreatedAt, 5 * 60 * 1000);
             // 连续消息合并：与上一条同一作者且无需时间分隔时，省略头像/姓名（微信式）
             const prev = idx > 0 ? displayComments[idx - 1] : null;
             const isContinued = !!prev

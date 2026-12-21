@@ -2211,6 +2211,21 @@ html, body, #root {
   flex-direction: column;
   margin-bottom: 12px;
 }
+/* 消息流居中时间节点（ORS-1551，同讨论区 TimeDivider：bg-secondary 胶囊 10.5px muted） */
+.chat-time-divider {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.chat-time-divider__pill {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  line-height: 1.5;
+}
 .chat-bubble-wrap.is-right { align-items: flex-end; }
 .chat-bubble-wrap.is-left { align-items: flex-start; }
 .chat-bubble {
