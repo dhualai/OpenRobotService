@@ -305,8 +305,13 @@ def _label(name: str) -> str:
 
 
 def _skip_dir(name: str) -> bool:
-    """备份目录与纯图片目录不展示（图片在 md 预览里看）。"""
-    return name.startswith(".") or name == "media" or "_bak_" in name
+    """内部目录/备份目录与纯图片目录不展示（图片在 md 预览里看）。
+
+    `_backup`（旧手册/旧 media 备份）与 `_meta`（kb_manifest.json 治理元数据）
+    是知识库治理工具链的内部目录，不属于业务知识内容，不能出现在前端目录树。
+    """
+    return (name.startswith(".") or name.startswith("_")
+            or name == "media" or "_bak_" in name)
 
 
 # 顶层虚拟目录：补充知识物理落在 team/kb_supplement（team 域入库，sub_domain=kb_supplement；
