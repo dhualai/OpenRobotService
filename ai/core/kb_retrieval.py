@@ -191,14 +191,47 @@ def cheduan_hint(codes: Sequence[str]) -> str:
     )
 
 
+def rewrite_kb_images(content: str, r: Any) -> str:
+    """把 chunk 里的本地图片引用 ./media/xxx.png 改成可访问的 KB 静态 URL。
+
+    与 AiDiagnosisPlatform._rewrite_images 同一布局：图片与 md 同目录的 media/ 子目录，
+    URL = {media_url_prefix}/kb/{domain}/{md 所在目录}/media/{文件名}。
+    不改这一步，模型只能看到相对路径，回答里要么丢图、要么把 media/xxx.png 当文字抄出来。
+    """
+    if not content or "media/" not in content:
+        return content
+    try:
+        from ai.config import get_ai_config
+        prefix = (get_ai_config().media_url_prefix or "/api/ai/media").rstrip("/")
+    except Exception:
+        prefix = "/api/ai/media"
+    dm = (getattr(r, "domain", "") or "team").replace("\\", "/").strip("/")
+    sd = (getattr(r, "sub_domain", "") or "").replace("\\", "/").strip("/")
+    src = (getattr(r, "source_file", "") or "").replace("\\", "/").strip("/")
+    # 图片与 md 同目录的 media/ 子目录：{domain}/{md 所在目录}/media/
+    if "/" in src:
+        _dir = f"{dm}/{src.rsplit('/', 1)[0]}"
+    elif src:
+        _dir = dm  # md 在域根目录 → media 与它同级
+    else:
+        _dir = f"{dm}/{sd}" if sd else dm
+    media_base = f"{prefix}/kb/{_dir}/media"
+    return re.sub(
+        r'!\[([^\]]*)\]\((?:\./)?media/([^)]+)\)',
+        rf'![\1]({media_base}/\2)',
+        content,
+    )
+
+
 def format_docs(final: Sequence[Any]) -> List[str]:
-    """chunk → 带来源标签的文本块（空内容跳过）。"""
+    """chunk → 带来源标签的文本块（空内容跳过）。图片引用已改写成可访问 URL。"""
     docs: List[str] = []
     idx = 1
     for r in final:
         content = (getattr(r, "content", "") or "").strip()
         if not content:
             continue
+        content = rewrite_kb_images(content, r)
         title = f"（{r.title}）" if getattr(r, "title", "") else ""
         docs.append(f"---\n{label_of(r)} {idx}{title}：\n{content[:CHUNK_CHARS]}\n---")
         idx += 1
