@@ -295,3 +295,34 @@ def test_post_deployment_ui_rechecks_all_evidence_against_the_recorded_deploymen
             )
     export = next(step for step in ui_steps if step.get("id") == "record-evidence")
     assert "steps.recheck-deployment.outcome == 'success'" in export["if"]
+
+
+def test_s13_bug_job_follows_same_version_recheck_and_keeps_the_original_verdict():
+    workflows = Path(__file__).resolve().parents[4] / ".github/workflows"
+    gate = yaml.safe_load((workflows / "test-gate.yml").read_text(encoding="utf-8"))
+    ui = yaml.safe_load((workflows / "ui-regression.yml").read_text(encoding="utf-8"))
+
+    steps = ui["jobs"]["ui-regression"]["steps"]
+    recheck = next(step for step in steps if step.get("id") == "recheck-s13")
+    verify_after = next(step for step in steps if step.get("id") == "recheck-deployment")
+    record = next(step for step in steps if step.get("id") == "record-s13")
+    assert steps.index(recheck) < steps.index(verify_after) < steps.index(record)
+    assert recheck["env"]["UI_S13_PHASE"] == "recheck"
+    assert "inputs.report_suite" in recheck["if"] and "inputs.deployment_id != ''" in recheck["if"]
+    assert "needs-recheck" in recheck["run"]
+    assert "$UI_DEPLOYMENT_SNAPSHOT" in recheck["run"]
+    assert "--alluredir" not in recheck["run"]
+    assert "steps.recheck-deployment.outcome == 'success'" in record["if"]
+    assert not any("s13_bug_publisher" in step.get("run", "") for step in steps)
+
+    publisher = gate["jobs"]["confirmed-s13-bug"]
+    report = gate["jobs"]["allure-report"]
+    assert publisher["needs"] == ["prepare-deployment-report", "test-site-ui"]
+    assert "needs.test-site-ui.result == 'failure'" in publisher["if"]
+    assert publisher["concurrency"] == {
+        "group": "confirmed-s13-bug-test", "cancel-in-progress": False,
+    }
+    assert "confirmed-s13-bug" in report["needs"]
+    assert publisher["permissions"] == {"contents": "read", "actions": "read"}
+    download = next(step for step in report["steps"] if step.get("name") == "Download this attempt's defect result")
+    assert download["with"]["name"] == "confirmed-s13-bug-result-${{ github.run_attempt }}"

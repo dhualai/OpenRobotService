@@ -125,6 +125,79 @@ jobs:
       REAL_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
       UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
 
+  confirmed-s13-bug:
+    name: File a confirmed S13 bug in test
+    needs: [prepare-deployment-report, test-site-ui]
+    if: ${{ !cancelled() && needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true' && needs.prepare-deployment-report.outputs.deployment_id != '' && needs.test-site-ui.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      artifact_id: ${{ steps.upload-s13.outputs.artifact-id }}
+    concurrency:
+      group: confirmed-s13-bug-test
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Locate this attempt's S13 evidence
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name="s13-defect-evidence-$GITHUB_RUN_ATTEMPT"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts | map(select(.expired == false)) | length')
+          if [[ "$count" = 1 ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: ${{ steps.evidence.outputs.available == 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        if: ${{ steps.evidence.outputs.available == 'true' }}
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the test defect API client dependency
+        if: ${{ steps.evidence.outputs.available == 'true' }}
+        run: python -m pip install --disable-pip-version-check 'httpx==0.28.1'
+
+      - name: Download this attempt's observations
+        if: ${{ steps.evidence.outputs.available == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: s13-defect-evidence-${{ github.run_attempt }}
+          path: automation/output/confirmed-s13-bug
+
+      - name: Find or create the confirmed test defect
+        id: publish-s13
+        if: ${{ steps.evidence.outputs.available == 'true' }}
+        env:
+          DEPLOYMENT_SHA: ${{ inputs.deployment_sha }}
+          DEPLOYMENT_ID: ${{ needs.prepare-deployment-report.outputs.deployment_id }}
+          DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_REGRESSION_U1_USERNAME: ${{ vars.UI_REGRESSION_U1_USERNAME || 'u1_auto' }}
+          UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+        run: |
+          python -m automation.src.reporting.s13_bug_publisher \
+            automation/output/confirmed-s13-bug/s13-defect-evidence.json \
+            automation/output/confirmed-s13-bug/s13-bug-result.json
+
+      - name: Upload the test defect result
+        id: upload-s13
+        if: ${{ !cancelled() && steps.publish-s13.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: confirmed-s13-bug-result-${{ github.run_attempt }}
+          path: automation/output/confirmed-s13-bug/s13-bug-result.json
+          if-no-files-found: error
+          retention-days: 14
+
   # ---------------- 1. workflow 结构自检 ----------------
   structure-guard:
     name: Workflow structure guard
@@ -634,7 +707,7 @@ jobs:
   # ---------------- 6. Allure 汇总 ----------------
   allure-report:
     name: Allure report
-    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios, test-site-ui]
+    needs: [prepare-deployment-report, structure-guard, quality-gate, db-integration, real-smoke, scenarios, test-site-ui, confirmed-s13-bug]
     if: ${{ always() && (needs.prepare-deployment-report.result == 'skipped' || (needs.prepare-deployment-report.result == 'success' && needs.prepare-deployment-report.outputs.already_notified != 'true')) }}
     outputs:
       business_artifact_id: ${{ steps.report-commit-upload.outputs.artifact-id && steps.business-upload.outputs.artifact-id }}
@@ -884,6 +957,14 @@ jobs:
           )
           PY
 
+      - name: Download this attempt's defect result
+        if: ${{ !cancelled() && needs.confirmed-s13-bug.outputs.artifact_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: confirmed-s13-bug-result-${{ github.run_attempt }}
+          path: automation/output/confirmed-s13-bug
+
       - name: Build business report
         # 面向非技术读者的四层报告：模块 → 功能 → 场景 → 步骤（含入参/出参/断言）。
         # 脚本位于 automation/src/reporting/business_report.py，仅依赖标准库。
@@ -893,6 +974,7 @@ jobs:
         env:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          DEPLOYMENT_ID: ${{ needs.prepare-deployment-report.outputs.deployment_id }}
         run: |
           renderer=automation/src/reporting/business_report.py
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
@@ -915,6 +997,10 @@ jobs:
           fi
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
+            s13_result=automation/output/confirmed-s13-bug/s13-bug-result.json
+            if [ -s "$s13_result" ]; then
+              ui_args+=(--s13-bug-result "$s13_result")
+            fi
             api_evidence=automation/output/api-acceptance-evidence.json
             if [ -s "$api_evidence" ]; then
               ui_args+=(--api-acceptance-evidence "$api_evidence")
@@ -984,6 +1070,7 @@ jobs:
           DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
           DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
           UI_JOB_RESULT: ${{ needs.test-site-ui.result }}
+          DEPLOYMENT_ID: ${{ needs.prepare-deployment-report.outputs.deployment_id }}
           ALLURE_HTML_OUTCOME: ${{ steps.allure-html.outcome }}
         run: |
           set -euo pipefail
@@ -1018,6 +1105,7 @@ jobs:
           template, destination, details_url, details_label, ui_jobs_file = sys.argv[1:]
           sys.path.insert(0, str(Path(template).resolve()))
           from automation.src.reporting.business_report import (
+              load_s13_bug_result,
               browser_acceptance_log_links, business_summary_page, load_current_learner_course,
               load_service_account_ui, load_ticket_return_evidence,
               load_ticket_transfer_evidence, load_ticket_rework_evidence,
@@ -1079,6 +1167,13 @@ jobs:
                   deployment_run_id=deployment_run,
                   deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
                   api_evidence=read_object(output / "api-acceptance-evidence.json"),
+                  s13_bug_result=load_s13_bug_result(
+                      output / "confirmed-s13-bug/s13-bug-result.json",
+                      commit=commit, deployment_id=os.environ["DEPLOYMENT_ID"],
+                      deployment_run_id=deployment_run,
+                      deployment_run_attempt=os.environ["DEPLOYMENT_RUN_ATTEMPT"],
+                      run_id=run_id, run_attempt=attempt,
+                  ),
                   browser_logs=browser_logs,
               ),
               encoding="utf-8",

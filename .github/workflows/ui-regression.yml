@@ -306,6 +306,8 @@ jobs:
         env:
           UI_REGRESSION_DEPLOYED: ${{ inputs.direct_test_site && '1' || '0' }}
           UI_DEPLOYMENT_REPORT_SUITE: ${{ inputs.report_suite && '1' || '0' }}
+          UI_S13_EVIDENCE_FILE: ${{ inputs.report_suite && 'automation/output/s13-defect-observations.jsonl' || '' }}
+          UI_S13_PHASE: initial
           UI_TICKET_RETURN_RESULT: ${{ (inputs.report_suite || inputs.ticket_return_only) && 'automation/output/p0-ticket-return-result.json' || '' }}
           UI_COURSE_PROBE_OUTPUT: automation/output/ui-business-evidence/course-source.json
           UI_COURSE_PROBE_ID: ${{ inputs.direct_test_site && inputs.learner_readback_only && '1bf21e0f66a14c2db18d18a7cbf3ce6c' || '' }}
@@ -357,6 +359,8 @@ jobs:
           UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
           UI_DEPLOYMENT_SNAPSHOT: ${{ steps.verify-deployment.outputs.deployment_snapshot }}
           UI_REGRESSION_DEPLOYED: "1"
+          UI_S13_EVIDENCE_FILE: ${{ inputs.report_suite && 'automation/output/s13-defect-observations.jsonl' || '' }}
+          UI_S13_PHASE: initial
           UI_TICKET_TRANSFER_RESULT: automation/output/p0-ticket-transfer-result.json
           UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
           UI_REGRESSION_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
@@ -379,6 +383,46 @@ jobs:
             --alluredir=automation/output/allure-results-ui-regression-combined \
             --junitxml=automation/output/junit-ticket-transfer.xml
 
+      - name: Recheck the S13 stage failure on a new test ticket
+        id: recheck-s13
+        if: ${{ !cancelled() && inputs.report_suite && inputs.deployment_id != '' && steps.verify-deployment.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
+          UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          UI_DEPLOYMENT_SNAPSHOT: ${{ steps.verify-deployment.outputs.deployment_snapshot }}
+          UI_REGRESSION_DEPLOYED: "1"
+          UI_S13_EVIDENCE_FILE: automation/output/s13-defect-observations.jsonl
+          UI_S13_PHASE: recheck
+          UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+          UI_REGRESSION_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s "$UI_S13_EVIDENCE_FILE" ]]; then
+            exit 0
+          fi
+          candidate=0
+          python -m automation.src.reporting.s13_defect needs-recheck "$UI_S13_EVIDENCE_FILE" || candidate=$?
+          if [[ "$candidate" = 1 ]]; then
+            exit 0
+          fi
+          test "$candidate" = 0
+          deployment_snapshot=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          if [[ "$deployment_snapshot" != "$UI_DEPLOYMENT_SNAPSHOT" ]]; then
+            echo "::error::The test deployment changed before the S13 recheck."
+            exit 1
+          fi
+          unset GH_TOKEN
+          result=0
+          pytest automation/tests/ui/test_service_account_ticket_lifecycle.py \
+            -m deployment_acceptance -q --no-trace --allure-no-capture || result=$?
+          # The original suite remains failed. A normal test failure may confirm S13.
+          if [[ "$result" != 0 && "$result" != 1 ]]; then
+            exit "$result"
+          fi
+
       - name: Recheck the active test deployment before accepting evidence
         id: recheck-deployment
         if: ${{ !cancelled() && inputs.direct_test_site && steps.verify-deployment.outputs.app_matches == 'true' }}
@@ -396,6 +440,51 @@ jobs:
             echo "::error::The test deployment changed while running the UI cases."
             exit 1
           fi
+
+      - name: Record this deployment's S13 observations
+        id: record-s13
+        if: ${{ !cancelled() && steps.recheck-s13.outcome == 'success' && steps.recheck-deployment.outcome == 'success' }}
+        env:
+          UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
+          UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_DEPLOYMENT_ID: ${{ steps.verify-deployment.outputs.deployment_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s automation/output/s13-defect-observations.jsonl ]]; then
+            exit 0
+          fi
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          from automation.src.reporting.s13_defect import read_s13_observations
+
+          output = Path("automation/output")
+          data = {
+              "deployment_commit": os.environ["UI_DEPLOYMENT_COMMIT"],
+              "deployment_id": os.environ["UI_DEPLOYMENT_ID"],
+              "deployment_run_id": os.environ["UI_DEPLOYMENT_RUN_ID"],
+              "deployment_run_attempt": os.environ["UI_DEPLOYMENT_RUN_ATTEMPT"],
+              "gate_run_id": os.environ["GITHUB_RUN_ID"],
+              "gate_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "observations": read_s13_observations(output / "s13-defect-observations.jsonl"),
+          }
+          (output / "s13-defect-evidence.json").write_text(
+              json.dumps(data, ensure_ascii=False), encoding="utf-8",
+          )
+          PY
+          echo 'recorded=true' >> "$GITHUB_OUTPUT"
+
+      - name: Upload this deployment's S13 observations
+        if: ${{ !cancelled() && steps.record-s13.outputs.recorded == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: s13-defect-evidence-${{ github.run_attempt }}
+          path: automation/output/s13-defect-evidence.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Record business evidence origin
         id: record-evidence
