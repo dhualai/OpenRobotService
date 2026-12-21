@@ -6,6 +6,7 @@ discuss = 针对性：按 query 关键词触发日志/图片/代码/历史，组
 
 import asyncio
 import os
+import re
 import time
 from pathlib import Path
 
@@ -34,6 +35,85 @@ logger = get_logger("TASK_AGENT")
 
 # USP 现场取证能力（SSH 只读）：选了现场环境才暴露给调度器
 _USP_FORENSIC_CAPS = ("usp_log_window", "usp_vehicle_state", "usp_ray_status")
+
+
+_KB_MEDIA_URL_RE = re.compile(r"/api/ai/media/kb/[^\s)\]]+")
+_KB_MD_IMG_RE = re.compile(r"(!\[[^\]]*\]\()([^)\s]+)(\))")
+_KB_BARE_MEDIA_RE = re.compile(
+    r"(?<![\w/\][(])(?:\./)?media/([^\s)\]]+?\.(?:png|jpe?g|gif|webp|bmp|ico))", re.I
+)
+_KB_MEDIA_FILE_RE = re.compile(
+    r"^(/api/ai/media/kb/.+)/([^/]+\.(?:png|jpe?g|gif|webp|bmp|ico))$", re.I
+)
+_KB_MEDIA_ANY_RE = re.compile(
+    r"/api/ai/media/kb/[^\s)\]]+?\.(?:png|jpe?g|gif|webp|bmp|ico)\b", re.I
+)
+
+
+def _fix_reply_kb_images(reply: str, kb_text: str = "") -> str:
+    """修正模型回复里的知识库图片：相对路径/裸路径改为完整可访问 URL 并嵌成图片。
+
+    检索结果注入 prompt 前已把 ./media/xxx.png 改写为 /api/ai/media/kb/.../media/xxx.png，
+    但模型仍可能把图片写成 `media/image31.png` 纯文本，或抄成相对 markdown 图片导致裂图。
+    这里按本轮注入的 KB 图片 URL 做唯一文件名映射，能确定就转成 ![..](完整URL)；
+    同时补回偶尔漏掉的 /media/ 路径段。
+    """
+    if not reply:
+        return reply
+    allowed: list[str] = []
+    for u in _KB_MEDIA_URL_RE.findall(kb_text or ""):
+        u = u.rstrip(".,;，。；")
+        if u not in allowed:
+            allowed.append(u)
+    by_name: dict[str, list[str]] = {}
+    for u in allowed:
+        by_name.setdefault(u.rsplit("/", 1)[-1], []).append(u)
+
+    def _repair_missing_media(url: str) -> str:
+        m = _KB_MEDIA_FILE_RE.match(url)
+        if not m or m.group(1).endswith("/media"):
+            return url
+        return f"{m.group(1)}/media/{m.group(2)}"
+
+    def _resolve(src: str) -> str:
+        raw = (src or "").strip().strip("<>")
+        if not raw or raw.startswith(("http://", "https://", "data:")):
+            return raw
+        if raw.startswith("/api/ai/media/kb/"):
+            return _repair_missing_media(raw)
+        base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+        matches = by_name.get(base) or []
+        if len(matches) == 1:
+            return matches[0]
+        suffix_candidates = [
+            u for u in allowed if u.endswith("/" + raw.lstrip("./").replace("\\", "/"))
+        ]
+        if len(suffix_candidates) == 1:
+            return suffix_candidates[0]
+        return raw
+
+    # 与诊断侧 _cleanup_kb_image_urls 同口径：LLM 偶尔给 KB 图片 URL 编个绝对域名
+    # （如 https://example.invalid/api/ai/media/kb/...）→ 归一成路径形式再处理
+    text = re.sub(
+        r"(!\[[^\]]*\]\()https?://[^/\s)]+(/api/ai/media/kb/[^)\s]*)(\))",
+        r"\1\2\3",
+        reply,
+    )
+
+    out = _KB_MD_IMG_RE.sub(
+        lambda m: f"{m.group(1)}{_resolve(m.group(2))}{m.group(3)}", text
+    )
+
+    def _bare(mo: re.Match) -> str:
+        raw = mo.group(0)
+        url = _resolve(raw)
+        if url.startswith("/api/ai/media/kb/"):
+            return f"![{url.rsplit('/', 1)[-1]}]({url})"
+        return raw
+
+    out = _KB_BARE_MEDIA_RE.sub(_bare, out)
+    # 回复里所有 KB 图片 URL 统一补回缺失的 /media/ 段（幂等，不误伤正确 URL）
+    return _KB_MEDIA_ANY_RE.sub(lambda m: _repair_missing_media(m.group(0)), out)
 
 
 def _usp_forensics_rules(occurred_at: str = "") -> str:
@@ -1282,7 +1362,9 @@ class DiscussFlow:
                 facultative_analysis=facultative,
             )
             system_prompt = _select_system_prompt(self._is_platform_ticket(ctx), "discuss")
-            max_tokens = 600
+            # 带知识库截图（如操作步骤配图）的回答需要更长输出，避免图片 URL 被截断
+            has_kb_images = "/api/ai/media/kb/" in (facultative or "")
+            max_tokens = 2000 if has_kb_images else 600
 
         prompt = await _append_round_supplements(task_id, runtime_ctx, prompt)
         if trigger == "proactive":
@@ -1333,6 +1415,8 @@ class DiscussFlow:
                 await _emit_discuss_hook(on_token, draft_parts[0])
         reply = "".join(draft_parts)
         draft_snapshot = reply
+        # 知识库图片兜底：把模型写出的 media/xxx.png 相对/裸路径修正为可访问 URL 并嵌入回复
+        reply = _fix_reply_kb_images(reply, facultative or "")
         self._add_trace(self.NODE_LLM, "ok",
                         output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
