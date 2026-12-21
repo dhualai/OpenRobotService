@@ -16,6 +16,18 @@ ROOT="${ORS_ROOT:-/data/apps/OpenRobotService}"
 SCRIPT="${ROOT}/backend/scripts/usp_release_kb_sync.py"
 [ -f "$SCRIPT" ] || SCRIPT="${HOME}/usp_release_kb_sync.py"
 
+# 读门户 DB 配置：优先 supervisor conf；conf 不可读（root 600）时回退到知识库门户
+# 自己的 .env（部署用户可读，与门户运行配置同源）。
+PORTAL_CONF="${PORTAL_CONF:-/etc/supervisor/conf.d/test-open-robot-kb.conf}"
+PORTAL_ENV="${PORTAL_ENV:-/data/apps/TestOpenRobotService/kb-portal/server/.env}"
+if [ -r "$PORTAL_CONF" ]; then
+  SETTINGS_ARGS=(--portal-conf "$PORTAL_CONF")
+elif [ -r "$PORTAL_ENV" ]; then
+  SETTINGS_ARGS=(--portal-conf "" --env-file "$PORTAL_ENV")
+else
+  SETTINGS_ARGS=()
+fi
+
 cd "$ROOT" || exit 1
 
 if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
@@ -27,6 +39,7 @@ fi
   /usr/bin/flock -n "${HOME}/.usp_release_sync.lock" \
     /usr/bin/env HF_HUB_OFFLINE=1 PYTHONPATH="$ROOT" \
     /data/workspace/ai/bin/python "$SCRIPT" --ingest \
+    ${SETTINGS_ARGS[@]+"${SETTINGS_ARGS[@]}"} \
     --state "${ROOT}/ai/kb/usp_release_sync_state.json"
   echo "rc=$?"
 } >> "$LOG" 2>&1
