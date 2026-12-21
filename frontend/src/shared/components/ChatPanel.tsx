@@ -1,6 +1,6 @@
 // 可复用 AI 对话面板 — 提单 Agent（/api/ai/qa/ask/stream）
 // 用于「我要摇人」页面：诊断+提单。系统任务页面不再使用 ChatPanel。
-import { memo, useState, useEffect, useRef, useCallback, useMemo, type ReactNode, type CSSProperties } from 'react';
+import { memo, useState, useEffect, useRef, useCallback, useMemo, Fragment, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
@@ -37,6 +37,7 @@ const REMOTE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'other', label: '其他' },
 ];
 import { parseBackendDayjs, formatBackendTime } from '@/shared/utils/time';
+import { formatChatDividerTime, shouldShowTimeDivider } from '@/shared/utils/chatTimeDivider';
 import type { UserItem } from '@/api/users';
 import { createConversation, getConversation, appendMessage, readAiSessionId, updateMessageContent, updateConversationMeta, readVehicleTag } from '@/api/conversation';
 import { createRequest } from '@/api/client';
@@ -164,6 +165,9 @@ function tipFromRedispatchResult(result?: { tip_detail?: string | null } | null)
 }
 
 const uid = () => Date.now().toString() + Math.random().toString(36).slice(2, 6);
+
+/** 居中时间节点显示阈值（ORS-1551）：相邻消息间隔 ≥ 1 分钟才插入 */
+const CHAT_TIME_DIVIDER_GAP_MS = 60 * 1000;
 
 /** 附件代理下载 URL：前端通过后端代理读取 MinIO 对象（/api/call/files/{object_path}），
  *  不用预签名 URL（其 host=MINIO_ENDPOINT=localhost:9000，生产浏览器访问不了 → 碎图）。 */
@@ -4497,41 +4501,54 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               if ([...msg.vehicle_choices, ...(msg.vehicle_collapsed || [])].includes(tv)) vehiclePicked = tv;
             }
           }
+          // 居中时间节点（ORS-1551）：首条或与上一条可见消息间隔 ≥ 1 分钟时插入，
+          // 类似讨论区；格式当天 HH:mm、非当天 M月D日 HH:mm。
+          const prevMsg = i > 0 ? arr[i - 1] : undefined;
+          const dividerText = shouldShowTimeDivider(msg.timestamp, prevMsg?.timestamp, CHAT_TIME_DIVIDER_GAP_MS)
+            ? formatChatDividerTime(msg.timestamp)
+            : '';
           return (
-          <MessageBubble
-            key={msg.id}
-            msg={msg}
-            editingId={editingId}
-            compact={compact}
-            onToggleReaction={toggleReaction}
-            onOpenFeedback={handleOpenFeedback}
-            onCopy={copyContent}
-            onEditStart={setEditingId}
-            onEditChange={handleEditChange}
-            onEditSave={handleEditSave}
-            onEditCancel={handleEditCancel}
-            onImageClick={setPreviewUrl}
-            onOpenTicket={handleOpenTicket}
-            onRedispatch={openRedispatch}
-            onProjectChoice={handleProjectChoice}
-            onProjectNone={handleProjectNone}
-            answered={answered}
-            selectedChoice={selectedChoice}
-            onVehicleChoice={handleVehicleChoice}
-            vehicleAnswered={vehicleAnswered}
-            vehiclePicked={vehiclePicked}
-            vehicleExpanded={expandedVehicleIds.has(msg.id)}
-            onToggleVehicleExpand={toggleVehicleExpanded}
-            onOpenSopDoc={openSopDoc}
-            onDownloadArtifact={handleDownloadArtifact}
-            expandedDesc={expandedMsgIds.has(msg.id)}
-            onToggleDesc={toggleMsgExpanded}
-            selectMode={isCall && selectMode}
-            checked={selectedIds.has(msg.id)}
-            onCheck={toggleCheck}
-            onLongPress={openPressMenu}
-            selActive={selMsgId === msg.id}
-          />
+          <Fragment key={msg.id}>
+            {dividerText && (
+              <div className="chat-time-divider" role="separator" aria-label={`时间节点 ${dividerText}`}>
+                <span className="chat-time-divider__pill">{dividerText}</span>
+              </div>
+            )}
+            <MessageBubble
+              key={msg.id}
+              msg={msg}
+              editingId={editingId}
+              compact={compact}
+              onToggleReaction={toggleReaction}
+              onOpenFeedback={handleOpenFeedback}
+              onCopy={copyContent}
+              onEditStart={setEditingId}
+              onEditChange={handleEditChange}
+              onEditSave={handleEditSave}
+              onEditCancel={handleEditCancel}
+              onImageClick={setPreviewUrl}
+              onOpenTicket={handleOpenTicket}
+              onRedispatch={openRedispatch}
+              onProjectChoice={handleProjectChoice}
+              onProjectNone={handleProjectNone}
+              answered={answered}
+              selectedChoice={selectedChoice}
+              onVehicleChoice={handleVehicleChoice}
+              vehicleAnswered={vehicleAnswered}
+              vehiclePicked={vehiclePicked}
+              vehicleExpanded={expandedVehicleIds.has(msg.id)}
+              onToggleVehicleExpand={toggleVehicleExpanded}
+              onOpenSopDoc={openSopDoc}
+              onDownloadArtifact={handleDownloadArtifact}
+              expandedDesc={expandedMsgIds.has(msg.id)}
+              onToggleDesc={toggleMsgExpanded}
+              selectMode={isCall && selectMode}
+              checked={selectedIds.has(msg.id)}
+              onCheck={toggleCheck}
+              onLongPress={openPressMenu}
+              selActive={selMsgId === msg.id}
+            />
+          </Fragment>
           );
         })}
         <div ref={messagesEndRef} />
