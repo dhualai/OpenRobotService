@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/api/learning';
 import ArticleMediaEditor, { ArticleMediaGallery } from '../ArticleMedia';
+import { ArticleReading } from '../LearningPreview';
 
 vi.mock('@/api/learning', async (original) => ({ ...await original<typeof import('@/api/learning')>(),
   uploadLearningMedia: vi.fn(), getLearningMediaUrl: vi.fn() }));
@@ -54,6 +55,18 @@ describe('文章人工媒体', () => {
     expect(container.querySelector('video')).toHaveAttribute('preload', 'metadata');
     expect(api.getLearningMediaUrl).toHaveBeenCalledWith('article-1', image.id, '123');
     expect(api.getLearningMediaUrl).toHaveBeenCalledWith('article-1', video.id, '123');
+  });
+
+  it('文章阅读时将图片插入正文中间而不是统一放在末尾', async () => {
+    render(<ArticleReading article={{
+      title: '充电故障排查', category: '设备维护', tags: [], summary: '先检查供电。', applicability: '适用于断电维护。',
+      key_points: [{ text: '确认供电正常。' }], method: '再检查充电触点。', cautions: '不得带电操作。', example: '现场示例。', media: [image],
+    }} articleId="article-1" />);
+
+    await screen.findByAltText('接线示意');
+    expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toEqual([
+      '充电故障排查', '知识结论', '适用条件', '核心知识点', '图片与视频', '关键方法', '注意事项', '简短示例',
+    ]);
   });
 
   it('审核人尚未保存的上传使用本地预览，不提前访问文章版本中的私有媒体', async () => {

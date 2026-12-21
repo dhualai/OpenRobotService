@@ -37,7 +37,7 @@ def utcnow():
 def manager(actor):
     if not has_permission_code(actor, PERM_LEARNING):
         raise HTTPException(403, "没有题目生成与维护权限")
-    return str(actor.get("id") or actor.get("username") or "")
+    return reviews.operator_username(actor)
 
 
 def audit(db, actor, article_id, action, snapshot, question_id=None):
@@ -659,7 +659,7 @@ async def apply_question_action(db, actor, article, question, body, *, assigned_
     await change_question(db, question, body.revision, enabled=action == "enable")
     clean_reason = redact(body.reason, await known_terms(db, article.sources))
     db.add(LearningAudit(article_id=article.id, question_id=question_id,
-        operator_id=str(actor.get("id") or actor.get("username")), action=f"question.{action}",
+        operator_id=manager(actor), action=f"question.{action}",
         snapshot={"payload": question.payload,
         "article_version": question.article_version, "reviewed_revision": body.revision,
         "reason": clean_reason},

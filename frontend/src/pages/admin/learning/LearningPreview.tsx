@@ -16,8 +16,8 @@ export function ArticleReading({ article, articleId, reviewId }: { article: Read
     <h2>{article.title}</h2>
     {sections.slice(0, 2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
     {!!article.key_points.length && <div><h3>核心知识点</h3><ol>{article.key_points.map((point, index) => <li key={index}><MarkdownRenderer content={point.text} /></li>)}</ol></div>}
-    {sections.slice(2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
     <ArticleMediaGallery media={article.media} articleId={articleId} reviewId={reviewId} />
+    {sections.slice(2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
   </section>;
 }
 
