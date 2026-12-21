@@ -56,14 +56,15 @@ class TestSite:
         assert request.url.path == "/t/api/tasks/"
         if request.method == "GET":
             assert request.url.params["project_id"] == bug.PROJECT
-            assert request.url.params["ticket_type"] == "bug"
+            # The live list API returned no Bugs when either filter was sent.
+            assert "ticket_type" not in request.url.params and "tag" not in request.url.params
             assert "status" not in request.url.params
             if self.lookup_error:
                 return httpx.Response(503)
-            tag = request.url.params.get("tag")
-            if tag:
-                assert tag == bug.FINGERPRINT
-                items = [item for item in self.bugs if tag in item.get("tags", [])]
+            title = request.url.params.get("title")
+            if title:
+                assert title == bug.TITLE and request.url.params["title_op"] == "equals"
+                items = [item for item in self.bugs if item.get("title") == title]
             else:
                 assert request.url.params["keyword"] == S13_ERROR_DETAIL
                 items = self.bugs
@@ -189,3 +190,22 @@ def test_manual_bug_is_linked_only_with_matching_issue_details(description, proj
     assert decision["status"] == status
     assert decision["ticket_id"] == (80 if status == "linked" else 81)
     assert site.writes == (0 if status == "linked" else 1)
+
+
+def test_existing_duplicate_candidates_keep_the_oldest_valid_bug():
+    site = TestSite()
+    issue = {
+        "project_id": bug.PROJECT, "title": bug.TITLE, "tags": ["automation-defect", bug.FINGERPRINT],
+        "ticket_type": "bug",
+    }
+    site.bugs.extend([
+        {**issue, "id": 83},
+        {**issue, "id": 79, "ticket_type": "problem"},
+        {**issue, "id": 82},
+    ])
+
+    result = site.publish(evidence())
+
+    assert result["status"] == "linked"
+    assert result["ticket_id"] == 82
+    assert site.writes == 0

@@ -18,6 +18,7 @@ TEST_SITE = "https://usp.ep-zl.com/t"
 TASKS = "/api/tasks/"
 PROJECT = "Leo_test"
 FINGERPRINT = "ci-defect-tasks-complete-step-assignee-id"
+TITLE = "[自动化缺陷][测试] 普通报障工单推进到最终解决时返回 400"
 ORIGIN_ENV = {
     "deployment_commit": "DEPLOYMENT_SHA",
     "deployment_id": "DEPLOYMENT_ID",
@@ -63,10 +64,13 @@ def _matching_bug_id(item: object, *, manual: bool = False) -> int | None:
 
 
 def _lookup(client: httpx.Client, headers: dict, *, manual: bool = False) -> int | None:
-    criteria = {"keyword": S13_ERROR_DETAIL} if manual else {"tag": FINGERPRINT}
+    # The test API's ticket_type and JSON tag filters can hide matching Bug rows.
+    # Search by text and validate the project, type and fingerprint on each result.
+    criteria = {"keyword": S13_ERROR_DETAIL} if manual else {"title": TITLE, "title_op": "equals"}
+    oldest_match = None
     for page in range(1, 11):
         response = client.get(TASKS, headers=headers, params={
-            "project_id": PROJECT, "ticket_type": "bug", **criteria, "page": page, "size": 100,
+            "project_id": PROJECT, **criteria, "page": page, "size": 100,
         })
         payload = _response_object(response)
         items = payload.get("items")
@@ -75,10 +79,10 @@ def _lookup(client: httpx.Client, headers: dict, *, manual: bool = False) -> int
             raise ValueError("invalid ticket list")
         for item in items:
             ticket_id = _matching_bug_id(item, manual=manual)
-            if ticket_id is not None:
-                return ticket_id
+            if ticket_id is not None and (oldest_match is None or ticket_id < oldest_match):
+                oldest_match = ticket_id
         if page >= pages:
-            return None
+            return oldest_match
     raise ValueError("ticket lookup exceeded the pagination limit")
 
 
@@ -99,7 +103,7 @@ def _ticket_payload(origin: dict, initial: list[dict], recheck: dict) -> dict:
         f"{SCENARIO_LABELS[row['scenario']]} #{row['ticket_id']}" for row in initial
     )
     return {
-        "title": "[自动化缺陷][测试] 普通报障工单推进到最终解决时返回 400",
+        "title": TITLE,
         "description": "\n".join([
             f"测试站版本 {origin['deployment_commit']}",
             f"部署记录 {origin['deployment_id']}（运行 {origin['deployment_run_id']}，"
