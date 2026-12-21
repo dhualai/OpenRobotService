@@ -1505,6 +1505,8 @@ jobs:
           cp deploy/deploy.py deploy/notify.py deploy/notify_image.py _artifacts/deploy/
           # 数据库结构校验脚本：部署前置门禁由 deploy.py 从同目录调用
           cp backend/scripts/schema_sync.py _artifacts/deploy/
+          # 智库迁移版本校验脚本：与后端结构门禁同口径（test sync / prod check）
+          cp doc-service/scripts/kb_schema_sync.py _artifacts/deploy/
           cp -r deploy/assets _artifacts/deploy/assets
           # 发布说明：test/prod 部署成功时通知「更新日志」卡片的内容来源
           #（缺失不阻断构建，此时 notify.py 会自动退回默认版面）
@@ -1826,7 +1828,8 @@ jobs:
         run: |
           set -o pipefail
           # 数据库结构处理模式：仓库 variable DEPLOY_SCHEMA_MODE 可覆盖（off/check/sync）。
-          # 默认 test 自动补列（sync）、prod 只读校验（check）——先观察 prod 误报率再放开。
+          # 后端（补列/索引）与智库（alembic 迁移）共用此口径：默认 test 自动同步（sync）、
+          # prod 只读校验（check）——先观察 prod 误报率再放开。
           schema_mode="${SCHEMA_MODE_OVERRIDE:-}"
           if [ -z "$schema_mode" ]; then
             if [ "$ENV_NAME" = "prod" ]; then schema_mode="check"; else schema_mode="sync"; fi
@@ -1899,10 +1902,10 @@ jobs:
           fi
           rollback_label="否"
           if [ "$auto_rollback" = "yes" ]; then rollback_label="**是（健康检查未通过，已回滚）**"; fi
-          schema_info="${DEPLOY_SCHEMA_SUMMARY:-（本次未涉及后端）}"
+          schema_info="${DEPLOY_SCHEMA_SUMMARY:-（本次未涉及后端/智库）}"
           case "${DEPLOY_SCHEMA_MODE:-}" in
             off) schema_info="已跳过（--schema-mode off）" ;;
-            "") schema_info="（本次未涉及后端）" ;;
+            "") schema_info="（本次未涉及后端/智库）" ;;
           esac
           if [ "${DEPLOY_SCHEMA_BLOCKED:-no}" = "yes" ]; then
             schema_info="**$schema_info —— 已中止部署**"
@@ -1973,6 +1976,43 @@ jobs:
           echo "test_report_url=$url" >> "$GITHUB_OUTPUT"
           echo "测试报告链接: ${url:-（未配置 TEST_REPORT_PAGE_URL，且未找到 Test Gate 运行）}"
 
+      - name: Record deployment
+        id: record-deployment
+        # 记录实际发布的 SHA。环境 job 自动创建的记录使用触发工作流时的 SHA。
+        if: ${{ steps.apply.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        env:
+          DEPLOYMENT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_ENVIRONMENT: ${{ needs.plan.outputs.environment }}
+        with:
+          script: |
+            const repository = { owner: context.repo.owner, repo: context.repo.repo };
+            const sha = process.env.DEPLOYMENT_SHA;
+            const environment = process.env.DEPLOYMENT_ENVIRONMENT;
+            const { data: deployment } = await github.rest.repos.createDeployment({
+              ...repository,
+              ref: sha,
+              environment,
+              auto_merge: false,
+              required_contexts: [],
+              transient_environment: true,
+            });
+            if (environment === 'test') {
+              if (deployment.sha !== sha || !Number.isSafeInteger(deployment.id) || deployment.id < 1) {
+                throw new Error('创建的部署记录与实际发布提交不一致');
+              }
+              const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+              await github.rest.repos.createDeploymentStatus({
+                ...repository,
+                deployment_id: deployment.id,
+                state: 'success',
+                log_url: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}`,
+                auto_inactive: false,
+              });
+              core.setOutput('deployment_id', String(deployment.id));
+            }
+
       - name: Capture test deployment notification
         id: test-notice
         if: ${{ success() && needs.plan.outputs.environment == 'test' }}
@@ -1991,6 +2031,7 @@ jobs:
           COMPONENTS: ${{ needs.plan.outputs.components }}
           GIT_REF: ${{ needs.plan.outputs.git_ref }}
           COMMIT_SHA: ${{ needs.plan.outputs.git_sha }}
+          DEPLOYMENT_ID: ${{ steps.record-deployment.outputs.deployment_id }}
           SKIP_GATE: ${{ needs.plan.outputs.skip_gate }}
           PYTEST_OUTCOME: ${{ needs.gate_backend.outputs.pytest_outcome }}
           VITEST_OUTCOME: ${{ needs.gate_frontend.outputs.vitest_outcome }}
@@ -2006,7 +2047,8 @@ jobs:
           sys.path.insert(0, "_artifacts/deploy")
           from notify import collect
           data = dict(run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
-                      sha=os.environ["COMMIT_SHA"], context=collect())
+                      sha=os.environ["COMMIT_SHA"], deployment_id=os.environ["DEPLOYMENT_ID"],
+                      context=collect())
           request = json.dumps(data, ensure_ascii=False)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"request={request}", file=output)
@@ -2078,27 +2120,6 @@ jobs:
                   -H "Content-Type: application/json" -d "$payload" "$api" > /dev/null
             echo "已创建发行说明 Release（tag=prod-release-notes，$(wc -c < "$f") 字节）"
           fi
-
-      - name: Record deployment
-        # 为「下次部署」的工单验收提供范围起点：ticket-acceptance 用
-        # Deployments API 找最近一次 success 部署的 sha。失败不阻断部署。
-        # ref 一律传本次部署的确切 sha：传分支名时 API 会解析成「创建请求那一刻
-        # 的分支 HEAD」，部署进行中若有新合并，sha 会漂移到没部署过的提交上，
-        # 下次的拓扑窗口/工单验收范围起点就错了。
-        if: ${{ steps.apply.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.repos.createDeployment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: '${{ needs.plan.outputs.git_sha }}',
-              environment: '${{ needs.plan.outputs.environment }}',
-              auto_merge: false,
-              required_contexts: [],
-              transient_environment: true,
-            });
 
   # 只交接，报告等待在独立 Test Gate 运行中，释放同环境部署并发组。
   queue-test-report-notification:

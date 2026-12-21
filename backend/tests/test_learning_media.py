@@ -43,6 +43,20 @@ def media_service(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_deleted_article_rejects_media_access(learning_db, monkeypatch):
+    media, storage = media_service(monkeypatch)
+    article = await new_article(learning_db)
+    await service.delete_article(learning_db, administrator(), article['id'], article['revision'])
+    with pytest.raises(HTTPException) as missing:
+        await media.url(learning_db, administrator(), article['id'], 'a' * 32 + '.png')
+    assert missing.value.status_code == 404
+    with pytest.raises(HTTPException) as missing:
+        await media.upload(learning_db, administrator(), article['id'], UploadFile(filename='image.png', file=BytesIO(b'')))
+    assert missing.value.status_code == 404
+    storage.upload_bytes.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_media_upload_save_and_reading_preserve_reference(learning_db, monkeypatch):
     media, storage = media_service(monkeypatch)
     article = await new_article(learning_db)

@@ -259,3 +259,39 @@ def test_business_report_can_load_evidence_from_a_selected_ui_run():
     assert any(path.endswith("/p0-ticket-return-evidence.json") for path in artifacts)
     verify = next(step for step in ui_steps if step.get("id") == "verify-deployment")
     assert 'git diff --quiet "$UI_DEPLOYMENT_COMMIT" HEAD -- frontend backend ai deploy doc-service' in verify["run"]
+
+
+def test_post_deployment_ui_rechecks_all_evidence_against_the_recorded_deployment():
+    workflows = Path(__file__).resolve().parents[4] / ".github/workflows"
+    deploy = yaml.safe_load((workflows / "deploy-split.yml").read_text(encoding="utf-8"))
+    gate = yaml.safe_load((workflows / "test-gate.yml").read_text(encoding="utf-8"))
+    ui = yaml.safe_load((workflows / "ui-regression.yml").read_text(encoding="utf-8"))
+
+    deploy_steps = deploy["jobs"]["deploy"]["steps"]
+    record = next(step for step in deploy_steps if step.get("id") == "record-deployment")
+    capture = next(step for step in deploy_steps if step.get("id") == "test-notice")
+    assert deploy_steps.index(record) < deploy_steps.index(capture)
+    assert record["env"]["DEPLOYMENT_SHA"] == "${{ needs.plan.outputs.git_sha }}"
+    assert record["continue-on-error"]
+    assert "createDeploymentStatus" in record["with"]["script"]
+    assert capture["env"]["DEPLOYMENT_ID"] == "${{ steps.record-deployment.outputs.deployment_id }}"
+
+    prepare = gate["jobs"]["prepare-deployment-report"]
+    assert prepare["outputs"]["deployment_id"] == "${{ steps.prepare.outputs.deployment_id }}"
+    assert gate["jobs"]["test-site-ui"]["with"]["deployment_id"] == (
+        "${{ needs.prepare-deployment-report.outputs.deployment_id }}"
+    )
+    ui_steps = ui["jobs"]["ui-regression"]["steps"]
+    for name in (
+        "Verify active test deployment",
+        "Run ticket transfer UI regression",
+        "Recheck the active test deployment before accepting evidence",
+    ):
+        step = next(step for step in ui_steps if step.get("name") == name)
+        assert step["env"]["UI_DEPLOYMENT_ID"] == "${{ inputs.deployment_id }}"
+        if step.get("id") != "verify-deployment":
+            assert step["env"]["UI_DEPLOYMENT_SNAPSHOT"] == (
+                "${{ steps.verify-deployment.outputs.deployment_snapshot }}"
+            )
+    export = next(step for step in ui_steps if step.get("id") == "record-evidence")
+    assert "steps.recheck-deployment.outcome == 'success'" in export["if"]

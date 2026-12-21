@@ -88,6 +88,7 @@ export interface Generation {
 
 export interface ArticleSummary {
   id: string;
+  revision: number;
   title: string;
   category: string;
   active_version: number;
@@ -138,6 +139,8 @@ export const listLearningArticles = (keyword = '', state = '', page = 1) =>
   request<PageResult<ArticleSummary>>(`/articles?${query(keyword, state, page)}`);
 export const getLearningArticle = (id: string) => request<ArticleDetail>(`/articles/${id}`);
 export const createLearningArticle = (title: string, sources: SourceInput) => write<ArticleDetail>('/articles', { title, sources });
+export const deleteLearningArticle = (id: string, revision: number) =>
+  write<{ id: string; deleted: boolean }>(`/articles/${encodeURIComponent(id)}`, { revision }, 'DELETE');
 export const saveLearningArticle = (id: string, revision: number, content: ArticleContent, sources?: SourceInput) =>
   write<ArticleDetail>(`/articles/${id}`, { revision, content, ...(sources ? { sources } : {}) }, 'PUT');
 export const forkLearningArticle = (id: string, revision: number) => write<ArticleDetail>(`/articles/${id}/fork`, { revision });

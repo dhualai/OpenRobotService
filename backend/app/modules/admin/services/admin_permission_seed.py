@@ -116,6 +116,10 @@ PERMISSION_SEEDS = [
                code='backend:tasks:convert-feature-requirement', name='功能需求转需求单',
                resource_type='backend', action='operate', enabled='true',
                description='将功能需求工单升级为需求单（REQUIREMENT），自动重置步骤进入需求进度流程'),
+    Permission(id='perm_backend_tasks_relation',
+               code='backend:tasks:relation', name='工单关联操作',
+               resource_type='backend', action='operate', enabled='true',
+               description='创建 / 删除工单关联（前置、子任务、重复等关系）；创建子任务也复用此权限'),
 
     # ── 知识沉淀 / 高价值问题 / 知识榜 ──
     Permission(id='perm_backend_archive_report_write',

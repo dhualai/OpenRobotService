@@ -191,7 +191,7 @@ export default function StepNegotiationCard({
   const isCreatorSide = isReporter || isPrincipal;
 
   const status = (detail?.status || '').toLowerCase();
-  // 终态（已解决/已关闭/已取消）：保留节点信息展示，但隐藏卡内所有操作按钮
+  // 终态标记（仅用于内部按钮/文案显示判断；整体卡片隐藏由下方引导态之后的 inactiveStatuses 处理）
   const isTerminal = ['resolved', 'closed', 'canceled', 'cancelled'].includes(status);
   // 暂停请求中：处理人已请求暂停、等待提单人确认——节点信息保留、回合协商冻结
   const isPauseRequested = status === 'pending_requested';
@@ -279,6 +279,17 @@ export default function StepNegotiationCard({
       </div>
     );
   }
+
+  // 非活跃生命周期终态（已有关联步骤但工单已完结）：整体隐藏「工单阶段性处理」卡片
+  // 活跃态保留：new / in_progress / pending / pending_requested / unsolvable_requested / planning / testing / publishing
+  const inactiveStatuses = new Set([
+    'draft',                      // 草稿（一定没有 stepName，上方引导态分支已提前拦截；此处兜底）
+    'resolved', 'closed', 'canceled', 'cancelled',
+    'unsolvable',                 // 无法解决终态（虽可回到 in_progress，但默认视为结束）
+    'archiving', 'archived',      // 知识沉淀中/已沉淀
+    'published',                  // 版本单终态
+  ]);
+  if (inactiveStatuses.has(status)) return null;
 
   const endtimeText = detail?.curr_step_endtime ? formatRawDateTime(detail.curr_step_endtime) : '';
   // 最新协商理由：从系统评论中解析（negotiate-step 评论含"缘由："/旧文案"理由："）。

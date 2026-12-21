@@ -1,0 +1,1998 @@
+{
+  "catalog_version": "1.0",
+  "doc_title": "USP 产品接口文档",
+  "doc_version": "V2.5",
+  "source_format": "PDF（47 页）",
+  "revision_history": [
+    {
+      "version": "V1.0",
+      "change": "初版"
+    },
+    {
+      "version": "V1.1",
+      "change": "添加查询机器人接口"
+    },
+    {
+      "version": "V1.2",
+      "change": "添加批量取消任务接口,更新部分接口字 段"
+    },
+    {
+      "version": "V1.3",
+      "change": "添加触发前置条件接口,补充部分接口细 节"
+    },
+    {
+      "version": "V1.4",
+      "change": "补充部分接口的请求示例"
+    },
+    {
+      "version": "V1.5",
+      "change": "添加机器人命令接口"
+    },
+    {
+      "version": "V1.6",
+      "change": "添加库位状态查询接口"
+    },
+    {
+      "version": "V1.7",
+      "change": "添加修改任务优先级接口及websocket接 口"
+    },
+    {
+      "version": "V1.8",
+      "change": "添加创建任务时参数指定原子任务id，动 作参数actionParameters ，回调响应示 例，添加回调开始请求状PROCESSING 。"
+    },
+    {
+      "version": "V1.9",
+      "change": "回调动作是大写，应修改成pick drop与创 建任务一致"
+    },
+    {
+      "version": "V2.0",
+      "change": "添加强制完成回调状态FORCE_FINISH-强 制完成"
+    },
+    {
+      "version": "V2.1",
+      "change": "添加触发后置条件接口、原子任务取消接 口、原子任务追加接口，创建任务补充后 置条件字段"
+    },
+    {
+      "version": "V2.2",
+      "change": "添加消防信号的激活和取消接口"
+    },
+    {
+      "version": "V2.3",
+      "change": "添加机器人异常查询/机器人问题诊断查 询接口"
+    },
+    {
+      "version": "V2.4",
+      "change": "添加批量创建任务接口"
+    },
+    {
+      "version": "V2.5",
+      "change": "添加强制完成整个任务/强制完成任务节 点接口"
+    }
+  ],
+  "conventions": {
+    "base_url": "现场 USP 网关地址（如 http://<usp-host>），下文 path 为网关后的相对路径",
+    "response_envelope": {
+      "code": "string，'0' 表示成功；不为 '0' 表示异常，异常提示在 message 中",
+      "data": "json，业务数据",
+      "message": "string，响应描述",
+      "pagination": "json，分页数据 {page, pages, size, total}"
+    },
+    "auth": "经 USP 网关（Nginx auth_request + MonitorPlatform 鉴权）访问；接口文档未定义鉴权细节，插件通过配置注入 token/Header",
+    "directions": {
+      "usp_provides": "USP 调度平台提供的接口（南向/北向开放接口），插件作为调用方",
+      "customer_provides": "客户（或插件）提供的回调接口，由 USP 调度在任务/节点状态变化时调用"
+    }
+  },
+  "verification": {
+    "verified_against_pdf": true,
+    "pdf_pages": 47,
+    "checked_at": "2026-12-18T11:07:31+00:00",
+    "interfaces_count": 25,
+    "errors": [],
+    "uncurated_endpoints_found": [],
+    "missing_from_pdf": []
+  },
+  "interfaces": [
+    {
+      "id": "task.create",
+      "doc_section": "1.1",
+      "name": "创建任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/wcs/task",
+      "content_type": "application/json",
+      "summary": "向 USP 下发一个任务（含任务节点列表、回调地址、节点前后置条件）。",
+      "description": "创建一个任务并指定任务节点列表；节点支持 pick/drop 动作、动作参数、节点级回调与前置/后置等待条件；任务级可配置回调地址、附加数据和请求头。",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务Id，不填写则自动生成，不可重复"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务名称"
+        },
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "设备Id，不填写则自动分车"
+        },
+        {
+          "name": "allowRobotGroup",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务允许的车组"
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "required": false,
+          "in": "body",
+          "description": "优先级，数值越大优先级越高"
+        },
+        {
+          "name": "loadType",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "载具类型编号"
+        },
+        {
+          "name": "loadId",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "载具编号"
+        },
+        {
+          "name": "notificationUrl",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务回调路径（对应 2.1 任务回调）"
+        },
+        {
+          "name": "notificationData",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "任务级回调附加数据"
+        },
+        {
+          "name": "notificationHeader",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "任务级回调请求头"
+        },
+        {
+          "name": "taskNodeList[]",
+          "type": "jsonArray",
+          "required": true,
+          "in": "body",
+          "description": "任务节点列表（必填）"
+        },
+        {
+          "name": "taskNodeList[].id",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "原子任务Id，不可重复"
+        },
+        {
+          "name": "taskNodeList[].storageLocationId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "库位Id"
+        },
+        {
+          "name": "taskNodeList[].action",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "执行动作：pick-取货，drop-放货"
+        },
+        {
+          "name": "taskNodeList[].actionParameters",
+          "type": "jsonArray",
+          "required": false,
+          "in": "body",
+          "description": "动作参数数组，元素为 {\"key\": \"height\", \"value\": 0.1}，高度默认单位米"
+        },
+        {
+          "name": "taskNodeList[].notificationUrl",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务节点回调路径（对应 2.2 任务节点回调）"
+        },
+        {
+          "name": "taskNodeList[].notificationData",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "任务节点级回调附加数据"
+        },
+        {
+          "name": "taskNodeList[].notificationHeader",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "任务节点级回调请求头"
+        },
+        {
+          "name": "taskNodeList[].precondition",
+          "type": "boolean",
+          "required": false,
+          "in": "body",
+          "description": "开始节点任务是否需要等待确认，默认为否"
+        },
+        {
+          "name": "taskNodeList[].postcondition",
+          "type": "boolean",
+          "required": false,
+          "in": "body",
+          "description": "完成节点任务是否需要等待确认，默认为否"
+        },
+        {
+          "name": "extra",
+          "type": "Json",
+          "required": false,
+          "in": "body",
+          "description": "额外信息，可填入需要任务关联的数据"
+        }
+      ],
+      "request_example": "{\n  \"name\": \"示例任务\",\n  \"priority\": 0,\n  \"taskNodeList\": [\n    {\n      \"id\": \"1\",\n      \"action\": \"pick\",\n      \"storageLocationId\": \"storage-01\",\n      \"precondition\": false,\n      \"notificationUrl\": \"http://127.0.0.1/taskNodeCallback\"\n    },\n    {\n      \"id\": \"2\",\n      \"action\": \"drop\",\n      \"storageLocationId\": \"storage-02\",\n      \"precondition\": false,\n      \"notificationUrl\": \"http://127.0.0.1/taskNodeCallback\"\n    }\n  ],\n  \"extra\": {}\n}",
+      "response_fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "description": "任务Id"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "description": "任务名称"
+        },
+        {
+          "name": "robotId",
+          "type": "string",
+          "description": "设备Id，不填写则自动分车"
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "description": "优先级，数值越大优先级越高"
+        },
+        {
+          "name": "taskNodeList[]",
+          "type": "jsonArray",
+          "description": "任务节点列表"
+        },
+        {
+          "name": "taskNodeList[].storageLocationId",
+          "type": "string",
+          "description": "库位Id"
+        },
+        {
+          "name": "taskNodeList[].action",
+          "type": "string",
+          "description": "执行动作：pick-取货，drop-放货"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": {\n    \"id\": \"task-01\",\n    \"name\": \"平台任务-935914\",\n    \"priority\": 0,\n    \"taskNodeList\": [\n      {\"id\": \"1\", \"action\": \"pick\", \"storageLocationId\": \"storage-01\", \"precondition\": false},\n      {\"id\": \"2\", \"action\": \"drop\", \"storageLocationId\": \"storage-02\", \"precondition\": false}\n    ],\n    \"extra\": {}\n  },\n  \"message\": \"操作成功\",\n  \"pagination\": {}\n}",
+      "notes": [
+        "节点设置 precondition/postcondition 后，需分别调用 1.6 POST /api/task/precondition、1.7 POST /api/task/postcondition 放行。",
+        "任务完成回调、节点回调由调度方按 notificationUrl 主动 POST 到调用方提供的地址（2.1 / 2.2）。",
+        "actionParameters 为数组：[{\"key\": \"height\", \"value\": 0.1}]。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "task.create_batch",
+      "doc_section": "1.2",
+      "name": "批量创建任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/wcs/tasks",
+      "content_type": "application/json",
+      "summary": "批量创建任务，请求体为任务对象数组，元素结构同 1.1 创建任务。",
+      "description": "一次请求创建多个任务；每个任务对象字段与「创建任务」(task.create) 完全一致。",
+      "params": [
+        {
+          "name": "[]",
+          "type": "array<task>",
+          "required": true,
+          "in": "body",
+          "description": "任务对象数组，元素结构同 1.1 创建任务（含 id/name/robotId/priority/taskNodeList/notificationUrl 等）"
+        }
+      ],
+      "request_example": "[{\"name\": \"任务A\", \"taskNodeList\": [{\"storageLocationId\": \"storage-01\", \"action\": \"pick\"}, {\"storageLocationId\": \"storage-02\", \"action\": \"drop\"}]}]",
+      "response_fields": [
+        {
+          "name": "[]",
+          "type": "array<task>",
+          "description": "已创建任务数组，元素含 id/name/robotId/priority/taskNodeList[{storageLocationId, action}]"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"id\": \"task-01\",\n    \"name\": \"平台任务-935914\",\n    \"priority\": 0,\n    \"taskNodeList\": [\n      {\"id\": \"1\", \"action\": \"pick\", \"storageLocationId\": \"storage-01\"},\n      {\"id\": \"2\", \"action\": \"drop\", \"storageLocationId\": \"storage-02\"}\n    ]\n  }],\n  \"message\": \"操作成功\",\n  \"pagination\": {}\n}",
+      "notes": [
+        "单个任务对象字段详见 task.create（1.1）。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "task.query",
+      "doc_section": "1.3",
+      "name": "查询任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "GET",
+      "path": "/api/tasks",
+      "content_type": null,
+      "summary": "分页查询任务列表，支持按任务Id、名称、状态、机器人、创建时间区间过滤。",
+      "description": "查询任务列表；返回任务及其任务节点状态。",
+      "params": [
+        {
+          "name": "page",
+          "type": "int",
+          "required": false,
+          "in": "query",
+          "description": "分页，默认查询最近10条"
+        },
+        {
+          "name": "size",
+          "type": "int",
+          "required": false,
+          "in": "query",
+          "description": "每页数量，默认为10"
+        },
+        {
+          "name": "taskId",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "任务Id"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "任务名称"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "任务状态：CREATED-创建、SCHEDULING-调度中、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、FAILED-失败、CANCELED-取消"
+        },
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "机器人Id"
+        },
+        {
+          "name": "createTimeFrom",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "创建时间区间起始值"
+        },
+        {
+          "name": "createTimeTo",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "创建时间区间终止值"
+        }
+      ],
+      "request_example": "GET /api/tasks?page=1&size=10&status=FINISHED",
+      "response_fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "description": "任务Id"
+        },
+        {
+          "name": "name",
+          "type": "String|null",
+          "description": "任务名称"
+        },
+        {
+          "name": "robotId",
+          "type": "String|null",
+          "description": "设备Id"
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "description": "优先级"
+        },
+        {
+          "name": "createdTime",
+          "type": "string|null",
+          "description": "创建时间"
+        },
+        {
+          "name": "updatedTime",
+          "type": "string|null",
+          "description": "更新时间"
+        },
+        {
+          "name": "startTime",
+          "type": "string|null",
+          "description": "开始时间"
+        },
+        {
+          "name": "endTime",
+          "type": "string|null",
+          "description": "结束时间"
+        },
+        {
+          "name": "source",
+          "type": "string|null",
+          "description": "任务来源"
+        },
+        {
+          "name": "type",
+          "type": "string|null",
+          "description": "任务类型"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "任务状态：CREATED/SCHEDULING/PROCESSING/PAUSED/FINISHED/FAILED/CANCELED"
+        },
+        {
+          "name": "taskNodeList[]",
+          "type": "jsonArray",
+          "description": "任务节点列表"
+        },
+        {
+          "name": "taskNodeList[].Id",
+          "type": "string",
+          "description": "任务节点Id"
+        },
+        {
+          "name": "taskNodeList[].storageLocationId",
+          "type": "string|null",
+          "description": "库位Id"
+        },
+        {
+          "name": "taskNodeList[].action",
+          "type": "string|null",
+          "description": "执行动作 pick-取货 drop-放货"
+        },
+        {
+          "name": "taskNodeList[].status",
+          "type": "string",
+          "description": "任务节点状态：CREATED-创建、SCHEDULING-调度中、SENT-已发送给设备、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、CANCELED-取消、FAILED-失败"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"id\": \"899\",\n    \"name\": \"task-753709\",\n    \"source\": \"API_CALL\",\n    \"type\": \"BUSINESS\",\n    \"status\": \"FINISHED\",\n    \"priority\": 0,\n    \"robotId\": \"agv-0008\",\n    \"taskNodeList\": [{\n      \"id\": \"899\",\n      \"status\": \"FINISHED\",\n      \"storageLocationId\": \"storage-01\",\n      \"precondition\": true,\n      \"action\": \"pick\"\n    }]\n  }],\n  \"message\": \"操作成功\",\n  \"pagination\": {\"page\": 1}\n}",
+      "notes": [
+        "响应 data 为任务数组，分页信息在 pagination。",
+        "任务节点状态枚举与任务状态枚举不同，注意区分（节点多出 SENT）。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        11,
+        12,
+        13
+      ]
+    },
+    {
+      "id": "task.cancel_batch",
+      "doc_section": "1.4",
+      "name": "批量取消任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/tasks/cancel/batch",
+      "content_type": "application/json",
+      "summary": "批量取消任务，请求体为任务Id数组（JSON array of string）。",
+      "description": "批量取消任务。文档未提供字段表，仅提供请求示例：[\"1\", \"2\", \"3\"]。",
+      "params": [
+        {
+          "name": "[]",
+          "type": "array<string>",
+          "required": true,
+          "in": "body",
+          "description": "任务Id数组，示例 [\"1\",\"2\",\"3\"]（文档未单列字段表，以请求示例为准）"
+        }
+      ],
+      "request_example": "[\"1\", \"2\", \"3\"]",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "文档仅给出请求示例，未给出字段表；请求体为任务Id字符串数组。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        14
+      ]
+    },
+    {
+      "id": "robot.query",
+      "doc_section": "1.5",
+      "name": "查询机器人",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "GET",
+      "path": "/api/robots",
+      "content_type": null,
+      "summary": "查询机器人（车辆）列表：状态、电量、速度、坐标、朝向、当前任务等。",
+      "description": "分页查询机器人；支持按机器人Id、类型、连接状态、工作状态、是否急停、地图、操作模式、是否异常过滤。",
+      "params": [
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "机器人Id"
+        },
+        {
+          "name": "robotTypeId",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "机器人类型Id"
+        },
+        {
+          "name": "connectionState",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "连接状态：ONLINE:在线、OFFLINE:离线、CONNECTIONBROKEN:掉线"
+        },
+        {
+          "name": "workState",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "工作状态：IDLE:空闲、WORKING:工作中、CHARGING:充电中、GO_CHARGING:去充电、GO_REST:去休息、AVOIDING:避让中"
+        },
+        {
+          "name": "paused",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "是否急停 true或者false"
+        },
+        {
+          "name": "mapId",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "地图编号"
+        },
+        {
+          "name": "operatingMode",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "操作模式：AUTOMATIC:自动模式、MANUAL:手动模式"
+        },
+        {
+          "name": "existError",
+          "type": "string",
+          "required": false,
+          "in": "query",
+          "description": "是否异常 true或者false"
+        },
+        {
+          "name": "page",
+          "type": "int",
+          "required": false,
+          "in": "query",
+          "description": "第几页，默认为1"
+        },
+        {
+          "name": "size",
+          "type": "int",
+          "required": false,
+          "in": "query",
+          "description": "每页数量，默认为10"
+        }
+      ],
+      "request_example": "GET /api/robots?page=1&size=10\nGET /api/robots?robotId=robot-01\nGET /api/robots?connectionState=ONLINE\nGET /api/robots?workState=IDLE&robotTypeId=XS1152",
+      "response_fields": [
+        {
+          "name": "name",
+          "type": "String|null",
+          "description": "机器人名称"
+        },
+        {
+          "name": "robotId",
+          "type": "string|null",
+          "description": "设备Id"
+        },
+        {
+          "name": "createdTime",
+          "type": "string|null",
+          "description": "创建时间"
+        },
+        {
+          "name": "updatedTime",
+          "type": "string|null",
+          "description": "更新时间"
+        },
+        {
+          "name": "connectionState",
+          "type": "string",
+          "description": "连接状态：ONLINE/OFFLINE/CONNECTIONBROKEN"
+        },
+        {
+          "name": "workState",
+          "type": "string",
+          "description": "工作状态：IDLE/WORKING/CHARGING/GO_CHARGING/GO_REST/AVOIDING"
+        },
+        {
+          "name": "operatingMode",
+          "type": "string",
+          "description": "操作模式：AUTOMATIC/MANUAL"
+        },
+        {
+          "name": "battery",
+          "type": "integer",
+          "description": "机器人电量"
+        },
+        {
+          "name": "speed",
+          "type": "Float",
+          "description": "机器人速度"
+        },
+        {
+          "name": "existError",
+          "type": "boolean",
+          "description": "是否异常"
+        },
+        {
+          "name": "paused",
+          "type": "boolean",
+          "description": "是否急停"
+        },
+        {
+          "name": "robotTypeId",
+          "type": "string",
+          "description": "机器人类型ID"
+        },
+        {
+          "name": "robotClass",
+          "type": "string",
+          "description": "机器人类型，如 FORKLIFT:普通叉车、CARRIER:潜伏车"
+        },
+        {
+          "name": "robotTypeName",
+          "type": "string",
+          "description": "机器人类型名称"
+        },
+        {
+          "name": "mapId",
+          "type": "string|null",
+          "description": "地图id"
+        },
+        {
+          "name": "x",
+          "type": "Float",
+          "description": "x 坐标"
+        },
+        {
+          "name": "y",
+          "type": "Float",
+          "description": "y 坐标"
+        },
+        {
+          "name": "theta",
+          "type": "Float",
+          "description": "朝向角度，弧度"
+        },
+        {
+          "name": "degree",
+          "type": "Float",
+          "description": "朝向角度，度"
+        },
+        {
+          "name": "currentTaskId",
+          "type": "string",
+          "description": "当前任务ID"
+        },
+        {
+          "name": "ip",
+          "type": "string",
+          "description": "机器人ip"
+        },
+        {
+          "name": "runningState",
+          "type": "string|array",
+          "description": "运行状态：NORMAL/OFFLINE/ERROR/PAUSED/MANUAL/LOW_BATTERY/DISABLE_SCHEDULE/UN_LOCATED/EXIST_RESIDUAL_ORDER（响应示例为数组，如 [\"LOW_BATTERY\"]）"
+        },
+        {
+          "name": "enableSchedule",
+          "type": "boolean",
+          "description": "机器人启用或禁用"
+        },
+        {
+          "name": "schedulable",
+          "type": "boolean",
+          "description": "机器人状态能否调度（物理状态）"
+        },
+        {
+          "name": "robotGroups",
+          "type": "String",
+          "description": "机器人组id"
+        },
+        {
+          "name": "isLoaded",
+          "type": "boolean",
+          "description": "是否载货"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"robotId\": \"agv-0001\",\n    \"connectionState\": \"ONLINE\",\n    \"workState\": \"IDLE\",\n    \"operatingMode\": \"AUTOMATIC\",\n    \"battery\": 0,\n    \"speed\": 0,\n    \"existError\": false,\n    \"paused\": false,\n    \"robotTypeId\": \"XCD-061\",\n    \"robotClass\": \"CARRIER\",\n    \"robotTypeName\": \"潜伏顶升机器人(600kg)\",\n    \"mapId\": \"map_2\",\n    \"x\": -0.3236,\n    \"y\": 1.9099,\n    \"theta\": 0.09,\n    \"degree\": 5.16,\n    \"currentTaskId\": null,\n    \"runningState\": [\"LOW_BATTERY\"],\n    \"enableSchedule\": true,\n    \"schedulable\": false\n  }]\n}",
+      "notes": [
+        "字段表把 runningState 描述为枚举字符串，但响应示例为数组（[\"LOW_BATTERY\"]），解析时需兼容两种形态。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    {
+      "id": "task.precondition",
+      "doc_section": "1.6",
+      "name": "触发前置条件",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/task/precondition",
+      "content_type": "application/json",
+      "summary": "上游调用以触发任务节点的前置条件，任务继续执行。",
+      "description": "任务的节点设置前置条件后，需完成前置条件后继续执行；上游下发调用触发前置条件接口后，任务会继续执行。",
+      "params": [
+        {
+          "name": "taskId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "原子任务Id"
+        }
+      ],
+      "request_example": "{\"taskId\": \"task-01\", \"taskNodeId\": \"taskNode-01\"}",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        19
+      ]
+    },
+    {
+      "id": "task.postcondition",
+      "doc_section": "1.7",
+      "name": "触发后置条件",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/task/postcondition",
+      "content_type": "application/json",
+      "summary": "上游调用以确认任务节点后置条件，节点完成并继续执行后续节点。",
+      "description": "任务的节点设置后置条件后，节点任务完成时需等待上游确认，上游调用触发后置条件接口后，节点任务完成并继续执行后续节点。",
+      "params": [
+        {
+          "name": "taskId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "原子任务Id"
+        }
+      ],
+      "request_example": "{\"taskId\": \"task-01\", \"taskNodeId\": \"taskNode-01\"}",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        19,
+        20
+      ]
+    },
+    {
+      "id": "task.cancel_node",
+      "doc_section": "1.8",
+      "name": "原子任务取消",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/task/cancelTaskNode",
+      "content_type": "application/json",
+      "summary": "取消任务中指定的原子任务节点，支持取消后等待或继续执行后续节点。",
+      "description": "取消任务中指定的原子任务节点，支持取消后等待或继续执行后续节点。",
+      "params": [
+        {
+          "name": "taskId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "要取消的原子任务Id"
+        },
+        {
+          "name": "waitMode",
+          "type": "boolean",
+          "required": false,
+          "in": "body",
+          "description": "等待模式：true 表示取消后等待，false 表示继续执行下一个节点；默认为 true"
+        }
+      ],
+      "request_example": "{\"taskId\": \"123\", \"taskNodeId\": \"456\", \"waitMode\": true}",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        21
+      ]
+    },
+    {
+      "id": "task.append_node",
+      "doc_section": "1.9",
+      "name": "原子任务追加",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "PUT",
+      "path": "/api/task/appendTaskNode",
+      "content_type": "application/json",
+      "summary": "向已有任务追加原子任务节点（仅当最后一个原子任务 postcondition=true 且尚未确认完成）。",
+      "description": "向已有任务追加原子任务节点。仅当任务最后一个原子任务设置了后置条件（postcondition=true）且尚未确认完成时允许追加；已执行或正在执行的原子任务不可修改。",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeList[]",
+          "type": "jsonArray",
+          "required": true,
+          "in": "body",
+          "description": "追加的任务节点列表，节点结构同创建任务 taskNode（storageLocationId/action/actionParameters/notificationUrl/precondition/postcondition 等）"
+        }
+      ],
+      "request_example": "{\"id\": \"task-01\", \"taskNodeList\": [{\"storageLocationId\": \"storage-02\", \"action\": \"drop\"}]}",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "只能追加到设置了 postcondition=true 且未确认完成的最后一个节点之后。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        21,
+        22
+      ]
+    },
+    {
+      "id": "task.query_batch",
+      "doc_section": "1.10",
+      "name": "通过任务ID批量查询任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/queryTaskBatch",
+      "content_type": "application/json",
+      "summary": "按任务Id数组批量查询任务详情。",
+      "description": "通过任务ID批量查询任务，返回结构同查询任务。",
+      "params": [
+        {
+          "name": "taskIds",
+          "type": "Array",
+          "required": true,
+          "in": "body",
+          "description": "任务Id数组"
+        }
+      ],
+      "request_example": "{\"taskIds\": [\"task-01\", \"task-02\"]}",
+      "response_fields": [
+        {
+          "name": "[]",
+          "type": "array<task>",
+          "description": "任务数组，字段同 task.query（id/name/robotId/priority/status/taskNodeList 等）"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"id\": \"899\",\n    \"status\": \"FINISHED\",\n    \"taskNodeList\": [{\"id\": \"899\", \"status\": \"FINISHED\", \"storageLocationId\": \"storage-01\", \"action\": \"pick\"}]\n  }],\n  \"message\": \"操作成功\",\n  \"pagination\": {}\n}",
+      "notes": [],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        23,
+        24,
+        25,
+        26
+      ]
+    },
+    {
+      "id": "robot.command",
+      "doc_section": "1.11",
+      "name": "机器人命令",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/robot/command",
+      "content_type": "application/json",
+      "summary": "向指定机器人下发命令（停止充电/暂停/重置/重定位/启用禁用/拉取设备信息等）。",
+      "description": "向指定机器人下发控制命令。",
+      "params": [
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "机器人Id"
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "命令：STOP_CHARGING 停止充电、STOP_PAUSE 取消暂停、START_PAUSE 开始暂停、RESET 重置设备、INIT_POSITION 重定位、FLUSH 解除车辆、ENABLE_SCHEDULE 启用车辆、DISABLE_SCHEDULE 禁用车辆、FACTSHEET_REQUEST 拉取设备信息"
+        },
+        {
+          "name": "parameters",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "命令参数；重定位（INIT_POSITION）示例：{\"mapId\":\"test\",\"x\":0,\"y\":0,\"theta\":0}"
+        }
+      ],
+      "request_example": "{\"robotId\": \"agv-0001\", \"type\": \"PAUSE\", \"param\": {}}\n\n// 重定位示例\n{\"robotId\": \"agv-0063\", \"type\": \"INIT_POSITION\", \"parameters\": {\"mapId\": \"test\", \"x\": 0, \"y\": 0, \"theta\": 0}}",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "文档请求示例使用 \"type\":\"PAUSE\" 与 \"param\":{}，与字段表枚举（START_PAUSE/STOP_PAUSE 等）及 1.11.3 示例（parameters）不一致，使用前需确认。",
+        "1.23 强制完成任务节点同样复用本接口（type=FORCE_FINISH_ROBOT_TASK）。"
+      ],
+      "danger": true,
+      "danger_note": "机器人控制/重置类接口，调用可能改变现场车辆状态或引发安全风险；无明确需求授权不得调用。",
+      "doc_pages": [
+        27,
+        28
+      ]
+    },
+    {
+      "id": "storage.query",
+      "doc_section": "1.12",
+      "name": "库位状态查询",
+      "group": "库位",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/storagePlatform/storage/queryStorage",
+      "content_type": "application/json",
+      "summary": "分页查询库位及空满状态（FULL/EMPTY/RESERVED），支持按 occupyState 过滤。",
+      "description": "查询库位状态；请求体可带 page、size、filters 过滤（如查询满库位 occupyState=FULL 或空库位 occupyState=EMPTY）。",
+      "params": [
+        {
+          "name": "page",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "分页，默认查询最近10条"
+        },
+        {
+          "name": "size",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "每页数量，默认为10"
+        },
+        {
+          "name": "filters",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "查询过滤参数；请求示例结构：{\"field\": \"occupyState\", \"op\": \"eq\", \"value\": \"FULL\"}；字段表列出 occupyState/op/value，value：FULL 满、EMPTY 空、RESERVED 已预定"
+        }
+      ],
+      "request_example": "{\n  \"filters\": {\n    \"field\": \"occupyState\",\n    \"op\": \"eq\",\n    \"value\": \"FULL\"\n  }\n}",
+      "response_fields": [
+        {
+          "name": "mapId",
+          "type": "string",
+          "description": "地图名称"
+        },
+        {
+          "name": "level",
+          "type": "String|null",
+          "description": "库位所在层"
+        },
+        {
+          "name": "operateHeight",
+          "type": "integer",
+          "description": "库位操作高度"
+        },
+        {
+          "name": "occupyState",
+          "type": "String|null",
+          "description": "库位空满状态（FULL/EMPTY/RESERVED）"
+        },
+        {
+          "name": "storageType",
+          "type": "String|null",
+          "description": "库位类型"
+        },
+        {
+          "name": "id",
+          "type": "String|null",
+          "description": "库位id"
+        },
+        {
+          "name": "businessId",
+          "type": "String|null",
+          "description": "库位编号"
+        },
+        {
+          "name": "pointId",
+          "type": "String|null",
+          "description": "库位所在点位"
+        }
+      ],
+      "response_example": "{\n  \"code\": 0,\n  \"data\": [{\n    \"id\": \"300185_1\",\n    \"mapId\": \"1\",\n    \"level\": 1,\n    \"operateHeight\": 0.15,\n    \"storageType\": \"FLAT_STORAGE\",\n    \"occupyState\": \"FULL\",\n    \"pointId\": \"300185\",\n    \"detectPointId\": \"300073\"\n  }]\n}",
+      "notes": [
+        "过滤示例使用 filters.field 指定字段（{\"field\":\"occupyState\",\"op\":\"eq\",\"value\":\"FULL\"}），字段表却写 occupyState/op/value，注意以请求示例结构为准。",
+        "响应 data 为库位数组，完整字段以响应示例为准（包含 id、occupyState、pointId、detectPointId、mapId、storageType 等）。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        28,
+        29,
+        30,
+        31
+      ]
+    },
+    {
+      "id": "task.update_priority",
+      "doc_section": "1.13",
+      "name": "修改任务优先级",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/tasks/updatePriority",
+      "content_type": "application/json",
+      "summary": "批量修改任务优先级（需调度基础配置 task_sorting_strategy=robot_group_priority_time）。",
+      "description": "批量修改任务优先级，优先级数值越大优先级越高；调度池中的任务会同步更新优先级，不存在的任务会跳过并返回失败列表。",
+      "params": [
+        {
+          "name": "taskIdList",
+          "type": "jsonArray",
+          "required": true,
+          "in": "body",
+          "description": "任务Id列表"
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "required": true,
+          "in": "body",
+          "description": "优先级，数值越大优先级越高"
+        }
+      ],
+      "request_example": "{\"taskIdList\": [\"task-01\", \"task-02\", \"task-03\"], \"priority\": 10}",
+      "response_fields": [
+        {
+          "name": "success",
+          "type": "boolean",
+          "description": "修改是否成功"
+        },
+        {
+          "name": "updatedCount",
+          "type": "integer",
+          "description": "实际更新成功的任务数量"
+        },
+        {
+          "name": "failedTaskIds",
+          "type": "jsonArray",
+          "description": "更新失败的任务Id列表（如有）"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": {\"success\": true, \"updatedCount\": 3, \"failedTaskIds\": []}, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "需配合调度基础配置 task_sorting_strategy：robot_group_priority_time。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        32,
+        33
+      ]
+    },
+    {
+      "id": "socket.twin",
+      "doc_section": "1.14",
+      "name": "USP-数字孪生 websocket 接口",
+      "group": "实时数据",
+      "direction": "usp_provides",
+      "method": "WS",
+      "path": null,
+      "content_type": null,
+      "summary": "USP 数字孪生 websocket 接口（文档仅给出标题，未给出地址与消息格式）。",
+      "description": "文档 1.14 仅列出标题「USP-数字孪生websocket接口」，没有 url、消息格式或示例。",
+      "params": [],
+      "request_example": null,
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "接口文档信息缺失：未给出 websocket 地址与消息协议；如需使用请与 USP 对接人确认，不要臆造地址。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        33
+      ]
+    },
+    {
+      "id": "traffic_lock.update",
+      "doc_section": "1.15",
+      "name": "更新锁区状态（第三方锁区申请）",
+      "group": "地图/交通",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/mapPlatform/trafficLock/update",
+      "content_type": "application/json",
+      "summary": "启用/禁用指定锁区（第三方锁区申请）。",
+      "description": "更新锁区状态：按锁区唯一标识启用或禁用锁区。",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "锁区唯一标识"
+        },
+        {
+          "name": "enable",
+          "type": "boolean",
+          "required": true,
+          "in": "body",
+          "description": "锁区状态（true：启用，false：禁用）"
+        }
+      ],
+      "request_example": "{\"id\": \"RestrictedArea_1\", \"enable\": false}",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "属于地图/交通控制类接口，影响车辆通行。"
+      ],
+      "danger": true,
+      "danger_note": "锁区状态影响车辆通行；误操作可能造成现场阻塞或事故，无明确需求授权不得调用。",
+      "doc_pages": [
+        33,
+        34
+      ]
+    },
+    {
+      "id": "fire_region.active",
+      "doc_section": "1.16",
+      "name": "激活消防锁区",
+      "group": "地图/交通",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/fireRegion/active",
+      "content_type": "application/json",
+      "summary": "激活消防锁区（无需请求体）。",
+      "description": "激活消防信号对应的锁区，无需请求体。",
+      "params": [],
+      "request_example": "无需请求体",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "无需请求体。"
+      ],
+      "danger": true,
+      "danger_note": "消防锁区属于现场安全联动能力，误触发会影响车辆运行；无明确需求授权不得调用。",
+      "doc_pages": [
+        34,
+        35
+      ]
+    },
+    {
+      "id": "fire_region.deactivate",
+      "doc_section": "1.17",
+      "name": "解除消防锁区",
+      "group": "地图/交通",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/fireRregion/deactivate",
+      "content_type": "application/json",
+      "summary": "解除消防锁区（无需请求体）。",
+      "description": "解除消防信号对应的锁区，无需请求体。",
+      "params": [],
+      "request_example": "无需请求体",
+      "response_fields": [
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "操作结果 true"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "文档 url 原文为 /api/fireRregion/deactivate（fireRregion 多一个 r），疑似笔误；本目录按文档原文登记，使用前请与 USP 对接人确认。"
+      ],
+      "danger": true,
+      "danger_note": "消防锁区属于现场安全联动能力，误操作会影响车辆运行；无明确需求授权不得调用。",
+      "doc_pages": [
+        35
+      ]
+    },
+    {
+      "id": "robot.errors.query",
+      "doc_section": "1.18",
+      "name": "查询机器人异常",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/robotErrors",
+      "content_type": "application/json",
+      "summary": "分页查询机器人异常（故障/警告）记录。",
+      "description": "分页查询机器人异常记录：异常码、等级、状态、描述、关联任务等。",
+      "params": [
+        {
+          "name": "page",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "分页，默认查询最近10条"
+        },
+        {
+          "name": "size",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "每页数量，默认为20"
+        }
+      ],
+      "request_example": "POST /api/robotErrors\n{\"page\": 1, \"size\": 20}",
+      "response_fields": [
+        {
+          "name": "index",
+          "type": "int",
+          "description": "数据唯一索引"
+        },
+        {
+          "name": "createdTime",
+          "type": "string|null",
+          "description": "创建时间"
+        },
+        {
+          "name": "updatedTime",
+          "type": "string|null",
+          "description": "更新时间"
+        },
+        {
+          "name": "extra",
+          "type": "json object",
+          "description": "额外数据，用于定制"
+        },
+        {
+          "name": "robotId",
+          "type": "string|null",
+          "description": "设备Id"
+        },
+        {
+          "name": "robotName",
+          "type": "string|null",
+          "description": "设备名称"
+        },
+        {
+          "name": "lastReportTime",
+          "type": "string|null",
+          "description": "最后一次上报时间"
+        },
+        {
+          "name": "errorCode",
+          "type": "string|null",
+          "description": "异常码"
+        },
+        {
+          "name": "errorCodeRaw",
+          "type": "string|null",
+          "description": "异常码编号"
+        },
+        {
+          "name": "source",
+          "type": "string|null",
+          "description": "异常来源"
+        },
+        {
+          "name": "solution",
+          "type": "string|null",
+          "description": "推荐解决方法"
+        },
+        {
+          "name": "code",
+          "type": "string|null",
+          "description": "异常码编号"
+        },
+        {
+          "name": "level",
+          "type": "string|null",
+          "description": "异常等级：WARNING-警告、FATAL-故障"
+        },
+        {
+          "name": "references",
+          "type": "json",
+          "description": "异常参考数据"
+        },
+        {
+          "name": "status",
+          "type": "string|null",
+          "description": "异常状态：RESOLVED-已恢复、ONGOING-持续中"
+        },
+        {
+          "name": "description",
+          "type": "string|null",
+          "description": "异常描述"
+        },
+        {
+          "name": "errorHash",
+          "type": "string|null",
+          "description": "异常hash，通过车辆编号+异常码+异常等级+异常参数数据计算"
+        },
+        {
+          "name": "endTime",
+          "type": "string|null",
+          "description": "结束时间"
+        },
+        {
+          "name": "taskId",
+          "type": "string|null",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "string|null",
+          "description": "任务节点Id"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"index\": 78153,\n    \"robotId\": \"E-XQE-218\",\n    \"errorCode\": \"vda5050_path_follower\",\n    \"level\": \"WARNING\",\n    \"status\": \"ONGOING\",\n    \"description\": \"waiting schedule path\",\n    \"errorHash\": \"963674215\",\n    \"taskId\": \"462386901500406\",\n    \"taskNodeId\": \"462386901500406-pick\"\n  }],\n  \"message\": \"操作成功\",\n  \"pagination\": {\"page\": 1, \"size\": 20, \"total\": 5, \"pages\": 0}\n}",
+      "notes": [],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        36,
+        37,
+        38
+      ]
+    },
+    {
+      "id": "robot.analysis.query",
+      "doc_section": "1.19",
+      "name": "查询机器人问题诊断",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/robotAnalysis",
+      "content_type": "application/json",
+      "summary": "分页查询机器人问题诊断结果（异常编号、来源、等级、优先级、解决方法、快照等）。",
+      "description": "分页查询机器人问题诊断记录；包含来源（ROBOT/SCHEDULING_PLATFORM/NETWORK）、等级、优先级、解决方法、任务/状态/路径快照等。",
+      "params": [
+        {
+          "name": "page",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "分页，默认查询最近20条"
+        },
+        {
+          "name": "size",
+          "type": "int",
+          "required": false,
+          "in": "body",
+          "description": "每页数量，默认为20"
+        }
+      ],
+      "request_example": "POST /api/robotAnalysis\n{\"page\": 1, \"size\": 20}",
+      "response_fields": [
+        {
+          "name": "index",
+          "type": "string",
+          "description": "问题诊断索引"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "description": "唯一ID"
+        },
+        {
+          "name": "createdTime",
+          "type": "string|null",
+          "description": "创建时间"
+        },
+        {
+          "name": "updatedTime",
+          "type": "string|null",
+          "description": "更新时间"
+        },
+        {
+          "name": "extra",
+          "type": "object",
+          "description": "额外信息"
+        },
+        {
+          "name": "robotId",
+          "type": "string|null",
+          "description": "设备Id"
+        },
+        {
+          "name": "robotName",
+          "type": "string|null",
+          "description": "设备名称"
+        },
+        {
+          "name": "code",
+          "type": "string|null",
+          "description": "异常编号"
+        },
+        {
+          "name": "source",
+          "type": "string|null",
+          "description": "异常来源：ROBOT-机器人、SCHEDULING_PLATFORM-调度平台、NETWORK-网络环境"
+        },
+        {
+          "name": "level",
+          "type": "string|null",
+          "description": "异常等级：WARNING-警告、FATAL-故障"
+        },
+        {
+          "name": "priority",
+          "type": "int|null",
+          "description": "异常严重程度"
+        },
+        {
+          "name": "detail",
+          "type": "string|null",
+          "description": "异常描述"
+        },
+        {
+          "name": "solution",
+          "type": "string|null",
+          "description": "异常解决方法"
+        },
+        {
+          "name": "state",
+          "type": "string|null",
+          "description": "异常状态：RESOLVED-已恢复、ONGOING-持续中"
+        },
+        {
+          "name": "endTime",
+          "type": "string|null",
+          "description": "结束时间"
+        },
+        {
+          "name": "orderSnapshot",
+          "type": "string|null",
+          "description": "任务快照"
+        },
+        {
+          "name": "stateSnapshot",
+          "type": "json array|null",
+          "description": "设备心跳快照"
+        },
+        {
+          "name": "pathSnapshot",
+          "type": "json array|null",
+          "description": "路径快照"
+        },
+        {
+          "name": "taskSnapshot",
+          "type": "json array|null",
+          "description": "任务快照"
+        },
+        {
+          "name": "lastStateReportTime",
+          "type": "string|null",
+          "description": "最后一次状态上报"
+        },
+        {
+          "name": "references",
+          "type": "json array|null",
+          "description": "参考数据"
+        },
+        {
+          "name": "hash",
+          "type": "string|null",
+          "description": "hash"
+        },
+        {
+          "name": "taskId",
+          "type": "string|null",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "string|null",
+          "description": "任务节点Id"
+        }
+      ],
+      "response_example": "{\n  \"code\": \"0\",\n  \"data\": [{\n    \"index\": 283259,\n    \"robotId\": \"E-XQE-112\",\n    \"robotName\": \"XQE-112\",\n    \"code\": \"ROBOT_REPORT_WARNING\",\n    \"source\": [\"ROBOT\"],\n    \"level\": \"WARNING\",\n    \"priority\": 5,\n    \"detail\": \"ROBOT_REPORT_WARNING\",\n    \"solution\": [\"CHECK_ROBOT_ERROR_LIST\", \"CHECK_ROBOT\", \"REBOOT_ROBOT\", \"CONTACT_IMPLEMENTER\"],\n    \"state\": \"RESOLVED\",\n    \"taskId\": \"462387126798406\",\n    \"taskNodeId\": \"462387126798406-pick\"\n  }],\n  \"message\": \"操作成功\",\n  \"pagination\": {\"page\": 1, \"size\": 20}\n}",
+      "notes": [
+        "响应示例中 source/solution 为数组，字段表写字符串；解析时兼容两种形态。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        39,
+        40,
+        41
+      ]
+    },
+    {
+      "id": "robot.quick_rest",
+      "doc_section": "1.20",
+      "name": "一键休息",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/quickAction/robots/{robotId}/quick-rest",
+      "content_type": null,
+      "summary": "让指定机器人一键前往休息。",
+      "description": "一键休息；robotId 为路径参数。",
+      "params": [
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": true,
+          "in": "path",
+          "description": "机器人id"
+        }
+      ],
+      "request_example": "POST /api/quickAction/robots/agv-0001/quick-rest",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "文档注明：如需使用请与 USP 对接人沟通，调用时机不当可能导致机器人异常或者现场事故。"
+      ],
+      "danger": true,
+      "danger_note": "一键动作类接口；文档明确要求使用前与 USP 对接人沟通，调用时机不当可能导致机器人异常或现场事故。",
+      "doc_pages": [
+        42
+      ]
+    },
+    {
+      "id": "robot.quick_charge",
+      "doc_section": "1.21",
+      "name": "一键充电",
+      "group": "机器人",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/quickAction/robots/{robotId}/quick-charge",
+      "content_type": null,
+      "summary": "让指定机器人一键前往充电。",
+      "description": "一键充电；robotId 为路径参数。",
+      "params": [
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": true,
+          "in": "path",
+          "description": "机器人id"
+        }
+      ],
+      "request_example": "POST /api/quickAction/robots/agv-0001/quick-charge",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "文档注明：如需使用请与 USP 对接人沟通，调用时机不当可能导致机器人异常或者现场事故。"
+      ],
+      "danger": true,
+      "danger_note": "一键动作类接口；文档明确要求使用前与 USP 对接人沟通，调用时机不当可能导致机器人异常或现场事故。",
+      "doc_pages": [
+        42
+      ]
+    },
+    {
+      "id": "task.force_finish",
+      "doc_section": "1.22",
+      "name": "强制完成任务",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/tasks/forceFinish",
+      "content_type": "application/json",
+      "summary": "强制完成一个或多个任务（请求体为任务Id数组）。",
+      "description": "强制完成任务；请求体为任务Id数组，示例 [\"task-01\",\"task-02\"]。",
+      "params": [
+        {
+          "name": "[]",
+          "type": "array<string>",
+          "required": false,
+          "in": "body",
+          "description": "任务Id数组，示例 [\"task-01\",\"task-02\"]（字段表标注「任务Id数组 array[string] 否」，说明列疑似复制错误）"
+        }
+      ],
+      "request_example": "[\"task-01\", \"task-02\"]",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "文档注明：如需使用请与 USP 对接人沟通，调用时机不当可能导致机器人异常或者现场事故。",
+        "字段表说明列写「分页,默认查询最近20条」，明显为复制错误，可以请求示例（数组）为准。"
+      ],
+      "danger": true,
+      "danger_note": "强制完成类接口；文档明确要求使用前与 USP 对接人沟通，调用时机不当可能导致机器人异常或现场事故。",
+      "doc_pages": [
+        42,
+        43
+      ]
+    },
+    {
+      "id": "task.force_finish_node",
+      "doc_section": "1.23",
+      "name": "强制完成任务节点",
+      "group": "任务",
+      "direction": "usp_provides",
+      "method": "POST",
+      "path": "/api/robot/command",
+      "content_type": "application/json",
+      "summary": "强制完成任务节点（复用 /api/robot/command，type=FORCE_FINISH_ROBOT_TASK）。",
+      "description": "强制完成任务节点：复用机器人命令接口 /api/robot/command，命令类型默认 FORCE_FINISH_ROBOT_TASK，可通过 params 传 taskId/taskNodeId 做校验。",
+      "params": [
+        {
+          "name": "robotId",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "机器人编号"
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "required": true,
+          "in": "body",
+          "description": "命令类型，默认为 FORCE_FINISH_ROBOT_TASK"
+        },
+        {
+          "name": "params",
+          "type": "json",
+          "required": false,
+          "in": "body",
+          "description": "任务数据，用于校验；不需要校验可不填"
+        },
+        {
+          "name": "params.taskId",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务编号"
+        },
+        {
+          "name": "params.taskNodeId",
+          "type": "string",
+          "required": false,
+          "in": "body",
+          "description": "任务节点编号"
+        }
+      ],
+      "request_example": "{\"robotId\": \"agv-003\", \"type\": \"FORCE_FINISH_ROBOT_TASK\", \"params\": {\"taskId\": \"99911429\", \"taskNodeId\": \"99916151\"}}",
+      "response_fields": [],
+      "response_example": null,
+      "notes": [
+        "文档注明：如需使用请与 USP 对接人沟通，调用时机不当可能导致机器人异常或者现场事故。"
+      ],
+      "danger": true,
+      "danger_note": "强制完成类接口；文档明确要求使用前与 USP 对接人沟通，调用时机不当可能导致机器人异常或现场事故。",
+      "doc_pages": [
+        43
+      ]
+    },
+    {
+      "id": "callback.task",
+      "doc_section": "2.1",
+      "name": "任务回调",
+      "group": "回调",
+      "direction": "customer_provides",
+      "method": "POST",
+      "path": null,
+      "content_type": "application/json",
+      "summary": "任务完成时，调度调用客户提供的接口回馈任务信息（URL 由客户在创建任务时通过 notificationUrl 提供）。",
+      "description": "客户提供回调 URL；创建任务时通过 notificationUrl、notificationData、notificationHeader 配置。调度在任务完成/状态变化时 POST 任务信息到该 URL。",
+      "params": [
+        {
+          "name": "taskId",
+          "type": "String",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskName",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务名称"
+        },
+        {
+          "name": "source",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务来源"
+        },
+        {
+          "name": "robotId",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "设备Id"
+        },
+        {
+          "name": "taskPriority",
+          "type": "Integer",
+          "required": false,
+          "in": "body",
+          "description": "任务优先级，数值越大优先级越高"
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "required": true,
+          "in": "body",
+          "description": "任务状态：PROCESSING-开始（进行中）、FINISHED-完成、CANCELED-取消、FAILED-失败、FORCE_FINISH-强制完成"
+        },
+        {
+          "name": "startTime",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务开始时间"
+        },
+        {
+          "name": "endTime",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务结束时间"
+        },
+        {
+          "name": "taskType",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务类型：CARRY-普通搬运、NAVIGATE-纯导航、CHARGE-充电、REST-休息、EVADE-避让、PICK-取货、DROP-放货"
+        }
+      ],
+      "request_example": null,
+      "response_fields": [
+        {
+          "name": "code",
+          "type": "string",
+          "description": "回调接收方需返回 {\"code\":\"0\",\"data\":true,\"message\":\"操作成功\",\"pagination\":{}}"
+        },
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "true"
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "description": "操作成功"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "方向：客户提供（在创建任务时把 notificationUrl 指向插件提供的回调地址）。",
+        "回调地址必须从 USP 服务器可达；插件需做鉴权校验（notificationHeader）与幂等处理。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        44
+      ]
+    },
+    {
+      "id": "callback.task_node",
+      "doc_section": "2.2",
+      "name": "任务节点回调",
+      "group": "回调",
+      "direction": "customer_provides",
+      "method": "POST",
+      "path": null,
+      "content_type": "application/json",
+      "summary": "任务节点完成时，调度调用客户提供的接口回馈节点信息。",
+      "description": "客户提供回调 URL；创建任务时在 taskNode.notificationUrl 配置，调度在任务节点状态变化时 POST 节点信息。",
+      "params": [
+        {
+          "name": "taskId",
+          "type": "String",
+          "required": true,
+          "in": "body",
+          "description": "任务Id"
+        },
+        {
+          "name": "taskName",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "任务名称"
+        },
+        {
+          "name": "taskNodeId",
+          "type": "String",
+          "required": true,
+          "in": "body",
+          "description": "任务节点Id"
+        },
+        {
+          "name": "storageLocationId",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "库位Id"
+        },
+        {
+          "name": "action",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "动作：pick-取货、drop-放货"
+        },
+        {
+          "name": "robotId",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "设备Id"
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "required": true,
+          "in": "body",
+          "description": "任务节点状态：FINISHED-完成、CANCELED-取消、FAILED-失败、PROCESSING-开始（进行中）、FORCE_FINISH-强制完成"
+        },
+        {
+          "name": "startTime",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "原子任务开始时间"
+        },
+        {
+          "name": "endTime",
+          "type": "String",
+          "required": false,
+          "in": "body",
+          "description": "原子任务结束时间"
+        }
+      ],
+      "request_example": null,
+      "response_fields": [
+        {
+          "name": "code",
+          "type": "string",
+          "description": "回调接收方需返回 {\"code\":\"0\",\"data\":true,\"message\":\"操作成功\",\"pagination\":{}}"
+        },
+        {
+          "name": "data",
+          "type": "boolean",
+          "description": "true"
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "description": "操作成功"
+        }
+      ],
+      "response_example": "{\"code\": \"0\", \"data\": true, \"message\": \"操作成功\", \"pagination\": {}}",
+      "notes": [
+        "方向：客户提供（在创建任务时把 taskNode.notificationUrl 指向插件提供的回调地址）。"
+      ],
+      "danger": false,
+      "danger_note": null,
+      "doc_pages": [
+        45,
+        46,
+        47
+      ]
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { Toast } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
@@ -13,6 +14,7 @@ export interface StepTemplate {
 /** 工单里「工单阶段性处理」相关的字段最小契约（TaskDetailPage 的 Ticket 与 TicketDetailPage 的 AiTicket 都满足） */
 export interface StepNegotiationTicket {
   id?: string;
+  assigned_to?: string | null;
   curr_step_id?: number | null;
   curr_step_name?: string | null;
   curr_step_endtime?: string | null;
@@ -238,8 +240,8 @@ export function useStepNegotiation(
       ? stepTemplate[0]
       : stepTemplate.find((s) => s.sequence > currSeqLocal);
     setCompleteNextStepId(nextStep ? nextStep.id : null);
-    setCompleteNextEndTime(null);
-    setNextAssigneeId(null);
+    setCompleteNextEndTime(dayjs().add(24, 'hour').second(0).millisecond(0).toISOString());
+    setNextAssigneeId(detail?.assigned_to ?? null);
     setShowCompleteStepPopup(true);
   };
 

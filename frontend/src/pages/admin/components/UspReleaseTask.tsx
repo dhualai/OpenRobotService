@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { fetchUspReleaseTask, triggerUspReleaseTask, type UspReleaseTask as ReleaseTaskState } from '@/api/usp';
 import { UspCard, UspResourceState } from './UspCard';
+import { ReleaseSubtasks, ReleaseTicketStatus } from './UspReleaseSubtasks';
 import { useUspResource } from './uspResource';
 
 function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
@@ -77,7 +78,7 @@ function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
   </div>;
 }
 
-export default function UspReleaseTask({ versionId, children, onEdit }: { versionId: string; children?: ReactNode; onEdit?: () => void }) {
+export default function UspReleaseTask({ versionId, onEdit }: { versionId: string; onEdit?: () => void }) {
   const loader = useCallback(() => fetchUspReleaseTask(versionId), [versionId]);
   const resource = useUspResource(loader, true);
   const [editing, setEditing] = useState<ReleaseTaskState | null>(null);
@@ -90,23 +91,25 @@ export default function UspReleaseTask({ versionId, children, onEdit }: { versio
   }, [reload, editing]);
 
   const state = resource.data;
+  const subtasks = state?.task?.subtasks ?? state?.subtasks;
   const action = <div className="usp-release-task__actions">
     <span className="usp-badge">每周自动建单</span>
-    {state?.task ? <Link className="usp-button" to={`/tasks/${state.task.id}`}>查看版本单</Link> : state?.can_edit && <button className="usp-button usp-button--primary" type="button" disabled={!state.can_generate || resource.loading || Boolean(resource.error)} title={state.message} onClick={() => { onEdit?.(); setEditing(state); }}>发送版本单</button>}
+    {!state?.task && state?.can_edit && <button className="usp-button usp-button--primary" type="button" disabled={!state.can_generate || resource.loading || Boolean(resource.error)} title={state.message} onClick={() => { onEdit?.(); setEditing(state); }}>发送版本单</button>}
   </div>;
 
   return <UspCard title="开发进度与工单" action={action}>
     <section aria-label="版本单">
       <UspResourceState {...resource} label="版本单" />
-      {state && <>
-        <p className="usp-hint">{state.message}</p>
-        {state.task && <>
-          <Link className="usp-link" to={`/tasks/${state.task.id}`}>{state.task.title}</Link>
-          <p className="usp-hint">当前阶段：{state.task.step_name || '未设置'} · 处理人：{state.task.assignee_name || '待指派'}</p>
-        </>}
-      </>}
+      {state?.task ? <div className="usp-release-ticket">
+        <div className="usp-release-ticket__header">
+          <span className="usp-badge">版本单 · v{versionId}</span>
+          <Link className="usp-ticket-title" to={`/tasks/${state.task.id}`}><span>#{state.task.id}</span> {state.task.title}</Link>
+          <ReleaseTicketStatus status={state.task.status} />
+        </div>
+        <p className="usp-hint">当前阶段：{state.task.step_name || '未设置'} · 处理人：{state.task.assignee_name || '待指派'}</p>
+      </div> : state && <p className="usp-hint">{state.message}</p>}
     </section>
-    {children}
+    {subtasks && (state?.task || subtasks.length > 0) && <ReleaseSubtasks items={subtasks} />}
     {editing && <ReleaseTaskEditor versionId={versionId} state={editing} onClose={() => setEditing(null)} onSaved={(response) => {
       resource.setState({ data: response, loading: false, error: '' });
       setEditing(null);

@@ -26,7 +26,7 @@ def _actor_id(actor) -> str:
 
 def _published_articles():
     return select(LearningArticle).where(
-        LearningArticle.enabled.is_(True), LearningArticle.active_version > 0,
+        LearningArticle.deleted_at.is_(None), LearningArticle.enabled.is_(True), LearningArticle.active_version > 0,
     )
 
 
@@ -218,6 +218,12 @@ async def question_count(db, actor):
     return {"count": sum(total - answered for total, answered, _ in counts.values())}
 
 
+def _visible_wrongbook(user_id):
+    return select(LearningWrongBook).join(LearningArticle, LearningArticle.id == LearningWrongBook.article_id).where(
+        LearningWrongBook.user_id == user_id, LearningArticle.deleted_at.is_(None),
+    )
+
+
 async def list_wrongbook(db, actor, status: str = ""):
     """获取用户错题本列表。
 
@@ -228,7 +234,7 @@ async def list_wrongbook(db, actor, status: str = ""):
       - skipped → 跳过
     """
     user_id = _actor_id(actor)
-    query = select(LearningWrongBook).where(LearningWrongBook.user_id == user_id)
+    query = _visible_wrongbook(user_id)
     if status.strip():
         query = query.where(LearningWrongBook.status == status.strip())
     query = query.order_by(
@@ -249,10 +255,10 @@ async def list_wrongbook(db, actor, status: str = ""):
 
     # 统计
     counts = (await db.execute(
-        select(
+        _visible_wrongbook(user_id).with_only_columns(
             LearningWrongBook.status,
             func.count().label("cnt"),
-        ).where(LearningWrongBook.user_id == user_id)
+        )
         .group_by(LearningWrongBook.status)
     )).all()
     count_map = {row.status: row.cnt for row in counts}
@@ -291,10 +297,7 @@ async def set_wrongbook_status(db, actor, wrongbook_id: str, status: str):
     if status not in ("wrong", "mastered", "skipped"):
         raise HTTPException(422, "无效的错题状态")
     row = (await db.execute(
-        select(LearningWrongBook).where(
-            LearningWrongBook.id == wrongbook_id,
-            LearningWrongBook.user_id == user_id,
-        )
+        _visible_wrongbook(user_id).where(LearningWrongBook.id == wrongbook_id)
     )).scalar_one_or_none()
     if row is None:
         raise HTTPException(404, "错题记录不存在")

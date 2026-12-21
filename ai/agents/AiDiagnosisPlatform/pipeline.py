@@ -716,6 +716,25 @@ async def _resolve_user_profile(username: str) -> dict:
     return profile
 
 
+_USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
+_USP_BASELINE_DEPT_NAME = "智能规划研究院"
+
+
+def _is_usp_baseline_ticket(ticket: dict) -> bool:
+    """USP产品 的入基线需求（requirement）/ 基线缺陷（fix）。"""
+    t = ticket or {}
+    project_name = str(t.get("project") or "").strip()
+    project_id = str(t.get("project_id") or "").strip()
+    ttype = str(t.get("type") or "").strip().lower()
+    return (project_name == _USP_PRODUCT_NAME or project_id == "000") and ttype in _USP_BASELINE_TICKET_TYPES
+
+
+async def _is_usp_baseline_dept_user(username: str) -> bool:
+    """提交 USP 基线需求/缺陷是否属于智能规划研究院（与指派候选同一部门口径）。"""
+    profile = await _resolve_user_profile(username)
+    return str((profile or {}).get("department") or "").strip() == _USP_BASELINE_DEPT_NAME
+
+
 def _user_profile_block(state: "AgentState") -> str:
     """【用户】身份块——三套 prompt 共用（全量走 _session_state_block 内嵌，
     收集/快路径在 _build_diagnosis_prompt 拼接）。无画像返回空串不注入。
@@ -6422,6 +6441,12 @@ class AiDiagnosisPlatform:
                 if not version:
                     return {"code": 1,
                             "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
+                # 选具体 USP 版本会自动升级为入基线需求/基线缺陷 → 仅智能规划研究院可提
+                if not await _is_usp_baseline_dept_user(created_by):
+                    return {
+                        "code": 1,
+                        "message": "仅智能规划研究院成员可选择具体 USP 版本提交入基线需求或基线缺陷；非本部门请选择「版本待定」",
+                    }
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
@@ -6564,6 +6589,18 @@ class AiDiagnosisPlatform:
             if match:
                 ticket["project"] = match.name
                 ticket["project_id"] = match.code
+
+        if _is_usp_baseline_ticket(ticket):
+            if not await _is_usp_baseline_dept_user(created_by):
+                logger.warning(
+                    f"[confirm] 拒收 USP 基线需求/缺陷（非智能规划研究院）: "
+                    f"session={session_id}, user={created_by}, type={ticket.get('type')}, "
+                    f"project={ticket.get('project')}"
+                )
+                return {
+                    "code": 1,
+                    "message": "仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+                }
 
         from ai.core.task_adapter import upsert_task
         ticket["ticket_seq"] = agent_state.ticket_seq + 1

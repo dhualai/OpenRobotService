@@ -1,0 +1,6 @@
+{
+  "usp_base_url": "http://127.0.0.1:8080",
+  "usp_token": "",
+  "http_timeout_seconds": 10,
+  "poll_interval_seconds": 5
+}

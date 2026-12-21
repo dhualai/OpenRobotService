@@ -1,0 +1,342 @@
+{
+  "requirement": "韩国 TOS 项目：现场有两个输送线接任务的起点和两个输送线搬运的目标终点，起点和终点都装有 PLC 光电检测空满状态。要求任一起点有货（库位状态 FULL）且至少有一个终点有空位（库位状态 EMPTY）时，自动触发一条搬运任务：从有货的起点 pick，搬运到有空位的终点 drop。同一搬运需求不要重复下单。请做一个 Service 插件实现这一逻辑：起点/终点库位列表、轮询间隔等可通过插件配置指定。",
+  "out_dir": "D:\\Code\\OpenRobotService\\plugin_agent\\examples\\tos-full-empty-trigger",
+  "model": "deepseek-flash",
+  "skill_version": "0.1.0",
+  "interface_doc": "V2.5",
+  "ok": true,
+  "finished": true,
+  "summary": "已交付 USP Service 插件 `tos-full-empty-trigger`（v0.1.0，韩国 TOS 空满触发搬运）。\n\n功能：轮询库位空满状态，当配置的任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，自动创建一条 pick(FULL 起点) → drop(EMPTY 终点) 搬运任务；通过查询在途任务按 (pick, drop) 库位去重，同一源库位已有在途任务时跳过该源库位，保证不重复下单；查询失败时本轮不下单。\n\n使用接口（均为目录中非危险接口，acknowledged_danger=false）：\n- storage.query（POST /storagePlatform/storage/queryStorage）按 occupyState=FULL/EMPTY 查库位（filters 采用文档示例带 field 的结构，并对响应 occupyState 做二次过滤容错）\n- task.query（GET /api/tasks）按在途状态 CREATED/SCHEDULING/PROCESSING/PAUSED 逐个查询在途任务做幂等去重\n- task.create（POST /api/wcs/task）创建两节点搬运任务（precondition/postcondition 均为 false，robotId 留空自动分车）\n\n配置（config.example.json + manifest config_schema）：usp_base_url/usp_token/http_timeout_seconds/poll_interval_seconds、source_storage_ids、destination_storage_ids、max_tasks_per_cycle、task_priority、task_name_prefix、分页与在途状态列表、allow_multiple_tasks_per_destination、notification_url，无硬编码业务参数。\n\n校验：validate_plugin 通过（结构、语法、接口字面量与目录/manifest 一致、16 个 pytest 单测全通过）；smoke_test 场景 full_empty_trigger 2 轮全部检查通过——恰好创建 1 条任务 mock-task-001（pick=storage-01(FULL) → drop=storage-03(EMPTY)），第 2 轮识别在途任务后跳过，无重复下单。已打包 dist/tos-full-empty-trigger-0.1.0.zip 与 dist/delivery_report.json。",
+  "steps": 15,
+  "elapsed_seconds": 93.8,
+  "validation_ok": true,
+  "smoke_ok": true,
+  "package": {
+    "path": "dist/tos-full-empty-trigger-0.1.0.zip",
+    "filename": "tos-full-empty-trigger-0.1.0.zip",
+    "bytes": 15562,
+    "sha256": "fbb0b791507223a8388d210d13424b359fec6d63d090b869f654b921e45aeed7"
+  },
+  "trace": [
+    {
+      "step": 1,
+      "content": "我先查阅 Skill 参考文档和接口目录。",
+      "tool_calls": [
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"plugin_contract.md\"}"
+        },
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"manifest_schema.md\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"plugin_contract.md\", \"content\": \"# 插件契约与冒烟场景\\n\\n## 1. 目录结构（service 插件）\\n\\n```\\n<plugin_id>/\\n├─ manifest.json         # 必填，见 manifest_sche"
+        },
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"manifest_schema.md\", \"content\": \"# Manifest Schema（`manifest.json`）\\n\\n每个插件目录根下必须有 `manifest.json`。最小示例（service 插件）：\\n\\n```json\\n{\\n  \\\"id"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"库位 空满 状态 查询\"}"
+        },
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"创建搬运任务\"}"
+        },
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"查询任务列表 状态\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "search_interfaces",
+          "brief": "命中 6 个: ['storage.query', 'task.query', 'robot.query', 'robot.errors.query', 'robot.analysis.query', 'task.query_batch']"
+        },
+        {
+          "name": "search_interfaces",
+          "brief": "命中 6 个: ['task.create_batch', 'task.create', 'callback.task', 'task.query', 'callback.task_node', 'task.append_node']"
+        },
+        {
+          "name": "search_interfaces",
+          "brief": "命中 6 个: ['task.query', 'storage.query', 'task.query_batch', 'robot.query', 'robot.errors.query', 'robot.analysis.query']"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"storage.query\"}"
+        },
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"task.create\"}"
+        },
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"task.query\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "get_interface",
+          "brief": "storage.query POST /storagePlatform/storage/queryStorage"
+        },
+        {
+          "name": "get_interface",
+          "brief": "task.create POST /api/wcs/task"
+        },
+        {
+          "name": "get_interface",
+          "brief": "task.query GET /api/tasks"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"interface_catalog_guide.md\"}"
+        },
+        {
+          "name": "list_files",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"interface_catalog_guide.md\", \"content\": \"# 接口目录使用指南\\n\\n## 1. 目录来源\\n\\n- 来源：《USP 产品接口文档》V2.5（47 页 PDF）。\\n- 生成：`plugin_agent/catalog/build_ca"
+        },
+        {
+          "name": "list_files",
+          "brief": "{\"ok\": true, \"files\": []}"
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "content": "工作区为空，我现在开始搭建脚手架。",
+      "tool_calls": [
+        {
+          "name": "scaffold_plugin",
+          "arguments": "{\"plugin_id\": \"tos-full-empty-trigger\", \"name\": \"TOS 空满触发搬运插件\", \"description\": \"韩国 TOS 项目：任一起点库位有货(FULL)且至少一个终点库位有空位(EMPTY)时，自动创建 pick→drop 搬运任务，避免重复下单。\", \"plugin_type\": \"service\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "scaffold_plugin",
+          "brief": "{\"ok\": true, \"files\": [\"config.example.json\", \"manifest.json\", \"plugin.py\", \"README.md\", \"tests/test_plugin.py\", \"usp_client.py\"], \"next\": \"阅读模板文件，修改 manifest.j"
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"usp_client.py\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"plugin.py\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"manifest.json\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"config.example.json\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_file",
+          "brief": "usp_client.py (3113 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "plugin.py (1879 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "manifest.json (808 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "config.example.json (125 chars)"
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "content": "现在我来编写插件，先从 `plugin.py` 开始：",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"plugin.py\", \"content\": \"\\\"\\\"\\\"TOS 空满触发搬运插件（tos-full-empty-trigger）\\n\\n需求（韩国 TOS 项目）：\\n    现场有 2 条接任务的输送线（起点）与 2 条承接搬运的目标输送线（终点），起点/终点均装有 PLC 光电\\n    检测空满状态。要求：**任一起点有货（库位状态 FULL）且至少有一个终点有空位（库位状态 EMPTY）** 时，\\n    自动触发一条搬运任务：从有货的起点 pick，搬运到有空位的终点 drop；同一搬运需求不重复下单。\\n\\n实现规则（每轮 run_once）：\\n    1. 调 `storage.query` 分别查 occupyState=FULL / EMPTY 的库位，与配置中的起点/终点库位列表求交集；\\n    2. 若没有 FULL 起点或没有 EMPTY 终点 → 本轮不下单；\\n    3. 调 `task.query`（按在途状态 CREATED/SCHEDULING/PROCESSING/PAUSED 逐个查询）取在途任务，\\n       "
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "plugin.py (13676 chars)"
+        }
+      ]
+    },
+    {
+      "step": 8,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"config.example.json\", \"content\": \"{\\n  \\\"usp_base_url\\\": \\\"http://127.0.0.1:8080\\\",\\n  \\\"usp_token\\\": \\\"\\\",\\n  \\\"http_timeout_seconds\\\": 10,\\n  \\\"poll_interval_seconds\\\": 5,\\n  \\\"source_storage_ids\\\": [\\\"storage-01\\\", \\\"storage-02\\\"],\\n  \\\"destination_storage_ids\\\": [\\\"storage-03\\\", \\\"storage-04\\\"],\\n  \\\"max_tasks_per_cycle\\\": 1,\\n  \\\"task_priority\\\": 0,\\n  \\\"task_name_prefix\\\": \\\"TOS-TRANSFER\\\",\\n  \\\"storage_query_page_size\\\": 100,\\n  \\\"active_task_page_size\\\": 100,\\n  \\\"active_task_s"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"manifest.json\", \"content\": \"{\\n  \\\"id\\\": \\\"tos-full-empty-trigger\\\",\\n  \\\"name\\\": \\\"TOS 空满触发搬运插件\\\",\\n  \\\"version\\\": \\\"0.1.0\\\",\\n  \\\"type\\\": \\\"service\\\",\\n  \\\"entry\\\": \\\"plugin:run_once\\\",\\n  \\\"description\\\": \\\"韩国 TOS 项目：任一起点库位有货(FULL)且至少一个终点库位有空位(EMPTY)时，自动创建 pick→drop 搬运任务，并按在途任务去重避免重复下单。\\\",\\n  \\\"usp_compat\\\": {\\n    \\\"interface_doc\\\": \\\"V2.5\\\",\\n    \\\"min_usp_version\\\": null\\n  },\\n  \\\"interfaces\\\": [\\n    {\\n      \\\"id\\\": \\\"storage.query\\\",\\n      \\\"method\\\": \\\"POST\\\",\\n      \\\"path"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "config.example.json (544 chars)"
+        },
+        {
+          "name": "write_file",
+          "brief": "manifest.json (2922 chars)"
+        }
+      ]
+    },
+    {
+      "step": 9,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"tests/test_plugin.py\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_file",
+          "brief": "tests/test_plugin.py (501 chars)"
+        }
+      ]
+    },
+    {
+      "step": 10,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"tests/test_plugin.py\", \"content\": \"\\\"\\\"\\\"tos-full-empty-trigger 单元测试（不发起任何网络请求，全部用假 UspClient）。\\\"\\\"\\\"\\nimport json\\nimport sys\\nfrom pathlib import Path\\n\\nROOT = Path(__file__).resolve().parents[1]\\nif str(ROOT) not in sys.path:\\n    sys.path.insert(0, str(ROOT))\\n\\nimport plugin  # noqa: E402\\n\\n\\n# --------------------------------------------------------------------- 假客户端\\nclass FakeClient:\\n    \\\"\\\"\\\"按 (method, path) 路由的假 UspClient，记录全部请求。\\\"\\\"\\\"\\n\\n    def __init__(self, *, full_id"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "tests/test_plugin.py (10344 chars)"
+        }
+      ]
+    },
+    {
+      "step": 11,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"README.md\", \"content\": \"# TOS 空满触发搬运插件（`tos-full-empty-trigger`）\\n\\n韩国 TOS 项目现场定制 Service 插件：**任一起点输送线有货（库位状态 `FULL`）且至少有一个终点输送线有空位\\n（库位状态 `EMPTY`）时，自动创建一条搬运任务（从有货起点 `pick` → 有空位终点 `drop`），并且不重复下单。**\\n\\n## 1. 现场场景\\n\\n- 2 条接任务输送线 = **起点**（PLC 光电检测空满，USP 库位状态 `FULL` 表示有货）；\\n- 2 条承接搬运输送线 = **终点**（USP 库位状态 `EMPTY` 表示有空位）；\\n- 起终点库位 id 通过配置指定（必须与 USP 平台上的库位 id 一致）。\\n\\n## 2. 每轮逻辑（`run_once(config)`）\\n\\n1. 调 `storage.query`（`POST /storagePlatform/storage/queryStorage`）分别查\\n   `occupyState = FU"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "README.md (4874 chars)"
+        }
+      ]
+    },
+    {
+      "step": 12,
+      "content": "现在开始校验：",
+      "tool_calls": [
+        {
+          "name": "validate_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "validate_plugin",
+          "brief": "ok=True errors=0"
+        }
+      ]
+    },
+    {
+      "step": 13,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "smoke_test",
+          "arguments": "{\"scenario\": \"full_empty_trigger\", \"cycles\": 2}"
+        }
+      ],
+      "results": [
+        {
+          "name": "smoke_test",
+          "brief": "ok=True tasks_created=1"
+        }
+      ]
+    },
+    {
+      "step": 14,
+      "content": "冒烟测试已全部通过。现在开始打包：",
+      "tool_calls": [
+        {
+          "name": "package_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "package_plugin",
+          "brief": "package=tos-full-empty-trigger-0.1.0.zip"
+        }
+      ]
+    },
+    {
+      "step": 15,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "finish",
+          "arguments": "{\"summary\": \"已交付 USP Service 插件 `tos-full-empty-trigger`（v0.1.0，韩国 TOS 空满触发搬运）。\\n\\n功能：轮询库位空满状态，当配置的任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，自动创建一条 pick(FULL 起点) → drop(EMPTY 终点) 搬运任务；通过查询在途任务按 (pick, drop) 库位去重，同一源库位已有在途任务时跳过该源库位，保证不重复下单；查询失败时本轮不下单。\\n\\n使用接口（均为目录中非危险接口，acknowledged_danger=false）：\\n- storage.query（POST /storagePlatform/storage/queryStorage）按 occupyState=FULL/EMPTY 查库位（filters 采用文档示例带 field 的结构，并对响应 occupyState 做二次过滤容错）\\n- task.query（GET /api/tasks）按在途状态 CREATED/SCHEDULING/PROCESSING/PAUSED"
+        }
+      ],
+      "results": [
+        {
+          "name": "finish",
+          "brief": "finished=True"
+        }
+      ]
+    }
+  ]
+}
