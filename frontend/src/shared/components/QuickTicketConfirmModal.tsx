@@ -50,6 +50,8 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   // USP 能进基线的需求/基线缺陷仅智能规划研究院可提：非本部门只能选「版本待定」走普通 bug/feature
   const canBaseline = canSubmitUspBaseline(departmentId);
   const [type, setType] = useState<'bug' | 'feature'>('bug');
+  // 草稿原始类型：已入库的 requirement/fix 在版本待定时应保持原类型，不被表单二选一压平
+  const [originalType, setOriginalType] = useState<TicketDraft['type']>('bug');
   const [priority, setPriority] = useState('中');
   const [versionPick, setVersionPick] = useState<VersionPick>({ pending: true });
   const [versions, setVersions] = useState<UspVersion[]>([]);
@@ -76,6 +78,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     if (!visible || !draft) return;
     // fix 类型在弹窗里用 bug 表单（共享 bug 字段）；类型升级逻辑已移到 buildOverrides：
     // 有具体 USP 版本自动 bug→fix / feature→requirement，版本待定保持原样。
+    setOriginalType(draft.type);
     setType((draft.type === 'feature' || draft.type === 'requirement') ? 'feature' : 'bug');
     setPriority(str(draft.priority) || '中');
     if (!canBaseline) {
@@ -199,6 +202,19 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     return opts;
   }, [versions, versionPick, currentVersionId]);
 
+  const currentVersionOptions = versionOptions.filter((o) => o.kind === 'current' && o.label !== '当前选择');
+  const selectedOnlyOptions = versionOptions.filter((o) => o.kind === 'current' && o.label === '当前选择');
+  const futureVersionOptions = versionOptions.filter((o) => o.kind === 'future');
+  const historyVersionOptions = versionOptions.filter(
+    (o) => o.kind === 'history' || o.kind === 'other',
+  );
+  const optionText = (o: (typeof versionOptions)[number]) => {
+    if (o.label === '当前选择') return `${versionText(o.semver)}（当前选择）`;
+    if (o.kind === 'current') return `${versionText(o.semver)}（当前/在测）`;
+    if (o.kind === 'future') return `${versionText(o.semver)}（${o.label}）`;
+    return `${versionText(o.semver)}（历史版本）`;
+  };
+
   const currentVersionValue = versionPick.pending
     ? '__pending__'
     : versionPick.id || versionPick.semver;
@@ -234,9 +250,12 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
    *  不再需要单独的「入基线 / 是否基线缺陷」勾选——是否基线由有没有版本唯一决定。 */
   const buildOverrides = (): Partial<TicketDraft> => {
     const hasVersion = canBaseline && !versionPick.pending;
+    let pendingType: TicketDraft['type'] = type;
+    if (originalType === 'requirement' && type === 'feature') pendingType = 'requirement';
+    else if (originalType === 'fix' && type === 'bug') pendingType = 'fix';
     const finalType: TicketDraft['type'] = hasVersion
       ? (type === 'feature' ? 'requirement' : 'fix')
-      : type;
+      : pendingType;
     const _bugLike = finalType === 'bug' || finalType === 'fix';
     const overrides: Partial<TicketDraft> = {
       type: finalType,
@@ -356,21 +375,33 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
               value={currentVersionValue}
               onChange={(e) => handleVersionChange(e.target.value)}
             >
-              {canBaseline && versionOptions.filter((o) => o.group === 'recommended').map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.kind === 'current'
-                    ? `${versionText(o.semver)}（当前/在测）`
-                    : `${versionText(o.semver)}（${o.label}）`}
-                </option>
+              {canBaseline && selectedOnlyOptions.map((o) => (
+                <option key={`selected-${o.id}`} value={o.id}>{optionText(o)}</option>
               ))}
+              {canBaseline && currentVersionOptions.length > 0 && (
+                <optgroup label="当前版本">
+                  {currentVersionOptions.map((o) => (
+                    <option key={`current-${o.id}`} value={o.id}>{optionText(o)}</option>
+                  ))}
+                </optgroup>
+              )}
+              {canBaseline && futureVersionOptions.length > 0 && (
+                <optgroup label="未来版本（计划中）">
+                  {futureVersionOptions.map((o) => (
+                    <option key={`future-${o.id}`} value={o.id}>{optionText(o)}</option>
+                  ))}
+                </optgroup>
+              )}
               <option value="__pending__">
                 {canBaseline ? '版本待定（后续确认后再关联）' : '版本待定（非本部门仅支持待定）'}
               </option>
-              {canBaseline && versionOptions.filter((o) => o.group === 'older').map((o) => (
-                <option key={o.id} value={o.id}>
-                  {versionText(o.semver)}（{o.label}）
-                </option>
-              ))}
+              {canBaseline && historyVersionOptions.length > 0 && (
+                <optgroup label="历史版本">
+                  {historyVersionOptions.map((o) => (
+                    <option key={`history-${o.id}`} value={o.id}>{optionText(o)}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             {!canBaseline && (
               <span className="quick-ticket-confirm__note">
