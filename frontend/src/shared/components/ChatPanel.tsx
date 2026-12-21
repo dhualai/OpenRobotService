@@ -111,7 +111,7 @@ interface Message {
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
-  // 附件上传后的 AI 占位阶段（对应 sendWithFile 动态占位）：analyzing_image/analyzing_file=分析中，thinking=思考中。
+  // 附件上传后的 AI 占位阶段（对应 sendWithFile 动态占位）：analyzing_image=识别图片中，analyzing_file=分析文件，thinking=思考中。
   // generating_ticket=提单生成工单草稿中（LLM 的「好的」被抑制，弹窗前显示动画）。
   // 设置后气泡渲染 chat-bubble__typing 动态动画（同纯文字「思考中」），不写入 content（content 留空）
   phase?: 'analyzing_image' | 'analyzing_file' | 'thinking' | 'generating_ticket';
@@ -651,7 +651,7 @@ const MessageBubble = memo(function MessageBubble({
             (() => {
               const text = msg.statusText || (msg.phase === 'thinking' ? '思考中…'
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
-                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件'));
+                : (msg.phase === 'analyzing_image' ? '识别图片中' : '正在分析文件'));
               return (
                 <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
                   <Loading size="small" />
@@ -2322,8 +2322,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (acc) {
         return { ...m, content: looksLikeJsonHead(acc) ? '正在思考…' : acc, phase: undefined };
       }
-      const phase: Message['phase'] = hasMessage
-        ? (visionDone ? 'thinking' : (firstImage ? 'analyzing_image' : 'analyzing_file'))
+      const phase: Message['phase'] = (visionDone && (hasMessage || firstImage))
+        ? 'thinking'
         : (firstImage ? 'analyzing_image' : 'analyzing_file');
       return { ...m, phase };
     }));
@@ -2394,15 +2394,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
         },
         onToken: (tok) => {
-          if (!visionDone && hasMessage) {
-            return;
-          }
+          // VLM 画面转述只作为主诊断的输入，不再直接展示给用户；统一等 vision_done 后展示主回答
+          if (!visionDone) return;
           acc += tok;
           schedulePaint();
         },
         onVisionDone: () => {
           visionDone = true;
-          if (hasMessage) paint();
+          paint();
         },
         onResult: (data) => {
           hasResult = true;
@@ -2491,7 +2490,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
             )));
-          } else if (stage === 'analyzing') {
+          } else if (stage === 'analyzing' || stage === 'diagnosing') {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '思考中…' } : m
             )));
