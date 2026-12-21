@@ -118,9 +118,14 @@ def _read_env_file(path: str) -> dict[str, str]:
 
 def _read_portal_conf(path: str) -> dict[str, str]:
     p = Path(path)
-    if not p.is_file():
+    try:
+        if not p.is_file():
+            return {}
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        # conf 可能被改成 root 600（usp-a 读不了）：给出可读告警而不是 traceback
+        print(f"[WARN] 无法读取门户配置 {path}: {exc}")
         return {}
-    text = p.read_text(encoding="utf-8", errors="replace")
     return dict(re.findall(r'([A-Z_]+)="([^"]*)"', text))
 
 
@@ -291,6 +296,20 @@ def find_existing(history_dir: Path, version: str) -> Path | None:
     return matches[0] if matches else None
 
 
+def has_release_items(release: dict) -> bool:
+    """门户库该版本是否有实质内容（新增/修复/其他缺陷）。
+
+    2026-12-17 事故：门户库迁移后旧版本说明为空（或解密失败），脚本按空数据
+    生成「新增 0 项、修复 0 个问题」文件并 upsert 覆盖了 KB 里原有的版本历史。
+    内容为空时一律跳过——不覆盖 KB 文件、不入库、不记入状态，等门户数据补全后再同步。
+    模块变更说明（notes）不算实质内容：旧版本可能只有几条短备注、没有新增/修复清单。
+    """
+    add_count, _ = _split_section(release.get("added", ""), "新增与优化功能")
+    fix_count, _ = _split_section(release.get("fixed", ""), "修复的问题")
+    _, remark_body = _split_section(release.get("remark", ""), "其他缺陷处理")
+    return add_count > 0 or fix_count > 0 or bool(remark_body.strip())
+
+
 def write_document(history_dir: Path, release: dict) -> tuple[Path, str, bool]:
     existing = find_existing(history_dir, release["version"])
     target = existing or history_dir / f"{release['date']} v{release['version']} 功能与问题.md"
@@ -426,7 +445,13 @@ def main() -> int:
 
     print(f"[INFO] 已发布 {len(releases)} 个版本，待生成 {len(pending)} 个")
     failed = 0
+    skipped = 0
     for release, target, digest in pending:
+        if not has_release_items(release):
+            print(f"  [SKIP] v{release['version']}：门户库该版本无新增/修复内容（疑似未填入或解密失败），"
+                  f"不覆盖 KB、不入库、不记状态")
+            skipped += 1
+            continue
         target, content, changed = write_document(history_dir, release)
         action = "CREATE" if not target.is_file() else ("UPDATE" if changed else "KEEP")
         print(f"  [{action}] v{release['version']} ({release['date']}) -> {target.name}")
@@ -450,7 +475,7 @@ def main() -> int:
         }
         if not args.dry_run:
             save_state(state_path, state)
-    print(f"[DONE] 生成 {len(pending) - failed} 个，失败 {failed} 个；状态: {state_path}")
+    print(f"[DONE] 生成 {len(pending) - failed - skipped} 个，跳过 {skipped} 个，失败 {failed} 个；状态: {state_path}")
     return 1 if failed else 0
 
 
