@@ -22,6 +22,8 @@ interface Props {
   options?: UserItem[];
   /** 外部列表加载中（如部门成员接口） */
   optionsLoading?: boolean;
+  /** 按 username 限定可选范围（如工单参与人）。传入后仅展示 username 在列表内的用户；空数组则回退全量 */
+  participantUsernames?: string[];
 }
 
 // 模块级缓存，5 分钟内复用，减少重复请求
@@ -38,6 +40,7 @@ export default function UserSelect({
   pinUserIds,
   options,
   optionsLoading = false,
+  participantUsernames,
 }: Props) {
   const [visible, setVisible] = useState(false);
   const [users, setUsers] = useState<UserItem[]>(userCache || []);
@@ -109,9 +112,14 @@ export default function UserSelect({
   }, [source]);
 
   const filtered = useMemo(() => {
+    // 先按参与人 username 限定范围（非空且非空数组时生效；空数组或未传则回退全量）
+    const usernameScope = participantUsernames && participantUsernames.length > 0
+      ? new Set(participantUsernames.map((u) => u.trim()).filter(Boolean))
+      : null;
+    const scoped = usernameScope ? source.filter((u) => usernameScope.has(u.username)) : source;
     const kw = keyword.trim().toLowerCase();
     const matched = kw
-      ? source.filter((u) => {
+      ? scoped.filter((u) => {
           const name = (u.name || '').toLowerCase();
           const username = (u.username || '').toLowerCase();
           if (name.includes(kw) || username.includes(kw)) return true;
@@ -120,7 +128,7 @@ export default function UserSelect({
           if (initials.includes(kw)) return true; // 首字母：zw / zwx
           return false;
         })
-      : [...source];
+      : [...scoped];
     const list = memberIds.size
       ? [
           ...matched.filter((u) => memberIds.has(u.id)),
@@ -146,7 +154,7 @@ export default function UserSelect({
       return [stub, ...list];
     }
     return list;
-  }, [source, keyword, pinUserId, pinLabel, memberIds]);
+  }, [source, keyword, pinUserId, pinLabel, memberIds, participantUsernames]);
 
   const handlePick = (u: UserItem) => {
     onChange?.(u);

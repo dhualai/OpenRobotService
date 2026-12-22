@@ -656,14 +656,17 @@ export default function TaskDetailPage() {
     const assigneeOnlyStatuses = ['new', 'in_progress', 'pending', 'paused', 'unsolvable'];
     if (assigneeOnlyStatuses.includes(status) && !isAssignee && !canOperate) return [];
 
+    // 需求单/版本单/基线缺陷：处理人也可以确认关闭 resolved 工单
+    const isSpecialType = detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix';
+
     // 已解决：与后端口径统一（决策 6）—— 提单人(created_by，即代理人) / 已确认跟进的被代理人 / 管理员
-    if (status === 'resolved' && !isReporter && !isPrincipal && !canOperate) return [];
+    // 版本单/需求单/FIX 额外放开处理人也可关闭
+    if (status === 'resolved' && !isReporter && !isPrincipal && !canOperate && !(isSpecialType && isAssignee)) return [];
 
     // 顶部操作按钮配色（设计稿 05：主推进 bg-primary 白字胶囊 / 次操作 bg-secondary 深字胶囊）
     const BTN_PRIMARY = { backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)', borderRadius: '999px', border: 'none' };
     const BTN_SECONDARY = { backgroundColor: 'var(--secondary)', color: 'var(--foreground)', borderRadius: '999px', border: 'none' };
     // 需求单/版本单/基线缺陷已有专属进度卡片渲染「启动工单」按钮，顶部 actions 不再重复
-    const isSpecialType = detail?.ticket_type === 'requirement' || detail?.ticket_type === 'release' || detail?.ticket_type === 'fix';
     const noCurrStep = detail?.curr_step_id == null;
     const actions: Record<string, { label: string; nextStatus: string; theme: string; actionType?: string; customStyle?: Record<string, string> }[]> = {
       // DRAFT 草稿：普通工单在顶部显示「启动工单」+「编辑草稿」按钮；需求单/版本单/FIX 由专属进度卡片接管

@@ -1014,6 +1014,20 @@ def _mask_usp_password(external_credentials: Dict) -> Dict:
     return ec
 
 
+def _collect_subordinate_ids(db, manager_id: str) -> list:
+    """按 supervisor_id 向下递归收集所有子孙用户 id（BFS 层序遍历）。"""
+    result: list[str] = []
+    queue = [manager_id]
+    while queue:
+        batch = list(queue)
+        queue.clear()
+        children = db.query(UserDB.id).filter(UserDB.supervisor_id.in_(batch)).all()
+        child_ids = [c[0] for c in children]
+        result.extend(child_ids)
+        queue.extend(child_ids)
+    return result
+
+
 @router.get("/{username}/detail", response_model=UserDetail, summary="获取用户详细信息")
 async def get_user_detail(
     username: str,
@@ -1113,10 +1127,6 @@ async def update_user(
         update_data["external_credentials"] = _normalize_external_credentials(external_creds)
     if user_data.avatar_resource_id is not None:
         update_data["avatar_resource_id"] = user_data.avatar_resource_id
-    if user_data.company_id is not None:
-        update_data["company_id"] = user_data.company_id or None
-    if user_data.department_id is not None:
-        update_data["department_id"] = user_data.department_id or None
     if user_data.responsibility_modules is not None:
         update_data["responsibility_modules"] = user_data.responsibility_modules
     if user_data.job_level is not None:
@@ -1125,6 +1135,24 @@ async def update_user(
         update_data["duty_text"] = user_data.duty_text
     if user_data.supervisor_id is not None:
         update_data["supervisor_id"] = user_data.supervisor_id or None
+
+    # ── 组织归属变更（company_id / department_id）：独立权限 + 级联下属 ──
+    org_fields_changed = (
+        user_data.company_id is not None or user_data.department_id is not None
+    )
+    new_company_id = user_data.company_id or None
+    new_department_id = user_data.department_id or None
+
+    if org_fields_changed:
+        can_edit_org = (
+            'admin' in current_user.get('permissions', [])
+            or has_permission_code(current_user, 'backend:user:org:write')
+        )
+        if not can_edit_org:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="没有权限修改用户组织归属（公司/部门）"
+            )
 
     # 检测是否修改了 USP 密码（导出的 user_list 包含 USP 密码，变更需 bump 项目导出版本）
     usp_password_changed = False
@@ -1139,6 +1167,78 @@ async def update_user(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="更新用户失败"
         )
+
+    # ── 组织归属变更 + 级联（独立 db session + 事务）──
+    cascade_info = None
+    if org_fields_changed:
+        sync_db = db_manager.get_db()
+        try:
+            target_user = sync_db.query(UserDB).filter(UserDB.id == user['id']).first()
+            if not target_user:
+                raise HTTPException(status_code=404, detail="目标用户不存在")
+
+            # 校验目标 company / department 合法性（非空时必须存在）
+            if new_company_id:
+                comp = sync_db.query(Company).filter(Company.id == new_company_id).first()
+                if not comp:
+                    raise HTTPException(status_code=400, detail="目标公司不存在")
+                if comp.status != 'approved':
+                    raise HTTPException(status_code=400, detail=f"目标公司尚未审核通过（状态: {comp.status}）")
+            if new_department_id:
+                dept = sync_db.query(Department).filter(Department.id == new_department_id).first()
+                if not dept:
+                    raise HTTPException(status_code=400, detail="目标部门不存在")
+                if dept.status != 'approved':
+                    raise HTTPException(status_code=400, detail=f"目标部门尚未审核通过（状态: {dept.status}）")
+                # 一致性校验：如果同时指定了公司和部门，部门的 company_id 必须匹配
+                if new_company_id and dept.company_id != new_company_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"所选部门「{dept.name}」所属公司与目标公司不一致"
+                    )
+
+            # 修改本人
+            old_company_id = target_user.company_id
+            old_department_id = target_user.department_id
+            target_user.company_id = new_company_id
+            target_user.department_id = new_department_id
+
+            # 级联下属：如果目标用户是部门管理员（job_level >= 2）且确实有下属
+            subordinate_ids = []
+            if (target_user.job_level or 1) >= 2:
+                subordinate_ids = _collect_subordinate_ids(sync_db, target_user.id)
+                if subordinate_ids:
+                    sync_db.query(UserDB).filter(UserDB.id.in_(subordinate_ids)).update({
+                        UserDB.company_id: new_company_id,
+                        UserDB.department_id: new_department_id,
+                    }, synchronize_session=False)
+
+            sync_db.commit()
+
+            from app.services.user_service import UserService
+            UserService.invalidate_cache()
+
+            cascade_info = {
+                'old_company_id': old_company_id,
+                'old_department_id': old_department_id,
+                'company_id': new_company_id,
+                'department_id': new_department_id,
+                'cascaded_count': len(subordinate_ids),
+            }
+            logger.info(
+                '[组织归属] 修改用户 %s (%s→%s, %s→%s), 级联 %d 人',
+                username, old_company_id, new_company_id,
+                old_department_id, new_department_id, len(subordinate_ids)
+            )
+        except HTTPException:
+            sync_db.rollback()
+            raise
+        except Exception as e:
+            sync_db.rollback()
+            logger.error(f"级联更新组织归属失败: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail=f"组织归属更新失败: {str(e)}")
+        finally:
+            sync_db.close()
 
     if usp_password_changed:
         from app.modules.admin.services.project_service import project_service

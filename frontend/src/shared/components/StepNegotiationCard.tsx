@@ -96,6 +96,8 @@ export interface StepCardTicket extends StepNegotiationTicket {
   comments?: Array<{ content?: string; created_at?: string }>;
   metadata_info?: Record<string, unknown>;
   predecessor_ids?: number[];
+  /** 工单参与人（后端 TicketParticipantItem 精简字段） */
+  participants?: Array<{ username: string; name?: string | null; avatar_resource_id?: number | null }>;
 }
 
 interface StepRoles {
@@ -887,6 +889,7 @@ export default function StepNegotiationCard({
                     }}
                     placeholder="请选择下一阶段的处理人"
                     title="选择下一阶段处理人"
+                    participantUsernames={detail?.participants?.map((p) => p.username)}
                   />
                 </div>
               )}
