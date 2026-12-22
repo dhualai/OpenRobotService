@@ -7,6 +7,8 @@ import {
   type UspVersionOption,
 } from '@/shared/utils/uspVersionOptions';
 import type { UspVersion } from '@/api/usp';
+import { useAuthStore } from '@/stores/auth';
+import { canSubmitUspBaseline } from '@/shared/utils/quickTicket';
 
 export type QuickVersionPick =
   | { kind: 'version'; id: string; semver: string }
@@ -31,6 +33,9 @@ function optionTag(option: UspVersionOption): string {
 }
 
 export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
+  const departmentId = useAuthStore((s) => s.departmentId);
+  // 非智能规划研究院成员只能提交「版本待定」普通工单，不能选具体版本/入基线
+  const canBaseline = canSubmitUspBaseline(departmentId);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
@@ -39,6 +44,13 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   const [picking, setPicking] = useState('');
 
   const load = useCallback(async () => {
+    if (!canBaseline) {
+      setLoading(false);
+      setError('');
+      setVersions([]);
+      setCurrentVersionId(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -52,7 +64,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canBaseline]);
 
   useEffect(() => {
     if (!visible) return;
@@ -107,6 +119,17 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   );
 
   const hasAnyOption = !!currentOption || futureOptions.length > 0 || allHistory.length > 0;
+  const pendingButton = (
+    <button
+      type="button"
+      className="quick-version-sheet__item quick-version-sheet__item--pending"
+      disabled={!!picking}
+      onClick={() => void choosePending()}
+    >
+      <span className="quick-version-sheet__semver">版本待定</span>
+      <span className="quick-version-sheet__tag">后续确认后再关联</span>
+    </button>
+  );
 
   return (
     <Popup
@@ -121,7 +144,9 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
           <div>
             <h4 className="quick-version-sheet__title">选择 USP 版本</h4>
             <p className="quick-version-sheet__hint">
-              这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。
+              {canBaseline
+                ? '这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。'
+                : '仅智能规划研究院成员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
             </p>
           </div>
           <button
@@ -143,11 +168,18 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             </button>
           </div>
         )}
-        {!loading && !error && !hasAnyOption && (
+        {canBaseline && !loading && !error && !hasAnyOption && (
           <div className="quick-version-sheet__status">暂无可选版本，请稍后再试</div>
         )}
 
-        {!loading && !error && !showAll && hasAnyOption && (
+        {!canBaseline && (
+          <div className="quick-version-sheet__list quick-version-sheet__list--quick">
+            <div className="quick-version-sheet__section-title">非智能规划研究院成员</div>
+            {pendingButton}
+          </div>
+        )}
+
+        {canBaseline && !loading && !error && !showAll && hasAnyOption && (
           <div className="quick-version-sheet__list quick-version-sheet__list--quick">
             {currentOption && renderVersionButton(currentOption)}
             {futureOptions.length > 0 && (
@@ -162,15 +194,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
                 {recentHistory.map(renderVersionButton)}
               </>
             )}
-            <button
-              type="button"
-              className="quick-version-sheet__item quick-version-sheet__item--pending"
-              disabled={!!picking}
-              onClick={() => void choosePending()}
-            >
-              <span className="quick-version-sheet__semver">版本待定</span>
-              <span className="quick-version-sheet__tag">后续确认后再关联</span>
-            </button>
+            {pendingButton}
             <button
               type="button"
               className="quick-version-sheet__item quick-version-sheet__item--other"
@@ -184,7 +208,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
           </div>
         )}
 
-        {!loading && !error && showAll && (
+        {canBaseline && !loading && !error && showAll && (
           <div className="quick-version-sheet__all">
             <button
               type="button"

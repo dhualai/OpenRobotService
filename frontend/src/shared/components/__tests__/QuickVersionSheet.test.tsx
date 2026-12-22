@@ -22,6 +22,8 @@ vi.mock('@/shared/utils/uspVersion', () => ({
 }));
 
 import QuickVersionSheet from '../QuickVersionSheet';
+import { useAuthStore } from '@/stores/auth';
+import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
 
 /** 后台管理（USP 产品 → 新增版本）只维护版本号 */
 function managed(ids: string[], current: string | null = ids[0] || null) {
@@ -33,6 +35,7 @@ const MANAGED = managed(['2.10.3', '2.10.2', '2.10.1', '2.10.0', '2.11.0']);
 describe('QuickVersionSheet', () => {
   beforeEach(() => {
     cleanup();
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID });
     versionState.current = '2.10.3';
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue(MANAGED);
@@ -173,5 +176,19 @@ describe('QuickVersionSheet', () => {
     expect(await screen.findByText('v2.10.0')).toBeTruthy();
     expect(screen.getAllByText('历史版本').length).toBeGreaterThan(0);
     expect(screen.getByText('v2.11.0')).toBeTruthy();
+  });
+
+  it('非智能规划研究院成员只能选版本待定，不展示具体版本', async () => {
+    useAuthStore.setState({ departmentId: 'other-dept' });
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QuickVersionSheet visible onClose={() => {}} onConfirm={onConfirm} />,
+    );
+    expect(screen.getByText(/仅智能规划研究院成员可选择具体 USP 版本/)).toBeTruthy();
+    expect(screen.queryByText('v2.10.3')).toBeNull();
+    expect(screen.queryByText('全部版本…')).toBeNull();
+    fireEvent.click(screen.getByText('版本待定').closest('button')!);
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith({ kind: 'pending' }));
+    expect(mockFetchVersions).not.toHaveBeenCalled();
   });
 });

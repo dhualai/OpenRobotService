@@ -71,7 +71,9 @@ from app.services.notification_outbox_service import NotificationOutboxService
 from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
-from app.core.usp_access import is_usp_baseline_dept_member, is_usp_baseline_ticket
+from app.core.usp_access import (
+    is_usp_baseline_dept_member, is_usp_baseline_ticket, is_usp_product_project,
+)
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
     build_redispatch_tip,
@@ -2305,6 +2307,21 @@ async def update_ticket_draft(
             detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
         )
 
+    # 非本部门快速草稿只能保持「版本待定」，不能通过改类型/直调草稿接口挂具体版本
+    _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
+    _incoming_concrete = (
+        body.usp_version_pending is not True
+        and isinstance(_incoming_ver, dict)
+        and bool(str(_incoming_ver.get("semver") or "").strip())
+    )
+    if (is_usp_product_project(ticket.project_name, ticket.project_id)
+            and _incoming_concrete
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
+        )
+
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
     if body.description is not None:
@@ -2408,6 +2425,15 @@ async def submit_ticket_draft(
         raise HTTPException(
             status_code=403,
             detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+        )
+    _usp_ver = meta.get("usp_version")
+    if (is_usp_product_project(ticket.project_name, ticket.project_id)
+            and isinstance(_usp_ver, dict)
+            and str(_usp_ver.get("semver") or "").strip()
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
         )
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):

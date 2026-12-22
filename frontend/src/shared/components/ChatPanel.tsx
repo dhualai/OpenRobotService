@@ -1931,6 +1931,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     const firstMountNoSelection = !convLoadedRef.current && conversationId === null;
     convLoadedRef.current = true;
     if (firstMountNoSelection) return;
+    // 快速提单弹层绑定原会话：真正切走会话/新建会话时收起，防止旧会话的版本面板/
+    // 确认弹窗浮在新会话上、提交后把工单概览写进错误会话。
+    // 首轮回答结束把 conversationId 从 null 同步成当前会话时 convRef 已指向它，不误关。
+    if (convRef.current && convRef.current !== conversationId) {
+      setQuickVersionAsk(null);
+      setQuickConfirm(null);
+    }
     if (conversationId === null) {
       // 新建会话：清空消息 + sessionId，标题显示「新建会话」
       convRef.current = null;
@@ -3742,6 +3749,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
     const ask = quickVersionAsk;
     if (!ask) return;
+    const convAtRequest = convRef.current;
     try {
       const quickBody = version.kind === 'pending'
         ? { usp_version: null, usp_version_pending: true }
@@ -3757,6 +3765,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         return;
       }
       const draft = res.data.draft as TicketDraft;
+      if (convRef.current !== convAtRequest) return; // 请求期间已切走会话
       setQuickVersionAsk(null);
       if (isQuickUspDraft(draft)) {
         setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
@@ -3842,6 +3851,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const handleQuickSubmit = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
     const q = quickConfirm;
     if (!q?.sessionId || !q.draft) return false;
+    const convAtRequest = convRef.current;
     try {
       const res = await qaConfirmTicket(q.sessionId, overrides);
       if (res?.code !== 0) {
@@ -3860,9 +3870,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         created_at: new Date().toISOString(),
       };
       let dbMsgId: number | null = null;
-      if (convRef.current) {
+      if (convAtRequest) {
         try {
-          const saved = await appendMessage(convRef.current, 'assistant', JSON.stringify(ov), {
+          const saved = await appendMessage(convAtRequest, 'assistant', JSON.stringify(ov), {
             messageType: 'text',
             metadata: JSON.stringify({ kind: 'ticket_overview' }),
           });
@@ -3877,7 +3887,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         subtype: 'ticket_overview',
         ticket_overview: ov,
       };
-      setMessages((prev) => [...prev, ovMsg]);
+      if (convRef.current === convAtRequest) {
+        setMessages((prev) => [...prev, ovMsg]);
+      }
       if (ov.db_id) startDispatchPoll(ovMsg.id, ov.db_id, ov);
       refreshTasks();
       Toast({ message: '工单已生成', theme: 'success' });
