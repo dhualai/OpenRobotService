@@ -173,7 +173,6 @@ export default function LearnerHome() {
                 )}
 
                 <div className="learner-card__footer">
-                  <span className="learner-card__version">v{article.active_version}</span>
                   <ChevronRight size={16} />
                 </div>
               </article>
