@@ -155,6 +155,33 @@ async def test_reviewer_upload_saved_version_and_legacy_edit_preserve_media(lear
         await media.url(learning_db, actor('bob'), article['id'], uploaded['id'], task_id)
 
 
+def test_redact_preserves_inline_media_tokens_and_hides_external_links():
+    from app.modules.admin.services.learning_content import redact
+
+    token = f'![接线示意](media://{"a" * 32}.png)'
+    redacted = redact(f'先检查 {token}，再参考 ![外链](https://example.com/a.png)')
+    assert token in redacted, "正文内嵌图片标记必须原样保留"
+    assert "https://example.com/a.png" not in redacted
+    assert "[链接已隐藏]" in redacted
+
+
+@pytest.mark.asyncio
+async def test_inline_media_marker_survives_article_save(learning_db, monkeypatch):
+    media, storage = media_service(monkeypatch)
+    article = await new_article(learning_db)
+    uploaded = await media.upload(learning_db, administrator(), article['id'],
+        UploadFile(filename='diagram.png', file=BytesIO(b'\x89PNG\r\n\x1a\n' + b'x' * 40)))
+    token = f'![供电检查示意图](media://{uploaded["id"]})'
+    value = content().model_dump() | {
+        'media': [{**uploaded, 'caption': '供电检查示意图'}],
+        'method': f'1. 检查供电接线\n{token}\n2. 确认供电正常',
+    }
+    saved = await service.save(learning_db, administrator(), article['id'], SaveArticle(
+        revision=article['revision'], content=ArticleContent(**value)))
+    assert token in saved['draft']['method'], "保存脱敏不能把正文内嵌图片标记替换成 [链接已隐藏]"
+    assert saved['draft']['media'][0]['id'] == uploaded['id']
+
+
 @pytest.mark.asyncio
 async def test_media_limits_and_upload_failure_do_not_change_draft(learning_db, monkeypatch):
     media, storage = media_service(monkeypatch)
