@@ -346,15 +346,10 @@
 .learner-card__footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding-top: 10px;
   border-top: 1px solid var(--border);
   margin-top: auto;
-}
-.learner-card__version {
-  font-size: 11px;
-  color: var(--gray);
-  font-variant-numeric: tabular-nums;
 }
 .learner-card__footer svg { color: var(--gray-light); }
 
