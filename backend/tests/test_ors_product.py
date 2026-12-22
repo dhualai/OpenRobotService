@@ -1,13 +1,15 @@
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import BigInteger, Integer, MetaData, select, text
 from sqlalchemy.orm import Session
 
 from backend.tests.test_usp_version_members import client, create_test_version
 from app.core.db import get_db
 from app.models.usp_version import UspVersion
 from app.models.ors_version import OrsVersion
+from app.models.notification import NotificationOutbox
+from app.models.task import ArchiveReport, Task, TaskOperationLog, TaskRelation, TaskStep, TaskType
 from app.modules.admin.api import kb_browse
 from app.modules.admin.services import usp_version_schedule
 
@@ -18,6 +20,13 @@ BASE = "/api/admin/ors"
 @pytest.fixture(autouse=True)
 def production_sessions(client):
     OrsVersion.__table__.create(client.engine)
+    metadata = MetaData()
+    for model in (Task, TaskRelation, TaskStep, TaskOperationLog, NotificationOutbox, ArchiveReport):
+        table = model.__table__.to_metadata(metadata)
+        for column in table.columns:
+            if isinstance(column.type, BigInteger):
+                column.type = Integer()
+    metadata.create_all(client.engine)
     def database():
         with Session(client.engine, autoflush=False) as session:
             yield session
@@ -46,6 +55,34 @@ def test_manual_versions_and_current_version_are_not_calendar_driven(client):
     assert switched.json()["current_version_id"] == "2027.03"
     assert client.put(BASE + "/versions/missing/current").status_code == 404
     assert client.get(BASE + "/versions").json()["current_version_id"] == "2027.03"
+
+
+def test_ors_version_ticket_can_be_sent_manually_and_is_idempotent(client):
+    create_version(client, "1.1.0")
+    with Session(client.engine) as session:
+        session.add(TaskStep(id=101, task_type=TaskType.RELEASE, step_name="版本规划", sequence=0))
+        session.commit()
+    assert client.put(BASE + "/versions/1.1.0/members", json={"items": [{"role": "产品经理", "user_id": "u1"}]}).status_code == 200
+
+    state = client.get(BASE + "/versions/1.1.0/release-task")
+    assert state.status_code == 200, state.text
+    assert state.json()["can_generate"] is True
+    assert state.json()["product_manager"]["name"] == "张工"
+
+    created = client.post(BASE + "/versions/1.1.0/release-task", json={"step_id": "101"})
+    assert created.status_code == 200, created.text
+    task = created.json()["task"]
+    assert task["title"] == "ORS 版本单 · 1.1.0"
+    assert task["step_name"] == "版本规划"
+
+    repeated = client.post(BASE + "/versions/1.1.0/release-task", json={"step_id": "101"})
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["task"]["id"] == task["id"]
+    with Session(client.engine) as session:
+        rows = list(session.query(Task).all())
+        assert len(rows) == 1
+        assert rows[0].task_type == TaskType.RELEASE
+        assert rows[0].metadata_info["trigger"] == "ors_manual"
 
 
 def test_ors_and_usp_same_version_are_isolated_and_scheduler_preserves_ors(client, tmp_path):

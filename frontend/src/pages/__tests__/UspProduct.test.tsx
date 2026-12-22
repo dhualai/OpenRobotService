@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UspProduct from '../admin/UspProduct';
 import UspFeatures from '../admin/UspFeatures';
+import { ProductContext } from '../admin/components/productApi';
 import { assignFeatureCandidate, createFeatureChange, loadFeatureCandidates, loadFeatureSources, loadUspFeaturePreview, reviewFeatureChange, saveUspFeature } from '../admin/components/uspFeaturePreview';
 
 vi.mock('../admin/components/uspFeaturePreview', () => ({
@@ -44,12 +45,17 @@ vi.mock('@/api/usp', () => ({
   USP_DEVELOPMENT_ROLES: ['前端', '后端', '算法', '数据'],
   uspPortalUrl: (resource = 'usp') => `/t/app/kb/${resource}`,
 }));
+vi.mock('@/api/ors', () => ({
+  orsProductApi: { ...api, uspPortalUrl: (resource = 'ors') => `/t/app/kb/${resource}` },
+  setOrsCurrentVersion: vi.fn(),
+}));
+
 vi.mock('tdesign-mobile-react', () => ({
   Navbar: ({ title }: { title: string }) => <header>{title}</header>,
 }));
 
-function renderPage(url = '/admin/usp') {
-  return render(<MemoryRouter initialEntries={[url]}><UspProduct releaseOnly={url.startsWith('/version-management/release')} /></MemoryRouter>);
+function renderPage(url = '/admin/usp', product: 'usp' | 'ors' = 'usp') {
+  return render(<MemoryRouter initialEntries={[url]}><ProductContext.Provider value={product}><UspProduct releaseOnly={url.startsWith('/version-management/release')} /></ProductContext.Provider></MemoryRouter>);
 }
 
 const releaseUrl = '/version-management/release';
@@ -126,6 +132,24 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('button', { name: '发送版本单' })).not.toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: '版本单' })).getAllByRole('link')).toHaveLength(1);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('ORS 服务号使用马卡龙蓝版本单卡片并支持手动发送', async () => {
+    api.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '2.11.0', can_generate: true, message: '可手动发送版本单', task: null });
+    api.triggerUspReleaseTask.mockResolvedValue({ version_id: '2.11.0', can_generate: false, message: '已关联系统任务中的版本单', task: {
+      id: '9007199254740994', title: 'ORS 版本单 · 2.11.0', status: 'in_progress', step_name: '版本规划', assignee_name: '产品经理',
+    } });
+    renderPage('/admin/ors', 'ors');
+    expect(await screen.findByText('ORS 服务号')).toBeInTheDocument();
+    const button = await screen.findByRole('button', { name: '发送版本单' });
+    expect(button.closest('.mac-card')).toBeInTheDocument();
+    expect(screen.queryByText('待接入')).not.toBeInTheDocument();
+    expect(screen.getByText('手动建单')).toBeInTheDocument();
+    fireEvent.click(button);
+    const dialog = screen.getByRole('dialog', { name: '发送版本单' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认发送' }));
+    expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.0', '101');
+    expect(await screen.findByRole('link', { name: /ORS 版本单/ })).toHaveAttribute('href', '/tasks/9007199254740994');
   });
 
   it('版本单触发失败可重试，历史版本不能生成新版本单', async () => {
