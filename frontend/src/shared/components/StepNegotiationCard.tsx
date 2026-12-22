@@ -875,11 +875,11 @@ export default function StepNegotiationCard({
                 allowClear
                 styles={{ popup: { root: { zIndex: 13000 } } }}
               />
-              {/* 版本单/需求单/FIX：正常 step 推进时必须指派下一阶段处理人 */}
+              {/* 版本单/需求单/FIX：正常 step 推进时可选指派下一阶段处理人，不选则保持当前处理人 */}
               {(isRelease || isRequirement || ticketType === 'fix') && !isCompleteSpecial && (
                 <div style={{ marginBottom: 12 }}>
                   <label style={{ display: 'block', fontSize: 13, color: 'var(--muted-foreground)', marginBottom: 4 }}>
-                    下一阶段处理人<span style={{ color: 'var(--danger)' }}>*</span>
+                    下一阶段处理人<span style={{ color: 'var(--muted-foreground)', fontSize: 11, marginLeft: 4 }}>（可选，不选则保持当前处理人）</span>
                   </label>
                   <UserSelect
                     value={nextAssigneeId}
@@ -887,7 +887,7 @@ export default function StepNegotiationCard({
                       if (!u) { setNextAssigneeId(null); return; }
                       setNextAssigneeId(String(u.id ?? ''));
                     }}
-                    placeholder="请选择下一阶段的处理人"
+                    placeholder="请选择下一阶段的处理人（可选）"
                     title="选择下一阶段处理人"
                     participantUsernames={detail?.participants?.map((p) => p.username)}
                   />
@@ -913,7 +913,6 @@ export default function StepNegotiationCard({
                     !completeNextStepId
                     || !completeNextEndTime
                     || (isCompleteSpecial && !completeReasonDraft.trim())
-                    || ((isRelease || isRequirement || ticketType === 'fix') && !isCompleteSpecial && !nextAssigneeId)
                   }
                 >
                   确认
