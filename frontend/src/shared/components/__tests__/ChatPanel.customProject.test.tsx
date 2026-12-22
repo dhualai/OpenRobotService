@@ -382,6 +382,40 @@ describe('ChatPanel 草稿弹窗：输入不存在的新项目（ORS-1023）', (
     await waitFor(() => expect(mockPrepare).toHaveBeenCalledTimes(1));
   });
 
+  it('处理阶段默认选正常起始阶段；同名等待阶段去重并排在正常阶段后面（1627）', async () => {
+    mockPrepare.mockResolvedValue({
+      code: 0,
+      data: {
+        stage: 'draft_ready',
+        draft: {
+          ticket_id: 'TK-1627', type: 'support', title: '支持请求', description: '需要支持',
+          priority: '中', project: '', project_id: '',
+        },
+      },
+    });
+    mockSteps.mockResolvedValue({
+      code: 0,
+      data: {
+        steps: [
+          { id: 29, step_name: '等待外部条件', sequence: -2 },
+          { id: 30, step_name: '等待前置工单', sequence: -1 },
+          { id: 39, step_name: '等待外部条件', sequence: -2 },
+          { id: 40, step_name: '等待前置工单', sequence: -1 },
+          { id: 16, step_name: '初步响应', sequence: 0 },
+          { id: 17, step_name: '现场/远程支持', sequence: 1 },
+        ],
+      },
+    });
+
+    await openDraftModal();
+    const select = screen.getByText('处理阶段').nextElementSibling as HTMLSelectElement;
+    await waitFor(() => {
+      const names = Array.from(select.options).map((o) => o.textContent);
+      expect(names).toEqual(['初步响应', '现场/远程支持', '等待外部条件', '等待前置工单']);
+    });
+    expect(select.value).toBe('16');
+  });
+
   it('按钮转工单：USP快速单草稿 → 简化弹窗，普通草稿 → 完整弹窗', async () => {
     mockPrepare.mockResolvedValueOnce({
       code: 0,
