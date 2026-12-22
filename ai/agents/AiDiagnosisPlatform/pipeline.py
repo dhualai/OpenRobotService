@@ -6320,8 +6320,7 @@ class AiDiagnosisPlatform:
         qt = state.quick_ticket or {}
         prev_type = _normalize_quick_type(qt.get("ticket_type"))
         prev_summary = str(qt.get("summary") or "").strip()
-        awaiting_summary = bool(prev_type and not prev_summary
-                                and not state.quick_project)
+        awaiting_summary = bool(prev_type and not prev_summary)
         ttype = prev_type
         summary = prev_summary
         if quick_call:
@@ -6371,28 +6370,11 @@ class AiDiagnosisPlatform:
         state.quick_ticket = {"ticket_type": ttype, "summary": summary}
         state.ticket_type = ttype
         state.problem_summary = summary
-        if not summary:
-            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
-            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）
-            state.quick_project = None
-            state.quick_version = None
-            _save_agent_state(memory, state)
-            await self._memory_manager.save_memory(memory)
-            text = _build_quick_summary_ask(ttype)
-            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
-                        f"session={request.session_id}, type={ttype}")
-            data = await self._finalize_diagnosis(
-                request.session_id, state, "", "ask", text, streaming=True)
-            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
-            yield {"event": "token", "data": text}
-            yield {"event": "result", "data": data}
-            return
-
-        qt = state.quick_ticket
 
         # 规划器同轮捕捉到的项目（简称唯一命中/上单指代）→ 直接用，跳过项目题。
         # 数据来自 planner mention 的服务端校验（_match_project_mention），
-        # 与普通提单的提及预填同一套防幻觉闸门。
+        # 与普通提单的提及预填同一套防幻觉闸门。必须在 summary 为空提前返回前
+        # 落进 state，否则「提USP的bug → 补描述」会把项目提及丢掉。
         if project_hint and not state.quick_project:
             _h = project_hint if isinstance(project_hint, dict) else {}
             _hn = str(_h.get("name") or "").strip()
@@ -6409,6 +6391,41 @@ class AiDiagnosisPlatform:
                 logger.info(f"[quick_ticket] 规划器项目提及直接采用: "
                             f"{_hn}({state.quick_project['code']}), "
                             f"session={request.session_id}")
+
+        if not summary:
+            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
+            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）。
+            # 同轮已明确提到项目（如「提一个USP的bug单」）先记下，下一轮补完
+            # 描述后直接跳到版本/草稿，不再让用户重复选项目。
+            state.quick_version = None
+            if not state.quick_project and _USP_PRODUCT_ALIAS_RE.search(request.query or ""):
+                _usp = await self._get_usp_product_project()
+                if _usp:
+                    state.quick_project = {
+                        "name": str(_usp.get("name") or "").strip(),
+                        "code": str(_usp.get("code") or "").strip(),
+                    }
+                    state.project_candidates = []
+                    state.project_asked = False
+                    state.project_ask_user_replied = False
+                    state.pending_prefill_project = None
+                    state.mentioned_project = None
+                    logger.info(f"[quick_ticket] 补描述前记下项目提及: "
+                                f"{state.quick_project['name']}({state.quick_project['code']}), "
+                                f"session={request.session_id}")
+            _save_agent_state(memory, state)
+            await self._memory_manager.save_memory(memory)
+            text = _build_quick_summary_ask(ttype)
+            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
+                        f"session={request.session_id}, type={ttype}")
+            data = await self._finalize_diagnosis(
+                request.session_id, state, "", "ask", text, streaming=True)
+            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
+            yield {"event": "token", "data": text}
+            yield {"event": "result", "data": data}
+            return
+
+        qt = state.quick_ticket
 
         # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
         project = state.quick_project
@@ -7782,8 +7799,7 @@ class AiDiagnosisPlatform:
                 state.quick_ticket
                 and _normalize_quick_type(
                     (state.quick_ticket or {}).get("ticket_type"))
-                and not str((state.quick_ticket or {}).get("summary") or "").strip()
-                and not state.quick_project)
+                and not str((state.quick_ticket or {}).get("summary") or "").strip())
             _quick_answer = False
             if _quick_active and not state.quick_project:
                 _qpool = state.project_candidates or []

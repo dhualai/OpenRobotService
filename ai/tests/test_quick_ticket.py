@@ -383,6 +383,33 @@ async def test_quick_branch_description_turn_then_asks_project(
 
 
 @pytest.mark.asyncio
+async def test_quick_branch_usp_mention_kept_across_summary_ask(
+        platform, make_state, make_request, monkeypatch):
+    """「我要提一个USP的bug单」→ 先追问描述但记住 USP产品；
+    补完描述后直接出 USP 版本题，不再让用户选项目。"""
+    state = make_state()
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    first = make_request(query="我要提一个USP的bug单", session_id=state.session_id)
+    events = _events([e async for e in platform._quick_ticket_branch(
+        first, state, memory, {"ticket_type": "bug", "summary": ""})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["quick_ticket"] == {"ticket_type": "bug", "stage": "summary"}
+    assert state.quick_project == {"name": "USP产品", "code": "000"}
+
+    second = make_request(query="车不动了 有问题", session_id=state.session_id)
+    events2 = _events([e async for e in platform._quick_ticket_branch(
+        second, state, memory)])
+    result2 = next(e["data"] for e in events2 if e["event"] == "result")
+    assert result2.get("version_ask") is True
+    assert "project_ask" not in result2
+    assert "未来计划版本" in result2["message"]
+
+
+@pytest.mark.asyncio
 async def test_quick_branch_no_info_reply_does_not_loop(
         platform, make_state, make_request, monkeypatch):
     """补描述追问后用户回答「暂无上述信息」（规划器 summary 仍空）：
