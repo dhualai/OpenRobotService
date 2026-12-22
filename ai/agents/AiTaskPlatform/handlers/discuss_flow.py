@@ -993,6 +993,8 @@ class DiscussFlow:
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
+                f"已排除（禁止再作为原因或重复建议）: "
+                f"{' / '.join(str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()) or '无结构化记录（仍须核对描述/讨论中的已排查/未恢复项）'}\n"
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
                 f"{quoted_comment}"
                 f"{memory_block}"
@@ -1007,6 +1009,7 @@ class DiscussFlow:
                 "根据用户问题（或讨论历史中未解决的疑问）和附件情况，决定派哪些能力分析"
                 "（知识库检索/图片/日志/历史/代码）。\n"
                 "规则：新增附件必分析；历史图片一般用其摘要即可（除非用户明确要重看）；\n"
+                "工单描述/已排除里写明的「已排查…未恢复」项视为已排除，不要重复建议同样的检查或操作；\n"
                 "历史日志/文档摘要**不能替代真实分析**：用户可能说\"之前的分析是错的\"，"
                 "只要本问题需要从日志取证，就应派 log_analyze 真实分析日志（内部复用缓存索引，快）。\n"
                 "若附件只有「对话记录」md 且本轮**尚未**拉取到服务器算法日志：派 attachment_parse 读取聊天内容，"
@@ -1446,10 +1449,16 @@ class DiscussFlow:
             if _ds and _ds.get("root_cause"):
                 diag_summary += f"\n上次诊断结论: {_ds['root_cause']}（置信度{_ds.get('confidence', 0)}）"
             description_for_prompt, discussion_history = await _fit_history(facultative or "")
+            _ruled_out = [str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()]
+            ruled_out_text = "\n".join(f"- {x}" for x in _ruled_out) or (
+                "（无结构化已排除项；请仔细核对工单描述/讨论历史里「已排查/已排除/未恢复」的内容，"
+                "同样禁止重复作为原因或建议）"
+            )
             prompt = DISCUSS_USER_TEMPLATE.format(
                 title=ctx.title or "",
                 description=description_for_prompt,
                 diagnosis_summary=diag_summary,
+                ruled_out=ruled_out_text,
                 discussion_history=discussion_history,
                 quoted_comment=quoted_comment or "",
                 query=query or "请基于讨论历史和工单信息，给出你的分析和建议。",
