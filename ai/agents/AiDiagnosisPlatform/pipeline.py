@@ -118,6 +118,9 @@ _QUICK_TICKET_TYPES = ("bug", "feature")
 _TICKET_TYPE_VALUES = ("problem", "bug", "feature", "support", "other")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
+# 补描述追问后用户表示没有更多信息（规划器也未提炼出 summary）时使用的占位概述：
+# 不再重复同一句追问，继续选项目/版本进入弹窗，由用户在弹窗里补充细节。
+_QUICK_SUMMARY_FALLBACK = "问题描述待补充"
 
 
 def _normalize_quick_type(value: str) -> str:
@@ -189,8 +192,8 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
     """
     kind = "bug" if ticket_type == "bug" else "需求"
     return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
-            "当前版本、最近两个历史版本、版本待定，或点「以往版本」从完整列表中选择；"
-            "也可以直接回复版本号。")
+            "当前版本、未来计划版本、最近历史版本或版本待定；"
+            "点「全部版本…」可查看完整列表，也可以直接回复版本号。")
 
 
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
@@ -6331,9 +6334,10 @@ class AiDiagnosisPlatform:
             call_summary = str(quick_call.get("summary") or "").strip()
             if awaiting_summary:
                 # 补描述轮：规划器把用户这轮描述提炼成 summary 就用它；
-                # 仍为空说明用户只是重复提单意图（「我要提bug」）→ 继续追问
+                # 若仍为空（用户回答「暂无上述信息」等无信息内容），不再重复同一追问，
+                # 用占位概述继续选项目/版本、进弹窗补充。
                 ttype = call_type or prev_type
-                summary = call_summary
+                summary = call_summary or _QUICK_SUMMARY_FALLBACK
             else:
                 # 新触发/换单：覆盖旧状态（含旧草稿）
                 if state.quick_ticket or memory.metadata.get("ticket_draft"):

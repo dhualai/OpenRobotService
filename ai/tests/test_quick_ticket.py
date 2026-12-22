@@ -383,6 +383,38 @@ async def test_quick_branch_description_turn_then_asks_project(
 
 
 @pytest.mark.asyncio
+async def test_quick_branch_no_info_reply_does_not_loop(
+        platform, make_state, make_request, monkeypatch):
+    """补描述追问后用户回答「暂无上述信息」（规划器 summary 仍空）：
+    不再重复同一追问，用占位概述继续项目题。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": ""}
+    request = make_request(query="暂无上述信息", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates", AsyncMock(return_value=[]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory, {"ticket_type": "bug", "summary": ""})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["project_ask"] is True
+    assert state.quick_ticket["summary"] == pipeline_mod._QUICK_SUMMARY_FALLBACK
+    assert result["quick_ticket"]["stage"] == "project"
+
+
+def test_quick_version_ask_mentions_future_versions():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _build_quick_version_ask
+
+    text = _build_quick_version_ask("bug", "USP产品")
+    assert "未来计划版本" in text
+    assert "全部版本…" in text
+    assert "以往版本" not in text
+
+
+@pytest.mark.asyncio
 async def test_quick_branch_usp_alias_skips_project_ask(
         platform, make_state, make_request, monkeypatch):
     """用户说「usp的bug」→ 直接落 USP产品，不再弹项目题，直接出选版本。"""
