@@ -11,6 +11,7 @@
 
 import re
 import threading
+from datetime import datetime, timezone
 from typing import Optional
 
 from ai.core.logging import get_logger
@@ -20,12 +21,87 @@ logger = get_logger("TASK_AGENT")
 _HTML_TAG = re.compile(r"<[^>]+>")
 
 
+def comments_after_summary(comments, meta, *, legacy_tz=None):
+    """按已读评论 ID 取增量。旧摘要由 time.strftime 写入，按原服务本地时间解释。"""
+    cursor = meta.get("ai_summary_last_comment_id")
+    if isinstance(cursor, int) and cursor > 0:
+        return [c for c in comments if c.id > cursor]
+    try:
+        local = datetime.strptime(meta.get("ai_summary_at", ""), "%Y-%m-%d %H:%M:%S")
+        cutoff = local.replace(tzinfo=legacy_tz).astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, TypeError, OSError, OverflowError):
+        return comments
+    return [c for c in comments if not c.created_at or c.created_at > cutoff]
+
+
 def _plain_comment_text(raw: str, limit: int | None = 800) -> str:
     text = _HTML_TAG.sub(" ", str(raw or ""))
     text = re.sub(r"\s+", " ", text).strip()
     if limit is None:
         return text
     return text[:limit]
+
+
+def _comment_attachments(c) -> list:
+    raw = getattr(c, "attachments", None) or []
+    return list(raw) if isinstance(raw, (list, tuple)) else []
+
+
+def _attachment_name_desc(att) -> tuple[str, str]:
+    """评论附件条目 → (文件名, 画面描述/备注)。"""
+    if isinstance(att, str):
+        name = att.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        return name, ""
+    if isinstance(att, dict):
+        name = str(att.get("filename") or att.get("name") or "").strip()
+        key = str(att.get("object_path") or att.get("path") or att.get("url") or "").strip()
+        if not name and key:
+            name = key.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        desc = str(att.get("desc") or att.get("description") or "").strip()
+        return name, desc
+    return "", ""
+
+
+def format_comment_attachments(attachments) -> str:
+    """评论附件摘要：图片带画面描述（若有）与文件名，其他附件列文件名。"""
+    if not attachments:
+        return ""
+    try:
+        from ai.agents.AiTaskPlatform.attachments.utils import attachment_kind
+    except Exception:
+        attachment_kind = None
+    images: list[str] = []
+    others: list[str] = []
+    for att in attachments or []:
+        name, desc = _attachment_name_desc(att)
+        if not name:
+            continue
+        is_img = (attachment_kind(name) == "image") if attachment_kind else False
+        if is_img or name.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")):
+            images.append(f"{name}（画面描述：{desc}）" if desc else name)
+        else:
+            others.append(name)
+    parts: list[str] = []
+    if images:
+        parts.append(
+            f"附图片 {len(images)} 张：" + "；".join(images[:6]) + ("…" if len(images) > 6 else "")
+        )
+    if others:
+        parts.append("附件：" + "、".join(others[:8]) + ("…" if len(others) > 8 else ""))
+    return "；".join(parts)
+
+
+def _render_comment_line(author, raw_content, attachments, *, limit: int | None = None) -> str:
+    """单条评论渲染为一行（含附件摘要；无文字仅有图片时也保留这条）。"""
+    content = _plain_comment_text(raw_content or "", limit=limit)
+    att_note = format_comment_attachments(attachments)
+    if not content and not att_note:
+        return ""
+    prefix = "[U老师]" if str(author) == "U老师" else f"[{author}]"
+    if content:
+        line = f"{prefix} {content}"
+        return f"{line}\n  ↳ {att_note}" if att_note else line
+    return f"{prefix} {att_note}"
 
 
 def load_quoted_comment(comment_id) -> dict:
@@ -46,6 +122,7 @@ def load_quoted_comment(comment_id) -> dict:
             "id": c.id,
             "author": author_display_name(getattr(c, "created_by", None)),
             "content": c.content or "",
+            "attachments": _comment_attachments(c),
         }
     except Exception as e:
         logger.warning(f"[quoted_comment] 读取失败 id={comment_id}: {e}")
@@ -95,11 +172,11 @@ def format_quoted_comment_block(context: dict, k: int | None = None) -> str:
                     + "\n".join(lines) + "\n"
                 )
 
-    content = _plain_comment_text(qc.get("content") or "", limit=None)
-    if not content:
-        return ""
     author = qc.get("author") or qc.get("created_by_name") or qc.get("created_by") or "?"
-    return f"## 用户本轮引用的评论\n[{author}] {content}\n"
+    line = _render_comment_line(author, qc.get("content") or "", qc.get("attachments"), limit=None)
+    if not line:
+        return ""
+    return f"## 用户本轮引用的评论\n{line}\n"
 
 
 # 显式传入 total 时才截断（单测与兜底）。讨论主路径未到窗口不走这里，见 history_compact。
@@ -122,13 +199,9 @@ def format_discussion_thread(
         if not isinstance(c, dict):
             continue
         author = c.get("author") or c.get("created_by_name") or c.get("created_by") or "?"
-        content = _plain_comment_text(c.get("content") or "", limit=per_comment)
-        if not content:
-            continue
-        if str(author) == "U老师":
-            lines.append(f"[U老师] {content}")
-        else:
-            lines.append(f"[{author}] {content}")
+        line = _render_comment_line(author, c.get("content") or "", c.get("attachments"), limit=per_comment)
+        if line:
+            lines.append(line)
     if not lines:
         return ""
     if sum(len(line) + 1 for line in lines) <= total:
@@ -150,19 +223,18 @@ def format_discussion_thread(
 
 
 def render_comment_lines(comments: list, *, per_comment: int | None = None) -> list[str]:
-    """按时间把评论渲染成一行一条。per_comment 为空则保留正文，不预先截断。"""
+    """按时间把评论渲染成一行一条。per_comment 为空则保留正文，不预先截断。
+
+    带附件的评论会追加附件摘要（图片带画面描述/文件名）；只有图片没有文字的评论也保留。
+    """
     lines: list[str] = []
     for c in comments or []:
         if not isinstance(c, dict):
             continue
         author = c.get("author") or c.get("created_by_name") or c.get("created_by") or "?"
-        content = _plain_comment_text(c.get("content") or "", limit=per_comment)
-        if not content:
-            continue
-        if str(author) == "U老师":
-            lines.append(f"[U老师] {content}")
-        else:
-            lines.append(f"[{author}] {content}")
+        line = _render_comment_line(author, c.get("content") or "", c.get("attachments"), limit=per_comment)
+        if line:
+            lines.append(line)
     return lines
 
 
@@ -268,17 +340,19 @@ def _rows_from_comments(comments: list, name_map: dict) -> list[dict]:
         rows.append({
             "author": author_display_name(raw, name_map),
             "content": getattr(c, "content", "") or "",
+            "attachments": _comment_attachments(c),
         })
     return rows
 
 
 def _row_with_id(c, name_map: dict) -> dict:
-    """ORM 评论行 → {id, author, content}。带 id 才能做水位线过滤与出处标注。"""
+    """ORM 评论行 → {id, author, content, attachments}。带 id 才能做水位线过滤与出处标注。"""
     raw = getattr(c, "created_by", None)
     return {
         "id": getattr(c, "id", None),
         "author": author_display_name(raw, name_map),
         "content": getattr(c, "content", "") or "",
+        "attachments": _comment_attachments(c),
     }
 
 

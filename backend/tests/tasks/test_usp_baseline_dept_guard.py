@@ -146,3 +146,29 @@ def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
         resp = client.put("/api/tasks/1001", json={"ticket_type": "fix"})
     assert resp.status_code == 403
     assert "智能规划研究院" in resp.json()["detail"]
+
+
+def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
+    """非本部门快速草稿只能在草稿/提交阶段保持版本待定，不能挂具体 USP 版本。"""
+    ticket = _draft(task_type=TaskType.FEATURE, description="希望支持夜间模式",
+                    metadata_info={"quick_intake": True, "usp_version_pending": True,
+                                   "draft_assigned_to": "u9"})
+    monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=ticket))
+    with _make_client(OTHER_USER) as client:
+        resp = client.put("/api/tasks/1001/draft", json={
+            "usp_version": {"id": "2.11.1", "semver": "2.11.1"},
+            "usp_version_pending": False,
+        })
+        assert resp.status_code == 403, resp.text
+        assert "版本待定" in resp.json()["detail"]
+        assert "usp_version" not in ticket.metadata_info
+        assert ticket.metadata_info["usp_version_pending"] is True
+
+        # 历史遗留的具体版本草稿在正式提交时同样拦截
+        ticket.metadata_info = {
+            "quick_intake": True, "draft_assigned_to": "u9",
+            "usp_version": {"id": "2.11.1", "semver": "2.11.1"},
+        }
+        resp2 = client.post("/api/tasks/1001/submit-draft")
+        assert resp2.status_code == 403, resp2.text
+        assert ticket.status == TaskStatus.DRAFT

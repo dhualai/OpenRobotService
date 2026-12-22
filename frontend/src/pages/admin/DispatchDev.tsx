@@ -1124,7 +1124,9 @@ export default function DispatchDev() {
   const [redispatchNormalOpen, setRedispatchNormalOpen] = useState(false);
   const [listKey, setListKey] = useState<FunnelListKey | null>(null);
   const [funnelWeek, setFunnelWeek] = useState<string>('latest');
-  const [mainTab, setMainTab] = useState<'metrics' | 'dar' | 'task-agent' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>('metrics');
+  const [mainTab, setMainTab] = useState<'metrics' | 'dar' | 'task-agent' | 'atlas' | 'test' | 'usp-envs' | 'memory' | 'archive-review'>(
+    () => new URLSearchParams(window.location.search).get('review') === 'mentioned' ? 'task-agent' : 'metrics',
+  );
 
   const load = useCallback(async () => {
     setLoading(true);

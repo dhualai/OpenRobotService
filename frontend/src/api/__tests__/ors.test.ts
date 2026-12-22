@@ -10,9 +10,12 @@ import { orsProductApi, setOrsCurrentVersion } from '../ors';
 describe('ORS 产品 API 隔离', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
-  it('不暴露 USP 的每周版本单生成接口', () => {
-    expect(orsProductApi).not.toHaveProperty('fetchUspReleaseTask');
-    expect(orsProductApi).not.toHaveProperty('triggerUspReleaseTask');
+  it('暴露 ORS 版本单查询与手动触发接口', async () => {
+    requests.admin.mockResolvedValue({});
+    await orsProductApi.fetchUspReleaseTask('2027-rc1');
+    expect(requests.admin).toHaveBeenLastCalledWith('/ors/versions/2027-rc1/release-task', { skipCache: true });
+    await orsProductApi.triggerUspReleaseTask('2027-rc1', '102');
+    expect(requests.admin).toHaveBeenLastCalledWith('/ors/versions/2027-rc1/release-task', { method: 'POST', body: JSON.stringify({ step_id: '102' }) });
   });
 
   it('不暴露 USP 专属的默认参与人接口与角色映射', () => {

@@ -4,20 +4,24 @@ import { answerLearningPreview, getLearningPreview, type LearningPreview, type P
 import QuestionPresentation from './QuestionPresentation';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import './learning.css';
-import { ArticleMediaGallery } from './ArticleMedia';
+import { ArticleMediaGallery, extractInlineMediaIds, replaceInlineMediaTokens, useInlineMediaUrls } from './ArticleMedia';
 
 export function ArticleReading({ article, articleId, reviewId }: { article: ReadingArticle; articleId?: string; reviewId?: string }) {
   const sections = [
     ['知识结论', article.summary], ['适用条件', article.applicability],
     ['关键方法', article.method], ['注意事项', article.cautions], ['简短示例', article.example],
   ];
+  const articleText: string[] = sections.map(([, value]) => value).concat(article.key_points.map((point) => point.text));
+  const mediaUrls = useInlineMediaUrls(articleText, articleId, reviewId);
+  const inlineMediaIds = new Set(extractInlineMediaIds(articleText));
+  const renderText = (value: string) => <MarkdownRenderer content={replaceInlineMediaTokens(value, mediaUrls)} />;
   return <section className="learning-reading" aria-label="知识点文章">
     <Tag color="processing">{article.category}</Tag>
     <h2>{article.title}</h2>
-    {sections.slice(0, 2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
-    {!!article.key_points.length && <div><h3>核心知识点</h3><ol>{article.key_points.map((point, index) => <li key={index}><MarkdownRenderer content={point.text} /></li>)}</ol></div>}
-    {sections.slice(2).map(([label, value]) => value && <div key={label}><h3>{label}</h3><MarkdownRenderer content={value} /></div>)}
-    <ArticleMediaGallery media={article.media} articleId={articleId} reviewId={reviewId} />
+    {sections.slice(0, 2).map(([label, value]) => value && <div key={label}><h3>{label}</h3>{renderText(value)}</div>)}
+    {!!article.key_points.length && <div><h3>核心知识点</h3><ol>{article.key_points.map((point, index) => <li key={index}>{renderText(point.text)}</li>)}</ol></div>}
+    <ArticleMediaGallery media={(article.media || []).filter((item) => !inlineMediaIds.has(item.id))} articleId={articleId} reviewId={reviewId} />
+    {sections.slice(2).map(([label, value]) => value && <div key={label}><h3>{label}</h3>{renderText(value)}</div>)}
   </section>;
 }
 

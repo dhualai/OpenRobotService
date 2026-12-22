@@ -1,4 +1,4 @@
-// 快速提单版本面板（ORS-1332）：常用 4 选项（当前/两个历史/其他）与选择回调。
+// 快速提单版本面板（ORS-1332）：当前版本 + 未来计划版本 + 最近历史 + 版本待定 + 全部版本。
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 
@@ -22,6 +22,8 @@ vi.mock('@/shared/utils/uspVersion', () => ({
 }));
 
 import QuickVersionSheet from '../QuickVersionSheet';
+import { useAuthStore } from '@/stores/auth';
+import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
 
 /** 后台管理（USP 产品 → 新增版本）只维护版本号 */
 function managed(ids: string[], current: string | null = ids[0] || null) {
@@ -33,22 +35,55 @@ const MANAGED = managed(['2.10.3', '2.10.2', '2.10.1', '2.10.0', '2.11.0']);
 describe('QuickVersionSheet', () => {
   beforeEach(() => {
     cleanup();
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID });
     versionState.current = '2.10.3';
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue(MANAGED);
   });
 
-  it('展示当前版本 + 两个历史版本 + 待定 + 以往版本', async () => {
+  it('展示当前版本 + 全部未来计划版本 + 最近两个历史版本 + 待定 + 全部版本', async () => {
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={vi.fn()} />,
     );
     await waitFor(() => expect(screen.getByText('v2.10.3')).toBeTruthy());
     expect(screen.getByText('当前版本（在测）')).toBeTruthy();
+    expect(screen.getByText('未来版本（计划中）')).toBeTruthy();
+    // 2.11.0 大于当前版本，按日历口径属于计划中 → 直接展示，不再藏在以往版本里
+    expect(screen.getByText('v2.11.0')).toBeTruthy();
+    expect(screen.getByText('最近历史版本')).toBeTruthy();
     expect(screen.getByText('v2.10.2')).toBeTruthy();
     expect(screen.getByText('v2.10.1')).toBeTruthy();
     expect(screen.getByText('版本待定')).toBeTruthy();
-    expect(screen.getByText('以往版本…')).toBeTruthy();
+    expect(screen.getByText('全部版本…')).toBeTruthy();
     expect(screen.queryByText('v2.10.0')).toBeNull();
+  });
+
+  it('未来版本按后台计划开发时间排序并显示日期标签，可直接点选', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    mockFetchVersions.mockResolvedValue({
+      items: [
+        { version_id: '3.0.1', status: '计划中', development_start: '2027-01-11T09:00:00+08:00' },
+        { version_id: '2.11.5', status: '计划中', development_start: '2026-12-28T09:00:00+08:00' },
+        { version_id: '3.0.0', status: '计划中', development_start: '2027-01-04T09:00:00+08:00' },
+        { version_id: '2.11.4', status: '当前' },
+        { version_id: '2.11.3', status: '历史' },
+      ],
+      current_version_id: '2.11.4',
+      can_edit: true,
+    });
+    render(<QuickVersionSheet visible onClose={() => {}} onConfirm={onConfirm} />);
+    await waitFor(() => expect(screen.getByText('v2.11.5')).toBeTruthy());
+    const items = screen.getAllByRole('button').filter((b) => b.textContent?.includes('计划中'));
+    const futureTexts = items.map((b) => b.textContent || '');
+    expect(futureTexts[0]).toContain('v2.11.5');
+    expect(futureTexts[0]).toContain('计划中 · 2026-12-28');
+    expect(futureTexts[1]).toContain('v3.0.0');
+    expect(futureTexts[1]).toContain('计划中 · 2027-01-04');
+    expect(futureTexts[2]).toContain('v3.0.1');
+    fireEvent.click(screen.getByText('v2.11.5').closest('button')!);
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith({
+      kind: 'version', id: '2.11.5', semver: '2.11.5',
+    }));
   });
 
   it('历史两个按版本号紧邻当前', async () => {
@@ -61,8 +96,9 @@ describe('QuickVersionSheet', () => {
     await waitFor(() => expect(screen.getByText('v2.10.3')).toBeTruthy());
     expect(screen.getByText('v2.10.2')).toBeTruthy();
     expect(screen.getByText('v2.10.1')).toBeTruthy();
+    // 2.11.0 属于未来计划版本，仍展示；2.9.0 更老，收在全部版本里
+    expect(screen.getByText('v2.11.0')).toBeTruthy();
     expect(screen.queryByText('v2.9.0')).toBeNull();
-    expect(screen.queryByText('v2.11.0')).toBeNull();
   });
 
   it('当前版本以后台 current_version_id 为准，不再用日历公式（回归 2.11.x）', async () => {
@@ -86,9 +122,10 @@ describe('QuickVersionSheet', () => {
     expect(screen.queryByText('v2.10.3')).toBeNull();
 
     // 展开完整列表：老版本按后台状态标「历史」，不能被日历公式标成「当前」
-    fireEvent.click(screen.getByText('以往版本…'));
+    fireEvent.click(screen.getByText('全部版本…'));
     const oldRow = await screen.findByText('v2.11.0');
     expect(within(oldRow.closest('button')!).getByText('历史版本')).toBeTruthy();
+    expect(screen.getByText('v2.10.3')).toBeTruthy();
   });
 
   it('本周日历版本不在后台版本列表时，当前版本仍显示本周版本', async () => {
@@ -131,12 +168,27 @@ describe('QuickVersionSheet', () => {
     await waitFor(() => expect(onConfirm).toHaveBeenCalledWith({ kind: 'pending' }));
   });
 
-  it('以往版本 → 展开完整列表', async () => {
+  it('全部版本 → 展开完整列表展示全部历史与计划中版本', async () => {
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={vi.fn()} />,
     );
-    fireEvent.click(await screen.findByText('以往版本…'));
+    fireEvent.click(await screen.findByText('全部版本…'));
     expect(await screen.findByText('v2.10.0')).toBeTruthy();
-    expect(screen.getByText('计划中')).toBeTruthy();
+    expect(screen.getAllByText('历史版本').length).toBeGreaterThan(0);
+    expect(screen.getByText('v2.11.0')).toBeTruthy();
+  });
+
+  it('非智能规划研究院成员只能选版本待定，不展示具体版本', async () => {
+    useAuthStore.setState({ departmentId: 'other-dept' });
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QuickVersionSheet visible onClose={() => {}} onConfirm={onConfirm} />,
+    );
+    expect(screen.getByText(/仅智能规划研究院成员可选择具体 USP 版本/)).toBeTruthy();
+    expect(screen.queryByText('v2.10.3')).toBeNull();
+    expect(screen.queryByText('全部版本…')).toBeNull();
+    fireEvent.click(screen.getByText('版本待定').closest('button')!);
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith({ kind: 'pending' }));
+    expect(mockFetchVersions).not.toHaveBeenCalled();
   });
 });

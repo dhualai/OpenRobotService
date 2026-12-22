@@ -5,10 +5,14 @@ import MainLayout from '@/shared/components/MainLayout';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
 import LearnerStudy from '../LearnerStudy';
 
-const mocks = vi.hoisted(() => ({ getArticle: vi.fn(), submitAnswer: vi.fn(), questionCount: vi.fn(),
-  request: vi.fn(), followupCount: vi.fn(), auth: { username: 'alice-account', userId: 'alice', projectIds: [] } }));
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }));
-vi.mock('@/api/client', () => ({ createRequest: () => mocks.request }));
+const mocks = vi.hoisted(() => {
+  const auth = { username: 'alice-account', userId: 'alice', projectIds: [] };
+  return { getArticle: vi.fn(), submitAnswer: vi.fn(), questionCount: vi.fn(), getMediaUrl: vi.fn(),
+    request: vi.fn(), followupCount: vi.fn(), auth, useAuthStore: Object.assign(() => auth, { getState: () => auth }) };
+});
+vi.mock('@/stores/auth', () => ({ useAuthStore: mocks.useAuthStore }));
+vi.mock('@/api/client', () => ({ createRequest: () => mocks.request, getToken: vi.fn(() => '') }));
+vi.mock('@/api/learning', () => ({ getLearningMediaUrl: mocks.getMediaUrl, uploadLearningMedia: vi.fn() }));
 vi.mock('@/api/ticket', () => ({ getMyFollowupsCount: () => mocks.followupCount() }));
 vi.mock('@/shared/components/AdminDataAssistant', () => ({ default: () => null }));
 vi.mock('@/api/learner', () => ({
@@ -37,6 +41,7 @@ describe('学习答题角标刷新', () => {
     mocks.request.mockResolvedValue({ total: 5 });
     mocks.questionCount.mockResolvedValue({ count: 1 });
     mocks.followupCount.mockResolvedValue({ count: 0 });
+    mocks.getMediaUrl.mockResolvedValue({ url: 'https://storage.example/signed' });
     mocks.getArticle.mockResolvedValue(article);
     mocks.submitAnswer.mockResolvedValue({
       is_correct: true, correct_answer: ['A'], explanation: '先检查供电。', source_excerpt: '检查供电。',
@@ -78,6 +83,29 @@ describe('学习答题角标刷新', () => {
     fireEvent.click(screen.getByRole('button', { name: '完成所有题目' }));
     if (learningCount > 1) expect(await screen.findByTestId('task-category-count-learning')).toHaveTextContent('1');
     else expect(screen.queryByTestId('task-category-count-learning')).not.toBeInTheDocument();
+  });
+
+  it('正文图片显示在对应章节并且不重复放到文章末尾', async () => {
+    const mediaId = `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png`;
+    mocks.getMediaUrl.mockResolvedValue({ url: `https://storage.example/learning/articles/article1/media/${mediaId}/content?exp=1&sig=x` });
+    mocks.getArticle.mockResolvedValue({
+      ...article,
+      article: {
+        ...article.article,
+        content: {
+          ...article.article.content,
+          summary: `先看![接线示意](media://${mediaId})再确认`,
+          media: [{ id: mediaId, kind: 'image', name: '检查图.png', caption: '接线示意' }],
+        },
+      },
+    });
+    renderStudy();
+
+    const summarySection = (await screen.findByText('结论摘要')).closest('.learner-section');
+    await waitFor(() => expect(summarySection?.querySelector('img')).toHaveAttribute('src', `https://storage.example/learning/articles/article1/media/${mediaId}/content?exp=1&sig=x`));
+    expect(summarySection?.querySelector('img')).toHaveAttribute('alt', '接线示意');
+    expect(screen.queryByRole('heading', { name: '图片与视频' })).not.toBeInTheDocument();
+    expect(mocks.getMediaUrl).toHaveBeenCalledWith('article1', mediaId, undefined);
   });
 
   it('提交失败不清除未完成提醒', async () => {

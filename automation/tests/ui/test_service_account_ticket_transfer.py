@@ -110,7 +110,7 @@ def _transfer_ticket(handler, ticket_id, username, target_id, display_name, assi
     dialog.get_by_role("button", name="请选择处理人").click()
 
     picker = dialog.locator(".user-select__panel")
-    picker.get_by_placeholder("搜索姓名 / 账号…", exact=True).fill(username)
+    picker.get_by_role("textbox").fill(username)
     option = picker.locator(".user-select__item").filter(
         has=page.locator(".user-select__item-name").get_by_text(display_name, exact=True),
     )
@@ -212,7 +212,9 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     _expect_status(new_handler, "in_progress")
                     _expect_stage(new_handler, "初步诊断", "已达成一致")
 
-                resolve_accepted_ticket(reporter, new_handler, ticket_id, NEW_RESOLUTION, step=initial_step)
+                resolve_accepted_ticket(
+                    reporter, new_handler, ticket_id, NEW_RESOLUTION, step=initial_step, scenario="transfer",
+                )
 
                 with record_step(evidence, "close", "提单人验收新处理人的结果并关闭"):
                     detail = _read_ticket(new_handler, ticket_id, refresh=True)

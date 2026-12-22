@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import (
     Error as PlaywrightError,
@@ -25,6 +25,14 @@ def default_end_time(days: int = 7) -> str:
 def _calendar_month_direction(target: date, visible_dates: list[str]) -> str:
     first_shown = min(date.fromisoformat(value) for value in visible_dates)
     return "prev" if target < first_shown else "next"
+
+
+class StepAdvanceError(AssertionError):
+    """An HTTP failure during the stage transition initiated by the browser."""
+
+    def __init__(self, response: Response):
+        super().__init__(f"推进阶段失败: HTTP {response.status}")
+        self.response = response
 
 
 class UiPageActions:
@@ -146,7 +154,24 @@ class UiPageActions:
     def open_ticket_fresh(self, ticket_id: int) -> None:
         self.open_system_tasks()
         self.search_ticket(ticket_id)
-        self.open_ticket(ticket_id)
+
+        def is_ticket_detail(response: Response) -> bool:
+            url = urlsplit(response.url)
+            return (
+                response.request.method == "GET"
+                and url.path.endswith(f"/api/tasks/{ticket_id}")
+                and parse_qs(url.query).get("load_comments") == ["true"]
+            )
+
+        # The list can render a preview before the detail request completes.
+        with self.page.expect_response(is_ticket_detail, timeout=20_000) as detail_result:
+            self.page.get_by_test_id(f"task-card-{ticket_id}").click()
+
+        detail = detail_result.value
+        assert detail.ok, f"重新打开工单详情失败: HTTP {detail.status}"
+        assert detail.json().get("id") == ticket_id, "重新打开的详情与本次工单号不一致"
+        expect(self.page).to_have_url(f"{self.base_url}/tasks/{ticket_id}")
+        expect(self.page.get_by_test_id("task-status")).to_be_visible(timeout=20_000)
 
     def accept_current_step(self) -> None:
         with self.page.expect_response(
@@ -163,6 +188,7 @@ class UiPageActions:
         *,
         next_step_name: str | None = None,
         end_time: str | None = None,
+        ticket_id: int | None = None,
     ) -> None:
         self._click_test_id("task-complete-step")
         step_select = self.page.get_by_test_id("task-step-next")
@@ -191,14 +217,15 @@ class UiPageActions:
 
         self._fill_date_picker("task-step-endtime", end_time or default_end_time())
         expect(self._click_target("task-step-submit")).to_be_enabled(timeout=10_000)
+        path = f"/api/tasks/{ticket_id}/complete-step" if ticket_id is not None else "/complete-step"
         with self.page.expect_response(
-            lambda response: "/complete-step" in response.url
+            lambda response: response.request.method == "POST"
+            and urlsplit(response.url).path.endswith(path),
         ) as response_info:
             self._click_test_id("task-step-submit")
-        if response_info.value.status != 200:
-            raise AssertionError(
-                f"推进阶段失败: HTTP {response_info.value.status}"
-            )
+        response = response_info.value
+        if response.status != 200:
+            raise StepAdvanceError(response)
 
     def resolve_ticket(self, summary: str) -> None:
         self._click_test_id("task-resolve")

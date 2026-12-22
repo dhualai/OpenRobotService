@@ -65,7 +65,8 @@ export default function ReviewContentEditor({ detail, initialTab, onClose, onSav
     }}>
       <Tabs activeKey={tab} onChange={(key) => setTab(key as 'question' | 'article')} items={[
         { key: 'article', label: '知识点文章', forceRender: true, children: <ArticleFields form={form} prefix={['article']}
-          articleId={detail.article_id} reviewId={detail.id} onMediaBusyChange={setMediaBusy} mediaDisabled={saving || mediaBusy} /> },
+          articleId={detail.article_id} reviewId={detail.id} onMediaBusyChange={setMediaBusy} mediaDisabled={saving || mediaBusy}
+          onContentChanged={() => { setDirty(true); setChanged((current) => ({ ...current, article: true })); }} /> },
         { key: 'question', label: '题目内容', forceRender: true, children: <Form.List name="questions">{(fields, { add, remove }) => <>
           {fields.map((field) => <section className="learning-point-card learning-review-question-editor" key={field.key}>
             <div className="learning-section-heading"><h3>题目 {field.name + 1}</h3>

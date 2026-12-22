@@ -167,6 +167,45 @@ def get_release(version_id: usp.VersionId, db: Session = Depends(get_db), actor:
     return usp.release_response(db, version_row(db, version_id), actor)
 
 
+@router.get("/versions/{version_id}/release-task")
+def get_release_task(version_id: usp.VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access)):
+    from app.modules.admin.services.ors_release_task import release_task_state
+
+    return release_task_state(db, version_row(db, version_id), can_edit=usp.can_edit_members(actor), actor=actor)
+
+
+@router.post("/versions/{version_id}/release-task")
+def trigger_release_task(
+    version_id: usp.VersionId, body: usp.ReleaseTaskCreate | None = None,
+    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    from app.modules.admin.services.ors_release_task import ensure_release, release_task_state
+
+    if not usp.can_edit_members(actor):
+        raise HTTPException(403, detail="需要智库编辑或管理员权限才能触发 ORS 版本单")
+    try:
+        row = version_row(db, version_id, lock=True)
+        state = release_task_state(db, row, can_edit=True, actor=actor)
+        if state["task"] is not None:
+            return state
+        if not state["can_generate"]:
+            raise HTTPException(409, detail=state["message"])
+        ticket = ensure_release(db, row, step_id=body.step_id if body else None, actor=actor)
+        if ticket is None:
+            raise HTTPException(409, detail="版本单配置已变更，请刷新后重试")
+        db.commit()
+        return release_task_state(db, version_row(db, version_id), can_edit=True, actor=actor)
+    except IntegrityError:
+        db.rollback()
+        state = release_task_state(db, version_row(db, version_id), can_edit=True, actor=actor)
+        if state["task"] is not None:
+            return state
+        raise HTTPException(409, detail="版本单配置发生并发变更，请刷新后重试") from None
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409, detail=str(error)) from None
+
+
 @router.put("/versions/{version_id}/release")
 def put_release(version_id: usp.VersionId, body: usp.ReleaseUpdate, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access)):
     usp.require_release_editor(actor)

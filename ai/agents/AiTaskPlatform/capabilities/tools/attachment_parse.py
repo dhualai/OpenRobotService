@@ -54,7 +54,9 @@ class AttachmentParseCapability(BaseCapability):
 
             parts = []
             if log_summary:
-                parts.append(f"日志/文本摘要: {log_summary[:500]}")
+                # .txt 可能是粘贴的日志/文档正文，不能按普通日志摘要截成 500 字
+                limit = 8000 if "[文本内容" in log_summary else 500
+                parts.append(f"日志/文本摘要: {log_summary[:limit]}")
             if data.get("has_replay"):
                 parts.append(f"回放摘要: {data.get('replay_summary', '')[:200]}")
             if parts:

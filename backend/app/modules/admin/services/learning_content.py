@@ -132,8 +132,21 @@ def duplicate_question(left, right):
     return matches >= min(len(left["options"]), len(right["options"])) / 2
 
 
+# 正文内嵌图片标记（前端 ArticleFields 插入，格式固定 media://<32位hex>.<图片后缀>）：
+# 属于文章已上传媒体，不是外部链接，脱敏时必须原样保留，否则保存后图片位置丢失。
+_INLINE_MEDIA_TOKEN_RE = re.compile(
+    r"!\[[^\]]*\]\(media://[a-f0-9]{32}\.(?:png|jpg|jpeg|gif|webp)\)")
+
+
 def redact(text, terms=()):
     value = str(text or "")
+    protected_media = []
+
+    def _stash_media(match):
+        protected_media.append(match.group(0))
+        return f"\x00learning-media-{len(protected_media) - 1}\x00"
+
+    value = _INLINE_MEDIA_TOKEN_RE.sub(_stash_media, value)
     for term in sorted({str(term) for term in terms if term and len(str(term)) > 1}, key=len, reverse=True):
         value = re.sub(re.escape(term), "[已脱敏]", value, flags=re.IGNORECASE)
     value = re.sub(r"!?\[[^\]]*\]\([^)]*\)", "[链接已隐藏]", value)
@@ -143,7 +156,10 @@ def redact(text, terms=()):
     value = re.sub(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?", "[地址已隐藏]", value)
     value = re.sub(r"(?i)(?:api[_-]?key|password|passwd|secret|token|密钥|密码|序列号|SN|设备编号)\s*[:=：]\s*[^\s,，;；]+", "[敏感值已隐藏]", value)
     value = re.sub(r"(?i)\b(?:ORS|TASK|TICKET)[-# ]?\d+\b", "[工单编号已隐藏]", value)
-    return re.sub(r"<[^>]+>", "", value)
+    value = re.sub(r"<[^>]+>", "", value)
+    for index, token in enumerate(protected_media):
+        value = value.replace(f"\x00learning-media-{index}\x00", token)
+    return value
 
 
 def sanitize(value, terms):

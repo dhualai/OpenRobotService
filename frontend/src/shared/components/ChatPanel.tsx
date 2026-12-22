@@ -1,6 +1,6 @@
 // 可复用 AI 对话面板 — 提单 Agent（/api/ai/qa/ask/stream）
 // 用于「我要摇人」页面：诊断+提单。系统任务页面不再使用 ChatPanel。
-import { memo, useState, useEffect, useRef, useCallback, useMemo, type ReactNode, type CSSProperties } from 'react';
+import { memo, useState, useEffect, useRef, useCallback, useMemo, Fragment, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
@@ -37,6 +37,7 @@ const REMOTE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'other', label: '其他' },
 ];
 import { parseBackendDayjs, formatBackendTime } from '@/shared/utils/time';
+import { formatChatDividerTime, shouldShowTimeDivider } from '@/shared/utils/chatTimeDivider';
 import type { UserItem } from '@/api/users';
 import { createConversation, getConversation, appendMessage, readAiSessionId, updateMessageContent, updateConversationMeta, readVehicleTag } from '@/api/conversation';
 import { createRequest } from '@/api/client';
@@ -111,7 +112,7 @@ interface Message {
   // 流式输出进行中标记：true 时气泡仍实时 Markdown 渲染文字/格式，媒体以占位代替防抖，
   // 完成后置 false 走完整 Markdown 渲染（含真实图片/视频）；用于区分流式中间态
   streaming?: boolean;
-  // 附件上传后的 AI 占位阶段（对应 sendWithFile 动态占位）：analyzing_image/analyzing_file=分析中，thinking=思考中。
+  // 附件上传后的 AI 占位阶段（对应 sendWithFile 动态占位）：analyzing_image=识别图片中，analyzing_file=分析文件，thinking=思考中。
   // generating_ticket=提单生成工单草稿中（LLM 的「好的」被抑制，弹窗前显示动画）。
   // 设置后气泡渲染 chat-bubble__typing 动态动画（同纯文字「思考中」），不写入 content（content 留空）
   phase?: 'analyzing_image' | 'analyzing_file' | 'thinking' | 'generating_ticket';
@@ -164,6 +165,9 @@ function tipFromRedispatchResult(result?: { tip_detail?: string | null } | null)
 }
 
 const uid = () => Date.now().toString() + Math.random().toString(36).slice(2, 6);
+
+/** 居中时间节点显示阈值（ORS-1551）：相邻消息间隔 ≥ 1 分钟才插入 */
+const CHAT_TIME_DIVIDER_GAP_MS = 60 * 1000;
 
 /** 附件代理下载 URL：前端通过后端代理读取 MinIO 对象（/api/call/files/{object_path}），
  *  不用预签名 URL（其 host=MINIO_ENDPOINT=localhost:9000，生产浏览器访问不了 → 碎图）。 */
@@ -651,7 +655,7 @@ const MessageBubble = memo(function MessageBubble({
             (() => {
               const text = msg.statusText || (msg.phase === 'thinking' ? '思考中…'
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
-                : (msg.phase === 'analyzing_image' ? '正在分析图片' : '正在分析文件'));
+                : (msg.phase === 'analyzing_image' ? '识别图片中' : '正在分析文件'));
               return (
                 <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
                   <Loading size="small" />
@@ -831,9 +835,10 @@ const MessageBubble = memo(function MessageBubble({
             )
           ) : (
             (() => {
-              const text = msg.statusText || '思考中…';
+              // statusText === '' 表示「首帧等待中」：只转圈不写文案（规划器阶段不先闪「思考中」）
+              const text = msg.statusText ?? '思考中…';
               return (
-                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                <div className="chat-bubble__typing" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
                   <Loading size="small" />
                   {Array.from(text).map((ch, i) => (
                     <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
@@ -1926,6 +1931,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     const firstMountNoSelection = !convLoadedRef.current && conversationId === null;
     convLoadedRef.current = true;
     if (firstMountNoSelection) return;
+    // 快速提单弹层绑定原会话：真正切走会话/新建会话时收起，防止旧会话的版本面板/
+    // 确认弹窗浮在新会话上、提交后把工单概览写进错误会话。
+    // 首轮回答结束把 conversationId 从 null 同步成当前会话时 convRef 已指向它，不误关。
+    if (convRef.current && convRef.current !== conversationId) {
+      setQuickVersionAsk(null);
+      setQuickConfirm(null);
+    }
     if (conversationId === null) {
       // 新建会话：清空消息 + sessionId，标题显示「新建会话」
       convRef.current = null;
@@ -2322,8 +2334,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (acc) {
         return { ...m, content: looksLikeJsonHead(acc) ? '正在思考…' : acc, phase: undefined };
       }
-      const phase: Message['phase'] = hasMessage
-        ? (visionDone ? 'thinking' : (firstImage ? 'analyzing_image' : 'analyzing_file'))
+      const phase: Message['phase'] = (visionDone && (hasMessage || firstImage))
+        ? 'thinking'
         : (firstImage ? 'analyzing_image' : 'analyzing_file');
       return { ...m, phase };
     }));
@@ -2394,15 +2406,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
         },
         onToken: (tok) => {
-          if (!visionDone && hasMessage) {
-            return;
-          }
+          // VLM 画面转述只作为主诊断的输入，不再直接展示给用户；统一等 vision_done 后展示主回答
+          if (!visionDone) return;
           acc += tok;
           schedulePaint();
         },
         onVisionDone: () => {
           visionDone = true;
-          if (hasMessage) paint();
+          paint();
         },
         onResult: (data) => {
           hasResult = true;
@@ -2488,10 +2499,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
             )));
           } else if (stage === 'retrieving') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
-            )));
-          } else if (stage === 'analyzing') {
+            // 附件上传请求（图片/文件）：识别完成后统一进入「思考中…」，不再切到「检索资料中…」；
+            // 若当前已是具体动作文案（如联网搜索中…）则保留，不把动作提示覆盖掉。
+            setMessages((prev) => prev.map((m) => {
+              if (m.id !== assistantId) return m;
+              const cur = (m.statusText || '').trim();
+              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
+              return keepSpecific ? m : { ...m, statusText: '思考中…' };
+            }));
+          } else if (stage === 'analyzing' || stage === 'diagnosing') {
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, statusText: '思考中…' } : m
             )));
@@ -2776,7 +2792,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // 已切走就不往当前消息列表塞 assistant 占位（否则 B 会话会多出一个气泡）；
       // 回复由后端按 sentConvId 落库，切回 A 时从 DB 恢复。
       if (convRef.current === sentConvId) {
-        setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', content: '', streaming: true, timestamp: new Date().toISOString() }]);
+        // 文本问答：首帧只转圈不写文案（规划器阶段不先闪「思考中…」）；
+        // 后端下发 retrieving 显示「检索资料中…」，主回答器 analyzing 再切「思考中…」。
+        setMessages((prev) => [...prev, {
+          id: assistantId, role: 'assistant', content: '', statusText: '', streaming: true,
+          timestamp: new Date().toISOString(),
+        }]);
       }
 
       // 提单 Agent
@@ -2975,9 +2996,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
               )));
             } else if (stage === 'retrieving') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: '检索资料中…' } : m
-              )));
+              // 已有具体工具动作文案（联网搜索中/查询工单中等）时保留，不要切回通用「检索资料中…」再切思考
+              setMessages((prev) => prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const cur = (m.statusText || '').trim();
+                const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
+                return keepSpecific ? m : { ...m, statusText: '检索资料中…' };
+              }));
             } else if (stage === 'analyzing') {
               setMessages((prev) => prev.map((m) => (
                 m.id === assistantId ? { ...m, statusText: '思考中…' } : m
@@ -3724,6 +3749,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const handleQuickVersionConfirm = useCallback(async (version: QuickVersionPick) => {
     const ask = quickVersionAsk;
     if (!ask) return;
+    const convAtRequest = convRef.current;
     try {
       const quickBody = version.kind === 'pending'
         ? { usp_version: null, usp_version_pending: true }
@@ -3739,6 +3765,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         return;
       }
       const draft = res.data.draft as TicketDraft;
+      if (convRef.current !== convAtRequest) return; // 请求期间已切走会话
       setQuickVersionAsk(null);
       if (isQuickUspDraft(draft)) {
         setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
@@ -3824,6 +3851,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const handleQuickSubmit = useCallback(async (overrides: Partial<TicketDraft>): Promise<boolean> => {
     const q = quickConfirm;
     if (!q?.sessionId || !q.draft) return false;
+    const convAtRequest = convRef.current;
     try {
       const res = await qaConfirmTicket(q.sessionId, overrides);
       if (res?.code !== 0) {
@@ -3842,9 +3870,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         created_at: new Date().toISOString(),
       };
       let dbMsgId: number | null = null;
-      if (convRef.current) {
+      if (convAtRequest) {
         try {
-          const saved = await appendMessage(convRef.current, 'assistant', JSON.stringify(ov), {
+          const saved = await appendMessage(convAtRequest, 'assistant', JSON.stringify(ov), {
             messageType: 'text',
             metadata: JSON.stringify({ kind: 'ticket_overview' }),
           });
@@ -3859,7 +3887,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         subtype: 'ticket_overview',
         ticket_overview: ov,
       };
-      setMessages((prev) => [...prev, ovMsg]);
+      if (convRef.current === convAtRequest) {
+        setMessages((prev) => [...prev, ovMsg]);
+      }
       if (ov.db_id) startDispatchPoll(ovMsg.id, ov.db_id, ov);
       refreshTasks();
       Toast({ message: '工单已生成', theme: 'success' });
@@ -4498,41 +4528,54 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               if ([...msg.vehicle_choices, ...(msg.vehicle_collapsed || [])].includes(tv)) vehiclePicked = tv;
             }
           }
+          // 居中时间节点（ORS-1551）：首条或与上一条可见消息间隔 ≥ 1 分钟时插入，
+          // 类似讨论区；格式当天 HH:mm、非当天 M月D日 HH:mm。
+          const prevMsg = i > 0 ? arr[i - 1] : undefined;
+          const dividerText = shouldShowTimeDivider(msg.timestamp, prevMsg?.timestamp, CHAT_TIME_DIVIDER_GAP_MS)
+            ? formatChatDividerTime(msg.timestamp)
+            : '';
           return (
-          <MessageBubble
-            key={msg.id}
-            msg={msg}
-            editingId={editingId}
-            compact={compact}
-            onToggleReaction={toggleReaction}
-            onOpenFeedback={handleOpenFeedback}
-            onCopy={copyContent}
-            onEditStart={setEditingId}
-            onEditChange={handleEditChange}
-            onEditSave={handleEditSave}
-            onEditCancel={handleEditCancel}
-            onImageClick={setPreviewUrl}
-            onOpenTicket={handleOpenTicket}
-            onRedispatch={openRedispatch}
-            onProjectChoice={handleProjectChoice}
-            onProjectNone={handleProjectNone}
-            answered={answered}
-            selectedChoice={selectedChoice}
-            onVehicleChoice={handleVehicleChoice}
-            vehicleAnswered={vehicleAnswered}
-            vehiclePicked={vehiclePicked}
-            vehicleExpanded={expandedVehicleIds.has(msg.id)}
-            onToggleVehicleExpand={toggleVehicleExpanded}
-            onOpenSopDoc={openSopDoc}
-            onDownloadArtifact={handleDownloadArtifact}
-            expandedDesc={expandedMsgIds.has(msg.id)}
-            onToggleDesc={toggleMsgExpanded}
-            selectMode={isCall && selectMode}
-            checked={selectedIds.has(msg.id)}
-            onCheck={toggleCheck}
-            onLongPress={openPressMenu}
-            selActive={selMsgId === msg.id}
-          />
+          <Fragment key={msg.id}>
+            {dividerText && (
+              <div className="chat-time-divider" role="separator" aria-label={`时间节点 ${dividerText}`}>
+                <span className="chat-time-divider__pill">{dividerText}</span>
+              </div>
+            )}
+            <MessageBubble
+              key={msg.id}
+              msg={msg}
+              editingId={editingId}
+              compact={compact}
+              onToggleReaction={toggleReaction}
+              onOpenFeedback={handleOpenFeedback}
+              onCopy={copyContent}
+              onEditStart={setEditingId}
+              onEditChange={handleEditChange}
+              onEditSave={handleEditSave}
+              onEditCancel={handleEditCancel}
+              onImageClick={setPreviewUrl}
+              onOpenTicket={handleOpenTicket}
+              onRedispatch={openRedispatch}
+              onProjectChoice={handleProjectChoice}
+              onProjectNone={handleProjectNone}
+              answered={answered}
+              selectedChoice={selectedChoice}
+              onVehicleChoice={handleVehicleChoice}
+              vehicleAnswered={vehicleAnswered}
+              vehiclePicked={vehiclePicked}
+              vehicleExpanded={expandedVehicleIds.has(msg.id)}
+              onToggleVehicleExpand={toggleVehicleExpanded}
+              onOpenSopDoc={openSopDoc}
+              onDownloadArtifact={handleDownloadArtifact}
+              expandedDesc={expandedMsgIds.has(msg.id)}
+              onToggleDesc={toggleMsgExpanded}
+              selectMode={isCall && selectMode}
+              checked={selectedIds.has(msg.id)}
+              onCheck={toggleCheck}
+              onLongPress={openPressMenu}
+              selActive={selMsgId === msg.id}
+            />
+          </Fragment>
           );
         })}
         <div ref={messagesEndRef} />

@@ -33,6 +33,7 @@ logger = get_logger("TASK_AGENT")
 
 _TEXT_CHUNK_LIMIT = 100_000        # 单个文本文件最大字节
 _EXTRACT_SUMMARY_LIMIT = 2000     # 日志摘要最多 2000 字
+_TEXT_FILE_SUMMARY_LIMIT = 12000  # .txt 可能是粘贴的日志/文档/普通文本，按原文保留更多内容
 _ARCHIVE_MAX_FILES = 50            # 压缩包最多遍历文件数
 _ARCHIVE_INNER_FILE_MAX = 100 * 1024 * 1024  # 压缩包内非日志文件最大解压大小 100MB
 _DIR_MAX_FILES = 50                # 文件夹最多遍历文件数
@@ -112,6 +113,7 @@ async def parse_attachments(attachments: list) -> AttachmentAnalysis:
     log_texts: list[str] = []
     doc_texts: list[str] = []
     struct_texts: list[str] = []
+    plain_texts: list[str] = []
     image_names: list[str] = []
 
     for att in attachments:
@@ -124,8 +126,17 @@ async def parse_attachments(attachments: list) -> AttachmentAnalysis:
 
         ext = _ext(filename, path)
 
+        # ── 纯文本 .txt：可能是粘贴的日志、文档或其他内容，按原文保留 ──
+        if ext == ".txt":
+            try:
+                content = await _read_content(att)
+                if content:
+                    plain_texts.append(f"--- {filename or Path(path).name} ---\n{content}")
+            except Exception:
+                pass
+
         # ── 压缩包 ──
-        if ext in _ARCHIVE_EXTS:
+        elif ext in _ARCHIVE_EXTS:
             try:
                 inner = await _parse_archive(att, ext)
                 log_texts.extend(inner)
@@ -190,10 +201,20 @@ async def parse_attachments(attachments: list) -> AttachmentAnalysis:
     combined_logs = "\n".join(log_texts) if log_texts else ""
     combined_docs = "\n".join(doc_texts) if doc_texts else ""
     combined_structs = "\n".join(struct_texts) if struct_texts else ""
+    combined_plain = "\n".join(plain_texts) if plain_texts else ""
 
     if log_texts:
         result.has_logs = True
         result.log_summary = _extract_log_errors(combined_logs)
+
+    if plain_texts:
+        result.has_logs = True
+        summary = result.log_summary or ""
+        result.log_summary = _merge_summaries(
+            summary,
+            f"[文本内容 {len(plain_texts)} 份]\n"
+            f"{_truncate(combined_plain, _TEXT_FILE_SUMMARY_LIMIT)}"
+        )
 
     if doc_texts:
         result.has_logs = True  # doc 内容也算分析素材

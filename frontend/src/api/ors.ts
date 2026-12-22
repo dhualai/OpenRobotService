@@ -15,8 +15,6 @@ export const orsProductApi: Omit<
   | 'DEFAULT_FOR_TASK_TYPES'
   | 'USP_ROLE_TO_TASK_ROLES'
   | 'TASK_ROLE_FROM_USP_ROLES'
-  | 'fetchUspReleaseTask'
-  | 'triggerUspReleaseTask'
   | 'fetchDefaultParticipants'
 > = {
   uspPortalUrl: portalUrl,
@@ -28,6 +26,8 @@ export const orsProductApi: Omit<
   fetchUspKnowledgeRelease: (versionId) => adminRequest(`${versionPath(versionId)}/release`, { skipCache: true }),
   saveUspKnowledgeRelease: (versionId, { content, tip, revision }) => adminRequest(`${versionPath(versionId)}/release`, { method: 'PUT', body: JSON.stringify({ content, tip, revision }) }),
   fetchUspReleaseHistory: (versionId, { limit = 20, before } = {}) => adminRequest(`${versionPath(versionId)}/release/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, { skipCache: true }),
+  fetchUspReleaseTask: (versionId) => adminRequest(`${versionPath(versionId)}/release-task`, { skipCache: true }),
+  triggerUspReleaseTask: (versionId, stepId) => adminRequest(`${versionPath(versionId)}/release-task`, { method: 'POST', ...(stepId ? { body: JSON.stringify({ step_id: stepId }) } : {}) }),
   fetchUspReleaseWorkOrders: (query = '') => adminRequest(`/ors/release-work-orders?query=${encodeURIComponent(query)}`, { skipCache: true }),
   generateUspReleaseDraft: (versionId, taskIds) => adminRequest(`${versionPath(versionId)}/release-draft`, { method: 'POST', body: JSON.stringify({ task_ids: taskIds }) }),
   fetchUspKnowledgeReleaseByPath: (path) => adminRequest(`/ors/knowledge-release?path=${encodeURIComponent(path)}`, { skipCache: true }),

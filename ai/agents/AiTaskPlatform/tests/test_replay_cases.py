@@ -98,7 +98,7 @@ def _make_ctx(task_id: str = "999") -> TaskContext:
 
 # ── 用例数据 ────────────────────────────────────────────────
 
-_CASES_FILE = Path(__file__).resolve().parent / "datasets" / "replay_cases.json"
+_CASES_FILE = Path(__file__).resolve().parent.parent / "regression" / "datasets" / "replay_cases.json"
 
 
 def _load_cases() -> list[dict]:

@@ -184,6 +184,8 @@ async def platform(mock_llm, mock_memory, mock_retriever, mock_upsert_task):
     p._llm_client = mock_llm
     p._memory_manager = mock_memory
     p._retriever = mock_retriever
+    # 专有名词抽取客户端复用 mock_llm，避免单测触发真实意图模型网络调用
+    p._noun_extract_client = mock_llm
 
     # Mock submit() — 返回假工单，避免 MySQL 依赖
     # 同时模拟真实 submit() 的状态清理行为

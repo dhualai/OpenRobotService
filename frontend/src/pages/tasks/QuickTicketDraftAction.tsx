@@ -38,7 +38,10 @@ export default function QuickTicketDraftAction({ ticket, onRefresh }: Props) {
     const meta = ticket.metadata_info || {};
     const rawPriority = str(ticket.priority);
     return {
-      type: ticket.ticket_type === 'feature' || ticket.ticket_type === 'requirement' ? 'feature' : 'bug',
+      type: ticket.ticket_type === 'feature' || ticket.ticket_type === 'requirement'
+        || ticket.ticket_type === 'bug' || ticket.ticket_type === 'fix'
+        ? ticket.ticket_type
+        : 'bug',
       task_type: ticket.ticket_type,
       title: ticket.title,
       description: ticket.description,

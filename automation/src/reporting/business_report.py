@@ -1360,6 +1360,89 @@ def browser_acceptance_log_links(pages, repository, run_id, attempt):
     return actions_step_links(pages, repository, run_id, attempt, _UI_LOG_STEPS)
 
 
+_S13_BUG_STATUS = {
+    "created": "已新建测试 Bug",
+    "linked": "已关联已有测试 Bug",
+    "failed": "提单失败",
+    "unconfirmed": "提单结果未确认",
+    "not_confirmed": "未确认同一缺陷",
+}
+_S13_BUG_REASON = {
+    "no_evidence": "没有本次 S13 的失败证据。",
+    "invalid_evidence": "失败证据格式有误。",
+    "origin_mismatch": "失败证据与本次部署或运行不一致。",
+    "no_matching_recheck": "没有取得同版本再次出现相同错误的证据。",
+    "wrong_test_target": "提单目标与测试服务号不一致。",
+    "missing_credentials": "测试服务号提单账号未配置。",
+    "login_failed": "无法登录测试服务号。",
+    "lookup_failed": "无法核对测试服务号已有工单。",
+    "create_rejected": "测试服务号拒绝创建 Bug。",
+    "create_uncertain": "尚未在测试服务号查到创建结果。",
+    "recovered": "提交响应未确认，已查回对应工单。",
+}
+_S13_BUG_SCENARIOS = {
+    "lifecycle": "我要摇人",
+    "rework": "打回重验",
+    "transfer": "转派",
+}
+
+
+def load_s13_bug_result(
+    path: pathlib.Path, *, commit: str, deployment_id: str, deployment_run_id: str,
+    deployment_run_attempt: str, run_id: str, run_attempt: str,
+):
+    """Load a test-site filing result linked to this deployment and Gate attempt."""
+    identity = {
+        "deployment_id": deployment_id,
+        "deployment_run_id": deployment_run_id,
+        "deployment_run_attempt": deployment_run_attempt,
+        "gate_run_id": run_id,
+        "gate_run_attempt": run_attempt,
+    }
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or any(
+        not re.fullmatch(r"[1-9][0-9]*", str(value)) for value in identity.values()
+    ):
+        return None
+
+    data = read_object(path)
+    identity["deployment_commit"] = commit
+    if any(str(data.get(key, "")) != str(value) for key, value in identity.items()):
+        return None
+    status = data.get("status")
+    if not isinstance(status, str) or status not in _S13_BUG_STATUS:
+        return None
+    if status in {"created", "linked"}:
+        ticket_id = data.get("ticket_id")
+        if type(ticket_id) is not int or ticket_id <= 0:
+            return None
+    return data
+
+
+def _render_s13_bug_result(result) -> str:
+    if not result:
+        return ""
+    status = result["status"]
+    label = _S13_BUG_STATUS[status]
+    ticket = ""
+    if status in {"created", "linked"}:
+        ticket_id = result["ticket_id"]
+        ticket = _linked_text(f"#{ticket_id}", f"https://usp.ep-zl.com/t/app/call/ticket/db_{ticket_id}")
+    scenarios = result.get("affected")
+    flows = "、".join(
+        label for scenario, label in _S13_BUG_SCENARIOS.items()
+        if isinstance(scenarios, list) and scenario in scenarios
+    )
+    reason = result.get("reason")
+    detail = _S13_BUG_REASON.get(reason, "") if isinstance(reason, str) else ""
+    if flows:
+        detail = f"S13 推进到最终解决时返回 HTTP 400。涉及流程 · {flows}。{detail}"
+    notes = f'<p class="flow-note">{detail}</p>' if detail else ""
+    return (
+        '<section class="flow-steps" id="automatic-bug"><h2>自动提单</h2>'
+        f'<p>{label}{" · " + ticket if ticket else ""}</p>{notes}</section>'
+    )
+
+
 def business_summary_page(
     html_text: str, *, run_label: str = "", commit: str = "", run_id: str = "",
     run_attempt: str = "", details_url: str = "", details_label: str = "", results=None,
@@ -1367,7 +1450,7 @@ def business_summary_page(
     deployment_run_id: str = "", deployment_run_attempt: str = "",
     ticket_transfer_evidence=None, show_ticket_transfer=False,
     ticket_rework_evidence=None, show_ticket_rework=False, deployment_commit: str = "",
-    api_evidence=None, browser_logs=None,
+    api_evidence=None, browser_logs=None, s13_bug_result=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = list(_summary_rows(
@@ -1472,7 +1555,7 @@ def business_summary_page(
         '<div class="table-wrap"><table><thead><tr><th scope="col">业务模块</th><th scope="col">功能流程</th>'
         '<th scope="col">结果</th><th scope="col">本次验证</th><th scope="col">卡点</th></tr></thead>'
         f"<tbody>{''.join(table) or '<tr><td colspan=5>无数据</td></tr>'}</tbody></table></div>"
-        f"{test_flow}{api_section}{details}</main></body></html>"
+        f"{test_flow}{api_section}{_render_s13_bug_result(s13_bug_result)}{details}</main></body></html>"
     )
 
 
@@ -1480,6 +1563,7 @@ def business_summary_markdown(
     html_text: str, *, results=None, service_account_ui=None, ticket_return_evidence=None, learner_course=None,
     ticket_transfer_evidence=None, show_ticket_transfer=False,
     ticket_rework_evidence=None, show_ticket_rework=False, deployment_commit: str = "",
+    s13_bug_result=None,
 ) -> str:
     """Summarise the same business verdicts for the Actions run summary."""
     rows = _order_summary_rows(_summary_rows(
@@ -1489,7 +1573,9 @@ def business_summary_markdown(
         ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
     if not rows:
-        return '### 业务验收摘要\n\n未生成业务场景卡片。\n'
+        defect_section = _render_s13_bug_result(s13_bug_result)
+        suffix = f"\n{defect_section}\n" if defect_section else ""
+        return '### 业务验收摘要\n\n未生成业务场景卡片。\n' + suffix
     lines = [
         '### 业务验收摘要',
         '',
@@ -1503,6 +1589,8 @@ def business_summary_markdown(
         ticket_rework_evidence, deployment_commit=deployment_commit,
     ):
         lines.extend(["", flow])
+    if s13_bug_result:
+        lines.extend(['', _render_s13_bug_result(s13_bug_result)])
     lines += ['', '完整报告：本次运行的 Artifacts → `test-report-business`。']
     return '\n'.join(lines) + '\n'
 
@@ -1521,6 +1609,7 @@ def main(argv=None):
     parser.add_argument('--deployment-commit', default='', help='本次测试站部署提交')
     parser.add_argument('--api-acceptance-evidence', type=pathlib.Path,
                         help='本次部署接口自动化摘要及逐条结果')
+    parser.add_argument('--s13-bug-result', type=pathlib.Path, help='本次测试服务号自动提单结果')
     parser.add_argument('--expect-gate', action='store_true', help='缺失门禁判定时显示未验收')
     parser.add_argument('--service-account-ui-results', type=pathlib.Path,
                         help='独立的服务号测试站实跑证据目录')
@@ -1555,6 +1644,14 @@ def main(argv=None):
     deployment_run_id = os.getenv("DEPLOYMENT_RUN_ID", "")
     deployment_run_attempt = os.getenv("DEPLOYMENT_RUN_ATTEMPT", "")
     api_evidence = read_object(args.api_acceptance_evidence) if args.api_acceptance_evidence else {}
+    s13_bug_result = (
+        load_s13_bug_result(
+            args.s13_bug_result, commit=deployment_commit, deployment_id=os.getenv("DEPLOYMENT_ID", ""),
+            deployment_run_id=deployment_run_id, deployment_run_attempt=deployment_run_attempt,
+            run_id=os.getenv("GITHUB_RUN_ID", ""), run_attempt=os.getenv("GITHUB_RUN_ATTEMPT", ""),
+        )
+        if args.s13_bug_result else None
+    )
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     feats = sorted(scenes.keys(), key=lambda k: -sum(len(v) for v in scenes[k].values()))
 
@@ -1777,6 +1874,8 @@ def main(argv=None):
         api_evidence, run_id=deployment_run_id, attempt=deployment_run_attempt, commit=deployment_commit,
     ))
 
+    p.append(_render_s13_bug_result(s13_bug_result))
+
     p.append('<div class="note"><b>怎么看这份报告：</b>每个「场景」= 一次完整的功能验证。'
              '展开场景可看到执行了哪几步（✓ 成功 / ✗ 失败），每步可再展开查看'
              '<b>入参</b>（发了什么请求）、<b>出参</b>（服务端返回什么）、<b>断言</b>（期望值与实际值）。'
@@ -1797,7 +1896,7 @@ def main(argv=None):
                 ticket_transfer_evidence=transfer_evidence,
                 show_ticket_transfer=args.show_ticket_transfer,
                 ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
-                deployment_commit=deployment_commit,
+                deployment_commit=deployment_commit, s13_bug_result=s13_bug_result,
             ),
             encoding='utf-8',
         )
@@ -1814,7 +1913,7 @@ def main(argv=None):
                 ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
                 deployment_commit=deployment_commit,
                 deployment_run_id=deployment_run_id, deployment_run_attempt=deployment_run_attempt,
-                api_evidence=api_evidence,
+                api_evidence=api_evidence, s13_bug_result=s13_bug_result,
             ),
             encoding='utf-8',
         )

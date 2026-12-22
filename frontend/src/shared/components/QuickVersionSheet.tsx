@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Popup } from 'tdesign-mobile-react';
-import { fetchUspManagedVersions, type UspVersion } from '@/api/usp';
-import { uspVersionForDate, uspVersionStatus } from '@/shared/utils/uspVersion';
-import { managedVersionsToUspVersions } from '@/shared/utils/uspVersionOptions';
+import { fetchUspManagedVersions } from '@/api/usp';
+import {
+  buildUspVersionOptions,
+  managedVersionsToUspVersions,
+  type UspVersionOption,
+} from '@/shared/utils/uspVersionOptions';
+import type { UspVersion } from '@/api/usp';
+import { useAuthStore } from '@/stores/auth';
+import { canSubmitUspBaseline } from '@/shared/utils/quickTicket';
 
 export type QuickVersionPick =
   | { kind: 'version'; id: string; semver: string }
@@ -15,43 +21,21 @@ type Props = {
   onClose: () => void;
 };
 
-function semverParts(value: string): number[] {
-  return String(value || '').replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
-}
-
-/** a 是否严格小于 b（按数字段比较，2.10.2 > 2.9.0） */
-function semverLess(a: string, b: string): boolean {
-  const pa = semverParts(a);
-  const pb = semverParts(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const d = (pa[i] || 0) - (pb[i] || 0);
-    if (d !== 0) return d < 0;
-  }
-  return false;
-}
-
-function compareSemverDesc(a: UspVersion, b: UspVersion): number {
-  const pa = semverParts(a.semver);
-  const pb = semverParts(b.semver);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const d = (pb[i] || 0) - (pa[i] || 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-}
-
 function versionText(value: string): string {
   return /^v/i.test(value) ? value : `v${value}`;
 }
 
-/** 展开口径：状态优先用后台 `/usp/versions` 返回的 status；老接口没带才退回日历口径 */
-function tagLabel(version: UspVersion): string {
-  const status = version.status || uspVersionStatus(version.semver, new Date());
-  if (status === '计划中') return '计划中';
-  return status === '当前' ? '当前版本' : '历史版本';
+/** 状态优先用后台 `/usp/versions` 返回的 status；老接口没带才退回日历口径 */
+function optionTag(option: UspVersionOption): string {
+  if (option.kind === 'current') return '当前版本（在测）';
+  if (option.kind === 'future') return option.label || '计划中';
+  return '历史版本';
 }
 
 export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
+  const departmentId = useAuthStore((s) => s.departmentId);
+  // 非智能规划研究院成员只能提交「版本待定」普通工单，不能选具体版本/入基线
+  const canBaseline = canSubmitUspBaseline(departmentId);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
@@ -60,11 +44,18 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   const [picking, setPicking] = useState('');
 
   const load = useCallback(async () => {
+    if (!canBaseline) {
+      setLoading(false);
+      setError('');
+      setVersions([]);
+      setCurrentVersionId(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       // 版本号统一从后台管理（USP 产品 → 新增版本，usp_versions）拉，
-      // 不再直连智库 release 接口。
+      // 不再直连智库 release 接口；后台返回的全部版本（含未来计划中）都要展示。
       const data = await fetchUspManagedVersions();
       setVersions(managedVersionsToUspVersions(data));
       setCurrentVersionId(data?.current_version_id || null);
@@ -73,7 +64,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canBaseline]);
 
   useEffect(() => {
     if (!visible) return;
@@ -82,43 +73,22 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     void load();
   }, [visible, load]);
 
-  const sorted = useMemo(
-    () => [...versions].sort(compareSemverDesc),
-    [versions],
+  const options = useMemo(
+    () => buildUspVersionOptions(versions, currentVersionId),
+    [versions, currentVersionId],
   );
-  // 当前版本 = 后台 `/usp/versions` 返回的 current_version_id（按发布日期排的那条）。
-  // 不能用日历公式猜：实际版本号按发布递增（本周可能是 2.11.2），日历只会算到 2.11.0。
-  // 后台没返回（例如本周 release 还没同步）时才用日历版本合成一个兜底选项。
-  const current = useMemo<UspVersion>(() => {
-    const strip = (value: string) => String(value || '').replace(/^v/i, '');
-    const backendCurrent = currentVersionId
-      ? sorted.find((v) => v.id === currentVersionId || strip(v.semver) === strip(currentVersionId))
-      : undefined;
-    if (backendCurrent) return backendCurrent;
-    const calendarCurrent = uspVersionForDate(new Date());
-    return {
-      id: calendarCurrent,
-      semver: calendarCurrent,
-      tags: ['latest'],
-      published: false,
-    };
-  }, [sorted, currentVersionId]);
-  const quickPicks = useMemo(() => {
-    if (!current) return [] as UspVersion[];
-    // 历史两个 = 按版本号紧邻当前版本的前两个（后台管理允许跳号，
-    // 这里只按 semver 排序取相邻，不依赖任何发布状态）。
-    const strip = (value: string) => String(value || '').replace(/^v/i, '');
-    const history = sorted
-      .filter((v) => strip(v.semver) !== strip(current.semver) && semverLess(v.semver, current.semver))
-      .slice(0, 2);
-    return [current, ...history];
-  }, [sorted, current]);
+  const currentOption = options.find((option) => option.kind === 'current');
+  const futureOptions = options.filter((option) => option.kind === 'future');
+  const recentHistory = options.filter((option) => option.kind === 'history');
+  const allHistory = options.filter(
+    (option) => option.kind === 'history' || option.kind === 'other',
+  );
 
-  const choose = async (version: UspVersion) => {
+  const chooseOption = async (option: UspVersionOption) => {
     if (picking) return;
-    setPicking(version.id);
+    setPicking(option.id);
     try {
-      await onConfirm({ kind: 'version', id: version.id, semver: version.semver });
+      await onConfirm({ kind: 'version', id: option.id, semver: option.semver });
     } finally {
       setPicking('');
     }
@@ -135,6 +105,32 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
     }
   };
 
+  const renderVersionButton = (option: UspVersionOption) => (
+    <button
+      key={`${option.kind}-${option.id}`}
+      type="button"
+      className={`quick-version-sheet__item${option.kind === 'future' ? ' quick-version-sheet__item--future' : ''}`}
+      disabled={!!picking}
+      onClick={() => void chooseOption(option)}
+    >
+      <span className="quick-version-sheet__semver">{versionText(option.semver)}</span>
+      <span className="quick-version-sheet__tag">{optionTag(option)}</span>
+    </button>
+  );
+
+  const hasAnyOption = !!currentOption || futureOptions.length > 0 || allHistory.length > 0;
+  const pendingButton = (
+    <button
+      type="button"
+      className="quick-version-sheet__item quick-version-sheet__item--pending"
+      disabled={!!picking}
+      onClick={() => void choosePending()}
+    >
+      <span className="quick-version-sheet__semver">版本待定</span>
+      <span className="quick-version-sheet__tag">后续确认后再关联</span>
+    </button>
+  );
+
   return (
     <Popup
       visible={visible}
@@ -148,7 +144,9 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
           <div>
             <h4 className="quick-version-sheet__title">选择 USP 版本</h4>
             <p className="quick-version-sheet__hint">
-              这张 USP 产品工单要关联哪个版本？选择后直接打开工单确认弹窗。
+              {canBaseline
+                ? '这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。'
+                : '仅智能规划研究院成员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
             </p>
           </div>
           <button
@@ -170,47 +168,47 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             </button>
           </div>
         )}
-        {!loading && !error && !quickPicks.length && (
+        {canBaseline && !loading && !error && !hasAnyOption && (
           <div className="quick-version-sheet__status">暂无可选版本，请稍后再试</div>
         )}
 
-        {!loading && !error && !showAll && !!quickPicks.length && (
-          <div className="quick-version-sheet__list">
-            {quickPicks.map((version, index) => (
-              <button
-                key={version.id}
-                type="button"
-                className="quick-version-sheet__item"
-                disabled={!!picking}
-                onClick={() => void choose(version)}
-              >
-                <span className="quick-version-sheet__semver">{versionText(version.semver)}</span>
-                <span className="quick-version-sheet__tag">
-                  {index === 0 ? '当前版本（在测）' : '历史版本'}
-                </span>
-              </button>
-            ))}
-            <button
-              type="button"
-              className="quick-version-sheet__item quick-version-sheet__item--pending"
-              disabled={!!picking}
-              onClick={() => void choosePending()}
-            >
-              <span className="quick-version-sheet__semver">版本待定</span>
-              <span className="quick-version-sheet__tag">后续确认后再关联</span>
-            </button>
+        {!canBaseline && (
+          <div className="quick-version-sheet__list quick-version-sheet__list--quick">
+            <div className="quick-version-sheet__section-title">非智能规划研究院成员</div>
+            {pendingButton}
+          </div>
+        )}
+
+        {canBaseline && !loading && !error && !showAll && hasAnyOption && (
+          <div className="quick-version-sheet__list quick-version-sheet__list--quick">
+            {currentOption && renderVersionButton(currentOption)}
+            {futureOptions.length > 0 && (
+              <>
+                <div className="quick-version-sheet__section-title">未来版本（计划中）</div>
+                {futureOptions.map(renderVersionButton)}
+              </>
+            )}
+            {recentHistory.length > 0 && (
+              <>
+                <div className="quick-version-sheet__section-title">最近历史版本</div>
+                {recentHistory.map(renderVersionButton)}
+              </>
+            )}
+            {pendingButton}
             <button
               type="button"
               className="quick-version-sheet__item quick-version-sheet__item--other"
               onClick={() => setShowAll(true)}
             >
-              <span className="quick-version-sheet__semver">以往版本…</span>
-              <span className="quick-version-sheet__tag">查看完整版本列表</span>
+              <span className="quick-version-sheet__semver">全部版本…</span>
+              <span className="quick-version-sheet__tag">
+                {options.length} 个版本 · 查看完整列表
+              </span>
             </button>
           </div>
         )}
 
-        {!loading && !error && showAll && (
+        {canBaseline && !loading && !error && showAll && (
           <div className="quick-version-sheet__all">
             <button
               type="button"
@@ -220,18 +218,24 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
               ← 返回常用版本
             </button>
             <div className="quick-version-sheet__list quick-version-sheet__list--scroll">
-              {sorted.map((version) => (
-                <button
-                  key={version.id}
-                  type="button"
-                  className="quick-version-sheet__item"
-                  disabled={!!picking}
-                  onClick={() => void choose(version)}
-                >
-                  <span className="quick-version-sheet__semver">{versionText(version.semver)}</span>
-                  <span className="quick-version-sheet__tag">{tagLabel(version)}</span>
-                </button>
-              ))}
+              {currentOption && (
+                <>
+                  <div className="quick-version-sheet__section-title">当前版本</div>
+                  {renderVersionButton(currentOption)}
+                </>
+              )}
+              {futureOptions.length > 0 && (
+                <>
+                  <div className="quick-version-sheet__section-title">未来版本（计划中）</div>
+                  {futureOptions.map(renderVersionButton)}
+                </>
+              )}
+              {allHistory.length > 0 && (
+                <>
+                  <div className="quick-version-sheet__section-title">历史版本</div>
+                  {allHistory.map(renderVersionButton)}
+                </>
+              )}
             </div>
           </div>
         )}

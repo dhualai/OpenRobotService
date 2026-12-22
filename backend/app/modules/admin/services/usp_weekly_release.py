@@ -137,8 +137,8 @@ def _subtask_relations(db, task_ids, release_id):
     return relations
 
 
-def release_subtasks(db, row, release_id=None, *, actor=None):
-    version = Task.metadata_info["usp_version"]
+def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
+    version = Task.metadata_info["ors_version" if product == "ors" else "usp_version"]
     version_number = func.coalesce(
         func.nullif(func.trim(version["semver"].as_string()), ""),
         func.nullif(func.trim(version["id"].as_string()), ""),

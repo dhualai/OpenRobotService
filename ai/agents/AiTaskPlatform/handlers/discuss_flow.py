@@ -6,6 +6,7 @@ discuss = 针对性：按 query 关键词触发日志/图片/代码/历史，组
 
 import asyncio
 import os
+import re
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from ai.agents.AiTaskPlatform.contexts import (
     extract_referenced_task_ids,
     format_referenced_tickets,
     format_quoted_comment_block,
+    load_quoted_comment,
     load_ticket_comment_rows,
     render_comment_lines,
 )
@@ -34,6 +36,128 @@ logger = get_logger("TASK_AGENT")
 
 # USP 现场取证能力（SSH 只读）：选了现场环境才暴露给调度器
 _USP_FORENSIC_CAPS = ("usp_log_window", "usp_vehicle_state", "usp_ray_status")
+
+
+_KB_MEDIA_URL_RE = re.compile(r"/api/ai/media/kb/[^\s)\]]+")
+_KB_MD_IMG_RE = re.compile(r"(!\[[^\]]*\]\()([^)\s]+)(\))")
+_KB_BARE_MEDIA_RE = re.compile(
+    r"(?<![\w/\][(])(?:\./)?media/([^\s)\]]+?\.(?:png|jpe?g|gif|webp|bmp|ico))", re.I
+)
+_KB_MEDIA_FILE_RE = re.compile(
+    r"^(/api/ai/media/kb/.+)/([^/]+\.(?:png|jpe?g|gif|webp|bmp|ico))$", re.I
+)
+_KB_MEDIA_ANY_RE = re.compile(
+    r"/api/ai/media/kb/[^\s)\]]+?\.(?:png|jpe?g|gif|webp|bmp|ico)\b", re.I
+)
+
+
+def _fix_reply_kb_images(reply: str, kb_text: str = "") -> str:
+    """修正模型回复里的知识库图片：相对路径/裸路径改为完整可访问 URL 并嵌成图片。
+
+    检索结果注入 prompt 前已把 ./media/xxx.png 改写为 /api/ai/media/kb/.../media/xxx.png，
+    但模型仍可能把图片写成 `media/image31.png` 纯文本，或抄成相对 markdown 图片导致裂图。
+    这里按本轮注入的 KB 图片 URL 做唯一文件名映射，能确定就转成 ![..](完整URL)；
+    同时补回偶尔漏掉的 /media/ 路径段。
+    """
+    if not reply:
+        return reply
+    allowed: list[str] = []
+    for u in _KB_MEDIA_URL_RE.findall(kb_text or ""):
+        u = u.rstrip(".,;，。；")
+        if u not in allowed:
+            allowed.append(u)
+    by_name: dict[str, list[str]] = {}
+    for u in allowed:
+        by_name.setdefault(u.rsplit("/", 1)[-1], []).append(u)
+
+    def _repair_missing_media(url: str) -> str:
+        m = _KB_MEDIA_FILE_RE.match(url)
+        if not m or m.group(1).endswith("/media"):
+            return url
+        return f"{m.group(1)}/media/{m.group(2)}"
+
+    def _resolve(src: str) -> str:
+        raw = (src or "").strip().strip("<>")
+        if not raw or raw.startswith(("http://", "https://", "data:")):
+            return raw
+        if raw.startswith("/api/ai/media/kb/"):
+            return _repair_missing_media(raw)
+        base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+        matches = by_name.get(base) or []
+        if len(matches) == 1:
+            return matches[0]
+        suffix_candidates = [
+            u for u in allowed if u.endswith("/" + raw.lstrip("./").replace("\\", "/"))
+        ]
+        if len(suffix_candidates) == 1:
+            return suffix_candidates[0]
+        return raw
+
+    # 与诊断侧 _cleanup_kb_image_urls 同口径：LLM 偶尔给 KB 图片 URL 编个绝对域名
+    # （如 https://example.invalid/api/ai/media/kb/...）→ 归一成路径形式再处理
+    text = re.sub(
+        r"(!\[[^\]]*\]\()https?://[^/\s)]+(/api/ai/media/kb/[^)\s]*)(\))",
+        r"\1\2\3",
+        reply,
+    )
+
+    out = _KB_MD_IMG_RE.sub(
+        lambda m: f"{m.group(1)}{_resolve(m.group(2))}{m.group(3)}", text
+    )
+
+    def _bare(mo: re.Match) -> str:
+        raw = mo.group(0)
+        url = _resolve(raw)
+        if url.startswith("/api/ai/media/kb/"):
+            return f"![{url.rsplit('/', 1)[-1]}]({url})"
+        return raw
+
+    out = _KB_BARE_MEDIA_RE.sub(_bare, out)
+    # 回复里所有 KB 图片 URL 统一补回缺失的 /media/ 段（幂等，不误伤正确 URL）
+    return _KB_MEDIA_ANY_RE.sub(lambda m: _repair_missing_media(m.group(0)), out)
+
+
+# 用户明确要求 U老师「代为执行」的工单操作（只匹配祈使请求，
+# 避免「帮我查一下是否已转派」这类信息查询被误判）
+_ACTION_REQUEST_RE = re.compile(
+    r"(?:帮我|帮忙|麻烦你?|请你?|替我|代我|能帮我|可以帮我|能不能帮我|你帮我|你替我)"
+    r"\s*(?:把|将)?\s*(?:这个|该|此)?\s*(?:工单)?\s*(?:一下)?\s*"
+    r"(?:转派|重新派单|改派|指派|派给|启动|开始处理|关闭|关单|结束|处理完成|"
+    r"完成工单|标记为|改为|改成|变更状态|通知|提醒|催)"
+)
+# 回复中声称「已经执行成功」的措辞（U老师没有任何系统操作工具）
+_ACTION_CLAIM_RE = re.compile(
+    r"(?:已经|已)\s*(?:成功)?\s*(?:帮你|为你|替你|帮您|为您)?\s*"
+    r"(?:把|将)?\s*(?:你的|这个|该|此)?\s*(?:工单)?\s*"
+    r"(?:转派|重新派单|改派|指派|派给|启动|开始处理|关闭|关单|结束|处理完成|"
+    r"标记为|改为|改成|变更状态|通知|提醒|催办|提交|删除|重启)"
+    r"|(?:转派|重新派单|改派|指派|启动|关闭|关单|处理|操作)\s*(?:成功|完成|好了|已生效|已执行)"
+)
+_ACTION_DENIAL_RE = re.compile(r"权限|无法|不能|做不了|做不到|没有能力|不具备|没法")
+_ACTION_BOUNDARY_REPLY = (
+    "我没有执行工单操作（转派/重新派单/启动/关闭/修改状态等）的权限，无法代为处理。"
+    "请在工单详情页自行操作，或联系有权限的同事处理。"
+)
+
+
+def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
+    """兜底拦截「U老师谎称已转派/已启动/已关闭工单」的回复。
+
+    prompt 已禁止虚假执行，但模型偶发仍会说「已帮你转派给XX」；模型没有任何
+    系统操作工具，这种话会让用户误以为操作已生效，影响恶劣。这里在用户明确
+    要求执行操作、回复却声称已完成且没有任何「无法/没权限」说明时，替换为
+    确定性的能力边界回复。
+    """
+    if not reply or not query:
+        return reply
+    if not _ACTION_REQUEST_RE.search(query):
+        return reply
+    if _ACTION_DENIAL_RE.search(reply):
+        return reply
+    if not _ACTION_CLAIM_RE.search(reply):
+        return reply
+    logger.warning(f"[discuss] 拦截虚假操作成功回复: query={query[:60]} reply={reply[:120]}")
+    return _ACTION_BOUNDARY_REPLY
 
 
 def _usp_forensics_rules(occurred_at: str = "") -> str:
@@ -507,12 +631,47 @@ class DiscussFlow:
         # 2b. 讨论区「引用这句话」：用户引用某条评论后再 @U老师。
         #     与 @# 同款预加载，单独成段，避免淹没在最近 10 条历史里。
         quoted_comment = ""
+        _quoted_attachment_paths: set[str] = set()
         try:
             from ai.config import discuss_quoted_context_k as _qk
             quoted_comment = format_quoted_comment_block(context or {}, k=_qk())
         except Exception as _q_e:
             logger.warning(f"[discuss] 引用评论注入失败: {_q_e}")
             quoted_comment = ""
+
+        # 2b-2. 被引用评论自带的图片/文件附件并入 ctx.attachments：
+        #       引用的图片可能不在最近评论窗口里，且要能真正交给 image_analyze / attachment_parse。
+        try:
+            _q_ctx = context or {}
+            _q_reply_to = _q_ctx.get("reply_to")
+            _q_payload = _q_ctx.get("quoted_comment")
+            _q_id = _q_reply_to or (_q_payload.get("id") if isinstance(_q_payload, dict) else None)
+            if _q_id:
+                _q_atts = (load_quoted_comment(_q_id) or {}).get("attachments") or []
+                if _q_atts:
+                    from ai.core.task_adapter import normalize_comment_attachments
+                    _q_norm = normalize_comment_attachments(_q_atts)
+                    _existing = {
+                        (a.get("object_path") or a.get("path"))
+                        for a in (ctx.attachments or [])
+                        if isinstance(a, dict)
+                    }
+                    _missing = [
+                        a for a in _q_norm
+                        if (a.get("object_path") or a.get("path")) not in _existing
+                    ]
+                    for _a in _q_norm:
+                        _p = _a.get("object_path") or _a.get("path")
+                        if _p:
+                            _quoted_attachment_paths.add(_p)
+                    if _missing:
+                        ctx.attachments = list(ctx.attachments or []) + _missing
+                        logger.info(
+                            f"[discuss] 引用评论附件并入上下文 task={task_id} "
+                            f"count={len(_missing)} names={[_a.get('filename') for _a in _missing][:6]}"
+                        )
+        except Exception as _q_atts_e:
+            logger.warning(f"[discuss] 引用评论附件并入失败: {_q_atts_e}")
 
         # 2c. 长期记忆：用户明确「记住 XX」则写入；召回注入 prompt（失败不阻断）。
         memory_block = ""
@@ -834,6 +993,8 @@ class DiscussFlow:
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
+                f"已排除（禁止再作为原因或重复建议）: "
+                f"{' / '.join(str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()) or '无结构化记录（仍须核对描述/讨论中的已排查/未恢复项）'}\n"
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
                 f"{quoted_comment}"
                 f"{memory_block}"
@@ -848,6 +1009,7 @@ class DiscussFlow:
                 "根据用户问题（或讨论历史中未解决的疑问）和附件情况，决定派哪些能力分析"
                 "（知识库检索/图片/日志/历史/代码）。\n"
                 "规则：新增附件必分析；历史图片一般用其摘要即可（除非用户明确要重看）；\n"
+                "工单描述/已排除里写明的「已排查…未恢复」项视为已排除，不要重复建议同样的检查或操作；\n"
                 "历史日志/文档摘要**不能替代真实分析**：用户可能说\"之前的分析是错的\"，"
                 "只要本问题需要从日志取证，就应派 log_analyze 真实分析日志（内部复用缓存索引，快）。\n"
                 "若附件只有「对话记录」md 且本轮**尚未**拉取到服务器算法日志：派 attachment_parse 读取聊天内容，"
@@ -1000,8 +1162,17 @@ class DiscussFlow:
             # 导致"分析全部附件"时截图不被识别。但**不做成无条件的**：用户没明确要求全面分析
             # 图片时，是否派 image_analyze 尊重 Supervisor/用户自己的意图（如用户单独说"分析一下图片"）。
             _ask_all_media = any(kw in query for kw in ("全部", "所有", "全部附件", "所有附件", "分析全部"))
+            # 引用的评论带了图片：必须看图说明，不能因为 Supervisor 没派 image_analyze 就丢掉
+            # 注意 _img_paths 里是附件 dict，不是字符串，要取 object_path/path 再比对
+            _quoted_has_image = any(
+                isinstance(a, dict)
+                and (a.get("object_path") or a.get("path") or "") in _quoted_attachment_paths
+                for a in _img_paths
+            )
+            if _quoted_has_image:
+                logger.info(f"[discuss] 引用评论含图片，确保 image_analyze 覆盖: task={task_id}")
             if (
-                _ask_all_media
+                (_ask_all_media or _quoted_has_image)
                 and "image_analyze" in available_caps
                 and _img_paths
                 and "image_analyze" not in sup_result.get("results", {})
@@ -1036,12 +1207,19 @@ class DiscussFlow:
                 except Exception as e:
                     logger.warning(f"[discuss] 强制 image_analyze 失败: {e}")
 
-            # 用户点名日志/全面分析，但 Supervisor 没读文档附件（常见：只有对话记录.md）
-            # 若本轮已拉到 USP 算法日志，不要再强推对话记录解析抢叙事（容易胡说「没有车端日志」）
+            # 用户点名日志/全面分析，或本轮/引用里带 #clipboard(N行)（超长粘贴落盘的 txt 附件），
+            # 但 Supervisor 没读文档附件（常见：只有对话记录.md / clipboard(N行).txt）
+            # 若本轮已拉到 USP 算法日志，不要再强推对话记录解析抢叙事（容易胡说「没有车端日志」）；
+            # 但剪贴板引用是用户本轮贴的正文，必须读出来。
             _ask_logs = any(kw in (query or "") for kw in ("日志", "附件", "全面分析", "分析一下"))
+            _ask_clipboard = "#clipboard(" in (query or "") or "#clipboard(" in (quoted_comment or "")
+            _quoted_has_non_image = any(
+                kind_of.get(p) in ("log", "doc", "other") for p in _quoted_attachment_paths
+            )
+            _force_att_parse = _ask_clipboard or _quoted_has_non_image
             if (
-                _ask_logs
-                and not runtime_ctx.get("log_path")
+                (_ask_logs or _force_att_parse)
+                and (not runtime_ctx.get("log_path") or _force_att_parse)
                 and "attachment_parse" in available_caps
                 and "attachment_parse" not in (sup_result.get("results") or {})
                 and (runtime_ctx.get("attachments") or _cap_all)
@@ -1271,10 +1449,16 @@ class DiscussFlow:
             if _ds and _ds.get("root_cause"):
                 diag_summary += f"\n上次诊断结论: {_ds['root_cause']}（置信度{_ds.get('confidence', 0)}）"
             description_for_prompt, discussion_history = await _fit_history(facultative or "")
+            _ruled_out = [str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()]
+            ruled_out_text = "\n".join(f"- {x}" for x in _ruled_out) or (
+                "（无结构化已排除项；请仔细核对工单描述/讨论历史里「已排查/已排除/未恢复」的内容，"
+                "同样禁止重复作为原因或建议）"
+            )
             prompt = DISCUSS_USER_TEMPLATE.format(
                 title=ctx.title or "",
                 description=description_for_prompt,
                 diagnosis_summary=diag_summary,
+                ruled_out=ruled_out_text,
                 discussion_history=discussion_history,
                 quoted_comment=quoted_comment or "",
                 query=query or "请基于讨论历史和工单信息，给出你的分析和建议。",
@@ -1282,9 +1466,18 @@ class DiscussFlow:
                 facultative_analysis=facultative,
             )
             system_prompt = _select_system_prompt(self._is_platform_ticket(ctx), "discuss")
-            max_tokens = 600
+            # 带知识库截图（如操作步骤配图）的回答需要更长输出，避免图片 URL 被截断
+            has_kb_images = "/api/ai/media/kb/" in (facultative or "")
+            max_tokens = 2000 if has_kb_images else 600
 
         prompt = await _append_round_supplements(task_id, runtime_ctx, prompt)
+        if trigger == "proactive":
+            system_prompt += (
+                "\n主动回复时，摘要和本轮提问只作线索，以原始讨论、日志和可核实资料为准。"
+                "直接对讨论者说话，区分已证实原因、计划和未知项。没有直接依据时，不要建议重启、停机等操作。"
+                "配置值是否正确和修改后如何生效是两个问题。生效机制未知时，既不能说必须重启，也不能说无需重启，"
+                "即使提问中已有此类断言。请说明如何从运行记录核对实际生效值和判定结果，不保证问题必然解决。"
+            )
 
         # 注入用户画像到 system prompt（有画像时追加，无画像保持原样）
         if user_profile_block:
@@ -1326,6 +1519,10 @@ class DiscussFlow:
                 await _emit_discuss_hook(on_token, draft_parts[0])
         reply = "".join(draft_parts)
         draft_snapshot = reply
+        # 知识库图片兜底：把模型写出的 media/xxx.png 相对/裸路径修正为可访问 URL 并嵌入回复
+        reply = _fix_reply_kb_images(reply, facultative or "")
+        # 能力边界兜底：禁止回复里虚假声称已转派/启动/关闭工单
+        reply = _guard_fake_ticket_action_claim(reply, query or "")
         self._add_trace(self.NODE_LLM, "ok",
                         output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))

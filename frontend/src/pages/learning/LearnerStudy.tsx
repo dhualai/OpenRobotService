@@ -5,7 +5,8 @@ import { ArrowLeft, Check, X, BookOpen, Lightbulb, AlertTriangle, ChevronLeft, C
 import { getLearnerArticle, submitLearnerAnswer, type LearnerArticleDetail } from '@/api/learner';
 import { useTaskCounts } from '@/shared/components/TaskCountsContext';
 import './learner.css';
-import { ArticleMediaGallery } from '@/pages/admin/learning/ArticleMedia';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
+import { ArticleMediaGallery, extractInlineMediaIds, replaceInlineMediaTokens, useInlineMediaUrls } from '@/pages/admin/learning/ArticleMedia';
 
 export default function LearnerStudy() {
   const navigate = useNavigate();
@@ -119,6 +120,14 @@ export default function LearnerStudy() {
     }
   }, [detail, currentIndex, navigate]);
 
+  const articleContent = detail?.article.content;
+  const inlineText = articleContent ? [
+    articleContent.summary, articleContent.applicability, ...articleContent.key_points.map((point) => point.text),
+    articleContent.method, articleContent.cautions, articleContent.example,
+  ] : [];
+  const inlineMediaUrls = useInlineMediaUrls(inlineText, detail?.article.id);
+  const inlineMediaIds = new Set(extractInlineMediaIds(inlineText));
+
   if (loading || !detail) {
     return (
       <div className="learner-study">
@@ -130,6 +139,7 @@ export default function LearnerStudy() {
   }
 
   const content = detail.article.content;
+  const renderText = (value: string) => <MarkdownRenderer content={replaceInlineMediaTokens(value, inlineMediaUrls)} breaks />;
   const total = detail.questions.length;
   const answeredCount = detail.answers.length;
 
@@ -153,13 +163,13 @@ export default function LearnerStudy() {
           {content.summary && (
             <div className="learner-section">
               <div className="learner-section__label">结论摘要</div>
-              <p>{content.summary}</p>
+              {renderText(content.summary)}
             </div>
           )}
           {content.applicability && (
             <div className="learner-section">
               <div className="learner-section__label">适用条件</div>
-              <p>{content.applicability}</p>
+              {renderText(content.applicability)}
             </div>
           )}
           {content.key_points?.length > 0 && (
@@ -171,7 +181,7 @@ export default function LearnerStudy() {
                 {content.key_points.map((kp, idx) => (
                   <li key={idx}>
                     <span className="learner-points__id">KP{idx + 1}</span>
-                    <span>{kp.text}</span>
+                    <div className="learner-points__text">{renderText(kp.text)}</div>
                   </li>
                 ))}
               </ul>
@@ -180,22 +190,22 @@ export default function LearnerStudy() {
           {content.method && (
             <div className="learner-section">
               <div className="learner-section__label">处理方法</div>
-              <p style={{ whiteSpace: 'pre-wrap' }}>{content.method}</p>
+              {renderText(content.method)}
             </div>
           )}
           {content.cautions && (
             <div className="learner-section">
               <div className="learner-section__label">注意事项</div>
-              <p>{content.cautions}</p>
+              {renderText(content.cautions)}
             </div>
           )}
           {content.example && (
             <div className="learner-section">
               <div className="learner-section__label">示例</div>
-              <p style={{ whiteSpace: 'pre-wrap' }}>{content.example}</p>
+              {renderText(content.example)}
             </div>
           )}
-          <ArticleMediaGallery media={content.media} articleId={detail.article.id} />
+          <ArticleMediaGallery media={(content.media || []).filter((item) => !inlineMediaIds.has(item.id))} articleId={detail.article.id} />
           {content.tags?.length > 0 && (
             <div className="learner-section learner-tags">
               {content.tags.map((tag) => (
