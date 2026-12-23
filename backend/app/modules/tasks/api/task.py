@@ -3489,49 +3489,24 @@ async def complete_task_step(
     old_step_name = ticket.curr_step_name or cur_step.step_name
     endtime = convert_to_shanghai_time(body.curr_step_endtime)
 
-    # ── 版本单/需求单/FIX：正常 step 推进时，必须同时指派下一阶段处理人 ──
+    # ── 正常 step 推进时，可选指派下一阶段处理人，不选则保持当前处理人 ──
     assignee_update_detail = None
-    if not is_special_step:
-        # 反查 next_assignee_id（如果提供了）
-        next_assignee = None
-        if body.next_assignee_id is not None:
-            from app.models.identity import UserDB
-            u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
-            next_assignee = u_row.unique().scalar_one_or_none()
-            if next_assignee is None:
-                raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
-
-        # 版本单/需求单/FIX：强制要求指派（正常 step 推进）
-        _must_assign = ticket.task_type in ('release', 'requirement', 'fix')
-        if _must_assign:
-            if next_assignee is None:
-                type_label = {'release': '版本单', 'requirement': '需求单', 'fix': '基线缺陷'}[ticket.task_type]
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"{type_label}推进到「{next_step.step_name}」阶段，必须指派新的处理人"
-                )
-            old_assignee = ticket.assigned_to
-            ticket.assigned_to = next_assignee.username
-            ticket.assigned_by = username
-            from datetime import datetime as _dt
-            ticket.assigned_at = _dt.utcnow()
-            assignee_update_detail = {
-                "from_assignee": old_assignee,
-                "to_assignee": next_assignee.username,
-                "to_assignee_name": next_assignee.name or next_assignee.username,
-            }
-        elif next_assignee is not None:
-            # 非版本单：可选指派
-            old_assignee = ticket.assigned_to
-            ticket.assigned_to = next_assignee.username
-            ticket.assigned_by = username
-            from datetime import datetime as _dt
-            ticket.assigned_at = _dt.utcnow()
-            assignee_update_detail = {
-                "from_assignee": old_assignee,
-                "to_assignee": next_assignee.username,
-                "to_assignee_name": next_assignee.name or next_assignee.username,
-            }
+    if not is_special_step and body.next_assignee_id is not None:
+        from app.models.identity import UserDB
+        u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
+        next_assignee = u_row.unique().scalar_one_or_none()
+        if next_assignee is None:
+            raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
+        old_assignee = ticket.assigned_to
+        ticket.assigned_to = next_assignee.username
+        ticket.assigned_by = username
+        from datetime import datetime as _dt
+        ticket.assigned_at = _dt.utcnow()
+        assignee_update_detail = {
+            "from_assignee": old_assignee,
+            "to_assignee": next_assignee.username,
+            "to_assignee_name": next_assignee.name or next_assignee.username,
+        }
 
     ticket.curr_step_id = next_step.id
     ticket.curr_step_name = next_step.step_name
