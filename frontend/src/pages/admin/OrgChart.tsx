@@ -1,15 +1,20 @@
 // 人员结构配置 —— 汇报关系配置页（样式对齐 macaron-minimal-ui org-structure 页）：
 // 顶部返回栏 + 全部展开/折叠 + 视图切换、搜索、扁平人员卡片（部门管理员蓝卡 +
 // 公司/部门芯片 + 展开下属区）、分组视图（按部门）；保留拖拽/弹窗设置上级、
-// 设为部门管理员、自动挂靠与循环引用修复。
+// 设为部门管理员、自动挂靠与循环引用修复；支持修改组织归属（公司/部门）+ 级联下属。
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Toast, Loading, Popup } from 'tdesign-mobile-react';
-import { ChevronLeft, ChevronRight, Crown, Link2, Search, UserRound, Users, Check } from 'lucide-react';
+import {
+  ChevronLeft, ChevronRight, Crown, Link2, Search, UserRound, Users,
+  Check, Building2, FolderTree, Plus, ArrowRightLeft, ChevronDown,
+} from 'lucide-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import { normalizeList } from '@/shared/utils/list';
 import { usePointerDragToDrop } from '@/shared/hooks/usePointerDragToDrop';
+import { useAuthStore } from '@/stores/auth';
+import { getProfileOptions, OrgOption } from '@/api/profile';
 
 interface User {
   id: string;
@@ -41,9 +46,37 @@ function ChoiceRow({ label, checked, onClick }: { label: string; checked: boolea
   );
 }
 
+/** 计算一个用户的直接 + 间接下属总数（BFS，不包括自己） */
+function countSubordinates(users: User[], rootId: string): number {
+  const childrenMap = new Map<string | null, string[]>();
+  users.forEach((u) => {
+    const parent = u.supervisor_id || null;
+    if (!childrenMap.has(parent)) childrenMap.set(parent, []);
+    childrenMap.get(parent)!.push(u.id);
+  });
+  let count = 0;
+  const queue = [rootId];
+  while (queue.length) {
+    const batch = queue.splice(0);
+    const flat: string[] = [];
+    for (const id of batch) {
+      const c = childrenMap.get(id) || [];
+      flat.push(...c);
+    }
+    count += flat.length;
+    queue.push(...flat);
+  }
+  return count;
+}
+
+const PERM_ORG_WRITE = 'backend:user:org:write';
+
 export default function OrgChart() {
   const navigate = useNavigate();
   const request = useMemo(() => createRequest(API_CONFIG.ADMIN.BASE_URL, 'Admin'), []);
+  const { hasPermission } = useAuthStore();
+  const canEditOrg = hasPermission(PERM_ORG_WRITE);
+
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -60,6 +93,32 @@ export default function OrgChart() {
   const [viewMode, setViewMode] = useState<'tree' | 'group'>('tree');
   const [keyword, setKeyword] = useState('');
 
+  // ── 组织归属编辑弹窗 ──
+  const [orgEditUser, setOrgEditUser] = useState<User | null>(null);
+  const [orgEditVisible, setOrgEditVisible] = useState(false);
+  const [orgEditCompanyId, setOrgEditCompanyId] = useState('');
+  const [orgEditDeptId, setOrgEditDeptId] = useState('');
+  const [orgEditDeptOpen, setOrgEditDeptOpen] = useState(false);
+  const [orgEditOpenCompanyOpen, setOrgEditOpenCompanyOpen] = useState(false);
+  const [orgEditOpenDeptOpen, setOrgEditOpenDeptOpen] = useState(false);
+  const [orgEditCascade, setOrgEditCascade] = useState(true);
+  const [orgEditSaving, setOrgEditSaving] = useState(false);
+
+  // ── 公司/部门主数据选项（编辑弹窗下拉 + 新建弹窗） ──
+  const [companyOptions, setCompanyOptions] = useState<OrgOption[]>([]);
+  const [departmentsByCompany, setDepartmentsByCompany] = useState<Record<string, OrgOption[]>>({});
+  const [optionsLoaded, setOptionsLoaded] = useState(false);
+
+  const ensureOptionsLoaded = useCallback(async () => {
+    if (optionsLoaded) return;
+    try {
+      const opt = await getProfileOptions();
+      setCompanyOptions(normalizeList<OrgOption>(opt.companies));
+      setDepartmentsByCompany(opt.departments_by_company || {});
+      setOptionsLoaded(true);
+    } catch { /* 静默 */ }
+  }, [optionsLoaded]);
+
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
@@ -74,7 +133,8 @@ export default function OrgChart() {
 
   useEffect(() => {
     fetchUsers();
-  }, [fetchUsers]);
+    if (canEditOrg) ensureOptionsLoaded();
+  }, [fetchUsers, canEditOrg, ensureOptionsLoaded]);
 
   // 用户 id → 用户 映射
   const userMap = useMemo(() => {
@@ -286,6 +346,98 @@ export default function OrgChart() {
     [request, fetchUsers],
   );
 
+  // ── 组织归属编辑弹窗辅助 ──
+
+  // 用户有多少下属（编辑弹窗里用来提示级联影响人数）
+  const subordinateCount = useMemo(() => {
+    if (!orgEditUser) return 0;
+    return countSubordinates(users, orgEditUser.id);
+  }, [orgEditUser, users]);
+
+  const isOrgManager = useMemo(() => {
+    return (orgEditUser?.job_level ?? 1) >= 2;
+  }, [orgEditUser]);
+
+  // 当前所选公司的名字（用于 departments_by_company 查找）
+  const selectedCompanyName = useMemo(() => {
+    if (!orgEditCompanyId) return '';
+    return companyOptions.find((c) => c.id === orgEditCompanyId)?.name || '';
+  }, [orgEditCompanyId, companyOptions]);
+
+  // 当前公司下的部门列表
+  const filteredDepartments = useMemo(() => {
+    if (!orgEditCompanyId) return [];
+    // departments_by_company 的 key 是公司名称字符串
+    return departmentsByCompany[selectedCompanyName] || [];
+  }, [orgEditCompanyId, departmentsByCompany, selectedCompanyName]);
+
+  const openOrgEdit = useCallback(async (user: User) => {
+    if (!canEditOrg) {
+      Toast({ message: '无权限修改用户组织归属', theme: 'warning' });
+      return;
+    }
+    await ensureOptionsLoaded();
+    setOrgEditUser(user);
+    setOrgEditCompanyId(user.company_id || '');
+    setOrgEditDeptId(user.department_id || '');
+    setOrgEditDeptOpen(false);
+    setOrgEditOpenCompanyOpen(false);
+    setOrgEditOpenDeptOpen(false);
+    setOrgEditCascade(true);
+    setOrgEditVisible(true);
+  }, [canEditOrg, ensureOptionsLoaded]);
+
+  const closeOrgEdit = () => {
+    setOrgEditVisible(false);
+    setOrgEditUser(null);
+  };
+
+  const handleOrgCompanyChange = (id: string) => {
+    setOrgEditCompanyId(id);
+    // 切换公司后如果当前部门不属于新公司，清空部门选择
+    const newCompName = companyOptions.find((c) => c.id === id)?.name || '';
+    const depts = departmentsByCompany[newCompName] || [];
+    if (orgEditDeptId && !depts.some((d) => d.id === orgEditDeptId)) {
+      setOrgEditDeptId('');
+    }
+  };
+
+  const handleSubmitOrgChange = async () => {
+    if (!orgEditUser) return;
+    if (!orgEditCompanyId) {
+      Toast({ message: '请选择所属公司', theme: 'warning' });
+      return;
+    }
+    setOrgEditSaving(true);
+    try {
+      // build body
+      const body: Record<string, string> = { company_id: orgEditCompanyId };
+      if (orgEditDeptId) body.department_id = orgEditDeptId;
+
+      await request(`/users/${orgEditUser.username}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      });
+
+      const newComp = companyOptions.find((c) => c.id === orgEditCompanyId);
+      const newDeptName = orgEditDeptId
+        ? filteredDepartments.find((d) => d.id === orgEditDeptId)?.name || ''
+        : '';
+      const changedManager = (orgEditUser.job_level ?? 1) >= 2 && subordinateCount > 0;
+      const msg = changedManager
+        ? `已更新至「${newComp?.name || ''}」·「${newDeptName || '未分配'}」，级联 ${subordinateCount} 名下属`
+        : `已更新至「${newComp?.name || ''}」·「${newDeptName || '未分配'}」`;
+
+      Toast({ message: msg, theme: 'success' });
+      closeOrgEdit();
+      await fetchUsers();
+    } catch (e) {
+      Toast({ message: `更新失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setOrgEditSaving(false);
+    }
+  };
+
   const openPicker = (user: User) => {
     setSelectUser(user);
     setPickerVisible(true);
@@ -321,35 +473,46 @@ export default function OrgChart() {
               {user.department && <span className="mac-chip mac-chip--outline">{user.department}</span>}
             </div>
 
-            {isDeptManager ? (
-              <div className="mac-org-card__actions">
+            <div className="mac-org-card__actions" style={{ flexWrap: 'wrap', gap: 6 }}>
+              {canEditOrg && (
                 <button
                   type="button"
-                  className="mac-org-btn mac-org-btn--emphasis"
-                  onClick={(e) => { e.stopPropagation(); handleAutoHookSubordinates(user); }}
+                  className="mac-org-btn mac-org-btn--icon"
+                  title="修改公司/部门"
+                  onClick={(e) => { e.stopPropagation(); openOrgEdit(user); }}
                 >
-                  <Link2 size={13} />
-                  自动挂靠（同部门人员）
+                  <Building2 size={13} />
+                  组织
                 </button>
-                <button
-                  type="button"
-                  className="mac-org-btn"
-                  onClick={(e) => { e.stopPropagation(); handleToggleDeptManager(user, false); }}
-                >
-                  取消管理员
-                </button>
-              </div>
-            ) : user.department_id ? (
-              <div className="mac-org-card__actions">
+              )}
+              {isDeptManager ? (
+                <>
+                  <button
+                    type="button"
+                    className="mac-org-btn mac-org-btn--emphasis"
+                    onClick={(e) => { e.stopPropagation(); handleAutoHookSubordinates(user); }}
+                  >
+                    <Link2 size={13} />
+                    自动挂靠
+                  </button>
+                  <button
+                    type="button"
+                    className="mac-org-btn"
+                    onClick={(e) => { e.stopPropagation(); handleToggleDeptManager(user, false); }}
+                  >
+                    取消管理员
+                  </button>
+                </>
+              ) : user.department_id ? (
                 <button
                   type="button"
                   className="mac-org-btn"
                   onClick={(e) => { e.stopPropagation(); handleToggleDeptManager(user, true); }}
                 >
-                  设为部门管理员
+                  设为管理员
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
 
           {hasChildren && (
@@ -400,6 +563,61 @@ export default function OrgChart() {
     return users.filter((u) => u.id !== selectUser.id && !subordinateIds.has(u.id));
   }, [selectUser, users]);
 
+  // ── 新建公司/部门：通过现有 POST /users/options/company 和 /users/options/department ──
+  const handleOpenCompanySubmit = async () => {
+    const name = (orgEditOpenCompanyName || '').trim();
+    if (!name) { Toast({ message: '请输入公司名称', theme: 'warning' }); return; }
+    setOrgEditSaving(true);
+    try {
+      await request('/users/options/company', {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      });
+      Toast({ message: `公司「${name}」已提交审核`, theme: 'success' });
+      setOrgEditOpenCompanyOpen(false);
+      setOrgEditOpenCompanyName('');
+      // 重新拉取 options（新公司是 pending，仅创建人可见）
+      const opt = await getProfileOptions();
+      setCompanyOptions(normalizeList<OrgOption>(opt.companies));
+      setDepartmentsByCompany(opt.departments_by_company || {});
+      // 如果是当前操作者刚建的 pending 公司，立即选中
+      const freshPending = opt.companies.find((c) => c.name === name);
+      if (freshPending) handleOrgCompanyChange(freshPending.id);
+    } catch (e) {
+      Toast({ message: `新建失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setOrgEditSaving(false);
+    }
+  };
+
+  const [orgEditOpenCompanyName, setOrgEditOpenCompanyName] = useState('');
+  const [orgEditOpenDeptName, setOrgEditOpenDeptName] = useState('');
+
+  const handleOpenDeptSubmit = async () => {
+    const name = (orgEditOpenDeptName || '').trim();
+    if (!name) { Toast({ message: '请输入部门名称', theme: 'warning' }); return; }
+    if (!orgEditCompanyId) { Toast({ message: '请先选择公司', theme: 'warning' }); return; }
+    setOrgEditSaving(true);
+    try {
+      await request('/users/options/department', {
+        method: 'POST',
+        body: JSON.stringify({ name, company_id: orgEditCompanyId }),
+      });
+      Toast({ message: `部门「${name}」已提交审核`, theme: 'success' });
+      setOrgEditOpenDeptOpen(false);
+      setOrgEditOpenDeptName('');
+      const opt = await getProfileOptions();
+      setCompanyOptions(normalizeList<OrgOption>(opt.companies));
+      setDepartmentsByCompany(opt.departments_by_company || {});
+      // 选中公司切换后触发级联
+      setOrgEditDeptId('');
+    } catch (e) {
+      Toast({ message: `新建失败: ${e instanceof Error ? e.message : ''}`, theme: 'error' });
+    } finally {
+      setOrgEditSaving(false);
+    }
+  };
+
   if (loading) return <Loading text="加载人员数据..." />;
 
   return (
@@ -427,7 +645,8 @@ export default function OrgChart() {
 
       {/* 操作提示 */}
       <p className="mac-org-tip">
-        拖拽用户到目标人上即可设置汇报关系；点击用户卡片可选择 / 修改上级。
+        拖拽用户到目标人上即可设置汇报关系；点击用户卡片可选择 / 修改上级；
+        {canEditOrg ? <> 点击卡片上的<Building2 size={12} style={{ verticalAlign: 'middle', margin: '0 2px' }} />「组织」按钮可修改公司/部门，修改部门管理员将自动级联更新其下属。</> : null}
       </p>
 
       {/* 搜索 */}
@@ -561,6 +780,229 @@ export default function OrgChart() {
           >
             关闭
           </button>
+        </div>
+      </Popup>
+
+      {/* 组织归属编辑弹窗：公司下拉 → 部门下拉 → 级联提示 → 新建入口 */}
+      <Popup visible={orgEditVisible} onClose={closeOrgEdit} placement="bottom" showOverlay>
+        <div className="mac-sheet" style={{ maxHeight: '85vh', display: 'flex', flexDirection: 'column', padding: '16px 16px 20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <ArrowRightLeft size={16} />
+            <h4 className="mac-sheet__title" style={{ margin: 0 }}>
+              修改组织归属
+            </h4>
+          </div>
+          <p className="mac-note" style={{ textAlign: 'left', margin: '4px 0 14px' }}>
+            {orgEditUser ? `${orgEditUser.name || orgEditUser.username}（${orgEditUser.company || '未分配'} · ${orgEditUser.department || '未分配'}）` : ''}
+          </p>
+
+          {/* 公司下拉 */}
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', fontSize: 12, color: 'var(--mac-muted-fg)', marginBottom: 6 }}>
+              <Building2 size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+              所属公司
+            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ flex: 1, position: 'relative' }}>
+                <select
+                  value={orgEditCompanyId}
+                  onChange={(e) => handleOrgCompanyChange(e.target.value)}
+                  style={{
+                    width: '100%', padding: '10px 32px 10px 12px',
+                    borderRadius: 10, border: '1px solid var(--mac-border, #e6e9ef)',
+                    background: '#fff', fontSize: 14, appearance: 'none',
+                  }}
+                >
+                  <option value="">请选择公司</option>
+                  {companyOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}{c.status === 'pending' ? '（审核中）' : ''}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} style={{
+                  position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
+                  color: 'var(--mac-muted-fg)', pointerEvents: 'none',
+                }} />
+              </div>
+              <button
+                type="button"
+                className="mac-org-btn"
+                style={{ padding: '0 10px', display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+                onClick={() => setOrgEditOpenCompanyOpen(true)}
+                disabled={orgEditSaving}
+              >
+                <Plus size={13} />
+                新建
+              </button>
+            </div>
+          </div>
+
+          {/* 部门下拉 */}
+          <div style={{ marginBottom: 16 }}>
+            <label style={{ display: 'block', fontSize: 12, color: 'var(--mac-muted-fg)', marginBottom: 6 }}>
+              <FolderTree size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+              所属部门（选填）
+            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ flex: 1, position: 'relative' }}>
+                <select
+                  value={orgEditDeptId}
+                  onChange={(e) => setOrgEditDeptId(e.target.value)}
+                  disabled={!orgEditCompanyId}
+                  style={{
+                    width: '100%', padding: '10px 32px 10px 12px',
+                    borderRadius: 10, border: '1px solid var(--mac-border, #e6e9ef)',
+                    background: '#fff', fontSize: 14, appearance: 'none',
+                    opacity: orgEditCompanyId ? 1 : 0.5,
+                  }}
+                >
+                  <option value="">不分配部门</option>
+                  {filteredDepartments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}{d.status === 'pending' ? '（审核中）' : ''}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} style={{
+                  position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
+                  color: 'var(--mac-muted-fg)', pointerEvents: 'none',
+                }} />
+              </div>
+              <button
+                type="button"
+                className="mac-org-btn"
+                style={{ padding: '0 10px', display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+                onClick={() => setOrgEditOpenDeptOpen(true)}
+                disabled={!orgEditCompanyId || orgEditSaving}
+              >
+                <Plus size={13} />
+                新建
+              </button>
+            </div>
+            {!orgEditCompanyId && (
+              <div style={{ fontSize: 11, color: 'var(--mac-muted-fg)', marginTop: 4 }}>
+                请先选择公司，再选择部门
+              </div>
+            )}
+            {orgEditCompanyId && filteredDepartments.length === 0 && (
+              <div style={{ fontSize: 11, color: 'var(--mac-muted-fg)', marginTop: 4 }}>
+                该公司暂无已审核通过的部门，可点击「新建」提交部门录入
+              </div>
+            )}
+          </div>
+
+          {/* 级联提示（部门管理员 + 有下属） */}
+          {isOrgManager && subordinateCount > 0 && (
+            <div style={{
+              padding: '10px 12px', borderRadius: 10, marginBottom: 16,
+              background: '#fff7e6', border: '1px solid #ffe58f',
+            }}>
+              <div style={{ fontSize: 12.5, color: '#8c6d1f', marginBottom: 6 }}>
+                此用户是部门管理员，修改组织归属将自动级联更新其 <strong>{subordinateCount}</strong> 名下属。
+              </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: '#8c6d1f' }}>
+                <input
+                  type="checkbox"
+                  checked={orgEditCascade}
+                  onChange={(e) => setOrgEditCascade(e.target.checked)}
+                />
+                同时更新下属（推荐）
+              </label>
+            </div>
+          )}
+          {isOrgManager && subordinateCount === 0 && (
+            <div style={{
+              padding: '8px 12px', borderRadius: 10, marginBottom: 16,
+              background: '#e6f4ff', fontSize: 12, color: '#1d4ed8',
+            }}>
+              此用户是部门管理员，暂无下属，仅本人将更新。
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+            <button
+              type="button"
+              className="mac-btn mac-btn--outline"
+              style={{ flex: 1 }}
+              onClick={closeOrgEdit}
+              disabled={orgEditSaving}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="mac-btn"
+              style={{ flex: 1, background: 'var(--mac-blue-2, #1677ff)', color: '#fff' }}
+              onClick={handleSubmitOrgChange}
+              disabled={orgEditSaving || !orgEditCompanyId}
+            >
+              {orgEditSaving ? '保存中...' : '确认更新'}
+            </button>
+          </div>
+        </div>
+      </Popup>
+
+      {/* 新建公司弹窗（嵌套在组织归属弹窗之上） */}
+      <Popup visible={orgEditOpenCompanyOpen} onClose={() => setOrgEditOpenCompanyOpen(false)} placement="bottom" showOverlay>
+        <div className="mac-sheet" style={{ padding: '16px 20px 24px' }}>
+          <h4 className="mac-sheet__title" style={{ margin: '0 0 4px' }}>新建公司</h4>
+          <p className="mac-note" style={{ textAlign: 'left', margin: '0 0 14px' }}>
+            提交后进入审核，审核通过即可使用
+          </p>
+          <input
+            value={orgEditOpenCompanyName}
+            onChange={(e) => setOrgEditOpenCompanyName(e.target.value)}
+            placeholder="请输入公司名称"
+            style={{
+              width: '100%', padding: '10px 12px', borderRadius: 10,
+              border: '1px solid var(--mac-border, #e6e9ef)', fontSize: 14,
+              marginBottom: 14,
+            }}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="mac-btn mac-btn--outline" style={{ flex: 1 }}
+              onClick={() => { setOrgEditOpenCompanyOpen(false); setOrgEditOpenCompanyName(''); }}
+              disabled={orgEditSaving}>取消</button>
+            <button type="button" className="mac-btn" style={{ flex: 1, background: 'var(--mac-blue-2, #1677ff)', color: '#fff' }}
+              onClick={handleOpenCompanySubmit}
+              disabled={orgEditSaving || !orgEditOpenCompanyName.trim()}>提交审核</button>
+          </div>
+        </div>
+      </Popup>
+
+      {/* 新建部门弹窗 */}
+      <Popup visible={orgEditOpenDeptOpen} onClose={() => setOrgEditOpenDeptOpen(false)} placement="bottom" showOverlay>
+        <div className="mac-sheet" style={{ padding: '16px 20px 24px' }}>
+          <h4 className="mac-sheet__title" style={{ margin: '0 0 4px' }}>
+            新建部门
+            {selectedCompanyName && (
+              <span style={{ fontSize: 12, color: 'var(--mac-muted-fg)', marginLeft: 6 }}>
+                · 所属「{selectedCompanyName}」
+              </span>
+            )}
+          </h4>
+          <p className="mac-note" style={{ textAlign: 'left', margin: '0 0 14px' }}>
+            提交后进入审核，审核通过即可使用
+          </p>
+          <input
+            value={orgEditOpenDeptName}
+            onChange={(e) => setOrgEditOpenDeptName(e.target.value)}
+            placeholder="请输入部门名称"
+            style={{
+              width: '100%', padding: '10px 12px', borderRadius: 10,
+              border: '1px solid var(--mac-border, #e6e9ef)', fontSize: 14,
+              marginBottom: 14,
+            }}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="mac-btn mac-btn--outline" style={{ flex: 1 }}
+              onClick={() => { setOrgEditOpenDeptOpen(false); setOrgEditOpenDeptName(''); }}
+              disabled={orgEditSaving}>取消</button>
+            <button type="button" className="mac-btn" style={{ flex: 1, background: 'var(--mac-blue-2, #1677ff)', color: '#fff' }}
+              onClick={handleOpenDeptSubmit}
+              disabled={orgEditSaving || !orgEditOpenDeptName.trim()}>提交审核</button>
+          </div>
         </div>
       </Popup>
     </div>

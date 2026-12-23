@@ -71,7 +71,9 @@ from app.services.notification_outbox_service import NotificationOutboxService
 from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
-from app.core.usp_access import is_usp_baseline_dept_member, is_usp_baseline_ticket
+from app.core.usp_access import (
+    is_usp_baseline_dept_member, is_usp_baseline_ticket, is_usp_product_project,
+)
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
     build_redispatch_tip,
@@ -2305,6 +2307,21 @@ async def update_ticket_draft(
             detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
         )
 
+    # 非本部门快速草稿只能保持「版本待定」，不能通过改类型/直调草稿接口挂具体版本
+    _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
+    _incoming_concrete = (
+        body.usp_version_pending is not True
+        and isinstance(_incoming_ver, dict)
+        and bool(str(_incoming_ver.get("semver") or "").strip())
+    )
+    if (is_usp_product_project(ticket.project_name, ticket.project_id)
+            and _incoming_concrete
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
+        )
+
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
     if body.description is not None:
@@ -2408,6 +2425,15 @@ async def submit_ticket_draft(
         raise HTTPException(
             status_code=403,
             detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+        )
+    _usp_ver = meta.get("usp_version")
+    if (is_usp_product_project(ticket.project_name, ticket.project_id)
+            and isinstance(_usp_ver, dict)
+            and str(_usp_ver.get("semver") or "").strip()
+            and not is_usp_baseline_dept_member(current_user)):
+        raise HTTPException(
+            status_code=403,
+            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
         )
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):
@@ -3179,6 +3205,21 @@ class RespondRequest(BaseModel):
     curr_step_id: Optional[int] = Field(None, description="确认的协商节点ID（不传则确认当前 curr_step_id）")
 
 
+def _dedupe_task_step_rows(rows) -> list[dict]:
+    """同名阶段去重（保留先出现的一条），避免历史/测试库重复 task_steps 行外露。"""
+    steps = []
+    seen = set()
+    for r in rows or []:
+        name = str(getattr(r, "step_name", "") or "").strip()
+        key = name.casefold()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        steps.append({"id": r.id, "step_name": r.step_name, "sequence": r.sequence})
+    return steps
+
+
 @router.get("/{task_id}/steps", summary="按工单类型读取协商阶段模板")
 async def get_task_steps(
     task_id: int,
@@ -3208,11 +3249,10 @@ async def get_task_steps(
     result = await db.execute(
         select(TaskStep)
         .where(TaskStep.task_type == effective_type)
-        .order_by(TaskStep.sequence.asc())
+        .order_by(TaskStep.sequence.asc(), TaskStep.id.asc())
     )
     rows = result.unique().scalars().all()
-    steps = [{"id": r.id, "step_name": r.step_name, "sequence": r.sequence} for r in rows]
-    return {"code": 0, "data": {"steps": steps}}
+    return {"code": 0, "data": {"steps": _dedupe_task_step_rows(rows)}}
 
 
 @router.post("/{task_id}/respond", response_model=TicketResponse, summary="确认同意：当前协商节点协商一致")
@@ -3449,49 +3489,24 @@ async def complete_task_step(
     old_step_name = ticket.curr_step_name or cur_step.step_name
     endtime = convert_to_shanghai_time(body.curr_step_endtime)
 
-    # ── 版本单/需求单/FIX：正常 step 推进时，必须同时指派下一阶段处理人 ──
+    # ── 正常 step 推进时，可选指派下一阶段处理人，不选则保持当前处理人 ──
     assignee_update_detail = None
-    if not is_special_step:
-        # 反查 next_assignee_id（如果提供了）
-        next_assignee = None
-        if body.next_assignee_id is not None:
-            from app.models.identity import UserDB
-            u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
-            next_assignee = u_row.unique().scalar_one_or_none()
-            if next_assignee is None:
-                raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
-
-        # 版本单/需求单/FIX：强制要求指派（正常 step 推进）
-        _must_assign = ticket.task_type in ('release', 'requirement', 'fix')
-        if _must_assign:
-            if next_assignee is None:
-                type_label = {'release': '版本单', 'requirement': '需求单', 'fix': '基线缺陷'}[ticket.task_type]
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"{type_label}推进到「{next_step.step_name}」阶段，必须指派新的处理人"
-                )
-            old_assignee = ticket.assigned_to
-            ticket.assigned_to = next_assignee.username
-            ticket.assigned_by = username
-            from datetime import datetime as _dt
-            ticket.assigned_at = _dt.utcnow()
-            assignee_update_detail = {
-                "from_assignee": old_assignee,
-                "to_assignee": next_assignee.username,
-                "to_assignee_name": next_assignee.name or next_assignee.username,
-            }
-        elif next_assignee is not None:
-            # 非版本单：可选指派
-            old_assignee = ticket.assigned_to
-            ticket.assigned_to = next_assignee.username
-            ticket.assigned_by = username
-            from datetime import datetime as _dt
-            ticket.assigned_at = _dt.utcnow()
-            assignee_update_detail = {
-                "from_assignee": old_assignee,
-                "to_assignee": next_assignee.username,
-                "to_assignee_name": next_assignee.name or next_assignee.username,
-            }
+    if not is_special_step and body.next_assignee_id is not None:
+        from app.models.identity import UserDB
+        u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
+        next_assignee = u_row.unique().scalar_one_or_none()
+        if next_assignee is None:
+            raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
+        old_assignee = ticket.assigned_to
+        ticket.assigned_to = next_assignee.username
+        ticket.assigned_by = username
+        from datetime import datetime as _dt
+        ticket.assigned_at = _dt.utcnow()
+        assignee_update_detail = {
+            "from_assignee": old_assignee,
+            "to_assignee": next_assignee.username,
+            "to_assignee_name": next_assignee.name or next_assignee.username,
+        }
 
     ticket.curr_step_id = next_step.id
     ticket.curr_step_name = next_step.step_name

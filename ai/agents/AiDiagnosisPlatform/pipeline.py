@@ -110,14 +110,17 @@ def _is_none_project_text(value: str) -> bool:
     return str(value or "").strip() in _NO_PROJECT_NAMES
 
 # 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
-# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX）；
+# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX/AGV-USP）；
 # 普通提单仍按原项目名规则，不扩大匹配面。
-_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z])usp(?![A-Za-z])", re.IGNORECASE)
+_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z0-9_-])usp(?![A-Za-z0-9_-])", re.IGNORECASE)
 _QUICK_TICKET_TYPES = ("bug", "feature")
 # 主链路可用工单类型（与 backend TaskType 对齐；fix/requirement/release 为 1211 新增）
 _TICKET_TYPE_VALUES = ("problem", "bug", "feature", "support", "other")
 _QUICK_SUMMARY_MAX = 120
 _QUICK_TITLE_MAX = 50
+# 补描述追问后用户表示没有更多信息（规划器也未提炼出 summary）时使用的占位概述：
+# 不再重复同一句追问，继续选项目/版本进入弹窗，由用户在弹窗里补充细节。
+_QUICK_SUMMARY_FALLBACK = "问题描述待补充"
 
 
 def _normalize_quick_type(value: str) -> str:
@@ -189,8 +192,8 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
     """
     kind = "bug" if ticket_type == "bug" else "需求"
     return (f"这是「{project_name}」的{kind}单，请选择对应的 USP 版本："
-            "当前版本、最近两个历史版本、版本待定，或点「以往版本」从完整列表中选择；"
-            "也可以直接回复版本号。")
+            "当前版本、未来计划版本、最近历史版本或版本待定；"
+            "点「全部版本…」可查看完整列表。")
 
 
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
@@ -1935,9 +1938,12 @@ _PLANNER_SYSTEM = (
     "都不是 ticket——哪怕字面有「请求/申请/上报」，没有「帮我转工单/提单」的"
     "动作意图就判 diagnosis。"
     "已经生成工单草稿后，用户对工单的**补充说明**（如「提给XX」「还有个补充，是XX时间发生的」）也属于 ticket。"
-    "🔴 最近对话里刚生成过工单草稿/正在提单流程中时，用户的**取消/放弃/收尾话术**"
+    "🔴 最近对话里刚生成过工单草稿/正在常规提单流程中时，用户的**取消/放弃/收尾话术**"
     "（如「算了」「不提了」「不用转了」「取消」「不要了」）也属于 ticket——"
     "这是工单流程内的话，必须走工单链路处理，不能判成 courtesy。"
+    "例外：快速提单尚未生成草稿、正在等待用户补充描述/选项目/选版本时（上下文会注明），"
+    "用户说取消/放弃/算了/不提了 → route 判 courtesy，且不要调用 quick_ticket，"
+    "服务端会清理快速流程状态。"
     "仅仅是询问「工单怎么流转/工单是什么」这类流程咨询，以及**报告/吐槽「提单功能本身的问题」**"
     "（如 提单找不到项目、找不到处理人、提单弹窗报错、突然弹出工单草稿），"
     "都是要对服务号平台答疑诊断，**不算 ticket**，算 diagnosis。\n"
@@ -3349,6 +3355,25 @@ class AiDiagnosisPlatform:
         return out
 
     @staticmethod
+    def _clear_quick_flow_state(state: AgentState) -> bool:
+        """清理残留的快速提单状态（含其项目题候选）。
+
+        快速提单与常规提单共用 AgentState 的 project_asked/project_candidates：
+        一旦用户改走常规「转工单」按钮、常规提单分支、取消/寒暄或重置话题，
+        必须先把快速状态清掉，避免后续短句（「1」「2.10.3」）被误认成快速流程回答。
+        """
+        had = bool(state.quick_ticket or state.quick_project or state.quick_version)
+        if not had:
+            return False
+        state.quick_ticket = None
+        state.quick_project = None
+        state.quick_version = None
+        state.project_asked = False
+        state.project_candidates = []
+        state.project_ask_user_replied = False
+        return True
+
+    @staticmethod
     def _match_quick_project(raw: str, pool: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
         """快速提单的选项目还原：纯序号 / 精确名称或编号 / 原话唯一包含项目名。
 
@@ -4137,6 +4162,19 @@ class AiDiagnosisPlatform:
         if _lt.get("ticket_id"):
             _ctx += (f"用户最近提交的工单：#{_lt['ticket_id']} "
                      f"{str(_lt.get('title') or '')[:60]}\n")
+        _qt_state = state.quick_ticket or {}
+        if _qt_state:
+            _qt_summary = str(_qt_state.get("summary") or "").strip()
+            if not _qt_summary:
+                _ctx += ("当前快速提单状态：尚未生成草稿，正在等待用户补充问题描述。"
+                         "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
+            elif not state.quick_project:
+                _ctx += ("当前快速提单状态：尚未生成草稿，正在等待用户选择关联项目。"
+                         "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
+            elif (_is_usp_product_project(state.quick_project)
+                  and not _normalize_usp_version(state.quick_version)):
+                _ctx += ("当前快速提单状态：尚未生成草稿，正在等待用户选择 USP 版本。"
+                         "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
         _ctx += f"\n本轮用户消息：{request.query}"
         try:
             from ai.core import get_intent_client
@@ -5974,6 +6012,7 @@ class AiDiagnosisPlatform:
         await self._ensure_clients()
         memory = await self._memory_manager.get_memory(session_id)
         agent_state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
+        self._clear_quick_flow_state(agent_state)
 
         # 兜底保护：直接调 API 绕过 _agent_think 时的基础校验
         can_submit, reason = _can_submit(agent_state)
@@ -6105,6 +6144,10 @@ class AiDiagnosisPlatform:
         await self._ensure_clients()
         memory = await self._memory_manager.get_memory(session_id)
         agent_state = _load_agent_state(memory.metadata) or AgentState(session_id=session_id)
+        if self._clear_quick_flow_state(agent_state):
+            logger.info(f"[prepare] 清理残留快速提单状态，改走常规按钮提单: session={session_id}")
+            _save_agent_state(memory, agent_state)
+            await self._memory_manager.save_memory(memory)
 
         # 闭环保护：已提交的会话不允许重复提单
         can_submit, reason = _can_submit(agent_state)
@@ -6317,8 +6360,7 @@ class AiDiagnosisPlatform:
         qt = state.quick_ticket or {}
         prev_type = _normalize_quick_type(qt.get("ticket_type"))
         prev_summary = str(qt.get("summary") or "").strip()
-        awaiting_summary = bool(prev_type and not prev_summary
-                                and not state.quick_project)
+        awaiting_summary = bool(prev_type and not prev_summary)
         ttype = prev_type
         summary = prev_summary
         if quick_call:
@@ -6331,9 +6373,10 @@ class AiDiagnosisPlatform:
             call_summary = str(quick_call.get("summary") or "").strip()
             if awaiting_summary:
                 # 补描述轮：规划器把用户这轮描述提炼成 summary 就用它；
-                # 仍为空说明用户只是重复提单意图（「我要提bug」）→ 继续追问
+                # 若仍为空（用户回答「暂无上述信息」等无信息内容），不再重复同一追问，
+                # 用占位概述继续选项目/版本、进弹窗补充。
                 ttype = call_type or prev_type
-                summary = call_summary
+                summary = call_summary or _QUICK_SUMMARY_FALLBACK
             else:
                 # 新触发/换单：覆盖旧状态（含旧草稿）
                 if state.quick_ticket or memory.metadata.get("ticket_draft"):
@@ -6345,6 +6388,12 @@ class AiDiagnosisPlatform:
                 state.quick_version = None
                 state.required_fields = None      # 快速模式不在对话里判缺
                 state.ticket_collecting = []
+                state.ticket_ready = False
+                state.collect_rounds = 0
+                state.field_ask_rounds = {}
+                state.ticket_ref_context = ""
+                state.ticket_fast_lane = False
+                state.tool_loop_active = False
                 state.collected_info = {}
                 state.project_asked = False
                 state.project_candidates = []
@@ -6367,28 +6416,11 @@ class AiDiagnosisPlatform:
         state.quick_ticket = {"ticket_type": ttype, "summary": summary}
         state.ticket_type = ttype
         state.problem_summary = summary
-        if not summary:
-            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
-            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）
-            state.quick_project = None
-            state.quick_version = None
-            _save_agent_state(memory, state)
-            await self._memory_manager.save_memory(memory)
-            text = _build_quick_summary_ask(ttype)
-            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
-                        f"session={request.session_id}, type={ttype}")
-            data = await self._finalize_diagnosis(
-                request.session_id, state, "", "ask", text, streaming=True)
-            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
-            yield {"event": "token", "data": text}
-            yield {"event": "result", "data": data}
-            return
-
-        qt = state.quick_ticket
 
         # 规划器同轮捕捉到的项目（简称唯一命中/上单指代）→ 直接用，跳过项目题。
         # 数据来自 planner mention 的服务端校验（_match_project_mention），
-        # 与普通提单的提及预填同一套防幻觉闸门。
+        # 与普通提单的提及预填同一套防幻觉闸门。必须在 summary 为空提前返回前
+        # 落进 state，否则「提USP的bug → 补描述」会把项目提及丢掉。
         if project_hint and not state.quick_project:
             _h = project_hint if isinstance(project_hint, dict) else {}
             _hn = str(_h.get("name") or "").strip()
@@ -6405,6 +6437,41 @@ class AiDiagnosisPlatform:
                 logger.info(f"[quick_ticket] 规划器项目提及直接采用: "
                             f"{_hn}({state.quick_project['code']}), "
                             f"session={request.session_id}")
+
+        if not summary:
+            # 只表达「我要提bug/提需求」、还没描述内容：先追问一句具体现象，
+            # 下一轮用户回答自动成为概述（继续选项目/版本/弹窗）。
+            # 同轮已明确提到项目（如「提一个USP的bug单」）先记下，下一轮补完
+            # 描述后直接跳到版本/草稿，不再让用户重复选项目。
+            state.quick_version = None
+            if not state.quick_project and _USP_PRODUCT_ALIAS_RE.search(request.query or ""):
+                _usp = await self._get_usp_product_project()
+                if _usp:
+                    state.quick_project = {
+                        "name": str(_usp.get("name") or "").strip(),
+                        "code": str(_usp.get("code") or "").strip(),
+                    }
+                    state.project_candidates = []
+                    state.project_asked = False
+                    state.project_ask_user_replied = False
+                    state.pending_prefill_project = None
+                    state.mentioned_project = None
+                    logger.info(f"[quick_ticket] 补描述前记下项目提及: "
+                                f"{state.quick_project['name']}({state.quick_project['code']}), "
+                                f"session={request.session_id}")
+            _save_agent_state(memory, state)
+            await self._memory_manager.save_memory(memory)
+            text = _build_quick_summary_ask(ttype)
+            logger.info(f"[quick_ticket] 只表达意图，追问描述: "
+                        f"session={request.session_id}, type={ttype}")
+            data = await self._finalize_diagnosis(
+                request.session_id, state, "", "ask", text, streaming=True)
+            data["quick_ticket"] = {"ticket_type": ttype, "stage": "summary"}
+            yield {"event": "token", "data": text}
+            yield {"event": "result", "data": data}
+            return
+
+        qt = state.quick_ticket
 
         # ---- 2. 项目：已定 → 跳过；能从本轮原话还原 → 落定；否则出题 ----
         project = state.quick_project
@@ -6756,6 +6823,27 @@ class AiDiagnosisPlatform:
                     "code": 1,
                     "message": "仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
                 }
+        # 快速提单：非本部门不能通过改类型/直调接口挂具体版本（应走「版本待定」普通单）
+        _ticket_is_usp = (
+            str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME
+            or str(ticket.get("project_id") or "").strip() == "000"
+        )
+        _usp_ver_obj = ticket.get("usp_version")
+        _has_concrete_usp_version = (
+            isinstance(_usp_ver_obj, dict)
+            and bool(str(_usp_ver_obj.get("semver") or "").strip())
+        )
+        if (_ticket_is_usp and _has_concrete_usp_version
+                and not await _is_usp_baseline_dept_user(created_by)):
+            logger.warning(
+                f"[confirm] 拒收非本部门 USP 具体版本快速单: "
+                f"session={session_id}, user={created_by}, "
+                f"version={_usp_ver_obj}, type={ticket.get('type')}"
+            )
+            return {
+                "code": 1,
+                "message": "仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
+            }
 
         from ai.core.task_adapter import upsert_task
         ticket["ticket_seq"] = agent_state.ticket_seq + 1
@@ -6882,12 +6970,7 @@ class AiDiagnosisPlatform:
         memory = await self._memory_manager.get_memory(session_id)
         if not memory.metadata.get("ticket_draft"):
             state = _load_agent_state(memory.metadata)
-            if state and (state.quick_ticket or state.quick_project):
-                state.quick_ticket = None
-                state.quick_project = None
-                state.quick_version = None
-                state.project_candidates = []
-                state.project_asked = False
+            if state and self._clear_quick_flow_state(state):
                 _save_agent_state(memory, state)
                 await self._memory_manager.save_memory(memory)
                 logger.info(f"[quick_ticket] 取消快速提单，状态已清理: session={session_id}")
@@ -7778,8 +7861,7 @@ class AiDiagnosisPlatform:
                 state.quick_ticket
                 and _normalize_quick_type(
                     (state.quick_ticket or {}).get("ticket_type"))
-                and not str((state.quick_ticket or {}).get("summary") or "").strip()
-                and not state.quick_project)
+                and not str((state.quick_ticket or {}).get("summary") or "").strip())
             _quick_answer = False
             if _quick_active and not state.quick_project:
                 _qpool = state.project_candidates or []
@@ -7790,9 +7872,15 @@ class AiDiagnosisPlatform:
                   and _is_usp_product_project(state.quick_project)
                   and not _normalize_usp_version(state.quick_version)):
                 _quick_answer = _parse_usp_version_text(request.query) is not None
+            # 快速流程等待中，寒暄/取消意图下即使规划器误带 quick_ticket 也不进快速
+            # 分支（且不接项目/版本答案），交给 courtesy 分支清掉快速状态；否则「算了」
+            # 会被写成问题描述。无快速状态时的「你好+提bug」不拦，仍按快速提单处理。
+            if _intent == "courtesy" and not _quick_answer and state.quick_ticket:
+                _quick_args = None
             # 补描述轮：上一轮只说了「我要提bug/提需求」，本轮回答作为概述。
-            # courtesy（算了/谢谢）不劫持，交给正常寒暄/取消链路。
-            _quick_capture = _quick_awaiting_summary and _intent != "courtesy"
+            # courtesy/ticket（算了/谢谢/取消/改走常规转工单）不劫持——它们要交给
+            # 寒暄或常规提单分支处理，否则取消话术会被当成问题描述存进工单。
+            _quick_capture = _quick_awaiting_summary and _intent == "diagnosis"
             if _quick_args or _quick_answer or _quick_capture:
                 _cancel_prefetch()
                 # 快速提单不检索知识库：明确提示「准备工单」，避免继续显示检索/思考。
@@ -7826,6 +7914,12 @@ class AiDiagnosisPlatform:
 
             if _intent == "ticket":
                 # 提单意图 → 不需要知识库检索。
+                if self._clear_quick_flow_state(state):
+                    logger.info(f"[stream] 转常规提单分支，清理残留快速提单状态: "
+                                f"session={request.session_id}")
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    _pending_proj_ask = bool(state.project_candidates)
                 yield {"event": "status", "data": {
                     "stage": "generating_ticket", "label": "正在整理工单信息…",
                     "round": state.diagnosis_rounds}}
@@ -7947,6 +8041,13 @@ class AiDiagnosisPlatform:
                         yield ev
                     return
             elif _intent == "courtesy":
+                # 快速提单等待中用户说「算了/谢谢」等寒暄或取消 → 清掉残留快速状态
+                if self._clear_quick_flow_state(state):
+                    logger.info(f"[stream] 快速提单被寒暄/取消打断，清理状态: "
+                                f"session={request.session_id}")
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    _pending_proj_ask = bool(state.project_candidates)
                 # 草稿存在时的取消话术（「算了 不提了」）常被判成 courtesy——
                 # 单轮闲聊分支没有 ticket_cancel 处理，LLM 会在正文里谎称
                 # 「已取消草稿」而草稿根本没删。守卫：有待确认草稿时不走闲聊
@@ -8331,6 +8432,7 @@ class AiDiagnosisPlatform:
             # 属性，换话题重提不该把同一个项目问题再问一遍；若用户在新话题里
             # 点名项目，prefill 管道会照常接管。
             state.project_candidates = []
+            self._clear_quick_flow_state(state)
             # 歧义反问是话题级临时澄清状态：换话题重提 → 清空，不再追问旧项目的歧义
             state.ambiguous_project_candidates = []
 

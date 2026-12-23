@@ -86,6 +86,11 @@ def test_quick_project_usp_alias():
     # 词边界：USPEX 不命中
     assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
         "USPEX 的 bug", pool) is None
+    # 连字符/下划线边界：AGV-USP 等项目编号不能被当成 USP产品
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "AGV-USP 的 bug", pool) is None
+    assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
+        "AGV_USP 的 bug", pool) is None
     # 同时说了具体 USP 项目 → 歧义，不臆断
     assert pipeline_mod.AiDiagnosisPlatform._match_quick_project(
         "河北沧州恩硕USP多品牌混行展厅项目里 usp 的bug", pool) is None
@@ -382,6 +387,207 @@ async def test_quick_branch_description_turn_then_asks_project(
     assert [c["name"] for c in result["project_choices"]] == ["USP产品"]
 
 
+def test_clear_quick_flow_state():
+    state = AgentState(session_id="s1")
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    state.quick_version = {"id": "2.11.1", "semver": "2.11.1"}
+    state.project_asked = True
+    state.project_candidates = [{"name": "USP产品", "code": "000"}]
+    state.project_ask_user_replied = True
+    assert pipeline_mod.AiDiagnosisPlatform._clear_quick_flow_state(state) is True
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+    assert state.quick_version is None
+    assert state.project_asked is False
+    assert state.project_candidates == []
+    assert state.project_ask_user_replied is False
+    assert pipeline_mod.AiDiagnosisPlatform._clear_quick_flow_state(state) is False
+
+
+@pytest.mark.asyncio
+async def test_prepare_ticket_clears_residual_quick_state(
+        platform, make_state, monkeypatch):
+    """常规「转工单」按钮不能继承快速提单残留状态/项目候选。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state, _load_agent_state
+
+    state = make_state(phase="diagnosing", problem_summary="车不动", required_fields={})
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    state.project_asked = True
+    state.project_candidates = [{"name": "USP产品", "code": "000"}]
+    state.project_ask_user_replied = True
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    await platform._memory_manager.save_memory(memory)
+    monkeypatch.setattr(platform, "_get_project_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr(platform, "_build_ticket", AsyncMock(return_value={
+        "ticket_id": "AI-1", "type": "problem", "title": "t", "description": "d",
+        "project": "", "project_id": ""}))
+
+    await platform.prepare_ticket(state.session_id, created_by="tester")
+
+    reloaded = _load_agent_state(memory.metadata)
+    assert reloaded.quick_ticket is None
+    assert reloaded.quick_project is None
+    assert reloaded.quick_version is None
+    assert reloaded.project_asked is False
+    assert reloaded.project_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_stream_normal_ticket_clears_quick_state(
+        platform, make_state, make_request, monkeypatch):
+    """快速提单中途用户改说「转工单」走常规 ticket 分支 → 先清快速状态。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state
+
+    state = make_state(phase="diagnosing", problem_summary="车不动")
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    state.project_asked = True
+    state.project_candidates = [{"name": "USP产品", "code": "000"}]
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    await platform._memory_manager.save_memory(memory)
+
+    async def _fake_plan(req, st, mem):
+        return "ticket", []
+
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    monkeypatch.setattr(platform, "_plan_tools", _fake_plan)
+    request = make_request(query="帮我转工单", session_id=state.session_id,
+                           skip_retrieval=False)
+
+    agen = platform._agent_think_stream(request, state, memory)
+    try:
+        ev = await agen.__anext__()
+    finally:
+        await agen.aclose()
+    assert ev["event"] == "status" and ev["data"]["stage"] == "generating_ticket"
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+    assert state.project_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_stream_quick_awaiting_summary_cancel_is_not_captured_as_summary(
+        platform, make_state, make_request, monkeypatch):
+    """快速提单追问描述后用户说「算了 不提了」（规划器判 ticket 无 quick_ticket）：
+    不能被当成问题描述存进 quick_ticket，应清掉快速状态走常规取消链路。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state
+
+    state = make_state(phase="diagnosing")
+    state.quick_ticket = {"ticket_type": "bug", "summary": ""}
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    await platform._memory_manager.save_memory(memory)
+
+    async def _fake_plan(req, st, mem):
+        return "ticket", []
+
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    monkeypatch.setattr(platform, "_plan_tools", _fake_plan)
+    request = make_request(query="算了 不提了", session_id=state.session_id,
+                           skip_retrieval=False)
+
+    agen = platform._agent_think_stream(request, state, memory)
+    try:
+        ev = await agen.__anext__()
+    finally:
+        await agen.aclose()
+    assert ev["event"] == "status" and ev["data"]["stage"] == "generating_ticket"
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+
+
+@pytest.mark.asyncio
+async def test_stream_quick_cancelled_by_courtesy_clears_state_even_with_quick_args(
+        platform, make_state, make_request, monkeypatch):
+    """快速流程等待描述时用户说「算了」：即使规划器误带 quick_ticket 也不进快速分支。"""
+    from ai.agents.AiDiagnosisPlatform.pipeline import _save_agent_state
+
+    state = make_state(phase="diagnosing")
+    state.quick_ticket = {"ticket_type": "bug", "summary": ""}
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    await platform._memory_manager.save_memory(memory)
+
+    async def _fake_plan(req, st, mem):
+        return "courtesy", [("quick_ticket", {"ticket_type": "bug", "summary": ""})]
+
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
+    monkeypatch.setattr(platform, "_plan_tools", _fake_plan)
+    request = make_request(query="算了", session_id=state.session_id,
+                           skip_retrieval=False)
+
+    events = _events([
+        e async for e in platform._agent_think_stream(request, state, memory)])
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "quick_ticket" not in result
+    assert result.get("project_ask") is not True
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_usp_mention_kept_across_summary_ask(
+        platform, make_state, make_request, monkeypatch):
+    """「我要提一个USP的bug单」→ 先追问描述但记住 USP产品；
+    补完描述后直接出 USP 版本题，不再让用户选项目。"""
+    state = make_state()
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+
+    first = make_request(query="我要提一个USP的bug单", session_id=state.session_id)
+    events = _events([e async for e in platform._quick_ticket_branch(
+        first, state, memory, {"ticket_type": "bug", "summary": ""})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["quick_ticket"] == {"ticket_type": "bug", "stage": "summary"}
+    assert state.quick_project == {"name": "USP产品", "code": "000"}
+
+    second = make_request(query="车不动了 有问题", session_id=state.session_id)
+    events2 = _events([e async for e in platform._quick_ticket_branch(
+        second, state, memory)])
+    result2 = next(e["data"] for e in events2 if e["event"] == "result")
+    assert result2.get("version_ask") is True
+    assert "project_ask" not in result2
+    assert "未来计划版本" in result2["message"]
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_no_info_reply_does_not_loop(
+        platform, make_state, make_request, monkeypatch):
+    """补描述追问后用户回答「暂无上述信息」（规划器 summary 仍空）：
+    不再重复同一追问，用占位概述继续项目题。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": ""}
+    request = make_request(query="暂无上述信息", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}))
+    monkeypatch.setattr(
+        platform, "_get_project_candidates", AsyncMock(return_value=[]))
+
+    events = _events([e async for e in platform._quick_ticket_branch(
+        request, state, memory, {"ticket_type": "bug", "summary": ""})])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result["project_ask"] is True
+    assert state.quick_ticket["summary"] == pipeline_mod._QUICK_SUMMARY_FALLBACK
+    assert result["quick_ticket"]["stage"] == "project"
+
+
+def test_quick_version_ask_mentions_future_versions():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _build_quick_version_ask
+
+    text = _build_quick_version_ask("bug", "USP产品")
+    assert "未来计划版本" in text
+    assert "全部版本…" in text
+    assert "以往版本" not in text
+
+
 @pytest.mark.asyncio
 async def test_quick_branch_usp_alias_skips_project_ask(
         platform, make_state, make_request, monkeypatch):
@@ -476,6 +682,10 @@ async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
 
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", _noop)
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+    )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
     res = await real_confirm(state.session_id, overrides={
@@ -562,6 +772,10 @@ async def test_confirm_submit_save_draft_skips_validation_and_publishes_nothing(
 
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", _noop)
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+    )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
     res = await real_confirm(state.session_id, overrides={"priority": "高"},
@@ -941,3 +1155,61 @@ async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
     assert draft["type"] == "feature"
     assert draft["usp_version_pending"] is True
     assert "usp_version" not in draft
+
+
+@pytest.mark.asyncio
+async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(
+        platform, make_state, monkeypatch):
+    """非本部门快速单不能在提交阶段借改类型挂具体 USP 版本（只能版本待定普通单）。"""
+    import sys
+    import types
+    from ai.agents.AiDiagnosisPlatform.pipeline import (
+        AiDiagnosisPlatform, _save_agent_state,
+    )
+
+    state = make_state()
+    state.required_fields = None
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    _save_agent_state(memory, state)
+    memory.metadata["ticket_draft"] = {
+        "type": "feature", "title": "t", "description": "夜间模式",
+        "project": "USP产品", "project_id": "000", "quick_intake": True,
+        "usp_version_pending": True, "assigned_to": "u1",
+    }
+    await platform._memory_manager.save_memory(memory)
+
+    called = {"upsert": 0}
+
+    class _FakeRec:
+        id = 999
+
+    fake_ta = types.ModuleType("ai.core.task_adapter")
+
+    def _upsert(ticket, created_by="", status=None, draft=False):
+        called["upsert"] += 1
+        return _FakeRec()
+
+    fake_ta.upsert_task = _upsert
+    fake_ta.bind_proxy_relation = lambda *a, **k: {}
+    fake_ta.rename_chat_record_attachments = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", fake_ta)
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
+    monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        pipeline_mod, "_resolve_user_profile",
+        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}),
+    )
+    real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
+
+    res = await real_confirm(state.session_id, overrides={
+        "type": "feature",
+        "usp_version": {"id": "usp_v2111", "semver": "v2.11.1"},
+        "usp_version_pending": False,
+    }, created_by="outsider")
+    assert res["code"] == 1
+    assert "智能规划研究院" in res["message"]
+    assert called["upsert"] == 0

@@ -117,6 +117,49 @@ def _fix_reply_kb_images(reply: str, kb_text: str = "") -> str:
     return _KB_MEDIA_ANY_RE.sub(lambda m: _repair_missing_media(m.group(0)), out)
 
 
+# 用户明确要求 U老师「代为执行」的工单操作（只匹配祈使请求，
+# 避免「帮我查一下是否已转派」这类信息查询被误判）
+_ACTION_REQUEST_RE = re.compile(
+    r"(?:帮我|帮忙|麻烦你?|请你?|替我|代我|能帮我|可以帮我|能不能帮我|你帮我|你替我)"
+    r"\s*(?:把|将)?\s*(?:这个|该|此)?\s*(?:工单)?\s*(?:一下)?\s*"
+    r"(?:转派|重新派单|改派|指派|派给|启动|开始处理|关闭|关单|结束|处理完成|"
+    r"完成工单|标记为|改为|改成|变更状态|通知|提醒|催)"
+)
+# 回复中声称「已经执行成功」的措辞（U老师没有任何系统操作工具）
+_ACTION_CLAIM_RE = re.compile(
+    r"(?:已经|已)\s*(?:成功)?\s*(?:帮你|为你|替你|帮您|为您)?\s*"
+    r"(?:把|将)?\s*(?:你的|这个|该|此)?\s*(?:工单)?\s*"
+    r"(?:转派|重新派单|改派|指派|派给|启动|开始处理|关闭|关单|结束|处理完成|"
+    r"标记为|改为|改成|变更状态|通知|提醒|催办|提交|删除|重启)"
+    r"|(?:转派|重新派单|改派|指派|启动|关闭|关单|处理|操作)\s*(?:成功|完成|好了|已生效|已执行)"
+)
+_ACTION_DENIAL_RE = re.compile(r"权限|无法|不能|做不了|做不到|没有能力|不具备|没法")
+_ACTION_BOUNDARY_REPLY = (
+    "我没有执行工单操作（转派/重新派单/启动/关闭/修改状态等）的权限，无法代为处理。"
+    "请在工单详情页自行操作，或联系有权限的同事处理。"
+)
+
+
+def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
+    """兜底拦截「U老师谎称已转派/已启动/已关闭工单」的回复。
+
+    prompt 已禁止虚假执行，但模型偶发仍会说「已帮你转派给XX」；模型没有任何
+    系统操作工具，这种话会让用户误以为操作已生效，影响恶劣。这里在用户明确
+    要求执行操作、回复却声称已完成且没有任何「无法/没权限」说明时，替换为
+    确定性的能力边界回复。
+    """
+    if not reply or not query:
+        return reply
+    if not _ACTION_REQUEST_RE.search(query):
+        return reply
+    if _ACTION_DENIAL_RE.search(reply):
+        return reply
+    if not _ACTION_CLAIM_RE.search(reply):
+        return reply
+    logger.warning(f"[discuss] 拦截虚假操作成功回复: query={query[:60]} reply={reply[:120]}")
+    return _ACTION_BOUNDARY_REPLY
+
+
 def _usp_forensics_rules(occurred_at: str = "") -> str:
     """选了现场环境时追加给调度器的取证规则。
 
@@ -950,6 +993,8 @@ class DiscussFlow:
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
+                f"已排除（禁止再作为原因或重复建议）: "
+                f"{' / '.join(str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()) or '无结构化记录（仍须核对描述/讨论中的已排查/未恢复项）'}\n"
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
                 f"{quoted_comment}"
                 f"{memory_block}"
@@ -964,6 +1009,7 @@ class DiscussFlow:
                 "根据用户问题（或讨论历史中未解决的疑问）和附件情况，决定派哪些能力分析"
                 "（知识库检索/图片/日志/历史/代码）。\n"
                 "规则：新增附件必分析；历史图片一般用其摘要即可（除非用户明确要重看）；\n"
+                "工单描述/已排除里写明的「已排查…未恢复」项视为已排除，不要重复建议同样的检查或操作；\n"
                 "历史日志/文档摘要**不能替代真实分析**：用户可能说\"之前的分析是错的\"，"
                 "只要本问题需要从日志取证，就应派 log_analyze 真实分析日志（内部复用缓存索引，快）。\n"
                 "若附件只有「对话记录」md 且本轮**尚未**拉取到服务器算法日志：派 attachment_parse 读取聊天内容，"
@@ -1403,10 +1449,16 @@ class DiscussFlow:
             if _ds and _ds.get("root_cause"):
                 diag_summary += f"\n上次诊断结论: {_ds['root_cause']}（置信度{_ds.get('confidence', 0)}）"
             description_for_prompt, discussion_history = await _fit_history(facultative or "")
+            _ruled_out = [str(x).strip() for x in (ctx.ruled_out or []) if str(x).strip()]
+            ruled_out_text = "\n".join(f"- {x}" for x in _ruled_out) or (
+                "（无结构化已排除项；请仔细核对工单描述/讨论历史里「已排查/已排除/未恢复」的内容，"
+                "同样禁止重复作为原因或建议）"
+            )
             prompt = DISCUSS_USER_TEMPLATE.format(
                 title=ctx.title or "",
                 description=description_for_prompt,
                 diagnosis_summary=diag_summary,
+                ruled_out=ruled_out_text,
                 discussion_history=discussion_history,
                 quoted_comment=quoted_comment or "",
                 query=query or "请基于讨论历史和工单信息，给出你的分析和建议。",
@@ -1469,6 +1521,8 @@ class DiscussFlow:
         draft_snapshot = reply
         # 知识库图片兜底：把模型写出的 media/xxx.png 相对/裸路径修正为可访问 URL 并嵌入回复
         reply = _fix_reply_kb_images(reply, facultative or "")
+        # 能力边界兜底：禁止回复里虚假声称已转派/启动/关闭工单
+        reply = _guard_fake_ticket_action_claim(reply, query or "")
         self._add_trace(self.NODE_LLM, "ok",
                         output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))

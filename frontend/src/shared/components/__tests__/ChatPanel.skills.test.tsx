@@ -5,7 +5,10 @@ import { render, screen, act, waitFor, fireEvent, cleanup, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 
 const listeners = new Set<() => void>();
-const authState = { token: 'tok', name: '测试', username: 'tester' };
+const authState = {
+  token: 'tok', name: '测试', username: 'tester',
+  departmentId: '34555bff-3321-4628-9a21-31d3beb5a0d0',
+};
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: Object.assign(

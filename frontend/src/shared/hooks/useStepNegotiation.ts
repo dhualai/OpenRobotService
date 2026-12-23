@@ -57,7 +57,7 @@ export function useStepNegotiation(
   const [completeNextStepId, setCompleteNextStepId] = useState<number | null>(null);
   const [completeNextEndTime, setCompleteNextEndTime] = useState<string | null>(null);
   const [submittingComplete, setSubmittingComplete] = useState(false);
-  // 下一阶段处理人（版本单正常 step 推进时必填，其他类型可选）
+  // 下一阶段处理人（可选，不选则保持当前处理人）
   const [nextAssigneeId, setNextAssigneeId] = useState<string | null>(null);
   // 设置节点时间弹窗（已升级工单，处理人一锤定音）
   const [showSetStepTimePopup, setShowSetStepTimePopup] = useState(false);
@@ -90,9 +90,9 @@ export function useStepNegotiation(
     }
   };
 
-  // 当前阶段完成：处理人选择下一阶段节点 + 节点结束时间 + 下一阶段处理人
+  // 当前阶段完成：处理人选择下一阶段节点 + 节点结束时间 + 可选的下一阶段处理人
   // reason：特殊 step（等待外部条件 / 等待前置工单）时传入等待理由
-  // nextAssigneeId：下一阶段处理人（版本单正常 step 推进时由 UI 传入）
+  // nextAssigneeId：可选，不选则保持当前处理人
   const handleStepComplete = async (
     reason?: string,
     nextAssigneeIdParam?: string | null,
@@ -241,7 +241,7 @@ export function useStepNegotiation(
       : stepTemplate.find((s) => s.sequence > currSeqLocal);
     setCompleteNextStepId(nextStep ? nextStep.id : null);
     setCompleteNextEndTime(dayjs().add(24, 'hour').second(0).millisecond(0).toISOString());
-    setNextAssigneeId(detail?.assigned_to ?? null);
+    setNextAssigneeId(null);
     setShowCompleteStepPopup(true);
   };
 
