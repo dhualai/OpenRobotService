@@ -12,8 +12,10 @@ from ai.agents.AiDiagnosisPlatform.skills import (
     SkillRegistry,
     UspVersionLookupSkill,
 )
+from ai.agents.AiDiagnosisPlatform.skills import usp_version_lookup as version_skill
 from ai.agents.AiDiagnosisPlatform.skills.usp_version_lookup import (
     _LAST_MATCH,
+    _is_current_version_query,
     build_reference_block,
     load_version_data,
 )
@@ -110,6 +112,143 @@ def test_skill_available_and_schema():
     assert schema["function"]["name"] == "usp_version_lookup"
     props = schema["function"]["parameters"]["properties"]
     assert "query" in props and "version" in props and "kind" in props
+    assert "current" in props["kind"]["enum"]
+
+
+def test_current_version_query_detection():
+    assert _is_current_version_query("当前usp是什么版本")
+    assert _is_current_version_query("现在 USP 版本是多少")
+    assert _is_current_version_query("USP 最新版本是哪个")
+    assert not _is_current_version_query("我这个版本没有前端适配")
+    assert not _is_current_version_query("2.10.0 支持跨楼层自动休息吗")
+    assert not _is_current_version_query("v2.10.3 新增了哪些功能")
+    assert not _is_current_version_query("当前版本更新了哪些功能")
+
+
+@pytest.mark.asyncio
+async def test_current_version_fetches_backend_management(monkeypatch):
+    async def _fake_fetch():
+        return {
+            "current_version_id": "2.11.3",
+            "status": "当前",
+            "development_start": "2026-12-21T09:00:00+08:00",
+            "release": {"version_id": "2.11.3", "date": "2026-12-18", "title": "v2.11.3"},
+            "planned_versions": [
+                {"version_id": "2.11.4", "development_start": "2026-12-28T09:00:00+08:00"},
+            ],
+        }
+
+    monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
+    skill = UspVersionLookupSkill()
+    result = await skill.run(_ctx("当前usp是什么版本", kind="current"))
+    assert "v2.11.3" in result.message
+    assert "2026-12-18" in result.message
+    assert "v2.11.4" in result.message
+    assert result.data["kind"] == "current"
+    assert result.data["current_version_id"] == "2.11.3"
+    assert result.data["fallback"] is False
+
+
+@pytest.mark.asyncio
+async def test_explicit_selector_current_version_query_detects_intent(monkeypatch):
+    async def _fake_fetch():
+        return {"current_version_id": "2.11.3", "status": "当前"}
+
+    monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
+    skill = UspVersionLookupSkill()
+    result = await skill.run(SkillContext(
+        session_id="sel-current",
+        username="alice",
+        query="当前usp是什么版本",
+        skill_id="usp_version_lookup",
+        invocation_source="selector",
+    ))
+    assert "v2.11.3" in result.message
+    assert result.data["kind"] == "current"
+
+
+@pytest.mark.asyncio
+async def test_current_version_backend_failure_is_honest(monkeypatch):
+    async def _fake_fetch():
+        return None
+
+    monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
+    skill = UspVersionLookupSkill()
+    result = await skill.run(_ctx("当前usp是什么版本", kind="current"))
+    assert "暂时无法从后台管理获取" in result.message
+    assert result.data["available"] is False
+    assert result.data["fallback"] is False
+
+
+@pytest.mark.asyncio
+async def test_fetch_current_version_calls_internal_endpoint(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"current_version_id": "2.11.3"}
+
+    class FakeAsyncClient:
+        def __init__(self, timeout=None):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, headers=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            return FakeResponse()
+
+    import httpx
+    import ai.config as ai_config
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(ai_config, "get_ai_config", lambda: SimpleNamespace(
+        backend_base_url="http://backend.test/", internal_api_key="secret-key"))
+    data = await version_skill.fetch_current_version()
+    assert data == {"current_version_id": "2.11.3"}
+    assert captured["url"] == "http://backend.test/api/admin/usp/current-version"
+    assert captured["headers"] == {"X-API-Key": "secret-key"}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_current_version_augments_main_responder(monkeypatch):
+    async def _fake_fetch():
+        return {"current_version_id": "2.11.3", "status": "当前", "release": {"date": "2026-12-18"}}
+
+    monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
+    captured, events = await _run_pipeline_stream(
+        monkeypatch, "sess-current-version", "当前usp是什么版本",
+        plan_result=("diagnosis", [(
+            "usp_version_lookup",
+            {"query": "当前usp是什么版本", "kind": "current"},
+        )]),
+        token="当前 USP 版本是 v2.11.3。")
+    assert "【工具查询结果】" in captured["docs"]
+    assert "v2.11.3" in captured["docs"]
+    assert any(e["event"] == "token" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_explicit_selector_current_version(monkeypatch):
+    async def _fake_fetch():
+        return {"current_version_id": "2.11.3", "status": "当前"}
+
+    monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
+    captured, events = await _run_pipeline_stream(
+        monkeypatch, "sess-current-selector", "当前usp是什么版本",
+        skill_id="usp_version_lookup", token="当前 USP 版本是 v2.11.3。")
+    assert captured["planner_called"] is False
+    assert "【工具查询结果】" in captured["docs"]
+    assert "v2.11.3" in captured["docs"]
+    assert any(e["event"] == "token" for e in events)
 
 
 def test_registry_exposes_version_skill_without_attachments():
