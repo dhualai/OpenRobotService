@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { fetchUspReleaseTask, triggerUspReleaseTask, type UspReleaseTask as ReleaseTaskState } from '@/api/usp';
+import type { UspReleaseTask as ReleaseTaskState } from '@/api/usp';
 import { UspCard, UspResourceState } from './UspCard';
 import { ReleaseSubtasks, ReleaseTicketStatus } from './UspReleaseSubtasks';
+import { useProductApi } from './productApi';
 import { useUspResource } from './uspResource';
 
 function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
   versionId: string; state: ReleaseTaskState; onClose: () => void; onSaved: (state: ReleaseTaskState) => void;
 }) {
+  const { product, api: { triggerUspReleaseTask } } = useProductApi();
   const [stepId, setStepId] = useState(state.steps[0]?.id || '');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -68,7 +70,7 @@ function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
         {state.steps.map((step) => <option key={step.id} value={step.id}>{step.step_name}</option>)}
       </select></label></div>
       {state.using_default_steps && <p className="usp-hint">尚无正常版本单阶段，确认发送时初始化「规划 → 构建 → 测试 → 发布」，不修改已有流程。</p>}
-      <p className="usp-hint">从所选阶段创建版本单，处理人为该版本配置的产品经理，通知进入现有推送队列。若版本单已由系统创建，将直接关联，不会重复发送或重置阶段。</p>
+      <p className="usp-hint">从所选阶段创建版本单，处理人为该版本配置的产品经理，通知进入现有推送队列。{product === 'ors' ? '若该版本已有版本单，将直接关联，不会重复发送或重置阶段。' : '若版本单已由系统创建，将直接关联，不会重复发送或重置阶段。'}</p>
       {error && <p className="usp-error" role="alert">{error}</p>}
       <div className="usp-editor__actions">
         <button className="usp-button" type="button" disabled={sending} onClick={onClose}>取消</button>
@@ -78,8 +80,9 @@ function ReleaseTaskEditor({ versionId, state, onClose, onSaved }: {
   </div>;
 }
 
-export default function UspReleaseTask({ versionId, onEdit, manual = false }: { versionId: string; onEdit?: () => void; manual?: boolean }) {
-  const loader = useCallback(() => fetchUspReleaseTask(versionId), [versionId]);
+export default function UspReleaseTask({ versionId, onEdit }: { versionId: string; onEdit?: () => void }) {
+  const { product, api: { fetchUspReleaseTask } } = useProductApi();
+  const loader = useCallback(() => fetchUspReleaseTask(versionId), [fetchUspReleaseTask, versionId]);
   const resource = useUspResource(loader, true);
   const [editing, setEditing] = useState<ReleaseTaskState | null>(null);
   const { reload } = resource;
@@ -93,7 +96,7 @@ export default function UspReleaseTask({ versionId, onEdit, manual = false }: { 
   const state = resource.data;
   const subtasks = state?.task?.subtasks ?? state?.subtasks;
   const action = <div className="usp-release-task__actions">
-    <span className="usp-badge">{manual ? '手动建单' : '每周自动建单'}</span>
+    <span className="usp-badge">{product === 'ors' ? '手动建单' : '每周自动建单'}</span>
     {!state?.task && state?.can_edit && <button className="usp-button usp-button--primary" type="button" disabled={!state.can_generate || resource.loading || Boolean(resource.error)} title={state.message} onClick={() => { onEdit?.(); setEditing(state); }}>发送版本单</button>}
   </div>;
 
