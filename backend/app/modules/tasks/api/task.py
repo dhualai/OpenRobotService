@@ -78,6 +78,8 @@ from app.core.user_identity import user_matches, to_user_id, actor_username, ide
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
     build_redispatch_tip,
     clean_reasoning_for_display,
+    profile_missing_fields,
+    snapshot_missing_fields,
     step0_blocks_redispatch,
     yaorenba_assignee_tip,
 )
@@ -203,9 +205,27 @@ def _resolve_project_contact(ticket) -> tuple:
         return None, None
 
 
+def _redispatch_candidate(user, rank: int) -> Dict:
+    return {
+        "rank": rank,
+        "engineer_id": str(user.id),
+        "name": user.name or user.username or str(user.id),
+        "department": user.department,
+        "job_level": user.job_level,
+        "modules": user.modules or [],
+        "duty": user.duty,
+        "missing": profile_missing_fields(user.department, user.job_level),
+        "scores": {"llm": 0, "semantic": 0, "history": 0, "total": 0},
+        "tags": [],
+    }
+
+
 def _enrich_candidates_pin_contact(candidates: Optional[List[Dict]], ticket) -> List[Dict]:
-    """临时：重派候选里把项目对接人打标并置顶；没有对接人则原样返回。"""
-    base = [dict(c) for c in (candidates or []) if isinstance(c, dict)]
+    """按双树口径读取历史缺项，并在有项目对接人时打标置顶。"""
+    base = [
+        {**c, "missing": snapshot_missing_fields(c)}
+        for c in (candidates or []) if isinstance(c, dict)
+    ]
     cid, cname = _resolve_project_contact(ticket)
     if not cid:
         return base
@@ -219,33 +239,15 @@ def _enrich_candidates_pin_contact(candidates: Optional[List[Dict]], ticket) -> 
     else:
         entry = None
         try:
-            from app.services.user_service import UserService
+            from app.modules.tasks.api.users import load_assignable_users
 
-            users = UserService.get_user_list(limit=999999999) or []
-            u = next((x for x in users if str(x.get("id") or "") == cid), None)
+            users = load_assignable_users(user_id=cid, limit=1)
+            u = users[0] if users else None
         except Exception as e:
             logger_task.warning(f"补全项目对接人候选失败 contact_id={cid}: {e}")
             u = None
         if u:
-            rm = u.get("responsibility_modules") or {}
-            if isinstance(rm, dict):
-                modules = [k for k, v in rm.items() if v]
-            elif isinstance(rm, list):
-                modules = list(rm)
-            else:
-                modules = []
-            entry = {
-                "rank": 0,
-                "engineer_id": cid,
-                "name": str(u.get("name") or u.get("username") or cname or cid),
-                "department": u.get("department"),
-                "job_level": u.get("job_level"),
-                "modules": modules or [],
-                "duty": u.get("duty_text"),
-                "missing": [],
-                "scores": {"llm": 0, "semantic": 0, "history": 0, "total": 0},
-                "tags": [],
-            }
+            entry = _redispatch_candidate(u, 0)
         elif cname:
             entry = {
                 "rank": 0,
@@ -255,7 +257,7 @@ def _enrich_candidates_pin_contact(candidates: Optional[List[Dict]], ticket) -> 
                 "job_level": None,
                 "modules": [],
                 "duty": None,
-                "missing": ["department", "responsibility_modules"],
+                "missing": profile_missing_fields(None, None),
                 "scores": {"llm": 0, "semantic": 0, "history": 0, "total": 0},
                 "tags": [],
             }
@@ -271,79 +273,21 @@ def _enrich_candidates_pin_contact(candidates: Optional[List[Dict]], ticket) -> 
 
 
 def _fallback_redispatch_candidates() -> List[Dict]:
-    """候选快照为空时的兜底：拉全部启用工程师（users.status='active'，与派单权威口径一致），
-    按「有画像优先、无画像殿后」排序，供重派弹窗在无精排候选时仍能选择。
-
-    场景：老工单首次派单走了 Step0/精排不足导致落库 candidates 为空 → 重派弹窗「暂无精排候选」死锁。
-    此兜底保证弹窗永远有可选项；重派落地后由派单流水线重新生成完整快照覆盖。
-    """
+    """无候选快照时按双树画像完整度排列在职人员，保留部分缺项者供手动选择。"""
     try:
-        from app.services.user_service import UserService
-        users = UserService.get_user_list(limit=999999999)
+        from app.modules.tasks.api.users import load_assignable_users
+        users = load_assignable_users(active_only=True)
     except Exception as e:
-        logger = logging.getLogger(__name__)
-        logger.warning(f"拉取全部用户作重派兜底候选失败: {e}")
+        logger_task.warning(f"拉取全部用户作重派兜底候选失败: {e}")
         return []
 
-    def _has_profile(u: Dict) -> bool:
-        if (u.get("department") or "").strip():
-            return True
-        rm = u.get("responsibility_modules") or {}
-        if isinstance(rm, dict) and any(rm.values()):
-            return True
-        if isinstance(rm, list) and rm:
-            return True
-        if u.get("job_level"):
-            return True
-        return False
-
-    def _eligible(u: Dict) -> bool:
-        """是否可为候选：需有可辨识姓名（非“微信用户/无名字”占位），且至少有部门或模块画像，
-        避免把微信客服号/空画像噪音用户排进重派弹窗。"""
-        name = (u.get("name") or "").strip()
-        if not name or name in ("微信用户", "。。", "无"):
-            return False
-        return _has_profile(u)
-
-    # 仅取启用用户；过滤掉无辨识、无画像的噪音；按“有画像优先”稳定排序（同画像保留原顺序）
-    actives = [u for u in users
-               if (u.get("status") or "").lower() == "active" and _eligible(u)]
-    actives.sort(key=_has_profile, reverse=True)
-
-    out: List[Dict] = []
-    for i, u in enumerate(actives, 1):
-        uid = u.get("id")
-        if not uid:
-            continue
-        name = u.get("name") or u.get("username") or str(uid)
-        if not name:
-            continue
-        rm = u.get("responsibility_modules") or {}
-        if isinstance(rm, dict):
-            modules = [k for k, v in rm.items() if v]
-        elif isinstance(rm, list):
-            modules = list(rm)
-        else:
-            modules = []
-        # 画像缺失项（与前端 hasProfile/hasProfile 权威 missing 字段口径一致）
-        missing = []
-        if not (u.get("department") or "").strip():
-            missing.append("department")
-        if not modules:
-            missing.append("responsibility_modules")
-        out.append({
-            "rank": i,
-            "engineer_id": str(uid),
-            "name": str(name),
-            "department": u.get("department"),
-            "job_level": u.get("job_level"),
-            "modules": modules or [],
-            "duty": u.get("duty_text"),
-            "missing": missing,
-            "scores": {"llm": 0, "semantic": 0, "history": 0, "total": 0},
-            "tags": [],
-        })
-    return out
+    eligible = [
+        u for u in users
+        if u.id and (u.name or "").strip() not in ("", "微信用户", "。。", "无")
+        and ((u.department or "").strip() or u.job_level)
+    ]
+    eligible.sort(key=lambda u: u.has_profile, reverse=True)
+    return [_redispatch_candidate(u, rank) for rank, u in enumerate(eligible, 1)]
 
 
 # 注：派单说明（tip_detail）唯一出口见 app.services.redispatch_tip_service.build_redispatch_tip
@@ -1295,7 +1239,7 @@ async def get_task(
                             "job_level": prof.get("job_level"),
                             "modules": prof.get("modules"),
                             "duty": prof.get("duty"),
-                            "missing": prof.get("missing") or [],
+                            "missing": snapshot_missing_fields(prof),
                             "specified_name": (prof.get("specified_name") or "").strip() or None,
                         } if prof else None,
                         "matched_pref": _log.matched_pref,

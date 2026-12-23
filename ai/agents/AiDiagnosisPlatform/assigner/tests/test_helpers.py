@@ -6,12 +6,10 @@
 """
 
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import (
-    _engineer_profile_dict,
-    _step0_winner_profile,
-    _candidates_snapshot,
-    _profile_has_any,
+    _fallback_candidates,
     _dup_names,
 )
+from ai.agents.AiDiagnosisPlatform.assigner.pipeline.preferred import _step0_winner_profile
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile
 
 
@@ -27,11 +25,11 @@ def _eng(
 
 
 class TestEngineerProfileDict:
-    """_engineer_profile_dict：画像字典 + missing 判定。"""
+    """dispatch_profile：画像字典 + missing 判定。"""
 
     def test_complete_profile_no_missing(self):
         eng = _eng()
-        d = _engineer_profile_dict(eng)
+        d = eng.dispatch_profile()
         assert d["dept"] == "智能规划研究院"
         assert d["job_level"] == 1
         assert d["modules"] == ["路径规划"]
@@ -41,7 +39,7 @@ class TestEngineerProfileDict:
     def test_missing_department(self):
         eng = EngineerProfile(id="u1", name="张三", job_level=1,
                               responsibility_modules={"调度USP": {"监控": ["路径规划"]}})
-        d = _engineer_profile_dict(eng)
+        d = eng.dispatch_profile()
         assert "department" in d["missing"]
 
     def test_missing_job_level(self):
@@ -49,19 +47,19 @@ class TestEngineerProfileDict:
         eng = EngineerProfile(id="u1", name="张三", department="dept",
                               job_level=0,
                               responsibility_modules={"调度USP": {"监控": ["路径规划"]}})
-        d = _engineer_profile_dict(eng)
+        d = eng.dispatch_profile()
         assert "job_level" in d["missing"]
 
     def test_missing_responsibility_modules(self):
-        """异常流程：responsibility_modules 空 → 缺失。"""
+        """旧单树字段为空不影响双树准入。"""
         eng = EngineerProfile(id="u1", name="张三", department="dept", job_level=1)
-        d = _engineer_profile_dict(eng)
-        assert "responsibility_modules" in d["missing"]
+        d = eng.dispatch_profile()
+        assert d["missing"] == []
 
     def test_all_missing(self):
         eng = EngineerProfile(id="u1", name="张三", job_level=0)
-        d = _engineer_profile_dict(eng)
-        assert set(d["missing"]) == {"department", "job_level", "responsibility_modules"}
+        d = eng.dispatch_profile()
+        assert set(d["missing"]) == {"department", "job_level"}
 
 
 class TestStep0WinnerProfile:
@@ -97,98 +95,59 @@ class TestStep0WinnerProfile:
 
 
 class TestCandidatesSnapshot:
-    """_candidates_snapshot：候选快照导出 + 兜底补齐。"""
+    """兜底候选只服务于重派弹窗，不能产生模型分数或命中标签。"""
 
-    def test_ranked_scores_populate(self):
-        """正常流程：精排分按排名导出。"""
-        eng1 = _eng("u1", "甲")
-        eng2 = _eng("u2", "乙")
-        scores = {
-            "u1": {"total_score": 0.9, "llm_score": 0.9, "similar_score": 0.0,
-                    "history_score": 0.0, "level_multiplier": 1.0, "dept_multiplier": 1.0},
-            "u2": {"total_score": 0.8, "llm_score": 0.8, "similar_score": 0.0,
-                    "history_score": 0.0, "level_multiplier": 1.0, "dept_multiplier": 1.0},
-        }
-        shot = _candidates_snapshot(scores, [eng1, eng2], topk=10)
-        assert len(shot) == 2
-        assert shot[0]["rank"] == 1
-        assert shot[0]["engineer_id"] == "u1"
-        assert shot[1]["rank"] == 2
-        assert shot[1]["engineer_id"] == "u2"
+    def test_stable_order(self):
+        shot = _fallback_candidates([_eng("u2", "乙"), _eng("u1", "甲")])
+        assert [(row["rank"], row["engineer_id"]) for row in shot] == [(1, "u2"), (2, "u1")]
 
     def test_topk_limit(self):
-        """正常流程：超过 topk 截断。"""
         engs = [_eng(f"u{i}", f"名{i}") for i in range(15)]
-        scores = {f"u{i}": {"total_score": 1.0 - i * 0.01} for i in range(15)}
-        shot = _candidates_snapshot(scores, engs, topk=5)
-        assert len(shot) == 5
+        assert len(_fallback_candidates(engs, topk=5)) == 5
+        assert len(_fallback_candidates(engs)) == 10
 
-    def test_empty_scores_uses_candidates_fallback(self):
-        """正常流程：精排空 → 从候选人兜底补齐。"""
-        engs = [_eng("u1", "甲"), _eng("u2", "乙")]
-        shot = _candidates_snapshot({}, engs, topk=10)
-        assert len(shot) == 2
-        assert shot[0]["rank"] == 1
-        assert shot[0]["engineer_id"] == "u1"
+    def test_empty_pool(self):
+        assert _fallback_candidates([]) == []
 
-    def test_partial_scores_filled_with_candidates(self):
-        """正常流程：精排不足 topk → 从候选人补齐。"""
-        engs = [_eng("u1", "甲"), _eng("u2", "乙"), _eng("u3", "丙")]
-        scores = {"u1": {"total_score": 0.9, "llm_score": 0.9,
-                          "similar_score": 0, "history_score": 0,
-                          "level_multiplier": 1.0, "dept_multiplier": 1.0}}
-        shot = _candidates_snapshot(scores, engs, topk=10)
-        assert len(shot) == 3
-        assert shot[0]["engineer_id"] == "u1"
-        assert shot[1]["rank"] == 2
+    def test_profile_priority_before_limit(self):
+        bare = EngineerProfile(id="u2", name="乙", job_level=0)
+        shot = _fallback_candidates([bare, _eng("u1", "甲")], topk=1)
+        assert [row["engineer_id"] for row in shot] == ["u1"]
 
-    def test_profile_with_any_priority_in_fallback(self):
-        """正常流程：兜底时有画像的排前面。"""
-        eng_complete = _eng("u1", "甲")
-        eng_bare = EngineerProfile(id="u2", name="乙", job_level=0)
-        shot = _candidates_snapshot({}, [eng_bare, eng_complete], topk=10)
-        assert shot[0]["engineer_id"] == "u1"
-        assert shot[1]["engineer_id"] == "u2"
+    def test_missing_profile_preserved(self):
+        row = _fallback_candidates([EngineerProfile(id="u2", name="乙", job_level=0)])[0]
+        assert set(row["missing"]) == {"department", "job_level"}
 
-    def test_scores_in_candidate_dict(self):
-        """正常流程：精排字段正确映射到 scores 子字典。"""
-        eng = _eng("u1", "甲")
-        scores = {"u1": {"total_score": 0.85, "llm_score": 0.9,
-                          "similar_score": 0.3, "history_score": 0.3,
-                          "level_multiplier": 1.0, "dept_multiplier": 0.95}}
-        shot = _candidates_snapshot(scores, [eng], topk=10)
-        assert shot[0]["scores"]["llm"] == 0.9
-        assert shot[0]["scores"]["similar"] == 0.3
-        assert shot[0]["scores"]["total"] == 0.85
+    def test_fallback_schema(self):
+        row = _fallback_candidates([_eng()])[0]
+        assert row["scores"] == dict(llm=0, similar=0, cluster=0, history=0, total=0)
+        assert row["tags"] == []
 
 
-class TestProfileHasAny:
-    """_profile_has_any：画像非空判定。"""
+class TestDualTreeProfile:
+    def test_department_only(self):
+        assert _eng(job_level=0).missing_fields() == ["job_level"]
 
-    def test_with_department(self):
-        eng = EngineerProfile(id="u1", name="张三", department="dept")
-        assert _profile_has_any(eng)
+    def test_job_level_only(self):
+        assert _eng(dept=None).missing_fields() == ["department"]
 
-    def test_with_job_level(self):
-        eng = EngineerProfile(id="u1", name="张三", job_level=2)
-        assert _profile_has_any(eng)
+    def test_legacy_modules_cannot_replace_both_fields(self):
+        assert _eng(dept=None, job_level=0).missing_fields() == ["department", "job_level"]
 
-    def test_with_modules(self):
-        eng = EngineerProfile(id="u1", name="张三",
-                              responsibility_modules={"调度USP": ["路径规划"]})
-        assert _profile_has_any(eng)
-        eng = EngineerProfile(id="u1", name="张三",
-                              responsibility_modules={"调度USP": ["路径规划"]})
-        assert _profile_has_any(eng)
+    def test_complete_before_partial_before_empty(self):
+        partial = _eng("partial", job_level=0)
+        empty = _eng("empty", dept=None, job_level=0)
+        full = EngineerProfile(id="full", name="甲", department="研发", job_level=1)
+        rows = _fallback_candidates([empty, partial, full])
+        assert [row["engineer_id"] for row in rows] == ["full", "partial", "empty"]
 
-    def test_bare_profile_false(self):
-        """异常流程：无部门/职级/模块 → 无画像。"""
-        eng = EngineerProfile(id="u1", name="张三", job_level=0)
-        assert not _profile_has_any(eng)
-
-    def test_whitespace_department_false(self):
-        eng = EngineerProfile(id="u1", name="张三", department="  ", job_level=0)
-        assert not _profile_has_any(eng)
+    def test_blank_department_rejected_even_with_modules(self):
+        from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
+        rows = [
+            dict(id="empty", name="乙", department="  ", job_level=1, responsibility_modules={"旧": ["模块"]}),
+            dict(id="full", name="甲", department="研发", job_level=1),
+        ]
+        assert [e.id for e in _build_profiles(rows)] == ["full"]
 
 
 class TestDupNames:

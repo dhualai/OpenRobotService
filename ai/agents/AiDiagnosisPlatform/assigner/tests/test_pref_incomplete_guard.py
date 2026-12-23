@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ai.agents.AiDiagnosisPlatform.assigner.pipeline import preferred
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
     AssignmentResult,
@@ -42,7 +43,7 @@ def test_incomplete_preferred_first_sets_guard_flag():
     ticket = _ticket()
 
     async def _go():
-        with patch.object(DispatchFlow, "_detect_preferred_assignee", return_value=(None, None)), \
+        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
              patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value=None), \
              patch.object(flow, "_resolve_contact_assignee", return_value=None), \
              patch(
@@ -79,7 +80,7 @@ def test_incomplete_preferred_second_direct_assign():
     }]
 
     async def _go():
-        with patch.object(DispatchFlow, "_detect_preferred_assignee", return_value=(None, None)), \
+        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
              patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"), \
              patch(
                  "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",
@@ -116,7 +117,7 @@ def test_complete_preferred_second_also_direct_assign():
     }]
 
     async def _go():
-        with patch.object(DispatchFlow, "_detect_preferred_assignee", return_value=(None, None)), \
+        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
              patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"), \
              patch(
                  "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",

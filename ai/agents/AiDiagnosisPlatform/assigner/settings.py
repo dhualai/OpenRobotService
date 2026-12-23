@@ -10,15 +10,6 @@
 from pathlib import Path
 from typing import Any, Dict
 
-try:
-    import yaml
-    def _load_yaml(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
-except ImportError:
-    raise RuntimeError("PyYAML 是必要依赖，请安装: pip install pyyaml")
-
-
 # 双树第三路：历史相似工单。
 #   enabled：总开关
 #   min_score：相似工单聚到人之后的分数门槛，低于它的人不进候选池
@@ -43,26 +34,15 @@ DUAL_TREE_PERF_DEFAULTS: Dict[str, Any] = {
     "merge_judge_weigh": True,
 }
 
-_OVERRIDE_FILE = Path(__file__).parent / "config" / "runtime_overrides.yaml"
-_CONFIG_YAML = Path(__file__).parent / "config" / "config.yaml"
-
 # 归档审核人配置已迁到 archive_review.store；此处 re-export 保持旧 import 兼容
 from ai.agents.AiDiagnosisPlatform.assigner.archive_review.store import (  # noqa: E402
+    _load_yaml,
+    load_runtime_overrides,
     effective_archive_reviewers,
     invalidate_archive_reviewers_cache,
     normalize_archive_reviewers,
     save_archive_reviewers_overrides,
 )
-
-
-def load_runtime_overrides() -> dict:
-    if not _OVERRIDE_FILE.exists():
-        return {}
-    try:
-        data = _load_yaml(_OVERRIDE_FILE) or {}
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 class AssignerConfig:

@@ -328,9 +328,9 @@ class TestDualTreeAdapterAndArbitration:
         assert res.candidates[0]["engineer_id"] == "u2"
         # 裁决 prompt 应带上原不满意处理人标签
         assert "原不满意处理人" in llm.prompts[2]
-        # 裁决 prompt 读取工程师职责模块与职责描述
-        assert "责任模块=" in llm.prompts[2]
-        assert "调度USP" in llm.prompts[2]
+        # 裁决依据双树节点和职责，不引入旧单树数据。
+        assert "责任模块=" not in llm.prompts[2]
+        assert "命中节点=[" in llm.prompts[2]
         assert "职责=常规路径规划、充电休息" in llm.prompts[2]
 
     def test_explicit_preferred_leader_wins_over_skill_rank(self):
@@ -434,7 +434,7 @@ class TestDispatchFlowDualTreeFlow:
                patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
                patch.object(flow, "_load_project_row", return_value=None), \
                patch.object(flow, "_config_project_manager", return_value=None), \
-               patch.object(flow, "_active_user_ids", return_value=set(active_ids)):
+               patch.object(flow, "_active_users", return_value=dict.fromkeys(active_ids, "")):
                 return await flow.aassign(ticket, engs)
 
         return asyncio.run(_go()), dt_mock
