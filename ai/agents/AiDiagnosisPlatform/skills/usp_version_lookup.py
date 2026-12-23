@@ -1,16 +1,18 @@
-"""USP 版本查询 Skill：功能首次支持版本 / Bug 修复版本 / 版本更新汇总。
+"""USP 版本查询 Skill：当前版本 / 功能首次支持版本 / Bug 修复版本 / 版本更新汇总。
 
 两种用法：
 1. `run()`：规划器或前端显式调用，直接返回用户可读的完整回答；
 2. `build_reference_block()`：pipeline 每轮诊断时调用，只返回紧凑的
    「版本参考」事实块，注入检索资料，由主 LLM 结合知识库自行组织回答。
 
-数据来自禅道构建记录（gen_docs.py → build_skill_data.py），只读本地 JSON，
+功能/Bug 数据来自禅道构建记录（gen_docs.py → build_skill_data.py），只读本地 JSON；
+「当前 USP 版本」实时查询后台管理接口（/api/admin/usp/current-version），
 不依赖知识库向量检索。
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -21,7 +23,10 @@ from typing import Any
 
 from .base import Skill, SkillContext, SkillError, SkillResult
 
+logger = logging.getLogger(__name__)
+
 _DATA_PATH = Path(__file__).resolve().parent / "data" / "usp_version_history.json"
+_CURRENT_VERSION_PATH = "/api/admin/usp/current-version"
 _LAST_TTL = 30 * 60
 _LAST_MATCH: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -491,10 +496,119 @@ def build_reference_block(query: str, session_id: str = "",
     return "\n".join(lines)
 
 
+async def fetch_current_version(timeout: float = 5.0) -> dict[str, Any] | None:
+    """从后台管理取当前 USP 版本；失败返回 None（上层给出可操作的兜底说明）。"""
+    try:
+        import httpx
+        from ai.config import get_ai_config
+
+        cfg = get_ai_config()
+        base = (cfg.backend_base_url or "").rstrip("/")
+        key = cfg.internal_api_key or ""
+        if not base or not key:
+            logger.warning("[usp_version] backend_base_url / internal_api_key 未配置")
+            return None
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(
+                f"{base}{_CURRENT_VERSION_PATH}",
+                headers={"X-API-Key": key},
+            )
+        if resp.status_code != 200:
+            logger.warning(
+                "[usp_version] 取当前版本失败 status=%s body=%s",
+                resp.status_code, resp.text[:200],
+            )
+            return None
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception as exc:  # noqa: BLE001 后台不可用时不能拖垮对话
+        logger.warning("[usp_version] 取当前版本异常: %s", exc)
+        return None
+
+
+def _is_current_version_query(query: str) -> bool:
+    """判断是否在问当前/最新 USP 版本（仅作显式选择/规划器未分类时的兜底）。"""
+    text = _norm(query)
+    if not text or _VERSION_RE.search(str(query or "")):
+        return False
+    if "版本" not in text:
+        return False
+    if not any(word in text for word in ("当前", "现在", "目前", "最新")):
+        return False
+    # 问功能/问题/更新内容的版本语义，不归「当前版本」查询。
+    if any(word in text for word in (
+            "支持", "修复", "新增", "更新", "变化", "功能", "什么时候", "开始")):
+        return False
+    return True
+
+
+def _short_date(value: Any) -> str:
+    match = re.match(r"\s*(\d{4}-\d{2}-\d{2})", str(value or ""))
+    return match.group(1) if match else ""
+
+
+def _format_version(version: Any) -> str:
+    text = str(version or "").strip()
+    if not text:
+        return ""
+    return text if text.lower().startswith("v") else f"v{text}"
+
+
+def _current_version_message(data: dict[str, Any]) -> str:
+    current = _format_version(data.get("current_version_id"))
+    if not current:
+        return ("后台管理里还没有维护当前 USP 版本，请到后台管理 → USP 调度产品 确认版本列表。")
+    release = data.get("release") if isinstance(data.get("release"), dict) else {}
+    date_note = ""
+    release_date = _short_date(release.get("date"))
+    development_start = _short_date(data.get("development_start"))
+    if release_date:
+        date_note = f"，发布日期 {release_date}"
+    elif development_start:
+        date_note = f"，本周期开发开始日期 {development_start}"
+    message = f"当前 USP 版本是 {current}（后台管理里的当前版本{date_note}）。"
+    planned: list[str] = []
+    for item in data.get("planned_versions") or []:
+        if not isinstance(item, dict):
+            continue
+        version = _format_version(item.get("version_id"))
+        if version and version not in planned:
+            planned.append(version)
+    if planned:
+        message += f"接下来计划中的版本有：{'、'.join(planned[:3])}。"
+    message += "如果你问的是现场已部署的版本，还需要在现场环境里确认。"
+    return message
+
+
+async def _run_current_version() -> SkillResult:
+    data = await fetch_current_version()
+    if data is None:
+        return SkillResult(
+            message=("暂时无法从后台管理获取当前 USP 版本，请稍后重试，"
+                     "或到后台管理 → USP 调度产品 查看当前版本。"),
+            data={
+                "skill": "usp_version_lookup",
+                "kind": "current",
+                "available": False,
+                "fallback": False,
+            },
+        )
+    return SkillResult(
+        message=_current_version_message(data),
+        data={
+            "skill": "usp_version_lookup",
+            "kind": "current",
+            "available": True,
+            "current_version_id": data.get("current_version_id"),
+            "fallback": False,
+        },
+    )
+
+
 class UspVersionLookupSkill(Skill):
     name = "usp_version_lookup"
     title = "USP 版本查询"
-    description = "查询 USP 功能首次支持版本、Bug 修复版本，判断某版本是否支持/已修复"
+    description = "查询当前 USP 版本、功能首次支持版本、Bug 修复版本，判断某版本是否支持/已修复"
     priority = 20
     status_label = "查询版本历史中…"
     augment_only = True  # 查询结果交主回复 LLM 组织，不直接模板短路
@@ -511,8 +625,10 @@ class UspVersionLookupSkill(Skill):
             "function": {
                 "name": self.name,
                 "description": (
-                    "查询 USP 版本历史：某功能从哪个版本开始支持、用户当前版本是否"
-                    "支持、某问题在哪个版本修复、某个版本更新了什么。"
+                    "查询 USP 版本信息：当前 USP 版本、某功能从哪个版本开始支持、"
+                    "用户当前版本是否支持、某问题在哪个版本修复、某个版本更新了什么。"
+                    "当用户明确询问「当前/现在/最新 USP 版本是什么」时，也必须调用本工具，"
+                    "kind 传 current，从后台管理读取当前版本。"
                     "当用户描述的是「功能/行为不符合预期」（如车不自动去二楼休息、"
                     "某功能用不了、某按钮没有）并可能由版本不支持或已知 Bug 导致时，"
                     "调用本工具做版本匹配；用户只是问操作步骤/配置方法时不要调用，"
@@ -537,10 +653,11 @@ class UspVersionLookupSkill(Skill):
                         },
                         "kind": {
                             "type": "string",
-                            "enum": ["auto", "feature", "bug", "version"],
+                            "enum": ["auto", "feature", "bug", "version", "current"],
                             "description": (
                                 "auto=同时查功能和 Bug（默认）；feature=只问功能支持；"
-                                "bug=只问 Bug 修复；version=问某版本更新了哪些功能/修复"
+                                "bug=只问 Bug 修复；version=问某版本更新了哪些功能/修复；"
+                                "current=查后台管理维护的当前 USP 版本（问当前/最新 USP 版本时用）"
                             ),
                         },
                     },
@@ -554,7 +671,11 @@ class UspVersionLookupSkill(Skill):
         query = str(args.get("query") or context.query or "").strip()
         version_arg = str(args.get("version") or "").strip()
         kind = str(args.get("kind") or "auto").strip().lower()
+        if kind == "current" or (kind == "auto" and _is_current_version_query(query)):
+            return await _run_current_version()
         res = lookup(query, version_arg, kind, context.session_id)
+        if res.fallback and not version_arg and _is_current_version_query(query):
+            return await _run_current_version()
         return SkillResult(
             message=_render_skill_message(res),
             data={

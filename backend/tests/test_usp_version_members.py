@@ -1,5 +1,5 @@
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, select, text
@@ -485,6 +485,43 @@ def test_managed_versions_include_configuration_and_deduplicate_aliases(client):
     response = client.get("/api/admin/usp/versions").json()
     assert [item["version_id"] for item in response["items"]] == ["2.10.0", "2.9.1"]
     assert response["current_version_id"] == "2.10.0"
+
+
+def test_current_version_internal_endpoint_for_ai(client, monkeypatch):
+    from app.core.config import settings
+    from app.modules.admin.services import usp_version_schedule as schedule
+
+    now = schedule.utcnow()
+    slot = schedule.current_slot(now)
+    future_slot = (slot + timedelta(days=7)).isoformat()
+    release = {"version_id": "2.11.2", "date": "2026-12-18", "path": "team/USP/release_notes/v2.11.2.md", "title": "v2.11.2"}
+    with Session(client.engine) as session:
+        session.add_all([
+            UspVersion(version_id="2.11.2", document_ids=[], updated_by="editor", version_meta={
+                "origin": "manual", "development_start": slot.isoformat(), "release": release,
+            }),
+            UspVersion(version_id="2.11.3", document_ids=[], updated_by="editor", version_meta={
+                "origin": "manual", "development_start": future_slot,
+            }),
+        ])
+        session.commit()
+    monkeypatch.setattr(settings, "HELPDESK_SYNC_API_KEY", "ai-test-key")
+    monkeypatch.setattr(schedule, "utcnow", lambda: now)
+
+    assert client.get("/api/admin/usp/current-version").status_code == 401
+    assert client.get("/api/admin/usp/current-version", headers={"X-API-Key": "bad"}).status_code == 401
+    response = client.get("/api/admin/usp/current-version", headers={"X-API-Key": "ai-test-key"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "current_version_id": "2.11.2",
+        "status": "当前",
+        "development_start": slot.isoformat(),
+        "release": release,
+        "planned_versions": [
+            {"version_id": "2.11.3", "development_start": future_slot},
+        ],
+        "next_refresh_at": schedule.next_refresh(now).isoformat(),
+    }
 
 
 def test_create_managed_version_can_skip_numbers_and_records_actual_editor(client):

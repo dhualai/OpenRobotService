@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
+from app.integrations.api import verify_sync_api_key
 from app.models.identity import UserDB
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.models.ors_version import OrsVersion
@@ -258,6 +259,36 @@ def get_versions(
     return {
         **version_schedule.version_listing(db, version_schedule.utcnow()),
         "can_edit": can_edit_members(actor),
+    }
+
+
+@public_router.get("/current-version", summary="AI 查询当前 USP 版本（X-API-Key）")
+def get_current_version(
+    db: Session = Depends(get_db),
+    _: str = Depends(verify_sync_api_key),
+):
+    """给 AI 进程查询「后台管理 → USP 调度产品」维护的当前 USP 版本。"""
+    listing = version_schedule.version_listing(db, version_schedule.utcnow())
+    current_id = listing.get("current_version_id")
+    current = next(
+        (item for item in listing.get("items", []) if item.get("version_id") == current_id),
+        None,
+    ) or {}
+    planned = [
+        {
+            "version_id": item.get("version_id"),
+            "development_start": item.get("development_start"),
+        }
+        for item in listing.get("items", [])
+        if item.get("status") == "计划中"
+    ][:3]
+    return {
+        "current_version_id": current_id,
+        "status": current.get("status"),
+        "development_start": current.get("development_start"),
+        "release": current.get("release"),
+        "planned_versions": planned,
+        "next_refresh_at": listing.get("next_refresh_at"),
     }
 
 
