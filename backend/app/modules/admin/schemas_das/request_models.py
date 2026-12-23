@@ -160,7 +160,7 @@ class ProjectBase(BaseModel):
 
 
 class ProjectCreate(ProjectBase):
-    pass
+    manual_contact_person_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
 class ProjectUpdate(BaseModel):
@@ -170,6 +170,7 @@ class ProjectUpdate(BaseModel):
     description: Optional[str] = None
     contact_person: Optional[str] = None
     contact_person_id: Optional[str] = None
+    manual_contact_person_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     project_contact: Optional[str] = None
     status: Optional[ProjectStatus] = None
     expected_trend: Optional[str] = None

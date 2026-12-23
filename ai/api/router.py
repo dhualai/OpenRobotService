@@ -1176,11 +1176,34 @@ async def confirm_ticket(
         return {"code": 1, "message": str(e)}
 
 
+def _ticket_step_items(rows) -> list[dict]:
+    """task_steps 行 → 弹窗下拉选项：同名阶段合并（保留先出现的一条，按 name 去重）。
+
+    历史/测试库可能残留同类型同名重复行（如「等待外部条件」「等待前置工单」各两条，
+    工单 #1627），返回前按名称去重，避免下拉出现无法区分的同名项。
+    """
+    steps = []
+    seen = set()
+    for row in rows or []:
+        name = str(getattr(row, "step_name", "") or "").strip()
+        key = name.casefold()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        steps.append({
+            "id": row.id,
+            "step_name": row.step_name,
+            "sequence": row.sequence,
+        })
+    return steps
+
+
 @qa_router.get("/ticket/steps", summary="按工单类型查协商阶段列表（提单弹窗下拉）")
 async def get_ticket_steps(
     type: str = Query(..., description="工单类型：problem|bug|feature|support|other"),
 ) -> dict:
-    """按工单类型返回 task_steps 模板步骤列表（按 sequence 升序）。
+    """按工单类型返回 task_steps 模板步骤列表（按 sequence 升序、同名去重）。
 
     独立接口（不塞进 /ticket/prepare）：task_steps 后续会改成可配置，
     前端弹窗打开时按类型实时拉取，天然支持配置变更。
@@ -1198,14 +1221,10 @@ async def get_ticket_steps(
             rows = (
                 db.query(TaskStep)
                 .filter(TaskStep.task_type == _type)
-                .order_by(TaskStep.sequence.asc())
+                .order_by(TaskStep.sequence.asc(), TaskStep.id.asc())
                 .all()
             )
-            steps = [
-                {"id": r.id, "step_name": r.step_name, "sequence": r.sequence}
-                for r in rows
-            ]
-            return {"code": 0, "data": {"steps": steps}}
+            return {"code": 0, "data": {"steps": _ticket_step_items(rows)}}
         finally:
             db.close()
     except Exception as e:

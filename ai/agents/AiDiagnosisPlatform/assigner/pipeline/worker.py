@@ -84,6 +84,39 @@ def _meta_fields(meta) -> dict:
     }
 
 
+def _pending_assignment():
+    """实时通知、轮询和写回共用。仅显式请求自动派单的知识补充单可从人工来源进入。"""
+    from app.models.task import Task, TaskStatus, TaskType
+    from sqlalchemy import and_, or_
+
+    kb_auto = and_(
+        Task.source == "manual",
+        Task.task_type == TaskType.SUPPORT,
+        Task.metadata_info["ticket_kind"].as_string() == "kb_supplement",
+        Task.metadata_info["assign_mode"].as_string() == "auto",
+    )
+    return and_(
+        Task.status == TaskStatus.NEW,
+        or_(Task.assigned_to.is_(None), Task.assigned_to == ""),
+        or_(Task.source == "ai", kb_auto),
+    )
+
+
+def _dispatch_ticket(task) -> dict:
+    return {
+        "id": task.id,
+        "title": task.title or "",
+        "description": task.description or "",
+        "created_by": task.created_by or "",
+        "priority": getattr(task.priority, "value", task.priority) or "中",
+        "task_type": getattr(task.task_type, "value", task.task_type) or "other",
+        **_meta_fields(task.metadata_info),
+        "project_name": task.project_name or "",
+        "project_id": task.project_id or "",
+        "curr_step_name": task.curr_step_name or "",
+    }
+
+
 class AssignmentWorker:
     """后台派单 Worker
 
@@ -171,7 +204,6 @@ class AssignmentWorker:
 
                     ticket = self._get_ticket_by_id(task_id)
                     if ticket is None:
-                        logger.debug(f"派单 PubSub: task_id={task_id} 不存在或已指派，跳过")
                         continue
                     try:
                         await self._assign_one(ticket)
@@ -219,26 +251,20 @@ class AssignmentWorker:
             from app.core.db import SessionLocal
             db = SessionLocal()
             try:
-                task = db.query(Task).filter(
-                    Task.id == task_id,
-                    Task.status == "new",
-                    Task.source == "ai",
-                ).first()
-                if not task:
+                row = db.query(Task, _pending_assignment()).filter(Task.id == task_id).first()
+                if row is None:
+                    logger.info(f"派单 PubSub 跳过: task_id={task_id} 工单不存在")
                     return None
-                if task.assigned_to and task.assigned_to != "":
-                    return None  # 已被其他途径指派，跳过
-                return {
-                    "id": task.id,
-                    "title": task.title or "",
-                    "description": task.description or "",
-                    "created_by": task.created_by or "",
-                    "priority": (task.priority.value if hasattr(task.priority, 'value') else str(task.priority or "中")),
-                    "task_type": (task.task_type.value if hasattr(task.task_type, 'value') else str(task.task_type or "other")),
-                    **_meta_fields(task.metadata_info),
-                    "project_name": task.project_name or "",
-                    "project_id": task.project_id or "",
-                }
+                task, eligible = row
+                if not eligible:
+                    meta = task.metadata_info if isinstance(task.metadata_info, dict) else {}
+                    logger.info(
+                        f"派单 PubSub 跳过: task_id={task_id} status={task.status.value} "
+                        f"已指派={bool(task.assigned_to)} source={task.source} type={task.task_type.value} "
+                        f"kind={meta.get('ticket_kind')} assign_mode={meta.get('assign_mode')}"
+                    )
+                    return None
+                return _dispatch_ticket(task)
             finally:
                 db.close()
         except Exception as e:
@@ -272,38 +298,15 @@ class AssignmentWorker:
                 )
 
     def _get_pending_tickets(self) -> list:
-        """从 MySQL 查询待指派工单（source='ai', status='new', 未指派）"""
+        """按创建时间扫描待指派工单。"""
         try:
             from app.models.task import Task
             from app.core.db import SessionLocal
 
             db = SessionLocal()
             try:
-                rows = (
-                    db.query(Task)
-                    .filter(
-                        Task.source == "ai",
-                        Task.status == "new",
-                        (Task.assigned_to == None) | (Task.assigned_to == ""),
-                    )
-                    .order_by(Task.created_at.asc())
-                    .all()
-                )
-                return [
-                    {
-                        "id": r.id,
-                        "title": r.title or "",
-                        "description": r.description or "",
-                        "created_by": r.created_by or "",
-                        "priority": (r.priority.value if hasattr(r.priority, 'value') else str(r.priority or "中")),
-                        "task_type": (r.task_type.value if hasattr(r.task_type, 'value') else str(r.task_type or "other")),
-                        **_meta_fields(r.metadata_info),
-                        "project_name": r.project_name or "",
-                        "project_id": r.project_id or "",
-                        "curr_step_name": r.curr_step_name or "",
-                    }
-                    for r in rows
-                ]
+                rows = db.query(Task).filter(_pending_assignment()).order_by(Task.created_at.asc()).all()
+                return [_dispatch_ticket(r) for r in rows]
             finally:
                 db.close()
         except Exception as e:
@@ -371,8 +374,9 @@ class AssignmentWorker:
         )
 
         # 派单结果写回数据库
-        ok = self._update_task_assignee(t_id, result)
-        if ok and result.engineer_id:
+        if not self._update_task_assignee(t_id, result):
+            return
+        if result.engineer_id:
             self._schedule_skill_learning(ticket, result)
 
         # 同时从 Redis 待派单集合中移除
@@ -386,7 +390,7 @@ class AssignmentWorker:
             pass
 
         # 新建工单通知：真正派到人之后才回调（未指派失败只写 tip，不发「已派单」通知）。
-        if ok and result.engineer_id:
+        if result.engineer_id:
             try:
                 import httpx
                 from ai.config import get_ai_config
@@ -496,14 +500,13 @@ class AssignmentWorker:
 
     @staticmethod
     def _claim_unassigned(db, task_id: int, engineer_id: str) -> int:
-        """CAS：仅当 assigned_to 仍空才写回。返回更新行数（1=本进程抢到）。"""
+        """CAS：仅当工单仍满足派单条件时才写回。"""
         from app.models.task import Task
-        from sqlalchemy import func, or_
+        from sqlalchemy import func
 
         return (
             db.query(Task)
-            .filter(Task.id == task_id)
-            .filter(or_(Task.assigned_to.is_(None), Task.assigned_to == ""))
+            .filter(Task.id == task_id, _pending_assignment())
             .update(
                 {"assigned_to": engineer_id, "updated_at": func.now()},
                 synchronize_session="fetch",
@@ -534,7 +537,7 @@ class AssignmentWorker:
                     if claimed != 1:
                         db.rollback()
                         logger.info(
-                            f"派单写回跳过: task_id={task_id} 已被指派，不覆盖、不双写日志"
+                            f"派单写回跳过: task_id={task_id} 已被指派或不再满足派单条件，不覆盖、不双写日志"
                         )
                         return False
                     db.refresh(task)

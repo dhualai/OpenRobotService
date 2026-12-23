@@ -1210,6 +1210,48 @@ export default function RelationBlock({
                       }}>
                         {statusLabel(brief.status)}
                       </span>
+
+                      {/* 删除（解除关联）图标 */}
+                      {canOperate && (
+                        <span
+                          role="button"
+                          title="解除关联"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteRelation(rel.id);
+                          }}
+                          style={{
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                            width: 20, height: 20, borderRadius: 4,
+                            color: '#94a3b8', cursor: 'pointer', flexShrink: 0,
+                            transition: 'color 0.15s, background 0.15s',
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.color = '#ef4444';
+                            e.currentTarget.style.background = 'rgba(239, 68, 68, 0.08)';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.color = '#94a3b8';
+                            e.currentTarget.style.background = 'transparent';
+                          }}
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-label="解除关联"
+                          >
+                            <path d="M9.5 7.5 13 4a4.95 4.95 0 0 1 7 7l-3.5 3.5" />
+                            <path d="M14.5 16.5 11 20a4.95 4.95 0 0 1-7-7l3.5-3.5" />
+                            <path d="M6 2v3M2 6h3m13 16v-3m4-1h-3" />
+                          </svg>
+                        </span>
+                      )}
                     </div>
                   );
                 })}

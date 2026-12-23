@@ -11,7 +11,7 @@ from datetime import datetime
 from app.core.config import settings
 from app.core.database import db_manager, UserDB
 from app.models.delivery import UNDERTAKE_PENDING, UNDERTAKE_YES
-from app.modules.admin.services.project_service import project_service
+from app.modules.admin.services.project_service import MANUAL_CONTACT_KEY, project_service
 from app.services.identity_service import IdentityService
 
 logger = logging.getLogger(__name__)
@@ -256,23 +256,27 @@ class WecomProjectAdapter:
 
                 project_data = map_wecom_record_to_project(record)
                 project_code = project_data["project_code"]
-                # 待定项目不做自动授权：授权即意味着对接人能在各处看到该项目，
-                # 与「待定只进月柱图」的口径冲突；待其转为「是」后下次同步补授权。
-                contact_person_id = "" if is_pending else project_data.get("contact_person_id", "")
+                # 待定项目仍正常落库 contact_person / contact_person_id；
+                # 只要对接人已命中 users 表（contact_person_id 非空），无论是否待定都自动授权，
+                # 对接人未命中时本次不授权，等下次同步或转为「是」后再补。
+                contact_person_id = project_data.get("contact_person_id", "")
 
                 existing_project = project_service.get_project(project_code)
 
                 if existing_project:
                     update_data = {k: v for k, v in project_data.items() if v}
                     if update_data:
-                        result = project_service.update_project(project_code, update_data)
+                        result = project_service.update_project(project_code, update_data, from_wecom=True)
                         if result:
                             updated += 1
+                            if (result.get("ext_info") or {}).get(MANUAL_CONTACT_KEY) is True:
+                                contact_person_id = ""
                         else:
                             errors.append(f"更新项目失败: {project_code}")
                     else:
                         skipped += 1
-                    # 回填：早期创建的项目当时 contact_person_id 为空未授权，这里幂等补上
+                    # 回填：早期创建的项目当时 contact_person_id 为空未授权，这里幂等补上；
+                    # 只要对接人已命中就授权，不再区分待定/已承接
                     if contact_person_id and _ensure_contact_person_role(project_code, contact_person_id):
                         authorized += 1
                 else:
@@ -286,7 +290,8 @@ class WecomProjectAdapter:
                     result = project_service.create_project(project_data)
                     if result:
                         created += 1
-                        # 新项目导入后自动授权：给调度对接人赋予"调度研发"角色
+                        # 新项目导入后自动授权：给调度对接人赋予"调度研发"角色，
+                        # 只要对接人已命中就授权，不再区分待定/已承接
                         if contact_person_id and _ensure_contact_person_role(project_code, contact_person_id):
                             authorized += 1
                     else:

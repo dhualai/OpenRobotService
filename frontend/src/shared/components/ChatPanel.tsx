@@ -15,6 +15,7 @@ import { toAppUrl } from '@/shared/utils/markdown';
 import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import { isQuickUspDraft } from '@/shared/utils/quickTicket';
+import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
 import ProjectSelect from '@/shared/components/ProjectSelect';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
@@ -3707,24 +3708,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     return raw ? Number(raw) : undefined;
   })();
 
-  /** 弹窗打开/类型确定后：拉取该类型的处理阶段列表（默认选中第一个步骤，并回填阶段完成时间 +7 天） */
+  /** 弹窗打开/类型确定后：拉取该类型的处理阶段列表（默认选正常起始阶段，并回填阶段完成时间 +7 天） */
   const loadTicketSteps = useCallback(async (ticketType: string) => {
     if (!ticketType) return;
     setStepsLoading(true);
     try {
       const res = await qaGetTicketSteps(ticketType);
-      const steps = res?.data?.steps ?? [];
+      // 去重同名阶段（测试库历史重复行），正常业务阶段排前、等待类特殊阶段排后。
+      const steps = normalizeTicketSteps(res?.data?.steps ?? []);
       setTicketSteps(steps);
       // 阶段完成时间默认 +7 天；已有则不动。
-      // 处理阶段默认选中第一个步骤：下拉已删空占位项，若不回填 state，浏览器会显示首个
-      // 步骤但 curr_step_id 仍为空，提交时被「请选择处理阶段」误拦（视觉有默认值却提交不了）。
+      // 处理阶段默认选中正常起始阶段（sequence >= 0，如支持类「初步响应」、需求类「需求澄清」），
+      // 不能选排在最前的等待类特殊阶段（等待外部条件/等待前置工单）；否则新单默认挂在等待态。
+      // 仍回填 curr_step_id：下拉已删空占位项，不回填 state 会视觉有值但提交被「请选择处理阶段」拦下。
+      const defaultStep = pickDefaultTicketStep(steps);
       setTicketConfirm((s) => {
         const overrides = { ...s.overrides };
         if (!overrides.curr_step_endtime) {
           overrides.curr_step_endtime = dayjs().add(7, 'day').toISOString();
         }
-        if (!overrides.curr_step_id && steps.length > 0) {
-          overrides.curr_step_id = Number(steps[0].id);
+        const selected = String(overrides.curr_step_id ?? '').trim();
+        if (!selected && defaultStep) {
+          overrides.curr_step_id = Number(defaultStep.id);
         }
         return { ...s, overrides };
       });
@@ -4487,7 +4492,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 onClick={() => navigate('/knowledge/contribute')}
               >
                 <BookOpen size={18} strokeWidth={2} />
-                <span>分享你的排查经验，审核通过有奖励</span>
+                <span>点我分享你的问题排查经验，通过有现金奖励哦！</span>
               </button>
             )}
           </div>

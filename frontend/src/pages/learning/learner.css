@@ -358,7 +358,11 @@
  * 课程学习页 LearnerStudy
  * ===================================================================== */
 .learner-study {
-  min-height: 100vh;
+  /* 固定在学习区外壳高度内：文章栏/答题栏各自成为独立滚动容器，
+     避免滚轮或触摸滑动时左右两栏被外层页面一起带着滚动。 */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: #f7f9f9;
   display: flex;
   flex-direction: column;
@@ -374,6 +378,7 @@
 
 /* 顶栏 */
 .learner-study__header {
+  flex-shrink: 0;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -421,20 +426,27 @@
   text-overflow: ellipsis;
 }
 
-/* 主体：左右分栏 */
+/* 主体：左右分栏（各栏独立滚动） */
 .learner-study__body {
   flex: 1;
+  min-height: 0;
   display: flex;
   gap: 0;
+  overflow: hidden;
 }
 
 /* 左栏：阅读 */
 .learner-study__reading {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   padding: 16px 18px 24px;
   background: #fff;
   border-right: 1px solid rgba(232, 234, 234, 0.6);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .learner-section {
@@ -507,12 +519,18 @@
 .learner-study__quiz {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   padding: 16px 18px 24px;
   background: #fff;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
+/* 答题区内容高于可视高度时正常溢出滚动，不被 flex 压缩变形 */
+.learner-study__quiz > * { flex-shrink: 0; }
 
 .learner-quiz__header {
   display: flex;
@@ -722,6 +740,7 @@
 
 /* 底栏 */
 .learner-study__footer {
+  flex-shrink: 0;
   position: sticky;
   bottom: 0;
   z-index: 5;
@@ -1080,13 +1099,20 @@
   color: #7a8a8a;
 }
 
-/* 响应式：移动端左右栏变上下栏 */
+/* 响应式：移动端左右栏变上下栏（各自独立滚动，互不带动） */
 @media (max-width: 768px) {
   .learner-study__body {
     flex-direction: column;
+    overflow: hidden;
   }
   .learner-study__reading {
+    flex: 1 1 0;
+    min-height: 0;
     border-right: none;
     border-bottom: 1px solid rgba(232, 234, 234, 0.6);
+  }
+  .learner-study__quiz {
+    flex: 1 1 0;
+    min-height: 0;
   }
 }

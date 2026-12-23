@@ -162,6 +162,12 @@ PERMISSION_SEEDS = [
                code='backend:resource:base:sync', name='资源·同步',
                resource_type='backend', action='sync', enabled='true',
                description='触发资源目录与 MinIO 的双向同步'),
+
+    # ── 用户组织归属（公司/部门）──
+    Permission(id='perm_backend_user_org_write',
+               code='backend:user:org:write', name='用户组织归属·写',
+               resource_type='backend', action='write', enabled='true',
+               description='修改用户的所属公司和部门；若修改的是部门管理员（job_level≥2），自动级联更新其所有下属用户'),
 ]
 
 # admin 角色固定 id（与 init_users_db 里 admin 用户 id=user_admin 对称，稳定可依赖）

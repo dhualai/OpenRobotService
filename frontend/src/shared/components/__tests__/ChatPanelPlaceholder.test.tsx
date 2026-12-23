@@ -73,4 +73,11 @@ describe('ChatPanel 输入框轮播提示（仅 call 场景）', () => {
     act(() => { vi.advanceTimersByTime(9000); });
     expect(screen.getByPlaceholderText('发消息…')).toBeInTheDocument();
   });
+
+  it('新建会话展示问题排查经验分享入口', () => {
+    renderPanel();
+
+    expect(screen.getByRole('button', { name: '点我分享你的问题排查经验，通过有现金奖励哦！' }))
+      .toBeInTheDocument();
+  });
 });

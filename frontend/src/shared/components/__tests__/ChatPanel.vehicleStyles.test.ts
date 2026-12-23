@@ -49,4 +49,11 @@ describe('车型入口气泡主题配色', () => {
     expect(ruleStyle('.chat-veh-chip--done').getPropertyValue('opacity')).toBe('0.45');
     expect(ruleStyle('.chat-veh-choices--intro').getPropertyValue('grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))');
   });
+
+  it('排查经验入口使用马卡龙蓝色令牌', () => {
+    const style = ruleStyle('.chat-knowledge-entry');
+    expect(style.getPropertyValue('border')).toBe('1px solid var(--mac-blue-4)');
+    expect(style.getPropertyValue('background')).toBe('var(--mac-blue-soft)');
+    expect(style.getPropertyValue('color')).toBe('var(--mac-blue-2)');
+  });
 });
