@@ -37,6 +37,7 @@ const api = vi.hoisted(() => ({
   fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
   fetchUspReleaseTask: vi.fn(), triggerUspReleaseTask: vi.fn(),
 }));
+const orsReleaseTaskApi = vi.hoisted(() => ({ fetchUspReleaseTask: vi.fn(), triggerUspReleaseTask: vi.fn() }));
 
 vi.mock('@/api/usp', () => ({
   DEFAULT_FOR_TASK_TYPES: ['requirement', 'fix'],
@@ -46,7 +47,7 @@ vi.mock('@/api/usp', () => ({
   uspPortalUrl: (resource = 'usp') => `/t/app/kb/${resource}`,
 }));
 vi.mock('@/api/ors', () => ({
-  orsProductApi: { ...api, uspPortalUrl: (resource = 'ors') => `/t/app/kb/${resource}` },
+  orsProductApi: { ...api, ...orsReleaseTaskApi, uspPortalUrl: (resource = 'ors') => `/t/app/kb/${resource}` },
   setOrsCurrentVersion: vi.fn(),
 }));
 
@@ -135,9 +136,11 @@ describe('USP 产品页', () => {
   });
 
   it('ORS 服务号使用马卡龙蓝版本单卡片并支持手动发送', async () => {
-    api.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '2.11.0', can_generate: true, message: '可手动发送版本单', task: null });
-    api.triggerUspReleaseTask.mockResolvedValue({ version_id: '2.11.0', can_generate: false, message: '已关联系统任务中的版本单', task: {
-      id: '9007199254740994', title: 'ORS 版本单 · 2.11.0', status: 'in_progress', step_name: '版本规划', assignee_name: '产品经理',
+    api.fetchUspManagedVersions.mockResolvedValue({ items: [{ version_id: '1.1.0' }], current_version_id: '1.1.0', can_edit: true });
+    api.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '1.1.0', can_generate: false, message: '历史版本不补建，当前版本仍按周一 09:00 切换', task: null });
+    orsReleaseTaskApi.fetchUspReleaseTask.mockResolvedValue({ ...releaseTaskOptions, version_id: '1.1.0', can_generate: true, message: '可选择起始阶段立即发送版本单并通知产品经理', task: null });
+    orsReleaseTaskApi.triggerUspReleaseTask.mockResolvedValue({ version_id: '1.1.0', can_generate: false, message: '已关联系统任务中的版本单', task: {
+      id: '9007199254740994', title: 'ORS 版本单 · 1.1.0', status: 'in_progress', step_name: '发布验证', assignee_name: '产品经理',
     } });
     renderPage('/admin/ors', 'ors');
     expect(await screen.findByText('ORS 服务号')).toBeInTheDocument();
@@ -145,10 +148,18 @@ describe('USP 产品页', () => {
     expect(button.closest('.mac-card')).toBeInTheDocument();
     expect(screen.queryByText('待接入')).not.toBeInTheDocument();
     expect(screen.getByText('手动建单')).toBeInTheDocument();
+    expect(button).toBeEnabled();
+    expect(screen.queryByText(/周一 09:00|每周自动建单/)).not.toBeInTheDocument();
+    expect(orsReleaseTaskApi.fetchUspReleaseTask).toHaveBeenCalledWith('1.1.0');
+    expect(api.fetchUspReleaseTask).not.toHaveBeenCalled();
+    expect(orsReleaseTaskApi.triggerUspReleaseTask).not.toHaveBeenCalled();
     fireEvent.click(button);
     const dialog = screen.getByRole('dialog', { name: '发送版本单' });
+    expect(dialog).not.toHaveTextContent('已由系统创建');
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '起始阶段' }), { target: { value: '102' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认发送' }));
-    expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.0', '101');
+    expect(orsReleaseTaskApi.triggerUspReleaseTask).toHaveBeenCalledWith('1.1.0', '102');
+    expect(api.triggerUspReleaseTask).not.toHaveBeenCalled();
     expect(await screen.findByRole('link', { name: /ORS 版本单/ })).toHaveAttribute('href', '/tasks/9007199254740994');
   });
 

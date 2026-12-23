@@ -105,7 +105,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         <UspCard title="Release 与版本 tip">
           <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
         </UspCard>
-        <UspReleaseTask key={activeId} versionId={activeId} manual={manual} onEdit={() => setSelectedId(activeId)} />
+        <UspReleaseTask key={`${product}:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
         <UspTopology />
