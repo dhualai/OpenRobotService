@@ -595,3 +595,41 @@ def test_self_review_matches_normalized_username():
     # 无关联工单的用户投稿不受工单接单人规则影响
     assert ks._is_supplement_submitter(_q(ticket_id=None, assignee_id="u-x"),
                                        REVIEWER_ASSIGNEE) is False
+
+
+def test_detail_allows_self_assigned_ticket_creator_review(make_client, db):
+    """自己给自己派补充单：提单人=接单人=当前用户，无独立审核人，需允许本人审核。"""
+    q = _q(status="reviewing", assignee_id="u-hu", assignee_name="胡健楠")
+    t = _ticket(assigned_to="u-hu", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-hu": "胡健楠"})):
+        body = make_client(OPERATOR).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+    assert body["me"]["can_review"] is True
+    assert body["me"]["can_review_ticket"] is True
+
+
+def test_approve_allows_self_assigned_ticket_creator(make_client, db, tmp_path):
+    """自己给自己派的补充单可完成审核通过并写入知识库，不再死锁。"""
+    q = _q(status="reviewing", assignee_id="u-hu", assignee_name="胡健楠",
+           reward_cents=0, source="gap")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-hu", created_by="u-hu")
+    db.get.side_effect = lambda model, pk: q if model is KbSupplementQuestion else t
+    draft = SimpleNamespace(content_md="预计 20G 左右。", is_merged=False, updated_at=None)
+    db.execute = AsyncMock(return_value=_Res(rows=[draft]))
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks, "_kb_file_path", return_value=tmp_path / "q1.md"), \
+         patch.object(ks, "_localize_images", lambda content, media_dir: content), \
+         patch.object(ks, "_close_supplement_ticket", new=AsyncMock()), \
+         patch.object(ks.httpx, "AsyncClient", side_effect=RuntimeError("no network")):
+        resp = make_client(OPERATOR).post(
+            "/api/admin/kb/supplement-questions/q1/approve")
+    assert resp.status_code == 200, resp.text
+    assert q.status == "approved"
+    assert (tmp_path / "q1.md").read_text(encoding="utf-8").startswith("# 测试知识点")
