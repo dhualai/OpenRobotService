@@ -94,7 +94,7 @@ export function ArticleImageInsertButton({ articleId, reviewId, media = [], onCh
   const uploading = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => () => { active.current = false; }, []);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const upload = async (file: File) => {
     if (uploading.current || disabled || media.length >= 20) return;
     uploading.current = true; setBusy(true); setError(''); onBusyChange?.(true);
