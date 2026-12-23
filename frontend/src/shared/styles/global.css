@@ -3988,6 +3988,13 @@ html, body, #root {
 .task-card2[data-product-tone="release"] {
   --product-ticket-blue: var(--mac-blue-1);
 }
+.task-detail-page[data-product-tone="release"],
+.usp-release-ticket[data-product-tone="release"] {
+  --release-text: var(--mac-blue-1);
+  --release-soft: color-mix(in oklab, var(--mac-blue-1) 12%, white);
+  --release-accent: color-mix(in oklab, var(--mac-blue-1) 44%, white);
+  --release-line: color-mix(in oklab, var(--mac-blue-1) 52%, white);
+}
 .task-card2[data-product-tone="requirement"] {
   --product-ticket-blue: var(--mac-blue-2);
 }

@@ -44,6 +44,7 @@ import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
 import QuickTicketDraftAction from '@/pages/tasks/QuickTicketDraftAction';
+import { getProductTicketTone } from './taskCardTone';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -2109,7 +2110,7 @@ export default function TaskDetailPage() {
   const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}`;
 
   return (
-    <div className="task-detail-page" style={{ paddingBottom: 72 }}>
+    <div className="task-detail-page" data-product-tone={detail.ticket_type === 'release' ? getProductTicketTone(detail) : undefined} style={{ paddingBottom: 72 }}>
       <Navbar
         title="工单详情"
         fixed

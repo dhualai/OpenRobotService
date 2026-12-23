@@ -8,7 +8,8 @@ export function getProductTicketTone(ticket: {
 
   if (ticket.ticket_type === 'release') {
     const trigger = ticket.metadata_info?.trigger;
-    if (isOrs || project === 'usp产品' || trigger === 'ors_manual' || trigger === 'usp_weekly') return 'release';
+    if (trigger === 'ors_manual') return 'release';
+    if (trigger !== 'usp_weekly' && isOrs) return 'release';
   } else if (isOrs) {
     if (ticket.ticket_type === 'requirement') return 'requirement';
     if (ticket.ticket_type === 'bug' || ticket.ticket_type === 'fix') return 'bug';

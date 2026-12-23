@@ -62,9 +62,9 @@ describe('服务号任务卡片的马卡龙蓝', () => {
 
   it.each([
     { ticket_type: 'release', project_name: 'ORS服务号', tone: 'release' },
-    { ticket_type: 'release', project_name: 'USP产品', tone: 'release' },
+    { ticket_type: 'release', project_name: 'USP产品', tone: undefined },
     { ticket_type: 'release', metadata_info: { trigger: 'ors_manual' }, tone: 'release' },
-    { ticket_type: 'release', metadata_info: { trigger: 'usp_weekly' }, tone: 'release' },
+    { ticket_type: 'release', metadata_info: { trigger: 'usp_weekly' }, tone: undefined },
     { ticket_type: 'requirement', project_name: ' ORS 服务号 ', tone: 'requirement' },
     { ticket_type: 'requirement', project_name: '摇人吧服务号', tone: 'requirement' },
     { ticket_type: 'bug', project_name: 'ORS服务号', tone: 'bug' },

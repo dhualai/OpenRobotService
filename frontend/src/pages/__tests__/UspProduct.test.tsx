@@ -160,7 +160,9 @@ describe('USP 产品页', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '确认发送' }));
     expect(orsReleaseTaskApi.triggerUspReleaseTask).toHaveBeenCalledWith('1.1.0', '102');
     expect(api.triggerUspReleaseTask).not.toHaveBeenCalled();
-    expect(await screen.findByRole('link', { name: /ORS 版本单/ })).toHaveAttribute('href', '/tasks/9007199254740994');
+    const ticketLink = await screen.findByRole('link', { name: /ORS 版本单/ });
+    expect(ticketLink).toHaveAttribute('href', '/tasks/9007199254740994');
+    expect(ticketLink.closest('.usp-release-ticket')).toHaveAttribute('data-product-tone', 'release');
   });
 
   it('版本单触发失败可重试，历史版本不能生成新版本单', async () => {
@@ -188,7 +190,9 @@ describe('USP 产品页', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.11.1' } });
     fireEvent.click(await screen.findByRole('button', { name: '发送版本单' }));
     fireEvent.click(screen.getByRole('button', { name: '确认发送' }));
-    expect(await screen.findByRole('link', { name: /USP 版本单 · 2.11.1/ })).toHaveAttribute('href', '/tasks/42');
+    const ticketLink = await screen.findByRole('link', { name: /USP 版本单 · 2.11.1/ });
+    expect(ticketLink).toHaveAttribute('href', '/tasks/42');
+    expect(ticketLink.closest('.usp-release-ticket')).not.toHaveAttribute('data-product-tone');
     expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.1', '101');
 
   });
