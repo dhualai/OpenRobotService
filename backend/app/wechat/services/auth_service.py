@@ -14,7 +14,7 @@ from app.services.user_service import user_service
 from app.core.database import db_manager
 from app.core.config import settings
 from app.services.hmac_utils import chinese_to_pinyin, generate_password
-from app.services.identity_service import build_upr_id
+from app.services.identity_service import IdentityService, build_upr_id
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,39 @@ class AuthService:
 
         return True
 
+    def _resolve_username_for_openid(self, openid: str) -> str:
+        """公众号 openid → 平台账号 username。
+
+        微信公众号身份原本以 openid 为键（username=wechat_<openid[:10]>）；
+        ORS-1521 扫码登录引入 unionid 统一账号（可由网站应用先建号 wxqr_*），
+        公众号侧首次回调/消息会回写 external_credentials.wechat.gzh_openid，
+        之后同一 openid 的消息/权限解析都路由到该统一账号，避免重复建号。
+        """
+        mapped = IdentityService.get_user_by_wechat_gzh_openid(openid)
+        if mapped and mapped.get("username"):
+            if mapped.get("status") != "active":
+                user_detail = user_service.get_user_detail(mapped["username"])
+                if user_detail:
+                    db_manager.update_user(user_detail["id"], status="active")
+            return mapped["username"]
+        if not self._ensure_wechat_user(openid):
+            return ""
+        return generate_wechat_username(openid)
+
+    def get_token_for_username(self, username: str) -> Optional[tuple]:
+        """为指定平台账号签发微信通道 JWT（扫码统一账号/公众号账号共用）。"""
+        try:
+            access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+            access_token = create_access_token(
+                data={"sub": username, "type": "wechat"},
+                expires_delta=access_token_expires,
+            )
+            refresh_token = create_refresh_token(data={"sub": username, "type": "wechat"})
+            return access_token, refresh_token
+        except Exception as e:
+            logger.error(f"[wechat_auth] 签发用户token失败: username={username!r} err={e}", exc_info=True)
+            return None
+
     def get_wechat_user_token(self, openid: str) -> Optional[tuple]:
         """为可信来源的 openid 直接签发 JWT。
 
@@ -84,19 +117,11 @@ class AuthService:
         返回 (access_token, refresh_token)；失败返回 None。
         """
         try:
-            if not self._ensure_wechat_user(openid):
+            username = self._resolve_username_for_openid(openid)
+            if not username:
                 logger.error(f"[wechat_auth] 用户就绪失败，无法签发 token: openid={openid}")
                 return None
-
-            username = generate_wechat_username(openid)
-            access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-            access_token = create_access_token(
-                data={"sub": username, "type": "wechat"},
-                expires_delta=access_token_expires,
-            )
-            refresh_token = create_refresh_token(data={"sub": username, "type": "wechat"})
-
-            return access_token, refresh_token
+            return self.get_token_for_username(username)
         except Exception as e:
             logger.error(f"获取微信用户token失败: {e}", exc_info=True)
 
@@ -147,8 +172,11 @@ class AuthService:
 
         return False
 
-    def get_user_permissions(self, openid: str) -> Optional[Dict]:
-        token_result = self.get_wechat_user_token(openid)
+    def get_user_permissions(self, openid: str, username: Optional[str] = None) -> Optional[Dict]:
+        if username:
+            token_result = self.get_token_for_username(username)
+        else:
+            token_result = self.get_wechat_user_token(openid)
         if token_result is None:
             return None
 
