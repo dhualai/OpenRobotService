@@ -168,6 +168,9 @@ class KBDomainIngester(BaseIngester[KBEntry]):
 
     # 超长块兜底阈值：超过则按行切分（翻译巨表 17-79KB 实测向量检索等于抽签）
     _OVERSIZE_CHARS = 3000
+    # 手册单个 chunk 目标上限：诊断 prompt 单块只截前 1500 字，手册块超长会
+    # 直接丢掉后半段步骤（1.8.2 Windows 部署 5000+ 字曾被截断只剩开头）。
+    _MANUAL_CHUNK_CHARS = 1400
 
     # 整节/整文档阈值：≤2000 字不细切。手册章节实测尺寸：6.5 多层库位 1673、
     # 9.5 任务操作 1354——细切会把「前提/步骤」切成 1-2 行碎片 chunk，正文与
@@ -175,17 +178,21 @@ class KBDomainIngester(BaseIngester[KBEntry]):
     # 这类大章节仍需细切。
     _SECTION_WHOLE_CHARS = 2000
 
-    def _split_oversize(self, file_entries: List[KBEntry]) -> List[KBEntry]:
+    def _split_oversize(
+        self, file_entries: List[KBEntry], *, limit: Optional[int] = None,
+    ) -> List[KBEntry]:
         """所有策略的最后防线：超长 chunk 按行切，防止嵌入信号被稀释。
 
         - 表格感知：块开头有表头（|---| 分隔行）时，表头复制到每个子块，
           避免切出无头表格
         - 围栏感知：切点只落在 ``` 围栏外，代码块不拦腰截断
         - 标题带序号（· 2/5），检索展示可辨识同组子块
+        - limit：可选覆盖切分阈值（手册策略用更小的上限保证完整步骤进 prompt）
         """
+        max_chars = limit or self._OVERSIZE_CHARS
         out: List[KBEntry] = []
         for e in file_entries:
-            if len(e.content) <= self._OVERSIZE_CHARS:
+            if len(e.content) <= max_chars:
                 out.append(e)
                 continue
             lines = e.content.splitlines()
@@ -202,8 +209,17 @@ class KBDomainIngester(BaseIngester[KBEntry]):
                             break
                     header = lines[start:i + 1]
                     break
-            # 行数切分：每子块 ≈ _OVERSIZE_CHARS 字
-            per = max(20, self._OVERSIZE_CHARS // 40)  # 估算行数上限（中文行较短）
+            # 单行超长（如长段落/长命令）先按字符拆开，保证任何一块不超过阈值
+            expanded_lines: list[str] = []
+            for ln in lines:
+                if len(ln) <= max_chars:
+                    expanded_lines.append(ln)
+                else:
+                    expanded_lines.extend(
+                        ln[i:i + max_chars] for i in range(0, len(ln), max_chars))
+            lines = expanded_lines
+            # 行数切分：每子块 ≈ max_chars 字
+            per = max(20, max_chars // 40)  # 估算行数上限（中文行较短）
             parts: list[list[str]] = []
             cur: list[str] = []
             cur_chars = 0
@@ -211,9 +227,13 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             for ln in lines:
                 if ln.strip().startswith("```"):
                     in_fence = not in_fence
+                if (cur and not in_fence
+                        and cur_chars + len(ln) + 1 > max_chars):
+                    parts.append(cur)
+                    cur, cur_chars = [], 0
                 cur.append(ln)
                 cur_chars += len(ln) + 1
-                if cur_chars >= self._OVERSIZE_CHARS and not in_fence and len(cur) >= per // 4:
+                if cur_chars >= max_chars and not in_fence and len(cur) >= per // 4:
                     parts.append(cur)
                     cur, cur_chars = [], 0
             if cur:
@@ -333,17 +353,22 @@ class KBDomainIngester(BaseIngester[KBEntry]):
                 order += 1
                 continue
 
+            preamble = ""
             for qa in qa_sections:
                 h3_match = re.match(r'^###\s+(.+)$', qa, re.MULTILINE)
                 if h3_match:
                     q_title = h3_match.group(1).strip()
                     q_body = re.sub(r'^###\s+.+\n', '', qa, count=1).strip()
+                    if preamble:
+                        q_body = f"{preamble}\n\n{q_body}".strip()
+                        preamble = ""
                 else:
-                    # 第一个 ### 之前的 lead-in 文本——通常很短（如 "> 来源：..."），跳过
-                    q_body = qa.strip()
-                    if len(q_body) < 50:
-                        continue
-                    q_title = section_title
+                    # 第一个 ### 之前的 lead-in 文本（如 H1 版本说明/来源），
+                    # 不单独建无内容的假 chunk，并入后一个真实问答。
+                    lead = qa.strip()
+                    if lead:
+                        preamble = f"{preamble}\n\n{lead}".strip() if preamble else lead
+                    continue
 
                 if not q_body:
                     continue
@@ -456,8 +481,11 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             section_num = sec_match.group(1) if sec_match else clean_title[:20]
             chapter_num = section_num.split('.')[0] if '.' in section_num else section_num
 
-            # ── §2.1 特殊处理：按 ### 细切（自研车/睿芯行/科钛车差异大）──
-            if section_num == "2.1":
+            # 有显式 ### 子标题（如 1.7/1.8/4.1/10.1 等）优先按真实子标题切，
+            # 不能落入下面的「短行=子标题」启发式——否则命令/路径行会被当成标题。
+            h3_count = len(re.findall(r'^###\s+\S', body, re.MULTILINE))
+            if section_num == "2.1" or h3_count >= 2 or (
+                    h3_count == 1 and len(body) > self._SECTION_WHOLE_CHARS):
                 sub_entries = self._split_manual_h3(
                     body, clean_title, section_num, chapter_num,
                     sub_domain, source_file, order,
@@ -483,13 +511,14 @@ class KBDomainIngester(BaseIngester[KBEntry]):
             ))
             order += 1
 
-        return entries
+        # 手册单块控制在 prompt 截断长度以内，避免 1.8.2 这类长章节被截掉后半段
+        return self._split_oversize(entries, limit=self._MANUAL_CHUNK_CHARS)
 
     def _split_manual_h3(
         self, content: str, parent_title: str, parent_section: str, chapter: str,
         sub_domain: str, source_file: str, start_order: int,
     ) -> List[KBEntry]:
-        """拆分 §2.1 的 ### 子节（自研车/睿芯行/科钛车差异大）"""
+        """按手册里的真实 ### 子节切分（2.1 及 1.7/1.8/4.1 等）。"""
         h3_sections = re.split(r'\n(?=### )', content)
         if len(h3_sections) <= 1:
             return [KBEntry(
@@ -500,9 +529,14 @@ class KBDomainIngester(BaseIngester[KBEntry]):
 
         entries = []
         sub_idx = 0
+        lead_parts: list[str] = []
         for sub in h3_sections:
             h3_match = re.match(r'^###\s+(.+)$', sub, re.MULTILINE)
             if not h3_match:
+                # 第一个 ### 之前可能有 ## 标题与引言，不能丢
+                lead = sub.strip()
+                if lead:
+                    lead_parts.append(lead)
                 continue
             raw_h3 = h3_match.group(1).strip()
             h3_title = raw_h3.strip('*').strip()
@@ -511,6 +545,9 @@ class KBDomainIngester(BaseIngester[KBEntry]):
 
             sub_idx += 1
             body = sub.strip()
+            if lead_parts:
+                body = "\n\n".join(lead_parts + [body])
+                lead_parts = []
             images = _extract_images(body)
             full_title = f"{parent_title} > {h3_title}"
             sub_section = f"{parent_section}.{sub_idx}"
@@ -548,15 +585,24 @@ class KBDomainIngester(BaseIngester[KBEntry]):
         if len(content) <= self._SECTION_WHOLE_CHARS:
             return []
 
+        def _valid_item_name(name: str) -> bool:
+            """子项名必须是短名词（如「取消任务」），命令/路径/长句不算。"""
+            s = re.sub(r'\*{1,2}([^*]+)\*{1,2}', r'\1', str(name or '')).strip()
+            if not s or len(s) < 2 or len(s) > 25:
+                return False
+            if not any('\u4e00' <= ch <= '\u9fff' for ch in s):
+                return False
+            if any(ch in s for ch in '，。！？：:；;,.…、/\\|`<>={}[]'):
+                return False
+            return True
+
         def _is_subheader(line: str) -> bool:
             s = line.strip()
-            if not s or len(s) < 2 or len(s) > 25:
+            if not _valid_item_name(s):
                 return False
             if s[0] in '#-0123456789![（(*':
                 return False
-            if s[-1] in '。！？：:；':
-                return False
-            return not any(ch in s for ch in '。！？：:；')
+            return True
 
         # 标题行（## x.y 章节名）单独提出,子块 content 里保留标题行供上下文
         h2_match = re.match(r'^##[^\n]*\n?', content)
@@ -575,7 +621,14 @@ class KBDomainIngester(BaseIngester[KBEntry]):
                 cur.append(ln)
             elif _in_fence:
                 cur.append(ln)
-            elif ln.startswith('- ') or _is_subheader(ln):
+            elif ln.startswith('- '):
+                if _valid_item_name(ln[2:]):
+                    if cur:
+                        segments.append(cur)
+                    cur = [ln]
+                else:
+                    cur.append(ln)
+            elif _is_subheader(ln):
                 if cur:
                     segments.append(cur)
                 cur = [ln]
