@@ -797,6 +797,19 @@ def _log_task_creation(db, task: Task, created_by: str) -> None:
             pass
 
 
+def public_summary_meta(db, task_id, metadata):
+    """旧摘要可能混有内部评论。有内部评论时只信任按公开范围重新生成的摘要。"""
+    meta = dict(metadata or {})
+    if meta.get("ai_summary") and not meta.get("ai_summary_public_only"):
+        from app.models.task import TaskComment
+        if db.query(TaskComment.id).filter(
+            TaskComment.task_id == task_id, TaskComment.is_public.is_(False)
+        ).first():
+            for key in ("ai_summary", "ai_summary_at", "ai_summary_last_comment_id"):
+                meta.pop(key, None)
+    return meta
+
+
 def load_task_context_dict(task_id) -> dict:
     """任务 Agent _load_task_context：读 task + 解构 diagnosis。
 
@@ -822,7 +835,7 @@ def load_task_context_dict(task_id) -> dict:
         # ai_summary 是 AI 讨论摘要。@# 引用读取解决方式必须从这里取，而非 diagnosis.solution。
         meta = task.metadata_info or {}
         base["resolution_summary"] = meta.get("resolution_summary", "")
-        base["ai_summary"] = meta.get("ai_summary", "")
+        base["ai_summary"] = public_summary_meta(db, task.id, meta).get("ai_summary", "")
         # 诊断报告结构化摘要（diagnose_flow 写入，discuss 引用）
         base["diag_summary"] = meta.get("diag_summary") or None
 
@@ -929,7 +942,7 @@ def _collect_comment_attachments(db, task_id: int) -> list:
         from app.models.task import TaskComment
         rows = (
             db.query(TaskComment)
-            .filter(TaskComment.task_id == task_id)
+            .filter(TaskComment.task_id == task_id, TaskComment.is_public.is_(True))
             .order_by(TaskComment.created_at.desc())
             .limit(_COMMENT_SCAN_ROWS)
             .all()
