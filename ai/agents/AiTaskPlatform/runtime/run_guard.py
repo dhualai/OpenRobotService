@@ -28,6 +28,7 @@ async def run_guarded(
         logger.info(f"[{kind}] 重复提交，复用在跑运行 task={ticket_id} run={dup.run_id}")
         return duplicate(dup)
 
+    previous = run_registry.current_run()
     run_registry.set_current(run)
     try:
         result = await runner(run)
@@ -37,5 +38,7 @@ async def run_guarded(
     except Exception:
         run_registry.finish(run.run_id, run_registry.STATUS_FAILED)
         raise
+    finally:
+        run_registry.set_current(previous)
     run_registry.finish(run.run_id, run_registry.STATUS_DONE)
     return result

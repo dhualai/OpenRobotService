@@ -49,7 +49,7 @@ async def _summarize_resolution(task_id: int, llm, request_id: str | None = None
     task = None
     try:
         comments = db.query(TaskComment).filter(
-            TaskComment.task_id == task_id
+            TaskComment.task_id == task_id, TaskComment.is_public.is_(True)
         ).order_by(TaskComment.created_at.asc()).all()
 
         task = db.query(Task).filter(Task.id == task_id).first()
@@ -67,7 +67,8 @@ async def _summarize_resolution(task_id: int, llm, request_id: str | None = None
         diag_solution = diag.get("solution", "") or ""
 
         # ai_summary 是历史讨论的浓缩结论；解决方式在其基础上 + 摘要之后的新评论提炼（含 AI/U老师）
-        last_summary_text = meta.get("ai_summary", "") or ""
+        from ai.core.task_adapter import public_summary_meta
+        last_summary_text = public_summary_meta(db, task_id, meta).get("ai_summary", "") or ""
         rows = comments_after_summary(comments, meta) if last_summary_text else comments
         new_comments = [c for c in rows if (c.content or "").strip()]
     finally:

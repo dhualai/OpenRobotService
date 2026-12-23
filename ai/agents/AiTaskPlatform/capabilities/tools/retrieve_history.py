@@ -14,25 +14,10 @@ from __future__ import annotations
 from typing import Any
 
 from ai.core.logging import get_logger
+from ai.agents.AiTaskPlatform.retrieval.retrieval_utils import resolve_query
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
 
 logger = get_logger("TASK_AGENT")
-
-
-def _resolve_query(kwargs: dict) -> str:
-    """调度 goal → 用户原话 → 工单摘要，避免 LLM 漏填 goal 时检索空跑。"""
-    q = (kwargs.get("query") or kwargs.get("query_text") or "").strip()
-    if q:
-        return q
-    q = (kwargs.get("user_query") or "").strip()
-    if q:
-        return q
-    ct = kwargs.get("current_task") or {}
-    if isinstance(ct, dict):
-        return (
-            ct.get("problem_summary") or ct.get("title") or ct.get("description") or ""
-        ).strip()
-    return ""
 
 
 class RetrieveHistoryCapability(BaseCapability):
@@ -64,7 +49,7 @@ class RetrieveHistoryCapability(BaseCapability):
         return result
 
     async def run(self, **kwargs) -> CapabilityResult:
-        query = _resolve_query(kwargs)
+        query = resolve_query(kwargs)
         if not query:
             return CapabilityResult.failure("历史工单检索需要 query 参数")
 

@@ -55,6 +55,11 @@ class Run:
     on_event: Optional[Callable[[dict], None]] = None
     # 执行本运行的事件循环任务，取消入口据此 task.cancel()。
     task: Any = None
+    # 插入本轮的补充随运行走。主动排查保留已消费部分，供显式 @ 接管。
+    steering: list[str] = field(default_factory=list, repr=False)
+    consumed: int = 0
+    steering_closed: bool = False
+    superseded: bool = False
 
     def emit(self, event: dict) -> None:
         cb = self.on_event
@@ -93,6 +98,14 @@ def question_key(question: str) -> str:
     return s.strip("。.!！?？~～ ")
 
 
+def steering_owner(ticket_id: str) -> Optional[Run]:
+    """没有指定运行的补充优先交给最近的手动讨论。"""
+    _prune_stale()
+    active = (r for r in _runs.values() if r.ticket_id == ticket_id
+              and r.status == STATUS_RUNNING and not r.superseded)
+    return max(active, key=lambda r: (r.kind == "discuss", r.created_at), default=None)
+
+
 def begin(
     *,
     ticket_id,
@@ -112,6 +125,9 @@ def begin(
     _prune_stale()
     ticket = str(ticket_id or "").strip()
     key = question_key(question)
+    # 同题的显式 @ 必须能接手，不能与可能被取消发布的主动排查去重。
+    if kind == "proactive" and key:
+        key = "proactive:" + key
     dedupe = bool(ticket and key)
     if dedupe:
         hit = _active.get((ticket, key))
@@ -139,6 +155,16 @@ def begin(
         on_event=on_event,
         task=task,
     )
+    if ticket and kind == "discuss":
+        for other in _runs.values():
+            if (other.ticket_id == ticket and other.kind == "proactive"
+                    and other.status == STATUS_RUNNING and not other.superseded):
+                other.superseded = True
+                run.steering.extend(other.steering)
+                other.steering.clear()
+    elif ticket and kind == "proactive":
+        owner = steering_owner(ticket)
+        run.superseded = bool(owner and owner.kind == "discuss")
     _runs[run.run_id] = run
     if dedupe:
         _active[(ticket, key)] = run.run_id
@@ -226,6 +252,7 @@ def reset_for_tests() -> None:
 
 
 def _release_key(run: Run) -> None:
+    run.steering.clear()
     key = (run.ticket_id, run.question_key)
     if _active.get(key) == run.run_id:
         _active.pop(key, None)
