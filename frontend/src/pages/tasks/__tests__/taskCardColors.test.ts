@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import globalStyles from '@/shared/styles/global.css?raw';
+import { getProductTicketTone } from '../taskCardTone';
 
 describe('系统任务卡片低饱和度边框', () => {
   it.each([
@@ -29,6 +30,54 @@ describe('系统任务卡片低饱和度边框', () => {
       expect(hue).toBeGreaterThanOrEqual(minHue);
       expect(hue).toBeLessThanOrEqual(maxHue);
     }
+  });
+});
+
+describe('服务号任务卡片的马卡龙蓝', () => {
+  function styleFor(selector: string) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rule = globalStyles.match(new RegExp(`${escaped}\\s*\\{[^}]+\\}`));
+    expect(rule).not.toBeNull();
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(rule![0]);
+    return (sheet.cssRules[0] as CSSStyleRule).style;
+  }
+
+  it.each([
+    ['release', '--mac-blue-1'],
+    ['requirement', '--mac-blue-2'],
+    ['bug', '--mac-blue-3'],
+  ])('%s 使用现有品牌蓝阶', (tone, token) => {
+    const style = styleFor(`.task-card2[data-product-tone="${tone}"]`);
+    expect(style.getPropertyValue('--product-ticket-blue')).toBe(`var(${token})`);
+  });
+
+  it('产品色同时用于流动边框和工单标签', () => {
+    const style = styleFor('.task-card2[data-product-tone]');
+    for (const index of [1, 2, 3]) {
+      expect(style.getPropertyValue(`--flow-color-${index}`)).toContain('var(--product-ticket-blue)');
+    }
+    expect(style.getPropertyValue('--product-ticket-soft')).toContain('var(--product-ticket-blue)');
+  });
+
+  it.each([
+    { ticket_type: 'release', project_name: 'ORS服务号', tone: 'release' },
+    { ticket_type: 'release', project_name: 'USP产品', tone: 'release' },
+    { ticket_type: 'release', metadata_info: { trigger: 'ors_manual' }, tone: 'release' },
+    { ticket_type: 'release', metadata_info: { trigger: 'usp_weekly' }, tone: 'release' },
+    { ticket_type: 'requirement', project_name: ' ORS 服务号 ', tone: 'requirement' },
+    { ticket_type: 'requirement', project_name: '摇人吧服务号', tone: 'requirement' },
+    { ticket_type: 'bug', project_name: 'ORS服务号', tone: 'bug' },
+    { ticket_type: 'bug', project_name: '摇人吧服务号', tone: 'bug' },
+    { ticket_type: 'fix', project_name: 'ORS服务号', tone: 'bug' },
+    { ticket_type: 'question', project_name: 'ORS服务号', tone: undefined },
+    { ticket_type: 'release', project_name: '客户项目', tone: undefined },
+    { ticket_type: 'requirement', project_name: 'USP产品', tone: undefined },
+    { ticket_type: 'bug', project_name: '其他ORS服务号', tone: undefined },
+    { ticket_type: 'bug', project_name: '摇人吧服务号提单', tone: undefined },
+    { ticket_type: 'fix', project_name: 'USP产品', tone: undefined },
+  ])('$project_name $ticket_type 的产品色为 $tone', ({ tone, ...ticket }) => {
+    expect(getProductTicketTone(ticket)).toBe(tone);
   });
 });
 
