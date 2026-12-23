@@ -2001,6 +2001,29 @@ _TOOL_STATUS_LABELS = {
     "usp_to_keti_landmark": "地图转换中…",
 }
 
+# 规划器并行选了 search_kb + 其他工具时，前端只展示一个过程文案，必须同时
+# 体现知识库检索，否则用户会以为只查了工单/项目、没查资料。
+_TOOL_STATUS_WITH_KB = {
+    "search_history_tickets": "检索资料和历史工单中…",
+    "lookup_ticket": "查询工单并检索资料中…",
+    "list_user_projects": "检索资料并查询项目中…",
+    "project_disambiguate": "检索资料并确认项目中…",
+}
+
+
+def _plan_tool_status(plan: Optional[list]) -> tuple[str, str]:
+    """规划器选中的资料工具 → 前端过程提示 (tool, label)。"""
+    names = [
+        item[0] for item in (plan or [])
+        if isinstance(item, tuple) and item and isinstance(item[0], str)
+    ]
+    first_tool = next((name for name in names if name in _TOOL_STATUS_LABELS), "")
+    if not first_tool:
+        return "", ""
+    if "search_kb" in names and first_tool in _TOOL_STATUS_WITH_KB:
+        return first_tool, _TOOL_STATUS_WITH_KB[first_tool]
+    return first_tool, _TOOL_STATUS_LABELS[first_tool]
+
 
 def _pick_web_search_query(raw_query: str, plan: Optional[list]) -> str:
     """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。"""
@@ -7820,13 +7843,11 @@ class AiDiagnosisPlatform:
                     "stage": "web_searching", "tool": "web_search",
                     "label": _TOOL_STATUS_LABELS["web_search"]}}
             else:
-                _first_tool = next(
-                    (n for n, _a in ((_plan[1] if _plan else []) or [])
-                     if n in _TOOL_STATUS_LABELS), "")
+                _first_tool, _first_label = _plan_tool_status(_plan[1] if _plan else None)
                 if _first_tool and _intent in ("diagnosis", "ticket"):
                     yield {"event": "status", "data": {
                         "stage": "tool_running", "tool": _first_tool,
-                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
+                        "label": _first_label}}
 
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、
