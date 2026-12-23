@@ -11,7 +11,7 @@ from datetime import datetime
 from app.core.config import settings
 from app.core.database import db_manager, UserDB
 from app.models.delivery import UNDERTAKE_PENDING, UNDERTAKE_YES
-from app.modules.admin.services.project_service import project_service
+from app.modules.admin.services.project_service import MANUAL_CONTACT_KEY, project_service
 from app.services.identity_service import IdentityService
 
 logger = logging.getLogger(__name__)
@@ -265,9 +265,11 @@ class WecomProjectAdapter:
                 if existing_project:
                     update_data = {k: v for k, v in project_data.items() if v}
                     if update_data:
-                        result = project_service.update_project(project_code, update_data)
+                        result = project_service.update_project(project_code, update_data, from_wecom=True)
                         if result:
                             updated += 1
+                            if (result.get("ext_info") or {}).get(MANUAL_CONTACT_KEY) is True:
+                                contact_person_id = ""
                         else:
                             errors.append(f"更新项目失败: {project_code}")
                     else:

@@ -31,21 +31,24 @@ import {
   toggleInfoNodeMark,
   unseenHistoryNodes,
   unseenHistoryRoots,
+  withProjectDispatchContact,
   type ProjectInfoFileValue,
   type ProjectInfoNode,
   type ProjectInfoSelectValue,
 } from '@/shared/utils/projectInfoTree';
 
-export default function ProjectInfoCard({ projectId, canEdit, onMarkChange, onNodesChange }: {
+export default function ProjectInfoCard({ projectId, canEdit, onMarkChange, onNodesChange, contactPerson = null }: {
   projectId: string;
   canEdit: boolean;
+  contactPerson?: string | null;
   onNodesChange?: (nodes: ProjectInfoNode[]) => void;
   /** 关注状态变化后通知外层（「项目动态」卡刷新用） */
   onMarkChange?: () => void;
 }) {
   const navigate = useNavigate();
   const username = useAuthStore((s) => s.username);
-  const [nodes, setNodes] = useState<ProjectInfoNode[]>([]);
+  const [rawNodes, setNodes] = useState<ProjectInfoNode[]>([]);
+  const nodes = useMemo(() => withProjectDispatchContact(rawNodes, contactPerson), [rawNodes, contactPerson]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);

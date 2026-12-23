@@ -174,6 +174,26 @@ describe('ProjectDetail（卡片裁剪）', () => {
     mockFetchInfoTree.mockImplementation(() => new Promise(() => {}));
   });
 
+  it('从研究院成员下拉选择项目对接人，按用户 ID 保存', async () => {
+    mockCreateRequest.mockResolvedValueOnce({ ...baseProject, contact_person: '历史对接人' });
+    mockCreateRequest.mockResolvedValueOnce({ items: [{ id: 'user-2', username: 'lisi', name: '李四' }] });
+    mockCreateRequest.mockResolvedValueOnce({ ...baseProject, contact_person_id: 'user-2', contact_person: '李四' });
+    renderView('p1');
+
+    const edit = await screen.findByRole('button', { name: '编辑项目对接人' });
+    expect(edit).toHaveTextContent('历史对接人');
+    fireEvent.click(edit);
+    const select = screen.getByRole('combobox', { name: '项目对接人' });
+    await within(select).findByRole('option', { name: /李四/ });
+    expect(mockCreateRequest).toHaveBeenCalledWith('/usp/member-options', { skipCache: true });
+    fireEvent.change(select, { target: { value: 'user-2' } });
+
+    await waitFor(() => expect(mockCreateRequest).toHaveBeenCalledWith('/projects/p1', {
+      method: 'PUT', body: JSON.stringify({ manual_contact_person_id: 'user-2' }),
+    }));
+    expect(await screen.findByRole('button', { name: '编辑项目对接人' })).toHaveTextContent('李四');
+  });
+
   it.each([
     ['12', 'v3.2.1', '12', 'v3.2.1'],
     ['0', 'v0.0.0', '0', 'v0.0.0'],

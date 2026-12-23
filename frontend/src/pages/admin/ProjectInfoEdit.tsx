@@ -28,8 +28,11 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { BackTop, Input, Navbar, Popup, Toast } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
+import { saveProjectContact, type ProjectContact } from '@/api/projectContact';
 import API_CONFIG from '@/config/api';
 import { useAuthStore, PERM_PROJECT_INFO_TEMPLATE } from '@/stores/auth';
+import UserSelect from '@/shared/components/UserSelect';
+import ProjectContactField from './ProjectContactField';
 import ProjectInfoFileImport from './ProjectInfoFileImport';
 import ProjectInfoLedgerSync from './ProjectInfoLedgerSync';
 import {
@@ -51,6 +54,7 @@ import {
   moveInfoNode,
   patchInfoNode,
   PROJECT_INFO_MAX_DEPTH,
+  PROJECT_DISPATCH_NODE_KEY,
   removeInfoNode,
   resetInfoTreeToTemplate,
   saveCollapsedIds,
@@ -62,6 +66,7 @@ import {
   unseenHistoryNodes,
   updateInfoNode,
   visibleInfoNodes,
+  withProjectDispatchContact,
   type ProjectInfoContentType,
   type ProjectInfoFileValue,
   type ProjectInfoNode,
@@ -148,18 +153,29 @@ export default function ProjectInfoEdit({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; mode: DropMode } | null>(null);
   const [uploadingNodeId, setUploadingNodeId] = useState<string | null>(null);
-  const [projectName, setProjectName] = useState('');
+  const [projectHeader, setProjectHeader] = useState<({ id: string; name?: string } & ProjectContact) | null>(null);
+  const currentProject = projectHeader?.id === id ? projectHeader : null;
+  const projectName = currentProject?.name ?? '';
+  const contactPerson = currentProject?.contact_person ?? null;
+  const visibleNodes = useMemo(() => withProjectDispatchContact(nodes, contactPerson), [nodes, contactPerson]);
   const holdTimer = useRef<number | null>(null);
   /** 正在查看历史的节点 id：请求期间用户切到别的节点时，丢弃过期响应 */
   const historyRequestRef = useRef('');
 
-  // 项目名称仅用于页头副标题（真实数据；失败静默降级为项目编号）
   useEffect(() => {
     if (!id) return;
-    request<{ name?: string }>(`/projects/${encodeURIComponent(id)}`)
-      .then((data) => setProjectName(data.name || ''))
-      .catch(() => setProjectName(''));
+    let cancelled = false;
+    request<{ name?: string } & ProjectContact>(`/projects/${encodeURIComponent(id)}`)
+      .then((data) => { if (!cancelled) setProjectHeader({ ...data, id }); })
+      .catch(() => { if (!cancelled) setProjectHeader(null); });
+    return () => { cancelled = true; };
   }, [id, request]);
+
+  const updateDispatchContact = async (userId: string) => {
+    const saved = await saveProjectContact(id, userId);
+    setProjectHeader((previous) => previous?.id === id ? { ...previous, ...saved, id } : previous);
+    Toast({ message: '已保存', theme: 'success' });
+  };
 
   // 信息树真实数据：打开页面读取；保存失败需回滚时整树重读
   const reload = useCallback(async () => {
@@ -181,8 +197,8 @@ export default function ProjectInfoEdit({
   // 嵌入模式（提单页抽屉）：树一变就把最新节点交给外层，用于实时重算共享文档与缺失提醒。
   // 回调外层用 useCallback 稳定引用，避免本 effect 每次渲染都触发。
   useEffect(() => {
-    onTreeChange?.(nodes);
-  }, [nodes, onTreeChange]);
+    onTreeChange?.(visibleNodes);
+  }, [visibleNodes, onTreeChange]);
 
   useEffect(() => { saveCollapsedIds(id, collapsedIds); }, [id, collapsedIds]);
 
@@ -199,7 +215,7 @@ export default function ProjectInfoEdit({
 
   const roots = byParent.get(null) ?? [];
   // 完整度只统计当前看得见的字段（区域联动隐藏的字段不该计入「缺 N」）
-  const completeness = useMemo(() => computeInfoCompleteness(visibleInfoNodes(nodes)), [nodes]);
+  const completeness = useMemo(() => computeInfoCompleteness(visibleInfoNodes(visibleNodes)), [visibleNodes]);
 
   // 编辑历史（后端每个节点操作都有记录）：拉「各节点最新记录时间」对比本机已读水位，
   // 算哪些节点的历史按钮要出小红点。水位只在「点开历史」时推进——包括自己刚保存的改动，
@@ -563,6 +579,8 @@ export default function ProjectInfoEdit({
   const rowProps = {
     byParent, collapsedIds, editingId, draggingId, dropTarget, uploadingNodeId,
     historyDotIds, canEdit: canEditTree,
+    projectContact: currentProject,
+    onSelectDispatch: updateDispatchContact,
     onToggle: (nodeId: string) => setCollapsedIds((current) => {
       const next = new Set(current);
       if (next.has(nodeId)) next.delete(nodeId); else next.add(nodeId);
@@ -926,6 +944,8 @@ interface InfoRowProps {
   historyDotIds: Set<string>;
   /** 结构类操作（改名/增删/改类型/拖动）：本项目成员（或 admin）可改；别人只有填值、历史、增补信息 */
   canEdit: boolean;
+  projectContact: ProjectContact | null;
+  onSelectDispatch: (userId: string) => Promise<void>;
   onToggle: (id: string) => void;
   onEdit: (id: string | null) => void;
   onAdd: (parent: ProjectInfoNode, custom?: boolean) => void;
@@ -951,7 +971,7 @@ function InfoRow(props: InfoRowProps) {
   const isLeaf = allChildren.length === 0;
   // 有没有自己的值：末级节点都有；非末级节点只有下拉/附件这类才有（纯文本分组没有）。
   // 车型1 是「有值又有子节点」的典型——下拉选中的型号和下面的数量都要能编辑。
-  const showsValue = isLeaf || node.content_type !== 'text';
+  const showsValue = isLeaf || node.content_type !== 'text' || node.node_key?.startsWith('personnel.');
   const level = Math.min(depth, PROJECT_INFO_MAX_DEPTH);
   const isCollapsed = props.collapsedIds.has(node.id);
   const activeDrop = props.dropTarget?.id === node.id;
@@ -1083,6 +1103,18 @@ function InfoRow(props: InfoRowProps) {
 
 function NodeContent(props: InfoRowProps) {
   const { node } = props;
+  if (node.node_key === PROJECT_DISPATCH_NODE_KEY) {
+    return (
+      <div className="mac-info-node__select" role="group" aria-label={`${node.title}内容`}>
+        {props.projectContact ? (
+          <ProjectContactField name={props.projectContact.contact_person} onSelect={(member) => props.onSelectDispatch(member.id)} showLabel={false} />
+        ) : <span>暂无法读取项目对接人</span>}
+      </div>
+    );
+  }
+  if (node.content_type === 'text' && node.node_key?.startsWith('personnel.')) {
+    return <PersonnelField node={node} onSave={(value) => props.onSaveValue(node, value)} />;
+  }
   if (node.content_type === 'select') {
     const data = (node.value ?? {}) as Partial<ProjectInfoSelectValue>;
     return (
@@ -1115,6 +1147,36 @@ function NodeContent(props: InfoRowProps) {
       rows={1}
       onBlur={(event) => { if (event.target.value !== (typeof node.value === 'string' ? node.value : '')) props.onSaveValue(node, event.target.value); }}
     />
+  );
+}
+
+function PersonnelField({ node, onSave }: { node: ProjectInfoNode; onSave: (value: string) => void }) {
+  const value = typeof node.value === 'string' ? node.value : '';
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = (nextValue: string) => {
+    setDraft(null);
+    if (nextValue !== value) onSave(nextValue);
+  };
+  return (
+    <div className="mac-info-node__select mac-info-node__personnel" role="group" aria-label={`${node.title}内容`}>
+      {draft === null ? (
+        <>
+          <UserSelect value={value} valueKey="username" loadOnOpen title={`选择${node.title}`} onChange={(user) => save(user.username)} />
+          <button type="button" className="mac-btn mac-btn--outline mac-info-node__manage" onClick={() => setDraft(value)}>手动填写</button>
+        </>
+      ) : (
+        <div className="mac-info-node__personnel-form">
+          <input className="mac-info-node__text" aria-label={`手动填写${node.title}`} value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              save(draft.trim());
+            }} />
+          <button type="button" className="mac-btn mac-btn--outline mac-info-node__manage" onClick={() => save(draft.trim())}>保存</button>
+          <button type="button" className="mac-btn mac-btn--outline mac-info-node__manage" onClick={() => setDraft(null)}>取消</button>
+        </div>
+      )}
+    </div>
   );
 }
 

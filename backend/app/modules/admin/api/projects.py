@@ -17,11 +17,44 @@ from app.modules.admin.services.permission_service import PermissionService
 from app.modules.admin.utils_das.config import security, DEBUG_MODE
 from app.core.database import db_manager, get_async_db as get_db
 from app.modules.admin.api.auth import get_request_actor_optional, require_permission, get_current_active_user_from_token, has_permission_code
+from app.modules.admin.api.kb_scope import KB_DEPT_ID
 import logging
 
 logger = logging.getLogger("admin")
 
 project_router = APIRouter(prefix="/projects", tags=["admin-projects"])
+
+
+def _get_manual_contact(user_id: str) -> Dict[str, Any]:
+    user = db_manager.get_user_by_id(user_id)
+    if not user or user.get("id") != user_id or user.get("department_id") != KB_DEPT_ID or user.get("status") != "active":
+        raise HTTPException(status_code=422, detail="项目对接人须为智能规划研究院在职人员")
+    return user
+
+
+async def _change_manual_contact_role(
+    request: Request, token: str, project_code: str, user_id: str, old_id: Optional[str] = None,
+) -> None:
+    from app.services.identity_service import IdentityService
+
+    role_ids = ["project_contact"]
+    dispatch_role_id = IdentityService.get_role_id_by_name("调度研发")
+    if dispatch_role_id and dispatch_role_id not in role_ids:
+        role_ids.append(dispatch_role_id)
+    role_data = {"project_id": project_code, "role_ids": role_ids}
+    if old_id:
+        old_user = db_manager.get_user_by_id(old_id) or db_manager.get_user(old_id)
+        if old_user and old_user["id"] != user_id:
+            await PermissionService.remove_role(request, token, old_user["id"], role_data, by_user_id=True)
+    await PermissionService.assign_role(request, token, user_id, role_data, by_user_id=True)
+
+
+def _notify_manual_contact(project: Dict[str, Any], actor: Dict[str, Any]) -> None:
+    from app.modules.admin.services.wechat_service import WeChatService
+
+    actor_name = actor.get("name") or actor.get("username") or "系统"
+    content = f"{actor_name} 给您设置为项目 '{project['name']}' 的对接人"
+    WeChatService.send_notification(project["contact_person_id"], content, url="https://usp.ep-zl.com/wechat/projects")
 
 
 async def _attach_ticket_counts(db: AsyncSession, projects: List[Dict[str, Any]]) -> None:
@@ -461,6 +494,12 @@ async def create_project(
     project_data: ProjectCreate,
     credentials: Optional = Depends(security if not DEBUG_MODE else lambda: None)
 ) -> ProjectResponse:
+    manual_contact_id = project_data.manual_contact_person_id
+    if manual_contact_id is not None:
+        actor = await get_current_active_user_from_token(request)
+        contact = _get_manual_contact(manual_contact_id)
+        project_data.contact_person = contact.get("name") or contact["username"]
+        project_data.contact_person_id = contact["id"]
     # project_code 可选：先 strip，空则自动生成；非空则校验合法性
     from app.modules.admin.services.project_service import project_service, gen_project_code, validate_project_code
     raw_code = project_data.project_code
@@ -484,13 +523,13 @@ async def create_project(
     if duplicate_msg:
         raise HTTPException(status_code=409, detail=f"{duplicate_msg}，请重新输入")
 
-    if project_data.contact_person and project_data.contact_person_id:
+    if manual_contact_id is None and project_data.contact_person and project_data.contact_person_id:
         try:
             existing_projects = await PermissionService.get_projects(request, token)
             project_exists = any(p.get("project_code") == project_data.project_code for p in existing_projects["projects"])
 
             if not project_exists:
-                project_dict = project_data.model_dump()
+                project_dict = project_data.model_dump(exclude={"manual_contact_person_id"})
                 await PermissionService.create_project(request, token, project_dict)
 
             role_data = {
@@ -537,10 +576,18 @@ async def create_project(
             raise HTTPException(status_code=500, detail=f"项目经理角色关联失败: {str(e)}")
     
     try:
-        project = project_service.create_project(project_data.model_dump())
+        payload = project_data.model_dump(exclude={"manual_contact_person_id"})
+        if manual_contact_id is None:
+            project = project_service.create_project(payload)
+        else:
+            project = project_service.create_project(payload, manual_contact=True)
     except IntegrityError:
         # 并发提交兜底：唯一约束（项目编号）冲突时同样按“项目已存在”处理
         raise HTTPException(status_code=409, detail="项目已存在，请重新输入")
+
+    if manual_contact_id is not None:
+        await _change_manual_contact_role(request, token, project["project_code"], manual_contact_id)
+        _notify_manual_contact(project, actor)
 
     # 自动把创建者关联为本项目成员：无「查看全部项目」权限的用户在“我的项目”（/projects/me）
     # 中只能看到与自己关联的项目；若不关联，创建者将无法在任何项目列表中看到刚创建的项目。
@@ -578,6 +625,12 @@ async def update_project(
     update_data: ProjectUpdate,
     credentials: Optional = Depends(security if not DEBUG_MODE else lambda: None)
 ) -> ProjectResponse:
+    manual_contact_id = update_data.manual_contact_person_id
+    if manual_contact_id is not None:
+        actor = await get_current_active_user_from_token(request)
+        contact = _get_manual_contact(manual_contact_id)
+        update_data.contact_person = contact.get("name") or contact["username"]
+        update_data.contact_person_id = contact["id"]
     # 防御：project_id 可能带尾随空格（URL 编码或前端拼串残留）
     raw_pid = project_id
     project_id = (project_id or "").strip()
@@ -599,7 +652,7 @@ async def update_project(
         if raw_code != update_data.project_code:
             logger.warning(f"[update_project] project_code 含空白字符，已 strip: raw={raw_code!r} → cleaned={update_data.project_code!r}")
     
-    if update_data.contact_person_id and update_data.contact_person_id != existing_project["contact_person_id"]:
+    if manual_contact_id is None and update_data.contact_person_id and update_data.contact_person_id != existing_project["contact_person_id"]:
         token = request.headers.get("Authorization", "")
         token = token[7:]
 
@@ -664,15 +717,26 @@ async def update_project(
         if duplicate_msg:
             raise HTTPException(status_code=409, detail=f"{duplicate_msg}，请重新输入")
 
-    update_dict = {k: v for k, v in update_data.model_dump().items() if v is not None}
+    update_dict = update_data.model_dump(exclude={"manual_contact_person_id"}, exclude_none=True)
+    contact_changed = manual_contact_id is not None and manual_contact_id != existing_project.get("contact_person_id")
+    if contact_changed:
+        token = request.headers.get("Authorization", "")[7:]
+        await _change_manual_contact_role(
+            request, token, existing_project["project_code"], manual_contact_id, existing_project.get("contact_person_id"),
+        )
 
     try:
-        project = project_service.update_project(project_id, update_dict)
+        if manual_contact_id is None:
+            project = project_service.update_project(project_id, update_dict)
+        else:
+            project = project_service.update_project(project_id, update_dict, manual_contact=True)
     except ProjectConflictError as e:
         # 乐观锁冲突：他人已先更新该项目，前端应刷新后重试
         raise HTTPException(status_code=409, detail=str(e))
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+    if contact_changed:
+        _notify_manual_contact(project, actor)
     return project
 
 

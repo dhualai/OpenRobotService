@@ -22,6 +22,8 @@ interface Props {
   options?: UserItem[];
   /** 外部列表加载中（如部门成员接口） */
   optionsLoading?: boolean;
+  valueKey?: 'id' | 'username';
+  loadOnOpen?: boolean;
 }
 
 // 模块级缓存，5 分钟内复用，减少重复请求
@@ -38,6 +40,8 @@ export default function UserSelect({
   pinUserIds,
   options,
   optionsLoading = false,
+  valueKey = 'id',
+  loadOnOpen = false,
 }: Props) {
   const [visible, setVisible] = useState(false);
   const [users, setUsers] = useState<UserItem[]>(userCache || []);
@@ -48,8 +52,8 @@ export default function UserSelect({
   // options 优先（部门限定名单）；未传时才走全量用户接口
   const source = options ?? users;
   const selected = useMemo(
-    () => source.find((u) => String(u.id) === String(value)) || null,
-    [source, value],
+    () => source.find((u) => String(u[valueKey]) === String(value)) || null,
+    [source, value, valueKey],
   );
 
   const loadUsers = async () => {
@@ -77,7 +81,7 @@ export default function UserSelect({
   // mount 时立即拉取用户列表，确保触发器回显（selected 依赖 users）不会因
   // users 尚未加载而丢失；visible 变化时再次触发以覆盖缓存过期/网络失败场景。
   useEffect(() => {
-    loadUsers();
+    if (!loadOnOpen) loadUsers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -198,7 +202,7 @@ export default function UserSelect({
                   return (
                     <div
                       key={u.id}
-                      className={`user-select__item ${String(u.id) === String(value) ? 'is-selected' : ''}`}
+                      className={`user-select__item ${String(u[valueKey]) === String(value) ? 'is-selected' : ''}`}
                       onClick={() => handlePick(u)}
                     >
                       <div className="user-select__item-name" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

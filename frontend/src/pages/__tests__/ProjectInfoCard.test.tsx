@@ -104,6 +104,23 @@ describe('ProjectInfoCard（项目信息管理卡）', () => {
     expect(screen.getByText('托盘')).toBeTruthy();
   });
 
+  it('人员信息里的调度显示项目对接人，而不是旧节点文本', async () => {
+    vi.mocked(fetchInfoTree).mockResolvedValue([
+      node({ id: 'personnel', title: '人员信息', node_key: 'personnel', children: [
+        node({ id: 'dispatch', parent_id: 'personnel', title: '调度', node_key: 'personnel.dispatch', value: '旧调度姓名' }),
+      ] }),
+    ]);
+    const card = (name: string | null) => (
+      <MemoryRouter><ProjectInfoCard projectId="CODE-1" canEdit contactPerson={name} /></MemoryRouter>
+    );
+    const { rerender } = render(card('当前对接人'));
+    expect(await screen.findByText('当前对接人')).toBeInTheDocument();
+    expect(screen.queryByText('旧调度姓名')).toBeNull();
+    rerender(card(null));
+    expect(screen.queryByText('当前对接人')).toBeNull();
+    expect(screen.queryByText('旧调度姓名')).toBeNull();
+  });
+
   it('标题与内容同行（同一行内），根节点各占一个一级分组', async () => {
     renderCard('CODE-1');
     await screen.findByText('客户信息');
