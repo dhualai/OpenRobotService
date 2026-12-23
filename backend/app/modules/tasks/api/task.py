@@ -3205,6 +3205,21 @@ class RespondRequest(BaseModel):
     curr_step_id: Optional[int] = Field(None, description="确认的协商节点ID（不传则确认当前 curr_step_id）")
 
 
+def _dedupe_task_step_rows(rows) -> list[dict]:
+    """同名阶段去重（保留先出现的一条），避免历史/测试库重复 task_steps 行外露。"""
+    steps = []
+    seen = set()
+    for r in rows or []:
+        name = str(getattr(r, "step_name", "") or "").strip()
+        key = name.casefold()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        steps.append({"id": r.id, "step_name": r.step_name, "sequence": r.sequence})
+    return steps
+
+
 @router.get("/{task_id}/steps", summary="按工单类型读取协商阶段模板")
 async def get_task_steps(
     task_id: int,
@@ -3234,11 +3249,10 @@ async def get_task_steps(
     result = await db.execute(
         select(TaskStep)
         .where(TaskStep.task_type == effective_type)
-        .order_by(TaskStep.sequence.asc())
+        .order_by(TaskStep.sequence.asc(), TaskStep.id.asc())
     )
     rows = result.unique().scalars().all()
-    steps = [{"id": r.id, "step_name": r.step_name, "sequence": r.sequence} for r in rows]
-    return {"code": 0, "data": {"steps": steps}}
+    return {"code": 0, "data": {"steps": _dedupe_task_step_rows(rows)}}
 
 
 @router.post("/{task_id}/respond", response_model=TicketResponse, summary="确认同意：当前协商节点协商一致")

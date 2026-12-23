@@ -52,6 +52,7 @@ import { dedupeFileNames } from '@/shared/utils/uniqueFileNames';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { appUrlTransform } from '@/shared/utils/markdown';
+import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
 
 // 状态文字色（设计稿 statusText 蓝阶：待处理 blue-3 / 处理中·进行中 blue-2 / 已解决 blue-1 / 关闭·取消 muted）
 const STATUS_TEXT_COLOR_MAP: Record<string, string> = {
@@ -2196,7 +2197,7 @@ export default function TaskDetailPage() {
                           setShowResumePopup(true);
                         } else if (action.actionType === 'reopen') {
                           // 未解决打回：选择重新开始的阶段 + 节点时间，阶段性处理从头开始
-                          const firstStep = [...negotiation.stepTemplate].sort((a, b) => a.sequence - b.sequence)[0];
+                          const firstStep = pickDefaultTicketStep(normalizeTicketSteps(negotiation.stepTemplate));
                           negotiation.setReopenStepId(firstStep ? firstStep.id : null);
                           negotiation.setReopenEndTime(null);
                           negotiation.setShowReopenPopup(true);
@@ -3629,7 +3630,7 @@ export default function TaskDetailPage() {
                 background: 'var(--card)', color: 'var(--foreground)',
               }}
             >
-              {[...negotiation.stepTemplate].sort((a, b) => a.sequence - b.sequence).map((s) => (
+              {normalizeTicketSteps(negotiation.stepTemplate).map((s) => (
                 <option key={s.id} value={s.id}>{`第${s.sequence}步 · ${s.step_name}`}</option>
               ))}
             </select>
