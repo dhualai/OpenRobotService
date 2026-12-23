@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
+from ai.agents.AiDiagnosisPlatform.assigner.pipeline import preferred
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, TicketContext
 
 
@@ -40,46 +40,17 @@ def _incomplete(name: str = "张三", eid: str = "u-zhang") -> EngineerProfile:
 
 
 def _run_detect(title: str, engineers, everyone=None, description: str = "现场报障"):
-    flow = DispatchFlow()
-
-    async def _go():
-        ctx = _ticket(title, description)
-        if everyone is False:
-            with patch.object(DispatchFlow, "_match_preferred_everyone", return_value=None):
-                return await flow._detect_preferred_assignee(ctx, engineers)
-        if isinstance(everyone, tuple):
-            val = everyone
-            if len(everyone) == 3 and not isinstance(everyone[0], list):
-                uid, uname, py = everyone
-                val = ([EngineerProfile(id=uid, name=uname)], py)
-            with patch.object(DispatchFlow, "_match_preferred_everyone", return_value=val):
-                return await flow._detect_preferred_assignee(ctx, engineers)
-        return await flow._detect_preferred_assignee(ctx, engineers)
-
-    return asyncio.run(_go())
+    ctx = _ticket(title, description)
+    if everyone is None:
+        return asyncio.run(preferred.detect_preferred_assignee(ctx, engineers))
+    with patch.object(preferred, "_load_active_rows", return_value=everyone or []):
+        return asyncio.run(preferred.detect_preferred_assignee(ctx, engineers))
 
 
 def _run_weak(description: str, engineers, llm_json: str, everyone=None):
-    flow = DispatchFlow()
-
-    async def _go():
-        ctx = _ticket("车辆定位漂移", description)
-        llm = SimpleNamespace(complete=AsyncMock(return_value=llm_json))
-        everyone_patch = everyone
-        with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
-            if everyone is False:
-                with patch.object(DispatchFlow, "_match_preferred_everyone", return_value=None):
-                    return await flow._detect_preferred_assignee(ctx, engineers)
-            if isinstance(everyone_patch, tuple):
-                val = everyone_patch
-                if len(everyone_patch) == 3 and not isinstance(everyone_patch[0], list):
-                    uid, uname, py = everyone_patch
-                    val = ([EngineerProfile(id=uid, name=uname)], py)
-                with patch.object(DispatchFlow, "_match_preferred_everyone", return_value=val):
-                    return await flow._detect_preferred_assignee(ctx, engineers)
-            return await flow._detect_preferred_assignee(ctx, engineers)
-
-    return asyncio.run(_go())
+    llm = SimpleNamespace(complete=AsyncMock(return_value=llm_json))
+    with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
+        return _run_detect("车辆定位漂移", engineers, everyone, description)
 
 
 class TestStep0DetectPreferred:
@@ -107,11 +78,10 @@ class TestStep0DetectPreferred:
 
     def test_pinyin_sets_flag(self):
         """正常流程：指定「加双」拼音命中「贾爽」，原文进 specified_name。"""
-        flow = DispatchFlow()
-        if not flow._to_pinyin("加双") or flow._to_pinyin("加双") != flow._to_pinyin("贾爽"):
+        if not preferred._to_pinyin("加双") or preferred._to_pinyin("加双") != preferred._to_pinyin("贾爽"):
             pytest.skip("pypinyin 不可用或加双/贾爽读音不同")
         result, unresolved = _run_detect(
-            "指定处理人：加双", [_complete("贾爽", "u-jia")],
+            "指定处理人：加双", [_complete("贾爽", "u-jia")], everyone=False,
         )
         assert result is not None
         assert result.engineer_id == "u-jia"
@@ -169,10 +139,8 @@ class TestStep0StrongPhrases:
     ])
     def test_extract_strong_preferred_phrases(self, text, expected):
         """强信号文案（指定/建议/负责/句末标点）统一抽人名。"""
-        DispatchFlow._PREFERRED_STRONG_RE = None
-        DispatchFlow._PREFERRED_SUGGEST_RE = None
-        DispatchFlow._PREFERRED_OWNER_RE = None
-        assert DispatchFlow._extract_strong_preferred(text) == expected
+        names = preferred._parse_strong_preferred_names(text)
+        assert (names[0] if names else None) == expected
 
     def test_owner_phrase_assigns_on_redispatch_remark(self):
         """正常流程：重派备注写『某某才是负责的』→ 直接派此人。"""
@@ -198,12 +166,12 @@ class TestStep0StrongPhrases:
         assert result.matched_pref is True
         assert unresolved is None
 
-    def test_parse_multi_flag(self):
-        """边界：多人强信号只认第一个，并打 specified_multi。"""
-        parse = DispatchFlow._parse_strong_preferred
-        assert parse("[指定处理人：张三]") == ("张三", False)
-        assert parse("[指定处理人：张三、李四]") == ("张三", True)
-        assert parse("指定处理人：张三，李四") == ("张三", True)
+    def test_parse_multi_names(self):
+        """多人指定保留原顺序，第一人未找到时仍能继续匹配。"""
+        parse = preferred._parse_strong_preferred_names
+        assert parse("[指定处理人：张三]") == ["张三"]
+        assert parse("[指定处理人：张三、李四]") == ["张三", "李四"]
+        assert parse("指定处理人：张三，李四") == ["张三", "李四"]
 
     def test_in_description_not_title(self):
         """正常流程：人名写在描述里（提单 Agent 实际落点）也能命中。"""
@@ -271,8 +239,7 @@ class TestStep0WeakPhrases:
 
     def test_maybe_has_preferred_triggers(self):
         """正常流程：常见口语能进弱信号；纯报障不进。"""
-        DispatchFlow._PREFERRED_INTENT_RE = None
-        maybe = DispatchFlow._maybe_has_preferred
+        maybe = preferred._maybe_has_preferred
         assert maybe("转给张三")
         assert maybe("这个给张三看一下")
         assert maybe("让李四处理")
@@ -554,7 +521,7 @@ class TestStep0TipOutlet:
     def test_everyone_fallback_incomplete_tip(self):
         """正常流程：准入池没有此人、全量用户兜底派上 → 画像缺项 tip 在。"""
         result, unresolved = _run_detect(
-            "指定处理人：张三", [], everyone=("u-zhang", "张三", False),
+            "指定处理人：张三", [], everyone=[{"id": "u-zhang", "name": "张三"}],
         )
         assert result is not None
         assert result.engineer_id == "u-zhang"
@@ -572,19 +539,18 @@ class TestStep0TipOutlet:
 
 
 def _run_pick(matches, llm_json: str, pick=None):
-    flow = DispatchFlow()
 
     async def _go():
         llm = SimpleNamespace(complete=AsyncMock(return_value=llm_json))
         ctx = _ticket("指定处理人：张三")
         with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
             if pick is None:
-                return await flow._pick_collision(ctx, "张三", matches)
+                return await preferred._pick_collision(ctx, "张三", matches)
             with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.random.choice",
+                "ai.agents.AiDiagnosisPlatform.assigner.pipeline.preferred.random.choice",
                 return_value=pick,
             ):
-                return await flow._pick_collision(ctx, "张三", matches)
+                return await preferred._pick_collision(ctx, "张三", matches)
 
     return asyncio.run(_go())
 
@@ -613,13 +579,12 @@ class TestPickCollisionCanDetermine:
     def test_weaker_third_skipped_no_llm(self):
         """正常流程：[0缺,1缺] 只留最完整档一人 → 不调 LLM。"""
         a, b = _complete("张三", "u-1"), _incomplete("张三", "u-2")
-        flow = DispatchFlow()
         llm = SimpleNamespace(complete=AsyncMock(return_value='{"selected_id":"u-2"}'))
 
         async def _go():
             ctx = _ticket("指定处理人：张三")
             with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
-                return await flow._pick_collision(ctx, "张三", [a, b])
+                return await preferred._pick_collision(ctx, "张三", [a, b])
 
         winner, reason, rnd = asyncio.run(_go())
         assert winner.id == "u-1"
@@ -630,7 +595,6 @@ class TestPickCollisionCanDetermine:
         """正常流程：[0缺,0缺,2缺] 残缺第三人既不进 LLM 也不进随机。"""
         a, b = _complete("张三", "u-1"), _complete("张三", "u-2")
         c = _incomplete("张三", "u-3")
-        flow = DispatchFlow()
         llm = SimpleNamespace(complete=AsyncMock(return_value='{"can_determine": false}'))
         captured = {}
 
@@ -642,10 +606,10 @@ class TestPickCollisionCanDetermine:
             ctx = _ticket("指定处理人：张三")
             with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
                 with patch(
-                    "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.random.choice",
+                    "ai.agents.AiDiagnosisPlatform.assigner.pipeline.preferred.random.choice",
                     side_effect=_choose,
                 ):
-                    return await flow._pick_collision(ctx, "张三", [a, b, c])
+                    return await preferred._pick_collision(ctx, "张三", [a, b, c])
 
         winner, reason, rnd = asyncio.run(_go())
         assert winner.id == "u-1"
@@ -674,20 +638,19 @@ class TestStep0EveryoneCollision:
         """正常流程：池外两个张三 → 同名抉择，打 name_collision。"""
         a = EngineerProfile(id="u-1", name="张三")
         b = EngineerProfile(id="u-2", name="张三")
-        flow = DispatchFlow()
         llm = SimpleNamespace(complete=AsyncMock(return_value='{"can_determine": false}'))
 
         async def _go():
             ctx = _ticket("指定处理人：张三")
             with patch.object(
-                DispatchFlow, "_match_preferred_everyone", return_value=([a, b], False),
+                preferred, "_load_active_rows", return_value=[a.model_dump(), b.model_dump()],
             ):
                 with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
                     with patch(
-                        "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.random.choice",
+                        "ai.agents.AiDiagnosisPlatform.assigner.pipeline.preferred.random.choice",
                         return_value=a,
                     ):
-                        return await flow._detect_preferred_assignee(ctx, [])
+                        return await preferred.detect_preferred_assignee(ctx, [])
 
         result, unresolved = asyncio.run(_go())
         assert result is not None
@@ -758,17 +721,17 @@ class TestStep0WeakPromptDistinguishesQuotedTicket:
             duty_text="负责定位",
         )
         prompt = build_collision(_ticket("定位漂移"), [a, b])
-        assert "责任模块:" in prompt
+        assert "责任模块:" not in prompt
         assert "职责:负责前端" in prompt
         assert "职责:负责定位" in prompt
         assert "ID:u-a" in prompt and "ID:u-b" in prompt
-        assert "优先选责任模块" in prompt
+        assert "优先选部门和职责" in prompt
 
     def test_everyone_single_no_collision(self):
         """正常流程：池外只有一个张三 → 不打同名。"""
         result, unresolved = _run_detect(
             "指定处理人：张三", [],
-            everyone=("u-zhang", "张三", False),
+            everyone=[{"id": "u-zhang", "name": "张三"}],
         )
         assert result is not None
         assert result.engineer_id == "u-zhang"
@@ -836,7 +799,7 @@ class TestStep0LlmJson:
     ])
     def test_loads_json_with_quotes_and_plain(self, raw, expected):
         """标准 JSON 与中文引号包 JSON 都能抽出人名。"""
-        data = DispatchFlow._loads_llm_json(raw)
+        data = preferred._loads_llm_json(raw)
         assert data is not None
         assert data.get("has_preference") is True
         assert data.get("preferred_name") == expected

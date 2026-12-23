@@ -17,8 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,6 +26,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import (
     ExperimentResult,
     PersonHit,
     match_vehicle,
+    parse_llm_object,
 )
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.llm_cache import LLM_CACHE, wrap_llm
 from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import USP_PRODUCT_KNOWLEDGE
@@ -44,6 +43,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.skill_learning import (
     try_write_draft_node,
 )
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
+    missing_profile_fields,
     AssignmentResult,
     EngineerProfile,
     TicketContext,
@@ -52,17 +52,6 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
 
 logger = get_logger("ASSIGNER_DUAL_TREE")
 MAX_CANDIDATE_POOL = 20
-
-
-def _loads_json(raw: str) -> dict:
-    match = re.search(r"\{.*\}", raw or "", re.DOTALL)
-    if not match:
-        return {}
-    try:
-        data = json.loads(match.group())
-    except json.JSONDecodeError:
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 async def run_dual_tree(
@@ -358,7 +347,7 @@ async def _arbitrate_candidates(
     history_hits: Optional[List[dict]] = None,
     names: Optional[Dict[str, str]] = None,
 ) -> tuple[PersonHit, float, str]:
-    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 责任模块 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
+    """多人候选时由 LLM 结合双树命中 + 历史相似工单 + 职责 + 职级 + 重派/倾向标签选定最终 1 人。"""
     domains_str = "、".join(
         f"{d.get('name')}({d.get('weight', 0):.2f})"
         for d in exp_result.domains
@@ -370,7 +359,7 @@ async def _arbitrate_candidates(
         "",
         "【裁决规则】",
         "0. 用户倾向优先：候选里标有「倾向接单人」的，是用户在重派/提单时明确选择的人。只要他在候选列表里，直接选他；不要用技能匹配、职级、历史记录或组织归属覆盖用户选择。只有用户备注明确要求换人，或该人不在候选列表时，才选别人。",
-        "1. 没有明确倾向时，以候选的「责任模块、职责描述」与工单问题的直接匹配程度为主；匹配度相近时再优先「技能树和组织树双路命中」或技能命中，仅组织命中者只要职责更匹配同样应选。不要仅因候选来源是双路命中，就忽略职责更匹配的仅组织候选人。",
+        "1. 没有明确倾向时，以候选的「双树命中节点、职责描述」与工单问题的直接匹配程度为主；匹配度相近时再优先「技能树和组织树双路命中」或技能命中，仅组织命中者只要职责更匹配同样应选。不要仅因候选来源是双路命中，就忽略职责更匹配的仅组织候选人。",
         "2. 没有明确倾向时，职级规则：常规故障优先派 L1 一线专人；L2/L3 管理或 leader 仅在涉及跨部门协调、重大决策、产品/项目统筹或无合适一线时选择。用户明确选择倾向接单人时，不受此职级规则限制。",
         "3. 没有明确倾向时，标签规则：标有「原不满意处理人」的说明用户重派想换人，应尽量避开；标有「提单人」的尽量不派给自己（除非无人可替代）。",
         "4. 只能从下面候选列表的 id 中选 1 个，不要编造 id。",
@@ -431,14 +420,12 @@ async def _arbitrate_candidates(
         dept = eng.department if eng else ""
         lvl = f"L{eng.job_level}" if (eng and eng.job_level) else "L1"
         duty = (eng.duty_text or "").replace("\n", " ")[:180] if eng else ""
-        modules = (eng.modules_display() or "").replace("\n", " ")[:180] if eng else ""
         roles_str = f" 树角色={'/' .join(p.roles)}" if p.roles else ""
         nodes_str = "、".join(p.nodes[:5])
         history_str = f" 历史相似={p.history_score:.2f}" if p.history_score > 0 else ""
         lines.append(
             f"{idx}. id={p.user_id} 姓名={p.name} 来源={_sides_label(p)}{roles_str} "
             f"命中节点=[{nodes_str}]{history_str} 部门={dept} 职级={lvl}{tag_str}"
-            + (f" 责任模块={modules}" if modules else "")
             + (f" 职责={duty}" if duty else "")
         )
 
@@ -451,7 +438,7 @@ async def _arbitrate_candidates(
 
     try:
         raw = await llm.complete("\n".join(lines), max_tokens=400, temperature=0.0)
-        data = _loads_json(raw)
+        data = parse_llm_object(raw)
         picked_id = str(data.get("engineer_id") or "").strip()
         picked = next((p for p in pool if p.user_id == picked_id), None)
         if picked is not None:
@@ -505,16 +492,7 @@ def _build_candidates_snapshot(
         else:
             score_val = round(base_score, 3)
 
-        missing: List[str] = []
-        if eng is None:
-            missing = ["department", "job_level", "responsibility_modules"]
-        else:
-            if not (eng.department or "").strip():
-                missing.append("department")
-            if not eng.job_level:
-                missing.append("job_level")
-            if not eng.responsibility_modules:
-                missing.append("responsibility_modules")
+        missing = eng.missing_fields() if eng else missing_profile_fields(None, None)
 
         snapshot.append({
             "rank": rank,
@@ -699,18 +677,15 @@ async def _run_inner(
         creator_id=creator_id,
     )
 
-    from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import (
-        _engineer_profile_dict,
-    )
     if eng is not None:
-        profile = _engineer_profile_dict(eng)
+        profile = eng.dispatch_profile()
     else:
         profile = {
             "dept": "",
             "job_level": None,
             "modules": list(winner_hit.nodes),
             "duty": None,
-            "missing": ["department", "job_level", "responsibility_modules"],
+            "missing": missing_profile_fields(None, None),
         }
 
     timings["total"] = round((time.perf_counter() - t_start) * 1000, 1)
