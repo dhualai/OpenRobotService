@@ -7793,64 +7793,6 @@ html, body, #root {
   text-align: center;
 }
 
-/* 微信扫码登录按钮（ORS-1521 二期）：与谷歌按钮同为亮白卡片观感，置于谷歌按钮下方 */
-.wechat-qr-login {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 48px;
-  margin-top: 10px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px rgba(15, 23, 42, 0.10);
-  transition: box-shadow 0.15s ease;
-}
-
-.wechat-qr-login:disabled {
-  cursor: wait;
-}
-
-.wechat-qr-login:hover {
-  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08), 0 10px 24px rgba(15, 23, 42, 0.15);
-}
-
-.wechat-qr-login:active {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 8px rgba(15, 23, 42, 0.10);
-}
-
-.wechat-qr-login__view {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  background: #fff;
-  box-shadow: inset 0 0 0 1px #eef1f6;
-  color: var(--foreground);
-  font-size: 15px;
-  font-weight: 500;
-  pointer-events: none;
-  transition: background 0.15s ease;
-}
-
-.wechat-qr-login:hover .wechat-qr-login__view {
-  background: #f4fbf6;
-}
-
-.wechat-qr-login__error {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--muted-foreground);
-  text-align: center;
-}
-
 /* ===== 历史工单行：描述（2 行截断）+ 底部行（状态徽标 + 操作按钮） ===== */
 /* 描述（设计稿：两行截断，12.5px/24px muted） */
 .history-row__summary {
