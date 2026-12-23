@@ -80,6 +80,11 @@ def _meta_fields(meta) -> dict:
         "preferred_assignee": parsed.get("preferred_assignee"),
         "preferred_assignee_remark": parsed.get("preferred_assignee_remark"),
         **_diagnosis_from_meta(parsed),
+        # 旧讨论摘要可能包含内部评论，只接受明确标为公开的版本。
+        "public_ai_summary": (
+            parsed["ai_summary"] if parsed.get("ai_summary_public_only") is True
+            and isinstance(parsed.get("ai_summary"), str) else None
+        ),
         "dispatch_hint": parsed.get("dispatch_hint") or "",
     }
 
@@ -359,6 +364,7 @@ class AssignmentWorker:
             diagnosis_ruled_out=ticket.get("diagnosis_ruled_out"),
             diagnosis_collected_info=ticket.get("diagnosis_collected_info"),
             diagnosis_problem_summary=ticket.get("diagnosis_problem_summary"),
+            public_ai_summary=ticket.get("public_ai_summary"),
             diagnosis_rounds=ticket.get("diagnosis_rounds"),
             dispatch_hint=ticket.get("dispatch_hint") or None,
             curr_step_name=ticket.get("curr_step_name") or None,

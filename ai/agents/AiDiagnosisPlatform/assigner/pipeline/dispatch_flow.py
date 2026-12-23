@@ -255,10 +255,19 @@ class DispatchFlow:
                 engineer_id="",
                 engineer_name="",
                 confidence_score=0.0,
-                reasoning="项目未配置对接人和项目经理，暂时无法派单",
+                reasoning="暂时无法派单，请确认项目对接人或项目经理已配置且账号可用。",
                 decision_type="fallback",
                 profile={"unassignable": True},
             )
+        if result.engineer_id == contact_id:
+            role = "项目对接人"
+        elif result.engineer_id == pm_id:
+            role = "本项目的项目经理"
+        else:
+            role = "默认项目经理"
+        name = result.engineer_name if result.engineer_name != result.engineer_id else ""
+        why = "目前描述不足以判断具体问题" if reason == REASON_VAGUE else "暂未找到职责明确匹配的工程师"
+        result.reasoning = f"{why}，先由{role}{name}协助确认负责团队。"
         logger.info(
             f"{ltag} Step7 → {result.engineer_name}({result.engineer_id}) 理由={reason}"
         )

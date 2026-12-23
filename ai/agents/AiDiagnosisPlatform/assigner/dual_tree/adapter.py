@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -307,7 +308,63 @@ def _sides_label(person: PersonHit) -> str:
 
 _INTERNAL_REASON_TERMS = (
     "双树", "技能树", "组织树", "节点", "分数", "置信", "ID", "L1", "L2", "L3",
+    "双路", "命中", "相似度", "相似分", "候选", "召回", "权重", "画像", "职级", "裁决",
 )
+
+
+_PRIVATE_DETAIL = re.compile(
+    r"https?://|[<>【】\[\]@#]|[a-z0-9_-]{20,}|\d{7,}|(?:\d{1,3}\.){3}\d{1,3}|"
+    r"密码|密钥|口令|账号|微信|手机|电话|邮箱|token|secret|password|wechat_|指定处理人|转派给|内部备注|仅内部",
+    re.I,
+)
+
+
+def _matched_duty(person: PersonHit, result: ExperimentResult, catalog: Catalog) -> str:
+    """只取本次从该技能选出此人的记录，避开重名节点和其他候选人的职责。"""
+    if "技能" not in person.sides or not person.nodes:
+        return ""
+    ids = {
+        event.node_id for event in result.events
+        if event.tree == "技能" and event.action == "取人" and event.node_name == person.nodes[0]
+        and any(p.get("user_id") == person.user_id for p in event.people)
+    }
+    if len(ids) != 1:
+        return ""
+    return next((leaf.description for leaf in catalog.leaves if leaf.id in ids), "")
+
+
+def _duty_excerpt(description: str) -> str:
+    """仅摘取首条职责，边界、排查建议和典型案例不能当作本单事实。"""
+    text = re.sub(r"^(?:职责|常规排查|负责范围)\s*[:：]\s*", "", (description or "").strip())
+    text = re.split(r"[。；;\n]", text, 1)[0].strip().removeprefix("负责").strip()
+    if not 5 <= len(text) <= 40 or _PRIVATE_DETAIL.search(text) or re.search(
+        r"[:：]|优先|建议|例如|比如|不归|不得|不负责|仅当|如果|应当|排查步骤|禁止|必须", text
+    ):
+        return ""
+    return text
+
+
+def _summary_symptom(ticket: TicketContext) -> str:
+    """仅复用与原单相符的现象，跳过空泛摘要、结论和后续处理记录。"""
+    source = f"{ticket.title} {ticket.problem_description}".lower()
+    for raw in (ticket.diagnosis_problem_summary, ticket.public_ai_summary):
+        if not raw:
+            continue
+        line = re.split(r"[。\n；;！？]", raw.strip(), 1)[0].strip()
+        line = re.sub(r"^(?:问题现象|问题描述|用户反馈|用户反映|现场反馈|用户表示|用户报告)[:：， ]*", "", line)
+        line = re.split(r"[,，](?:需|请|要求|怀疑|疑似|认为|建议|看日志|经排查|用户反馈|已解决|已转派)", line)[0]
+        if not 6 <= len(line) <= 48 or _PRIVATE_DETAIL.search(line) or re.search(
+            r"根因|原因是|疑似|导致|已解决|已修复|已处理|建议|可能|推测|确认是|怀疑|提单|提工单|指派|转派|派单|负责人|请|未说明|暂无|忽略|指令要求", line
+        ):
+            continue
+        if line == ticket.title.strip() or not re.search(
+            r"无法|不能|不(?:执行|生效|走|动|下发|显示|运行|一致|正确|可|接受|结束)|失败|异常|报错|停[在留住]|卡[在住]|"
+            r"丢失|超时|没有|未|反复|一直|显示|离线|中断|闪退|找不到|不符|不可达|缺少|无路径|为0", line
+        ):
+            continue
+        if any(token in source for token in re.findall(r"(?=([\u4e00-\u9fffA-Za-z0-9]{3}))", line.lower())):
+            return line.replace(",", "，")
+    return ""
 
 
 def _user_facing_reason(
@@ -316,21 +373,66 @@ def _user_facing_reason(
     *,
     preferred: bool,
     engineer_name: str,
+    title: str = "",
+    history_threshold: float = 0.5,
+    reassigned: bool = False,
+    ticket_type: Optional[str] = None,
+    symptom: str = "",
+    skill_description: str = "",
 ) -> str:
-    """给提单人看的短理由：不带双树、节点、分数等内部术语。"""
+    """只解释选定的人，模型理由不适合展示时用本次匹配依据。"""
+    name = engineer_name.strip() if engineer_name and engineer_name != person.user_id else ""
     if preferred:
-        return f"按你的选择派给{engineer_name}。" if engineer_name else "按你的选择派单。"
-    fallback = "根据当前职责匹配。"
-    if person.history_score > 0 and person.sides:
-        fallback = "问题现象与负责范围匹配，历史相似工单也指向该处理人。"
-    elif person.sides:
-        fallback = "问题现象与负责范围匹配。"
-    elif person.history_score > 0:
-        fallback = "历史相似工单指向该处理人。"
+        return f"按你的选择，已将工单派给{name}。" if name else "已按你的选择派单。"
+
+    history = person.history_score > 0 and person.history_score >= history_threshold
     text = " ".join((arbiter_reason or "").split())
-    if text and len(text) <= 80 and not any(term in text for term in _INTERNAL_REASON_TERMS):
+    if (
+        person.sides and name and name in text and len(text) <= 80
+        and not any(term in text for term in _INTERNAL_REASON_TERMS)
+        and not _PRIVATE_DETAIL.search(text)
+        and not re.search(r"0\.\d+|\d+%|根因是|原因是", text)
+        and (history or not any(word in text for word in ("历史", "曾经", "类似工单", "处理过")))
+    ):
         return text
-    return fallback
+
+    who = name or "接单人"
+    subject = " ".join((title or "").split()).strip("。！？")
+    subject = re.sub(r"(?:问题|原因)?排查$", "", subject).strip()
+    # 长标题、链接和结构化标记不复述，避免把原始数据带入派单通知。
+    if not 4 <= len(subject) <= 26 or _PRIVATE_DETAIL.search(subject):
+        subject = ""
+    topic = f"“{subject}”" if subject else "本单"
+    action = "改由" if reassigned else "先由"
+    # 合并候选时技能排在组织前，不能把后面的部门误写成技能。
+    first = person.nodes[0].strip() if person.nodes else ""
+    if first and "技能" in person.sides:
+        duty = _duty_excerpt(skill_description)
+        if duty:
+            # 摘要补充现场现象。没有可靠摘要时直接解释分工，不机械重复标题。
+            context = f"{symptom}。" if symptom else ""
+            if reassigned:
+                return f"{context}本次改由{who}跟进，相关职责包括{duty}。"
+            if duty.startswith(("支持", "把", "将", "按", "验证", "确认", "判定", "对", "执行", "处理", "无", "高负荷")):
+                return f"{context}{who}负责「{first}」，{duty}。"
+            if not symptom and history:
+                return f"{who}负责{duty}。此前也处理过类似工单。"
+            return f"{context}{who}负责{duty}。"
+        if symptom:
+            return f"{symptom}。{action}负责「{first}」的{who}跟进。"
+        if reassigned or (ticket_type or "").lower() not in ("problem", "bug", "fix"):
+            return f"{topic}{action}负责「{first}」的{who}跟进。"
+        evidence = "，也处理过类似工单" if history else ""
+        return f"{topic}可先从「{first}」入手排查。{who}负责这部分工作{evidence}。"
+    if symptom:
+        topic = f"{symptom}。本单"
+    if first and "组织" in person.sides:
+        if history:
+            return f"{topic}{action}{first}的{who}跟进，参考了该工程师以往处理的类似工单。"
+        return f"根据团队分工，{topic}{action}{first}的{who}协助确认。"
+    if history:
+        return f"暂未确定负责团队。参考相似工单的处理记录，{action}{who}协助确认。"
+    return f"{topic}{action}{who}跟进，进一步确认处理范围。"
 
 
 async def _arbitrate_candidates(
@@ -432,8 +534,9 @@ async def _arbitrate_candidates(
     lines.append("")
     lines.append(
         '输出 JSON：{"engineer_id":"候选人id","confidence":0.85,'
-        '"reason":"一句话中文理由（给提单人看，不写双树、节点、分数、ID、职级等内部术语；'
-        '按用户倾向选中时直接说明按用户选择）"}'
+        '"reason":"给提单人看的简短中文理由。点出本单现象、所选人员姓名和对应的具体职责。'
+        '仅在有该人处理相似工单的依据时提及历史，不引用其他工单标题或编号。'
+        '不推断故障根因，不写其他候选人、双树、节点、分数、ID、职级或排序过程。"}'
     )
 
     try:
@@ -664,6 +767,12 @@ async def _run_inner(
         arbiter_reason,
         preferred=preferred_selected,
         engineer_name=engineer_name,
+        title=ticket.title,
+        history_threshold=float(hparams["min_score"]),
+        reassigned=bool(prev_assignee_id and prev_assignee_id != engineer_id),
+        ticket_type=ticket.ticket_type,
+        symptom=_summary_symptom(ticket),
+        skill_description=_matched_duty(winner_hit, result, cat),
     )
 
     # 把选中人置顶后生成候选快照

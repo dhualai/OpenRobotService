@@ -81,6 +81,7 @@ class TicketContext(BaseModel):
     diagnosis_hypotheses: Optional[List[str]] = Field(None, description="Agent 推断的可能原因 ↔ metadata_info.diagnosis.hypotheses")
     diagnosis_ruled_out: Optional[List[str]] = Field(None, description="Agent 已排除的原因 ↔ metadata_info.diagnosis.ruled_out")
     diagnosis_collected_info: Optional[Dict[str, str]] = Field(None, description="Agent 收集的上下文 ↔ metadata_info.diagnosis.collected_info")
+    public_ai_summary: Optional[str] = Field(None, exclude=True, repr=False)
     diagnosis_problem_summary: Optional[str] = Field(None, description="诊断一句话摘要 ↔ metadata_info.diagnosis.problem_summary")
     diagnosis_rounds: Optional[int] = Field(None, description="诊断轮数 ↔ metadata_info.diagnosis.rounds")
 

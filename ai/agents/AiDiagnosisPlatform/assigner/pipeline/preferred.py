@@ -9,6 +9,7 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import AssignmentResult, Eng
 from ai.core.logging import get_logger
 
 logger = get_logger("ASSIGNER")
+_COLLISION_DEFAULT = "同名评估失败，已按默认选择"
 
 # 捕获到 ] / 空白 / 冒号 / 句末标点为止；顿号逗号留在组内再拆
 _PREFERRED_STRONG_RE = re.compile(
@@ -97,6 +98,7 @@ def assign_confirmed(
         return None
     winner = stubs[0]
     missing = winner.missing_fields()
+    selected = winner.name if winner.name != winner.id else "同一位处理人"
     logger.info(
         f"{ltag} 倾向人连续两次确认 → 无条件直派 {winner.name}({winner.id})"
         f"{'[画像不完整]' if missing else ''}"
@@ -105,10 +107,7 @@ def assign_confirmed(
         engineer_id=winner.id,
         engineer_name=winner.name,
         confidence_score=0.95,
-        reasoning=(
-            f"用户连续两次选择倾向处理人 {winner.name}，按指定无条件指派"
-            + ("（接单人画像不完整）" if missing else "")
-        ),
+        reasoning=f"你连续两次选择了{selected}，本次已按你的选择派单。",
         decision_type="auto",
         preferred_id=winner.id,
         matched_pref=True,
@@ -214,7 +213,6 @@ async def detect_preferred_assignee(
     """先按明确指定的顺序匹配。没有明确名单时才让模型识别自由文本。"""
     text = f"标题: {ticket.title or ''}\n描述: {ticket.problem_description or ''}"
     names = _parse_strong_preferred_names(text)
-    prefix = "提单人指定: "
     if not names:
         if not _maybe_has_preferred(text):
             return None, None
@@ -222,13 +220,12 @@ async def detect_preferred_assignee(
         if not name:
             return None, None
         names = [name]
-        prefix = "提单人指定接单人: "
 
     active_rows = None
     lookup_failed = False
     for name in names:
         matches = _match_engineer_names(name, engineers)
-        outside_pool = pinyin_hit = False
+        pinyin_hit = False
         if not matches:
             if not lookup_failed and active_rows is None:
                 active_rows = _load_active_rows()
@@ -236,18 +233,21 @@ async def detect_preferred_assignee(
             if lookup_failed:
                 # 无法排除池外同名人，本次只允许准入池精确命中。
                 continue
-            matches, pinyin_hit, outside_pool = _match_after_pool_miss(name, engineers, active_rows)
+            matches, pinyin_hit = _match_after_pool_miss(name, engineers, active_rows)
         if not matches:
             continue
 
         winner, llm_reason, random_pick = await _pick_collision(ticket, name, matches, dialogue)
-        reason = f"{prefix}{name} → 匹配 {winner.name}"
-        if outside_pool:
-            reason += "（在职名单匹配，按指定直接指派）"
         if pinyin_hit:
-            reason += "（按拼音匹配）"
-        if llm_reason:
-            reason += f"（{llm_reason}）"
+            reason = f"未找到姓名为“{name}”的在职人员，按读音匹配到{winner.name}，请核对人选。"
+        elif len(names) > 1:
+            reason = f"提单人指定了多人，{winner.name}是名单中第一位匹配的人员。"
+        else:
+            reason = f"提单人在工单中指定由{winner.name}处理。"
+        if random_pick:
+            reason += "有多位同名或同音人员，暂时无法区分，已随机选择一位，请核对。"
+        elif llm_reason == _COLLISION_DEFAULT:
+            reason += "暂时无法区分同名人员，已选择名单中的第一位，请核对。"
         logger.info(f"[派单:{ticket.id}] Step0 指定名单={names!r} 匹配人数={len(matches)} {reason}")
         return AssignmentResult(
             engineer_id=winner.id, engineer_name=winner.name,
@@ -354,19 +354,19 @@ def _load_active_rows() -> Optional[list]:
 
 def _match_after_pool_miss(
     name: str, engineers: List[EngineerProfile], rows: list,
-) -> Tuple[List[EngineerProfile], bool, bool]:
-    """池外精确姓名优先于同音人。返回候选、是否拼音命中、是否来自池外。"""
+) -> Tuple[List[EngineerProfile], bool]:
+    """池外精确姓名优先于同音人。返回候选和是否拼音命中。"""
     exact = [r for r in rows if (r.get("name") or "").strip() == name]
     if exact:
-        return _everyone_stubs(exact), False, True
+        return _everyone_stubs(exact), False
     name_py = _to_pinyin(name)
     if not name_py:
-        return [], False, False
+        return [], False
     matches = [e for e in engineers if _to_pinyin(e.name) == name_py]
     if matches:
-        return matches, True, False
+        return matches, True
     hits = [r for r in rows if _to_pinyin((r.get("name") or "").strip()) == name_py]
-    return _everyone_stubs(hits), True, True
+    return _everyone_stubs(hits), True
 
 
 async def _pick_collision(
@@ -419,4 +419,4 @@ async def _pick_collision(
             return random.choice(pool), "同名未能区分，随机选择", True
     except Exception as e:
         logger.warning(f"[派单:{ticket.id}] 同名 '{pref_name}' 单轮 LLM 抉择失败，兜底取第一个: {e}")
-    return pool[0], "同名评估失败，已按默认选择", False
+    return pool[0], _COLLISION_DEFAULT, False
