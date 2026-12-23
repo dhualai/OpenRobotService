@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from typing import Dict, Any
+from fastapi.responses import HTMLResponse
+from typing import Dict, Any, Optional
 from pydantic import BaseModel, Field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -30,6 +31,8 @@ from app.services.working_time_service import WorkingTimeService, SYSTEM_DEFAULT
 from app.services.identity_service import build_upr_id
 
 logger = logging.getLogger(__name__)
+
+from app.core import wechat_qr_auth
 
 router = APIRouter()
 
@@ -353,6 +356,104 @@ async def google_login(data: GoogleLoginRequest, request: Request):
         asyncio.create_task(store_google_avatar_async(result["username"], result["picture"]))
     result.pop("picture", None)
     return result
+
+class WeChatQrTicketRequest(BaseModel):
+    """微信扫码登录：回调成功页 postMessage 回传的一次性 ticket。"""
+    ticket: str = Field(..., max_length=512, description="微信扫码登录一次性票据")
+
+
+@router.get("/wechat/qr/status", summary="微信扫码登录可用状态")
+def wechat_qr_status():
+    """供登录页判断是否展示「微信扫码登录」入口（AppID/Secret/回调地址缺省即关闭）。"""
+    return {"enabled": wechat_qr_auth.qr_login_enabled()}
+
+
+@router.post("/wechat/qr/authorize", summary="获取微信扫码登录授权地址")
+def wechat_qr_authorize():
+    """生成一次性 state 并返回开放平台 qrconnect 授权地址（前端弹窗打开）。"""
+    try:
+        state = wechat_qr_auth.create_state()
+        url = wechat_qr_auth.build_qrconnect_url(state)
+    except wechat_qr_auth.WeChatQrAuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    return {"url": url}
+
+
+@router.get("/wechat/qr/callback", response_class=HTMLResponse, summary="微信扫码登录回调")
+async def wechat_qr_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+):
+    """微信开放平台扫码授权回调：校验 state → code 换 unionid → 匹配/建号 → 发一次性 ticket。
+
+    响应是极简 HTML 回调页：同源 postMessage 把 ticket（或错误文案）回登录页并自动关闭弹窗；
+    真正的 token 由 /wechat/qr/exchange 用 ticket 换取，不出现在 URL 里。
+    """
+    def _render_error(message: str) -> HTMLResponse:
+        return HTMLResponse(wechat_qr_auth.render_callback_html(error=message))
+
+    # 延迟导入：app.wechat 包初始化会导入 wechat.py，而 wechat.py 又导入本模块，顶层导入会循环
+    from app.wechat.services.wechat_service import wechat_service
+
+    try:
+        if not wechat_qr_auth.qr_login_enabled():
+            return _render_error("微信扫码登录未启用")
+        try:
+            state_ok = await run_in_threadpool(wechat_qr_auth.consume_state, state)
+        except wechat_qr_auth.WeChatQrAuthError as e:
+            return _render_error(e.detail)
+        if not state_ok:
+            return _render_error("登录会话已失效，请重新扫码")
+        if not code:
+            return _render_error("微信授权已取消，请重新扫码")
+
+        app_id = (settings.WECHAT_OPEN_APP_ID or "").strip()
+        app_secret = (settings.WECHAT_OPEN_APP_SECRET or "").strip()
+        logger.info(f"[wechat_qr] 收到扫码授权回调 ip={request.client.host if request.client else '-'}")
+        auth_result = await wechat_service.get_openid(code, app_id, app_secret)
+        if not auth_result or "openid" not in auth_result:
+            logger.warning(f"[wechat_qr] code 换 openid 失败: {auth_result}")
+            return _render_error("微信授权失败，请重试")
+
+        openid = str(auth_result.get("openid") or "").strip()
+        unionid = str(auth_result.get("unionid") or "").strip()
+        nickname = ""
+        if not unionid:
+            # 部分情况下 access_token 响应不带 unionid，需再调 sns/userinfo 获取
+            userinfo = await wechat_service.get_sns_userinfo(auth_result.get("access_token"), openid)
+            if userinfo and "openid" in userinfo:
+                unionid = str(userinfo.get("unionid") or "").strip()
+                nickname = str(userinfo.get("nickname") or "")
+        if not unionid:
+            logger.warning("[wechat_qr] 未获取到 unionid（确认公众号与网站应用同开放平台账号）")
+            return _render_error("未获取到微信统一身份（unionid），请确认公众号与网站应用已绑定同一开放平台账号")
+
+        try:
+            user = await run_in_threadpool(
+                wechat_qr_auth.resolve_or_create_user_by_unionid,
+                unionid,
+                openid,
+                nickname or None,
+            )
+            ticket = await run_in_threadpool(wechat_qr_auth.create_ticket, user["username"])
+        except wechat_qr_auth.WeChatQrAuthError as e:
+            return _render_error(e.detail)
+        logger.info(f"[wechat_qr] 扫码回调匹配用户成功 username={user['username']!r}")
+        return HTMLResponse(wechat_qr_auth.render_callback_html(ticket=ticket))
+    except Exception as exc:
+        logger.error(f"[wechat_qr] 扫码回调异常: {exc}", exc_info=True)
+        return _render_error("微信扫码登录失败，请稍后重试")
+
+
+@router.post("/wechat/qr/exchange", summary="微信扫码票据换取登录凭证")
+async def wechat_qr_exchange(data: WeChatQrTicketRequest):
+    """用回调页带回的一次性 ticket 换平台双 token（一次性消费，短时效）。"""
+    try:
+        return await run_in_threadpool(wechat_qr_auth.login_by_ticket, data.ticket)
+    except wechat_qr_auth.WeChatQrAuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
 
 @router.post("/refresh", response_model=Token, summary="刷新访问令牌")
 def refresh(refresh_token_data: RefreshToken):

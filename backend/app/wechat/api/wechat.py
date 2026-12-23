@@ -1,4 +1,5 @@
 import os
+import copy
 import json
 import base64
 import shutil
@@ -33,6 +34,7 @@ from app.wechat.utils.qrcode import process_qrcode_content, decompress_data
 from app.wechat.utils.opt_logger import log_operation
 from app.services.hmac_utils import generate_password, chinese_to_pinyin, get_password_hash, verify_password
 from app.services.user_service import user_service
+from app.services.identity_service import IdentityService
 from app.core.database import db_manager, UserDB
 from app.core.auth_routes import get_current_active_user_from_token
 from app.models.user_info import UserInfo
@@ -199,10 +201,13 @@ async def _create_avatar_resource(openid: str, image_bytes: bytes, content_type:
         return None
 
 
-async def fetch_and_persist_wechat_user_profile(openid: str, sns_access_token: Optional[str]):
+async def fetch_and_persist_wechat_user_profile(
+    openid: str, sns_access_token: Optional[str], username: Optional[str] = None
+):
     """拉取微信网页授权用户信息，昵称写入 users.name（仅当当前为空），头像下载后建资源写入 users.avatar_resource_id。
 
-
+    同时把公众号侧拿到的 unionid / gzh_openid 回填到
+    external_credentials.wechat（ORS-1521 扫码登录统一身份键），存量用户渐进补全。
 
     纯辅助流程：任何环节失败仅记日志，不影响主登录链路。
 
@@ -219,7 +224,8 @@ async def fetch_and_persist_wechat_user_profile(openid: str, sns_access_token: O
             return
         nickname = userinfo.get('nickname')
         headimgurl = userinfo.get('headimgurl')
-        username = generate_wechat_username(openid)
+        unionid = str(userinfo.get('unionid') or '').strip()
+        username = username or generate_wechat_username(openid)
         user_detail = user_service.get_user_detail(username)
 
         if not user_detail:
@@ -230,6 +236,22 @@ async def fetch_and_persist_wechat_user_profile(openid: str, sns_access_token: O
 
         if nickname and not (user_detail.get('name') or '').strip():
             update_fields['name'] = nickname
+
+        if unionid:
+            creds = copy.deepcopy(user_detail.get('external_credentials') or {})
+            wechat_cred = creds.get('wechat')
+            if not isinstance(wechat_cred, dict):
+                wechat_cred = {}
+            creds_changed = False
+            if wechat_cred.get('unionid') != unionid:
+                wechat_cred['unionid'] = unionid
+                creds_changed = True
+            if wechat_cred.get('gzh_openid') != openid:
+                wechat_cred['gzh_openid'] = openid
+                creds_changed = True
+            if creds_changed:
+                creds['wechat'] = wechat_cred
+                update_fields['external_credentials'] = creds
 
         if headimgurl:
             download_result = await wechat_service.download_avatar(headimgurl)
@@ -967,25 +989,38 @@ async def wechat_callback(
         # 用于后续 sns/userinfo 拉取昵称/头像；此处令牌最新，先缓存下来。
         sns_access_token = auth_result.get('access_token')
         logger.info("开始创建用户登录态")
-        token_result = auth_service.get_wechat_user_token(openid)
+        # ORS-1521：扫码登录可能已按 unionid 建号（wxqr_*）；若本 openid 尚无 legacy 微信账号，
+        # 先尝试用 unionid 命中统一账号，避免同一人在公众号侧再建重复号。
+        matched_username: Optional[str] = None
+        legacy_username = generate_wechat_username(openid)
+        if not db_manager.get_user(legacy_username):
+            unionid = str(auth_result.get('unionid') or '').strip()
+            if not unionid and sns_access_token:
+                userinfo = await wechat_service.get_sns_userinfo(sns_access_token, openid)
+                if userinfo and 'openid' in userinfo:
+                    unionid = str(userinfo.get('unionid') or '').strip()
+            if unionid:
+                matched = IdentityService.get_user_by_wechat_unionid(unionid)
+                if matched:
+                    if (matched.get('status') or 'active') != 'active':
+                        logger.warning(f"扫码统一账号未启用: username={matched.get('username')!r}")
+                        return templates.TemplateResponse("error.html", {"request": request, "error": "no_permission", "error_details": "账号未启用，请联系管理员"})
+                    matched_username = matched['username']
 
-        if token_result is None:
-            token = None
-            refresh_token = None
+        if matched_username:
+            logger.info(f"命中扫码统一账号: {matched_username}")
+            token_result = auth_service.get_token_for_username(matched_username)
         else:
-            token, refresh_token = token_result
+            token_result = auth_service.get_wechat_user_token(openid)
 
-        if not token:
+        token, refresh_token = token_result if token_result else (None, None)
+
+        if not token and not matched_username:
             logger.info(f"用户不存在，开始注册新用户: {openid}")
 
             if auth_service.register_wechat_user(openid):
                 token_result = auth_service.get_wechat_user_token(openid)
-
-                if token_result is None:
-                    token = None
-                    refresh_token = None
-                else:
-                    token, refresh_token = token_result
+                token, refresh_token = token_result if token_result else (None, None)
 
                 if not token:
                     logger.error(f"用户注册成功，但获取token失败: {openid}")
@@ -993,11 +1028,16 @@ async def wechat_callback(
             else:
                 logger.error(f"用户注册失败: {openid}")
                 return templates.TemplateResponse("error.html", {"request": request, "error": "register_failed"})
+        if not token:
+            logger.error(f"获取用户token失败: openid={openid} matched={matched_username!r}")
+            return templates.TemplateResponse("error.html", {"request": request, "error": "auth_failed"})
         logger.info(f"成功获取用户token: access={_mask_token(token)} refresh={_mask_token(refresh_token)}")
-        # 用户已落库，best-effort 拉取并保存微信昵称/头像（失败不影响登录）
-        await fetch_and_persist_wechat_user_profile(openid, sns_access_token)
+        # 用户已落库，best-effort 拉取并保存微信昵称/头像 + 回填 unionid/gzh_openid（失败不影响登录）
+        await fetch_and_persist_wechat_user_profile(
+            openid, sns_access_token, username=matched_username or None
+        )
         logger.info("开始检查用户权限")
-        permissions = auth_service.get_user_permissions(openid)
+        permissions = auth_service.get_user_permissions(openid, username=matched_username or None)
 
         if not permissions or not permissions.get('permissions'):
             logger.error(f"用户 {openid} 无权限访问")
