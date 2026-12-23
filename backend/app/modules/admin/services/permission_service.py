@@ -54,9 +54,11 @@ class PermissionService:
             raise HTTPException(status_code=500, detail=f"创建项目失败: {str(e)}")
 
     @staticmethod
-    async def assign_role(request: Request, token: str, username: str, role_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def assign_role(
+        request: Request, token: str, username: str, role_data: Dict[str, Any], *, by_user_id: bool = False,
+    ) -> Dict[str, Any]:
         try:
-            user = db_manager.get_user(username)
+            user = db_manager.get_user_by_id(username) if by_user_id else db_manager.get_user(username)
             if not user:
                 raise HTTPException(status_code=404, detail=f"用户不存在: {username}")
             
@@ -94,9 +96,11 @@ class PermissionService:
             raise HTTPException(status_code=500, detail=f"分配角色失败: {str(e)}")
 
     @staticmethod
-    async def remove_role(request: Request, token: str, username: str, role_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def remove_role(
+        request: Request, token: str, username: str, role_data: Dict[str, Any], *, by_user_id: bool = False,
+    ) -> Dict[str, Any]:
         try:
-            user = db_manager.get_user(username)
+            user = db_manager.get_user_by_id(username) if by_user_id else db_manager.get_user(username)
             if not user:
                 raise HTTPException(status_code=404, detail=f"用户不存在: {username}")
             

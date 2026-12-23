@@ -730,7 +730,7 @@ export default function ProjectProgress() {
                   </span>
                 )}
                 <span style={{ fontSize: 11.5, color: 'var(--mac-muted-fg)' }}>
-                  {p.project_code} · 项目经理: {wecomManager || p.project_manager || '未指定'}
+                  {p.project_code} · 项目经理: {wecomManager || p.project_manager || '未指定'} · 项目对接人: {p.contact_person || '未指定'}
                 </span>
               </div>
 

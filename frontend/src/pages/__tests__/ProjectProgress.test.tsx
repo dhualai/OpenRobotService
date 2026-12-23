@@ -103,6 +103,15 @@ const closeDropdown = () =>
 const searchOptions = (placeholder: string, value: string) =>
   fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value } });
 
+it('列表卡片在项目经理之后显示项目对接人，空缺时显示未指定', async () => {
+  setup([
+    project({ id: 'a', name: '项目A', project_manager: '张三', contact_person: '李四' }),
+    project({ id: 'b', name: '项目B', project_contact: '旧对接人' }),
+  ]);
+  expect(await screen.findByText(/项目经理: 张三\s*·\s*项目对接人: 李四/)).toBeInTheDocument();
+  expect(screen.getByText(/项目经理: 未指定\s*·\s*项目对接人: 未指定/)).toBeInTheDocument();
+});
+
 describe('ProjectProgress 置顶', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());

@@ -32,6 +32,7 @@ def gen_project_code() -> str:
 import re as _re
 
 PROJECT_CODE_MAX_LEN = 64
+MANUAL_CONTACT_KEY = "contact_person_manually_assigned"
 PROJECT_CODE_RE = _re.compile(r'^[A-Za-z0-9_]+$')
 
 
@@ -545,7 +546,7 @@ class ProjectService:
         finally:
             db.close()
 
-    def create_project(self, project_data: Dict) -> Dict:
+    def create_project(self, project_data: Dict, *, manual_contact: bool = False) -> Dict:
         db = SessionLocal()
         try:
             project_data = project_data.copy()
@@ -582,6 +583,11 @@ class ProjectService:
             ext_info_tpl = _split_template(project_type)[0]
             if not project_data.get("ext_info"):
                 project_data["ext_info"] = ext_info_tpl
+            ext_info = dict(project_data["ext_info"])
+            ext_info.pop(MANUAL_CONTACT_KEY, None)
+            if manual_contact:
+                ext_info[MANUAL_CONTACT_KEY] = True
+            project_data["ext_info"] = ext_info
 
             db_project = Project(**project_data)
             db.add(db_project)
@@ -596,7 +602,9 @@ class ProjectService:
         finally:
             db.close()
     
-    def update_project(self, project_id: int, update_data: Dict) -> Optional[Dict]:
+    def update_project(
+        self, project_id: int, update_data: Dict, *, manual_contact: bool = False, from_wecom: bool = False,
+    ) -> Optional[Dict]:
         """更新项目。
 
         乐观锁：update_data 中带 version（前端从详情接口拿到后随提交带回）时，
@@ -626,6 +634,18 @@ class ProjectService:
 
             if "project_code" in update_data:
                 update_data["code"] = update_data.pop("project_code")
+
+            stored_ext_info = project.ext_info or {}
+            has_manual_contact = stored_ext_info.get(MANUAL_CONTACT_KEY) is True
+            if from_wecom and has_manual_contact:
+                update_data.pop("contact_person", None)
+                update_data.pop("contact_person_id", None)
+            if manual_contact or "ext_info" in update_data:
+                ext_info = dict(update_data.get("ext_info", stored_ext_info or _split_template(project.project_type)[0]) or {})
+                ext_info.pop(MANUAL_CONTACT_KEY, None)
+                if manual_contact or has_manual_contact:
+                    ext_info[MANUAL_CONTACT_KEY] = True
+                update_data["ext_info"] = ext_info
 
             if "field_links" in update_data:
                 if update_data["field_links"]:

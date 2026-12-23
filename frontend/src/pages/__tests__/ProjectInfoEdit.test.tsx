@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { Toast } from 'tdesign-mobile-react';
+import { getUsers } from '@/api/users';
 import ProjectInfoEdit from '../admin/ProjectInfoEdit';
 import {
   resetProjectInfoTreeApi,
@@ -33,9 +34,10 @@ vi.mock('@/api/infoNodes', () => ({
   fetchInfoNodeChangeSummaryApi: vi.fn(),
 }));
 
-// 页头副标题会拉一次项目详情、上传走资源管理服务：统一给个空实现
+const { projectRequest } = vi.hoisted(() => ({ projectRequest: vi.fn() }));
+vi.mock('@/api/users', () => ({ getUsers: vi.fn() }));
 vi.mock('@/api/client', () => ({
-  createRequest: () => vi.fn(async () => ({ name: '演示项目' })),
+  createRequest: () => projectRequest,
   ApiError: class MockApiError extends Error { statusCode = 0; },
   clearCache: vi.fn(),
 }));
@@ -102,6 +104,11 @@ const TREE: ApiInfoNode[] = [
   }),
 ];
 
+const PERSONNEL_TREE = [node({ id: 'personnel', node_key: 'personnel', title: '人员信息', children: [
+  node({ id: 'sales', parent_id: 'personnel', node_key: 'personnel.sales', title: '销售', value: '旧销售姓名' }),
+  node({ id: 'dispatch', parent_id: 'personnel', node_key: 'personnel.dispatch', title: '调度', value: '旧调度姓名' }),
+] })];
+
 /** 构造一条后端操作记录（默认值可按需覆盖） */
 const change = (partial: Partial<ApiInfoNodeChange> & { id: string }): ApiInfoNodeChange => ({
   node_id: 'r1',
@@ -132,6 +139,8 @@ describe('ProjectInfoEdit（信息树编辑页）', () => {
     authState.permissions = ['admin'];
     authState.projectIds = ['P1'];
     authState.canEditTemplate = false;
+    projectRequest.mockReset().mockResolvedValue({ name: '演示项目' });
+    vi.mocked(getUsers).mockResolvedValue([]);
     vi.mocked(fetchInfoTree).mockResolvedValue(TREE);
     // 默认没有操作记录：不出小红点，历史弹层显示空态
     vi.mocked(fetchInfoNodeChangeSummaryApi).mockResolvedValue({});
@@ -144,6 +153,50 @@ describe('ProjectInfoEdit（信息树编辑页）', () => {
     expect(await screen.findByText('基础信息')).toBeTruthy();
     expect(screen.getByText('客户信息')).toBeTruthy();
     expect((screen.getByLabelText('客户信息内容') as HTMLTextAreaElement).value).toBe('中力');
+  });
+
+  it('人员信息可搜索系统账号，也可手填外部人员，沿用节点值接口', async () => {
+    vi.mocked(fetchInfoTree).mockResolvedValue(PERSONNEL_TREE);
+    vi.mocked(getUsers).mockResolvedValue([{ id: 'sales-id', username: 'sales-account', name: '系统销售' }]);
+    vi.mocked(setInfoNodeValueApi).mockResolvedValue(node({ id: 'sales' }));
+    renderEdit();
+
+    const sales = within(await screen.findByRole('group', { name: '销售内容' }));
+    fireEvent.click(sales.getByRole('button', { name: /旧销售姓名/ }));
+    fireEvent.change(sales.getByPlaceholderText(/搜索姓名/), { target: { value: 'sales-account' } });
+    fireEvent.click(await sales.findByText('系统销售'));
+    await waitFor(() => expect(setInfoNodeValueApi).toHaveBeenCalledWith('sales', 'P1', 'sales-account'));
+
+    fireEvent.click(sales.getByRole('button', { name: '手动填写' }));
+    fireEvent.change(sales.getByRole('textbox', { name: '手动填写销售' }), { target: { value: ' 外部销售 ' } });
+    fireEvent.click(sales.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(setInfoNodeValueApi).toHaveBeenCalledWith('sales', 'P1', '外部销售'));
+    expect(sales.getByRole('button', { name: /外部销售/ })).toBeInTheDocument();
+  });
+
+  it('调度只显示项目对接人的当前值，并通过项目接口保存研究院成员', async () => {
+    vi.mocked(fetchInfoTree).mockResolvedValue(PERSONNEL_TREE);
+    projectRequest.mockImplementation(async (url: string, options?: { method: string }) => {
+      if (url === '/usp/member-options') return { items: [{ id: 'contact-id', username: 'dispatch-user', name: '新对接人' }] };
+      return { name: '演示项目', contact_person: options?.method === 'PUT' ? '新对接人' : '当前对接人' };
+    });
+    renderEdit();
+
+    const dispatch = within(await screen.findByRole('group', { name: '调度内容' }));
+    const trigger = dispatch.getByRole('button', { name: '编辑项目对接人' });
+    expect(trigger).toHaveTextContent('当前对接人');
+    expect(dispatch.queryByText('旧调度姓名')).toBeNull();
+    expect(dispatch.queryByRole('button', { name: '手动填写' })).toBeNull();
+    fireEvent.click(trigger);
+    const select = dispatch.getByRole('combobox', { name: '项目对接人' });
+    await within(select).findByRole('option', { name: /新对接人/ });
+    fireEvent.change(select, { target: { value: 'contact-id' } });
+
+    await waitFor(() => expect(projectRequest).toHaveBeenCalledWith('/projects/P1', {
+      method: 'PUT', body: JSON.stringify({ manual_contact_person_id: 'contact-id' }),
+    }));
+    expect(await dispatch.findByRole('button', { name: '编辑项目对接人' })).toHaveTextContent('新对接人');
+    expect(setInfoNodeValueApi).not.toHaveBeenCalled();
   });
 
   it('管理员可见「详情模板」入口，点击进入模板编辑页', async () => {

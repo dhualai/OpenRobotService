@@ -9,6 +9,8 @@ import remarkGfm from 'remark-gfm';
 import { Navbar, Loading, Toast, Popup, BackTop } from 'tdesign-mobile-react';
 import { Input, Textarea } from 'tdesign-mobile-react';
 import { createRequest, ApiError, clearCache } from '@/api/client';
+import type { UspMemberOption } from '@/api/usp';
+import { saveProjectContact, type ProjectContact } from '@/api/projectContact';
 import API_CONFIG from '@/config/api';
 import { STATUS_OPTIONS, PROJECT_ABORTED, calcLifecycleProgress } from '@/shared/utils/projectLifecycle';
 import type { ProjectInfoNode } from '@/shared/utils/projectInfoTree';
@@ -17,6 +19,7 @@ import {
   MacSparkles, MacBarChart3,
 } from '@/shared/components/macaronIcons';
 import ProjectInfoCard from './ProjectInfoCard';
+import ProjectContactField from './ProjectContactField';
 import ProjectTicketsCard from './ProjectTicketsCard';
 import ProjectActivityCard from './ProjectActivityCard';
 
@@ -25,13 +28,12 @@ interface ProjectDocument {
   resource_id: number;
 }
 
-interface ProjectDetailData {
+interface ProjectDetailData extends ProjectContact {
   id: string;
   project_code: string;
   system_id?: string | null;
   name: string;
   description?: string | null;
-  contact_person?: string | null;
   status: string;
   expected_trend?: string | null;
   issues: number;
@@ -220,7 +222,10 @@ export default function ProjectDetail() {
     setCreating(true);
     try {
       const { id: _draftId, ...payload } = project;
-      const created = await request<ProjectDetailData>('/projects/', { method: 'POST', body: JSON.stringify(payload) });
+      const created = await request<ProjectDetailData>('/projects/', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, manual_contact_person_id: project.contact_person_id || undefined }),
+      });
       Toast({ message: '创建成功', theme: 'success' });
       clearCache(); // 清除请求缓存，确保返回项目管理页时能拉取到最新数据
       navigate(`/admin/project-detail/${created.id}`, { replace: true });
@@ -236,6 +241,18 @@ export default function ProjectDetail() {
     }
   };
 
+
+  const saveContact = async (member: UspMemberOption) => {
+    if (isNew) {
+      setProject((previous) => previous && { ...previous, contact_person: member.name, contact_person_id: member.id });
+      return;
+    }
+    const saved = await saveProjectContact(id, member.id);
+    setProject((previous) => previous && {
+      ...previous, contact_person: saved.contact_person, contact_person_id: saved.contact_person_id,
+    });
+    Toast({ message: '已保存', theme: 'success' });
+  };
 
   const handlePickSingle = (key: PickerKey, value: string) => {
     setActivePicker(null);
@@ -305,7 +322,7 @@ export default function ProjectDetail() {
             </div>
           </div>
 
-          {/* 客户信息（Project 表暂无对应列：先置空，可就地编辑）+ 项目经理 / 对接人（企业微信「项目经理」「调度对接人」列实时同步） */}
+          {/* 客户信息、项目经理和项目对接人 */}
           <div className="mac-ov-block">
             <EditableField
               variant="row"
@@ -317,7 +334,7 @@ export default function ProjectDetail() {
             />
             <div className="mac-ov-grid">
               <EditableField variant="cell" label="项目经理" value={project.project_manager || ''} placeholder="未指定" onSave={(v) => saveField('project_manager', v)} />
-              <EditableField variant="cell" label="对接人" value={project.contact_person || ''} placeholder="未指定" onSave={(v) => saveField('contact_person', v)} />
+              <ProjectContactField key={id} name={project.contact_person} onSelect={saveContact} />
             </div>
           </div>
 
@@ -444,6 +461,7 @@ export default function ProjectDetail() {
         <ProjectInfoCard
           projectId={id}
           canEdit={!isNew}
+          contactPerson={project.contact_person ?? null}
           onNodesChange={setProjectInfoNodes}
           onMarkChange={() => setActivityToken((value) => value + 1)}
         />

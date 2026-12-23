@@ -75,6 +75,13 @@ export interface ProjectInfoNode {
 
 /** 信息树最大层级（与设计稿一致：第 4 层不可再新增/下挂） */
 export const PROJECT_INFO_MAX_DEPTH = 4;
+export const PROJECT_DISPATCH_NODE_KEY = 'personnel.dispatch';
+
+export function withProjectDispatchContact(nodes: ProjectInfoNode[], name: string | null): ProjectInfoNode[] {
+  return nodes.map((node) => node.node_key === PROJECT_DISPATCH_NODE_KEY
+    ? { ...node, content_type: 'text', value: name ?? '' }
+    : node);
+}
 
 // —— 预设信息树模板（已下沉到后端） ——
 // 唯一来源：project_info_node 里 project_id 为空的行（全局字段定义）。
