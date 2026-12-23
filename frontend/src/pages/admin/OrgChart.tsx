@@ -14,7 +14,7 @@ import API_CONFIG from '@/config/api';
 import { normalizeList } from '@/shared/utils/list';
 import { usePointerDragToDrop } from '@/shared/hooks/usePointerDragToDrop';
 import { useAuthStore } from '@/stores/auth';
-import { getProfileOptions, OrgOption } from '@/api/profile';
+import { getProfileOptions, type OrgOption } from '@/api/profile';
 
 interface User {
   id: string;
