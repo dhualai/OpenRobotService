@@ -32,7 +32,7 @@ function InlineTextArea({ form, path, fieldName, label, articleId, reviewId, med
       selection.current = { start: cursor, end: cursor };
     });
   };
-  return <Form.Item label={label} name={fieldName || path} rules={rules} extra={articleId && !disabled ?
+  return <Form.Item label={label} name={fieldName || path} rules={rules} extra={articleId ?
     <ArticleImageInsertButton articleId={articleId} reviewId={reviewId} media={media} onChange={onMediaChange}
       onBusyChange={onMediaBusyChange} onInserted={insert} disabled={disabled} label={label} /> : undefined}>
     <Input.TextArea rows={rows} maxLength={maxLength} onFocus={rememberSelection} onClick={rememberSelection} onKeyUp={rememberSelection} onBlur={rememberSelection} />
@@ -70,10 +70,10 @@ export default function ArticleFields({ form, prefix = [], sources, articleId, r
           <Form.Item label="来源编号" name={[field.name, 'source_markers']}><Select mode="multiple" options={sources.map((source) => ({ value: source.marker, label: source.marker }))} /></Form.Item>
           <Form.Item label="来源依据摘录" name={[field.name, 'source_excerpt']}><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
         </> }]} />}
-        <Button danger type="text" disabled={fields.length <= 1} onClick={() => remove(field.name)}>移除知识点{field.name + 1}</Button>
+        <Button danger type="text" disabled={mediaDisabled || fields.length <= 1} onClick={() => remove(field.name)}>移除知识点{field.name + 1}</Button>
       </div>)}
       <Form.ErrorList errors={errors} />
-      <Button type="dashed" disabled={fields.length >= 5} onClick={() => {
+      <Button type="dashed" disabled={mediaDisabled || fields.length >= 5} onClick={() => {
         const maximum = Math.max(0, ...Array.from(usedIds.current).map((identifier) => Number(identifier?.replace(/^KP/, '')) || 0));
         const identifier = `KP${maximum + 1}`;
         usedIds.current.add(identifier);

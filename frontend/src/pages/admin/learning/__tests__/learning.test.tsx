@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { theme } from 'antd';
@@ -278,6 +279,54 @@ describe('来源工单摘要与相似推荐', () => {
 
 describe('文章编辑与候选采用', () => {
   const editor = () => wrap(<LearningTheme><ArticleEditor articleId="article-1" refreshKey={0} onClose={vi.fn()} onChanged={vi.fn()} onPreview={vi.fn()} /></LearningTheme>);
+
+  it('正文图片上传成功后解锁草稿，并保存图片标记和媒体', async () => {
+    const image: api.ArticleMedia = { id: `${'a'.repeat(32)}.png`, kind: 'image', name: '示意图.png', caption: '' };
+    const summary = `![示意图.png](media://${image.id})${content.summary}`;
+    let completeUpload!: (value: api.ArticleMedia) => void;
+    vi.mocked(api.uploadLearningMedia).mockReturnValue(new Promise((resolve) => { completeUpload = resolve; }));
+    vi.mocked(api.getLearningMediaUrl).mockResolvedValue({ url: 'https://storage.example/signed' });
+    vi.mocked(api.saveLearningArticle).mockResolvedValue(detail({ revision: 2, draft: { ...content, summary, media: [image] } }));
+    wrap(<StrictMode><LearningTheme><ArticleEditor articleId="article-1" refreshKey={0} onClose={vi.fn()} onChanged={vi.fn()} onPreview={vi.fn()} /></LearningTheme></StrictMode>);
+    const field = await screen.findByLabelText('知识结论');
+    const save = screen.getByRole('button', { name: '保存草稿' });
+    fireEvent.change(screen.getByLabelText('上传知识结论中的图片'), { target: { files: [new File(['image'], image.name)] } });
+    expect(save).toBeDisabled();
+    await act(async () => { completeUpload(image); });
+    expect(field).toBeEnabled();
+    expect(field).toHaveValue(summary);
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.saveLearningArticle).toHaveBeenCalledWith('article-1', 1,
+      expect.objectContaining({ summary, media: [image] }), undefined));
+  });
+
+  it('核心知识点图片上传失败后解锁草稿并允许重试', async () => {
+    vi.mocked(api.getLearningArticle).mockResolvedValue(detail({ draft: { ...content,
+      key_points: [...content.key_points, { id: 'KP2', text: '另一条知识点', source_markers: [], source_excerpt: '' }] } }));
+    let failUpload!: (error: Error) => void;
+    const image: api.ArticleMedia = { id: `${'b'.repeat(32)}.png`, kind: 'image', name: '检查图.png', caption: '' };
+    vi.mocked(api.uploadLearningMedia).mockReturnValueOnce(new Promise((_, reject) => { failUpload = reject; })).mockResolvedValueOnce(image);
+    vi.mocked(api.getLearningMediaUrl).mockResolvedValue({ url: 'https://storage.example/signed' });
+    editor();
+    const field = await screen.findByLabelText('核心知识点 2');
+    const save = screen.getByRole('button', { name: '保存草稿' });
+    const remove = screen.getByRole('button', { name: '移除知识点2' });
+    const upload = () => fireEvent.change(screen.getByLabelText('上传核心知识点 2中的图片'),
+      { target: { files: [new File(['image'], image.name)] } });
+    upload();
+    expect(save).toBeDisabled();
+    expect(remove).toBeDisabled();
+    await act(async () => { failUpload(new Error('图片上传失败')); });
+    expect(save).toBeEnabled();
+    expect(remove).toBeEnabled();
+    expect(field).toHaveValue('另一条知识点');
+    expect(screen.getByText('图片上传失败')).toHaveAttribute('role', 'alert');
+    await act(async () => { upload(); });
+    expect(field).toHaveValue(`![检查图.png](media://${image.id})另一条知识点`);
+    expect(save).toBeEnabled();
+    expect(screen.queryByText('图片上传失败')).not.toBeInTheDocument();
+  });
 
   it('人工上传期间禁止保存，上传后媒体与正文一起保存为草稿', async () => {
     URL.createObjectURL = vi.fn(() => 'blob:article-image');
