@@ -50,9 +50,11 @@ ul.usp-feature__cell-scope { padding-left: 15px; }
 .usp-card__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--mac-border, #e8eef1); }
 .usp-card__header h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .usp-release-task__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.usp-release-ticket { margin-bottom: 14px; padding: 12px 14px; border: 1px solid #d9e8f3; border-radius: 14px; background: #f8fbfe; }
+.usp-release-ticket { margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--release-line); border-radius: 14px; background: var(--release-soft); }
 .usp-release-ticket__header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .usp-release-ticket__header .usp-ticket-title { flex: 1 1 180px; }
+.usp-release-ticket__header .usp-badge { color: var(--release-text); background: color-mix(in oklab, var(--release-accent) 36%, white); }
+.usp-release-ticket__header .usp-ticket-title span { color: var(--release-text); }
 .usp-release-ticket .usp-hint { margin: 7px 0 0; }
 .usp-release-index-link { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 32px; padding: 0 8px; border-radius: 6px; color: #176582; font-size: 12px; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .usp-release-index-link:hover { background: #e8f5f9; }
