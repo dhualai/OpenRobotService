@@ -260,6 +260,18 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
     # USP产品快速提单标记：详情页据此走专属精简界面（无协商节点）
     if ticket.get("quick_intake"):
         meta["quick_intake"] = True
+    # 引用历史工单：来源工单关系（工具面板「引用历史工单」提扩展单时写入）
+    _src_id = ticket.get("source_ticket_id")
+    if _src_id:
+        try:
+            _src_int = int(_src_id)
+        except (TypeError, ValueError):
+            _src_int = 0
+        if _src_int > 0:
+            meta["source_ticket_id"] = _src_int
+            _src_title = str(ticket.get("source_ticket_title") or "").strip()
+            if _src_title:
+                meta["source_ticket_title"] = _src_title[:120]
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
@@ -388,6 +400,9 @@ def task_to_dict(task: Task) -> dict:
         "attachments": task.attachments or [],
         "attachment_analysis": task.attachment_analysis or {},
         "diagnosis": meta.get("diagnosis") or {},
+        **({"source_ticket_id": meta.get("source_ticket_id"),
+            "source_ticket_title": meta.get("source_ticket_title", "")}
+           if meta.get("source_ticket_id") else {}),
         "source": task.source or AI_SOURCE,
         "created_by": created_by,
         "created_by_name": created_by_name,

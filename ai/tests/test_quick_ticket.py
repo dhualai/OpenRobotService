@@ -989,6 +989,24 @@ def test_task_fields_store_usp_version(task_adapter):
     assert "usp_version" not in pfields["metadata_info"]
 
 
+def test_task_fields_store_source_ticket(task_adapter):
+    """引用历史工单：source_ticket_id/title 落 metadata_info，未引用不写。"""
+    from ai.core.task_adapter import ticket_dict_to_task_fields
+    ticket = {
+        "session_id": "s1", "type": "feature", "title": "支持导出", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "source_ticket_id": 42, "source_ticket_title": "二楼车不动",
+    }
+    fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+    assert fields["metadata_info"]["source_ticket_id"] == 42
+    assert fields["metadata_info"]["source_ticket_title"] == "二楼车不动"
+    plain = ticket_dict_to_task_fields({
+        "session_id": "s2", "type": "feature", "title": "t", "description": "d",
+    }, created_by="tester")
+    assert "source_ticket_id" not in plain["metadata_info"]
+    assert "source_ticket_title" not in plain["metadata_info"]
+
+
 def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_adapter):
     """保存草稿：assigned_to 移到 metadata.draft_assigned_to，清协商节点/截止时间。"""
     import ai.core.task_adapter as ta
