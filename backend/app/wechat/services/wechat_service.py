@@ -1107,6 +1107,357 @@ class WechatService:
             logger.error(f'请求二维码图片异常: {e}')
             return None
 
+    # ------------------------------------------------------------------
+    # 发布能力：封面素材上传 → 正文图片上传 → 创建草稿 → 提交发布 → 查状态
+    # ------------------------------------------------------------------
+
+    def upload_permanent_image(self, image_bytes: bytes, filename: str = "cover.jpg") -> Optional[str]:
+        """上传永久素材（封面图），返回 thumb_media_id。
+
+        草稿新增时 thumb_media_id 必填，必须用永久素材 media_id。
+        图片大小限制 ≤ 10MB，格式 jpg/png。
+        成功返回 media_id 字符串，失败返回 None。
+        """
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法上传永久素材')
+            return None
+
+        url = f'{settings.WECHAT_MATERIAL_ADD_URL}?access_token={access_token}&type=image'
+
+        try:
+            files = {'media': (filename, image_bytes, 'image/jpeg')}
+            response = self.session.post(url, files=files, timeout=30)
+            result = response.json()
+
+            if 'media_id' in result:
+                logger.info(f'永久素材上传成功: media_id={result["media_id"][:30]}...')
+                return result['media_id']
+
+            # access_token 失效 → 清缓存重试一次
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试上传永久素材')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_MATERIAL_ADD_URL}?access_token={new_token}&type=image'
+                    files2 = {'media': (filename, image_bytes, 'image/jpeg')}
+                    response2 = self.session.post(retry_url, files=files2, timeout=30)
+                    result2 = response2.json()
+                    if 'media_id' in result2:
+                        logger.info(f'永久素材重试上传成功: media_id={result2["media_id"][:30]}...')
+                        return result2['media_id']
+                    logger.warning(f'永久素材重试仍失败: {result2}')
+                return None
+
+            logger.error(f'上传永久素材失败: {result}')
+            return None
+        except Exception as e:
+            logger.error(f'请求上传永久素材异常: {e}')
+            return None
+
+    def upload_content_image(self, image_bytes: bytes, filename: str = "content.jpg") -> Optional[str]:
+        """上传正文内嵌图片，返回微信域内 URL（img_url）。
+
+        草稿 content 中的图片 URL 必须来自此接口，外部图片 URL 会被微信过滤。
+        图片大小限制 ≤ 1MB。
+        成功返回图片 URL 字符串，失败返回 None。
+        """
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法上传正文图片')
+            return None
+
+        url = f'{settings.WECHAT_UPLOADIMG_URL}?access_token={access_token}'
+
+        try:
+            files = {'media': (filename, image_bytes, 'image/jpeg')}
+            response = self.session.post(url, files=files, timeout=30)
+            result = response.json()
+
+            if 'url' in result:
+                logger.info(f'正文图片上传成功: url={result["url"][:60]}...')
+                return result['url']
+
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试上传正文图片')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_UPLOADIMG_URL}?access_token={new_token}'
+                    files2 = {'media': (filename, image_bytes, 'image/jpeg')}
+                    response2 = self.session.post(retry_url, files=files2, timeout=30)
+                    result2 = response2.json()
+                    if 'url' in result2:
+                        logger.info(f'正文图片重试上传成功: url={result2["url"][:60]}...')
+                        return result2['url']
+                    logger.warning(f'正文图片重试仍失败: {result2}')
+                return None
+
+            logger.error(f'上传正文图片失败: {result}')
+            return None
+        except Exception as e:
+            logger.error(f'请求上传正文图片异常: {e}')
+            return None
+
+    def create_draft(self, articles: List[Dict]) -> Optional[str]:
+        """新增图文草稿到草稿箱，返回草稿 media_id。支持多图文（最多8篇）。
+
+        Args:
+            articles: 图文文章数组，每项结构：
+                title (str): 标题（≤32字）
+                content (str): 正文 HTML（<2万字符，图片URL必须来自 upload_content_image）
+                thumb_media_id (str): 封面图永久素材ID（必填）
+                author (str): 作者（≤16字，选填）
+                digest (str): 摘要（≤120字，不填自动抓正文前54字）
+                content_source_url (str): 原文链接（选填）
+                need_open_comment (int): 是否打开评论（0/1）
+                only_fans_can_comment (int): 是否仅粉丝可评论（0/1）
+
+        Returns:
+            草稿 media_id 字符串，失败返回 None
+        """
+        if not articles:
+            logger.error('articles 不能为空')
+            return None
+
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法创建草稿')
+            return None
+
+        url = f'{settings.WECHAT_DRAFT_ADD_URL}?access_token={access_token}'
+
+        # 组装微信 articles 数组（自动过滤可选字段的空值）
+        wechat_articles = []
+        for art in articles:
+            article = {
+                'title': art['title'],
+                'content': art['content'],
+                'thumb_media_id': art['thumb_media_id'],
+            }
+            if art.get('author'):
+                article['author'] = art['author']
+            if art.get('digest'):
+                article['digest'] = art['digest']
+            if art.get('content_source_url'):
+                article['content_source_url'] = art['content_source_url']
+            article['need_open_comment'] = art.get('need_open_comment', 0)
+            article['only_fans_can_comment'] = art.get('only_fans_can_comment', 0)
+            wechat_articles.append(article)
+
+        data = {'articles': wechat_articles}
+        first_title = wechat_articles[0]['title'] if wechat_articles else ''
+
+        try:
+            headers = {'Content-Type': 'application/json'}
+            response = self.session.post(
+                url,
+                data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                headers=headers,
+                timeout=30,
+            )
+            result = response.json()
+
+            if 'media_id' in result:
+                logger.info(f'草稿创建成功: {len(wechat_articles)}篇, 首篇标题={first_title}, media_id={result["media_id"][:30]}...')
+                return result['media_id']
+
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试创建草稿')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_DRAFT_ADD_URL}?access_token={new_token}'
+                    response2 = self.session.post(
+                        retry_url,
+                        data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                        headers=headers,
+                        timeout=30,
+                    )
+                    result2 = response2.json()
+                    if 'media_id' in result2:
+                        logger.info(f'草稿重试创建成功: media_id={result2["media_id"][:30]}...')
+                        return result2['media_id']
+                    logger.warning(f'草稿重试仍失败: {result2}')
+                return None
+
+            logger.error(f'创建草稿失败: {result}')
+            return None
+        except Exception as e:
+            logger.error(f'请求创建草稿异常: {e}')
+            return None
+
+    def submit_publish(self, draft_media_id: str) -> Optional[str]:
+        """提交草稿发布，返回 publish_id（发布任务ID）。
+
+        发布是异步操作，submit 成功仅代表受理，需用 query_publish_status 轮询结果。
+        发布后草稿将从草稿箱自动移除。
+        成功返回 publish_id 字符串，失败返回 None。
+        """
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法提交发布')
+            return None
+
+        url = f'{settings.WECHAT_FREEPUBLISH_SUBMIT_URL}?access_token={access_token}'
+
+        data = {'media_id': draft_media_id}
+
+        try:
+            headers = {'Content-Type': 'application/json'}
+            response = self.session.post(
+                url,
+                data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                headers=headers,
+                timeout=30,
+            )
+            result = response.json()
+
+            if 'publish_id' in result:
+                logger.info(f'发布提交成功: draft_media_id={draft_media_id[:30]}..., publish_id={result["publish_id"]}')
+                return result['publish_id']
+
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试提交发布')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_FREEPUBLISH_SUBMIT_URL}?access_token={new_token}'
+                    response2 = self.session.post(
+                        retry_url,
+                        data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                        headers=headers,
+                        timeout=30,
+                    )
+                    result2 = response2.json()
+                    if 'publish_id' in result2:
+                        logger.info(f'发布重试提交成功: publish_id={result2["publish_id"]}')
+                        return result2['publish_id']
+                    logger.warning(f'发布重试仍失败: {result2}')
+                return None
+
+            logger.error(f'提交发布失败: {result}')
+            return None
+        except Exception as e:
+            logger.error(f'请求提交发布异常: {e}')
+            return None
+
+    def query_publish_status(self, publish_id: str) -> Optional[Dict]:
+        """查询发布任务状态和详情。
+
+        返回微信原始响应，关键状态字段：
+        - publish_status: 0=成功, 1=发布中, 2=原创校验失败, 3=失败
+        - article_detail: 发布成功后的图文详情（含 article_id、页面链接等）
+        失败返回 None。
+        """
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法查询发布状态')
+            return None
+
+        url = f'{settings.WECHAT_FREEPUBLISH_GET_URL}?access_token={access_token}'
+
+        data = {'publish_id': publish_id}
+
+        try:
+            headers = {'Content-Type': 'application/json'}
+            response = self.session.post(
+                url,
+                data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                headers=headers,
+                timeout=30,
+            )
+            result = response.json()
+
+            if 'publish_status' in result:
+                return result
+
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试查询发布状态')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_FREEPUBLISH_GET_URL}?access_token={new_token}'
+                    response2 = self.session.post(
+                        retry_url,
+                        data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                        headers=headers,
+                        timeout=30,
+                    )
+                    result2 = response2.json()
+                    if 'publish_status' in result2:
+                        return result2
+                    logger.warning(f'发布状态查询重试仍失败: {result2}')
+                return None
+
+            logger.warning(f'查询发布状态失败: {result}')
+            return result
+        except Exception as e:
+            logger.error(f'请求查询发布状态异常: {e}')
+            return None
+
+    def get_published_articles(self, offset: int = 0, count: int = 10, no_content: int = 0) -> Optional[Dict]:
+        """获取已成功发布的消息列表（freepublish/batchget）。
+
+        Args:
+            offset: 偏移位置，0 表示从第一个开始
+            count: 返回数量，1~20
+            no_content: 1=不返回 content 字段（列表用），0=返回（详情用）
+
+        Returns:
+            微信原始响应，包含 total_count / item_count / item 数组；失败返回 None
+        """
+        access_token = self.get_access_token()
+        if not access_token:
+            logger.error('获取 access_token 失败，无法查询已发布文章')
+            return None
+
+        url = f'{settings.WECHAT_FREEPUBLISH_BATCHGET_URL}?access_token={access_token}'
+        data = {
+            'offset': offset,
+            'count': count,
+            'no_content': no_content,
+        }
+
+        try:
+            headers = {'Content-Type': 'application/json'}
+            response = self.session.post(
+                url,
+                data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                headers=headers,
+                timeout=30,
+            )
+            result = response.json()
+
+            if 'item' in result:
+                logger.info(f'已发布文章列表查询成功: total={result.get("total_count")}, 返回={result.get("item_count")}')
+                return result
+
+            if result.get('errcode') in (40001, 42001):
+                logger.warning(f'access_token 失效，刷新后重试查询已发布文章')
+                self._invalidate_token_cache()
+                new_token = self.get_access_token()
+                if new_token:
+                    retry_url = f'{settings.WECHAT_FREEPUBLISH_BATCHGET_URL}?access_token={new_token}'
+                    response2 = self.session.post(
+                        retry_url,
+                        data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+                        headers=headers,
+                        timeout=30,
+                    )
+                    result2 = response2.json()
+                    if 'item' in result2:
+                        return result2
+                    logger.warning(f'已发布文章列表重试仍失败: {result2}')
+                return None
+
+            logger.warning(f'查询已发布文章列表失败: {result}')
+            return result
+        except Exception as e:
+            logger.error(f'请求查询已发布文章列表异常: {e}')
+            return None
+
     def request_debug(self, url: str, method: str, params: Dict, body: Dict) -> Optional[Dict]:
         access_token = self.get_access_token()
         if not access_token:

@@ -64,6 +64,7 @@ const ResourceManage = lazy(() => import('@/pages/admin/ResourceManage'));
 const FileExplorer = lazy(() => import('@/pages/admin/FileExplorer'));
 const DailyReportManage = lazy(() => import('@/pages/admin/DailyReportManage'));
 const WechatManage = lazy(() => import('@/pages/admin/WechatManage'));
+const WechatArticlePublish = lazy(() => import('@/pages/admin/WechatArticlePublish'));
 
 export const router = createBrowserRouter([
   { path: '/login', element: <Login /> },
@@ -138,6 +139,7 @@ export const router = createBrowserRouter([
               { path: 'resources', element: <ResourceManage /> },
               { path: 'file-explorer', element: <FileExplorer /> },
               { path: 'wechat', element: <WechatManage /> },
+          { path: 'wechat-article', element: <WechatArticlePublish /> },
             ],
           },
         ],

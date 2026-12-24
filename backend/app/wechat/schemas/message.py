@@ -103,3 +103,49 @@ class WechatTextMessage(WechatMessage):
 class WechatEventMessage(WechatMessage):
     event: str
     event_key: str = None
+
+
+# ---- 发布能力（草稿 + 发布）----
+
+class DraftArticle(BaseModel):
+    """单篇图文文章（多图文数组中的一项）。"""
+    title: str
+    content: str
+    thumb_media_id: str
+    author: str = ''
+    digest: str = ''
+    content_source_url: str = ''
+    need_open_comment: int = 0
+    only_fans_can_comment: int = 0
+
+
+class CreateDraftRequest(BaseModel):
+    """创建图文草稿请求。
+
+    支持多图文（最多8篇），articles 数组。
+    正文 content 中的图片 URL 必须先通过 upload_content_image 接口上传获取，
+    外部图片 URL 会被微信过滤。
+    """
+    articles: list[DraftArticle]
+
+
+class DraftResponse(BaseModel):
+    code: int
+    message: str
+    media_id: str = ''
+
+
+class SubmitPublishRequest(BaseModel):
+    draft_media_id: str
+
+
+class PublishResponse(BaseModel):
+    code: int
+    message: str
+    publish_id: str = ''
+
+
+class PublishStatusResponse(BaseModel):
+    code: int
+    message: str
+    data: dict = {}

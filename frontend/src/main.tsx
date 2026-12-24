@@ -198,6 +198,7 @@ const AnswerFeedback = lazyImport(() => import('@/pages/admin/AnswerFeedback'));
 const DailyReportManage = lazyImport(() => import('@/pages/admin/DailyReportManage'));
 const DailySummaryAgent = lazyImport(() => import('@/pages/admin/DailySummaryAgent'));
 const WechatManage = lazyImport(() => import('@/pages/admin/WechatManage'));
+const WechatArticlePublish = lazyImport(() => import('@/pages/admin/WechatArticlePublish'));
 const UserProfile = lazyImport(() => import('@/pages/admin/UserProfile'));
 
 // /admin/* 兜底：未匹配到的 admin 子路由会命中这里，
@@ -342,6 +343,7 @@ const router = createBrowserRouter([
                   { path: 'kb/supplement/:id', element: <KnowledgeSupplementDetail /> },
                   { path: 'kb/feedback', element: <AnswerFeedback /> },
                   { path: 'wechat', element: <WechatManage /> },
+                  { path: 'wechat-article', element: <WechatArticlePublish /> },
                   { path: 'profile', element: <UserProfile /> },
                   // 奖励管理：转账测试 + 转账单/奖励记录运维（与「其他」入口页同一个 AdminLayout 壳）
                   { path: 'wxpay-rewards', element: <WxpayRewardManage /> },

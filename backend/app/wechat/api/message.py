@@ -1,6 +1,6 @@
-from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi import APIRouter, HTTPException, Request, Depends, UploadFile, File
 from typing import Optional
-from app.wechat.schemas.message import SendMessageRequest, BroadcastMessageRequest, TemplateMessageRequest, SendLinkMessageRequest, ApiResponse, SendNotificationRequest, NotificationResponse
+from app.wechat.schemas.message import SendMessageRequest, BroadcastMessageRequest, TemplateMessageRequest, SendLinkMessageRequest, ApiResponse, SendNotificationRequest, NotificationResponse, CreateDraftRequest, DraftResponse, SubmitPublishRequest, PublishResponse, PublishStatusResponse
 from app.wechat.services.wechat_service import wechat_service
 from app.wechat.services.permission_service import PermissionService
 from app.wechat.api.dependencies import admin_auth
@@ -232,3 +232,157 @@ async def api_send_notification(request: SendNotificationRequest, request_obj: R
     token = request_obj.headers.get("Authorization", "").replace("Bearer ", "")
     result = await send_notification_core(request.dict(), token)
     return NotificationResponse(**result)
+
+
+# ---- 发布能力接口 ----
+
+@router.post("/upload-cover")
+async def api_upload_cover(file: UploadFile = File(...), credentials: Optional = admin_auth):
+    """上传封面图为微信永久素材，返回 thumb_media_id。
+
+    前端选图后直接上传，免去手动到公众平台后台复制 media_id。
+    图片格式 jpg/png，大小 ≤ 10MB（微信限制）。
+    """
+    try:
+        image_bytes = await file.read()
+        if not image_bytes:
+            return DraftResponse(code=400, message="文件内容为空")
+        # 本地前置校验：大小限制（微信永久素材图片 ≤10MB）
+        if len(image_bytes) > 10 * 1024 * 1024:
+            return DraftResponse(code=400, message="封面图不能超过10MB")
+
+        filename = file.filename or "cover.jpg"
+        media_id = wechat_service.upload_permanent_image(image_bytes, filename)
+        if media_id:
+            logger.info(f"封面图上传成功: {filename}, media_id={media_id[:30]}...")
+            return DraftResponse(code=200, message="封面图上传成功", media_id=media_id)
+        else:
+            return DraftResponse(code=500, message="封面图上传失败，请检查日志")
+    except Exception as e:
+        logger.error(f'API上传封面图异常: {e}', exc_info=True)
+        return DraftResponse(code=500, message=str(e))
+
+
+@router.post("/upload-content-image")
+async def api_upload_content_image(file: UploadFile = File(...), credentials: Optional = admin_auth):
+    """上传正文内嵌图片，返回微信域内 URL。
+
+    草稿 content 中的图片 URL 必须来自此接口，外部图片 URL 会被微信过滤。
+    图片大小 ≤ 1MB（微信限制）。
+    """
+    try:
+        image_bytes = await file.read()
+        if not image_bytes:
+            return PublishStatusResponse(code=400, message="文件内容为空")
+        # 本地前置校验：大小限制（微信 uploadimg 接口 ≤1MB）
+        if len(image_bytes) > 1024 * 1024:
+            return PublishStatusResponse(code=400, message="正文图片不能超过1MB")
+
+        filename = file.filename or "content.jpg"
+        img_url = wechat_service.upload_content_image(image_bytes, filename)
+        if img_url:
+            logger.info(f"正文图片上传成功: {filename}, url={img_url[:60]}...")
+            return PublishStatusResponse(code=200, message="正文图片上传成功", data={"url": img_url})
+        else:
+            return PublishStatusResponse(code=500, message="正文图片上传失败，请检查日志")
+    except Exception as e:
+        logger.error(f'API上传正文图片异常: {e}', exc_info=True)
+        return PublishStatusResponse(code=500, message=str(e))
+
+
+@router.post("/draft/create", response_model=DraftResponse)
+async def api_create_draft(request: CreateDraftRequest, credentials: Optional = admin_auth):
+    """创建图文草稿到草稿箱，支持多图文（最多8篇）。
+
+    流程：先调 upload-content-image 上传正文图片 → 用返回的 URL 拼正文 HTML →
+    再调 upload-cover 上传每篇封面 → 用返回的 thumb_media_id 调本接口。
+    """
+    try:
+        # 限制最多8篇（微信多图文上限）
+        if len(request.articles) > 8:
+            return DraftResponse(code=400, message="最多支持8篇图文")
+        if len(request.articles) == 0:
+            return DraftResponse(code=400, message="至少需要1篇图文")
+
+        # 组装 articles 列表
+        articles = []
+        for art in request.articles:
+            articles.append({
+                'title': art.title,
+                'content': art.content,
+                'thumb_media_id': art.thumb_media_id,
+                'author': art.author,
+                'digest': art.digest,
+                'content_source_url': art.content_source_url,
+                'need_open_comment': art.need_open_comment,
+                'only_fans_can_comment': art.only_fans_can_comment,
+            })
+
+        media_id = wechat_service.create_draft(articles)
+        if media_id:
+            logger.info(f"草稿创建成功: {len(articles)}篇, media_id={media_id[:30]}...")
+            return DraftResponse(code=200, message=f"草稿创建成功（{len(articles)}篇）", media_id=media_id)
+        else:
+            return DraftResponse(code=500, message="草稿创建失败，请检查日志")
+    except Exception as e:
+        logger.error(f'API创建草稿异常: {e}', exc_info=True)
+        return DraftResponse(code=500, message=str(e))
+
+
+@router.post("/publish/submit", response_model=PublishResponse)
+async def api_submit_publish(request: SubmitPublishRequest, credentials: Optional = admin_auth):
+    """提交草稿发布（异步操作）。
+
+    submit 成功仅代表受理，需轮询 /publish/status 查询最终结果。
+    发布后草稿将从草稿箱自动移除。
+    """
+    try:
+        publish_id = wechat_service.submit_publish(request.draft_media_id)
+        if publish_id:
+            logger.info(f"发布提交成功: publish_id={publish_id}")
+            return PublishResponse(code=200, message="发布提交成功", publish_id=publish_id)
+        else:
+            return PublishResponse(code=500, message="发布提交失败，请检查日志")
+    except Exception as e:
+        logger.error(f'API提交发布异常: {e}', exc_info=True)
+        return PublishResponse(code=500, message=str(e))
+
+
+@router.get("/publish/status/{publish_id}", response_model=PublishStatusResponse)
+async def api_query_publish_status(publish_id: str, credentials: Optional = admin_auth):
+    """查询发布任务状态。
+
+    publish_status: 0=成功, 1=发布中, 2=原创校验失败, 3=失败
+    发布成功后 data 中包含 article_detail（含 article_id、页面链接等）。
+    """
+    try:
+        result = wechat_service.query_publish_status(publish_id)
+        if result and 'publish_status' in result:
+            return PublishStatusResponse(code=200, message="查询成功", data=result)
+        else:
+            return PublishStatusResponse(code=500, message="查询发布状态失败", data=result or {})
+    except Exception as e:
+        logger.error(f'API查询发布状态异常: {e}', exc_info=True)
+        return PublishStatusResponse(code=500, message=str(e))
+
+
+@router.get("/published/list")
+async def api_get_published_list(offset: int = 0, count: int = 10, no_content: int = 1, credentials: Optional = admin_auth):
+    """获取已成功发布的消息列表。
+
+    Args:
+        offset: 偏移位置，0 表示从第一个开始
+        count: 返回数量，1~20
+        no_content: 1=不返回 content 字段（列表轻量），0=返回完整内容
+    """
+    try:
+        if count < 1 or count > 20:
+            return PublishStatusResponse(code=400, message="count 取值范围为 1~20")
+        result = wechat_service.get_published_articles(offset, count, no_content)
+        if result and 'item' in result:
+            return PublishStatusResponse(code=200, message="查询成功", data=result)
+        else:
+            return PublishStatusResponse(code=500, message="查询已发布文章失败", data=result or {})
+    except Exception as e:
+        logger.error(f'API查询已发布文章列表异常: {e}', exc_info=True)
+        return PublishStatusResponse(code=500, message=str(e))
