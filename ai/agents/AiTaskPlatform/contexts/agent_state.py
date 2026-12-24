@@ -194,7 +194,7 @@ def _extract_json(raw: str) -> Optional[dict]:
 # ── 持久化（读/写 task_agent_state）─────────────────────────
 
 
-def load_state(task_id) -> dict:
+def load_state(task_id, *, include_investigation=False) -> dict:
     """读工单状态。**取不到/解析失败一律返回空状态**，不抛 —— 状态丢了不致命。"""
     from app.models.task import TaskAgentState
     from app.core.database import SessionLocal
@@ -204,6 +204,7 @@ def load_state(task_id) -> dict:
     except (TypeError, ValueError):
         return {"state": empty_state(), "covered_comment_id": 0, "rounds": 0}
     try:
+        turns = []
         db = SessionLocal()
         try:
             row = db.query(TaskAgentState).filter(TaskAgentState.task_id == tid).first()
@@ -214,6 +215,16 @@ def load_state(task_id) -> dict:
                     TaskComment.is_public.is_(False),
                 ).first():
                     row = None  # 旧状态可能折叠了内部讨论，从公开原文重建。
+            if include_investigation and row and isinstance(row.state, dict):
+                from app.models.task import TaskComment
+                entries = row.state.get("_investigation_v1")
+                if isinstance(entries, list) and entries:
+                    entries = [e for e in entries if isinstance(e, dict) and type(e.get("comment")) is int]
+                    public = {cid for cid, in db.query(TaskComment.id).filter(
+                        TaskComment.task_id == tid, TaskComment.is_public.is_(True),
+                        TaskComment.id.in_([e["comment"] for e in entries]),
+                    )}
+                    turns = [e for e in entries if e["comment"] in public]
         finally:
             db.close()
     except Exception as e:
@@ -223,14 +234,24 @@ def load_state(task_id) -> dict:
         return {"state": empty_state(), "covered_comment_id": 0, "rounds": 0}
     return {
         "state": normalize_state(row.state),
+        "investigation": turns,
         "covered_comment_id": int(row.covered_comment_id or 0),
         "rounds": int(row.rounds or 0),
     }
 
 
 def save_state(task_id, state: dict, covered_comment_id: int, rounds: int) -> bool:
+    return _write_state(task_id, state, covered_comment_id, rounds)
+
+
+def save_investigation(task_id, comment_id, turn: dict) -> bool:
+    return _write_state(task_id, turn={**turn, "comment": int(comment_id)})
+
+
+def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=None) -> bool:
     """Upsert 工单状态与水位线。失败返回 False（调用方据此保留水位线不动）。"""
-    from app.models.task import TaskAgentState
+    from app.models.task import Task, TaskAgentState, TaskComment
+    from ai.agents.AiTaskPlatform.troubleshoot.investigation import MAX_TURNS
     from app.core.database import SessionLocal
 
     try:
@@ -239,13 +260,32 @@ def save_state(task_id, state: dict, covered_comment_id: int, rounds: int) -> bo
         return False
     db = SessionLocal()
     try:
+        # 回复和异步折叠共用一行。锁父记录也覆盖两个写入方同时首次建行。
+        if not db.query(Task.id).filter(Task.id == tid).with_for_update().first():
+            return False
         row = db.query(TaskAgentState).filter(TaskAgentState.task_id == tid).first()
         if row is None:
             row = TaskAgentState(task_id=tid)
             db.add(row)
-        row.state = {**normalize_state(state), "_public_only": True}
-        row.covered_comment_id = int(covered_comment_id or 0)
-        row.rounds = int(rounds or 0)
+        current = row.state if isinstance(row.state, dict) else {}
+        entries = current.get("_investigation_v1")
+        entries = [e for e in entries if isinstance(e, dict) and type(e.get("comment")) is int] if isinstance(entries, list) else []
+        if turn is not None:
+            if not db.query(TaskComment.id).filter(
+                TaskComment.task_id == tid, TaskComment.id == turn["comment"],
+                TaskComment.is_public.is_(True),
+            ).first():
+                return False
+            by_comment = {e["comment"]: e for e in entries}
+            by_comment[turn["comment"]] = turn
+            entries = [by_comment[k] for k in sorted(by_comment)[-MAX_TURNS:]]
+        else:
+            if int(row.covered_comment_id or 0) > covered_comment_id:
+                return False
+            current = {**normalize_state(state), "_public_only": True}
+            row.covered_comment_id = int(covered_comment_id or 0)
+            row.rounds = int(rounds or 0)
+        row.state = {**current, "_investigation_v1": entries} if entries else current
         db.commit()
         return True
     except Exception as e:

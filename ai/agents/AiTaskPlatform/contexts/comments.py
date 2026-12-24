@@ -339,6 +339,8 @@ def _rows_from_comments(comments: list, name_map: dict) -> list[dict]:
     for c in comments or []:
         raw = getattr(c, "created_by", None)
         rows.append({
+            "id": getattr(c, "id", None),
+            "is_human": bool(raw and raw not in ("U老师", "system")),
             "author": author_display_name(raw, name_map),
             "content": getattr(c, "content", "") or "",
             "attachments": _comment_attachments(c),

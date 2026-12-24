@@ -200,7 +200,22 @@ def _upstream_block(step: dict, prev_results: dict) -> str:
     return "\n\n".join(parts)[:_EXECUTED_BLOCK_CHARS]
 
 
-def _executed_block(plan_all: list, results: dict) -> str:
+_FIELD_READS = {"usp_log_window", "usp_vehicle_state"}
+
+
+def _field_scope(step, runtime):
+    from ai.agents.AiTaskPlatform.capabilities.tools.usp_forensics import query_scope
+    args = {"query": step.get("goal", ""), **runtime}
+    for key in ("window_minutes", "before_minutes", "after_minutes", "occurred_at", "params"):
+        if step.get(key) is not None:
+            args[key] = step[key]
+    try:
+        return query_scope(step["capability"], args)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
+def _executed_block(plan_all: list, results: dict, follow_up=False) -> str:
     """追规那轮的「本轮已执行」段：只说**结果**，不带能力的内部过程。
 
     过程（日志子 Agent 的多轮、工具内部步骤）走 progress_emitter / span 树，
@@ -216,7 +231,11 @@ def _executed_block(plan_all: list, results: dict) -> str:
         goal = step.get("goal") or ""
         res = results.get(cap) or {}
         text = str(res.get("text") or "").strip()
-        if _cap_succeeded(res):
+        if follow_up and cap in _FIELD_READS and _cap_succeeded(res):
+            from ai.agents.AiTaskPlatform.troubleshoot.investigation import supports_check
+            state = "有命中" if supports_check(cap, res) else "没有完整历史命中"
+            mark = f"（{state}。只有新线索或覆盖缺口时可换对象、时间窗或来源再查一次，明确给出 params）"
+        elif _cap_succeeded(res):
             mark = "（已成功，不要重复派）"
         else:
             # 明确告诉规划器「这条还能再试」——失败的重试不会覆盖任何证据，
@@ -246,6 +265,7 @@ class SupervisorDecision:
     plan: list[dict] = field(default_factory=list)  # [{capability, goal, parallel}]
     ask_user: bool = False
     questions: list[str] = field(default_factory=list)  # ask_user=true 时，要问用户的具体澄清问题（闭环 P4）
+    assessment: dict = field(default_factory=dict)
 
     def is_simple(self) -> bool:
         return self.complexity == "simple"
@@ -339,6 +359,7 @@ def _decision_from_dict(data: dict) -> Optional[SupervisorDecision]:
         plan=clean_plan,
         ask_user=bool(data.get("ask_user", False)),
         questions=questions,
+        assessment=data.get("assessment") if isinstance(data.get("assessment"), dict) else {},
     )
 
 
@@ -434,6 +455,7 @@ class Supervisor:
         self,
         llm_client: Any,
         plan_prompt_builder: Optional[Callable[[str, list[str]], str]] = None,
+        *, investigation=None,
     ):
         """
         Args:
@@ -443,6 +465,7 @@ class Supervisor:
         """
         self._llm = llm_client
         self._build_plan_prompt = plan_prompt_builder or self._default_plan_prompt
+        self._investigation = investigation
         self._runtime_ctx: dict = {}  # 由 run() 设置；派能力时注入 kwargs
 
     def _bus(self) -> TraceBus:
@@ -471,18 +494,16 @@ class Supervisor:
             '"ask_user":bool,"questions":["..."]}\n'
             "规则：\n"
             "- 任务简单（纯知识问答、无多领域线索）→ complexity=simple，plan 为空\n"
-            "- 单一领域线索 → complexity=medium，plan 含 1 项\n"
-            "- 多领域线索交叉 → complexity=complex，plan 含多项，parallel 合理设 true\n"
+            "- 先判断哪项结果能改变当前判断。无需取证就留空；需单项取证用 medium，多项用 complex。\n"
             "- capability 只能从可用能力清单里选，严禁凭空命名\n"
             "- **after（可选）**：某步必须**拿着另一步的结论**才能做时，在 after 里写那个能力名"
             "（如「日志分析读出机型/错误码后再去查知识库」→ 知识库那步写 after:[\"log_analyze\"]）。"
             "写了的步骤会等依赖跑完，并**自动拿到依赖的结果**作为输入。\n"
-            "- 若上方给了「本轮已执行」段：**已成功的**不要重复派；标着「可换个说法再派一次」的"
-            "说明上一轮没拿到结果，可以再派一次（换个更具体的 goal）。都没有就说明够了。\n"
+            "- 以本轮已执行结果更新判断。不要重复同一查询。仅在允许重查且对象、来源或覆盖范围有变化时再派。\n"
             "- after 不写 = 可以立刻并行跑。**只有当确实存在先后依赖时才写**，"
             "无依赖地串起来只会白白拖长耗时。\n"
             "- 若派 log_analyze 且故障属缓慢累积/日志稀疏，可在 window_minutes 指定更长的前因窗口（默认15即可）\n"
-            "- retrieve_history 与 log_analyze 同时派时，程序会先跑历史方案；已验证命中则跳过日志分析\n"
+            "- 调度故障中，历史方案只用于提出假设，不能代替本单的日志验证。\n"
             "- **若关键信息缺失（如故障发生时间/是否可复现/变更了什么/报错现场）导致无法可靠排查，"
             "且无能力/无充足依据可先派发硬性定位 → 设 ask_user=true，并在 questions 里列出"
             "需要向用户确认的具体问题（每一项都应是可直接回答的高价值问题，不要笼统）**；\n"
@@ -566,23 +587,36 @@ class Supervisor:
                         f"[supervisor] 已达墙上时钟上限（{_max_run_seconds()}s），不再开始新一轮"
                     )
                     break
-                # 每轮重算可派集：用满的摘掉，**已经成功**的也摘掉。
-                # 成功的必须排除：results 以**能力名**为 key，同一能力跑两次后者会覆盖
-                # 前者，而上层逐 key 读 text —— 覆盖等于吞掉证据。
-                # **失败的可以再派**（C）：失败的结果没有 text，重试它不会覆盖任何证据，
-                # 而「换个角度再查一次」正是追规这一轮存在的意义。
-                caps_round = [c for c in cap_usage.drop_exhausted(self._runtime_ctx, caps)
-                              if not _cap_succeeded(results.get(c))]
+                remaining = cap_usage.drop_exhausted(self._runtime_ctx, caps)
+                caps_round = [c for c in remaining if not _cap_succeeded(results.get(c))]
                 if not caps_round:
                     rounds.append({"round": rnd + 1, "stop": "无可派能力"})
                     break
 
+                # 只复用已有追规轮，不为重复取证新增规划调用。
+                follow_up = bool(rnd and self._investigation and self._investigation.assessment)
+                if follow_up:
+                    caps_round.extend(c for c in remaining if c in _FIELD_READS and c not in caps_round)
                 ctx_round = task_context
                 if rnd > 0:
-                    ctx_round = f"{task_context}\n\n{_executed_block(plan_all, results)}"
+                    base = task_context
+                    if self._investigation and self._investigation.brief and self._investigation.assessment.get("step"):
+                        base = base.replace(self._investigation.brief, "详见本轮选中环节和取证结果。", 1)
+                    ctx_round = f"{base}\n\n{_executed_block(plan_all, results, follow_up)}"
+                    if self._investigation:
+                        ctx_round += self._investigation.focus_context()
 
+                if self._investigation:
+                    from ai.agents.AiTaskPlatform.runtime.inject_mailbox import format_block
+                    await self._consume_injects(todo, _emit)
+                    supplements = self._runtime_ctx["round_supplements"]
+                    self._investigation.supplements = tuple(supplements)
+                    if supplements:
+                        ctx_round += "\n" + format_block(supplements)
                 with bus.start_span("plan"):
                     decision = await self._plan(ctx_round, caps_round, max_sub_tasks)
+                    if self._investigation:
+                        self._investigation.update(decision.assessment, results)
                     bus.set_attribute("complexity", decision.complexity)
                     bus.set_attribute("派生数", len(decision.plan or []))
                     if rnd > 0:
@@ -594,6 +628,23 @@ class Supervisor:
                 if decision.ask_user and decision.questions and not ask_user:
                     ask_user, questions = True, list(decision.questions)
 
+                if self._investigation:
+                    # 同轮每种现场读只派一次；跨轮仅允许确有变化的查询，保留两份独立证据。
+                    selected = []
+                    for step in decision.plan:
+                        cap = step["capability"]
+                        if cap in _FIELD_READS | {"usp_ray_status"} and decision.assessment.get("scope") in ("other", "unknown"):
+                            continue
+                        if cap in _FIELD_READS:
+                            if any(s["capability"] == cap for s in selected):
+                                continue
+                            if _cap_succeeded(results.get(cap)):
+                                prior = next(s for s in plan_all if s["capability"] == cap)
+                                scope = _field_scope(step, self._runtime_ctx)
+                                if not scope or scope == _field_scope(prior, self._runtime_ctx):
+                                    continue
+                        selected.append(step)
+                    decision.plan = selected
                 if decision.is_simple() or not decision.plan:
                     rounds.append({"round": rnd + 1, "stop": "规划器判定无需再派"})
                     break
@@ -607,6 +658,9 @@ class Supervisor:
                 if rnd == 0:
                     await self._consume_injects(todo, _emit)
                 got = await self._dispatch(decision.plan, todo, offset, _emit)
+                for name in _FIELD_READS.intersection(got, results):
+                    if _cap_succeeded(results[name]):
+                        results[name + "#1"] = results[name]
                 results.update(got)
                 rounds.append({
                     "round": rnd + 1,
@@ -692,14 +746,22 @@ class Supervisor:
         if complete_with_tools is None:
             return None
         try:
+            tool = _PLAN_TOOL
+            if self._investigation:
+                from copy import deepcopy
+                from ai.agents.AiTaskPlatform.troubleshoot.investigation import ASSESSMENT_SCHEMA
+                tool = deepcopy(_PLAN_TOOL)
+                schema = tool["function"]["parameters"]
+                schema["properties"]["assessment"] = ASSESSMENT_SCHEMA
+                schema["required"].append("assessment")
             resp = await complete_with_tools(
-                tools=[_PLAN_TOOL],
+                tools=[tool],
                 prompt=self._build_plan_prompt(task_context, caps),
                 system_prompt=(
                     "你是一个严谨的排查任务调度器。**必须调用 submit_plan 工具**提交计划，"
                     "不要输出任何文字。"
                 ),
-                max_tokens=600,
+                max_tokens=1100 if self._investigation else 600,
                 temperature=0.0,
             )
         except Exception as e:
@@ -724,11 +786,17 @@ class Supervisor:
           中转站/换模型时模型不一定支持工具调用；它同时也是工具路径的回退网。）
         """
         prompt = self._build_plan_prompt(task_context, caps)
+        if self._investigation:
+            # 原生工具已有 schema，仅纯 JSON 路径需要另附字段说明。
+            from ai.agents.AiTaskPlatform.troubleshoot.investigation import FIELDS
+            prompt += "\n顶层 assessment 对象各字段均为字符串：" + "；".join(
+                f"{name}={description}" for name, description in FIELDS.items()
+            )
         for attempt in range(SOFT_LIMIT + 1):
             raw = await self._llm.complete(
                 prompt=prompt,
                 system_prompt="你是一个严谨的排查任务调度器，只输出 JSON。",
-                max_tokens=300,
+                max_tokens=750 if self._investigation else 300,
                 temperature=0.0,
             )
             decision = _parse_decision(raw)
