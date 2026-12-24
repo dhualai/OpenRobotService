@@ -11,6 +11,7 @@ vi.mock('@/api/productDocuments', () => ({
 const api = vi.hoisted(() => ({
   fetchUspVersions: vi.fn(), fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
   fetchUspKnowledgeRelease: vi.fn(), fetchUspRequirements: vi.fn(), fetchUspGraph: vi.fn(),
+  fetchUspReleaseTask: async (versionId: string) => ({ version_id: versionId, task: null, can_edit: false, can_generate: false }),
   fetchUspMembers: vi.fn(), fetchUspDocuments: vi.fn(), setCurrent: vi.fn(),
 }));
 vi.mock('@/api/ors', () => ({
@@ -38,6 +39,8 @@ describe('ORS 服务号共享页面', () => {
     renderPage();
     expect(await screen.findByText('ORS Release release-7')).toBeInTheDocument();
     expect(screen.getByText('ORS 服务号')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '版本定制分支' })).not.toBeInTheDocument();
+    expect(screen.queryByText('定制分支本次暂不接入')).not.toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('release-7');
     expect(await screen.findByRole('link', { name: /ORS 需求文档/ })).toHaveAttribute('href', '/kb/ors/requirements/ors-req');
     expect(screen.getByRole('link', { name: /在功能拓扑打开/ })).toHaveAttribute('href', '/kb/ors');
