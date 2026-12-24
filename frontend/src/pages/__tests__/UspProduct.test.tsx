@@ -101,6 +101,13 @@ describe('USP 产品页', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('版本加载后不展示版本定制分支卡片', async () => {
+    renderPage();
+    expect(await screen.findByRole('region', { name: 'Release 与版本 tip' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '版本定制分支' })).not.toBeInTheDocument();
+    expect(screen.queryByText('定制分支本次暂不接入')).not.toBeInTheDocument();
+  });
+
   it('通过链接直达指定版本并展示待发布草稿', async () => {
     api.fetchUspKnowledgeRelease.mockResolvedValueOnce({
       version_id: '2.10.0', content: null, can_edit: true, draft_content: '# 可查看的 AI 草稿',
