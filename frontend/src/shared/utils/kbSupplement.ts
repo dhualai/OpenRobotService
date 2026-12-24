@@ -19,6 +19,7 @@ export function isKbSupplementEditable(
 /**
  * 补充工单详情页是否展示「通过并入库 / 驳回」。
  * 只认后端按单算出的 can_review_ticket：提交后工单转到的审核人（提单人）且非原接单人；
+ * 自己给自己派单时提单人=原接单人，后端会放行本人审核避免死局；
  * 不能只看全局 can_review（审核名单里的人被派单后不能自审）。
  */
 export function canReviewKbSupplementTicket(

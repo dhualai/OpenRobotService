@@ -184,7 +184,6 @@ def engineer_brief_lines(eng, duty_max: int = 200) -> List[str]:
     lines = [
         f"- {llm_person_label(eng=eng)}",
         "  " + " ".join(bits),
-        f"  责任模块:{eng.modules_display() or '无'}",
         f"  职责:{duty[:duty_max] if duty else '无'}",
     ]
     return lines

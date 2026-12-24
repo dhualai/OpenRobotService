@@ -314,7 +314,7 @@ def _load_snapshot(task_id) -> Optional[dict]:
             return None
         rows = (
             db.query(TaskComment)
-            .filter(TaskComment.task_id == tid)
+            .filter(TaskComment.task_id == tid, TaskComment.is_public.is_(True))
             .order_by(TaskComment.id.asc())
             .all()
         )
@@ -332,6 +332,7 @@ def _load_snapshot(task_id) -> Optional[dict]:
             }
             for c in rows
         ]
+        from ai.core.task_adapter import public_summary_meta
         status = getattr(task.status, "value", task.status)
         return {
             "task": {
@@ -342,7 +343,7 @@ def _load_snapshot(task_id) -> Optional[dict]:
                 "assigned_to": task.assigned_to or "",
                 "created_by": task.created_by or "",
             },
-            "metadata": dict(task.metadata_info or {}),
+            "metadata": public_summary_meta(db, tid, task.metadata_info),
             "comments": comments,
         }
     except Exception as e:
@@ -483,6 +484,31 @@ def _has_active_run(task_id: int) -> bool:
         return False
 
 
+def _publication_guard(token, anchor):
+    """在写评论的事务内重查工单和公开讨论，模型运行期间不持锁。"""
+    def check(db, task_id):
+        from app.models.task import Task, TaskComment
+        from ai.agents.AiTaskPlatform.runtime import run_registry
+
+        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
+        if not task or task.status.value not in ACTIVE_STATUSES:
+            return False
+        meta = task.metadata_info or {}
+        if meta.get("ai_proactive_claim_token") != token or _participation_mode(meta) != "active":
+            return False
+        current = run_registry.current_run()
+        if current and current.superseded:
+            return False
+        if any(r["ticket_id"] == str(task_id) and r["kind"] == "discuss" for r in run_registry.snapshot()):
+            return False
+        latest = db.query(TaskComment.id).filter(
+            TaskComment.task_id == task_id, TaskComment.is_public.is_(True)
+        ).order_by(TaskComment.id.desc()).with_for_update().first()
+        return latest is not None and latest.id == anchor
+
+    return check
+
+
 async def _get_llm(llm):
     if llm is not None:
         return llm
@@ -524,7 +550,8 @@ async def evaluate_proactive_reply(
         )
         return {"task_id": tid, "skipped": True, "reason": gate["reason"]}
 
-    token = f"{tid}:{int(time.time() * 1000)}"
+    from uuid import uuid4
+    token = uuid4().hex
     if not _claim_task(tid, expected_checked=gate["last_checked"], token=token):
         return {"task_id": tid, "skipped": True, "reason": "claim_failed"}
 
@@ -577,6 +604,10 @@ async def evaluate_proactive_reply(
         logger.info(f"[proactive] skip task={tid} before_publish={guard_reason}")
         return {"task_id": tid, "skipped": True, "reason": guard_reason}
 
+    if latest_id != gate["anchor_id"]:
+        _release_claim(tid, token)
+        return {"task_id": tid, "skipped": True, "reason": "discussion_changed"}
+
     if agent is None:
         from ai.agents.AiTaskPlatform.pipeline import AiTaskAgent
         agent = AiTaskAgent()
@@ -584,7 +615,8 @@ async def evaluate_proactive_reply(
         result = await agent.discuss(
             task_id=str(tid),
             query=decision["query"],
-            context={"proactive": True, "trigger": TRIGGER_PROACTIVE},
+            context={"proactive": True, "trigger": TRIGGER_PROACTIVE,
+                     "_publish_guard": _publication_guard(token, latest_id)},
             username="",
             trigger=TRIGGER_PROACTIVE,
         )

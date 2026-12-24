@@ -148,14 +148,6 @@ class Settings(BaseSettings):
     WECHAT_APP_SECRET: str = Field(default="")
     WECHAT_ENCODING_AES_KEY: str = Field(default="")
 
-    # 微信开放平台「网站应用」扫码登录（ORS-1521 二期，qrconnect / snsapi_login）。
-    # WECHAT_OPEN_APP_ID 为空时扫码登录关闭（前端不展示入口、授权接口 503）。
-    # WECHAT_OPEN_QR_REDIRECT_URI 必须是开放平台后台「授权回调域」下的地址
-    # （如 https://usp.ep-zl.com/t/api/auth/wechat/qr/callback）。
-    WECHAT_OPEN_APP_ID: str = Field(default="")
-    WECHAT_OPEN_APP_SECRET: str = Field(default="")
-    WECHAT_OPEN_QR_REDIRECT_URI: str = Field(default="")
-
     # 企业微信群机器人 webhook（消息推送用）。形如：
     # https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
     # 留空则企业微信通知渠道不启用。

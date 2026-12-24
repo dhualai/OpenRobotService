@@ -104,7 +104,7 @@ async def backfill_verified_batch(batch_size: int = 50) -> dict:
             try:
                 # 读结案后的讨论（resolved_at 之后）
                 comments = db.query(TaskComment).filter(
-                    TaskComment.task_id == task.id,
+                    TaskComment.task_id == task.id, TaskComment.is_public.is_(True),
                 ).order_by(TaskComment.created_at.asc()).all()
                 resolved_at = getattr(task, "resolved_at", None) or getattr(task, "closed_at", None)
                 follow = []

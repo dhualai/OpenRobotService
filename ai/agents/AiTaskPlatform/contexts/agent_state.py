@@ -207,6 +207,13 @@ def load_state(task_id) -> dict:
         db = SessionLocal()
         try:
             row = db.query(TaskAgentState).filter(TaskAgentState.task_id == tid).first()
+            if row and not (isinstance(row.state, dict) and row.state.get("_public_only")):
+                from app.models.task import TaskComment
+                if db.query(TaskComment.id).filter(
+                    TaskComment.task_id == tid, TaskComment.id <= row.covered_comment_id,
+                    TaskComment.is_public.is_(False),
+                ).first():
+                    row = None  # 旧状态可能折叠了内部讨论，从公开原文重建。
         finally:
             db.close()
     except Exception as e:
@@ -236,7 +243,7 @@ def save_state(task_id, state: dict, covered_comment_id: int, rounds: int) -> bo
         if row is None:
             row = TaskAgentState(task_id=tid)
             db.add(row)
-        row.state = normalize_state(state)
+        row.state = {**normalize_state(state), "_public_only": True}
         row.covered_comment_id = int(covered_comment_id or 0)
         row.rounds = int(rounds or 0)
         db.commit()

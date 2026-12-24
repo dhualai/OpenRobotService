@@ -457,6 +457,16 @@ def _sweep_stale_tmp(max_age_s: float = STALE_TMP_AGE_S) -> int:
     return removed
 
 
+def _redact_groups(groups: dict) -> int:
+    from ai.agents.AiTaskPlatform.server_pull.redact import redact_entries
+
+    total = 0
+    for group in groups.values():
+        group["entries"], count = redact_entries(group.get("entries") or [])
+        total += count
+    return total
+
+
 def _materialize(sources: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """把（已脱敏的）各来源命中写成临时文件，供 log_analyze 接着读。失败不影响主流程。"""
     paths: List[str] = []
@@ -555,7 +565,6 @@ class UspLogWindowCapability(BaseCapability):
         at = None if _explicit_window(kwargs) else resolve_anchor(kwargs)  # 时间点前后最近命中要以它为准
 
         from ai.agents.AiTaskPlatform.server_pull import usp_ops
-        from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
 
         pid = f"{self.name}.pull"
         _emit(kwargs, pid, f"SSH 现场取证：{_fmt(start)} ~ {_fmt(end)}"
@@ -583,14 +592,7 @@ class UspLogWindowCapability(BaseCapability):
             else:
                 wnotes = list(wnotes) + [f"扩展检索失败，仅以原始任务号结果为准：{str(res2.get('error'))[:120]}"]
 
-        redacted = 0
-        for s in (res.get("sources") or {}).values():
-            clean = []
-            for line in s.get("entries") or []:
-                t, n = redact_text(line)
-                clean.append(t)
-                redacted += n
-            s["entries"] = clean
+        redacted = _redact_groups(res.get("sources") or {})
         paths, tmp_dirs = _materialize(res.get("sources") or {})
         text = render_window_evidence(
             res, env_id=env_id, anchor=anchor, vehicles=vehicles, tasks=tasks,
@@ -614,7 +616,6 @@ class UspLogWindowCapability(BaseCapability):
     async def _run_latest(self, kwargs: Dict[str, Any], env_id: int, vehicles: List[str], tasks: List[str],
                           sources: str, keywords: List[str]) -> CapabilityResult:
         from ai.agents.AiTaskPlatform.server_pull import usp_ops
-        from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
 
         pid = f"{self.name}.pull"
         _emit(kwargs, pid, "现场最新日志记录（不限时间点）" + (f"：{' / '.join(keywords)}" if keywords else ""),
@@ -624,15 +625,8 @@ class UspLogWindowCapability(BaseCapability):
             _emit(kwargs, pid, f"现场最新日志读取失败：{str(res.get('error'))[:80]}", "completed")
             return _fail(f"现场最新日志读取失败：{res.get('error')}", env_id=env_id)
 
-        redacted = 0
         groups = res.get("groups") or {}
-        for g in groups.values():
-            clean = []
-            for line in g.get("entries") or []:
-                t_, n = redact_text(line)
-                clean.append(t_)
-                redacted += n
-            g["entries"] = clean
+        redacted = _redact_groups(groups)
         text = render_latest_evidence(res, env_id=env_id, vehicles=vehicles, tasks=tasks, keywords=keywords,
                                       requested_sources=sources, redacted=redacted,
                                       inventory=usp_ops.peek_inventory(env_id))

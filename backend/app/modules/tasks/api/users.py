@@ -11,6 +11,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 
 from app.core.database import db_manager, UserDB
+from app.services.redispatch_tip_service import profile_missing_fields
 from app.modules.admin.api.auth import get_current_active_user_from_token
 
 router = APIRouter(tags=["tasks"])
@@ -26,7 +27,7 @@ class AssignableUser(BaseModel):
     job_level: Optional[int] = None
     modules: Optional[List[str]] = None
     duty: Optional[str] = None
-    # 是否有职责画像（department 或 responsibility_modules 或 duty_text 任一非空）
+    # 双树派单画像是否完整（部门和职级）
     has_profile: bool = False
 
 
@@ -65,9 +66,18 @@ async def list_assignable_users(
     limit: int = Query(1000, ge=1, le=2000, description="返回的最大记录数"),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
+    return load_assignable_users(keyword=keyword, skip=skip, limit=limit)
+
+
+def load_assignable_users(*, keyword=None, skip=0, limit=None, user_id=None, active_only=False) -> List[AssignableUser]:
+    """选人接口及重派候选共用同一份部门、职级和展示信息。"""
     db = db_manager.get_db()
     try:
         query = db.query(UserDB)
+        if user_id:
+            query = query.filter(UserDB.id == user_id)
+        if active_only:
+            query = query.filter(UserDB.status == "active")
         if keyword:
             kw = f"%{keyword.strip()}%"
             query = query.filter(
@@ -86,7 +96,7 @@ async def list_assignable_users(
             modules = _modules_to_flat(getattr(r, "responsibility_modules", None))
             duty = (getattr(r, "duty_text", None) or "").strip() or None
             job_level = getattr(r, "job_level", None) or None
-            has_profile = bool(dept_name or modules or duty)
+            has_profile = not profile_missing_fields(dept_name, job_level)
             out.append(AssignableUser(
                 id=r.id,
                 username=r.username,

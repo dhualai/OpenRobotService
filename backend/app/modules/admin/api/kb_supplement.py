@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
-from app.core.user_identity import to_user_id
+from app.core.user_identity import to_user_id, user_matches
 from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.models.wxpay import RewardRecord
@@ -128,14 +128,22 @@ def _is_assignee(uid: str, assignee: str | None) -> bool:
 
 
 def _is_supplement_submitter(q: KbSupplementQuestion,
-                             user: Dict[str, Any]) -> bool:
+                             user: Dict[str, Any],
+                             ticket: Optional[Ticket] = None) -> bool:
     """工单制补充：q.assignee_id 是提交答案的原接单人快照。
 
     接单人提交后可通过小程序完成填写，禁止他再以审核人身份通过/驳回自己提交的内容。
+    例外：工单提单人/审核人与原接单人是同一人（自己给自己派补充单，常见于知识库管理员
+    自己补充知识）时没有独立审核人，允许其审核通过，避免提交后死局。
     """
     if not q.ticket_id:
         return False
-    return _is_assignee(_uid(user), q.assignee_id)
+    if not _is_assignee(_uid(user), q.assignee_id):
+        return False
+    creator = getattr(ticket, "created_by", None) if ticket is not None else None
+    if creator and user_matches(user, creator):
+        return False
+    return True
 
 
 async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
@@ -409,7 +417,8 @@ async def question_detail(
                     await db.commit()
     can_review_role = bool(_is_reviewer(user) or _is_admin(user))
     # 审核权限按单收敛：接单人不能审核自己提交的内容；审核列表权限仅代表可进入工作台
-    can_review = bool(can_review_role and not _is_supplement_submitter(q, user))
+    # （自己给自已派的补充单由 _is_supplement_submitter 放行，避免无独立审核人死局）
+    can_review = bool(can_review_role and not _is_supplement_submitter(q, user, ticket_obj))
     # 工单详情页的审核按钮只给「提交审核后工单转到的审核人（提单人）」，与工作台审核区分
     ticket_reviewer = bool(
         ticket_obj is not None and ticket_obj.assigned_to
@@ -784,7 +793,8 @@ async def approve_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
-    if _is_supplement_submitter(q, user):
+    ticket_obj = await db.get(Ticket, int(q.ticket_id)) if q.ticket_id else None
+    if _is_supplement_submitter(q, user, ticket_obj):
         raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库")
@@ -885,7 +895,8 @@ async def reject_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
-    if _is_supplement_submitter(q, user):
+    ticket_obj = await db.get(Ticket, int(q.ticket_id)) if q.ticket_id else None
+    if _is_supplement_submitter(q, user, ticket_obj):
         raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库，不能驳回")
@@ -895,7 +906,7 @@ async def reject_question(
     # 驳回后工单回到原接单人，保证他能继续修改并重新提交审核
     # （_require_handler 以工单当前处理人为准）。
     if q.ticket_id and q.assignee_id:
-        ticket = await db.get(Ticket, int(q.ticket_id))
+        ticket = ticket_obj or await db.get(Ticket, int(q.ticket_id))
         if ticket is not None and ticket.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
             await TicketService.assign_ticket(db, ticket.id, str(q.assignee_id))
     await db.commit()

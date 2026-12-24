@@ -142,10 +142,16 @@ describe('USP 快速单复用原有工单详情', () => {
     });
   });
 
-  it('自动版本单继续使用版本进度详情', async () => {
-    renderDetail('release', { usp_version: { id: 'usp_v2111', semver: 'v2.11.1' }, trigger: 'usp_weekly' });
+  it.each([
+    { project: 'ORS服务号', metadata: { trigger: 'ors_manual', ors_version: { semver: '1.1.0' } }, tone: 'release' },
+    { project: 'USP产品', metadata: { trigger: 'usp_weekly', usp_version: { id: 'usp_v2111', semver: 'v2.11.1' } }, tone: undefined },
+  ])('$project 版本单保留共同进度布局并应用自己的主题', async ({ project, metadata, tone }) => {
+    renderDetail('release', metadata, { project_name: project });
 
-    expect(await screen.findByText('版本进度')).toBeInTheDocument();
+    const progress = await screen.findByText('版本进度');
+    const page = progress.closest('.task-detail-page');
+    if (tone) expect(page).toHaveAttribute('data-product-tone', tone);
+    else expect(page).not.toHaveAttribute('data-product-tone');
     expect(await screen.findByText('测试验收')).toBeInTheDocument();
   });
 

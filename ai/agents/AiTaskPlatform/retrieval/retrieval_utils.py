@@ -7,6 +7,22 @@
 只把"格式化结果列表"这一不依赖 self 的纯逻辑提出来复用）。
 """
 
+def resolve_query(kwargs: dict) -> str:
+    """调度 goal → 用户原话 → 工单摘要，避免 LLM 漏填 goal 时检索空跑。"""
+    q = (kwargs.get("query") or kwargs.get("query_text") or "").strip()
+    if q:
+        return q
+    q = (kwargs.get("user_query") or "").strip()
+    if q:
+        return q
+    ct = kwargs.get("current_task") or {}
+    if isinstance(ct, dict):
+        return (
+            ct.get("problem_summary") or ct.get("title") or ct.get("description") or ""
+        ).strip()
+    return ""
+
+
 # 结果前缀标签（按检索类型）
 _KIND_LABEL = {
     "troubleshooting": "排查树",

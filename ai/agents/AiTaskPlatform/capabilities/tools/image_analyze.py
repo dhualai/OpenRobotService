@@ -43,31 +43,27 @@ class ImageAnalyzeCapability(BaseCapability):
     tags = ["image", "图片", "截图"]
 
     async def run(self, **kwargs) -> CapabilityResult:
-        attachments = kwargs.get("attachments")
-        # 兜底：本次"需新读"附件为空时，回退到全量附件（all_attachments），
-        # 覆盖已解读(known)图片或用户要求"分析全部附件"的场景。只保留图片类附件。
+        attachments = kwargs.get("requested_images") or [
+            a for a in kwargs.get("attachments") or [] if _is_image_att(a)
+        ]
         if not attachments:
-            all_atts = kwargs.get("all_attachments") or []
-            img_atts = [
-                a for a in all_atts
-                if _is_image_att(a)
-            ]
-            if img_atts:
-                from ai.core.logging import get_logger
-                get_logger("TASK_AGENT").info(
-                    f"[image_analyze] attachments 为空，回退全量图片附件({len(img_atts)} 个)"
-                )
-                attachments = img_atts
+            attachments = [a for a in kwargs.get("all_attachments") or [] if _is_image_att(a)]
         if not attachments:
             return CapabilityResult.failure("图片分析需要 attachments 参数（含图片的附件列表）")
 
         img_ctx = kwargs.get("img_ctx")
         try:
             from ai.agents.AiTaskPlatform.attachments.parser import analyze_images
-            result = await analyze_images(attachments, img_ctx)
-            if not result:
+            analyzed = []
+            descriptions = {}
+            result = await analyze_images(attachments, img_ctx, analyzed=analyzed, descriptions=descriptions)
+            if not result or not analyzed:
                 return CapabilityResult(text="（图片分析未得到结论）", meta={}, ok=False, error="图片分析无结论")
-            return CapabilityResult(text=result, meta={"has_image": True}, ok=True)
+            if len(analyzed) < len(attachments):
+                result += f"\n本轮仅分析了 {len(analyzed)}/{len(attachments)} 张图片，请勿推断其余图片内容。"
+            return CapabilityResult(text=result, meta={
+                "has_image": True, "attachment_summaries": descriptions,
+            }, ok=True)
         except Exception as e:
             logger.warning(f"ImageAnalyzeCapability 执行失败: {e}")
             return CapabilityResult.failure(f"图片分析失败: {type(e).__name__}: {e}")

@@ -328,6 +328,9 @@ class LogAnalyzeCapability(BaseCapability):
                 "log_file": name,
                 "tried_files": tried_names,
             }
+            source = (kwargs.get("log_sources") or {}).get(raw_path)
+            if source and not weak:
+                meta["attachment_summaries"] = {source: result.conclusion[:800]}
             text = rendered_result
             if collected_window:
                 meta["window"] = collected_window

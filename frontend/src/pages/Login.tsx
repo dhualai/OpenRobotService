@@ -10,7 +10,6 @@ import API_CONFIG from '@/config/api';
 import { WECHAT_CONFIG } from '@/config/wechat';
 import { getClientMode } from '@/shared/utils/clientMode';
 import GoogleLoginButton from '@/shared/components/GoogleLoginButton';
-import WechatQrLoginButton from '@/shared/components/WechatQrLoginButton';
 import { buildWechatAuthUrl, buildStateFromPath } from '@/shared/utils/url';
 
 /* ---------- 图标 ---------- */
@@ -166,25 +165,6 @@ export default function Login() {
       navigate(from, { replace: true });
     } catch (err) {
       Toast({ message: `谷歌登录失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  }, [login, navigate, from]);
-
-  // 微信扫码登录（ORS-1521 二期）：弹窗回调页回传一次性 ticket → /auth/wechat/qr/exchange 换双 token
-  const handleWechatQrTicket = useCallback(async (ticket: string) => {
-    setLoading(true);
-    try {
-      const request = createRequest(API_CONFIG.AUTH.BASE_URL, '认证服务');
-      const data = await request<{ access_token: string; refresh_token: string; expires_in: number; username: string }>(
-        '/wechat/qr/exchange',
-        { method: 'POST', body: JSON.stringify({ ticket }), skipAuth: true },
-      );
-      login(data, data.username);
-      Toast({ message: '登录成功', theme: 'success' });
-      navigate(from, { replace: true });
-    } catch (err) {
-      Toast({ message: `微信扫码登录失败: ${err instanceof Error ? err.message : '未知错误'}`, theme: 'error' });
     } finally {
       setLoading(false);
     }
@@ -382,12 +362,11 @@ export default function Login() {
           </button>
         )}
 
-        {/* 其他登录方式（ORS-1521）：谷歌（OAuth 弹窗直连）+ 微信扫码（开放平台 qrconnect，未配置时自动隐藏） */}
+        {/* 其他登录方式（ORS-1521）：谷歌（GIS 加载失败自动重试一次并给出可操作提示）；微信扫码二期接入 */}
         {!isWechat && mode === 'login' && (
           <>
             <div className="login-divider">其他登录方式</div>
             <GoogleLoginButton onCredential={handleGoogleCredential} />
-            <WechatQrLoginButton onTicket={handleWechatQrTicket} />
           </>
         )}
 

@@ -1,14 +1,6 @@
-"""人员展示写法、标签与模糊强信号判定。"""
+"""人员展示写法与模糊强信号判定。"""
 
-from typing import Any, Dict, List, Optional
-
-
-TAG_CREATOR = "提单人"
-TAG_CONTACT = "项目对接人"
-TAG_PREFERRED = "倾向接单人"
-TAG_PREV_UNSATISFIED = "原用户不满意的接单人"
-TAG_MISASSIGN_CONFIRMED = "转派纠正"
-TAG_MISASSIGN_REJECTED = "曾错派"
+from typing import Any, Optional
 
 
 def llm_person_label(
@@ -26,26 +18,6 @@ def llm_person_label(
     eid_s = str(eid or "").strip() or "?"
     name_s = str(name or "").strip() or "未知"
     return f"姓名:{name_s} ID:{eid_s}"
-
-
-def score_tag_labels(d: Optional[Dict[str, Any]]) -> List[str]:
-    """从分数字典取出身份标签（顺序：提单人 → 对接人 → 原不满意 → 倾向）。"""
-    if not d:
-        return []
-    tags: List[str] = []
-    if d.get("is_creator"):
-        tags.append(TAG_CREATOR)
-    if d.get("contact_assignee"):
-        tags.append(TAG_CONTACT)
-    if d.get("prev_unsatisfied"):
-        tags.append(TAG_PREV_UNSATISFIED)
-    if d.get("preferred_assignee"):
-        tags.append(TAG_PREFERRED)
-    if d.get("misassign_confirmed"):
-        tags.append(TAG_MISASSIGN_CONFIRMED)
-    if d.get("misassign_rejected"):
-        tags.append(TAG_MISASSIGN_REJECTED)
-    return tags
 
 
 def match_vague_strong_signal(ticket, config) -> bool:

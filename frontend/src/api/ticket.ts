@@ -186,7 +186,7 @@ export interface RedispatchCandidate {
   job_level?: number | null;
   modules?: string[] | null;
   duty?: string | null;
-  // 画像缺失英文字段（department/job_level/responsibility_modules），供前端权威判定"待补充画像"
+  // 画像缺失英文字段（department/job_level），供前端权威判定"待补充画像"
   missing?: string[] | null;
   scores?: { llm?: number; semantic?: number; history?: number; total?: number } | null;
   tags?: string[] | null;

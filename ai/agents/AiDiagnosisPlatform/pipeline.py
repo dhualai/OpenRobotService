@@ -1826,7 +1826,7 @@ _PLANNER_TOOLS = [
         "description": "检索知识库（操作手册/FAQ/排查手册/错误码）。回答操作步骤、"
                        "错误码含义、故障排查、平台功能问题前调用。",
         "parameters": {"type": "object", "properties": {
-            "query": {"type": "string", "description": "检索词，10-25字，保留错误码/车型/专有名词"},
+            "query": {"type": "string", "description": "检索词：直接使用用户原话（保留原词原句，不要改写成概括/列举词）；用户原话过短或指代不明时才补少量关键词"},
         }, "required": ["query"]},
     }},
     {"type": "function", "function": {
@@ -1957,8 +1957,8 @@ _PLANNER_SYSTEM = (
     "不要追问补充字段——项目/版本/字段由服务端后续流程和弹窗完成\n"
     "- 用户只是说「帮我转工单/提单」、内容来自前面的诊断结论 → 不要调 quick_ticket，"
     "走普通 ticket 流程\n"
-    "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（把用户问题转成10-25字检索词，"
-    "保留错误码/车型/专有名词）\n"
+    "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（query 直接用用户原话，保留原词原句，"
+    "不要改写成「xx 列表」之类的概括/列举词；用户原话过短或指代不明时才补少量关键词）\n"
     "- 用户描述设备故障/异常现象（车不动、报错、通信断、任务失败等）想知道原因或解法 → "
     "search_history_tickets 查历史工单实战经验（与 search_kb 并行：一个查手册一个查实战，"
     "都调不冲突；纯平台功能/操作咨询不需要它）\n"
@@ -2000,6 +2000,29 @@ _TOOL_STATUS_LABELS = {
     "web_search": "联网搜索中…",
     "usp_to_keti_landmark": "地图转换中…",
 }
+
+# 规划器并行选了 search_kb + 其他工具时，前端只展示一个过程文案，必须同时
+# 体现知识库检索，否则用户会以为只查了工单/项目、没查资料。
+_TOOL_STATUS_WITH_KB = {
+    "search_history_tickets": "检索资料和历史工单中…",
+    "lookup_ticket": "查询工单并检索资料中…",
+    "list_user_projects": "检索资料并查询项目中…",
+    "project_disambiguate": "检索资料并确认项目中…",
+}
+
+
+def _plan_tool_status(plan: Optional[list]) -> tuple[str, str]:
+    """规划器选中的资料工具 → 前端过程提示 (tool, label)。"""
+    names = [
+        item[0] for item in (plan or [])
+        if isinstance(item, tuple) and item and isinstance(item[0], str)
+    ]
+    first_tool = next((name for name in names if name in _TOOL_STATUS_LABELS), "")
+    if not first_tool:
+        return "", ""
+    if "search_kb" in names and first_tool in _TOOL_STATUS_WITH_KB:
+        return first_tool, _TOOL_STATUS_WITH_KB[first_tool]
+    return first_tool, _TOOL_STATUS_LABELS[first_tool]
 
 
 def _pick_web_search_query(raw_query: str, plan: Optional[list]) -> str:
@@ -4990,6 +5013,24 @@ class AiDiagnosisPlatform:
                         f"其中原词/改写词未命中{len(_img_new)}条"
                         + (f": {_img_desc}" if _img_new else "（无新增）"))
 
+        # 1218：query_override（规划器给 search_kb 的检索词）会整句顶掉用户原话。
+        # 规划器改写常把原话里的关键表述改丢——实锤：「适配层可能出现的报错都有哪些」
+        # 原话检索能命中 team 域 FAQ「6. 异常处理」排第 1（含 4 条适配层报错），
+        # 被改成「适配层 报错 错误码 列表」后同一块 dense 排 113、进不了 top5 →
+        # 模型答「手册没有适配层报错清单」。原话也查一路并入并集（后续池选/精排统一裁决）。
+        _orig_results = []
+        _orig_q = (getattr(state, "original_query", "") or "").strip()
+        if query_override and _orig_q and _orig_q != search_query:
+            _orig_results = await self._three_way_retrieve(_orig_q, domains=_vm_domains)
+            _orig_ids = ({r.id for r in _domain_results} | {r.id for r in _rw_results}
+                         | {r.id for r in _img_results})
+            _orig_new = [r for r in _orig_results if r.id not in _orig_ids]
+            _orig_desc = " | ".join(
+                f"[{r.sub_domain or '-'}]{(r.title or '(无标题)')[:24]}" for r in _orig_new[:3])
+            logger.info(f"[retrieve] 原话捞回: q='{_orig_q[:40]}' 命中{len(_orig_results)} "
+                        f"其中改写词未命中{len(_orig_new)}条"
+                        + (f": {_orig_desc}" if _orig_new else "（无新增）"))
+
         # sub_domain → 标签映射（单一注册表：ai/core/kb_taxonomy.py）
         from ai.core.kb_taxonomy import sub_domain_label
 
@@ -5033,7 +5074,8 @@ class AiDiagnosisPlatform:
                 f"则这些是相关知识而非错误码，请正常引用，不要告知用户\"未收录\"。\n---")
 
         # 三路结果合并（原词 + 改写词双查并集）→ 去重
-        all_results = list(_cheduan_exact) + _domain_results + _rw_results + _img_results
+        all_results = (list(_cheduan_exact) + _domain_results + _rw_results
+                       + _img_results + _orig_results)
         seen = set()
         uniq = []
         for r in all_results:
@@ -7820,13 +7862,11 @@ class AiDiagnosisPlatform:
                     "stage": "web_searching", "tool": "web_search",
                     "label": _TOOL_STATUS_LABELS["web_search"]}}
             else:
-                _first_tool = next(
-                    (n for n, _a in ((_plan[1] if _plan else []) or [])
-                     if n in _TOOL_STATUS_LABELS), "")
+                _first_tool, _first_label = _plan_tool_status(_plan[1] if _plan else None)
                 if _first_tool and _intent in ("diagnosis", "ticket"):
                     yield {"event": "status", "data": {
                         "stage": "tool_running", "tool": _first_tool,
-                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
+                        "label": _first_label}}
 
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、

@@ -4,7 +4,7 @@
 //   ⓪ 项目对接人：有则置顶并标「项目对接人」（临时，方便现场认人；无对接人不展示本组）
 //   ① 精排推荐：精排分数前 5
 //   ② 全部用户：有画像的候选 + 全量可指派用户
-//   ③ 待补充：无职责画像的候选——排最后
+//   ③ 待补充：部门或职级缺失的候选——排最后
 // 交互：单选（可取消），选中项以品牌浅底 + ✓ 表示。
 // 配色：一律使用全局设计 token（蒂芙尼蓝 --primary / --blue-*），与
 //       UserSelect / chip-dropdown 等既有选中态保持一致，禁止硬编码色值。
@@ -35,14 +35,12 @@ function hasContactTag(c: RedispatchCandidate): boolean {
   return (c.tags || []).includes(CONTACT_TAG);
 }
 
-/** 是否"有职责画像"：以责任模块/职责文本为准——只要有 modules 或 duty 就算有画像。
- *  department/job_level 缺失不算"整张画像缺失"（那只是组织归属信息）；仅当 modules/duty 都空才视为待补画像。 */
-function hasProfile(c: RedispatchCandidate): boolean {
-  return (
-    !!(c.department && String(c.department).trim()) ||
-    !!(c.modules && c.modules.length) ||
-    !!(c.duty && String(c.duty).trim())
-  );
+/** 双树准入看部门和职级，兼容含旧责任模块缺项的历史快照。 */
+function profileMissing(c: Pick<RedispatchCandidate, 'department' | 'job_level'>): string[] {
+  const missing: string[] = [];
+  if (!c.department?.trim()) missing.push('department');
+  if (!c.job_level) missing.push('job_level');
+  return missing;
 }
 
 function GroupLabel({ label }: { label: string }) {
@@ -130,7 +128,7 @@ export default function RedispatchCandidateList({
     job_level: u.job_level ?? null,
     modules: u.modules || [],
     duty: u.duty || null,
-    missing: (u.department || u.modules?.length || u.duty) ? [] : ['department'],
+    missing: profileMissing(u),
   });
   const searchResults = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -210,8 +208,8 @@ export default function RedispatchCandidateList({
   // - 「项目对接人」= 后端打标置顶的对接人（临时）；没有则不展示本组。
   // - 「精排推荐」= 真正有精排分数（scores.total>0）的候选，按分数降序取前 5
   //   （避免把「无精排分、仅兜底补齐」的人误标为精排推荐）。
-  // - 「全部用户」= 默认主体：候选里有职责画像的 + 全量可指派用户里有画像的，合并去重。
-  // - 「待补充画像」= 真无职责画像（modules/duty 都空）的候选，仅少量。
+  // - 「全部用户」= 默认主体：部门和职级完整的候选及可指派用户，合并去重。
+  // - 「待补充画像」= 部门或职级缺失的候选。
   // list 为空（无精排候选快照）时，仍展示「全部用户」分组与搜索框，保证有可选项。
   const contactPinned = list.filter(hasContactTag).map((c) => {
     const tags = c.tags || [];
@@ -226,21 +224,21 @@ export default function RedispatchCandidateList({
   const top = ranked.slice(0, 5);
 
   // 全部用户：候选中有画像的 + 全部可指派用户中有画像的，合并去重（对接人已置顶组，这里剔除）
-  const candWithProfile = list.filter((c) => hasProfile(c) && !contactIds.has(c.engineer_id));
+  const candWithProfile = list.filter((c) => !profileMissing(c).length && !contactIds.has(c.engineer_id));
   const allGroupData: RedispatchCandidate[] = [...candWithProfile];
   const allSeen = new Set<string>([
     ...allGroupData.map((c) => c.engineer_id),
     ...contactIds,
   ]);
   for (const u of allUsers) {
-    if (!u.has_profile || allSeen.has(u.id)) continue;
+    if (allSeen.has(u.id) || profileMissing(u).length) continue;
     const cand = toCandidate(u);
     allSeen.add(u.id);
     allGroupData.push(cand);
   }
 
-  // 待补充画像：候选里既无职责画像、又不在置顶/全部用户里的
-  const noProfile = list.filter((c) => !hasProfile(c) && !contactIds.has(c.engineer_id));
+  // 待补充画像：排除已置顶或由最新用户资料补齐的候选
+  const noProfile = list.filter((c) => !allSeen.has(c.engineer_id));
 
   const groups: Array<{ key: GroupKey; label: string; data: RedispatchCandidate[] }> = [
     { key: 'contact', label: '项目对接人', data: contactPinned },

@@ -103,7 +103,7 @@ export default function UspReleaseTask({ versionId, onEdit }: { versionId: strin
   return <UspCard title="开发进度与工单" action={action}>
     <section aria-label="版本单">
       <UspResourceState {...resource} label="版本单" />
-      {state?.task ? <div className="usp-release-ticket">
+      {state?.task ? <div className="usp-release-ticket" data-product-tone={product === 'ors' ? 'release' : undefined}>
         <div className="usp-release-ticket__header">
           <span className="usp-badge">版本单 · v{versionId}</span>
           <Link className="usp-ticket-title" to={`/tasks/${state.task.id}`}><span>#{state.task.id}</span> {state.task.title}</Link>

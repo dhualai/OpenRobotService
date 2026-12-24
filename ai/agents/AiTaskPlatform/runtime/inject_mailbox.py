@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from typing import Iterable
 
+from . import run_registry
+
 _lock = asyncio.Lock()
 _boxes: dict[str, dict[str, list[str]]] = {}
 
@@ -27,31 +29,56 @@ def _empty() -> dict[str, list[str]]:
     return {"steer": [], "followup": []}
 
 
+def _take(key: str, lane: str) -> list[str]:
+    box = _boxes.get(key)
+    if not box:
+        return []
+    items, box[lane] = box[lane], []
+    if not any(box.values()):
+        _boxes.pop(key, None)
+    return items
+
+
 async def put(task_id: str | int | None, text: str, lane: str = "steer") -> None:
     key = _key(task_id)
     body = (text or "").strip()
     if not key or not body:
         return
     async with _lock:
+        if _lane(lane) == "steer":
+            owner = run_registry.steering_owner(key)
+            if owner and not owner.steering_closed:
+                # 先接收运行开始前暂存的补充，顺序为继承、暂存、本轮新增。
+                owner.steering.extend(_take(key, "steer"))
+                owner.steering.append(body)
+                return
         box = _boxes.setdefault(key, _empty())
         box[_lane(lane)].append(body)
 
 
-async def drain(task_id: str | int | None, lane: str = "steer") -> list[str]:
+async def drain(task_id: str | int | None, lane: str = "steer", *, final: bool = False) -> list[str]:
     """取走指定队列。默认只取 steer，当前排查读不到 followup。"""
     key = _key(task_id)
     if not key:
         return []
     chosen = _lane(lane)
     async with _lock:
-        box = _boxes.get(key)
-        if not box:
+        run = run_registry.current_run() if chosen == "steer" else None
+        if run and (run.ticket_id != key or run.superseded or run.steering_closed
+                    or run.status != run_registry.STATUS_RUNNING):
             return []
-        items = box.get(chosen) or []
-        box[chosen] = []
-        if not box.get("steer") and not box.get("followup"):
-            _boxes.pop(key, None)
-    return [x for x in items if x]
+        if chosen == "followup":
+            return _take(key, chosen)
+        owner = run_registry.steering_owner(key)
+        if not run:
+            return _take(key, chosen) if owner is None else []
+        if owner is run:
+            run.steering.extend(_take(key, chosen))
+        pending = run.steering[run.consumed:]
+        run.consumed = len(run.steering)
+        # 最终提示已组装，晚到的补充留在工单邮箱，供下轮读取。
+        run.steering_closed = final
+        return pending
 
 
 def format_block(texts: Iterable[str]) -> str:

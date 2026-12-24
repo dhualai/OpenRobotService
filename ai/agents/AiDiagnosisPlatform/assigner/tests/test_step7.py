@@ -108,11 +108,10 @@ class TestRunStep7:
         """正常流程：无对接人时派项目表上的经理，不看精排。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-pm", "u-cfg"}):
+        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")):
             out = flow._run_step7(
-                _ticket(), None, None, [_eng("u-other", "路人")], REASON_STEP6, "[派单:t-step7]",
+                row, None, None, [_eng("u-other", "路人")], REASON_STEP6, "[派单:t-step7]",
             )
         assert out.engineer_id == "u-pm"
         assert out.engineer_name == "现场经理"
@@ -122,11 +121,10 @@ class TestRunStep7:
         """正常流程：兜底人可以不在智能派单准入池（画像不必完整）。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
-             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-out", "u-pm"}):
+        with patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
+             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-out", "u-pm"}, "")):
             out = flow._run_step7(
-                _ticket(), "u-out", "编外对接", [_eng("u-other", "路人")],
+                row, "u-out", "编外对接", [_eng("u-other", "路人")],
                 REASON_STEP6, "[派单:t-step7]",
             )
         assert out.engineer_id == "u-out"
@@ -135,11 +133,10 @@ class TestRunStep7:
     def test_empty_returns_unassignable(self):
         """异常流程：对接人、项目经理、配置都空 → 未指派结果，写 tip 标记，不抛错。"""
         flow = DispatchFlow()
-        with patch.object(DispatchFlow, "_load_project_row", return_value=None), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
-             patch.object(DispatchFlow, "_active_user_ids", return_value=set()):
+        with patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
+             patch.object(DispatchFlow, "_active_users", return_value={}):
             out = flow._run_step7(
-                _ticket(), None, None, [_eng("u-a", "甲")], REASON_STEP6, "[派单:t-step7]",
+                None, None, None, [_eng("u-a", "甲")], REASON_STEP6, "[派单:t-step7]",
             )
         assert out.engineer_id == ""
         assert out.decision_type == "fallback"
@@ -151,11 +148,10 @@ class TestRunStep7:
         """兜底人已不在 active 用户表时跳过，继续尝试下一级。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-pm", "u-cfg"}):
+        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")):
             out = flow._run_step7(
-                _ticket(), "u-gone", "已离职对接", [_eng("u-a", "甲")],
+                row, "u-gone", "已离职对接", [_eng("u-a", "甲")],
                 REASON_STEP6, "[派单:t-step7]",
             )
         assert out.engineer_id == "u-pm"
@@ -165,11 +161,10 @@ class TestRunStep7:
         """对接人、项目经理、配置项目经理都失效时返回未指派。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_load_project_row", return_value=row), \
-             patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_user_ids", return_value={"u-other"}):
+        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
+             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-other"}, "")):
             out = flow._run_step7(
-                _ticket(), "u-gone", "已离职对接", [_eng("u-a", "甲")],
+                row, "u-gone", "已离职对接", [_eng("u-a", "甲")],
                 REASON_STEP6, "[派单:t-step7]",
             )
         assert out.engineer_id == ""

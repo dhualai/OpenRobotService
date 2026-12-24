@@ -39,7 +39,7 @@ def _is_diagnosed(task_id: int) -> bool:
     try:
         return db.query(TaskComment).filter(
             TaskComment.task_id == task_id,
-            TaskComment.created_by == "U老师",
+            TaskComment.created_by == "U老师", TaskComment.is_public.is_(True),
         ).first() is not None
     finally:
         db.close()

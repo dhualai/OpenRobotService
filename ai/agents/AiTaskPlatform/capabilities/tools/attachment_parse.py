@@ -30,23 +30,14 @@ class AttachmentParseCapability(BaseCapability):
     tags = ["attachment", "附件"]
 
     async def run(self, **kwargs) -> CapabilityResult:
-        attachments = kwargs.get("attachments")
-        # 兜底：本次"需新读"附件为空时，回退到全量附件（all_attachments），
-        # 覆盖用户明确要求"分析全部附件"但它们此前已被标记为已解读(known)的情况。
-        if not attachments:
-            all_atts = kwargs.get("all_attachments")
-            if all_atts:
-                from ai.core.logging import get_logger
-                get_logger("TASK_AGENT").info(
-                    f"[attachment_parse] attachments 为空，回退全量 all_attachments({len(all_atts)} 个)"
-                )
-                attachments = all_atts
+        attachments = kwargs.get("attachments") or kwargs.get("all_attachments")
         if not attachments:
             return CapabilityResult.failure("附件解析需要 attachments 参数")
 
         try:
             from ai.agents.AiTaskPlatform.attachments.parser import parse_attachments
-            result = await parse_attachments(attachments)
+            extracted = []
+            result = await parse_attachments(attachments, extracted=extracted)
             # result 是 AttachmentAnalysis（Pydantic BaseModel），用 model_dump 取字段
             data = result.model_dump() if hasattr(result, "model_dump") else {}
             has_logs = data.get("has_logs", False)
@@ -66,7 +57,8 @@ class AttachmentParseCapability(BaseCapability):
 
             return CapabilityResult(
                 text=text,
-                meta={"file_count": data.get("file_count", 0), "has_logs": has_logs},
+                meta={"file_count": data.get("file_count", 0), "has_logs": has_logs,
+                      "extracted_paths": extracted},
                 ok=True,
             )
         except Exception as e:

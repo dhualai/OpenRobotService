@@ -28,7 +28,7 @@ import json
 import re
 import time as _time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.capabilities.core.registry import CapabilityRegistry
@@ -227,6 +227,15 @@ def _executed_block(plan_all: list, results: dict) -> str:
             text = text[:budget] + "…（已截断）"
         lines.append(f"- {cap}（{goal}）：{text or '（空）'} {mark}")
     return "\n".join(lines)[:_EXECUTED_BLOCK_CHARS]
+
+
+@dataclass
+class RequiredStep:
+    """调用方指定的必查项。运行参数仅用于执行，不进入展示计划。"""
+    capability: str
+    goal: str
+    query: str
+    overrides: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -489,6 +498,7 @@ class Supervisor:
         max_sub_tasks: int = MAX_SUB_TASKS,
         runtime_ctx: Optional[dict] = None,
         on_progress: Optional[Callable[[dict], Any]] = None,
+        required_steps: Iterable[RequiredStep] = (),
     ) -> dict:
         """执行一次排查编排，返回结构化结果。
 
@@ -499,6 +509,7 @@ class Supervisor:
             runtime_ctx: 运行时上下文 dict（产品无关），派给每个能力时注入 kwargs。
                 能力所需的资源（如 log_analyze 的 log_path、robot_type 等）从这里拿，
                 调度 LLM 不需要知道这些。
+            required_steps: 规划结束后按需迭代，只补派未执行的必查项。
             on_progress: 可选进度回调，每当某个能力状态变更（开始/完成）时触发一次，
                 入参为 {"id","description","status","capability","phase"}，供上层把
                 todo 的实时进展推给前端动态执行过程展示。
@@ -514,10 +525,11 @@ class Supervisor:
         """
         t0 = _time.perf_counter()
         caps = CapabilityRegistry.list_available() if available_caps is None else available_caps
-        self._runtime_ctx = runtime_ctx or {}  # 供 _dispatch 注入给能力
+        self._runtime_ctx = runtime_ctx if runtime_ctx is not None else {}
         self._runtime_ctx.setdefault("round_supplements", [])
         cap_usage.ledger(self._runtime_ctx)  # 本次请求的配额台账（幂等）
         # 本次请求里已用满的能力，从可选集里物理摘掉（同一 runtime_ctx 再跑一轮时命中）
+        allowed = set(caps)
         caps = cap_usage.drop_exhausted(self._runtime_ctx, caps)
         if not isinstance(self._runtime_ctx.get("trace_bus"), TraceBus):
             self._runtime_ctx["trace_bus"] = TraceBus()
@@ -586,6 +598,7 @@ class Supervisor:
                     rounds.append({"round": rnd + 1, "stop": "规划器判定无需再派"})
                     break
 
+                offset = len(todo._items)
                 for step in decision.plan:
                     todo.add(step.get("goal") or step.get("capability"),
                              capability=step.get("capability", ""))
@@ -593,7 +606,7 @@ class Supervisor:
 
                 if rnd == 0:
                     await self._consume_injects(todo, _emit)
-                got = await self._dispatch(decision.plan, todo, max_sub_tasks, _emit)
+                got = await self._dispatch(decision.plan, todo, offset, _emit)
                 results.update(got)
                 rounds.append({
                     "round": rnd + 1,
@@ -606,7 +619,26 @@ class Supervisor:
                     break
                 await self._consume_injects(todo, _emit)
 
+            # 早停结束自主规划。明确要求的取证仍须执行，复用配额、进度和产物回流。
+            omitted = []
+            for required in required_steps:
+                name = required.capability
+                if name not in allowed or name in results:
+                    continue
+                if _time.perf_counter() > _deadline:
+                    omitted.append(required.goal)
+                    continue
+                step = {"capability": name, "goal": required.goal, "source": "required"}
+                index = len(todo._items)
+                todo.add(required.goal, capability=name)
+                plan_all.append(step)
+                results.update(await self._dispatch_group(
+                    [(index, step)], todo, _emit, required=required,
+                ))
+
             note = cap_usage.notes(self._runtime_ctx)
+            if omitted:
+                note = (note + "\n已达本轮时间上限，未执行：" + "、".join(omitted)).strip()
             # 耗时/轮次观测：想给调度定「成本预算」时，先看这条的分布，别凭想象设数。
             _elapsed_ms = round((_time.perf_counter() - t0) * 1000)
             logger.info(
@@ -771,7 +803,7 @@ class Supervisor:
         return d
 
     # ── 派生子任务（支持并行/串行 + 并发上限 + 早停）──
-    async def _dispatch(self, plan: list[dict], todo: TodoList, max_sub_tasks: int, emit: Optional[Callable] = None) -> dict:
+    async def _dispatch(self, plan: list[dict], todo: TodoList, offset: int, emit: Optional[Callable] = None) -> dict:
         """按 `_plan_waves` 分波派发；后波能拿到前波的结果（issues.md #25-B）。
 
         为什么要分波：历史方案已验证（terminate）就不必再读昂贵的日志。
@@ -782,18 +814,19 @@ class Supervisor:
         """
         results: dict = {}
         for wave in _plan_waves(plan):
-            got = await self._dispatch_group(wave, todo, emit, results)
+            indexed = [(offset + i, step) for i, step in wave]
+            got = await self._dispatch_group(indexed, todo, emit, results)
             results.update(got)
             if any(_result_terminated(r) for r in got.values()):
                 # 历史方案已验证 → 后面的波整体跳过（与改造前的早停语义一致）
-                self._skip_remaining_waves(plan, results, todo, emit)
+                self._skip_remaining_waves(plan, results, todo, emit, offset)
                 break
         return results
 
-    def _skip_remaining_waves(self, plan, results, todo, emit) -> None:
+    def _skip_remaining_waves(self, plan, results, todo, emit, offset) -> None:
         """把还没跑过的步骤标成「已跳过：历史方案已验证」并推进度。"""
         bus = self._bus()
-        for i, step in enumerate(plan):
+        for i, step in enumerate(plan, start=offset):
             cap = step.get("capability")
             if cap in results:
                 continue
@@ -819,6 +852,8 @@ class Supervisor:
         todo: TodoList,
         emit: Optional[Callable],
         prev_results: Optional[dict] = None,
+        *,
+        required: Optional[RequiredStep] = None,
     ) -> dict:
         sem = asyncio.Semaphore(_CONCURRENCY)
         prev_results = prev_results or {}
@@ -862,7 +897,7 @@ class Supervisor:
                 emit("running", {"id": todo_item.id, "description": desc, "status": "in_progress", "capability": cap_name})
             try:
                 async with sem:
-                    kwargs = {"query": step.get("goal", "")}
+                    kwargs = {"query": required.query if required else step.get("goal", "")}
                     # 声明了 after 的步骤，把它依赖的上游结果接在自己的 query 后面，
                     # 让「日志读出型号 → 再去查该型号的 KB」这类链条成立。
                     _up = _upstream_block(step, prev_results)
@@ -874,6 +909,8 @@ class Supervisor:
                     if extra:
                         kwargs["query"] = f"{kwargs['query']}\n\n工程师本轮补充:\n{extra}".strip()
                     kwargs.update(self._runtime_ctx)
+                    if required:
+                        kwargs.update(required.overrides)
                     for extra_key in ("window_minutes", "before_minutes", "after_minutes", "occurred_at", "params"):
                         if extra_key in step and step[extra_key] is not None:
                             kwargs[extra_key] = step[extra_key]

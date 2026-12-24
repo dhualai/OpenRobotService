@@ -48,7 +48,7 @@ def invalidate_archive_reviewers_cache() -> None:
     _ARCHIVE_REVIEWERS_MTIMES = None
 
 
-def _load_runtime_overrides() -> dict:
+def load_runtime_overrides() -> dict:
     if not _OVERRIDE_FILE.exists():
         return {}
     try:
@@ -104,7 +104,7 @@ def save_archive_reviewers_overrides(
 ) -> dict:
     """把归档审核人名单写进 runtime_overrides.yaml（整块覆盖，不改 config.yaml）。"""
     patch = normalize_archive_reviewers(domains, on_empty=on_empty)
-    data = _load_runtime_overrides()
+    data = load_runtime_overrides()
     data["archive_reviewers"] = patch
     _OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(_OVERRIDE_FILE, "w", encoding="utf-8") as f:
@@ -134,7 +134,7 @@ def effective_archive_reviewers() -> dict:
             base = dict(raw["archive_reviewers"])
     except Exception:
         base = {}
-    extra = _load_runtime_overrides()
+    extra = load_runtime_overrides()
     ov = extra.get("archive_reviewers") if isinstance(extra, dict) else None
     src = ov if isinstance(ov, dict) and ov else base
     domains_raw = src.get("domains") if isinstance(src, dict) else {}

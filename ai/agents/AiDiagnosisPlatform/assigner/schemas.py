@@ -81,6 +81,7 @@ class TicketContext(BaseModel):
     diagnosis_hypotheses: Optional[List[str]] = Field(None, description="Agent 推断的可能原因 ↔ metadata_info.diagnosis.hypotheses")
     diagnosis_ruled_out: Optional[List[str]] = Field(None, description="Agent 已排除的原因 ↔ metadata_info.diagnosis.ruled_out")
     diagnosis_collected_info: Optional[Dict[str, str]] = Field(None, description="Agent 收集的上下文 ↔ metadata_info.diagnosis.collected_info")
+    public_ai_summary: Optional[str] = Field(None, exclude=True, repr=False)
     diagnosis_problem_summary: Optional[str] = Field(None, description="诊断一句话摘要 ↔ metadata_info.diagnosis.problem_summary")
     diagnosis_rounds: Optional[int] = Field(None, description="诊断轮数 ↔ metadata_info.diagnosis.rounds")
 
@@ -155,6 +156,15 @@ class TicketContext(BaseModel):
         return self
 
 
+def missing_profile_fields(department: Optional[str], job_level: Optional[int]) -> List[str]:
+    missing = []
+    if not (department or "").strip():
+        missing.append("department")
+    if not job_level:
+        missing.append("job_level")
+    return missing
+
+
 class EngineerProfile(BaseModel):
     """工程师画像（数据源自后端 users 表 + 公司/部门主数据表）
 
@@ -186,6 +196,19 @@ class EngineerProfile(BaseModel):
     duty_text: Optional[str] = Field(
         None, description="职责画像文本 ↔ users.duty_text，供 LLM 匹配参考"
     )
+
+    def missing_fields(self) -> List[str]:
+        """与双树准入一致，旧单树模块和职责文本均非必填。"""
+        return missing_profile_fields(self.department, self.job_level)
+
+    def dispatch_profile(self) -> Dict[str, Any]:
+        return {
+            "dept": self.department,
+            "job_level": self.job_level,
+            "modules": self.all_modules(),
+            "duty": self.duty_text,
+            "missing": self.missing_fields(),
+        }
 
     def function_names_for_product(self, product: str) -> List[str]:
         """返回某产品下该工程师负责的所有【功能名】扁平列表（跨界面合并去重）。

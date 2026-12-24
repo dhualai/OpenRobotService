@@ -80,6 +80,11 @@ def _meta_fields(meta) -> dict:
         "preferred_assignee": parsed.get("preferred_assignee"),
         "preferred_assignee_remark": parsed.get("preferred_assignee_remark"),
         **_diagnosis_from_meta(parsed),
+        # 旧讨论摘要可能包含内部评论，只接受明确标为公开的版本。
+        "public_ai_summary": (
+            parsed["ai_summary"] if parsed.get("ai_summary_public_only") is True
+            and isinstance(parsed.get("ai_summary"), str) else None
+        ),
         "dispatch_hint": parsed.get("dispatch_hint") or "",
     }
 
@@ -202,13 +207,7 @@ class AssignmentWorker:
                         logger.warning(f"派单 PubSub 收到无效 task_id: {msg['data']}")
                         continue
 
-                    ticket = self._get_ticket_by_id(task_id)
-                    if ticket is None:
-                        continue
-                    try:
-                        await self._assign_one(ticket)
-                    except Exception as e:
-                        logger.error(f"派单 PubSub 失败: task_id={task_id}, error={e}", exc_info=True)
+                    await self._dispatch_pending(task_id, "PubSub")
 
                 await pubsub.unsubscribe(CHANNEL_NEW_TICKET)
                 await self._redis.aclose()
@@ -244,7 +243,7 @@ class AssignmentWorker:
         logger.info("派单 Worker 定时扫描已停止")
 
     @staticmethod
-    def _get_ticket_by_id(task_id: int) -> Optional[dict]:
+    def _get_ticket_by_id(task_id: int, channel: str = "PubSub") -> Optional[dict]:
         """按 ID 查单条待派单工单（已被指派或不存在返回 None）"""
         try:
             from app.models.task import Task
@@ -253,13 +252,13 @@ class AssignmentWorker:
             try:
                 row = db.query(Task, _pending_assignment()).filter(Task.id == task_id).first()
                 if row is None:
-                    logger.info(f"派单 PubSub 跳过: task_id={task_id} 工单不存在")
+                    logger.info(f"派单 {channel} 跳过: task_id={task_id} 工单不存在")
                     return None
                 task, eligible = row
                 if not eligible:
                     meta = task.metadata_info if isinstance(task.metadata_info, dict) else {}
                     logger.info(
-                        f"派单 PubSub 跳过: task_id={task_id} status={task.status.value} "
+                        f"派单 {channel} 跳过: task_id={task_id} status={task.status.value} "
                         f"已指派={bool(task.assigned_to)} source={task.source} type={task.task_type.value} "
                         f"kind={meta.get('ticket_kind')} assign_mode={meta.get('assign_mode')}"
                     )
@@ -279,36 +278,33 @@ class AssignmentWorker:
             logger.debug("工程师画像为空，跳过本轮派单扫描")
             return
 
-        tickets = self._get_pending_tickets()
-        if not tickets:
-            return
-
-        logger.info(f"派单扫描: 发现 {len(tickets)} 条待派单工单")
-        for t in tickets:
+        ids = self._get_pending_ids()
+        if ids:
+            logger.info(f"派单扫描: 发现 {len(ids)} 条待派单工单")
+        for task_id in ids:
             if self._stop.is_set():
                 break
-            if t["id"] in self._inflight:
-                continue
-            try:
-                await self._assign_one(t)
-            except Exception as e:
-                logger.error(
-                    f"派单失败: task_id={t['id']}, title={t.get('title', '')}, error={e}",
-                    exc_info=True,
-                )
+            await self._dispatch_pending(task_id, "扫描")
 
-    def _get_pending_tickets(self) -> list:
-        """按创建时间扫描待指派工单。"""
+    async def _dispatch_pending(self, task_id: int, channel: str):
+        # 排队期间另一路可能已经完成指派，临执行前再取最新工单。
+        if task_id in self._inflight:
+            return
+        ticket = self._get_ticket_by_id(task_id, channel)
+        if ticket is not None:
+            try:
+                await self._assign_one(ticket)
+            except Exception as e:
+                logger.error(f"派单 {channel} 失败: task_id={task_id}, error={e}", exc_info=True)
+
+    def _get_pending_ids(self) -> list[int]:
         try:
             from app.models.task import Task
             from app.core.db import SessionLocal
 
-            db = SessionLocal()
-            try:
-                rows = db.query(Task).filter(_pending_assignment()).order_by(Task.created_at.asc()).all()
-                return [_dispatch_ticket(r) for r in rows]
-            finally:
-                db.close()
+            with SessionLocal() as db:
+                rows = db.query(Task.id).filter(_pending_assignment()).order_by(Task.created_at, Task.id)
+                return [row.id for row in rows]
         except Exception as e:
             logger.error(f"查询待派单工单失败: {e}", exc_info=True)
             return []
@@ -368,6 +364,7 @@ class AssignmentWorker:
             diagnosis_ruled_out=ticket.get("diagnosis_ruled_out"),
             diagnosis_collected_info=ticket.get("diagnosis_collected_info"),
             diagnosis_problem_summary=ticket.get("diagnosis_problem_summary"),
+            public_ai_summary=ticket.get("public_ai_summary"),
             diagnosis_rounds=ticket.get("diagnosis_rounds"),
             dispatch_hint=ticket.get("dispatch_hint") or None,
             curr_step_name=ticket.get("curr_step_name") or None,

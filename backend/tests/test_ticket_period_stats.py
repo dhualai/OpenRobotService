@@ -377,6 +377,63 @@ class TestTicketPeriodStatsService(IsolatedAsyncioTestCase):
         self.assertEqual(data['trend']['tickets']['current']['total'], [0])  # 趋势=窗口内各期（1 季）
         self.assertEqual(data['trend']['source']['keys'], [])
 
+    async def test_exclude_dept_filters_creator_org_only(self):
+        # 「除智能规划研究院」：该部门提单人的工单不计入组织分布，其余卡片不受影响（与 company_id 同口径）
+        self.connection.execute(self.tables['departments'].insert(), [
+            {'id': 'D2', 'name': '智能规划研究院', 'company_id': 'C1'},
+        ])
+        self.connection.execute(self.tables['users'].insert(), [
+            {'id': 'u5', 'username': 'erin', 'password_hash': 'x', 'status': 'active',
+             'company_id': 'C1', 'department_id': 'D2'},
+        ])
+        self.add_task(date(2026, 12, 1))                  # u1 → 甲公司/实施部
+        self.add_task(date(2026, 12, 2), created_by='u5')  # 智能规划研究院（属甲公司）→ 排除
+        data = await TicketPeriodStatsService.get_period_stats(
+            self.db, 'month', anchor=date(2026, 12, 8), exclude_dept_name='智能规划研究院',
+        )
+        # 只影响 creator_org：tickets 总数不变，组织分布不含被排除部门提单人的工单
+        self.assertEqual(data['current']['tickets']['total'], 2)
+        self.assertEqual(data['current']['creator_org']['dimension'], 'company')
+        self.assertEqual(data['current']['creator_org']['by_org'], [{'label': '甲公司', 'count': 1}])
+        self.assertEqual(data['trend']['creator_org']['current']['甲公司'], [1])
+        # 不排除时两单都计入甲公司
+        plain = await TicketPeriodStatsService.get_period_stats(
+            self.db, 'month', anchor=date(2026, 12, 8),
+        )
+        self.assertEqual(plain['current']['creator_org']['by_org'], [{'label': '甲公司', 'count': 2}])
+
+    async def test_creator_org_analysis_excludes_dept_members(self):
+        from app.modules.admin.services.task_dashboard_service import TaskDashboardService
+
+        self.connection.execute(self.tables['departments'].insert(), [
+            {'id': 'D2', 'name': '智能规划研究院', 'company_id': 'C1'},
+        ])
+        self.connection.execute(self.tables['users'].insert(), [
+            {'id': 'u5', 'username': 'erin', 'password_hash': 'x', 'status': 'active',
+             'company_id': 'C1', 'department_id': 'D2'},
+        ])
+        self.add_task(date(2026, 12, 1))
+        self.add_task(date(2026, 12, 2), created_by='u5')
+        data = await TaskDashboardService.get_creator_org_analysis(
+            self.db, exclude_dept_name='智能规划研究院',
+        )
+        self.assertEqual(data['dimension'], 'company')
+        self.assertEqual(data['by_org'], [{'label': '甲公司', 'count': 1}])
+
+    async def test_creator_org_api_forwards_exclude_dept(self):
+        from app.modules.admin.api.dashboard import get_ticket_creator_org_analysis
+
+        with patch(
+            'app.modules.admin.api.dashboard.task_dashboard_service.get_creator_org_analysis',
+            new_callable=AsyncMock,
+            return_value={'dimension': 'company', 'companies': [], 'by_org': []},
+        ) as fetch:
+            result = await get_ticket_creator_org_analysis(
+                project_ids='P1,P2', company_id=None, exclude_dept='智能规划研究院', db=self.db,
+            )
+            fetch.assert_awaited_once_with(self.db, ['P1', 'P2'], None, '智能规划研究院')
+            self.assertEqual(result, {'code': 0, 'data': {'dimension': 'company', 'companies': [], 'by_org': []}})
+
     async def test_default_anchor_is_business_today(self):
         # now=2026-12-08 08:00 UTC = 东八区 16:00 → 今天 12-08（断言用被 mock 的 svc.datetime，不依赖真实日期）
         data = await TicketPeriodStatsService.get_period_stats(self.db, 'day')
@@ -396,13 +453,27 @@ class TestTicketPeriodStatsService(IsolatedAsyncioTestCase):
             )
             fetch.assert_awaited_once_with(
                 self.db, 'week', anchor=date(2026, 12, 8), window_size=1, project_ids=['P1', 'P2'], company_id='C1',
+                exclude_dept_name=None,
             )
             self.assertEqual(result, {'code': 0, 'data': {'granularity': 'week'}})
-            # 传窗口大小时透传给 service
+        with patch(
+            'app.modules.admin.api.dashboard.ticket_period_stats_service.get_period_stats',
+            new_callable=AsyncMock, return_value={'granularity': 'week'},
+        ) as fetch:
+            await get_ticket_period_stats(
+                granularity='week', anchor=date(2026, 12, 8), project_ids='P1,P2', company_id='C1',
+                exclude_dept='智能规划研究院', db=self.db,
+            )
+            fetch.assert_awaited_once_with(
+                self.db, 'week', anchor=date(2026, 12, 8), window_size=1, project_ids=['P1', 'P2'], company_id='C1',
+                exclude_dept_name='智能规划研究院',
+            )
+            # 传窗口大小时透传给 service（未传 exclude_dept → None）
             await get_ticket_period_stats(
                 granularity='week', anchor=date(2026, 12, 8), window_size=2,
                 project_ids='P1', company_id='C1', db=self.db,
             )
             fetch.assert_awaited_with(
                 self.db, 'week', anchor=date(2026, 12, 8), window_size=2, project_ids=['P1'], company_id='C1',
+                exclude_dept_name=None,
             )

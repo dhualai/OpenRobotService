@@ -162,6 +162,10 @@ function PeriodBar({
   );
 }
 
+// 公司下拉「除智能规划研究院」哨兵值：选中后按公司归组但剔除该部门提单人的工单（与公司选项互斥）
+export const EXCLUDE_ZHINENG = '__exclude_zhineng__';
+const EXCLUDE_ZHINENG_LABEL = '智能规划研究院';
+
 // 工单分布类卡片：类型分布按固定色阶（同类颜色稳定），响应时间按 快到慢 递进取色
 const SOURCE_TONES = ['blue-1', 'blue-2', 'blue-3', 'blue-4', 'blue-5'];
 const TYPE_TONE_ORDER = ['bug', 'feature', 'support', 'problem', 'other'];
@@ -346,9 +350,12 @@ export default function TicketDashboard() {
   useEffect(() => { loadAll(); }, [loadAll]);
 
   const loadOrg = useCallback(async () => {
-    // 口径与全页一致：canViewAll 时不传 projectIds；orgCompanyId 空=按公司，非空=按该公司部门
+    // 口径与全页一致：canViewAll 时不传 projectIds；orgCompanyId 空=按公司，非空=按该公司部门；
+    // 哨兵值「除智能规划研究院」→ 剔除该部门提单人，仍按公司归组
     const filterIds = canViewAll ? undefined : projectIds;
-    fetchTicketCreatorOrgAnalysis(filterIds, orgCompanyId || undefined)
+    const excludeDept = orgCompanyId === EXCLUDE_ZHINENG ? EXCLUDE_ZHINENG_LABEL : undefined;
+    const companyId = orgCompanyId && !excludeDept ? orgCompanyId : undefined;
+    fetchTicketCreatorOrgAnalysis(filterIds, companyId, excludeDept)
       .then(setOrgAnalysis)
       .catch(() => {
         // 接口失败保持当前展示，不打断页面
@@ -381,7 +388,9 @@ export default function TicketDashboard() {
     setPeriodLoading(true);
     setPeriodError(false);
     const filterIds = canViewAll ? undefined : projectIds;
-    fetchTicketPeriodStats(granularity, anchor, windowSize, filterIds, orgCompanyId || undefined)
+    const excludeDept = orgCompanyId === EXCLUDE_ZHINENG ? EXCLUDE_ZHINENG_LABEL : undefined;
+    const companyId = orgCompanyId && !excludeDept ? orgCompanyId : undefined;
+    fetchTicketPeriodStats(granularity, anchor, windowSize, filterIds, companyId, excludeDept)
       .then((data) => {
         if (seq !== periodSeq.current) return;
         setPeriodStats(data);
@@ -673,8 +682,12 @@ export default function TicketDashboard() {
                  下拉不选默认按公司统计，选择公司后按该公司下的部门统计；范围与全页一致） ============ */}
             <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
               <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{shownOrg?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}</span>
-                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度（全量/周期两套接口同步重拉） */}
+                <span>
+                  {shownOrg?.dimension === 'department' ? '提单人部门分布' : '提单人公司分布'}
+                  {orgCompanyId === EXCLUDE_ZHINENG && `（除${EXCLUDE_ZHINENG_LABEL}）`}
+                </span>
+                {/* 公司下拉筛选：不选按公司归组；选中后切换为该公司部门维度（全量/周期两套接口同步重拉）；
+                    「除智能规划研究院」剔除该部门提单人，仍按公司归组 */}
                 <select
                   value={orgCompanyId}
                   onChange={(e) => setOrgCompanyId(e.target.value)}
@@ -685,6 +698,7 @@ export default function TicketDashboard() {
                   }}
                 >
                   <option value="">全部公司</option>
+                  <option value={EXCLUDE_ZHINENG}>除{EXCLUDE_ZHINENG_LABEL}</option>
                   {((shownOrg ?? orgAnalysis)?.companies ?? []).map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
