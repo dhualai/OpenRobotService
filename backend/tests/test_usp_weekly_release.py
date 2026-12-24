@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.models.notification import NotificationOutbox
+from app.models.organization import Company, Department
 from app.models.ors_version import OrsVersion
 from app.models.task import ArchiveReport, OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
 from app.models.usp_version import UspVersion, UspVersionMember
@@ -20,24 +21,30 @@ from app.modules.admin.api import usp
 
 
 MONDAY = datetime(2026, 12, 14, 1, tzinfo=timezone.utc)
+COMPANY_ID = "company-a"
+DEPARTMENT_ID = "planning-dept"
 
 
 @pytest.fixture
 def database(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
-    for model in (UspVersion, UspVersionMember, OrsVersion, Task, TaskRelation, TaskStep, TaskOperationLog, NotificationOutbox, ArchiveReport):
+    for model in (UspVersion, UspVersionMember, OrsVersion, Task, TaskRelation, TaskStep, TaskOperationLog, NotificationOutbox, ArchiveReport, Company, Department):
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
             if isinstance(column.type, BigInteger):
                 column.type = Integer()
     users = Table("users", metadata, Column("id", String, primary_key=True), Column("username", String),
                   Column("name", String), Column("status", String), Column("department_id", String),
-                  Column("usp_product_visible", Integer))
+                  Column("usp_product_visible", Integer), Column("company_id", String, default=COMPANY_ID))
     metadata.create_all(engine)
     with Session(engine) as db:
-        db.execute(users.insert(), [{"id": "pm", "username": "product-manager", "name": "产品经理",
-                                    "status": "active", "department_id": usp.KB_DEPT_ID, "usp_product_visible": 1}])
+        db.add_all([Company(id=COMPANY_ID, name="研发公司", status="approved"),
+                    Department(id=DEPARTMENT_ID, name="规划研究院", company_id=COMPANY_ID, status="approved")])
+        db.execute(users.insert(), [
+            {"id": "pm", "username": "product-manager", "name": "产品经理", "status": "active", "department_id": DEPARTMENT_ID, "usp_product_visible": 1},
+            {"id": "anchor", "username": "董华来", "name": "参照账号", "status": "active", "department_id": DEPARTMENT_ID, "usp_product_visible": None},
+        ])
         db.add(UspVersion(version_id="2.11.1", members_configured=True, updated_by="editor", document_ids=[],
                           members=[{"role": "产品经理", "user_id": "pm", "updated_by": "editor"}],
                           version_meta={"origin": "manual", "development_start": "2026-12-14T09:00:00+08:00"}))
@@ -106,18 +113,21 @@ def test_retry_and_restart_reuse_ticket_even_after_it_is_closed(database):
         assert len(list(db.scalars(select(TaskOperationLog)))) == 5
 
 
-@pytest.mark.parametrize("reason", ["missing", "inactive", "outside_department", "multiple"])
+@pytest.mark.parametrize("reason", ["missing", "inactive", "outside_department", "anchor_moved", "multiple"])
 def test_invalid_configuration_does_not_generate_unassigned_or_wrongly_assigned_ticket(database, reason):
     with Session(database.engine) as db:
         if reason == "missing":
             db.query(UspVersionMember).delete()
             db.get(UspVersion, "2.11.1").members = []
         elif reason == "inactive":
-            db.execute(database.users.update().values(status="inactive"))
+            db.execute(database.users.update().where(database.users.c.id == "pm").values(status="inactive"))
         elif reason == "outside_department":
-            db.execute(database.users.update().values(department_id="other"))
+            db.execute(database.users.update().where(database.users.c.id == "pm").values(department_id="other"))
+        elif reason == "anchor_moved":
+            db.add(Department(id="new-dept", name="新规划研究院", company_id=COMPANY_ID, status="approved"))
+            db.execute(database.users.update().where(database.users.c.id == "anchor").values(department_id="new-dept"))
         elif reason == "multiple":
-            db.execute(database.users.insert().values(id="pm2", username="second", name="第二位产品经理", status="active", department_id=usp.KB_DEPT_ID))
+            db.execute(database.users.insert().values(id="pm2", username="second", name="第二位产品经理", status="active", department_id=DEPARTMENT_ID))
             db.add(UspVersionMember(version_id="2.11.1", role="产品经理", user_id="pm2", updated_by="editor"))
         db.commit()
     run(database)
@@ -460,7 +470,7 @@ def test_manual_trigger_allows_future_version_and_product_access_is_required(dat
 def test_independent_same_week_version_cannot_steal_an_existing_release_task(database, api):
     run(database)
     with Session(database.engine) as db:
-        db.execute(database.users.insert().values(id="pm2", username="second", name="另一版本产品经理", status="active", department_id=usp.KB_DEPT_ID))
+        db.execute(database.users.insert().values(id="pm2", username="second", name="另一版本产品经理", status="active", department_id=DEPARTMENT_ID))
         db.add(UspVersion(version_id="2.11.9", members_configured=True, members=[], updated_by="editor", document_ids=[],
                           version_meta={"origin": "manual", "development_start": "2026-12-14T09:00:00+08:00", "manual_updated_at": "2026-12-14T10:00:00+08:00"}))
         db.add(UspVersionMember(version_id="2.11.9", role="产品经理", user_id="pm2", updated_by="editor"))

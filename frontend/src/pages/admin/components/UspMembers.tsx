@@ -119,7 +119,7 @@ function MemberEditor({ versionId, members, legacyUnverified, onClose, onSaved }
     <div className="usp-editor-backdrop">
       <div className="usp-editor" ref={dialogRef} role="dialog" aria-modal="true" aria-label="配置版本参与人员" tabIndex={-1} onKeyDown={handleKeys}>
         <div className="usp-card__header"><h2>配置版本参与人员</h2><button className="usp-icon-button" type="button" aria-label="关闭人员配置" disabled={saving} onClick={onClose}><X size={18} /></button></div>
-        <p className="usp-hint">仅可选择智能规划研究院在职人员</p>
+        <p className="usp-hint">仅可选择{options.data?.department_name || ' USP 所属部门'}在职人员</p>
         {legacyUnverified && <div className="usp-legacy-warning" role="alert"><p>旧版参与人员可能未完整加载。建议先重试发布版本；继续保存将以当前选择覆盖此版本的人员配置。</p><label><input type="checkbox" disabled={saving} checked={overwriteConfirmed} onChange={(event) => setOverwriteConfirmed(event.target.checked)} />我已了解，按当前选择覆盖人员配置</label></div>}
         <div className={`usp-editor__filters${roleGroup === '研发' ? ' usp-editor__filters--development' : ''}`}>
           <label>配置角色<select aria-label="配置角色" value={roleGroup} disabled={saving} onChange={(event) => setRoleGroup(event.target.value as typeof roleGroup)}>{USP_MEMBER_ROLES.map((item) => <option key={item}>{item}</option>)}</select></label>

@@ -10,7 +10,7 @@ from app.models.notification import NotificationOutbox
 from app.models.task import Task, TaskOperationLog, TaskStatus, TaskType
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.modules.admin.api import usp
-from backend.tests.test_usp_weekly_release import MONDAY, api, database, run
+from backend.tests.test_usp_weekly_release import DEPARTMENT_ID, MONDAY, api, database, run
 
 
 def ticket_for(db, version_id):
@@ -54,7 +54,7 @@ def test_team_changes_apply_forward_until_the_next_explicit_configuration(databa
     client, actor = api
     run(database)
     with Session(database.engine) as db:
-        db.execute(database.users.insert().values(id="pm2", username="second", name="新产品经理", status="active", department_id=usp.KB_DEPT_ID))
+        db.execute(database.users.insert().values(id="pm2", username="second", name="新产品经理", status="active", department_id=DEPARTMENT_ID))
         db.commit()
     configure(client, "2.11.2", ("产品经理", "pm2"), ("研发", "pm2"))
     configure(client, "2.11.1", ("产品经理", "pm"), ("负责人", "pm"))
@@ -126,7 +126,7 @@ def test_future_rename_retains_ticket_and_does_not_reintroduce_old_version(datab
 def test_one_version_notification_failure_does_not_block_other_planned_tickets(database, api):
     client, actor = api
     with Session(database.engine) as db:
-        db.execute(database.users.insert().values(id="pm2", username="second", name="新产品经理", status="active", department_id=usp.KB_DEPT_ID))
+        db.execute(database.users.insert().values(id="pm2", username="second", name="新产品经理", status="active", department_id=DEPARTMENT_ID))
         usp.version_schedule.sync_versions(db, MONDAY, database.root)
         db.commit()
     configure(client, "2.11.3", ("产品经理", "pm"))

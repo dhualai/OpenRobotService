@@ -7,7 +7,6 @@ from app.core.security import (
     decode_token, get_password_hash, blacklist_refresh_token,
 )
 from app.core.config import settings
-from app.core.usp_access import has_usp_product_access
 
 
 class AuthServiceError(Exception):
@@ -140,7 +139,8 @@ class AuthService:
             "name": user.get('name'),
             "status": user.get('status', 'inactive'),
             "usp_product_visible": user.get('usp_product_visible'),
-            "usp_product_access": has_usp_product_access(user),
+            "usp_product_access": user.get('usp_product_access', False),
+            "can_submit_usp_baseline": user.get('can_submit_usp_baseline', False),
             "permissions": user['permissions'],
             "projectPermissions": user.get('projectPermissions', {}),
             "roles": user['roles'],

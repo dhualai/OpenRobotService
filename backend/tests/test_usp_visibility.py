@@ -19,7 +19,7 @@ from sqlalchemy.dialects import mysql
 from app.core.db import get_db
 from app.models.base import Base
 from app.models.identity import UserDB
-from app.models.organization import Department
+from app.models.organization import Company, Department
 from app.modules.admin.api.auth import get_current_active_user_from_token
 from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_viewer
 from app.schemas.user import UserCreate, UserUpdate
@@ -44,8 +44,10 @@ def sessions(monkeypatch):
     invalidate_user_roles_cache()
     with factory() as session:
         session.add_all([
-            Department(id=KB_DEPT_ID, name='智能规划研究院', status='approved'),
-            Department(id='other-dept', name='其他部门', status='approved'),
+            Company(id='company-a', name='研发公司', status='approved'),
+            Department(id=KB_DEPT_ID, name='智能规划研究院', company_id='company-a', status='approved'),
+            Department(id='other-dept', name='其他部门', company_id='company-a', status='approved'),
+            UserDB(id='anchor', username='董华来', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID),
         ])
         session.commit()
     yield factory
@@ -58,15 +60,16 @@ def sessions(monkeypatch):
 @pytest.mark.parametrize('override', [None, True, False])
 @pytest.mark.parametrize('username', ['viewer', 'admin'])
 def test_visibility_policy_requires_an_active_account(status, department_id, override, username):
-    from app.core.usp_access import has_usp_product_access
+    from app.core.usp_access import UspOrganization, has_usp_product_access
 
-    actor = {'status': status, 'department_id': department_id, 'usp_product_visible': override,
+    actor = {'status': status, 'company_id': 'company-a', 'department_id': department_id, 'usp_product_visible': override,
              'username': username}
     expected = status == 'active' and (
         username == 'admin' or override is True or (override is None and department_id == KB_DEPT_ID)
     )
-    assert has_usp_product_access(actor) is expected
-    assert has_usp_product_access(SimpleNamespace(**actor)) is expected
+    org = UspOrganization('company-a', KB_DEPT_ID, '智能规划研究院')
+    assert has_usp_product_access(actor, org) is expected
+    assert has_usp_product_access(SimpleNamespace(**actor), org) is expected
 
 
 def test_user_schemas_distinguish_omitted_and_explicit_null_override():
@@ -82,7 +85,7 @@ def test_user_schemas_distinguish_omitted_and_explicit_null_override():
 
 def test_identity_and_auth_services_expose_override_and_effective_access(sessions, monkeypatch):
     with sessions() as session:
-        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     from app.core.auth_service import AuthService as CoreAuthService
     from app.modules.admin.services.auth_service import AuthService as AdminAuthService
@@ -98,13 +101,15 @@ def test_identity_and_auth_services_expose_override_and_effective_access(session
                          CoreAuthService.get_user_info('stale-token'), AdminAuthService.get_user_info('stale-token')):
             assert response['usp_product_visible'] is override
             assert response['usp_product_access'] is expected
+        for service in (CoreAuthService, AdminAuthService):
+            assert service.get_user_info('stale-token')['can_submit_usp_baseline'] is (status == 'active')
 
 
 def test_scoped_dependency_rechecks_persisted_status_override_and_department(sessions):
     from app.modules.admin.api.usp_scope import require_usp_access
 
     with sessions() as session:
-        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     stale_actor = {'id': 'u1', 'username': 'viewer', 'status': 'active', 'department_id': KB_DEPT_ID,
                    'permissions': ['admin'], 'usp_product_visible': True, 'usp_product_access': True}
@@ -152,7 +157,7 @@ def test_current_auth_and_user_detail_refresh_policy_even_with_cached_roles(sess
     from app.modules.admin.api import users
 
     with sessions() as session:
-        session.add(UserDB(id='fresh', username='fresh-viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='fresh', username='fresh-viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     cached = PermissionService.get_user_with_roles('fresh-viewer')
     assert cached['usp_product_access'] is True
@@ -196,15 +201,15 @@ def test_create_and_list_include_override_and_effective_policy(sessions, monkeyp
     monkeypatch.setattr(users, 'get_password_hash', lambda password: 'hashed-for-test')
     created = asyncio.run(users.create_user(UserCreate(
         username='new-viewer', password='test-secret', status='active',
-        department_id=KB_DEPT_ID, usp_product_visible=override,
+        company_id='company-a', department_id=KB_DEPT_ID, usp_product_visible=override,
     ), {'username': 'manager', 'permissions': ['backend:user:base:write']}))
     assert created.usp_product_visible is override
     assert created.usp_product_access is (override is not False)
     assert created.department_id == KB_DEPT_ID
     listed = asyncio.run(users.get_users(0, 100, {'permissions': ['backend:user:base:read']}))
-    assert len(listed) == 1
-    assert listed[0].usp_product_visible is override
-    assert listed[0].usp_product_access is (override is not False)
+    listed_user = next(user for user in listed if user.username == 'new-viewer')
+    assert listed_user.usp_product_visible is override
+    assert listed_user.usp_product_access is (override is not False)
 
 
 def test_usp_override_does_not_grant_global_kb_access(monkeypatch):
@@ -324,7 +329,7 @@ def test_self_profile_can_update_normal_fields_with_unchanged_policy_fields(sess
     assert response.usp_product_visible is None
 
 
-@pytest.mark.parametrize('permissions', [['backend:user:base:write'], ['admin']])
+@pytest.mark.parametrize('permissions', [['backend:user:base:write', 'backend:user:org:write'], ['admin']])
 def test_user_manager_can_change_another_users_department_status_and_override(sessions, monkeypatch, permissions):
     from app.modules.admin.api import users
 
@@ -333,12 +338,16 @@ def test_user_manager_can_change_another_users_department_status_and_override(se
         session.commit()
     monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
     monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    monkeypatch.setattr(users, '_collect_subordinate_ids', lambda db, user_id: [])
     response = asyncio.run(users.update_user('target-viewer', UserUpdate(
-        status='active', department_id=KB_DEPT_ID, usp_product_visible=None,
+        status='active', company_id='company-a', department_id=KB_DEPT_ID, usp_product_visible=None,
     ), {'username': 'manager', 'permissions': permissions}))
     assert response.status == 'active'
     assert response.department_id == KB_DEPT_ID
     assert response.usp_product_access is True
+    assert response.can_submit_usp_baseline is True
 
 
 def test_create_user_route_requires_user_management_permission(sessions, monkeypatch):

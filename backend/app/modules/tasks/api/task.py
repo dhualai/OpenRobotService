@@ -72,7 +72,7 @@ from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
 from app.core.usp_access import (
-    is_usp_baseline_dept_member, is_usp_baseline_ticket, is_usp_product_project,
+    can_submit_usp_baseline, is_usp_baseline_ticket, is_usp_product_project,
 )
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
@@ -88,6 +88,8 @@ from app.modules.tasks.services.knowledge_review import raw_access_guard, projec
 from app.services import similar_tickets
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(raw_access_guard)])
+_USP_BASELINE_REQUIRED = "仅 USP 所属部门在职人员可提交入基线需求或基线缺陷"
+_USP_VERSION_REQUIRED = "仅 USP 所属部门在职人员可选择具体 USP 版本；非本部门请选择「版本待定」"
 
 # 转派类型的中文名。转派人只选了类型、没写说明时，用这个当「转派原因」兜底 ——
 # 选类型本身就是他给的原因（前端工单动态另有一套同名映射，用于渲染类型徽章）。
@@ -700,10 +702,10 @@ async def create_task(
     logger = logging.getLogger(__name__)
 
     if (is_usp_baseline_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type)
-            and not is_usp_baseline_dept_member(current_user)):
+            and not await can_submit_usp_baseline(db, current_user)):
         raise HTTPException(
             status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+            detail=_USP_BASELINE_REQUIRED,
         )
     
     try:
@@ -2015,10 +2017,10 @@ async def update_task(
         _new_tt = ticket_update.ticket_type
         _old_tt = ticket.task_type
         if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _new_tt)
-                and not is_usp_baseline_dept_member(current_user)):
+                and not await can_submit_usp_baseline(db, current_user)):
             raise HTTPException(
                 status_code=403,
-                detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+                detail=_USP_BASELINE_REQUIRED,
             )
         # 1. BUG → FIX
         if _old_tt == TicketType.BUG and _new_tt == TicketType.FIX:
@@ -2244,12 +2246,7 @@ async def update_ticket_draft(
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
     _final_type = body.type if body.type in ("bug", "feature", "fix", "requirement") else ticket.task_type
-    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-        )
+    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
 
     # 非本部门快速草稿只能保持「版本待定」，不能通过改类型/直调草稿接口挂具体版本
     _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
@@ -2258,13 +2255,9 @@ async def update_ticket_draft(
         and isinstance(_incoming_ver, dict)
         and bool(str(_incoming_ver.get("semver") or "").strip())
     )
-    if (is_usp_product_project(ticket.project_name, ticket.project_id)
-            and _incoming_concrete
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
-        )
+    specific_version = _incoming_concrete and is_usp_product_project(ticket.project_name, ticket.project_id)
+    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
+        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
 
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
@@ -2364,21 +2357,12 @@ async def submit_ticket_draft(
     """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
-    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-        )
+    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
     _usp_ver = meta.get("usp_version")
-    if (is_usp_product_project(ticket.project_name, ticket.project_id)
-            and isinstance(_usp_ver, dict)
-            and str(_usp_ver.get("semver") or "").strip()
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
-        )
+    specific_version = (is_usp_product_project(ticket.project_name, ticket.project_id)
+                        and isinstance(_usp_ver, dict) and bool(str(_usp_ver.get("semver") or "").strip()))
+    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
+        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):
         # BUG 和 FIX 共享 bug 专属字段（复现步骤/预期/实际）

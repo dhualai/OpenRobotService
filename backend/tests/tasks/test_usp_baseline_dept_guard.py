@@ -1,13 +1,16 @@
-"""USP 能进基线的需求/基线缺陷仅智能规划研究院成员可提（ORS-1332 补充限制）。"""
+"""USP 能进基线的需求/基线缺陷仅 USP 所属部门在职人员可提。"""
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.core.usp_access import (
-    is_usp_baseline_dept_member,
     is_usp_baseline_ticket,
     is_usp_product_project,
 )
@@ -19,12 +22,12 @@ from app.modules.tasks.services.ticket_service import TicketService
 
 DEPT_USER = {
     "id": "u1", "username": "u1", "name": "本部门用户",
-    "department_id": KB_DEPT_ID, "department": "智能规划研究院",
+    "department_id": "old-dept", "department": "旧部门",
     "permissions": ["backend:tasks:operate"], "roles": {},
 }
 OTHER_USER = {
     "id": "u2", "username": "u2", "name": "外部门用户",
-    "department_id": "other-dept", "department": "其他部门",
+    "department_id": KB_DEPT_ID, "department": "规划研究院", "usp_product_visible": True,
     "permissions": ["backend:tasks:operate"], "roles": {},
 }
 
@@ -45,22 +48,36 @@ def _draft(**over):
     return SimpleNamespace(**data)
 
 
+@contextmanager
 def _make_client(user):
     app = FastAPI()
     app.include_router(router, prefix="/api/tasks")
-
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE companies (id VARCHAR(64) PRIMARY KEY, status VARCHAR(16))"))
+        connection.execute(text("CREATE TABLE departments (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128), company_id VARCHAR(64), status VARCHAR(16))"))
+        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), status VARCHAR(16), company_id VARCHAR(64), department_id VARCHAR(64))"))
+        connection.execute(text("INSERT INTO companies VALUES ('company-a','approved'), ('company-b','approved')"))
+        connection.execute(text("INSERT INTO departments VALUES ('migrated','规划研究院','company-a','approved'), ('same-name','规划研究院','company-b','approved')"))
+        connection.execute(text("INSERT INTO users VALUES ('anchor','董华来','active','company-a','migrated'), ('u1','u1','active','company-a','migrated'), ('u2','u2','active','company-b','same-name')"))
     async def override_db():
-        db = MagicMock()
-        db.execute = AsyncMock()
-        db.commit = AsyncMock()
-        db.refresh = AsyncMock()
-        db.add = MagicMock()
-        yield db
+        with Session(engine) as session:
+            db = MagicMock()
+            db.execute = AsyncMock(side_effect=session.execute)
+            db.scalar = AsyncMock(side_effect=session.scalar)
+            db.commit = AsyncMock()
+            db.refresh = AsyncMock()
+            db.add = MagicMock()
+            yield db
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[task_mod.get_current_active_user_from_token] = lambda: user
     app.dependency_overrides[task_mod.raw_access_guard] = lambda: None
-    return TestClient(app)
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        engine.dispose()
 
 
 def test_usp_baseline_helpers():
@@ -72,11 +89,6 @@ def test_usp_baseline_helpers():
     assert not is_usp_baseline_ticket("USP产品", "000", "feature")
     assert not is_usp_baseline_ticket("USP产品", "000", "bug")
     assert not is_usp_baseline_ticket("客户A", "1", "requirement")
-    assert is_usp_baseline_dept_member(DEPT_USER)
-    assert is_usp_baseline_dept_member(SimpleNamespace(department_id=KB_DEPT_ID))
-    assert is_usp_baseline_dept_member({"department": "智能规划研究院"})
-    assert not is_usp_baseline_dept_member(OTHER_USER)
-    assert not is_usp_baseline_dept_member({})
 
 
 def test_non_dept_cannot_save_baseline_draft_types(monkeypatch):
@@ -86,7 +98,7 @@ def test_non_dept_cannot_save_baseline_draft_types(monkeypatch):
         for t in ("requirement", "fix"):
             resp = client.put("/api/tasks/1001/draft", json={"type": t})
             assert resp.status_code == 403, resp.text
-            assert "智能规划研究院" in resp.json()["detail"]
+            assert "USP 所属部门" in resp.json()["detail"]
             assert ticket.task_type == TaskType.BUG  # 未被改
             assert "usp_version_pending" in ticket.metadata_info
 
@@ -107,7 +119,7 @@ def test_non_dept_cannot_submit_baseline_draft(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.post("/api/tasks/1001/submit-draft")
     assert resp.status_code == 403
-    assert "智能规划研究院" in resp.json()["detail"]
+    assert "USP 所属部门" in resp.json()["detail"]
     assert ticket.status == TaskStatus.DRAFT
 
 
@@ -130,7 +142,7 @@ def test_non_dept_cannot_create_usp_baseline_ticket():
             "project_name": "USP产品", "project_id": "000",
         })
     assert resp.status_code == 403
-    assert "智能规划研究院" in resp.json()["detail"]
+    assert "USP 所属部门" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
@@ -145,7 +157,7 @@ def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.put("/api/tasks/1001", json={"ticket_type": "fix"})
     assert resp.status_code == 403
-    assert "智能规划研究院" in resp.json()["detail"]
+    assert "USP 所属部门" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
