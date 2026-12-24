@@ -374,14 +374,15 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
     yield {"event": "result", "data": result_data}
 
 
-async def diagnosis_tool_loop_branch(pipe, request, state, memory):
-    """诊断轮走工具循环：LLM 可调 search_kb（查知识库）+ submit_ticket（提单）。
+async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: bool = True):
+    """诊断轮走工具循环：LLM 可调 search_kb（查知识库）+ submit_ticket（提单），
+    场景允许时还可调代码事实工具（lookup_fact/search_code/search_version_diff/read_code）。
 
     与旧诊断 prompt 路径的区别：
     - 不再服务端强制检索：LLM 自己决定查不查、查什么、查几次
     - 查完知识库可以继续追问、回答、或顺势提单（提交工单工具也在）
+    - 代码工具只在诊断场景暴露（闲聊/提单/草稿等通过 expose_code/code_tools_ready 隔离）
     - thinking 默认开启（诊断需要深度推理）；AI_DIAGNOSIS_THINKING=0 时关闭
-      （提速 A/B 开关：中转站慢时每轮可省数秒，质量略降）
 
     无工具调用（纯回答/闲聊）→ 直接输出 LLM 回复。
     """
@@ -397,21 +398,55 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
     # 项目预填数据源：该用户名下项目列表（拉不到/为空 → 不注入，行为同旧版）
     _user_projects = await pipe._get_user_projects(request.created_by)
 
+    # 代码智识工具（仅诊断场景、服务就绪时暴露；预算/超时/去重由 runtime 统一控制）
+    _code_available = False
+    _code_runtime = None
+    _code_budget = None
+    _code_tools_mod = None
+    try:
+        from ai.core.code_intel import tools as _code_tools_mod
+        if expose_code and _code_tools_mod.code_tools_ready(state, memory):
+            _code_available = True
+            _code_budget = _code_tools_mod.CodeToolBudget()
+            _code_runtime = _code_tools_mod.CodeToolRuntime(
+                budget=_code_budget,
+                session_id=request.session_id,
+                query=request.query,
+            )
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[diag_tool] 代码工具初始化失败（忽略）: {_e}")
+
     # 构造 messages：system + 最近对话 + 本轮用户消息
     _conv = pipe._format_conversation(
         memory, from_turn=state.context_start, max_turns=8)
     # 用户身份块置顶（0904）：闲聊/诊断走工具循环的小 prompt 同样需要
     # （「我是谁」类问题 + 结合岗位回答）；无画像空串零侵入。
+    _code_prompt_block = ""
+    if _code_available:
+        _code_prompt_block = (
+            "\n你还可以使用代码事实工具（lookup_fact / search_code / search_version_diff / read_code）：\n"
+            "- 知识库/历史工单优先：操作步骤、配置入口、常见故障先查知识库；知识库能确认的直接回答，"
+            "不要为了保险调用代码工具。\n"
+            "- 仅当知识库缺失/矛盾、需要精确字段/枚举/错误码/默认值/映射、确认实现条件链路、"
+            "或用户问跨版本升级行为变化/某版本改了什么时，才调用代码工具：精确事实优先 lookup_fact；"
+            "实现逻辑用 search_code；版本差异用 search_version_diff。\n"
+            "- 代码工具每轮最多 2 次（search_version_diff 最多 1 次），有单次超时与累计总预算；"
+            "工具返回预算不足时直接基于已有证据回答，不要重复调用。\n"
+            "- 代码工具结果只供内部推理，严禁向用户输出源码原文、代码块、文件路径/文件名/行号、"
+            "内部注释、commit、提交数、内部函数名；只给中文结论、版本前提与排查建议，不要向用户播报"
+            "你在查代码或内部仓库名。\n"
+        )
     system_prompt = (
         _user_profile_block(state)
         + "你是「摇人吧」微信服务号的 AI 诊断助手 U老师，面向 AGV/AMR 行业，"
         "像一位经验丰富的现场工程师在微信上帮用户解决问题。\n"
-        "你有两个工具：\n"
+        "你可以使用以下工具：\n"
         "1. search_kb：检索知识库（操作手册/FAQ/排查手册/错误码）。"
         "回答操作步骤、错误码含义、故障排查等问题前，先查知识库；"
         "检索结果不相关就换关键词再查；多次查不到就如实说手册未覆盖，不要编造。\n"
         "2. submit_ticket：用户表达提单诉求（转工单/提单/派单）时调用。\n"
-        "语气与风格：\n"
+        + _code_prompt_block
+        + "语气与风格：\n"
         "- 语气自然、口语化，先一句话回应问题本身，再给具体内容，不要公文腔\n"
         "- 步骤要具体可执行：说清在哪个页面、点什么、填什么\n"
         "- 禁止开发内部术语：不要出现 commit、函数名、参数名、模块名、分支、回滚等词\n"
@@ -502,6 +537,65 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
         return execute_submit_ticket(
             {**params, "collected_fields": merged}, make_draft=None)
 
+    # 工具集与执行器（代码工具仅在 _code_available 时追加）
+    _loop_tools = [SEARCH_KB_SCHEMA, TOOL_SCHEMA]
+    _loop_executors = {"search_kb": _search_executor, "submit_ticket": _ticket_executor}
+    if _code_available and _code_runtime is not None and _code_budget is not None:
+        _loop_tools = (
+            _loop_tools
+            + list(_code_tools_mod.PLANNER_CODE_SCHEMAS)
+            + [_code_tools_mod.READ_CODE_SCHEMA]
+        )
+
+        def _make_code_exec(tool_name: str):
+            async def _exec(params):
+                res = await _code_runtime.execute(tool_name, params or {})
+                content = _code_tools_mod.format_result_for_model(tool_name, res)
+                _err = res.get("error")
+                _details = {
+                    "status": (
+                        "budget_exhausted" if res.get("budget_exhausted")
+                        else ("error" if _err else "ok")
+                    ),
+                    "budget_exhausted": bool(res.get("budget_exhausted")),
+                    "remaining_code_calls": max(
+                        0, _code_budget.max_code - _code_budget.code_calls),
+                    "remaining_seconds": round(_code_budget.remaining_seconds(), 2),
+                    "tool": tool_name,
+                    "error": _err,
+                }
+                return {"content": content, "details": _details, "terminate": False}
+            return _exec
+
+        for _tn in _code_tools_mod.ALL_CODE_TOOLS:
+            _loop_executors[_tn] = _make_code_exec(_tn)
+
+    _guard_fn = None
+    if _code_available and _code_runtime is not None:
+        def _guard_fn(text):
+            from ai.core.code_intel.audit import query_digest, write_audit
+            from ai.core.code_intel.guard import sanitize_output
+            clean, gr = sanitize_output(text, _code_runtime.evidence)
+            if not gr.ok:
+                logger.warning(
+                    f"[diag_tool][output_guard] 拦截/重写源码泄漏: session={request.session_id}, "
+                    f"violations={gr.violations}, action=redacted")
+                write_audit({
+                    "kind": "output_guard",
+                    "session_id": request.session_id,
+                    "query": str(request.query or "")[:200],
+                    "query_hash": query_digest(request.query),
+                    "violations": gr.violations,
+                    "action": "redacted",
+                    "tools": [e.get("tool") for e in _code_runtime.evidence],
+                    "versions": sorted({
+                        str(e.get("version") or e.get("to_version"))
+                        for e in _code_runtime.evidence
+                        if isinstance(e, dict) and (e.get("version") or e.get("to_version"))
+                    }),
+                })
+            return clean, gr
+
     final_text = ""
     tool_results = []
     final_streamed = False  # 循环内已把 final_text 逐 token 流式发出 → 结束时不得整段重发
@@ -514,13 +608,18 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
         async with asyncio.timeout(90.0):
             async for ev in run_tool_loop_stream(
                     pipe._llm_client, messages,
-                    [SEARCH_KB_SCHEMA, TOOL_SCHEMA],
-                    {"search_kb": _search_executor, "submit_ticket": _ticket_executor},
+                    _loop_tools,
+                    _loop_executors,
                     # 诊断默认开思考（深度推理）；AI_DIAGNOSIS_THINKING=0 关闭提速。
                     thinking=None if os.getenv("AI_DIAGNOSIS_THINKING", "1") == "1" else False,
+                    emit_tool_status=True,
+                    guard_fn=_guard_fn,
             ):
                 if ev["event"] == "token":
                     _streamed_text += ev.get("data") or ""
+                    yield ev
+                elif ev["event"] == "status":
+                    # 工具执行 start/end 与「正在整理结论…」等阶段事件透传给 SSE
                     yield ev
                 elif ev["event"] == "done":
                     final_text = ev["final_text"]

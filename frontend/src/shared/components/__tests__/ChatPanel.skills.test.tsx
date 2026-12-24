@@ -8,6 +8,7 @@ const listeners = new Set<() => void>();
 const authState = {
   token: 'tok', name: '测试', username: 'tester',
   departmentId: '34555bff-3321-4628-9a21-31d3beb5a0d0',
+  canSubmitUspBaseline: true,
 };
 
 vi.mock('@/stores/auth', () => ({

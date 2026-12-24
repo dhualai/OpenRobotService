@@ -687,6 +687,8 @@ export interface UploadStreamCallbacks {
    *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
   onStatus?: (data: {
     stage?: string; label?: string; tool?: string;
+    phase?: string; label_key?: string; status?: string; elapsed_ms?: number;
+    detail?: Record<string, unknown>;
     draft?: Record<string, unknown>;
     missing_fields?: unknown;
     force_submit?: unknown;
