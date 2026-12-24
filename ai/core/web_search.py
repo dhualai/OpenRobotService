@@ -139,6 +139,8 @@ def _filter_results(query: str, results: List[Dict[str, Any]]) -> List[Dict[str,
     strong, weak = _query_anchors(query)
     blocked = _blocked_domains()
     out: List[Dict[str, Any]] = []
+    fallback: List[Dict[str, Any]] = []
+    fallback_domains: Dict[str, int] = {}
     seen: set[str] = set()
     domain_count: Dict[str, int] = {}
     kept_titles: List[str] = []
@@ -153,25 +155,38 @@ def _filter_results(query: str, results: List[Dict[str, Any]]) -> List[Dict[str,
         key = _norm_url(url)
         if not key or key in seen:
             continue
-        if domain_count.get(domain, 0) >= _DOMAIN_CAP:
-            continue
         if _title_duplicate(title, kept_titles):
             continue
         hay = f"{title} {r.get('snippet') or ''} {url}"
+        anchor_ok = True
         if strong:
             # 查询有 ≥2 个强实体时要求命中至少 2 个，避免「USP电源」只靠 USP 混过
             need = 2 if len(strong) >= 2 else 1
             if sum(1 for a in strong if _anchor_hit(a, hay)) < need:
-                continue
+                anchor_ok = False
         elif weak:
             if not any(_anchor_hit(a, hay) for a in weak):
-                continue
+                anchor_ok = False
+        if not anchor_ok:
+            # 锚点可能因同义词/摘要缺失漏掉真相关结果：先留作兜底，
+            # 若没有任何锚点命中结果，交给后续 LLM 过滤判断，不直接判空。
+            if len(fallback) < 3 and fallback_domains.get(domain, 0) < _DOMAIN_CAP:
+                fallback.append(r)
+                fallback_domains[domain] = fallback_domains.get(domain, 0) + 1
+            continue
+        if domain_count.get(domain, 0) >= _DOMAIN_CAP:
+            continue
         seen.add(key)
         domain_count[domain] = domain_count.get(domain, 0) + 1
         kept_titles.append(title)
         out.append(r)
         if len(out) >= MAX_RESULTS:
             break
+    if not out and fallback:
+        logger.info(
+            "[web_search] 锚点过滤为空，回退保留 %d 条候选交后续判断（strong=%s weak=%s query=%s）",
+            len(fallback), strong, weak, (query or "")[:40])
+        return fallback
     if len(out) != len(results):
         logger.info(
             "[web_search] 过滤结果: %d → %d（strong=%s weak=%s query=%s）",
@@ -233,9 +248,10 @@ async def _llm_filter_results(query: str, results: List[Dict[str, Any]],
         )
     prompt = (
         f"用户问题：{query}\n\n候选网页：\n" + "\n\n".join(blocks) +
-        "\n\n请判断每条网页能否直接帮助回答用户问题。\n"
-        "判定要严格：只是个别字面词相同、主题不同、广告/下载站/导航站、"
-        "或没有回答问题的实质内容的，都不要保留。\n"
+        "\n\n请判断每条网页对回答用户问题是否有参考价值。\n"
+        "保留标准：直接解释/回答问题的保留；同领域的概念说明、定义、背景知识、"
+        "排查线索也保留（不要求专门讲 USP，用户问题较泛时行业通用解释同样有参考价值）。\n"
+        "丢弃标准：广告、下载站/导航站、标题党、与问题主题明显无关的。\n"
         '只输出 JSON，不要其他文字：{"keep": [保留的条目序号，按相关性从高到低]}；'
         '没有可用条目时输出 {"keep": []}。'
     )
@@ -261,9 +277,19 @@ async def _llm_filter_results(query: str, results: List[Dict[str, Any]],
                        f"{str(raw)[:120]!r}")
         return results
     out = [results[i - 1] for i in keep]
-    logger.info(
-        "[web_search] LLM 相关性过滤: %d → %d query=%s",
-        len(results), len(out), (query or "")[:40])
+    if not out and results:
+        # 宁可给主模型 1 条标注低置信的背景参考，也不要静默变成“联网搜索无结果”；
+        # 主模型 prompt 已声明外部资料仅作补充、冲突时以知识库为准。
+        first = dict(results[0])
+        first["low_confidence"] = True
+        out = [first]
+        logger.info(
+            "[web_search] LLM 相关性过滤全判无关，保留 top1 作低置信参考 query=%s",
+            (query or "")[:40])
+    else:
+        logger.info(
+            "[web_search] LLM 相关性过滤: %d → %d query=%s",
+            len(results), len(out), (query or "")[:40])
     return out
 
 
@@ -386,8 +412,9 @@ async def search_web(query: str, count: int = MAX_RESULTS,
         results = _filter_results(q, results)
         if results and llm_filter:
             results = await _llm_filter_results(q, results)
-        # 过滤后为空也缓存：避免同一内部产品问题反复付费搜索
-        _cache_put(cache_key, results)
+        # 只缓存非空结果；空结果不缓存，避免一次误过滤让同一问题 10 分钟内反复无结果
+        if results:
+            _cache_put(cache_key, results)
     return results
 
 
@@ -401,6 +428,8 @@ def format_web_results(results: List[Dict[str, Any]]) -> str:
     ]
     for i, r in enumerate(results, 1):
         part = f"[{i}] {r.get('title') or '未命名'}\nURL: {r.get('url')}\n摘要: {r.get('snippet') or '（无摘要）'}"
+        if r.get("low_confidence"):
+            part += "\n（低置信背景参考，未直接回答问题，请结合知识库判断）"
         if r.get("site"):
             part += f"\n来源站点: {r['site']}"
         if r.get("date"):

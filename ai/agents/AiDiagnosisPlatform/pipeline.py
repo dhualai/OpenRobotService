@@ -2026,11 +2026,20 @@ def _plan_tool_status(plan: Optional[list]) -> tuple[str, str]:
 
 
 def _pick_web_search_query(raw_query: str, plan: Optional[list]) -> str:
-    """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。"""
+    """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。
+
+    plan 兼容两种形态：规划器返回的 ``(intent, tools)`` 整体元组，或工具列表
+    ``[(name, args), ...]``（单测/旧调用）。生产曾把整体元组传入，导致元组内
+    两项都匹配不上、联网搜索始终退回用户原话。
+    """
+    if (isinstance(plan, tuple) and len(plan) == 2
+            and isinstance(plan[1], (list, tuple))):
+        plan = plan[1]
     for item in plan or []:
-        if not (isinstance(item, tuple) and len(item) == 2):
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            name, args = item
+        else:
             continue
-        name, args = item
         if name in ("search_kb", "search_history_tickets") and isinstance(args, dict):
             q = str(args.get("query") or "").strip()
             if q:
