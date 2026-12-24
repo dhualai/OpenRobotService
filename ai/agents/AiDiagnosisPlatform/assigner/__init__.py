@@ -116,6 +116,7 @@ async def assign_ticket(
     preferred_assignee_remark: Optional[str] = None,  # 重新派单时的备注/原因（拼入描述供派单算法参考）
     prev_assignee: Optional[str] = None,  # 重新派单前的原处理人 users.id（识别"对谁不满意/换掉谁"）
     curr_step_name: Optional[str] = None,  # 提单时记下的当前阶段（tasks.curr_step_name）
+    public_ai_summary: Optional[str] = None,
 ):
     from ai.agents.AiDiagnosisPlatform.assigner.schemas import TicketContext
     from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import load_engineers
@@ -154,6 +155,7 @@ async def assign_ticket(
         diagnosis_ruled_out=diagnosis_ruled_out,
         diagnosis_collected_info=diagnosis_collected_info,
         diagnosis_problem_summary=diagnosis_problem_summary,
+        public_ai_summary=public_ai_summary,
         diagnosis_rounds=diagnosis_rounds,
         dispatch_hint=dispatch_hint,
         contact=contact,

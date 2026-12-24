@@ -10,8 +10,30 @@ from app.core.config import settings
 PROFILE_MISSING_LABEL = {
     "department": "部门",
     "job_level": "职级",
-    "responsibility_modules": "责任模块",
 }
+
+
+def profile_missing_fields(department, job_level) -> List[str]:
+    """与双树准入一致，旧单树模块不参与完整度判断。"""
+    missing = []
+    if not (department or "").strip():
+        missing.append("department")
+    if not job_level:
+        missing.append("job_level")
+    return missing
+
+
+def snapshot_missing_fields(snapshot: dict) -> List[str]:
+    """兼容旧派单快照，不修改落库内容。"""
+    fields = snapshot.get("missing") or []
+    if not isinstance(fields, (list, tuple)):
+        fields = []
+    # 部分老快照只有 missing，没记录实际值时不推测缺项。
+    dept_key = "department" if "department" in snapshot else "dept"
+    if dept_key in snapshot and "job_level" in snapshot:
+        return profile_missing_fields(snapshot[dept_key], snapshot["job_level"])
+    return [k for k in PROFILE_MISSING_LABEL if k in fields]
+
 
 YAORENBA_FIELD_ENTRY_TIP = (
     "工单目前挂在摇人吧服务号，但描述更像现场车辆、地图或任务问题。"
@@ -59,8 +81,8 @@ def _pref_missing_zh(log) -> List[str]:
     for cand in (getattr(log, "candidates", None) or []):
         if not isinstance(cand, dict) or cand.get("engineer_id") != preferred_id:
             continue
-        for f in (cand.get("missing") or []):
-            zh = PROFILE_MISSING_LABEL.get(str(f), str(f))
+        for f in snapshot_missing_fields(cand):
+            zh = PROFILE_MISSING_LABEL[f]
             if zh not in out:
                 out.append(zh)
         break
@@ -202,7 +224,7 @@ def build_redispatch_tip(log, user_map) -> Optional[str]:
     tip = "；".join(parts) if parts else None
 
     # 画像不完整（可叠加）。已有主句时不写「您指定的」，避免和拼音对照句打架
-    missing = (prof.get("missing") or []) if prof else []
+    missing = snapshot_missing_fields(prof or {})
     if missing:
         if tip:
             suffix = "接单人画像不完整。"

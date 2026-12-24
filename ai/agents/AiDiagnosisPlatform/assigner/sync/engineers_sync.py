@@ -10,7 +10,7 @@
 import time
 from typing import Dict, List, Optional
 
-from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile
+from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, missing_profile_fields
 from ai.core.logging import get_logger
 
 logger = get_logger("ASSIGNER")
@@ -96,13 +96,10 @@ def _build_profiles(rows: list[dict]) -> List[EngineerProfile]:
         if isinstance(modules, dict):
             modules = {k: v for k, v in modules.items() if v}  # 去掉空列表的 key
 
-        if not dept:
-            logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: 缺少 department")
-            skipped += 1
-            continue
         job_level = row.get("job_level")
-        if not job_level:
-            logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: 缺少 job_level")
+        missing = missing_profile_fields(dept, job_level)
+        if missing:
+            logger.debug(f"[engineers_sync] 跳过 {row.get('name')}: 缺少 {', '.join(missing)}")
             skipped += 1
             continue
 

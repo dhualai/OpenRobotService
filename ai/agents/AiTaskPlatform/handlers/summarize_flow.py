@@ -11,7 +11,6 @@ from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.contexts import author_display_name
 from ai.agents.AiTaskPlatform.contexts.comments import comments_after_summary
 from ai.agents.AiTaskPlatform.prompts import (
-    SUMMARIZE_SYSTEM_PROMPT,
     SUMMARIZE_FULL_TEMPLATE,
     SUMMARIZE_INCREMENTAL_TEMPLATE,
     select_system_prompt as _select_system_prompt,
@@ -66,6 +65,28 @@ def _comment_image_descs(c) -> list:
     return out
 
 
+def _history_batches(comments, budget=6000):
+    """逐批覆盖所有新增正文。超长评论切片，不截断末尾证据。"""
+    lines = []
+    used = 0
+    for c in comments:
+        prefix = f"[{author_display_name(c.created_by)}] "
+        text = c.content or ""
+        images = _comment_image_descs(c)
+        if images:
+            text += f"（附图：{'；'.join(images)}）"
+        size = max(1, budget - len(prefix))
+        for start in range(0, len(text), size):
+            line = prefix + text[start:start + size]
+            if lines and (len(lines) >= 20 or used + len(line) > budget):
+                yield "\n".join(lines)
+                lines, used = [], 0
+            lines.append(line)
+            used += len(line) + 1
+    if lines:
+        yield "\n".join(lines)
+
+
 class SummarizeFlow:
     _SUMMARY_MIN_NEW_COMMENTS = 2
     _SUMMARY_ACTIVE_STATUSES = ("new", "pending", "in_progress")
@@ -75,7 +96,7 @@ class SummarizeFlow:
     # ============================================================
 
     async def summarize_batch(self) -> dict:
-        """后端触发入口：扫描所有活跃工单 → 逐条判断是否需生成摘要 → 写 task_comments"""
+        """后端触发入口：扫描处理中工单，按新增讨论更新摘要并补偿主动判断"""
         from app.models.task import Task, TaskStatus
         from app.core.database import SessionLocal
 
@@ -85,7 +106,7 @@ class SummarizeFlow:
 
         db = SessionLocal()
         try:
-            tasks = db.query(Task).filter(
+            tasks = db.query(Task.id).filter(
                 Task.status == TaskStatus.IN_PROGRESS
             ).all()
         finally:
@@ -123,21 +144,28 @@ class SummarizeFlow:
         t0 = time.perf_counter()
         tid_int = int(task_id)
 
-        db = SessionLocal()
-        try:
-            comments = db.query(TaskComment).filter(
-                TaskComment.task_id == tid_int
-            ).order_by(TaskComment.created_at.asc(), TaskComment.id.asc()).all()
+        from ai.core.task_adapter import public_summary_meta
 
-            task = db.query(Task).filter(Task.id == tid_int).first()
-            task_title = task.title if task else ""
-            task_desc = task.description if task else ""
-            meta = dict(task.metadata_info or {}) if task else {}
+        with SessionLocal() as db:
+            task = db.get(Task, tid_int)
+            if task is None:
+                return {"task_id": task_id, "skipped": True, "reason": "task_not_found"}
+            task_title, task_desc = task.title, task.description
+            original = task.metadata_info or {}
+            original_cursor = original.get("ai_summary_last_comment_id")
+            meta = public_summary_meta(db, tid_int, original)
+            query = db.query(TaskComment).filter(
+                TaskComment.task_id == tid_int, TaskComment.is_public.is_(True)
+            )
+            cursor = meta.get("ai_summary_last_comment_id")
+            if isinstance(cursor, int) and cursor > 0:
+                query = query.filter(TaskComment.id > cursor)
+            comments = query.order_by(TaskComment.id).all()
             diag = meta.get("diagnosis", {})
             diag_summary = diag.get("problem_summary", "") or ""
 
             # 取工单处理人/创建人作为"当前用户"注入画像（摘要按处理人身份调整侧重点）
-            task_username = (task.assigned_to or task.created_by or "").strip() if task else ""
+            task_username = (task.assigned_to or task.created_by or "").strip()
 
             last_summary_text = meta.get("ai_summary", "") or ""
             summary_comments = [
@@ -145,43 +173,20 @@ class SummarizeFlow:
             ]
             # U老师的回复参与摘要，但不计入触发门槛。
             new_comments = [c for c in summary_comments if c.created_by != "U老师"]
-        finally:
-            db.close()
 
         if len(new_comments) < self._SUMMARY_MIN_NEW_COMMENTS:
+            # 上次已保存摘要但 Redis 入队或消费失败，复用摘要，不重复调用模型。
+            pending = int(meta.get("ai_proactive_pending_id") or 0)
+            checked = int(meta.get("ai_proactive_checked_comment_id") or 0)
+            queued = bool(last_summary_text and pending > checked and await enqueue_proactive_after_summary(task_id))
             return {
+                "proactive_queued": queued,
                 "task_id": task_id,
                 "skipped": True,
                 "reason": f"新评论不足({len(new_comments)}/{self._SUMMARY_MIN_NEW_COMMENTS})",
                 "new_comments": len(new_comments),
                 "_total_ms": round((time.perf_counter() - t0) * 1000),
             }
-
-        history_lines = []
-        for c in summary_comments[-20:]:
-            author = author_display_name(c.created_by)
-            content = (c.content or "")[:200]
-            line = f"[{author}] {content}"
-            # ORS-1035：评论区图片的 VLM 描述随附件 JSON 落库（上传链路打标），
-            # 摘要素材一并带上——截图里的报错/现场信息不再丢失
-            img_parts = _comment_image_descs(c)
-            if img_parts:
-                line += f"（附图：{'；'.join(img_parts)}）"
-            history_lines.append(line)
-        history_text = "\n".join(history_lines) if history_lines else ""
-
-        if last_summary_text:
-            prompt = SUMMARIZE_INCREMENTAL_TEMPLATE.format(
-                previous_summary=last_summary_text,
-                discussion_history=history_text,
-            )
-        else:
-            prompt = SUMMARIZE_FULL_TEMPLATE.format(
-                title=task_title or f"工单 #{task_id}",
-                description=task_desc or "",
-                diagnosis_summary=diag_summary or "无",
-                discussion_history=history_text,
-            )
 
         # 用户画像注入（按工单处理人身份调整摘要侧重点）
         system_prompt = _select_system_prompt(_task_is_platform(task, task_title, task_desc), "summarize")
@@ -199,30 +204,38 @@ class SummarizeFlow:
             except Exception as e:
                 logger.warning(f"[summarize] 用户画像解析失败(降级无画像): task={task_id}, user={task_username}, err={e}")
 
-        summary = await self._llm_client.complete(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_tokens=300, temperature=0.3,
-        )
-        summary_text = summary.strip()
-        if not summary_text:
-            return {"task_id": task_id, "skipped": True, "reason": "empty_summary"}
+        summary_text = last_summary_text
+        for history_text in _history_batches(summary_comments):
+            if summary_text:
+                prompt = SUMMARIZE_INCREMENTAL_TEMPLATE.format(
+                    previous_summary=summary_text, discussion_history=history_text,
+                )
+            else:
+                prompt = SUMMARIZE_FULL_TEMPLATE.format(
+                    title=task_title or f"工单 #{task_id}", description=task_desc or "",
+                    diagnosis_summary=diag_summary or "无", discussion_history=history_text,
+                )
+            summary_text = (await self._llm_client.complete(
+                prompt=prompt, system_prompt=system_prompt, max_tokens=300, temperature=0.3,
+            ) or "").strip()
+            if not summary_text:
+                return {"task_id": task_id, "skipped": True, "reason": "empty_summary"}
 
-        # ── 存入 metadata_info.ai_summary（不写 task_comments）──
-        from app.models.task import Task as _Task
-        from app.core.database import SessionLocal as _SL
-        db2 = _SL()
-        try:
-            task = db2.query(_Task).filter(_Task.id == tid_int).first()
-            if task:
-                meta = dict(task.metadata_info or {})
-                meta["ai_summary"] = summary_text
-                meta["ai_summary_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-                meta["ai_summary_last_comment_id"] = max(c.id for c in summary_comments)
-                task.metadata_info = meta
-                db2.commit()
-        finally:
-            db2.close()
+        # 全部批次成功才推进游标。锁只覆盖写入，避免并行摘要覆盖新进度和主动介入锁。
+        from ai.config import proactive_reply_enabled
+        with SessionLocal() as db:
+            task = db.query(Task).filter(Task.id == tid_int).with_for_update().first()
+            if task is None or (task.metadata_info or {}).get("ai_summary_last_comment_id") != original_cursor:
+                return {"task_id": task_id, "skipped": True, "reason": "stale_summary"}
+            meta = dict(task.metadata_info or {})
+            meta["ai_summary"] = summary_text
+            meta["ai_summary_public_only"] = True
+            meta["ai_summary_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            meta["ai_summary_last_comment_id"] = summary_comments[-1].id
+            if proactive_reply_enabled():
+                meta["ai_proactive_pending_id"] = summary_comments[-1].id
+            task.metadata_info = meta
+            db.commit()
 
         proactive_queued = await enqueue_proactive_after_summary(task_id)
         logger.info(

@@ -94,7 +94,7 @@ def load_candidates(limit: int, offset: int = 0, include_skipped: bool = False,
             + "AND (t.project_name IS NULL OR t.project_name NOT IN :excl) "
             "AND ("
             "  JSON_UNQUOTE(JSON_EXTRACT(t.metadata_info, '$.resolution_summary')) != '' "
-            "  OR EXISTS (SELECT 1 FROM task_comments c WHERE c.task_id = t.id "
+            "  OR EXISTS (SELECT 1 FROM task_comments c WHERE c.task_id = t.id AND c.is_public IS TRUE "
             "             AND c.created_by NOT IN ('U老师','小U','AI助手'))) "
             "ORDER BY t.updated_at DESC "
             f"LIMIT :lim OFFSET :off"
@@ -122,7 +122,7 @@ def load_comments_text(task_id: int) -> tuple[str, str]:
         rows = db.execute(text(
             "SELECT c.content, c.created_by, u.name, c.attachments "
             "FROM task_comments c LEFT JOIN users u ON u.username = c.created_by "
-            "WHERE c.task_id = :tid ORDER BY c.created_at ASC"
+            "WHERE c.task_id = :tid AND c.is_public IS TRUE ORDER BY c.created_at ASC"
         ), {"tid": task_id}).fetchall()
     finally:
         db.close()
@@ -197,7 +197,7 @@ def load_comment_image_refs(task_id: int, limit: int = 6) -> list:
     try:
         rows = db.execute(text(
             "SELECT c.attachments, c.created_by "
-            "FROM task_comments c WHERE c.task_id = :tid AND c.created_by NOT IN :ai "
+            "FROM task_comments c WHERE c.task_id = :tid AND c.is_public IS TRUE AND c.created_by NOT IN :ai "
             "ORDER BY c.created_at DESC"
         ).bindparams(bindparam("ai", expanding=True)),
             {"tid": task_id, "ai": list(_AI_AUTHORS)}).fetchall()

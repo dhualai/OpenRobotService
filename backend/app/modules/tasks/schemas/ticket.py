@@ -118,7 +118,7 @@ class RedispatchCandidate(BaseModel):
     job_level: Optional[int] = Field(None, description="职级")
     modules: Optional[List[str]] = Field(None, description="责任模块")
     duty: Optional[str] = Field(None, description="职责一句话")
-    # 画像缺失英文字段（department/job_level/responsibility_modules），供前端权威判定"待补充画像"
+    # 画像缺失英文字段（department/job_level），供前端权威判定"待补充画像"
     missing: Optional[List[str]] = Field(None, description="缺失画像字段（全空数组=画像完整）")
     scores: Optional[Dict[str, float]] = Field(None, description="各维度分 {llm,semantic,history,total}")
     tags: Optional[List[str]] = Field(None, description="标记如 项目对接人/上次倾向")
