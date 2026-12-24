@@ -39,7 +39,7 @@ function fillBugFields() {
 describe('QuickTicketConfirmModal', () => {
   beforeEach(() => {
     cleanup();
-    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID });
+    useAuthStore.setState({ departmentId: 'migrated-dept', canSubmitUspBaseline: true });
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue({
       items: [{ version_id: '2.11.1' }, { version_id: '2.10.3' }, { version_id: '2.10.2' }],
@@ -248,7 +248,7 @@ describe('QuickTicketConfirmModal', () => {
   });
 
   it('非智能规划研究院成员：只能版本待定，提交普通 bug/feature（不能入基线）', async () => {
-    useAuthStore.setState({ departmentId: 'other-dept' });
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, canSubmitUspBaseline: false });
     const onSaveDraft = vi.fn().mockResolvedValue(true);
     render(
       <QuickTicketConfirmModal

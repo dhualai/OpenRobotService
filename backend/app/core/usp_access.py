@@ -1,18 +1,80 @@
+from dataclasses import dataclass
 from typing import Any
+
+from sqlalchemy import and_, false, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from app.models.identity import UserDB
+from app.models.organization import Company, Department
 
 USP_PRODUCT_NAME = "USP产品"
 USP_PRODUCT_CODE = "000"
-USP_BASELINE_DEPT_NAME = "智能规划研究院"
+USP_ORG_USERNAME = "董华来"
 USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
+
+
+@dataclass(frozen=True)
+class UspOrganization:
+    company_id: str
+    department_id: str
+    department_name: str
+
+
+def _reference_org_query():
+    return (
+        select(UserDB.username, Company.id.label("company_id"),
+               Department.id.label("department_id"), Department.name.label("department_name"))
+        .select_from(UserDB)
+        .join(Company, Company.id == UserDB.company_id)
+        .join(Department, and_(Department.id == UserDB.department_id, Department.company_id == Company.id))
+        .where(UserDB.username == USP_ORG_USERNAME, UserDB.status == "active",
+               Company.status == "approved", Department.status == "approved")
+    )
+
+
+def _reference_org(row) -> UspOrganization | None:
+    if row is None or row.username != USP_ORG_USERNAME:
+        return None
+    return UspOrganization(row.company_id, row.department_id, row.department_name)
+
+
+def resolve_usp_organization(db: Session, *, lock: bool = False) -> UspOrganization | None:
+    query = _reference_org_query()
+    if lock:
+        query = query.with_for_update()
+    return _reference_org(db.execute(query).first())
+
+
+def usp_member_filter(org: UspOrganization | None):
+    if org is None:
+        return false()
+    return and_(UserDB.status == "active", UserDB.company_id == org.company_id,
+                UserDB.department_id == org.department_id)
+
+
+def eligible_usp_member_ids(db: Session, user_ids: set[str]) -> set[str]:
+    if not user_ids:
+        return set()
+    org = resolve_usp_organization(db, lock=True)
+    if org is None:
+        return set()
+    query = (select(UserDB.id).where(UserDB.id.in_(user_ids), usp_member_filter(org))
+             .order_by(UserDB.id).with_for_update())
+    return set(db.scalars(query))
 
 
 def _field(user: Any, name: str):
     return user.get(name) if isinstance(user, dict) else getattr(user, name, None)
 
 
-def has_usp_product_access(user: Any) -> bool:
-    from app.modules.admin.api.kb_scope import KB_DEPT_ID
+def is_usp_org_member(user: Any, org: UspOrganization | None) -> bool:
+    return (org is not None and _field(user, "status") == "active"
+            and _field(user, "company_id") == org.company_id
+            and _field(user, "department_id") == org.department_id)
 
+
+def has_usp_product_access(user: Any, org: UspOrganization | None) -> bool:
     if _field(user, 'status') != 'active':
         return False
     if _field(user, 'username') == 'admin':
@@ -20,16 +82,18 @@ def has_usp_product_access(user: Any) -> bool:
     override = _field(user, 'usp_product_visible')
     if override is not None:
         return override is True
-    return str(_field(user, 'department_id') or '') == KB_DEPT_ID
+    return is_usp_org_member(user, org)
 
 
-def is_usp_baseline_dept_member(user: Any) -> bool:
-    """是否智能规划研究院成员：USP 能进基线的需求/缺陷（requirement/fix）仅本部门可提。"""
-    from app.modules.admin.api.kb_scope import KB_DEPT_ID
-
-    dept_id = str(_field(user, 'department_id') or '').strip()
-    dept_name = str(_field(user, 'department') or '').strip()
-    return dept_id == KB_DEPT_ID or dept_name == USP_BASELINE_DEPT_NAME
+async def can_submit_usp_baseline(db: AsyncSession, user: Any) -> bool:
+    """Read current membership from the database, not the token or role cache."""
+    user_id = _field(user, "id") or _field(user, "user_id")
+    if not user_id:
+        return False
+    org = _reference_org((await db.execute(_reference_org_query())).first())
+    if org is None:
+        return False
+    return (await db.scalar(select(UserDB.id).where(UserDB.id == user_id, usp_member_filter(org)))) is not None
 
 
 def _ticket_type_value(ticket_type: Any) -> str:

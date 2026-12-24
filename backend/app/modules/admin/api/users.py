@@ -31,7 +31,7 @@ from app.models.user_info import UserInfo
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
 from app.services.identity_service import _notify_ai_personnel_reload, build_upr_id
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import has_usp_product_access, is_usp_org_member, resolve_usp_organization
 
 router = APIRouter(prefix="/users", tags=["admin-users"])
 
@@ -89,6 +89,7 @@ async def get_users(
             getattr(r, 'department_id', None) for r in paginated_user_records
             if getattr(r, 'department_id', None)
         })
+        usp_org = resolve_usp_organization(db) if paginated_user_records else None
         company_name_map: Dict[str, str] = {}
         department_name_map: Dict[str, str] = {}
         if all_company_ids:
@@ -151,7 +152,8 @@ async def get_users(
                 name=getattr(user_record, 'name', None),
                 status=getattr(user_record, 'status', 'inactive'),
                 usp_product_visible=getattr(user_record, 'usp_product_visible', None),
-                usp_product_access=has_usp_product_access(user_record),
+                usp_product_access=has_usp_product_access(user_record, usp_org),
+                can_submit_usp_baseline=is_usp_org_member(user_record, usp_org),
                 external_credentials=external_credentials,
                 avatar_resource_id=getattr(user_record, 'avatar_resource_id', None),
                 supervisor_id=getattr(user_record, 'supervisor_id', None),
@@ -971,7 +973,8 @@ async def create_user(
         name=created_user.get('name'),
         status=created_user.get('status', 'inactive'),
         usp_product_visible=created_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(created_user),
+        usp_product_access=created_user.get('usp_product_access', False),
+        can_submit_usp_baseline=created_user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(created_user.get('external_credentials', {})),
         avatar_resource_id=created_user.get('avatar_resource_id'),
         company=created_user.get('company'),
@@ -1050,7 +1053,8 @@ async def get_user_detail(
         name=user.get('name'),
         status=user.get('status', 'inactive'),
         usp_product_visible=user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(user),
+        usp_product_access=user.get('usp_product_access', False),
+        can_submit_usp_baseline=user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(user.get('external_credentials', {})),
         avatar_resource_id=user.get('avatar_resource_id'),
         company=user.get('company'),
@@ -1255,7 +1259,8 @@ async def update_user(
         name=updated_user.get('name'),
         status=updated_user.get('status', 'inactive'),
         usp_product_visible=updated_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(updated_user),
+        usp_product_access=updated_user.get('usp_product_access', False),
+        can_submit_usp_baseline=updated_user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(updated_user.get('external_credentials', {})),
         avatar_resource_id=updated_user.get('avatar_resource_id'),
         company_id=updated_user.get('company_id'),
@@ -1469,7 +1474,8 @@ async def update_user_uspinfo(
         external_credentials=external_credentials,
         avatar_resource_id=updated_user.get('avatar_resource_id'),
         usp_product_visible=updated_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(updated_user),
+        usp_product_access=updated_user.get('usp_product_access', False),
+        can_submit_usp_baseline=updated_user.get('can_submit_usp_baseline', False),
     )
 
 

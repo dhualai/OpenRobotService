@@ -8,7 +8,6 @@ import {
 } from '@/shared/utils/uspVersionOptions';
 import type { UspVersion } from '@/api/usp';
 import { useAuthStore } from '@/stores/auth';
-import { canSubmitUspBaseline } from '@/shared/utils/quickTicket';
 
 export type QuickVersionPick =
   | { kind: 'version'; id: string; semver: string }
@@ -33,9 +32,7 @@ function optionTag(option: UspVersionOption): string {
 }
 
 export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
-  const departmentId = useAuthStore((s) => s.departmentId);
-  // 非智能规划研究院成员只能提交「版本待定」普通工单，不能选具体版本/入基线
-  const canBaseline = canSubmitUspBaseline(departmentId);
+  const canBaseline = useAuthStore((s) => s.canSubmitUspBaseline);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
@@ -146,7 +143,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             <p className="quick-version-sheet__hint">
               {canBaseline
                 ? '这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。'
-                : '仅智能规划研究院成员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
+                : '仅 USP 所属部门在职人员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
             </p>
           </div>
           <button
@@ -174,7 +171,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
 
         {!canBaseline && (
           <div className="quick-version-sheet__list quick-version-sheet__list--quick">
-            <div className="quick-version-sheet__section-title">非智能规划研究院成员</div>
+            <div className="quick-version-sheet__section-title">无 USP 基线资格</div>
             {pendingButton}
           </div>
         )}

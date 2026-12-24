@@ -13,7 +13,7 @@ from app.models.identity import UserDB
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.models.ors_version import OrsVersion
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
-from app.modules.admin.api.kb_scope import KB_DEPT_ID
+from app.core.usp_access import eligible_usp_member_ids, resolve_usp_organization, usp_member_filter
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_content, usp_release_store
@@ -30,7 +30,7 @@ from app.modules.tasks.usp_participant_sync import (
 
 router = APIRouter(prefix="/usp", tags=["usp-product"], dependencies=[Depends(require_usp_access)])
 # 只读参考数据（版本列表 / 部门人员候选）：快速提单对所有登录用户开放，
-# 不能受 USP 产品编辑权限（require_usp_access）限制，否则非智能规划研究院
+# 不能受 USP 产品编辑权限（require_usp_access）限制，否则非 USP 所属部门
 # 用户提单时版本面板 403（生产 1211 实锤：/p/app/call → /usp/versions 403）。
 # 仍要求登录；编辑类接口继续走上面的受保护 router。
 public_router = APIRouter(prefix="/usp", tags=["usp-product"])
@@ -590,14 +590,17 @@ def member_options(
     db: Session = Depends(get_db),
     actor: dict = Depends(get_current_active_user_from_token),
 ):
+    org = resolve_usp_organization(db)
+    if org is None:
+        return {"department_id": None, "department_name": None, "items": []}
     rows = db.execute(
         select(UserDB.id, UserDB.username, UserDB.name)
-        .where(UserDB.department_id == KB_DEPT_ID, UserDB.status == "active")
+        .where(usp_member_filter(org))
         .order_by(UserDB.name, UserDB.username)
     ).all()
     return {
-        "department_id": KB_DEPT_ID,
-        "department_name": "智能规划研究院",
+        "department_id": org.department_id,
+        "department_name": org.department_name,
         "items": [{"id": row.id, "username": row.username, "name": row.name or row.username} for row in rows],
     }
 
@@ -650,14 +653,8 @@ def put_members(
     for attempt in range(3):
         try:
             version_schedule.lock_version_rows(db)
-            if user_ids:
-                allowed_ids = set(db.scalars(
-                    select(UserDB.id)
-                    .where(UserDB.id.in_(user_ids), UserDB.department_id == KB_DEPT_ID, UserDB.status == "active")
-                    .order_by(UserDB.id).with_for_update()
-                ))
-                if allowed_ids != user_ids:
-                    raise HTTPException(400, detail="仅可选择智能规划研究院在职人员，请刷新人员列表")
+            if eligible_usp_member_ids(db, user_ids) != user_ids:
+                raise HTTPException(400, detail="仅可选择 USP 所属部门在职人员，请刷新人员列表")
             settings = editable_settings(db, version_id, actor)
             settings.members_configured = True
             actor_id = actor.get("id") or actor["username"]

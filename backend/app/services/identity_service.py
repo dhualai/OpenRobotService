@@ -11,7 +11,7 @@ from app.models.delivery import UNDERTAKE_YES, PROJECT_DELETED
 from app.models.organization import Company, Department
 from app.core.security import get_password_hash, verify_password
 from app.services.permission_service import invalidate_user_roles_cache
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import UspOrganization, has_usp_product_access, is_usp_org_member, resolve_usp_organization
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,8 @@ class IdentityService:
         return {"company": company_name, "department": department_name}
 
     @staticmethod
-    def _user_dict(db_user: UserDB, org_names: Dict[str, Optional[str]]) -> Dict[str, Any]:
+    def _user_dict(db_user: UserDB, org_names: Dict[str, Optional[str]],
+                   usp_org: UspOrganization | None) -> Dict[str, Any]:
         """UserDB → 对外 dict（含 wechat_openid，供 identity_keys 互认）。"""
         ec = {}
         if hasattr(db_user, "external_credentials") and db_user.external_credentials:
@@ -170,7 +171,8 @@ class IdentityService:
             "name": getattr(db_user, "name", None),
             "status": getattr(db_user, "status", "inactive"),
             "usp_product_visible": getattr(db_user, "usp_product_visible", None),
-            "usp_product_access": has_usp_product_access(db_user),
+            "usp_product_access": has_usp_product_access(db_user, usp_org),
+            "can_submit_usp_baseline": is_usp_org_member(db_user, usp_org),
             "external_credentials": ec,
             "avatar_resource_id": getattr(db_user, "avatar_resource_id", None),
             "permissions": ["admin"] if db_user.username == "admin" else ["user"],
@@ -240,7 +242,7 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names)
+                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
             return None
         finally:
             db.close()
@@ -265,13 +267,14 @@ class IdentityService:
                 return None
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return choose_usp_login_user(found, name)
         finally:
             db.close()
@@ -299,13 +302,14 @@ class IdentityService:
                 return None
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return found[0] if found else None
         finally:
             db.close()
@@ -333,13 +337,14 @@ class IdentityService:
                 return None
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return found[0] if found else None
         finally:
             db.close()
@@ -369,7 +374,7 @@ class IdentityService:
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                return IdentityService._user_dict(db_user, org_names)
+                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
             return None
         finally:
             db.close()
@@ -390,13 +395,14 @@ class IdentityService:
             if not db_users:
                 return None
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return choose_usp_login_user(found, mail)
         finally:
             db.close()
@@ -417,7 +423,7 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names)
+                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
             return None
         finally:
             db.close()
