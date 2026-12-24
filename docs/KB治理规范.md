@@ -77,7 +77,7 @@ related_cards: [...]       # 必须都存在于卡片库
 每个 chunk payload 必带：`domain / sub_domain / title / content / source_file / order / doc_type / module / applicable_version / owner`；
 另按域/类型追加：
 - 诊断卡：`card_id / card_domain / severity / symptom_terms / related_cards / error_codes / ui_paths / log_patterns / modules / code_refs / version_min`，`sub_domain="usp_cards"`
-- company：`brand`；`vehicle_models/*` 加 `vehicle_only: true`
+- company：`brand`；`vehicle_models/<车型>/*` 中**一级标题带车型代号**（如 XQE）的文档加 `vehicle_only: true`（1218 收窄：同目录下的通用调度/车端文档——如 `24_调度错误码大全`、`20~24_调度排查*`、`02/03/40~47` 车端手册——对所有车型通用，不加 `vehicle_only`，否则常规提问搜不到）
 - 错误码：`error_code / category / level / description_cn / solution_cn`
 - 手册：`images / section / chapter`
 
