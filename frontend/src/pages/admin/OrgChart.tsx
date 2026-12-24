@@ -479,6 +479,7 @@ export default function OrgChart() {
                   type="button"
                   className="mac-org-btn mac-org-btn--icon"
                   title="修改公司/部门"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); openOrgEdit(user); }}
                 >
                   <Building2 size={13} />
@@ -490,6 +491,7 @@ export default function OrgChart() {
                   <button
                     type="button"
                     className="mac-org-btn mac-org-btn--emphasis"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); handleAutoHookSubordinates(user); }}
                   >
                     <Link2 size={13} />
@@ -498,6 +500,7 @@ export default function OrgChart() {
                   <button
                     type="button"
                     className="mac-org-btn"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); handleToggleDeptManager(user, false); }}
                   >
                     取消管理员
@@ -507,6 +510,7 @@ export default function OrgChart() {
                 <button
                   type="button"
                   className="mac-org-btn"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); handleToggleDeptManager(user, true); }}
                 >
                   设为管理员
@@ -519,6 +523,7 @@ export default function OrgChart() {
             <button
               type="button"
               className={`mac-org-card__count${isCollapsed ? '' : ' is-open'}`}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => { e.stopPropagation(); toggleCollapse(user.id); }}
             >
               {children.length} 人

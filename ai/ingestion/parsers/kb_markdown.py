@@ -1050,8 +1050,18 @@ class KBDomainIngester(BaseIngester[KBEntry]):
         # 未来新车型自动生效）。常规会话检索时排除（must_not vehicle_only），
         # 只有扫车型码进入定制模式的会话按 sub_domain 定向检索——否则没报车型
         # 的用户也会命中车型专题知识，与通用知识重复占位且可能串答。
+        # 1218 收窄：vehicle_models/ 目录下混有通用调度/车端文档（24_调度错误码大全、
+        # 20~24_调度排查*、02/03/40~47 车端手册等，H1 不带车型代号）——这些对所有
+        # 车型通用，一刀切打 vehicle_only 会让常规提问根本搜不到（实锤：「适配层可能
+        # 出现的报错都有哪些」唯一含 4 条报错清单的「适配层报错」块 dense 排第 1，
+        # 却被 must_not vehicle_only 过滤掉 → 答「手册没收录」）。只给 H1 带当前车型
+        # 代号（如 XQE）的车型专题文档保留 vehicle_only。
         if self._domain == "company" and str(entry.source_file).startswith("vehicle_models/"):
-            payload["vehicle_only"] = True
+            _parts = str(entry.source_file).split("/")
+            _model = _parts[1] if len(_parts) > 1 else ""
+            _doc_title = str(entry.title or "").split(" / ")[0]
+            if (not _doc_title) or (_model and _model.lower() in _doc_title.lower()):
+                payload["vehicle_only"] = True
         if entry.images:
             payload["images"] = entry.images
         if entry.section:
