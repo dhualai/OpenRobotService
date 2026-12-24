@@ -6,6 +6,7 @@
     审核通过时由 `_localize_images` 一并转存到知识库 media/）。
   - pdf：pdfplumber 逐页抽文本 + 内嵌图片（图片同样上传附件桶并插入 Markdown 对应位置；
     内嵌流无法直接落盘或 CMYK 时渲染该区域转 PNG；纯扫描无文本但有图片时也能保留图片）。
+    同一字符在相同坐标被重复绘制（描边+填充模拟粗体）时只保留一层，避免叠字。
   - txt / md：按 utf-8 → gb18030 → utf-16 解码。
 
 原件留底：转换成功后把上传的原文件存到 COMMENT_BUCKET
@@ -594,6 +595,45 @@ def _leaf_markdown(
     return "\n\n".join(out)
 
 
+def _dedupe_overlapping_chars(page, tol: float = 0.35):
+    """去掉同一位置重复绘制的字符层。
+
+    部分 PDF（如 jsPDF 用「描边(1 Tr) + 填充(0 Tr)」两次 Tj 模拟粗体）会把同一字符
+    在完全相同的坐标画两遍，pdfplumber 会把两层都读出来 → 叠字（「睿睿芯芯行行…」）。
+    同字符、坐标差 ≤ tol 的只保留一个。
+    """
+    chars = page.chars
+    if not chars:
+        return page
+    drop_ids: set[int] = set()
+    buckets: dict[tuple[int, int], list[tuple[str, float, float]]] = {}
+    for ch in chars:
+        text = str(ch.get("text") or "")
+        if not text:
+            continue
+        x0 = float(ch.get("x0", 0) or 0)
+        top = float(ch.get("top", 0) or 0)
+        cx, cy = int(round(x0 / tol)), int(round(top / tol))
+        dup = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for k_text, k_x, k_y in buckets.get((cx + dx, cy + dy), ()):
+                    if k_text == text and abs(k_x - x0) <= tol and abs(k_y - top) <= tol:
+                        dup = True
+                        break
+                if dup:
+                    break
+            if dup:
+                break
+        if dup:
+            drop_ids.add(id(ch))
+        else:
+            buckets.setdefault((cx, cy), []).append((text, x0, top))
+    if not drop_ids:
+        return page
+    return page.filter(lambda obj: id(obj) not in drop_ids)
+
+
 def _convert_pdf(data: bytes, docid: str) -> Tuple[str, int]:
     try:
         import pdfplumber
@@ -608,6 +648,7 @@ def _convert_pdf(data: bytes, docid: str) -> Tuple[str, int]:
             pages = pdf.pages[:MAX_PDF_PAGES]
             repeated_keys = _collect_repeated_margin_keys(pdf, pages)
             for page_no, page in enumerate(pages, start=1):
+                page = _dedupe_overlapping_chars(page)
                 try:
                     words = page.extract_words(extra_attrs=["size"]) or []
                 except Exception:  # noqa: BLE001
