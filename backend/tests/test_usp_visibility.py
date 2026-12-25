@@ -125,8 +125,7 @@ def test_identity_and_auth_services_expose_override_and_effective_access(session
                          CoreAuthService.get_user_info('stale-token'), AdminAuthService.get_user_info('stale-token')):
             assert response['usp_product_visible'] is override
             assert response['usp_product_access'] is expected
-        for service in (CoreAuthService, AdminAuthService):
-            assert service.get_user_info('stale-token')['can_submit_usp_baseline'] is (status == 'active')
+            assert response['can_submit_usp_baseline'] is expected
 
 
 def test_scoped_dependency_rechecks_persisted_status_override_and_department(sessions):

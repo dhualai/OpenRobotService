@@ -1229,7 +1229,8 @@ async def prepare_quick_ticket(
     """USP产品 快速提单：前端版本面板选定版本后调用，服务端复核项目/版本并
     生成草稿（stage=draft_ready），前端复用现有确认弹窗提交。"""
     username, _ = _current_user(request)
-    if not username:
+    authenticated = bool(username)
+    if not authenticated:
         username = (getattr(body, "username", "") or "").strip()
     try:
         result = await pipeline.prepare_quick_ticket(
@@ -1239,6 +1240,7 @@ async def prepare_quick_ticket(
             usp_version=body.usp_version,
             usp_version_pending=body.usp_version_pending,
             created_by=username,
+            authenticated=authenticated,
         )
         # 业务错误（无快速单状态/项目不在名下/缺版本）直接返回 code=1，
         # 前端按 message 提示；成功才包 data（与 /ticket/prepare 同形）。
@@ -1257,7 +1259,8 @@ async def confirm_ticket(
     pipeline: AiDiagnosisPlatform = Depends(get_pipeline),
 ) -> dict:
     username, _ = _current_user(request)  # token 解析（有效时权威，防伪造）
-    if not username:
+    authenticated = bool(username)
+    if not authenticated:
         username = (getattr(body, "username", "") or "").strip()  # token 失效 → 用前端显式传的兜底
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
@@ -1265,6 +1268,7 @@ async def confirm_ticket(
         return await pipeline.confirm_submit(
             session_id=body.session_id, overrides=body.overrides,
             created_by=username, save_draft=body.save_draft,
+            authenticated=authenticated,
         )
     except Exception as e:
         logger.error(f"confirm_ticket 异常: {e}", exc_info=True)

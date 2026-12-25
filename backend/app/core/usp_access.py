@@ -95,17 +95,16 @@ def has_usp_product_access(user: Any, org: UspOrganization | None) -> bool:
 
 
 async def can_submit_usp_baseline(db: AsyncSession, user: Any) -> bool:
-    """Read current membership from the database, not the token or role cache."""
+    """Apply current product access from the database, not cached token claims."""
     user_id = _field(user, "id") or _field(user, "user_id")
     if not user_id:
         return False
     query = _reference_org_query()
-    if query is None:
-        return False
-    org = _reference_org((await db.execute(query)).first())
-    if org is None:
-        return False
-    return (await db.scalar(select(UserDB.id).where(UserDB.id == user_id, usp_member_filter(org)))) is not None
+    org = _reference_org((await db.execute(query)).first()) if query is not None else None
+    current = (await db.execute(select(
+        UserDB.username, UserDB.status, UserDB.company_id, UserDB.department_id, UserDB.usp_product_visible,
+    ).where(UserDB.id == user_id))).first()
+    return has_usp_product_access(current, org)
 
 
 def _ticket_type_value(ticket_type: Any) -> str:
