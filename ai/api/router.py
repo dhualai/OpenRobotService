@@ -14,7 +14,7 @@ import asyncio
 import collections
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Query, Request, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -1809,7 +1809,7 @@ async def upload_files(
     web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
     skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
     attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
-    reference_ticket_id: str = Form("", max_length=16, description="引用的历史工单号（0=清除引用）"),
+    reference_ticket_id: Annotated[str, Form(max_length=16, description="引用的历史工单号（0=清除引用）")] = "",
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
