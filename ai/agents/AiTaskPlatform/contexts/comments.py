@@ -348,17 +348,6 @@ def _rows_from_comments(comments: list, name_map: dict) -> list[dict]:
     return rows
 
 
-def _row_with_id(c, name_map: dict) -> dict:
-    """ORM 评论行 → {id, author, content, attachments}。带 id 才能做水位线过滤与出处标注。"""
-    raw = getattr(c, "created_by", None)
-    return {
-        "id": getattr(c, "id", None),
-        "author": author_display_name(raw, name_map),
-        "content": getattr(c, "content", "") or "",
-        "attachments": _comment_attachments(c),
-    }
-
-
 def _public_comments(task_id, after_id=None):
     from app.models.task import TaskComment
     from app.core.database import SessionLocal
@@ -380,7 +369,7 @@ def load_comment_rows_after(task_id: str, after_id: int = 0) -> list[dict]:
     """按评论 ID 读取增量，供工单状态折叠。"""
     comments = _public_comments(task_id, after_id)
     name_map = _author_display_map()
-    return [_row_with_id(c, name_map) for c in comments]
+    return _rows_from_comments(comments, name_map)
 
 
 def load_comment_context(comment_id, k: int = 5) -> list[dict]:
@@ -421,7 +410,7 @@ def load_comment_context(comment_id, k: int = 5) -> list[dict]:
         return []
     window = comments[max(0, i - k): i + k + 1]
     name_map = _author_display_map()
-    return [_row_with_id(c, name_map) for c in window]
+    return _rows_from_comments(window, name_map)
 
 
 def load_ticket_comment_rows(task_id: str) -> list[dict]:

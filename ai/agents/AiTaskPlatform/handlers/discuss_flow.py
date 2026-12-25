@@ -21,7 +21,6 @@ from ai.agents.AiTaskPlatform.contexts import (
     format_referenced_tickets,
     format_quoted_comment_block,
     load_quoted_comment,
-    load_ticket_comment_rows,
     render_comment_lines,
 )
 from ai.agents.AiTaskPlatform.contexts.discussion_files import DiscussionFiles, temporary_logs
@@ -67,7 +66,7 @@ def _discussion_requirements(runtime, query, quoted_comment, quoted_paths,
         if reanalyze_log and (runtime.get("log_paths") or runtime.get("log_path")):
             yield RequiredStep("log_analyze", "按用户要求重新分析日志", query)
 
-    return steps()
+    return steps
 
 
 def _usp_forensics_rules(occurred_at: str = "") -> str:
@@ -297,69 +296,38 @@ class DiscussFlow:
                 logger.warning(f"[discuss] @# 引用工单注入失败: {_ref_e}")
                 referenced_tickets = ""
 
-        # 2. 本工单讨论史：从评论表按时间整段读取原文。未到窗口不压缩。
-        comment_lines: list[str] = []
-        public_rows = []
+        # 排查进度按工单和所选环境隔离。
+        usp_env_id = None
         try:
-            public_rows = load_ticket_comment_rows(task_id)
-            comment_lines = render_comment_lines(public_rows)
-        except Exception as _hist_e:
-            logger.warning(f"[discuss] 读取工单讨论史失败: {_hist_e}")
-        discussion_history = "\n".join(comment_lines) if comment_lines else "（暂无讨论）"
-        discussion_lines = comment_lines
+            raw_env = (context or {}).get("usp_env_id")
+            if raw_env is not None and str(raw_env).strip() != "":
+                usp_env_id = int(raw_env)
+        except (TypeError, ValueError):
+            usp_env_id = None
 
-        # 2.1 工单 Agent 状态：把较早的讨论折叠成结构化状态，prompt 里只留最近 N 条原文。
-        #     开关关时 comment_lines 完全不动，行为与改造前逐字一致。
-        #     读状态/渲染失败一律回退全量原文（状态丢了不致命，原文还在）。
-        state_block = ""
-        _as_on = False
-        prior_turns = []
+        # 状态折叠与排查各有自己的进度，后台未处理的评论始终按原文参与。
+        from ai.agents.AiTaskPlatform.contexts.agent_state import (
+            correction_context, discussion_snapshot, load_state, new_discussion,
+        )
         investigation = turn = None
-        _all_comments = len(comment_lines)
+        _as_on = False
         try:
-            from ai.config import (
-                agent_state_enabled as _as_on_fn,
-                agent_state_raw_window as _as_window,
-            )
-            _as_on = bool(_as_on_fn())
-            if _as_on:
-                from ai.agents.AiTaskPlatform.contexts.agent_state import (
-                    load_state as _load_state,
-                    render_state_block as _render_state,
-                )
-                saved = _load_state(task_id, include_investigation=True)
-                prior_turns = saved.get("investigation") or []
-                block = _render_state(saved.get("state"))
-                if block:
-                    _window = max(0, int(_as_window() or 0))
-                    _kept = comment_lines[-_window:] if _window else []
-                    # 全部算完才改写：否则中途抛错会「原文被裁了、状态又没上」，反而更差。
-                    state_block = block
-                    comment_lines = _kept
-                    discussion_lines = _kept
-                    discussion_history = (
-                        "\n".join(_kept) if _kept else "（更早的讨论已并入上方状态）"
-                    )
-        except Exception as _st_e:
-            logger.warning(f"[discuss] 读取工单状态失败，回退全量原文: {_st_e}")
-            state_block = ""
-
-        # 分层结果打一行日志：这是「状态到底有没有生效」最直接的观测点。
-        # 不带正文（正文另外由 dump 开关控制），所以可以常开、好 grep。
-        if not _as_on:
-            logger.info(
-                f"[discuss] 上下文分层 task={task_id} 开关=关 原文=全量{_all_comments}条"
-            )
-        elif state_block:
-            logger.info(
-                f"[discuss] 上下文分层 task={task_id} 开关=开 状态=有({len(state_block)}字) "
-                f"原文=最近{len(comment_lines)}/{_all_comments}条"
-            )
-        else:
-            logger.info(
-                f"[discuss] 上下文分层 task={task_id} 开关=开 状态=空"
-                f"（本单还没折叠过历史）原文=全量{_all_comments}条"
-            )
+            from ai.config import agent_state_enabled
+            _as_on = bool(agent_state_enabled())
+            saved = load_state(task_id, include_investigation=True) if _as_on else {}
+            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
+            correction = saved.get("correction")
+            if not isinstance(correction, dict):
+                correction = None
+        except Exception as exc:
+            logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
+            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+            correction = None
+        correction_block = correction_context(correction)
+        comment_lines = render_comment_lines(public_rows)
+        discussion_history = "\n".join(comment_lines) or "（暂无讨论）"
+        has_discussion = bool(state_block or correction_block or comment_lines)
+        logger.info(f"[discuss] task={task_id} 摘要覆盖至={covered} 增量原文={len(comment_lines)}条")
         if state_block:
             try:
                 from ai.config import agent_state_debug_dump as _dump
@@ -439,15 +407,6 @@ class DiscussFlow:
         # memory_store 由入口触发词确定性写入，不让 Supervisor 自行抽取
         available_caps = [c for c in available_caps if c != "memory_store"]
         files.bind(runtime_ctx, ctx, task_id, comment_lines, self._extract_log_paths)
-
-        # 3.0a 解析选中的可达 USP 环境（实际拉取放到过程区启动后，便于前端看见进度）
-        usp_env_id = None
-        try:
-            raw_env = (context or {}).get("usp_env_id")
-            if raw_env is not None and str(raw_env).strip() != "":
-                usp_env_id = int(raw_env)
-        except (TypeError, ValueError):
-            usp_env_id = None
 
         if usp_env_id is not None:
             # 声明可用环境，由本轮计划决定是否取证。
@@ -543,6 +502,8 @@ class DiscussFlow:
                 memory_block or "",
                 referenced_tickets or "",
                 user_profile_block or "",
+                state_block,
+                correction_block,
                 extra or "",
             ]
             if for_plan:
@@ -551,11 +512,13 @@ class DiscussFlow:
                 description=ctx.description or "",
                 comment_lines=comment_lines,
                 fixed_text="\n".join(parts),
-                llm_client=self._llm_client,
+                llm_client=None if state_block or correction_block else self._llm_client,
             )
             if state_block:
                 # 状态在前、原文在后：状态是较早讨论的结论层，原文是最近的逐字记录。
                 disc = f"{state_block}\n## 最近讨论（原文）\n{disc}"
+            if correction_block:
+                disc = f"{correction_block}\n{disc}"
             return desc, disc
 
         # 3.2b LLM 意图路由（提前到 _fit_history 之前）：
@@ -613,19 +576,17 @@ class DiscussFlow:
                     semantic=not self._is_platform_ticket(ctx),
                     query=query or "",
                     ssh_env_id=usp_env_id,
-                    has_discussion=bool(discussion_lines),
+                    has_discussion=has_discussion,
                 )
 
             if (_investigation and _investigation.domain and _investigation.kind in ("fault", "unknown")
                     and not self._is_platform_ticket(ctx)):
                 from ai.agents.AiTaskPlatform.troubleshoot.investigation import Investigation
-                watermark = max((r["comment"] for r in prior_turns if r.get("env") == usp_env_id), default=0)
-                additions = [r["content"] for r in public_rows if r.get("is_human")
-                             and (r.get("id") or 0) > watermark and r.get("content")]
+                additions, through = new_discussion(prior_turns, usp_env_id, public_rows, covered)
                 if trigger != "proactive" and query and query not in additions:
                     additions.append(query)
                 investigation = Investigation(_investigation.domain, prior_turns, usp_env_id,
-                                               additions=additions)
+                                               additions=additions, correction=correction)
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history)
                 runtime_ctx["investigating_fault"] = True
             task_ctx_for_plan = (
@@ -671,7 +632,6 @@ class DiscussFlow:
         #    由 Supervisor「大脑」自行判断要不要派发能力（知识库 retrieve_kb / 历史 / 日志 /
         #    图片 / 代码）还是 complexity=simple 直接回复。纯闲聊由上面 3.2b 的 Router
         #    （is_pure_chat）把关，不进 Supervisor。
-        has_discussion = bool(discussion_lines)
         need_supervisor = bool(query) or has_discussion or bool(quoted_comment)
 
         # 角色问句已有主数据，不再进 Supervisor（_role_q 在上面 3.0 已判定）
@@ -756,19 +716,8 @@ class DiscussFlow:
             if sup_result.get("results"):
                 for cap_name, res in sup_result["results"].items():
                     if isinstance(res, dict) and res.get("text"):
-                        label = {
-                            "image_analyze": "图片分析",
-                            "attachment_parse": "附件分析",
-                            "log_analyze": "日志分析",
-                            "code_search": "代码检索",
-                            "retrieve_history": "历史相似工单",
-                            "retrieve_kb": "知识库参考",
-                            "retrieve_troubleshooting": "排查树",
-                            "project_info": "项目现场信息",
-                            "usp_log_window": "现场日志取证",
-                            "usp_vehicle_state": "现场车态",
-                            "usp_ray_status": "现场Ray服务状态",
-                        }.get(cap_name.removesuffix("#1"), cap_name)
+                        from ai.agents.AiTaskPlatform.troubleshoot.investigation import TOOLS
+                        label = TOOLS.get(cap_name.removesuffix("#1"), cap_name)
                         if cap_name.endswith("#1"):
                             label += f"（前次 {cap_name}）"
                         facultative += f"\n[{label}]\n{res['text']}\n"
@@ -833,17 +782,14 @@ class DiscussFlow:
                     f"派={_r.get('planned') or '无'} 停因={_r.get('stop') or '-'}"
                 )
 
-            # ── 澄清闭环（P4）：Supervisor 判定还需向用户确认关键信息（ask_user=true）——
-            #    作为「排查优先」的补充而非阻塞：把待确认问题作为可选的"结尾补充提问"注入
-            #    facultative，让回复"先给分析、后附问"，绝不因追问卡住排查。
-            #    下一轮 discuss 会通过 discussion_history 自动看到"问题 + 用户回答"，
-            #    从而自然闭合追问循环（无需额外持久化）。
-            clarify_questions = sup_result.get("questions") or []
+            # 排查回复由证据校验器选取一个仍需澄清的问题，普通讨论沿用原有结尾提问。
+            clarify_questions = (sup_result.get("questions") or []) if sup_result.get("ask_user") else []
             results = sup_result.get("results") or {}
             if investigation and investigation.handles(results):
                 turn = investigation.collect(results)
+                turn["through"] = through
                 reasoning_trace["investigation"] = {**turn, "assessment": investigation.assessment}
-            elif sup_result.get("ask_user") and clarify_questions:
+            elif clarify_questions:
                 is_clarify = True
                 logger.info(f"[discuss] ask_user 澄清：附带确认 {len(clarify_questions)} 项问题")
                 reasoning_trace["clarify"] = True
@@ -879,7 +825,7 @@ class DiscussFlow:
 
         if not turn:
             runtime_ctx["investigating_fault"] = False
-        guard = investigation.reply_guard() if turn else None
+        guard = investigation.reply_guard(questions=clarify_questions, history=discussion_history) if turn else None
         if guard and not guard.needs_citation(self._llm_client):
             # 纯讨论已在规划阶段给出建议，不再构造一份不会使用的提示或压缩历史。
             from ai.agents.AiTaskPlatform.runtime.inject_mailbox import drain
@@ -903,12 +849,14 @@ class DiscussFlow:
             pending = runtime_ctx["round_supplements"][len(investigation.supplements):]
             draft = await guard.reply(self._llm_client, options, sup_result.get("results") or {}, pending=bool(pending))
             if guard.audit["mode"] == "deferred":
+                turn["correction_revision"] = None
                 from ai.agents.AiTaskPlatform.runtime.inject_mailbox import put
                 for text in pending:
                     await put(task_id, text)
             reasoning_trace["investigation"]["validation"] = guard.audit
-            turn["action"] = guard.audit["action"]
-            turn["target"] = guard.audit["target"]
+            if guard.audit.get("clarification"):
+                reasoning_trace.update(clarify=True, questions=[guard.audit["action"]])
+            turn.update({key: guard.audit[key] for key in ("action", "target", "comparison")})
             if guard.audit["verified_source"]:
                 turn["verified_source"] = guard.audit["verified_source"]
                 if guard.verified_fingerprint not in turn["fingerprints"]:
@@ -920,7 +868,7 @@ class DiscussFlow:
                              clarify_questions if is_clarify else [], saved_memory)
         if turn:
             if turn.get("action") and turn["action"] not in reply:
-                turn["action"] = turn["target"] = None
+                turn["action"] = turn["target"] = turn["comparison"] = None
             reasoning_trace["investigation"].update(turn)
         self._add_trace(self.NODE_LLM, "ok", output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
@@ -941,7 +889,8 @@ class DiscussFlow:
 
         if comment_id and _as_on and turn and (
             turn["observations"] or turn.get("action") or turn.get("response") in {"answered", "corrected", "blocked", "partial"}
-            or turn.get("progress") == "new"
+            or turn.get("progress") == "new" or turn.get("pending") != investigation.pending
+            or investigation.assessment.get("new_input") and not investigation.assessment.get("stale")
         ):
             try:
                 from ai.agents.AiTaskPlatform.contexts.agent_state import save_investigation

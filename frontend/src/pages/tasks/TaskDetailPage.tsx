@@ -23,6 +23,7 @@ import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import RequirementInfoCard from '@/shared/components/RequirementInfoCard';
 import RequirementStepProgress from '@/shared/components/RequirementStepProgress';
 import SpecDocCard from '@/shared/components/SpecDocCard';
+import InvestigationCard from './InvestigationCard';
 import { useStepNegotiation } from '@/shared/hooks/useStepNegotiation';
 import { useResolveTicket } from '@/shared/hooks/useResolveTicket';
 import AttachmentViewer, { type AttachmentViewItem } from '@/shared/components/AttachmentViewer';
@@ -2916,6 +2917,10 @@ export default function TaskDetailPage() {
               <p className="detail-card__body detail-card__body--muted">暂无摘要，U老师 将自动总结讨论进展</p>
             )}
           </div>
+        )}
+
+        {detail.ticket_type !== 'release' && (specDocRoles.isAssignee || hasPermission('backend:tasks:operate')) && (
+          <InvestigationCard key={detail.id} taskId={detail.id} />
         )}
 
         {detail.attachments && detail.attachments.length > 0 && (
