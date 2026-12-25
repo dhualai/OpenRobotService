@@ -113,14 +113,8 @@ def tool_label(tool: str, detail: Optional[Dict[str, Any]] = None) -> Tuple[str,
     """返回 (label_key, 中文文案)。版本对比带版本前提；不暴露内部路径/函数名。"""
     key = TOOL_LABEL_KEY.get(tool, "status_thinking")
     label = LABEL_ZH.get(key, "思考中…")
-    d = detail or {}
-    if tool == "search_version_diff":
-        fv = str(d.get("from_version") or "").strip().lstrip("vV")
-        tv = str(d.get("to_version") or "").strip().lstrip("vV")
-        if fv and tv:
-            label = f"对比版本差异中（v{fv} → v{tv}）…"
-        elif tv:
-            label = f"对比版本差异中（v{tv}）…"
+    # 版本号只放在 detail 里供排查/无障碍，不拼进可见文案：避免在窄屏气泡中
+    # 过长换行（「对比版本差异中（v2.5.3 → v2.7.3）…」在手机上会占两行）。
     return key, label
 
 
@@ -135,8 +129,6 @@ def status_event(
     """构造 SSE status 事件 data（stage=tool，兼容旧前端保留 stage 字段）。"""
     key = TOOL_LABEL_KEY.get(tool, "status_thinking")
     label = LABEL_ZH.get(key, "")
-    if tool == "search_version_diff":
-        _k, label = tool_label(tool, detail)
     data: Dict[str, Any] = {
         "stage": "tool",
         "phase": phase,

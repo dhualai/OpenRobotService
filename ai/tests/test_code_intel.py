@@ -352,7 +352,11 @@ def test_guard_prompt_injection_fallback_not_empty():
 def test_status_events_and_labels():
     key, label = tool_label("search_version_diff", {"from_version": "2.5.3", "to_version": "2.7.3"})
     assert key == "status_comparing_versions"
-    assert label == "对比版本差异中（v2.5.3 → v2.7.3）…"
+    assert label == "对比版本差异中…"
+    # 版本号仍保留在 detail 字段（服务端排查/前端不展示）
+    _ev = status_event("search_version_diff", "start", detail={"from_version": "2.5.3", "to_version": "2.7.3"})
+    assert _ev["label"] == "对比版本差异中…"
+    assert _ev["detail"] == {"from_version": "2.5.3", "to_version": "2.7.3"}
     start = status_event("search_code", "start", detail={"version": "2.7.3"})
     assert start["stage"] == "tool" and start["phase"] == "start"
     assert start["tool"] == "search_code" and start["label_key"] == "status_searching_code"
