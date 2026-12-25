@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.models.ors_version import OrsVersion
 from app.models.usp_version import UspVersion
@@ -17,7 +18,8 @@ DEPARTMENT_ID = "34555bff-3321-4628-9a21-31d3beb5a0d0"
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(settings, 'USP_ORG_REFERENCE_USER_ID', 'anchor')
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE companies (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128), status VARCHAR(16) DEFAULT 'approved')"))
@@ -29,7 +31,7 @@ def client():
         connection.execute(text("INSERT INTO companies (id,name) VALUES ('company-a','研发公司'), ('company-b','其他公司')"))
         connection.execute(text("INSERT INTO departments (id,name,company_id) VALUES (:dept,'智能规划研究院','company-a'), ('other-dept','其他部门','company-a'), ('migrated','新规划研究院','company-a'), ('same-name','新规划研究院','company-b')"), {"dept": DEPARTMENT_ID})
         connection.execute(text("UPDATE users SET company_id='company-a'"))
-        connection.execute(text("INSERT INTO users (id,username,name,status,company_id,department_id) VALUES ('anchor','董华来','参照账号','active','company-a',:dept)"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("INSERT INTO users (id,username,name,status,company_id,department_id) VALUES ('anchor','wechat_test','董华来','active','company-a',:dept)"), {"dept": DEPARTMENT_ID})
     application = FastAPI()
     application.include_router(admin_router, prefix="/api")
     actor = {"id": "editor", "username": "editor", "name": "配置人", "status": "active", "department_id": DEPARTMENT_ID, "permissions": ["frontend:kb:write"]}
@@ -71,6 +73,7 @@ def test_usp_and_ors_follow_the_anchor_after_department_migration(client):
     create_test_version(client)
     assert client.post('/api/admin/ors/versions', json={'version_id': '1.0.0'}).status_code == 200
     with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET username='renamed' WHERE id='anchor'"))
         connection.execute(text("UPDATE users SET department_id='migrated' WHERE id IN ('anchor','u1')"))
         connection.execute(text("UPDATE users SET company_id='company-b', department_id='same-name', name='董华来' WHERE id='u3'"))
         connection.execute(text("UPDATE users SET department_id='migrated' WHERE id='u4'"))
@@ -94,11 +97,12 @@ def test_usp_and_ors_follow_the_anchor_after_department_migration(client):
 
 
 @pytest.mark.parametrize('anchor_update', [
-    "username='renamed', name='董华来'", "company_id=NULL", "company_id='company-b'", "status='inactive'",
+    "company_id=NULL", "company_id='company-b'", "status='inactive'",
 ])
 def test_member_options_do_not_fall_back_to_a_display_name_or_old_department(client, anchor_update):
     with client.engine.begin() as connection:
         connection.execute(text(f"UPDATE users SET {anchor_update} WHERE id='anchor'"))
+        connection.execute(text("UPDATE users SET username='董华来', name='董华来' WHERE id='u1'"))
     response = client.get('/api/admin/usp/member-options')
     assert response.status_code == 200, response.text
     assert response.json() == {'department_id': None, 'department_name': None, 'items': []}

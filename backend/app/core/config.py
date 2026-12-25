@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     APP_ENV: str = Field(default="dev")
     PRODUCT_TEST_REPORTS_ENABLED: bool = Field(default=False)
     PRODUCT_TEST_REPORT_RATE_LIMIT: int = Field(default=10, ge=0)
+    USP_ORG_REFERENCE_USER_ID: str = Field(default="", description="用于确定 USP/ORS 默认授权组织的用户 ID")
     KNOWLEDGE_CHALLENGES_ENABLED: bool = Field(default=True, description="高价值问题参与及到期自动评奖开关")
 
     # 服务监听端口（main.py 启动时读取，优先来自 backend/.env）

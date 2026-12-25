@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.dialects import mysql
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.models.base import Base
 from app.models.identity import UserDB
@@ -29,6 +30,7 @@ from app.services.permission_service import PermissionService, invalidate_user_r
 
 @pytest.fixture
 def sessions(monkeypatch):
+    monkeypatch.setattr(settings, 'USP_ORG_REFERENCE_USER_ID', 'anchor')
     engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
     metadata = MetaData()
     for name in ('companies', 'departments', 'users', 'roles', 'permissions', 'role_permissions', 'project', 'user_project_roles'):
@@ -47,12 +49,34 @@ def sessions(monkeypatch):
             Company(id='company-a', name='研发公司', status='approved'),
             Department(id=KB_DEPT_ID, name='智能规划研究院', company_id='company-a', status='approved'),
             Department(id='other-dept', name='其他部门', company_id='company-a', status='approved'),
-            UserDB(id='anchor', username='董华来', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID),
+            UserDB(id='anchor', username='wechat_test', name='董华来', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID),
         ])
         session.commit()
     yield factory
     invalidate_user_roles_cache()
     engine.dispose()
+
+
+@pytest.mark.parametrize(('reference_user_id', 'expected_access'), [
+    ('anchor', True),
+    ('', False),
+    ('missing', False),
+])
+def test_default_usp_access_uses_configured_id_not_login_or_display_name(sessions, monkeypatch, reference_user_id, expected_access):
+    monkeypatch.setattr(settings, 'USP_ORG_REFERENCE_USER_ID', reference_user_id)
+    with sessions() as session:
+        session.add_all([
+            UserDB(id='member', username='member', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID),
+            UserDB(id='namesake', username='董华来', name='董华来', password_hash='test', status='active', company_id='company-a', department_id='other-dept'),
+        ])
+        session.commit()
+
+    for username in ('wechat_test', 'renamed'):
+        with sessions() as session:
+            session.get(UserDB, 'anchor').username = username
+            session.commit()
+        assert IdentityService.get_user('member')['usp_product_access'] is expected_access
+        assert IdentityService.get_user('董华来')['usp_product_access'] is False
 
 
 @pytest.mark.parametrize('status', ['active', 'inactive', 'disabled', None])
@@ -292,6 +316,25 @@ def test_self_profile_can_change_company_and_department_without_cascading(sessio
                                             {'username': 'self-viewer', 'permissions': []}))
     assert (response.company_id, response.department_id) == ('company-b', 'dept-b')
     collect.assert_not_called()
+
+
+def test_reference_user_cannot_self_change_organization_after_login_rename(sessions, monkeypatch):
+    from app.modules.admin.api import users
+
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
+    monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    with sessions() as session:
+        session.get(UserDB, 'anchor').username = 'renamed'
+        session.commit()
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(users.update_user('renamed', UserUpdate(department_id='other-dept'),
+                                      {'username': 'renamed', 'permissions': []}))
+    assert denied.value.status_code == 403
+    assert 'USP 授权范围' in denied.value.detail
+    assert IdentityService.get_user('renamed')['department_id'] == KB_DEPT_ID
 
 
 @pytest.mark.parametrize('department_id', [KB_DEPT_ID, 'another-institute'])
