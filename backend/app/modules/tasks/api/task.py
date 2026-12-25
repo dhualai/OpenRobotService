@@ -5533,10 +5533,11 @@ async def upsert_participant_roles(
         raise HTTPException(status_code=404, detail="工单不存在")
 
     # 权限：处理人 / 创建人 / 管理员
+    # 注意：tasks.assigned_to / created_by 写入时已归一成 users.id（见 to_user_id），
+    # 旧工单也可能存 username——必须用 user_matches 双边匹配，否则处理人会被 403 误拦。
     username = current_user.get("username") if isinstance(current_user, dict) else None
     is_operator = (
-        ticket.assigned_to == username
-        or ticket.created_by == username
+        user_matches(current_user, ticket.assigned_to, ticket.created_by)
         or has_permission_code(current_user, 'backend:tasks:operate')
     )
     if not is_operator:
