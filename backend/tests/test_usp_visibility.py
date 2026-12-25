@@ -4,7 +4,7 @@ import importlib.util
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from alembic.migration import MigrationContext
@@ -245,26 +245,87 @@ def test_only_user_administrators_can_change_override(sessions, monkeypatch, ove
 
 
 @pytest.mark.parametrize(('status', 'department', 'changes', 'expected_status', 'expected_department'), [
-    ('active', 'other-dept', {'department_id': KB_DEPT_ID}, 'active', KB_DEPT_ID),
+    ('active', None, {'department_id': 'other-dept'}, 'active', 'other-dept'),
     ('inactive', KB_DEPT_ID, {'status': 'active'}, 'active', KB_DEPT_ID),
     ('active', KB_DEPT_ID, {'department_id': ''}, 'active', None),
     ('active', KB_DEPT_ID, {'status': 'inactive'}, 'inactive', KB_DEPT_ID),
-    ('inactive', 'other-dept', {'status': 'active', 'department_id': KB_DEPT_ID}, 'active', KB_DEPT_ID),
+    ('inactive', None, {'status': 'active', 'department_id': 'other-dept'}, 'active', 'other-dept'),
 ])
 def test_self_profile_can_change_department_or_status(sessions, monkeypatch, status, department, changes, expected_status, expected_department):
     from app.modules.admin.api import users
 
+    monkeypatch.setattr(users, 'UserDB', UserDB)
     with sessions() as session:
-        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status=status, department_id=department))
+        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status=status,
+                           company_id='company-a', department_id=department))
         session.commit()
     monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
     monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
     response = asyncio.run(users.update_user('self-viewer', UserUpdate(**changes), {'username': 'self-viewer', 'permissions': []}))
     assert response.department_id == expected_department
+    assert response.company_id == 'company-a'
     assert response.status == expected_status
     persisted = IdentityService.get_user('self-viewer')
     assert persisted['department_id'] == expected_department
     assert persisted['status'] == expected_status
+
+
+def test_self_profile_can_change_company_and_department_without_cascading(sessions, monkeypatch):
+    from app.modules.admin.api import users
+
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    with sessions() as session:
+        session.add_all([
+            Company(id='company-b', name='Test Company', status='approved'),
+            Department(id='dept-b', name='Test Department', company_id='company-b', status='approved'),
+            UserDB(id='self', username='self-viewer', password_hash='test', status='active',
+                   company_id='company-a', department_id='other-dept', job_level=2),
+        ])
+        session.commit()
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
+    monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    collect = MagicMock()
+    monkeypatch.setattr(users, '_collect_subordinate_ids', collect)
+    response = asyncio.run(users.update_user('self-viewer', UserUpdate(company_id='company-b', department_id='dept-b'),
+                                            {'username': 'self-viewer', 'permissions': []}))
+    assert (response.company_id, response.department_id) == ('company-b', 'dept-b')
+    collect.assert_not_called()
+
+
+@pytest.mark.parametrize('department_id', [KB_DEPT_ID, 'another-institute'])
+def test_self_profile_institute_requires_request_and_preserves_profile(sessions, monkeypatch, department_id):
+    from app.modules.admin.api import users
+
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    with sessions() as session:
+        if department_id != KB_DEPT_ID:
+            session.get(Department, KB_DEPT_ID).name = '原研究院部门'
+            session.add(Department(id=department_id, name='智能规划研究院', company_id='company-a', status='approved'))
+        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status='active',
+                           company_id='company-a', department_id='other-dept'))
+        session.commit()
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
+    monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    actor = {'id': 'self', 'username': 'self-viewer', 'permissions': []}
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(users.update_user('self-viewer', UserUpdate(name='Not saved', department_id=department_id), actor))
+    assert denied.value.status_code == 403
+    assert '申请' in denied.value.detail
+    assert IdentityService.get_user('self-viewer')['name'] is None
+
+    monkeypatch.setattr(PermissionService, 'get_first_user_by_permission', staticmethod(lambda code: 'reviewer'))
+    create_ticket = AsyncMock(return_value=SimpleNamespace(id=42))
+    monkeypatch.setattr(users.TicketService, 'create_ticket', create_ticket)
+    response = asyncio.run(users.request_department_join(users.DepartmentJoinRequest(department_id=department_id), actor, None))
+    assert response == {'ticket_id': 42}
+    _, ticket, creator_id, _ = create_ticket.await_args.args
+    assert creator_id == 'self'
+    assert ticket.assigned_to == 'reviewer'
+    assert ticket.metadata_info['department_id'] == department_id
+    assert IdentityService.get_user('self-viewer')['department_id'] == 'other-dept'
 
 
 @pytest.mark.parametrize('changes', [
@@ -315,6 +376,8 @@ def test_self_profile_cannot_change_user_management_fields(sessions, monkeypatch
 def test_self_profile_can_update_normal_fields_with_unchanged_policy_fields(sessions, monkeypatch, department):
     from app.modules.admin.api import users
 
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
     with sessions() as session:
         session.add(UserDB(id='self', username='self-viewer', password_hash='test', status='active', department_id=department))
         session.commit()
