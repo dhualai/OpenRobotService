@@ -2,7 +2,7 @@
 
 import sys
 
-from ai.agents.AiTaskPlatform.contexts.contexts import asks_project_role, format_project_roles
+from ai.agents.AiTaskPlatform.contexts.contexts import format_project_roles
 
 
 def _current_db_module():
@@ -26,10 +26,10 @@ def test_empty_project_id_returns_empty():
     assert format_project_roles("   ") == ""
 
 
-def test_asks_project_role():
-    assert asks_project_role("本项目对接人是谁")
-    assert asks_project_role("项目经理是谁")
-    assert not asks_project_role("这台车是什么车型")
+def test_role_route_requires_explicit_semantic_decision():
+    from ai.agents.AiTaskPlatform.capabilities.core.router import Router
+    assert Router._parse('{"intent":"project_role","confidence":0.95}')["intent"] == "project_role"
+    assert Router._parse('{"intent":"general","confidence":0.95}')["intent"] == "general"
 
 
 def test_format_project_roles_uses_contact_person(monkeypatch):

@@ -162,10 +162,7 @@ async def _append_round_supplements(task_id, runtime, prompt):
     return f"{prompt}\n\n{block}" if block else prompt
 
 
-def attachment_hint(query, count):
-    from ai.agents.AiTaskPlatform.retrieval.rules import ATTACHMENT_MENTION_WORDS
-    if not any(word in (query or "").lower() for word in ATTACHMENT_MENTION_WORDS):
-        return ""
+def attachment_hint(count):
     if not count:
         return "当前工单没有日志、图片或任何可解析的附件。请如实告知工程师，不要编造。"
     return (f"工单上已有 {count} 个附件，但本轮没有可用的附件分析结论。"
@@ -194,7 +191,7 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
         diagnosis = f"推测: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}"
         previous = ctx.diag_summary or {}
         if previous.get("root_cause"):
-            diagnosis += f"\n上次诊断结论: {previous['root_cause']}（置信度{previous.get('confidence', 0)}）"
+            diagnosis += f"\n上次报告摘录（待复核）: {previous['root_cause']}（置信度{previous.get('confidence', 0)}）"
         common["query"] = query or "请基于讨论历史和工单信息，给出你的分析和建议。"
         prompt = DISCUSS_USER_TEMPLATE.format(
             **common, ruled_out=ruled_out_text(ctx), diagnosis_summary=diagnosis, referenced_tickets=references or "",
@@ -203,7 +200,7 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
         system_prompt = select_system_prompt(platform, "discuss")
         if runtime.get("investigating_fault") and not platform:
             from ai.agents.AiTaskPlatform.troubleshoot.investigation import REPLY_RULES
-            system_prompt += REPLY_RULES
+            system_prompt += "\n" + REPLY_RULES
         max_tokens = 2000 if "/api/ai/media/kb/" in evidence else 600
 
     if runtime.get("workflow"):
@@ -213,6 +210,9 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
             "其他情况请相应角色处理，不猜姓名或权限。身份只对应本轮原提问人。讨论中的结论不代表已提交解决方式。"
             "用户要求代办时简短说明不能代办。\n" + runtime["workflow"]
         )
+    # 规划可能将本单判作咨询，普通回复仍需看到同一份适用范围。
+    if not platform and not runtime.get("workflow_only") and runtime.get("usp_product_context"):
+        prompt += runtime["usp_product_context"]
     prompt = await _append_round_supplements(task_id, runtime, prompt)
     if proactive:
         system_prompt += (

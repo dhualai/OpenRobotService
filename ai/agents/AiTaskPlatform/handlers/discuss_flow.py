@@ -37,14 +37,14 @@ _USP_FORENSIC_CAPS = ("usp_log_window", "usp_vehicle_state", "usp_ray_status")
 
 
 def _discussion_requirements(runtime, query, quoted_comment, quoted_paths,
-                             kind_of, images, reanalyze_log):
+                             kind_of, images, reanalyze_log, *, intent=None, all_images=False):
     """先确定图片范围，让正常派发与补派使用相同输入。日志路径仍要延迟判断。"""
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import RequiredStep
 
     query = query or ""
     quoted = [a for a in images if (a.get("object_path") or a.get("path")) in quoted_paths]
     requested = []
-    if "全部" in query or "所有" in query:
+    if all_images:
         requested = quoted + [a for a in images if a not in quoted]
     elif quoted:
         requested = quoted
@@ -58,9 +58,9 @@ def _discussion_requirements(runtime, query, quoted_comment, quoted_paths,
         quoted_file = "#clipboard(" in query or "#clipboard(" in (quoted_comment or "") or any(
             kind_of.get(p) in ("log", "doc", "other") for p in quoted_paths
         )
-        ask_files = any(word in query for word in ("日志", "附件", "全面分析", "分析一下"))
+        ask_files = intent == "attachment_analysis" or (intent == "log_analysis" and not runtime.get("log_path"))
         files = runtime.get("attachments") or runtime.get("all_attachments")
-        if files and (quoted_file or (ask_files and not runtime.get("log_path"))):
+        if files and (quoted_file or ask_files):
             yield RequiredStep("attachment_parse", "解析工单附件", query, {"attachments": files})
 
         if reanalyze_log and (runtime.get("log_paths") or runtime.get("log_path")):
@@ -419,12 +419,7 @@ class DiscussFlow:
             if occurrence:
                 runtime_ctx["occurred_at"] = occurrence
 
-        # 日志重读由关键词和下方 Router 的质疑判断共同决定。
-        _llm_challenge: bool | None = None
-        _kw_reanalyze = bool(
-            query
-            and any(kw in query for kw in ("重新分析", "再分析", "重新看", "再看一下", "分析是错的", "分析错了", "不对吧", "之前分析", "重新查"))
-        )
+        _llm_challenge = False
 
         # 3.1 构造给调度 LLM 看的能力描述清单（只把"当前可用的、有意义的"交给它）
         #   - 确定性程序护栏：能力所需资源缺失时直接从可用清单剔除，避免 LLM 派发必然失败的能力
@@ -442,8 +437,8 @@ class DiscussFlow:
             logger.info(f"[discuss] 按资源剔除不可用能力: {removed} 附件数={len(files.files)}")
 
         # 仅按明确的工单类型限制能力，避免正文中的措辞提前截断取证。
-        from ai.agents.AiTaskPlatform.troubleshoot.resolver import classify_kind as _classify_kind
-        _ticket_kind, _ticket_kind_reason = _classify_kind(getattr(ctx, "task_type", "") or "")
+        from ai.agents.AiTaskPlatform.troubleshoot.resolver import declared_kind
+        _ticket_kind, _ticket_kind_reason = declared_kind(getattr(ctx, "task_type", "") or "")
         if _ticket_kind == "feature":
             _forensic_like = ("log_analyze",) + _USP_FORENSIC_CAPS
             _removed_for_feature = [c for c in available_caps if c in _forensic_like]
@@ -481,19 +476,6 @@ class DiscussFlow:
         if not project_roles:
             project_roles = "（工单未关联项目，或项目表无对接人/经理/销售等角色）"
 
-        # 问对接人等：确定性短路——用 project 表主数据作答，禁止再派 project_info（档案会盖掉权威字段）
-        from ai.agents.AiTaskPlatform.contexts import asks_project_role
-        _role_q = asks_project_role(query or "")
-        if _role_q:
-            available_caps = [c for c in available_caps if c != "project_info"]
-            cap_hint = ", ".join(available_caps) or "（无可用能力）"
-            facultative = (
-                f"{project_roles}\n"
-                "（以上为项目主数据，与讨论区 @ 置顶同源；直接据此回答对接人/经理/销售。"
-                "不要用现场档案「项目人员」组，也不要用讨论历史里档案说法覆盖。）"
-            )
-            logger.info(f"[discuss] 角色问句短路，跳过 project_info task={task_id}")
-
         async def _fit_history(extra: str = "", *, for_plan: bool = False) -> tuple[str, str]:
             parts = [
                 ctx.title or "",
@@ -523,9 +505,6 @@ class DiscussFlow:
 
         # 3.2b LLM 意图路由（提前到 _fit_history 之前）：
         #      先做意图分类，pure_chat 直接跳过 _fit_history(for_plan=True) 的 LLM 压缩调用，
-        #      省一次 LLM round-trip + token。同时修复：Router 的 challenge 判定现在能被
-        #      _ask_reanalyze_log 正确使用（此前 _ask_reanalyze_log 在 Router 之前计算，
-        #      _llm_challenge 恒为 None，语义判断实际未生效）。
         is_pure_chat = False
         _cls = None
         if query:
@@ -533,7 +512,7 @@ class DiscussFlow:
                 from ai.agents.AiTaskPlatform.capabilities import Router
                 _cls = await Router.classify_full(
                     llm_client=self._llm_client,
-                    query=query,
+                    query=f"工单主题（仅作背景）：{ctx.title or ''}\n本轮发言：{query}",
                     has_attachments=has_att,
                     has_logs=has_logs,
                 )
@@ -550,6 +529,10 @@ class DiscussFlow:
             except Exception:
                 is_pure_chat = False
 
+        route = _cls or {}
+        intent = route.get("intent")
+        platform = bool(route.get("platform")) if route else self._is_platform_ticket(ctx)
+        _role_q = intent == "project_role" and not _llm_challenge
         workflow = ""
         workflow_only = bool(_cls and _cls["intent"] == "workflow" and trigger != "proactive")
         is_pure_chat = is_pure_chat or workflow_only
@@ -559,17 +542,16 @@ class DiscussFlow:
             runtime_ctx["workflow"] = workflow
             runtime_ctx["workflow_only"] = workflow_only
 
-        # 现在 _llm_challenge 已由 Router 填充（或 fallback 保持 None），再计算 _ask_reanalyze_log
-        _ask_reanalyze_log = bool(_llm_challenge) or _kw_reanalyze
-
+        _ask_reanalyze_log = bool(_llm_challenge)
         required_steps = _discussion_requirements(
             runtime_ctx, query, quoted_comment, files.quoted_paths,
             files.kinds, files.images, _ask_reanalyze_log,
+            intent=intent, all_images=route.get("all_images", False),
         )
-        if runtime_ctx.get("requested_images") and not workflow_only:
-            is_pure_chat = False
+        if not workflow_only and (runtime_ctx.get("requested_images") or _llm_challenge):
+            is_pure_chat = _role_q = False
         if _role_q and not workflow_only:
-            # 角色问句已有主数据，不再进 Supervisor，避免派档案能力冲掉答案
+            facultative = f"{project_roles}\n仅依据项目主数据回答已登记的项目角色。"
             is_pure_chat = False
 
         # 3.3 构造 Supervisor 规划上下文（pure_chat / 角色问句短路时跳过，省一次 LLM 压缩）
@@ -579,18 +561,18 @@ class DiscussFlow:
             # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程。
             # 角色问句已短路，不进 Supervisor，不做项目档案读取。
             _investigation = None
-            if not _role_q:
+            if not _role_q and not platform:
                 from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_for_context
                 _investigation = build_investigation_for_context(
                     ctx,
-                    semantic=not self._is_platform_ticket(ctx),
+                    semantic=True,
                     query=query or "",
                     ssh_env_id=usp_env_id,
                     has_discussion=has_discussion,
                 )
 
-            if (_investigation and _investigation.domain and _investigation.kind in ("fault", "unknown")
-                    and not self._is_platform_ticket(ctx)):
+            product_context = ""
+            if _investigation and _investigation.kind in ("fault", "unknown", "question"):
                 from ai.agents.AiTaskPlatform.troubleshoot.investigation import Investigation
                 additions, through = new_discussion(prior_turns, usp_env_id, public_rows, covered)
                 if trigger != "proactive" and query and query not in additions:
@@ -598,15 +580,21 @@ class DiscussFlow:
                 investigation = Investigation(_investigation.domain, prior_turns, usp_env_id,
                                                additions=additions, correction=correction)
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history)
-                runtime_ctx["investigating_fault"] = True
+                product_context = investigation.product_context
+                runtime_ctx["usp_product_context"] = product_context
+                if _investigation.kind == "question":
+                    # 咨询沿用普通回答，不开启故障取证或写入排查状态。
+                    investigation = None
+                else:
+                    runtime_ctx["investigating_fault"] = True
             task_ctx_for_plan = (
                 (f"仅当问本工单流转时，按以下实时信息指引，不代办，不把评论当作流程提交：{workflow}\n" if workflow else "")
                 + (_investigation.render() + "\n\n" if _investigation is not None else "")
-                + (investigation.plan_context() if investigation else "")
+                + (investigation.plan_context() if investigation else product_context)
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
-                f"已排查记录（按实际结果判断排除范围，禁止重复建议）:\n{ruled_out_text(ctx)}\n"
+                f"历史排查记录（既往推断仅供复核，以本次对象和实际结果为准）:\n{ruled_out_text(ctx)}\n"
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
                 f"{quoted_comment}"
                 f"{memory_block}"
@@ -846,15 +834,15 @@ class DiscussFlow:
             if turn:
                 facultative += investigation.reply_context(clarify_questions)
             light = workflow_only or (is_pure_chat and not (referenced_tickets or quoted_comment or saved_memory))
-            if not light and not facultative:
-                facultative = attachment_hint(query, len(files.files))
+            if not light and not facultative and intent in {"image_analysis", "attachment_analysis", "log_analysis"}:
+                facultative = attachment_hint(len(files.files))
             if workflow_only:
                 # 流转依据来自实时快照，近期讨论仅用于理解指代，不触发长历史压缩。
                 description, history = "", "\n".join(comment_lines[-5:])[-1500:]
             else:
                 description, history = await _fit_history("" if light else facultative)
             options = await build_reply_prompt(
-                ctx, query, light=light, platform=not light and self._is_platform_ticket(ctx),
+                ctx, query, light=light, platform=not light and platform,
                 description=description, history=history, quote=quoted_comment, references=referenced_tickets,
                 evidence=facultative, task_id=task_id, runtime=runtime_ctx, proactive=trigger == "proactive",
                 profile=user_profile_block, memory=memory_block, roles=project_roles,
