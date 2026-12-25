@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.core.db import get_db
+from app.models.ors_version import OrsVersion
 from app.models.usp_version import UspVersion
 from app.modules.admin import admin_router
 from app.modules.admin.api.auth import get_current_active_user_from_token
@@ -19,10 +20,16 @@ DEPARTMENT_ID = "34555bff-3321-4628-9a21-31d3beb5a0d0"
 def client():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64), usp_product_visible BOOLEAN NULL)"))
+        connection.execute(text("CREATE TABLE companies (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128), status VARCHAR(16) DEFAULT 'approved')"))
+        connection.execute(text("CREATE TABLE departments (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128), company_id VARCHAR(64), status VARCHAR(16) DEFAULT 'approved')"))
+        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), name VARCHAR(128), status VARCHAR(32), department_id VARCHAR(64), usp_product_visible BOOLEAN NULL, company_id VARCHAR(64))"))
         connection.execute(text("CREATE TABLE usp_version_settings (version_id VARCHAR(100) PRIMARY KEY, document_ids JSON NOT NULL, members_configured BOOLEAN NOT NULL DEFAULT 0, updated_by VARCHAR(64) NOT NULL, members JSON NULL, version_meta JSON NULL)"))
-        connection.execute(text("CREATE TABLE usp_version_members (version_id VARCHAR(100), role VARCHAR(16), user_id VARCHAR(64), updated_by VARCHAR(64) NOT NULL, PRIMARY KEY (version_id, role, user_id))"))
+        connection.execute(text("CREATE TABLE usp_version_members (version_id VARCHAR(100), role VARCHAR(16), user_id VARCHAR(64), updated_by VARCHAR(64) NOT NULL, default_for JSON NULL, PRIMARY KEY (version_id, role, user_id))"))
         connection.execute(text("INSERT INTO users (id,username,name,status,department_id) VALUES ('u1','alice','张工','active',:dept),('u2','bob','李工','active',:dept),('u3','other','其他部门','active','other-dept'),('u4','inactive','停用人员','inactive',:dept),('editor','editor','配置人','active',:dept)"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("INSERT INTO companies (id,name) VALUES ('company-a','研发公司'), ('company-b','其他公司')"))
+        connection.execute(text("INSERT INTO departments (id,name,company_id) VALUES (:dept,'智能规划研究院','company-a'), ('other-dept','其他部门','company-a'), ('migrated','新规划研究院','company-a'), ('same-name','新规划研究院','company-b')"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("UPDATE users SET company_id='company-a'"))
+        connection.execute(text("INSERT INTO users (id,username,name,status,company_id,department_id) VALUES ('anchor','董华来','参照账号','active','company-a',:dept)"), {"dept": DEPARTMENT_ID})
     application = FastAPI()
     application.include_router(admin_router, prefix="/api")
     actor = {"id": "editor", "username": "editor", "name": "配置人", "status": "active", "department_id": DEPARTMENT_ID, "permissions": ["frontend:kb:write"]}
@@ -55,8 +62,46 @@ def test_options_only_expose_active_institute_users(client):
     assert response.status_code == 200
     data = response.json()
     assert data["department_id"] == DEPARTMENT_ID
-    assert {row["id"] for row in data["items"]} == {"u1", "u2", "editor"}
+    assert {row["id"] for row in data["items"]} == {"u1", "u2", "editor", "anchor"}
     assert all(set(row) == {"id", "username", "name"} for row in data["items"])
+
+
+def test_usp_and_ors_follow_the_anchor_after_department_migration(client):
+    OrsVersion.__table__.create(client.engine)
+    create_test_version(client)
+    assert client.post('/api/admin/ors/versions', json={'version_id': '1.0.0'}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET department_id='migrated' WHERE id IN ('anchor','u1')"))
+        connection.execute(text("UPDATE users SET company_id='company-b', department_id='same-name', name='董华来' WHERE id='u3'"))
+        connection.execute(text("UPDATE users SET department_id='migrated' WHERE id='u4'"))
+    assert client.get('/api/admin/ors/member-options').status_code == 403
+
+    with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET usp_product_visible=1 WHERE id='editor'"))
+    for product, version in [('usp', '2.11.0'), ('ors', '1.0.0')]:
+        base = f'/api/admin/{product}'
+        options = client.get(f'{base}/member-options')
+        assert options.status_code == 200, options.text
+        assert options.json()['department_id'] == 'migrated'
+        assert options.json()['department_name'] == '新规划研究院'
+        assert {row['id'] for row in options.json()['items']} == {'anchor', 'u1'}
+        url = f'{base}/versions/{version}/members'
+        for user_id in ('u2', 'u3', 'u4'):
+            response = client.put(url, json={'items': [{'role': '产品经理', 'user_id': user_id}]})
+            assert response.status_code == 400, response.text
+        response = client.put(url, json={'items': [{'role': '产品经理', 'user_id': 'u1'}]})
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize('anchor_update', [
+    "username='renamed', name='董华来'", "company_id=NULL", "company_id='company-b'", "status='inactive'",
+])
+def test_member_options_do_not_fall_back_to_a_display_name_or_old_department(client, anchor_update):
+    with client.engine.begin() as connection:
+        connection.execute(text(f"UPDATE users SET {anchor_update} WHERE id='anchor'"))
+    response = client.get('/api/admin/usp/member-options')
+    assert response.status_code == 200, response.text
+    assert response.json() == {'department_id': None, 'department_name': None, 'items': []}
 
 
 def test_documents_are_saved_per_calendar_version_and_can_be_cleared(client):
@@ -209,7 +254,7 @@ def test_member_version_aliases_persist_the_canonical_number(client, version_id)
         assert client.get(f"/api/admin/usp/versions/{alias}/members").json()["items"] == response.json()["items"]
     with Session(client.engine) as session:
         versions = session.scalars(select(UspVersion)).all()
-        assert [(version.version_id, version.members) for version in versions] == [("2.11.1", [{"role": "负责人", "user_id": "u1", "updated_by": "editor"}])]
+        assert [(version.version_id, version.members) for version in versions] == [("2.11.1", [{"role": "负责人", "user_id": "u1", "updated_by": "editor", "default_for": []}])]
         settings = session.get(UspVersion, "2.11.1")
         assert settings.members_configured is True
         assert settings.updated_by == "editor"
@@ -223,7 +268,7 @@ def test_alias_updates_only_the_selected_version_and_records_the_last_editor(cli
     assert client.put(first_url, json={"items": [{"role": "负责人", "user_id": "u1"}]}).status_code == 200
     assert client.put(second_url, json={"items": [{"role": "测试", "user_id": "u2"}]}).status_code == 200
     with client.engine.begin() as connection:
-        connection.execute(text("INSERT INTO users (id,username,status,department_id) VALUES ('another-editor','another-account','active',:dept)"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("INSERT INTO users (id,username,status,company_id,department_id) VALUES ('another-editor','another-account','active','company-a',:dept)"), {"dept": DEPARTMENT_ID})
     client.actor.update(id="another-editor", username="another-account")
     payload = {"items": [{"role": "研发", "user_id": "u1"}, {"role": "研发", "user_id": "u2"}, {"role": "负责人", "user_id": "u1"}]}
     assert client.put("/api/admin/usp/versions/v2.11.1/members", json=payload).status_code == 200
@@ -434,7 +479,7 @@ def test_automatic_placeholder_with_legacy_member_alias_cannot_be_replaced(clien
     with Session(client.engine) as session:
         add_stored_version(session, version_id="2.11.0", document_ids=[], updated_by="source", members=[{"role": "研发", "user_id": "u1", "updated_by": "source"}], members_configured=True)
         session.add(UspVersion(version_id="2.11.1", document_ids=[], updated_by="seed", version_meta={"origin": "calendar", "development_start": "2026-12-14T09:00:00+08:00"}))
-        session.execute(text("INSERT INTO usp_version_members VALUES ('v2.11.1', '测试', 'u2', 'legacy-editor')"))
+        session.execute(text("INSERT INTO usp_version_members (version_id, role, user_id, updated_by) VALUES ('v2.11.1', '测试', 'u2', 'legacy-editor')"))
         session.commit()
     response = client.patch("/api/admin/usp/versions/2.11.0", json={"version_id": "2.11.1"})
     assert response.status_code == 409
@@ -600,7 +645,7 @@ def test_quick_ticket_reference_data_is_readable_outside_the_institute(client):
     client.actor["permissions"] = []
     assert client.get("/api/admin/usp/versions").status_code == 200
     assert client.get("/api/admin/usp/versions").json()["can_edit"] is False
-    assert {row["id"] for row in client.get("/api/admin/usp/member-options").json()["items"]} == {"u1", "u2"}
+    assert {row["id"] for row in client.get("/api/admin/usp/member-options").json()["items"]} == {"u1", "u2", "anchor"}
     # 编辑类接口仍按 USP 产品权限拦截。
     assert client.post("/api/admin/usp/versions", json={"version_id": "2.11.1"}).status_code == 403
     assert client.get("/api/admin/usp/release-work-orders").status_code == 403
@@ -622,13 +667,13 @@ def test_members_and_documents_share_one_row_without_overwriting_each_other(clie
     url = "/api/admin/usp/versions/2.11.1"
     assert client.put(f"{url}/members", json={"items": [{"role": "研发", "user_id": "u1"}]}).status_code == 200
     with client.engine.begin() as connection:
-        connection.execute(text("INSERT INTO users (id,username,status,department_id) VALUES ('document-editor','document-editor','active',:dept)"), {"dept": DEPARTMENT_ID})
+        connection.execute(text("INSERT INTO users (id,username,status,company_id,department_id) VALUES ('document-editor','document-editor','active','company-a',:dept)"), {"dept": DEPARTMENT_ID})
     client.actor["id"] = "document-editor"
     assert client.put(f"{url}/documents", json={"document_ids": ["req-1"]}).status_code == 200
     with Session(client.engine) as session:
         versions = session.scalars(select(UspVersion)).all()
         assert len(versions) == 1
-        assert versions[0].members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert versions[0].members == [{"role": "研发", "user_id": "u1", "updated_by": "editor", "default_for": []}]
         assert versions[0].document_ids == ["req-1"]
         assert versions[0].updated_by == "document-editor"
 
@@ -671,7 +716,7 @@ def test_member_configuration_uses_existing_settings_and_keeps_rollback_rows(cli
     assert client.put(f"{url}/documents", json={"document_ids": ["req-1"]}).status_code == 200
     with Session(client.engine) as session:
         settings = session.get(UspVersion, "2.11.1")
-        assert settings.members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert settings.members == [{"role": "研发", "user_id": "u1", "updated_by": "editor", "default_for": []}]
         assert settings.document_ids == ["req-1"]
         assert session.execute(text("SELECT role, user_id, updated_by FROM usp_version_members WHERE version_id = '2.11.1'")).all() == [("研发", "u1", "editor")]
     assert "usp_versions" not in inspect(client.engine).get_table_names()
@@ -679,7 +724,7 @@ def test_member_configuration_uses_existing_settings_and_keeps_rollback_rows(cli
 
 def test_old_member_only_version_is_readable_and_consolidated_without_bulk_migration(client):
     with client.engine.begin() as connection:
-        connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
+        connection.execute(text("INSERT INTO usp_version_members (version_id, role, user_id, updated_by) VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
         connection.execute(text("INSERT INTO usp_version_settings (version_id, document_ids, members_configured, updated_by, members) VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
     assert [item["version_id"] for item in client.get("/api/admin/usp/versions").json()["items"]] == ["2.11.1"]
     url = "/api/admin/usp/versions/2.11.1"
@@ -692,7 +737,7 @@ def test_old_member_only_version_is_readable_and_consolidated_without_bulk_migra
     with Session(client.engine) as session:
         settings = session.get(UspVersion, "2.11.1")
         assert settings.document_ids == ["req-keep"]
-        assert settings.members == [{"role": "测试", "user_id": "u2", "updated_by": "editor"}]
+        assert settings.members == [{"role": "测试", "user_id": "u2", "updated_by": "editor", "default_for": []}]
 
 
 @pytest.mark.parametrize("clear", [False, True])
@@ -703,17 +748,17 @@ def test_old_writer_changes_after_code_rollback_do_not_resurrect_stale_json(clie
     with client.engine.begin() as connection:
         connection.execute(text("DELETE FROM usp_version_members WHERE version_id = '2.11.1'"))
         if not clear:
-            connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '测试', 'u2', 'rollback-editor')"))
+            connection.execute(text("INSERT INTO usp_version_members (version_id, role, user_id, updated_by) VALUES ('2.11.1', '测试', 'u2', 'rollback-editor')"))
         connection.execute(text("UPDATE usp_version_settings SET members_configured = 1, updated_by = 'rollback-editor' WHERE version_id = '2.11.1'"))
     assert [member["user_id"] for member in client.get(f"{url}/members?fallback_version_id=release-1").json()["items"]] == ([] if clear else ["u2"])
     assert client.put(f"{url}/documents", json={"document_ids": ["req-new"]}).status_code == 200
     with Session(client.engine) as session:
-        assert session.get(UspVersion, "2.11.1").members == ([] if clear else [{"role": "测试", "user_id": "u2", "updated_by": "rollback-editor"}])
+        assert session.get(UspVersion, "2.11.1").members == ([] if clear else [{"role": "测试", "user_id": "u2", "updated_by": "rollback-editor", "default_for": []}])
 
 
 def test_rename_member_only_version_moves_settings_and_compatibility_rows_together(client):
     with client.engine.begin() as connection:
-        connection.execute(text("INSERT INTO usp_version_members VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
+        connection.execute(text("INSERT INTO usp_version_members (version_id, role, user_id, updated_by) VALUES ('2.11.1', '研发', 'u1', 'old-editor')"))
         connection.execute(text("INSERT INTO usp_version_settings (version_id, document_ids, members_configured, updated_by, members) VALUES ('v2.11.1', '[\"req-keep\"]', 1, 'doc-editor', NULL)"))
     response = client.patch("/api/admin/usp/versions/2.11.1", json={"version_id": "2.11.3"})
     assert response.status_code == 200
@@ -734,5 +779,5 @@ def test_compatibility_write_failure_rolls_back_members_and_settings(client):
         connection.execute(text("CREATE TRIGGER reject_compatibility_write BEFORE INSERT ON usp_version_members BEGIN SELECT RAISE(ABORT, 'compatibility write failed'); END"))
     assert client.put(url, json={"items": [{"role": "测试", "user_id": "u2"}]}).status_code == 409
     with Session(client.engine) as session:
-        assert session.get(UspVersion, "2.11.1").members == [{"role": "研发", "user_id": "u1", "updated_by": "editor"}]
+        assert session.get(UspVersion, "2.11.1").members == [{"role": "研发", "user_id": "u1", "updated_by": "editor", "default_for": []}]
         assert session.execute(text("SELECT user_id FROM usp_version_members")).scalars().all() == ["u1"]

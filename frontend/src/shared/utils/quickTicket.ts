@@ -1,5 +1,4 @@
 import type { TicketDraft } from '@/api/ai';
-import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
 
 /**
  * 快速提单的 USP产品 草稿 → 走简化确认弹窗（QuickTicketConfirmModal）。
@@ -11,9 +10,4 @@ import { KB_DEPARTMENT_ID } from '@/shared/constants/kbDepartment';
  */
 export function isQuickUspDraft(draft?: TicketDraft | null): boolean {
   return !!draft?.quick_intake && (!!draft.usp_version || !!draft.usp_version_pending);
-}
-
-/** USP 能进基线的需求（requirement）/ 基线缺陷（fix）仅智能规划研究院成员可提。 */
-export function canSubmitUspBaseline(departmentId?: string | null): boolean {
-  return (departmentId || '').trim() === KB_DEPARTMENT_ID;
 }

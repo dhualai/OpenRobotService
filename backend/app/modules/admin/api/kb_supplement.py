@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
-from app.core.user_identity import to_user_id
+from app.core.user_identity import to_user_id, user_matches
 from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.models.wxpay import RewardRecord
@@ -57,6 +57,14 @@ REVIEWERS = {
 }
 
 QTYPES = ("故障处置", "操作指引", "功能咨询", "状态查询", "资料查询", "其他")
+
+# 知识补充单默认截止时间（天）：提单时未指定 deadline 则按当前时间 + 30 天
+KB_SUPPLEMENT_TICKET_DEADLINE_DAYS = 30
+
+
+def _default_supplement_deadline(now_dt: datetime) -> datetime:
+    """知识补充单未传截止时间时的默认截止时间：当前 + 30 天。"""
+    return now_dt + timedelta(days=KB_SUPPLEMENT_TICKET_DEADLINE_DAYS)
 
 # 可发起补充工单的人（姓名/用户名，逗号分隔）。当前只有胡健楠，加人改环境变量即可
 OPERATORS = {x.strip() for x in os.getenv(
@@ -128,14 +136,22 @@ def _is_assignee(uid: str, assignee: str | None) -> bool:
 
 
 def _is_supplement_submitter(q: KbSupplementQuestion,
-                             user: Dict[str, Any]) -> bool:
+                             user: Dict[str, Any],
+                             ticket: Optional[Ticket] = None) -> bool:
     """工单制补充：q.assignee_id 是提交答案的原接单人快照。
 
     接单人提交后可通过小程序完成填写，禁止他再以审核人身份通过/驳回自己提交的内容。
+    例外：工单提单人/审核人与原接单人是同一人（自己给自己派补充单，常见于知识库管理员
+    自己补充知识）时没有独立审核人，允许其审核通过，避免提交后死局。
     """
     if not q.ticket_id:
         return False
-    return _is_assignee(_uid(user), q.assignee_id)
+    if not _is_assignee(_uid(user), q.assignee_id):
+        return False
+    creator = getattr(ticket, "created_by", None) if ticket is not None else None
+    if creator and user_matches(user, creator):
+        return False
+    return True
 
 
 async def _fill_live_assignee_snapshots(db: AsyncSession, rows, token: str = "") -> None:
@@ -409,7 +425,8 @@ async def question_detail(
                     await db.commit()
     can_review_role = bool(_is_reviewer(user) or _is_admin(user))
     # 审核权限按单收敛：接单人不能审核自己提交的内容；审核列表权限仅代表可进入工作台
-    can_review = bool(can_review_role and not _is_supplement_submitter(q, user))
+    # （自己给自已派的补充单由 _is_supplement_submitter 放行，避免无独立审核人死局）
+    can_review = bool(can_review_role and not _is_supplement_submitter(q, user, ticket_obj))
     # 工单详情页的审核按钮只给「提交审核后工单转到的审核人（提单人）」，与工作台审核区分
     ticket_reviewer = bool(
         ticket_obj is not None and ticket_obj.assigned_to
@@ -784,7 +801,8 @@ async def approve_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
-    if _is_supplement_submitter(q, user):
+    ticket_obj = await db.get(Ticket, int(q.ticket_id)) if q.ticket_id else None
+    if _is_supplement_submitter(q, user, ticket_obj):
         raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库")
@@ -885,7 +903,8 @@ async def reject_question(
     q = await db.get(KbSupplementQuestion, qid)
     if not q:
         raise HTTPException(404, "知识点不存在")
-    if _is_supplement_submitter(q, user):
+    ticket_obj = await db.get(Ticket, int(q.ticket_id)) if q.ticket_id else None
+    if _is_supplement_submitter(q, user, ticket_obj):
         raise HTTPException(403, "不能审核自己提交的补充答案")
     if q.status == "approved":
         raise HTTPException(400, "已入库，不能驳回")
@@ -895,7 +914,7 @@ async def reject_question(
     # 驳回后工单回到原接单人，保证他能继续修改并重新提交审核
     # （_require_handler 以工单当前处理人为准）。
     if q.ticket_id and q.assignee_id:
-        ticket = await db.get(Ticket, int(q.ticket_id))
+        ticket = ticket_obj or await db.get(Ticket, int(q.ticket_id))
         if ticket is not None and ticket.status not in (TicketStatus.CLOSED, TicketStatus.CANCELED):
             await TicketService.assign_ticket(db, ticket.id, str(q.assignee_id))
     await db.commit()
@@ -926,7 +945,7 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
-    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 30 天后
     deadline_at: Optional[datetime] = None
 
 
@@ -945,7 +964,7 @@ async def create_supplement_ticket(
 
     - 复用通用建单服务，不走前端提单表单；无项目、优先级默认「中」
     - 专属号从 1 起：metadata.kb_no = 现有最大号 + 1，界面显示「知识补充 #n」
-    - 截止时间统一 +7 天
+    - 截止时间默认 +30 天（未传 deadline_at 时）
     - 幂等：已有在途工单直接返回原单
     """
     user = _require_operator(user)
@@ -989,7 +1008,7 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
-    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    # 截止时间：可按接单人时间调整；不传默认 30 天后。只接受未来 180 天内。
     now_dt = datetime.now(timezone.utc)
     deadline = req.deadline_at
     if deadline is not None:
@@ -1000,7 +1019,7 @@ async def create_supplement_ticket(
         if deadline > now_dt + timedelta(days=180):
             raise HTTPException(400, "截止时间不能超过 180 天")
     else:
-        deadline = now_dt + timedelta(days=7)
+        deadline = _default_supplement_deadline(now_dt)
 
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")

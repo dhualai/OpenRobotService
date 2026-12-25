@@ -43,6 +43,32 @@ _WEAK_MARKERS = (
 )
 
 
+def _input_rows(path, evidence):
+    """行号仅是索引。只回读本次分析输入中的原行，限制大文件额外 I/O。"""
+    from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
+    wanted = {e["line"] for e in evidence if isinstance(e, dict) and not e.get("ref")
+              and type(e.get("line")) is int and e["line"] > 0}
+    if not wanted:
+        return []
+    rows = []
+    try:
+        with open(path, "rb") as stream:
+            remaining = 8 * 1024 * 1024
+            for number in range(1, max(wanted) + 1):
+                raw = stream.readline(remaining + 1)
+                remaining -= len(raw)
+                if not raw or remaining < 0:
+                    break
+                if number in wanted:
+                    clean = redact_text(raw.decode("utf8", "replace").strip())[0]
+                    rows.append((number, clean[:400]))
+                    if len(rows) == min(6, len(wanted)):
+                        break
+    except OSError:
+        return []
+    return rows
+
+
 class LogAnalyzeCapability(BaseCapability):
     """日志分析能力：内部调 LogSubAgent 做领域内多轮推理（上层多轮编排由 Supervisor 负责）。"""
 
@@ -328,6 +354,9 @@ class LogAnalyzeCapability(BaseCapability):
                 "log_file": name,
                 "tried_files": tried_names,
             }
+            source = (kwargs.get("log_sources") or {}).get(raw_path)
+            if source and not weak:
+                meta["attachment_summaries"] = {source: result.conclusion[:800]}
             text = rendered_result
             if collected_window:
                 meta["window"] = collected_window
@@ -358,6 +387,13 @@ class LogAnalyzeCapability(BaseCapability):
                         f"\n\n（仍建议补充：{need_feed}；"
                         "已有日志未覆盖所需证据）"
                     )
+            if kwargs.get("investigating_fault") and not weak:
+                ranges = []
+                for line, raw in await asyncio.to_thread(_input_rows, analyze_path, meta["evidence"]):
+                    text += f"\n分析输入 L{line}："
+                    ranges.append((f"L{line}", len(text), len(text) + len(raw)))
+                    text += raw
+                meta["quote_ranges"] = ranges
             cap = CapabilityResult(text=text, meta=meta, ok=True)
             if bus is not None:
                 try:

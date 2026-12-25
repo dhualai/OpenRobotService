@@ -17,6 +17,7 @@
 import asyncio
 import base64
 import io
+import re
 import tarfile
 import zipfile
 from typing import List, Optional, Tuple
@@ -104,7 +105,7 @@ def _is_image_file(filename: str, path: str = "") -> bool:
 # 对外入口
 # ============================================================
 
-async def parse_attachments(attachments: list) -> AttachmentAnalysis:
+async def parse_attachments(attachments: list, *, extracted: list | None = None) -> AttachmentAnalysis:
     """解析附件列表 → 分析摘要。"""
     result = AttachmentAnalysis()
     if not attachments:
@@ -125,77 +126,51 @@ async def parse_attachments(attachments: list) -> AttachmentAnalysis:
             continue
 
         ext = _ext(filename, path)
-
-        # ── 纯文本 .txt：可能是粘贴的日志、文档或其他内容，按原文保留 ──
-        if ext == ".txt":
-            try:
-                content = await _read_content(att)
-                if content:
-                    plain_texts.append(f"--- {filename or Path(path).name} ---\n{content}")
-            except Exception:
-                pass
-
-        # ── 压缩包 ──
-        elif ext in _ARCHIVE_EXTS:
-            try:
+        # 每份文件独立处理。图片这里只列文件名，视觉模型成功后才会写记忆。
+        try:
+            if ext == ".txt":
+                summary = await _read_content(att)
+                if summary:
+                    plain_texts.append(f"--- {filename or Path(path).name} ---\n{summary}")
+            elif ext in _ARCHIVE_EXTS:
                 inner = await _parse_archive(att, ext)
                 log_texts.extend(inner)
-            except Exception:
-                pass
+                # 超限、跳过等提示只有标题，没有正文。
+                bodies = (part.partition("\n")[2].strip() for part in inner)
+                summary = next((b for b in bodies if b and "文件，提取失败:" not in b[:40]), "")
+            elif _is_directory(path):
+                logs, docs, structs = _traverse_directory(path)
+                log_texts.extend(logs)
+                doc_texts.extend(docs)
+                struct_texts.extend(structs)
+                summary = next(iter(logs or docs or structs), "")
+            elif ext in _DOC_EXTS or ext in _STRUCT_EXTS:
+                if ext in _DOC_EXTS:
+                    summary = await _extract_document(att, filename, ext)
+                    target = doc_texts
+                else:
+                    summary = await _extract_structured(att, filename, ext)
+                    target = struct_texts
+                if summary:
+                    target.append(f"--- {filename} ---\n{summary}")
+            elif ext in _IMAGE_EXTS:
+                image_names.append(filename or Path(path).name)
+                continue
+            elif ext not in _LOG_EXTS and _is_replay_file(filename, path):
+                result.has_replay = True
+                continue
+            else:
+                # 日志及未知扩展名均尝试读取文本。
+                summary = await _read_content(att)
+                if summary:
+                    log_texts.append(f"--- {filename or '未命名附件'} ---\n{summary}")
+        except Exception as exc:
+            logger.warning(f"附件解析失败: {type(exc).__name__}")
+            continue
 
-        # ── 文件夹 ──
-        elif _is_directory(path):
-            try:
-                dir_logs, dir_docs, dir_structs = _traverse_directory(path)
-                log_texts.extend(dir_logs)
-                doc_texts.extend(dir_docs)
-                struct_texts.extend(dir_structs)
-            except Exception:
-                pass
-
-        # ── 文档 ──
-        elif ext in _DOC_EXTS:
-            try:
-                text = await _extract_document(att, filename, ext)
-                if text:
-                    doc_texts.append(f"--- {filename} ---\n{text}")
-            except Exception:
-                pass
-
-        # ── 工程/结构化文件 ──
-        elif ext in _STRUCT_EXTS:
-            try:
-                text = await _extract_structured(att, filename, ext)
-                if text:
-                    struct_texts.append(f"--- {filename} ---\n{text}")
-            except Exception:
-                pass
-
-        # ── 日志/纯文本 ──
-        elif ext in _LOG_EXTS:
-            try:
-                content = await _read_content(att)
-                if content:
-                    log_texts.append(f"--- {filename} ---\n{content}")
-            except Exception:
-                pass
-
-        # ── 图片 ──
-        elif ext in _IMAGE_EXTS:
-            image_names.append(filename or Path(path).name)
-
-        # ── 回放 ──
-        elif _is_replay_file(filename, path):
-            result.has_replay = True
-
-        # ── 未知 → 尝试当文本读 ──
-        else:
-            try:
-                content = await _read_content(att)
-                if content:
-                    log_texts.append(f"--- {filename or '未命名附件'} ---\n{content}")
-            except Exception:
-                pass
+        key = att.get("object_path") or path
+        if extracted is not None and key and summary and summary.strip() and "文件，提取失败:" not in summary[:40]:
+            extracted.append(key)
 
     # ── 汇总 ──
     combined_logs = "\n".join(log_texts) if log_texts else ""
@@ -784,7 +759,7 @@ def _has_timestamp(line: str) -> bool:
 # 图片分析（视觉 LLM）
 # ============================================================
 
-async def analyze_images(attachments: list, task_context: dict = None) -> str:
+async def analyze_images(attachments: list, task_context: dict = None, *, analyzed: list | None = None, descriptions: dict | None = None) -> str:
     """两阶段图片分析：VLM 看图描述 → 文本模型推理分析"""
     tc = task_context or {}
 
@@ -801,6 +776,7 @@ async def analyze_images(attachments: list, task_context: dict = None) -> str:
         return ""
 
     data_uris = []
+    loaded = []
     for att in image_atts[:_VISION_MAX_IMAGES]:
         fname = att.get("filename") or att.get("name") or ""
         try:
@@ -810,6 +786,7 @@ async def analyze_images(attachments: list, task_context: dict = None) -> str:
                 mime = _EXT_TO_MIME.get(ext, "image/png")
                 b64 = base64.b64encode(img_bytes).decode()
                 data_uris.append((fname, f"data:{mime};base64,{b64}"))
+                loaded.append(att.get("object_path") or att.get("path") or att.get("url"))
         except Exception:
             logger.warning(f"Failed to read image: {fname}")
 
@@ -825,6 +802,9 @@ async def analyze_images(attachments: list, task_context: dict = None) -> str:
         # 小图放大后再送 VLM（与聊天上传链路同一预处理；只影响 VLM 输入）
         images = await asyncio.to_thread(upscale_data_uris, images)
         desc_prompt = _build_vision_prompt(names, tc)
+        if descriptions is not None and len(images) > 1:
+            desc_prompt += ("\n多图按输入顺序逐张输出。每段第一行只写【图片1】、【图片2】等连续编号，"
+                            "各段只描述该图片，不附跨图总结。")
         raw_descriptions = await llm.complete_vision(
             prompt=desc_prompt, images=images,
             system_prompt=TICKET_VISION_SYSTEM,
@@ -833,6 +813,22 @@ async def analyze_images(attachments: list, task_context: dict = None) -> str:
     except Exception as e:
         logger.error(f"Stage 1 VLM failed: {e}")
         return f"[图片分析失败（VLM）: {e}]"
+
+    if not (raw_descriptions or "").strip():
+        return ""
+    if analyzed is not None:
+        analyzed.extend(key for key in loaded if key)
+
+    if descriptions is not None:
+        if len(loaded) == 1:
+            descriptions[loaded[0]] = raw_descriptions.strip()[:800]
+        else:
+            # 不按文件名猜归属。缺号、重复、乱序时只保留本轮联合分析。
+            parts = re.split(r"(?m)^[ \t]*【图片([0-9]+)】", raw_descriptions)
+            if parts[1::2] == [str(i+1) for i in range(len(loaded))]:
+                for key, body in zip(loaded, parts[2::2]):
+                    if key and body.strip():
+                        descriptions[key] = body.strip()[:800]
 
     # Stage 2: 文本模型推理
     try:

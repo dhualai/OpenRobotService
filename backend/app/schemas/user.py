@@ -68,6 +68,7 @@ class UserInDB(UserBase):
 
 class User(UserBase):
     usp_product_access: bool = False
+    can_submit_usp_baseline: bool = False
     id: str
     permissions: List[str]
     roles: Dict[str, List[str]] = {}

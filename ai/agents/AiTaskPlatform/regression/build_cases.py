@@ -104,7 +104,7 @@ def _load_ticket_rows(task_id: int) -> tuple[dict, list[dict]]:
             return {}, []
         name_map = _author_display_map()
         rows = db.query(TaskComment).filter(
-            TaskComment.task_id == task_id
+            TaskComment.task_id == task_id, TaskComment.is_public.is_(True)
         ).order_by(TaskComment.created_at.asc()).all()
         comments = [{
             "created_by": getattr(c, "created_by", "") or "",
@@ -140,7 +140,7 @@ def build(limit: int = 20, *, ticket_ids: Optional[Iterable[int]] = None,
     try:
         q = db.query(TaskComment.task_id).distinct().filter(
             TaskComment.content.like("%@U%"),
-            TaskComment.created_by != AI_AUTHOR,
+            TaskComment.created_by != AI_AUTHOR, TaskComment.is_public.is_(True),
         )
         if since:
             q = q.filter(TaskComment.created_at >= since)

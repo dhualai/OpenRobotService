@@ -3,7 +3,7 @@ import time
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.db import SessionLocal
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import has_usp_product_access, is_usp_org_member, resolve_usp_organization
 from app.models import UserDB, Role, Permission, Project, role_permissions, user_project_roles
 from app.models.organization import Company, Department
 
@@ -401,6 +401,7 @@ class PermissionService:
                 dept = db.query(Department).filter(Department.id == did).first()
                 if dept:
                     department_name = dept.name
+            usp_org = resolve_usp_organization(db)
             result = {
                 'id': db_user.id,
                 'username': db_user.username,
@@ -414,7 +415,8 @@ class PermissionService:
                 'name': getattr(db_user, 'name', None),
                 'status': getattr(db_user, 'status', 'inactive'),
                 'usp_product_visible': getattr(db_user, 'usp_product_visible', None),
-                'usp_product_access': has_usp_product_access(db_user),
+                'usp_product_access': has_usp_product_access(db_user, usp_org),
+                'can_submit_usp_baseline': is_usp_org_member(db_user, usp_org),
                 'external_credentials': external_credentials,
                 'avatar_resource_id': getattr(db_user, 'avatar_resource_id', None),
                 'company_id': cid,

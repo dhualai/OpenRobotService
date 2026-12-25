@@ -260,6 +260,18 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
     # USP产品快速提单标记：详情页据此走专属精简界面（无协商节点）
     if ticket.get("quick_intake"):
         meta["quick_intake"] = True
+    # 引用历史工单：来源工单关系（工具面板「引用历史工单」提扩展单时写入）
+    _src_id = ticket.get("source_ticket_id")
+    if _src_id:
+        try:
+            _src_int = int(_src_id)
+        except (TypeError, ValueError):
+            _src_int = 0
+        if _src_int > 0:
+            meta["source_ticket_id"] = _src_int
+            _src_title = str(ticket.get("source_ticket_title") or "").strip()
+            if _src_title:
+                meta["source_ticket_title"] = _src_title[:120]
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
@@ -388,6 +400,9 @@ def task_to_dict(task: Task) -> dict:
         "attachments": task.attachments or [],
         "attachment_analysis": task.attachment_analysis or {},
         "diagnosis": meta.get("diagnosis") or {},
+        **({"source_ticket_id": meta.get("source_ticket_id"),
+            "source_ticket_title": meta.get("source_ticket_title", "")}
+           if meta.get("source_ticket_id") else {}),
         "source": task.source or AI_SOURCE,
         "created_by": created_by,
         "created_by_name": created_by_name,
@@ -797,6 +812,19 @@ def _log_task_creation(db, task: Task, created_by: str) -> None:
             pass
 
 
+def public_summary_meta(db, task_id, metadata):
+    """旧摘要可能混有内部评论。有内部评论时只信任按公开范围重新生成的摘要。"""
+    meta = dict(metadata or {})
+    if meta.get("ai_summary") and not meta.get("ai_summary_public_only"):
+        from app.models.task import TaskComment
+        if db.query(TaskComment.id).filter(
+            TaskComment.task_id == task_id, TaskComment.is_public.is_(False)
+        ).first():
+            for key in ("ai_summary", "ai_summary_at", "ai_summary_last_comment_id"):
+                meta.pop(key, None)
+    return meta
+
+
 def load_task_context_dict(task_id) -> dict:
     """任务 Agent _load_task_context：读 task + 解构 diagnosis。
 
@@ -822,7 +850,7 @@ def load_task_context_dict(task_id) -> dict:
         # ai_summary 是 AI 讨论摘要。@# 引用读取解决方式必须从这里取，而非 diagnosis.solution。
         meta = task.metadata_info or {}
         base["resolution_summary"] = meta.get("resolution_summary", "")
-        base["ai_summary"] = meta.get("ai_summary", "")
+        base["ai_summary"] = public_summary_meta(db, task.id, meta).get("ai_summary", "")
         # 诊断报告结构化摘要（diagnose_flow 写入，discuss 引用）
         base["diag_summary"] = meta.get("diag_summary") or None
 
@@ -929,7 +957,7 @@ def _collect_comment_attachments(db, task_id: int) -> list:
         from app.models.task import TaskComment
         rows = (
             db.query(TaskComment)
-            .filter(TaskComment.task_id == task_id)
+            .filter(TaskComment.task_id == task_id, TaskComment.is_public.is_(True))
             .order_by(TaskComment.created_at.desc())
             .limit(_COMMENT_SCAN_ROWS)
             .all()

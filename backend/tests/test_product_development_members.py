@@ -10,8 +10,6 @@ from app.modules.tasks.usp_participant_sync import fetch_default_participants
 
 @pytest.fixture
 def development_client(client):
-    with client.engine.begin() as connection:
-        connection.execute(text("ALTER TABLE usp_version_members ADD COLUMN default_for JSON NULL"))
     OrsVersion.__table__.create(client.engine)
     return client
 
@@ -60,3 +58,14 @@ def test_development_specialties_deduplicate_the_same_task_developer(development
         ])
         session.commit()
         assert fetch_default_participants(session, "fix", "2.11.0")["开发"] == ["alice"]
+
+
+def test_default_participants_recheck_membership_without_deleting_configuration(development_client):
+    with Session(development_client.engine) as session:
+        session.add(UspVersionMember(version_id="2.11.0", role="后端", user_id="u1", updated_by="editor", default_for=["fix"]))
+        session.commit()
+        assert fetch_default_participants(session, "fix", "2.11.0")["开发"] == ["alice"]
+        session.execute(text("UPDATE users SET department_id='migrated' WHERE id='anchor'"))
+        session.commit()
+        assert fetch_default_participants(session, "fix", "2.11.0")["开发"] == []
+        assert session.get(UspVersionMember, ("2.11.0", "后端", "u1")) is not None

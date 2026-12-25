@@ -4,7 +4,7 @@ import importlib.util
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from alembic.migration import MigrationContext
@@ -19,7 +19,7 @@ from sqlalchemy.dialects import mysql
 from app.core.db import get_db
 from app.models.base import Base
 from app.models.identity import UserDB
-from app.models.organization import Department
+from app.models.organization import Company, Department
 from app.modules.admin.api.auth import get_current_active_user_from_token
 from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_viewer
 from app.schemas.user import UserCreate, UserUpdate
@@ -44,8 +44,10 @@ def sessions(monkeypatch):
     invalidate_user_roles_cache()
     with factory() as session:
         session.add_all([
-            Department(id=KB_DEPT_ID, name='智能规划研究院', status='approved'),
-            Department(id='other-dept', name='其他部门', status='approved'),
+            Company(id='company-a', name='研发公司', status='approved'),
+            Department(id=KB_DEPT_ID, name='智能规划研究院', company_id='company-a', status='approved'),
+            Department(id='other-dept', name='其他部门', company_id='company-a', status='approved'),
+            UserDB(id='anchor', username='董华来', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID),
         ])
         session.commit()
     yield factory
@@ -58,15 +60,16 @@ def sessions(monkeypatch):
 @pytest.mark.parametrize('override', [None, True, False])
 @pytest.mark.parametrize('username', ['viewer', 'admin'])
 def test_visibility_policy_requires_an_active_account(status, department_id, override, username):
-    from app.core.usp_access import has_usp_product_access
+    from app.core.usp_access import UspOrganization, has_usp_product_access
 
-    actor = {'status': status, 'department_id': department_id, 'usp_product_visible': override,
+    actor = {'status': status, 'company_id': 'company-a', 'department_id': department_id, 'usp_product_visible': override,
              'username': username}
     expected = status == 'active' and (
         username == 'admin' or override is True or (override is None and department_id == KB_DEPT_ID)
     )
-    assert has_usp_product_access(actor) is expected
-    assert has_usp_product_access(SimpleNamespace(**actor)) is expected
+    org = UspOrganization('company-a', KB_DEPT_ID, '智能规划研究院')
+    assert has_usp_product_access(actor, org) is expected
+    assert has_usp_product_access(SimpleNamespace(**actor), org) is expected
 
 
 def test_user_schemas_distinguish_omitted_and_explicit_null_override():
@@ -82,7 +85,7 @@ def test_user_schemas_distinguish_omitted_and_explicit_null_override():
 
 def test_identity_and_auth_services_expose_override_and_effective_access(sessions, monkeypatch):
     with sessions() as session:
-        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     from app.core.auth_service import AuthService as CoreAuthService
     from app.modules.admin.services.auth_service import AuthService as AdminAuthService
@@ -98,13 +101,15 @@ def test_identity_and_auth_services_expose_override_and_effective_access(session
                          CoreAuthService.get_user_info('stale-token'), AdminAuthService.get_user_info('stale-token')):
             assert response['usp_product_visible'] is override
             assert response['usp_product_access'] is expected
+        for service in (CoreAuthService, AdminAuthService):
+            assert service.get_user_info('stale-token')['can_submit_usp_baseline'] is (status == 'active')
 
 
 def test_scoped_dependency_rechecks_persisted_status_override_and_department(sessions):
     from app.modules.admin.api.usp_scope import require_usp_access
 
     with sessions() as session:
-        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='u1', username='viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     stale_actor = {'id': 'u1', 'username': 'viewer', 'status': 'active', 'department_id': KB_DEPT_ID,
                    'permissions': ['admin'], 'usp_product_visible': True, 'usp_product_access': True}
@@ -152,7 +157,7 @@ def test_current_auth_and_user_detail_refresh_policy_even_with_cached_roles(sess
     from app.modules.admin.api import users
 
     with sessions() as session:
-        session.add(UserDB(id='fresh', username='fresh-viewer', password_hash='test', status='active', department_id=KB_DEPT_ID))
+        session.add(UserDB(id='fresh', username='fresh-viewer', password_hash='test', status='active', company_id='company-a', department_id=KB_DEPT_ID))
         session.commit()
     cached = PermissionService.get_user_with_roles('fresh-viewer')
     assert cached['usp_product_access'] is True
@@ -196,15 +201,15 @@ def test_create_and_list_include_override_and_effective_policy(sessions, monkeyp
     monkeypatch.setattr(users, 'get_password_hash', lambda password: 'hashed-for-test')
     created = asyncio.run(users.create_user(UserCreate(
         username='new-viewer', password='test-secret', status='active',
-        department_id=KB_DEPT_ID, usp_product_visible=override,
+        company_id='company-a', department_id=KB_DEPT_ID, usp_product_visible=override,
     ), {'username': 'manager', 'permissions': ['backend:user:base:write']}))
     assert created.usp_product_visible is override
     assert created.usp_product_access is (override is not False)
     assert created.department_id == KB_DEPT_ID
     listed = asyncio.run(users.get_users(0, 100, {'permissions': ['backend:user:base:read']}))
-    assert len(listed) == 1
-    assert listed[0].usp_product_visible is override
-    assert listed[0].usp_product_access is (override is not False)
+    listed_user = next(user for user in listed if user.username == 'new-viewer')
+    assert listed_user.usp_product_visible is override
+    assert listed_user.usp_product_access is (override is not False)
 
 
 def test_usp_override_does_not_grant_global_kb_access(monkeypatch):
@@ -240,26 +245,87 @@ def test_only_user_administrators_can_change_override(sessions, monkeypatch, ove
 
 
 @pytest.mark.parametrize(('status', 'department', 'changes', 'expected_status', 'expected_department'), [
-    ('active', 'other-dept', {'department_id': KB_DEPT_ID}, 'active', KB_DEPT_ID),
+    ('active', None, {'department_id': 'other-dept'}, 'active', 'other-dept'),
     ('inactive', KB_DEPT_ID, {'status': 'active'}, 'active', KB_DEPT_ID),
     ('active', KB_DEPT_ID, {'department_id': ''}, 'active', None),
     ('active', KB_DEPT_ID, {'status': 'inactive'}, 'inactive', KB_DEPT_ID),
-    ('inactive', 'other-dept', {'status': 'active', 'department_id': KB_DEPT_ID}, 'active', KB_DEPT_ID),
+    ('inactive', None, {'status': 'active', 'department_id': 'other-dept'}, 'active', 'other-dept'),
 ])
 def test_self_profile_can_change_department_or_status(sessions, monkeypatch, status, department, changes, expected_status, expected_department):
     from app.modules.admin.api import users
 
+    monkeypatch.setattr(users, 'UserDB', UserDB)
     with sessions() as session:
-        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status=status, department_id=department))
+        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status=status,
+                           company_id='company-a', department_id=department))
         session.commit()
     monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
     monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
     response = asyncio.run(users.update_user('self-viewer', UserUpdate(**changes), {'username': 'self-viewer', 'permissions': []}))
     assert response.department_id == expected_department
+    assert response.company_id == 'company-a'
     assert response.status == expected_status
     persisted = IdentityService.get_user('self-viewer')
     assert persisted['department_id'] == expected_department
     assert persisted['status'] == expected_status
+
+
+def test_self_profile_can_change_company_and_department_without_cascading(sessions, monkeypatch):
+    from app.modules.admin.api import users
+
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    with sessions() as session:
+        session.add_all([
+            Company(id='company-b', name='Test Company', status='approved'),
+            Department(id='dept-b', name='Test Department', company_id='company-b', status='approved'),
+            UserDB(id='self', username='self-viewer', password_hash='test', status='active',
+                   company_id='company-a', department_id='other-dept', job_level=2),
+        ])
+        session.commit()
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
+    monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    collect = MagicMock()
+    monkeypatch.setattr(users, '_collect_subordinate_ids', collect)
+    response = asyncio.run(users.update_user('self-viewer', UserUpdate(company_id='company-b', department_id='dept-b'),
+                                            {'username': 'self-viewer', 'permissions': []}))
+    assert (response.company_id, response.department_id) == ('company-b', 'dept-b')
+    collect.assert_not_called()
+
+
+@pytest.mark.parametrize('department_id', [KB_DEPT_ID, 'another-institute'])
+def test_self_profile_institute_requires_request_and_preserves_profile(sessions, monkeypatch, department_id):
+    from app.modules.admin.api import users
+
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    with sessions() as session:
+        if department_id != KB_DEPT_ID:
+            session.get(Department, KB_DEPT_ID).name = '原研究院部门'
+            session.add(Department(id=department_id, name='智能规划研究院', company_id='company-a', status='approved'))
+        session.add(UserDB(id='self', username='self-viewer', password_hash='test', status='active',
+                           company_id='company-a', department_id='other-dept'))
+        session.commit()
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
+    monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    actor = {'id': 'self', 'username': 'self-viewer', 'permissions': []}
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(users.update_user('self-viewer', UserUpdate(name='Not saved', department_id=department_id), actor))
+    assert denied.value.status_code == 403
+    assert '申请' in denied.value.detail
+    assert IdentityService.get_user('self-viewer')['name'] is None
+
+    monkeypatch.setattr(PermissionService, 'get_first_user_by_permission', staticmethod(lambda code: 'reviewer'))
+    create_ticket = AsyncMock(return_value=SimpleNamespace(id=42))
+    monkeypatch.setattr(users.TicketService, 'create_ticket', create_ticket)
+    response = asyncio.run(users.request_department_join(users.DepartmentJoinRequest(department_id=department_id), actor, None))
+    assert response == {'ticket_id': 42}
+    _, ticket, creator_id, _ = create_ticket.await_args.args
+    assert creator_id == 'self'
+    assert ticket.assigned_to == 'reviewer'
+    assert ticket.metadata_info['department_id'] == department_id
+    assert IdentityService.get_user('self-viewer')['department_id'] == 'other-dept'
 
 
 @pytest.mark.parametrize('changes', [
@@ -310,6 +376,8 @@ def test_self_profile_cannot_change_user_management_fields(sessions, monkeypatch
 def test_self_profile_can_update_normal_fields_with_unchanged_policy_fields(sessions, monkeypatch, department):
     from app.modules.admin.api import users
 
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
     with sessions() as session:
         session.add(UserDB(id='self', username='self-viewer', password_hash='test', status='active', department_id=department))
         session.commit()
@@ -324,7 +392,7 @@ def test_self_profile_can_update_normal_fields_with_unchanged_policy_fields(sess
     assert response.usp_product_visible is None
 
 
-@pytest.mark.parametrize('permissions', [['backend:user:base:write'], ['admin']])
+@pytest.mark.parametrize('permissions', [['backend:user:base:write', 'backend:user:org:write'], ['admin']])
 def test_user_manager_can_change_another_users_department_status_and_override(sessions, monkeypatch, permissions):
     from app.modules.admin.api import users
 
@@ -333,12 +401,16 @@ def test_user_manager_can_change_another_users_department_status_and_override(se
         session.commit()
     monkeypatch.setattr(users.db_manager, 'get_user', IdentityService.get_user)
     monkeypatch.setattr(users.db_manager, 'update_user', IdentityService.update_user)
+    monkeypatch.setattr(users.db_manager, 'get_db', sessions)
+    monkeypatch.setattr(users, 'UserDB', UserDB)
+    monkeypatch.setattr(users, '_collect_subordinate_ids', lambda db, user_id: [])
     response = asyncio.run(users.update_user('target-viewer', UserUpdate(
-        status='active', department_id=KB_DEPT_ID, usp_product_visible=None,
+        status='active', company_id='company-a', department_id=KB_DEPT_ID, usp_product_visible=None,
     ), {'username': 'manager', 'permissions': permissions}))
     assert response.status == 'active'
     assert response.department_id == KB_DEPT_ID
     assert response.usp_product_access is True
+    assert response.can_submit_usp_baseline is True
 
 
 def test_create_user_route_requires_user_management_permission(sessions, monkeypatch):

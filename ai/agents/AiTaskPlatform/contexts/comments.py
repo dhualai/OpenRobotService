@@ -115,11 +115,12 @@ def load_quoted_comment(comment_id) -> dict:
         return {}
     db = SessionLocal()
     try:
-        c = db.query(TaskComment).filter(TaskComment.id == cid).first()
+        c = db.query(TaskComment).filter(TaskComment.is_public.is_(True), TaskComment.id == cid).first()
         if not c:
             return {}
         return {
             "id": c.id,
+            "task_id": c.task_id,
             "author": author_display_name(getattr(c, "created_by", None)),
             "content": c.content or "",
             "attachments": _comment_attachments(c),
@@ -338,6 +339,8 @@ def _rows_from_comments(comments: list, name_map: dict) -> list[dict]:
     for c in comments or []:
         raw = getattr(c, "created_by", None)
         rows.append({
+            "id": getattr(c, "id", None),
+            "is_human": bool(raw and raw not in ("U老师", "system")),
             "author": author_display_name(raw, name_map),
             "content": getattr(c, "content", "") or "",
             "attachments": _comment_attachments(c),
@@ -345,45 +348,28 @@ def _rows_from_comments(comments: list, name_map: dict) -> list[dict]:
     return rows
 
 
-def _row_with_id(c, name_map: dict) -> dict:
-    """ORM 评论行 → {id, author, content, attachments}。带 id 才能做水位线过滤与出处标注。"""
-    raw = getattr(c, "created_by", None)
-    return {
-        "id": getattr(c, "id", None),
-        "author": author_display_name(raw, name_map),
-        "content": getattr(c, "content", "") or "",
-        "attachments": _comment_attachments(c),
-    }
-
-
-def load_comment_rows_after(task_id: str, after_id: int = 0) -> list[dict]:
-    """按 id 水位线读取该工单的评论（id > after_id），从早到晚，**每行带 id**。
-
-    供「工单 Agent 状态」增量刷新：只取水位线之后的新评论去折叠进状态。
-    与 `load_ticket_comment_rows` 的区别就是带了 id——那个函数丢掉 id 是为了
-    讨论史渲染，这里要 id 才能推进水位线。
-    """
+def _public_comments(task_id, after_id=None):
     from app.models.task import TaskComment
     from app.core.database import SessionLocal
 
     try:
-        tid = int(task_id)
-    except (TypeError, ValueError):
-        return []
-    try:
-        db = SessionLocal()
-        try:
-            q = db.query(TaskComment).filter(TaskComment.task_id == tid)
-            if after_id:
-                q = q.filter(TaskComment.id > int(after_id))
-            comments = q.order_by(TaskComment.created_at.asc()).all()
-        finally:
-            db.close()
+        with SessionLocal() as db:
+            query = db.query(TaskComment).filter(
+                TaskComment.task_id == int(task_id), TaskComment.is_public.is_(True),
+            )
+            if after_id is not None:
+                return query.filter(TaskComment.id > int(after_id)).order_by(TaskComment.id).all()
+            return query.order_by(TaskComment.created_at, TaskComment.id).all()
     except Exception as e:
-        logger.warning(f"[discuss] 按水位线读取评论失败 task={task_id}: {e}")
+        logger.warning(f"[discuss] 读取公开讨论失败 task={task_id}: {e}")
         return []
+
+
+def load_comment_rows_after(task_id: str, after_id: int = 0) -> list[dict]:
+    """按评论 ID 读取增量，供工单状态折叠。"""
+    comments = _public_comments(task_id, after_id)
     name_map = _author_display_map()
-    return [_row_with_id(c, name_map) for c in comments]
+    return _rows_from_comments(comments, name_map)
 
 
 def load_comment_context(comment_id, k: int = 5) -> list[dict]:
@@ -405,12 +391,12 @@ def load_comment_context(comment_id, k: int = 5) -> list[dict]:
     try:
         db = SessionLocal()
         try:
-            anchor = db.query(TaskComment).filter(TaskComment.id == cid).first()
+            anchor = db.query(TaskComment).filter(TaskComment.is_public.is_(True), TaskComment.id == cid).first()
             if not anchor:
                 return []
             comments = db.query(TaskComment).filter(
-                TaskComment.task_id == anchor.task_id
-            ).order_by(TaskComment.created_at.asc()).all()
+                TaskComment.task_id == anchor.task_id, TaskComment.is_public.is_(True),
+            ).order_by(TaskComment.created_at, TaskComment.id).all()
         finally:
             db.close()
     except Exception as e:
@@ -424,30 +410,12 @@ def load_comment_context(comment_id, k: int = 5) -> list[dict]:
         return []
     window = comments[max(0, i - k): i + k + 1]
     name_map = _author_display_map()
-    return [_row_with_id(c, name_map) for c in window]
+    return _rows_from_comments(window, name_map)
 
 
 def load_ticket_comment_rows(task_id: str) -> list[dict]:
-    """读取这张工单的全部讨论评论（从早到晚），返回原文行，不做长度裁剪。"""
-    from app.models.task import TaskComment
-    from app.core.database import SessionLocal
-
-    try:
-        tid = int(task_id)
-    except (TypeError, ValueError):
-        return []
-    try:
-        db = SessionLocal()
-        try:
-            comments = db.query(TaskComment).filter(
-                TaskComment.task_id == tid
-            ).order_by(TaskComment.created_at.asc()).all()
-        finally:
-            db.close()
-    except Exception as e:
-        logger.warning(f"[discuss] 读取工单讨论史失败 task={task_id}: {e}")
-        return []
-    return _rows_from_comments(comments, _author_display_map())
+    """按时间读取公开讨论原文，不裁剪。"""
+    return _rows_from_comments(_public_comments(task_id), _author_display_map())
 
 
 def load_ticket_discussion(task_id: str) -> str:
@@ -461,20 +429,7 @@ def load_discussion(task_id: str, limit: int = 20) -> str:
     - 工程师评论 → 作第一手事实线索
     - U老师(AI) 评论 → 保留但标注"AI历史分析，仅供参考"，避免回声放大、又不错失已有排查进展
     """
-    from app.models.task import TaskComment
-    from app.core.database import SessionLocal
-
-    try:
-        db = SessionLocal()
-        try:
-            comments = db.query(TaskComment).filter(
-                TaskComment.task_id == int(task_id)
-            ).order_by(TaskComment.created_at.asc()).all()
-        finally:
-            db.close()
-    except Exception:
-        return ""
-
+    comments = _public_comments(task_id)
     name_map = _author_display_map()
     lines = []
     for c in comments:
@@ -539,7 +494,7 @@ def add_diagnosis_comment(
         db.close()
 
 
-def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None) -> Optional[int]:
+def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None, publish_guard=None) -> Optional[int]:
     """简短回复写入 task_comments（用于 @AI 讨论/摘要/诊断），返回 comment_id。
 
     写库后回调后端 WS 广播（实时上屏，best-effort）。
@@ -549,6 +504,9 @@ def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | No
 
     db = SessionLocal()
     try:
+        if trigger == "proactive" and (not publish_guard or not publish_guard(db, task_id)):
+            logger.info(f"[proactive] 工单或讨论已变化，放弃旧回复 task={task_id}")
+            return None
         comment = TaskComment(task_id=task_id, content=content,
                               created_by="U老师", is_public=True)
         db.add(comment)

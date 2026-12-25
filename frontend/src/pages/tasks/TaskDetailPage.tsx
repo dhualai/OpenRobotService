@@ -23,6 +23,7 @@ import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import RequirementInfoCard from '@/shared/components/RequirementInfoCard';
 import RequirementStepProgress from '@/shared/components/RequirementStepProgress';
 import SpecDocCard from '@/shared/components/SpecDocCard';
+import InvestigationCard from './InvestigationCard';
 import { useStepNegotiation } from '@/shared/hooks/useStepNegotiation';
 import { useResolveTicket } from '@/shared/hooks/useResolveTicket';
 import AttachmentViewer, { type AttachmentViewItem } from '@/shared/components/AttachmentViewer';
@@ -44,6 +45,7 @@ import { formatDateTime, formatRawDateTime } from '@/shared/utils/url';
 import ArchiveReportRichEditor, { type ArchiveReportRichEditorHandle } from '@/shared/components/ArchiveReportRichEditor';
 import KbSupplementTicketView from '@/pages/tasks/KbSupplementTicketView';
 import QuickTicketDraftAction from '@/pages/tasks/QuickTicketDraftAction';
+import { getProductTicketTone } from './taskCardTone';
 import { archiveGenerateStream, fetchWithAuth, taskDiscussStream } from '@/api/ai';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { getProjectMembers } from '@/api/projects';
@@ -2096,6 +2098,9 @@ export default function TaskDetailPage() {
   const bugSeverityField = String(_bugMeta.severity || '').trim();
   const bugFrequencyField = String(_bugMeta.frequency || '').trim();
   const _isBugLike = detail.ticket_type === 'bug' || detail.ticket_type === 'fix';
+  // 引用历史工单提扩展单：展示来源工单入口（metadata_info.source_ticket_id/title）
+  const _sourceTicketId = Number((detail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_id) || 0;
+  const _sourceTicketTitle = String((detail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_title || '');
 
   // BUG / FIX 工单：将 bug 专属字段格式化后注入「问题描述」（当作普通工单，不渲染独立缺陷卡片）
   const _bugExtraBlock = _isBugLike && (bugTicketField || bugExpectedField || bugActualField || bugSeverityField || bugFrequencyField)
@@ -2109,7 +2114,7 @@ export default function TaskDetailPage() {
   const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}`;
 
   return (
-    <div className="task-detail-page" style={{ paddingBottom: 72 }}>
+    <div className="task-detail-page" data-product-tone={detail.ticket_type === 'release' ? getProductTicketTone(detail) : undefined} style={{ paddingBottom: 72 }}>
       <Navbar
         title="工单详情"
         fixed
@@ -2417,6 +2422,26 @@ export default function TaskDetailPage() {
                 <span className="detail-info-item__value">{detail.project_name || '-'}</span>
               </div>
             </div>
+            {_sourceTicketId > 0 && (
+              <div className="detail-info-item" data-testid="detail-source-ticket">
+                <span className="detail-info-item__icon"><FileText size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">来源工单</span>
+                  <span className="detail-info-item__value">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/call/ticket/db_${_sourceTicketId}`)}
+                      style={{
+                        background: 'none', border: 0, padding: 0, font: 'inherit',
+                        color: 'var(--blue-2)', cursor: 'pointer', textAlign: 'left',
+                      }}
+                    >
+                      #{_sourceTicketId}{_sourceTicketTitle ? ` ${_sourceTicketTitle}` : ''}
+                    </button>
+                  </span>
+                </div>
+              </div>
+            )}
             {/* 需求单/版本单：隐藏"当前阶段截止时间"，用业务专属时间字段替代；其他工单正常显示 */}
             {detail.ticket_type === 'release' ? (
               <div className="detail-info-item">
@@ -2916,6 +2941,10 @@ export default function TaskDetailPage() {
               <p className="detail-card__body detail-card__body--muted">暂无摘要，U老师 将自动总结讨论进展</p>
             )}
           </div>
+        )}
+
+        {detail.ticket_type !== 'release' && (specDocRoles.isAssignee || hasPermission('backend:tasks:operate')) && (
+          <InvestigationCard key={detail.id} taskId={detail.id} />
         )}
 
         {detail.attachments && detail.attachments.length > 0 && (

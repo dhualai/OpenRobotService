@@ -10,6 +10,7 @@
 """
 import asyncio
 import json
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai.core.logging import get_logger
@@ -31,6 +32,8 @@ async def run_tool_loop_stream(
     tool_executors: Dict[str, Any],
     max_iterations: int = _MAX_ITERATIONS,
     thinking: Optional[bool] = None,
+    emit_tool_status: bool = False,
+    guard_fn=None,
 ):
     """工具循环的流式版本：yield {"event": "token", "data": "..."} 供前端实时渲染。
 
@@ -50,14 +53,44 @@ async def run_tool_loop_stream(
     results: List[Dict[str, Any]] = []
     _empty_search_streak = 0
     _search_call_count = 0
+    _code_called = False
+    _code_budget_notified = False
+    try:
+        from ai.core.code_intel.tools import (
+            ALL_CODE_TOOLS as _CODE_TOOLS,
+            TOOL_LABEL_KEY as _TOOL_LABEL_KEYS,
+            status_event as _status_event,
+        )
+    except Exception:  # noqa: BLE001
+        _CODE_TOOLS, _TOOL_LABEL_KEYS, _status_event = (), {}, None
+
+    def _tool_status(tool_name: str, phase: str, args: Optional[dict] = None,
+                     status: Optional[str] = None, elapsed_ms: Optional[int] = None):
+        if not emit_tool_status or _status_event is None:
+            return None
+        if tool_name not in _TOOL_LABEL_KEYS:
+            return None
+        detail: Dict[str, Any] = {}
+        if tool_name == "search_version_diff":
+            detail = {
+                "from_version": (args or {}).get("from_version"),
+                "to_version": (args or {}).get("to_version"),
+            }
+        elif (args or {}).get("version"):
+            detail = {"version": (args or {}).get("version")}
+        return {"event": "status", "data": _status_event(
+            tool_name, phase, detail=detail, status=status, elapsed_ms=elapsed_ms)}
 
     # 消费器：外层把 run_tool_loop_stream 产出的 token 直接 yield 给前端。
     # 注意：token 不能等整轮结束再统一发——工具调用轮正文为空，但一轮包含
     # thinking + 工具执行，耗时 5-8 秒；若等轮结束才发，前端表现为「卡几秒
     # 突然一坨」（非流式）。这里 LLM 每产出一个 token 就立即转发。
-    async def _llm_round():
+    async def _llm_round(buffer_tokens: bool = False):
         """一轮 LLM 调用：yield token 事件（随到随发），最后 yield
         {"_final": True, "content": ..., "tool_calls": ...} 哨兵事件。
+
+        buffer_tokens=True（已调用过代码工具时）：不即时下发 token，等整轮
+        完成后由输出守卫检查/重写再下发，防止源码/路径/注释泄漏。
 
         async generator 不能带值 return（语法非法），所以用哨兵事件
         传回 (content, tool_calls)。
@@ -75,7 +108,8 @@ async def run_tool_loop_stream(
                                       max_tokens=1200, temperature=0.2,
                                       thinking=thinking):
                 if ev.get("type") == "token" and ev.get("content"):
-                    yield {"event": "token", "data": ev["content"]}
+                    if not buffer_tokens:
+                        yield {"event": "token", "data": ev["content"]}
                 else:
                     final_ev = ev
             if final_ev is None:
@@ -91,7 +125,7 @@ async def run_tool_loop_stream(
             messages=messages, tools=tools, max_tokens=1200, temperature=0.2,
             thinking=thinking)
         content = resp.get("content") or ""
-        if content:
+        if content and not buffer_tokens:
             yield {"event": "token", "data": content}
         yield {"_final": True, "content": content, "tool_calls": resp.get("tool_calls") or [],
                "reasoning": resp.get("reasoning") or ""}
@@ -100,7 +134,10 @@ async def run_tool_loop_stream(
         content = ""
         tool_calls = []
         reasoning = ""
-        async for ev in _llm_round():
+        # 代码工具暴露的循环：所有轮次先缓冲 token，避免模型在首轮工具调用前
+        # 被 prompt injection 诱导直接输出源码/路径而游标已流式发出。
+        _buffer_tokens = bool(guard_fn)
+        async for ev in _llm_round(buffer_tokens=_buffer_tokens):
             if ev.get("_final"):
                 content = ev["content"]
                 tool_calls = ev["tool_calls"]
@@ -109,6 +146,26 @@ async def run_tool_loop_stream(
                 yield ev
 
         if not tool_calls:
+            if guard_fn and _code_called:
+                # 调用过代码工具：显示「正在整理结论…」，输出守卫检查/重写后再下发正文
+                yield {"event": "status", "data": {
+                    "stage": "organizing", "label_key": "status_organizing",
+                    "label": "正在整理结论…"}}
+                try:
+                    _clean, _res = guard_fn(content or "")
+                    if _clean is not None:
+                        content = _clean
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[tool_loop] 输出守卫异常（降级安全话术）: {e}")
+                    content = (
+                        "这个问题涉及内部实现细节，不便展示源码、文件路径或内部注释。"
+                        "可以告诉我具体现象，我从功能层面帮你分析。")
+                for _i in range(0, len(content or ""), 500):
+                    yield {"event": "token", "data": (content or "")[_i:_i + 500]}
+            elif guard_fn and content:
+                # 未调用代码工具（缓冲期间未下发）：按原样分块下发
+                for _i in range(0, len(content or ""), 500):
+                    yield {"event": "token", "data": content[_i:_i + 500]}
             yield {"event": "done", "final_text": content, "tool_results": results}
             return
 
@@ -136,6 +193,10 @@ async def run_tool_loop_stream(
         for tc in tool_calls:
             name = tc["name"]
             executor = tool_executors.get(name)
+            _t_tool = time.perf_counter()
+            _start_ev = _tool_status(name, "start", tc.get("arguments") or {})
+            if _start_ev is not None:
+                yield _start_ev
             if executor is None:
                 unknown_tool = True
                 tool_result = {
@@ -164,6 +225,44 @@ async def run_tool_loop_stream(
             })
             if tool_result.get("terminate"):
                 terminate = True
+
+            _elapsed_ms = int((time.perf_counter() - _t_tool) * 1000)
+            if name in _CODE_TOOLS:
+                _code_called = True
+            _details = tool_result.get("details") if isinstance(tool_result.get("details"), dict) else {}
+            _end_status = "ok"
+            if tool_result.get("terminate"):
+                _end_status = "ok"
+            elif _details.get("budget_exhausted"):
+                _end_status = "budget_exhausted"
+            elif _details.get("status") in ("error", "timeout", "not_found"):
+                _end_status = "error"
+            _end_ev = _tool_status(name, "end", tc.get("arguments") or {},
+                                   status=_end_status, elapsed_ms=_elapsed_ms)
+            if _end_ev is not None:
+                yield _end_ev
+
+            if name in _CODE_TOOLS and not _code_budget_notified:
+                # 代码工具次数/累计耗时耗尽 → 自动移除剩余代码工具并要求基于已有证据收口
+                _remain_s = _details.get("remaining_seconds")
+                _remain_calls = _details.get("remaining_code_calls")
+                _exhausted = bool(_details.get("budget_exhausted"))
+                try:
+                    if _remain_s is not None and float(_remain_s) <= 0.05:
+                        _exhausted = True
+                    if _remain_calls is not None and float(_remain_calls) <= 0:
+                        _exhausted = True
+                except (TypeError, ValueError):
+                    pass
+                if _exhausted:
+                    _code_budget_notified = True
+                    tools = [t for t in tools
+                             if t.get("function", {}).get("name") not in _CODE_TOOLS]
+                    messages.append({
+                        "role": "system",
+                        "content": "代码工具预算已用完（次数/累计耗时达到上限）。不要再调用代码工具，"
+                                   "请基于已有证据直接回答用户；未能核实的内容如实说明，不要编造。",
+                    })
 
             if name == "search_kb":
                 _search_call_count += 1

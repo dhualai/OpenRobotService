@@ -238,6 +238,19 @@ def wants_latest(kwargs: Dict[str, Any]) -> bool:
     return _anchor_raw(kwargs) is None
 
 
+def query_scope(name, kwargs):
+    """复用真实参数解析，避免仅改写目标描述就重复访问同一现场。"""
+    p = _params(kwargs)
+    vehicles = resolve_vehicles(kwargs)
+    if name == "usp_vehicle_state":
+        at = _first(p.get("at"), p.get("occurred_at"), find_occurred_at(str(kwargs.get("query") or "")))
+        return (vehicles[:1], _to_dt(at) if at else None,
+                max(1, min(60, _int(p.get("lookback_minutes"), 10) or 10)) if at else None)
+    window = None if wants_latest(kwargs) else resolve_window(kwargs)[:2]
+    return (sorted(vehicles), sorted(resolve_tasks(kwargs)), window,
+            sorted(resolve_sources(kwargs).split(",")), sorted(resolve_keywords(kwargs)))
+
+
 def _emit(kwargs: Dict[str, Any], pid: str, desc: str, status: str) -> None:
     emitter = kwargs.get("progress_emitter")
     if emitter is None:
@@ -311,6 +324,7 @@ def render_window_evidence(
     inventory: Optional[Dict[str, Any]] = None,
     keywords: Sequence[str] = (),
     evidence_chars: int = EVIDENCE_CHARS,
+    quote_ranges: Optional[list] = None,
 ) -> str:
     """窗口取证的证据块：概览 → 注意事项（含未覆盖）→ 原文节选。条目本身应已脱敏。"""
     from ai.agents.AiTaskPlatform.server_pull.pull_usp_window import window_notes
@@ -349,6 +363,12 @@ def render_window_evidence(
         for name, s in nonempty:
             clipped, omitted = _clip_entries(s["entries"], per)
             out.append(f"### {name}")
+            if quote_ranges is not None:
+                start = sum(len(part) + 1 for part in out)
+                for line in clipped:
+                    if not line.startswith("…[节选"):
+                        quote_ranges.append((name, start, start + len(line)))
+                    start += len(line) + 1
             out.extend(clipped)
     return "\n".join(out)
 
@@ -457,6 +477,16 @@ def _sweep_stale_tmp(max_age_s: float = STALE_TMP_AGE_S) -> int:
     return removed
 
 
+def _redact_groups(groups: dict) -> int:
+    from ai.agents.AiTaskPlatform.server_pull.redact import redact_entries
+
+    total = 0
+    for group in groups.values():
+        group["entries"], count = redact_entries(group.get("entries") or [])
+        total += count
+    return total
+
+
 def _materialize(sources: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """把（已脱敏的）各来源命中写成临时文件，供 log_analyze 接着读。失败不影响主流程。"""
     paths: List[str] = []
@@ -555,7 +585,6 @@ class UspLogWindowCapability(BaseCapability):
         at = None if _explicit_window(kwargs) else resolve_anchor(kwargs)  # 时间点前后最近命中要以它为准
 
         from ai.agents.AiTaskPlatform.server_pull import usp_ops
-        from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
 
         pid = f"{self.name}.pull"
         _emit(kwargs, pid, f"SSH 现场取证：{_fmt(start)} ~ {_fmt(end)}"
@@ -576,6 +605,7 @@ class UspLogWindowCapability(BaseCapability):
                                              keywords=keywords, anchor=(_fmt(at) if at else None))
             if res2.get("ok"):
                 res = res2
+                tasks = tasks + expanded
                 wnotes = list(wnotes) + [
                     f"任务号与原子任务号是两套号段，已把同一行里出现的 {', '.join(expanded)} 一并检索；"
                     "只按字面查任务号会漏掉只带原子任务号的行（如 mqtt 订单通道）"
@@ -583,17 +613,12 @@ class UspLogWindowCapability(BaseCapability):
             else:
                 wnotes = list(wnotes) + [f"扩展检索失败，仅以原始任务号结果为准：{str(res2.get('error'))[:120]}"]
 
-        redacted = 0
-        for s in (res.get("sources") or {}).values():
-            clean = []
-            for line in s.get("entries") or []:
-                t, n = redact_text(line)
-                clean.append(t)
-                redacted += n
-            s["entries"] = clean
+        redacted = _redact_groups(res.get("sources") or {})
         paths, tmp_dirs = _materialize(res.get("sources") or {})
+        quote_ranges = []
         text = render_window_evidence(
             res, env_id=env_id, anchor=anchor, vehicles=vehicles, tasks=tasks,
+            quote_ranges=quote_ranges,
             requested_sources=sources, extra_notes=wnotes, redacted=redacted, keywords=keywords,
             inventory=usp_ops.peek_inventory(env_id),
         )
@@ -603,6 +628,8 @@ class UspLogWindowCapability(BaseCapability):
             text=text,
             meta={
                 "env_id": env_id, "window": res.get("window"), "hits": hits,
+                "quote_ranges": quote_ranges,
+                "vehicles": vehicles, "tasks": tasks,
                 "truncated": any(s.get("truncated") for s in (res.get("sources") or {}).values()),
                 "incomplete": bool(res.get("time_budget_exhausted")),
                 "redacted": redacted,
@@ -614,7 +641,6 @@ class UspLogWindowCapability(BaseCapability):
     async def _run_latest(self, kwargs: Dict[str, Any], env_id: int, vehicles: List[str], tasks: List[str],
                           sources: str, keywords: List[str]) -> CapabilityResult:
         from ai.agents.AiTaskPlatform.server_pull import usp_ops
-        from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
 
         pid = f"{self.name}.pull"
         _emit(kwargs, pid, "现场最新日志记录（不限时间点）" + (f"：{' / '.join(keywords)}" if keywords else ""),
@@ -624,15 +650,8 @@ class UspLogWindowCapability(BaseCapability):
             _emit(kwargs, pid, f"现场最新日志读取失败：{str(res.get('error'))[:80]}", "completed")
             return _fail(f"现场最新日志读取失败：{res.get('error')}", env_id=env_id)
 
-        redacted = 0
         groups = res.get("groups") or {}
-        for g in groups.values():
-            clean = []
-            for line in g.get("entries") or []:
-                t_, n = redact_text(line)
-                clean.append(t_)
-                redacted += n
-            g["entries"] = clean
+        redacted = _redact_groups(groups)
         text = render_latest_evidence(res, env_id=env_id, vehicles=vehicles, tasks=tasks, keywords=keywords,
                                       requested_sources=sources, redacted=redacted,
                                       inventory=usp_ops.peek_inventory(env_id))
@@ -690,8 +709,24 @@ class UspVehicleStateCapability(BaseCapability):
                 body += (f"\n> 该时刻前 {lookback} 分钟内没有找到任何车态记录。**不代表车不存在**："
                          "可能车号写法不同、时间偏差（现场 CST / 库里 UTC），或日志已轮转。\n")
             text, n = redact_text(f"【历史车态还原】环境 #{env_id}\n{body}")
+            # 只允许引用车态值，不授权摘要、时间说明或未命中提示。
+            ranges = []
+            for key in ("mqtt_state", "dynamic_map"):
+                raw = (res.get(key) or {}).get("raw")
+                if raw and found.get(key):
+                    fragment = redact_text(str(raw)[:1500])[0]
+                    pos = text.find(fragment)
+                    if pos >= 0:
+                        ranges.append((key, pos, pos + len(fragment)))
+            if found.get("mqtt_state") and (res.get("mqtt_state") or {}).get("parsed"):
+                for match in re.finditer(r"(?m)^- `[a-zA-Z]+`: .+$", text.split("## 算法层")[0]):
+                    ranges.append(("mqtt_state", *match.span()))
             _emit(kwargs, pid, "历史车态还原完成", "completed")
-            return CapabilityResult(text=text, meta={"env_id": env_id, "mode": "historical", "found": found, "redacted": n})
+            return CapabilityResult(text=text, meta={
+                "env_id": env_id, "mode": "historical", "found": found, "redacted": n,
+                "quote_ranges": ranges,
+                "vehicles": vehicles[:1], "at": _fmt(at), "lookback_minutes": lookback,
+            })
 
         from ai.agents.AiTaskPlatform.server_pull.usp_live_probe import probe_usp_robot_live
         _emit(kwargs, pid, f"读取实时车态{('：' + vehicles[0]) if vehicles else ''}", "in_progress")

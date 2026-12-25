@@ -12,7 +12,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, listAiReferenceTickets, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill, type AiReferenceTicket } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
@@ -65,6 +65,7 @@ import { shouldOfferAnswerFeedback } from '@/shared/utils/feedbackGate';
 import ImageLightbox from '@/shared/components/ImageLightbox';
 import SuggestedQuestions from '@/shared/components/SuggestedQuestions';
 import { pickRandomQuestions, matchQuestions } from '@/shared/data/suggestedQuestions';
+import { STATUS_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 
 interface SpeechRecognitionResultEvent {
   resultIndex: number;
@@ -658,11 +659,13 @@ const MessageBubble = memo(function MessageBubble({
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
                 : (msg.phase === 'analyzing_image' ? '识别图片中' : '正在分析文件'));
               return (
-                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={`AI ${text}`}>
                   <Loading size="small" />
-                  {Array.from(text).map((ch, i) => (
-                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
-                  ))}
+                  <span className="chat-bubble__typing-text">
+                    {Array.from(text).map((ch, i) => (
+                      <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                    ))}
+                  </span>
                 </div>
               );
             })()
@@ -839,11 +842,13 @@ const MessageBubble = memo(function MessageBubble({
               // statusText === '' 表示「首帧等待中」：只转圈不写文案（规划器阶段不先闪「思考中」）
               const text = msg.statusText ?? '思考中…';
               return (
-                <div className="chat-bubble__typing" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
+                <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
                   <Loading size="small" />
-                  {Array.from(text).map((ch, i) => (
-                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
-                  ))}
+                  <span className="chat-bubble__typing-text">
+                    {Array.from(text).map((ch, i) => (
+                      <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                    ))}
+                  </span>
                 </div>
               );
             })()
@@ -1026,6 +1031,22 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
+/** 工具面板本地入口：引用历史工单（不走后端 skill_id，发送时带 reference_ticket_id）。 */
+const REFERENCE_TICKET_SKILL_ID = 'reference_ticket';
+const REFERENCE_TICKET_SKILL: AiSkill = {
+  id: REFERENCE_TICKET_SKILL_ID,
+  title: '引用历史工单',
+  description: '选一张我提过或负责的工单，基于它提问或再提扩展单',
+  scene: 'call',
+  icon: 'ticket',
+  enabled: true,
+  requires_attachment: false,
+  accepted_extensions: [],
+  max_file_size: 0,
+  prompt_example: '',
+  version: '1',
+};
+
 /** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
 
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
@@ -1046,6 +1067,122 @@ export const AI_INPUT_PLACEHOLDER_TIPS = [
 // 切回时优先从此同步恢复。提升到模块级以跨 ChatPanel 卸载/重挂载（切 Tab）存活——
 // 否则切 Tab 卸载后 ref 丢失，切回只能落库重拉（且 appendMessage 落库竞态会丢新消息）。
 const convMessagesCache: Record<number, Message[]> = {};
+
+// ── 工具/阶段进度文案（后端下发稳定 label_key，前端映射中英文 + 版本差异细节）──
+const STATUS_LABEL_ZH: Record<string, string> = {
+  status_searching_kb: '检索知识库中…',
+  status_searching_history_tickets: '查询历史工单中…',
+  status_querying_ticket: '查询工单信息中…',
+  status_querying_projects: '查询项目信息中…',
+  status_confirming_project: '确认项目中…',
+  status_checking_facts: '核对字段与配置中…',
+  status_searching_code: '查找代码中…',
+  status_reading_code: '查看实现细节中…',
+  status_comparing_versions: '对比版本差异中…',
+  status_web_searching: '联网搜索中…',
+  status_converting_map: '地图转换中…',
+  status_thinking: '思考中…',
+  status_organizing: '正在整理结论…',
+  status_generating_ticket: '正在生成工单…',
+  status_preparing_ticket: '正在准备工单…',
+  status_retrieving: '检索知识库中…',
+};
+const STATUS_LABEL_EN: Record<string, string> = {
+  status_searching_kb: 'Searching knowledge base…',
+  status_searching_history_tickets: 'Searching historical tickets…',
+  status_querying_ticket: 'Looking up ticket…',
+  status_querying_projects: 'Looking up projects…',
+  status_confirming_project: 'Confirming project…',
+  status_checking_facts: 'Checking fields and config…',
+  status_searching_code: 'Searching code…',
+  status_reading_code: 'Reading implementation details…',
+  status_comparing_versions: 'Comparing version changes…',
+  status_web_searching: 'Searching the web…',
+  status_converting_map: 'Converting map…',
+  status_thinking: 'Thinking…',
+  status_organizing: 'Organizing conclusion…',
+  status_generating_ticket: 'Generating ticket…',
+  status_preparing_ticket: 'Preparing ticket…',
+  status_retrieving: 'Searching knowledge base…',
+};
+const STATUS_MIN_SHOW_MS = 600;
+
+/** 将 SSE status 事件转为用户可见文案（不展示路径/函数名/commit）。 */
+function statusTextFromEvent(data: Record<string, unknown>): string {
+  const stage = String(data.stage || '');
+  const rawLabel = typeof data.label === 'string' ? data.label.trim() : '';
+  if (stage === 'tool') {
+    const key = typeof data.label_key === 'string' ? data.label_key : '';
+    const en = detectLanguage().toLowerCase().startsWith('en');
+    // 版本号仅用于后端 detail 排查；可见阶段文案保持短句单行，窄屏不换行
+    return (key && (en ? STATUS_LABEL_EN : STATUS_LABEL_ZH)[key]) || rawLabel || '思考中…';
+  }
+  if (stage === 'web_searching' || stage === 'tool_running' || stage === 'quick_ticket'
+      || stage === 'generating_ticket') {
+    return rawLabel;
+  }
+  if (stage === 'organizing') {
+    return STATUS_LABEL_ZH.status_organizing;
+  }
+  if (stage === 'retrieving') {
+    return STATUS_LABEL_ZH.status_searching_kb;
+  }
+  if (stage === 'analyzing' || stage === 'diagnosing') {
+    return STATUS_LABEL_ZH.status_thinking;
+  }
+  return rawLabel;
+}
+
+/** 状态展示控制器：真实阶段 + 短任务防闪烁（最小展示约 600ms）+ 正文开始后立即清除。 */
+function createStatusController(
+  apply: (text: string | undefined) => void,
+) {
+  let current = '';
+  let shownAt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending = '';
+  const applyNow = (text: string) => {
+    current = text;
+    shownAt = Date.now();
+    apply(text);
+  };
+  return {
+    get current() { return current; },
+    set(text: string) {
+      const next = String(text || '').trim();
+      if (!next || next === current) return;
+      const now = Date.now();
+      const elapsed = now - shownAt;
+      if (!current || elapsed >= STATUS_MIN_SHOW_MS) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        pending = '';
+        applyNow(next);
+        return;
+      }
+      pending = next;
+      if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          const toApply = pending;
+          pending = '';
+          if (toApply && toApply !== current) applyNow(toApply);
+        }, STATUS_MIN_SHOW_MS - elapsed);
+      }
+    },
+    /** 正文 token 到达/流结束/切会话：取消未生效状态并立即清除占位文案 */
+    clear() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      pending = '';
+      if (current) {
+        current = '';
+        shownAt = 0;
+        apply(undefined);
+      } else {
+        shownAt = 0;
+      }
+    },
+  };
+}
 
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
@@ -1080,7 +1217,60 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
   const selectedSkillRef = useRef(selectedSkill);
   selectedSkillRef.current = selectedSkill;
+  // 引用历史工单（工具面板本地工具）：选择器弹层 + 已选工单；发送时带 reference_ticket_id。
+  // 移除引用后 referenceClearedRef=true → 下一次请求显式带 0 让服务端清掉引用上下文。
+  const [referenceTicket, setReferenceTicket] = useState<AiReferenceTicket | null>(null);
+  const referenceTicketRef = useRef(referenceTicket);
+  referenceTicketRef.current = referenceTicket;
+  const referenceClearedRef = useRef(false);
+  const [refPickerOpen, setRefPickerOpen] = useState(false);
+  const [refTickets, setRefTickets] = useState<AiReferenceTicket[]>([]);
+  const [refTicketsLoading, setRefTicketsLoading] = useState(false);
+  const [refQuery, setRefQuery] = useState('');
+  const refTicketsReqSeq = useRef(0);
   const toolsRef = useRef<HTMLDivElement | null>(null);
+  // 打开选择器 / 搜索词变化 → 拉取可引用历史工单（搜索防抖 250ms，序号丢弃过期响应）
+  useEffect(() => {
+    if (!refPickerOpen) return;
+    const seq = ++refTicketsReqSeq.current;
+    setRefTicketsLoading(true);
+    const timer = setTimeout(() => {
+      listAiReferenceTickets(refQuery)
+        .then((items) => { if (seq === refTicketsReqSeq.current) setRefTickets(items); })
+        .catch((error) => {
+          if (seq === refTicketsReqSeq.current) {
+            setRefTickets([]);
+            Toast({
+              message: `历史工单加载失败：${error instanceof Error ? error.message : '请稍后重试'}`,
+              theme: 'error',
+            });
+          }
+        })
+        .finally(() => { if (seq === refTicketsReqSeq.current) setRefTicketsLoading(false); });
+    }, refQuery.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [refPickerOpen, refQuery]);
+  const openRefTicketPicker = () => {
+    setSelectedSkill(null);
+    setWebSearch(false);
+    setSkillsOpen(false);
+    setRefPickerOpen(true);
+  };
+  const clearReferenceTicket = () => {
+    if (referenceTicketRef.current) referenceClearedRef.current = true;
+    setReferenceTicket(null);
+  };
+  const selectReferenceTicket = (ticket: AiReferenceTicket) => {
+    referenceClearedRef.current = false;
+    setReferenceTicket(ticket);
+    setSelectedSkill(null);
+    setRefPickerOpen(false);
+  };
+  const referenceTicketPayload = (): number | undefined => {
+    const current = referenceTicketRef.current;
+    if (current) return current.id;
+    return referenceClearedRef.current ? 0 : undefined;
+  };
   useEffect(() => {
     if (!isCall || !token) return;
     let cancelled = false;
@@ -1141,17 +1331,27 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       root.style.removeProperty('--tool-sheet-bottom');
     };
   }, [skillsOpen]);
+  const allTools = useMemo<AiSkill[]>(
+    () => [REFERENCE_TICKET_SKILL, ...skills],
+    [skills],
+  );
   const skillFilter = skillsQuery.trim().toLowerCase();
   const filteredSkills = skillFilter
-    ? skills.filter((skill) => (
+    ? allTools.filter((skill) => (
       `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
     ))
-    : skills;
+    : allTools;
   const selectSkill = (skill: AiSkill) => {
+    if (skill.id === REFERENCE_TICKET_SKILL_ID) {
+      openRefTicketPicker();
+      return;
+    }
     if (skill.requires_attachment && !hasJsonSource) {
       Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
       return;
     }
+    // 普通工具与「引用历史工单」互斥：选普通工具时清掉已引用的工单
+    clearReferenceTicket();
     // 工具与联网搜索互斥：选工具时关闭联网搜索
     setWebSearch(false);
     setSelectedSkill(skill);
@@ -1161,6 +1361,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       setInput(skill.prompt_example);
     }
   };
+  // 选择器关闭后清空搜索词，下次打开回到最近工单
+  useEffect(() => {
+    if (!refPickerOpen) setRefQuery('');
+  }, [refPickerOpen]);
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -2270,6 +2474,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     skill: AiSkill | null = null,
   ) => {
     const files = items.map((it) => it.file);
+    const referenceTicketId = referenceTicketPayload();
     // 会话快照 + 可中断：上传/VLM 可能几十秒，期间切会话/卸载必须能中止 fetch，
     // 且附件消息/回复只能落到发起时的会话，不能跟着 convRef 漂移。
     const convAtStart = convRef.current;
@@ -2278,6 +2483,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
     const assistantId = uid();
+    const statusCtl = createStatusController((text) => {
+      setMessages((prev) => prev.map((m) => (
+        m.id === assistantId ? { ...m, statusText: text } : m
+      )));
+    });
     const hasMessage = content.trim().length > 0;
     const initialPhase: Message['phase'] = firstImage ? 'analyzing_image' : 'analyzing_file';
     const userIds = files.map(() => uid());
@@ -2409,6 +2619,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onToken: (tok) => {
           // VLM 画面转述只作为主诊断的输入，不再直接展示给用户；统一等 vision_done 后展示主回答
           if (!visionDone) return;
+          // 正文开始输出：立即清除/取消进度文案（防闪烁控制器 pending timer 一并取消）
+          statusCtl.clear();
           acc += tok;
           schedulePaint();
         },
@@ -2454,17 +2666,18 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
           }
           if (!acc && typeof data.message === 'string' && data.message) {
+            statusCtl.clear();
             acc = data.message;
             paint();
           }
         },
         onStatus: (st) => {
           const stage = String(st.stage || '');
-          const label = typeof st.label === 'string' ? st.label.trim() : '';
           // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
           if (stage === 'review' && st.draft) {
             // 上传期间已切走：旧会话的确认弹窗不能弹到新会话上
             if (convId && convRef.current !== convId) return;
+            statusCtl.clear();
             const draft = st.draft as TicketDraft;
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
@@ -2487,32 +2700,26 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             void loadProjectMatch(sid);
             return;
           }
-          if ((stage === 'web_searching' || stage === 'tool_running') && label) {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label } : m
-            )));
-          } else if (stage === 'quick_ticket') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
-            )));
-          } else if (stage === 'generating_ticket') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
-            )));
-          } else if (stage === 'retrieving') {
-            // 附件上传请求（图片/文件）：识别完成后统一进入「思考中…」，不再切到「检索资料中…」；
-            // 若当前已是具体动作文案（如联网搜索中…）则保留，不把动作提示覆盖掉。
-            setMessages((prev) => prev.map((m) => {
-              if (m.id !== assistantId) return m;
-              const cur = (m.statusText || '').trim();
-              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
-              return keepSpecific ? m : { ...m, statusText: '思考中…' };
-            }));
-          } else if (stage === 'analyzing' || stage === 'diagnosing') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: '思考中…' } : m
-            )));
+          if (stage === 'tool') {
+            // 工具真实开始/结束事件：只在 start 更新文案（end 保持当前阶段直到下一阶段/正文）
+            if (st.phase === 'start') {
+              const text = statusTextFromEvent(st as unknown as Record<string, unknown>);
+              if (text) statusCtl.set(text);
+            }
+            return;
           }
+          if (stage === 'retrieving') {
+            const cur = statusCtl.current;
+            const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '检索知识库中…' && cur !== '思考中…';
+            if (!keepSpecific) statusCtl.set('检索知识库中…');
+            return;
+          }
+          if (stage === 'analyzing' || stage === 'diagnosing') {
+            statusCtl.set('思考中…');
+            return;
+          }
+          const text = statusTextFromEvent(st as unknown as Record<string, unknown>);
+          if (text) statusCtl.set(text);
         },
         onError: (msg) => {
           streamError = msg;
@@ -2523,8 +2730,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         },
       },
       webSearchRef.current,
-      { skillId: skill?.id, signal: controller.signal },
+      { skillId: skill?.id, referenceTicketId, signal: controller.signal },
       );
+      if (referenceTicketId === 0) referenceClearedRef.current = false;
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2603,6 +2811,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         }
       }
     } finally {
+      statusCtl.clear();
       if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
@@ -2627,6 +2836,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
+    const referenceTicketId = referenceTicketPayload();
     // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
     if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
@@ -2658,6 +2868,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     setLoading(true);
 
     const assistantId = uid();
+    const statusCtl = createStatusController((text) => {
+      setMessages((prev) => prev.map((m) => (
+        m.id === assistantId ? { ...m, statusText: text } : m
+      )));
+    });
     // 节流渲染相关变量提升到函数作用域：try 块内的 const/let 对 finally 不可见，必须外提
     let acc = '';
     let pending = '';
@@ -2820,12 +3035,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         web_search: webSearchRef.current,
         // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
         ...(activeSkill ? { skill_id: activeSkill.id } : {}),
+        // 引用历史工单：>0 引用；0 清除已有引用；不携带则保持会话状态
+        ...(referenceTicketId !== undefined ? { reference_ticket_id: referenceTicketId } : {}),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
       const controller = new AbortController();
       abortRef.current = controller;
       const response = await fetchWithAuth(apiPath, { method: 'POST', body: apiBody, signal: controller.signal });
+      if (referenceTicketId === 0 && response.ok) referenceClearedRef.current = false;
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -2864,9 +3082,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (m.id === userMessage.id ? { ...m, id: dbUserId } : m)));
           }
           if (data.token) {
+            // 正文开始输出：立即清除/取消进度文案（含防闪烁 pending timer）
+            statusCtl.clear();
             pending += data.token;
             startTyping();
           } else if (data.content) {
+            statusCtl.clear();
             pending += data.content;
             startTyping();
           }
@@ -2935,12 +3156,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'status' && ['need_info', 'need_fields', 'submit_failed'].includes(data.stage)) {
             acc = '';
             pending = '';
+            statusCtl.clear();
           }
           // 提单生成中：LLM 的「好的」被后端抑制，切气泡到「正在生成工单」动画，
           // 弹窗（review）时后端会回填「已生成工单草稿…」话术，届时再显示。
           if (currentEvent === 'status' && data.stage === 'generating_ticket') {
             acc = '';
             pending = '';
+            statusCtl.clear();
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, content: '', phase: 'generating_ticket' as const, streaming: true } : m
             )));
@@ -2950,6 +3173,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           // 幂等：弹窗已打开则不覆盖（保留用户正在编辑的 overrides），防后端重复发 review 重弹。
           if (currentEvent === 'status' && data.stage === 'review' && data.draft) {
             // 生成完成：清掉「正在生成工单」动画，等待后端回填的「已生成工单草稿…」token
+            statusCtl.clear();
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
@@ -2987,27 +3211,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           // 过程提示（1204）：联网搜索 / 工具执行 / 思考中——更新当前气泡的占位文案
           if (currentEvent === 'status') {
             const stage = String(data.stage || '');
-            const label = typeof data.label === 'string' ? data.label.trim() : '';
-            if ((stage === 'web_searching' || stage === 'tool_running') && label) {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: label } : m
-              )));
-            } else if (stage === 'quick_ticket') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
-              )));
+            if (stage === 'tool') {
+              // 工具真实执行阶段：start 更新文案；end 保持阶段直到下一阶段/正文开始
+              if (data.phase === 'start') {
+                const text = statusTextFromEvent(data as Record<string, unknown>);
+                if (text) statusCtl.set(text);
+              }
             } else if (stage === 'retrieving') {
-              // 已有具体工具动作文案（联网搜索中/查询工单中等）时保留，不要切回通用「检索资料中…」再切思考
-              setMessages((prev) => prev.map((m) => {
-                if (m.id !== assistantId) return m;
-                const cur = (m.statusText || '').trim();
-                const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
-                return keepSpecific ? m : { ...m, statusText: '检索资料中…' };
-              }));
-            } else if (stage === 'analyzing') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: '思考中…' } : m
-              )));
+              // 已有具体工具动作文案时保留，不要切回通用文案再切思考
+              const cur = statusCtl.current;
+              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '检索知识库中…' && cur !== '思考中…';
+              if (!keepSpecific) statusCtl.set('检索知识库中…');
+            } else if (stage === 'analyzing' || stage === 'diagnosing') {
+              statusCtl.set('思考中…');
+            } else if (data.stage !== 'generating_ticket' && data.stage !== 'review'
+                       && !['need_info', 'need_fields', 'submit_failed'].includes(String(data.stage))) {
+              const text = statusTextFromEvent(data as Record<string, unknown>);
+              if (text) statusCtl.set(text);
             }
           }
         } catch { /* JSON 行解析出错则跳过 */ }
@@ -3134,6 +3354,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       }
     } finally {
       // 先释放发送锁与 loading
+      statusCtl.clear();
       setLoading(false);
       sendingRef.current = false;
       abortRef.current = null;
@@ -4733,7 +4954,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           <div className="chat-websearch-bar chat-toolbar-bar">
             <button
               type="button"
-              className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
+              className={`chat-websearch-chip${skillsOpen || selectedSkill || referenceTicket ? ' is-on' : ''}`}
               onClick={() => {
                 const next = !skillsOpen;
                 setSkillsOpen(next);
@@ -4760,6 +4981,21 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 <X size={12} strokeWidth={2} />
               </button>
             )}
+            {referenceTicket && (
+              <button
+                type="button"
+                className="chat-websearch-chip is-on chat-ticket-ref-chip"
+                onClick={clearReferenceTicket}
+                title="点击取消引用"
+                aria-label={`取消引用工单 #${referenceTicket.id} ${referenceTicket.title}`}
+                data-testid="selected-ticket-ref"
+              >
+                <span className="chat-ticket-ref-chip__text">
+                  #{referenceTicket.id} {referenceTicket.title}
+                </span>
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
             <button
               type="button"
               className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
@@ -4767,8 +5003,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 const next = !webSearch;
                 setWebSearch(next);
                 if (next) {
-                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具
+                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具与引用工单
                   setSelectedSkill(null);
+                  clearReferenceTicket();
                   setSkillsOpen(false);
                 }
               }}
@@ -4803,21 +5040,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   <X size={16} strokeWidth={2} />
                 </button>
               </div>
-              {skillsLoading ? (
-                <div className="chat-skills-panel__empty">正在加载工具…</div>
-              ) : skills.length === 0 ? (
-                <div className="chat-skills-panel__empty">暂无可用工具</div>
-              ) : filteredSkills.length === 0 ? (
-                <div className="chat-skills-panel__empty">没有匹配的工具</div>
+              {filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">
+                  {skillsLoading ? '正在加载工具…' : '没有匹配的工具'}
+                </div>
               ) : (
                 <div className="chat-skills-panel__list">
                   {filteredSkills.map((skill) => {
-                    const unavailable = skill.requires_attachment && !hasJsonSource;
+                    const isRefTool = skill.id === REFERENCE_TICKET_SKILL_ID;
+                    const unavailable = !isRefTool && skill.requires_attachment && !hasJsonSource;
+                    const selected = isRefTool
+                      ? !!referenceTicket
+                      : selectedSkill?.id === skill.id;
                     return (
                       <button
                         key={skill.id}
                         type="button"
-                        className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
+                        className={`chat-skills-panel__item${selected ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
                         onClick={() => selectSkill(skill)}
                         aria-disabled={unavailable}
                         aria-label={`${unavailable ? '需先上传 JSON，' : ''}选择 ${skill.title}`}
@@ -4831,6 +5070,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                       </button>
                     );
                   })}
+                  {skillsLoading && (
+                    <div className="chat-skills-panel__empty">正在加载工具…</div>
+                  )}
                 </div>
               )}
             </div>
@@ -5011,6 +5253,76 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           onClose={() => setQuickConfirm(null)}
         />
 
+        {isCall && (
+          <Popup
+            visible={refPickerOpen}
+            onClose={() => setRefPickerOpen(false)}
+            placement="bottom"
+            showOverlay
+          >
+            <div className="chat-ticket-ref-sheet" data-testid="ticket-ref-picker">
+              <div className="chat-ticket-ref-sheet__head">
+                <div>
+                  <div className="chat-ticket-ref-sheet__title">引用历史工单</div>
+                  <div className="chat-ticket-ref-sheet__sub">
+                    选择一张你提过或负责的工单，基于它提问或提扩展单
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="chat-ticket-ref-sheet__close"
+                  onClick={() => setRefPickerOpen(false)}
+                  aria-label="关闭引用工单选择器"
+                  data-testid="ticket-ref-close"
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
+              </div>
+              <input
+                type="search"
+                className="chat-ticket-ref-sheet__search"
+                placeholder="搜索工单号或标题"
+                aria-label="搜索历史工单"
+                data-testid="ticket-ref-search"
+                value={refQuery}
+                onChange={(e) => setRefQuery(e.target.value)}
+              />
+              <div className="chat-ticket-ref-sheet__list">
+                {refTicketsLoading && refTickets.length === 0 ? (
+                  <div className="chat-ticket-ref-sheet__empty">正在加载历史工单…</div>
+                ) : refTickets.length === 0 ? (
+                  <div className="chat-ticket-ref-sheet__empty">
+                    {refQuery.trim() ? '没有匹配的历史工单' : '还没有可引用的历史工单'}
+                  </div>
+                ) : (
+                  refTickets.map((t) => {
+                    const isSelected = referenceTicket?.id === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`chat-ticket-ref-item${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => selectReferenceTicket(t)}
+                        data-testid={`ticket-ref-item-${t.id}`}
+                      >
+                        <div className="chat-ticket-ref-item__head">
+                          <span className="chat-ticket-ref-item__id">#{t.id}</span>
+                          <span className="chat-ticket-ref-item__title">{t.title || '（无标题）'}</span>
+                        </div>
+                        <div className="chat-ticket-ref-item__meta">
+                          <span>{STATUS_DISPLAY_MAP[t.status] || t.status || '—'}</span>
+                          {t.type && <span>{TICKET_TYPE_DISPLAY_MAP[t.type] || t.type}</span>}
+                          {t.project && <span>{t.project}</span>}
+                          {t.assigned_to_name && <span>处理人：{t.assigned_to_name}</span>}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </Popup>
+        )}
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
           <div className="upload-menu">
             <button type="button" className="upload-menu__item" onClick={() => { setShowUploadMenu(false); cameraInputRef.current?.click(); }}>拍摄</button>

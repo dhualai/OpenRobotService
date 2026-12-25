@@ -101,6 +101,13 @@ describe('USP 产品页', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('版本加载后不展示版本定制分支卡片', async () => {
+    renderPage();
+    expect(await screen.findByRole('region', { name: 'Release 与版本 tip' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '版本定制分支' })).not.toBeInTheDocument();
+    expect(screen.queryByText('定制分支本次暂不接入')).not.toBeInTheDocument();
+  });
+
   it('通过链接直达指定版本并展示待发布草稿', async () => {
     api.fetchUspKnowledgeRelease.mockResolvedValueOnce({
       version_id: '2.10.0', content: null, can_edit: true, draft_content: '# 可查看的 AI 草稿',
@@ -160,7 +167,9 @@ describe('USP 产品页', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '确认发送' }));
     expect(orsReleaseTaskApi.triggerUspReleaseTask).toHaveBeenCalledWith('1.1.0', '102');
     expect(api.triggerUspReleaseTask).not.toHaveBeenCalled();
-    expect(await screen.findByRole('link', { name: /ORS 版本单/ })).toHaveAttribute('href', '/tasks/9007199254740994');
+    const ticketLink = await screen.findByRole('link', { name: /ORS 版本单/ });
+    expect(ticketLink).toHaveAttribute('href', '/tasks/9007199254740994');
+    expect(ticketLink.closest('.usp-release-ticket')).toHaveAttribute('data-product-tone', 'release');
   });
 
   it('版本单触发失败可重试，历史版本不能生成新版本单', async () => {
@@ -188,7 +197,9 @@ describe('USP 产品页', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.11.1' } });
     fireEvent.click(await screen.findByRole('button', { name: '发送版本单' }));
     fireEvent.click(screen.getByRole('button', { name: '确认发送' }));
-    expect(await screen.findByRole('link', { name: /USP 版本单 · 2.11.1/ })).toHaveAttribute('href', '/tasks/42');
+    const ticketLink = await screen.findByRole('link', { name: /USP 版本单 · 2.11.1/ });
+    expect(ticketLink).toHaveAttribute('href', '/tasks/42');
+    expect(ticketLink.closest('.usp-release-ticket')).not.toHaveAttribute('data-product-tone');
     expect(api.triggerUspReleaseTask).toHaveBeenCalledWith('2.11.1', '101');
 
   });

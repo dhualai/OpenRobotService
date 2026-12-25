@@ -95,6 +95,21 @@ export interface QAAskRequest {
   skill_id?: string;
   /** Skill 使用的源附件路径（可选）；必须已在服务端会话 attachments 中 */
   attachment_object_path?: string;
+  /** 引用的历史工单号：>0 引用；0 清除已有引用；不传保持会话状态 */
+  reference_ticket_id?: number;
+}
+
+/** 工具面板「引用历史工单」可选工单。 */
+export interface AiReferenceTicket {
+  id: number;
+  title: string;
+  status: string;
+  type: string;
+  project: string;
+  created_at: string;
+  updated_at: string;
+  created_by_name: string;
+  assigned_to_name: string;
 }
 
 /** Skill 选择器能力清单（ORS-1323）。 */
@@ -119,6 +134,18 @@ export async function listAiSkills(): Promise<AiSkill[]> {
   const payload = await response.json() as { code?: number; data?: { skills?: AiSkill[] } };
   if (payload.code !== 0) throw new Error('获取 Skill 列表失败');
   return Array.isArray(payload.data?.skills) ? payload.data!.skills! : [];
+}
+
+/** 拉取当前用户可引用的历史工单（我创建的或指派给我的）。 */
+export async function listAiReferenceTickets(keyword = '', limit = 20): Promise<AiReferenceTicket[]> {
+  const params = new URLSearchParams();
+  if (keyword.trim()) params.set('keyword', keyword.trim());
+  params.set('limit', String(limit));
+  const response = await fetchWithAuth(`${BASE}/qa/reference-tickets?${params.toString()}`, { method: 'GET' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json() as { code?: number; data?: { items?: AiReferenceTicket[] } };
+  if (payload.code !== 0) throw new Error('获取历史工单失败');
+  return Array.isArray(payload.data?.items) ? payload.data!.items! : [];
 }
 
 /** 流式问答（SSE）—— 返回 fetch Response，调用方自行读取 ReadableStream */
@@ -687,6 +714,8 @@ export interface UploadStreamCallbacks {
    *  stage=review 时携带 draft/missing_fields/force_submit（附件+文字提单弹窗）。 */
   onStatus?: (data: {
     stage?: string; label?: string; tool?: string;
+    phase?: string; label_key?: string; status?: string; elapsed_ms?: number;
+    detail?: Record<string, unknown>;
     draft?: Record<string, unknown>;
     missing_fields?: unknown;
     force_submit?: unknown;
@@ -709,7 +738,7 @@ export const qaUploadStream = async (
   message: string,
   cb: UploadStreamCallbacks,
   webSearch = false,
-  options?: { skillId?: string; attachmentObjectPath?: string; signal?: AbortSignal },
+  options?: { skillId?: string; attachmentObjectPath?: string; referenceTicketId?: number; signal?: AbortSignal },
 ): Promise<void> => {
   // 安全包装：回调在 SSE 读流循环内被调用，任何回调抛错都会中断整个流，
   // 导致"后端成功却前台显示失败"。这里统一吞掉回调异常，让流正常读完。
@@ -735,6 +764,7 @@ export const qaUploadStream = async (
     // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
     if (options?.skillId?.trim()) formData.append('skill_id', options.skillId.trim());
     if (options?.attachmentObjectPath?.trim()) formData.append('attachment_object_path', options.attachmentObjectPath.trim());
+    if (options?.referenceTicketId !== undefined) formData.append('reference_ticket_id', String(options.referenceTicketId));
     if (message.trim()) formData.append('message', message.trim());
     files.forEach((f) => formData.append('files', f));
 

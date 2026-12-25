@@ -14,25 +14,10 @@ from __future__ import annotations
 from typing import Any
 
 from ai.core.logging import get_logger
+from ai.agents.AiTaskPlatform.retrieval.retrieval_utils import resolve_query
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
 
 logger = get_logger("TASK_AGENT")
-
-
-def _resolve_query(kwargs: dict) -> str:
-    """调度 goal → 用户原话 → 工单摘要，避免 LLM 漏填 goal 时检索空跑。"""
-    q = (kwargs.get("query") or kwargs.get("query_text") or "").strip()
-    if q:
-        return q
-    q = (kwargs.get("user_query") or "").strip()
-    if q:
-        return q
-    ct = kwargs.get("current_task") or {}
-    if isinstance(ct, dict):
-        return (
-            ct.get("problem_summary") or ct.get("title") or ct.get("description") or ""
-        ).strip()
-    return ""
 
 
 class RetrieveHistoryCapability(BaseCapability):
@@ -64,7 +49,7 @@ class RetrieveHistoryCapability(BaseCapability):
         return result
 
     async def run(self, **kwargs) -> CapabilityResult:
-        query = _resolve_query(kwargs)
+        query = resolve_query(kwargs)
         if not query:
             return CapabilityResult.failure("历史工单检索需要 query 参数")
 
@@ -87,14 +72,16 @@ class RetrieveHistoryCapability(BaseCapability):
                 r for r in results
                 if (getattr(r, "verified", None) or "unknown") == "confirmed"
             ]
-            terminate = bool(confirmed)
+            terminate = bool(confirmed) and not kwargs.get("investigating_fault")
             if terminate:
                 text = "【早停】命中已验证的历史根因，可直接采用，无需再跑日志分析。\n" + text
+            elif confirmed:
+                text = "【类比线索】仅历史工单已验证，本单仍需独立取证。\n" + text
             bus = kwargs.get("trace_bus")
             if bus is not None:
                 try:
                     bus.set_attribute("命中数", len(results))
-                    bus.set_attribute("verified", "confirmed" if terminate else "unknown")
+                    bus.set_attribute("verified", "confirmed" if confirmed else "unknown")
                     bus.add_event("retrieve", count=len(results), confirmed=len(confirmed))
                 except Exception:
                     pass

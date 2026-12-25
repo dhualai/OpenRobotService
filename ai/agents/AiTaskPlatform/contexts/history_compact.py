@@ -38,7 +38,7 @@ _SUMMARY_USER = """## 已有摘要
 1. 目标
 2. 当前判断
 3. 已经确认的事实（每条带出处）
-4. 已经排除的方向（每条带依据）
+4. 仅保留有同一实例直接反证的排除判断，注明范围和出处。仅尝试过的操作归第 5 项。
 5. 失败过的尝试
 6. 关键标识
 7. 未完成的下一步
@@ -127,27 +127,24 @@ def select_kept(
     return kept_desc, older, recent
 
 
-def _chunks(lines: list[str], chunk_tokens: int) -> list[str]:
-    batches: list[str] = []
-    buf: list[str] = []
-    used = 0
-    for line in lines:
+def chunk_ranges(lines: list[str], chunk_tokens: int):
+    """按原文预算划分批次，来源标注与原文共用相同的分界。"""
+    start = used = 0
+    for i, line in enumerate(lines):
         t = estimate_tokens(line) + 1
-        if buf and used + t > chunk_tokens:
-            batches.append("\n".join(buf))
-            buf = []
+        if i > start and used + t > chunk_tokens:
+            yield slice(start, i)
+            start = i
             used = 0
-        buf.append(line)
         used += t
-    if buf:
-        batches.append("\n".join(buf))
-    return batches
+    if start < len(lines):
+        yield slice(start, len(lines))
 
 
 def _clip_to_tokens(text: str, token_budget: int) -> str:
     if estimate_tokens(text) <= token_budget:
         return text
-    keep = max(token_budget, 200)
+    keep = max((token_budget - 30) // 2, 1)
     head = text[:keep]
     tail = text[-keep:]
     return f"{head}\n（中间未能压缩，已省略）\n{tail}"
@@ -168,7 +165,8 @@ def _join(summary: str, recent: list[str], *, clipped: bool) -> str:
 
 async def _summarize_older(older: list[str], llm_client) -> str:
     summary = "（无）"
-    for chunk in _chunks(older, _CHUNK_TOKENS):
+    for batch in chunk_ranges(older, _CHUNK_TOKENS):
+        chunk = "\n".join(older[batch])
         summary = await llm_client.complete(
             prompt=_SUMMARY_USER.format(prev=summary, older=chunk),
             system_prompt=_SUMMARY_SYSTEM,
@@ -207,11 +205,16 @@ async def fit_ticket_history(
         len(recent),
         cap,
     )
-    try:
-        summary = await _summarize_older(older, llm_client)
+    summary = None
+    if llm_client is not None:
+        try:
+            summary = await _summarize_older(older, llm_client)
+        except Exception as e:
+            logger.warning(f"[discuss] 讨论压缩失败，改为保留首尾: {type(e).__name__}: {e}")
+    if summary:
         disc = _join(summary, recent, clipped=False)
-    except Exception as e:
-        logger.warning(f"[discuss] 讨论压缩失败，改为保留首尾: {type(e).__name__}: {e}")
+    else:
+        # 已使用持久化摘要的讨论不再发起临时摘要调用。
         room = max(cap - fixed_tokens - estimate_tokens("\n".join(recent)) - 200, 500)
         disc = _join(_clip_to_tokens("\n".join(older), room), recent, clipped=True)
 

@@ -22,6 +22,7 @@ from app.modules.admin.schemas.role import RoleBatchRemoval, RoleAssignment
 from app.modules.admin.schemas.project import ProjectUserRoleAssignment
 from app.modules.admin.schemas.response import SuccessResponse
 from app.modules.admin.api.auth import get_current_active_user_from_token, require_permission, has_permission_code
+from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.services.hmac_utils import generate_password, chinese_to_pinyin
 from app.models.task import Task, TaskType, TaskPriority
 from app.models.identity import user_project_roles
@@ -31,7 +32,7 @@ from app.models.user_info import UserInfo
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
 from app.services.identity_service import _notify_ai_personnel_reload, build_upr_id
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import USP_ORG_USERNAME, has_usp_product_access, is_usp_org_member, resolve_usp_organization
 
 router = APIRouter(prefix="/users", tags=["admin-users"])
 
@@ -89,6 +90,7 @@ async def get_users(
             getattr(r, 'department_id', None) for r in paginated_user_records
             if getattr(r, 'department_id', None)
         })
+        usp_org = resolve_usp_organization(db) if paginated_user_records else None
         company_name_map: Dict[str, str] = {}
         department_name_map: Dict[str, str] = {}
         if all_company_ids:
@@ -151,7 +153,8 @@ async def get_users(
                 name=getattr(user_record, 'name', None),
                 status=getattr(user_record, 'status', 'inactive'),
                 usp_product_visible=getattr(user_record, 'usp_product_visible', None),
-                usp_product_access=has_usp_product_access(user_record),
+                usp_product_access=has_usp_product_access(user_record, usp_org),
+                can_submit_usp_baseline=is_usp_org_member(user_record, usp_org),
                 external_credentials=external_credentials,
                 avatar_resource_id=getattr(user_record, 'avatar_resource_id', None),
                 supervisor_id=getattr(user_record, 'supervisor_id', None),
@@ -269,6 +272,13 @@ async def generate_usp_username(
     finally:
         db.close()
 
+ORG_WRITE_PERMISSION = 'backend:user:org:write'
+
+
+def _department_requires_join_approval(department: Department, usp_department_id: str | None) -> bool:
+    return department.id in (KB_DEPT_ID, usp_department_id) or department.name.strip() == '智能规划研究院'
+
+
 @router.get("/options", summary="获取公司/部门可选项（主数据表，含审核状态）")
 async def get_user_field_options(
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
@@ -313,6 +323,8 @@ async def get_user_field_options(
         # 按公司名分组
         departments_by_company: Dict[str, List[Dict[str, Any]]] = {}
         my_pending_dept_list = []
+        usp_org = resolve_usp_organization(db)
+        usp_department_id = usp_org.department_id if usp_org else None
         for d in approved_depts + my_pending_depts:
             comp_name = company_name_map.get(d.company_id, "未分类")
             if comp_name not in departments_by_company:
@@ -321,6 +333,7 @@ async def get_user_field_options(
                 "id": d.id,
                 "name": d.name,
                 "status": d.status,
+                "requires_join_approval": d.status == 'approved' and _department_requires_join_approval(d, usp_department_id),
             })
             if d.status == 'pending':
                 my_pending_dept_list.append({
@@ -371,6 +384,61 @@ def _resolve_approval_assignee() -> str:
     from app.services.permission_service import permission_service
     uid = permission_service.get_first_user_by_permission(APPROVAL_MANAGER_PERMISSION)
     return uid or ""
+
+
+class DepartmentJoinRequest(BaseModel):
+    department_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post('/organization-join-requests', summary='提交加入受限部门的申请')
+async def request_department_join(
+    data: DepartmentJoinRequest,
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+    db: AsyncSession = Depends(get_async_db),
+):
+    from app.services.permission_service import PermissionService
+
+    user = db_manager.get_user(current_user['username'])
+    if not user:
+        raise HTTPException(status_code=404, detail='用户不存在')
+
+    sync_db = db_manager.get_db()
+    try:
+        department = sync_db.get(Department, data.department_id)
+        if not department or department.status != 'approved':
+            raise HTTPException(status_code=400, detail='目标部门不存在或尚未审核通过')
+        company = sync_db.get(Company, department.company_id) if department.company_id else None
+        if not company or company.status != 'approved':
+            raise HTTPException(status_code=400, detail='目标公司不存在或尚未审核通过')
+        usp_org = resolve_usp_organization(sync_db)
+        if not _department_requires_join_approval(department, usp_org.department_id if usp_org else None):
+            raise HTTPException(status_code=400, detail='该部门无需申请，可直接保存')
+        if (user.get('company_id'), user.get('department_id')) == (company.id, department.id):
+            raise HTTPException(status_code=409, detail='你已属于该部门')
+        company_id, company_name = company.id, company.name
+        department_name = department.name
+    finally:
+        sync_db.close()
+
+    assignee = PermissionService.get_first_user_by_permission(ORG_WRITE_PERMISSION)
+    if not assignee:
+        raise HTTPException(status_code=503, detail='暂无组织归属审核人，请联系管理员')
+    ticket_data = TicketCreate(
+        title=f'申请加入部门：{department_name}',
+        description=(f"用户 {user['username']} 申请加入「{company_name} / {department_name}」。"
+                     '审核通过后，请有权限的管理员在组织架构中调整申请人的归属。'),
+        ticket_type=TaskType.OTHER,
+        priority=TaskPriority.LOW,
+        assigned_to=assignee,
+        metadata_info={
+            'approval_kind': 'department_join_request',
+            'applicant_id': user['id'],
+            'company_id': company_id,
+            'department_id': data.department_id,
+        },
+    )
+    ticket = await TicketService.create_ticket(db, ticket_data, user['id'], {})
+    return {'ticket_id': ticket.id}
 
 
 # ===== 部门职责画像（AI 派单 R2 部门分类用）=====
@@ -971,7 +1039,8 @@ async def create_user(
         name=created_user.get('name'),
         status=created_user.get('status', 'inactive'),
         usp_product_visible=created_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(created_user),
+        usp_product_access=created_user.get('usp_product_access', False),
+        can_submit_usp_baseline=created_user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(created_user.get('external_credentials', {})),
         avatar_resource_id=created_user.get('avatar_resource_id'),
         company=created_user.get('company'),
@@ -1050,7 +1119,8 @@ async def get_user_detail(
         name=user.get('name'),
         status=user.get('status', 'inactive'),
         usp_product_visible=user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(user),
+        usp_product_access=user.get('usp_product_access', False),
+        can_submit_usp_baseline=user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(user.get('external_credentials', {})),
         avatar_resource_id=user.get('avatar_resource_id'),
         company=user.get('company'),
@@ -1070,12 +1140,13 @@ async def update_user(
     user_data: UserUpdate,
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)
 ):
+    is_self = current_user['username'] == username
     can_manage_users = (
         'admin' in current_user.get('permissions', [])
         or has_permission_code(current_user, 'backend:user:base:write')
     )
     # 允许修改他人的条件：本人操作 / 拥有 admin 权限 / 拥有 backend:user:base:write 权限码
-    if current_user['username'] != username and not can_manage_users:
+    if not is_self and not can_manage_users:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="没有权限更新该用户信息"
@@ -1136,23 +1207,13 @@ async def update_user(
     if user_data.supervisor_id is not None:
         update_data["supervisor_id"] = user_data.supervisor_id or None
 
-    # ── 组织归属变更（company_id / department_id）：独立权限 + 级联下属 ──
-    org_fields_changed = (
-        user_data.company_id is not None or user_data.department_id is not None
+    org_fields_supplied = user_data.company_id is not None or user_data.department_id is not None
+    can_edit_org = (
+        'admin' in current_user.get('permissions', [])
+        or has_permission_code(current_user, ORG_WRITE_PERMISSION)
     )
-    new_company_id = user_data.company_id or None
-    new_department_id = user_data.department_id or None
-
-    if org_fields_changed:
-        can_edit_org = (
-            'admin' in current_user.get('permissions', [])
-            or has_permission_code(current_user, 'backend:user:org:write')
-        )
-        if not can_edit_org:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="没有权限修改用户组织归属（公司/部门）"
-            )
+    if org_fields_supplied and not is_self and not can_edit_org:
+        raise HTTPException(status_code=403, detail='没有权限修改用户组织归属（公司/部门）')
 
     # 检测是否修改了 USP 密码（导出的 user_list 包含 USP 密码，变更需 bump 项目导出版本）
     usp_password_changed = False
@@ -1161,75 +1222,71 @@ async def update_user(
         if "usp" in external_creds and external_creds["usp"].get("password"):
             usp_password_changed = True
 
-    success = db_manager.update_user(user['id'], **update_data)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新用户失败"
-        )
-
-    # ── 组织归属变更 + 级联（独立 db session + 事务）──
-    cascade_info = None
-    if org_fields_changed:
+    if org_fields_supplied:
         sync_db = db_manager.get_db()
         try:
             target_user = sync_db.query(UserDB).filter(UserDB.id == user['id']).first()
             if not target_user:
                 raise HTTPException(status_code=404, detail="目标用户不存在")
 
-            # 校验目标 company / department 合法性（非空时必须存在）
-            if new_company_id:
+            old_company_id, old_department_id = target_user.company_id, target_user.department_id
+            new_company_id = (user_data.company_id or None) if user_data.company_id is not None else old_company_id
+            new_department_id = (user_data.department_id or None) if user_data.department_id is not None else (
+                old_department_id if new_company_id == old_company_id else None
+            )
+            org_changed = (new_company_id, new_department_id) != (old_company_id, old_department_id)
+
+            if org_changed and new_company_id:
                 comp = sync_db.query(Company).filter(Company.id == new_company_id).first()
                 if not comp:
                     raise HTTPException(status_code=400, detail="目标公司不存在")
                 if comp.status != 'approved':
                     raise HTTPException(status_code=400, detail=f"目标公司尚未审核通过（状态: {comp.status}）")
-            if new_department_id:
+            if org_changed and new_department_id:
                 dept = sync_db.query(Department).filter(Department.id == new_department_id).first()
                 if not dept:
                     raise HTTPException(status_code=400, detail="目标部门不存在")
                 if dept.status != 'approved':
                     raise HTTPException(status_code=400, detail=f"目标部门尚未审核通过（状态: {dept.status}）")
-                # 一致性校验：如果同时指定了公司和部门，部门的 company_id 必须匹配
-                if new_company_id and dept.company_id != new_company_id:
+                if dept.company_id != new_company_id:
                     raise HTTPException(
                         status_code=400,
                         detail=f"所选部门「{dept.name}」所属公司与目标公司不一致"
                     )
+                if is_self and not can_edit_org:
+                    usp_org = resolve_usp_organization(sync_db)
+                    if _department_requires_join_approval(dept, usp_org.department_id if usp_org else None):
+                        raise HTTPException(status_code=403, detail=f'加入「{dept.name}」需要提交申请')
+            if org_changed and is_self and not can_edit_org and username == USP_ORG_USERNAME:
+                raise HTTPException(status_code=403, detail='该账号变更组织会调整 USP 授权范围，请联系组织管理员')
 
-            # 修改本人
-            old_company_id = target_user.company_id
-            old_department_id = target_user.department_id
-            target_user.company_id = new_company_id
-            target_user.department_id = new_department_id
+            if update_data and not db_manager.update_user(user['id'], **update_data):
+                raise HTTPException(status_code=500, detail='更新用户失败')
 
-            # 级联下属：如果目标用户是部门管理员（job_level >= 2）且确实有下属
-            subordinate_ids = []
-            if (target_user.job_level or 1) >= 2:
-                subordinate_ids = _collect_subordinate_ids(sync_db, target_user.id)
-                if subordinate_ids:
-                    sync_db.query(UserDB).filter(UserDB.id.in_(subordinate_ids)).update({
-                        UserDB.company_id: new_company_id,
-                        UserDB.department_id: new_department_id,
-                    }, synchronize_session=False)
+            if org_changed:
+                target_user.company_id = new_company_id
+                target_user.department_id = new_department_id
 
-            sync_db.commit()
+                subordinate_ids = []
+                job_level = user_data.job_level if user_data.job_level is not None else target_user.job_level
+                if not is_self and (job_level or 1) >= 2:
+                    subordinate_ids = _collect_subordinate_ids(sync_db, target_user.id)
+                    if subordinate_ids:
+                        sync_db.query(UserDB).filter(UserDB.id.in_(subordinate_ids)).update({
+                            UserDB.company_id: new_company_id,
+                            UserDB.department_id: new_department_id,
+                        }, synchronize_session=False)
 
-            from app.services.user_service import UserService
-            UserService.invalidate_cache()
-
-            cascade_info = {
-                'old_company_id': old_company_id,
-                'old_department_id': old_department_id,
-                'company_id': new_company_id,
-                'department_id': new_department_id,
-                'cascaded_count': len(subordinate_ids),
-            }
-            logger.info(
-                '[组织归属] 修改用户 %s (%s→%s, %s→%s), 级联 %d 人',
-                username, old_company_id, new_company_id,
-                old_department_id, new_department_id, len(subordinate_ids)
-            )
+                sync_db.commit()
+                from app.services.permission_service import invalidate_user_roles_cache
+                from app.services.user_service import UserService
+                invalidate_user_roles_cache()
+                UserService.invalidate_cache()
+                logger.info(
+                    '[组织归属] 修改用户 %s (%s→%s, %s→%s), 级联 %d 人',
+                    username, old_company_id, new_company_id,
+                    old_department_id, new_department_id, len(subordinate_ids)
+                )
         except HTTPException:
             sync_db.rollback()
             raise
@@ -1239,6 +1296,8 @@ async def update_user(
             raise HTTPException(status_code=500, detail=f"组织归属更新失败: {str(e)}")
         finally:
             sync_db.close()
+    elif not db_manager.update_user(user['id'], **update_data):
+        raise HTTPException(status_code=500, detail='更新用户失败')
 
     if usp_password_changed:
         from app.modules.admin.services.project_service import project_service
@@ -1255,7 +1314,8 @@ async def update_user(
         name=updated_user.get('name'),
         status=updated_user.get('status', 'inactive'),
         usp_product_visible=updated_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(updated_user),
+        usp_product_access=updated_user.get('usp_product_access', False),
+        can_submit_usp_baseline=updated_user.get('can_submit_usp_baseline', False),
         external_credentials=_mask_usp_password(updated_user.get('external_credentials', {})),
         avatar_resource_id=updated_user.get('avatar_resource_id'),
         company_id=updated_user.get('company_id'),
@@ -1469,7 +1529,8 @@ async def update_user_uspinfo(
         external_credentials=external_credentials,
         avatar_resource_id=updated_user.get('avatar_resource_id'),
         usp_product_visible=updated_user.get('usp_product_visible'),
-        usp_product_access=has_usp_product_access(updated_user),
+        usp_product_access=updated_user.get('usp_product_access', False),
+        can_submit_usp_baseline=updated_user.get('can_submit_usp_baseline', False),
     )
 
 
