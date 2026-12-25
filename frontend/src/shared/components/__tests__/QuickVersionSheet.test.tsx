@@ -35,7 +35,7 @@ const MANAGED = managed(['2.10.3', '2.10.2', '2.10.1', '2.10.0', '2.11.0']);
 describe('QuickVersionSheet', () => {
   beforeEach(() => {
     cleanup();
-    useAuthStore.setState({ departmentId: 'migrated-dept', canSubmitUspBaseline: true });
+    useAuthStore.setState({ departmentId: 'migrated-dept', uspProductAccess: true, canSubmitUspBaseline: false });
     versionState.current = '2.10.3';
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue(MANAGED);
@@ -178,13 +178,13 @@ describe('QuickVersionSheet', () => {
     expect(screen.getByText('v2.11.0')).toBeTruthy();
   });
 
-  it('非智能规划研究院成员只能选版本待定，不展示具体版本', async () => {
-    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, canSubmitUspBaseline: false });
+  it('无产品访问权限只能选版本待定，不展示具体版本', async () => {
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, uspProductAccess: false, canSubmitUspBaseline: true });
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={onConfirm} />,
     );
-    expect(screen.getByText(/仅 USP 所属部门在职人员可选择具体 USP 版本/)).toBeTruthy();
+    expect(screen.getByText(/选择具体 USP 版本需要 USP／ORS 产品访问权限/)).toBeTruthy();
     expect(screen.queryByText('v2.10.3')).toBeNull();
     expect(screen.queryByText('全部版本…')).toBeNull();
     fireEvent.click(screen.getByText('版本待定').closest('button')!);

@@ -39,7 +39,7 @@ function fillBugFields() {
 describe('QuickTicketConfirmModal', () => {
   beforeEach(() => {
     cleanup();
-    useAuthStore.setState({ departmentId: 'migrated-dept', canSubmitUspBaseline: true });
+    useAuthStore.setState({ departmentId: 'migrated-dept', uspProductAccess: true, canSubmitUspBaseline: false });
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue({
       items: [{ version_id: '2.11.1' }, { version_id: '2.10.3' }, { version_id: '2.10.2' }],
@@ -199,7 +199,7 @@ describe('QuickTicketConfirmModal', () => {
     expect(screen.queryByText('保存草稿')).toBeNull();
   });
 
-  it('智能规划研究院成员：具体版本自动升级 requirement/fix，版本待定保持普通单', async () => {
+  it('有产品访问权限：具体版本自动升级 requirement/fix，版本待定保持普通单', async () => {
     const onSaveDraft = vi.fn().mockResolvedValue(true);
     render(
       <QuickTicketConfirmModal
@@ -247,8 +247,8 @@ describe('QuickTicketConfirmModal', () => {
     expect(onSaveDraft3.mock.calls[0][0].usp_version_pending).toBe(true);
   });
 
-  it('非智能规划研究院成员：只能版本待定，提交普通 bug/feature（不能入基线）', async () => {
-    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, canSubmitUspBaseline: false });
+  it('无产品访问权限：只能版本待定，提交普通 bug/feature（不能入基线）', async () => {
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, uspProductAccess: false, canSubmitUspBaseline: true });
     const onSaveDraft = vi.fn().mockResolvedValue(true);
     render(
       <QuickTicketConfirmModal
@@ -260,7 +260,7 @@ describe('QuickTicketConfirmModal', () => {
       />,
     );
     expect(screen.getByText('版本：待定')).toBeTruthy();
-    expect(screen.getByText(/非本部门只能提交版本待定的普通工单/)).toBeTruthy();
+    expect(screen.getByText(/没有权限时可提交版本待定的普通工单/)).toBeTruthy();
     const versionSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
     // 版本下拉只有「版本待定」一个选项
     expect(Array.from(versionSelect.options).map((o) => o.value)).toEqual(['__pending__']);

@@ -912,7 +912,8 @@ async def _resolve_user_profile(username: str) -> dict:
 
 
 _USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
-_USP_BASELINE_DEPT_NAME = "智能规划研究院"
+_USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
+_USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
 
 
 def _is_usp_baseline_ticket(ticket: dict) -> bool:
@@ -924,10 +925,17 @@ def _is_usp_baseline_ticket(ticket: dict) -> bool:
     return (project_name == _USP_PRODUCT_NAME or project_id == "000") and ttype in _USP_BASELINE_TICKET_TYPES
 
 
-async def _is_usp_baseline_dept_user(username: str) -> bool:
-    """提交 USP 基线需求/缺陷是否属于智能规划研究院（与指派候选同一部门口径）。"""
-    profile = await _resolve_user_profile(username)
-    return str((profile or {}).get("department") or "").strip() == _USP_BASELINE_DEPT_NAME
+async def _has_usp_ticket_access(username: str) -> bool:
+    """Read the same persisted product access as the dashboard."""
+    if not username:
+        return False
+    try:
+        from app.services.identity_service import IdentityService
+        user = await asyncio.to_thread(IdentityService.get_user, username)
+        return (user or {}).get("usp_product_access") is True
+    except Exception:
+        logger.warning("读取 USP 产品权限失败", exc_info=True)
+        return False
 
 
 def _user_profile_block(state: "AgentState") -> str:
@@ -7251,7 +7259,7 @@ class AiDiagnosisPlatform:
                                    project_id: str = "",
                                    usp_version=None,
                                    usp_version_pending: bool = False,
-                                   created_by: str = "") -> dict:
+                                   created_by: str = "", *, authenticated: bool = True) -> dict:
         """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
 
         请求来自前端版本面板：此时 state.quick_ticket/quick_project 已由
@@ -7290,12 +7298,8 @@ class AiDiagnosisPlatform:
                 if not version:
                     return {"code": 1,
                             "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
-                # 选具体 USP 版本会自动升级为入基线需求/基线缺陷 → 仅智能规划研究院可提
-                if not await _is_usp_baseline_dept_user(created_by):
-                    return {
-                        "code": 1,
-                        "message": "仅智能规划研究院成员可选择具体 USP 版本提交入基线需求或基线缺陷；非本部门请选择「版本待定」",
-                    }
+                if not authenticated or not await _has_usp_ticket_access(created_by):
+                    return {"code": 1, "message": _USP_VERSION_REQUIRED}
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
@@ -7330,7 +7334,8 @@ class AiDiagnosisPlatform:
         }
 
     async def confirm_submit(self, session_id: str, overrides: dict = None,
-                             created_by: str = "", save_draft: bool = False) -> dict:
+                             created_by: str = "", save_draft: bool = False, *,
+                             authenticated: bool = True) -> dict:
         """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。
 
         ``save_draft=True``：不校验必填、不派单/通知，落一条 status=DRAFT 的草稿工单。
@@ -7439,18 +7444,7 @@ class AiDiagnosisPlatform:
                 ticket["project"] = match.name
                 ticket["project_id"] = match.code
 
-        if _is_usp_baseline_ticket(ticket):
-            if not await _is_usp_baseline_dept_user(created_by):
-                logger.warning(
-                    f"[confirm] 拒收 USP 基线需求/缺陷（非智能规划研究院）: "
-                    f"session={session_id}, user={created_by}, type={ticket.get('type')}, "
-                    f"project={ticket.get('project')}"
-                )
-                return {
-                    "code": 1,
-                    "message": "仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-                }
-        # 快速提单：非本部门不能通过改类型/直调接口挂具体版本（应走「版本待定」普通单）
+        baseline = _is_usp_baseline_ticket(ticket)
         _ticket_is_usp = (
             str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME
             or str(ticket.get("project_id") or "").strip() == "000"
@@ -7460,16 +7454,16 @@ class AiDiagnosisPlatform:
             isinstance(_usp_ver_obj, dict)
             and bool(str(_usp_ver_obj.get("semver") or "").strip())
         )
-        if (_ticket_is_usp and _has_concrete_usp_version
-                and not await _is_usp_baseline_dept_user(created_by)):
+        if ((baseline or (_ticket_is_usp and _has_concrete_usp_version))
+                and (not authenticated or not await _has_usp_ticket_access(created_by))):
             logger.warning(
-                f"[confirm] 拒收非本部门 USP 具体版本快速单: "
+                f"[confirm] 拒收无产品访问权限的 USP 工单: "
                 f"session={session_id}, user={created_by}, "
-                f"version={_usp_ver_obj}, type={ticket.get('type')}"
+                f"type={ticket.get('type')}"
             )
             return {
                 "code": 1,
-                "message": "仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
+                "message": _USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED,
             }
 
         from ai.core.task_adapter import upsert_task

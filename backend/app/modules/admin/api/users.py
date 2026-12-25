@@ -32,7 +32,7 @@ from app.models.user_info import UserInfo
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
 from app.services.identity_service import _notify_ai_personnel_reload, build_upr_id
-from app.core.usp_access import has_usp_product_access, is_usp_org_member, is_usp_org_reference_user, resolve_usp_organization
+from app.core.usp_access import has_usp_product_access, is_usp_org_reference_user, resolve_usp_organization
 
 router = APIRouter(prefix="/users", tags=["admin-users"])
 
@@ -154,7 +154,7 @@ async def get_users(
                 status=getattr(user_record, 'status', 'inactive'),
                 usp_product_visible=getattr(user_record, 'usp_product_visible', None),
                 usp_product_access=has_usp_product_access(user_record, usp_org),
-                can_submit_usp_baseline=is_usp_org_member(user_record, usp_org),
+                can_submit_usp_baseline=has_usp_product_access(user_record, usp_org),
                 external_credentials=external_credentials,
                 avatar_resource_id=getattr(user_record, 'avatar_resource_id', None),
                 supervisor_id=getattr(user_record, 'supervisor_id', None),

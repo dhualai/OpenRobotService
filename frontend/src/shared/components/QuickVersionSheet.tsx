@@ -32,7 +32,7 @@ function optionTag(option: UspVersionOption): string {
 }
 
 export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
-  const canBaseline = useAuthStore((s) => s.canSubmitUspBaseline);
+  const canBaseline = useAuthStore((s) => s.uspProductAccess);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
@@ -143,7 +143,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             <p className="quick-version-sheet__hint">
               {canBaseline
                 ? '这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。'
-                : '仅 USP 所属部门在职人员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
+                : '选择具体 USP 版本需要 USP／ORS 产品访问权限；没有权限时可提交版本待定的普通工单。'}
             </p>
           </div>
           <button
