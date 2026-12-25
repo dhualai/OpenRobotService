@@ -2463,9 +2463,8 @@ async def task_discuss(body: TaskDiscussRequest, request: Request) -> dict:
     query_preview = (body.query or "")[:60]
     # 从 token 解析当前用户，注入用户画像让 AI 按身份调整回答深浅
     username, _ = _current_user(request)
-    if not username:
-        username = (body.username or "").strip()
-        logger.info(f"[discuss] 入口: task_id={body.task_id}, query={query_preview}, user={username}")
+    # 工单角色仅信任认证身份，不允许请求体指定他人身份。
+    logger.info(f"[discuss] 入口: task_id={body.task_id}, query={query_preview}, user={username}")
     try:
         from ai.agents.AiTaskPlatform import get_task_agent
         agent = await get_task_agent()
@@ -2510,8 +2509,6 @@ async def task_discuss_stream(body: TaskDiscussRequest, request: Request):
     t_start = time.perf_counter()
     query_preview = (body.query or "")[:60]
     username, _ = _current_user(request)
-    if not username:
-        username = (body.username or "").strip()
     logger.info(
         f"[discuss.stream] 入口: task_id={body.task_id}, query={query_preview}, user={username}"
     )

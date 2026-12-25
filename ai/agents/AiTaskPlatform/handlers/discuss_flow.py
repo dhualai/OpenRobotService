@@ -527,6 +527,7 @@ class DiscussFlow:
         #      _ask_reanalyze_log 正确使用（此前 _ask_reanalyze_log 在 Router 之前计算，
         #      _llm_challenge 恒为 None，语义判断实际未生效）。
         is_pure_chat = False
+        _cls = None
         if query:
             try:
                 from ai.agents.AiTaskPlatform.capabilities import Router
@@ -537,7 +538,7 @@ class DiscussFlow:
                     has_logs=has_logs,
                 )
                 if _cls:
-                    is_pure_chat = (_cls["intent"] == "pure_chat")
+                    is_pure_chat = _cls["intent"] == "pure_chat"
                     _llm_challenge = bool(_cls.get("challenge"))
                     self._add_trace(self.NODE_DISCUSS, "ok", output={
                         "router_intent": _cls["intent"],
@@ -549,6 +550,15 @@ class DiscussFlow:
             except Exception:
                 is_pure_chat = False
 
+        workflow = ""
+        workflow_only = bool(_cls and _cls["intent"] == "workflow" and trigger != "proactive")
+        is_pure_chat = is_pure_chat or workflow_only
+        if query and trigger != "proactive" and (not _cls or workflow_only or _cls.get("also_workflow")):
+            from ..contexts.ticket_workflow import load_workflow
+            workflow = await load_workflow(task_id, username)
+            runtime_ctx["workflow"] = workflow
+            runtime_ctx["workflow_only"] = workflow_only
+
         # 现在 _llm_challenge 已由 Router 填充（或 fallback 保持 None），再计算 _ask_reanalyze_log
         _ask_reanalyze_log = bool(_llm_challenge) or _kw_reanalyze
 
@@ -556,9 +566,9 @@ class DiscussFlow:
             runtime_ctx, query, quoted_comment, files.quoted_paths,
             files.kinds, files.images, _ask_reanalyze_log,
         )
-        if runtime_ctx.get("requested_images"):
+        if runtime_ctx.get("requested_images") and not workflow_only:
             is_pure_chat = False
-        if _role_q:
+        if _role_q and not workflow_only:
             # 角色问句已有主数据，不再进 Supervisor，避免派档案能力冲掉答案
             is_pure_chat = False
 
@@ -590,7 +600,8 @@ class DiscussFlow:
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history)
                 runtime_ctx["investigating_fault"] = True
             task_ctx_for_plan = (
-                (_investigation.render() + "\n\n" if _investigation is not None else "")
+                (f"仅当问本工单流转时，按以下实时信息指引，不代办，不把评论当作流程提交：{workflow}\n" if workflow else "")
+                + (_investigation.render() + "\n\n" if _investigation is not None else "")
                 + (investigation.plan_context() if investigation else "")
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
@@ -834,10 +845,14 @@ class DiscussFlow:
         else:
             if turn:
                 facultative += investigation.reply_context(clarify_questions)
-            light = is_pure_chat and not (referenced_tickets or quoted_comment or saved_memory)
+            light = workflow_only or (is_pure_chat and not (referenced_tickets or quoted_comment or saved_memory))
             if not light and not facultative:
                 facultative = attachment_hint(query, len(files.files))
-            description, history = await _fit_history("" if light else facultative)
+            if workflow_only:
+                # 流转依据来自实时快照，近期讨论仅用于理解指代，不触发长历史压缩。
+                description, history = "", "\n".join(comment_lines[-5:])[-1500:]
+            else:
+                description, history = await _fit_history("" if light else facultative)
             options = await build_reply_prompt(
                 ctx, query, light=light, platform=not light and self._is_platform_ticket(ctx),
                 description=description, history=history, quote=quoted_comment, references=referenced_tickets,
@@ -865,7 +880,7 @@ class DiscussFlow:
         else:
             draft = await stream_reply(self._llm_client, options, on_token, on_rewrite)
         reply = finish_reply(draft, query, facultative, history,
-                             clarify_questions if is_clarify else [], saved_memory)
+                             clarify_questions if is_clarify else [], saved_memory, workflow=workflow)
         if turn:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
