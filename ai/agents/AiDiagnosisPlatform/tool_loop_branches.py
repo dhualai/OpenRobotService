@@ -532,7 +532,8 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: 
             result_text = await asyncio.wait_for(
                 pipe._retrieve_inner(request.session_id, state,
                                      context_turns=memory.turns[-4:],
-                                     query_override=query),
+                                     query_override=query,
+                                     current_query=request.query),
                 timeout=20.0,
             )
             return make_search_result(result_text)
