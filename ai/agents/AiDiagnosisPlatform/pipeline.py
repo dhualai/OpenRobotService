@@ -4569,7 +4569,7 @@ class AiDiagnosisPlatform:
                         return name, ""
                     docs = await self._retrieve_with_context(
                         session_id, state, context_turns=context_turns,
-                        query_override=q)
+                        query_override=q, current_query=query)
                     return name, docs
                 if name == "lookup_ticket":
                     raw_no = args.get("ticket_no")
@@ -4756,17 +4756,19 @@ class AiDiagnosisPlatform:
 
     async def _with_version_reference(self, result: str, state: AgentState,
                                       session_id: str,
-                                      context_turns: Optional[List[dict]] = None) -> str:
+                                      context_turns: Optional[List[dict]] = None,
+                                      query: str = "") -> str:
         """给检索结果追加 always-on 版本参考；已有标记则不重复。"""
         block = await self._version_reference_block(
-            state.original_query, session_id, context_turns)
+            query or state.original_query, session_id, context_turns)
         if block and "【版本参考】" not in result:
             return f"{result}\n\n{block}"
         return result
 
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
-                                      query_override: str = "") -> str:
+                                      query_override: str = "",
+                                      current_query: str = "") -> str:
         t0 = time.perf_counter()
         logger.info(f"[retrieve] 进入检索: session={session_id}")
         try:
@@ -4774,7 +4776,8 @@ class AiDiagnosisPlatform:
             # 必须先于此处的宽泛 handler 退出（否则会落到下面 TimeoutError/ConnectionError 分支被当作失败）
             try:
                 return await self._retrieve_inner(session_id, state, context_turns,
-                                                  query_override=query_override)
+                                                  query_override=query_override,
+                                                  current_query=current_query)
             except asyncio.CancelledError:
                 logger.debug(f"[retrieve] 被意图取消: session={session_id}")
                 raise
@@ -5142,7 +5145,8 @@ class AiDiagnosisPlatform:
 
     async def _retrieve_inner(self, session_id: str, state: AgentState,
                               context_turns: Optional[List[dict]] = None,
-                              query_override: str = "") -> str:
+                              query_override: str = "",
+                              current_query: str = "") -> str:
         # 检索查询：用户当前输入为主，problem_summary/hypotheses 仅辅助短查询补全。
         # 用户查询≥10字且具体 → 不加任何旧 state 信息，防止旧话题污染（如查"自动门对接"
         # 但 state 残留"充电验证"，导致 embedding 偏航、正确 chunk 排不进 top N）。
@@ -5150,7 +5154,9 @@ class AiDiagnosisPlatform:
         # 实测 rxx 追问全部失灵）——交给 _rewrite_query 带 context_turns 用 LLM 补全。
         # query_override：诊断工具循环里 search_kb 传入的检索词（LLM 已自行组织）。
         t0 = time.perf_counter()
-        search_query = query_override or state.original_query
+        # 本轮用户原始输入优先；state.original_query 只做旧调用方兼容兜底
+        _raw_q = (current_query or getattr(state, "original_query", "") or "").strip()
+        search_query = query_override or _raw_q
         # 上下文补全只对真正的指代性短查询生效（"怎么办""这是啥"等无实义词）。
         # 阈值 10 太宽——「在哪看回放」（6字）是语义完整的新问题，被误当短查询
         # 拼上旧话题 problem_summary（30字），embedding 主成分被带偏，正确 chunk
@@ -5179,7 +5185,7 @@ class AiDiagnosisPlatform:
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
             return await self._with_version_reference(
-                cached["result"], state, session_id, context_turns)
+                cached["result"], state, session_id, context_turns, query=_raw_q)
 
         logger.info(f"[retrieve] 三路域检索: query={search_query[:60]}...")
         # 车辆定制模式（XQE 试点）：注册 vehicle_mode 的会话检索域换成车型域
@@ -5245,7 +5251,7 @@ class AiDiagnosisPlatform:
         # 被改成「适配层 报错 错误码 列表」后同一块 dense 排 113、进不了 top5 →
         # 模型答「手册没有适配层报错清单」。原话也查一路并入并集（后续池选/精排统一裁决）。
         _orig_results = []
-        _orig_q = (getattr(state, "original_query", "") or "").strip()
+        _orig_q = _raw_q
         if query_override and _orig_q and _orig_q != search_query:
             _orig_results = await self._three_way_retrieve(_orig_q, domains=_vm_domains)
             _orig_ids = ({r.id for r in _domain_results} | {r.id for r in _rw_results}
@@ -5485,7 +5491,7 @@ class AiDiagnosisPlatform:
         # always-on 版本参考：放在检索缓存之后追加，不把版本块写进缓存
         # （同一 query 复用时仍按当前会话上下文重新判断）。
         return await self._with_version_reference(
-            result, state, session_id, context_turns)
+            result, state, session_id, context_turns, query=_raw_q)
 
     # ================================================================
     # 工单生成
@@ -7961,7 +7967,8 @@ class AiDiagnosisPlatform:
                 _retrieval_task = asyncio.create_task(
                     self._retrieve_with_context(request.session_id, state,
                                                 context_turns=memory.turns[-4:],
-                                                query_override=request.query))
+                                                query_override=request.query,
+                                                current_query=request.query))
                 _intent_task = asyncio.create_task(
                     self._classify_intent(
                         _intent_llm, request.query, "",
