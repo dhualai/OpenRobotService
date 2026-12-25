@@ -50,6 +50,7 @@ export interface OrgOption {
   id: string;
   name: string;
   status: string;
+  requires_join_approval?: boolean;
 }
 
 export interface ProfileFieldOptions {
@@ -63,6 +64,13 @@ export interface ProfileFieldOptions {
 
 export async function getProfileOptions(): Promise<ProfileFieldOptions> {
   return adminRequest<ProfileFieldOptions>('/users/options', { skipCache: true });
+}
+
+export async function submitDepartmentJoinRequest(departmentId: string): Promise<{ ticket_id: number }> {
+  return adminRequest('/users/organization-join-requests', {
+    method: 'POST',
+    body: JSON.stringify({ department_id: departmentId }),
+  });
 }
 
 /** 提交新公司（创建 pending 记录 + 审核工单） */
