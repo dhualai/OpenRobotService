@@ -5,6 +5,7 @@ import { BookOpen, RefreshCw, CheckCircle, ChevronRight, Trophy, Target, Trendin
 import { listLearnerArticles, getLearnerProgress, type LearnerArticleSummary, type LearnerProgress } from '@/api/learner';
 import './learner.css';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
+import { useTaskCounts } from '@/shared/components/TaskCountsContext';
 
 /** 智能返回：优先历史栈，无历史则回到 tasks（上一级来源页） */
 function smartBack(navigate: ReturnType<typeof useNavigate>, fallback: string) {
@@ -17,6 +18,7 @@ function smartBack(navigate: ReturnType<typeof useNavigate>, fallback: string) {
 
 export default function LearnerHome() {
   const navigate = useNavigate();
+  const { learningCount: unanswered } = useTaskCounts();
   const handleBack = useCallback(() => smartBack(navigate, '/tasks'), [navigate]);
   const [articles, setArticles] = useState<LearnerArticleSummary[]>([]);
   const [progress, setProgress] = useState<LearnerProgress | null>(null);
@@ -91,7 +93,9 @@ export default function LearnerHome() {
             <div className="learner-stat__icon learner-stat__icon--butter"><Trophy size={16} /></div>
             <div className="learner-stat__body">
               <div className="learner-stat__num">{correct}</div>
-              <div className="learner-stat__label">累计答对 {answered} 题</div>
+              <div className="learner-stat__label">
+                累计答对 {correct} 题{unanswered != null && ` · 还有 ${unanswered} 题未答`}
+              </div>
             </div>
           </div>
         </div>
