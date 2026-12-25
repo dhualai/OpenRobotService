@@ -103,6 +103,9 @@ interface AiTicket {
   steps_to_reproduce?: string; expected_result?: string; actual_result?: string; severity?: string; version?: string;
   scenario?: string; expected_effect?: string; source?: string;
   support_type?: string; preferred_response?: string;
+  // 引用历史工单提扩展单时记录来源工单（metadata_info.source_ticket_id/title）
+  source_ticket_id?: number;
+  source_ticket_title?: string;
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -293,6 +296,8 @@ export default function TicketDetailPage() {
           diagnosis: taskDetail.metadata_info?.diagnosis,
           // 附件来自 tasks 服务 GET /{dbId} 的 attachments 字段（object_path 或字典数组）
           attachments: ((taskDetail as unknown as { attachments?: unknown[] }).attachments as Array<Record<string, unknown>> | undefined) ?? [],
+          source_ticket_id: Number((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_id) || undefined,
+          source_ticket_title: String((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_title || ''),
         });
         setAiSummary(typeof taskDetail.metadata_info?.ai_summary === 'string' ? taskDetail.metadata_info.ai_summary : '');
         setAiParticipationMode(taskDetail.metadata_info?.ai_participation_mode === 'manual' ? 'manual' : 'active');
@@ -353,6 +358,8 @@ export default function TicketDetailPage() {
               step_neg_max_rounds: taskDetail.step_neg_max_rounds ?? prev.step_neg_max_rounds,
               curr_step_agreed: taskDetail.curr_step_agreed ?? prev.curr_step_agreed,
               escalate_count: taskDetail.escalate_count ?? prev.escalate_count,
+              source_ticket_id: Number((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_id) || prev.source_ticket_id,
+              source_ticket_title: String((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_title || prev.source_ticket_title || ''),
             } : prev);
             setAiSummary(typeof taskDetail.metadata_info?.ai_summary === 'string' ? taskDetail.metadata_info.ai_summary : '');
             setAiParticipationMode(taskDetail.metadata_info?.ai_participation_mode === 'manual' ? 'manual' : 'active');
@@ -1059,6 +1066,26 @@ export default function TicketDetailPage() {
                 <div className="detail-info-item__content">
                   <span className="detail-info-item__label">所属项目</span>
                   <span className="detail-info-item__value">{ticket.project_name || ticket.project || ''}</span>
+                </div>
+              </div>
+            )}
+            {ticket.source_ticket_id && (
+              <div className="detail-info-item" data-testid="detail-source-ticket">
+                <span className="detail-info-item__icon"><FileText size={14} strokeWidth={2} /></span>
+                <div className="detail-info-item__content">
+                  <span className="detail-info-item__label">来源工单</span>
+                  <span className="detail-info-item__value">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/call/ticket/db_${ticket.source_ticket_id}`)}
+                      style={{
+                        background: 'none', border: 0, padding: 0, font: 'inherit',
+                        color: 'var(--blue-2)', cursor: 'pointer', textAlign: 'left',
+                      }}
+                    >
+                      #{ticket.source_ticket_id}{ticket.source_ticket_title ? ` ${ticket.source_ticket_title}` : ''}
+                    </button>
+                  </span>
                 </div>
               </div>
             )}

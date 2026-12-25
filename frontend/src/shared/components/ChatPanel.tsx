@@ -12,7 +12,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useWorkbenchStore, type VehicleContext } from '@/stores/workbench';
 import API_CONFIG, { ENV_PREFIX } from '@/config/api';
 import { toAppUrl } from '@/shared/utils/markdown';
-import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill } from '@/api/ai';
+import { qaUploadStream, generateSessionId, trackSession, fetchWithAuth, qaPrepareTicket, qaPrepareQuickTicket, qaConfirmTicket, qaClearDraft, qaGetTicketSteps, qaModeConfirm, qaProjectMatch, listAiSkills, listAiReferenceTickets, type TicketDraft, type TicketStep, type ProjectMatchItem, type AiSkill, type AiReferenceTicket } from '@/api/ai';
 import { detectLanguage } from '@/shared/utils/clientMode';
 import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
@@ -65,6 +65,7 @@ import { shouldOfferAnswerFeedback } from '@/shared/utils/feedbackGate';
 import ImageLightbox from '@/shared/components/ImageLightbox';
 import SuggestedQuestions from '@/shared/components/SuggestedQuestions';
 import { pickRandomQuestions, matchQuestions } from '@/shared/data/suggestedQuestions';
+import { STATUS_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 
 interface SpeechRecognitionResultEvent {
   resultIndex: number;
@@ -1026,6 +1027,22 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
+/** 工具面板本地入口：引用历史工单（不走后端 skill_id，发送时带 reference_ticket_id）。 */
+const REFERENCE_TICKET_SKILL_ID = 'reference_ticket';
+const REFERENCE_TICKET_SKILL: AiSkill = {
+  id: REFERENCE_TICKET_SKILL_ID,
+  title: '引用历史工单',
+  description: '选一张我提过或负责的工单，基于它提问或再提扩展单',
+  scene: 'call',
+  icon: 'ticket',
+  enabled: true,
+  requires_attachment: false,
+  accepted_extensions: [],
+  max_file_size: 0,
+  prompt_example: '',
+  version: '1',
+};
+
 /** 快速提单的 USP产品 草稿判定见 @/shared/utils/quickTicket（可单测）。 */
 
 // AI 诊断输入框轮播提示（复刻 DiscussionPanel 讨论区小技巧轮播）。两个目的：
@@ -1080,7 +1097,60 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
   const selectedSkillRef = useRef(selectedSkill);
   selectedSkillRef.current = selectedSkill;
+  // 引用历史工单（工具面板本地工具）：选择器弹层 + 已选工单；发送时带 reference_ticket_id。
+  // 移除引用后 referenceClearedRef=true → 下一次请求显式带 0 让服务端清掉引用上下文。
+  const [referenceTicket, setReferenceTicket] = useState<AiReferenceTicket | null>(null);
+  const referenceTicketRef = useRef(referenceTicket);
+  referenceTicketRef.current = referenceTicket;
+  const referenceClearedRef = useRef(false);
+  const [refPickerOpen, setRefPickerOpen] = useState(false);
+  const [refTickets, setRefTickets] = useState<AiReferenceTicket[]>([]);
+  const [refTicketsLoading, setRefTicketsLoading] = useState(false);
+  const [refQuery, setRefQuery] = useState('');
+  const refTicketsReqSeq = useRef(0);
   const toolsRef = useRef<HTMLDivElement | null>(null);
+  // 打开选择器 / 搜索词变化 → 拉取可引用历史工单（搜索防抖 250ms，序号丢弃过期响应）
+  useEffect(() => {
+    if (!refPickerOpen) return;
+    const seq = ++refTicketsReqSeq.current;
+    setRefTicketsLoading(true);
+    const timer = setTimeout(() => {
+      listAiReferenceTickets(refQuery)
+        .then((items) => { if (seq === refTicketsReqSeq.current) setRefTickets(items); })
+        .catch((error) => {
+          if (seq === refTicketsReqSeq.current) {
+            setRefTickets([]);
+            Toast({
+              message: `历史工单加载失败：${error instanceof Error ? error.message : '请稍后重试'}`,
+              theme: 'error',
+            });
+          }
+        })
+        .finally(() => { if (seq === refTicketsReqSeq.current) setRefTicketsLoading(false); });
+    }, refQuery.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [refPickerOpen, refQuery]);
+  const openRefTicketPicker = () => {
+    setSelectedSkill(null);
+    setWebSearch(false);
+    setSkillsOpen(false);
+    setRefPickerOpen(true);
+  };
+  const clearReferenceTicket = () => {
+    if (referenceTicketRef.current) referenceClearedRef.current = true;
+    setReferenceTicket(null);
+  };
+  const selectReferenceTicket = (ticket: AiReferenceTicket) => {
+    referenceClearedRef.current = false;
+    setReferenceTicket(ticket);
+    setSelectedSkill(null);
+    setRefPickerOpen(false);
+  };
+  const referenceTicketPayload = (): number | undefined => {
+    const current = referenceTicketRef.current;
+    if (current) return current.id;
+    return referenceClearedRef.current ? 0 : undefined;
+  };
   useEffect(() => {
     if (!isCall || !token) return;
     let cancelled = false;
@@ -1141,17 +1211,27 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       root.style.removeProperty('--tool-sheet-bottom');
     };
   }, [skillsOpen]);
+  const allTools = useMemo<AiSkill[]>(
+    () => [REFERENCE_TICKET_SKILL, ...skills],
+    [skills],
+  );
   const skillFilter = skillsQuery.trim().toLowerCase();
   const filteredSkills = skillFilter
-    ? skills.filter((skill) => (
+    ? allTools.filter((skill) => (
       `${skill.title} ${skill.description}`.toLowerCase().includes(skillFilter)
     ))
-    : skills;
+    : allTools;
   const selectSkill = (skill: AiSkill) => {
+    if (skill.id === REFERENCE_TICKET_SKILL_ID) {
+      openRefTicketPicker();
+      return;
+    }
     if (skill.requires_attachment && !hasJsonSource) {
       Toast({ message: '请先上传 USP 地图 JSON，再使用该工具', theme: 'warning' });
       return;
     }
+    // 普通工具与「引用历史工单」互斥：选普通工具时清掉已引用的工单
+    clearReferenceTicket();
     // 工具与联网搜索互斥：选工具时关闭联网搜索
     setWebSearch(false);
     setSelectedSkill(skill);
@@ -1161,6 +1241,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       setInput(skill.prompt_example);
     }
   };
+  // 选择器关闭后清空搜索词，下次打开回到最近工单
+  useEffect(() => {
+    if (!refPickerOpen) setRefQuery('');
+  }, [refPickerOpen]);
   // 输入框 placeholder 轮播（仅 AI 诊断场景）：3s 一换，输入有内容时 placeholder
   // 本身不显示，无需暂停逻辑
   const [inputTipIndex, setInputTipIndex] = useState(0);
@@ -2270,6 +2354,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     skill: AiSkill | null = null,
   ) => {
     const files = items.map((it) => it.file);
+    const referenceTicketId = referenceTicketPayload();
     // 会话快照 + 可中断：上传/VLM 可能几十秒，期间切会话/卸载必须能中止 fetch，
     // 且附件消息/回复只能落到发起时的会话，不能跟着 convRef 漂移。
     const convAtStart = convRef.current;
@@ -2523,8 +2608,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         },
       },
       webSearchRef.current,
-      { skillId: skill?.id, signal: controller.signal },
+      { skillId: skill?.id, referenceTicketId, signal: controller.signal },
       );
+      if (referenceTicketId === 0) referenceClearedRef.current = false;
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2627,6 +2713,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
+    const referenceTicketId = referenceTicketPayload();
     // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
     if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
@@ -2820,12 +2907,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         web_search: webSearchRef.current,
         // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
         ...(activeSkill ? { skill_id: activeSkill.id } : {}),
+        // 引用历史工单：>0 引用；0 清除已有引用；不携带则保持会话状态
+        ...(referenceTicketId !== undefined ? { reference_ticket_id: referenceTicketId } : {}),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
       const controller = new AbortController();
       abortRef.current = controller;
       const response = await fetchWithAuth(apiPath, { method: 'POST', body: apiBody, signal: controller.signal });
+      if (referenceTicketId === 0 && response.ok) referenceClearedRef.current = false;
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -4733,7 +4823,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           <div className="chat-websearch-bar chat-toolbar-bar">
             <button
               type="button"
-              className={`chat-websearch-chip${skillsOpen || selectedSkill ? ' is-on' : ''}`}
+              className={`chat-websearch-chip${skillsOpen || selectedSkill || referenceTicket ? ' is-on' : ''}`}
               onClick={() => {
                 const next = !skillsOpen;
                 setSkillsOpen(next);
@@ -4760,6 +4850,21 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 <X size={12} strokeWidth={2} />
               </button>
             )}
+            {referenceTicket && (
+              <button
+                type="button"
+                className="chat-websearch-chip is-on chat-ticket-ref-chip"
+                onClick={clearReferenceTicket}
+                title="点击取消引用"
+                aria-label={`取消引用工单 #${referenceTicket.id} ${referenceTicket.title}`}
+                data-testid="selected-ticket-ref"
+              >
+                <span className="chat-ticket-ref-chip__text">
+                  #{referenceTicket.id} {referenceTicket.title}
+                </span>
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
             <button
               type="button"
               className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
@@ -4767,8 +4872,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 const next = !webSearch;
                 setWebSearch(next);
                 if (next) {
-                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具
+                  // 工具与联网搜索互斥：开联网搜索时清掉已选工具与引用工单
                   setSelectedSkill(null);
+                  clearReferenceTicket();
                   setSkillsOpen(false);
                 }
               }}
@@ -4803,21 +4909,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   <X size={16} strokeWidth={2} />
                 </button>
               </div>
-              {skillsLoading ? (
-                <div className="chat-skills-panel__empty">正在加载工具…</div>
-              ) : skills.length === 0 ? (
-                <div className="chat-skills-panel__empty">暂无可用工具</div>
-              ) : filteredSkills.length === 0 ? (
-                <div className="chat-skills-panel__empty">没有匹配的工具</div>
+              {filteredSkills.length === 0 ? (
+                <div className="chat-skills-panel__empty">
+                  {skillsLoading ? '正在加载工具…' : '没有匹配的工具'}
+                </div>
               ) : (
                 <div className="chat-skills-panel__list">
                   {filteredSkills.map((skill) => {
-                    const unavailable = skill.requires_attachment && !hasJsonSource;
+                    const isRefTool = skill.id === REFERENCE_TICKET_SKILL_ID;
+                    const unavailable = !isRefTool && skill.requires_attachment && !hasJsonSource;
+                    const selected = isRefTool
+                      ? !!referenceTicket
+                      : selectedSkill?.id === skill.id;
                     return (
                       <button
                         key={skill.id}
                         type="button"
-                        className={`chat-skills-panel__item${selectedSkill?.id === skill.id ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
+                        className={`chat-skills-panel__item${selected ? ' is-selected' : ''}${unavailable ? ' is-disabled' : ''}`}
                         onClick={() => selectSkill(skill)}
                         aria-disabled={unavailable}
                         aria-label={`${unavailable ? '需先上传 JSON，' : ''}选择 ${skill.title}`}
@@ -4831,6 +4939,9 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                       </button>
                     );
                   })}
+                  {skillsLoading && (
+                    <div className="chat-skills-panel__empty">正在加载工具…</div>
+                  )}
                 </div>
               )}
             </div>
@@ -5011,6 +5122,76 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           onClose={() => setQuickConfirm(null)}
         />
 
+        {isCall && (
+          <Popup
+            visible={refPickerOpen}
+            onClose={() => setRefPickerOpen(false)}
+            placement="bottom"
+            showOverlay
+          >
+            <div className="chat-ticket-ref-sheet" data-testid="ticket-ref-picker">
+              <div className="chat-ticket-ref-sheet__head">
+                <div>
+                  <div className="chat-ticket-ref-sheet__title">引用历史工单</div>
+                  <div className="chat-ticket-ref-sheet__sub">
+                    选择一张你提过或负责的工单，基于它提问或提扩展单
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="chat-ticket-ref-sheet__close"
+                  onClick={() => setRefPickerOpen(false)}
+                  aria-label="关闭引用工单选择器"
+                  data-testid="ticket-ref-close"
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
+              </div>
+              <input
+                type="search"
+                className="chat-ticket-ref-sheet__search"
+                placeholder="搜索工单号或标题"
+                aria-label="搜索历史工单"
+                data-testid="ticket-ref-search"
+                value={refQuery}
+                onChange={(e) => setRefQuery(e.target.value)}
+              />
+              <div className="chat-ticket-ref-sheet__list">
+                {refTicketsLoading && refTickets.length === 0 ? (
+                  <div className="chat-ticket-ref-sheet__empty">正在加载历史工单…</div>
+                ) : refTickets.length === 0 ? (
+                  <div className="chat-ticket-ref-sheet__empty">
+                    {refQuery.trim() ? '没有匹配的历史工单' : '还没有可引用的历史工单'}
+                  </div>
+                ) : (
+                  refTickets.map((t) => {
+                    const isSelected = referenceTicket?.id === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`chat-ticket-ref-item${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => selectReferenceTicket(t)}
+                        data-testid={`ticket-ref-item-${t.id}`}
+                      >
+                        <div className="chat-ticket-ref-item__head">
+                          <span className="chat-ticket-ref-item__id">#{t.id}</span>
+                          <span className="chat-ticket-ref-item__title">{t.title || '（无标题）'}</span>
+                        </div>
+                        <div className="chat-ticket-ref-item__meta">
+                          <span>{STATUS_DISPLAY_MAP[t.status] || t.status || '—'}</span>
+                          {t.type && <span>{TICKET_TYPE_DISPLAY_MAP[t.type] || t.type}</span>}
+                          {t.project && <span>{t.project}</span>}
+                          {t.assigned_to_name && <span>处理人：{t.assigned_to_name}</span>}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </Popup>
+        )}
         <Popup visible={showUploadMenu} onClose={() => setShowUploadMenu(false)} placement="bottom" showOverlay>
           <div className="upload-menu">
             <button type="button" className="upload-menu__item" onClick={() => { setShowUploadMenu(false); cameraInputRef.current?.click(); }}>拍摄</button>

@@ -196,6 +196,21 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
             "点「全部版本…」可查看完整列表。")
 
 
+def _reference_source_fields(state: AgentState) -> dict:
+    """引用历史工单生成新单时携带的来源关系字段（落到草稿/task metadata）。"""
+    try:
+        ref_id = int(getattr(state, "reference_ticket_id", None) or 0)
+    except (TypeError, ValueError):
+        ref_id = 0
+    if ref_id <= 0:
+        return {}
+    out = {"source_ticket_id": ref_id}
+    title = str(getattr(state, "reference_ticket_title", "") or "").strip()
+    if title:
+        out["source_ticket_title"] = title[:120]
+    return out
+
+
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
                               project: Dict[str, str],
                               version: Optional[Dict[str, str]] = None,
@@ -251,6 +266,8 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         draft["metadata_info"] = {"usp_version_pending": True}
         if ticket_type == "bug":
             draft["version"] = "待定"
+    # 引用历史工单：记录来源工单关系（task_adapter 落 metadata_info）
+    draft.update(_reference_source_fields(state))
     return draft
 
 
@@ -305,6 +322,10 @@ class DiagnosisRequest:
     # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
     # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
     attachment_object_path: str = ""
+    # 用户显式引用的历史工单号（工具面板「引用历史工单」）：>0 引用并注入
+    # ticket_ref_context；0 = 明确清除引用（用户移除了引用 chip）；None = 保持
+    # 会话已有引用状态（兼容旧前端/不传该字段的调用方）。
+    reference_ticket_id: Optional[int] = None
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -392,6 +413,11 @@ class AgentState:
     # 用户指代历史工单（「#N 工单里有」）时服务端查到的工单摘要，注入下一轮
     # 收集 prompt，由 LLM 自行提取字段值；空 = 本会话没有已解析的工单引用
     ticket_ref_context: str = ""
+    # 用户通过工具面板显式引用的历史工单（来源工单关系）：仅当工单成功查到并
+    # 通过权限校验时写入，随新草稿落到 metadata_info.source_ticket_id/title。
+    # 与 ticket_ref_context 区分：后者也可能来自 @#N 或自然语言指代。
+    reference_ticket_id: Optional[int] = None
+    reference_ticket_title: str = ""
     # 项目选择题环（0827 新功能）：提单拦截需反问字段时，先单独问一轮「选项目」，
     # 不与待补充字段混在一轮。project_asked=本单已问过标志（随单生命周期，只问
     # 一次）；project_candidates=服务端发题时的候选清单 [{name, code}]，供下一轮
@@ -484,6 +510,10 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         user_spoke_after_submit=bool(s.get("user_spoke_after_submit", False)),
         field_ask_rounds=dict(s.get("field_ask_rounds") or {}),
         ticket_ref_context=str(s.get("ticket_ref_context") or ""),
+        reference_ticket_id=(
+            int(s["reference_ticket_id"])
+            if str(s.get("reference_ticket_id") or "").isdigit() else None),
+        reference_ticket_title=str(s.get("reference_ticket_title") or ""),
         project_asked=bool(s.get("project_asked", False)),
         project_candidates=[c for c in (s.get("project_candidates") or [])
                             if isinstance(c, dict)],
@@ -532,6 +562,8 @@ def _save_agent_state(memory, state: AgentState) -> None:
         "user_spoke_after_submit": state.user_spoke_after_submit,
         "field_ask_rounds": state.field_ask_rounds,
         "ticket_ref_context": state.ticket_ref_context,
+        "reference_ticket_id": state.reference_ticket_id,
+        "reference_ticket_title": state.reference_ticket_title,
         "project_asked": state.project_asked,
         "project_candidates": state.project_candidates,
         "project_ask_user_replied": state.project_ask_user_replied,
@@ -1079,6 +1111,8 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     agent_state.pending_prefill_project = None  # 项目预填随单清空，不泄漏到下一单
     agent_state.field_ask_rounds = {}   # 字段追问计数随单清空，不泄漏到下一单
     agent_state.ticket_ref_context = ""  # 工单引用上下文随单清空
+    agent_state.reference_ticket_id = None   # 来源工单关系随单清空
+    agent_state.reference_ticket_title = ""
     agent_state.project_asked = False        # 项目选择题标志随单重置（下一单重新问）
     agent_state.project_candidates = []      # 编号候选映射随单清空，不泄漏到下一单
     agent_state.project_ask_user_replied = False  # ORS-985：防抖标记随单重置
@@ -1892,7 +1926,9 @@ _PLANNER_TOOLS = [
                             "description": "bug=缺陷/故障；feature=功能需求"},
             "summary": {"type": "string",
                         "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
-                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）。"
+                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息；"
+                                       "若用户已引用历史工单并要求基于它提扩展需求，可结合"
+                                       "上下文里的工单内容概括用户诉求）。"
                                        "用户只表达提单意图、还没描述内容时不传或传空串"},
         }, "required": ["ticket_type"]},
     }},
@@ -2398,6 +2434,62 @@ class AiDiagnosisPlatform:
     # ================================================================
     # run — 统一入口（纯 Agent）
     # ================================================================
+    async def _apply_reference_ticket(self, request: DiagnosisRequest,
+                                      state: AgentState, memory) -> None:
+        """把前端工具面板显式引用的历史工单注入 state（权限校验复用 _lookup_ticket_ref）。
+
+        语义：
+          - reference_ticket_id > 0：查询并注入 ticket_ref_context；成功可读时记录
+            来源工单字段（reference_ticket_id/title）随新草稿落到 metadata_info；
+            未找到/权限不足时仍注入明确提示文案，但不记为来源工单；
+          - reference_ticket_id == 0：用户移除了引用 → 清除引用上下文与来源字段；
+          - None：未携带该字段（旧前端/其他调用方）→ 保持会话已有引用状态。
+        """
+        ref_raw = getattr(request, "reference_ticket_id", None)
+        if ref_raw is None:
+            return
+        try:
+            ref_id = int(ref_raw)
+        except (TypeError, ValueError):
+            return
+        if ref_id <= 0:
+            if (state.ticket_ref_context or state.reference_ticket_id
+                    or state.reference_ticket_title):
+                state.ticket_ref_context = ""
+                state.reference_ticket_id = None
+                state.reference_ticket_title = ""
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+                logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
+            return
+        _ctx = state.ticket_ref_context or ""
+        if _ctx.startswith(f"#{ref_id} "):
+            # 已有同号上下文（如上一轮 @#N 或已查过）→ 直接复用，必要时补来源关系
+            _title = _ctx.split("\n", 1)[0][len(f"#{ref_id} "):].strip()[:120]
+            if state.reference_ticket_id != ref_id or state.reference_ticket_title != _title:
+                state.reference_ticket_id = ref_id
+                state.reference_ticket_title = _title
+                _save_agent_state(memory, state)
+                await self._memory_manager.save_memory(memory)
+            return
+        if _ctx.startswith(f"#{ref_id}（"):
+            # 同号已知查不到/无权限，不重复查库
+            return
+        _ctx = await _lookup_ticket_ref(str(ref_id), request.created_by)
+        state.ticket_ref_context = _ctx or ""
+        if _ctx.startswith(f"#{ref_id} "):
+            state.reference_ticket_id = ref_id
+            state.reference_ticket_title = (
+                _ctx.split("\n", 1)[0][len(f"#{ref_id} "):].strip()[:120])
+        else:
+            state.reference_ticket_id = None
+            state.reference_ticket_title = ""
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(f"[ticket_ref] 显式引用工单: session={request.session_id}, "
+                    f"ticket={ref_id}, "
+                    f"{'已注入' if state.reference_ticket_id else '未找到/权限不足/失败'}")
+
     async def run(self, request: DiagnosisRequest) -> dict:
         t0 = time.perf_counter()
         await self._ensure_clients()
@@ -4006,6 +4098,14 @@ class AiDiagnosisPlatform:
             "再给结论，直接给用户要的结论和内容\n"
             "- 用户明确表达提单诉求时，自然引导：「可以说“转工单”，我来帮你提单」\n"
         )
+        # 用户显式/隐式引用的历史工单（确保所有 oneshot 分支都能看到；若检索资料块
+        # 已包含同一份上下文则不重复注入）。工具面板「引用历史工单」走这里仍有效。
+        if (getattr(state, "ticket_ref_context", "")
+                and state.ticket_ref_context not in (reference_docs or "")):
+            system_prompt += (
+                "\n## 用户引用的历史工单（系统已查到，回答/提单基于此内容，"
+                "不要说无法查看）\n"
+                + state.ticket_ref_context + "\n")
         # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
         # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
         system_prompt += _language_directive(request.language, request.query)
@@ -4207,6 +4307,12 @@ class AiDiagnosisPlatform:
                   and not _normalize_usp_version(state.quick_version)):
                 _ctx += ("当前快速提单状态：尚未生成草稿，正在等待用户选择 USP 版本。"
                          "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
+        if getattr(state, "ticket_ref_context", ""):
+            _ctx += (
+                "用户已引用这张历史工单（回答或基于它提扩展单时可作依据；"
+                "若用户要基于它提扩展需求，quick_ticket 的 summary 可结合工单内容"
+                "概括用户诉求，不算编造）：\n"
+                + state.ticket_ref_context[:1200] + "\n")
         _ctx += f"\n本轮用户消息：{request.query}"
         try:
             from ai.core import get_intent_client
@@ -5809,6 +5915,8 @@ class AiDiagnosisPlatform:
             "source": "ai_agent",
             "attachments": _selected_atts,
         }
+        # 引用历史工单：记录来源工单关系（task_adapter 落 metadata_info）
+        result.update(_reference_source_fields(agent_state))
 
         # 特殊说明（所有类型通用）：真实人名=指定处理人（硬指派）；职位/描述性
         # 指名=派单参考（降级保留，不丢——领导建议「让XX负责」这类线索很珍贵）
@@ -6442,7 +6550,12 @@ class AiDiagnosisPlatform:
                 state.ticket_ready = False
                 state.collect_rounds = 0
                 state.field_ask_rounds = {}
-                state.ticket_ref_context = ""
+                if not getattr(request, "reference_ticket_id", None):
+                    # 用户显式引用历史工单提扩展单时保留引用上下文（供规划器/来源关系用）；
+                    # 无引用（或明确清除=0）仍按原行为清空，防跨单残留。
+                    state.ticket_ref_context = ""
+                    state.reference_ticket_id = None
+                    state.reference_ticket_title = ""
                 state.ticket_fast_lane = False
                 state.tool_loop_active = False
                 state.collected_info = {}
@@ -7447,6 +7560,11 @@ class AiDiagnosisPlatform:
             "collect_rounds": int(state.collect_rounds or 0),
         }
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
+        # 工具面板显式引用历史工单（先于任何分支注入，@#N 预查会复用同号上下文）
+        try:
+            await self._apply_reference_ticket(request, state, memory)
+        except Exception as e:
+            logger.warning(f"[ticket_ref] 显式引用处理失败(忽略): {e}")
 
         # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
         # 转换型技能仍直接短路返回产物。
@@ -7675,6 +7793,10 @@ class AiDiagnosisPlatform:
                     _ref_no, request.created_by)
                 logger.info(f"[stream] @#{_ref_no} 工单引用预查: "
                             f"{'已注入' if state.ticket_ref_context else '空(未找到/查询失败)'}")
+            if str(state.reference_ticket_id or "") != _ref_no:
+                # 本轮 @#N 指向了别的工单：不再把旧引用工单记为来源
+                state.reference_ticket_id = None
+                state.reference_ticket_title = ""
 
         # 待补充字段只在本轮确认提单意图后生成；普通诊断阶段不提前调用
         # _compute_ticket_fields，避免一次咨询产生隐藏的字段预测请求。
@@ -8693,6 +8815,8 @@ class AiDiagnosisPlatform:
             state.pending_prefill_project = None
             state.field_ask_rounds = {}
             state.ticket_ref_context = ""
+            state.reference_ticket_id = None
+            state.reference_ticket_title = ""
             state.project_asked = False       # 项目选择题随本单取消重置
             state.project_ask_user_replied = False  # ORS-985：防抖标记随取消重置
             state.project_via_dialog = False   # ORS-985：弹窗标记随取消重置

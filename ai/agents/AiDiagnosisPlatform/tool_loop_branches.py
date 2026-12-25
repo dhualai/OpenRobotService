@@ -69,6 +69,11 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
         if _ci:
             _state_block.append(f"已收集信息：{json.dumps(_ci, ensure_ascii=False)}")
     _state_text = "\n".join(_state_block) if _state_block else "（无）"
+    _ref_text = ""
+    if getattr(state, "ticket_ref_context", ""):
+        _ref_text = (
+            "\n用户引用的历史工单（系统已查到，可作为本单背景/字段值来源，"
+            "不要再追问其中已有的内容）：\n" + state.ticket_ref_context + "\n")
     system_prompt = (
         "你是「摇人吧」微信服务号的 AI 诊断助手 U老师，面向 AGV/AMR 行业。\n"
         "用户表达提单诉求（转工单/提单/派单/找工程师处理）时，调用 submit_ticket 工具。\n"
@@ -97,6 +102,7 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
         "补充信息这一轮就调用工具（不要先回一句「好的我记录」而不调，"
         "那样会被当作中途放弃）。\n"
         f"- 当前提单上下文（如果非空，说明用户已在提单流程中，不要当成新会话重新问问题）：\n{_state_text}\n"
+        + _ref_text
         + PROPER_NOUN_PROMPT_RULE
     )
     if _user_projects:
@@ -320,6 +326,8 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
             state.collect_rounds = 0
             state.field_ask_rounds = {}
             state.ticket_ref_context = ""
+            state.reference_ticket_id = None
+            state.reference_ticket_title = ""
             memory.metadata.pop("ticket_draft", None)
         else:
             logger.info(f"[tool_loop] 本轮无工具调用（补充/回话），保留收集状态: session={request.session_id}")
@@ -400,6 +408,11 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
     # 构造 messages：system + 最近对话 + 本轮用户消息
     _conv = pipe._format_conversation(
         memory, from_turn=state.context_start, max_turns=8)
+    _ref_text = ""
+    if getattr(state, "ticket_ref_context", ""):
+        _ref_text = (
+            "\n用户引用的历史工单（系统已查到，回答/提单基于此内容，不要说无法查看）：\n"
+            + state.ticket_ref_context + "\n")
     # 用户身份块置顶（0904）：闲聊/诊断走工具循环的小 prompt 同样需要
     # （「我是谁」类问题 + 结合岗位回答）；无画像空串零侵入。
     system_prompt = (
@@ -452,6 +465,7 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory):
         "禁止说「已提交」「工单已生成」等完成时话术，不要播报项目预填情况。\n"
         f"当前上下文（非空说明用户在提单流程中）：问题={state.problem_summary or '无'}，"
         f"已收集={json.dumps(state.collected_info, ensure_ascii=False) if state.collected_info else '无'}\n"
+        + _ref_text
         + PROPER_NOUN_PROMPT_RULE
     )
     if _user_projects:

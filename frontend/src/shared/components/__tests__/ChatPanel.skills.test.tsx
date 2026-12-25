@@ -8,6 +8,7 @@ const listeners = new Set<() => void>();
 const authState = {
   token: 'tok', name: '测试', username: 'tester',
   departmentId: '34555bff-3321-4628-9a21-31d3beb5a0d0',
+  canSubmitUspBaseline: true,
 };
 
 vi.mock('@/stores/auth', () => ({
@@ -62,6 +63,7 @@ const mockGetConversation = vi.fn();
 const mockCreateConversation = vi.fn();
 const mockAppendMessage = vi.fn();
 const mockListSkills = vi.fn();
+const mockListRefTickets = vi.fn();
 const mockFetchUspVersions = vi.fn();
 const mockPrepareQuick = vi.fn();
 
@@ -79,6 +81,7 @@ vi.mock('@/api/ai', async (importOriginal) => {
     ...actual,
     fetchWithAuth: (path: string, init: RequestInit) => mockAskStream(path, init),
     listAiSkills: () => mockListSkills(),
+    listAiReferenceTickets: (keyword?: string) => mockListRefTickets(keyword),
     qaPrepareQuickTicket: (body: Record<string, unknown>) => mockPrepareQuick(body),
     qaGetTicketSteps: vi.fn().mockResolvedValue({ data: { steps: [] } }),
     qaProjectMatch: vi.fn().mockResolvedValue([]),
@@ -173,6 +176,8 @@ describe('ChatPanel Skill 选择器', () => {
     mockCreateConversation.mockReset();
     mockAppendMessage.mockReset();
     mockListSkills.mockReset();
+    mockListRefTickets.mockReset();
+    mockListRefTickets.mockResolvedValue([]);
     mockPrepareQuick.mockReset();
     mockFetchUspVersions.mockReset();
     mockFetchUspVersions.mockResolvedValue({
@@ -378,14 +383,16 @@ describe('ChatPanel Skill 选择器', () => {
     await waitFor(() => expect(screen.queryByTestId('skills-panel')).toBeNull());
   });
 
-  it('能力列表加载失败时面板显示空态，不阻塞聊天', async () => {
+  it('能力列表加载失败时仍展示本地「引用历史工单」工具，不阻塞聊天', async () => {
     mockListSkills.mockRejectedValue(new Error('network down'));
     storeRef = useWorkbenchStore as unknown as typeof storeRef;
     const view = renderPanel();
     await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
 
     await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
-    expect(await screen.findByText('暂无可用工具')).toBeTruthy();
+    const panel = await screen.findByTestId('skills-panel');
+    await waitFor(() => expect(within(panel).getByText('引用历史工单')).toBeTruthy());
+    expect(within(panel).queryByText('暂无可用工具')).toBeNull();
     expect(view).toBeTruthy();
   });
 
@@ -583,4 +590,163 @@ describe('ChatPanel Skill 选择器', () => {
     await waitFor(() => expect(within(view.container).getByText('新会话消息')).toBeTruthy());
     expect(within(view.container).queryByText('上一会话消息')).toBeNull();
   });
+  // ── 引用历史工单（工具面板本地工具） ──
+  const REF_TICKETS = [
+    {
+      id: 123, title: '二楼车不动', status: 'in_progress', type: 'bug',
+      project: '客户A', created_at: '2026-12-20T08:00:00', updated_at: '2026-12-21T08:00:00',
+      created_by_name: '测试', assigned_to_name: '李工',
+    },
+    {
+      id: 124, title: '希望支持导出', status: 'closed', type: 'feature',
+      project: 'USP产品', created_at: '2026-12-18T08:00:00', updated_at: '2026-12-19T08:00:00',
+      created_by_name: '测试', assigned_to_name: '',
+    },
+  ];
+
+  it('选择历史工单后发送携带 reference_ticket_id，后续轮保持引用', async () => {
+    mockListSkills.mockResolvedValue([VERSION_SKILL]);
+    mockListRefTickets.mockResolvedValue(REF_TICKETS);
+    const okBody = sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '好的。'],
+      ['result', { action: 'answer', message: '好的。' }],
+      ['done', {}],
+    ]);
+    mockAskStream.mockResolvedValue(okBody);
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    expect(within(panel).getByText('引用历史工单')).toBeTruthy();
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-reference_ticket')); });
+
+    const picker = await screen.findByTestId('ticket-ref-picker');
+    await waitFor(() => expect(within(picker).getByTestId('ticket-ref-item-123')).toBeTruthy());
+    expect(within(picker).getByText('二楼车不动')).toBeTruthy();
+    expect(within(picker).getByText('希望支持导出')).toBeTruthy();
+    expect(mockListRefTickets).toHaveBeenCalledWith('');
+
+    await act(async () => { fireEvent.click(within(picker).getByTestId('ticket-ref-item-123')); });
+    const chip = screen.getByTestId('selected-ticket-ref');
+    expect(chip.textContent).toContain('#123');
+    expect(chip.textContent).toContain('二楼车不动');
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '这个单后来怎么样了' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(mockAskStream.mock.calls[0][1].body)).reference_ticket_id).toBe(123);
+    await flush();
+
+    // 引用持续生效，支持多轮追问
+    await act(async () => { fireEvent.change(input, { target: { value: '能基于它提个扩展需求吗' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    const body2 = JSON.parse(String(mockAskStream.mock.calls[1][1].body));
+    expect(body2.reference_ticket_id).toBe(123);
+    expect(body2.skill_id).toBeUndefined();
+    await flush();
+  });
+
+  it('移除引用后下一轮发送 reference_ticket_id=0 清除，再下一轮不再携带', async () => {
+    mockListSkills.mockResolvedValue([]);
+    mockListRefTickets.mockResolvedValue(REF_TICKETS);
+    mockAskStream.mockImplementation(() => Promise.resolve(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '好。'],
+      ['result', { action: 'answer', message: '好。' }],
+      ['done', {}],
+    ])));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-reference_ticket')); });
+    const picker = await screen.findByTestId('ticket-ref-picker');
+    await waitFor(() => expect(within(picker).getByTestId('ticket-ref-item-123')).toBeTruthy());
+    await act(async () => { fireEvent.click(within(picker).getByTestId('ticket-ref-item-123')); });
+
+    await act(async () => { fireEvent.click(screen.getByTestId('selected-ticket-ref')); });
+    expect(screen.queryByTestId('selected-ticket-ref')).toBeNull();
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '不引用那张单了' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(mockAskStream.mock.calls[0][1].body)).reference_ticket_id).toBe(0);
+    await flush();
+
+    await act(async () => { fireEvent.change(input, { target: { value: '再问一个普通问题' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(mockAskStream.mock.calls[1][1].body)).reference_ticket_id).toBeUndefined();
+    await flush();
+  });
+
+  it('历史工单选择器支持关键词搜索', async () => {
+    mockListRefTickets.mockImplementation((kw?: string) => Promise.resolve(
+      kw && kw.trim() ? REF_TICKETS.filter((t) => t.title.includes(kw.trim())) : REF_TICKETS,
+    ));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    const panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-reference_ticket')); });
+    const picker = await screen.findByTestId('ticket-ref-picker');
+    await waitFor(() => expect(within(picker).getByTestId('ticket-ref-item-123')).toBeTruthy());
+
+    const search = within(picker).getByTestId('ticket-ref-search');
+    await act(async () => { fireEvent.change(search, { target: { value: '导出' } }); });
+    await waitFor(() => expect(within(picker).getByTestId('ticket-ref-item-124')).toBeTruthy());
+    await waitFor(() => expect(within(picker).queryByTestId('ticket-ref-item-123')).toBeNull());
+    expect(mockListRefTickets).toHaveBeenLastCalledWith('导出');
+
+    await act(async () => { fireEvent.change(search, { target: { value: '不存在' } }); });
+    await waitFor(() => expect(within(picker).getByText('没有匹配的历史工单')).toBeTruthy());
+  });
+
+  it('引用历史工单与普通工具互斥：选普通工具后清除引用并在发送时带 0', async () => {
+    mockListSkills.mockResolvedValue([VERSION_SKILL]);
+    mockListRefTickets.mockResolvedValue(REF_TICKETS);
+    mockAskStream.mockResolvedValue(sseResponse([
+      ['message_created', { message_id: 66 }],
+      ['token', '查到了。'],
+      ['result', { action: 'answer', message: '查到了。' }],
+      ['done', {}],
+    ]));
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    renderPanel();
+    await waitFor(() => expect(mockListSkills).toHaveBeenCalled());
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    let panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-reference_ticket')); });
+    const picker = await screen.findByTestId('ticket-ref-picker');
+    await waitFor(() => expect(within(picker).getByTestId('ticket-ref-item-123')).toBeTruthy());
+    await act(async () => { fireEvent.click(within(picker).getByTestId('ticket-ref-item-123')); });
+    expect(screen.getByTestId('selected-ticket-ref')).toBeTruthy();
+
+    await act(async () => { fireEvent.click(screen.getByTestId('skills-entry')); });
+    panel = await screen.findByTestId('skills-panel');
+    await act(async () => { fireEvent.click(within(panel).getByTestId('skill-usp_version_lookup')); });
+    expect(screen.queryByTestId('selected-ticket-ref')).toBeNull();
+    expect(screen.getByTestId('selected-skill')).toBeTruthy();
+
+    const input = screen.getByTestId('chat-input');
+    await act(async () => { fireEvent.change(input, { target: { value: '2.10.3支持吗' } }); });
+    await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
+    await waitFor(() => expect(mockAskStream).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(String(mockAskStream.mock.calls[0][1].body));
+    expect(body.skill_id).toBe('usp_version_lookup');
+    expect(body.reference_ticket_id).toBe(0);
+    await flush();
+  });
+
 });
