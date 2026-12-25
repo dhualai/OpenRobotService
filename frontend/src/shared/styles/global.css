@@ -2800,11 +2800,28 @@ html, body, #root {
 /* AI 占位：组件库 Loading 图标 + 逐字跳动（简洁无卡片，纯黑加粗）。
    支持任意字数：每字通过 style="--i:N" 赋动画延迟，替代原 nth-of-type 1/2/3 写死 */
 .chat-bubble__typing {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  align-items: flex-start;
   gap: 6px;
   padding: 4px 2px;
+  max-width: 100%;
+  min-width: 0;
   color: #000; /* Loading 圆圈用 currentColor 继承纯黑 */
+}
+/* 状态文案可能很长（如「对比版本差异中（v2.5.3 → v2.7.3）…」）：字符放在
+   可换行的文本容器内，避免逐个字符作为 flex item 横向撑出屏幕。 */
+.chat-bubble__typing-text {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.chat-bubble__typing > .t-loading {
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 /* TDesign Loading 圆圈：覆盖默认品牌色为纯黑（含 gradient/circular 内部） */
 .chat-bubble__typing .t-loading,
@@ -2814,6 +2831,7 @@ html, body, #root {
 }
 /* 逐字跳动：纯黑 + 轻微上下浮动，生动不刺眼 */
 .chat-bubble__typing .chat-bubble__typing-char {
+  display: inline-block;
   font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.5px;
