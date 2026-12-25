@@ -470,7 +470,7 @@ class Supervisor:
                 为 None 时用内置默认 prompt。
         """
         self._llm = llm_client
-        self._build_plan_prompt = plan_prompt_builder or self._default_plan_prompt
+        self._build_plan_prompt = plan_prompt_builder or (self._investigation_prompt if investigation else self._default_plan_prompt)
         self._investigation = investigation
         self._runtime_ctx: dict = {}  # 由 run() 设置；派能力时注入 kwargs
 
@@ -515,6 +515,17 @@ class Supervisor:
             "需要向用户确认的具体问题（每一项都应是可直接回答的高价值问题，不要笼统）**；\n"
             "- ask_user=true 时仍可同时派 plan（先用已有依据尽量排查 + 顺带询问缺失项）；"
             "仅当 plan 为空时才作为纯澄清请求返回。\n"
+        )
+
+    @staticmethod
+    def _investigation_prompt(task_context: str, cap_names: list[str]) -> str:
+        """工具计划与排查判断共用一次请求，不再同时索取另一套理由和澄清清单。"""
+        caps = "\n".join(f"- {n}: {_cap_desc(n)}" for n in cap_names) or "无"
+        return (
+            f"可用能力：\n{caps}\n\n{task_context}\n\n"
+            "提交 complexity、plan 和 assessment。只派能改变判断且尚无结果的取证，"
+            "无须取证用 simple 和空计划，单项用 medium，多项用 complex。"
+            "plan 每步用 capability、goal、params，有先后依赖才填 after。"
         )
 
     # ── 主入口 ──
@@ -777,10 +788,10 @@ class Supervisor:
             tool = _PLAN_TOOL
             if self._investigation:
                 from copy import deepcopy
-                from ai.agents.AiTaskPlatform.troubleshoot.investigation import ASSESSMENT_SCHEMA
                 tool = deepcopy(_PLAN_TOOL)
                 schema = tool["function"]["parameters"]
-                schema["properties"]["assessment"] = ASSESSMENT_SCHEMA
+                schema["properties"].pop("reasoning")
+                schema["properties"]["assessment"] = self._investigation.plan_schema()
                 schema["required"].append("assessment")
             resp = await complete_with_tools(
                 tools=[tool],
@@ -816,9 +827,9 @@ class Supervisor:
         prompt = self._build_plan_prompt(task_context, caps)
         if self._investigation:
             # 原生工具已有 schema，仅纯 JSON 路径需要另附字段说明。
-            from ai.agents.AiTaskPlatform.troubleshoot.investigation import FIELDS
+            fields = self._investigation.plan_schema()["properties"]
             prompt += "\n顶层 assessment 的 pending 为字符串数组，其他字段为字符串：" + "；".join(
-                f"{name}={description}" for name, description in FIELDS.items()
+                f"{name}={field['description']}" for name, field in fields.items()
             )
         for attempt in range(SOFT_LIMIT + 1):
             raw = await self._llm.complete(

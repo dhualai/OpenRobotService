@@ -598,7 +598,7 @@ class DiscussFlow:
                 f"用户问题: {query or '（本轮用户仅@U老师未附加文字，请基于下方讨论历史延续解答）'}\n"
                 f"{quoted_comment}"
                 f"{memory_block}"
-                f"本工单讨论历史（按时间，前文结论和追问都要接着用）:\n{discussion_history}\n"
+                f"本工单讨论历史（按时间，区分现场反馈与此前推测）:\n{discussion_history}\n"
                 f"{att_inventory}\n"
                 f"本次新增/未解读附件（需重点分析）:\n{new_txt}\n"
                 f"历史已解读附件摘要（**仅作历史参考**：图片结论稳定可复述；"
@@ -765,7 +765,8 @@ class DiscussFlow:
                 "complexity": sup_result.get("complexity"),
                 "plan": sup_result.get("plan", []),
                 "todo": final_todo,
-                "decision": sup_result.get("_decision"),
+                # 首轮只记录派发决策，草稿不能覆盖工具回传后的实际判断。
+                "decision": {k: v for k, v in (sup_result.get("_decision") or {}).items() if k != "assessment"},
                 "run_id": run_id,
                 # 每轮派了什么、为什么停（多轮追规的可观测点，供 trace 与排查）
                 "rounds": sup_result.get("rounds") or [],
@@ -787,7 +788,7 @@ class DiscussFlow:
             if investigation and investigation.handles(results):
                 turn = investigation.collect(results)
                 turn["through"] = through
-                reasoning_trace["investigation"] = {**turn, "assessment": investigation.assessment}
+                reasoning_trace["investigation"] = dict(turn)
             elif clarify_questions:
                 is_clarify = True
                 logger.info(f"[discuss] ask_user 澄清：附带确认 {len(clarify_questions)} 项问题")
@@ -823,7 +824,10 @@ class DiscussFlow:
                     logger.warning(f"[discuss] 写回附件记忆失败: {exc}")
 
         if not turn:
-            runtime_ctx["investigating_fault"] = False
+            # 规划回退或协议不完整时，普通回复也应看到相同的证据边界。
+            runtime_ctx["investigating_fault"] = bool(investigation and investigation.scope not in ("other", "unknown"))
+            if runtime_ctx["investigating_fault"]:
+                facultative += investigation.fallback_context()
         guard = investigation.reply_guard(questions=clarify_questions, history=discussion_history) if turn else None
         if guard and not guard.needs_citation(self._llm_client):
             # 纯讨论已在规划阶段给出建议，不再构造一份不会使用的提示或压缩历史。
@@ -873,6 +877,10 @@ class DiscussFlow:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
             reasoning_trace["investigation"].update(turn)
+            reasoning_trace["investigation"]["assessment"] = {
+                "scope": investigation.scope, "step": turn.get("step"),
+                "reply": reply, "check": turn.get("action"),
+            }
         self._add_trace(self.NODE_LLM, "ok", output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
         if reply != draft:

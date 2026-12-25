@@ -136,28 +136,35 @@ def _without_repeat(message, check):
     """只保留可独立阅读的解释，不能裁出半句操作或绕开全文校验。"""
     if not message or not check or check not in message:
         return message
-    before = message.partition(check)[0].rstrip()
-    if before.endswith(("。", "！", "？")):
+    prefix = message.partition(check)[0]
+    before = prefix.rstrip()
+    if prefix.endswith("\n") or before.endswith(("。", "！", "？")):
         return _reply({"reply": before})
     return None
 
 
-def validate_draft(raw):
+def validate_draft(raw, *, separate=False):
     """只对整段或独立字段做选择，不剪接未通过校验的模型正文。"""
-    if "reply" not in raw:
+    if "reply" not in raw and (not separate or "insight" in raw or "branches" in raw):
         check, branches = _legacy_proposal(raw)
         return Draft(check=check, insight=_public_text(raw.get("insight")), branches=branches)
 
     message = _reply(raw)
-    check = _public_text(raw.get("check"), limit=220)
+    # 新协议两段各自完整，判断不合格不影响独立的取证建议。旧协议的检查可能只是正文片段。
+    check = _reply({"reply": raw.get("check")}) if separate else _public_text(raw.get("check"), limit=220)
     if message:
+        if separate and check and check not in message:
+            # 分段表达仍按整篇复核，禁止拼出未通过校验的跨段内容。
+            joined = (message + check).replace("\n", "")
+            if _public_text(joined, limit=960):
+                return Draft(message + "\n" + check, check)
         return Draft(message, check if check and check in message else None)
-    if raw["reply"] == "":
+    if (separate and check) or raw.get("reply") == "":
         return Draft(check, check)
 
     # 操作相关措辞可能仅描述现场事件。舍弃整段推断，独立核验只读检查。
     # 敏感、伪造、跨行拼接或格式异常的正文不走降级路径。
-    content = _content(raw["reply"], 480)
+    content = _content(raw.get("reply"), 480)
     if not content or _instruction(content, _CHANGE):
         return Draft()
     if check:
