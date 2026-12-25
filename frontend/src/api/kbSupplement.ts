@@ -138,7 +138,7 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
 }
 
 /** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。
- *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 7 天后。 */
+ *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 30 天后。 */
 export async function createSupplementTicket(
   id: string,
   assignee: string,

@@ -58,6 +58,14 @@ REVIEWERS = {
 
 QTYPES = ("故障处置", "操作指引", "功能咨询", "状态查询", "资料查询", "其他")
 
+# 知识补充单默认截止时间（天）：提单时未指定 deadline 则按当前时间 + 30 天
+KB_SUPPLEMENT_TICKET_DEADLINE_DAYS = 30
+
+
+def _default_supplement_deadline(now_dt: datetime) -> datetime:
+    """知识补充单未传截止时间时的默认截止时间：当前 + 30 天。"""
+    return now_dt + timedelta(days=KB_SUPPLEMENT_TICKET_DEADLINE_DAYS)
+
 # 可发起补充工单的人（姓名/用户名，逗号分隔）。当前只有胡健楠，加人改环境变量即可
 OPERATORS = {x.strip() for x in os.getenv(
     "KB_SUPPLEMENT_OPERATORS", "胡健楠").split(",") if x.strip()}
@@ -937,7 +945,7 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
-    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 30 天后
     deadline_at: Optional[datetime] = None
 
 
@@ -956,7 +964,7 @@ async def create_supplement_ticket(
 
     - 复用通用建单服务，不走前端提单表单；无项目、优先级默认「中」
     - 专属号从 1 起：metadata.kb_no = 现有最大号 + 1，界面显示「知识补充 #n」
-    - 截止时间统一 +7 天
+    - 截止时间默认 +30 天（未传 deadline_at 时）
     - 幂等：已有在途工单直接返回原单
     """
     user = _require_operator(user)
@@ -1000,7 +1008,7 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
-    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    # 截止时间：可按接单人时间调整；不传默认 30 天后。只接受未来 180 天内。
     now_dt = datetime.now(timezone.utc)
     deadline = req.deadline_at
     if deadline is not None:
@@ -1011,7 +1019,7 @@ async def create_supplement_ticket(
         if deadline > now_dt + timedelta(days=180):
             raise HTTPException(400, "截止时间不能超过 180 天")
     else:
-        deadline = now_dt + timedelta(days=7)
+        deadline = _default_supplement_deadline(now_dt)
 
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")
