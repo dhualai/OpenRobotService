@@ -26,6 +26,10 @@ COLLECTED_TO_TICKET = {
     "support_type": "support_type",
     "preferred_response": "preferred_response",
 }
+REQUEST_FIELDS = {
+    "support_type": "支持类型", "scenario": "需求场景", "expected_effect": "预期效果",
+    "expected_result": "预期结果", "actual_result": "实际结果", "steps_to_reproduce": "复现步骤",
+}
 _USELESS_COLLECTED = {"", "无", "未知", "none", "null", "n/a"}
 
 
@@ -67,6 +71,17 @@ class TicketContext(BaseModel):
     # === 人员/项目信息 ===
     project_name: Optional[str] = Field(None, description="项目名称 ↔ tasks.project_name")
     project_id: Optional[str] = Field(None, description="项目ID/代码 ↔ tasks.project_id(→project.code)")
+    # 仅由派单主链根据项目主数据填充，不从题面或诊断摘要提取。
+    project_verified: bool = Field(False, exclude=True)
+    project_manager_id: Optional[str] = Field(None, exclude=True)
+
+    @property
+    def project_scope(self) -> str:
+        code = (self.project_id or "").strip()
+        if code == "000" or (not code and (self.project_name or "").strip() == "USP产品"):
+            return "USP产品"
+        return "现场项目" if self.project_verified else "归属未知"
+
     creator: Optional[str] = Field(None, description="发起人 ↔ tasks.created_by")
     assignee: Optional[str] = Field(None, description="当前接单人 ↔ tasks.assigned_to")
     contact: Optional[str] = Field(None, description="联系人 ↔ tasks.customer")

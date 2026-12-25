@@ -20,7 +20,7 @@
 """
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from ai.core.logging import get_logger
 from ai.agents.AiDiagnosisPlatform.assigner.settings import AssignerConfig
@@ -37,6 +37,36 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
 )
 
 logger = get_logger("ASSIGNER")
+
+
+class _Project(NamedTuple):
+    code: str
+    name: str
+    contact_person_id: Optional[str]
+    project_manager_id: Optional[str]
+    project_manager: Optional[str]
+
+
+def _project_snapshot(db, row):
+    """仅补齐当前派单快照，不写项目表。已有 ID 即使失效也不按姓名另找人。"""
+    manager_id = (row.project_manager_id or "").strip() or None
+    name = (row.project_manager or "").strip()
+    if not manager_id and name and row.code != "000":
+        from ai.core.database import User
+        from sqlalchemy import func
+        from sqlalchemy.exc import SQLAlchemyError
+        try:
+            matches = db.query(User.id, User.name).filter(
+                User.status == "active", func.trim(User.name) == name,
+            ).all()
+        except SQLAlchemyError:
+            logger.warning("核对项目经理姓名失败，保留项目对接人和项目归属")
+        else:
+            # 数据库排序规则可能忽略大小写，仍以去除首尾空白后的完整姓名为准。
+            ids = [uid for uid, actual in matches if (actual or "").strip() == name]
+            if len(ids) == 1:
+                manager_id = ids[0]
+    return _Project(row.code, row.name, row.contact_person_id, manager_id, name)
 
 _YAORENBA_PROJECT_MARKER = "摇人吧服务号"
 _FIELD_TEXT_MARKERS = (
@@ -152,15 +182,20 @@ class DispatchFlow:
         if specified_unresolved:
             logger.info(f"{ltag} Step0 指定人未命中，记下 specified_name={specified_unresolved!r} 进入后续")
 
-        # ── 项目对接人（双树候选标签 + Step7 兜底用；可能为 None）──
+        # 项目对接人可承接项目咨询，也用于 Step7 兜底。
         project = self._load_project_row(ticket_context)
+        if project:
+            ticket_context = ticket_context.model_copy(update={
+                "project_verified": True, "project_id": project.code, "project_name": project.name,
+                "project_manager_id": project.project_manager_id,
+            })
         contact_assignee_id = self._resolve_contact_assignee(ticket_context, project)
         contact_name = None
         if contact_assignee_id:
             contact_name = next(
                 (e.name for e in engineer_profiles if e.id == contact_assignee_id), contact_assignee_id,
             )
-            logger.info(f"{ltag} 项目对接人: {contact_name}({contact_assignee_id})（只打标，不加分）")
+            logger.info(f"{ltag} 项目对接人: {contact_name}({contact_assignee_id})")
 
         # ── 用户倾向处理人（前端传 ticket.preferred_assignee=users.id；未传不生效）──
         # 连续两次同一倾向人 ID → 无条件直派（不问画像全不全）。
@@ -383,10 +418,11 @@ class DispatchFlow:
             db = SessionLocal()
             try:
                 query = db.query(ProjectDelivery)
-                row = query.filter(ProjectDelivery.code == code).first() if code else None
-                if not row and name:
-                    row = query.filter(ProjectDelivery.name == name).first()
-                return row
+                if code:
+                    row = query.filter(ProjectDelivery.code == code).one_or_none()
+                else:
+                    row = query.filter(ProjectDelivery.name == name).one_or_none()
+                return _project_snapshot(db, row) if row else None
             finally:
                 db.close()
         except Exception as e:
@@ -408,11 +444,11 @@ class DispatchFlow:
         return cid
 
     def _pm_from_row(self, row, engineers, users) -> Tuple[Optional[str], Optional[str]]:
-        """本单 project.project_manager_id；姓名优先用表字段，再从候选人/用户表补。"""
+        """使用项目快照已核对的经理 ID，展示姓名以在职账号为准。"""
         pmid = (getattr(row, "project_manager_id", None) or "").strip()
         if not pmid:
             return None, None
-        name = (getattr(row, "project_manager", None) or "").strip()
+        name = (users or {}).get(pmid) or (getattr(row, "project_manager", None) or "").strip()
         if not name:
             name = next((e.name for e in (engineers or []) if e.id == pmid), "")
         return pmid, name or (users or {}).get(pmid) or pmid

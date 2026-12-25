@@ -26,6 +26,12 @@ from ai.agents.AiDiagnosisPlatform.proper_noun_guard import (
     ProperNounGuard,
     extract_protected_terms,
 )
+from ai.agents.AiDiagnosisPlatform.action_boundary import (
+    TICKET_ACTION_BOUNDARY_RULE,
+    TICKET_REF_READONLY_NOTE,
+    guard_fake_ticket_action_claim,
+    is_ticket_action_request,
+)
 
 logger = get_logger("AI")
 
@@ -2018,6 +2024,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 - `reset_ticket`：对话里已有工单草稿，但用户本轮要提的是**另一个新问题**的单（话题已切换，旧草稿是别的问题的）→ true，服务端会清掉旧草稿和旧字段重新收集；给旧草稿补充信息、或没有旧草稿时一律 false
 - `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容。🔴 如果用户引用的是**已经提交过**的工单号、只是在查询/要求处理/指派该单，并没有描述新的问题，不要 action=submit、不要生成新工单；只有明确说明「这是新问题/新需求」并给出内容时才提单。
 🔴 **能力边界**：你没有任何系统操作能力——不能注册/创建/重置账号、不能改平台配置、不能发通知、不能操作车辆或工单状态。知识库描述的平台功能（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**：用户发出这类指令时，只解释平台会怎么处理、引导用户走正确入口，**绝不声称「已完成/已注册/已创建/已提交」**——你的话不产生任何系统动作，唯一能做的真实动作是生成工单草稿（且需用户确认）
+🔴 **工单操作边界**：你只能查看和解释工单，没有任何操作工单的权限——不能撤回/撤销/取消工单、转派/改派/重新指派、启动/开始处理、关闭/完成/解决、升级/上报/催办、修改状态/优先级/处理人、删除或重开。用户要求你代为操作时，明确说明你没有权限、无法代为处理，并引导用户在工单详情页或历史工单列表自行操作（或联系有权限的同事）；绝不答应代为操作，绝不声称「已收到撤回/改派请求」「将为你撤回/改派」「已提交/已受理/已登记」「工单状态已变为已取消/处理中/已关闭」等——你的回复不会产生任何系统动作
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
 🔴 **「用户引用的历史工单」区块非空时**：用户已指代工单，工单内容已由系统查到（可能有多张引用工单，按 #工单号区分，只归属各自的 #号，不要把一张单的描述或结论套到另一张单上）——
@@ -2176,6 +2183,9 @@ _PLANNER_SYSTEM = (
     "描述需求或现象的名词短语/标题式粘贴（如「注册账号支持请求」「充电故障上报」）"
     "都不是 ticket——哪怕字面有「请求/申请/上报」，没有「帮我转工单/提单」的"
     "动作意图就判 diagnosis。"
+    "🔴 用户要求你代为操作一张**已有工单**（撤回/撤销/取消工单、转派/改派/重新指派、"
+    "启动/开始处理、关闭/完成/解决、修改状态/优先级/处理人、催办/升级上报等）不属于 ticket"
+    "（不是创建新工单），判 diagnosis，不调用 quick_ticket，不进入提单流程。"
     "已经生成工单草稿后，用户对工单的**补充说明**（如「提给XX」「还有个补充，是XX时间发生的」）也属于 ticket。"
     "🔴 最近对话里刚生成过工单草稿/正在常规提单流程中时，用户的**取消/放弃/收尾话术**"
     "（如「算了」「不提了」「不用转了」「取消」「不要了」）也属于 ticket——"
@@ -2488,8 +2498,11 @@ class AiDiagnosisPlatform:
         task = tasks.pop(session_id, None)
         return await self._await_noun_guard_task(task, timeout=2.0, session_id=session_id)
 
-    async def _guard_stream_events(self, events, guard_task, session_id: str):
-        """包装 _agent_think_stream：对 token 流和 result.message 做专有名词纠错。
+    async def _guard_stream_events(self, events, guard_task, session_id: str,
+                                   query: str = ""):
+        """包装 _agent_think_stream：对 token 流和 result.message 做专有名词纠错，
+        并在用户要求「操作工单」（撤回/改派/关闭等）的轮次缓冲整段回复，
+        拦截模型谎称已收到/将代办/已办完工单操作的虚假受理话术。
 
         抽取任务与主回答并发；首个 token 到达时最多等 0.8s（通常早已完成），
         仍未完成则取消抽取、本轮跳过校验，绝不为了校验拖慢回答。
@@ -2497,6 +2510,11 @@ class AiDiagnosisPlatform:
         guard = None
         terms = None
         resolved = False
+        # 工单操作祈使请求：模型没有任何操作工单的工具，回复必须先整段缓冲，
+        # 等 result 时统一过机械 guard（避免流式把「好的，已收到撤回请求」先发出去）。
+        buffer_action = is_ticket_action_request(query)
+        action_buf: list[str] = []
+        action_flushed = False
 
         async def _ensure_guard():
             nonlocal guard, terms, resolved
@@ -2515,7 +2533,10 @@ class AiDiagnosisPlatform:
                 data = ev.get("data", "") or ""
                 out = g.feed(data) if g is not None else data
                 if out:
-                    yield {"event": "token", "data": out}
+                    if buffer_action:
+                        action_buf.append(out)
+                    else:
+                        yield {"event": "token", "data": out}
             elif et == "result":
                 g = await _ensure_guard()
                 data = ev.get("data")
@@ -2524,23 +2545,65 @@ class AiDiagnosisPlatform:
                     if g is not None:
                         tail = g.flush()
                         if tail:
-                            yield {"event": "token", "data": tail}
+                            if buffer_action:
+                                action_buf.append(tail)
+                            else:
+                                yield {"event": "token", "data": tail}
                         message = data.get("message")
                         if isinstance(message, str) and message:
                             fixed = g.fix_text(message)
                             if fixed != message:
                                 data["message"] = fixed
+                    if buffer_action:
+                        _buffered_chunks = list(action_buf)
+                        action_buf.clear()
+                        _stream_text = "".join(_buffered_chunks)
+                        _orig_msg = (data.get("message")
+                                     if isinstance(data.get("message"), str) else "")
+                        _guard_src = _stream_text or _orig_msg
+                        _guarded = guard_fake_ticket_action_claim(
+                            _guard_src, query) if _guard_src else _guard_src
+                        if _guarded != _guard_src:
+                            # 虚假受理/执行话术：用确定性边界回复替换整段正文
+                            for _i in range(0, len(_guarded), 500):
+                                yield {"event": "token",
+                                       "data": _guarded[_i:_i + 500]}
+                            data["message"] = _guarded
+                        else:
+                            if _stream_text:
+                                for _chunk in _buffered_chunks:
+                                    yield {"event": "token", "data": _chunk}
+                            elif _guarded:
+                                # 分支抑制了 token 只给 result.message：一次性补发
+                                for _i in range(0, len(_guarded), 500):
+                                    yield {"event": "token",
+                                           "data": _guarded[_i:_i + 500]}
+                            if _orig_msg:
+                                data["message"] = guard_fake_ticket_action_claim(
+                                    _orig_msg, query)
+                        action_flushed = True
                 yield {"event": "result", "data": data}
             else:
                 if guard is not None:
                     tail = guard.flush()
                     if tail:
-                        yield {"event": "token", "data": tail}
+                        if buffer_action:
+                            action_buf.append(tail)
+                        else:
+                            yield {"event": "token", "data": tail}
                 yield ev
         if guard is not None:
             tail = guard.flush()
             if tail:
-                yield {"event": "token", "data": tail}
+                if buffer_action:
+                    action_buf.append(tail)
+                else:
+                    yield {"event": "token", "data": tail}
+        if buffer_action and not action_flushed and action_buf:
+            _stream_text = "".join(action_buf)
+            _guarded = guard_fake_ticket_action_claim(_stream_text, query)
+            for _i in range(0, len(_guarded), 500):
+                yield {"event": "token", "data": _guarded[_i:_i + 500]}
 
     def _cleanup_kb_image_urls(self, text: str) -> str:
         """对最终回答里的 KB 图片 URL 做兜底清洗：补回缺失的 /media/ 段。
@@ -3192,7 +3255,8 @@ class AiDiagnosisPlatform:
                 round=state.diagnosis_rounds,
                 session_state=self._escape_format(session_state),
                 ticket_ref_context=self._escape_format(
-                    f"{state.ticket_ref_context}\n（以上可能包含多张引用工单，按 #工单号区分，只归属各自工单、不要混用；基于这些内容回答/取用，不要说无法查看）"
+                    (f"{state.ticket_ref_context}\n（以上可能包含多张引用工单，按 #工单号区分，只归属各自工单、不要混用；基于这些内容回答/取用，不要说无法查看）"
+                     + TICKET_REF_READONLY_NOTE)
                     if getattr(state, "ticket_ref_context", "") else "（无）"),
                 ticket_collecting_context=self._escape_format(ticket_collecting_context),
             )
@@ -4139,6 +4203,18 @@ class AiDiagnosisPlatform:
         # context_start（手工截断会让 save_memory 看不到 dropped，下标每轮偏 1，
         # 与 1211 空对话事故同源，缓存恢复/收集轮会持续漏看上一句）。
         memory = await self._memory_manager.get_memory(session_id)
+        # 工单操作边界兜底：用户要求「帮我撤回/改派/关闭…」时，模型谎称已受理/
+        # 将代办的回复会落库并展示给用户；落盘前按本轮用户消息做机械拦截。
+        try:
+            _last_user_q = ""
+            for _turn in reversed(memory.turns or []):
+                if isinstance(_turn, dict) and _turn.get("role") == "user":
+                    _last_user_q = str(_turn.get("content") or "")
+                    break
+            if _last_user_q and message:
+                message = guard_fake_ticket_action_claim(message, _last_user_q)
+        except Exception as e:  # noqa: BLE001 边界校验异常不影响正常落库
+            logger.warning(f"[ticket_action_guard] 落盘兜底校验失败（忽略）: {e}")
         memory.turns.append({"role": "assistant", "content": message})
         # 保护并发：prepare_ticket 可能在流式输出期间写入了状态，但本回合也可能
         # 刚更新过 required_fields/collecting（reset_ticket、新收集轮）。用回合
@@ -4364,7 +4440,8 @@ class AiDiagnosisPlatform:
             "（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**："
             "用户发出这类指令时，只说明平台会怎么处理、引导用户走正确入口，"
             "绝不声称「已完成/已注册/已创建/已提交」——你的话不产生任何系统动作\n"
-            "- 🔴 提单门槛：只有用户明确表达提单诉求（“转工单”“提单”“帮我建单”）"
+            + TICKET_ACTION_BOUNDARY_RULE
+            + "- 🔴 提单门槛：只有用户明确表达提单诉求（“转工单”“提单”“帮我建单”）"
             "才进入提单话题；用户只是咨询、提问、描述需求或粘贴工单标题时正常答疑，"
             "绝不自行启动提单或字段收集；判断适合转工单时最多在结尾加一句"
             "「需要的话我可以帮你转工单」\n"
@@ -4379,8 +4456,9 @@ class AiDiagnosisPlatform:
                 and state.ticket_ref_context not in (reference_docs or "")):
             system_prompt += (
                 "\n## 用户引用的历史工单（系统已查到，回答/提单基于此内容，"
-                "不要说无法查看；可能有多张，按 #工单号区分，不要把不同工单的内容混用）\n"
-                + state.ticket_ref_context + "\n")
+                "不要说无法查看；可能有多张，按 #工单号区分，不要把不同工单的内容混用；"
+                "但只能查看不能操作）\n"
+                + state.ticket_ref_context + TICKET_REF_READONLY_NOTE + "\n")
         # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
         # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
         system_prompt += _language_directive(request.language, request.query)
@@ -4811,8 +4889,9 @@ class AiDiagnosisPlatform:
         if not plan and not code_plan:
             if state.ticket_ref_context:
                 return ("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
-                        "系统已查到，回答工单相关问题基于此内容，不要说无法查看）：\n"
-                        + state.ticket_ref_context)
+                        "系统已查到，回答工单相关问题基于此内容，"
+                        "不要说无法查看；但只能查看不能操作）：\n"
+                        + state.ticket_ref_context + TICKET_REF_READONLY_NOTE)
             return ""
 
         async def _run_one(name: str, args: dict):
@@ -4935,8 +5014,9 @@ class AiDiagnosisPlatform:
             ticket_blocks = [state.ticket_ref_context]
         if ticket_blocks:
             parts.append("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
-                         "系统已查到，回答工单相关问题基于此内容，不要说无法查看）：\n"
-                         + "\n\n".join(ticket_blocks))
+                         "系统已查到，回答工单相关问题基于此内容，"
+                         "不要说无法查看；但只能查看不能操作）：\n"
+                         + "\n\n".join(ticket_blocks) + TICKET_REF_READONLY_NOTE)
         if ticket_list_blocks:
             parts.append("\n\n".join(ticket_list_blocks))
         if proj_blocks:
@@ -7922,7 +8002,7 @@ class AiDiagnosisPlatform:
         _noun_guard_task = self._start_noun_guard_task(request.session_id, request.query)
         async for event in self._guard_stream_events(
                 self._agent_think_stream(request, agent_state, memory),
-                _noun_guard_task, request.session_id):
+                _noun_guard_task, request.session_id, query=request.query):
             yield event
 
     async def _agent_think_stream(self, request: DiagnosisRequest, state: AgentState, memory):

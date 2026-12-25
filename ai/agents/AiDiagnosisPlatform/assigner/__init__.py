@@ -117,8 +117,9 @@ async def assign_ticket(
     prev_assignee: Optional[str] = None,  # 重新派单前的原处理人 users.id（识别"对谁不满意/换掉谁"）
     curr_step_name: Optional[str] = None,  # 提单时记下的当前阶段（tasks.curr_step_name）
     public_ai_summary: Optional[str] = None,
+    request_fields: Optional[Dict[str, str]] = None,
 ):
-    from ai.agents.AiDiagnosisPlatform.assigner.schemas import TicketContext
+    from ai.agents.AiDiagnosisPlatform.assigner.schemas import REQUEST_FIELDS, TicketContext
     from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import load_engineers
 
     engineers = load_engineers()
@@ -164,6 +165,7 @@ async def assign_ticket(
         preferred_assignee_remark=preferred_assignee_remark,
         prev_assignee=prev_assignee,
         curr_step_name=curr_step_name,
+        **{k: v for k, v in (request_fields or {}).items() if k in REQUEST_FIELDS},
     )
 
     # 复用进程级 DispatchFlow 单例（由 ensure_dispatch_ready 懒加载/预热）
