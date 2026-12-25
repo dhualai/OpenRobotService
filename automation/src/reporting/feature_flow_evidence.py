@@ -171,7 +171,7 @@ def _html(value: object) -> str:
     return escape(_redact(value))
 
 
-def _screenshot_links(output: Path, screenshots: list[dict]) -> str:
+def _screenshot_links(output: Path, screenshots: list[dict], *, preview: bool = False) -> str:
     links = []
     for screenshot in screenshots:
         relative = Path(screenshot["path"])
@@ -179,8 +179,11 @@ def _screenshot_links(output: Path, screenshots: list[dict]) -> str:
         if not image.is_relative_to(output) or not image.is_file():
             continue
         url = quote(relative.as_posix(), safe="/")
-        links.append(f'<a href="{url}">{_html(screenshot["label"])}</a>')
-    return " · ".join(links)
+        label = _html(screenshot["label"])
+        if preview:
+            label = f'<img src="{url}" alt="{label}" loading="lazy">{label} · 看原图'
+        links.append(f'<a href="{url}">{label}</a>')
+    return ("" if preview else " · ").join(links)
 
 
 def _step_rows(output: Path, steps: dict) -> str:
@@ -235,6 +238,79 @@ def _case_section(output: Path, case: dict) -> str:
     )
 
 
+def _transfer_section(output: Path, case: dict) -> str:
+    steps = case["steps"]
+    passed = sum(step.get("outcome") == "passed" for step in steps.values())
+    failed = [key for key, step in steps.items() if step.get("outcome") in {"failed", "broken"}]
+    heading = f"{passed} 个步骤全部通过" if passed and passed == len(steps) else f"已通过 {passed} / {len(steps)} 步"
+    pending = len(steps) - passed - len(failed)
+    problem = ""
+    if failed:
+        links = "、".join(f'<a href="#{_html(key)}">{_html(steps[key]["action"])}</a>' for key in failed)
+        problem = f"<p>未通过或执行异常 {len(failed)} 步 · {links}</p>"
+    if pending:
+        problem += f"<p>尚未验证 {pending} 步</p>"
+
+    ticket = str(case.get("ticket_id") or "")
+    ticket_label = "测试工单尚未创建"
+    if re.fullmatch(r"[0-9]+", ticket):
+        ticket_label = f'<a href="https://usp.ep-zl.com/t/app/tasks/{ticket}">测试工单 #{ticket}</a>'
+    highlights = {
+        "permissions_after": ("改派后谁能操作", "原处理人不能再处理这张工单，新处理人可以继续处理。"),
+        "resolve": ("谁解决了工单", "新处理人提交解决说明，提单人看到了工单进入「已解决」。"),
+        "close": ("谁关闭了工单", "提单人点击「确认关闭」，工单进入「已关闭」。"),
+    }
+    checkpoints = []
+    for key, (label, description) in highlights.items():
+        if key not in steps:
+            continue
+        outcome = steps[key].get("outcome", "unverified")
+        result = description if outcome == "passed" else _STEP_RESULTS.get(outcome, _STEP_RESULTS["unverified"])
+        checkpoints.append(f'<li><a href="#{key}">{_html(label)}</a><p>{_html(result)}</p></li>')
+
+    details = []
+    for number, (key, step) in enumerate(steps.items(), 1):
+        outcome = step.get("outcome", "unverified")
+        status = _STEP_RESULTS.get(outcome, _STEP_RESULTS["unverified"])
+        actual = step.get("actual") or ("执行到此处时中断" if key in failed else status)
+        if key == "transfer" and outcome == "passed":
+            actual = "页面提交成功，系统确认这张工单已交给新处理人。"
+        screenshots = _screenshot_links(output, step.get("screenshots", []), preview=True)
+        gallery = ""
+        if screenshots:
+            gallery = (
+                f'<details><summary>查看截图</summary><div class="shots">{screenshots}</div></details>'
+            )
+        technical = [step.get("error"), *step.get("screenshot_errors", [])]
+        if step.get("http_status"):
+            technical.append(f"HTTP {step['http_status']}")
+        diagnostic = "<br>".join(_html(item) for item in technical if item)
+        if diagnostic:
+            diagnostic = f"<details><summary>查看技术细节</summary><p>{diagnostic}</p></details>"
+        details.append(
+            f'<li id="{_html(key)}"><h3>第 {number} 步 · {_html(step["action"])} '
+            f'<span class="{_html(outcome)}">{_html(status)}</span></h3>'
+            f'<p><strong>谁操作</strong> {_html(step["role"])}</p>'
+            f'<p><strong>预期</strong> {_html(step["expected"])}</p>'
+            f'<p><strong>实际</strong> {_html(actual)}</p>{gallery}{diagnostic}</li>'
+        )
+
+    cleanup = {
+        "not_needed": "正常流程已关闭工单",
+        "closed": "用例中断后已清理关闭工单",
+        "failed": "工单清理未确认",
+        "not_created": "本轮未创建工单",
+    }.get(case.get("cleanup"))
+    cleanup_note = f"<p>{_html(cleanup)}</p>" if cleanup else ""
+    return (
+        f'<section class="transfer-overview"><p>{ticket_label}</p><h2>{heading}</h2>{problem}'
+        f'<ul class="checkpoints">{"".join(checkpoints)}</ul></section>'
+        f'<section><h2>逐步核对</h2><ol class="transfer-steps">{"".join(details)}</ol></section>'
+        f'<section><details><summary>运行记录</summary><p>执行编号 {_html(case.get("run_id", output.name))}'
+        f' · 用例编号 {_html(case["case_id"])}</p>{cleanup_note}{_junit_section(output / "junit.xml")}</details></section>'
+    )
+
+
 def _junit_section(path: Path) -> str:
     if not path.is_file():
         return "<p>本次未生成 pytest 执行记录。请查看运行入口的终端输出。</p>"
@@ -274,14 +350,20 @@ def write_summary(
     output = Path(output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
     sections = []
+    transfer_report = False
     if preflight_error:
         sections.append(f"<section><h2>测试未启动</h2><p>{_html(preflight_error)}</p></section>")
     for path in sorted((output / "case-evidence").glob("*.json")):
         case = json.loads(path.read_text(encoding="utf-8"))
-        sections.append(_case_section(output, case))
+        if case["case_id"] == "UI-TICKET-TRANSFER-001":
+            sections.append(_transfer_section(output, case))
+            transfer_report = True
+        else:
+            sections.append(_case_section(output, case))
     if not sections:
         sections.append("<p>本次未到达页面操作。下方为用例执行记录。</p>")
-    sections.append(_junit_section(output / "junit.xml"))
+    if not transfer_report:
+        sections.append(_junit_section(output / "junit.xml"))
     if (output / "allure-report" / "index.html").is_file():
         sections.append("<p><a href='allure-report/index.html'>Allure 报告</a></p>")
 
@@ -297,8 +379,20 @@ def write_summary(
         "vertical-align:top;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere}thead{background:#eaf0f7}"
         "tbody th,td:nth-last-child(2){white-space:nowrap}.failed,.broken{color:#9b241c;font-weight:600}"
         ".passed{color:#11663c}.blocked,.unverified{color:#475569}a{color:#124d9b}"
-        f"</style></head><body><h1>{_html(title)}</h1>"
-        f"{''.join(sections)}</body></html>",
+        "main{max-width:1040px;margin:auto}summary{cursor:pointer;color:#124d9b}"
+        ".transfer-overview{border-top:4px solid #176654;padding:clamp(16px,4vw,32px)}"
+        ".transfer-overview>p:first-child{margin:0}.transfer-overview h2{font-size:clamp(24px,4vw,34px);margin:12px 0}"
+        ".checkpoints{list-style:none;padding:0;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}"
+        ".checkpoints li{background:#f0f6f5;border-radius:8px;padding:14px}.checkpoints a{font-weight:650}"
+        ".checkpoints p{margin:6px 0 0}.transfer-steps{padding:0;list-style:none;display:grid;gap:12px}"
+        ".transfer-steps li{border:1px solid #dbe2eb;border-radius:8px;padding:14px;scroll-margin-top:16px}"
+        ".transfer-steps li:target{border-color:#124d9b;background:#f2f7fd}"
+        ".transfer-steps h3{margin:0 0 8px;font-size:18px}.transfer-steps h3 span{font-size:14px;margin-left:8px}"
+        ".transfer-steps p{margin:4px 0;overflow-wrap:anywhere}.transfer-steps details{margin:8px 0 0}"
+        ".shots{display:flex;align-items:flex-start;flex-wrap:wrap;gap:12px;margin:8px 0}"
+        ".shots a{display:block;max-width:220px}.shots img{display:block;width:100%;height:auto;border:1px solid #dbe2eb;border-radius:6px}"
+        f"</style></head><body><main><h1>{_html(title)}</h1>"
+        f"{''.join(sections)}</main></body></html>",
         encoding="utf-8",
     )
     return destination
