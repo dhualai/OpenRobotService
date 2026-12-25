@@ -1114,14 +1114,7 @@ function statusTextFromEvent(data: Record<string, unknown>): string {
   if (stage === 'tool') {
     const key = typeof data.label_key === 'string' ? data.label_key : '';
     const en = detectLanguage().toLowerCase().startsWith('en');
-    const detail = (data.detail && typeof data.detail === 'object')
-      ? data.detail as Record<string, unknown> : {};
-    if (data.tool === 'search_version_diff' || key === 'status_comparing_versions') {
-      const fv = String(detail.from_version || '').trim().replace(/^v/i, '');
-      const tv = String(detail.to_version || '').trim().replace(/^v/i, '');
-      if (fv && tv) return en ? `Comparing version changes (v${fv} → v${tv})…` : `对比版本差异中（v${fv} → v${tv}）…`;
-      if (tv) return en ? `Comparing version changes (v${tv})…` : `对比版本差异中（v${tv}）…`;
-    }
+    // 版本号仅用于后端 detail 排查；可见阶段文案保持短句单行，窄屏不换行
     return (key && (en ? STATUS_LABEL_EN : STATUS_LABEL_ZH)[key]) || rawLabel || '思考中…';
   }
   if (stage === 'web_searching' || stage === 'tool_running' || stage === 'quick_ticket'
