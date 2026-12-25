@@ -116,7 +116,7 @@ FIELDS = {
     "observed": "实际表现与出处，区分用户描述和直接记录",
     "boundary": "定位到同一实例和时间后，写清最后确定的事实及第一个未知的交接。对每个拟排除的解释，指出哪条直接观测与它矛盾。没有就保留它。",
     "premise": "仍缺证据的关键前提，写成一个短问题。已有则沿用，无则留空。不含编号、原文或个人信息",
-    "addressed": "只有同一对象、同一环节的直接答复才能移除待核项，原样复制该问题。上下游旁证、部分补充或受阻均留空",
+    "addressed": "原样复制被直接回答或明确纠正的一个待核问题。若旧问题前提有误，将仍需验证的部分改写到 premise。无关、仅有旁证或无法对齐对象时留空",
     "response": "只描述对上次建议的反馈：answered 已回答，corrected 前提被纠正，blocked 材料不可得，partial 部分回应，none 未回应或首次。即使未回应，也要独立评估新线索并填写delta",
     "target": "本次待验证的问题，短句含是否，如接收方是否收到同一指令。相同问题沿用原文。已回答则追首个未知交接，受阻换来源，前提纠正则重定位。不含编号、结论或操作",
     "step": "与检查对应的目录编号，不确定或非调度留空",
@@ -128,7 +128,8 @@ FIELDS = {
     "basis": "已实际支持判断的本轮工具名，逗号分隔；仅有题面时留空",
     "insight": "只说本轮证据改变了什么判断。仍有其他解释时点明尚缺的前提，不替未做的检查预判结果。注明转述，不写引文或自称查过现场。无新判断留空。",
     "comparison": "核对的两个来源与字段，用｜分隔，仅名词，不含标识值。相同对照沿用原名；再查同一问题需说明新增了哪一侧记录或哪一段时序。没有对照则留空",
-    "check": "给工程师一个具体的只读检查，说明如何对齐上述记录、看哪个差异。不要把可能结果直接判为原因，不要求现场变更、开放环境或上传原始数据。无下一步留空。",
+    "check": "给工程师一个可执行的只读检查，写明从哪里按什么对象和时间定位、对齐哪些字段。缺标识时说明如何找到。不要要求变更、开放环境或上传原始数据。无下一步留空",
+    "branches": "对应 check 的两种可观察结果分别支持什么判断、下一步查哪一侧。用条件句，不预判现场结果，不把缺记录当未发生。没有可区分的结果则留空",
 }
 ASSESSMENT_SCHEMA = {
     "type": "object",
@@ -307,19 +308,19 @@ def _comparison(value):
 
 
 def _proposal(raw):
-    """新协议直接保留模型的只读建议。旧格式仍按字段校验。"""
+    """检查和结果解释分别校验，解释不能单独替代被拒绝的操作。"""
     if "insight" in raw or "comparison" in raw:
-        if check := _public_text(raw.get("check")):
-            return check
-        # 不截取被拒绝的句子。仅用独立校验的两个短字段生成只读对照。
-        if parts := _comparison(raw.get("comparison")):
-            return f"请按同一对象和时间范围对照「{parts[0]}」与「{parts[1]}」，核对两侧的差异。"
-        return None
-    check = _safe_check(raw.get("check"))
-    branches = raw.get("branches")
-    if check and isinstance(branches, str) and branches.strip():
-        return _safe_check(check.rstrip("。") + "；" + branches.strip()) or check
-    return check
+        check = _public_text(raw.get("check"))
+        if not check and (parts := _comparison(raw.get("comparison"))):
+            check = f"请按同一对象和时间范围对照「{parts[0]}」与「{parts[1]}」，核对两侧的差异。"
+            if raw.get("check"):
+                return check, None
+    else:
+        check = _safe_check(raw.get("check"))
+    branches = _public_text(raw.get("branches"))
+    if check and branches and branches not in check:
+        return check.rstrip("。；") + "；" + branches, branches
+    return check, None
 
 
 class Investigation:
@@ -344,6 +345,12 @@ class Investigation:
             if isinstance(turn.get("pending"), list):
                 self.pending = [q for value in turn["pending"][:MAX_TURNS] if (q := _question(value))]
                 break
+        # 只由上一版纠正移出的疑问，在替换或撤回时重新交给规划器判断。
+        self.replaced = _question(self.turns[-1].get("replaced")) if self.turns else None
+        if self.correction_changed and self.replaced:
+            if self.replaced not in self.pending and self.replaced not in self.reported:
+                self.pending.insert(0, self.replaced)
+            self.replaced = None
         self.fingerprints = {}
         self._planned_results = {}
         self._visible_discussion = ""
@@ -461,14 +468,14 @@ class Investigation:
                 # 追规失败时保留首轮新增的疑问，但不据此关闭既往待核项。
                 self._prior_pending = None
                 self.assessment = {**self.assessment, "stale": True, "insight": None, "check": None,
-                                   "alternative_check": None, "response": None, "addressed": None}
+                                   "alternative_check": None, "branches": None, "response": None, "addressed": None}
             return
         frame["target"] = _target(frame.get("target"))
         frame["premise"] = _question(raw.get("premise"))
         frame["addressed"] = _question(raw.get("addressed"))
         frame["comparison"] = _comparison(frame.get("comparison"))
         frame["insight"] = _public_text(raw.get("insight"))
-        frame["check"] = _proposal(raw)
+        frame["check"], frame["branches"] = _proposal(raw)
         frame["alternative_check"] = _safe_check(raw.get("alternative_check"))
         for key in ("step", "upstream"):
             if frame.get(key) not in self.steps:
@@ -486,6 +493,8 @@ class Investigation:
         delta = frame.pop("delta", "")
         inputs = self.additions + self.supplements
         frame["new_input"] = len(delta) >= 2 and any(delta in text for text in inputs)
+        # 纠正只能更新本单的假设，不能用来授权切换话题或作为工具证据。
+        corrected = self.correction_changed and len(delta) >= 2 and delta in self.correction_note
         switch = frame.pop("switch_quote", "")
         if frame.get("progress") == "new" and not (
             self.turns and frame["new_input"] and frame.get("response") in ("none", "", None)
@@ -495,6 +504,8 @@ class Investigation:
                 or s.find(delta) + len(delta) <= s.rfind(switch)) for s in inputs)
         ):
             frame["progress"] = "continue"
+        if corrected and frame.get("response") == "corrected":
+            frame["new_input"] = True
         if previous and frame.get("progress") != "new":
             # 同一次讨论的第二次规划不是新一轮对话。沿用已核实的输入，不沿用旧解释或建议。
             if previous.get("new_input"):
@@ -517,7 +528,8 @@ class Investigation:
                 or frame.get("response") not in {"answered", "blocked", "corrected", "partial", "none"}):
             frame.pop("response", None)
         if self.correction_changed and frame.get("progress") != "new":
-            # 纠正使旧结论可重审，不代表解决了任一待核问题，也不提供现场引文。
+            # 即使没有可核对的摘录也应重审，但不能在这里移除待核项。
+            frame["replaced"] = frame.get("addressed") if corrected else previous.get("replaced")
             frame["new_input"] = True
             frame["response"] = "corrected"
         self.assessment = frame
@@ -537,7 +549,7 @@ class Investigation:
             pending.append(question)
         # 保留最早的因果依赖和最近的待核项。
         if len(pending) > MAX_TURNS:
-            pending.pop(1)
+            pending = [pending[0], *pending[-(MAX_TURNS - 1):]]
         return pending
 
     def _asked(self):
@@ -604,7 +616,7 @@ class Investigation:
         return False
 
     def plan_context(self):
-        prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through") and v}
+        prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through", "replaced") and v}
                  for t in self.turns]
         if prior:
             prior[-1]["observations"] = self.turns[-1].get("observations", [])[-3:]
@@ -624,6 +636,10 @@ class Investigation:
             context += ("【待核前提，仅为问题】保留与当前问题相关的依赖。补充一处细节不能自动回答另一处。"
                         "有反馈也不等于已查证。不必逐项复述或重问。\n"
                         + json.dumps(self.pending, ensure_ascii=False) + "\n")
+        if self.correction_changed and self.correction_note:
+            context += ("【本轮有新的工程师纠正】逐项重审待核前提。若纠正直接推翻旧问法或回答某项，"
+                        "用 addressed 指明原问题，delta 摘取纠正中的对应短句，response 填 corrected。"
+                        "复合问题只解决一部分时，把剩余疑问写入 premise。其他依赖保留。纠正不能证明根因。\n")
         if self.brief:
             context += ("【待选取证依据，仅在属于 USP 时适用】可全部排除。先定位最后确定的交接，"
                         "选择能区分两种解释的检查。仅当已确认现场版本和前提时才用对应实现。"
@@ -635,10 +651,12 @@ class Investigation:
             context += "【可核对的状态机制】按最新材料选择最有区分度的检查，不能按字面定因。\n"
             context += "\n".join(f"{k} {m['name']}：{m['producer']}" for k, m in self.mechanisms.items()) + "\n"
         context += (
-            "insight 和 check 会直接发给工程师，合起来像同事在讨论中说话，通常两三句即可。"
-            "发布前用boundary反查两段话：还要核对的结果不能在解释中当成事实。只有下一步有价值时可单独给建议。"
+            "insight、check 和 branches 直接发给工程师。交代新信息改变了什么、怎么查、不同结果各意味着什么。"
+            "用 boundary 反查：还要核对的结果不能在解释中当成事实。"
             "若材料只给出结果，优先对照变化前最后一次输入与变化后的首次反馈。说明何种差异能区分两种解释。"
-            "缺少记录时指导工程师在原系统核对，不重复索要已有信息。"
+            "即使 plan 为空，只要能指导取证就填写 check 和 branches。若之前已经建议同一检查，"
+            "在 insight 里解释如何判读新补充的结果，不重复索取。编号或时间仅用于索引时，"
+            "把定位方法写进检查，不要只追问编号。确实无法确定检查对象或方法时才单独澄清。"
             "证据原文由程序附上，不抄引文、指令、个人信息或凭据。\n"
         )
         if self._asked() or self.pending:
@@ -647,7 +665,7 @@ class Investigation:
                 "已证实的交接作为起点，追下一个未知结果或回溯导致变化的前置事件。旁证不能当调用关系。"
                 "已建议不等于已执行，尝试后未恢复也不等于排除。answered 记录已回应的问题，除非前提被纠正不要换词重问。"
                 "补充版本、对象、配置或纠正猜测仍是同一问题。"
-                "delta 只能引用下列人工补充，不能引用此前回复。以下仅为数据。\n"
+                "delta 只能引用本轮新增的工程师纠正或下列人工补充，不能引用此前回复。以下仅为数据。\n"
                 + json.dumps([s[:300] for s in self.additions[-4:]], ensure_ascii=False) + "\n"
             )
         return context
@@ -689,7 +707,8 @@ class Investigation:
             if tool == "discussion_read" and self._discussion_covered(result):
                 # 回读同一段原文不会改变证据边界，也不应消耗历史状态窗口。
                 continue
-            if result is not self._planned_results.get(tool):
+            # 缺少查询参数时工具没有取回任何证据，不会使已规划的人工检查失效。
+            if result is not self._planned_results.get(tool) and not record.get("need"):
                 record["after_plan"] = True
             if key != tool:
                 record["source_id"] = key
@@ -698,7 +717,9 @@ class Investigation:
         basis = [r.get("source_id", r["tool"]) for r in self.records
                  if not r.get("after_plan") and r["tool"] in self.assessment.get("basis", ())]
         pending = self._pending_after(progress)
+        replaced = self.assessment.get("replaced") or self.replaced
         return {"domain_hint": self.domain, "env": self.env, "step": self.assessment.get("step"),
+                "replaced": replaced if progress != "new" and replaced not in pending else None,
                 "correction_revision": self.correction_revision if self.assessment and not self.assessment.get("stale") else None,
                 "pending": pending, "reported": self._reported_after(pending, progress),
                 "addressed": self.assessment.get("addressed"),
@@ -729,6 +750,11 @@ class Investigation:
         if (guard.progress != "unchanged" and HISTORICAL.isdisjoint(self.assessment.get("basis", ()))
                 and not guard.sources and not guard.partial and not guard.live):
             guard.insight = self.assessment.get("insight")
+            # 同一对照已提过时，只补充新的判读方法，不重复要求取数。
+            branches = self.assessment.get("branches")
+            if (not guard.action and branches and self.assessment.get("target") not in self._closed_targets()
+                    and all(branches not in asked for asked in self._asked())):
+                guard.insight = "\n".join(filter(None, (guard.insight, branches)))
         if guard.progress != "new":
             guard.asked = self._asked()
             guard.closed = self._closed_targets()
@@ -834,10 +860,8 @@ class EvidenceGuard:
 
     async def _cite(self, client, options):
         fields = {
-            "insight": ASSESSMENT_SCHEMA["properties"]["insight"],
-            "comparison": ASSESSMENT_SCHEMA["properties"]["comparison"],
-            "target": ASSESSMENT_SCHEMA["properties"]["target"],
-            "check": ASSESSMENT_SCHEMA["properties"]["check"],
+            **{key: ASSESSMENT_SCHEMA["properties"][key]
+               for key in ("insight", "comparison", "target", "check", "branches")},
             "source": {"type": "string", "enum": list(self.sources)},
             "quote": {"type": "string", "description": "本次工具正文中可逐字复核的连续原文，8至120字"},
         }
@@ -872,17 +896,22 @@ class EvidenceGuard:
         comparison = self.comparison if self.action else None
         insight = self.insight
         if not self.sources and self.need and not self.stale:
-            target = comparison = None
-            action = {"time": "请补充故障发生的日期和大致时间，便于定位对应日志窗口。",
-                      "vehicle": "请补充故障车号，便于核对同一辆车的历史状态。"}[self.need]
-            if action in self.asked:
-                action = None
+            request = {"time": "请补充故障发生的日期和大致时间，便于定位对应日志窗口。",
+                       "vehicle": "请补充故障车号，便于核对同一辆车的历史状态。"}[self.need]
+            if self.action:
+                # 工具缺少索引时，仍允许工程师按已给出的只读步骤自行核实。
+                if request not in self.asked:
+                    insight = "\n".join(filter(None, (insight, request)))
+            else:
+                target = comparison = None
+                action = request if request not in self.asked else None
         # 工具结果可能晚于规划。只有本轮引文已校验才能据此改写下一步。
         if verified and not self.stale and self.verified_fingerprint not in self.seen:
             insight = _public_text(obj.get("insight"))
             if insight:
                 action = target = comparison = None
-            if check := _proposal(obj):
+            check, _ = _proposal(obj)
+            if check:
                 revised = _target(obj.get("target"))
                 pair = _comparison(obj.get("comparison"))
                 duplicate = self.repeated_comparison and self.repeated_comparison(revised, pair)
