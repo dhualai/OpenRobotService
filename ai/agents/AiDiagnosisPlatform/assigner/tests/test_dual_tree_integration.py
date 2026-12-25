@@ -331,7 +331,10 @@ class TestDualTreeAdapterAndArbitration:
         # 裁决依据双树节点和职责，不引入旧单树数据。
         assert "责任模块=" not in llm.prompts[2]
         assert "命中节点=[" in llm.prompts[2]
-        assert "职责=常规路径规划、充电休息" in llm.prompts[2]
+        assert len(llm.prompts) == 3
+        assert llm.prompts[2].count("当前职责=调度统筹 / 路径规划 / 单车路径规划") == 2
+        assert llm.prompts[2].count("：单车算路") == 1
+        assert "常规路径规划、充电休息" not in llm.prompts[2]
 
     def test_explicit_preferred_leader_wins_over_skill_rank(self):
         cat = self._sample_catalog()
@@ -482,7 +485,7 @@ class TestUspProductKnowledgePrompts:
         assert "避障宽度或范围" in judge_prompt
         assert "睿芯行" in judge_prompt
 
-    def test_weigh_prompt_includes_usp_product_knowledge(self):
+    def test_weigh_prompt_uses_scoped_rules_and_candidate_skills(self):
         llm = _MockLlm([
             '{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}',
             '{"leaves":[{"id":"s1","weight":0.9,"reason":"避障模式"}]}',
@@ -490,8 +493,9 @@ class TestUspProductKnowledgePrompts:
         exp = DualTreeExperiment(self._avoid_catalog(), semantic_skill_fallback=False, auto_select_single_dept=True)
         asyncio.run(exp.run({"title": "避障模式不对", "problem_description": "库区里不避障"}, llm))
         weigh_prompt = llm.prompts[1]
-        assert "【USP 产品结构】" in weigh_prompt
-        assert "避让是多车交通层面" in weigh_prompt
+        assert "【USP 产品结构】" not in weigh_prompt
+        assert "按能完成的具体工作选技能" in weigh_prompt
+        assert "s1" in weigh_prompt and "避障模式" in weigh_prompt
 
     def test_arbitration_prompt_adds_vendor_rule_for_usp_domains(self):
         cat = self._avoid_catalog()
