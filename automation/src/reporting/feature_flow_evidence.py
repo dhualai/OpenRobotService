@@ -30,6 +30,7 @@ _TEST_TITLES = {
     "test_feature_ticket_lifecycle": "功能工单八阶段推进、解决和关闭",
     "test_feature_ticket_stage_number": "阶段选择和详情的编号一致",
     "test_ticket_suspend_resume": "工单暂停与恢复",
+    "test_service_account_ticket_transfer": "改派后由新处理人解决，提单人关闭",
 }
 
 
@@ -266,7 +267,9 @@ def _junit_section(path: Path) -> str:
     return f"<section><h2>pytest 执行结果</h2><ul>{content}</ul></section>"
 
 
-def write_summary(output_dir: str | Path, *, preflight_error: str = "") -> Path:
+def write_summary(
+    output_dir: str | Path, *, preflight_error: str = "", title: str = "摇人吧功能工单回归",
+) -> Path:
     """Write a browsable Chinese report alongside JUnit and the original screenshots."""
     output = Path(output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -286,7 +289,7 @@ def write_summary(output_dir: str | Path, *, preflight_error: str = "") -> Path:
     destination.write_text(
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<title>摇人吧功能工单回归</title><style>"
+        f"<title>{_html(title)}</title><style>"
         "body{font:16px/1.55 system-ui,sans-serif;margin:24px;color:#172033;background:#f5f7fa}"
         "section{margin:0 0 24px;padding:16px;background:#fff;border:1px solid #dbe2eb;border-radius:8px}"
         "h1,h2{line-height:1.25}small{color:#475569}.table{overflow:auto}"
@@ -294,7 +297,7 @@ def write_summary(output_dir: str | Path, *, preflight_error: str = "") -> Path:
         "vertical-align:top;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere}thead{background:#eaf0f7}"
         "tbody th,td:nth-last-child(2){white-space:nowrap}.failed,.broken{color:#9b241c;font-weight:600}"
         ".passed{color:#11663c}.blocked,.unverified{color:#475569}a{color:#124d9b}"
-        "</style></head><body><h1>摇人吧功能工单回归</h1>"
+        f"</style></head><body><h1>{_html(title)}</h1>"
         f"{''.join(sections)}</body></html>",
         encoding="utf-8",
     )

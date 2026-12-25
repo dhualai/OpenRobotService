@@ -363,6 +363,7 @@ jobs:
       # Run after the regular suite so the temporary ordinary account only exists
       # for the transfer case and errors in either lane keep the other's evidence.
       - name: Run ticket transfer UI regression
+        id: ticket-transfer
         if: ${{ !cancelled() && steps.verify-deployment.outcome == 'success' && (inputs.report_suite || inputs.ticket_transfer_only) }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -392,9 +393,35 @@ jobs:
           fi
           unset GH_TOKEN
           python -m automation.src.ui_regression.transfer_actor pytest "$case_file" \
-            -m e2e -q --no-trace --allure-no-capture \
+            -m e2e -q --tb=short --no-trace --allure-no-capture \
             --alluredir=automation/output/allure-results-ui-regression-combined \
-            --junitxml=automation/output/junit-ticket-transfer.xml
+            --junitxml=automation/output/ticket-transfer-report/junit.xml
+
+      - name: Generate the ticket transfer report
+        id: transfer-report
+        if: ${{ !cancelled() && (steps.ticket-transfer.outcome == 'success' || steps.ticket-transfer.outcome == 'failure') }}
+        run: |
+          python - <<'PY'
+          from automation.src.reporting.feature_flow_evidence import write_summary
+
+          write_summary("automation/output/ticket-transfer-report", title="摇人吧工单改派回归")
+          PY
+
+      - name: Upload the ticket transfer report and screenshots
+        id: upload-transfer-report
+        if: ${{ !cancelled() && steps.transfer-report.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticket-transfer-report-${{ github.run_attempt }}
+          path: automation/output/ticket-transfer-report/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Link the ticket transfer report
+        if: ${{ !cancelled() && steps.upload-transfer-report.outcome == 'success' }}
+        env:
+          TRANSFER_REPORT_URL: ${{ steps.upload-transfer-report.outputs.artifact-url }}
+        run: printf '### 工单改派回归\n\n下载[中文分步报告和截图](%s)，解压后打开 summary.html。\n' "$TRANSFER_REPORT_URL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Recheck the S13 stage failure on a new test ticket
         id: recheck-s13
@@ -663,7 +690,7 @@ jobs:
         if: always()
         id: summary
         env:
-          UI_JUNIT: ${{ inputs.ticket_transfer_only && 'automation/output/junit-ticket-transfer.xml' || 'automation/output/junit-ui-regression.xml' }}
+          UI_JUNIT: ${{ inputs.ticket_transfer_only && 'automation/output/ticket-transfer-report/junit.xml' || 'automation/output/junit-ui-regression.xml' }}
         run: |
           set -euo pipefail
           junit="$UI_JUNIT"

@@ -1,15 +1,18 @@
 """P0: transfer the same ticket, verify each actor's actions, then close it."""
 
 import os
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import allure
 import pytest
 from playwright.sync_api import expect
 
 from automation.src.reporting.business_scenarios import SCENARIOS
+from automation.src.reporting.feature_flow_evidence import FeatureFlowEvidence
+from automation.src.reporting.ticket_transfer_evidence import TICKET_TRANSFER_STEPS, TICKET_TRANSFER_TITLE
 from automation.src.ui_regression.page_actions import UiPageActions
 
 from .conftest import UiRegressionRuntime
@@ -67,22 +70,28 @@ def _expect_handler_actions(user, available):
 
 def _read_ticket(user, ticket_id, *, refresh=False):
     url = f"{user.base_url}/tasks/{ticket_id}"
-    with user.page.expect_response(
+    page = user.page
+    if refresh:
+        expect(page).to_have_url(url)
+
+    # A reassign starts a detail refresh in the previous document. Its response
+    # can match this ticket but lose its body as soon as that document unloads.
+    page.goto("about:blank", wait_until="domcontentloaded")
+    with page.expect_response(
         lambda response: response.request.method == "GET"
-        and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}"),
+        and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}")
+        and parse_qs(urlsplit(response.url).query).get("load_comments") == ["true"],
+        timeout=20_000,
     ) as detail_result:
-        if refresh:
-            assert urlsplit(user.page.url).path == urlsplit(url).path, "当前页面不是本次工单"
-            user.page.reload(wait_until="domcontentloaded")
-        else:
-            user.page.goto(url, wait_until="domcontentloaded")
+        page.goto(url, wait_until="domcontentloaded")
     response = detail_result.value
     if response.status in (403, 404):
         return None
     assert response.ok, f"回查工单失败: HTTP {response.status}"
     detail = response.json()
     assert detail.get("id") == ticket_id, "回查工单号与本次工单不一致"
-    expect(user.page.get_by_test_id("task-status")).to_be_visible(timeout=20_000)
+    expect(page).to_have_url(url)
+    expect(page.get_by_test_id("task-status")).to_be_visible(timeout=20_000)
     return detail
 
 
@@ -113,6 +122,27 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
         pytest.skip("转派验收需要直连已部署的测试站并启用专项证据")
 
     evidence = {"steps": {}, "cleanup": "not_created"}
+    report = FeatureFlowEvidence(
+        "UI-TICKET-TRANSFER-001", TICKET_TRANSFER_TITLE,
+        ((key, step.role, step.action, step.expected) for key, step in TICKET_TRANSFER_STEPS.items()),
+        output_dir=Path(output).with_name("ticket-transfer-report"),
+    )
+    if run_id := os.getenv("GITHUB_RUN_ID"):
+        report.data["run_id"] = f"{run_id}/{os.getenv('GITHUB_RUN_ATTEMPT', '1')}"
+        report.data["trace_id"] = f"{report.data['run_id']}:{report.case_id}"
+
+    @contextmanager
+    def report_step(key, label, page, *, complete=True):
+        with record_step(evidence, key, label, complete=complete) as result:
+            try:
+                yield result
+            except Exception as error:
+                report.data["steps"][key]["error"] = str(error)
+                report.capture(key, page, "失败现场")
+                raise
+            else:
+                if complete:
+                    report.capture(key, page)
 
     def initial_step(step_id):
         number = int(step_id[1:])
@@ -123,8 +153,13 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
         else:
             group = "resolve"
         step = SCENARIOS[SCENARIO_ID].steps[step_id]
-        return record_step(
-            evidence, group, f"{step_id} [{step.role}] {step.action}", complete=number in (6, 10, 16),
+        page = runtime.u1_page
+        if 7 <= number <= 10:
+            page = runtime.u2_page
+        elif number > 10 and step.role != "提单人":
+            page = new_handler.page
+        return report_step(
+            group, f"{step_id} [{step.role}] {step.action}", page, complete=number in (6, 10, 16),
         )
 
     assignable_choices: list = []
@@ -162,12 +197,13 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                 runtime, step=initial_step, on_cleanup=partial(clean_recorded_ticket, runtime, evidence),
                 problem="USP 使用问题，仅用于测试，无现场设备。",
             ) as (reporter, handler, ticket_id):
-                with record_step(evidence, "permissions_before", "转派前核对原处理人与新处理人的操作权限"):
+                report.data["ticket_id"] = ticket_id
+                with report_step("permissions_before", "转派前核对原处理人与新处理人的操作权限", new_handler.page):
                     _expect_handler_actions(handler, True)
                     _read_ticket(new_handler, ticket_id)
                     _expect_handler_actions(new_handler, False)
 
-                with record_step(evidence, "transfer", "原处理人将同一张工单阶段转派给新处理人") as step:
+                with report_step("transfer", "原处理人将同一张工单阶段转派给新处理人", handler.page) as step:
                     response = _transfer_ticket(
                         handler, ticket_id, username, target_id, display_name, assignable_choices,
                     )
@@ -180,8 +216,9 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                         "转派后工单号或实际处理人不符"
                     )
 
-                with record_step(evidence, "permissions_after", "转派后重新打开工单，核对谁还能操作"):
+                with report_step("permissions_after", "转派后重新打开工单，核对谁还能操作", new_handler.page):
                     _read_ticket(handler, ticket_id)
+                    report.capture("permissions_after", handler.page, "原处理人页面")
                     _expect_handler_actions(handler, False)
                     detail = _read_ticket(new_handler, ticket_id)
                     assert detail and str(detail.get("assigned_to")) == target_id
@@ -193,7 +230,7 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     reporter, new_handler, ticket_id, NEW_RESOLUTION, step=initial_step, scenario="transfer",
                 )
 
-                with record_step(evidence, "close", "提单人验收新处理人的结果并关闭"):
+                with report_step("close", "提单人验收新处理人的结果并关闭", reporter.page):
                     detail = _read_ticket(new_handler, ticket_id, refresh=True)
                     assert detail and detail.get("status") == "resolved"
                     expect(new_handler.page.get_by_role("button", name="确认关闭", exact=True)).to_have_count(0)
@@ -201,7 +238,7 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
                     reporter.close_ticket()
                     _expect_status(reporter, "closed")
 
-                with record_step(evidence, "readback", "刷新回查同一工单已关闭且处理人是新处理人"):
+                with report_step("readback", "刷新回查同一工单已关闭且处理人是新处理人", reporter.page):
                     detail = _read_ticket(reporter, ticket_id, refresh=True)
                     assert detail and detail.get("status") == "closed"
                     assert str(detail.get("assigned_to")) == target_id, "刷新后最终处理人与新处理人不一致"
@@ -213,3 +250,22 @@ def test_service_account_ticket_transfer(ui_regression_runtime: UiRegressionRunt
         except Exception:
             pass
         write_evidence(Path(output), evidence)
+        for field in ("ticket_id", "cleanup", "status_before_cleanup"):
+            if field in evidence:
+                report.data[field] = evidence[field]
+        actual = {
+            "submit": "概览显示已派给本轮原处理人",
+            "accept": "状态为处理中，初步诊断已达成一致",
+            "permissions_before": "原处理人可处理、标记无法解决和重新指派，新处理人无这三个入口",
+            "transfer": "HTTP 200，返回同一工单编号及新处理人 ID",
+            "permissions_after": "原处理人的三个操作入口消失，新处理人可操作，初步诊断仍已达成一致",
+            "resolve": "状态为已解决，提单人页面显示新处理人提交的解决说明",
+            "close": "新处理人无确认关闭入口，提单人点击确认关闭后显示已关闭",
+            "readback": "重新加载后工单号、已关闭状态与新处理人均一致",
+        }
+        for key, result in evidence["steps"].items():
+            row = report.data["steps"][key]
+            row.update(result)
+            if row["outcome"] == "passed":
+                row["actual"] = actual[key]
+        report.write()

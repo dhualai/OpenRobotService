@@ -12,6 +12,7 @@ from automation.src.ui_regression.page_actions import (
     _calendar_month_direction,
     default_end_time,
 )
+from automation.tests.ui.test_service_account_ticket_transfer import _read_ticket
 
 
 def test_default_end_time_is_future_and_formatted():
@@ -153,5 +154,55 @@ def test_open_ticket_fresh_requires_the_requested_detail(status, detail_id, expe
                 actions.open_ticket_fresh(42)
             assert page.get_by_test_id("task-status").is_visible()
             assert seen[-1].endswith("/42?load_comments=true")
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "detail_id", "expected_error"),
+    [(200, 42, None), (403, 42, None), (404, 42, None), (200, 41, "工单号"), (500, 42, "HTTP 500")],
+)
+def test_transfer_readback_starts_after_the_old_document_has_closed(status, detail_id, expected_error):
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except PlaywrightError as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        try:
+            page = browser.new_page()
+            base_url = "https://ui-fixture.test/t/app"
+            target = f"{base_url}/tasks/42"
+            navigations = []
+            page.on("framenavigated", lambda frame: navigations.append(frame.url))
+
+            def serve_detail(route):
+                if route.request.url.endswith("/42?load_comments=true"):
+                    route.fulfill(status=status, json={"id": detail_id})
+                else:
+                    route.fulfill(json={"id": 41})
+
+            page.route("**/api/tasks/*", serve_detail)
+            page.route(target, lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body="""
+                    <div data-testid="task-status" hidden>处理中</div>
+                    <script>
+                        (async () => {
+                            await fetch('/t/api/tasks/42?load_comments=false');
+                            const result = await fetch('/t/api/tasks/42?load_comments=true');
+                            if (result.ok) document.querySelector('[data-testid=task-status]').hidden = false;
+                        })();
+                    </script>
+                """,
+            ))
+            page.goto(target)
+            user = UiPageActions(page, base_url)
+            if expected_error:
+                with pytest.raises(AssertionError, match=expected_error):
+                    _read_ticket(user, 42, refresh=True)
+            else:
+                expected = {"id": 42} if status == 200 else None
+                assert _read_ticket(user, 42, refresh=True) == expected
+            assert navigations[-2:] == ["about:blank", target]
         finally:
             browser.close()
