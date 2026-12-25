@@ -439,6 +439,10 @@ data: {}
     await waitFor(() => expect(
       within(view.container).getByLabelText('AI 对比版本差异中（v2.5.3 → v2.7.3）…')).toBeTruthy(),
       { timeout: 2000 });
+    // 长文案必须放在可换行文本容器内（否则逐字 flex 项会横向撑出屏幕）
+    const versionTyping = within(view.container).getByLabelText('AI 对比版本差异中（v2.5.3 → v2.7.3）…');
+    expect(versionTyping.querySelector('.chat-bubble__typing-text')?.textContent)
+      .toBe('对比版本差异中（v2.5.3 → v2.7.3）…');
 
     // 等待最小展示时长后放行 organizing
     await act(async () => { await new Promise((r) => setTimeout(r, 660)); resolvers[4](); });

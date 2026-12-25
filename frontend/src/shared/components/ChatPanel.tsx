@@ -661,9 +661,11 @@ const MessageBubble = memo(function MessageBubble({
               return (
                 <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={`AI ${text}`}>
                   <Loading size="small" />
-                  {Array.from(text).map((ch, i) => (
-                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
-                  ))}
+                  <span className="chat-bubble__typing-text">
+                    {Array.from(text).map((ch, i) => (
+                      <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                    ))}
+                  </span>
                 </div>
               );
             })()
@@ -842,9 +844,11 @@ const MessageBubble = memo(function MessageBubble({
               return (
                 <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
                   <Loading size="small" />
-                  {Array.from(text).map((ch, i) => (
-                    <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
-                  ))}
+                  <span className="chat-bubble__typing-text">
+                    {Array.from(text).map((ch, i) => (
+                      <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
+                    ))}
+                  </span>
                 </div>
               );
             })()
