@@ -149,3 +149,38 @@ class PublishStatusResponse(BaseModel):
     code: int
     message: str
     data: dict = {}
+
+
+# ---- 课程发布概述生成 ----
+
+class CourseStatsRequest(BaseModel):
+    """按时间范围统计课程列表（updated_at 落在 [start_date, end_date] 内）。"""
+    start_date: str  # YYYY-MM-DD
+    end_date: str    # YYYY-MM-DD
+
+
+class CourseStatsItem(BaseModel):
+    id: str
+    title: str
+    category: str
+    updated_at: str
+    question_count: int = 0
+
+
+class CourseStatsResult(BaseModel):
+    code: int
+    message: str
+    data: dict = {}
+
+
+class GenerateCourseSummaryRequest(BaseModel):
+    """根据统计结果生成「课程发布概述」Markdown 文本。"""
+    start_date: str
+    end_date: str
+    articles: list[CourseStatsItem] = []
+
+
+class GenerateCourseSummaryResult(BaseModel):
+    code: int
+    message: str
+    data: dict = {}

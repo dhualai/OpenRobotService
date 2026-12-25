@@ -1,10 +1,19 @@
 from fastapi import APIRouter, HTTPException, Request, Depends, UploadFile, File
 from typing import Optional
-from app.wechat.schemas.message import SendMessageRequest, BroadcastMessageRequest, TemplateMessageRequest, SendLinkMessageRequest, ApiResponse, SendNotificationRequest, NotificationResponse, CreateDraftRequest, DraftResponse, SubmitPublishRequest, PublishResponse, PublishStatusResponse
+from datetime import datetime, timedelta
+from sqlalchemy import select, func
+from app.wechat.schemas.message import (
+    SendMessageRequest, BroadcastMessageRequest, TemplateMessageRequest,
+    SendLinkMessageRequest, ApiResponse, SendNotificationRequest, NotificationResponse,
+    CreateDraftRequest, DraftResponse, SubmitPublishRequest, PublishResponse,
+    PublishStatusResponse, CourseStatsItem, GenerateCourseSummaryRequest,
+)
 from app.wechat.services.wechat_service import wechat_service
 from app.wechat.services.permission_service import PermissionService
 from app.wechat.api.dependencies import admin_auth
 from app.services.user_service import user_service
+from app.core.database import get_async_db
+from app.models.learning import LearningArticle, LearningQuestion
 import logging
 
 logger = logging.getLogger(__name__)
@@ -385,4 +394,163 @@ async def api_get_published_list(offset: int = 0, count: int = 10, no_content: i
             return PublishStatusResponse(code=500, message="查询已发布文章失败", data=result or {})
     except Exception as e:
         logger.error(f'API查询已发布文章列表异常: {e}', exc_info=True)
+        return PublishStatusResponse(code=500, message=str(e))
+
+
+# ---- 课程发布概述生成 ----
+
+@router.get("/course-stats")
+async def api_course_stats(
+    start_date: str,
+    end_date: str,
+    db=Depends(get_async_db),
+    credentials: Optional = admin_auth,
+):
+    """按时间范围（updated_at）统计已发布课程列表，附带每篇题目数。
+
+    用于「一键生成课程发布概述」前的预统计。
+    时间参数格式 YYYY-MM-DD，end_date 自动包含当天 23:59:59。
+    """
+    try:
+        try:
+            start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1) - timedelta(seconds=1)
+        except ValueError:
+            return PublishStatusResponse(code=400, message="日期格式应为 YYYY-MM-DD")
+
+        # 已发布且 enabled 的文章
+        article_rows = (await db.execute(
+            select(LearningArticle).where(
+                LearningArticle.deleted_at.is_(None),
+                LearningArticle.enabled.is_(True),
+                LearningArticle.active_version > 0,
+                LearningArticle.updated_at >= start_dt,
+                LearningArticle.updated_at <= end_dt,
+            ).order_by(LearningArticle.updated_at.desc())
+        )).scalars().all()
+
+        article_ids = [a.id for a in article_rows]
+        # 每篇题目数（approved + enabled）
+        q_rows = (await db.execute(
+            select(
+                LearningQuestion.article_id,
+                func.count(LearningQuestion.id).label("q_count"),
+            ).where(
+                LearningQuestion.article_id.in_(article_ids),
+                LearningQuestion.review_status == "approved",
+                LearningQuestion.enabled.is_(True),
+            ).group_by(LearningQuestion.article_id)
+        )).all() if article_ids else []
+        q_map = {row.article_id: row.q_count for row in q_rows}
+
+        items = [
+            {
+                "id": a.id,
+                "title": a.title,
+                "category": a.category,
+                "updated_at": a.updated_at.strftime("%Y-%m-%d %H:%M") if a.updated_at else "",
+                "question_count": q_map.get(a.id, 0),
+            }
+            for a in article_rows
+        ]
+        total_questions = sum(item["question_count"] for item in items)
+
+        return PublishStatusResponse(
+            code=200,
+            message="查询成功",
+            data={
+                "items": items,
+                "total_count": len(items),
+                "total_questions": total_questions,
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+        )
+    except Exception as e:
+        logger.error(f'API课程统计异常: {e}', exc_info=True)
+        return PublishStatusResponse(code=500, message=str(e))
+
+
+@router.post("/course-summary/generate")
+async def api_generate_course_summary(
+    body: GenerateCourseSummaryRequest,
+    credentials: Optional = admin_auth,
+):
+    """根据统计出的课程列表，生成「课程发布概述」Markdown 文本。
+
+    前端拿到返回的 markdown 后，可直接预览，或一键填入编辑器作为正文。
+    """
+    try:
+        if not body.articles:
+            return PublishStatusResponse(code=400, message="课程列表为空，无法生成概述")
+
+        total_count = len(body.articles)
+        total_questions = sum(a.question_count for a in body.articles)
+
+        # 按分类聚合
+        category_map: dict[str, list[CourseStatsItem]] = {}
+        for a in body.articles:
+            category_map.setdefault(a.category or "未分类", []).append(a)
+
+        # ---- 组装 Markdown ----
+        lines: list[str] = []
+        lines.append(f"# 课程发布概述（{body.start_date} ~ {body.end_date}）")
+        lines.append("")
+        lines.append(f"本期共发布 **{total_count}** 门课程，配套题目 **{total_questions}** 道。")
+        lines.append("")
+
+        # 概览表
+        lines.append("## 一、整体概览")
+        lines.append("")
+        lines.append("| 指标 | 数值 |")
+        lines.append("|------|------|")
+        lines.append(f"| 课程数量 | {total_count} |")
+        lines.append(f"| 题目总数 | {total_questions} |")
+        lines.append(f"| 涉及分类 | {len(category_map)} |")
+        lines.append("")
+
+        # 分类明细
+        lines.append("## 二、分类明细")
+        lines.append("")
+        for cat, items in category_map.items():
+            cat_questions = sum(i.question_count for i in items)
+            lines.append(f"### {cat}（{len(items)}门 / {cat_questions}题）")
+            lines.append("")
+            lines.append("| 课程名称 | 题目数 | 更新时间 |")
+            lines.append("|----------|--------|----------|")
+            for it in items:
+                lines.append(f"| {it.title} | {it.question_count} | {it.updated_at} |")
+            lines.append("")
+
+        # 结束语
+        lines.append("## 三、学习建议")
+        lines.append("")
+        lines.append("1. 优先完成高优先级课程，配合每节配套题目巩固知识点。")
+        lines.append("2. 错题会自动进入错题本，建议每周回顾一次。")
+        lines.append("3. 如有疑问或建议，请在学习中心反馈。")
+        lines.append("")
+        lines.append(f"—— 系统自动生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+
+        markdown = "\n".join(lines)
+        # 摘要：取前 100 字
+        digest = markdown.replace("#", "").replace("*", "").replace("|", " ").strip()
+        digest = digest[:120] + ("…" if len(digest) > 120 else "")
+
+        title = f"课程发布概述（{body.start_date}~{body.end_date}）"
+        if len(title) > 32:
+            title = title[:32]
+
+        return PublishStatusResponse(
+            code=200,
+            message="生成成功",
+            data={
+                "title": title,
+                "digest": digest,
+                "content_markdown": markdown,
+                "total_count": total_count,
+                "total_questions": total_questions,
+            },
+        )
+    except Exception as e:
+        logger.error(f'API生成课程概述异常: {e}', exc_info=True)
         return PublishStatusResponse(code=500, message=str(e))

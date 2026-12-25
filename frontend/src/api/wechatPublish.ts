@@ -180,3 +180,66 @@ export async function getPublishedArticles(
     { skipCache: true },
   );
 }
+
+// ---------------------------------------------------------------------------
+// 课程发布概述生成
+// ---------------------------------------------------------------------------
+
+export interface CourseStatsItem {
+  id: string;
+  title: string;
+  category: string;
+  updated_at: string;
+  question_count: number;
+}
+
+export interface CourseStatsResult {
+  code: number;
+  message: string;
+  data: {
+    items?: CourseStatsItem[];
+    total_count?: number;
+    total_questions?: number;
+    start_date?: string;
+    end_date?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface GenerateCourseSummaryInput {
+  start_date: string;
+  end_date: string;
+  articles: CourseStatsItem[];
+}
+
+export interface GenerateCourseSummaryResult {
+  code: number;
+  message: string;
+  data: {
+    title?: string;
+    digest?: string;
+    content_markdown?: string;
+    total_count?: number;
+    total_questions?: number;
+    [key: string]: unknown;
+  };
+}
+
+/** 按时间范围统计课程列表（基于 updated_at）。 */
+export async function getCourseStats(startDate: string, endDate: string): Promise<CourseStatsResult> {
+  return await request()<CourseStatsResult>(
+    `/course-stats?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`,
+    { skipCache: true },
+  );
+}
+
+/** 根据课程列表生成「课程发布概述」Markdown 文本。 */
+export async function generateCourseSummary(
+  input: GenerateCourseSummaryInput,
+): Promise<GenerateCourseSummaryResult> {
+  return await request()<GenerateCourseSummaryResult>('/course-summary/generate', {
+    method: 'POST',
+    body: JSON.stringify(input),
+    skipCache: true,
+  });
+}

@@ -6,7 +6,7 @@
 import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Input, Navbar, Textarea, Toast, Tag } from 'tdesign-mobile-react';
-import { ArrowLeft, Upload, Plus, Trash2, GripVertical } from 'lucide-react';
+import { ArrowLeft, Upload, Plus, Trash2, GripVertical, Sparkles, BarChart3, FileText } from 'lucide-react';
 import {
   createDraft,
   submitPublish,
@@ -14,9 +14,12 @@ import {
   uploadCoverImage,
   uploadContentImage,
   getPublishedArticles,
+  getCourseStats,
+  generateCourseSummary,
   PUBLISH_STATUS_LABELS,
   type DraftArticle,
   type PublishedArticleItem,
+  type CourseStatsItem,
 } from '@/api/wechatPublish';
 import { markdownToHtml } from '@/shared/utils/reportExport';
 
@@ -71,6 +74,19 @@ export default function WechatArticlePublish() {
   const [publishedLoading, setPublishedLoading] = useState(false);
   const [publishedOffset, setPublishedOffset] = useState(0);
 
+  // ---- 课程发布概述生成 ----
+  const [courseStartDate, setCourseStartDate] = useState('');
+  const [courseEndDate, setCourseEndDate] = useState('');
+  const [courseList, setCourseList] = useState<CourseStatsItem[]>([]);
+  const [courseStatsLoading, setCourseStatsLoading] = useState(false);
+  const [courseStatsSummary, setCourseStatsSummary] = useState<{ count: number; questions: number } | null>(null);
+  const [generatedSummary, setGeneratedSummary] = useState<{
+    title: string;
+    digest: string;
+    markdown: string;
+  } | null>(null);
+  const [generatingSummary, setGeneratingSummary] = useState(false);
+
   // 加载已发布文章列表
   const loadPublishedArticles = async (offset = 0) => {
     setPublishedLoading(true);
@@ -97,6 +113,81 @@ export default function WechatArticlePublish() {
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit',
     });
+  };
+
+  // ---- 课程发布概述 ----
+
+  const handleCourseStats = async () => {
+    if (!courseStartDate || !courseEndDate) {
+      Toast({ message: '请选择统计开始时间和结束时间', theme: 'warning' });
+      return;
+    }
+    if (courseStartDate > courseEndDate) {
+      Toast({ message: '开始时间不能晚于结束时间', theme: 'warning' });
+      return;
+    }
+    setCourseStatsLoading(true);
+    setGeneratedSummary(null);
+    try {
+      const res = await getCourseStats(courseStartDate, courseEndDate);
+      if (res.code === 200 && res.data?.items) {
+        setCourseList(res.data.items);
+        setCourseStatsSummary({
+          count: res.data.total_count ?? res.data.items.length,
+          questions: res.data.total_questions ?? 0,
+        });
+        Toast({
+          message: `统计完成：${res.data.items.length}门课程 / ${res.data.total_questions ?? 0}道题`,
+          theme: 'success',
+        });
+      } else {
+        Toast({ message: res.message || '统计失败', theme: 'error' });
+      }
+    } catch (e) {
+      Toast({ message: e instanceof Error ? e.message : '统计失败', theme: 'error' });
+    } finally {
+      setCourseStatsLoading(false);
+    }
+  };
+
+  const handleGenerateSummary = async () => {
+    if (courseList.length === 0) {
+      Toast({ message: '请先点击「统计」获取课程列表', theme: 'warning' });
+      return;
+    }
+    setGeneratingSummary(true);
+    try {
+      const res = await generateCourseSummary({
+        start_date: courseStartDate,
+        end_date: courseEndDate,
+        articles: courseList,
+      });
+      if (res.code === 200 && res.data?.content_markdown) {
+        setGeneratedSummary({
+          title: res.data.title ?? '',
+          digest: res.data.digest ?? '',
+          markdown: res.data.content_markdown,
+        });
+        Toast({ message: '概述生成成功，可在下方预览或一键填入编辑器', theme: 'success' });
+      } else {
+        Toast({ message: res.message || '生成失败', theme: 'error' });
+      }
+    } catch (e) {
+      Toast({ message: e instanceof Error ? e.message : '生成失败', theme: 'error' });
+    } finally {
+      setGeneratingSummary(false);
+    }
+  };
+
+  /** 一键将生成好的概述填入第一篇文章的标题/摘要/正文 */
+  const applySummaryToEditor = () => {
+    if (!generatedSummary) return;
+    updateArticle(0, {
+      title: generatedSummary.title,
+      digest: generatedSummary.digest,
+      content: generatedSummary.markdown,
+    });
+    Toast({ message: '已填入第1篇文章编辑器，请补充封面图后发布', theme: 'success' });
   };
 
   // ---- 文章列表操作 ----
@@ -274,6 +365,147 @@ export default function WechatArticlePublish() {
         fixed
       />
       <div style={{ padding: '12px 16px', paddingBottom: '40px' }}>
+
+        {/* ============ 一键生成课程发布概述 ============ */}
+        <div
+          style={{
+            border: '1px solid var(--secondary)',
+            borderRadius: '10px',
+            padding: '12px',
+            marginBottom: '16px',
+            background: 'linear-gradient(135deg, rgba(0,82,217,0.04), rgba(2,150,52,0.04))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
+            <Sparkles size={16} color="#0052d9" />
+            <span style={{ fontSize: '14px', fontWeight: 600 }}>一键生成「课程发布概述」</span>
+          </div>
+
+          {/* 时间选择 + 统计按钮 */}
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '10px' }}>
+            <label style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>统计时间：</label>
+            <input
+              type="date"
+              value={courseStartDate}
+              onChange={(e) => setCourseStartDate(e.target.value)}
+              style={{
+                padding: '4px 8px',
+                fontSize: '12px',
+                border: '1px solid var(--secondary)',
+                borderRadius: '4px',
+              }}
+            />
+            <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>至</span>
+            <input
+              type="date"
+              value={courseEndDate}
+              onChange={(e) => setCourseEndDate(e.target.value)}
+              style={{
+                padding: '4px 8px',
+                fontSize: '12px',
+                border: '1px solid var(--secondary)',
+                borderRadius: '4px',
+              }}
+            />
+            <Button
+              theme="primary"
+              size="small"
+              icon={<BarChart3 size={12} />}
+              loading={courseStatsLoading}
+              onClick={handleCourseStats}
+            >
+              统计
+            </Button>
+            <Button
+              theme="default"
+              size="small"
+              icon={<FileText size={12} />}
+              loading={generatingSummary}
+              disabled={courseList.length === 0}
+              onClick={handleGenerateSummary}
+            >
+              生成概述
+            </Button>
+          </div>
+
+          {/* 统计结果摘要 */}
+          {courseStatsSummary && (
+            <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', marginBottom: '8px' }}>
+              统计范围：<Tag size="small" theme="primary" style={{ marginRight: '6px' }}>
+                {courseStartDate} ~ {courseEndDate}
+              </Tag>
+              共 <strong style={{ color: '#0052d9' }}>{courseStatsSummary.count}</strong> 门课程，
+              <strong style={{ color: '#0052d9' }}>{courseStatsSummary.questions}</strong> 道题
+            </div>
+          )}
+
+          {/* 课程列表预览 */}
+          {courseList.length > 0 && (
+            <div style={{
+              maxHeight: '160px',
+              overflowY: 'auto',
+              border: '1px solid var(--secondary)',
+              borderRadius: '6px',
+              padding: '8px',
+              marginBottom: '8px',
+              background: '#fff',
+            }}>
+              {courseList.map((c) => (
+                <div key={c.id} style={{ fontSize: '12px', padding: '3px 0', borderBottom: '1px dashed var(--secondary)' }}>
+                  <Tag size="small" theme="default" style={{ marginRight: '6px' }}>{c.category}</Tag>
+                  <span style={{ fontWeight: 500 }}>{c.title}</span>
+                  <span style={{ color: 'var(--muted-foreground)', marginLeft: '8px' }}>
+                    {c.question_count} 题 · {c.updated_at}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 生成的 Markdown 预览 */}
+          {generatedSummary && (
+            <div style={{
+              border: '1px solid var(--secondary)',
+              borderRadius: '6px',
+              padding: '10px',
+              background: '#fff',
+              marginBottom: '8px',
+            }}>
+              <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                文章标题：{generatedSummary.title}
+              </div>
+              <div style={{
+                fontSize: '11px',
+                color: 'var(--muted-foreground)',
+                marginBottom: '8px',
+                paddingBottom: '6px',
+                borderBottom: '1px dashed var(--secondary)',
+              }}>
+                摘要：{generatedSummary.digest}
+              </div>
+              <pre style={{
+                fontSize: '11px',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                fontFamily: 'monospace',
+                margin: 0,
+                maxHeight: '240px',
+                overflowY: 'auto',
+              }}>
+                {generatedSummary.markdown}
+              </pre>
+              <Button
+                theme="primary"
+                size="small"
+                onClick={applySummaryToEditor}
+                style={{ marginTop: '8px', width: '100%' }}
+              >
+                一键填入第1篇文章编辑器
+              </Button>
+            </div>
+          )}
+        </div>
+        {/* ============ /一键生成课程发布概述 ============ */}
 
         {articles.map((article, index) => (
           <div
