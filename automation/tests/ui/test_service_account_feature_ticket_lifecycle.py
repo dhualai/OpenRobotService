@@ -57,16 +57,16 @@ def login_feature_actor(actor, username, password):
 def open_feature_ticket(actor, ticket_id):
     page = actor.page
     url = f"{actor.base_url}/tasks/{ticket_id}"
+    if page.url == url:
+        # Finish leaving the old document before listening for the new detail request.
+        page.goto("about:blank", wait_until="domcontentloaded")
     with page.expect_response(
         lambda response: response.request.method == "GET"
         and response.url.split("?", 1)[0].endswith(f"/api/tasks/{ticket_id}")
         and "load_comments=true" in response.url,
         timeout=20_000,
     ) as result:
-        if page.url == url:
-            page.reload(wait_until="domcontentloaded")
-        else:
-            page.goto(url, wait_until="domcontentloaded")
+        page.goto(url, wait_until="domcontentloaded")
     assert result.value.ok, f"读取工单详情失败，HTTP {result.value.status}"
     detail = result.value.json()
     assert detail.get("id") == ticket_id, "重新打开的工单编号不一致"
@@ -116,11 +116,11 @@ def _cleanup(runtime, evidence, reporter, ticket_id, title):
 
 @contextmanager
 def accepted_feature_ticket(
-    runtime, evidence, *, submit_step, accept_step=None, assigned_to_reporter=False, check_pause_permission=False,
+    runtime, evidence, *, submit_step, accept_step=None, check_pause_permission=False,
 ):
     """Create a fresh feature ticket and accept it using the configured browser sessions."""
     reporter = UiPageActions(runtime.u1_page, runtime.gateway_url)
-    handler = reporter if assigned_to_reporter else UiPageActions(runtime.u2_page, runtime.gateway_url)
+    handler = UiPageActions(runtime.u2_page, runtime.gateway_url)
     title = f"自动化链路验证-功能-{datetime.now():%Y%m%d%H%M%S}-{uuid4().hex[:8]}"
     ticket_id = None
     evidence.data["cleanup"] = "not_created"
@@ -144,11 +144,9 @@ def accepted_feature_ticket(
         with evidence.step(submit_step, page=reporter.page) as result:
             assert runtime.gateway_url.rstrip("/") == "https://usp.ep-zl.com/t/app", "本用例要求直连摇人吧测试站"
             reporter_name = login_feature_actor(reporter, runtime.u1_username, runtime.u1_password)
-            assignee = reporter_name
-            if not assigned_to_reporter:
-                assignee = login_feature_actor(handler, runtime.u2_username, runtime.u2_password)
-                expected = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
-                assert not expected or assignee == expected, "处理人显示名与测试配置不符，无法安全指定派单"
+            assignee = login_feature_actor(handler, runtime.u2_username, runtime.u2_password)
+            expected = os.getenv("UI_REGRESSION_U2_DISPLAY_NAME")
+            assert not expected or assignee == expected, "处理人显示名与测试配置不符，无法安全指定派单"
             evidence.data.update(reporter_name=reporter_name, handler_name=assignee)
             description = f"[指定处理人：{assignee}]\n测试工单。模拟业务希望工单列表显示当前阶段，用于自动化验收。"
             reporter.start_new_conversation()
@@ -195,6 +193,7 @@ def _advance(handler, ticket_id, stage, result, *, picker_open=False):
                 pass
             raise AssertionError(result["actual"]) from None
         raise
+    expect_feature_stage(handler, stage)
     expect_feature_status(handler, "in_progress")
     return open_feature_ticket(handler, ticket_id)
 

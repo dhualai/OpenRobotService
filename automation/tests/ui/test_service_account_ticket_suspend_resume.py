@@ -23,6 +23,7 @@ from .test_service_account_feature_ticket_lifecycle import (
 pytestmark = [pytest.mark.ui, pytest.mark.e2e]
 PREFLIGHT = ("P00", "暂停操作人", "登录测试站并核对独立账号", "已配置独立的暂停操作账号")
 PREPARE = ("P01", "提单人与处理人", "建立并接单，确认当前状态", "需求澄清已达成一致，普通账号无暂停入口")
+TRANSFER = ("P01B", "普通处理人", "接单后重新指派给提单人", "提单人兼任同一张工单的处理人")
 PAUSE = ("P02", "暂停操作人", "暂停并打开完整动态", "已挂起，记录暂停操作人和时间")
 RESUME = ("P03", "普通处理人", "继续处理并保留原处理人", "回到进行中，原处理人、阶段、时间和协商状态均保留")
 AUDIT = ("P04", "普通处理人", "核对当前恢复操作在讨论区和完整动态中的记录", "两处均显示真实的恢复操作人")
@@ -89,7 +90,7 @@ def test_ticket_suspend_resume(ui_regression_runtime, self_assigned):
     evidence = FeatureFlowEvidence(
         f"UI-TICKET-SUSPEND-RESUME-001{variant}",
         "提单人兼处理人重新发起" if self_assigned else "有权限账号暂停，普通处理人恢复",
-        (PREFLIGHT, PREPARE, PAUSE, SAME_ACTOR) if self_assigned else (PREFLIGHT, PREPARE, PAUSE, RESUME, AUDIT),
+        (PREFLIGHT, PREPARE, TRANSFER, PAUSE, SAME_ACTOR) if self_assigned else (PREFLIGHT, PREPARE, PAUSE, RESUME, AUDIT),
     )
     try:
         assert runtime.gateway_url.rstrip("/") == "https://usp.ep-zl.com/t/app", "本用例要求直连摇人吧测试站"
@@ -106,11 +107,21 @@ def test_ticket_suspend_resume(ui_regression_runtime, self_assigned):
                 operator_name = login_feature_actor(operator, username, password)
                 result["actual"] = f"暂停操作人 {operator_name} 登录成功并核对身份"
             with accepted_feature_ticket(
-                runtime, evidence, submit_step="P01", assigned_to_reporter=self_assigned,
-                check_pause_permission=True,
-            ) as (_, handler, ticket_id):
-                _pause(operator, ticket_id, operator_name, evidence)
+                runtime, evidence, submit_step="P01", check_pause_permission=True,
+            ) as (reporter, handler, ticket_id):
                 name = evidence.data["handler_name"]
+                if self_assigned:
+                    with evidence.step("P01B", page=handler.page, screenshot=True) as result:
+                        name = evidence.data["reporter_name"]
+                        changed = handler.reassign_ticket(ticket_id, runtime.u1_username, name)
+                        assert changed.ok, f"重新指派失败，HTTP {changed.status}"
+                        open_feature_ticket(reporter, ticket_id)
+                        expect(reporter.page.get_by_test_id("task-assignee")).to_have_text(name)
+                        expect_feature_status(reporter, "in_progress")
+                        expect_feature_stage(reporter, "需求澄清", "已达成一致")
+                        result["actual"] = f"#{ticket_id} 已重新指派给提单人 {name}"
+                        handler = reporter
+                _pause(operator, ticket_id, operator_name, evidence)
                 if self_assigned:
                     with evidence.step("P05", page=handler.page, screenshot=True) as result:
                         _resume(handler, ticket_id, self_assigned=True)

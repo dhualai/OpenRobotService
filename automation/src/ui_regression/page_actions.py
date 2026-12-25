@@ -189,6 +189,33 @@ class UiPageActions:
         expect(picker).to_be_visible(timeout=10_000)
         return picker
 
+    def reassign_ticket(self, ticket_id: int, username: str, display_name: str) -> Response:
+        """Assign an active ticket through its detail-page dialog."""
+        page = self.page
+        dialog = page.locator(".ticket-edit").filter(
+            has=page.get_by_role("heading", name="重新指派", exact=True),
+        )
+        page.get_by_role("button", name="重新指派", exact=True).click()
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button", name="请选择处理人").click()
+
+        picker = dialog.locator(".user-select__panel")
+        picker.get_by_role("textbox").fill(username)
+        option = picker.locator(".user-select__item").filter(
+            has=page.locator(".user-select__item-name").get_by_text(display_name, exact=True),
+        )
+        expect(option).to_have_count(1)
+        option.click()
+        dialog.get_by_role("button").filter(
+            has=page.get_by_text("阶段转派", exact=True),
+        ).click()
+        with page.expect_response(
+            lambda response: response.request.method == "PUT"
+            and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}"),
+        ) as transfer_result:
+            dialog.get_by_role("button", name="确认指派", exact=True).click()
+        return transfer_result.value
+
     def complete_current_step(
         self,
         *,
