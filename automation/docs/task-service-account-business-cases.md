@@ -46,3 +46,4 @@ Codex 的「进入前端页面测试」窗口记录了摇人吧测试站的双�
 - Test Gate [51749914930](https://github.com/dhualai/OpenRobotService/actions/runs/51749914930) 的测试工单 #1311 已完成改派。S05 回查时旧详情页仍可能发出同一工单的请求，页面离开后 Playwright 无法读取旧响应正文。
 - 回查先结束旧页面，再监听新详情页发出的完整工单请求。保留同一工单号、当前处理人、处理状态、协商状态及各角色操作入口的校验。
 - 转派专项复用中文分步报告，并在成功和失败的关键步骤保留页面截图。CI 继续输出供 Test Gate 汇总的业务证据。
+- 本地 24 项检查通过。测试站部署 `444a0fda` 使用修复提交 `608cf5598` 连续跑通两次。工单 #1316、#1317 的转派权限、解决、关闭与刷新回查均通过，每份报告包含 9 张截图。[首轮中文报告](https://github.com/dhualai/OpenRobotService/actions/runs/51753211401/artifacts/17836325892) · [CI 复跑中文报告](https://github.com/dhualai/OpenRobotService/actions/runs/51753211401/artifacts/17836665239)
