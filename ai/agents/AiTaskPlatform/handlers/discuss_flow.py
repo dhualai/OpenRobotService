@@ -789,6 +789,9 @@ class DiscussFlow:
                 turn = investigation.collect(results)
                 turn["through"] = through
                 reasoning_trace["investigation"] = dict(turn)
+                if investigation.scope == "usp" and not investigation.assessment.get("stale"):
+                    reasoning_trace["scheduling"] = investigation.expert.decision(
+                        turn.get("observed_step"), turn.get("step"))
             elif clarify_questions:
                 is_clarify = True
                 logger.info(f"[discuss] ask_user 澄清：附带确认 {len(clarify_questions)} 项问题")

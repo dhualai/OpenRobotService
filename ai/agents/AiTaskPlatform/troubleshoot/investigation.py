@@ -11,6 +11,7 @@ from pathlib import Path
 from ai.core.logging import get_logger
 from ai.core.usp_knowledge import knowledge_path
 
+from .scheduling_expert import SchedulingExpert
 from .reply_validation import (
     _comparison, _normalized, _public_text, _question, _safe_check, _target,
     _without_repeat, validate_draft,
@@ -118,7 +119,7 @@ def supports_check(tool, result):
 FIELDS = {
     "scope": "先根据业务对象、上下游交接和用户意图判断。USP 调度故障填 usp，其他产品或纯咨询填 other，尚无法判断填 unknown。不可根据候选目录推定归属。",
     "step": "下一步核实的环节 ID，无匹配留空",
-    "observed_step": "本轮补充直接观测的环节 ID，来源不明留空",
+    "observed_step": "材料直接描述的环节，包括现场转述；未知用 unknown，不能从待核项反推",
     "pending": "尚待验证的短问题，当前检查对应的问题放第一项。保留未解依赖，纠正后重新审视。不含编号、原文或个人信息",
     "addressed": "确实收到直接答复时复制对应的旧问题，否则留空。仅作反馈索引，不代表已核实",
     "response": "只描述对上次公开建议的反馈：answered 已回答，corrected 前提被纠正，blocked 材料不可得，partial 部分回应，none 未回应或首次。即使未回应，也要独立评估新线索并填写delta",
@@ -141,7 +142,7 @@ ASSESSMENT_SCHEMA["properties"]["pending"].update(
 )
 
 CAUSAL_CONTEXT = (
-    "先还原业务对象在本次执行中实际走的分支。状态由谁产生、谁消费、谁展示？"
+    "作为调度总专家，沿任务链区分观测位置和下一处待核交接。状态由谁产生、谁消费、谁展示？"
     "把观测放到对应的一侧，核对对象、时间、版本及适用条件。配置描述预期，运行记录才能说明本次采用了什么。"
     "考虑另一种仍能产生同一现象的机制。若它成立，在哪个交接会看到不同记录？"
     "只有同一实例的直接观测与该机制必然产生的结果矛盾，才足以在该范围排除它。"
@@ -191,6 +192,7 @@ def _guide(path: Path, modified: int):
         meaning = item.get("interpretation")
         steps[key]["interpretation"] = meaning.strip() if isinstance(meaning, str) and meaning.strip() else by_step.get(key, "")
         steps[key]["keys"] = item.get("keys", "")
+        steps[key]["_skills"] = list(item.get("skills") or [])
         steps[key]["sources"] = [data.get("sources", {}).get(s, s) for s in item["sources"]]
         steps[key]["features"] = [
             f"{fid} {data['features'][fid]['name']}" for fid in item.get("features", [])
@@ -213,10 +215,9 @@ def _guide(path: Path, modified: int):
             steps[end].setdefault(field, []).append(
                 f"{start} {steps[start]['name']} · {edge['kind']}：{edge['condition']}（{edge['basis']}）"
             )
-    routes = []
-    for group in data["groups"].values():
-        for name, ids in group["routes"]:
-            routes.append(name + "：" + "→".join(ids.split()))
+    SchedulingExpert.index(steps, data["groups"])
+    routes = dict.fromkeys(name + "：" + "→".join(nodes)
+                           for step in steps.values() for name, nodes in step["_chains"])
     catalog = "、".join(k + v["name"] for k, v in steps.items()) + "\n" + "；".join(routes)
     mechanisms = {}
     for key, item in data.get("mechanisms", {}).items():
@@ -306,6 +307,7 @@ class Investigation:
         self.brief = None
         self.scope = None
         self.candidates = ()
+        self.chain_steps = ()
         self.semantic_rank = {}
         self.products = {}
         self.product_context = ""
@@ -320,10 +322,15 @@ class Investigation:
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             logger.warning("[investigation] 可选关系资料无效，沿用领域手册")
 
+    @property
+    def expert(self):
+        return SchedulingExpert(self.steps)
+
     async def prepare(self, title, description, query, discussion=""):
         """只用本地向量索引选证据卡。一次请求内不重复检索，不按相似度定因。"""
         self._visible_discussion = "\n".join(filter(None, (discussion, query)))
         self.product_context = ""
+        self.chain_steps = ()
         if not self.steps:
             return
         views = {text for step in self.steps.values() for text in step["_search"]}
@@ -386,7 +393,10 @@ class Investigation:
             selected.append(previous)
         if selected:
             self.brief = "\n".join(self._card(k) for k in selected)
-            self.brief += self._handoffs(selected, previous)
+            navigation, self.chain_steps = self.expert.navigation(selected, previous)
+            if navigation:
+                self.brief += "\n【候选任务链，未证实】\n" + navigation
+            self.brief += self._handoffs(selected, previous, limit=6 if navigation else 8)
             mechanisms = dict.fromkeys(m for k in selected for m in self.steps[k]["mechanisms"])
             for m in list(mechanisms)[:4]:
                 self.brief += f"\n{m} {self.mechanisms[m]['producer']}"
@@ -406,7 +416,7 @@ class Investigation:
         # 只沿目录中已定义的有向依赖回溯。语义相关度只决定查证顺序。
         return sorted(self.steps[key]["_producers"], key=lambda k: self.semantic_rank.get(k, len(self.steps)))
 
-    def _handoffs(self, priority, previous):
+    def _handoffs(self, priority, previous, limit=8):
         """先覆盖各候选的直接前置，再补其它分支；旁证不参与上游推导。"""
         from itertools import zip_longest
         groups = []
@@ -424,7 +434,7 @@ class Investigation:
             groups.insert(1, [f"{previous}的条件后继 {v}" for v in self.steps[previous].get("outgoing", [])])
         lines = [line for row in zip_longest(*groups) for line in row if line]
         lines.extend(f"{k}的旁证 {v}" for k in priority for v in self.steps[k].get("diagnostic_links", []))
-        return "".join("\n" + line for line in lines[:8])
+        return "".join("\n" + line for line in lines[:limit])
 
     def plan_schema(self):
         """从本次实际召回的目录生成导航，不能把相似度当成已选环节。"""
@@ -436,6 +446,11 @@ class Investigation:
             fields["step"] = {**fields["step"], "description": fields["step"]["description"]
                               + "。候选：" + "、".join(self.candidates)}
         required = [k for k in ASSESSMENT_SCHEMA["required"] if k in fields]
+        if self.chain_steps and not self.assessment:
+            fields["observed_step"] = {
+                **ASSESSMENT_SCHEMA["properties"]["observed_step"],
+                "enum": [*self.chain_steps, "unknown"],
+            }
         if "observed_step" in fields and self.steps:
             required.append("observed_step")
         return {"type": "object", "properties": fields, "required": required}
@@ -527,6 +542,8 @@ class Investigation:
             frame["new_input"] = True
         if previous and frame.get("progress") != "new":
             # 同一次讨论的第二次规划不是新一轮对话。沿用已核实的输入，不沿用旧解释或建议。
+            if "observed_step" not in raw and previous.get("observed_step"):
+                frame["observed_step"] = previous["observed_step"]
             if previous.get("new_input"):
                 if not frame["new_input"] or frame.get("response") in ("none", "", None):
                     frame["response"] = previous.get("response")
@@ -551,9 +568,11 @@ class Investigation:
             frame["new_input"] = True
             frame["response"] = "corrected"
         # 观测位置是对补充材料的索引，不能替代工具引文，也不能由下一步的环节反推。
-        if (not frame["new_input"] or self.correction_changed or frame.get("response") == "corrected"
+        initial = not self.turns and self.chain_steps and frame.get("scope") == "usp"
+        if (not (frame["new_input"] or initial) or self.correction_changed or frame.get("response") == "corrected"
                 or frame.get("progress") == "new"
-                or frame.get("observed_step") not in self.steps):
+                or frame.get("observed_step") not in self.steps
+                or (self.chain_steps and not previous and frame.get("observed_step") not in self.chain_steps)):
             frame.pop("observed_step", None)
         if frame.get("response") == "answered" and "observed_step" in raw and not frame.get("addressed"):
             # 旧协议会默认回答了上一问。跨环节或来源不明的反馈不能隐式消耗该问题。
@@ -703,14 +722,7 @@ class Investigation:
     def _observation_context(self):
         """只关联同一轮的观测和下一步，目录关系不表示现场确实发生了交接。"""
         last = self.turns[-1]
-        observed, focus = last.get("observed_step"), last.get("step")
-        if not all(isinstance(k, str) and k in self.steps for k in (observed, focus)) or observed == focus:
-            return ""
-        for src, dst in ((observed, focus), (focus, observed)):
-            conditions = self.steps[dst]["_producers"].get(src)
-            if conditions:
-                return f"【反馈涉及 {observed}，待核 {focus}】{src}→{dst} 的待核条件：{'；'.join(conditions)}\n"
-        return f"【反馈涉及 {observed}，待核 {focus}】目录无直接交接依据。\n"
+        return self.expert.context(last.get("observed_step"), last.get("step"))
 
     def plan_context(self):
         prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through", "replaced", "frontier") and v}
@@ -767,8 +779,9 @@ class Investigation:
         if not self.assessment:
             return ""
         step = self.steps.get(self.assessment.get("step"))
-        guide = {k: v for k, v in step.items() if k not in {"_search", "_producers", "features", "mechanisms"}} if step else None
+        guide = {k: v for k, v in step.items() if not k.startswith("_") and k not in {"features", "mechanisms"}} if step else None
         if step:
+            guide["待核交接"] = self.expert.context(self.assessment.get("observed_step"), self.assessment["step"])
             guide["候选机制"] = [self.mechanisms[m]["producer"] for m in step["mechanisms"]]
             guide["上游取证"] = {
                 k: {"来源": self.steps[k]["sources"], "最低取证": self.steps[k]["minimumEvidence"]}
