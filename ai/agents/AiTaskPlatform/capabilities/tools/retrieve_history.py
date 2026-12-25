@@ -72,14 +72,16 @@ class RetrieveHistoryCapability(BaseCapability):
                 r for r in results
                 if (getattr(r, "verified", None) or "unknown") == "confirmed"
             ]
-            terminate = bool(confirmed)
+            terminate = bool(confirmed) and not kwargs.get("investigating_fault")
             if terminate:
                 text = "【早停】命中已验证的历史根因，可直接采用，无需再跑日志分析。\n" + text
+            elif confirmed:
+                text = "【类比线索】仅历史工单已验证，本单仍需独立取证。\n" + text
             bus = kwargs.get("trace_bus")
             if bus is not None:
                 try:
                     bus.set_attribute("命中数", len(results))
-                    bus.set_attribute("verified", "confirmed" if terminate else "unknown")
+                    bus.set_attribute("verified", "confirmed" if confirmed else "unknown")
                     bus.add_event("retrieve", count=len(results), confirmed=len(confirmed))
                 except Exception:
                     pass

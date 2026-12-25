@@ -197,6 +197,9 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
             facultative_analysis=evidence,
         )
         system_prompt = select_system_prompt(platform, "discuss")
+        if runtime.get("investigating_fault") and not platform:
+            from ai.agents.AiTaskPlatform.troubleshoot.investigation import REPLY_RULES
+            system_prompt += REPLY_RULES
         max_tokens = 2000 if "/api/ai/media/kb/" in evidence else 600
 
     prompt = await _append_round_supplements(task_id, runtime, prompt)

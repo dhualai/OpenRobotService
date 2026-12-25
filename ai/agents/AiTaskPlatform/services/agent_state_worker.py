@@ -67,7 +67,11 @@ async def refresh_ticket_state(task_id, llm=None) -> dict:
     if not foldable:
         return {"skipped": True, "reason": f"新评论未超出原文窗口({raw_window})"}
 
-    lines = render_comment_lines(foldable, per_comment=None)
+    lines, origins = [], []
+    for row in foldable:
+        for line in render_comment_lines([row], per_comment=None):
+            lines.append(line)
+            origins.append(row)
     if not lines:
         return {"skipped": True, "reason": "可折叠评论渲染为空"}
 
@@ -77,10 +81,17 @@ async def refresh_ticket_state(task_id, llm=None) -> dict:
 
     # 首次构建（老工单、水位线为 0）可能一次折叠很多条 → 分块并入，
     # 避免单次调用自己把窗口顶满。
-    from ai.agents.AiTaskPlatform.contexts.history_compact import _CHUNK_TOKENS, _chunks
+    from ai.agents.AiTaskPlatform.contexts.history_compact import _CHUNK_TOKENS, chunk_ranges
 
     state = cur.get("state")
-    for chunk in _chunks(lines, _CHUNK_TOKENS):
+    for batch in chunk_ranges(lines, _CHUNK_TOKENS):
+        chunk, evidence = [], {}
+        for line, row in zip(lines[batch], origins[batch]):
+            cid = row.get("id")
+            human = row.get("is_human", False)
+            if human and type(cid) is int:
+                evidence[cid] = str(row.get("content") or "")
+            chunk.append(f"[评论 {cid} {'人工' if human else '参考'}] {line}")
         try:
             raw = await llm.complete(
                 prompt=build_merge_prompt(state, chunk),
@@ -91,7 +102,7 @@ async def refresh_ticket_state(task_id, llm=None) -> dict:
         except Exception as e:
             logger.warning(f"[agent_state] 折叠调用失败 task={task_id}: {e}")
             return {"skipped": True, "reason": f"LLM 调用失败: {e}"}
-        merged = merge_state(raw, state)
+        merged = merge_state(raw, state, evidence=evidence)
         if merged is None:
             # 解析失败或模型把状态清空了 —— 不采纳、不推进水位线，下次重试。
             logger.warning(

@@ -1,0 +1,23 @@
+.investigation { --accent: var(--blue-2, #2166cf); font-size: 13px; overflow-wrap: anywhere; }
+.investigation button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; font: inherit; border: 0; background: none; color: var(--accent); cursor: pointer; min-height: 32px; padding: 0 6px; }
+.investigation button:disabled { opacity: .5; cursor: default; }
+.investigation .investigation__toggle { width: 100%; padding: 0; font-size: 15px; font-weight: 600; color: inherit; }
+.investigation__toggle svg:first-child { color: var(--accent); }
+.investigation__toggle svg:last-child { margin-left: auto; }
+.investigation__toggle small { color: var(--accent); font-size: 11px; font-weight: 500; }
+.investigation__bar, .investigation__actions { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.investigation__bar, .investigation__hint, .investigation small { font-size: 12px; color: var(--td-text-color-secondary, #687588); }
+.investigation__actions { justify-content: flex-end; flex-wrap: wrap; }
+.investigation__actions small { margin-right: auto; }
+.investigation .primary { background: var(--accent); color: white; padding: 0 12px; border-radius: 6px; }
+.investigation p { margin: 4px 0; line-height: 1.6; white-space: pre-wrap; }
+.investigation [role="alert"] { color: var(--td-error-color, #b7362e); }
+.investigation dl { margin: 0; }
+.investigation dl > div { border-top: 1px solid var(--td-component-stroke, #e6eaf0); padding: 8px 0; display: grid; grid-template-columns: minmax(70px, 22%) 1fr; gap: 10px; }
+.investigation dt { color: var(--td-text-color-secondary, #687588); line-height: 1.6; }
+.investigation dd { margin: 0; min-width: 0; }
+.investigation dd p:first-child { margin-top: 0; }
+.investigation dd p:last-child { margin-bottom: 0; }
+.investigation__note, .investigation form { padding: 10px 12px; border-radius: 8px; background: var(--td-brand-color-light, #eff6ff); margin: 6px 0; }
+.investigation__note strong, .investigation label { font-weight: 600; color: var(--accent); }
+.investigation textarea { box-sizing: border-box; margin-top: 6px; padding: 8px; width: 100%; border: 1px solid var(--td-component-border, #bccfe4); border-radius: 6px; color: inherit; font: inherit; line-height: 1.6; resize: vertical; background: var(--td-bg-color-container, #fff); }
