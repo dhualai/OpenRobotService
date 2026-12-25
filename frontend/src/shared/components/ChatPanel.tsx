@@ -1031,12 +1031,14 @@ const TICKET_TYPE_LABEL: Record<string, string> = {
   problem: '报障', bug: '缺陷', feature: '需求', support: '支持', other: '其他',
 };
 
-/** 工具面板本地入口：引用历史工单（不走后端 skill_id，发送时带 reference_ticket_id）。 */
+/** 工具面板本地入口：引用历史工单（不走后端 skill_id，发送时带 reference_ticket_ids/reference_ticket_id）。 */
 const REFERENCE_TICKET_SKILL_ID = 'reference_ticket';
+/** 一次最多引用的历史工单数（v1 上限 3 张：兼顾对比/追溯与上下文预算）。 */
+const MAX_REFERENCE_TICKETS = 3;
 const REFERENCE_TICKET_SKILL: AiSkill = {
   id: REFERENCE_TICKET_SKILL_ID,
   title: '引用历史工单',
-  description: '选一张我提过或负责的工单，基于它提问或再提扩展单',
+  description: '最多选 3 张我提过或负责的工单，基于它们提问或提扩展单',
   scene: 'call',
   icon: 'ticket',
   enabled: true,
@@ -1217,11 +1219,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const [selectedSkill, setSelectedSkill] = useState<AiSkill | null>(null);
   const selectedSkillRef = useRef(selectedSkill);
   selectedSkillRef.current = selectedSkill;
-  // 引用历史工单（工具面板本地工具）：选择器弹层 + 已选工单；发送时带 reference_ticket_id。
-  // 移除引用后 referenceClearedRef=true → 下一次请求显式带 0 让服务端清掉引用上下文。
-  const [referenceTicket, setReferenceTicket] = useState<AiReferenceTicket | null>(null);
-  const referenceTicketRef = useRef(referenceTicket);
-  referenceTicketRef.current = referenceTicket;
+  // 引用历史工单（工具面板本地工具，v1 最多 3 张）：选择器弹层 + 已选工单列表；
+  // 发送时带 reference_ticket_ids（兼容旧字段 reference_ticket_id 取首张）。
+  // 移除全部引用后 referenceClearedRef=true → 下一次请求显式带 0/[] 让服务端清掉引用上下文。
+  const [referenceTickets, setReferenceTickets] = useState<AiReferenceTicket[]>([]);
+  const referenceTicketsRef = useRef(referenceTickets);
+  referenceTicketsRef.current = referenceTickets;
   const referenceClearedRef = useRef(false);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [refTickets, setRefTickets] = useState<AiReferenceTicket[]>([]);
@@ -1256,20 +1259,42 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     setSkillsOpen(false);
     setRefPickerOpen(true);
   };
-  const clearReferenceTicket = () => {
-    if (referenceTicketRef.current) referenceClearedRef.current = true;
-    setReferenceTicket(null);
+  const clearReferenceTickets = () => {
+    if (referenceTicketsRef.current.length > 0) referenceClearedRef.current = true;
+    setReferenceTickets([]);
   };
-  const selectReferenceTicket = (ticket: AiReferenceTicket) => {
+  const removeReferenceTicket = (ticket: AiReferenceTicket) => {
+    const prev = referenceTicketsRef.current;
+    const next = prev.filter((t) => t.id !== ticket.id);
+    if (prev.length > 0 && next.length === 0) referenceClearedRef.current = true;
+    setReferenceTickets(next);
+  };
+  const toggleReferenceTicket = (ticket: AiReferenceTicket) => {
+    const current = referenceTicketsRef.current;
+    if (current.some((t) => t.id === ticket.id)) {
+      removeReferenceTicket(ticket);
+      return;
+    }
+    if (current.length >= MAX_REFERENCE_TICKETS) {
+      Toast({ message: `最多引用 ${MAX_REFERENCE_TICKETS} 张工单`, theme: 'warning' });
+      return;
+    }
     referenceClearedRef.current = false;
-    setReferenceTicket(ticket);
     setSelectedSkill(null);
-    setRefPickerOpen(false);
+    setReferenceTickets([...current, ticket]);
   };
-  const referenceTicketPayload = (): number | undefined => {
-    const current = referenceTicketRef.current;
-    if (current) return current.id;
-    return referenceClearedRef.current ? 0 : undefined;
+  const referenceTicketIdsPayload = (): number[] | undefined => {
+    const current = referenceTicketsRef.current;
+    if (current.length > 0) return current.map((t) => t.id);
+    return referenceClearedRef.current ? [] : undefined;
+  };
+  /** 请求体/表单字段：新字段 reference_ticket_ids + 旧字段 reference_ticket_id 双写兼容旧后端。 */
+  const referenceTicketRequestFields = (
+    ids: number[] | undefined,
+  ): { reference_ticket_id?: number; reference_ticket_ids?: number[] } => {
+    if (ids === undefined) return {};
+    if (ids.length === 0) return { reference_ticket_id: 0, reference_ticket_ids: [] };
+    return { reference_ticket_id: ids[0], reference_ticket_ids: ids };
   };
   useEffect(() => {
     if (!isCall || !token) return;
@@ -1351,7 +1376,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       return;
     }
     // 普通工具与「引用历史工单」互斥：选普通工具时清掉已引用的工单
-    clearReferenceTicket();
+    clearReferenceTickets();
     // 工具与联网搜索互斥：选工具时关闭联网搜索
     setWebSearch(false);
     setSelectedSkill(skill);
@@ -2474,7 +2499,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     skill: AiSkill | null = null,
   ) => {
     const files = items.map((it) => it.file);
-    const referenceTicketId = referenceTicketPayload();
+    const referenceTicketIds = referenceTicketIdsPayload();
     // 会话快照 + 可中断：上传/VLM 可能几十秒，期间切会话/卸载必须能中止 fetch，
     // 且附件消息/回复只能落到发起时的会话，不能跟着 convRef 漂移。
     const convAtStart = convRef.current;
@@ -2730,9 +2755,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         },
       },
       webSearchRef.current,
-      { skillId: skill?.id, referenceTicketId, signal: controller.signal },
+      { skillId: skill?.id, referenceTicketIds, signal: controller.signal },
       );
-      if (referenceTicketId === 0) referenceClearedRef.current = false;
+      if (referenceTicketIds !== undefined && referenceTicketIds.length === 0) {
+        referenceClearedRef.current = false;
+      }
 
       if (streamError && !acc) {
         // 文件已全部保存成功 → 是诊断流中断，不是上传失败；
@@ -2836,7 +2863,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     }
     if (sendingRef.current) return; // 防双发
     sendingRef.current = true;
-    const referenceTicketId = referenceTicketPayload();
+    const referenceTicketIds = referenceTicketIdsPayload();
     // 产物型工具（如地图转换）发送后取消选中；查询型工具保持选中，支持连续追问
     if (activeSkill?.requires_attachment) setSelectedSkill(null);
     // 用户主动发送：恢复贴底跟随（即使刚才在上滑看历史，最新对话也要立即进入视野）
@@ -3035,15 +3062,18 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         web_search: webSearchRef.current,
         // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
         ...(activeSkill ? { skill_id: activeSkill.id } : {}),
-        // 引用历史工单：>0 引用；0 清除已有引用；不携带则保持会话状态
-        ...(referenceTicketId !== undefined ? { reference_ticket_id: referenceTicketId } : {}),
+        // 引用历史工单（v1 最多 3 张）：reference_ticket_ids + 兼容旧字段 reference_ticket_id；
+        // ids=[] + 0 清除已有引用；都不携带则保持会话状态
+        ...referenceTicketRequestFields(referenceTicketIds),
       });
 
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
       const controller = new AbortController();
       abortRef.current = controller;
       const response = await fetchWithAuth(apiPath, { method: 'POST', body: apiBody, signal: controller.signal });
-      if (referenceTicketId === 0 && response.ok) referenceClearedRef.current = false;
+      if (referenceTicketIds !== undefined && referenceTicketIds.length === 0 && response.ok) {
+        referenceClearedRef.current = false;
+      }
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -4954,7 +4984,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           <div className="chat-websearch-bar chat-toolbar-bar">
             <button
               type="button"
-              className={`chat-websearch-chip${skillsOpen || selectedSkill || referenceTicket ? ' is-on' : ''}`}
+              className={`chat-websearch-chip${skillsOpen || selectedSkill || referenceTickets.length > 0 ? ' is-on' : ''}`}
               onClick={() => {
                 const next = !skillsOpen;
                 setSkillsOpen(next);
@@ -4981,21 +5011,22 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 <X size={12} strokeWidth={2} />
               </button>
             )}
-            {referenceTicket && (
+            {referenceTickets.map((ticket) => (
               <button
+                key={ticket.id}
                 type="button"
                 className="chat-websearch-chip is-on chat-ticket-ref-chip"
-                onClick={clearReferenceTicket}
+                onClick={() => removeReferenceTicket(ticket)}
                 title="点击取消引用"
-                aria-label={`取消引用工单 #${referenceTicket.id} ${referenceTicket.title}`}
-                data-testid="selected-ticket-ref"
+                aria-label={`取消引用工单 #${ticket.id} ${ticket.title}`}
+                data-testid={`selected-ticket-ref-${ticket.id}`}
               >
                 <span className="chat-ticket-ref-chip__text">
-                  #{referenceTicket.id} {referenceTicket.title}
+                  #{ticket.id} {ticket.title}
                 </span>
                 <X size={12} strokeWidth={2} />
               </button>
-            )}
+            ))}
             <button
               type="button"
               className={`chat-websearch-chip${webSearch ? ' is-on' : ''}`}
@@ -5005,7 +5036,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 if (next) {
                   // 工具与联网搜索互斥：开联网搜索时清掉已选工具与引用工单
                   setSelectedSkill(null);
-                  clearReferenceTicket();
+                  clearReferenceTickets();
                   setSkillsOpen(false);
                 }
               }}
@@ -5050,7 +5081,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     const isRefTool = skill.id === REFERENCE_TICKET_SKILL_ID;
                     const unavailable = !isRefTool && skill.requires_attachment && !hasJsonSource;
                     const selected = isRefTool
-                      ? !!referenceTicket
+                      ? referenceTickets.length > 0
                       : selectedSkill?.id === skill.id;
                     return (
                       <button
@@ -5265,7 +5296,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                 <div>
                   <div className="chat-ticket-ref-sheet__title">引用历史工单</div>
                   <div className="chat-ticket-ref-sheet__sub">
-                    选择一张你提过或负责的工单，基于它提问或提扩展单
+                    最多选 {MAX_REFERENCE_TICKETS} 张你提过或负责的工单，基于它们提问或提扩展单（已选 {referenceTickets.length}/{MAX_REFERENCE_TICKETS}）
                   </div>
                 </div>
                 <button
@@ -5296,18 +5327,25 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                   </div>
                 ) : (
                   refTickets.map((t) => {
-                    const isSelected = referenceTicket?.id === t.id;
+                    const isSelected = referenceTickets.some((item) => item.id === t.id);
+                    const atLimit = !isSelected && referenceTickets.length >= MAX_REFERENCE_TICKETS;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        className={`chat-ticket-ref-item${isSelected ? ' is-selected' : ''}`}
-                        onClick={() => selectReferenceTicket(t)}
+                        className={`chat-ticket-ref-item${isSelected ? ' is-selected' : ''}${atLimit ? ' is-disabled' : ''}`}
+                        onClick={() => toggleReferenceTicket(t)}
+                        aria-pressed={isSelected}
+                        aria-disabled={atLimit}
+                        aria-label={`${isSelected ? '取消引用' : '引用'}工单 #${t.id} ${t.title || ''}`}
                         data-testid={`ticket-ref-item-${t.id}`}
                       >
                         <div className="chat-ticket-ref-item__head">
                           <span className="chat-ticket-ref-item__id">#{t.id}</span>
                           <span className="chat-ticket-ref-item__title">{t.title || '（无标题）'}</span>
+                          <span className="chat-ticket-ref-item__check" aria-hidden="true">
+                            {isSelected && <Check size={14} strokeWidth={2.5} />}
+                          </span>
                         </div>
                         <div className="chat-ticket-ref-item__meta">
                           <span>{STATUS_DISPLAY_MAP[t.status] || t.status || '—'}</span>
@@ -5319,6 +5357,19 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
                     );
                   })
                 )}
+              </div>
+              <div className="chat-ticket-ref-sheet__foot">
+                <span className="chat-ticket-ref-sheet__hint" data-testid="ticket-ref-hint">
+                  最多引用 {MAX_REFERENCE_TICKETS} 张，已选 {referenceTickets.length}/{MAX_REFERENCE_TICKETS}
+                </span>
+                <button
+                  type="button"
+                  className="chat-ticket-ref-sheet__done"
+                  onClick={() => setRefPickerOpen(false)}
+                  data-testid="ticket-ref-done"
+                >
+                  完成
+                </button>
               </div>
             </div>
           </Popup>

@@ -130,7 +130,9 @@ class QAAskRequest(BaseModel):
     # 用户显式指定的源附件路径（可选）；必须能在服务端会话 attachments 中找到。
     attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
     # 引用历史工单（工具面板）：>0 引用该工单；0 = 清除已有引用；不传 = 保持会话状态
-    reference_ticket_id: Optional[int] = Field(default=None, ge=0, description="引用的历史工单号（0=清除引用）")
+    reference_ticket_id: Optional[int] = Field(default=None, ge=0, description="引用的历史工单号（0=清除引用，旧字段，兼容单张）")
+    # 多工单引用 v1：最多 3 张；None=未携带（兼容旧字段）；[]=清除引用；[id,...]=引用这些工单
+    reference_ticket_ids: Optional[List[int]] = Field(default=None, description="引用的历史工单号列表（最多 3 张；[]=清除引用）")
 
 
 def _parse_reference_ticket_id(raw: str) -> Optional[int]:
@@ -143,6 +145,33 @@ def _parse_reference_ticket_id(raw: str) -> Optional[int]:
     except (TypeError, ValueError):
         return None
     return value if value >= 0 else None
+
+
+def _parse_reference_ticket_ids(raw: str) -> Optional[List[int]]:
+    """上传表单 reference_ticket_ids 解析（逗号分隔，最多 3 张）。
+
+    空 → None（未携带/保持）；"0" 或 "[]" → []（清除引用）；
+    "123,456" → [123, 456]；非法片段忽略，最多保留前 3 个去重正整数。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text in ("0", "[]"):
+        return []
+    out: list = []
+    for part in text.replace("，", ",").split(","):
+        token = part.strip().lstrip("#")
+        if not token:
+            continue
+        try:
+            value = int(token)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in out:
+            out.append(value)
+    if not out:
+        return None
+    return out[:3]
 
 
 def _meta_client_message_id(raw_meta) -> str:
@@ -666,7 +695,8 @@ async def ask_question(
                            web_search=qa_req.web_search,
                            skill_id=(qa_req.skill_id or "").strip(),
                            attachment_object_path=(qa_req.attachment_object_path or "").strip(),
-                           reference_ticket_id=qa_req.reference_ticket_id)
+                           reference_ticket_id=qa_req.reference_ticket_id,
+                           reference_ticket_ids=qa_req.reference_ticket_ids)
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -722,7 +752,8 @@ async def ask_question_stream(
                            web_search=qa_req.web_search,
                            skill_id=(qa_req.skill_id or "").strip(),
                            attachment_object_path=(qa_req.attachment_object_path or "").strip(),
-                           reference_ticket_id=qa_req.reference_ticket_id)
+                           reference_ticket_id=qa_req.reference_ticket_id,
+                           reference_ticket_ids=qa_req.reference_ticket_ids)
         first = False
         _sse_trace: list[str] = []
         _stream_failed = False
@@ -1810,6 +1841,7 @@ async def upload_files(
     skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
     attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
     reference_ticket_id: Annotated[str, Form(max_length=16, description="引用的历史工单号（0=清除引用）")] = "",
+    reference_ticket_ids: Annotated[str, Form(max_length=64, description="引用的历史工单号列表（逗号分隔，0=清除引用）")] = "",
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1852,6 +1884,7 @@ async def upload_files(
             skill_id=(skill_id or "").strip(),
             attachment_object_path=(attachment_object_path or "").strip(),
             reference_ticket_id=_parse_reference_ticket_id(reference_ticket_id),
+            reference_ticket_ids=_parse_reference_ticket_ids(reference_ticket_ids),
         )
         async for event in pipeline.run_stream(request):
             yield event

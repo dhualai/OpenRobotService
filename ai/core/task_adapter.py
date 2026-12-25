@@ -261,17 +261,43 @@ def ticket_dict_to_task_fields(ticket: dict, created_by: str = "",
     if ticket.get("quick_intake"):
         meta["quick_intake"] = True
     # 引用历史工单：来源工单关系（工具面板「引用历史工单」提扩展单时写入）
-    _src_id = ticket.get("source_ticket_id")
-    if _src_id:
+    # 多引用（最多 3 张）：source_ticket_id/title 保留首张兼容旧字段，
+    # source_ticket_ids/source_ticket_titles 存完整来源列表。
+    _src_ids_raw = ticket.get("source_ticket_ids")
+    _src_ids: list = []
+    if isinstance(_src_ids_raw, (list, tuple)):
+        for _x in _src_ids_raw:
+            try:
+                _v = int(_x)
+            except (TypeError, ValueError):
+                continue
+            if _v > 0 and _v not in _src_ids:
+                _src_ids.append(_v)
+    if not _src_ids:
+        _src_id = ticket.get("source_ticket_id")
         try:
-            _src_int = int(_src_id)
+            _src_int = int(_src_id) if _src_id else 0
         except (TypeError, ValueError):
             _src_int = 0
         if _src_int > 0:
-            meta["source_ticket_id"] = _src_int
-            _src_title = str(ticket.get("source_ticket_title") or "").strip()
-            if _src_title:
-                meta["source_ticket_title"] = _src_title[:120]
+            _src_ids = [_src_int]
+    _src_ids = _src_ids[:3]
+    if _src_ids:
+        meta["source_ticket_id"] = _src_ids[0]
+        meta["source_ticket_ids"] = _src_ids
+        _src_title = str(ticket.get("source_ticket_title") or "").strip()
+        if _src_title:
+            meta["source_ticket_title"] = _src_title[:120]
+        _titles_raw = ticket.get("source_ticket_titles")
+        _titles: list = []
+        if isinstance(_titles_raw, (list, tuple)):
+            _titles = [str(x or "").strip()[:120] for x in _titles_raw]
+        if not _titles and _src_title:
+            _titles = [_src_title[:120]]
+        if _titles and any(_titles):
+            meta["source_ticket_titles"] = [
+                (_titles[i] if i < len(_titles) else "") for i in range(len(_src_ids))
+            ]
     # feature 类型的 source 存为 feature_source，避开 Task.source 列名
     if ticket.get("type") == "feature" and ticket.get("source"):
         meta["feature_source"] = ticket["source"]
@@ -401,7 +427,11 @@ def task_to_dict(task: Task) -> dict:
         "attachment_analysis": task.attachment_analysis or {},
         "diagnosis": meta.get("diagnosis") or {},
         **({"source_ticket_id": meta.get("source_ticket_id"),
-            "source_ticket_title": meta.get("source_ticket_title", "")}
+            "source_ticket_title": meta.get("source_ticket_title", ""),
+            "source_ticket_ids": meta.get("source_ticket_ids")
+            or [meta.get("source_ticket_id")],
+            "source_ticket_titles": meta.get("source_ticket_titles")
+            or [meta.get("source_ticket_title", "")]}
            if meta.get("source_ticket_id") else {}),
         "source": task.source or AI_SOURCE,
         "created_by": created_by,

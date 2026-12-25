@@ -1007,6 +1007,24 @@ def test_task_fields_store_source_ticket(task_adapter):
     assert "source_ticket_title" not in plain["metadata_info"]
 
 
+def test_task_fields_store_multi_source_tickets(task_adapter):
+    """多引用：source_ticket_ids/titles 落 metadata_info；旧单值字段保留首张。"""
+    from ai.core.task_adapter import ticket_dict_to_task_fields, task_to_dict
+    ticket = {
+        "session_id": "s1", "type": "feature", "title": "支持导出", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "source_ticket_id": 42, "source_ticket_title": "二楼车不动",
+        "source_ticket_ids": [42, 43],
+        "source_ticket_titles": ["二楼车不动", "希望支持导出"],
+    }
+    fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+    meta = fields["metadata_info"]
+    assert meta["source_ticket_id"] == 42
+    assert meta["source_ticket_title"] == "二楼车不动"
+    assert meta["source_ticket_ids"] == [42, 43]
+    assert meta["source_ticket_titles"] == ["二楼车不动", "希望支持导出"]
+
+
 def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_adapter):
     """保存草稿：assigned_to 移到 metadata.draft_assigned_to，清协商节点/截止时间。"""
     import ai.core.task_adapter as ta

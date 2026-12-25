@@ -103,9 +103,29 @@ interface AiTicket {
   steps_to_reproduce?: string; expected_result?: string; actual_result?: string; severity?: string; version?: string;
   scenario?: string; expected_effect?: string; source?: string;
   support_type?: string; preferred_response?: string;
-  // 引用历史工单提扩展单时记录来源工单（metadata_info.source_ticket_id/title）
+  // 引用历史工单提扩展单时记录来源工单（metadata_info.source_ticket_id/title，多引用另有 ids/titles 列表）
   source_ticket_id?: number;
   source_ticket_title?: string;
+  source_ticket_ids?: number[];
+  source_ticket_titles?: string[];
+}
+
+/** 从 metadata_info 解析来源工单列表（多引用最多 3 张；兼容仅单值旧字段）。 */
+function sourceTicketList(meta: unknown): { ids: number[]; titles: string[] } {
+  const m = (meta && typeof meta === 'object') ? meta as Record<string, unknown> : {};
+  const rawIds: unknown[] = Array.isArray(m.source_ticket_ids)
+    ? m.source_ticket_ids
+    : (m.source_ticket_id ? [m.source_ticket_id] : []);
+  const ids: number[] = [];
+  rawIds.forEach((x) => {
+    const n = Number(x);
+    if (Number.isFinite(n) && n > 0 && !ids.includes(n)) ids.push(n);
+  });
+  const rawTitles: unknown[] = Array.isArray(m.source_ticket_titles)
+    ? m.source_ticket_titles
+    : (m.source_ticket_title ? [m.source_ticket_title] : []);
+  const limited = ids.slice(0, 3);
+  return { ids: limited, titles: limited.map((_, i) => String(rawTitles[i] || '')) };
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -296,8 +316,15 @@ export default function TicketDetailPage() {
           diagnosis: taskDetail.metadata_info?.diagnosis,
           // 附件来自 tasks 服务 GET /{dbId} 的 attachments 字段（object_path 或字典数组）
           attachments: ((taskDetail as unknown as { attachments?: unknown[] }).attachments as Array<Record<string, unknown>> | undefined) ?? [],
-          source_ticket_id: Number((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_id) || undefined,
-          source_ticket_title: String((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_title || ''),
+          ...(() => {
+            const _src = sourceTicketList(taskDetail.metadata_info);
+            return {
+              source_ticket_id: _src.ids[0] || undefined,
+              source_ticket_title: _src.titles[0] || '',
+              source_ticket_ids: _src.ids,
+              source_ticket_titles: _src.titles,
+            };
+          })(),
         });
         setAiSummary(typeof taskDetail.metadata_info?.ai_summary === 'string' ? taskDetail.metadata_info.ai_summary : '');
         setAiParticipationMode(taskDetail.metadata_info?.ai_participation_mode === 'manual' ? 'manual' : 'active');
@@ -358,8 +385,16 @@ export default function TicketDetailPage() {
               step_neg_max_rounds: taskDetail.step_neg_max_rounds ?? prev.step_neg_max_rounds,
               curr_step_agreed: taskDetail.curr_step_agreed ?? prev.curr_step_agreed,
               escalate_count: taskDetail.escalate_count ?? prev.escalate_count,
-              source_ticket_id: Number((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_id) || prev.source_ticket_id,
-              source_ticket_title: String((taskDetail.metadata_info as Record<string, unknown> | undefined)?.source_ticket_title || prev.source_ticket_title || ''),
+              ...(() => {
+                const _src = sourceTicketList(taskDetail.metadata_info);
+                if (!_src.ids.length) return {};
+                return {
+                  source_ticket_id: _src.ids[0],
+                  source_ticket_title: _src.titles[0] || '',
+                  source_ticket_ids: _src.ids,
+                  source_ticket_titles: _src.titles,
+                };
+              })(),
             } : prev);
             setAiSummary(typeof taskDetail.metadata_info?.ai_summary === 'string' ? taskDetail.metadata_info.ai_summary : '');
             setAiParticipationMode(taskDetail.metadata_info?.ai_participation_mode === 'manual' ? 'manual' : 'active');
@@ -1069,26 +1104,33 @@ export default function TicketDetailPage() {
                 </div>
               </div>
             )}
-            {ticket.source_ticket_id && (
-              <div className="detail-info-item" data-testid="detail-source-ticket">
-                <span className="detail-info-item__icon"><FileText size={14} strokeWidth={2} /></span>
-                <div className="detail-info-item__content">
-                  <span className="detail-info-item__label">来源工单</span>
-                  <span className="detail-info-item__value">
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/call/ticket/db_${ticket.source_ticket_id}`)}
-                      style={{
-                        background: 'none', border: 0, padding: 0, font: 'inherit',
-                        color: 'var(--blue-2)', cursor: 'pointer', textAlign: 'left',
-                      }}
-                    >
-                      #{ticket.source_ticket_id}{ticket.source_ticket_title ? ` ${ticket.source_ticket_title}` : ''}
-                    </button>
-                  </span>
+            {ticket.source_ticket_id && (() => {
+              const ids = ticket.source_ticket_ids?.length ? ticket.source_ticket_ids : [ticket.source_ticket_id];
+              const titles = ticket.source_ticket_titles?.length ? ticket.source_ticket_titles : [ticket.source_ticket_title || ''];
+              return (
+                <div className="detail-info-item" data-testid="detail-source-ticket">
+                  <span className="detail-info-item__icon"><FileText size={14} strokeWidth={2} /></span>
+                  <div className="detail-info-item__content">
+                    <span className="detail-info-item__label">来源工单</span>
+                    <span className="detail-info-item__value" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6 }}>
+                      {ids.map((sid, i) => (
+                        <button
+                          key={sid}
+                          type="button"
+                          onClick={() => navigate(`/call/ticket/db_${sid}`)}
+                          style={{
+                            background: 'none', border: 0, padding: 0, font: 'inherit',
+                            color: 'var(--blue-2)', cursor: 'pointer', textAlign: 'left',
+                          }}
+                        >
+                          #{sid}{titles[i] ? ` ${titles[i]}` : ''}
+                        </button>
+                      ))}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
             {ticket.contact && (
               <div className="detail-info-item">
                 <span className="detail-info-item__icon"><UserRound size={14} strokeWidth={2} /></span>
