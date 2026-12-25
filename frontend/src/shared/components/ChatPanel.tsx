@@ -659,7 +659,7 @@ const MessageBubble = memo(function MessageBubble({
                 : msg.phase === 'generating_ticket' ? '正在生成工单，请稍等'
                 : (msg.phase === 'analyzing_image' ? '识别图片中' : '正在分析文件'));
               return (
-                <div className="chat-bubble__typing" aria-label={`AI ${text}`}>
+                <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={`AI ${text}`}>
                   <Loading size="small" />
                   {Array.from(text).map((ch, i) => (
                     <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
@@ -840,7 +840,7 @@ const MessageBubble = memo(function MessageBubble({
               // statusText === '' 表示「首帧等待中」：只转圈不写文案（规划器阶段不先闪「思考中」）
               const text = msg.statusText ?? '思考中…';
               return (
-                <div className="chat-bubble__typing" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
+                <div className="chat-bubble__typing" role="status" aria-live="polite" aria-label={text ? `AI ${text}` : 'AI 正在处理'}>
                   <Loading size="small" />
                   {Array.from(text).map((ch, i) => (
                     <span key={i} className="chat-bubble__typing-char" style={{ ['--i' as string]: String(i) }}>{ch}</span>
@@ -1063,6 +1063,129 @@ export const AI_INPUT_PLACEHOLDER_TIPS = [
 // 切回时优先从此同步恢复。提升到模块级以跨 ChatPanel 卸载/重挂载（切 Tab）存活——
 // 否则切 Tab 卸载后 ref 丢失，切回只能落库重拉（且 appendMessage 落库竞态会丢新消息）。
 const convMessagesCache: Record<number, Message[]> = {};
+
+// ── 工具/阶段进度文案（后端下发稳定 label_key，前端映射中英文 + 版本差异细节）──
+const STATUS_LABEL_ZH: Record<string, string> = {
+  status_searching_kb: '检索知识库中…',
+  status_searching_history_tickets: '查询历史工单中…',
+  status_querying_ticket: '查询工单信息中…',
+  status_querying_projects: '查询项目信息中…',
+  status_confirming_project: '确认项目中…',
+  status_checking_facts: '核对字段与配置中…',
+  status_searching_code: '查找代码中…',
+  status_reading_code: '查看实现细节中…',
+  status_comparing_versions: '对比版本差异中…',
+  status_web_searching: '联网搜索中…',
+  status_converting_map: '地图转换中…',
+  status_thinking: '思考中…',
+  status_organizing: '正在整理结论…',
+  status_generating_ticket: '正在生成工单…',
+  status_preparing_ticket: '正在准备工单…',
+  status_retrieving: '检索知识库中…',
+};
+const STATUS_LABEL_EN: Record<string, string> = {
+  status_searching_kb: 'Searching knowledge base…',
+  status_searching_history_tickets: 'Searching historical tickets…',
+  status_querying_ticket: 'Looking up ticket…',
+  status_querying_projects: 'Looking up projects…',
+  status_confirming_project: 'Confirming project…',
+  status_checking_facts: 'Checking fields and config…',
+  status_searching_code: 'Searching code…',
+  status_reading_code: 'Reading implementation details…',
+  status_comparing_versions: 'Comparing version changes…',
+  status_web_searching: 'Searching the web…',
+  status_converting_map: 'Converting map…',
+  status_thinking: 'Thinking…',
+  status_organizing: 'Organizing conclusion…',
+  status_generating_ticket: 'Generating ticket…',
+  status_preparing_ticket: 'Preparing ticket…',
+  status_retrieving: 'Searching knowledge base…',
+};
+const STATUS_MIN_SHOW_MS = 600;
+
+/** 将 SSE status 事件转为用户可见文案（不展示路径/函数名/commit）。 */
+function statusTextFromEvent(data: Record<string, unknown>): string {
+  const stage = String(data.stage || '');
+  const rawLabel = typeof data.label === 'string' ? data.label.trim() : '';
+  if (stage === 'tool') {
+    const key = typeof data.label_key === 'string' ? data.label_key : '';
+    const en = detectLanguage().toLowerCase().startsWith('en');
+    const detail = (data.detail && typeof data.detail === 'object')
+      ? data.detail as Record<string, unknown> : {};
+    if (data.tool === 'search_version_diff' || key === 'status_comparing_versions') {
+      const fv = String(detail.from_version || '').trim().replace(/^v/i, '');
+      const tv = String(detail.to_version || '').trim().replace(/^v/i, '');
+      if (fv && tv) return en ? `Comparing version changes (v${fv} → v${tv})…` : `对比版本差异中（v${fv} → v${tv}）…`;
+      if (tv) return en ? `Comparing version changes (v${tv})…` : `对比版本差异中（v${tv}）…`;
+    }
+    return (key && (en ? STATUS_LABEL_EN : STATUS_LABEL_ZH)[key]) || rawLabel || '思考中…';
+  }
+  if (stage === 'web_searching' || stage === 'tool_running' || stage === 'quick_ticket'
+      || stage === 'generating_ticket') {
+    return rawLabel;
+  }
+  if (stage === 'organizing') {
+    return STATUS_LABEL_ZH.status_organizing;
+  }
+  if (stage === 'retrieving') {
+    return STATUS_LABEL_ZH.status_searching_kb;
+  }
+  if (stage === 'analyzing' || stage === 'diagnosing') {
+    return STATUS_LABEL_ZH.status_thinking;
+  }
+  return rawLabel;
+}
+
+/** 状态展示控制器：真实阶段 + 短任务防闪烁（最小展示约 600ms）+ 正文开始后立即清除。 */
+function createStatusController(
+  apply: (text: string | undefined) => void,
+) {
+  let current = '';
+  let shownAt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending = '';
+  const applyNow = (text: string) => {
+    current = text;
+    shownAt = Date.now();
+    apply(text);
+  };
+  return {
+    get current() { return current; },
+    set(text: string) {
+      const next = String(text || '').trim();
+      if (!next || next === current) return;
+      const now = Date.now();
+      const elapsed = now - shownAt;
+      if (!current || elapsed >= STATUS_MIN_SHOW_MS) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        pending = '';
+        applyNow(next);
+        return;
+      }
+      pending = next;
+      if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          const toApply = pending;
+          pending = '';
+          if (toApply && toApply !== current) applyNow(toApply);
+        }, STATUS_MIN_SHOW_MS - elapsed);
+      }
+    },
+    /** 正文 token 到达/流结束/切会话：取消未生效状态并立即清除占位文案 */
+    clear() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      pending = '';
+      if (current) {
+        current = '';
+        shownAt = 0;
+        apply(undefined);
+      } else {
+        shownAt = 0;
+      }
+    },
+  };
+}
 
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
@@ -2363,6 +2486,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     // 每个文件独立气泡（像原来单文件一样各自显示图片缩略图/文件卡片）
     const firstImage = files.find((f) => f.type.startsWith('image/'));
     const assistantId = uid();
+    const statusCtl = createStatusController((text) => {
+      setMessages((prev) => prev.map((m) => (
+        m.id === assistantId ? { ...m, statusText: text } : m
+      )));
+    });
     const hasMessage = content.trim().length > 0;
     const initialPhase: Message['phase'] = firstImage ? 'analyzing_image' : 'analyzing_file';
     const userIds = files.map(() => uid());
@@ -2494,6 +2622,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         onToken: (tok) => {
           // VLM 画面转述只作为主诊断的输入，不再直接展示给用户；统一等 vision_done 后展示主回答
           if (!visionDone) return;
+          // 正文开始输出：立即清除/取消进度文案（防闪烁控制器 pending timer 一并取消）
+          statusCtl.clear();
           acc += tok;
           schedulePaint();
         },
@@ -2539,17 +2669,18 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, artifacts } : m)));
           }
           if (!acc && typeof data.message === 'string' && data.message) {
+            statusCtl.clear();
             acc = data.message;
             paint();
           }
         },
         onStatus: (st) => {
           const stage = String(st.stage || '');
-          const label = typeof st.label === 'string' ? st.label.trim() : '';
           // 附件+文字提单：后端字段齐全 → status:review → 与纯文字路径同一弹窗
           if (stage === 'review' && st.draft) {
             // 上传期间已切走：旧会话的确认弹窗不能弹到新会话上
             if (convId && convRef.current !== convId) return;
+            statusCtl.clear();
             const draft = st.draft as TicketDraft;
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
@@ -2572,32 +2703,26 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             void loadProjectMatch(sid);
             return;
           }
-          if ((stage === 'web_searching' || stage === 'tool_running') && label) {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label } : m
-            )));
-          } else if (stage === 'quick_ticket') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
-            )));
-          } else if (stage === 'generating_ticket') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: label || '正在生成工单…' } : m
-            )));
-          } else if (stage === 'retrieving') {
-            // 附件上传请求（图片/文件）：识别完成后统一进入「思考中…」，不再切到「检索资料中…」；
-            // 若当前已是具体动作文案（如联网搜索中…）则保留，不把动作提示覆盖掉。
-            setMessages((prev) => prev.map((m) => {
-              if (m.id !== assistantId) return m;
-              const cur = (m.statusText || '').trim();
-              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
-              return keepSpecific ? m : { ...m, statusText: '思考中…' };
-            }));
-          } else if (stage === 'analyzing' || stage === 'diagnosing') {
-            setMessages((prev) => prev.map((m) => (
-              m.id === assistantId ? { ...m, statusText: '思考中…' } : m
-            )));
+          if (stage === 'tool') {
+            // 工具真实开始/结束事件：只在 start 更新文案（end 保持当前阶段直到下一阶段/正文）
+            if (st.phase === 'start') {
+              const text = statusTextFromEvent(st as unknown as Record<string, unknown>);
+              if (text) statusCtl.set(text);
+            }
+            return;
           }
+          if (stage === 'retrieving') {
+            const cur = statusCtl.current;
+            const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '检索知识库中…' && cur !== '思考中…';
+            if (!keepSpecific) statusCtl.set('检索知识库中…');
+            return;
+          }
+          if (stage === 'analyzing' || stage === 'diagnosing') {
+            statusCtl.set('思考中…');
+            return;
+          }
+          const text = statusTextFromEvent(st as unknown as Record<string, unknown>);
+          if (text) statusCtl.set(text);
         },
         onError: (msg) => {
           streamError = msg;
@@ -2689,6 +2814,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         }
       }
     } finally {
+      statusCtl.clear();
       if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
@@ -2745,6 +2871,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     setLoading(true);
 
     const assistantId = uid();
+    const statusCtl = createStatusController((text) => {
+      setMessages((prev) => prev.map((m) => (
+        m.id === assistantId ? { ...m, statusText: text } : m
+      )));
+    });
     // 节流渲染相关变量提升到函数作用域：try 块内的 const/let 对 finally 不可见，必须外提
     let acc = '';
     let pending = '';
@@ -2954,9 +3085,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             setMessages((prev) => prev.map((m) => (m.id === userMessage.id ? { ...m, id: dbUserId } : m)));
           }
           if (data.token) {
+            // 正文开始输出：立即清除/取消进度文案（含防闪烁 pending timer）
+            statusCtl.clear();
             pending += data.token;
             startTyping();
           } else if (data.content) {
+            statusCtl.clear();
             pending += data.content;
             startTyping();
           }
@@ -3025,12 +3159,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           if (currentEvent === 'status' && ['need_info', 'need_fields', 'submit_failed'].includes(data.stage)) {
             acc = '';
             pending = '';
+            statusCtl.clear();
           }
           // 提单生成中：LLM 的「好的」被后端抑制，切气泡到「正在生成工单」动画，
           // 弹窗（review）时后端会回填「已生成工单草稿…」话术，届时再显示。
           if (currentEvent === 'status' && data.stage === 'generating_ticket') {
             acc = '';
             pending = '';
+            statusCtl.clear();
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, content: '', phase: 'generating_ticket' as const, streaming: true } : m
             )));
@@ -3040,6 +3176,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           // 幂等：弹窗已打开则不覆盖（保留用户正在编辑的 overrides），防后端重复发 review 重弹。
           if (currentEvent === 'status' && data.stage === 'review' && data.draft) {
             // 生成完成：清掉「正在生成工单」动画，等待后端回填的「已生成工单草稿…」token
+            statusCtl.clear();
             setMessages((prev) => prev.map((m) => (
               m.id === assistantId ? { ...m, phase: undefined, statusText: undefined } : m
             )));
@@ -3077,27 +3214,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           // 过程提示（1204）：联网搜索 / 工具执行 / 思考中——更新当前气泡的占位文案
           if (currentEvent === 'status') {
             const stage = String(data.stage || '');
-            const label = typeof data.label === 'string' ? data.label.trim() : '';
-            if ((stage === 'web_searching' || stage === 'tool_running') && label) {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: label } : m
-              )));
-            } else if (stage === 'quick_ticket') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: label || '正在准备工单…' } : m
-              )));
+            if (stage === 'tool') {
+              // 工具真实执行阶段：start 更新文案；end 保持阶段直到下一阶段/正文开始
+              if (data.phase === 'start') {
+                const text = statusTextFromEvent(data as Record<string, unknown>);
+                if (text) statusCtl.set(text);
+              }
             } else if (stage === 'retrieving') {
-              // 已有具体工具动作文案（联网搜索中/查询工单中等）时保留，不要切回通用「检索资料中…」再切思考
-              setMessages((prev) => prev.map((m) => {
-                if (m.id !== assistantId) return m;
-                const cur = (m.statusText || '').trim();
-                const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '思考中…';
-                return keepSpecific ? m : { ...m, statusText: '检索资料中…' };
-              }));
-            } else if (stage === 'analyzing') {
-              setMessages((prev) => prev.map((m) => (
-                m.id === assistantId ? { ...m, statusText: '思考中…' } : m
-              )));
+              // 已有具体工具动作文案时保留，不要切回通用文案再切思考
+              const cur = statusCtl.current;
+              const keepSpecific = !!cur && cur !== '检索资料中…' && cur !== '检索知识库中…' && cur !== '思考中…';
+              if (!keepSpecific) statusCtl.set('检索知识库中…');
+            } else if (stage === 'analyzing' || stage === 'diagnosing') {
+              statusCtl.set('思考中…');
+            } else if (data.stage !== 'generating_ticket' && data.stage !== 'review'
+                       && !['need_info', 'need_fields', 'submit_failed'].includes(String(data.stage))) {
+              const text = statusTextFromEvent(data as Record<string, unknown>);
+              if (text) statusCtl.set(text);
             }
           }
         } catch { /* JSON 行解析出错则跳过 */ }
@@ -3224,6 +3357,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       }
     } finally {
       // 先释放发送锁与 loading
+      statusCtl.clear();
       setLoading(false);
       sendingRef.current = false;
       abortRef.current = null;

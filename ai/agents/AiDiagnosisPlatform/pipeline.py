@@ -1847,6 +1847,11 @@ JSON 之后直接写回复。语气像工程师。引用图片时用 ![说明](u
 #   ② 示例污染：description 示例里的具体号码（555）曾被 LLM 抄去当真实工单号
 # 意图定义从 _classify_intent 生产验证版 prompt 原样搬入（ticket 三条守卫、
 # 流程咨询算 diagnosis 等），关闭路径的 _classify_intent 仍独立保留。
+# 代码智识工具名（planner 三工具 + 内部辅助 read_code）；路由与参数由模型自主决定，
+# 这里只做名称白名单/资源预算，不做关键词匹配。
+_CODE_INTEL_PLANNER_NAMES = {"lookup_fact", "search_code", "search_version_diff"}
+_CODE_INTEL_TOOL_NAMES = _CODE_INTEL_PLANNER_NAMES | {"read_code"}
+
 _PLANNER_TOOLS = [
     {"type": "function", "function": {
         "name": "route",
@@ -2020,6 +2025,18 @@ _PLANNER_SYSTEM = (
     "- 工具列表里若有本地技能（如地图文件转换）：仅当用户**明确要求**该技能对应的"
     "转换/导出，且已满足工具描述里的前提条件时才调用；只是上传了文件、或询问/解释"
     "文件内容时不要调用\n\n"
+    "【代码事实工具（最后手段，按需自主判断）】\n"
+    "- 知识库/历史工单仍是主路径：操作步骤、配置入口、常见故障、流程类问题先调 search_kb/"
+    "search_history_tickets；知识库能确认的直接答，**不要**为了保险调用代码工具。\n"
+    "- 仅当知识库未覆盖/相互矛盾、需要精确字段/枚举/错误码/默认值/映射/接口限制、"
+    "需要确认具体实现条件或链路、或用户问跨版本升级行为变化/某补丁改了什么时，"
+    "才调用代码工具：精确事实优先 lookup_fact；实现逻辑用 search_code；"
+    "版本升级差异/补丁内容用 search_version_diff（尽量从用户话里提取 from_version/to_version）。\n"
+    "- 代码工具预算：每轮最多 2 次代码类调用，search_version_diff 默认最多 1 次；"
+    "不得为了凑证据反复调用。\n"
+    "- 代码工具结果只供你内部推理，最终回复用户时**绝不出现**源码原文、代码块、"
+    "文件路径/文件名/行号、内部注释、commit、提交数、内部函数名；不要向用户播报内部工具/仓库名。\n"
+    "- 提单/快速提单/寒暄意图不调用代码工具。\n\n"
     "route 每轮必调；只输出工具调用，不要输出任何解释文字。"
 )
 
@@ -2027,11 +2044,11 @@ _PLANNER_SYSTEM = (
 # 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
 # 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
 _TOOL_STATUS_LABELS = {
-    # search_kb 不单独发工具状态：知识库检索由 retrieving 统一表达，
-    # 避免前端出现「检索资料中… → 查询知识库中… → 检索资料中…」重复切换。
-    "lookup_ticket": "查询工单中…",
+    # search_kb 由 retrieving 状态统一表达「检索知识库中…」；
+    # 工具循环/单工具执行仍有 stage=tool 的 start/end 事件。
+    "lookup_ticket": "查询工单信息中…",
     "search_history_tickets": "查询历史工单中…",
-    "list_user_projects": "查询项目中…",
+    "list_user_projects": "查询项目信息中…",
     "project_disambiguate": "确认项目中…",
     "web_search": "联网搜索中…",
     "usp_to_keti_landmark": "地图转换中…",
@@ -2040,10 +2057,10 @@ _TOOL_STATUS_LABELS = {
 # 规划器并行选了 search_kb + 其他工具时，前端只展示一个过程文案，必须同时
 # 体现知识库检索，否则用户会以为只查了工单/项目、没查资料。
 _TOOL_STATUS_WITH_KB = {
-    "search_history_tickets": "检索资料和历史工单中…",
-    "lookup_ticket": "查询工单并检索资料中…",
-    "list_user_projects": "检索资料并查询项目中…",
-    "project_disambiguate": "检索资料并确认项目中…",
+    "search_history_tickets": "检索知识库并查询历史工单中…",
+    "lookup_ticket": "检索知识库并查询工单信息中…",
+    "list_user_projects": "检索知识库并查询项目信息中…",
+    "project_disambiguate": "检索知识库并确认项目中…",
 }
 
 
@@ -3984,10 +4001,12 @@ class AiDiagnosisPlatform:
         async for ev in ticket_tool_loop_branch(self, request, state, memory):
             yield ev
 
-    async def _diagnosis_tool_loop_branch(self, request, state, memory):
+    async def _diagnosis_tool_loop_branch(self, request, state, memory,
+                                          expose_code: bool = True):
         from ai.agents.AiDiagnosisPlatform.tool_loop_branches import (
             diagnosis_tool_loop_branch)
-        async for ev in diagnosis_tool_loop_branch(self, request, state, memory):
+        async for ev in diagnosis_tool_loop_branch(
+                self, request, state, memory, expose_code=expose_code):
             yield ev
 
     # ================================================================
@@ -3995,7 +4014,10 @@ class AiDiagnosisPlatform:
     # ================================================================
     async def _diagnosis_oneshot_branch(self, request: DiagnosisRequest, state: AgentState,
                                         memory, reference_docs: str = "",
-                                        fill_problem_summary: bool = False):
+                                        fill_problem_summary: bool = False,
+                                        *,
+                                        buffer_output: bool = False,
+                                        guard_evidence: Optional[list] = None):
         """诊断与闲聊共用：一次 LLM 调用直接出答案，不再有工具往返。
 
         检索由服务端完成（三路检索与意图分类并发，100-400ms），结果直接
@@ -4121,12 +4143,16 @@ class AiDiagnosisPlatform:
 
         final_text = ""
         streamed = False
+        # 调用过代码工具的轮次：正文先缓冲，待输出守卫检查/重写后再下发（不暴露源码/路径/注释）
+        _need_guard = bool(buffer_output or guard_evidence)
         try:
             async with asyncio.timeout(90.0):
                 async for token in self._llm_client.stream(
                         prompt=user_msg, system_prompt=system_prompt,
                         max_tokens=4000, temperature=0.2):
                     final_text += token
+                    if _need_guard:
+                        continue
                     streamed = True
                     yield {"event": "token", "data": token}
         except (asyncio.TimeoutError, Exception) as e:
@@ -4135,9 +4161,51 @@ class AiDiagnosisPlatform:
             final_text = "诊断过程中出现异常，请稍后重试或联系管理员。"
             streamed = False
 
+        if _need_guard and final_text:
+            # 进度提示：校验/整理期间显示「正在整理结论…」，校验后一次性下发安全正文
+            yield {"event": "status", "data": {
+                "stage": "organizing", "label_key": "status_organizing",
+                "label": "正在整理结论…"}}
+            try:
+                from ai.core.code_intel.audit import query_digest, write_audit
+                from ai.core.code_intel.guard import sanitize_output
+                _clean, _gres = sanitize_output(final_text, guard_evidence or [])
+                if not _gres.ok:
+                    _tools = []
+                    for _e in (guard_evidence or []):
+                        if isinstance(_e, dict) and _e.get("tool") not in _tools:
+                            _tools.append(_e.get("tool"))
+                    logger.warning(
+                        f"[output_guard] 拦截/重写源码泄漏: session={request.session_id}, "
+                        f"violations={_gres.violations}, action=redacted")
+                    write_audit({
+                        "kind": "output_guard",
+                        "session_id": request.session_id,
+                        "query": str(request.query or "")[:200],
+                        "query_hash": query_digest(request.query),
+                        "violations": _gres.violations,
+                        "action": "redacted",
+                        "tools": _tools,
+                        "versions": sorted({
+                            str(e.get("version") or e.get("to_version"))
+                            for e in (guard_evidence or [])
+                            if isinstance(e, dict) and (e.get("version") or e.get("to_version"))
+                        }),
+                    })
+                final_text = _clean or final_text
+            except Exception as e:  # noqa: BLE001 守卫异常不能中断回复
+                logger.warning(f"[output_guard] 执行异常（降级安全话术）: {e}")
+                final_text = (
+                    "这个问题涉及内部实现细节，不便展示源码、文件路径或内部注释。"
+                    "可以告诉我具体现象，我从功能层面帮你分析。")
+            # 分块下发（保持前端打字机体验）
+            for _i in range(0, len(final_text), 500):
+                streamed = True
+                yield {"event": "token", "data": final_text[_i:_i + 500]}
+
         logger.info(f"[diag_oneshot] 完成: session={request.session_id}, "
                     f"elapsed={round((time.perf_counter() - t0) * 1000)}ms, "
-                    f"final_text_len={len(final_text)}")
+                    f"final_text_len={len(final_text)}, guarded={_need_guard}")
         if final_text and not streamed:
             yield {"event": "token", "data": final_text}
         # 提单问题上下文回填（0901）：本分支无工具调用，LLM 没机会通过
@@ -4280,7 +4348,18 @@ class AiDiagnosisPlatform:
         except Exception as e:  # noqa: BLE001 技能异常不能拖垮整轮规划
             logger.warning(f"[plan] 技能工具加载失败（忽略）: {type(e).__name__}: {e}")
             _skill_tools, _skill_names = [], set()
-        _tools = list(_PLANNER_TOOLS) + _skill_tools
+        _code_names: set = set()
+        _code_tools: list = []
+        try:
+            from ai.core.code_intel.tools import (
+                PLANNER_CODE_SCHEMAS, code_tools_ready,
+            )
+            if code_tools_ready(state, memory):
+                _code_tools = list(PLANNER_CODE_SCHEMAS)
+                _code_names = set(_CODE_INTEL_PLANNER_NAMES)
+        except Exception as e:  # noqa: BLE001 代码工具加载失败不能拖垮常规问答
+            logger.warning(f"[plan] 代码工具加载失败（忽略）: {type(e).__name__}: {e}")
+        _tools = list(_PLANNER_TOOLS) + _code_tools + _skill_tools
         _ctx = ""
         lines = []
         for t in memory.turns[-4:]:
@@ -4346,6 +4425,8 @@ class AiDiagnosisPlatform:
                 elif name in ("search_kb", "lookup_ticket", "search_history_tickets",
                               "list_user_projects"):
                     plan.append((name, tc["arguments"]))
+                elif name in _code_names:
+                    plan.append((name, dict(tc["arguments"] or {})))
                 elif name in _skill_names:
                     # LLM 规划器选中的本地技能（1204）：由 run_stream 确定性执行
                     plan.append((name, tc["arguments"]))
@@ -4454,15 +4535,27 @@ class AiDiagnosisPlatform:
     async def _execute_plan_tools(self, session_id: str, state: AgentState,
                                   plan: list, created_by: str = "",
                                   query: str = "",
-                                  context_turns: Optional[List[dict]] = None) -> str:
+                                  context_turns: Optional[List[dict]] = None,
+                                  code_runtime=None,
+                                  on_status=None) -> str:
         """并行执行规划工具，拼成回答轮资料块（检索结果 + 工单内容）。
 
         lookup_ticket 命中后挂 state.ticket_ref_context（@# 预查挂过同号则复用），
         让后续轮主链路仍可引用该工单。
         gap 修复：@# 预查挂过 state 但规划没输出 lookup_ticket 时（如规划漏判），
         预查内容也拼进资料块——否则 oneshot 分支不读 state，工单内容本轮不可达。
+        代码工具在主流式路径由 _agent_think_stream 单独流式执行（带实时 status 事件），
+        这里保留直接调用能力（单测/其他入口）并带预算与输出证据。
         """
-        if not plan:
+        code_plan = [
+            (n, a or {}) for n, a in (plan or [])
+            if n in _CODE_INTEL_TOOL_NAMES
+        ]
+        plan = [
+            (n, a) for n, a in (plan or [])
+            if n not in _CODE_INTEL_TOOL_NAMES
+        ]
+        if not plan and not code_plan:
             if state.ticket_ref_context:
                 return ("用户询问的工单（系统已查到，回答工单相关问题基于此内容，"
                         "不要说无法查看）：\n" + state.ticket_ref_context)
@@ -4585,6 +4678,24 @@ class AiDiagnosisPlatform:
             parts.append("\n\n".join(proj_blocks))
         if disamb_blocks:
             parts.append("\n\n".join(disamb_blocks))
+        if code_plan:
+            try:
+                from ai.core.code_intel.tools import (
+                    CodeToolRuntime, format_result_for_model,
+                )
+                runtime = code_runtime or CodeToolRuntime(
+                    session_id=session_id, query=query, emit_status=on_status)
+                evidence = []
+                for name, args in code_plan:
+                    res = await runtime.execute(name, args)
+                    parts.append(format_result_for_model(name, res))
+                evidence = list(runtime.evidence)
+                try:
+                    state._code_tool_evidence = evidence
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[plan_exec] 代码工具执行失败: {e}")
         return "\n\n".join(parts)
 
     def _cancel_retrieval(self, retrieval_task: Optional[asyncio.Task]) -> None:
@@ -7865,6 +7976,12 @@ class AiDiagnosisPlatform:
                 async def _kb_docs() -> str:
                     if _plan_task is not None:
                         _pi, _ptools = await _plan_task
+                        # 代码工具由上层 _run_code_plan_stream 带实时 status 事件执行，
+                        # 这里只执行非代码资料工具，避免重复执行/双计预算。
+                        _ptools = [
+                            (n, a) for n, a in (_ptools or [])
+                            if n not in _CODE_INTEL_PLANNER_NAMES
+                        ]
                         return await self._execute_plan_tools(
                             request.session_id, state, _ptools, request.created_by,
                             query=request.query, context_turns=memory.turns[-4:])
@@ -8083,6 +8200,70 @@ class AiDiagnosisPlatform:
             _in_vehicle_mode = bool(
                 (memory.metadata.get("vehicle_mode") or {}).get("model"))
 
+            # ---- 代码事实工具（模型规划器自主选择，诊断场景才执行）----
+            # 只执行规划器选中的代码工具（lookup_fact/search_code/search_version_diff），
+            # 按 SSE status(tool, phase=start/end) 实时推送阶段；预算/超时/去重/审计
+            # 在 CodeToolRuntime 内统一控制。提单/快速提单/寒暄/草稿/车型分支不执行。
+            _code_plan_calls = []
+            if _intent == "diagnosis" and _plan is not None:
+                _code_plan_calls = [
+                    (n, dict(a or {})) for n, a in (_plan[1] or [])
+                    if n in _CODE_INTEL_PLANNER_NAMES
+                ]
+            _code_plan_state: dict = {"evidence": [], "docs": ""}
+
+            async def _run_code_plan_stream():
+                """执行代码工具并按真实开始/结束事件流式 yield（通用异步生成器）。"""
+                if not _code_plan_calls:
+                    return
+                if (memory.metadata.get("ticket_draft")
+                        or getattr(state, "project_candidates", None)
+                        or _in_vehicle_mode):
+                    logger.info(f"[code_intel] 场景隔离：跳过代码工具 session={request.session_id}")
+                    return
+                try:
+                    from ai.core.code_intel.tools import (
+                        CodeToolRuntime, format_result_for_model,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[code_intel] 模块加载失败（跳过）: {e}")
+                    return
+                runtime = CodeToolRuntime(
+                    session_id=request.session_id, query=request.query)
+                for _nm, _ag in _code_plan_calls:
+                    _q: asyncio.Queue = asyncio.Queue()
+
+                    async def _emit(data, _q=_q):
+                        await _q.put({"event": "status", "data": data})
+
+                    async def _runner(nm=_nm, ag=_ag):
+                        try:
+                            await runtime.execute(nm, ag)
+                        finally:
+                            await _q.put(None)
+
+                    runtime.emit_status = _emit
+                    _task = asyncio.create_task(_runner())
+                    try:
+                        while True:
+                            _item = await _q.get()
+                            if _item is None:
+                                break
+                            yield _item
+                        await _task
+                    finally:
+                        if not _task.done():
+                            _task.cancel()
+                _code_plan_state["evidence"] = list(runtime.evidence)
+                _code_plan_state["docs"] = "\n\n".join(
+                    format_result_for_model(e.get("tool", ""), e)
+                    for e in runtime.evidence)
+                if _code_plan_calls:
+                    logger.info(
+                        f"[code_intel] 本轮代码工具完成: session={request.session_id}, "
+                        f"calls={len(_code_plan_calls)}, evidence={len(runtime.evidence)}, "
+                        f"budget_ms={runtime.budget.elapsed_ms:.0f}")
+
             if _intent == "ticket":
                 # 提单意图 → 不需要知识库检索。
                 if self._clear_quick_flow_state(state):
@@ -8153,7 +8334,8 @@ class AiDiagnosisPlatform:
                         "stage": "retrieving", "round": state.diagnosis_rounds}}
                 _cancel_prefetch()
                 logger.info(f"[stream] 诊断工具循环开关开启，走 search_kb + submit_ticket: session={request.session_id}")
-                async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
+                async for ev in self._diagnosis_tool_loop_branch(
+                        request, state, memory, expose_code=True):
                     yield ev
                 return
             elif _intent == "diagnosis":
@@ -8184,9 +8366,23 @@ class AiDiagnosisPlatform:
                             reference_docs = await self._web_search_reference(
                                 _pick_web_search_query(request.query, _plan),
                                 request.session_id)
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
                 # 诊断单轮：等资料（plan-execute=执行规划工具；否则并发检索）
                 # → 小 prompt 1 次 LLM 直接回答（无工具往返）
@@ -8207,9 +8403,23 @@ class AiDiagnosisPlatform:
                                 f"session={request.session_id}")
                 else:
                     logger.info(f"[stream] 诊断走单轮分支（服务端检索+1次LLM）: session={request.session_id}")
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
             elif _intent == "courtesy":
                 # 快速提单等待中用户说「算了/谢谢」等寒暄或取消 → 清掉残留快速状态
@@ -8242,7 +8452,8 @@ class AiDiagnosisPlatform:
                         # 闲聊也走小 prompt 工具循环：7200 字大 prompt 对一句
                         # 「谢谢/哈哈」纯属浪费，循环无工具调用时直接输出回答。
                         logger.info(f"[stream] 闲聊走工具循环（小 prompt）: session={request.session_id}")
-                        async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
+                        async for ev in self._diagnosis_tool_loop_branch(
+                                request, state, memory, expose_code=False):
                             yield ev
                         return
                     logger.info(f"[stream] 闲聊走单轮小 prompt: session={request.session_id}")
@@ -8257,9 +8468,23 @@ class AiDiagnosisPlatform:
                     logger.info(f"[stream] 车型会话兜底回落主循环: session={request.session_id}")
                 else:
                     logger.info(f"[stream] 意图兜底走单轮分支: session={request.session_id}")
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
 
         t_stream["retrieve"] = round((time.perf_counter() - t_ret) * 1000)

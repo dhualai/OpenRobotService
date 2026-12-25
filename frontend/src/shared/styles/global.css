@@ -2825,6 +2825,9 @@ html, body, #root {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.7; }
   30% { transform: translateY(-3px); opacity: 1; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .chat-bubble__typing .chat-bubble__typing-char { animation: none; opacity: 1; }
+}
 /* 气泡操作行（设计稿：gap-0.5，我方 pr-1 右对齐 / 对方 pl-1 左对齐） */
 .chat-actions {
   display: flex;

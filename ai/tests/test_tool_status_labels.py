@@ -15,21 +15,21 @@ def test_plan_tool_status_combines_kb_and_history_tickets():
         ("search_history_tickets", {"query": "跨楼层任务未下发电梯任务 电梯不响应"}),
     ]
     assert pm._plan_tool_status(plan) == (
-        "search_history_tickets", "检索资料和历史工单中…")
+        "search_history_tickets", "检索知识库并查询历史工单中…")
 
 
 @pytest.mark.parametrize("plan,expected", [
     (
         [("search_kb", {}), ("lookup_ticket", {})],
-        ("lookup_ticket", "查询工单并检索资料中…"),
+        ("lookup_ticket", "检索知识库并查询工单信息中…"),
     ),
     (
         [("search_kb", {}), ("list_user_projects", {})],
-        ("list_user_projects", "检索资料并查询项目中…"),
+        ("list_user_projects", "检索知识库并查询项目信息中…"),
     ),
     (
         [("search_kb", {}), ("project_disambiguate", {})],
-        ("project_disambiguate", "检索资料并确认项目中…"),
+        ("project_disambiguate", "检索知识库并确认项目中…"),
     ),
 ])
 def test_plan_tool_status_combines_kb_with_other_labeled_tools(plan, expected):
@@ -42,7 +42,7 @@ def test_plan_tool_status_single_tools_unchanged():
     ) == ("search_history_tickets", "查询历史工单中…")
     assert pm._plan_tool_status(
         [("lookup_ticket", {"ticket_no": 1})]
-    ) == ("lookup_ticket", "查询工单中…")
+    ) == ("lookup_ticket", "查询工单信息中…")
     # search_kb 单独不产生 tool_running 文案，继续由 retrieving 统一显示
     assert pm._plan_tool_status([("search_kb", {"query": "x"})]) == ("", "")
     assert pm._plan_tool_status([]) == ("", "")
@@ -101,5 +101,5 @@ async def test_pipeline_emits_combined_label_for_parallel_kb_and_history(monkeyp
     assert tool_status == {
         "stage": "tool_running",
         "tool": "search_history_tickets",
-        "label": "检索资料和历史工单中…",
+        "label": "检索知识库并查询历史工单中…",
     }

@@ -1064,8 +1064,14 @@ async def ask_question_stream(
                     yield f"event: title\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
                 else:
                     _flush_tokens()
-                    stage = event.get('data', {}).get('stage', '?')
-                    _sse_trace.append(f"status{{{stage}}}")
+                    _sdata = event.get('data', {}) or {}
+                    stage = _sdata.get('stage', '?')
+                    _stool = _sdata.get('tool') or ''
+                    _sphase = _sdata.get('phase') or ''
+                    _sdetail = ""
+                    if _stool:
+                        _sdetail = f":{_stool}" + (f"/{_sphase}" if _sphase else "")
+                    _sse_trace.append(f"status{{{stage}{_sdetail}}}")
                     yield f"event: status\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
             _flush_tokens()
             # 出错后不再补发 done：error/done 双终态会让客户端把截断流当成功。
