@@ -72,8 +72,9 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
     _ref_text = ""
     if getattr(state, "ticket_ref_context", ""):
         _ref_text = (
-            "\n用户引用的历史工单（系统已查到，可作为本单背景/字段值来源，"
-            "不要再追问其中已有的内容）：\n" + state.ticket_ref_context + "\n")
+            "\n用户引用的历史工单（系统已查到，可作为本单背景/字段值来源；"
+            "可能有多张，按 #工单号区分、不要混用，不要再追问其中已有的内容）：\n"
+            + state.ticket_ref_context + "\n")
     system_prompt = (
         "你是「摇人吧」微信服务号的 AI 诊断助手 U老师，面向 AGV/AMR 行业。\n"
         "用户表达提单诉求（转工单/提单/派单/找工程师处理）时，调用 submit_ticket 工具。\n"
@@ -326,6 +327,7 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
             state.collect_rounds = 0
             state.field_ask_rounds = {}
             state.ticket_ref_context = ""
+            state.reference_tickets = []
             state.reference_ticket_id = None
             state.reference_ticket_title = ""
             memory.metadata.pop("ticket_draft", None)
@@ -430,7 +432,8 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: 
     _ref_text = ""
     if getattr(state, "ticket_ref_context", ""):
         _ref_text = (
-            "\n用户引用的历史工单（系统已查到，回答/提单基于此内容，不要说无法查看）：\n"
+            "\n用户引用的历史工单（系统已查到，回答/提单基于此内容，不要说无法查看；"
+            "可能有多张，按 #工单号区分、不要混用）：\n"
             + state.ticket_ref_context + "\n")
     # 用户身份块置顶（0904）：闲聊/诊断走工具循环的小 prompt 同样需要
     # （「我是谁」类问题 + 结合岗位回答）；无画像空串零侵入。
