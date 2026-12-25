@@ -32,7 +32,7 @@ from app.models.user_info import UserInfo
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
 from app.services.identity_service import _notify_ai_personnel_reload, build_upr_id
-from app.core.usp_access import USP_ORG_USERNAME, has_usp_product_access, is_usp_org_member, resolve_usp_organization
+from app.core.usp_access import has_usp_product_access, is_usp_org_member, is_usp_org_reference_user, resolve_usp_organization
 
 router = APIRouter(prefix="/users", tags=["admin-users"])
 
@@ -1257,7 +1257,7 @@ async def update_user(
                     usp_org = resolve_usp_organization(sync_db)
                     if _department_requires_join_approval(dept, usp_org.department_id if usp_org else None):
                         raise HTTPException(status_code=403, detail=f'加入「{dept.name}」需要提交申请')
-            if org_changed and is_self and not can_edit_org and username == USP_ORG_USERNAME:
+            if org_changed and is_self and not can_edit_org and is_usp_org_reference_user(target_user.id):
                 raise HTTPException(status_code=403, detail='该账号变更组织会调整 USP 授权范围，请联系组织管理员')
 
             if update_data and not db_manager.update_user(user['id'], **update_data):

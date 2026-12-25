@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.core.usp_access import (
     is_usp_baseline_ticket,
     is_usp_product_project,
@@ -48,6 +49,11 @@ def _draft(**over):
     return SimpleNamespace(**data)
 
 
+@pytest.fixture(autouse=True)
+def configure_reference_account(monkeypatch):
+    monkeypatch.setattr(settings, 'USP_ORG_REFERENCE_USER_ID', 'anchor')
+
+
 @contextmanager
 def _make_client(user):
     app = FastAPI()
@@ -59,7 +65,7 @@ def _make_client(user):
         connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), status VARCHAR(16), company_id VARCHAR(64), department_id VARCHAR(64))"))
         connection.execute(text("INSERT INTO companies VALUES ('company-a','approved'), ('company-b','approved')"))
         connection.execute(text("INSERT INTO departments VALUES ('migrated','规划研究院','company-a','approved'), ('same-name','规划研究院','company-b','approved')"))
-        connection.execute(text("INSERT INTO users VALUES ('anchor','董华来','active','company-a','migrated'), ('u1','u1','active','company-a','migrated'), ('u2','u2','active','company-b','same-name')"))
+        connection.execute(text("INSERT INTO users VALUES ('anchor','wechat_test','active','company-a','migrated'), ('u1','u1','active','company-a','migrated'), ('u2','u2','active','company-b','same-name')"))
     async def override_db():
         with Session(engine) as session:
             db = MagicMock()

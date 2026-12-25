@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.models.notification import NotificationOutbox
 from app.models.organization import Company, Department
 from app.models.ors_version import OrsVersion
@@ -27,6 +28,7 @@ DEPARTMENT_ID = "planning-dept"
 
 @pytest.fixture
 def database(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, 'USP_ORG_REFERENCE_USER_ID', 'anchor')
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for model in (UspVersion, UspVersionMember, OrsVersion, Task, TaskRelation, TaskStep, TaskOperationLog, NotificationOutbox, ArchiveReport, Company, Department):
@@ -43,7 +45,7 @@ def database(monkeypatch, tmp_path):
                     Department(id=DEPARTMENT_ID, name="规划研究院", company_id=COMPANY_ID, status="approved")])
         db.execute(users.insert(), [
             {"id": "pm", "username": "product-manager", "name": "产品经理", "status": "active", "department_id": DEPARTMENT_ID, "usp_product_visible": 1},
-            {"id": "anchor", "username": "董华来", "name": "参照账号", "status": "active", "department_id": DEPARTMENT_ID, "usp_product_visible": None},
+            {"id": "anchor", "username": "wechat_test", "name": "参照账号", "status": "active", "department_id": DEPARTMENT_ID, "usp_product_visible": None},
         ])
         db.add(UspVersion(version_id="2.11.1", members_configured=True, updated_by="editor", document_ids=[],
                           members=[{"role": "产品经理", "user_id": "pm", "updated_by": "editor"}],
