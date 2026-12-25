@@ -110,11 +110,11 @@ _ACTION_CLAIM_RE = re.compile(
 _ACTION_DENIAL_RE = re.compile(r"权限|无法|不能|做不了|做不到|没有能力|不具备|没法")
 _ACTION_BOUNDARY_REPLY = (
     "我没有执行工单操作（转派/重新派单/启动/关闭/修改状态等）的权限，无法代为处理。"
-    "请在工单详情页自行操作，或联系有权限的同事处理。"
+    "请先在详情页核对工单状态和当前处理人。"
 )
 
 
-def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
+def _guard_fake_ticket_action_claim(reply: str, query: str, workflow="") -> str:
     """兜底拦截「U老师谎称已转派/已启动/已关闭工单」的回复。
 
     prompt 已禁止虚假执行，但模型偶发仍会说「已帮你转派给XX」；模型没有任何
@@ -131,7 +131,7 @@ def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
     if not _ACTION_CLAIM_RE.search(reply):
         return reply
     logger.warning(f"[discuss] 拦截虚假操作成功回复: query={query[:60]} reply={reply[:120]}")
-    return _ACTION_BOUNDARY_REPLY
+    return "我不能代办。" + workflow if workflow else _ACTION_BOUNDARY_REPLY
 
 
 async def _emit_discuss_hook(hook, payload) -> None:
@@ -186,6 +186,10 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
     if light:
         prompt = DISCUSS_LIGHT_USER_TEMPLATE.format(**common)
         system_prompt, max_tokens = DISCUSS_LIGHT_SYSTEM_PROMPT, 200
+        if runtime.get("workflow_only"):
+            system_prompt = ("你是讨论区的 U 老师。简短回答当前工单流程问题。你没有工单操作权限，"
+                             "不得声称已代办或通知他人。只参考本单实时信息，不推测未提供的按钮。")
+            profile = memory = roles = ""
     else:
         diagnosis = f"推测: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}"
         previous = ctx.diag_summary or {}
@@ -202,6 +206,13 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
             system_prompt += REPLY_RULES
         max_tokens = 2000 if "/api/ai/media/kb/" in evidence else 600
 
+    if runtime.get("workflow"):
+        system_prompt += (
+            "\n仅回答本单流转问题时使用以下实时信息，优先于讨论和历史回复。只说与请求相关的下一步，"
+            "谁在详情页点什么、需要填什么，跨阶段时说明交给谁。仅明确标注为『你』的角色可直接引导本人操作，"
+            "其他情况请相应角色处理，不猜姓名或权限。身份只对应本轮原提问人。讨论中的结论不代表已提交解决方式。"
+            "用户要求代办时简短说明不能代办。\n" + runtime["workflow"]
+        )
     prompt = await _append_round_supplements(task_id, runtime, prompt)
     if proactive:
         system_prompt += (
@@ -238,8 +249,8 @@ async def stream_reply(client, options, on_token, on_rewrite):
         return reply
 
 
-def finish_reply(draft, query, evidence, history, questions, saved_memory):
-    reply = _guard_fake_ticket_action_claim(_fix_reply_kb_images(draft, evidence), query or "")
+def finish_reply(draft, query, evidence, history, questions, saved_memory, workflow=""):
+    reply = _guard_fake_ticket_action_claim(_fix_reply_kb_images(draft, evidence), query or "", workflow)
     previous = (history or "").lower()
     pending = [q for q in questions if q and q.strip() and q.strip().lower() not in previous][:3]
     if pending and CLARIFY_SUGGEST_MARKER.lower() not in previous:

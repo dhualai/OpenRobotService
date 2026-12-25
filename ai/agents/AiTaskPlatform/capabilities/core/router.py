@@ -10,6 +10,7 @@
 
 intent 枚举（与 discuss_flow 对齐）：
   - pure_chat      纯闲聊/常识/平台问答 → 走短 prompt，不派工具
+  - workflow       只问本工单流转 → 读取实时状态和角色，不派排查工具
   - log_analysis   有日志附件 & 问日志 → 走日志能力
   - image_analysis 有图片附件 & 问图   → 走图片能力
   - history        查历史相似工单
@@ -28,7 +29,7 @@ from ai.core.logging import get_logger
 logger = get_logger("TASK_AGENT")
 
 # 可用 intent
-INTENTS = ["pure_chat", "log_analysis", "image_analysis", "history", "code", "general"]
+INTENTS = ["pure_chat", "workflow", "log_analysis", "image_analysis", "history", "code", "general"]
 
 # 置信度阈值（低于则回退）
 CONFIDENCE_THRESHOLD = 0.6
@@ -56,7 +57,9 @@ class Router:
             "# 意图候选\n"
             "- pure_chat     : 纯闲聊/礼貌寒暄/问AI能做什么。"
             "**注意：只要问题涉及工单信息（对接人/项目/车型/配置/状态/进度/方案），"
-            "就不是 pure_chat**，应归为 general。\n"
+            "就不是 pure_chat**。\n"
+            "- workflow : 只要求操作本工单或咨询本单当前如何流转、由谁操作。设备操作、USP任务流程不属于工单流转。"
+            "如果还需要技术分析，选相应分析意图并设 also_workflow=true，其他情况为 false。\n"
             "- log_analysis  : 明确要分析日志、看错误/异常/时序\n"
             "- image_analysis: 明确要看图片/截图/照片\n"
             "- history       : 查历史相似工单/参考以前案例\n"
@@ -73,7 +76,7 @@ class Router:
             "（「你上次分析错了」「不对吧」「重新看一遍」「之前那个判断有问题」）。\n"
             "  仅在明确质疑时 true；追问细节、补充信息、换个问法都算 false。\n\n"
             "输出 JSON（无其他文字）：\n"
-            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false}'
+            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false, "also_workflow": true|false}'
         )
 
     @staticmethod
@@ -94,6 +97,7 @@ class Router:
         if isinstance(data, dict) and data.get("intent") in INTENTS:
             return {
                 "intent": data["intent"],
+                **({"also_workflow": True} if data.get("also_workflow") is True else {}),
                 "confidence": float(data.get("confidence", 0)),
                 # challenge：用户是否在质疑此前的结论。分类器没给就按「不是」处理（保守）。
                 "challenge": bool(data.get("challenge", False)),
