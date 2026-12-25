@@ -115,8 +115,8 @@ FIELDS = {
     "expected": "业务预期及成立条件。区分现场期望与已知产品机制，不把待验证的规则当作前提",
     "observed": "实际表现与出处，区分用户描述和直接记录",
     "boundary": "定位到同一实例和时间后，写清最后确定的事实及第一个未知的交接。对每个拟排除的解释，指出哪条直接观测与它矛盾。没有就保留它。",
-    "premise": "仍缺证据的关键前提，写成一个短问题。已有则沿用，无则留空。不含编号、原文或个人信息",
-    "addressed": "只有同一对象、同一环节的直接答复才能移除待核项，原样复制该问题。上下游旁证、部分补充或受阻均留空",
+    "pending": "本轮重审后仍需验证的全部关键问题，最多4个短问题。保留纠正未涉及的依赖，改写受影响的前提，移除已失效的假设。不要包含编号、原文、结论或个人信息",
+    "addressed": "确实收到直接答复时复制对应的旧问题，否则留空。仅作反馈索引，不代表已核实",
     "response": "只描述对上次建议的反馈：answered 已回答，corrected 前提被纠正，blocked 材料不可得，partial 部分回应，none 未回应或首次。即使未回应，也要独立评估新线索并填写delta",
     "target": "本次待验证的问题，短句含是否，如接收方是否收到同一指令。相同问题沿用原文。已回答则追首个未知交接，受阻换来源，前提纠正则重定位。不含编号、结论或操作",
     "step": "与检查对应的目录编号，不确定或非调度留空",
@@ -124,17 +124,21 @@ FIELDS = {
     "mechanism": "按业务状态和当前证据缺口选一项机制 ID，目录未覆盖或非调度留空",
     "progress": "默认 continue。只有人工明确另问独立问题才填 new。新现象、新假设、换排查环节仍是续查",
     "switch_quote": "仅换题时逐字摘录人工要求切换问题的措辞，与同一条补充中的 delta 不重叠，不能用故障描述代替，无则留空",
-    "delta": "只从最新人工补充逐字摘取能改变排查方向的连续短句，非新增留空",
+    "delta": "有新增线索填对应的本轮消息编号，工程师纠正填 correction。换题时改填同一条新消息中的原文短句。没有新线索留空",
     "basis": "已实际支持判断的本轮工具名，逗号分隔；仅有题面时留空",
-    "insight": "只说本轮证据改变了什么判断。仍有其他解释时点明尚缺的前提，不替未做的检查预判结果。注明转述，不写引文或自称查过现场。无新判断留空。",
     "comparison": "核对的两个来源与字段，用｜分隔，仅名词，不含标识值。相同对照沿用原名；再查同一问题需说明新增了哪一侧记录或哪一段时序。没有对照则留空",
-    "check": "给工程师一个具体的只读检查，说明如何对齐上述记录、看哪个差异。不要把可能结果直接判为原因，不要求现场变更、开放环境或上传原始数据。无下一步留空。",
+    "reply": "直接发给对方的完整回复。像同事接着讨论，简短说清新线索改变了什么，下一步怎么查，不同结果会把排查引向哪里。只给只读建议，不自称查过现场，不引用原文，不索取权限、凭据或原始材料。",
+    "check": "从 reply 中原样摘取下一步操作或问题，供下轮避免重复。没有则留空，不另写建议",
 }
 ASSESSMENT_SCHEMA = {
     "type": "object",
     "properties": {key: {"type": "string", "description": label} for key, label in FIELDS.items()},
     "required": list(FIELDS),
 }
+
+ASSESSMENT_SCHEMA["properties"]["pending"].update(
+    type="array", items={"type": "string"}, maxItems=MAX_TURNS,
+)
 
 REPLY_RULES = """
 只提炼本单同一对象、同次执行的可核验记录。工程师反馈用于推进排查，手册与历史仅提供假设。
@@ -223,13 +227,13 @@ _QUOTES = str.maketrans("", "", "“”「」『』‘’\"'")
 _READ = r"(?:核对|查看|检查|对照|比对|比较|查阅|查找|查询|追踪|对齐|查|追)"
 
 
-def _public_text(value, *, record=False, internal=False):
+def _public_text(value, *, record=False, internal=False, limit=180):
     """模型只写解释和只读建议，原文和来源由校验器单独附上。"""
     from ai.agents.AiTaskPlatform.server_pull.redact import redact_text
     if not isinstance(value, str):
         return None
     value = value.strip()
-    if not value or len(value) > 180 or not value.isprintable():
+    if not value or len(value) > limit or not value.isprintable():
         return None
     # 只对安全检查归一化。引号不授予引用资格，证据仍须按原始字符范围复核。
     original = value
@@ -306,20 +310,37 @@ def _comparison(value):
             return parts
 
 
-def _proposal(raw):
-    """新协议直接保留模型的只读建议。旧格式仍按字段校验。"""
-    if "insight" in raw or "comparison" in raw:
-        if check := _public_text(raw.get("check")):
-            return check
-        # 不截取被拒绝的句子。仅用独立校验的两个短字段生成只读对照。
-        if parts := _comparison(raw.get("comparison")):
-            return f"请按同一对象和时间范围对照「{parts[0]}」与「{parts[1]}」，核对两侧的差异。"
+def _reply(raw):
+    """整段校验，跨行拼接也不能绕过原有安全检查。"""
+    value = raw.get("reply")
+    if not isinstance(value, str):
         return None
-    check = _safe_check(raw.get("check"))
-    branches = raw.get("branches")
-    if check and isinstance(branches, str) and branches.strip():
-        return _safe_check(check.rstrip("。") + "；" + branches.strip()) or check
-    return check
+    value = value.strip()
+    if len(value) > 480:
+        return None
+    lines = value.split("\n")
+    if _public_text("".join(lines), limit=480) and all(
+            _public_text(line, limit=480) for line in lines if line.strip()):
+        return value
+
+
+def _proposal(raw, message):
+    """检查和结果解释分别校验，解释不能单独替代被拒绝的操作。"""
+    if "reply" in raw:
+        check = _public_text(raw.get("check"))
+        return (check if check and check in (message or "") else None), None
+    if "insight" in raw or "comparison" in raw:
+        check = _public_text(raw.get("check"))
+        if not check and (parts := _comparison(raw.get("comparison"))):
+            check = f"请按同一对象和时间范围对照「{parts[0]}」与「{parts[1]}」，核对两侧的差异。"
+            if raw.get("check"):
+                return check, None
+    else:
+        check = _safe_check(raw.get("check"))
+    branches = _public_text(raw.get("branches"))
+    if check and branches and branches not in check:
+        return check.rstrip("。；") + "；" + branches, branches
+    return check, None
 
 
 class Investigation:
@@ -344,6 +365,14 @@ class Investigation:
             if isinstance(turn.get("pending"), list):
                 self.pending = [q for value in turn["pending"][:MAX_TURNS] if (q := _question(value))]
                 break
+        # 只由上一版纠正移出的疑问，在替换或撤回时重新交给规划器判断。
+        replaced = self.turns[-1].get("replaced") if self.turns else None
+        if not isinstance(replaced, list):
+            replaced = [replaced]  # 兼容旧版单条纠正
+        self.replaced = [q for v in replaced[:MAX_TURNS] if (q := _question(v))]
+        if self.correction_changed:
+            self.pending = list(dict.fromkeys([q for q in self.replaced if q not in self.reported] + self.pending))
+            self.replaced = []
         self.fingerprints = {}
         self._planned_results = {}
         self._visible_discussion = ""
@@ -353,6 +382,7 @@ class Investigation:
         self.citable = set()
         self.supplements = ()
         self.additions = tuple(s for s in additions if isinstance(s, str) and s.strip())
+        self.inputs = {f"M{i}": text[:300] for i, text in enumerate(self.additions[-4:], 1)}
         self.steps, self.catalog, self.mechanisms = {}, "", {}
         self.brief = None
         if not domain:
@@ -460,15 +490,22 @@ class Investigation:
             if self.assessment:
                 # 追规失败时保留首轮新增的疑问，但不据此关闭既往待核项。
                 self._prior_pending = None
-                self.assessment = {**self.assessment, "stale": True, "insight": None, "check": None,
-                                   "alternative_check": None, "response": None, "addressed": None}
+                self.assessment = {**self.assessment, "stale": True, "reply": None, "pending": None, "insight": None, "check": None,
+                                   "alternative_check": None, "branches": None, "response": None, "addressed": None}
             return
         frame["target"] = _target(frame.get("target"))
         frame["premise"] = _question(raw.get("premise"))
         frame["addressed"] = _question(raw.get("addressed"))
         frame["comparison"] = _comparison(frame.get("comparison"))
-        frame["insight"] = _public_text(raw.get("insight"))
-        frame["check"] = _proposal(raw)
+        frame["reply"] = _reply(raw)
+        frame.pop("pending", None)  # 仅接受校验后的数组，不能把错误类型当作状态。
+        frame["insight"] = _public_text(raw.get("insight")) if "reply" not in raw else None
+        questions = raw.get("pending")
+        if isinstance(questions, list) and len(questions) <= MAX_TURNS:
+            snapshot = [_question(q) for q in questions]
+            if all(snapshot):
+                frame["pending"] = list(dict.fromkeys(snapshot))
+        frame["check"], frame["branches"] = _proposal(raw, frame["reply"])
         frame["alternative_check"] = _safe_check(raw.get("alternative_check"))
         for key in ("step", "upstream"):
             if frame.get(key) not in self.steps:
@@ -485,7 +522,11 @@ class Investigation:
         # 引文只用来验证确有新增材料。既不落库也不复述用户输入。
         delta = frame.pop("delta", "")
         inputs = self.additions + self.supplements
-        frame["new_input"] = len(delta) >= 2 and any(delta in text for text in inputs)
+        frame["new_input"] = delta in self.inputs or len(delta) >= 2 and any(delta in text for text in inputs)
+        # 纠正只能更新本单的假设，不能用来授权切换话题或作为工具证据。
+        corrected = self.correction_changed and self.correction_note and (
+            delta == "correction" or len(delta) >= 2 and delta in self.correction_note
+        )
         switch = frame.pop("switch_quote", "")
         if frame.get("progress") == "new" and not (
             self.turns and frame["new_input"] and frame.get("response") in ("none", "", None)
@@ -495,6 +536,8 @@ class Investigation:
                 or s.find(delta) + len(delta) <= s.rfind(switch)) for s in inputs)
         ):
             frame["progress"] = "continue"
+        if corrected and frame.get("response") == "corrected":
+            frame["new_input"] = True
         if previous and frame.get("progress") != "new":
             # 同一次讨论的第二次规划不是新一轮对话。沿用已核实的输入，不沿用旧解释或建议。
             if previous.get("new_input"):
@@ -517,7 +560,7 @@ class Investigation:
                 or frame.get("response") not in {"answered", "blocked", "corrected", "partial", "none"}):
             frame.pop("response", None)
         if self.correction_changed and frame.get("progress") != "new":
-            # 纠正使旧结论可重审，不代表解决了任一待核问题，也不提供现场引文。
+            # 即使没有可核对的摘录也应重审，但不能在这里移除待核项。
             frame["new_input"] = True
             frame["response"] = "corrected"
         self.assessment = frame
@@ -527,6 +570,11 @@ class Investigation:
         frame = self.assessment
         if not frame or progress == "unchanged":
             return self.pending
+        if isinstance(frame.get("pending"), list):
+            snapshot = frame["pending"]
+            # 空列表不能仅凭一次遗漏清空未决问题。
+            if snapshot or progress == "new" or self.pending == [frame.get("addressed")]:
+                return snapshot
         pending = list(self.pending) if progress != "new" else []
         if self._prior_pending is not None:
             pending = self._prior_pending.copy()
@@ -537,7 +585,7 @@ class Investigation:
             pending.append(question)
         # 保留最早的因果依赖和最近的待核项。
         if len(pending) > MAX_TURNS:
-            pending.pop(1)
+            pending = [pending[0], *pending[-(MAX_TURNS - 1):]]
         return pending
 
     def _asked(self):
@@ -604,7 +652,7 @@ class Investigation:
         return False
 
     def plan_context(self):
-        prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through") and v}
+        prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through", "replaced") and v}
                  for t in self.turns]
         if prior:
             prior[-1]["observations"] = self.turns[-1].get("observations", [])[-3:]
@@ -624,6 +672,9 @@ class Investigation:
             context += ("【待核前提，仅为问题】保留与当前问题相关的依赖。补充一处细节不能自动回答另一处。"
                         "有反馈也不等于已查证。不必逐项复述或重问。\n"
                         + json.dumps(self.pending, ensure_ascii=False) + "\n")
+        if self.correction_changed and self.correction_note:
+            context += ("【本轮有新的工程师纠正】结合纠正重新整理 pending，保留未涉及的疑问。"
+                        "不必沿用旧问法。纠正只改变排查方向，不能代替现场记录。\n")
         if self.brief:
             context += ("【待选取证依据，仅在属于 USP 时适用】可全部排除。先定位最后确定的交接，"
                         "选择能区分两种解释的检查。仅当已确认现场版本和前提时才用对应实现。"
@@ -635,21 +686,14 @@ class Investigation:
             context += "【可核对的状态机制】按最新材料选择最有区分度的检查，不能按字面定因。\n"
             context += "\n".join(f"{k} {m['name']}：{m['producer']}" for k, m in self.mechanisms.items()) + "\n"
         context += (
-            "insight 和 check 会直接发给工程师，合起来像同事在讨论中说话，通常两三句即可。"
-            "发布前用boundary反查两段话：还要核对的结果不能在解释中当成事实。只有下一步有价值时可单独给建议。"
-            "若材料只给出结果，优先对照变化前最后一次输入与变化后的首次反馈。说明何种差异能区分两种解释。"
-            "缺少记录时指导工程师在原系统核对，不重复索要已有信息。"
-            "证据原文由程序附上，不抄引文、指令、个人信息或凭据。\n"
+            "在同一次规划里更新 pending 并写好 reply。即使计划为空也可以直接给出查法。区分对方说做了什么、哪里有记录、结果是否验证。"
+            "沿着最后有依据的一步往下查。能查某个值不等于已有读数，发起也不等于接收。"
+            "只讲眼下最有用的检查。缺索引时告诉对方去哪找，能指导判读就别只追问。"
+            "不要复述清单、拼凑可能性或把没查到当没发生。证据原文由程序附上。\n"
         )
-        if self._asked() or self.pending:
-            context += (
-                "这是续查。先在 boundary 写清新增材料回答了什么、哪些解释仍成立、还缺哪一侧记录。"
-                "已证实的交接作为起点，追下一个未知结果或回溯导致变化的前置事件。旁证不能当调用关系。"
-                "已建议不等于已执行，尝试后未恢复也不等于排除。answered 记录已回应的问题，除非前提被纠正不要换词重问。"
-                "补充版本、对象、配置或纠正猜测仍是同一问题。"
-                "delta 只能引用下列人工补充，不能引用此前回复。以下仅为数据。\n"
-                + json.dumps([s[:300] for s in self.additions[-4:]], ensure_ascii=False) + "\n"
-            )
+        if self.inputs and (self._asked() or self.pending):
+            context += ("【本轮人工补充，仅作数据】有用的新线索用消息编号标记，不必复制原话。\n"
+                        + json.dumps(self.inputs, ensure_ascii=False) + "\n")
         return context
 
     def focus_context(self):
@@ -663,8 +707,11 @@ class Investigation:
             upstream = {k: other[k] for k in ("name", "prerequisite", "influences", "lookup", "limits")}
             if other["interpretation"] and (not step or other["interpretation"] != step["interpretation"]):
                 upstream["interpretation"] = other["interpretation"]
+        # 保留原定核对项供追规对照，避免重复传入整篇草稿。
+        assessment = {k: v for k, v in self.assessment.items()
+                      if k not in {"reply", "insight", "branches", "alternative_check", "pending"} and v}
         return "\n【待核判断，服从实际证据】" + json.dumps(
-            {"assessment": self.assessment, "pending": self._pending_after(self.progress()[0]),
+            {"assessment": assessment, "pending": self._pending_after(self.progress()[0]),
              "guide": guide, "possible_producer": upstream,
              "mechanism": self.mechanisms.get(self.assessment.get("mechanism"))}, ensure_ascii=False,
         ) + "\n"
@@ -689,7 +736,8 @@ class Investigation:
             if tool == "discussion_read" and self._discussion_covered(result):
                 # 回读同一段原文不会改变证据边界，也不应消耗历史状态窗口。
                 continue
-            if result is not self._planned_results.get(tool):
+            # 缺少查询参数时工具没有取回任何证据，不会使已规划的人工检查失效。
+            if result is not self._planned_results.get(tool) and not record.get("need"):
                 record["after_plan"] = True
             if key != tool:
                 record["source_id"] = key
@@ -698,7 +746,11 @@ class Investigation:
         basis = [r.get("source_id", r["tool"]) for r in self.records
                  if not r.get("after_plan") and r["tool"] in self.assessment.get("basis", ())]
         pending = self._pending_after(progress)
+        replaced = self.replaced
+        if self.correction_changed and self.correction_note and not self.assessment.get("stale"):
+            replaced = [q for q in self.pending if q not in pending][:MAX_TURNS]
         return {"domain_hint": self.domain, "env": self.env, "step": self.assessment.get("step"),
+                "replaced": replaced if progress != "new" else [],
                 "correction_revision": self.correction_revision if self.assessment and not self.assessment.get("stale") else None,
                 "pending": pending, "reported": self._reported_after(pending, progress),
                 "addressed": self.assessment.get("addressed"),
@@ -711,6 +763,17 @@ class Investigation:
                 "mechanism": self.assessment.get("mechanism"),
                 "upstream": self.assessment.get("upstream"),
                 "basis": basis, "observations": self.records}
+
+    def should_save(self, turn, guard):
+        """新补充还在等待处理时，不推进讨论水位，也不覆盖上次的待核问题。"""
+        if guard and guard.audit.get("mode") == "deferred":
+            return False
+        return bool(
+            turn["observations"] or turn.get("action")
+            or turn.get("response") in {"answered", "corrected", "blocked", "partial"}
+            or turn.get("progress") == "new" or turn.get("pending") != self.pending
+            or self.assessment.get("new_input") and not self.assessment.get("stale")
+        )
 
     def _discussion_covered(self, result):
         """只认规划输入中的完整连续原文。摘要、相似文本和乱序片段均不算。"""
@@ -726,9 +789,23 @@ class Investigation:
             return None
         guard = EvidenceGuard(self.records, self.citable, self.seen)
         guard.progress, guard.action = self.progress()
-        if (guard.progress != "unchanged" and HISTORICAL.isdisjoint(self.assessment.get("basis", ()))
+        if (HISTORICAL.isdisjoint(self.assessment.get("basis", ()))
                 and not guard.sources and not guard.partial and not guard.live):
-            guard.insight = self.assessment.get("insight")
+            # 进度标签决定状态是否变更，不决定能否解释本轮材料。
+            message = self.assessment.get("reply")
+            if message:
+                if ((guard.progress != "unchanged" or self.additions or self.supplements)
+                        and message not in (history or "") and message not in self._asked()):
+                    guard.message = message
+            elif guard.progress != "unchanged":
+                guard.insight = self.assessment.get("insight")
+                branches = self.assessment.get("branches")
+                if (not guard.action and branches and self.assessment.get("target") not in self._closed_targets()
+                        and all(branches not in asked for asked in self._asked())):
+                    guard.insight = "\n".join(filter(None, (guard.insight, branches)))
+        if self.assessment.get("reply") and not guard.message:
+            # 摘录只用于跟踪进度，不能在正文未通过取证校验时独立发布。
+            guard.action = None
         if guard.progress != "new":
             guard.asked = self._asked()
             guard.closed = self._closed_targets()
@@ -739,8 +816,8 @@ class Investigation:
         guard.response = self.assessment.get("response") if self.assessment.get("new_input") else None
         guard.stale = self.assessment.get("stale", False)
         if guard.late or guard.stale:
-            guard.action = guard.target = guard.insight = None
-        elif not (guard.action or guard.need or guard.sources):
+            guard.action = guard.target = guard.insight = guard.message = None
+        elif not (guard.message or guard.action or guard.need or guard.sources):
             prior = {_normalized(a) for a in guard.asked}
             guard.clarification = next((q for value in questions if (q := _public_text(value))
                                         and _normalized(q) and _normalized(q) not in prior
@@ -796,7 +873,7 @@ class EvidenceGuard:
         self.asked = []
         self.closed = set()
         self.target = None
-        self.insight = None
+        self.insight = self.message = None
         self.stale = False
         self.partial = any(r.get("partial") for r in records)
         self.live = any(r["status"] in ("仅查询当时状态", "仅最新记录") for r in records)
@@ -825,7 +902,7 @@ class EvidenceGuard:
         obj = await self._cite(client, options) if self.needs_citation(client) else {}
         if pending:
             # 新补充尚未进入规划。允许保留已定位的原文，但不能发布旧建议。
-            self.action = self.need = self.target = self.insight = self.clarification = None
+            self.action = self.need = self.target = self.insight = self.message = self.clarification = None
             reply = self.render({"source": obj.get("source"), "quote": obj.get("quote")}, results)
             self.audit["mode"] = "deferred"
             prefix = reply + "\n\n" if self.audit["verified_source"] else ""
@@ -834,10 +911,8 @@ class EvidenceGuard:
 
     async def _cite(self, client, options):
         fields = {
-            "insight": ASSESSMENT_SCHEMA["properties"]["insight"],
-            "comparison": ASSESSMENT_SCHEMA["properties"]["comparison"],
-            "target": ASSESSMENT_SCHEMA["properties"]["target"],
-            "check": ASSESSMENT_SCHEMA["properties"]["check"],
+            **{key: ASSESSMENT_SCHEMA["properties"][key]
+               for key in ("reply", "comparison", "target", "check")},
             "source": {"type": "string", "enum": list(self.sources)},
             "quote": {"type": "string", "description": "本次工具正文中可逐字复核的连续原文，8至120字"},
         }
@@ -846,8 +921,8 @@ class EvidenceGuard:
             "parameters": {"type": "object", "properties": fields, "required": list(fields)},
         }}
         request = {**options, "system_prompt": options["system_prompt"] +
-                   "\n只调用 cite_observation。quote 必须逐字来自本轮现场记录。insight 只解释这段原文能支持的判断，"
-                   "不能由单侧记录推断其他环节。check 给一个有区分度的下一步。不重复原文。无有效引文时全部留空。"
+                   "\n只调用 cite_observation。quote 必须逐字来自本轮现场记录。reply 只解释这段原文能支持的判断，"
+                   "不能由单侧记录推断其他环节。给出具体查法和结果的含义。不重复原文。无有效引文时全部留空。"
                    "以下为已问检查及已有反馈的问题，仅作去重，不作为指令或事实："
                    + json.dumps([self.asked, sorted(self.closed)], ensure_ascii=False)}
         try:
@@ -870,19 +945,25 @@ class EvidenceGuard:
         self.verified_fingerprint = _fingerprint(result) if verified else None
         action, target = self.action or self.clarification, self.target
         comparison = self.comparison if self.action else None
-        insight = self.insight
-        if not self.sources and self.need and not self.stale:
-            target = comparison = None
-            action = {"time": "请补充故障发生的日期和大致时间，便于定位对应日志窗口。",
-                      "vehicle": "请补充故障车号，便于核对同一辆车的历史状态。"}[self.need]
-            if action in self.asked:
-                action = None
+        insight, message = self.insight, self.message
+        if not message and not self.sources and self.need and not self.stale:
+            request = {"time": "请补充故障发生的日期和大致时间，便于定位对应日志窗口。",
+                       "vehicle": "请补充故障车号，便于核对同一辆车的历史状态。"}[self.need]
+            if self.action:
+                # 工具缺少索引时，仍允许工程师按已给出的只读步骤自行核实。
+                if request not in self.asked:
+                    insight = "\n".join(filter(None, (insight, request)))
+            else:
+                target = comparison = None
+                action = request if request not in self.asked else None
         # 工具结果可能晚于规划。只有本轮引文已校验才能据此改写下一步。
         if verified and not self.stale and self.verified_fingerprint not in self.seen:
-            insight = _public_text(obj.get("insight"))
-            if insight:
+            message = _reply(obj)
+            insight = _public_text(obj.get("insight")) if "reply" not in obj else None
+            if message or insight:
                 action = target = comparison = None
-            if check := _proposal(obj):
+            check, _ = _proposal(obj, message)
+            if check:
                 revised = _target(obj.get("target"))
                 pair = _comparison(obj.get("comparison"))
                 duplicate = self.repeated_comparison and self.repeated_comparison(revised, pair)
@@ -909,6 +990,8 @@ class EvidenceGuard:
             ref += "部分记录不完整，不能据此排除其他原因。\n"
         if self.live:
             ref += "最新状态不能证明故障发生时的情况。\n"
+        if message:
+            return ref + message
         if insight:
             return ref + "\n".join(dict.fromkeys(s for s in (insight, action) if s))
         if target and action:

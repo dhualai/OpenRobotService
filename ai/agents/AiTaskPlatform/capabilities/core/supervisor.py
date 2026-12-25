@@ -817,7 +817,7 @@ class Supervisor:
         if self._investigation:
             # 原生工具已有 schema，仅纯 JSON 路径需要另附字段说明。
             from ai.agents.AiTaskPlatform.troubleshoot.investigation import FIELDS
-            prompt += "\n顶层 assessment 对象各字段均为字符串：" + "；".join(
+            prompt += "\n顶层 assessment 的 pending 为字符串数组，其他字段为字符串：" + "；".join(
                 f"{name}={description}" for name, description in FIELDS.items()
             )
         for attempt in range(SOFT_LIMIT + 1):

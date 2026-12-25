@@ -887,11 +887,7 @@ class DiscussFlow:
         except Exception as e:
             logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
-        if comment_id and _as_on and turn and (
-            turn["observations"] or turn.get("action") or turn.get("response") in {"answered", "corrected", "blocked", "partial"}
-            or turn.get("progress") == "new" or turn.get("pending") != investigation.pending
-            or investigation.assessment.get("new_input") and not investigation.assessment.get("stale")
-        ):
+        if comment_id and _as_on and turn and investigation.should_save(turn, guard):
             try:
                 from ai.agents.AiTaskPlatform.contexts.agent_state import save_investigation
                 save_investigation(task_id, comment_id, turn)
