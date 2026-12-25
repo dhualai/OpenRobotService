@@ -1,4 +1,4 @@
-"""USP 能进基线的需求/基线缺陷仅 USP 所属部门在职人员可提。"""
+"""USP 入基线和选具体版本与产品访问权限一致。"""
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -55,17 +55,19 @@ def configure_reference_account(monkeypatch):
 
 
 @contextmanager
-def _make_client(user):
+def _make_client(user, *, override=None, status='active', username=None):
     app = FastAPI()
     app.include_router(router, prefix="/api/tasks")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE companies (id VARCHAR(64) PRIMARY KEY, status VARCHAR(16))"))
         connection.execute(text("CREATE TABLE departments (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128), company_id VARCHAR(64), status VARCHAR(16))"))
-        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), status VARCHAR(16), company_id VARCHAR(64), department_id VARCHAR(64))"))
+        connection.execute(text("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, username VARCHAR(64), status VARCHAR(16), company_id VARCHAR(64), department_id VARCHAR(64), usp_product_visible BOOLEAN)"))
         connection.execute(text("INSERT INTO companies VALUES ('company-a','approved'), ('company-b','approved')"))
         connection.execute(text("INSERT INTO departments VALUES ('migrated','规划研究院','company-a','approved'), ('same-name','规划研究院','company-b','approved')"))
-        connection.execute(text("INSERT INTO users VALUES ('anchor','wechat_test','active','company-a','migrated'), ('u1','u1','active','company-a','migrated'), ('u2','u2','active','company-b','same-name')"))
+        connection.execute(text("INSERT INTO users VALUES ('anchor','wechat_test','active','company-a','migrated',NULL), ('u1','u1','active','company-a','migrated',NULL), ('u2','u2','active','company-b','same-name',NULL)"))
+        connection.execute(text("UPDATE users SET usp_product_visible=:override, status=:status, username=:username WHERE id=:id"),
+                           {'override': override, 'status': status, 'username': username or user['username'], 'id': user['id']})
     async def override_db():
         with Session(engine) as session:
             db = MagicMock()
@@ -104,7 +106,7 @@ def test_non_dept_cannot_save_baseline_draft_types(monkeypatch):
         for t in ("requirement", "fix"):
             resp = client.put("/api/tasks/1001/draft", json={"type": t})
             assert resp.status_code == 403, resp.text
-            assert "USP 所属部门" in resp.json()["detail"]
+            assert "产品访问权限" in resp.json()["detail"]
             assert ticket.task_type == TaskType.BUG  # 未被改
             assert "usp_version_pending" in ticket.metadata_info
 
@@ -125,7 +127,7 @@ def test_non_dept_cannot_submit_baseline_draft(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.post("/api/tasks/1001/submit-draft")
     assert resp.status_code == 403
-    assert "USP 所属部门" in resp.json()["detail"]
+    assert "产品访问权限" in resp.json()["detail"]
     assert ticket.status == TaskStatus.DRAFT
 
 
@@ -148,7 +150,20 @@ def test_non_dept_cannot_create_usp_baseline_ticket():
             "project_name": "USP产品", "project_id": "000",
         })
     assert resp.status_code == 403
-    assert "USP 所属部门" in resp.json()["detail"]
+    assert "产品访问权限" in resp.json()["detail"]
+
+
+def test_create_usp_ticket_with_concrete_version_requires_product_access(monkeypatch):
+    create = AsyncMock(side_effect=RuntimeError('should not create an unauthorized ticket'))
+    monkeypatch.setattr(TicketService, 'create_ticket', create)
+    with _make_client(OTHER_USER) as client:
+        resp = client.post('/api/tasks/', json={
+            'title': 'usptest', 'description': 'x', 'ticket_type': 'bug', 'project_id': '000',
+            'metadata_info': {'usp_version': {'id': '2.11.1', 'semver': '2.11.1'}},
+        })
+    assert resp.status_code == 403, resp.text
+    assert '版本待定' in resp.json()['detail']
+    create.assert_not_awaited()
 
 
 def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
@@ -163,11 +178,11 @@ def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.put("/api/tasks/1001", json={"ticket_type": "fix"})
     assert resp.status_code == 403
-    assert "USP 所属部门" in resp.json()["detail"]
+    assert "产品访问权限" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
-    """非本部门快速草稿只能在草稿/提交阶段保持版本待定，不能挂具体 USP 版本。"""
+    """没有产品访问权限时，草稿保存和提交不能挂具体 USP 版本。"""
     ticket = _draft(task_type=TaskType.FEATURE, description="希望支持夜间模式",
                     metadata_info={"quick_intake": True, "usp_version_pending": True,
                                    "draft_assigned_to": "u9"})
@@ -190,3 +205,32 @@ def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
         resp2 = client.post("/api/tasks/1001/submit-draft")
         assert resp2.status_code == 403, resp2.text
         assert ticket.status == TaskStatus.DRAFT
+
+
+@pytest.mark.parametrize(('actor', 'override', 'status', 'username', 'expected'), [
+    (OTHER_USER, True, 'active', None, 200),
+    (DEPT_USER, False, 'active', None, 403),
+    (DEPT_USER, True, 'inactive', None, 403),
+    (OTHER_USER, None, 'active', 'admin', 200),
+])
+def test_draft_and_submit_use_persisted_product_access(monkeypatch, actor, override, status, username, expected):
+    ticket = _draft(created_by=actor['id'], task_type=TaskType.FEATURE, description='希望支持夜间模式',
+                    metadata_info={'quick_intake': True, 'draft_assigned_to': 'u9', 'usp_version_pending': True})
+    monkeypatch.setattr(TicketService, 'get_ticket_by_id', AsyncMock(return_value=ticket))
+    monkeypatch.setattr(task_mod, 'to_user_id', lambda raw: raw)
+    monkeypatch.setattr(task_mod.NotificationUtils, 'send_ticket_create_notification', AsyncMock())
+    version = {'id': '2.11.1', 'semver': '2.11.1'}
+    with _make_client(actor, override=override, status=status, username=username) as client:
+        saved = client.put('/api/tasks/1001/draft', json={'type': 'requirement', 'usp_version': version})
+        assert saved.status_code == expected, saved.text
+        if expected == 403:
+            assert ticket.task_type == TaskType.FEATURE
+            assert 'usp_version' not in ticket.metadata_info
+            ticket.task_type = TaskType.REQUIREMENT
+            ticket.metadata_info['usp_version'] = version
+        else:
+            assert ticket.task_type == TaskType.REQUIREMENT
+            assert ticket.metadata_info['usp_version'] == version
+        submitted = client.post('/api/tasks/1001/submit-draft')
+        assert submitted.status_code == expected, submitted.text
+        assert ticket.status == (TaskStatus.NEW if expected == 200 else TaskStatus.DRAFT)

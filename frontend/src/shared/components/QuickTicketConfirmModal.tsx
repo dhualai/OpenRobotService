@@ -45,7 +45,7 @@ function versionText(semver: string): string {
 
 /** USP产品快速提单的简化确认弹窗：Bug/需求共用一套表单，类型可切换，版本可改。 */
 export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSaveDraft, onClose }: Props) {
-  const canBaseline = useAuthStore((s) => s.canSubmitUspBaseline);
+  const canBaseline = useAuthStore((s) => s.uspProductAccess);
   const [type, setType] = useState<'bug' | 'feature'>('bug');
   // 草稿原始类型：已入库的 requirement/fix 在版本待定时应保持原类型，不被表单二选一压平
   const [originalType, setOriginalType] = useState<TicketDraft['type']>('bug');
@@ -79,7 +79,6 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     setType((draft.type === 'feature' || draft.type === 'requirement') ? 'feature' : 'bug');
     setPriority(str(draft.priority) || '中');
     if (!canBaseline) {
-      // 非本部门不能选具体版本（有具体版本会自动升级为 requirement/fix 入基线）
       setVersionPick({ pending: true });
     } else if (draft.usp_version?.semver) {
       setVersionPick({
@@ -390,7 +389,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
                 </optgroup>
               )}
               <option value="__pending__">
-                {canBaseline ? '版本待定（后续确认后再关联）' : '版本待定（非本部门仅支持待定）'}
+                {canBaseline ? '版本待定（后续确认后再关联）' : '版本待定（无产品访问权限）'}
               </option>
               {canBaseline && historyVersionOptions.length > 0 && (
                 <optgroup label="历史版本">
@@ -402,7 +401,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
             </select>
             {!canBaseline && (
               <span className="quick-ticket-confirm__note">
-                仅 USP 所属部门在职人员可选择具体版本提交入基线需求或基线缺陷；非本部门只能提交版本待定的普通工单。
+                选择具体版本需要 USP／ORS 产品访问权限；没有权限时可提交版本待定的普通工单。
               </span>
             )}
             {versionsLoading && <span className="quick-ticket-confirm__note">版本加载中…</span>}
