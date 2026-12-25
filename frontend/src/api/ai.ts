@@ -95,8 +95,10 @@ export interface QAAskRequest {
   skill_id?: string;
   /** Skill 使用的源附件路径（可选）；必须已在服务端会话 attachments 中 */
   attachment_object_path?: string;
-  /** 引用的历史工单号：>0 引用；0 清除已有引用；不传保持会话状态 */
+  /** 引用的历史工单号：>0 引用；0 清除已有引用；不传保持会话状态（旧字段，兼容单张） */
   reference_ticket_id?: number;
+  /** 引用的历史工单号列表（v1 最多 3 张）：[] 清除引用；不传保持会话状态 */
+  reference_ticket_ids?: number[];
 }
 
 /** 工具面板「引用历史工单」可选工单。 */
@@ -738,7 +740,15 @@ export const qaUploadStream = async (
   message: string,
   cb: UploadStreamCallbacks,
   webSearch = false,
-  options?: { skillId?: string; attachmentObjectPath?: string; referenceTicketId?: number; signal?: AbortSignal },
+  options?: {
+    skillId?: string;
+    attachmentObjectPath?: string;
+    /** 旧字段（兼容单张引用） */
+    referenceTicketId?: number;
+    /** 多工单引用（最多 3 张；[]=清除引用；undefined=保持） */
+    referenceTicketIds?: number[];
+    signal?: AbortSignal;
+  },
 ): Promise<void> => {
   // 安全包装：回调在 SSE 读流循环内被调用，任何回调抛错都会中断整个流，
   // 导致"后端成功却前台显示失败"。这里统一吞掉回调异常，让流正常读完。
@@ -764,7 +774,14 @@ export const qaUploadStream = async (
     // 显式 Skill 调用（ORS-1323）：旧后端忽略，行为回退自然语言触发
     if (options?.skillId?.trim()) formData.append('skill_id', options.skillId.trim());
     if (options?.attachmentObjectPath?.trim()) formData.append('attachment_object_path', options.attachmentObjectPath.trim());
-    if (options?.referenceTicketId !== undefined) formData.append('reference_ticket_id', String(options.referenceTicketId));
+    if (options?.referenceTicketIds !== undefined) {
+      const ids = options.referenceTicketIds.filter((x) => Number.isInteger(x) && x > 0).slice(0, 3);
+      formData.append('reference_ticket_ids', ids.length ? ids.join(',') : '0');
+      // 兼容旧后端：单张时沿用旧字段；多张时旧字段取首张（旧后端降级为引用首张）
+      formData.append('reference_ticket_id', ids.length ? String(ids[0]) : '0');
+    } else if (options?.referenceTicketId !== undefined) {
+      formData.append('reference_ticket_id', String(options.referenceTicketId));
+    }
     if (message.trim()) formData.append('message', message.trim());
     files.forEach((f) => formData.append('files', f));
 

@@ -5,12 +5,12 @@ from sqlalchemy import and_, false, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.identity import UserDB
 from app.models.organization import Company, Department
 
 USP_PRODUCT_NAME = "USP产品"
 USP_PRODUCT_CODE = "000"
-USP_ORG_USERNAME = "董华来"
 USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
 
 
@@ -21,26 +21,35 @@ class UspOrganization:
     department_name: str
 
 
+def is_usp_org_reference_user(user_id: str | None) -> bool:
+    return bool(user_id) and user_id == settings.USP_ORG_REFERENCE_USER_ID
+
+
 def _reference_org_query():
+    reference_user_id = settings.USP_ORG_REFERENCE_USER_ID
+    if not reference_user_id:
+        return None
     return (
-        select(UserDB.username, Company.id.label("company_id"),
+        select(UserDB.id.label("user_id"), Company.id.label("company_id"),
                Department.id.label("department_id"), Department.name.label("department_name"))
         .select_from(UserDB)
         .join(Company, Company.id == UserDB.company_id)
         .join(Department, and_(Department.id == UserDB.department_id, Department.company_id == Company.id))
-        .where(UserDB.username == USP_ORG_USERNAME, UserDB.status == "active",
+        .where(UserDB.id == reference_user_id, UserDB.status == "active",
                Company.status == "approved", Department.status == "approved")
     )
 
 
 def _reference_org(row) -> UspOrganization | None:
-    if row is None or row.username != USP_ORG_USERNAME:
+    if row is None or not is_usp_org_reference_user(row.user_id):
         return None
     return UspOrganization(row.company_id, row.department_id, row.department_name)
 
 
 def resolve_usp_organization(db: Session, *, lock: bool = False) -> UspOrganization | None:
     query = _reference_org_query()
+    if query is None:
+        return None
     if lock:
         query = query.with_for_update()
     return _reference_org(db.execute(query).first())
@@ -90,7 +99,10 @@ async def can_submit_usp_baseline(db: AsyncSession, user: Any) -> bool:
     user_id = _field(user, "id") or _field(user, "user_id")
     if not user_id:
         return False
-    org = _reference_org((await db.execute(_reference_org_query())).first())
+    query = _reference_org_query()
+    if query is None:
+        return False
+    org = _reference_org((await db.execute(query)).first())
     if org is None:
         return False
     return (await db.scalar(select(UserDB.id).where(UserDB.id == user_id, usp_member_filter(org)))) is not None

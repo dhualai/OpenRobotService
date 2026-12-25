@@ -18,6 +18,10 @@ import time
 from typing import Dict, Optional
 
 from ai.agents.AiDiagnosisPlatform.proper_noun_guard import PROPER_NOUN_PROMPT_RULE
+from ai.agents.AiDiagnosisPlatform.action_boundary import (
+    TICKET_ACTION_BOUNDARY_RULE,
+    TICKET_REF_READONLY_NOTE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +76,10 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
     _ref_text = ""
     if getattr(state, "ticket_ref_context", ""):
         _ref_text = (
-            "\n用户引用的历史工单（系统已查到，可作为本单背景/字段值来源，"
-            "不要再追问其中已有的内容）：\n" + state.ticket_ref_context + "\n")
+            "\n用户引用的历史工单（系统已查到，可作为本单背景/字段值来源；"
+            "可能有多张，按 #工单号区分、不要混用，不要再追问其中已有的内容；"
+            "但只能查看不能操作）：\n"
+            + state.ticket_ref_context + TICKET_REF_READONLY_NOTE + "\n")
     system_prompt = (
         "你是「摇人吧」微信服务号的 AI 诊断助手 U老师，面向 AGV/AMR 行业。\n"
         "用户表达提单诉求（转工单/提单/派单/找工程师处理）时，调用 submit_ticket 工具。\n"
@@ -102,6 +108,7 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
         "补充信息这一轮就调用工具（不要先回一句「好的我记录」而不调，"
         "那样会被当作中途放弃）。\n"
         f"- 当前提单上下文（如果非空，说明用户已在提单流程中，不要当成新会话重新问问题）：\n{_state_text}\n"
+        + TICKET_ACTION_BOUNDARY_RULE
         + _ref_text
         + PROPER_NOUN_PROMPT_RULE
     )
@@ -326,6 +333,7 @@ async def ticket_tool_loop_branch(pipe, request, state, memory):
             state.collect_rounds = 0
             state.field_ask_rounds = {}
             state.ticket_ref_context = ""
+            state.reference_tickets = []
             state.reference_ticket_id = None
             state.reference_ticket_title = ""
             memory.metadata.pop("ticket_draft", None)
@@ -430,8 +438,9 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: 
     _ref_text = ""
     if getattr(state, "ticket_ref_context", ""):
         _ref_text = (
-            "\n用户引用的历史工单（系统已查到，回答/提单基于此内容，不要说无法查看）：\n"
-            + state.ticket_ref_context + "\n")
+            "\n用户引用的历史工单（系统已查到，回答/提单基于此内容，不要说无法查看；"
+            "可能有多张，按 #工单号区分、不要混用；但只能查看不能操作）：\n"
+            + state.ticket_ref_context + TICKET_REF_READONLY_NOTE + "\n")
     # 用户身份块置顶（0904）：闲聊/诊断走工具循环的小 prompt 同样需要
     # （「我是谁」类问题 + 结合岗位回答）；无画像空串零侵入。
     _code_prompt_block = ""
@@ -500,6 +509,7 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: 
         "禁止说「已提交」「工单已生成」等完成时话术，不要播报项目预填情况。\n"
         f"当前上下文（非空说明用户在提单流程中）：问题={state.problem_summary or '无'}，"
         f"已收集={json.dumps(state.collected_info, ensure_ascii=False) if state.collected_info else '无'}\n"
+        + TICKET_ACTION_BOUNDARY_RULE
         + _ref_text
         + PROPER_NOUN_PROMPT_RULE
     )
