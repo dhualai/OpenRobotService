@@ -202,18 +202,156 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
             "点「全部版本…」可查看完整列表。")
 
 
-def _reference_source_fields(state: AgentState) -> dict:
-    """引用历史工单生成新单时携带的来源关系字段（落到草稿/task metadata）。"""
+# 工具面板「引用历史工单」v1：最多 3 张；多张时每张摘要预算 900 字、合计 ≤3000 字。
+_MAX_REFERENCE_TICKETS = 3
+_SINGLE_REF_SUMMARY_CHARS = 1800
+_MULTI_REF_SUMMARY_CHARS = 900
+_MULTI_REF_TOTAL_CHARS = 3000
+_MULTI_REF_DESC_CHARS = 280
+_MULTI_REF_COMMENT_CHARS = 180
+
+
+def _load_reference_tickets(s: dict) -> list:
+    """从持久化 agent_state 恢复引用工单列表（兼容旧版单引用字段）。"""
+    out = []
+    raw = s.get("reference_tickets")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rid = int(item.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rid <= 0:
+                continue
+            out.append({
+                "id": rid,
+                "title": str(item.get("title") or "").strip()[:120],
+                "context": str(item.get("context") or ""),
+            })
+            if len(out) >= _MAX_REFERENCE_TICKETS:
+                break
+    if out:
+        return out
     try:
-        ref_id = int(getattr(state, "reference_ticket_id", None) or 0)
+        legacy_id = int(s.get("reference_ticket_id") or 0)
     except (TypeError, ValueError):
-        ref_id = 0
-    if ref_id <= 0:
+        legacy_id = 0
+    if legacy_id <= 0:
+        return []
+    ctx = str(s.get("ticket_ref_context") or "")
+    return [{
+        "id": legacy_id,
+        "title": str(s.get("reference_ticket_title") or "").strip()[:120],
+        "context": ctx if ctx.startswith(f"#{legacy_id} ") else "",
+    }]
+
+
+def _ticket_ref_title_from_ctx(ctx: str, ref_id: int) -> str:
+    """从摘要块首行 `#123 标题` 提取标题；失败/权限提示块返回空串。"""
+    prefix = f"#{ref_id} "
+    if not (ctx or "").startswith(prefix):
+        return ""
+    return ctx.split("\n", 1)[0][len(prefix):].strip()[:120]
+
+
+def _reference_ticket_entries(state: AgentState) -> list:
+    """当前显式引用工单列表（[{id,title,context}]）；兼容仅设置旧单字段的 state。"""
+    entries = []
+    raw = getattr(state, "reference_tickets", None)
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rid = int(item.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rid > 0:
+                entries.append({
+                    "id": rid,
+                    "title": str(item.get("title") or "").strip()[:120],
+                    "context": str(item.get("context") or ""),
+                })
+            if len(entries) >= _MAX_REFERENCE_TICKETS:
+                break
+    if entries:
+        return entries
+    try:
+        legacy_id = int(getattr(state, "reference_ticket_id", None) or 0)
+    except (TypeError, ValueError):
+        legacy_id = 0
+    if legacy_id <= 0:
+        return []
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    title = str(getattr(state, "reference_ticket_title", "") or "").strip()[:120]
+    return [{
+        "id": legacy_id,
+        "title": title or _ticket_ref_title_from_ctx(ctx, legacy_id),
+        "context": ctx if ctx.startswith(f"#{legacy_id} ") else "",
+    }]
+
+
+def _clear_ticket_reference_state(state: AgentState) -> bool:
+    """清空引用工单上下文与来源关系（返回是否有状态被清掉）。"""
+    changed = bool(
+        getattr(state, "ticket_ref_context", "")
+        or getattr(state, "reference_tickets", None)
+        or getattr(state, "reference_ticket_id", None)
+        or getattr(state, "reference_ticket_title", "")
+    )
+    state.ticket_ref_context = ""
+    state.reference_tickets = []
+    state.reference_ticket_id = None
+    state.reference_ticket_title = ""
+    return changed
+
+
+def _find_ticket_ref_block(state: AgentState, ref_no: str) -> str:
+    """按工单号查找已注入的摘要块（多引用时逐条查 reference_tickets）。"""
+    no = str(ref_no or "").strip()
+    if not no:
+        return ""
+    for item in (getattr(state, "reference_tickets", None) or []):
+        if isinstance(item, dict) and str(item.get("id") or "") == no:
+            ctx = str(item.get("context") or "")
+            if ctx:
+                return ctx
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    if ctx.startswith(f"#{no} ") or ctx.startswith(f"#{no}（"):
+        return ctx
+    return ""
+
+
+def _ticket_ref_context_has_ticket(state: AgentState, ref_no: str) -> bool:
+    """当前引用上下文是否已包含该工单（成功摘要或未找到/无权限提示均可）。"""
+    no = str(ref_no or "").strip()
+    if not no:
+        return False
+    if _find_ticket_ref_block(state, no):
+        return True
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    return bool(ctx.startswith(f"#{no}（"))
+
+
+def _reference_source_fields(state: AgentState) -> dict:
+    """引用历史工单生成新单时携带的来源关系字段（落到草稿/task metadata）。
+
+    多引用时：source_ticket_id/title 保留首张（兼容旧字段/详情页），
+    另写 source_ticket_ids/source_ticket_titles 完整列表。
+    """
+    entries = _reference_ticket_entries(state)
+    entries = [e for e in entries if int(e.get("id") or 0) > 0][:_MAX_REFERENCE_TICKETS]
+    if not entries:
         return {}
-    out = {"source_ticket_id": ref_id}
-    title = str(getattr(state, "reference_ticket_title", "") or "").strip()
-    if title:
-        out["source_ticket_title"] = title[:120]
+    ids = [int(e["id"]) for e in entries]
+    titles = [str(e.get("title") or "").strip()[:120] for e in entries]
+    out = {"source_ticket_id": ids[0], "source_ticket_ids": ids}
+    if titles[0]:
+        out["source_ticket_title"] = titles[0]
+    if any(titles):
+        out["source_ticket_titles"] = titles
     return out
 
 
@@ -332,6 +470,11 @@ class DiagnosisRequest:
     # ticket_ref_context；0 = 明确清除引用（用户移除了引用 chip）；None = 保持
     # 会话已有引用状态（兼容旧前端/不传该字段的调用方）。
     reference_ticket_id: Optional[int] = None
+    # 多工单引用（工具面板「引用历史工单」v1：最多 3 张）：
+    #   - None：未携带（旧前端/其他调用方）→ 兼容走 reference_ticket_id 语义；
+    #   - []：明确清除引用；
+    #   - [id1, id2, ...]：引用这些工单（替换当前引用集合，超过 3 张截前 3）。
+    reference_ticket_ids: Optional[List[int]] = None
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -422,6 +565,9 @@ class AgentState:
     # 用户通过工具面板显式引用的历史工单（来源工单关系）：仅当工单成功查到并
     # 通过权限校验时写入，随新草稿落到 metadata_info.source_ticket_id/title。
     # 与 ticket_ref_context 区分：后者也可能来自 @#N 或自然语言指代。
+    # v1 多引用（最多 3 张）：reference_tickets = [{id, title, context}, ...]，
+    # reference_ticket_id/title 保留首张（兼容旧字段/旧前端/详情页）。
+    reference_tickets: list = field(default_factory=list)
     reference_ticket_id: Optional[int] = None
     reference_ticket_title: str = ""
     # 项目选择题环（0827 新功能）：提单拦截需反问字段时，先单独问一轮「选项目」，
@@ -492,6 +638,9 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
     # 两字段成对归一：污染清单清洗后 required_fields=None，若 ticket_collecting
     # 仍是旧值，收集模式会一直空转；清空让 required_fields 重新 decide 自愈。
     _tc_final = list(s.get("ticket_collecting") or []) if _rf_final is not None else []
+    _ref_tickets = _load_reference_tickets(s)
+    _ref_primary_id = _ref_tickets[0]["id"] if _ref_tickets else None
+    _ref_primary_title = _ref_tickets[0]["title"] if _ref_tickets else ""
     return AgentState(
         session_id=s["session_id"],
         problem_summary=s.get("problem_summary", ""),
@@ -516,10 +665,9 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         user_spoke_after_submit=bool(s.get("user_spoke_after_submit", False)),
         field_ask_rounds=dict(s.get("field_ask_rounds") or {}),
         ticket_ref_context=str(s.get("ticket_ref_context") or ""),
-        reference_ticket_id=(
-            int(s["reference_ticket_id"])
-            if str(s.get("reference_ticket_id") or "").isdigit() else None),
-        reference_ticket_title=str(s.get("reference_ticket_title") or ""),
+        reference_tickets=_ref_tickets,
+        reference_ticket_id=_ref_primary_id,
+        reference_ticket_title=_ref_primary_title,
         project_asked=bool(s.get("project_asked", False)),
         project_candidates=[c for c in (s.get("project_candidates") or [])
                             if isinstance(c, dict)],
@@ -568,6 +716,7 @@ def _save_agent_state(memory, state: AgentState) -> None:
         "user_spoke_after_submit": state.user_spoke_after_submit,
         "field_ask_rounds": state.field_ask_rounds,
         "ticket_ref_context": state.ticket_ref_context,
+        "reference_tickets": state.reference_tickets,
         "reference_ticket_id": state.reference_ticket_id,
         "reference_ticket_title": state.reference_ticket_title,
         "project_asked": state.project_asked,
@@ -1124,9 +1273,7 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     agent_state.collect_rounds = 0      # 重置收集轮数
     agent_state.pending_prefill_project = None  # 项目预填随单清空，不泄漏到下一单
     agent_state.field_ask_rounds = {}   # 字段追问计数随单清空，不泄漏到下一单
-    agent_state.ticket_ref_context = ""  # 工单引用上下文随单清空
-    agent_state.reference_ticket_id = None   # 来源工单关系随单清空
-    agent_state.reference_ticket_title = ""
+    _clear_ticket_reference_state(agent_state)  # 工单引用上下文/多引用/来源关系随单清空
     agent_state.project_asked = False        # 项目选择题标志随单重置（下一单重新问）
     agent_state.project_candidates = []      # 编号候选映射随单清空，不泄漏到下一单
     agent_state.project_ask_user_replied = False  # ORS-985：防抖标记随单重置
@@ -1403,7 +1550,67 @@ def _format_recent_comments(comments, umap: dict, limit: int = 10,
     return out
 
 
-async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
+def _render_ticket_ref_summary(ticket, umap: dict, *,
+                               max_chars: int = 1800,
+                               desc_chars: int = 600,
+                               max_comments: int = 10,
+                               comment_chars: int = 200,
+                               include_flow_guide: bool = True) -> str:
+    """把一张工单渲染成注入 prompt 的只读摘要（纯函数，便于单测）。
+
+    预算策略：标题/状态/人员/流转提示 + 描述先占预算，剩余字符留给评论区；
+    评论固定取最近 max_comments 条（按时间正序输出），从**最新一条往前**
+    装入预算——放不下的旧评论丢弃，而不是像旧版那样整段尾部截断把最新评论切掉。
+    """
+    head_parts = [f"#{ticket.id} {str(ticket.title or '').strip()}"]
+    # 字段真相（0904）：状态/提单人/接单人缺失时主 LLM 会编造流转过程
+    _sv = getattr(getattr(ticket, "status", None), "value", "") or ""
+    if not _sv and isinstance(getattr(ticket, "status", None), str):
+        _sv = str(ticket.status)
+    if _sv:
+        head_parts.append(f"状态：{_TICKET_STATUS_CN.get(_sv, _sv)}")
+    for _label, _attr in (("提单人", "created_by"), ("当前接单人", "assigned_to")):
+        _raw = str(getattr(ticket, _attr, "") or "").strip()
+        if _raw:
+            head_parts.append(f"{_label}：{(umap or {}).get(_raw, _raw)}")
+    if include_flow_guide:
+        head_parts.append(_TICKET_FLOW_GUIDE)
+    desc = re.sub(r"[ \t]+\n", "\n", str(ticket.description or "")).strip()
+    if desc:
+        head_parts.append(desc[:desc_chars] + ("…" if len(desc) > desc_chars else ""))
+    head = "\n".join(head_parts)
+    if len(head) >= max_chars:
+        return head[:max_chars]
+    comments_lines = _format_recent_comments(
+        getattr(ticket, "comments", None), umap or {},
+        limit=max_comments, body_chars=comment_chars)
+    if not comments_lines:
+        return head
+    picked_rev: list[str] = []
+    used = len(head)
+    for line in reversed(comments_lines):
+        need = len(line) + 1
+        if used + need <= max_chars:
+            picked_rev.append(line)
+            used += need
+            continue
+        if not picked_rev:
+            # 连最新一条都放不下：截断最新评论保留开头，确保最新讨论仍可见
+            remaining = max_chars - used - 1
+            if remaining > 12:
+                picked_rev.append(line[:remaining - 1] + "…")
+        break
+    if not picked_rev:
+        return head
+    return head + "\n" + "\n".join(reversed(picked_rev))
+
+
+async def _lookup_ticket_ref(ref_text: str, created_by: str = "", *,
+                             max_chars: int = 1800,
+                             desc_chars: int = 600,
+                             max_comments: int = 10,
+                             comment_chars: int = 200,
+                             include_flow_guide: bool = True) -> str:
     """用户指代的工单号（#595 / 工单595）→ 工单摘要（复用 backend TicketService）。
 
     get_ticket_by_id(load_comments=True)：标题+描述+最近评论（load_comments=True
@@ -1413,6 +1620,8 @@ async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
     保险丝兜底）。
     权限（0828）：仅 创建者/处理人 可见——无权限返回明确文案（注入后 LLM
     告知用户权限不足，不透露任何工单内容）。
+    多引用（v1）时由调用方传更小的 max_chars/desc_chars/comment_chars 并关闭
+    include_flow_guide（多张工单共用一份流转提示）。
     """
     digits = re.search(r"\d+", ref_text or "")
     if not digits:
@@ -1435,32 +1644,21 @@ async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
                         f"请直接告知用户这条工单不对其开放查看，"
                         f"🔴 禁止透露该工单的任何内容（标题/描述/状态都不行），"
                         f"也不要反复追问）")
-            parts = [f"#{t.id} {str(t.title or '').strip()}"]
-            # 字段真相（0904）：状态/提单人/接单人缺失时主 LLM 会编造流转过程
-            _sv = getattr(getattr(t, "status", None), "value", "") or ""
-            if _sv:
-                parts.append(f"状态：{_TICKET_STATUS_CN.get(_sv, _sv)}")
             _umap = {}
             try:
                 from app.services.user_service import UserService
                 _umap = UserService.get_user_map() or {}
             except Exception:
                 _umap = {}
-            for _label, _attr in (("提单人", "created_by"), ("当前接单人", "assigned_to")):
-                _raw = str(getattr(t, _attr, "") or "").strip()
-                if _raw:
-                    parts.append(f"{_label}：{_umap.get(_raw, _raw)}")
-            parts.append(_TICKET_FLOW_GUIDE)
-            desc = re.sub(r"[ \t]+\n", "\n", str(t.description or "")).strip()
-            if desc:
-                parts.append(desc[:600] + ("…" if len(desc) > 600 else ""))
-            # 评论倒序返回 → 取最近 10 条反转为正序，LLM 按对话顺序读
-            parts.extend(_format_recent_comments(t.comments, _umap))
-            return "\n".join(parts)[:1800]
+            return _render_ticket_ref_summary(
+                t, _umap,
+                max_chars=max_chars, desc_chars=desc_chars,
+                max_comments=max_comments, comment_chars=comment_chars,
+                include_flow_guide=include_flow_guide,
+            )
     except Exception as e:
         logger.warning(f"[ticket_ref] 查询用户指代的工单失败: ref={ref_text!r}, err={e}")
         return ""
-
 
 def _assess_ticket_readiness(state: AgentState) -> tuple[bool, list[str]]:
     """服务端提单就绪判定 = LLM 决定的 required_fields 全非空。
@@ -1837,7 +2035,7 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 🔴 **工单操作边界**：你只能查看和解释工单，没有任何操作工单的权限——不能撤回/撤销/取消工单、转派/改派/重新指派、启动/开始处理、关闭/完成/解决、升级/上报/催办、修改状态/优先级/处理人、删除或重开。用户要求你代为操作时，明确说明你没有权限、无法代为处理，并引导用户在工单详情页或历史工单列表自行操作（或联系有权限的同事）；绝不答应代为操作，绝不声称「已收到撤回/改派请求」「将为你撤回/改派」「已提交/已受理/已登记」「工单状态已变为已取消/处理中/已关闭」等——你的回复不会产生任何系统动作
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
-🔴 **「用户引用的历史工单」区块非空时**：用户已指代该工单，工单内容已由系统查到——
+🔴 **「用户引用的历史工单」区块非空时**：用户已指代工单，工单内容已由系统查到（可能有多张引用工单，按 #工单号区分，只归属各自的 #号，不要把一张单的描述或结论套到另一张单上）——
 · 正常对话：直接基于区块内容回答（工单进度/结论/当时记录的信息），**不要再说"我无法查看工单"**
 · 诊断/提单：工单内容作为背景信息使用，其中已有的字段值可直接采用，不要再向用户追问
 · **用户要针对该工单再提新单**（如"针对这个工单再提一个""就这个问题重新提单"）：
@@ -2524,59 +2722,113 @@ class AiDiagnosisPlatform:
     # ================================================================
     async def _apply_reference_ticket(self, request: DiagnosisRequest,
                                       state: AgentState, memory) -> None:
-        """把前端工具面板显式引用的历史工单注入 state（权限校验复用 _lookup_ticket_ref）。
+        """把前端工具面板显式引用的历史工单（1~3 张）注入 state。
 
         语义：
-          - reference_ticket_id > 0：查询并注入 ticket_ref_context；成功可读时记录
-            来源工单字段（reference_ticket_id/title）随新草稿落到 metadata_info；
-            未找到/权限不足时仍注入明确提示文案，但不记为来源工单；
-          - reference_ticket_id == 0：用户移除了引用 → 清除引用上下文与来源字段；
-          - None：未携带该字段（旧前端/其他调用方）→ 保持会话已有引用状态。
+          - reference_ticket_ids 非空列表：引用这些工单（替换当前显式引用集合），
+            逐张复用已有上下文或查询并注入 ticket_ref_context；成功可读的记入
+            reference_tickets（首张同时写旧单值字段 reference_ticket_id/title），
+            未找到/权限不足的只注入明确提示块、不计入来源工单；
+          - reference_ticket_ids == []（或旧字段 reference_ticket_id == 0）：
+            用户移除了引用 → 清除引用上下文与来源字段；
+          - reference_ticket_ids 为 None：兼容旧字段 reference_ticket_id 语义
+            （>0 引用单张，0 清除，None 保持会话已有引用状态）。
         """
-        ref_raw = getattr(request, "reference_ticket_id", None)
-        if ref_raw is None:
-            return
-        try:
-            ref_id = int(ref_raw)
-        except (TypeError, ValueError):
-            return
-        if ref_id <= 0:
-            if (state.ticket_ref_context or state.reference_ticket_id
-                    or state.reference_ticket_title):
-                state.ticket_ref_context = ""
-                state.reference_ticket_id = None
-                state.reference_ticket_title = ""
-                _save_agent_state(memory, state)
-                await self._memory_manager.save_memory(memory)
-                logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
-            return
-        _ctx = state.ticket_ref_context or ""
-        if _ctx.startswith(f"#{ref_id} "):
-            # 已有同号上下文（如上一轮 @#N 或已查过）→ 直接复用，必要时补来源关系
-            _title = _ctx.split("\n", 1)[0][len(f"#{ref_id} "):].strip()[:120]
-            if state.reference_ticket_id != ref_id or state.reference_ticket_title != _title:
-                state.reference_ticket_id = ref_id
-                state.reference_ticket_title = _title
-                _save_agent_state(memory, state)
-                await self._memory_manager.save_memory(memory)
-            return
-        if _ctx.startswith(f"#{ref_id}（"):
-            # 同号已知查不到/无权限，不重复查库
-            return
-        _ctx = await _lookup_ticket_ref(str(ref_id), request.created_by)
-        state.ticket_ref_context = _ctx or ""
-        if _ctx.startswith(f"#{ref_id} "):
-            state.reference_ticket_id = ref_id
-            state.reference_ticket_title = (
-                _ctx.split("\n", 1)[0][len(f"#{ref_id} "):].strip()[:120])
+        raw_ids = getattr(request, "reference_ticket_ids", None)
+        ref_ids: Optional[List[int]] = None
+        if raw_ids is not None:
+            try:
+                _seq = [int(x) for x in raw_ids]
+            except (TypeError, ValueError):
+                _seq = []
+            _seen: list = []
+            for _x in _seq:
+                if _x > 0 and _x not in _seen:
+                    _seen.append(_x)
+            if len(_seen) > _MAX_REFERENCE_TICKETS:
+                logger.info(
+                    f"[ticket_ref] 引用工单超过上限({len(_seen)}>{_MAX_REFERENCE_TICKETS})，"
+                    f"截取前 {_MAX_REFERENCE_TICKETS} 张: session={request.session_id}")
+                _seen = _seen[:_MAX_REFERENCE_TICKETS]
+            if not _seen:
+                if _clear_ticket_reference_state(state):
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
+                return
+            ref_ids = _seen
         else:
-            state.reference_ticket_id = None
-            state.reference_ticket_title = ""
+            ref_raw = getattr(request, "reference_ticket_id", None)
+            if ref_raw is None:
+                return
+            try:
+                ref_id = int(ref_raw)
+            except (TypeError, ValueError):
+                return
+            if ref_id <= 0:
+                if _clear_ticket_reference_state(state):
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
+                return
+            ref_ids = [ref_id]
+
+        multi = len(ref_ids) > 1
+        cached = {
+            int(e["id"]): e for e in _reference_ticket_entries(state)
+            if isinstance(e, dict) and e.get("context")
+        }
+        entries: list = []
+        blocks: list = []
+        for rid in ref_ids:
+            cached_ctx = str((cached.get(rid) or {}).get("context") or "")
+            if cached_ctx.startswith(f"#{rid} ") and (
+                    not multi or len(cached_ctx) <= _MULTI_REF_SUMMARY_CHARS):
+                block = cached_ctx
+            elif (not multi
+                  and str(getattr(state, "ticket_ref_context", "") or "").startswith(f"#{rid} ")):
+                block = str(state.ticket_ref_context)
+            else:
+                if multi:
+                    block = await _lookup_ticket_ref(
+                        str(rid), request.created_by,
+                        max_chars=_MULTI_REF_SUMMARY_CHARS,
+                        desc_chars=_MULTI_REF_DESC_CHARS,
+                        comment_chars=_MULTI_REF_COMMENT_CHARS,
+                        include_flow_guide=False,
+                    )
+                else:
+                    block = await _lookup_ticket_ref(str(rid), request.created_by)
+            block = str(block or "")
+            if not block:
+                continue
+            title = _ticket_ref_title_from_ctx(block, rid)
+            if title:
+                entries.append({"id": rid, "title": title, "context": block})
+            blocks.append(block)
+
+        if multi and entries:
+            blocks.append(_TICKET_FLOW_GUIDE)
+        combined = "\n\n".join(blocks)
+        if multi and len(combined) > _MULTI_REF_TOTAL_CHARS:
+            combined = combined[:_MULTI_REF_TOTAL_CHARS]
+        new_primary_id = entries[0]["id"] if entries else None
+        new_primary_title = entries[0]["title"] if entries else ""
+        if (state.ticket_ref_context == combined
+                and state.reference_tickets == entries
+                and state.reference_ticket_id == new_primary_id
+                and state.reference_ticket_title == new_primary_title):
+            return
+        state.reference_tickets = entries
+        state.reference_ticket_id = new_primary_id
+        state.reference_ticket_title = new_primary_title
+        state.ticket_ref_context = combined
         _save_agent_state(memory, state)
         await self._memory_manager.save_memory(memory)
-        logger.info(f"[ticket_ref] 显式引用工单: session={request.session_id}, "
-                    f"ticket={ref_id}, "
-                    f"{'已注入' if state.reference_ticket_id else '未找到/权限不足/失败'}")
+        logger.info(
+            f"[ticket_ref] 显式引用工单: session={request.session_id}, "
+            f"tickets={ref_ids}, matched={len(entries)}, "
+            f"context_len={len(combined)}")
 
     async def run(self, request: DiagnosisRequest) -> dict:
         t0 = time.perf_counter()
@@ -2804,7 +3056,7 @@ class AiDiagnosisPlatform:
             _ref_block = ""
             if getattr(state, "ticket_ref_context", ""):
                 _ref_block = (
-                    f"\n🔴 用户引用的历史工单（系统已按工单号查到）：\n"
+                    f"\n🔴 用户引用的历史工单（系统已按工单号查到；可能有多张，按 #工单号区分，不要混用）：\n"
                     f"{state.ticket_ref_context}\n"
                     f"→ 缺失字段的值优先从这里提取写入 collected_info；"
                     f"其中确实没有的直接记'无'跳过，不要再问用户。\n"
@@ -2924,10 +3176,11 @@ class AiDiagnosisPlatform:
                     )
                 if getattr(state, "ticket_ref_context", ""):
                     _fast_ref = (
-                        "## 用户引用的历史工单（系统已查到）\n"
+                        "## 用户引用的历史工单（系统已查到；可能有多张，按 #工单号区分，不要混用）\n"
                         f"{state.ticket_ref_context}\n"
-                        "用户指代了该工单：其中的信息（故障现象、编号、账户等）可直接作为本单"
-                        "背景/字段值使用，不要再向用户追问工单里已有的内容。\n\n"
+                        "用户指代了这些工单：其中的信息（故障现象、编号、账户等）可直接作为本单"
+                        "背景/字段值使用（多张单时按 #工单号归属，不要混用），"
+                        "不要再向用户追问工单里已有的内容。\n\n"
                     )
                 return (
                     "请先判断用户本轮是否真的提出了提单诉求（转工单/提单/派单/找工程师处理）。\n\n"
@@ -3010,7 +3263,7 @@ class AiDiagnosisPlatform:
                 round=state.diagnosis_rounds,
                 session_state=self._escape_format(session_state),
                 ticket_ref_context=self._escape_format(
-                    (f"{state.ticket_ref_context}\n（基于该工单内容回答/取用，不要说无法查看）"
+                    (f"{state.ticket_ref_context}\n（以上可能包含多张引用工单，按 #工单号区分，只归属各自工单、不要混用；基于这些内容回答/取用，不要说无法查看）"
                      + TICKET_REF_READONLY_NOTE)
                     if getattr(state, "ticket_ref_context", "") else "（无）"),
                 ticket_collecting_context=self._escape_format(ticket_collecting_context),
@@ -4211,7 +4464,8 @@ class AiDiagnosisPlatform:
                 and state.ticket_ref_context not in (reference_docs or "")):
             system_prompt += (
                 "\n## 用户引用的历史工单（系统已查到，回答/提单基于此内容，"
-                "不要说无法查看；但只能查看不能操作）\n"
+                "不要说无法查看；可能有多张，按 #工单号区分，不要把不同工单的内容混用；"
+                "但只能查看不能操作）\n"
                 + state.ticket_ref_context + TICKET_REF_READONLY_NOTE + "\n")
         # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
         # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
@@ -4473,10 +4727,10 @@ class AiDiagnosisPlatform:
                          "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
         if getattr(state, "ticket_ref_context", ""):
             _ctx += (
-                "用户已引用这张历史工单（回答或基于它提扩展单时可作依据；"
-                "若用户要基于它提扩展需求，quick_ticket 的 summary 可结合工单内容"
-                "概括用户诉求，不算编造）：\n"
-                + state.ticket_ref_context[:1200] + "\n")
+                "用户已引用以下历史工单（回答或基于它们提扩展单时可作依据；"
+                "可能有多张，按 #工单号区分；若用户要基于它们提扩展需求，"
+                "quick_ticket 的 summary 可结合工单内容概括用户诉求，不算编造）：\n"
+                + state.ticket_ref_context[:3000] + "\n")
         _ctx += f"\n本轮用户消息：{request.query}"
         try:
             from ai.core import get_intent_client
@@ -4642,7 +4896,8 @@ class AiDiagnosisPlatform:
         ]
         if not plan and not code_plan:
             if state.ticket_ref_context:
-                return ("用户询问的工单（系统已查到，回答工单相关问题基于此内容，"
+                return ("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
+                        "系统已查到，回答工单相关问题基于此内容，"
                         "不要说无法查看；但只能查看不能操作）：\n"
                         + state.ticket_ref_context + TICKET_REF_READONLY_NOTE)
             return ""
@@ -4685,11 +4940,21 @@ class AiDiagnosisPlatform:
                             f"判定为上下文联想，拒查: session={session_id}")
                         return name, ""
                     _cur = state.ticket_ref_context or ""
-                    if _cur.startswith(f"#{no} ") or _cur.startswith(f"#{no}（"):
-                        return name, _cur  # @# 预查已查过同号，复用不重查
+                    _cached_block = _find_ticket_ref_block(state, no)
+                    if _cached_block:
+                        return name, _cached_block  # 已注入过同号（预查/多引用），复用不重查
+                    if _cur.startswith(f"#{no}（"):
+                        return name, _cur  # 已查过但未找到/无权限
                     content = await _lookup_ticket_ref(no, created_by)
                     if content:
-                        state.ticket_ref_context = content
+                        if state.reference_tickets:
+                            # 已显式引用多张工单：额外查到的工单追加进上下文，不覆盖已有引用
+                            if content not in (state.ticket_ref_context or ""):
+                                state.ticket_ref_context = (
+                                    f"{state.ticket_ref_context}\n\n{content}"
+                                    if state.ticket_ref_context else content)
+                        else:
+                            state.ticket_ref_context = content
                     return name, content
                 if name == "search_history_tickets":
                     q = str(args.get("query") or "").strip()
@@ -4756,7 +5021,8 @@ class AiDiagnosisPlatform:
         if not ticket_blocks and state.ticket_ref_context:
             ticket_blocks = [state.ticket_ref_context]
         if ticket_blocks:
-            parts.append("用户询问的工单（系统已查到，回答工单相关问题基于此内容，"
+            parts.append("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
+                         "系统已查到，回答工单相关问题基于此内容，"
                          "不要说无法查看；但只能查看不能操作）：\n"
                          + "\n\n".join(ticket_blocks) + TICKET_REF_READONLY_NOTE)
         if ticket_list_blocks:
@@ -6754,12 +7020,13 @@ class AiDiagnosisPlatform:
                 state.ticket_ready = False
                 state.collect_rounds = 0
                 state.field_ask_rounds = {}
-                if not getattr(request, "reference_ticket_id", None):
-                    # 用户显式引用历史工单提扩展单时保留引用上下文（供规划器/来源关系用）；
-                    # 无引用（或明确清除=0）仍按原行为清空，防跨单残留。
-                    state.ticket_ref_context = ""
-                    state.reference_ticket_id = None
-                    state.reference_ticket_title = ""
+                _keep_ref = bool(
+                    getattr(request, "reference_ticket_ids", None)
+                    or getattr(request, "reference_ticket_id", None))
+                if not _keep_ref:
+                    # 用户显式引用历史工单（单张或多张）提扩展单时保留引用上下文
+                    # （供规划器/来源关系用）；无引用（或明确清除）仍清空防跨单残留。
+                    _clear_ticket_reference_state(state)
                 state.ticket_fast_lane = False
                 state.tool_loop_active = False
                 state.collected_info = {}
@@ -7976,8 +8243,7 @@ class AiDiagnosisPlatform:
         _at_hash = re.search(r"@#(\d{1,10})", request.query or "")
         if _at_hash:
             _ref_no = _at_hash.group(1)
-            _already = (state.ticket_ref_context.startswith(f"#{_ref_no} ")
-                        or state.ticket_ref_context.startswith(f"#{_ref_no}（"))
+            _already = _ticket_ref_context_has_ticket(state, _ref_no)
             if not _already:
                 state.ticket_ref_context = await _lookup_ticket_ref(
                     _ref_no, request.created_by)
@@ -7985,8 +8251,12 @@ class AiDiagnosisPlatform:
                             f"{'已注入' if state.ticket_ref_context else '空(未找到/查询失败)'}")
             if str(state.reference_ticket_id or "") != _ref_no:
                 # 本轮 @#N 指向了别的工单：不再把旧引用工单记为来源
-                state.reference_ticket_id = None
-                state.reference_ticket_title = ""
+                # （多引用中命中其中一张时保留其余引用与来源列表）
+                if not any(str(e.get("id")) == _ref_no
+                           for e in (state.reference_tickets or [])):
+                    state.reference_tickets = []
+                    state.reference_ticket_id = None
+                    state.reference_ticket_title = ""
 
         # 待补充字段只在本轮确认提单意图后生成；普通诊断阶段不提前调用
         # _compute_ticket_fields，避免一次咨询产生隐藏的字段预测请求。
@@ -9119,9 +9389,7 @@ class AiDiagnosisPlatform:
             state.collected_info = {}
             state.pending_prefill_project = None
             state.field_ask_rounds = {}
-            state.ticket_ref_context = ""
-            state.reference_ticket_id = None
-            state.reference_ticket_title = ""
+            _clear_ticket_reference_state(state)
             state.project_asked = False       # 项目选择题随本单取消重置
             state.project_ask_user_replied = False  # ORS-985：防抖标记随取消重置
             state.project_via_dialog = False   # ORS-985：弹窗标记随取消重置
