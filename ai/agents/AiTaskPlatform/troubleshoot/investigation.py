@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
@@ -116,7 +117,8 @@ def supports_check(tool, result):
 
 FIELDS = {
     "scope": "先根据业务对象、上下游交接和用户意图判断。USP 调度故障填 usp，其他产品或纯咨询填 other，尚无法判断填 unknown。不可根据候选目录推定归属。",
-    "step": "本轮要核实的状态产生或交接环节 ID，目录不适用时留空",
+    "step": "下一步核实的环节 ID，无匹配留空",
+    "observed_step": "本轮补充直接观测的环节 ID，来源不明留空",
     "pending": "尚待验证的短问题，当前检查对应的问题放第一项。保留未解依赖，纠正后重新审视。不含编号、原文或个人信息",
     "addressed": "确实收到直接答复时复制对应的旧问题，否则留空。仅作反馈索引，不代表已核实",
     "response": "只描述对上次公开建议的反馈：answered 已回答，corrected 前提被纠正，blocked 材料不可得，partial 部分回应，none 未回应或首次。即使未回应，也要独立评估新线索并填写delta",
@@ -124,7 +126,7 @@ FIELDS = {
     "switch_quote": "仅换题时逐字摘录人工要求切换问题的措辞，与同一条补充中的 delta 不重叠，不能用故障描述代替，无则留空",
     "delta": "有新增线索填对应的本轮 input_ 编号（仅内部使用），工程师纠正填 correction。换题时改填同一条新消息中的原文短句。没有新线索留空",
     "basis": "已实际支持判断的本轮工具名，逗号分隔；仅有题面时留空",
-    "comparison": "核对的两个来源与字段，用｜分隔，仅名词，不含标识值。相同对照沿用原名；再查同一问题需说明新增了哪一侧记录或哪一段时序。没有对照则留空",
+    "comparison": "核对的两侧记录名，用｜分隔，不含标识值。相同对照沿用原名，无则留空",
     "reply": "直接告诉工程师本次观测能说明什么、还分不清什么。不假称已取证，不引用敏感原文。",
     "check": "接着给出最有区分力的只读检查或问题，说明不同结果的含义。无需重复判断。",
 }
@@ -428,13 +430,15 @@ class Investigation:
         """从本次实际召回的目录生成导航，不能把相似度当成已选环节。"""
         fields = ASSESSMENT_SCHEMA["properties"].copy()
         if not self.turns and not self.correction_changed and not self.assessment and not self.supplements:
-            for key in ("progress", "switch_quote", "response", "addressed", "delta"):
+            for key in ("progress", "switch_quote", "response", "addressed", "delta", "observed_step"):
                 fields.pop(key)
         if self.candidates and not self.assessment.get("step"):
             fields["step"] = {**fields["step"], "description": fields["step"]["description"]
                               + "。候选：" + "、".join(self.candidates)}
-        return {"type": "object", "properties": fields,
-                "required": [k for k in ASSESSMENT_SCHEMA["required"] if k in fields]}
+        required = [k for k in ASSESSMENT_SCHEMA["required"] if k in fields]
+        if "observed_step" in fields and self.steps:
+            required.append("observed_step")
+        return {"type": "object", "properties": fields, "required": required}
 
     def _card(self, key):
         s = self.steps[key]
@@ -546,7 +550,33 @@ class Investigation:
             # 即使没有可核对的摘录也应重审，但不能在这里移除待核项。
             frame["new_input"] = True
             frame["response"] = "corrected"
+        # 观测位置是对补充材料的索引，不能替代工具引文，也不能由下一步的环节反推。
+        if (not frame["new_input"] or self.correction_changed or frame.get("response") == "corrected"
+                or frame.get("progress") == "new"
+                or frame.get("observed_step") not in self.steps):
+            frame.pop("observed_step", None)
+        if frame.get("response") == "answered" and "observed_step" in raw and not frame.get("addressed"):
+            # 旧协议会默认回答了上一问。跨环节或来源不明的反馈不能隐式消耗该问题。
+            asked_step = next((t.get("step") for t in reversed(self.turns) if t.get("action")), None)
+            if not asked_step or asked_step != frame.get("observed_step"):
+                frame["response"] = "partial"
+        if (not legacy and not draft.message and not draft.check and isinstance(raw.get("check"), str)
+                and raw["check"].strip()
+                and frame.get("pending") and frame.get("step") and not results):
+            # 无法发布自由建议时，仅从目录构造查阅既有记录的问题，不复用被拒文案。
+            if check := self._record_check(frame["step"]):
+                if check in self._asked() and frame.get("progress") != "new":
+                    frame["reply"] = _public_text(self.steps[frame["step"]]["interpretation"])
+                else:
+                    frame.update(reply=check, check=check, target=_target(frame["pending"][0]), comparison=None)
         self.assessment = frame
+
+    def _record_check(self, key):
+        step = self.steps[key]
+        sources = "、".join(step["sources"][:2])
+        evidence = step["minimumEvidence"]
+        if sources and evidence:
+            return _public_text(f"可以对照同一次执行的已有记录，重点看{evidence}。来源：{sources}。", limit=480)
 
     def _pending_after(self, progress):
         """保存未决问题的快照，滚动窗口淘汰旧轮次时仍能接续。反馈不等于现场验证。"""
@@ -640,6 +670,24 @@ class Investigation:
                 or self._repeated_comparison(target, self.assessment.get("comparison"))
                 or _normalized(check) in {_normalized(a) for a in self._asked()})
 
+    def _restates_check(self, check):
+        """仅折叠同一问题的近乎逐字复述，保留变更的记录名、参数和时间。"""
+        frame = self.assessment
+        if not frame.get("target") or frame.get("response") != "partial" or not frame.get("step"):
+            return False
+        previous = next((t for t in reversed(self.turns) if t.get("action")), None)
+        if not previous or any(previous.get(k) != frame.get(k) for k in ("target", "step", "comparison", "observed_step")):
+            return False
+        old = previous["action"]
+        if not isinstance(old, str) or not check or len(old) > 480 or not frame["reply"].endswith("\n" + check):
+            return False
+        # 只省略几乎完全沿用的建议。新增字段、编号或连续的新取证内容仍完整保留。
+        diff = SequenceMatcher(None, old, check, autojunk=False)
+        return diff.ratio() >= 0.9 and all(
+            end - start <= 1 and not re.search(r"[a-zA-Z0-9_]", check[start:end])
+            for op, _, _, start, end in diff.get_opcodes() if op != "equal"
+        )
+
     def _repeated_comparison(self, target, pair):
         step = self.assessment.get("step")
         if not pair or not (step or target) or self.assessment.get("response") == "corrected":
@@ -652,9 +700,28 @@ class Investigation:
                 break
         return False
 
+    def _observation_context(self):
+        """只关联同一轮的观测和下一步，目录关系不表示现场确实发生了交接。"""
+        last = self.turns[-1]
+        observed, focus = last.get("observed_step"), last.get("step")
+        if not all(isinstance(k, str) and k in self.steps for k in (observed, focus)) or observed == focus:
+            return ""
+        for src, dst in ((observed, focus), (focus, observed)):
+            conditions = self.steps[dst]["_producers"].get(src)
+            if conditions:
+                return f"【反馈涉及 {observed}，待核 {focus}】{src}→{dst} 的待核条件：{'；'.join(conditions)}\n"
+        return f"【反馈涉及 {observed}，待核 {focus}】目录无直接交接依据。\n"
+
     def plan_context(self):
         prior = [{k: v for k, v in t.items() if k not in ("fingerprints", "observations", "pending", "reported", "through", "replaced", "frontier") and v}
                  for t in self.turns]
+        # 旧建议只留核对对象。完整文案保存在本地用于去重，避免反复灌入旧推测。
+        for entry in prior[:-1]:
+            if entry.get("target"):
+                entry.pop("action", None)
+        if self.correction_changed:
+            for entry in prior:
+                entry.pop("observed_step", None)
         if prior:
             prior[-1]["observations"] = self.turns[-1].get("observations", [])[-3:]
         context = "【业务理解】根据本轮意图判断范围，非调度只填 scope。" + CAUSAL_CONTEXT + "\n"
@@ -663,6 +730,7 @@ class Investigation:
                         "\n【既往核对和观测索引，response 和 addressed 只表示收到反馈】"
                         + json.dumps(prior, ensure_ascii=False, separators=(',', ':')) + "\n")
         if self.turns and not self.correction_changed:
+            context += self._observation_context()
             if frontier := _public_text(self.turns[-1].get("frontier"), internal=True):
                 context += "【上轮暂定分歧，非事实】用本轮反馈修正，不能沿用为排除依据。\n" + frontier + "\n"
         if self.reported:
@@ -773,6 +841,7 @@ class Investigation:
         if self.turns and progress == "unchanged" and not self.correction_changed:
             frontier = self.turns[-1].get("frontier")
         return {"frontier": frontier, "domain_hint": self.domain, "env": self.env, "step": self.assessment.get("step"),
+                "observed_step": self.assessment.get("observed_step") if not self.assessment.get("stale") else None,
                 "replaced": replaced if progress != "new" else [],
                 "correction_revision": self.correction_revision if self.assessment and not self.assessment.get("stale") else None,
                 "pending": pending, "reported": self._reported_after(pending, progress),
@@ -827,8 +896,12 @@ class Investigation:
                         and all(branches not in asked for asked in self._asked())):
                     guard.insight = "\n".join(filter(None, (guard.insight, branches)))
         check = self.assessment.get("check")
-        if guard.message and check and guard.progress != "new" and self._duplicate_check(check):
-            guard.message = _without_repeat(guard.message, check)
+        if guard.message and check and guard.progress != "new":
+            if self._duplicate_check(check):
+                guard.message = _without_repeat(guard.message, check)
+            elif guard.message != check and self._restates_check(check):
+                guard.message = _without_repeat(guard.message, check)
+                guard.action = None
         if (guard.message and check and not guard.action and check in guard.message
                 and (self.additions or self.supplements)):
             # 未正确标注新材料也可以提供独立建议。只记录实际公开的检查，不核销旧前提。

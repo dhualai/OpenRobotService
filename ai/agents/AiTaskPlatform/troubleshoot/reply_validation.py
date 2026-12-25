@@ -50,7 +50,11 @@ _CHANGE = r"重启(?!前|后)|新建(?![^ ]{1,12}时)|删除|清空|停用|重�
 def _instruction(value, actions, *, internal=False):
     # 内部问题不会作为建议输出，允许描述事件及前后顺序。
     position = r"(?:[。,;]|先|再|后|则)" if internal else r"(?:^|[。,;]|先|再|并|后|则)"
-    return re.search(rf"(?:{position}|(?:请(?!求)|建议|尝试)(?:(?!{_READ})[^。,;]){{0,12}})\s*"
+    # 冒号后的子句重新判断操作意图，标题中的只读动词不授权其后的操作。
+    request = r"(?:请(?!求)|建议|尝试)"
+    if not internal:
+        position += rf"|{request}[^。,;:]*:\s*(?:(?!{_READ})[^。,;:]){{0,2}}"
+    return re.search(rf"(?:{position}|{request}(?:(?!{_READ})[^。,;]){{0,12}})\s*"
                  rf"(?:手动|直接|立即|重新)*(?:{actions})", value)
 
 
