@@ -243,7 +243,7 @@ export default function KnowledgeSupplementDetail() {
                 <button
                   className="ksd-btn"
                   onClick={() => {
-                    const d = q.ticket_deadline_at ? new Date(q.ticket_deadline_at) : new Date(Date.now() + 7 * 86400000);
+                    const d = q.ticket_deadline_at ? new Date(q.ticket_deadline_at) : new Date(Date.now() + 30 * 86400000);
                     setDeadlineLocal(toLocalInput(d));
                     setShowDeadline((v) => !v);
                     setShowRevoke(false);

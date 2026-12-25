@@ -633,3 +633,8 @@ def test_approve_allows_self_assigned_ticket_creator(make_client, db, tmp_path):
     assert resp.status_code == 200, resp.text
     assert q.status == "approved"
     assert (tmp_path / "q1.md").read_text(encoding="utf-8").startswith("# 测试知识点")
+
+
+def test_supplement_default_deadline_is_30_days():
+    now = datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc)
+    assert ks._default_supplement_deadline(now) - now == timedelta(days=30)
