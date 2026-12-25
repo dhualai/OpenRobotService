@@ -183,16 +183,21 @@ class UiPageActions:
                 f"确认接单失败: HTTP {response_info.value.status}"
             )
 
+    def open_next_step_picker(self) -> Locator:
+        self._click_test_id("task-complete-step")
+        picker = self.page.get_by_test_id("task-step-next")
+        expect(picker).to_be_visible(timeout=10_000)
+        return picker
+
     def complete_current_step(
         self,
         *,
         next_step_name: str | None = None,
         end_time: str | None = None,
         ticket_id: int | None = None,
+        picker_open: bool = False,
     ) -> None:
-        self._click_test_id("task-complete-step")
-        step_select = self.page.get_by_test_id("task-step-next")
-        expect(step_select).to_be_visible(timeout=10_000)
+        step_select = self.page.get_by_test_id("task-step-next") if picker_open else self.open_next_step_picker()
         if next_step_name:
             matching_options = step_select.locator("option").filter(
                 has_text=next_step_name
@@ -227,8 +232,11 @@ class UiPageActions:
         if response.status != 200:
             raise StepAdvanceError(response)
 
-    def resolve_ticket(self, summary: str) -> None:
-        self._click_test_id("task-resolve")
+    def resolve_ticket(self, summary: str, *, button_name: str | None = None) -> None:
+        if button_name is None:
+            self._click_test_id("task-resolve")
+        else:
+            self.page.get_by_role("button", name=button_name, exact=True).click()
         self._fill_test_id("task-resolution-summary", summary)
         with self.page.expect_response(
             lambda response: "/status" in response.url
