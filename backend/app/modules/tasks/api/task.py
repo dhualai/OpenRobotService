@@ -2119,6 +2119,17 @@ async def update_task(
             )
             await _add_system_comment(db, task_id, f"{user_name} 升级了工单（第{prev_count + 1}次），协商不再受回合上限限制", username, token)
         elif op_type_str == 'return':
+            # 退回工单：状态回到 NEW（待启动），清空当前步骤字段，
+            # 让创建人收到退回工单后看到「启动工单」按钮而非「当前阶段完成」
+            ticket.status = TicketStatus.NEW
+            ticket.curr_step_id = None
+            ticket.curr_step_name = None
+            ticket.curr_step_endtime = None
+            ticket.step_last_updated_by = None
+            ticket.step_last_updated_at = None
+            ticket.step_negotiation_round = 0
+            ticket.step_phase_round = 0
+            ticket.curr_step_agreed = False
             await OperationLogService.log(
                 db=db, task_id=task_id, op_type=OperationType.RETURN,
                 operator=username, operator_name=user_name,
