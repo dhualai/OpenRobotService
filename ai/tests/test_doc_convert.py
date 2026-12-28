@@ -201,3 +201,45 @@ def test_html_image_and_text_same_paragraph_split(monkeypatch):
     assert any("<img" in l for l in lines)
     assert any(l.strip() == "**步骤：**" for l in lines)
     assert not any("<img" in l and "步骤" in l for l in lines)
+
+
+def _minimal_text_pdf(content: bytes) -> bytes:
+    """最小单页 PDF（Helvetica 内置字体），用于验证文字抽取。"""
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for idx, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{idx} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+
+def test_pdf_overlapping_duplicate_text_deduped(monkeypatch):
+    """描边+填充在同一坐标重复绘制字符 → 只保留一层，不出现叠字。"""
+    pytest.importorskip("pdfplumber")
+    monkeypatch.setattr(dc, "_upload_bytes", lambda *a, **k: "x")
+    content = (
+        b"BT /F1 12 Tf 1 0 0 1 40 240 Tm 1 Tr (HelloDedupeTest) Tj ET\n"
+        b"BT /F1 12 Tf 1 0 0 1 40 240 Tm 0 Tr (HelloDedupeTest) Tj ET\n"
+        b"BT /F1 12 Tf 1 0 0 1 40 200 Tm 0 Tr (XXAAYY) Tj ET\n"
+    )
+    out = dc.convert_document("dup.pdf", _minimal_text_pdf(content))
+    md = out["markdown"]
+    assert "HelloDedupeTest" in md
+    assert "HHeelllloo" not in md
+    # 正常文本里本来重复的字符不能误删
+    assert "XXAAYY" in md
+

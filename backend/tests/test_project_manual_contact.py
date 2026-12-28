@@ -86,7 +86,10 @@ def test_manual_contact_saves_canonical_member_and_updates_roles(monkeypatch, pr
         'old-id': {'id': 'old-id'},
     }
     monkeypatch.setattr(projects.db_manager, 'get_user_by_id', users.get)
-    monkeypatch.setattr(IdentityService, 'get_role_id_by_name', lambda _: 'dispatch-role')
+    # 按角色名分别返回 id：项目对接人 → contact-role，调度研发 → dispatch-role
+    monkeypatch.setattr(IdentityService, 'get_role_id_by_name', lambda name: {
+        '项目对接人': 'contact-role', '调度研发': 'dispatch-role',
+    }.get(name))
     assign, remove = AsyncMock(), AsyncMock()
     monkeypatch.setattr(projects.PermissionService, 'assign_role', assign)
     monkeypatch.setattr(projects.PermissionService, 'remove_role', remove)
@@ -102,7 +105,7 @@ def test_manual_contact_saves_canonical_member_and_updates_roles(monkeypatch, pr
 
     assert result == saved
     write.assert_called_once_with('p1', saved, manual_contact=True)
-    roles = {'project_id': 'p1', 'role_ids': ['project_contact', 'dispatch-role']}
+    roles = {'project_id': 'p1', 'role_ids': ['contact-role', 'dispatch-role']}
     assign.assert_awaited_once_with(request, 'token', 'u1', roles, by_user_id=True)
     if previous_id:
         remove.assert_awaited_once_with(request, 'token', previous_id, roles, by_user_id=True)

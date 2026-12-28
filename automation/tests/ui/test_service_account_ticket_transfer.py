@@ -87,7 +87,6 @@ def _read_ticket(user, ticket_id, *, refresh=False):
 
 
 def _transfer_ticket(handler, ticket_id, username, target_id, display_name, assignable_choices):
-    page = handler.page
     assert assignable_choices, "未读取到可指派用户列表响应"
     assert isinstance(assignable_choices, list), "可指派用户列表响应格式错误"
     matches = [
@@ -102,29 +101,7 @@ def _transfer_ticket(handler, ticket_id, username, target_id, display_name, assi
         and str(matches[0].get("id")) == target_id
     ), "无法唯一确认可指派列表中的新处理人"
 
-    dialog = page.locator(".ticket-edit").filter(
-        has=page.get_by_role("heading", name="重新指派", exact=True),
-    )
-    page.get_by_role("button", name="重新指派", exact=True).click()
-    expect(dialog).to_be_visible()
-    dialog.get_by_role("button", name="请选择处理人").click()
-
-    picker = dialog.locator(".user-select__panel")
-    picker.get_by_role("textbox").fill(username)
-    option = picker.locator(".user-select__item").filter(
-        has=page.locator(".user-select__item-name").get_by_text(display_name, exact=True),
-    )
-    expect(option).to_have_count(1)
-    option.click()
-    dialog.get_by_role("button").filter(
-        has=page.get_by_text("阶段转派", exact=True),
-    ).click()
-    with page.expect_response(
-        lambda response: response.request.method == "PUT"
-        and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}"),
-    ) as transfer_result:
-        dialog.get_by_role("button", name="确认指派", exact=True).click()
-    return transfer_result.value
+    return handler.reassign_ticket(ticket_id, username, display_name)
 
 
 @allure.feature("摇人吧服务号")

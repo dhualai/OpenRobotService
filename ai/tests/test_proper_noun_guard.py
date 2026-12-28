@@ -143,7 +143,8 @@ class TestPipelineIntegration:
         async def _fake_classify(llm, raw, resolved, context_turns=None):
             return "diagnosis"
 
-        async def _fake_retrieve(session_id, state, context_turns=None, query_override=""):
+        async def _fake_retrieve(session_id, state, context_turns=None, query_override="",
+                                 current_query=""):
             return "【知识库】工单操作说明"
 
         async def _fake_stream(*args, **kwargs):

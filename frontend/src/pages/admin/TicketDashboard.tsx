@@ -19,11 +19,12 @@ import { getTicketStatusCount, TICKET_STATUS_LIST } from '@/shared/constants/das
 import {
   fetchDashboardSummaryAll, fetchTicketCreatorOrgAnalysis, fetchTicketPeriodStats,
   type TicketSummary, type TicketSourceAnalysis, type TicketResponseTime, type TicketAvgCloseTime,
-  type TicketCreatorOrgAnalysis, type TicketPeriodStats,
+  type TicketCreatorOrgAnalysis, type TicketPeriodStats, type TicketAgingAnalysis,
 } from '@/api/dashboard';
 import { TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 import { MacDonut, MacLegend, macTone } from '@/shared/components/macaronBits';
 import { MacChevronRight } from '@/shared/components/macaronIcons';
+import { navigateInWechat } from '@/shared/utils/wechatJsSdk';
 import { useAuthStore, PERMISSION_VIEW_ALL } from '@/stores/auth';
 import QuestionModuleCard from './QuestionModuleCard';
 import TicketTrendChart from './TicketTrendChart';
@@ -182,6 +183,15 @@ function orgTone(label: string, index: number): string {
     : ORG_TONES[index % ORG_TONES.length];
 }
 
+// 工单账龄分桶 tone：账龄越长越警示（浅蓝 → 深蓝 → 橙 → 红），与「越快越深」的响应时间取色反向
+const AGING_TONE_MAP: Record<string, string> = {
+  within_3d: 'blue-5',
+  within_7d: 'blue-4',
+  within_14d: 'blue-3',
+  within_30d: 'status-3',
+  over_30d: 'status-6',
+};
+
 // 工单类型 → 固定色阶（环图扇区 / 条形图 / 下方颜色图例共用，同类颜色稳定）
 function typeTone(key: string): string {
   return TYPE_TONE_ORDER.includes(key)
@@ -311,6 +321,7 @@ export default function TicketDashboard() {
   const [sourceAnalysis, setSourceAnalysis] = useState<TicketSourceAnalysis | null>(cachedRef.current?.source ?? null);
   const [responseTime, setResponseTime] = useState<TicketResponseTime | null>(cachedRef.current?.response_time ?? null);
   const [avgCloseTime, setAvgCloseTime] = useState<TicketAvgCloseTime | null>(cachedRef.current?.avg_close_time ?? null);
+  const [ticketAging, setTicketAging] = useState<TicketAgingAnalysis | null>(cachedRef.current?.aging ?? null);
   // ④ 提单人公司/部门分布：独立于 summary-all 拉取（公司下拉切换维度需单独重拉，不进聚合缓存）
   const [orgAnalysis, setOrgAnalysis] = useState<TicketCreatorOrgAnalysis | null>(null);
   const [orgCompanyId, setOrgCompanyId] = useState<string>('');
@@ -324,6 +335,7 @@ export default function TicketDashboard() {
         setSourceAnalysis(all.source);
         setResponseTime(all.response_time);
         setAvgCloseTime(all.avg_close_time);
+        setTicketAging(all.aging);
         saveDashboardCache(username ?? '', buildDashboardFilterKey(canViewAll, projectIds ?? []), all);
       })
       .catch(() => {
@@ -488,6 +500,95 @@ export default function TicketDashboard() {
               metricKey="total"
               minInterval={1}
             />
+          )}
+        </section>
+
+        {/* ============ ⑤ 工单账龄积压：流转中（未关闭）工单按存活天数分桶。
+             与①同权限所有人可见；图例可点下钻各账龄桶明细，>30天桶有积压时加红点预警，
+             底部列出 >30 天积压 TOP 5（最老在前），点击跳工单详情。 ============ */}
+        <section className="mac-card mac-card--pad" style={{ marginTop: 12 }}>
+          <div className="mac-source-block__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>工单账龄积压</span>
+            <span
+              className="mac-section-title__more"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => navigate('/tasks')}
+            >
+              查看明细 <MacChevronRight size={14} />
+            </span>
+          </div>
+          <div className="mac-source-block__body">
+            <MacDonut
+              segments={(ticketAging?.by_bucket ?? []).map((b) => ({
+                value: b.count,
+                tone: AGING_TONE_MAP[b.key] ?? 'gray',
+              }))}
+              centerValue={ticketAging?.total_open ?? 0}
+              centerLabel="流转中"
+            />
+            <MacLegend
+              items={(ticketAging?.by_bucket ?? []).map((b) => {
+                const total = ticketAging?.total_open ?? 0;
+                return {
+                  key: b.key,
+                  label: b.label,
+                  value: b.count,
+                  tone: AGING_TONE_MAP[b.key] ?? 'gray',
+                  percent: total > 0 ? Math.round((b.count / total) * 100) : 0,
+                  extra: b.key === 'over_30d' && b.count > 0 ? (
+                    <span
+                      data-testid="aging-warning-dot"
+                      aria-label="存在30天以上积压工单"
+                      style={{
+                        display: 'inline-block', width: 6, height: 6, marginLeft: 4,
+                        borderRadius: '50%', background: '#d54941', verticalAlign: 'middle',
+                      }}
+                    />
+                  ) : null,
+                };
+              })}
+              onItemClick={(key) => navigate(`/admin/dashboard/tickets/${key}`)}
+            />
+          </div>
+          {ticketAging && ticketAging.max_age_days > 0 && (
+            <div style={{ fontSize: 12, color: 'var(--mac-muted-fg)', marginBottom: 6 }}>
+              最老工单已挂 {ticketAging.max_age_days} 天
+            </div>
+          )}
+          {ticketAging && ticketAging.top_stale.length > 0 && (
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#d54941', marginBottom: 4 }}>
+                30天以上积压 TOP {ticketAging.top_stale.length}
+              </div>
+              {ticketAging.top_stale.map((t) => (
+                <div
+                  key={t.id}
+                  data-testid="aging-stale-item"
+                  onClick={() => navigateInWechat(navigate, `/tasks/${t.id}`)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, padding: '6px 0',
+                    cursor: 'pointer', borderBottom: '1px solid var(--mac-border)',
+                  }}
+                >
+                  <span style={{ flexShrink: 0, fontSize: 11, color: '#d54941', fontWeight: 600 }}>
+                    {t.age_days}天
+                  </span>
+                  <span
+                    style={{
+                      flex: 1, minWidth: 0, fontSize: 13,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t.title || '无标题'}
+                  </span>
+                  {t.assignee_name && (
+                    <span style={{ flexShrink: 0, fontSize: 12, color: 'var(--mac-muted-fg)' }}>
+                      {t.assignee_name}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
         </section>
 

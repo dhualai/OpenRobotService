@@ -18,6 +18,12 @@ const SCOPE_LABELS: Record<string, string> = {
   all: '全部工单',
   pending: '待处理',
   overdue: '超时工单',
+  // 账龄积压分桶下钻（图例点击）：与后端 AGING_BUCKETS 同边界
+  within_3d: '账龄≤3天',
+  within_7d: '账龄4-7天',
+  within_14d: '账龄8-14天',
+  within_30d: '账龄15-30天',
+  over_30d: '账龄>30天',
 };
 
 // 从项目详情页的「项目工单」卡下钻时用卡片自己的词（同一个数只在两处叫法不同：
@@ -179,6 +185,8 @@ export default function TicketStatusDetail() {
                     {t.priority ? `${t.priority}优先级` : ''}
                     {t.assignee_name ? ` · 处理人: ${t.assignee_name}` : ''}
                     {t.created_at ? ` · ${formatDateTime(t.created_at).slice(0, 10)}` : ''}
+                    {/* 账龄：账龄积压 scope 展示「已挂 N 天」，与最老在前的排序相互印证 */}
+                    {t.age_days != null ? <span style={{ color: '#d54941', fontWeight: 500 }}> · 已挂 {t.age_days} 天</span> : null}
                     {/* 超时时长：与「超时最久在前」的排序相互印证，故比其余次要信息稍重 */}
                     {overdue ? <span style={{ color: '#666', fontWeight: 500 }}> · 已超时 {overdue}</span> : null}
                   </div>

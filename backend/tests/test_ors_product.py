@@ -85,6 +85,19 @@ def test_ors_version_ticket_can_be_sent_manually_and_is_idempotent(client):
         assert rows[0].metadata_info["trigger"] == "ors_manual"
 
 
+def test_ors_manual_release_rechecks_the_manager_after_department_migration(client):
+    create_version(client)
+    base = BASE + "/versions/1.0.0"
+    assert client.put(base + "/members", json={"items": [{"role": "产品经理", "user_id": "u1"}]}).status_code == 200
+    with client.engine.begin() as connection:
+        connection.execute(text("UPDATE users SET department_id='migrated' WHERE id IN ('anchor','u2')"))
+        connection.execute(text("UPDATE users SET usp_product_visible=1 WHERE id='editor'"))
+    assert client.get(base + "/release-task").json()["can_generate"] is False
+    assert client.post(base + "/release-task").status_code == 409
+    assert client.put(base + "/members", json={"items": [{"role": "产品经理", "user_id": "u2"}]}).status_code == 200
+    assert client.post(base + "/release-task").status_code == 200
+
+
 def test_ors_and_usp_same_version_are_isolated_and_scheduler_preserves_ors(client, tmp_path):
     create_version(client, "2.11.0")
     create_test_version(client)
@@ -196,7 +209,7 @@ def test_manual_version_validation(client, version_id):
 def test_visibility_and_department_restrictions_match_usp(client):
     create_version(client)
     options = client.get(BASE + "/member-options").json()["items"]
-    assert {item["id"] for item in options} == {"u1", "u2", "editor"}
+    assert {item["id"] for item in options} == {"u1", "u2", "editor", "anchor"}
     url = BASE + "/versions/1.0.0/members"
     assert client.put(url, json={"items": [{"role": "研发", "user_id": "u3"}]}).status_code == 400
     assert client.put(url, json={"items": [{"role": "研发", "user_id": "u4"}]}).status_code == 400

@@ -14,7 +14,7 @@ import asyncio
 import collections
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Query, Request, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -129,6 +129,49 @@ class QAAskRequest(BaseModel):
     skill_id: str = Field(default="", max_length=128, description="显式调用的 Skill ID")
     # 用户显式指定的源附件路径（可选）；必须能在服务端会话 attachments 中找到。
     attachment_object_path: str = Field(default="", max_length=512, description="Skill 使用的源附件 object_path")
+    # 引用历史工单（工具面板）：>0 引用该工单；0 = 清除已有引用；不传 = 保持会话状态
+    reference_ticket_id: Optional[int] = Field(default=None, ge=0, description="引用的历史工单号（0=清除引用，旧字段，兼容单张）")
+    # 多工单引用 v1：最多 3 张；None=未携带（兼容旧字段）；[]=清除引用；[id,...]=引用这些工单
+    reference_ticket_ids: Optional[List[int]] = Field(default=None, description="引用的历史工单号列表（最多 3 张；[]=清除引用）")
+
+
+def _parse_reference_ticket_id(raw: str) -> Optional[int]:
+    """上传表单 reference_ticket_id 解析：空/非法 → None（保持）；0=清除；>0 引用。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _parse_reference_ticket_ids(raw: str) -> Optional[List[int]]:
+    """上传表单 reference_ticket_ids 解析（逗号分隔，最多 3 张）。
+
+    空 → None（未携带/保持）；"0" 或 "[]" → []（清除引用）；
+    "123,456" → [123, 456]；非法片段忽略，最多保留前 3 个去重正整数。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text in ("0", "[]"):
+        return []
+    out: list = []
+    for part in text.replace("，", ",").split(","):
+        token = part.strip().lstrip("#")
+        if not token:
+            continue
+        try:
+            value = int(token)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in out:
+            out.append(value)
+    if not out:
+        return None
+    return out[:3]
 
 
 def _meta_client_message_id(raw_meta) -> str:
@@ -564,6 +607,79 @@ async def list_qa_skills(http_req: Request) -> dict:
     }
 
 
+@qa_router.get("/reference-tickets", summary="可引用的历史工单列表")
+async def list_reference_tickets(
+    http_req: Request,
+    keyword: str = Query("", max_length=80, description="按工单号/标题/描述搜索"),
+    limit: int = Query(20, ge=1, le=50, description="返回条数"),
+) -> dict:
+    """工具面板「引用历史工单」选择器数据源。
+
+    权限口径与 pipeline._ticket_visible_to 对齐：只返回当前用户创建或被指派的
+    工单（username/users.id 双形态 identity_keys），不含草稿与知识补充/学习审核
+    等内部工单；按创建时间倒序。支持按编号（#123/123）或标题/描述关键词搜索。
+    """
+    username, _ = _current_user(http_req)
+    if not username:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    try:
+        from app.models.task import Task, TaskStatus
+        from app.core.db import SessionLocal
+        from app.core.user_identity import identity_keys
+        from app.services.user_service import UserService
+        from sqlalchemy import desc, or_
+
+        _keys = identity_keys(username) or [username]
+        user_map = UserService.get_user_map()
+        db = SessionLocal()
+        try:
+            q = db.query(Task).filter(
+                Task.source.in_(["ai", "manual"]),
+                Task.status != TaskStatus.DRAFT,
+                or_(Task.created_by.in_(_keys), Task.assigned_to.in_(_keys)),
+            )
+            kw = (keyword or "").strip()
+            if kw:
+                cond = Task.title.contains(kw) | Task.description.contains(kw)
+                kw_id = kw.lstrip("#")
+                if kw_id.isdigit():
+                    cond = cond | (Task.id == int(kw_id))
+                q = q.filter(cond)
+            rows = q.order_by(desc(Task.created_at)).limit(limit * 3).all()
+
+            def _enum_val(v):
+                return getattr(v, "value", v) or ""
+
+            items = []
+            for r in rows:
+                meta = r.metadata_info if isinstance(r.metadata_info, dict) else {}
+                if meta.get("ticket_kind") == "kb_supplement":
+                    continue
+                if meta.get("kind") == "learning_article_review":
+                    continue
+                items.append({
+                    "id": r.id,
+                    "title": r.title or "",
+                    "status": _enum_val(r.status),
+                    "type": _enum_val(r.task_type),
+                    "project": r.project_name or "",
+                    "created_at": r.created_at.isoformat() if r.created_at else "",
+                    "updated_at": r.updated_at.isoformat() if r.updated_at else "",
+                    "created_by_name": user_map.get(r.created_by, r.created_by or ""),
+                    "assigned_to_name": (
+                        user_map.get(r.assigned_to, r.assigned_to)
+                        if r.assigned_to else ""),
+                })
+                if len(items) >= limit:
+                    break
+            return {"code": 0, "data": {"items": items}}
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"[reference-tickets] 查询失败: {e}")
+        return {"code": 1, "message": "获取历史工单失败", "data": {"items": []}}
+
+
 @qa_router.post("/ask", summary="统一问答（含诊断追问与提单）")
 async def ask_question(
     qa_req: QAAskRequest,
@@ -578,7 +694,9 @@ async def ask_question(
                            skip_retrieval=qa_req.skip_retrieval, created_by=username,
                            web_search=qa_req.web_search,
                            skill_id=(qa_req.skill_id or "").strip(),
-                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip(),
+                           reference_ticket_id=qa_req.reference_ticket_id,
+                           reference_ticket_ids=qa_req.reference_ticket_ids)
     try:
         result = await pipeline.run_with_timeout(qa_request, timeout=30.0)
     except Exception as e:
@@ -633,7 +751,9 @@ async def ask_question_stream(
                            language=(qa_req.language or "").strip(),
                            web_search=qa_req.web_search,
                            skill_id=(qa_req.skill_id or "").strip(),
-                           attachment_object_path=(qa_req.attachment_object_path or "").strip())
+                           attachment_object_path=(qa_req.attachment_object_path or "").strip(),
+                           reference_ticket_id=qa_req.reference_ticket_id,
+                           reference_ticket_ids=qa_req.reference_ticket_ids)
         first = False
         _sse_trace: list[str] = []
         _stream_failed = False
@@ -975,8 +1095,14 @@ async def ask_question_stream(
                     yield f"event: title\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
                 else:
                     _flush_tokens()
-                    stage = event.get('data', {}).get('stage', '?')
-                    _sse_trace.append(f"status{{{stage}}}")
+                    _sdata = event.get('data', {}) or {}
+                    stage = _sdata.get('stage', '?')
+                    _stool = _sdata.get('tool') or ''
+                    _sphase = _sdata.get('phase') or ''
+                    _sdetail = ""
+                    if _stool:
+                        _sdetail = f":{_stool}" + (f"/{_sphase}" if _sphase else "")
+                    _sse_trace.append(f"status{{{stage}{_sdetail}}}")
                     yield f"event: status\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
             _flush_tokens()
             # 出错后不再补发 done：error/done 双终态会让客户端把截断流当成功。
@@ -1134,7 +1260,8 @@ async def prepare_quick_ticket(
     """USP产品 快速提单：前端版本面板选定版本后调用，服务端复核项目/版本并
     生成草稿（stage=draft_ready），前端复用现有确认弹窗提交。"""
     username, _ = _current_user(request)
-    if not username:
+    authenticated = bool(username)
+    if not authenticated:
         username = (getattr(body, "username", "") or "").strip()
     try:
         result = await pipeline.prepare_quick_ticket(
@@ -1144,6 +1271,7 @@ async def prepare_quick_ticket(
             usp_version=body.usp_version,
             usp_version_pending=body.usp_version_pending,
             created_by=username,
+            authenticated=authenticated,
         )
         # 业务错误（无快速单状态/项目不在名下/缺版本）直接返回 code=1，
         # 前端按 message 提示；成功才包 data（与 /ticket/prepare 同形）。
@@ -1162,7 +1290,8 @@ async def confirm_ticket(
     pipeline: AiDiagnosisPlatform = Depends(get_pipeline),
 ) -> dict:
     username, _ = _current_user(request)  # token 解析（有效时权威，防伪造）
-    if not username:
+    authenticated = bool(username)
+    if not authenticated:
         username = (getattr(body, "username", "") or "").strip()  # token 失效 → 用前端显式传的兜底
     if not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
@@ -1170,6 +1299,7 @@ async def confirm_ticket(
         return await pipeline.confirm_submit(
             session_id=body.session_id, overrides=body.overrides,
             created_by=username, save_draft=body.save_draft,
+            authenticated=authenticated,
         )
     except Exception as e:
         logger.error(f"confirm_ticket 异常: {e}", exc_info=True)
@@ -1714,6 +1844,8 @@ async def upload_files(
     web_search: str = Form("0", description="联网搜索开关：1/true=开（1204）"),
     skill_id: str = Form("", max_length=128, description="前端 Skill 选择器显式指定的能力 ID（ORS-1323）"),
     attachment_object_path: str = Form("", max_length=512, description="Skill 使用的源附件 object_path"),
+    reference_ticket_id: Annotated[str, Form(max_length=16, description="引用的历史工单号（0=清除引用）")] = "",
+    reference_ticket_ids: Annotated[str, Form(max_length=64, description="引用的历史工单号列表（逗号分隔，0=清除引用）")] = "",
     authorization: str = Header(default="", alias="Authorization"),
     accept: str = Header(default="", alias="Accept"),
 ):
@@ -1755,6 +1887,8 @@ async def upload_files(
             web_search=web_search,
             skill_id=(skill_id or "").strip(),
             attachment_object_path=(attachment_object_path or "").strip(),
+            reference_ticket_id=_parse_reference_ticket_id(reference_ticket_id),
+            reference_ticket_ids=_parse_reference_ticket_ids(reference_ticket_ids),
         )
         async for event in pipeline.run_stream(request):
             yield event

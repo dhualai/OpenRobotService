@@ -37,10 +37,16 @@ async def _change_manual_contact_role(
 ) -> None:
     from app.services.identity_service import IdentityService
 
-    role_ids = ["project_contact"]
+    # 项目对接人角色：按名查 id（admin_permission_seed 启动时播种），查不到则跳过
+    # —— 不再硬编码 'project_contact' 字符串当 role_id，避免 1452 外键失败。
+    contact_role_id = IdentityService.get_role_id_by_name("项目对接人")
+    role_ids = [contact_role_id] if contact_role_id else []
     dispatch_role_id = IdentityService.get_role_id_by_name("调度研发")
     if dispatch_role_id and dispatch_role_id not in role_ids:
         role_ids.append(dispatch_role_id)
+    if not role_ids:
+        # 两个角色都没查到时不调 assign_role，避免空 role_ids 写入脏数据
+        return
     role_data = {"project_id": project_code, "role_ids": role_ids}
     if old_id:
         old_user = db_manager.get_user_by_id(old_id) or db_manager.get_user(old_id)
@@ -534,14 +540,19 @@ async def create_project(
 
             role_data = {
                 "project_id": project_data.project_code,
-                "role_ids": ["project_contact"]
+                "role_ids": []
             }
-            # 同步创建一样：给对接人额外赋予"调度研发"角色（按角色名查 id，未找到则跳过）
+            # 项目对接人角色：按名查 id（admin_permission_seed 启动时播种），查不到则跳过
             from app.services.identity_service import IdentityService
+            contact_role_id = IdentityService.get_role_id_by_name("项目对接人")
+            if contact_role_id:
+                role_data["role_ids"].append(contact_role_id)
+            # 同步创建一样：给对接人额外赋予"调度研发"角色（按角色名查 id，未找到则跳过）
             diaoyan_role_id = IdentityService.get_role_id_by_name("调度研发")
             if diaoyan_role_id and diaoyan_role_id not in role_data["role_ids"]:
                 role_data["role_ids"].append(diaoyan_role_id)
-            await PermissionService.assign_role(request, token, project_data.contact_person_id, role_data)
+            if role_data["role_ids"]:
+                await PermissionService.assign_role(request, token, project_data.contact_person_id, role_data)
 
             from app.core.security import decode_token
             from app.modules.admin.services.wechat_service import WeChatService
@@ -656,27 +667,34 @@ async def update_project(
         token = request.headers.get("Authorization", "")
         token = token[7:]
 
-        # 对接人变更时，"调度研发"角色随"project_contact"一并回收旧人、授予新人（与创建口径一致）
+        # 对接人变更时，"调度研发"角色随"项目对接人"一并回收旧人、授予新人（与创建口径一致）
+        # 项目对接人角色按名查 id（admin_permission_seed 启动时播种），查不到则不回收/授予
         from app.services.identity_service import IdentityService
+        contact_role_id = IdentityService.get_role_id_by_name("项目对接人")
         diaoyan_role_id = IdentityService.get_role_id_by_name("调度研发")
 
-        old_role_ids = ["project_contact"]
+        old_role_ids = []
+        new_role_ids = []
+        if contact_role_id:
+            old_role_ids.append(contact_role_id)
+            new_role_ids.append(contact_role_id)
         if diaoyan_role_id:
             old_role_ids.append(diaoyan_role_id)
-        old_role_data = {
-            "project_id": existing_project["project_code"],
-            "role_ids": old_role_ids
-        }
-        await PermissionService.remove_role(request, token, existing_project["contact_person_id"], old_role_data)
-
-        new_role_ids = ["project_contact"]
-        if diaoyan_role_id:
             new_role_ids.append(diaoyan_role_id)
-        new_role_data = {
-            "project_id": existing_project["project_code"],
-            "role_ids": new_role_ids
-        }
-        await PermissionService.assign_role(request, token, update_data.contact_person_id, new_role_data)
+
+        if old_role_ids:
+            old_role_data = {
+                "project_id": existing_project["project_code"],
+                "role_ids": old_role_ids
+            }
+            await PermissionService.remove_role(request, token, existing_project["contact_person_id"], old_role_data)
+
+        if new_role_ids:
+            new_role_data = {
+                "project_id": existing_project["project_code"],
+                "role_ids": new_role_ids
+            }
+            await PermissionService.assign_role(request, token, update_data.contact_person_id, new_role_data)
         
         from app.core.security import decode_token
         from app.modules.admin.services.wechat_service import WeChatService

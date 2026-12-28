@@ -327,3 +327,62 @@ def test_pick_web_search_query_prefers_planner_query():
     assert _pick_web_search_query("公交车模式啥意思", plan) == "公交车模式 是什么意思 功能说明"
     assert _pick_web_search_query("公交车模式啥意思", [("lookup_ticket", {})]) == "公交车模式啥意思"
     assert _pick_web_search_query("  原话  ", None) == "原话"
+
+
+def test_filter_falls_back_when_anchor_drops_all():
+    results = [
+        {"title": "仓库货架直线连接教程", "url": "https://a.com/1",
+         "snippet": "批量生成货架连接线的方法"},
+        {"title": "地图编辑批量操作", "url": "https://b.com/2",
+         "snippet": "批量生成直线和分支"},
+    ]
+    out = ws._filter_results("库位怎么批量生成直线", results)
+    assert [r["url"] for r in out] == ["https://a.com/1", "https://b.com/2"]
+
+
+def test_llm_filter_empty_keep_falls_back_to_low_confidence(monkeypatch):
+    results = [
+        {"title": "AGV 随动功能", "url": "https://a.com/1",
+         "snippet": "顶升盘随动说明"},
+        {"title": "其他", "url": "https://b.com/2", "snippet": "x"},
+    ]
+
+    class _EmptyLLM:
+        async def complete(self, *a, **k):
+            return '{"keep": []}'
+
+    async def _fake_client():
+        return _EmptyLLM()
+
+    monkeypatch.setattr("ai.core.llm.get_intent_client", _fake_client)
+    out = _run(ws._llm_filter_results("随动什么意思", results))
+    assert len(out) == 1
+    assert out[0]["url"] == "https://a.com/1"
+    assert out[0]["low_confidence"] is True
+    assert "低置信" in ws.format_web_results(out)
+
+
+def test_empty_search_result_not_cached(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "bocha")
+    monkeypatch.setenv("BOCHA_API_KEY", "k")
+    calls = {"n": 0}
+
+    async def fake_bocha(query, count, timeout):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return []
+        return [{"title": "相关", "url": "https://b.com/2",
+                 "snippet": "内容", "site": "b.com", "date": ""}]
+
+    monkeypatch.setattr(ws, "_bocha_results", fake_bocha)
+    assert _run(ws.search_web("随动什么意思")) == []
+    out = _run(ws.search_web("随动什么意思"))
+    assert calls["n"] == 2
+    assert [r["url"] for r in out] == ["https://b.com/2"]
+
+
+def test_pick_web_search_query_accepts_planner_intent_tuple():
+    from ai.agents.AiDiagnosisPlatform.pipeline import _pick_web_search_query
+    plan = ("diagnosis", [("search_kb", {"query": "随动 是什么意思 功能说明"})])
+    assert _pick_web_search_query("随动什么意思", plan) == "随动 是什么意思 功能说明"
+    assert _pick_web_search_query("随动什么意思", ("diagnosis", [])) == "随动什么意思"

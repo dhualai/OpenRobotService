@@ -124,6 +124,7 @@ jobs:
       REAL_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
       REAL_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
       UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
+      UI_REGRESSION_PAUSE_PASSWORD: ${{ secrets.UI_REGRESSION_PAUSE_PASSWORD }}
 
   confirmed-s13-bug:
     name: File a confirmed S13 bug in test

@@ -7,10 +7,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.models.identity import UserDB
+from app.core.usp_access import eligible_usp_member_ids
 from app.models.ors_version import OrsVersion
 from app.modules.admin.api import kb_browse, usp
-from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_ai, usp_release_content
 from app.modules.admin.services.product_versions import display_version_id, ors_version_key
@@ -135,9 +134,8 @@ def put_members(version_id: usp.VersionId, body: usp.MembersUpdate, db: Session 
     with configuration_transaction(db):
         row = version_row(db, version_id, lock=True)
         user_ids = {member.user_id for member in body.items}
-        allowed = set(db.scalars(select(UserDB.id).where(UserDB.id.in_(user_ids), UserDB.department_id == KB_DEPT_ID, UserDB.status == "active").with_for_update())) if user_ids else set()
-        if allowed != user_ids:
-            raise HTTPException(400, detail="仅可选择智能规划研究院在职人员，请刷新人员列表")
+        if eligible_usp_member_ids(db, user_ids) != user_ids:
+            raise HTTPException(400, detail="仅可选择 USP 所属部门在职人员，请刷新人员列表")
         row.members = [{"role": member.role, "user_id": member.user_id, "updated_by": updated_by(actor)} for member in body.items]
         row.members_configured = True
         mark_configured(row, actor)

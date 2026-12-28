@@ -50,6 +50,8 @@ if _backend_env.exists():
         os.environ["SECRET_KEY"] = _sk
     if _vals.get("ALGORITHM"):
         os.environ["ALGORITHM"] = _vals["ALGORITHM"]
+    if "USP_ORG_REFERENCE_USER_ID" in _vals:
+        os.environ["USP_ORG_REFERENCE_USER_ID"] = _vals["USP_ORG_REFERENCE_USER_ID"] or ""
 # 硬编码兜底（backend/.env 也不存在时）
 if not os.environ.get("SECRET_KEY"):
     os.environ["SECRET_KEY"] = "change-me-to-a-random-long-secret"

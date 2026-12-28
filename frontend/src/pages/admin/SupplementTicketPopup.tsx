@@ -35,7 +35,7 @@ const CSS = `
 
 type Mode = 'manual' | 'auto';
 
-const DEADLINE_DAYS = 7;
+const DEADLINE_DAYS = 30;
 
 /** Date → datetime-local 输入框值（本地时区，精确到分钟） */
 function toLocalInput(d: Date): string {
@@ -43,7 +43,7 @@ function toLocalInput(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 默认截止时间：7 天后 18:00（本地时间），可按接单人时间调整 */
+/** 默认截止时间：30 天后 18:00（本地时间），可按接单人时间调整 */
 function defaultDeadline(): string {
   const d = new Date();
   d.setDate(d.getDate() + DEADLINE_DAYS);
@@ -68,7 +68,7 @@ export default function SupplementTicketPopup(props: {
   const [rewardCents, setRewardCents] = useState(500);
   const [customReward, setCustomReward] = useState(false);
   const [customYuan, setCustomYuan] = useState('');
-  // 截止时间（本地 datetime-local）：默认 7 天后，提单人可按接单人时间调整
+  // 截止时间（本地 datetime-local）：默认 30 天后，提单人可按接单人时间调整
   const [deadlineLocal, setDeadlineLocal] = useState('');
 
   useEffect(() => {

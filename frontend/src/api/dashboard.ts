@@ -200,6 +200,45 @@ export async function fetchTicketResponseTime(projectIds?: string[]): Promise<Ti
   }
 }
 
+/**
+ * GET /api/admin/dashboard/tickets/aging?project_ids=id1,id2
+ * 响应：{ code: 0, data: TicketAgingAnalysis }
+ * 数据来源：系统任务模块 tasks 表，账龄 = 今天 - created_at，只统计流转中状态
+ * （new / in_progress / pending_requested / pending / unsolvable_requested / unsolvable），
+ * 见 task_dashboard_service.get_ticket_aging_analysis。
+ * by_bucket 固定五档（≤3 / 4-7 / 8-14 / 15-30 / >30 天），top_stale 为 >30 天积压工单
+ * 前 5 条（最老在前）。与「超时工单」互补：超时看 curr_step_endtime，账龄看整体存活时长。
+ */
+export interface TicketAgingAnalysis {
+  total_open: number;      // 流转中工单总数（分桶计数之和）
+  max_age_days: number;    // 最老工单账龄（天），无流转中工单时为 0
+  by_bucket: { key: string; label: string; count: number }[];
+  top_stale: {
+    id: string | number;
+    title: string;
+    age_days: number;
+    project_name: string;
+    assignee_name: string | null;
+  }[];
+}
+
+const EMPTY_AGING: TicketAgingAnalysis = {
+  total_open: 0, max_age_days: 0, by_bucket: [], top_stale: [],
+};
+
+export async function fetchTicketAging(projectIds?: string[]): Promise<TicketAgingAnalysis> {
+  try {
+    const query = buildProjectIdsQuery(projectIds);
+    const res = await adminRequest<{ code: number; data: TicketAgingAnalysis }>(
+      `/dashboard/tickets/aging${query}`,
+    );
+    if (res.code === 0 && res.data) return res.data;
+    return EMPTY_AGING;
+  } catch {
+    return EMPTY_AGING;
+  }
+}
+
 export interface TicketAvgCloseTime {
   by_type: { key: string; count: number; avg_seconds: number }[]; // 各类型已关闭工单平均完单耗时（秒）
 }
@@ -232,6 +271,8 @@ export interface TicketListItem {
   deadline_at?: string | null;
   /** 当前阶段截止时间（后端 naive UTC ISO）。超时工单列表据此展示「已超时 X」 */
   curr_step_endtime?: string | null;
+  /** 账龄天数（账龄积压下钻 scope 返回，其余 scope 不返回） */
+  age_days?: number | null;
 }
 
 /**
@@ -424,6 +465,7 @@ export interface DashboardSummaryAll {
   source: TicketSourceAnalysis;
   response_time: TicketResponseTime;
   avg_close_time: TicketAvgCloseTime;
+  aging: TicketAgingAnalysis;
   monthly: ProjectMonthlySummary;
   urgency: UrgencySummary;
   projects_brief?: ProjectBriefItem[];
@@ -434,6 +476,7 @@ const EMPTY_SUMMARY_ALL: DashboardSummaryAll = {
   source: EMPTY_SOURCE_ANALYSIS,
   response_time: EMPTY_RESPONSE_TIME,
   avg_close_time: EMPTY_AVG_CLOSE_TIME,
+  aging: EMPTY_AGING,
   monthly: EMPTY_MONTHLY_SUMMARY,
   urgency: EMPTY_URGENCY_SUMMARY,
   projects_brief: [],

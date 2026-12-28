@@ -11,7 +11,7 @@ from app.models.delivery import UNDERTAKE_YES, PROJECT_DELETED
 from app.models.organization import Company, Department
 from app.core.security import get_password_hash, verify_password
 from app.services.permission_service import invalidate_user_roles_cache
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import UspOrganization, has_usp_product_access, resolve_usp_organization
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ class IdentityService:
         return {"company": company_name, "department": department_name}
 
     @staticmethod
-    def _user_dict(db_user: UserDB, org_names: Dict[str, Optional[str]]) -> Dict[str, Any]:
+    def _user_dict(db_user: UserDB, org_names: Dict[str, Optional[str]], usp_org: UspOrganization | None) -> Dict[str, Any]:
         """UserDB → 对外 dict（含 wechat_openid，供 identity_keys 互认）。"""
         ec = {}
         if hasattr(db_user, "external_credentials") and db_user.external_credentials:
@@ -170,7 +170,8 @@ class IdentityService:
             "name": getattr(db_user, "name", None),
             "status": getattr(db_user, "status", "inactive"),
             "usp_product_visible": getattr(db_user, "usp_product_visible", None),
-            "usp_product_access": has_usp_product_access(db_user),
+            "usp_product_access": has_usp_product_access(db_user, usp_org),
+            "can_submit_usp_baseline": has_usp_product_access(db_user, usp_org),
             "external_credentials": ec,
             "avatar_resource_id": getattr(db_user, "avatar_resource_id", None),
             "permissions": ["admin"] if db_user.username == "admin" else ["user"],
@@ -240,7 +241,7 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names)
+                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
             return None
         finally:
             db.close()
@@ -265,13 +266,14 @@ class IdentityService:
                 return None
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return choose_usp_login_user(found, name)
         finally:
             db.close()
@@ -299,78 +301,15 @@ class IdentityService:
                 return None
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db) if db_users else None
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return found[0] if found else None
-        finally:
-            db.close()
-
-    @staticmethod
-    def get_user_by_wechat_unionid(unionid: str) -> Optional[Dict[str, Any]]:
-        """按 external_credentials.wechat.unionid 找微信用户（ORS-1521 扫码登录统一身份键）。
-
-        unionid 是同一开放平台账号下公众号/网站应用共用的用户标识；多行时取第一行。
-        """
-        uid = (unionid or "").strip()
-        if not uid:
-            return None
-        db = IdentityService._get_db()
-        try:
-            id_rows = db.execute(
-                text(
-                    "SELECT id FROM users "
-                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.wechat.unionid')) = :unionid"
-                ),
-                {"unionid": uid},
-            ).fetchall()
-            ids = [row[0] for row in id_rows if row and row[0]]
-            if not ids:
-                return None
-            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
-            found: List[Dict[str, Any]] = []
-            for db_user in db_users:
-                org_names = IdentityService._resolve_org_names(
-                    db,
-                    getattr(db_user, "company_id", None),
-                    getattr(db_user, "department_id", None),
-                )
-                found.append(IdentityService._user_dict(db_user, org_names))
-            return found[0] if found else None
-        finally:
-            db.close()
-
-    @staticmethod
-    def get_user_by_wechat_gzh_openid(gzh_openid: str) -> Optional[Dict[str, Any]]:
-        """按 external_credentials.wechat.gzh_openid 找用户（公众号 openid 映射到 unionid 统一账号）。"""
-        oid = (gzh_openid or "").strip()
-        if not oid:
-            return None
-        db = IdentityService._get_db()
-        try:
-            id_rows = db.execute(
-                text(
-                    "SELECT id FROM users "
-                    "WHERE JSON_UNQUOTE(JSON_EXTRACT(external_credentials, '$.wechat.gzh_openid')) = :openid"
-                ),
-                {"openid": oid},
-            ).fetchall()
-            ids = [row[0] for row in id_rows if row and row[0]]
-            if not ids:
-                return None
-            db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
-            for db_user in db_users:
-                org_names = IdentityService._resolve_org_names(
-                    db,
-                    getattr(db_user, "company_id", None),
-                    getattr(db_user, "department_id", None),
-                )
-                return IdentityService._user_dict(db_user, org_names)
-            return None
         finally:
             db.close()
 
@@ -390,13 +329,14 @@ class IdentityService:
             if not db_users:
                 return None
             found: List[Dict[str, Any]] = []
+            usp_org = resolve_usp_organization(db)
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names))
+                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
             return choose_usp_login_user(found, mail)
         finally:
             db.close()
@@ -417,7 +357,7 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names)
+                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
             return None
         finally:
             db.close()

@@ -95,7 +95,7 @@ def _platform(mem, calls):
     async def fake_vm(session_id):
         return None, None
 
-    async def fake_version(result, state, session_id, context_turns=None):
+    async def fake_version(result, state, session_id, context_turns=None, query=""):
         return result
 
     p._three_way_retrieve = fake_three_way

@@ -26,6 +26,12 @@ from ai.agents.AiDiagnosisPlatform.proper_noun_guard import (
     ProperNounGuard,
     extract_protected_terms,
 )
+from ai.agents.AiDiagnosisPlatform.action_boundary import (
+    TICKET_ACTION_BOUNDARY_RULE,
+    TICKET_REF_READONLY_NOTE,
+    guard_fake_ticket_action_claim,
+    is_ticket_action_request,
+)
 
 logger = get_logger("AI")
 
@@ -196,6 +202,159 @@ def _build_quick_version_ask(ticket_type: str, project_name: str) -> str:
             "点「全部版本…」可查看完整列表。")
 
 
+# 工具面板「引用历史工单」v1：最多 3 张；多张时每张摘要预算 900 字、合计 ≤3000 字。
+_MAX_REFERENCE_TICKETS = 3
+_SINGLE_REF_SUMMARY_CHARS = 1800
+_MULTI_REF_SUMMARY_CHARS = 900
+_MULTI_REF_TOTAL_CHARS = 3000
+_MULTI_REF_DESC_CHARS = 280
+_MULTI_REF_COMMENT_CHARS = 180
+
+
+def _load_reference_tickets(s: dict) -> list:
+    """从持久化 agent_state 恢复引用工单列表（兼容旧版单引用字段）。"""
+    out = []
+    raw = s.get("reference_tickets")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rid = int(item.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rid <= 0:
+                continue
+            out.append({
+                "id": rid,
+                "title": str(item.get("title") or "").strip()[:120],
+                "context": str(item.get("context") or ""),
+            })
+            if len(out) >= _MAX_REFERENCE_TICKETS:
+                break
+    if out:
+        return out
+    try:
+        legacy_id = int(s.get("reference_ticket_id") or 0)
+    except (TypeError, ValueError):
+        legacy_id = 0
+    if legacy_id <= 0:
+        return []
+    ctx = str(s.get("ticket_ref_context") or "")
+    return [{
+        "id": legacy_id,
+        "title": str(s.get("reference_ticket_title") or "").strip()[:120],
+        "context": ctx if ctx.startswith(f"#{legacy_id} ") else "",
+    }]
+
+
+def _ticket_ref_title_from_ctx(ctx: str, ref_id: int) -> str:
+    """从摘要块首行 `#123 标题` 提取标题；失败/权限提示块返回空串。"""
+    prefix = f"#{ref_id} "
+    if not (ctx or "").startswith(prefix):
+        return ""
+    return ctx.split("\n", 1)[0][len(prefix):].strip()[:120]
+
+
+def _reference_ticket_entries(state: AgentState) -> list:
+    """当前显式引用工单列表（[{id,title,context}]）；兼容仅设置旧单字段的 state。"""
+    entries = []
+    raw = getattr(state, "reference_tickets", None)
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rid = int(item.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rid > 0:
+                entries.append({
+                    "id": rid,
+                    "title": str(item.get("title") or "").strip()[:120],
+                    "context": str(item.get("context") or ""),
+                })
+            if len(entries) >= _MAX_REFERENCE_TICKETS:
+                break
+    if entries:
+        return entries
+    try:
+        legacy_id = int(getattr(state, "reference_ticket_id", None) or 0)
+    except (TypeError, ValueError):
+        legacy_id = 0
+    if legacy_id <= 0:
+        return []
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    title = str(getattr(state, "reference_ticket_title", "") or "").strip()[:120]
+    return [{
+        "id": legacy_id,
+        "title": title or _ticket_ref_title_from_ctx(ctx, legacy_id),
+        "context": ctx if ctx.startswith(f"#{legacy_id} ") else "",
+    }]
+
+
+def _clear_ticket_reference_state(state: AgentState) -> bool:
+    """清空引用工单上下文与来源关系（返回是否有状态被清掉）。"""
+    changed = bool(
+        getattr(state, "ticket_ref_context", "")
+        or getattr(state, "reference_tickets", None)
+        or getattr(state, "reference_ticket_id", None)
+        or getattr(state, "reference_ticket_title", "")
+    )
+    state.ticket_ref_context = ""
+    state.reference_tickets = []
+    state.reference_ticket_id = None
+    state.reference_ticket_title = ""
+    return changed
+
+
+def _find_ticket_ref_block(state: AgentState, ref_no: str) -> str:
+    """按工单号查找已注入的摘要块（多引用时逐条查 reference_tickets）。"""
+    no = str(ref_no or "").strip()
+    if not no:
+        return ""
+    for item in (getattr(state, "reference_tickets", None) or []):
+        if isinstance(item, dict) and str(item.get("id") or "") == no:
+            ctx = str(item.get("context") or "")
+            if ctx:
+                return ctx
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    if ctx.startswith(f"#{no} ") or ctx.startswith(f"#{no}（"):
+        return ctx
+    return ""
+
+
+def _ticket_ref_context_has_ticket(state: AgentState, ref_no: str) -> bool:
+    """当前引用上下文是否已包含该工单（成功摘要或未找到/无权限提示均可）。"""
+    no = str(ref_no or "").strip()
+    if not no:
+        return False
+    if _find_ticket_ref_block(state, no):
+        return True
+    ctx = str(getattr(state, "ticket_ref_context", "") or "")
+    return bool(ctx.startswith(f"#{no}（"))
+
+
+def _reference_source_fields(state: AgentState) -> dict:
+    """引用历史工单生成新单时携带的来源关系字段（落到草稿/task metadata）。
+
+    多引用时：source_ticket_id/title 保留首张（兼容旧字段/详情页），
+    另写 source_ticket_ids/source_ticket_titles 完整列表。
+    """
+    entries = _reference_ticket_entries(state)
+    entries = [e for e in entries if int(e.get("id") or 0) > 0][:_MAX_REFERENCE_TICKETS]
+    if not entries:
+        return {}
+    ids = [int(e["id"]) for e in entries]
+    titles = [str(e.get("title") or "").strip()[:120] for e in entries]
+    out = {"source_ticket_id": ids[0], "source_ticket_ids": ids}
+    if titles[0]:
+        out["source_ticket_title"] = titles[0]
+    if any(titles):
+        out["source_ticket_titles"] = titles
+    return out
+
+
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
                               project: Dict[str, str],
                               version: Optional[Dict[str, str]] = None,
@@ -251,6 +410,8 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         draft["metadata_info"] = {"usp_version_pending": True}
         if ticket_type == "bug":
             draft["version"] = "待定"
+    # 引用历史工单：记录来源工单关系（task_adapter 落 metadata_info）
+    draft.update(_reference_source_fields(state))
     return draft
 
 
@@ -305,6 +466,15 @@ class DiagnosisRequest:
     # 用户显式指定的源附件路径（可选）：必须在服务端已保存的会话 attachments 中，
     # 防止前端伪造任意 MinIO 路径；为空时沿用既有候选规则。
     attachment_object_path: str = ""
+    # 用户显式引用的历史工单号（工具面板「引用历史工单」）：>0 引用并注入
+    # ticket_ref_context；0 = 明确清除引用（用户移除了引用 chip）；None = 保持
+    # 会话已有引用状态（兼容旧前端/不传该字段的调用方）。
+    reference_ticket_id: Optional[int] = None
+    # 多工单引用（工具面板「引用历史工单」v1：最多 3 张）：
+    #   - None：未携带（旧前端/其他调用方）→ 兼容走 reference_ticket_id 语义；
+    #   - []：明确清除引用；
+    #   - [id1, id2, ...]：引用这些工单（替换当前引用集合，超过 3 张截前 3）。
+    reference_ticket_ids: Optional[List[int]] = None
 
 
 # 语言码 → prompt 中的语言名（未知码直接用码值，LLM 也能理解 BCP-47 码）
@@ -392,6 +562,14 @@ class AgentState:
     # 用户指代历史工单（「#N 工单里有」）时服务端查到的工单摘要，注入下一轮
     # 收集 prompt，由 LLM 自行提取字段值；空 = 本会话没有已解析的工单引用
     ticket_ref_context: str = ""
+    # 用户通过工具面板显式引用的历史工单（来源工单关系）：仅当工单成功查到并
+    # 通过权限校验时写入，随新草稿落到 metadata_info.source_ticket_id/title。
+    # 与 ticket_ref_context 区分：后者也可能来自 @#N 或自然语言指代。
+    # v1 多引用（最多 3 张）：reference_tickets = [{id, title, context}, ...]，
+    # reference_ticket_id/title 保留首张（兼容旧字段/旧前端/详情页）。
+    reference_tickets: list = field(default_factory=list)
+    reference_ticket_id: Optional[int] = None
+    reference_ticket_title: str = ""
     # 项目选择题环（0827 新功能）：提单拦截需反问字段时，先单独问一轮「选项目」，
     # 不与待补充字段混在一轮。project_asked=本单已问过标志（随单生命周期，只问
     # 一次）；project_candidates=服务端发题时的候选清单 [{name, code}]，供下一轮
@@ -460,6 +638,9 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
     # 两字段成对归一：污染清单清洗后 required_fields=None，若 ticket_collecting
     # 仍是旧值，收集模式会一直空转；清空让 required_fields 重新 decide 自愈。
     _tc_final = list(s.get("ticket_collecting") or []) if _rf_final is not None else []
+    _ref_tickets = _load_reference_tickets(s)
+    _ref_primary_id = _ref_tickets[0]["id"] if _ref_tickets else None
+    _ref_primary_title = _ref_tickets[0]["title"] if _ref_tickets else ""
     return AgentState(
         session_id=s["session_id"],
         problem_summary=s.get("problem_summary", ""),
@@ -484,6 +665,9 @@ def _load_agent_state(metadata: dict) -> Optional[AgentState]:
         user_spoke_after_submit=bool(s.get("user_spoke_after_submit", False)),
         field_ask_rounds=dict(s.get("field_ask_rounds") or {}),
         ticket_ref_context=str(s.get("ticket_ref_context") or ""),
+        reference_tickets=_ref_tickets,
+        reference_ticket_id=_ref_primary_id,
+        reference_ticket_title=_ref_primary_title,
         project_asked=bool(s.get("project_asked", False)),
         project_candidates=[c for c in (s.get("project_candidates") or [])
                             if isinstance(c, dict)],
@@ -532,6 +716,9 @@ def _save_agent_state(memory, state: AgentState) -> None:
         "user_spoke_after_submit": state.user_spoke_after_submit,
         "field_ask_rounds": state.field_ask_rounds,
         "ticket_ref_context": state.ticket_ref_context,
+        "reference_tickets": state.reference_tickets,
+        "reference_ticket_id": state.reference_ticket_id,
+        "reference_ticket_title": state.reference_ticket_title,
         "project_asked": state.project_asked,
         "project_candidates": state.project_candidates,
         "project_ask_user_replied": state.project_ask_user_replied,
@@ -725,7 +912,8 @@ async def _resolve_user_profile(username: str) -> dict:
 
 
 _USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
-_USP_BASELINE_DEPT_NAME = "智能规划研究院"
+_USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
+_USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
 
 
 def _is_usp_baseline_ticket(ticket: dict) -> bool:
@@ -737,10 +925,17 @@ def _is_usp_baseline_ticket(ticket: dict) -> bool:
     return (project_name == _USP_PRODUCT_NAME or project_id == "000") and ttype in _USP_BASELINE_TICKET_TYPES
 
 
-async def _is_usp_baseline_dept_user(username: str) -> bool:
-    """提交 USP 基线需求/缺陷是否属于智能规划研究院（与指派候选同一部门口径）。"""
-    profile = await _resolve_user_profile(username)
-    return str((profile or {}).get("department") or "").strip() == _USP_BASELINE_DEPT_NAME
+async def _has_usp_ticket_access(username: str) -> bool:
+    """Read the same persisted product access as the dashboard."""
+    if not username:
+        return False
+    try:
+        from app.services.identity_service import IdentityService
+        user = await asyncio.to_thread(IdentityService.get_user, username)
+        return (user or {}).get("usp_product_access") is True
+    except Exception:
+        logger.warning("读取 USP 产品权限失败", exc_info=True)
+        return False
 
 
 def _user_profile_block(state: "AgentState") -> str:
@@ -1078,7 +1273,7 @@ def _reset_state_after_submit(agent_state: AgentState, memory, ticket: dict, db_
     agent_state.collect_rounds = 0      # 重置收集轮数
     agent_state.pending_prefill_project = None  # 项目预填随单清空，不泄漏到下一单
     agent_state.field_ask_rounds = {}   # 字段追问计数随单清空，不泄漏到下一单
-    agent_state.ticket_ref_context = ""  # 工单引用上下文随单清空
+    _clear_ticket_reference_state(agent_state)  # 工单引用上下文/多引用/来源关系随单清空
     agent_state.project_asked = False        # 项目选择题标志随单重置（下一单重新问）
     agent_state.project_candidates = []      # 编号候选映射随单清空，不泄漏到下一单
     agent_state.project_ask_user_replied = False  # ORS-985：防抖标记随单重置
@@ -1355,7 +1550,67 @@ def _format_recent_comments(comments, umap: dict, limit: int = 10,
     return out
 
 
-async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
+def _render_ticket_ref_summary(ticket, umap: dict, *,
+                               max_chars: int = 1800,
+                               desc_chars: int = 600,
+                               max_comments: int = 10,
+                               comment_chars: int = 200,
+                               include_flow_guide: bool = True) -> str:
+    """把一张工单渲染成注入 prompt 的只读摘要（纯函数，便于单测）。
+
+    预算策略：标题/状态/人员/流转提示 + 描述先占预算，剩余字符留给评论区；
+    评论固定取最近 max_comments 条（按时间正序输出），从**最新一条往前**
+    装入预算——放不下的旧评论丢弃，而不是像旧版那样整段尾部截断把最新评论切掉。
+    """
+    head_parts = [f"#{ticket.id} {str(ticket.title or '').strip()}"]
+    # 字段真相（0904）：状态/提单人/接单人缺失时主 LLM 会编造流转过程
+    _sv = getattr(getattr(ticket, "status", None), "value", "") or ""
+    if not _sv and isinstance(getattr(ticket, "status", None), str):
+        _sv = str(ticket.status)
+    if _sv:
+        head_parts.append(f"状态：{_TICKET_STATUS_CN.get(_sv, _sv)}")
+    for _label, _attr in (("提单人", "created_by"), ("当前接单人", "assigned_to")):
+        _raw = str(getattr(ticket, _attr, "") or "").strip()
+        if _raw:
+            head_parts.append(f"{_label}：{(umap or {}).get(_raw, _raw)}")
+    if include_flow_guide:
+        head_parts.append(_TICKET_FLOW_GUIDE)
+    desc = re.sub(r"[ \t]+\n", "\n", str(ticket.description or "")).strip()
+    if desc:
+        head_parts.append(desc[:desc_chars] + ("…" if len(desc) > desc_chars else ""))
+    head = "\n".join(head_parts)
+    if len(head) >= max_chars:
+        return head[:max_chars]
+    comments_lines = _format_recent_comments(
+        getattr(ticket, "comments", None), umap or {},
+        limit=max_comments, body_chars=comment_chars)
+    if not comments_lines:
+        return head
+    picked_rev: list[str] = []
+    used = len(head)
+    for line in reversed(comments_lines):
+        need = len(line) + 1
+        if used + need <= max_chars:
+            picked_rev.append(line)
+            used += need
+            continue
+        if not picked_rev:
+            # 连最新一条都放不下：截断最新评论保留开头，确保最新讨论仍可见
+            remaining = max_chars - used - 1
+            if remaining > 12:
+                picked_rev.append(line[:remaining - 1] + "…")
+        break
+    if not picked_rev:
+        return head
+    return head + "\n" + "\n".join(reversed(picked_rev))
+
+
+async def _lookup_ticket_ref(ref_text: str, created_by: str = "", *,
+                             max_chars: int = 1800,
+                             desc_chars: int = 600,
+                             max_comments: int = 10,
+                             comment_chars: int = 200,
+                             include_flow_guide: bool = True) -> str:
     """用户指代的工单号（#595 / 工单595）→ 工单摘要（复用 backend TicketService）。
 
     get_ticket_by_id(load_comments=True)：标题+描述+最近评论（load_comments=True
@@ -1365,6 +1620,8 @@ async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
     保险丝兜底）。
     权限（0828）：仅 创建者/处理人 可见——无权限返回明确文案（注入后 LLM
     告知用户权限不足，不透露任何工单内容）。
+    多引用（v1）时由调用方传更小的 max_chars/desc_chars/comment_chars 并关闭
+    include_flow_guide（多张工单共用一份流转提示）。
     """
     digits = re.search(r"\d+", ref_text or "")
     if not digits:
@@ -1387,32 +1644,21 @@ async def _lookup_ticket_ref(ref_text: str, created_by: str = "") -> str:
                         f"请直接告知用户这条工单不对其开放查看，"
                         f"🔴 禁止透露该工单的任何内容（标题/描述/状态都不行），"
                         f"也不要反复追问）")
-            parts = [f"#{t.id} {str(t.title or '').strip()}"]
-            # 字段真相（0904）：状态/提单人/接单人缺失时主 LLM 会编造流转过程
-            _sv = getattr(getattr(t, "status", None), "value", "") or ""
-            if _sv:
-                parts.append(f"状态：{_TICKET_STATUS_CN.get(_sv, _sv)}")
             _umap = {}
             try:
                 from app.services.user_service import UserService
                 _umap = UserService.get_user_map() or {}
             except Exception:
                 _umap = {}
-            for _label, _attr in (("提单人", "created_by"), ("当前接单人", "assigned_to")):
-                _raw = str(getattr(t, _attr, "") or "").strip()
-                if _raw:
-                    parts.append(f"{_label}：{_umap.get(_raw, _raw)}")
-            parts.append(_TICKET_FLOW_GUIDE)
-            desc = re.sub(r"[ \t]+\n", "\n", str(t.description or "")).strip()
-            if desc:
-                parts.append(desc[:600] + ("…" if len(desc) > 600 else ""))
-            # 评论倒序返回 → 取最近 10 条反转为正序，LLM 按对话顺序读
-            parts.extend(_format_recent_comments(t.comments, _umap))
-            return "\n".join(parts)[:1800]
+            return _render_ticket_ref_summary(
+                t, _umap,
+                max_chars=max_chars, desc_chars=desc_chars,
+                max_comments=max_comments, comment_chars=comment_chars,
+                include_flow_guide=include_flow_guide,
+            )
     except Exception as e:
         logger.warning(f"[ticket_ref] 查询用户指代的工单失败: ref={ref_text!r}, err={e}")
         return ""
-
 
 def _assess_ticket_readiness(state: AgentState) -> tuple[bool, list[str]]:
     """服务端提单就绪判定 = LLM 决定的 required_fields 全非空。
@@ -1786,9 +2032,10 @@ project 不写进 required_fields（项目由用户在确认弹窗选择）。
 - `reset_ticket`：对话里已有工单草稿，但用户本轮要提的是**另一个新问题**的单（话题已切换，旧草稿是别的问题的）→ true，服务端会清掉旧草稿和旧字段重新收集；给旧草稿补充信息、或没有旧草稿时一律 false
 - `referenced_ticket`：用户指代某个历史工单（写法如 `@#555`、`#555`、"工单555"、"上次提的那个单"）且对话上下文里还没有该工单的内容 → 输出工单号（如 "555"）；没有指代 → 空字符串。🔴 禁止把指代原话当字段值或答案内容。🔴 如果用户引用的是**已经提交过**的工单号、只是在查询/要求处理/指派该单，并没有描述新的问题，不要 action=submit、不要生成新工单；只有明确说明「这是新问题/新需求」并给出内容时才提单。
 🔴 **能力边界**：你没有任何系统操作能力——不能注册/创建/重置账号、不能改平台配置、不能发通知、不能操作车辆或工单状态。知识库描述的平台功能（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**：用户发出这类指令时，只解释平台会怎么处理、引导用户走正确入口，**绝不声称「已完成/已注册/已创建/已提交」**——你的话不产生任何系统动作，唯一能做的真实动作是生成工单草稿（且需用户确认）
+🔴 **工单操作边界**：你只能查看和解释工单，没有任何操作工单的权限——不能撤回/撤销/取消工单、转派/改派/重新指派、启动/开始处理、关闭/完成/解决、升级/上报/催办、修改状态/优先级/处理人、删除或重开。用户要求你代为操作时，明确说明你没有权限、无法代为处理，并引导用户在工单详情页或历史工单列表自行操作（或联系有权限的同事）；绝不答应代为操作，绝不声称「已收到撤回/改派请求」「将为你撤回/改派」「已提交/已受理/已登记」「工单状态已变为已取消/处理中/已关闭」等——你的回复不会产生任何系统动作
 🔴 **提单门槛**：只有用户**明确表达提单诉求**（"转工单/提单/帮我建单/派单"）后才允许 action=submit、设置 ticket_type/required_fields/ticket_ready，ticket_intent 才为 true；用户只是咨询、提问、描述需求、或粘贴工单标题时一律正常答疑（ticket_intent=false），**绝不自行进入提单流程或字段收集**（反例：用户只报障或问怎么操作——"PDA扫描不了怎么办""车又报警了"——哪怕语气着急、哪怕上一张工单就是类似问题、哪怕对话里有大量提单痕迹，也一律 false 先答疑，绝不读成提单流程延续）；判断用户的问题适合转工单时，最多在回复结尾加一句「需要的话我可以帮你转工单」
 🔴 **你输出了 `referenced_ticket` 但「用户引用的历史工单」区块为（无）时**：系统还没查到该工单内容，本轮**禁止虚构工单里的任何信息**（账户、进度、结论都不许编）——只简短回应"我去调一下这个工单"之类的过渡语，内容下一轮才有
-🔴 **「用户引用的历史工单」区块非空时**：用户已指代该工单，工单内容已由系统查到——
+🔴 **「用户引用的历史工单」区块非空时**：用户已指代工单，工单内容已由系统查到（可能有多张引用工单，按 #工单号区分，只归属各自的 #号，不要把一张单的描述或结论套到另一张单上）——
 · 正常对话：直接基于区块内容回答（工单进度/结论/当时记录的信息），**不要再说"我无法查看工单"**
 · 诊断/提单：工单内容作为背景信息使用，其中已有的字段值可直接采用，不要再向用户追问
 · **用户要针对该工单再提新单**（如"针对这个工单再提一个""就这个问题重新提单"）：
@@ -1813,6 +2060,11 @@ JSON 之后直接写回复。语气像工程师。引用图片时用 ![说明](u
 #   ② 示例污染：description 示例里的具体号码（555）曾被 LLM 抄去当真实工单号
 # 意图定义从 _classify_intent 生产验证版 prompt 原样搬入（ticket 三条守卫、
 # 流程咨询算 diagnosis 等），关闭路径的 _classify_intent 仍独立保留。
+# 代码智识工具名（planner 三工具 + 内部辅助 read_code）；路由与参数由模型自主决定，
+# 这里只做名称白名单/资源预算，不做关键词匹配。
+_CODE_INTEL_PLANNER_NAMES = {"lookup_fact", "search_code", "search_version_diff"}
+_CODE_INTEL_TOOL_NAMES = _CODE_INTEL_PLANNER_NAMES | {"read_code"}
+
 _PLANNER_TOOLS = [
     {"type": "function", "function": {
         "name": "route",
@@ -1826,7 +2078,7 @@ _PLANNER_TOOLS = [
         "description": "检索知识库（操作手册/FAQ/排查手册/错误码）。回答操作步骤、"
                        "错误码含义、故障排查、平台功能问题前调用。",
         "parameters": {"type": "object", "properties": {
-            "query": {"type": "string", "description": "检索词，10-25字，保留错误码/车型/专有名词"},
+            "query": {"type": "string", "description": "检索词：直接使用用户原话（保留原词原句，不要改写成概括/列举词）；用户原话过短或指代不明时才补少量关键词"},
         }, "required": ["query"]},
     }},
     {"type": "function", "function": {
@@ -1892,7 +2144,9 @@ _PLANNER_TOOLS = [
                             "description": "bug=缺陷/故障；feature=功能需求"},
             "summary": {"type": "string",
                         "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
-                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息）。"
+                                       "这类前缀，保留现象/需求本身；不要编造用户没说的信息；"
+                                       "若用户已引用历史工单并要求基于它提扩展需求，可结合"
+                                       "上下文里的工单内容概括用户诉求）。"
                                        "用户只表达提单意图、还没描述内容时不传或传空串"},
         }, "required": ["ticket_type"]},
     }},
@@ -1937,6 +2191,9 @@ _PLANNER_SYSTEM = (
     "描述需求或现象的名词短语/标题式粘贴（如「注册账号支持请求」「充电故障上报」）"
     "都不是 ticket——哪怕字面有「请求/申请/上报」，没有「帮我转工单/提单」的"
     "动作意图就判 diagnosis。"
+    "🔴 用户要求你代为操作一张**已有工单**（撤回/撤销/取消工单、转派/改派/重新指派、"
+    "启动/开始处理、关闭/完成/解决、修改状态/优先级/处理人、催办/升级上报等）不属于 ticket"
+    "（不是创建新工单），判 diagnosis，不调用 quick_ticket，不进入提单流程。"
     "已经生成工单草稿后，用户对工单的**补充说明**（如「提给XX」「还有个补充，是XX时间发生的」）也属于 ticket。"
     "🔴 最近对话里刚生成过工单草稿/正在常规提单流程中时，用户的**取消/放弃/收尾话术**"
     "（如「算了」「不提了」「不用转了」「取消」「不要了」）也属于 ticket——"
@@ -1957,8 +2214,8 @@ _PLANNER_SYSTEM = (
     "不要追问补充字段——项目/版本/字段由服务端后续流程和弹窗完成\n"
     "- 用户只是说「帮我转工单/提单」、内容来自前面的诊断结论 → 不要调 quick_ticket，"
     "走普通 ticket 流程\n"
-    "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（把用户问题转成10-25字检索词，"
-    "保留错误码/车型/专有名词）\n"
+    "- 需要操作步骤/错误码/故障排查/平台功能知识 → search_kb（query 直接用用户原话，保留原词原句，"
+    "不要改写成「xx 列表」之类的概括/列举词；用户原话过短或指代不明时才补少量关键词）\n"
     "- 用户描述设备故障/异常现象（车不动、报错、通信断、任务失败等）想知道原因或解法 → "
     "search_history_tickets 查历史工单实战经验（与 search_kb 并行：一个查手册一个查实战，"
     "都调不冲突；纯平台功能/操作咨询不需要它）\n"
@@ -1984,6 +2241,18 @@ _PLANNER_SYSTEM = (
     "- 工具列表里若有本地技能（如地图文件转换）：仅当用户**明确要求**该技能对应的"
     "转换/导出，且已满足工具描述里的前提条件时才调用；只是上传了文件、或询问/解释"
     "文件内容时不要调用\n\n"
+    "【代码事实工具（最后手段，按需自主判断）】\n"
+    "- 知识库/历史工单仍是主路径：操作步骤、配置入口、常见故障、流程类问题先调 search_kb/"
+    "search_history_tickets；知识库能确认的直接答，**不要**为了保险调用代码工具。\n"
+    "- 仅当知识库未覆盖/相互矛盾、需要精确字段/枚举/错误码/默认值/映射/接口限制、"
+    "需要确认具体实现条件或链路、或用户问跨版本升级行为变化/某补丁改了什么时，"
+    "才调用代码工具：精确事实优先 lookup_fact；实现逻辑用 search_code；"
+    "版本升级差异/补丁内容用 search_version_diff（尽量从用户话里提取 from_version/to_version）。\n"
+    "- 代码工具预算：每轮最多 2 次代码类调用，search_version_diff 默认最多 1 次；"
+    "不得为了凑证据反复调用。\n"
+    "- 代码工具结果只供你内部推理，最终回复用户时**绝不出现**源码原文、代码块、"
+    "文件路径/文件名/行号、内部注释、commit、提交数、内部函数名；不要向用户播报内部工具/仓库名。\n"
+    "- 提单/快速提单/寒暄意图不调用代码工具。\n\n"
     "route 每轮必调；只输出工具调用，不要输出任何解释文字。"
 )
 
@@ -1991,23 +2260,55 @@ _PLANNER_SYSTEM = (
 # 工具执行期间的前端过程提示文案（SSE status: tool_running / web_searching）。
 # 新增工具/技能时在这里补一条；Skill 也可用自身 status_label 覆盖。
 _TOOL_STATUS_LABELS = {
-    # search_kb 不单独发工具状态：知识库检索由 retrieving 统一表达，
-    # 避免前端出现「检索资料中… → 查询知识库中… → 检索资料中…」重复切换。
-    "lookup_ticket": "查询工单中…",
+    # search_kb 由 retrieving 状态统一表达「检索知识库中…」；
+    # 工具循环/单工具执行仍有 stage=tool 的 start/end 事件。
+    "lookup_ticket": "查询工单信息中…",
     "search_history_tickets": "查询历史工单中…",
-    "list_user_projects": "查询项目中…",
+    "list_user_projects": "查询项目信息中…",
     "project_disambiguate": "确认项目中…",
     "web_search": "联网搜索中…",
     "usp_to_keti_landmark": "地图转换中…",
 }
 
+# 规划器并行选了 search_kb + 其他工具时，前端只展示一个过程文案，必须同时
+# 体现知识库检索，否则用户会以为只查了工单/项目、没查资料。
+_TOOL_STATUS_WITH_KB = {
+    "search_history_tickets": "检索知识库并查询历史工单中…",
+    "lookup_ticket": "检索知识库并查询工单信息中…",
+    "list_user_projects": "检索知识库并查询项目信息中…",
+    "project_disambiguate": "检索知识库并确认项目中…",
+}
+
+
+def _plan_tool_status(plan: Optional[list]) -> tuple[str, str]:
+    """规划器选中的资料工具 → 前端过程提示 (tool, label)。"""
+    names = [
+        item[0] for item in (plan or [])
+        if isinstance(item, tuple) and item and isinstance(item[0], str)
+    ]
+    first_tool = next((name for name in names if name in _TOOL_STATUS_LABELS), "")
+    if not first_tool:
+        return "", ""
+    if "search_kb" in names and first_tool in _TOOL_STATUS_WITH_KB:
+        return first_tool, _TOOL_STATUS_WITH_KB[first_tool]
+    return first_tool, _TOOL_STATUS_LABELS[first_tool]
+
 
 def _pick_web_search_query(raw_query: str, plan: Optional[list]) -> str:
-    """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。"""
+    """联网搜索词：优先用规划器改写后的检索词（带上下文/专有名词），无则回退原话。
+
+    plan 兼容两种形态：规划器返回的 ``(intent, tools)`` 整体元组，或工具列表
+    ``[(name, args), ...]``（单测/旧调用）。生产曾把整体元组传入，导致元组内
+    两项都匹配不上、联网搜索始终退回用户原话。
+    """
+    if (isinstance(plan, tuple) and len(plan) == 2
+            and isinstance(plan[1], (list, tuple))):
+        plan = plan[1]
     for item in plan or []:
-        if not (isinstance(item, tuple) and len(item) == 2):
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            name, args = item
+        else:
             continue
-        name, args = item
         if name in ("search_kb", "search_history_tickets") and isinstance(args, dict):
             q = str(args.get("query") or "").strip()
             if q:
@@ -2205,8 +2506,11 @@ class AiDiagnosisPlatform:
         task = tasks.pop(session_id, None)
         return await self._await_noun_guard_task(task, timeout=2.0, session_id=session_id)
 
-    async def _guard_stream_events(self, events, guard_task, session_id: str):
-        """包装 _agent_think_stream：对 token 流和 result.message 做专有名词纠错。
+    async def _guard_stream_events(self, events, guard_task, session_id: str,
+                                   query: str = ""):
+        """包装 _agent_think_stream：对 token 流和 result.message 做专有名词纠错，
+        并在用户要求「操作工单」（撤回/改派/关闭等）的轮次缓冲整段回复，
+        拦截模型谎称已收到/将代办/已办完工单操作的虚假受理话术。
 
         抽取任务与主回答并发；首个 token 到达时最多等 0.8s（通常早已完成），
         仍未完成则取消抽取、本轮跳过校验，绝不为了校验拖慢回答。
@@ -2214,6 +2518,11 @@ class AiDiagnosisPlatform:
         guard = None
         terms = None
         resolved = False
+        # 工单操作祈使请求：模型没有任何操作工单的工具，回复必须先整段缓冲，
+        # 等 result 时统一过机械 guard（避免流式把「好的，已收到撤回请求」先发出去）。
+        buffer_action = is_ticket_action_request(query)
+        action_buf: list[str] = []
+        action_flushed = False
 
         async def _ensure_guard():
             nonlocal guard, terms, resolved
@@ -2232,7 +2541,10 @@ class AiDiagnosisPlatform:
                 data = ev.get("data", "") or ""
                 out = g.feed(data) if g is not None else data
                 if out:
-                    yield {"event": "token", "data": out}
+                    if buffer_action:
+                        action_buf.append(out)
+                    else:
+                        yield {"event": "token", "data": out}
             elif et == "result":
                 g = await _ensure_guard()
                 data = ev.get("data")
@@ -2241,23 +2553,65 @@ class AiDiagnosisPlatform:
                     if g is not None:
                         tail = g.flush()
                         if tail:
-                            yield {"event": "token", "data": tail}
+                            if buffer_action:
+                                action_buf.append(tail)
+                            else:
+                                yield {"event": "token", "data": tail}
                         message = data.get("message")
                         if isinstance(message, str) and message:
                             fixed = g.fix_text(message)
                             if fixed != message:
                                 data["message"] = fixed
+                    if buffer_action:
+                        _buffered_chunks = list(action_buf)
+                        action_buf.clear()
+                        _stream_text = "".join(_buffered_chunks)
+                        _orig_msg = (data.get("message")
+                                     if isinstance(data.get("message"), str) else "")
+                        _guard_src = _stream_text or _orig_msg
+                        _guarded = guard_fake_ticket_action_claim(
+                            _guard_src, query) if _guard_src else _guard_src
+                        if _guarded != _guard_src:
+                            # 虚假受理/执行话术：用确定性边界回复替换整段正文
+                            for _i in range(0, len(_guarded), 500):
+                                yield {"event": "token",
+                                       "data": _guarded[_i:_i + 500]}
+                            data["message"] = _guarded
+                        else:
+                            if _stream_text:
+                                for _chunk in _buffered_chunks:
+                                    yield {"event": "token", "data": _chunk}
+                            elif _guarded:
+                                # 分支抑制了 token 只给 result.message：一次性补发
+                                for _i in range(0, len(_guarded), 500):
+                                    yield {"event": "token",
+                                           "data": _guarded[_i:_i + 500]}
+                            if _orig_msg:
+                                data["message"] = guard_fake_ticket_action_claim(
+                                    _orig_msg, query)
+                        action_flushed = True
                 yield {"event": "result", "data": data}
             else:
                 if guard is not None:
                     tail = guard.flush()
                     if tail:
-                        yield {"event": "token", "data": tail}
+                        if buffer_action:
+                            action_buf.append(tail)
+                        else:
+                            yield {"event": "token", "data": tail}
                 yield ev
         if guard is not None:
             tail = guard.flush()
             if tail:
-                yield {"event": "token", "data": tail}
+                if buffer_action:
+                    action_buf.append(tail)
+                else:
+                    yield {"event": "token", "data": tail}
+        if buffer_action and not action_flushed and action_buf:
+            _stream_text = "".join(action_buf)
+            _guarded = guard_fake_ticket_action_claim(_stream_text, query)
+            for _i in range(0, len(_guarded), 500):
+                yield {"event": "token", "data": _guarded[_i:_i + 500]}
 
     def _cleanup_kb_image_urls(self, text: str) -> str:
         """对最终回答里的 KB 图片 URL 做兜底清洗：补回缺失的 /media/ 段。
@@ -2366,6 +2720,116 @@ class AiDiagnosisPlatform:
     # ================================================================
     # run — 统一入口（纯 Agent）
     # ================================================================
+    async def _apply_reference_ticket(self, request: DiagnosisRequest,
+                                      state: AgentState, memory) -> None:
+        """把前端工具面板显式引用的历史工单（1~3 张）注入 state。
+
+        语义：
+          - reference_ticket_ids 非空列表：引用这些工单（替换当前显式引用集合），
+            逐张复用已有上下文或查询并注入 ticket_ref_context；成功可读的记入
+            reference_tickets（首张同时写旧单值字段 reference_ticket_id/title），
+            未找到/权限不足的只注入明确提示块、不计入来源工单；
+          - reference_ticket_ids == []（或旧字段 reference_ticket_id == 0）：
+            用户移除了引用 → 清除引用上下文与来源字段；
+          - reference_ticket_ids 为 None：兼容旧字段 reference_ticket_id 语义
+            （>0 引用单张，0 清除，None 保持会话已有引用状态）。
+        """
+        raw_ids = getattr(request, "reference_ticket_ids", None)
+        ref_ids: Optional[List[int]] = None
+        if raw_ids is not None:
+            try:
+                _seq = [int(x) for x in raw_ids]
+            except (TypeError, ValueError):
+                _seq = []
+            _seen: list = []
+            for _x in _seq:
+                if _x > 0 and _x not in _seen:
+                    _seen.append(_x)
+            if len(_seen) > _MAX_REFERENCE_TICKETS:
+                logger.info(
+                    f"[ticket_ref] 引用工单超过上限({len(_seen)}>{_MAX_REFERENCE_TICKETS})，"
+                    f"截取前 {_MAX_REFERENCE_TICKETS} 张: session={request.session_id}")
+                _seen = _seen[:_MAX_REFERENCE_TICKETS]
+            if not _seen:
+                if _clear_ticket_reference_state(state):
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
+                return
+            ref_ids = _seen
+        else:
+            ref_raw = getattr(request, "reference_ticket_id", None)
+            if ref_raw is None:
+                return
+            try:
+                ref_id = int(ref_raw)
+            except (TypeError, ValueError):
+                return
+            if ref_id <= 0:
+                if _clear_ticket_reference_state(state):
+                    _save_agent_state(memory, state)
+                    await self._memory_manager.save_memory(memory)
+                    logger.info(f"[ticket_ref] 清除引用工单: session={request.session_id}")
+                return
+            ref_ids = [ref_id]
+
+        multi = len(ref_ids) > 1
+        cached = {
+            int(e["id"]): e for e in _reference_ticket_entries(state)
+            if isinstance(e, dict) and e.get("context")
+        }
+        entries: list = []
+        blocks: list = []
+        for rid in ref_ids:
+            cached_ctx = str((cached.get(rid) or {}).get("context") or "")
+            if cached_ctx.startswith(f"#{rid} ") and (
+                    not multi or len(cached_ctx) <= _MULTI_REF_SUMMARY_CHARS):
+                block = cached_ctx
+            elif (not multi
+                  and str(getattr(state, "ticket_ref_context", "") or "").startswith(f"#{rid} ")):
+                block = str(state.ticket_ref_context)
+            else:
+                if multi:
+                    block = await _lookup_ticket_ref(
+                        str(rid), request.created_by,
+                        max_chars=_MULTI_REF_SUMMARY_CHARS,
+                        desc_chars=_MULTI_REF_DESC_CHARS,
+                        comment_chars=_MULTI_REF_COMMENT_CHARS,
+                        include_flow_guide=False,
+                    )
+                else:
+                    block = await _lookup_ticket_ref(str(rid), request.created_by)
+            block = str(block or "")
+            if not block:
+                continue
+            title = _ticket_ref_title_from_ctx(block, rid)
+            if title:
+                entries.append({"id": rid, "title": title, "context": block})
+            blocks.append(block)
+
+        if multi and entries:
+            blocks.append(_TICKET_FLOW_GUIDE)
+        combined = "\n\n".join(blocks)
+        if multi and len(combined) > _MULTI_REF_TOTAL_CHARS:
+            combined = combined[:_MULTI_REF_TOTAL_CHARS]
+        new_primary_id = entries[0]["id"] if entries else None
+        new_primary_title = entries[0]["title"] if entries else ""
+        if (state.ticket_ref_context == combined
+                and state.reference_tickets == entries
+                and state.reference_ticket_id == new_primary_id
+                and state.reference_ticket_title == new_primary_title):
+            return
+        state.reference_tickets = entries
+        state.reference_ticket_id = new_primary_id
+        state.reference_ticket_title = new_primary_title
+        state.ticket_ref_context = combined
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(
+            f"[ticket_ref] 显式引用工单: session={request.session_id}, "
+            f"tickets={ref_ids}, matched={len(entries)}, "
+            f"context_len={len(combined)}")
+
     async def run(self, request: DiagnosisRequest) -> dict:
         t0 = time.perf_counter()
         await self._ensure_clients()
@@ -2592,7 +3056,7 @@ class AiDiagnosisPlatform:
             _ref_block = ""
             if getattr(state, "ticket_ref_context", ""):
                 _ref_block = (
-                    f"\n🔴 用户引用的历史工单（系统已按工单号查到）：\n"
+                    f"\n🔴 用户引用的历史工单（系统已按工单号查到；可能有多张，按 #工单号区分，不要混用）：\n"
                     f"{state.ticket_ref_context}\n"
                     f"→ 缺失字段的值优先从这里提取写入 collected_info；"
                     f"其中确实没有的直接记'无'跳过，不要再问用户。\n"
@@ -2712,10 +3176,11 @@ class AiDiagnosisPlatform:
                     )
                 if getattr(state, "ticket_ref_context", ""):
                     _fast_ref = (
-                        "## 用户引用的历史工单（系统已查到）\n"
+                        "## 用户引用的历史工单（系统已查到；可能有多张，按 #工单号区分，不要混用）\n"
                         f"{state.ticket_ref_context}\n"
-                        "用户指代了该工单：其中的信息（故障现象、编号、账户等）可直接作为本单"
-                        "背景/字段值使用，不要再向用户追问工单里已有的内容。\n\n"
+                        "用户指代了这些工单：其中的信息（故障现象、编号、账户等）可直接作为本单"
+                        "背景/字段值使用（多张单时按 #工单号归属，不要混用），"
+                        "不要再向用户追问工单里已有的内容。\n\n"
                     )
                 return (
                     "请先判断用户本轮是否真的提出了提单诉求（转工单/提单/派单/找工程师处理）。\n\n"
@@ -2798,7 +3263,8 @@ class AiDiagnosisPlatform:
                 round=state.diagnosis_rounds,
                 session_state=self._escape_format(session_state),
                 ticket_ref_context=self._escape_format(
-                    f"{state.ticket_ref_context}\n（基于该工单内容回答/取用，不要说无法查看）"
+                    (f"{state.ticket_ref_context}\n（以上可能包含多张引用工单，按 #工单号区分，只归属各自工单、不要混用；基于这些内容回答/取用，不要说无法查看）"
+                     + TICKET_REF_READONLY_NOTE)
                     if getattr(state, "ticket_ref_context", "") else "（无）"),
                 ticket_collecting_context=self._escape_format(ticket_collecting_context),
             )
@@ -3745,6 +4211,18 @@ class AiDiagnosisPlatform:
         # context_start（手工截断会让 save_memory 看不到 dropped，下标每轮偏 1，
         # 与 1211 空对话事故同源，缓存恢复/收集轮会持续漏看上一句）。
         memory = await self._memory_manager.get_memory(session_id)
+        # 工单操作边界兜底：用户要求「帮我撤回/改派/关闭…」时，模型谎称已受理/
+        # 将代办的回复会落库并展示给用户；落盘前按本轮用户消息做机械拦截。
+        try:
+            _last_user_q = ""
+            for _turn in reversed(memory.turns or []):
+                if isinstance(_turn, dict) and _turn.get("role") == "user":
+                    _last_user_q = str(_turn.get("content") or "")
+                    break
+            if _last_user_q and message:
+                message = guard_fake_ticket_action_claim(message, _last_user_q)
+        except Exception as e:  # noqa: BLE001 边界校验异常不影响正常落库
+            logger.warning(f"[ticket_action_guard] 落盘兜底校验失败（忽略）: {e}")
         memory.turns.append({"role": "assistant", "content": message})
         # 保护并发：prepare_ticket 可能在流式输出期间写入了状态，但本回合也可能
         # 刚更新过 required_fields/collecting（reset_ticket、新收集轮）。用回合
@@ -3860,10 +4338,12 @@ class AiDiagnosisPlatform:
         async for ev in ticket_tool_loop_branch(self, request, state, memory):
             yield ev
 
-    async def _diagnosis_tool_loop_branch(self, request, state, memory):
+    async def _diagnosis_tool_loop_branch(self, request, state, memory,
+                                          expose_code: bool = True):
         from ai.agents.AiDiagnosisPlatform.tool_loop_branches import (
             diagnosis_tool_loop_branch)
-        async for ev in diagnosis_tool_loop_branch(self, request, state, memory):
+        async for ev in diagnosis_tool_loop_branch(
+                self, request, state, memory, expose_code=expose_code):
             yield ev
 
     # ================================================================
@@ -3871,7 +4351,10 @@ class AiDiagnosisPlatform:
     # ================================================================
     async def _diagnosis_oneshot_branch(self, request: DiagnosisRequest, state: AgentState,
                                         memory, reference_docs: str = "",
-                                        fill_problem_summary: bool = False):
+                                        fill_problem_summary: bool = False,
+                                        *,
+                                        buffer_output: bool = False,
+                                        guard_evidence: Optional[list] = None):
         """诊断与闲聊共用：一次 LLM 调用直接出答案，不再有工具往返。
 
         检索由服务端完成（三路检索与意图分类并发，100-400ms），结果直接
@@ -3965,7 +4448,8 @@ class AiDiagnosisPlatform:
             "（如「输入姓名即完成注册」）是平台自身的机制，**不是你能执行的**："
             "用户发出这类指令时，只说明平台会怎么处理、引导用户走正确入口，"
             "绝不声称「已完成/已注册/已创建/已提交」——你的话不产生任何系统动作\n"
-            "- 🔴 提单门槛：只有用户明确表达提单诉求（“转工单”“提单”“帮我建单”）"
+            + TICKET_ACTION_BOUNDARY_RULE
+            + "- 🔴 提单门槛：只有用户明确表达提单诉求（“转工单”“提单”“帮我建单”）"
             "才进入提单话题；用户只是咨询、提问、描述需求或粘贴工单标题时正常答疑，"
             "绝不自行启动提单或字段收集；判断适合转工单时最多在结尾加一句"
             "「需要的话我可以帮你转工单」\n"
@@ -3974,6 +4458,15 @@ class AiDiagnosisPlatform:
             "再给结论，直接给用户要的结论和内容\n"
             "- 用户明确表达提单诉求时，自然引导：「可以说“转工单”，我来帮你提单」\n"
         )
+        # 用户显式/隐式引用的历史工单（确保所有 oneshot 分支都能看到；若检索资料块
+        # 已包含同一份上下文则不重复注入）。工具面板「引用历史工单」走这里仍有效。
+        if (getattr(state, "ticket_ref_context", "")
+                and state.ticket_ref_context not in (reference_docs or "")):
+            system_prompt += (
+                "\n## 用户引用的历史工单（系统已查到，回答/提单基于此内容，"
+                "不要说无法查看；可能有多张，按 #工单号区分，不要把不同工单的内容混用；"
+                "但只能查看不能操作）\n"
+                + state.ticket_ref_context + TICKET_REF_READONLY_NOTE + "\n")
         # 语言直出（ORS-1250）：非中文用户（网页版海外客户）按浏览器语言回答；
         # zh/空不注入（默认行为不变）。指令内容由 _language_directive 纯函数生成，可单测。
         system_prompt += _language_directive(request.language, request.query)
@@ -3989,12 +4482,16 @@ class AiDiagnosisPlatform:
 
         final_text = ""
         streamed = False
+        # 调用过代码工具的轮次：正文先缓冲，待输出守卫检查/重写后再下发（不暴露源码/路径/注释）
+        _need_guard = bool(buffer_output or guard_evidence)
         try:
             async with asyncio.timeout(90.0):
                 async for token in self._llm_client.stream(
                         prompt=user_msg, system_prompt=system_prompt,
                         max_tokens=4000, temperature=0.2):
                     final_text += token
+                    if _need_guard:
+                        continue
                     streamed = True
                     yield {"event": "token", "data": token}
         except (asyncio.TimeoutError, Exception) as e:
@@ -4003,9 +4500,51 @@ class AiDiagnosisPlatform:
             final_text = "诊断过程中出现异常，请稍后重试或联系管理员。"
             streamed = False
 
+        if _need_guard and final_text:
+            # 进度提示：校验/整理期间显示「正在整理结论…」，校验后一次性下发安全正文
+            yield {"event": "status", "data": {
+                "stage": "organizing", "label_key": "status_organizing",
+                "label": "正在整理结论…"}}
+            try:
+                from ai.core.code_intel.audit import query_digest, write_audit
+                from ai.core.code_intel.guard import sanitize_output
+                _clean, _gres = sanitize_output(final_text, guard_evidence or [])
+                if not _gres.ok:
+                    _tools = []
+                    for _e in (guard_evidence or []):
+                        if isinstance(_e, dict) and _e.get("tool") not in _tools:
+                            _tools.append(_e.get("tool"))
+                    logger.warning(
+                        f"[output_guard] 拦截/重写源码泄漏: session={request.session_id}, "
+                        f"violations={_gres.violations}, action=redacted")
+                    write_audit({
+                        "kind": "output_guard",
+                        "session_id": request.session_id,
+                        "query": str(request.query or "")[:200],
+                        "query_hash": query_digest(request.query),
+                        "violations": _gres.violations,
+                        "action": "redacted",
+                        "tools": _tools,
+                        "versions": sorted({
+                            str(e.get("version") or e.get("to_version"))
+                            for e in (guard_evidence or [])
+                            if isinstance(e, dict) and (e.get("version") or e.get("to_version"))
+                        }),
+                    })
+                final_text = _clean or final_text
+            except Exception as e:  # noqa: BLE001 守卫异常不能中断回复
+                logger.warning(f"[output_guard] 执行异常（降级安全话术）: {e}")
+                final_text = (
+                    "这个问题涉及内部实现细节，不便展示源码、文件路径或内部注释。"
+                    "可以告诉我具体现象，我从功能层面帮你分析。")
+            # 分块下发（保持前端打字机体验）
+            for _i in range(0, len(final_text), 500):
+                streamed = True
+                yield {"event": "token", "data": final_text[_i:_i + 500]}
+
         logger.info(f"[diag_oneshot] 完成: session={request.session_id}, "
                     f"elapsed={round((time.perf_counter() - t0) * 1000)}ms, "
-                    f"final_text_len={len(final_text)}")
+                    f"final_text_len={len(final_text)}, guarded={_need_guard}")
         if final_text and not streamed:
             yield {"event": "token", "data": final_text}
         # 提单问题上下文回填（0901）：本分支无工具调用，LLM 没机会通过
@@ -4148,7 +4687,18 @@ class AiDiagnosisPlatform:
         except Exception as e:  # noqa: BLE001 技能异常不能拖垮整轮规划
             logger.warning(f"[plan] 技能工具加载失败（忽略）: {type(e).__name__}: {e}")
             _skill_tools, _skill_names = [], set()
-        _tools = list(_PLANNER_TOOLS) + _skill_tools
+        _code_names: set = set()
+        _code_tools: list = []
+        try:
+            from ai.core.code_intel.tools import (
+                PLANNER_CODE_SCHEMAS, code_tools_ready,
+            )
+            if code_tools_ready(state, memory):
+                _code_tools = list(PLANNER_CODE_SCHEMAS)
+                _code_names = set(_CODE_INTEL_PLANNER_NAMES)
+        except Exception as e:  # noqa: BLE001 代码工具加载失败不能拖垮常规问答
+            logger.warning(f"[plan] 代码工具加载失败（忽略）: {type(e).__name__}: {e}")
+        _tools = list(_PLANNER_TOOLS) + _code_tools + _skill_tools
         _ctx = ""
         lines = []
         for t in memory.turns[-4:]:
@@ -4175,6 +4725,12 @@ class AiDiagnosisPlatform:
                   and not _normalize_usp_version(state.quick_version)):
                 _ctx += ("当前快速提单状态：尚未生成草稿，正在等待用户选择 USP 版本。"
                          "若用户本轮取消/放弃/算了/不提了，route 判 courtesy 且不调用 quick_ticket。\n")
+        if getattr(state, "ticket_ref_context", ""):
+            _ctx += (
+                "用户已引用以下历史工单（回答或基于它们提扩展单时可作依据；"
+                "可能有多张，按 #工单号区分；若用户要基于它们提扩展需求，"
+                "quick_ticket 的 summary 可结合工单内容概括用户诉求，不算编造）：\n"
+                + state.ticket_ref_context[:3000] + "\n")
         _ctx += f"\n本轮用户消息：{request.query}"
         try:
             from ai.core import get_intent_client
@@ -4208,6 +4764,8 @@ class AiDiagnosisPlatform:
                 elif name in ("search_kb", "lookup_ticket", "search_history_tickets",
                               "list_user_projects"):
                     plan.append((name, tc["arguments"]))
+                elif name in _code_names:
+                    plan.append((name, dict(tc["arguments"] or {})))
                 elif name in _skill_names:
                     # LLM 规划器选中的本地技能（1204）：由 run_stream 确定性执行
                     plan.append((name, tc["arguments"]))
@@ -4316,18 +4874,32 @@ class AiDiagnosisPlatform:
     async def _execute_plan_tools(self, session_id: str, state: AgentState,
                                   plan: list, created_by: str = "",
                                   query: str = "",
-                                  context_turns: Optional[List[dict]] = None) -> str:
+                                  context_turns: Optional[List[dict]] = None,
+                                  code_runtime=None,
+                                  on_status=None) -> str:
         """并行执行规划工具，拼成回答轮资料块（检索结果 + 工单内容）。
 
         lookup_ticket 命中后挂 state.ticket_ref_context（@# 预查挂过同号则复用），
         让后续轮主链路仍可引用该工单。
         gap 修复：@# 预查挂过 state 但规划没输出 lookup_ticket 时（如规划漏判），
         预查内容也拼进资料块——否则 oneshot 分支不读 state，工单内容本轮不可达。
+        代码工具在主流式路径由 _agent_think_stream 单独流式执行（带实时 status 事件），
+        这里保留直接调用能力（单测/其他入口）并带预算与输出证据。
         """
-        if not plan:
+        code_plan = [
+            (n, a or {}) for n, a in (plan or [])
+            if n in _CODE_INTEL_TOOL_NAMES
+        ]
+        plan = [
+            (n, a) for n, a in (plan or [])
+            if n not in _CODE_INTEL_TOOL_NAMES
+        ]
+        if not plan and not code_plan:
             if state.ticket_ref_context:
-                return ("用户询问的工单（系统已查到，回答工单相关问题基于此内容，"
-                        "不要说无法查看）：\n" + state.ticket_ref_context)
+                return ("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
+                        "系统已查到，回答工单相关问题基于此内容，"
+                        "不要说无法查看；但只能查看不能操作）：\n"
+                        + state.ticket_ref_context + TICKET_REF_READONLY_NOTE)
             return ""
 
         async def _run_one(name: str, args: dict):
@@ -4338,7 +4910,7 @@ class AiDiagnosisPlatform:
                         return name, ""
                     docs = await self._retrieve_with_context(
                         session_id, state, context_turns=context_turns,
-                        query_override=q)
+                        query_override=q, current_query=query)
                     return name, docs
                 if name == "lookup_ticket":
                     raw_no = args.get("ticket_no")
@@ -4368,11 +4940,21 @@ class AiDiagnosisPlatform:
                             f"判定为上下文联想，拒查: session={session_id}")
                         return name, ""
                     _cur = state.ticket_ref_context or ""
-                    if _cur.startswith(f"#{no} ") or _cur.startswith(f"#{no}（"):
-                        return name, _cur  # @# 预查已查过同号，复用不重查
+                    _cached_block = _find_ticket_ref_block(state, no)
+                    if _cached_block:
+                        return name, _cached_block  # 已注入过同号（预查/多引用），复用不重查
+                    if _cur.startswith(f"#{no}（"):
+                        return name, _cur  # 已查过但未找到/无权限
                     content = await _lookup_ticket_ref(no, created_by)
                     if content:
-                        state.ticket_ref_context = content
+                        if state.reference_tickets:
+                            # 已显式引用多张工单：额外查到的工单追加进上下文，不覆盖已有引用
+                            if content not in (state.ticket_ref_context or ""):
+                                state.ticket_ref_context = (
+                                    f"{state.ticket_ref_context}\n\n{content}"
+                                    if state.ticket_ref_context else content)
+                        else:
+                            state.ticket_ref_context = content
                     return name, content
                 if name == "search_history_tickets":
                     q = str(args.get("query") or "").strip()
@@ -4439,14 +5021,34 @@ class AiDiagnosisPlatform:
         if not ticket_blocks and state.ticket_ref_context:
             ticket_blocks = [state.ticket_ref_context]
         if ticket_blocks:
-            parts.append("用户询问的工单（系统已查到，回答工单相关问题基于此内容，"
-                         "不要说无法查看）：\n" + "\n\n".join(ticket_blocks))
+            parts.append("用户询问/引用的工单（可能有多张，按 #工单号区分、不要混用；"
+                         "系统已查到，回答工单相关问题基于此内容，"
+                         "不要说无法查看；但只能查看不能操作）：\n"
+                         + "\n\n".join(ticket_blocks) + TICKET_REF_READONLY_NOTE)
         if ticket_list_blocks:
             parts.append("\n\n".join(ticket_list_blocks))
         if proj_blocks:
             parts.append("\n\n".join(proj_blocks))
         if disamb_blocks:
             parts.append("\n\n".join(disamb_blocks))
+        if code_plan:
+            try:
+                from ai.core.code_intel.tools import (
+                    CodeToolRuntime, format_result_for_model,
+                )
+                runtime = code_runtime or CodeToolRuntime(
+                    session_id=session_id, query=query, emit_status=on_status)
+                evidence = []
+                for name, args in code_plan:
+                    res = await runtime.execute(name, args)
+                    parts.append(format_result_for_model(name, res))
+                evidence = list(runtime.evidence)
+                try:
+                    state._code_tool_evidence = evidence
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[plan_exec] 代码工具执行失败: {e}")
         return "\n\n".join(parts)
 
     def _cancel_retrieval(self, retrieval_task: Optional[asyncio.Task]) -> None:
@@ -4507,17 +5109,19 @@ class AiDiagnosisPlatform:
 
     async def _with_version_reference(self, result: str, state: AgentState,
                                       session_id: str,
-                                      context_turns: Optional[List[dict]] = None) -> str:
+                                      context_turns: Optional[List[dict]] = None,
+                                      query: str = "") -> str:
         """给检索结果追加 always-on 版本参考；已有标记则不重复。"""
         block = await self._version_reference_block(
-            state.original_query, session_id, context_turns)
+            query or state.original_query, session_id, context_turns)
         if block and "【版本参考】" not in result:
             return f"{result}\n\n{block}"
         return result
 
     async def _retrieve_with_context(self, session_id: str, state: AgentState,
                                       context_turns: Optional[List[dict]] = None,
-                                      query_override: str = "") -> str:
+                                      query_override: str = "",
+                                      current_query: str = "") -> str:
         t0 = time.perf_counter()
         logger.info(f"[retrieve] 进入检索: session={session_id}")
         try:
@@ -4525,7 +5129,8 @@ class AiDiagnosisPlatform:
             # 必须先于此处的宽泛 handler 退出（否则会落到下面 TimeoutError/ConnectionError 分支被当作失败）
             try:
                 return await self._retrieve_inner(session_id, state, context_turns,
-                                                  query_override=query_override)
+                                                  query_override=query_override,
+                                                  current_query=current_query)
             except asyncio.CancelledError:
                 logger.debug(f"[retrieve] 被意图取消: session={session_id}")
                 raise
@@ -4893,7 +5498,8 @@ class AiDiagnosisPlatform:
 
     async def _retrieve_inner(self, session_id: str, state: AgentState,
                               context_turns: Optional[List[dict]] = None,
-                              query_override: str = "") -> str:
+                              query_override: str = "",
+                              current_query: str = "") -> str:
         # 检索查询：用户当前输入为主，problem_summary/hypotheses 仅辅助短查询补全。
         # 用户查询≥10字且具体 → 不加任何旧 state 信息，防止旧话题污染（如查"自动门对接"
         # 但 state 残留"充电验证"，导致 embedding 偏航、正确 chunk 排不进 top N）。
@@ -4901,7 +5507,9 @@ class AiDiagnosisPlatform:
         # 实测 rxx 追问全部失灵）——交给 _rewrite_query 带 context_turns 用 LLM 补全。
         # query_override：诊断工具循环里 search_kb 传入的检索词（LLM 已自行组织）。
         t0 = time.perf_counter()
-        search_query = query_override or state.original_query
+        # 本轮用户原始输入优先；state.original_query 只做旧调用方兼容兜底
+        _raw_q = (current_query or getattr(state, "original_query", "") or "").strip()
+        search_query = query_override or _raw_q
         # 上下文补全只对真正的指代性短查询生效（"怎么办""这是啥"等无实义词）。
         # 阈值 10 太宽——「在哪看回放」（6字）是语义完整的新问题，被误当短查询
         # 拼上旧话题 problem_summary（30字），embedding 主成分被带偏，正确 chunk
@@ -4930,7 +5538,7 @@ class AiDiagnosisPlatform:
         if cached and time.time() - cached["ts"] < self._CACHE_TTL:
             logger.debug(f"[retrieve] cache hit: {(time.perf_counter() - t0) * 1000:.0f}ms")
             return await self._with_version_reference(
-                cached["result"], state, session_id, context_turns)
+                cached["result"], state, session_id, context_turns, query=_raw_q)
 
         logger.info(f"[retrieve] 三路域检索: query={search_query[:60]}...")
         # 车辆定制模式（XQE 试点）：注册 vehicle_mode 的会话检索域换成车型域
@@ -4990,6 +5598,24 @@ class AiDiagnosisPlatform:
                         f"其中原词/改写词未命中{len(_img_new)}条"
                         + (f": {_img_desc}" if _img_new else "（无新增）"))
 
+        # 1218：query_override（规划器给 search_kb 的检索词）会整句顶掉用户原话。
+        # 规划器改写常把原话里的关键表述改丢——实锤：「适配层可能出现的报错都有哪些」
+        # 原话检索能命中 team 域 FAQ「6. 异常处理」排第 1（含 4 条适配层报错），
+        # 被改成「适配层 报错 错误码 列表」后同一块 dense 排 113、进不了 top5 →
+        # 模型答「手册没有适配层报错清单」。原话也查一路并入并集（后续池选/精排统一裁决）。
+        _orig_results = []
+        _orig_q = _raw_q
+        if query_override and _orig_q and _orig_q != search_query:
+            _orig_results = await self._three_way_retrieve(_orig_q, domains=_vm_domains)
+            _orig_ids = ({r.id for r in _domain_results} | {r.id for r in _rw_results}
+                         | {r.id for r in _img_results})
+            _orig_new = [r for r in _orig_results if r.id not in _orig_ids]
+            _orig_desc = " | ".join(
+                f"[{r.sub_domain or '-'}]{(r.title or '(无标题)')[:24]}" for r in _orig_new[:3])
+            logger.info(f"[retrieve] 原话捞回: q='{_orig_q[:40]}' 命中{len(_orig_results)} "
+                        f"其中改写词未命中{len(_orig_new)}条"
+                        + (f": {_orig_desc}" if _orig_new else "（无新增）"))
+
         # sub_domain → 标签映射（单一注册表：ai/core/kb_taxonomy.py）
         from ai.core.kb_taxonomy import sub_domain_label
 
@@ -5033,7 +5659,8 @@ class AiDiagnosisPlatform:
                 f"则这些是相关知识而非错误码，请正常引用，不要告知用户\"未收录\"。\n---")
 
         # 三路结果合并（原词 + 改写词双查并集）→ 去重
-        all_results = list(_cheduan_exact) + _domain_results + _rw_results + _img_results
+        all_results = (list(_cheduan_exact) + _domain_results + _rw_results
+                       + _img_results + _orig_results)
         seen = set()
         uniq = []
         for r in all_results:
@@ -5217,7 +5844,7 @@ class AiDiagnosisPlatform:
         # always-on 版本参考：放在检索缓存之后追加，不把版本块写进缓存
         # （同一 query 复用时仍按当前会话上下文重新判断）。
         return await self._with_version_reference(
-            result, state, session_id, context_turns)
+            result, state, session_id, context_turns, query=_raw_q)
 
     # ================================================================
     # 工单生成
@@ -5758,6 +6385,8 @@ class AiDiagnosisPlatform:
             "source": "ai_agent",
             "attachments": _selected_atts,
         }
+        # 引用历史工单：记录来源工单关系（task_adapter 落 metadata_info）
+        result.update(_reference_source_fields(agent_state))
 
         # 特殊说明（所有类型通用）：真实人名=指定处理人（硬指派）；职位/描述性
         # 指名=派单参考（降级保留，不丢——领导建议「让XX负责」这类线索很珍贵）
@@ -6391,7 +7020,13 @@ class AiDiagnosisPlatform:
                 state.ticket_ready = False
                 state.collect_rounds = 0
                 state.field_ask_rounds = {}
-                state.ticket_ref_context = ""
+                _keep_ref = bool(
+                    getattr(request, "reference_ticket_ids", None)
+                    or getattr(request, "reference_ticket_id", None))
+                if not _keep_ref:
+                    # 用户显式引用历史工单（单张或多张）提扩展单时保留引用上下文
+                    # （供规划器/来源关系用）；无引用（或明确清除）仍清空防跨单残留。
+                    _clear_ticket_reference_state(state)
                 state.ticket_fast_lane = False
                 state.tool_loop_active = False
                 state.collected_info = {}
@@ -6624,7 +7259,7 @@ class AiDiagnosisPlatform:
                                    project_id: str = "",
                                    usp_version=None,
                                    usp_version_pending: bool = False,
-                                   created_by: str = "") -> dict:
+                                   created_by: str = "", *, authenticated: bool = True) -> dict:
         """快速提单「选完版本」后的草稿生成（USP产品 版本面板调用）。
 
         请求来自前端版本面板：此时 state.quick_ticket/quick_project 已由
@@ -6663,12 +7298,8 @@ class AiDiagnosisPlatform:
                 if not version:
                     return {"code": 1,
                             "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
-                # 选具体 USP 版本会自动升级为入基线需求/基线缺陷 → 仅智能规划研究院可提
-                if not await _is_usp_baseline_dept_user(created_by):
-                    return {
-                        "code": 1,
-                        "message": "仅智能规划研究院成员可选择具体 USP 版本提交入基线需求或基线缺陷；非本部门请选择「版本待定」",
-                    }
+                if not authenticated or not await _has_usp_ticket_access(created_by):
+                    return {"code": 1, "message": _USP_VERSION_REQUIRED}
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
@@ -6703,7 +7334,8 @@ class AiDiagnosisPlatform:
         }
 
     async def confirm_submit(self, session_id: str, overrides: dict = None,
-                             created_by: str = "", save_draft: bool = False) -> dict:
+                             created_by: str = "", save_draft: bool = False, *,
+                             authenticated: bool = True) -> dict:
         """确认提交工单（路径1：弹窗确认后），再次校验必填字段后入库。
 
         ``save_draft=True``：不校验必填、不派单/通知，落一条 status=DRAFT 的草稿工单。
@@ -6812,18 +7444,7 @@ class AiDiagnosisPlatform:
                 ticket["project"] = match.name
                 ticket["project_id"] = match.code
 
-        if _is_usp_baseline_ticket(ticket):
-            if not await _is_usp_baseline_dept_user(created_by):
-                logger.warning(
-                    f"[confirm] 拒收 USP 基线需求/缺陷（非智能规划研究院）: "
-                    f"session={session_id}, user={created_by}, type={ticket.get('type')}, "
-                    f"project={ticket.get('project')}"
-                )
-                return {
-                    "code": 1,
-                    "message": "仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-                }
-        # 快速提单：非本部门不能通过改类型/直调接口挂具体版本（应走「版本待定」普通单）
+        baseline = _is_usp_baseline_ticket(ticket)
         _ticket_is_usp = (
             str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME
             or str(ticket.get("project_id") or "").strip() == "000"
@@ -6833,16 +7454,16 @@ class AiDiagnosisPlatform:
             isinstance(_usp_ver_obj, dict)
             and bool(str(_usp_ver_obj.get("semver") or "").strip())
         )
-        if (_ticket_is_usp and _has_concrete_usp_version
-                and not await _is_usp_baseline_dept_user(created_by)):
+        if ((baseline or (_ticket_is_usp and _has_concrete_usp_version))
+                and (not authenticated or not await _has_usp_ticket_access(created_by))):
             logger.warning(
-                f"[confirm] 拒收非本部门 USP 具体版本快速单: "
+                f"[confirm] 拒收无产品访问权限的 USP 工单: "
                 f"session={session_id}, user={created_by}, "
-                f"version={_usp_ver_obj}, type={ticket.get('type')}"
+                f"type={ticket.get('type')}"
             )
             return {
                 "code": 1,
-                "message": "仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
+                "message": _USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED,
             }
 
         from ai.core.task_adapter import upsert_task
@@ -7375,7 +7996,7 @@ class AiDiagnosisPlatform:
         _noun_guard_task = self._start_noun_guard_task(request.session_id, request.query)
         async for event in self._guard_stream_events(
                 self._agent_think_stream(request, agent_state, memory),
-                _noun_guard_task, request.session_id):
+                _noun_guard_task, request.session_id, query=request.query):
             yield event
 
     async def _agent_think_stream(self, request: DiagnosisRequest, state: AgentState, memory):
@@ -7396,6 +8017,11 @@ class AiDiagnosisPlatform:
             "collect_rounds": int(state.collect_rounds or 0),
         }
         memory = await self._memory_manager.add_turn(request.session_id, "user", request.query)
+        # 工具面板显式引用历史工单（先于任何分支注入，@#N 预查会复用同号上下文）
+        try:
+            await self._apply_reference_ticket(request, state, memory)
+        except Exception as e:
+            logger.warning(f"[ticket_ref] 显式引用处理失败(忽略): {e}")
 
         # 查询型技能（augment_only）的执行结果先暂存，随后交给主回复 LLM；
         # 转换型技能仍直接短路返回产物。
@@ -7617,13 +8243,20 @@ class AiDiagnosisPlatform:
         _at_hash = re.search(r"@#(\d{1,10})", request.query or "")
         if _at_hash:
             _ref_no = _at_hash.group(1)
-            _already = (state.ticket_ref_context.startswith(f"#{_ref_no} ")
-                        or state.ticket_ref_context.startswith(f"#{_ref_no}（"))
+            _already = _ticket_ref_context_has_ticket(state, _ref_no)
             if not _already:
                 state.ticket_ref_context = await _lookup_ticket_ref(
                     _ref_no, request.created_by)
                 logger.info(f"[stream] @#{_ref_no} 工单引用预查: "
                             f"{'已注入' if state.ticket_ref_context else '空(未找到/查询失败)'}")
+            if str(state.reference_ticket_id or "") != _ref_no:
+                # 本轮 @#N 指向了别的工单：不再把旧引用工单记为来源
+                # （多引用中命中其中一张时保留其余引用与来源列表）
+                if not any(str(e.get("id")) == _ref_no
+                           for e in (state.reference_tickets or [])):
+                    state.reference_tickets = []
+                    state.reference_ticket_id = None
+                    state.reference_ticket_title = ""
 
         # 待补充字段只在本轮确认提单意图后生成；普通诊断阶段不提前调用
         # _compute_ticket_fields，避免一次咨询产生隐藏的字段预测请求。
@@ -7677,7 +8310,8 @@ class AiDiagnosisPlatform:
                 _retrieval_task = asyncio.create_task(
                     self._retrieve_with_context(request.session_id, state,
                                                 context_turns=memory.turns[-4:],
-                                                query_override=request.query))
+                                                query_override=request.query,
+                                                current_query=request.query))
                 _intent_task = asyncio.create_task(
                     self._classify_intent(
                         _intent_llm, request.query, "",
@@ -7692,6 +8326,12 @@ class AiDiagnosisPlatform:
                 async def _kb_docs() -> str:
                     if _plan_task is not None:
                         _pi, _ptools = await _plan_task
+                        # 代码工具由上层 _run_code_plan_stream 带实时 status 事件执行，
+                        # 这里只执行非代码资料工具，避免重复执行/双计预算。
+                        _ptools = [
+                            (n, a) for n, a in (_ptools or [])
+                            if n not in _CODE_INTEL_PLANNER_NAMES
+                        ]
                         return await self._execute_plan_tools(
                             request.session_id, state, _ptools, request.created_by,
                             query=request.query, context_turns=memory.turns[-4:])
@@ -7820,13 +8460,11 @@ class AiDiagnosisPlatform:
                     "stage": "web_searching", "tool": "web_search",
                     "label": _TOOL_STATUS_LABELS["web_search"]}}
             else:
-                _first_tool = next(
-                    (n for n, _a in ((_plan[1] if _plan else []) or [])
-                     if n in _TOOL_STATUS_LABELS), "")
+                _first_tool, _first_label = _plan_tool_status(_plan[1] if _plan else None)
                 if _first_tool and _intent in ("diagnosis", "ticket"):
                     yield {"event": "status", "data": {
                         "stage": "tool_running", "tool": _first_tool,
-                        "label": _TOOL_STATUS_LABELS[_first_tool]}}
+                        "label": _first_label}}
 
             # diagnosis_nokb = 诊断意图但本轮无需知识库（续接轮/通用对话）。
             # 归一成 diagnosis + 独立 _needs_kb 旗标：下面的工具循环判断、
@@ -7912,6 +8550,70 @@ class AiDiagnosisPlatform:
             _in_vehicle_mode = bool(
                 (memory.metadata.get("vehicle_mode") or {}).get("model"))
 
+            # ---- 代码事实工具（模型规划器自主选择，诊断场景才执行）----
+            # 只执行规划器选中的代码工具（lookup_fact/search_code/search_version_diff），
+            # 按 SSE status(tool, phase=start/end) 实时推送阶段；预算/超时/去重/审计
+            # 在 CodeToolRuntime 内统一控制。提单/快速提单/寒暄/草稿/车型分支不执行。
+            _code_plan_calls = []
+            if _intent == "diagnosis" and _plan is not None:
+                _code_plan_calls = [
+                    (n, dict(a or {})) for n, a in (_plan[1] or [])
+                    if n in _CODE_INTEL_PLANNER_NAMES
+                ]
+            _code_plan_state: dict = {"evidence": [], "docs": ""}
+
+            async def _run_code_plan_stream():
+                """执行代码工具并按真实开始/结束事件流式 yield（通用异步生成器）。"""
+                if not _code_plan_calls:
+                    return
+                if (memory.metadata.get("ticket_draft")
+                        or getattr(state, "project_candidates", None)
+                        or _in_vehicle_mode):
+                    logger.info(f"[code_intel] 场景隔离：跳过代码工具 session={request.session_id}")
+                    return
+                try:
+                    from ai.core.code_intel.tools import (
+                        CodeToolRuntime, format_result_for_model,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[code_intel] 模块加载失败（跳过）: {e}")
+                    return
+                runtime = CodeToolRuntime(
+                    session_id=request.session_id, query=request.query)
+                for _nm, _ag in _code_plan_calls:
+                    _q: asyncio.Queue = asyncio.Queue()
+
+                    async def _emit(data, _q=_q):
+                        await _q.put({"event": "status", "data": data})
+
+                    async def _runner(nm=_nm, ag=_ag):
+                        try:
+                            await runtime.execute(nm, ag)
+                        finally:
+                            await _q.put(None)
+
+                    runtime.emit_status = _emit
+                    _task = asyncio.create_task(_runner())
+                    try:
+                        while True:
+                            _item = await _q.get()
+                            if _item is None:
+                                break
+                            yield _item
+                        await _task
+                    finally:
+                        if not _task.done():
+                            _task.cancel()
+                _code_plan_state["evidence"] = list(runtime.evidence)
+                _code_plan_state["docs"] = "\n\n".join(
+                    format_result_for_model(e.get("tool", ""), e)
+                    for e in runtime.evidence)
+                if _code_plan_calls:
+                    logger.info(
+                        f"[code_intel] 本轮代码工具完成: session={request.session_id}, "
+                        f"calls={len(_code_plan_calls)}, evidence={len(runtime.evidence)}, "
+                        f"budget_ms={runtime.budget.elapsed_ms:.0f}")
+
             if _intent == "ticket":
                 # 提单意图 → 不需要知识库检索。
                 if self._clear_quick_flow_state(state):
@@ -7982,7 +8684,8 @@ class AiDiagnosisPlatform:
                         "stage": "retrieving", "round": state.diagnosis_rounds}}
                 _cancel_prefetch()
                 logger.info(f"[stream] 诊断工具循环开关开启，走 search_kb + submit_ticket: session={request.session_id}")
-                async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
+                async for ev in self._diagnosis_tool_loop_branch(
+                        request, state, memory, expose_code=True):
                     yield ev
                 return
             elif _intent == "diagnosis":
@@ -8013,9 +8716,23 @@ class AiDiagnosisPlatform:
                             reference_docs = await self._web_search_reference(
                                 _pick_web_search_query(request.query, _plan),
                                 request.session_id)
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
                 # 诊断单轮：等资料（plan-execute=执行规划工具；否则并发检索）
                 # → 小 prompt 1 次 LLM 直接回答（无工具往返）
@@ -8036,9 +8753,23 @@ class AiDiagnosisPlatform:
                                 f"session={request.session_id}")
                 else:
                     logger.info(f"[stream] 诊断走单轮分支（服务端检索+1次LLM）: session={request.session_id}")
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
             elif _intent == "courtesy":
                 # 快速提单等待中用户说「算了/谢谢」等寒暄或取消 → 清掉残留快速状态
@@ -8071,7 +8802,8 @@ class AiDiagnosisPlatform:
                         # 闲聊也走小 prompt 工具循环：7200 字大 prompt 对一句
                         # 「谢谢/哈哈」纯属浪费，循环无工具调用时直接输出回答。
                         logger.info(f"[stream] 闲聊走工具循环（小 prompt）: session={request.session_id}")
-                        async for ev in self._diagnosis_tool_loop_branch(request, state, memory):
+                        async for ev in self._diagnosis_tool_loop_branch(
+                                request, state, memory, expose_code=False):
                             yield ev
                         return
                     logger.info(f"[stream] 闲聊走单轮小 prompt: session={request.session_id}")
@@ -8086,9 +8818,23 @@ class AiDiagnosisPlatform:
                     logger.info(f"[stream] 车型会话兜底回落主循环: session={request.session_id}")
                 else:
                     logger.info(f"[stream] 意图兜底走单轮分支: session={request.session_id}")
-                    async for ev in self._diagnosis_oneshot_branch(
-                            request, state, memory, reference_docs, fill_problem_summary=True):
-                        yield ev
+                    if _code_plan_calls:
+                        async for _code_ev in _run_code_plan_stream():
+                            yield _code_ev
+                        if _code_plan_state["docs"]:
+                            reference_docs = (
+                                f"{reference_docs}\n\n{_code_plan_state['docs']}"
+                                if reference_docs else _code_plan_state["docs"])
+                    _cev = _code_plan_state["evidence"]
+                    if _cev:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True,
+                                buffer_output=True, guard_evidence=_cev):
+                            yield ev
+                    else:
+                        async for ev in self._diagnosis_oneshot_branch(
+                                request, state, memory, reference_docs, fill_problem_summary=True):
+                            yield ev
                     return
 
         t_stream["retrieve"] = round((time.perf_counter() - t_ret) * 1000)
@@ -8643,7 +9389,7 @@ class AiDiagnosisPlatform:
             state.collected_info = {}
             state.pending_prefill_project = None
             state.field_ask_rounds = {}
-            state.ticket_ref_context = ""
+            _clear_ticket_reference_state(state)
             state.project_asked = False       # 项目选择题随本单取消重置
             state.project_ask_user_replied = False  # ORS-985：防抖标记随取消重置
             state.project_via_dialog = False   # ORS-985：弹窗标记随取消重置

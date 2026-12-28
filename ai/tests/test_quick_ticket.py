@@ -26,6 +26,25 @@ def _events(events):
     return list(events)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('profile_department', 'product_access'), [
+    ('其他部门', True), ('智能规划研究院', False),
+])
+async def test_quick_ticket_product_access_ignores_profile_department(monkeypatch, profile_department, product_access):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    get_user = Mock(return_value={'usp_product_access': product_access})
+    monkeypatch.setitem(sys.modules, 'app.services.identity_service',
+                        SimpleNamespace(IdentityService=SimpleNamespace(get_user=get_user)))
+    monkeypatch.setattr(pipeline_mod, '_resolve_user_profile',
+                        AsyncMock(return_value={'department': profile_department}))
+
+    assert await pipeline_mod._has_usp_ticket_access('viewer') is product_access
+    get_user.assert_called_once_with('viewer')
+
+
 # ================================================================
 # 纯函数
 # ================================================================
@@ -683,8 +702,7 @@ async def test_confirm_submit_type_switch_prunes_fields_and_applies_version(
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", _noop)
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True),
     )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
@@ -773,8 +791,7 @@ async def test_confirm_submit_save_draft_skips_validation_and_publishes_nothing(
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", _noop)
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True),
     )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
@@ -834,8 +851,7 @@ async def test_prepare_quick_ticket_usp_builds_versioned_draft(
         platform, "_get_usp_product_project",
         AsyncMock(return_value={"name": "USP产品", "code": "000"}))
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}))
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     result = await platform.prepare_quick_ticket(
         state.session_id, "USP产品", "000",
@@ -989,6 +1005,42 @@ def test_task_fields_store_usp_version(task_adapter):
     assert "usp_version" not in pfields["metadata_info"]
 
 
+def test_task_fields_store_source_ticket(task_adapter):
+    """引用历史工单：source_ticket_id/title 落 metadata_info，未引用不写。"""
+    from ai.core.task_adapter import ticket_dict_to_task_fields
+    ticket = {
+        "session_id": "s1", "type": "feature", "title": "支持导出", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "source_ticket_id": 42, "source_ticket_title": "二楼车不动",
+    }
+    fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+    assert fields["metadata_info"]["source_ticket_id"] == 42
+    assert fields["metadata_info"]["source_ticket_title"] == "二楼车不动"
+    plain = ticket_dict_to_task_fields({
+        "session_id": "s2", "type": "feature", "title": "t", "description": "d",
+    }, created_by="tester")
+    assert "source_ticket_id" not in plain["metadata_info"]
+    assert "source_ticket_title" not in plain["metadata_info"]
+
+
+def test_task_fields_store_multi_source_tickets(task_adapter):
+    """多引用：source_ticket_ids/titles 落 metadata_info；旧单值字段保留首张。"""
+    from ai.core.task_adapter import ticket_dict_to_task_fields, task_to_dict
+    ticket = {
+        "session_id": "s1", "type": "feature", "title": "支持导出", "description": "d",
+        "project": "USP产品", "project_id": "000",
+        "source_ticket_id": 42, "source_ticket_title": "二楼车不动",
+        "source_ticket_ids": [42, 43],
+        "source_ticket_titles": ["二楼车不动", "希望支持导出"],
+    }
+    fields = ticket_dict_to_task_fields(ticket, created_by="tester")
+    meta = fields["metadata_info"]
+    assert meta["source_ticket_id"] == 42
+    assert meta["source_ticket_title"] == "二楼车不动"
+    assert meta["source_ticket_ids"] == [42, 43]
+    assert meta["source_ticket_titles"] == ["二楼车不动", "希望支持导出"]
+
+
 def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_adapter):
     """保存草稿：assigned_to 移到 metadata.draft_assigned_to，清协商节点/截止时间。"""
     import ai.core.task_adapter as ta
@@ -1011,7 +1063,7 @@ def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_ada
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_usp_baseline_for_non_dept(
         platform, make_state, monkeypatch):
-    """USP 入基线需求/基线缺陷：非智能规划研究院成员提交被拒（含保存草稿）。"""
+    """无产品访问权限不能提交入基线需求或保存基线缺陷草稿。"""
     import sys
     import types
     from ai.agents.AiDiagnosisPlatform.pipeline import (
@@ -1051,14 +1103,13 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}),
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=False),
     )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
     res = await real_confirm(state.session_id, overrides={}, created_by="outsider")
     assert res["code"] == 1
-    assert "智能规划研究院" in res["message"]
+    assert "产品访问权限" in res["message"]
     assert called["upsert"] == 0
 
     # 保存草稿同样拦截
@@ -1071,7 +1122,7 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(
 @pytest.mark.asyncio
 async def test_confirm_submit_allows_usp_baseline_for_dept(
         platform, make_state, monkeypatch):
-    """智能规划研究院成员可提交 USP 入基线需求。"""
+    """拥有产品访问权限即可提交 USP 入基线需求。"""
     import sys
     import types
     from ai.agents.AiDiagnosisPlatform.pipeline import (
@@ -1113,8 +1164,7 @@ async def test_confirm_submit_allows_usp_baseline_for_dept(
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "本部门", "department": "智能规划研究院"}),
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True),
     )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
@@ -1124,9 +1174,10 @@ async def test_confirm_submit_allows_usp_baseline_for_dept(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('authenticated', 'product_access'), [(True, False), (False, True)])
 async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
-        platform, make_state, monkeypatch):
-    """非智能规划研究院在版本面板选具体 USP 版本会入基线 → 拒绝；可选版本待定走普通单。"""
+        platform, make_state, monkeypatch, authenticated, product_access):
+    """没有有效产品权限时只允许版本待定；不能仅凭请求体用户名获得权限。"""
     state = make_state()
     state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
     state.quick_project = {"name": "USP产品", "code": "000"}
@@ -1135,14 +1186,13 @@ async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
         platform, "_get_usp_product_project",
         AsyncMock(return_value={"name": "USP产品", "code": "000"}))
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}))
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=product_access))
 
     res = await platform.prepare_quick_ticket(
         state.session_id, "USP产品", "000",
-        {"id": "usp_v2103", "semver": "2.10.3"}, created_by="outsider")
+        {"id": "usp_v2103", "semver": "2.10.3"}, created_by="outsider", authenticated=authenticated)
     assert res["code"] == 1
-    assert "智能规划研究院" in res["message"]
+    assert "产品访问权限" in res["message"]
     assert "版本待定" in res["message"]
     assert "ticket_draft" not in memory.metadata
 
@@ -1160,7 +1210,7 @@ async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(
         platform, make_state, monkeypatch):
-    """非本部门快速单不能在提交阶段借改类型挂具体 USP 版本（只能版本待定普通单）。"""
+    """无产品访问权限的快速单只能提交版本待定普通单。"""
     import sys
     import types
     from ai.agents.AiDiagnosisPlatform.pipeline import (
@@ -1200,8 +1250,7 @@ async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(
     monkeypatch.setattr(platform, "_attach_chat_snapshot", _noop)
     monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        pipeline_mod, "_resolve_user_profile",
-        AsyncMock(return_value={"name": "外部门", "department": "其他部门"}),
+        pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=False),
     )
     real_confirm = AiDiagnosisPlatform.confirm_submit.__get__(platform)
 
@@ -1211,5 +1260,5 @@ async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(
         "usp_version_pending": False,
     }, created_by="outsider")
     assert res["code"] == 1
-    assert "智能规划研究院" in res["message"]
+    assert "产品访问权限" in res["message"]
     assert called["upsert"] == 0

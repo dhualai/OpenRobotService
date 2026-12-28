@@ -9,7 +9,7 @@ from typing import Dict, Any, List, Optional, Set
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 
-from sqlalchemy import select, func, or_, text
+from sqlalchemy import select, func, or_, text, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -41,6 +41,26 @@ FRONTEND_STATUS_MAP: Dict[str, TaskStatus] = {
 MONITORED_STATUS_KEYS = list(FRONTEND_STATUS_MAP)
 MONITORED_STATUSES = [FRONTEND_STATUS_MAP[key] for key in MONITORED_STATUS_KEYS]
 PENDING_STATUSES = [TaskStatus.IN_PROGRESS, TaskStatus.PENDING]
+# 账龄统计的「流转中」状态：未关闭、仍在处理流程里的工单（不含 resolved/closed/cancelled/archived/draft）
+OPEN_AGING_STATUSES = [
+    TaskStatus.NEW,
+    TaskStatus.IN_PROGRESS,
+    TaskStatus.PENDING_REQUESTED,
+    TaskStatus.PENDING,
+    TaskStatus.UNSOLVABLE_REQUESTED,
+    TaskStatus.UNSOLVABLE,
+]
+# 账龄分桶（天，含边界）：(bucket key, 天数上界, 展示名)；over_30d 上界为 None 表示 >30 天
+AGING_BUCKETS = (
+    ("within_3d", 3, "≤3天"),
+    ("within_7d", 7, "4-7天"),
+    ("within_14d", 14, "8-14天"),
+    ("within_30d", 30, "15-30天"),
+    ("over_30d", None, ">30天"),
+)
+AGING_SCOPE_MAX_DAYS = {key: upper for key, upper, _label in AGING_BUCKETS}
+# 账龄下钻列表接口 scope key 集合（图例点击跳转用）
+AGING_SCOPE_KEYS = set(AGING_SCOPE_MAX_DAYS)
 GROUPED_STATUS_MAP = {
     "unsolvable": [TaskStatus.UNSOLVABLE_REQUESTED, TaskStatus.UNSOLVABLE],
     "archive": [TaskStatus.ARCHIVING, TaskStatus.ARCHIVED],
@@ -152,12 +172,16 @@ class TaskDashboardService:
         #   all     总工单数 = 监控中的状态（含 new）
         #   pending 待处理   = 处理中 + 暂停/挂起
         #   overdue 超时工单 = 当前阶段截止时间已过且状态为处理中（超时最久在前）
+        #   within_3d/within_7d/within_14d/within_30d/over_30d
+        #           账龄积压 = 流转中状态按账龄天数分桶（最老在前）
         if status_key == "all":
             filters = [Task.status.in_(MONITORED_STATUSES)]
         elif status_key == "pending":
             filters = [Task.status.in_(PENDING_STATUSES)]
         elif status_key == "overdue":
             filters = _overdue_filters()
+        elif status_key in AGING_SCOPE_KEYS:
+            filters = TaskDashboardService.aging_scope_filters(status_key)
         elif status_key in GROUPED_STATUS_MAP:
             filters = [Task.status.in_(GROUPED_STATUS_MAP[status_key])]
         else:
@@ -175,12 +199,14 @@ class TaskDashboardService:
         list_query = select(Task).where(*filters)
         if project_ids is not None:
             list_query = list_query.where(Task.project_id.in_(project_ids))
-        # 超时工单按当前阶段截止时间升序，即超时最久在前。
-        # 本 scope 的过滤条件已保证 curr_step_endtime 非空，无 NULL 排序歧义。
+        # 超时工单按当前阶段截止时间升序，即超时最久在前；账龄积压 scope 按创建时间
+        # 升序（最老在前）。本 scope 的过滤条件已保证 curr_step_endtime 非空，无 NULL 排序歧义。
         # 其余 scope 维持创建时间倒序。
         order_by = (
             (Task.curr_step_endtime.asc(), Task.id.desc())
             if status_key == "overdue"
+            else (Task.created_at.asc(), Task.id.desc())
+            if status_key in AGING_SCOPE_KEYS
             else (Task.created_at.desc(), Task.id.desc())
         )
         result = await db.execute(
@@ -200,6 +226,11 @@ class TaskDashboardService:
                 "created_at": t.created_at.isoformat() if t.created_at else None,
                 "deadline_at": t.deadline_at.isoformat() if t.deadline_at else None,
                 "curr_step_endtime": t.curr_step_endtime.isoformat() if t.curr_step_endtime else None,
+                # 账龄天数：账龄下钻 scope 展示「已挂 N 天」用，其余 scope 不关注
+                "age_days": (
+                    (datetime.now(timezone.utc).replace(tzinfo=None) - t.created_at).days
+                    if status_key in AGING_SCOPE_KEYS and t.created_at else None
+                ),
             }
             for t in tasks
         ]
@@ -539,6 +570,122 @@ class TaskDashboardService:
         by_type.sort(key=lambda item: item["avg_seconds"], reverse=True)
 
         return {"by_type": by_type}
+
+    @staticmethod
+    def _aging_expr():
+        """账龄天数表达式 = DATEDIFF(NOW(), created_at)，供分桶/筛选共用。
+
+        用 DATEDIFF 而非 TIMESTAMPDIFF(DAY, ...)：前者在 MySQL 与 SQLite
+        （测试注册同名自定义函数）都是普通函数调用，unit 无关键字语法差异。
+        """
+        return func.datediff(func.now(), Task.created_at)
+
+    @staticmethod
+    async def get_ticket_aging_analysis(
+        db: AsyncSession,
+        project_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """工单账龄积压分析 —— 流转中（未关闭）工单从创建到现在的存活天数分桶。
+
+        口径：只统计流转中状态（new / in_progress / pending_requested / pending /
+        unsolvable_requested / unsolvable），与「超时工单」互补而非同一口径——
+        超时看 curr_step_endtime 是否已过，账龄看工单整体活了多久。
+        分桶阈值写死为常量 AGING_BUCKETS（≤3 / 4-7 / 8-14 / 15-30 / >30 天），
+        与响应时间分桶 RESPONSE_BUCKETS 同为常量风格，后续可配置化。
+
+        SQL 端聚合：一条 CASE WHEN + GROUP BY 同时取各桶计数与最老账龄，
+        不拉全量行回 Python；top_stale 单独 LIMIT 5（>30 天、最老在前）。
+        """
+        if project_ids is not None and len(project_ids) == 0:
+            return {
+                "total_open": 0,
+                "max_age_days": 0,
+                "by_bucket": [{"key": key, "label": label, "count": 0} for key, _up, label in AGING_BUCKETS],
+                "top_stale": [],
+            }
+
+        aging_days = TaskDashboardService._aging_expr()
+        bucket_expr = case(
+            (aging_days <= 3, "within_3d"),
+            (aging_days <= 7, "within_7d"),
+            (aging_days <= 14, "within_14d"),
+            (aging_days <= 30, "within_30d"),
+            else_="over_30d",
+        )
+        bucket_query = (
+            select(bucket_expr.label("bucket"), func.count(Task.id), func.max(aging_days))
+            .where(Task.status.in_(OPEN_AGING_STATUSES))
+            .group_by("bucket")
+        )
+        if project_ids is not None:
+            bucket_query = bucket_query.where(Task.project_id.in_(project_ids))
+        bucket_rows = (await db.execute(bucket_query)).all()
+        bucket_counts = {bucket: count for bucket, count, _max in bucket_rows}
+
+        max_age_days = 0
+        for _bucket, _count, max_days in bucket_rows:
+            if max_days is not None:
+                max_age_days = max(max_age_days, int(max_days))
+
+        by_bucket = [
+            {"key": key, "label": label, "count": bucket_counts.get(key, 0)}
+            for key, _upper, label in AGING_BUCKETS
+        ]
+
+        # >30 天积压工单 TOP 5：最老在前，带处理人显示名
+        stale_query = (
+            select(Task.id, Task.title, Task.project_name, Task.assigned_to,
+                   Task.created_at, aging_days.label("age_days"))
+            .where(Task.status.in_(OPEN_AGING_STATUSES), aging_days > 30)
+            .order_by(Task.created_at.asc(), Task.id.asc())
+            .limit(5)
+        )
+        if project_ids is not None:
+            stale_query = stale_query.where(Task.project_id.in_(project_ids))
+        stale_rows = (await db.execute(stale_query)).all()
+
+        assignee_ids = {row[3] for row in stale_rows if row[3]}
+        user_map = {}
+        if assignee_ids:
+            user_map = await run_in_threadpool(user_service.get_user_map)
+
+        top_stale = [
+            {
+                "id": task_id,
+                "title": title,
+                "age_days": int(age) if age is not None else 0,
+                "project_name": project_name or "",
+                "assignee_name": user_map.get(assignee, assignee) if assignee else None,
+            }
+            for task_id, title, project_name, assignee, _created, age in stale_rows
+        ]
+
+        return {
+            "total_open": sum(bucket_counts.values()),
+            "max_age_days": max_age_days,
+            "by_bucket": by_bucket,
+            "top_stale": top_stale,
+        }
+
+    @staticmethod
+    def aging_scope_filters(status_key: str) -> List[Any]:
+        """账龄下钻 scope 的过滤条件（与 get_ticket_aging_analysis 分桶同边界）。"""
+        max_days = AGING_SCOPE_MAX_DAYS[status_key]
+        aging_days = TaskDashboardService._aging_expr()
+        filters = [Task.status.in_(OPEN_AGING_STATUSES)]
+        if max_days is None:
+            filters.append(aging_days > 30)
+        else:
+            # 上一桶的上界 +1 为本桶下界（within_3d 下界即 0，无需限制）
+            lower = None
+            for key, upper, _label in AGING_BUCKETS:
+                if key == status_key:
+                    break
+                lower = upper
+            if lower is not None:
+                filters.append(aging_days > lower)
+            filters.append(aging_days <= max_days)
+        return filters
 
 
 task_dashboard_service = TaskDashboardService()

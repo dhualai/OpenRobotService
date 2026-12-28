@@ -317,6 +317,39 @@ async def get_ticket_period_stats(
     return {"code": 0, "data": data}
 
 
+@dashboard_router.get("/tickets/aging", response_model=Dict[str, Any])
+async def get_ticket_aging(
+    project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
+    db: AsyncSession = Depends(get_db),
+):
+    """工单账龄积压 —— 流转中（未关闭）工单按存活天数分桶 + >30 天积压 TOP 5。
+
+    响应结构：
+    {
+        "code": 0,
+        "data": {
+            "total_open": 30,              # 流转中工单总数
+            "max_age_days": 87,            # 最老工单账龄
+            "by_bucket": [
+                {"key": "within_3d", "label": "≤3天", "count": 12},
+                {"key": "within_7d", "label": "4-7天", "count": 8},
+                {"key": "within_14d", "label": "8-14天", "count": 5},
+                {"key": "within_30d", "label": "15-30天", "count": 3},
+                {"key": "over_30d", "label": ">30天", "count": 2}
+            ],
+            "top_stale": [
+                {"id": 123, "title": "...", "age_days": 87,
+                 "project_name": "...", "assignee_name": "..."}
+            ]
+        }
+    }
+    与「超时工单」互补：超时看 curr_step_endtime，账龄看工单整体存活时长。
+    """
+    pid_list = _parse_project_ids(project_ids)
+    data = await task_dashboard_service.get_ticket_aging_analysis(db, pid_list)
+    return {"code": 0, "data": data}
+
+
 @dashboard_router.get("/tickets/summary", response_model=Dict[str, Any])
 async def get_ticket_summary(
     project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
@@ -621,6 +654,7 @@ async def get_dashboard_summary_all(
             "source": {...},          # TicketSourceAnalysis
             "response_time": {...},   # TicketResponseTime
             "avg_close_time": {...},  # TicketAvgCloseTime
+            "aging": {...},           # TicketAgingAnalysis（账龄分桶 + 积压 TOP5）
             "monthly": {...},         # ProjectMonthlySummary
             "urgency": {"by_urgency": {...}},
             "projects_brief": [...]   # [{project_code,name,contact_person,settlement_period,risks}]
@@ -640,11 +674,12 @@ async def get_dashboard_summary_all(
         return cached[1]
 
     overall_start = time.monotonic()
-    tickets, source, response_time, avg_close_time, sync_parts = await asyncio.gather(
+    tickets, source, response_time, avg_close_time, aging, sync_parts = await asyncio.gather(
         _run_summary_all_query(task_dashboard_service.get_ticket_summary, pid_list),
         _run_summary_all_query(task_dashboard_service.get_source_analysis, pid_list),
         _run_summary_all_query(task_dashboard_service.get_response_time_analysis, pid_list),
         _run_summary_all_query(task_dashboard_service.get_avg_close_time_analysis, pid_list),
+        _run_summary_all_query(task_dashboard_service.get_ticket_aging_analysis, pid_list),
         run_in_threadpool(_run_summary_all_sync_timed, pid_list),
     )
     monthly, urgency, projects_brief = sync_parts
@@ -654,6 +689,7 @@ async def get_dashboard_summary_all(
         "source": source,
         "response_time": response_time,
         "avg_close_time": avg_close_time,
+        "aging": aging,
         "monthly": monthly,
         "urgency": {"by_urgency": urgency},
         "projects_brief": projects_brief,

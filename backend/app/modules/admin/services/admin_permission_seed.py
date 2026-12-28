@@ -176,6 +176,13 @@ ADMIN_ROLE_NAME = 'admin'
 ADMIN_ROLE_TYPE = 'system'  # 系统角色（跨项目），与 Role.role_type='project'（项目角色）区分
 DEFAULT_ADMIN_USER_ID = 'user_admin'  # init_users_db 里硬编码的默认 admin 用户 id
 
+# 项目对接人角色固定 id（e5f8d2a9c1b3 引入 project_contact 字段时漏了播种此角色，
+# 导致 user_project_roles 直接写入 role_id='project_contact' 触发 1452 外键失败）。
+# 这里用稳定 id + 中文角色名「项目对接人」落库，业务侧统一用 get_role_id_by_name 查 id。
+PROJECT_CONTACT_ROLE_ID = 'role_project_contact'
+PROJECT_CONTACT_ROLE_NAME = '项目对接人'
+PROJECT_CONTACT_ROLE_TYPE = 'project'
+
 
 def ensure_admin_permissions() -> None:
     """启动时完整闭环：admin 角色 → 全量权限 → user_admin 绑角色。
@@ -196,6 +203,19 @@ def ensure_admin_permissions() -> None:
             logger.debug('[admin权限] admin 角色已存在 (id=%s)', admin_role.id)
 
         admin_role_id = admin_role.id
+
+        # ── 0.5. 确保「项目对接人」项目角色存在（业务侧按 get_role_id_by_name('项目对接人') 查 id）──
+        # 历史 bug：e5f8d2a9c1b3 只给 project 表加了字段，没在 roles 表播种此角色，
+        # 业务代码曾把 'project_contact' 当 role_id 直接写 user_project_roles → 1452 外键失败。
+        # 与 admin 角色同款处理：直接 add 随主流程统一 commit；并发 name 唯一冲突时
+        # 落到外层 except 统一 rollback + warning，不阻塞后端启动。
+        if not db.query(Role).filter(Role.name == PROJECT_CONTACT_ROLE_NAME).first():
+            db.add(Role(
+                id=PROJECT_CONTACT_ROLE_ID,
+                name=PROJECT_CONTACT_ROLE_NAME,
+                role_type=PROJECT_CONTACT_ROLE_TYPE,
+            ))
+            logger.info('[admin权限] 创建项目角色 项目对接人 (id=%s)', PROJECT_CONTACT_ROLE_ID)
 
         # ── 1. 播 permissions 记录（幂等：INSERT IGNORE）──
         perm_ids = [p.id for p in PERMISSION_SEEDS]

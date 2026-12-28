@@ -38,26 +38,26 @@ def _step(step_id):
         record_check_outcome(SCENARIO_ID, step_id, "passed")
 
 
-def _prepare_draft(page, title, description):
+def _prepare_draft(page, title, description, *, ticket_type="problem", initial_stage="初步诊断"):
     modal = page.get_by_test_id("chat-ticket-draft-modal")
     project = modal.get_by_role(
         "button", name=re.compile(rf"^{re.escape(PROJECT)}\s*▾?$"),
     )
     expect(project).to_be_visible(timeout=20_000)
     expect(modal.get_by_role("checkbox", name=re.compile("我的项目不在"))).not_to_be_checked()
-    ticket_type = modal.get_by_role("combobox").filter(
-        has=page.locator('option[value="problem"]'),
+    type_select = modal.get_by_role("combobox").filter(
+        has=page.locator(f'option[value="{ticket_type}"]'),
     )
-    ticket_type.select_option("problem")
+    type_select.select_option(ticket_type)
     stage = modal.get_by_role("combobox").filter(
-        has=page.locator("option").filter(has_text=re.compile(r"^初步诊断$")),
+        has=page.locator("option").filter(has_text=re.compile(rf"^{re.escape(initial_stage)}$")),
     )
-    stage.select_option(label="初步诊断", timeout=20_000)
+    stage.select_option(label=initial_stage, timeout=20_000)
     modal.get_by_test_id("chat-ticket-title").fill(title)
     modal.get_by_test_id("chat-ticket-description").fill(description)
     expect(project).to_be_visible()
-    expect(ticket_type).to_have_value("problem")
-    expect(stage.locator("option:checked")).to_have_text("初步诊断")
+    expect(type_select).to_have_value(ticket_type)
+    expect(stage.locator("option:checked")).to_have_text(initial_stage)
 
 
 def _expect_status(user, status):

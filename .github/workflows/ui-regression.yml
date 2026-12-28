@@ -29,6 +29,8 @@ on:
         required: true
       UI_REGRESSION_CLEANUP_PASSWORD:
         required: false
+      UI_REGRESSION_PAUSE_PASSWORD:
+        required: false
   workflow_dispatch:
     inputs:
       deployment_commit:
@@ -57,6 +59,10 @@ on:
         default: false
       ticket_return_only:
         description: "只在现有测试站验收提单、接单、退回和关闭"
+        type: boolean
+        default: false
+      feature_flow_only:
+        description: "只在已部署测试站验证功能工单闭环、暂停恢复和阶段编号"
         type: boolean
         default: false
 
@@ -110,6 +116,12 @@ jobs:
         with:
           ref: ${{ inputs.report_suite && inputs.deployment_commit || github.sha }}
 
+      - name: Validate the feature ticket flow selection
+        if: ${{ inputs.feature_flow_only && (!inputs.direct_test_site || inputs.ticket_transfer_only || inputs.ticket_rework_only || inputs.ticket_return_only || inputs.learner_only || inputs.learner_readback_only) }}
+        run: |
+          echo "::error::功能工单专项需要启用 direct_test_site，并单独运行。"
+          exit 1
+
       - name: Require the deployed test site for the ticket return flow
         if: ${{ inputs.ticket_return_only && (!inputs.direct_test_site || inputs.learner_only || inputs.learner_readback_only) }}
         run: |
@@ -117,6 +129,7 @@ jobs:
           exit 1
 
       - name: Validate required configuration
+        if: ${{ !inputs.feature_flow_only }}
         env:
           UI_REGRESSION_DEPLOYED: ${{ inputs.direct_test_site && '1' || '0' }}
           UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
@@ -302,7 +315,7 @@ jobs:
           echo "deployment_snapshot=$deployment_snapshot" >> "$GITHUB_OUTPUT"
 
       - name: Run UI regression
-        if: ${{ !inputs.ticket_transfer_only }}
+        if: ${{ !inputs.ticket_transfer_only && !inputs.feature_flow_only }}
         env:
           UI_REGRESSION_DEPLOYED: ${{ inputs.direct_test_site && '1' || '0' }}
           UI_DEPLOYMENT_REPORT_SUITE: ${{ inputs.report_suite && '1' || '0' }}
@@ -423,6 +436,60 @@ jobs:
             exit "$result"
           fi
 
+      - name: Run feature ticket UI regression
+        id: feature-flow
+        if: ${{ !cancelled() && steps.verify-deployment.outcome == 'success' && (inputs.report_suite || inputs.feature_flow_only) }}
+        continue-on-error: ${{ inputs.report_suite }}
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
+          UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}
+          UI_DEPLOYMENT_RUN_ATTEMPT: ${{ inputs.deployment_run_attempt }}
+          UI_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          UI_DEPLOYMENT_SNAPSHOT: ${{ steps.verify-deployment.outputs.deployment_snapshot }}
+          UI_REGRESSION_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
+          UI_REGRESSION_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
+          UI_REGRESSION_PAUSE_USERNAME: ${{ vars.UI_REGRESSION_PAUSE_USERNAME }}
+          UI_REGRESSION_PAUSE_PASSWORD: ${{ secrets.UI_REGRESSION_PAUSE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          deployment_snapshot=$(bash "$RUNNER_TEMP/check-active-ui-deployment.sh")
+          if [[ "$deployment_snapshot" != "$UI_DEPLOYMENT_SNAPSHOT" ]]; then
+            echo "::error::测试站部署发生变化，功能工单验收停止。"
+            exit 1
+          fi
+          unset GH_TOKEN
+          python automation/scripts/run-ticket-feature-flow.py --non-interactive --require-pause-account
+
+      - name: Upload feature ticket report and screenshots
+        id: upload-feature-flow
+        if: ${{ !cancelled() && (steps.feature-flow.outcome == 'success' || steps.feature-flow.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: feature-ticket-ui-evidence-${{ github.run_attempt }}
+          path: automation/output/ticket-feature-flow/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summarize the feature ticket flow
+        if: ${{ !cancelled() && (steps.feature-flow.outcome == 'success' || steps.feature-flow.outcome == 'failure') }}
+        env:
+          FEATURE_FLOW_RESULT: ${{ steps.feature-flow.outcome }}
+          FEATURE_FLOW_ARTIFACT: ${{ steps.upload-feature-flow.outputs.artifact-url }}
+        run: |
+          {
+            echo '### 功能工单 UI 回归'
+            if [[ "$FEATURE_FLOW_RESULT" == success ]]; then
+              echo '结果为通过。'
+            else
+              echo '结果为未通过。请查看报告中的失败或未执行步骤。'
+            fi
+            if [[ -n "$FEATURE_FLOW_ARTIFACT" ]]; then
+              printf '下载[中文分步报告和截图](%s)，解压后打开 summary.html。\n' "$FEATURE_FLOW_ARTIFACT"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Recheck the active test deployment before accepting evidence
         id: recheck-deployment
         if: ${{ !cancelled() && inputs.direct_test_site && steps.verify-deployment.outputs.app_matches == 'true' }}
@@ -488,7 +555,7 @@ jobs:
 
       - name: Record business evidence origin
         id: record-evidence
-        if: ${{ !cancelled() && (steps.recheck-deployment.outcome == 'success' || (!inputs.direct_test_site && inputs.deployment_commit == github.sha)) }}
+        if: ${{ !cancelled() && !inputs.feature_flow_only && (steps.recheck-deployment.outcome == 'success' || (!inputs.direct_test_site && inputs.deployment_commit == github.sha)) }}
         env:
           UI_DEPLOYMENT_COMMIT: ${{ inputs.deployment_commit }}
           UI_DEPLOYMENT_RUN_ID: ${{ inputs.deployment_run_id }}

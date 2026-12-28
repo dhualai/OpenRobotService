@@ -203,7 +203,7 @@ class TestStreamIntentWiring:
             return intent
 
         async def _fake_retrieve(session_id, state, context_turns=None,
-                                 query_override=""):
+                                 query_override="", current_query=""):
             return "【知识库】排查步骤"
 
         async def _fake_oneshot(req, state, memory, reference_docs="",

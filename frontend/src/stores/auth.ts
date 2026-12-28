@@ -88,6 +88,7 @@ export interface AuthState {
   departmentId: string;
   uspProductVisible: boolean | null;
   uspProductAccess: boolean;
+  canSubmitUspBaseline: boolean;
   uspAccessLoading: boolean;
   canViewKnowledgeContribution: boolean;
   canManageKnowledgeChallenges: boolean;
@@ -119,6 +120,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   departmentId: '',
   uspProductVisible: null,
   uspProductAccess: false,
+  canSubmitUspBaseline: false,
   uspAccessLoading: false,
   canViewKnowledgeContribution: false,
   canManageKnowledgeChallenges: false,
@@ -140,6 +142,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       username: user,
       uspProductVisible: null,
       uspProductAccess: false,
+      canSubmitUspBaseline: false,
       uspAccessLoading: true,
       canViewKnowledgeContribution: false,
       canManageKnowledgeChallenges: false,
@@ -171,6 +174,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       isAdmin: false,
       uspProductVisible: null,
       uspProductAccess: false,
+      canSubmitUspBaseline: false,
       uspAccessLoading: false,
       canViewKnowledgeContribution: false,
       canManageKnowledgeChallenges: false,
@@ -268,7 +272,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '用户中心');
       setApiToken(authToken);
-      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, department_id?: string | null, usp_product_visible?: boolean | null, usp_product_access?: boolean, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
+      const userData = await request<{ id?: string; roles?: { project_backend?: string[] }, name?: string, avatar_resource_id?: number | null, department_id?: string | null, usp_product_visible?: boolean | null, usp_product_access?: boolean, can_submit_usp_baseline?: boolean, permissions?: string[], projectPermissions?: Record<string, unknown>, can_view_knowledge_contribution?: boolean, can_manage_knowledge_challenges?: boolean }>(
         `/users/${encodeURIComponent(user)}/detail`,
         { skipCache: true },
       );
@@ -289,6 +293,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           ? userData.usp_product_visible ?? null : state.uspProductVisible,
         uspProductAccess: state.isLoggedIn && state.username === user
           ? userData.usp_product_access === true : state.uspProductAccess,
+        canSubmitUspBaseline: state.isLoggedIn && state.username === user
+          ? userData.can_submit_usp_baseline === true : state.canSubmitUspBaseline,
         canViewKnowledgeContribution: state.isLoggedIn && state.username === user
           ? userData.can_view_knowledge_contribution === true : state.canViewKnowledgeContribution,
         canManageKnowledgeChallenges: state.isLoggedIn && state.username === user
@@ -319,6 +325,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set((state) => ({ isAdmin: false,
         uspProductVisible: state.isLoggedIn && state.username === user ? null : state.uspProductVisible,
         uspProductAccess: state.isLoggedIn && state.username === user ? false : state.uspProductAccess,
+        canSubmitUspBaseline: state.isLoggedIn && state.username === user ? false : state.canSubmitUspBaseline,
         canViewKnowledgeContribution:
         state.isLoggedIn && state.username === user ? false : state.canViewKnowledgeContribution,
         canManageKnowledgeChallenges: state.isLoggedIn && state.username === user
@@ -370,6 +377,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           username: savedUsername,
           uspProductVisible: null,
           uspProductAccess: false,
+          canSubmitUspBaseline: false,
           uspAccessLoading: true,
           canViewKnowledgeContribution: false,
           canManageKnowledgeChallenges: false,
@@ -389,7 +397,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     } catch { /* SSR safe */ }
     set({ isLoading: false, canViewKnowledgeContribution: false, canManageKnowledgeChallenges: false,
-      uspProductVisible: null, uspProductAccess: false, uspAccessLoading: false });
+      uspProductVisible: null, uspProductAccess: false, canSubmitUspBaseline: false, uspAccessLoading: false });
   },
 
   hasPermission: (required: string) => {
