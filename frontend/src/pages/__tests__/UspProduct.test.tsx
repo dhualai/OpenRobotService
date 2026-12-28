@@ -374,6 +374,13 @@ describe('USP 产品页', () => {
     expect(screen.queryByRole('button', { name: /新增分支|添加 tip/ })).not.toBeInTheDocument();
   });
 
+  it.each(['usp', 'ors'] as const)('%s 产品页在版本文档正上方展示自动化测试与通知', async (product) => {
+    if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
+    renderPage(`/admin/${product}`, product);
+    const reports = await screen.findByRole('region', { name: '自动化测试与通知' });
+    expect(reports.nextElementSibling).toHaveAttribute('aria-label', '版本文档');
+  });
+
   it('产品页切换版本时重新读取人员和 Release，不再显示旧的 Release 入口', async () => {
     renderPage();
     await screen.findByRole('combobox', { name: '选择版本' });

@@ -104,11 +104,11 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
           <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
         </UspCard>
         <UspReleaseTask key={`${product}:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
+        <ProductTestReports versionId={activeId} />
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
         <UspTopology />
         {activeId && <>
-        <ProductTestReports versionId={activeId} />
         {resource.loading ? <UspCard title="版本参与人员"><UspResourceState {...resource} label="参与人员" /></UspCard> : <UspMembers key={`members:${activeId}`} versionId={activeId} fallbackVersionId={release?.id} legacyUnverified={Boolean(resource.error)} onRetryVersions={resource.reload} onEdit={() => setSelectedId(activeId)} />}
         </>}
         </>}
