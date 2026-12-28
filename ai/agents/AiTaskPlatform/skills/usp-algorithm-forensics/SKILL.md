@@ -5,13 +5,21 @@ description: 排查 USP 算法 Actor 失联、规划无响应、路径返回后�
 
 ## 指南｜Ray 服务与 Actor 列表、存活及响应探测
 
-在目标 USP 容器的算法 Python 环境执行。通过 GCS 列出各命名空间的命名实例，无需 Dashboard。只查列表时运行到 print(rows) 即可。需要探测时只对目标实例执行循环。
+在 Linux 宿主机或 WSL 终端直接复制下面一行，列出 GCS 当前标记为 ALIVE 的实例和 PID，不依赖 Dashboard。示例容器为 usp_app，名称不同时先用 `docker ps --format '{{.Names}}'` 确认再替换。已经进入容器则去掉 `docker exec usp_app ` 前缀。
 
-```python
+```bash
+docker exec usp_app /opt/conda-envs/usp-algorithm/bin/python -c 'import ray; ray.init(address="auto", logging_level="ERROR"); from ray._private.state import actors; print("NAME/CLASS PID"); print(*(str(a.get("Name") or a.get("ActorClassName") or i)+" "+str(a.get("Pid")) for i,a in actors().items() if a["State"]=="ALIVE"), sep="\n")'
+```
+
+仅查询存活列表时用上面一行即可。首列优先显示名称，匿名实例显示类名或 ID。只有表头表示本次查询没有返回 ALIVE 行。该私有状态接口已在 Ray 2.49.1 验证，版本不兼容或连接报错不能判定实例死亡。
+
+如需进一步验证命名实例能否响应，在宿主机 Bash 完整粘贴以下命令（含末行 PY）。逐个探测，每个最多等待 5 秒。
+
+```bash
+docker exec -i usp_app /opt/conda-envs/usp-algorithm/bin/python - <<'PY'
 import ray
-ray.init(address="auto")
+ray.init(address="auto", logging_level="ERROR")
 rows = ray.util.list_named_actors(all_namespaces=True)
-print(rows)
 for r in rows:
     try:
         actor = ray.get_actor(r["name"], namespace=r["namespace"])
@@ -19,9 +27,10 @@ for r in rows:
         print(r, "可响应")
     except Exception as e:
         print(r, type(e).__name__, "探测未成功")
+PY
 ```
 
-列表不含匿名实例。连接失败先确认目标集群和 Python 环境。探测成功也不能证明业务在推进，按实例核对最近的请求和响应。
+响应探测不含匿名实例。连接失败先确认目标集群和 Python 环境。探测成功也不能证明业务在推进，按实例核对最近的请求和响应。
 - 汇总 GCS 状态、命名实例探测、死亡原因、日志源末条时间和最后一次匹配时间。探测超时只能确认本次未响应。日志末条时间只能确认最后一次写入。追查历史故障时，优先取故障窗口，当前探测只用于描述现状。
 - 同名 Actor 可以有历史 DEAD 实例和当前可响应实例。分别陈述，使用工具提供的 namespace、PID 或实例标识核对。缺少实例或死亡时间时，保留不确定性。
 
