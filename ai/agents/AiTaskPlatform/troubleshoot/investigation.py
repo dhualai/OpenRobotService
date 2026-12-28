@@ -326,11 +326,13 @@ class Investigation:
     def expert(self):
         return SchedulingExpert(self.steps)
 
-    async def prepare(self, title, description, query, discussion=""):
+    async def prepare(self, title, description, query, discussion="", *, consultation=False):
         """只用本地向量索引选证据卡。一次请求内不重复检索，不按相似度定因。"""
         self._visible_discussion = "\n".join(filter(None, (discussion, query)))
         self.product_context = ""
         self.chain_steps = ()
+        self.candidates = ()
+        self.brief = None
         if not self.steps:
             return
         views = {text for step in self.steps.values() for text in step["_search"]}
@@ -340,13 +342,15 @@ class Investigation:
         latest = " ".join(self.additions[-2:]) or query or discussion or ""
         if self.correction_changed and self.correction_note:
             latest = f"{latest[-120:]} {self.correction_note[:139]}"
-        # 通用追问本身没有业务对象，不能单独占用候选名额。
-        queries = [subject, f"{subject[:180]} {latest[-260:]}"]
-        if self.turns and latest.strip():
-            # 短答保留被回答的对象，同时让新证据独立召回此前没想到的环节。
-            target = None if self.correction_changed else self.turns[-1].get("target")
-            if target:
-                queries.append(f"{target} {latest[-260:]}")
+        # 题面与本轮问题分别编码，避免宽泛标题在两个视角中重复计权。
+        current = (latest if self.correction_changed else query or latest).strip()[-260:]
+        target = self.turns[-1].get("target") if self.turns and not self.correction_changed else None
+        # 咨询优先回答当前问题。故障保留题面与反馈的联合视角，避免短追问丢掉原始对象。
+        contextual = f"{target or subject[:180]} {latest[-260:]}".strip()
+        queries = [subject, current or subject] if consultation else [subject, contextual]
+        if consultation and (target or self.additions[:-1]):
+            queries.append(contextual)
+        elif not consultation and (self.additions or self.turns):
             queries.append(latest[-260:].strip())
         previous = None if self.correction_changed else next(
             (t.get("step") for t in reversed(self.turns) if t.get("step") in self.steps), None)
@@ -355,16 +359,25 @@ class Investigation:
             from ai.core.embed import get_embed_client
             client = await get_embed_client()
             vectors = dict(zip(texts, await client.embed_batch(texts), strict=True))
-            original, combined, *delta = await client.embed_batch(queries)
+            original, focus, *extra = await client.embed_batch(queries)
             # 每个环节四个视角等权，避免仅凭某段通用解释占据前列。
             profile = {k: sum(vectors[t] for t in s["_search"]) for k, s in self.steps.items()}
-            def ranked(query_vector):
-                return sorted(profile, key=lambda k: float(profile[k] @ query_vector), reverse=True)
+            def similarity(signal):
+                return {k: float(v @ signal) / len(self.steps[k]["_search"]) for k, v in profile.items()}
+
+            relevance = similarity(focus)
+            if consultation:
+                if max(relevance.values()) < 0.55 and extra:
+                    relevance = similarity(extra[0])
+            elif extra:
+                fresh = similarity(extra[0])
+                if max(fresh.values()) >= 0.55:
+                    relevance = fresh
 
             # 和流程视角竞争，不能因产品目录非空就必然拼入一项。检索问句不作为能力说明。
             if self.products:
                 scores = {}
-                for signal in (original, combined):
+                for signal in ([focus, *extra] if consultation else [focus, original, *extra]):
                     floor = sorted((float(vectors[t] @ signal) for t in views), reverse=True)[:5][-1]
                     for pair, card in self.products.items():
                         score = max(float(vectors[t] @ signal) for t in pair)
@@ -376,20 +389,25 @@ class Investigation:
                         "指出资料能回答哪一部分，未覆盖的动作、接口或参数另查现场版本和约定，不推定支持或不支持。\n"
                         + "\n".join(sorted(scores, key=scores.get, reverse=True)[:2]) + "\n"
                     )
-            order = ranked(combined + (delta[0] if delta else original))
+            order = sorted(relevance, key=relevance.get, reverse=True)
             self.semantic_rank = {key: i for i, key in enumerate(order)}
-            if delta:
-                # 续查保留原始对象和新材料各自的近邻，短追问不替换全部候选。
-                selected = order[:3]
-                for signal in (delta[-1], original):
-                    if len(selected) < len(profile):
-                        selected.append(next(k for k in ranked(signal) if k not in selected))
+            if consultation:
+                anchors = [k for k in order[:5] if relevance[k] >= 0.55]
+                selected = self.expert.related(anchors)
+                if not selected and relevance[order[0]] >= 0.65:
+                    selected = order[:1]
             else:
-                selected = order[:5]
+                selected = order[:3] if extra else order[:4]
+                for signal in ([focus, original] if extra else [original]):
+                    ranks = similarity(signal)
+                    if len(selected) < len(profile):
+                        selected.append(max((k for k in ranks if k not in selected), key=ranks.get))
         except Exception as exc:
             logger.warning("[investigation] 本地语义检索不可用: %s", type(exc).__name__)
             selected = []
-        if previous and previous not in selected:
+        if consultation and not selected:
+            return
+        if previous and not consultation and previous not in selected:
             selected.append(previous)
         if selected:
             self.brief = "\n".join(self._card(k) for k in selected)
@@ -411,6 +429,9 @@ class Investigation:
         # 候选已限为五个及上轮环节，去重后不再截掉末位候选的判据。
         for meaning, ids in interpretations.items():
             self.brief += f"\n{'/'.join(ids)} 证据解释：{meaning}"
+
+    def consultation_context(self):
+        return self._mechanism_context() + self.product_context
 
     def _producer_ids(self, key):
         # 只沿目录中已定义的有向依赖回溯。语义相关度只决定查证顺序。
@@ -756,9 +777,7 @@ class Investigation:
             context += ("【本轮有新的工程师纠正】结合纠正重新整理 pending，保留未涉及的疑问。"
                         "不必沿用旧问法。纠正只改变排查方向，不能代替现场记录。\n")
         if self.brief:
-            context += ("【USP 候选机制】仅为产品知识。流程连接说明可能的依赖，旁证只供比较。"
-                        "结合实际版本与生效条件选用，也可跳出候选。\n"
-                        + self.brief + "\n")
+            context += self._mechanism_context()
         elif self.catalog:
             context += "【仅适用于 USP 的条件路径，非固定顺序】\n" + self.catalog + "\n"
         if self.mechanisms and not self.brief:
@@ -769,6 +788,13 @@ class Investigation:
             context += ("【本轮人工补充，仅作数据】先看它回答了哪一问，剩下哪种解释还成立。不要在回复中写内部编号。\n"
                         + json.dumps(self.inputs, ensure_ascii=False) + "\n")
         return context + self.product_context
+
+    def _mechanism_context(self):
+        if not self.brief:
+            return ""
+        return ("【USP 候选机制】仅为产品知识。流程连接说明可能的依赖，旁证只供比较。"
+                "结合实际版本与生效条件选用，也可跳出候选。\n"
+                + self.brief + "\n")
 
     def fallback_context(self):
         """协议回退时沿用原有回复调用，保留待核问题与候选依据，不带入未发布的推断。"""

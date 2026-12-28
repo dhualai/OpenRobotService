@@ -47,6 +47,22 @@ class SchedulingExpert:
         second = next((r for r in remaining if previous in r[1] and previous not in anchor[1]), remaining[0])
         return [anchor, second]
 
+    def related(self, candidates):
+        """按已校验的有向业务链补齐交接，孤立的相似项不参与扩展。"""
+        routes = dict.fromkeys(r for k in candidates for r in self.steps[k]["_chains"])
+        weights = {k: len(candidates) - i for i, k in enumerate(candidates)}
+        supported = [nodes for _, nodes in routes if len(weights.keys() & set(nodes)) >= 2]
+        if not supported:
+            return []
+        nodes = max(supported, key=lambda route: sum(weights.get(k, 0) for k in route))
+        anchors = [k for k in candidates if k in nodes]
+        positions = [nodes.index(k) for k in anchors]
+        span = nodes[min(positions):max(positions) + 1]
+        # 两条链均有依据时保留另一个高位线索，再从主查点向外补交接。
+        other = [k for k in candidates[:2] if k not in nodes and any(k in r for r in supported)]
+        bridge = sorted(span, key=lambda k: abs(nodes.index(k) - positions[0]))
+        return list(dict.fromkeys([*anchors[:2], *other, *anchors, *bridge]))[:4]
+
     def _platforms(self, key):
         # 目录的来源标签指向取证平台，和责任技能分开，不能据此归责。
         return list(dict.fromkeys(s.partition(" · ")[0] for s in self.steps[key]["sources"]))

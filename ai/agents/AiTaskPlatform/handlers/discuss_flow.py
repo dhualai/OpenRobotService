@@ -583,14 +583,17 @@ class DiscussFlow:
                     additions.append(query)
                 investigation = Investigation(_investigation.domain, prior_turns, usp_env_id,
                                                additions=additions, correction=correction)
-                await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history)
-                product_context = investigation.product_context
-                runtime_ctx["usp_product_context"] = product_context
-                if _investigation.kind == "question" or intent == "howto":
+                consultation = _investigation.kind == "question" or intent == "howto"
+                await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history,
+                                            consultation=consultation)
+                if consultation:
                     # 咨询沿用普通回答，不开启故障取证或写入排查状态。
+                    product_context = investigation.consultation_context()
                     investigation = None
                 else:
+                    product_context = investigation.product_context
                     runtime_ctx["investigating_fault"] = True
+                runtime_ctx["usp_product_context"] = product_context
             task_ctx_for_plan = (
                 (f"仅当问本工单流转时，按以下实时信息指引，不代办，不把评论当作流程提交：{workflow}\n" if workflow else "")
                 + (_investigation.render() + "\n\n" if _investigation is not None and intent != "howto" else "")
