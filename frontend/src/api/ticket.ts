@@ -434,10 +434,14 @@ export const getParticipantRoles = (taskId: number | string) =>
   request<Record<string, string[]>>(`/${Number(taskId)}/participants/roles`);
 
 /** PUT /{task_id}/participants/roles —— 全量 replace；发送完整映射 */
-export const putParticipantRoles = (taskId: number | string, roles: Record<string, string[]>) =>
+export const putParticipantRoles = (
+  taskId: number | string,
+  roles: Record<string, string[]>,
+  extraProps?: Record<string, unknown>,
+) =>
   request<Record<string, string[]>>(`/${Number(taskId)}/participants/roles`, {
     method: 'PUT',
-    body: JSON.stringify({ roles }),
+    body: JSON.stringify({ roles, ...extraProps }),
   });
 
 /** 「与我相关」已读/移除：勾选后不再出现在当前用户的「与我相关」列表里 */
@@ -449,6 +453,47 @@ export async function dismissRelatedTicket(taskId: string | number): Promise<voi
 export async function restoreRelatedTicket(taskId: string | number): Promise<void> {
   await request(`/${Number(taskId)}/related-dismiss`, { method: 'DELETE' });
 }
+
+/** POST /{task_id}/requirement-review —— 提交需求评审打分（1-5）与评审意见 */
+export const submitRequirementReview = (
+  taskId: number | string,
+  score: number,
+  comment: string,
+) =>
+  request<{ code: number; data: { task_id: number; review_feedbacks: Record<string, unknown> } }>(
+    `/${Number(taskId)}/requirement-review`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ score, comment }),
+    },
+  );
+
+/** POST /{task_id}/requirement-supplement —— 处理人补充需求后重新提交评审 */
+export const submitRequirementSupplement = (
+  taskId: number | string,
+  supplementText: string,
+  requirementDocUrl?: string,
+) =>
+  request<{ code: number; data: { task_id: number; status: string; curr_step_endtime: string } }>(
+    `/${Number(taskId)}/requirement-supplement`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ supplement_text: supplementText, requirement_doc_url: requirementDocUrl || null }),
+    },
+  );
+
+/** PUT /{task_id}/requirement-doc —— 关联或更新需求文档链接（传空字符串解除关联） */
+export const linkRequirementDoc = (
+  taskId: number | string,
+  requirementDocUrl: string,
+) =>
+  request<{ code: number; data: { task_id: number; requirement_doc_url: string | null } }>(
+    `/${Number(taskId)}/requirement-doc`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ requirement_doc_url: requirementDocUrl }),
+    },
+  );
 
 // ── U老师 主动回复模式（工单级开关）─────────────────────────────
 

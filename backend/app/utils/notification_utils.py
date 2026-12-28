@@ -955,3 +955,62 @@ class NotificationUtils:
 
         asyncio.get_event_loop().run_in_executor(_executor, _send)
         return {"code": 200, "message": "步骤协商通知已发送"}
+
+    @staticmethod
+    async def send_participant_notification(
+        ticket_id: int,
+        title: str,
+        operator_name: str,
+        user_names: List[str],
+        token: Optional[str] = None,
+        action_detail_override: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """参与人通知（复用模板 11）。
+
+        触发场景：某用户被添加为工单参与人（新建时默认参与人 / 草稿提交补挂 /
+        手动「参与人」按钮新增 / 需求单进入评审阶段设置评审参与人）。
+        通知对象即被加入的参与人本人。
+
+        模板 11 字段顺序：[工单标题(thing33), 工单状态(phrase15), 处理措施(thing13)]
+          - 工单状态位：固定文案「参与人通知」，让接收人一眼识别通知类型
+          - 处理措施位：默认「{operator_name} 将你添加为参与人」；
+            传 ``action_detail_override`` 时用自定义文案（如评审场景「有需求待你参与评审」）
+        """
+        if not user_names:
+            return {"code": 200, "message": "无新增参与人，跳过通知"}
+
+        action_detail = action_detail_override or f"{operator_name or '系统'} 将你添加为参与人"
+
+        def _send():
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    processed_title = loop.run_until_complete(
+                        NotificationUtils.simplify_title(title)
+                    )
+                    processed_action = loop.run_until_complete(
+                        NotificationUtils.simplify_title(action_detail)
+                    )
+                finally:
+                    loop.close()
+
+                payload = NotificationUtils.instantiate_template(
+                    NotificationUtils.STEP_NOTIFICATION,
+                    processed_title,
+                    "参与人通知",
+                    processed_action,
+                    user_names=user_names,
+                    url=NotificationUtils.TICKET_HOST + f"/{ticket_id}",
+                )
+                loop2 = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop2)
+                try:
+                    loop2.run_until_complete(NotificationUtils.send_notification(payload, token))
+                finally:
+                    loop2.close()
+            except Exception as e:
+                logger.error(f"发送参与人通知失败 ticket_id={ticket_id}: {str(e)}")
+
+        asyncio.get_event_loop().run_in_executor(_executor, _send)
+        return {"code": 200, "message": "参与人通知已发送"}

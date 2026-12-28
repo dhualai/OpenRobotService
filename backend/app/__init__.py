@@ -38,6 +38,10 @@ from app.services.notification_outbox_worker import (
     start_notification_outbox_worker,
     stop_notification_outbox_worker,
 )
+from app.services.requirement_review_service import (
+    start_requirement_review_worker,
+    stop_requirement_review_worker,
+)
 security = HTTPBearer()
 
 # 随 shutdown 执行的清理钩子（模块内按需 append）
@@ -130,11 +134,15 @@ async def startup_event():
     # 通知排程投递：按接收人工作时间把 Outbox 中的待发提醒投递出去
     start_notification_outbox_worker()
 
+    # 需求评审结算：截止前 24H 自动结算均分，≤3 分转入补充需求
+    start_requirement_review_worker()
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
     stop_user_info_snapshot_scheduler()
     stop_user_statistics_scheduler()
+    stop_requirement_review_worker()
     for hook in _shutdown_hooks:
         try:
             hook()
