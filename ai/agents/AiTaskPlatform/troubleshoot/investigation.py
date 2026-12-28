@@ -140,6 +140,13 @@ ASSESSMENT_SCHEMA = {
 ASSESSMENT_SCHEMA["properties"]["pending"].update(
     type="array", items={"type": "string"}, maxItems=MAX_TURNS,
 )
+ASSESSMENT_SCHEMA["properties"]["terminal"] = {
+    "type": "string", "description": (
+        "仅当 check 需要终端复查，单独填写一条原生命令，不带代码围栏。可原样选用指南脚本并替换容器名，"
+        "或用现场文件组合 docker exec 容器 tail -n 500 文件 | grep -F -- '实际编号' | tail -n 20。"
+        "check 说明执行位置和结果含义。无需命令则留空。"
+    ),
+}
 
 CAUSAL_CONTEXT = (
     "作为调度总专家，沿任务链区分观测位置和下一处待核交接。状态由谁产生、谁消费、谁展示？"
@@ -295,6 +302,7 @@ class Investigation:
             self.replaced = []
         self.fingerprints = {}
         self._planned_results = {}
+        self.terminal = None
         self._visible_discussion = ""
         self._prior_pending = None
         self.seen = {fp for turn in self.turns for fp in turn.get("fingerprints", [])}
@@ -488,6 +496,7 @@ class Investigation:
         self._prior_pending = self._pending_after(self.progress()[0]) if previous else None
         # 同名工具可以重查，Supervisor 会将旧结果移到 #1。只保留本轮对象引用。
         self._planned_results = results.copy()
+        self.terminal = None
         raw = raw if isinstance(raw, dict) else {}
         # 旧记录和在途的旧计划仍可读取。新计划只有一份面向工程师的判断。
         keys = FIELDS
@@ -513,6 +522,8 @@ class Investigation:
         frame["addressed"] = _question(raw.get("addressed"))
         frame["comparison"] = _comparison(frame.get("comparison"))
         draft = validate_draft(raw, separate=not legacy)
+        if draft.check:
+            self.terminal = (draft.check, raw.get("terminal"))
         frame["reply"] = draft.message
         if draft.comparison_only:
             frame["comparison_only"] = True
@@ -970,6 +981,8 @@ class Investigation:
                 guard.message = question + "\n" + guard.message
             else:
                 guard.clarification = question
+        if self.terminal and guard.action == self.terminal[0]:
+            guard.terminal = self.terminal[1]
         return guard
 
     def reply_context(self, questions):
@@ -1016,6 +1029,7 @@ class EvidenceGuard:
     def __init__(self, records, citable, seen=()):
         self.seen = seen
         self.verified_fingerprint = None
+        self.terminal = None
         self.action = None
         self.progress = "initial"
         self.asked = []
@@ -1059,14 +1073,14 @@ class EvidenceGuard:
 
     async def _cite(self, client, options):
         fields = {
-            **{key: ASSESSMENT_SCHEMA["properties"][key] for key in ("reply", "comparison", "check")},
+            **{key: ASSESSMENT_SCHEMA["properties"][key] for key in ("reply", "comparison", "check", "terminal")},
             "target": {"type": "string", "description": "本次检查要回答的问题"},
             "source": {"type": "string", "enum": list(self.sources)},
             "quote": {"type": "string", "description": "本次工具正文中可逐字复核的连续原文，8至120字"},
         }
         tool = {"type": "function", "function": {
             "name": "cite_observation", "description": "提交本次可复查观测，无适用证据则留空",
-            "parameters": {"type": "object", "properties": fields, "required": list(fields)},
+            "parameters": {"type": "object", "properties": fields, "required": [k for k in fields if k != "terminal"]},
         }}
         request = {**options, "system_prompt": options["system_prompt"] +
                    "\n只调用 cite_observation。quote 必须逐字来自本轮现场记录。reply 只解释这段原文能支持的判断，"
@@ -1110,6 +1124,7 @@ class EvidenceGuard:
             message, insight = draft.message, draft.insight
             if message or insight:
                 action = target = comparison = None
+                self.terminal = None
             if check := draft.check:
                 revised = _target(obj.get("target"))
                 pair = _comparison(obj.get("comparison"))
@@ -1117,6 +1132,7 @@ class EvidenceGuard:
                 if (not duplicate and (not self.closed or revised and revised not in self.closed)
                         and all(_normalized(check) != _normalized(a) for a in self.asked)):
                     action, target, comparison = check, revised, pair
+                    self.terminal = obj.get("terminal")
                 else:
                     message = _without_repeat(message, check)
         self.audit = {"action": action, "target": target if action else None,

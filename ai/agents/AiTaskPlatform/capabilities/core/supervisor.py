@@ -250,6 +250,11 @@ def _executed_block(plan_all: list, results: dict, follow_up=False) -> str:
         budget = min(_snippet_budget(cap), max(0, share - len(prefix) - len(mark) - 8))
         if len(text) > budget:
             text = text[:budget] + "…（已截断）"
+        if cap in _FIELD_READS | {"usp_ray_status"} and _cap_succeeded(res):
+            from ai.agents.AiTaskPlatform.troubleshoot.playbook import terminal_context
+            context = terminal_context((res.get("meta") or {}).get("evidence"))
+            if context:
+                text += "\n" + context
         lines.append(f"{prefix}{text or '（空）'} {mark}")
     return "\n".join(lines)[:_EXECUTED_BLOCK_CHARS]
 
