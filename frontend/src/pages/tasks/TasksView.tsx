@@ -391,6 +391,11 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
     && !t.curr_step_agreed
     && (t.status === 'new' || t.status === 'in_progress')
     && !myTurn;
+  // 需求评审待办：需求单处于「评审」阶段，需要当前用户参与打分。
+  // （后端待我处理已按「我是评审参与人 + 评审阶段」过滤纳入，此处仅做角标展示。）
+  const reviewPendingMine = t.ticket_type === 'requirement'
+    && (t.curr_step_name || '').trim() === '评审'
+    && (t.status === 'in_progress' || t.status === 'new');
 
   return (
     <div
@@ -574,6 +579,26 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
                 }}
               />
               时间节点 · 对方待确认
+            </span>
+          )}
+          {/* 需求评审待办：需求单处于「评审」阶段，需要我参与打分 */}
+          {reviewPendingMine && (
+            <span
+              title="需求单评审阶段，需要你参与打分"
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4,
+                padding: '2px 8px', borderRadius: 999, fontSize: 12, fontWeight: 600,
+                color: 'var(--requirement-text, #7c3aed)', background: 'var(--requirement-accent, #ede9fe)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <span
+                style={{
+                  width: 6, height: 6, borderRadius: '50%', background: 'var(--requirement-text, #7c3aed)',
+                  animation: 'task-card2-pulse 1.2s ease-in-out infinite',
+                }}
+              />
+              需求评审 · 待完成
             </span>
           )}
         </div>

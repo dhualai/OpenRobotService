@@ -23,6 +23,7 @@ import StepNegotiationCard from '@/shared/components/StepNegotiationCard';
 import RequirementInfoCard from '@/shared/components/RequirementInfoCard';
 import RequirementStepProgress from '@/shared/components/RequirementStepProgress';
 import SpecDocCard from '@/shared/components/SpecDocCard';
+import RequirementDocButton from '@/shared/components/RequirementDocButton';
 import InvestigationCard from './InvestigationCard';
 import { useStepNegotiation } from '@/shared/hooks/useStepNegotiation';
 import { useResolveTicket } from '@/shared/hooks/useResolveTicket';
@@ -34,7 +35,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import type { UserItem } from '@/api/users';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
-import { uploadCommentAttachment, getProxyRelations, type AiParticipationMode, type ProxyRelation } from '@/api/ticket';
+import { uploadCommentAttachment, getProxyRelations, submitRequirementReview, submitRequirementSupplement, type AiParticipationMode, type ProxyRelation } from '@/api/ticket';
 import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
@@ -301,6 +302,20 @@ export default function TaskDetailPage() {
   const [showEscalatePopup, setShowEscalatePopup] = useState(false);
   // 业务角色参与人设置弹窗
   const [showParticipantRolesModal, setShowParticipantRolesModal] = useState(false);
+  // 需求单进入「评审」阶段时自动弹出的「设置参与评审人员」弹窗
+  const [showReviewParticipantsModal, setShowReviewParticipantsModal] = useState(false);
+  // 记录已自动弹过评审弹窗的工单 id，避免同一工单反复弹出
+  const reviewModalAutoOpenedRef = useRef<string | number | null>(null);
+  // 需求评审表单：评审人打分（1-5）+ 评审意见
+  const [showReviewForm, setShowReviewForm] = useState(false);
+  const [reviewScore, setReviewScore] = useState<number | null>(null);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  // 补充需求表单：处理人在 supplementing 状态下编辑需求
+  const [showSupplementForm, setShowSupplementForm] = useState(false);
+  const [supplementText, setSupplementText] = useState('');
+  const [supplementDocUrl, setSupplementDocUrl] = useState('');
+  const [supplementSubmitting, setSupplementSubmitting] = useState(false);
   const [resumeUser, setResumeUser] = useState<UserItem | null>(null);
   const [showResumePopup, setShowResumePopup] = useState(false);
   const [reassignUser, setReassignUser] = useState<UserItem | null>(null);
@@ -1206,6 +1221,70 @@ export default function TaskDetailPage() {
     setAiSummary(typeof refreshedMeta.ai_summary === 'string' ? refreshedMeta.ai_summary as string : '');
     setAiParticipationMode(refreshedMeta.ai_participation_mode === 'manual' ? 'manual' : 'active');
     refreshTasks();
+  };
+
+  // 需求单进入「评审」阶段时自动弹出「设置参与评审人员」弹窗（同一工单只自动弹一次）
+  useEffect(() => {
+    if (!detail || !detailId) return;
+    const isRequirement = detail.ticket_type === 'requirement';
+    const isInProgress = (detail.status || '').toLowerCase() === 'in_progress';
+    const isReviewStep = (detail.curr_step_name || '').trim() === '评审';
+    if (!isRequirement || !isInProgress || !isReviewStep) return;
+    if (reviewModalAutoOpenedRef.current === detailId) return;
+    reviewModalAutoOpenedRef.current = detailId;
+    setShowReviewParticipantsModal(true);
+  }, [detail, detailId]);
+
+  // 判断当前用户是否为该需求单的评审参与人（participant_roles 任意角色中包含当前用户）
+  const isReviewParticipant = useMemo(() => {
+    if (!detail?.participant_roles) return false;
+    const keys = [username, userId].filter(Boolean) as string[];
+    return Object.values(detail.participant_roles).some((list) =>
+      (list || []).some((u) => keys.includes(u)),
+    );
+  }, [detail?.participant_roles, username, userId]);
+
+  // 当前用户已提交的评审意见（回显用）
+  const myReviewFeedback = useMemo(() => {
+    const feedbacks = (detail?.metadata_info as any)?.review_feedbacks;
+    if (!feedbacks || !username) return null;
+    return feedbacks[username] || null;
+  }, [detail?.metadata_info, username]);
+
+  // 提交需求评审打分 + 意见
+  const handleSubmitReview = async () => {
+    if (!detail || reviewScore == null) return;
+    setReviewSubmitting(true);
+    try {
+      await submitRequirementReview(detail.id, reviewScore, reviewComment);
+      Toast({ message: '评审意见已提交', theme: 'success' });
+      setShowReviewForm(false);
+      setReviewScore(null);
+      setReviewComment('');
+      await refreshDetail();
+    } catch (err) {
+      Toast({ message: `提交失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  // 处理人补充需求后重新提交评审
+  const handleSubmitSupplement = async () => {
+    if (!detail || !supplementText.trim()) return;
+    setSupplementSubmitting(true);
+    try {
+      await submitRequirementSupplement(detail.id, supplementText.trim(), supplementDocUrl.trim() || undefined);
+      Toast({ message: '补充需求已提交，评审截止时间已重置', theme: 'success' });
+      setShowSupplementForm(false);
+      setSupplementText('');
+      setSupplementDocUrl('');
+      await refreshDetail();
+    } catch (err) {
+      Toast({ message: `提交失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+    } finally {
+      setSupplementSubmitting(false);
+    }
   };
 
   // 工单阶段性处理（协商节点）+ 结束工单（解决方式）：抽到共享 hook，与历史工单详情页复用
@@ -2123,7 +2202,13 @@ export default function TaskDetailPage() {
         (bugSeverityField || bugFrequencyField) && `<p style="margin-top: 12px; color: var(--muted-foreground); font-size: 12px;">严重程度：${bugSeverityField || '—'}　·　出现频率：${bugFrequencyField || '—'}</p>`,
       ].filter(Boolean).join('')
     : '';
-  const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}`;
+  // 需求文档链接段落：在问题描述末尾追加【需求文档】蓝色跳转链接
+  const _requirementDocUrl = (detail.metadata_info as any)?.requirement_doc_url;
+  const _requirementDocBlock = _requirementDocUrl
+    ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />
+       <p style="margin: 4px 0;"><strong>【需求文档】</strong> <a href="${_requirementDocUrl}" target="_blank" rel="noreferrer" style="color: var(--blue-2); word-break: break-all;">${_requirementDocUrl}</a></p>`
+    : '';
+  const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}${_requirementDocBlock}`;
 
   return (
     <div className="task-detail-page" data-product-tone={detail.ticket_type === 'release' ? getProductTicketTone(detail) : undefined} style={{ paddingBottom: 72 }}>
@@ -2537,6 +2622,15 @@ export default function TaskDetailPage() {
             <h4 className="detail-card__h detail-card__h--with-action">
               问题描述
               <SpecDocCard taskId={detail.id} canEdit={canEditSpecDoc} />
+              {/* 需求单专属：「添加需求文档」入口，关联智库中的需求文档 */}
+              {detail.ticket_type === 'requirement' && (
+                <RequirementDocButton
+                  taskId={detail.id}
+                  currentDocUrl={_requirementDocUrl}
+                  canEdit={canEditSpecDoc}
+                  onLinked={refreshDetail}
+                />
+              )}
             </h4>
             <SafeHtml className="detail-card__body detail-card__body--pre" html={_fullDescription || '<p style="color:var(--muted-foreground)">无描述</p>'} />
           </div>
@@ -2656,6 +2750,179 @@ export default function TaskDetailPage() {
                   currStepId={detail.curr_step_id}
                   ticketType={detail.ticket_type}
                 />
+              )}
+
+              {/* 需求单「评审」阶段：评审参与人可打分 + 写评审意见 */}
+              {detail.ticket_type === 'requirement' && detail.curr_step_name === '评审' && isReviewParticipant && isInProgress && (
+                <div style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--secondary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: accent }}>需求评审</span>
+                    {!showReviewForm && (
+                      <AppButton
+                        size="small"
+                        theme="primary"
+                        onClick={() => {
+                          // 回显已提交的意见
+                          setReviewScore(myReviewFeedback?.score ?? null);
+                          setReviewComment(myReviewFeedback?.comment ?? '');
+                          setShowReviewForm(true);
+                        }}
+                      >
+                        {myReviewFeedback ? '修改评审' : '参与评审'}
+                      </AppButton>
+                    )}
+                  </div>
+
+                  {/* 已提交的评审意见回显（未展开表单时展示） */}
+                  {myReviewFeedback && !showReviewForm && (
+                    <div style={{ fontSize: 12, color: 'var(--foreground)', lineHeight: 1.6 }}>
+                      <div>我的打分：{myReviewFeedback.score} 分（满分 5）</div>
+                      {myReviewFeedback.comment && <div style={{ marginTop: 4, color: 'var(--muted-foreground)' }}>{myReviewFeedback.comment}</div>}
+                    </div>
+                  )}
+
+                  {/* 评审表单 */}
+                  {showReviewForm && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--foreground)' }}>
+                          请给你对本需求打分（总分 5 分，5 代表完全理解需求）
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {[
+                            { v: 5, label: '5 分 · 需求非常好，我已完全理解' },
+                            { v: 4, label: '4 分 · 需求总体不错，但还有小疑问' },
+                            { v: 3, label: '3 分 · 需求部分清晰，存在待澄清点' },
+                            { v: 2, label: '2 分 · 需求较模糊，影响开发判断' },
+                            { v: 1, label: '1 分 · 需求不清，需要重新梳理' },
+                          ].map((opt) => (
+                            <label
+                              key={opt.v}
+                              style={{
+                                display: 'flex', alignItems: 'center', gap: 8,
+                                padding: '6px 10px', borderRadius: 8, fontSize: 13,
+                                cursor: 'pointer',
+                                border: reviewScore === opt.v ? '1px solid var(--blue-2)' : '1px solid var(--border)',
+                                background: reviewScore === opt.v ? 'var(--blue-soft)' : 'var(--background)',
+                                color: 'var(--foreground)',
+                              }}
+                            >
+                              <input
+                                type="radio"
+                                name="review-score"
+                                checked={reviewScore === opt.v}
+                                onChange={() => setReviewScore(opt.v)}
+                                style={{ accentColor: 'var(--blue-2)' }}
+                              />
+                              <span>{opt.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--foreground)' }}>评审意见（可选）</div>
+                        <textarea
+                          value={reviewComment}
+                          onChange={(e) => setReviewComment(e.target.value)}
+                          placeholder="写下你对本需求的疑问、建议或补充…"
+                          maxLength={1000}
+                          style={{
+                            width: '100%', minHeight: 72, padding: '8px 10px',
+                            border: '1px solid var(--border)', borderRadius: 8,
+                            fontSize: 13, background: 'var(--background)',
+                            color: 'var(--foreground)', resize: 'vertical', boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                        <AppButton size="small" theme="default" onClick={() => setShowReviewForm(false)} disabled={reviewSubmitting}>取消</AppButton>
+                        <AppButton size="small" theme="primary" onClick={handleSubmitReview} loading={reviewSubmitting} disabled={reviewScore == null}>
+                          {myReviewFeedback ? '更新评审' : '提交评审'}
+                        </AppButton>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 需求单「补充需求」阶段：处理人看到补充需求按钮 + 编辑表单 */}
+              {detail.ticket_type === 'requirement' && (detail.metadata_info as any)?.review_phase === 'supplementing' && (
+                <div style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--secondary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--warning-text, #d97706)' }}>
+                      评审均分 ≤ 3 分，需要补充完善需求
+                    </span>
+                    {!showSupplementForm && (
+                      <AppButton
+                        size="small"
+                        theme="primary"
+                        onClick={() => {
+                          // 预填上次需求描述，方便处理人在此基础上补充
+                          setSupplementText(detail.description || '');
+                          setSupplementDocUrl(_requirementDocUrl || '');
+                          setShowSupplementForm(true);
+                        }}
+                      >
+                        补充需求
+                      </AppButton>
+                    )}
+                  </div>
+
+                  {/* 已结算的均分展示 */}
+                  {(() => {
+                    const meta = detail.metadata_info as any;
+                    if (!meta?.review_avg_score) return null;
+                    return (
+                      <div style={{ fontSize: 12, color: 'var(--muted-foreground)', marginBottom: 6 }}>
+                        当前评审均分：{meta.review_avg_score} 分（满分 5）
+                      </div>
+                    );
+                  })()}
+
+                  {/* 补充需求编辑表单 */}
+                  {showSupplementForm && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--foreground)' }}>
+                        请补充完善需求描述（提交后将重新进入评审阶段，评审人需重新打分）
+                      </div>
+                      <textarea
+                        value={supplementText}
+                        onChange={(e) => setSupplementText(e.target.value)}
+                        placeholder="补充完善后的需求描述…"
+                        maxLength={5000}
+                        style={{
+                          width: '100%', minHeight: 120, padding: '8px 10px',
+                          border: '1px solid var(--border)', borderRadius: 8,
+                          fontSize: 13, background: 'var(--background)',
+                          color: 'var(--foreground)', resize: 'vertical', boxSizing: 'border-box',
+                        }}
+                      />
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--foreground)' }}>
+                          关联需求文档 URL（可选）
+                        </div>
+                        <input
+                          type="text"
+                          value={supplementDocUrl}
+                          onChange={(e) => setSupplementDocUrl(e.target.value)}
+                          placeholder="粘贴智库中需求文档链接"
+                          style={{
+                            width: '100%', padding: '8px 10px',
+                            border: '1px solid var(--border)', borderRadius: 8,
+                            fontSize: 13, background: 'var(--background)',
+                            color: 'var(--foreground)', boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                        <AppButton size="small" theme="default" onClick={() => setShowSupplementForm(false)} disabled={supplementSubmitting}>取消</AppButton>
+                        <AppButton size="small" theme="primary" onClick={handleSubmitSupplement} loading={supplementSubmitting} disabled={!supplementText.trim()}>
+                          提交并重新评审
+                        </AppButton>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           );
@@ -4051,6 +4318,20 @@ export default function TaskDetailPage() {
         taskId={detailId ?? ''}
         initialRoles={detail.participant_roles ?? undefined}
         onClose={() => setShowParticipantRolesModal(false)}
+        onSaved={(roles) => {
+          setDetail((prev) => (prev ? { ...prev, participant_roles: roles } : prev));
+        }}
+      />
+
+      {/* ── 需求单评审阶段：设置参与评审人员 Modal（数据同源参与人，保存时通知「有需求待你参与评审」）── */}
+      <ParticipantRolesModal
+        visible={showReviewParticipantsModal}
+        taskId={detailId ?? ''}
+        initialRoles={detail.participant_roles ?? undefined}
+        title="设置参与评审人员"
+        saveToast="评审参与人已保存"
+        extraBodyProps={{ notify_override: '有需求待你参与评审' }}
+        onClose={() => setShowReviewParticipantsModal(false)}
         onSaved={(roles) => {
           setDetail((prev) => (prev ? { ...prev, participant_roles: roles } : prev));
         }}

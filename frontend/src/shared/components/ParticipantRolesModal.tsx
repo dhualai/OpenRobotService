@@ -13,6 +13,12 @@ interface Props {
   taskId: number | string;
   /** 初始角色映射（username 数组）。未传则后端 DEFAULT_PARTICIPANT_ROLES 全空。 */
   initialRoles?: Record<string, string[]>;
+  /** 弹窗标题，默认「设置业务角色参与人」；评审场景传「设置参与评审人员」 */
+  title?: string;
+  /** 保存成功后的 toast 文案，默认「参与人已更新」 */
+  saveToast?: string;
+  /** 保存时额外附带的 body 字段（如评审场景 { notify_override: '有需求待你参与评审' }） */
+  extraBodyProps?: Record<string, unknown>;
   onClose: () => void;
   onSaved?: (roles: Record<string, string[]>) => void;
 }
@@ -40,6 +46,9 @@ export default function ParticipantRolesModal({
   visible,
   taskId,
   initialRoles,
+  title = '设置业务角色参与人',
+  saveToast = '参与人已更新',
+  extraBodyProps,
   onClose,
   onSaved,
 }: Props) {
@@ -177,8 +186,9 @@ export default function ParticipantRolesModal({
         // 去重 username
         rolesMap[clean] = Array.from(new Set(r.usernames));
       });
-      const result = await putParticipantRoles(taskId, rolesMap);
-      Toast({ message: '参与人已更新', theme: 'success' });
+      const body: Record<string, unknown> = { roles: rolesMap, ...extraBodyProps };
+      const result = await putParticipantRoles(taskId, rolesMap, body);
+      Toast({ message: saveToast, theme: 'success' });
       onSaved?.(result);
       onClose();
     } catch (e) {
@@ -224,7 +234,7 @@ export default function ParticipantRolesModal({
             marginBottom: 4,
           }}
         >
-          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>设置业务角色参与人</h3>
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>{title}</h3>
           <button
             type="button"
             onClick={onClose}
