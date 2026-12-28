@@ -628,6 +628,7 @@ class UspLogWindowCapability(BaseCapability):
             text=text,
             meta={
                 "env_id": env_id, "window": res.get("window"), "hits": hits,
+                "evidence": res.get("_evidence"),
                 "quote_ranges": quote_ranges,
                 "vehicles": vehicles, "tasks": tasks,
                 "truncated": any(s.get("truncated") for s in (res.get("sources") or {}).values()),
@@ -659,6 +660,7 @@ class UspLogWindowCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "mode": "latest", "now": res.get("now"), "redacted": redacted,
+                  "evidence": res.get("_evidence"),
                   "groups": {k: {"last_line_ts": g.get("last_line_ts"), "last_hit_ts": g.get("last_hit_ts"),
                                  "age_s": g.get("age_s")} for k, g in groups.items()}},
         )
@@ -724,6 +726,7 @@ class UspVehicleStateCapability(BaseCapability):
             _emit(kwargs, pid, "历史车态还原完成", "completed")
             return CapabilityResult(text=text, meta={
                 "env_id": env_id, "mode": "historical", "found": found, "redacted": n,
+                "evidence": res.get("_evidence"),
                 "quote_ranges": ranges,
                 "vehicles": vehicles[:1], "at": _fmt(at), "lookback_minutes": lookback,
             })
@@ -740,6 +743,7 @@ class UspVehicleStateCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "mode": "live", "robot_id": probe.get("robot_id"),
+                  "evidence": probe.get("_evidence"),
                   "map_id": probe.get("map_id"), "path_id_none": probe.get("path_id_none"),
                   "task_id": probe.get("task_id"), "redacted": n},
         )
@@ -781,5 +785,6 @@ class UspRayStatusCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "actors": len(actors),
+                  "evidence": res.get("_evidence"),
                   "dead": len(res.get("gcs_dead") or []), "redacted": n},
         )

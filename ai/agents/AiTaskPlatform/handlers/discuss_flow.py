@@ -368,6 +368,7 @@ class DiscussFlow:
 
         facultative = ""
         reasoning_trace = {}  # 透明化 planning（G6）：记录 Supervisor 的调度 plan/todo
+        receipts = []
         progress_done_payload = None  # (run_id, todos)，评论落库后再广播 done
         # 澄清闭环（P4）：当 Supervisor 判定需向用户确认关键信息且无子任务可派时为 True
         is_clarify = False
@@ -722,6 +723,10 @@ class DiscussFlow:
             # 把各能力结果拼进 facultative
             if sup_result.get("results"):
                 for cap_name, res in sup_result["results"].items():
+                    if cap_name.split("#")[0] in _USP_FORENSIC_CAPS and isinstance(res, dict) and res.get("ok"):
+                        receipt = (res.get("meta") or {}).get("evidence")
+                        if receipt:
+                            receipts.append(receipt)
                     if isinstance(res, dict) and res.get("text"):
                         from ai.agents.AiTaskPlatform.troubleshoot.investigation import TOOLS
                         label = TOOLS.get(cap_name.removesuffix("#1"), cap_name)
@@ -892,6 +897,15 @@ class DiscussFlow:
                 "scope": investigation.scope, "step": turn.get("step"),
                 "reply": reply, "check": turn.get("action"),
             }
+        if receipts:
+            reasoning_trace["usp_evidence"] = receipts
+        if receipts and reply and not is_clarify and not reasoning_trace.get("clarify") and not (
+            guard and guard.audit.get("mode") == "deferred"
+        ):
+            commands = list(dict.fromkeys(r["command"] for r in receipts if r.get("command")))
+            if commands:
+                reply += "\n\n在现场主机的 `usp.pyz` 所在目录复查（实时结果会变化）\n```bash\n"
+                reply += "\n".join(commands) + "\n```"
         self._add_trace(self.NODE_LLM, "ok", output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
         if reply != draft:
