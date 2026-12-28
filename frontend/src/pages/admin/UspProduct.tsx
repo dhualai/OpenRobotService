@@ -8,6 +8,7 @@ import { useProductApi } from './components/productApi';
 import { uspVersionStatus } from '@/shared/utils/uspVersion';
 import { UspCard, UspResourceState } from './components/UspCard';
 import { useUspResource } from './components/uspResource';
+import { isUspTestMember, previousDevelopmentVersion } from '@/shared/utils/uspTesterVersion';
 import UspTopology from './components/UspTopology';
 import UspMembers from './components/UspMembers';
 import UspDocuments from './components/UspDocuments';
@@ -17,16 +18,6 @@ import UspKnowledgeRelease from './components/UspKnowledgeRelease';
 import UspReleaseTask from './components/UspReleaseTask';
 import ProductTestReports from './components/ProductTestReports';
 import '@/shared/styles/usp-product.css';
-
-const DEVELOPMENT_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-
-function previousDevelopmentVersion(selection: UspManagedVersions, currentId: string) {
-  const nextRefresh = Date.parse(selection.next_refresh_at ?? '');
-  const currentStart = Date.parse(selection.items.find((version) => version.version_id === currentId)?.development_start ?? '');
-  const previousStart = Number.isFinite(nextRefresh) ? nextRefresh - 2 * DEVELOPMENT_WEEK_MS : currentStart - DEVELOPMENT_WEEK_MS;
-  return selection.items.find((version) => version.version_id !== currentId && version.status !== '计划中'
-    && Date.parse(version.development_start ?? '') === previousStart)?.version_id;
-}
 
 export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
   const { product, api: { fetchUspManagedVersions, fetchUspVersions, fetchUspMembers } } = useProductApi();
@@ -47,13 +38,13 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const currentId = selection?.current_version_id || '';
   const explicitId = versions.some((version) => version.version_id === selectedId) ? selectedId : '';
   const previousId = roleBasedDefault && userId && selection && currentId && !explicitId && !releaseContext
-    ? previousDevelopmentVersion(selection, currentId) : undefined;
+    ? previousDevelopmentVersion(selection) : undefined;
   const currentReleaseId = previousId ? resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === currentId)?.id : undefined;
   const roleLookupKey = previousId && !resource.loading ? JSON.stringify([userId, currentId, currentReleaseId]) : '';
   const loadTesterRole = useCallback(async () => {
     if (!roleLookupKey) return null;
     const isTester = await fetchUspMembers(currentId, currentReleaseId)
-      .then(({ items }) => items.some((member) => member.user_id === userId && member.role === '测试'), () => false);
+      .then(({ items }) => isUspTestMember(items, userId), () => false);
     return { key: roleLookupKey, isTester };
   }, [roleLookupKey, fetchUspMembers, currentId, currentReleaseId, userId]);
   const testerRole = useUspResource(loadTesterRole);
