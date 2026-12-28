@@ -194,10 +194,20 @@ ASSESSMENT_SCHEMA["properties"]["terminal"] = {
 CLAIM = {"type": "string", "enum": ["reported", "observed", "hypothesis", "exclusion"],
          "description": "reply 的依据：reported 题面或转述，observed 可定位工具原文，hypothesis 原因假设，exclusion 排除。"}
 ROUTES = {
-    "type": "array", "maxItems": 2,
-    "description": "不同结果的待查分支 [{when:本步可能看到的结果,step:相邻环节编号}]，不写结论。",
-    "items": {"type": "object", "required": ["when", "step"],
-              "properties": {"when": {"type": "string", "maxLength": 72}, "step": {"type": "string"}}},
+    "type": "array",
+    "description": "分支 [{when:可能的结果,step:环节编号或空,check:下一步只读查法}]，可在本环节或跨环节。",
+    "items": {"type": "object", "required": ["when", "check"],
+              "properties": {"when": {"type": "string", "maxLength": 72}, "step": {"type": "string"},
+                             "check": {"type": "string", "maxLength": 240}}},
+}
+EXCLUSIONS = {
+    "type": "array",
+    "description": "逐项标注本轮想排除的解释，即使 claim 是转述。无则 []。"
+                   "[{direction:假设,scope:反证原文中的对象或时段,field:预期与原文共有的观测项,expected:假设成立必有的现象,"
+                   "quote:与之矛盾的本轮人工原话或工具引文，缺证留空}]。只填直接矛盾，不以没查到为反证。",
+    "items": {"type": "object", "required": ["direction", "scope", "field", "expected", "quote"],
+              "properties": {k: {"type": "string", "maxLength": 120}
+                             for k in ("direction", "scope", "field", "expected", "quote")}},
 }
 
 CAUSAL_CONTEXT = (
@@ -531,9 +541,9 @@ class Investigation:
                               + "。候选：" + "、".join(self.candidates)}
         required = [k for k in ASSESSMENT_SCHEMA["required"] if k in fields]
         if self.brief:
-            fields.update(claim=CLAIM, routes=ROUTES,
+            fields.update(claim=CLAIM, routes=ROUTES, exclusions=EXCLUSIONS,
                           check={"type": "string", "description": "独立的只读取证步骤，结果分歧放在 routes。"})
-            required.append("claim")
+            required.extend(("claim", "exclusions"))
         if self.chain_steps and not self.assessment:
             fields["observed_step"] = {
                 **ASSESSMENT_SCHEMA["properties"]["observed_step"],
@@ -569,7 +579,8 @@ class Investigation:
             return
         legacy = bool(frame.get("expected") and frame.get("observed"))
         if (self.domain == "待判断" and frame.get("scope") != "usp") or not (
-                legacy or frame.get("reply") or frame.get("check") or raw.get("pending") or raw.get("routes")):
+                legacy or frame.get("reply") or frame.get("check") or raw.get("pending")
+                or raw.get("routes") or raw.get("exclusions")):
             if self.assessment:
                 # 追规失败时保留首轮新增的疑问，但不据此关闭既往待核项。
                 self._prior_pending = None
@@ -673,7 +684,9 @@ class Investigation:
             if not asked_step or asked_step != frame.get("observed_step"):
                 frame["response"] = "partial"
         self.assessment = frame
-        routes = self.expert.branches(frame.get("step"), raw.get("routes")) if self.scope == "usp" else []
+        routes = self.expert.branches(raw.get("routes")) if self.scope == "usp" else []
+        if self.scope == "usp" and raw.get("exclusions"):
+            frame["exclusions"] = exclusion_notes(raw["exclusions"], self.additions + self.supplements, "现场反馈")
         if routes:
             frame["routes"] = routes
         rejected = isinstance(raw.get("check"), str) and raw["check"].strip()
@@ -849,6 +862,11 @@ class Investigation:
             for entry in prior:
                 entry.pop("observed_step", None)
                 entry.pop("conditional_routes", None)
+        reset = self.correction_changed
+        for entry in reversed(prior):
+            if reset or (entry.get("correction_revision") or 0) != self.correction_revision:
+                entry.pop("exclusions", None)
+            reset = reset or entry.get("response") == "corrected"
         recent = self.turns[-1].get("observations", [])[-3:] if prior and not self.correction_changed else []
         if recent:
             prior[-1]["observations"] = recent
@@ -1026,7 +1044,7 @@ class Investigation:
         if guard and guard.audit.get("mode") == "deferred":
             return False
         return bool(
-            turn["observations"] or turn.get("action")
+            turn["observations"] or turn.get("action") or turn.get("exclusions") or turn.get("conditional_routes")
             or turn.get("response") in {"answered", "corrected", "blocked", "partial"}
             or turn.get("progress") == "new" or turn.get("pending") != self.pending
             or self.assessment.get("new_input") and not self.assessment.get("stale")
@@ -1045,8 +1063,9 @@ class Investigation:
         if not self.assessment and not any(r["tool"] in HISTORICAL for r in self.records):
             return None
         guard = EvidenceGuard(self.records, self.citable, self.seen)
-        if self.scope == "usp" and self.assessment.get("step"):
-            guard.expert, guard.focus = self.expert, self.assessment["step"]
+        if self.scope == "usp":
+            guard.expert = self.expert
+            guard.exclusions = self.assessment.get("exclusions", [])
         guard.progress, guard.action = self.progress()
         if (HISTORICAL.isdisjoint(self.assessment.get("basis", ()))
                 and not guard.sources and not guard.partial and not guard.live):
@@ -1083,7 +1102,10 @@ class Investigation:
         if guard.action and guard.action == self.assessment.get("check"):
             guard.target = self.assessment.get("target")
             guard.comparison = self.assessment.get("comparison")
-            guard.routes = self.assessment.get("routes", [])
+        # 主检查重复不代表分支也重复。只忽略上一轮已经展示过的同一条建议。
+        previous = (self.turns[-1].get("conditional_routes", []) if self.turns and
+                    guard.progress != "new" and not self.correction_changed else [])
+        guard.routes = [r for r in self.assessment.get("routes", []) if r not in previous]
         guard.response = self.assessment.get("response") if self.assessment.get("new_input") else None
         guard.stale = self.assessment.get("stale", False)
         if guard.late or guard.stale:
@@ -1141,6 +1163,32 @@ def _locate_quote(result, quote):
     return None
 
 
+def exclusion_notes(items, sources, label):
+    """记录待排假设及反证出处。引文匹配只核实来源，暂排始终限定在本次对象。"""
+    notes = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        direction, scope, field, expected, quote = (
+            _public_text(item.get(k), limit=120) for k in ("direction", "scope", "field", "expected", "quote")
+        )
+        if not direction:
+            continue
+        supported = (scope and len(scope) >= 2 and expected and quote and len(quote) >= 8
+                     and field and field != scope and field in expected and field in quote
+                     and scope in quote and expected not in quote and quote not in expected
+                     and any(quote in s for s in sources))
+        note = {"direction": direction, "scope": scope, "field": field, "expected": expected}
+        if supported:
+            note.update(source=label, quote=quote)
+            line = f"暂排「{direction}」（仅限{scope}）。按该假设应有{expected}，{label}为「{quote}」。"
+        else:
+            line = f"「{direction}」仍待核实。" + (f"需要核对是否有{expected}。" if expected else "")
+        if _public_text(line, limit=560):
+            notes.append({**note, "text": line})
+    return notes
+
+
 class EvidenceGuard:
     """只有本次取证索引能授权引用。状态机制只能提供验证方法，不能证明现场原因。"""
 
@@ -1160,7 +1208,8 @@ class EvidenceGuard:
         self.live = any(r["status"] in ("仅查询当时状态", "仅最新记录") for r in records)
         self.response = None
         self.sources = {}
-        self.expert = self.focus = None
+        self.expert = None
+        self.exclusions = []
         self.routes = []
         self.clarification = None
         self.comparison = self.repeated_comparison = None
@@ -1186,6 +1235,7 @@ class EvidenceGuard:
         if pending:
             # 新补充尚未进入规划。允许保留已定位的原文，但不能发布旧建议。
             self.action = self.need = self.target = self.insight = self.message = self.clarification = None
+            self.routes, self.exclusions = [], []
             reply = self.render({"source": obj.get("source"), "quote": obj.get("quote")}, results)
             self.audit["mode"] = "deferred"
             prefix = reply + "\n\n" if self.audit["verified_source"] else ""
@@ -1200,7 +1250,7 @@ class EvidenceGuard:
             "quote": {"type": "string", "description": "本次工具正文中可逐字复核的连续原文，8至120字"},
         }
         if self.expert:
-            fields.update(claim=CLAIM, routes=ROUTES)
+            fields.update(claim=CLAIM, routes=ROUTES, exclusions=EXCLUSIONS)
         tool = {"type": "function", "function": {
             "name": "cite_observation", "description": "提交本次可复查观测，无适用证据则留空",
             "parameters": {"type": "object", "properties": fields, "required": [k for k in fields if k not in ("terminal", "routes")]},
@@ -1253,6 +1303,8 @@ class EvidenceGuard:
         # 工具结果可能晚于规划。只有本轮引文已校验才能据此改写下一步。
         if verified and not self.stale and self.verified_fingerprint not in self.seen:
             draft = validate_draft(supported_fields(obj, located=True), separate=True)
+            if self.expert and (self.late or "routes" in obj):
+                routes = self.expert.branches(obj.get("routes"))
             message, insight = draft.message, draft.insight
             if message or insight:
                 action = target = comparison = None
@@ -1265,8 +1317,6 @@ class EvidenceGuard:
                         and all(_normalized(check) != _normalized(a) for a in self.asked)):
                     action, target, comparison = check, revised, pair
                     self.terminal = obj.get("terminal")
-                    if self.expert:
-                        routes = self.expert.branches(self.focus, obj.get("routes"))
                 else:
                     message = _without_repeat(message, check)
         self.audit = {"action": action, "target": target if action else None,
@@ -1289,12 +1339,20 @@ class EvidenceGuard:
             ref += "部分记录不完整，不能据此排除其他原因。\n"
         if self.live:
             ref += "最新状态不能证明故障发生时的情况。\n"
-        if action and routes and self.expert and not self.need and not self.late:
-            lines = [f"若{r['when']}，核对{self.expert.steps[r['step']]['minimumEvidence']}。" for r in routes]
-            body = message or "\n".join(filter(None, (insight, action)))
-            if action in body and _public_text("".join([body.replace("\n", ""), *lines]), limit=1440):
-                self.audit["conditional_routes"] = routes
-                return ref + "\n".join([body, *lines])
+        if not outstanding:
+            notes = self.exclusions if not self.sources else []
+            if verified and self.verified_fingerprint not in self.seen:
+                notes = exclusion_notes(obj.get("exclusions"), [quote], "现场引文")
+            if notes:
+                self.audit["exclusions"] = notes
+                ref += "\n".join(note["text"] for note in notes) + "\n"
+            if routes:
+                lines = [f"若{r['when']}，{r['check']}" for r in routes]
+                body = message or "\n".join(filter(None, (insight, action)))
+                combined = "".join([body.replace("\n", ""), *lines])
+                if _public_text(combined, limit=len(combined)):
+                    self.audit["conditional_routes"] = routes
+                    return ref + "\n".join(filter(None, [body, *lines]))
         if message:
             return ref + message
         if insight:

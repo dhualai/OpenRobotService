@@ -100,29 +100,27 @@ class SchedulingExpert:
         result["paths"] = [list(path) for path in paths]
         return result
 
-    def branches(self, focus, routes):
-        """结果是假设。只允许沿当前环节的真实相邻依赖查证，不从旁证或相似度推导交接。"""
+    def branches(self, routes):
+        """目录只补充查法。允许同环节、跨环节和目录外的独立取证。"""
         from .reply_validation import _public_text
 
-        if not isinstance(focus, str) or focus not in self.steps or not isinstance(routes, list):
+        if not isinstance(routes, list):
             return []
         branches = []
-        for route in routes[:2]:
+        for route in routes:
             if not isinstance(route, dict):
                 continue
             dest = route.get("step")
-            if not isinstance(dest, str) or dest not in self.steps or dest == focus:
+            dest = dest if isinstance(dest, str) and dest in self.steps else None
+            condition = route.get("when")
+            if not isinstance(condition, str) or not condition.strip():
                 continue
-            step = self.steps[dest]
-            if dest not in self.steps[focus]["_producers"] and focus not in step["_producers"]:
-                continue
-            condition = _public_text(route.get("when"), limit=72)
-            if not condition or any(c in condition for c in "。！？；;"):
-                continue
-            if any(b["when"] == condition or b["step"] == dest for b in branches):
-                continue
-            if step["minimumEvidence"] and _public_text(f"若{condition}，核对{step['minimumEvidence']}。", limit=240):
-                branches.append({"when": condition, "step": dest})
+            condition = condition.strip()
+            check = _public_text(route.get("check"), limit=240)
+            if not check and dest:
+                check = _public_text(f"核对{self.steps[dest]['minimumEvidence']}。", limit=240)
+            if check and _public_text(f"若{condition}，{check}", limit=320):
+                branches.append({"when": condition, "step": dest, "check": check})
         return branches
 
     def execution(self, observed, focus, records):

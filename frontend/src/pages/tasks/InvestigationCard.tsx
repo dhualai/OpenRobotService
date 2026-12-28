@@ -19,6 +19,7 @@ function Sections({ data }: { data: Snapshot }) {
   const s = data.summary;
   const groups: [string, string[] | undefined][] = [
     ['当前判断', s.current_judgment], ['排查目标', s.goal],
+    ['排除判断与反证', s.exclusions],
     ['待核前提', data.pending], ['已收到反馈', data.reported],
     ['近期建议', data.actions], ['讨论中记录的事实', s.confirmed_facts],
     ['关键标识', s.key_identifiers], ['历史排除判断 · 需复核', s.ruled_out],

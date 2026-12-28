@@ -920,9 +920,14 @@ class DiscussFlow:
         if turn:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
-            if guard and turn.get("action") and (routes := guard.audit.get("conditional_routes")):
-                if all(r["when"] in reply for r in routes):
+            if guard:
+                routes = [r for r in guard.audit.get("conditional_routes", [])
+                          if f"若{r['when']}，{r['check']}" in reply]
+                if routes:
                     turn["conditional_routes"] = routes
+                notes = [n for n in guard.audit.get("exclusions", []) if n["text"] in reply]
+                if notes:
+                    turn["exclusions"] = notes
             reasoning_trace["investigation"].update(turn)
             reasoning_trace["investigation"]["assessment"] = {
                 "scope": investigation.scope, "step": turn.get("step"),

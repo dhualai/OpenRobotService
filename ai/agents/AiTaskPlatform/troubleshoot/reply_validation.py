@@ -169,10 +169,10 @@ def check_request(value, *, target=None, prior=()):
 
 def supported_fields(raw, *, located=False):
     """工具引文只证明一处观测，不能独立证明因果或排除上游。旧计划保持原协议。"""
-    if "claim" not in raw and "routes" not in raw:
+    if "claim" not in raw and "routes" not in raw and not raw.get("exclusions"):
         return raw
     claim = raw.get("claim")
-    if claim == "reported" or (located and claim == "observed"):
+    if not raw.get("exclusions") and (claim == "reported" or (located and claim == "observed")):
         return raw
     # 只留下独立的核对方法，避免同一结论从检查字段或旧版回退字段再次发布。
     reply, check = raw.get("reply"), raw.get("check")
