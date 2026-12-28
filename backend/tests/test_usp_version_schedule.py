@@ -2,8 +2,11 @@ from datetime import datetime, timedelta, timezone
 import importlib
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.models.usp_version import UspVersion, UspVersionMember
 
@@ -22,7 +25,7 @@ def releases():
 
 @pytest.fixture
 def session():
-    engine = create_engine("sqlite://")
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UspVersion.__table__.create(engine)
     UspVersionMember.__table__.create(engine)
     with Session(engine) as database:
@@ -91,6 +94,75 @@ def test_sync_persists_history_current_and_one_month_of_planned_versions(session
     assert statuses["2.11.3"] == "计划中"
     assert statuses["3.0.0"] == "计划中"
     assert max(datetime.fromisoformat(row.version_meta["development_start"]) for row in rows.values()) == datetime(2027, 1, 4, 9, tzinfo=timezone(timedelta(hours=8)))
+
+
+@pytest.fixture
+def skip_client(session, monkeypatch):
+    from app.modules.admin.api import usp
+
+    actor = {"id": "editor", "username": "editor"}
+    monkeypatch.setattr(service(), "utcnow", lambda: NOW)
+    monkeypatch.setattr(usp, "can_edit_members", lambda user: user["id"] == "editor")
+    app = FastAPI()
+    app.include_router(usp.router)
+    app.include_router(usp.public_router)
+    app.dependency_overrides[usp.get_current_active_user_from_token] = lambda: actor
+    app.dependency_overrides[usp.require_usp_access] = lambda: actor
+    app.dependency_overrides[usp.get_db] = lambda: session
+    with TestClient(app) as client:
+        yield client, actor
+
+
+def test_skip_moves_next_version_into_current_week_without_reassigning_data(session, tmp_path, skip_client):
+    client, _ = skip_client
+    schedule = service()
+    old_release = write_release(tmp_path, "2.11.1", "2026-12-11")
+    next_release = write_release(tmp_path, "2.11.2", "2026-12-18")
+    schedule.sync_versions(session, NOW, tmp_path)
+    old = session.get(UspVersion, "2.11.1")
+    old.document_ids = ["old-doc"]
+    old.version_meta = {**old.version_meta, "release_task_key": "usp:2.11.1"}
+    promoted = session.get(UspVersion, "2.11.2")
+    promoted.document_ids = ["next-doc"]
+    session.add(UspVersionMember(version_id="2.11.1", role="研发", user_id="old-user", updated_by="editor"))
+    session.commit()
+
+    assert client.get("/usp/versions").json().get("next_planned_version_id") == "2.11.2"
+    response = client.post("/usp/versions/2.11.1/skip", json={"version_id": "2.11.2"})
+    assert response.status_code == 200, response.text
+    listing = response.json()
+    assert listing["version_id"] == listing["current_version_id"] == "2.11.2"
+    assert listing["next_refresh_at"] == "2026-12-14T09:00:00+08:00"
+    versions = {version["version_id"]: version for version in listing["items"]}
+    assert versions["2.11.2"]["development_start"] == "2026-12-07T09:00:00+08:00"
+    assert versions["2.11.2"]["release"]["path"] == next_release
+    assert versions["2.11.1"]["status"] == "历史"
+    assert versions["2.11.1"]["release"]["path"] == old_release
+    assert old.document_ids == ["old-doc"]
+    assert old.version_meta["release_task_key"] == "usp:2.11.1"
+    assert promoted.document_ids == ["next-doc"]
+    assert session.get(UspVersionMember, ("2.11.1", "研发", "old-user")) is not None
+
+    assert client.post("/usp/versions/2.11.1/skip", json={"version_id": "2.11.2"}).status_code == 409
+    schedule.sync_versions(session, NOW, tmp_path)
+    session.commit()
+    assert client.get("/usp/versions").json() == {key: value for key, value in listing.items() if key != "version_id"}
+    next_week = NOW + timedelta(days=7)
+    schedule.sync_versions(session, next_week, tmp_path)
+    assert schedule.version_listing(session, next_week)["current_version_id"] == "2.11.3"
+
+
+def test_skip_rejects_read_only_user_or_stale_next_version(session, tmp_path, skip_client):
+    client, actor = skip_client
+    schedule = service()
+    schedule.sync_versions(session, NOW, tmp_path)
+    session.commit()
+
+    actor["id"] = "viewer"
+    assert client.post("/usp/versions/2.11.0/skip", json={"version_id": "2.11.1"}).status_code == 403
+    actor["id"] = "editor"
+    assert client.post("/usp/versions/2.11.0/skip", json={"version_id": "2.11.2"}).status_code == 409
+    assert client.get("/usp/versions").json()["current_version_id"] == "2.11.0"
 
 
 def test_repeat_sync_does_not_overwrite_people_documents_or_editor(session, tmp_path):

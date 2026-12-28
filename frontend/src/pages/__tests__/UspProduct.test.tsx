@@ -33,7 +33,7 @@ const api = vi.hoisted(() => ({
   fetchUspVersions: vi.fn(), fetchUspRelease: vi.fn(), fetchUspKnowledgeRelease: vi.fn(), fetchUspRequirements: vi.fn(),
   fetchUspGraph: vi.fn(), fetchUspMembers: vi.fn(), fetchUspMemberOptions: vi.fn(), saveUspMembers: vi.fn(),
   fetchUspDocuments: vi.fn(), saveUspDocuments: vi.fn(),
-  fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
+  fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(), skipUspCurrentVersion: vi.fn(),
   saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
   fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
   fetchUspReleaseTask: vi.fn(), triggerUspReleaseTask: vi.fn(),
@@ -165,6 +165,41 @@ describe('USP 产品页', () => {
       : scenario === '其他测试账号' ? { ...tester, user_id: 'different-user' } : tester], can_edit: true });
     renderPage();
     expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+  });
+
+  it('确认跳过后打开被提前的版本，取消时不修改排期', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    api.fetchUspManagedVersions.mockResolvedValue({ ...weeklyVersions, next_planned_version_id: '2.11.8' });
+    api.skipUspCurrentVersion.mockResolvedValue({ ...weeklyVersions, version_id: '2.11.8', current_version_id: '2.11.8', next_planned_version_id: null,
+      items: weeklyVersions.items.map((item) => ({ ...item, status: item.version_id === '2.11.8' ? '当前' : '历史' })),
+    });
+    try {
+      renderPage();
+      const skip = await screen.findByRole('button', { name: '跳过当前版本' });
+      fireEvent.click(skip);
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/v2\.11\.0.*v2\.11\.8/));
+      expect(api.skipUspCurrentVersion).not.toHaveBeenCalled();
+      fireEvent.click(skip);
+      expect(api.skipUspCurrentVersion).toHaveBeenCalledWith('2.11.0', '2.11.8');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.8'));
+      expect(screen.getByRole('option', { name: 'v2.11.0（历史）' })).toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it.each([
+    ['/admin/usp', 'usp', { can_edit: false }],
+    ['/admin/usp', 'usp', { next_planned_version_id: null }],
+    ['/admin/usp?version=2.10.0', 'usp', {}],
+    ['/admin/ors', 'ors', {}],
+    [releaseUrl, 'usp', {}],
+  ] as const)('不在不支持跳过的视图中显示按钮：%s', async (url, product, overrides) => {
+    api.fetchUspManagedVersions.mockResolvedValue({ ...weeklyVersions, next_planned_version_id: '2.11.8', ...overrides });
+    if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
+    renderPage(url, product);
+    await screen.findByRole('combobox', { name: '选择版本' });
+    expect(screen.queryByRole('button', { name: '跳过当前版本' })).not.toBeInTheDocument();
   });
 
   it('版本加载后不展示版本定制分支卡片', async () => {
