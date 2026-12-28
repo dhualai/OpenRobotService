@@ -97,7 +97,7 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
         "- 问「某个时间点有没有某种日志」（如心跳、某服务是否还在打日志）→ 派 usp_log_window，params.at=时间点，"
         "**params.keywords 填关键词**；结果会给出时间点前后最近一次命中的时间，据此回答，**不要自己从原文节选里数**。\n"
         "  **车的心跳**是车的状态上报，用 sources=base.mqtt、keywords=[\"/state]\"] 并指定车号，主题形如 robot/2.0/<厂商>/<车号>/state。**TMS 实例 / TASK-MANAGER 的心跳**用 sources=algo:<服务名>、keywords=[\"ALIVE\"]，形如 TMS-<地图>-SERVICES-ALIVE、TASK-MANAGER-SERVICE-ALIVE。**动态地图没有 ALIVE 行**，用最新模式查看最后一条日志的时间。update_robot_states / refreshRobotStates 是平台内部状态刷新，不能作为单车心跳证据。\n"
-        "- 车号、任务号、原子任务编号是定位问题的三个关键：有就分别填 vehicles / tasks（原子任务编号在各平台可能叫 taskNodeId、子任务号等，一律写进 tasks）；"
+        "- 车号填 vehicles。已知类型优先用 atomicId、uspTaskId、taskNodeId、eventId、deviceTaskId、deviceDispatchId 或 orderId；类型不明才填 tasks。"
         "缺哪个都能查，只是结果会更宽，**不要因此反问用户**。\n"
         "- 问「现在」车是什么状态 → usp_vehicle_state，**不写 at**；问「当时」车态 → 同一能力，params.at 写那个时间点。\n"
         "- 问某个算法服务/actor（动态地图、TMS、任务管理…）是否还活着、正不正常、有没有反应，或怀疑服务挂了/规划无响应"
@@ -378,6 +378,7 @@ class DiscussFlow:
         files = DiscussionFiles.prepare(ctx, quote)
         # user_query 保留本轮原话，不能覆盖 Supervisor 每步的 query。
         runtime_ctx = {
+            "code_context": {},
             "_tmp_dirs": tmp_dirs if tmp_dirs is not None else [],
             "retriever": self._retriever,
             "user_query": (query or "").strip(),
@@ -406,6 +407,10 @@ class DiscussFlow:
             available_caps = [c for c in available_caps if c != "ticket_ref"]
         # memory_store 由入口触发词确定性写入，不让 Supervisor 自行抽取
         available_caps = [c for c in available_caps if c != "memory_store"]
+        if "code_search" in available_caps:
+            from ..troubleshoot.baseline import ticket_version
+            runtime_ctx["ticket_version"] = ticket_version(
+                getattr(ctx, "metadata_info", None), getattr(ctx, "collected_info", None))
         files.bind(runtime_ctx, ctx, task_id, comment_lines, self._extract_log_paths)
 
         if usp_env_id is not None:
@@ -874,8 +879,16 @@ class DiscussFlow:
                 evidence=facultative, task_id=task_id, runtime=runtime_ctx, proactive=trigger == "proactive",
                 profile=user_profile_block, memory=memory_block, roles=project_roles,
             )
+        # 私有代码证据不进入历史压缩、工具文本、进度、引文范围或工单状态。
+        from ..capabilities.tools.code_search import private_context
+        code = runtime_ctx["code_context"]
+        internal = private_context(code) if options else ""
+        if internal:
+            options["prompt"] += "\n" + internal
         t_llm = time.perf_counter()
         if guard:
+            if internal:
+                guard.code_evidence = code["runtime"].evidence
             pending = runtime_ctx["round_supplements"][len(investigation.supplements):]
             draft = await guard.reply(self._llm_client, options, sup_result.get("results") or {}, pending=bool(pending))
             if guard.audit["mode"] == "deferred":
@@ -891,6 +904,12 @@ class DiscussFlow:
                 turn["verified_source"] = guard.audit["verified_source"]
                 if guard.verified_fingerprint not in turn["fingerprints"]:
                     turn["fingerprints"].append(guard.verified_fingerprint)
+            await _emit_discuss_hook(on_token, draft)
+        elif internal:
+            # 先审查整段再发出首个 token，避免未审原文通过 SSE 提前公开。
+            from ai.core.code_intel.guard import sanitize_output
+            draft = await stream_reply(self._llm_client, options, None, None)
+            draft, _ = sanitize_output(draft, code["runtime"].evidence)
             await _emit_discuss_hook(on_token, draft)
         else:
             draft = await stream_reply(self._llm_client, options, on_token, on_rewrite)

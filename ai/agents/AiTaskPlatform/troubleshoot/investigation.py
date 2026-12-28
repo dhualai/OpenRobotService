@@ -70,6 +70,8 @@ def observation(tool: str, result: dict) -> dict:
         out["window"] = [_time(window["start"]), _time(window["end"])]
     if tool == "usp_log_window":
         counts = m.get("hits") or {}
+        if m.get("links"):
+            out["links"] = m["links"][:4]
         out["hits"] = {k: int(counts[k]) for k in _ids(counts)}
         out["status"] = ("有命中" if any(counts.values()) else
                          "窗口内未命中" if counts else "窗口无来源")
@@ -200,6 +202,7 @@ def _guide(path: Path, modified: int):
         steps[key]["interpretation"] = meaning.strip() if isinstance(meaning, str) and meaning.strip() else by_step.get(key, "")
         steps[key]["keys"] = item.get("keys", "")
         steps[key]["_skills"] = list(item.get("skills") or [])
+        steps[key]["_source_keys"] = tuple(item["sources"])
         steps[key]["sources"] = [data.get("sources", {}).get(s, s) for s in item["sources"]]
         steps[key]["features"] = [
             f"{fid} {data['features'][fid]['name']}" for fid in item.get("features", [])
@@ -1030,6 +1033,7 @@ class EvidenceGuard:
         self.seen = seen
         self.verified_fingerprint = None
         self.terminal = None
+        self.code_evidence = ()
         self.action = None
         self.progress = "initial"
         self.asked = []
@@ -1095,7 +1099,15 @@ class EvidenceGuard:
         calls = response.get("tool_calls") if isinstance(response, dict) else None
         obj = next((c.get("arguments") for c in (calls or [])
                     if isinstance(c, dict) and c.get("name") == "cite_observation"), {})
-        return obj if isinstance(obj, dict) else {}
+        if not isinstance(obj, dict):
+            return {}
+        if self.code_evidence:
+            from ai.core.code_intel.guard import scan_output
+            # source 和 quote 仍须由现场原文逐字验证；代码不能充当现场引文。
+            obj = {key: value for key, value in obj.items()
+                   if key in ("source", "quote") or
+                   (isinstance(value, str) and scan_output(value, self.code_evidence).ok)}
+        return obj
 
     def render(self, obj, results):
         source, quote = obj.get("source"), obj.get("quote")

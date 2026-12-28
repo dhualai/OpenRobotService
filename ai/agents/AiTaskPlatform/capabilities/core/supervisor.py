@@ -698,6 +698,14 @@ class Supervisor:
                         if cap in _FIELD_READS:
                             if any(s["capability"] == cap for s in selected):
                                 continue
+                            if cap == "usp_log_window":
+                                from ...troubleshoot.field_links import log_sources
+                                frame = self._investigation.assessment
+                                sources = [] if frame.get("stale") else log_sources(
+                                    self._investigation.steps, frame.get("step"), frame.get("observed_step"))
+                                params = step.get("params") or {}
+                                if sources and isinstance(params, dict) and not params.get("sources"):
+                                    step = {**step, "params": {**params, "sources": sources}, "_chain_sources": True}
                             if _cap_succeeded(results.get(cap)):
                                 prior = next(s for s in plan_all if s["capability"] == cap)
                                 scope = _field_scope(step, self._runtime_ctx)
@@ -1021,6 +1029,8 @@ class Supervisor:
                     if extra:
                         kwargs["query"] = f"{kwargs['query']}\n\n工程师本轮补充:\n{extra}".strip()
                     kwargs.update(self._runtime_ctx)
+                    if cap_name == "usp_log_window":
+                        kwargs["chain_sources"] = step.get("_chain_sources", False)
                     if required:
                         kwargs.update(required.overrides)
                     for extra_key in ("window_minutes", "before_minutes", "after_minutes", "occurred_at", "params"):
