@@ -36,6 +36,13 @@ logger = get_logger("TASK_AGENT")
 _USP_FORENSIC_CAPS = ("usp_log_window", "usp_vehicle_state", "usp_ray_status")
 
 
+def _method_only_caps(runtime, available):
+    """只教方法时保留附件分析，禁止通过日志分析间接连接现场。"""
+    runtime.pop("usp_ssh_env_id", None)
+    return [c for c in available if c not in _USP_FORENSIC_CAPS
+            and (c != "log_analyze" or runtime.get("log_path"))]
+
+
 def _discussion_requirements(runtime, query, quoted_comment, quoted_paths,
                              kind_of, images, reanalyze_log, *, intent=None, all_images=False):
     """先确定图片范围，让正常派发与补派使用相同输入。日志路径仍要延迟判断。"""
@@ -77,13 +84,6 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
     now = usp_log_now()
     wd = "一二三四五六日"[now.weekday()]
     known = f"已知故障发生时间：{occurred_at}。" if occurred_at else "尚未确定故障发生时间。"
-    from ai.agents.AiTaskPlatform.troubleshoot.playbook import read_skill
-
-    algorithm_skill = read_skill("usp-algorithm-forensics")
-    skill_block = (
-        f"\n【算法故障排查技能】仅在涉及 Actor 或车辆调度故障时使用。\n{algorithm_skill}\n"
-        if algorithm_skill else ""
-    )
     return (
         "\n【现场取证规则】已选 USP 现场环境，可 SSH 只读取证（usp_log_window / usp_vehicle_state / usp_ray_status）：\n"
         "- 用户描述某车/某任务在某个时间点前后出问题 → 派 usp_log_window，**有故障时间点时 params.at 必填（完整日期时间）；知道车号就填 vehicles（车号数组）**，"
@@ -101,7 +101,7 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
         "缺哪个都能查，只是结果会更宽，**不要因此反问用户**。\n"
         "- 问「现在」车是什么状态 → usp_vehicle_state，**不写 at**；问「当时」车态 → 同一能力，params.at 写那个时间点。\n"
         "- 问某个算法服务/actor（动态地图、TMS、任务管理…）是否还活着、正不正常、有没有反应，或怀疑服务挂了/规划无响应"
-        " → **必须派 usp_ray_status**，哪怕问得很简短也不要判成 simple。三者互不依赖，需要时可并行。\n"
+        " → 查现状时并行派 usp_ray_status 和 usp_log_window(mode=latest) 核对对应服务。只问方法不执行。\n"
         "- **complexity 必须与 plan 一致**：只要要派任何取证能力，complexity 至少写 medium；"
         "写了 simple 程序会清空 plan，取证就不会发生。\n"
         "- **同一能力一轮只派一次**：多个车号/多个来源写进同一个 params 的数组，不要拆成多步。\n"
@@ -110,7 +110,6 @@ def _usp_forensics_rules(occurred_at: str = "") -> str:
         "- 时间点既不在材料里、也无法由当前时间推出，且是在排查某次故障 → 不要猜，设 ask_user=true 问清楚发生时间；"
         "只问「最新 / 最后一条 / 有没有心跳」这类问题不需要时间点，走 mode=latest 或 keywords。\n"
         "- 取证结果的「注意事项」（截断/未读/未覆盖来源/命中为0）必须如实带进结论；命中为 0 不等于没发生。\n"
-        + skill_block
     )
 
 
@@ -448,7 +447,6 @@ class DiscussFlow:
                     f"[discuss] 需求工单（{_ticket_kind_reason}），剔除取证能力: {_removed_for_feature}"
                 )
 
-        cap_hint = ", ".join(available_caps) or "（无可用能力）"
         has_att = bool(ctx.attachments)
         has_logs = bool(runtime_ctx.get("log_path"))
 
@@ -507,6 +505,7 @@ class DiscussFlow:
         #      先做意图分类，pure_chat 直接跳过 _fit_history(for_plan=True) 的 LLM 压缩调用，
         is_pure_chat = False
         _cls = None
+        from ..troubleshoot.playbook import guide_index, guidance
         if query:
             try:
                 from ai.agents.AiTaskPlatform.capabilities import Router
@@ -515,6 +514,7 @@ class DiscussFlow:
                     query=f"工单主题（仅作背景）：{ctx.title or ''}\n本轮发言：{query}",
                     has_attachments=has_att,
                     has_logs=has_logs,
+                    guide_index=guide_index(),
                 )
                 if _cls:
                     is_pure_chat = _cls["intent"] == "pure_chat"
@@ -532,6 +532,10 @@ class DiscussFlow:
         route = _cls or {}
         intent = route.get("intent")
         platform = bool(route.get("platform")) if route else self._is_platform_ticket(ctx)
+        runtime_ctx["guidance"] = "" if platform else guidance(_cls)
+        if intent == "howto":
+            available_caps = _method_only_caps(runtime_ctx, available_caps)
+        cap_hint = ", ".join(available_caps) or "（无可用能力）"
         _role_q = intent == "project_role" and not _llm_challenge
         workflow = ""
         workflow_only = bool(_cls and _cls["intent"] == "workflow" and trigger != "proactive")
@@ -567,7 +571,7 @@ class DiscussFlow:
                     ctx,
                     semantic=True,
                     query=query or "",
-                    ssh_env_id=usp_env_id,
+                    ssh_env_id=runtime_ctx.get("usp_ssh_env_id"),
                     has_discussion=has_discussion,
                 )
 
@@ -582,15 +586,16 @@ class DiscussFlow:
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history)
                 product_context = investigation.product_context
                 runtime_ctx["usp_product_context"] = product_context
-                if _investigation.kind == "question":
+                if _investigation.kind == "question" or intent == "howto":
                     # 咨询沿用普通回答，不开启故障取证或写入排查状态。
                     investigation = None
                 else:
                     runtime_ctx["investigating_fault"] = True
             task_ctx_for_plan = (
                 (f"仅当问本工单流转时，按以下实时信息指引，不代办，不把评论当作流程提交：{workflow}\n" if workflow else "")
-                + (_investigation.render() + "\n\n" if _investigation is not None else "")
+                + (_investigation.render() + "\n\n" if _investigation is not None and intent != "howto" else "")
                 + (investigation.plan_context() if investigation else product_context)
+                + runtime_ctx["guidance"]
                 + f"工单: {ctx.title or ''}\n"
                 f"描述: {description_for_prompt}\n"
                 f"假设: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}\n"
@@ -615,7 +620,7 @@ class DiscussFlow:
                 "**不要说工单没有任何附件**，但要说清楚这不是车端日志、没法逐行分析 log。"
                 "一旦已从 USP 拉到算法日志，**禁止**再说「只有对话记录/没有车端日志」。\n"
                 "本单材料无法区分原因且历史案例能提供新的取证方向时再派 retrieve_history。不要每轮重复查相同案例。\n"
-                "若问题属于知识问答（怎么操作/错误码含义/协议标准/产品介绍/排查方法）→ 派 retrieve_kb 查知识库。\n"
+                "只问排查方法时优先依据指南回答，不派现场工具。产品操作、版本或指南未覆盖的知识用 retrieve_kb 补充。\n"
                 "问「项目对接人 / 项目经理 / 销售是谁」→ 直接用上方「项目主数据角色」回答，"
                 "complexity=simple，**不要**派 project_info（现场档案是补充，对接人权威在 project 表）。\n"
                 "若用户要看现场信息，或问题依赖车型、软件版本、外设、业务系统、档案人员、风险"

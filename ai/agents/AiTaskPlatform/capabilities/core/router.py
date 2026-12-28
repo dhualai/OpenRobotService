@@ -29,7 +29,7 @@ from ai.core.logging import get_logger
 logger = get_logger("TASK_AGENT")
 
 # 可用 intent
-INTENTS = ["pure_chat", "workflow", "project_role", "attachment_analysis", "log_analysis", "image_analysis", "history", "code", "general"]
+INTENTS = ["pure_chat", "workflow", "project_role", "howto", "attachment_analysis", "log_analysis", "image_analysis", "history", "code", "general"]
 
 # 置信度阈值（低于则回退）
 CONFIDENCE_THRESHOLD = 0.6
@@ -43,13 +43,18 @@ class Router:
     )
 
     @staticmethod
-    def _build_prompt(query: str, has_attachments: bool, has_logs: bool) -> str:
+    def _build_prompt(query: str, has_attachments: bool, has_logs: bool, guide_index: str = "") -> str:
         hint = []
         if has_attachments:
             hint.append("- 有工单附件")
         if has_logs:
             hint.append("- 附件含日志文件")
         hint_str = ("\n".join(hint)) or "- 无附件"
+        guide_hint = (
+            f"- 可选排查指南：{guide_index}。按本轮要学习的方法或待查现象选最相关的至多两项，"
+            "无关选空数组。\n" if guide_index else ""
+        )
+        guide_field = ', "guides": [编号]' if guide_index else ""
         return (
             "判断下面用户问题的意图（从候选里选一个）：\n\n"
             f"## 工单上下文\n{hint_str}\n\n"
@@ -59,6 +64,7 @@ class Router:
             "- workflow : 只要求操作本工单或咨询本单当前如何流转、由谁操作。设备操作、USP任务流程不属于工单流转。"
             "如果还需要技术分析，选相应分析意图并设 also_workflow=true，其他情况为 false。\n"
             "- project_role : 只查项目主数据里登记的人员。若还涉及故障归因、责任判断或分工，按实际业务意图选择。\n"
+            "- howto : 仅请教操作或排查方法。要求实际查询、解读结果或诊断现场时选相应分析意图。\n"
             "- attachment_analysis : 需要阅读工单所附文档或综合多种附件。\n"
             "- log_analysis  : 明确要分析日志、看错误/异常/时序\n"
             "- image_analysis: 明确要看图片/截图/照片\n"
@@ -69,8 +75,9 @@ class Router:
             "- challenge 表示质疑先前判断或要求重新核验。仅补充信息不算质疑。\n"
             "- all_images 表示明确需要所有图片，而非只分析所引用的图。\n"
             "- platform 表示问题对象是摇人吧工单系统自身。提单渠道或现场描述提到的平台名不决定归属。\n"
-            "输出 JSON（无其他文字）：\n"
-            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false, "also_workflow": true|false, "all_images": true|false, "platform": true|false}'
+            f"{guide_hint}输出 JSON（无其他文字）：\n"
+            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false, "also_workflow": true|false, "all_images": true|false, "platform": true|false'
+            + guide_field + '}'
         )
 
     @staticmethod
@@ -91,6 +98,7 @@ class Router:
         if isinstance(data, dict) and data.get("intent") in INTENTS:
             return {
                 "intent": data["intent"],
+                **({"guides": data["guides"]} if isinstance(data.get("guides"), list) else {}),
                 **{k: True for k in ("also_workflow", "all_images", "platform") if data.get(k) is True},
                 "confidence": float(data.get("confidence", 0)),
                 # challenge：用户是否在质疑此前的结论。分类器没给就按「不是」处理（保守）。
@@ -105,6 +113,7 @@ class Router:
         query: str,
         has_attachments: bool = False,
         has_logs: bool = False,
+        guide_index: str = "",
     ) -> Optional[dict]:
         """完整分类结果：{"intent","confidence","challenge"}。
 
@@ -115,9 +124,9 @@ class Router:
             return None
         try:
             raw = await llm_client.complete(
-                prompt=cls._build_prompt(query, has_attachments, has_logs),
+                prompt=cls._build_prompt(query, has_attachments, has_logs, guide_index),
                 system_prompt=cls._SYSTEM_PROMPT,
-                max_tokens=96,
+                max_tokens=128 if guide_index else 96,
                 temperature=0.0,
             )
         except Exception as e:

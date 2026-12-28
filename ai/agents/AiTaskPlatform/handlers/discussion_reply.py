@@ -213,6 +213,8 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
     # 规划可能将本单判作咨询，普通回复仍需看到同一份适用范围。
     if not platform and not runtime.get("workflow_only") and runtime.get("usp_product_context"):
         prompt += runtime["usp_product_context"]
+    if not light and not platform:
+        prompt += runtime.get("guidance", "")
     prompt = await _append_round_supplements(task_id, runtime, prompt)
     if proactive:
         system_prompt += (
