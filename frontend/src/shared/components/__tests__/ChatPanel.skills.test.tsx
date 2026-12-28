@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 const listeners = new Set<() => void>();
 const authState = {
-  token: 'tok', name: '测试', username: 'tester',
+  token: 'tok', name: '测试', username: 'tester', userId: '',
   departmentId: '34555bff-3321-4628-9a21-31d3beb5a0d0',
   uspProductAccess: true,
 };
@@ -65,11 +65,13 @@ const mockAppendMessage = vi.fn();
 const mockListSkills = vi.fn();
 const mockListRefTickets = vi.fn();
 const mockFetchUspVersions = vi.fn();
+const mockFetchUspMembers = vi.fn();
 const mockPrepareQuick = vi.fn();
 
 vi.mock('@/api/usp', () => ({
   fetchUspVersions: () => mockFetchUspVersions(),
   fetchUspManagedVersions: () => mockFetchUspVersions(),
+  fetchUspMembers: (...args: unknown[]) => mockFetchUspMembers(...args),
   fetchUspMemberOptions: () => Promise.resolve({
     department_id: 'dept-1', department_name: '智能规划研究院', items: [],
   }),
@@ -179,6 +181,8 @@ describe('ChatPanel Skill 选择器', () => {
     mockListRefTickets.mockReset();
     mockListRefTickets.mockResolvedValue([]);
     mockPrepareQuick.mockReset();
+    authState.userId = '';
+    mockFetchUspMembers.mockReset();
     mockFetchUspVersions.mockReset();
     mockFetchUspVersions.mockResolvedValue({
       items: [{ version_id: '2.10.1' }, { version_id: '2.10.2' }, { version_id: '2.10.3' }],
@@ -513,16 +517,30 @@ describe('ChatPanel Skill 选择器', () => {
     });
   });
 
-  it('快速提单 USP 版本题：弹版本面板，选定后生成草稿并打开确认弹窗', async () => {
+  it.each([
+    { label: '测试账号的 Bug 单默认上周', role: '测试', type: 'bug', expected: '2.10.2', automatic: true },
+    { label: '非测试账号的 Bug 单沿用手选', role: '前端', type: 'bug', expected: '2.10.3', automatic: false },
+    { label: '测试账号的需求单沿用手选', role: '测试', type: 'feature', expected: '2.10.3', automatic: false },
+  ])('快速提单 USP 版本题：$label', async ({ role, type, expected, automatic }) => {
+    authState.userId = 'usr-qa';
+    mockFetchUspVersions.mockResolvedValue({
+      items: [
+        { version_id: '2.10.3', status: '当前', development_start: '2026-11-23T09:00:00+08:00' },
+        { version_id: '2.10.2', status: '历史', development_start: '2026-11-16T09:00:00+08:00' },
+      ],
+      versions: [{ id: 'release-current', semver: '2.10.3' }],
+      current_version_id: '2.10.3', next_refresh_at: '2026-11-30T09:00:00+08:00', can_edit: true,
+    });
+    mockFetchUspMembers.mockResolvedValue({ items: [{ user_id: 'usr-qa', role }] });
     mockPrepareQuick.mockResolvedValue({
       code: 0,
       data: {
         stage: 'draft_ready',
         missing_fields: [],
         draft: {
-          type: 'bug', title: '车在二楼不动', description: '车在二楼不动',
+          type, title: '车在二楼不动', description: '车在二楼不动',
           project: 'USP产品', project_id: '000', quick_intake: true,
-          usp_version: { id: 'usp_v2103', semver: 'v2.10.3' },
+          usp_version: { id: expected, semver: expected },
         },
       },
     });
@@ -533,7 +551,7 @@ describe('ChatPanel Skill 选择器', () => {
         action: 'ask', message: '请选择对应的 USP 版本。',
         version_ask: true,
         quick_ticket: {
-          ticket_type: 'bug', summary: '车在二楼不动',
+          ticket_type: type, summary: '车在二楼不动',
           project: 'USP产品', project_id: '000', stage: 'version',
         },
       }],
@@ -547,18 +565,28 @@ describe('ChatPanel Skill 选择器', () => {
     await act(async () => { fireEvent.change(input, { target: { value: '提bug：车在二楼不动' } }); });
     await act(async () => { fireEvent.click(screen.getByTestId('chat-send')); });
 
-    const sheet = await screen.findByTestId('quick-version-sheet');
-    expect(within(sheet).getByText('v2.10.3')).toBeTruthy();
-
-    await act(async () => { fireEvent.click(within(sheet).getByText('v2.10.3')); });
+    if (!automatic) {
+      const sheet = await screen.findByTestId('quick-version-sheet');
+      const current = await within(sheet).findByText('v2.10.3');
+      expect(mockPrepareQuick).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(current); });
+    }
     await waitFor(() => expect(mockPrepareQuick).toHaveBeenCalled());
     expect(mockPrepareQuick.mock.calls[0][0]).toMatchObject({
       project: 'USP产品',
       project_id: '000',
-      usp_version: { id: '2.10.3', semver: '2.10.3' },
+      usp_version: { id: expected, semver: expected },
     });
     const modal = await screen.findByTestId('quick-ticket-confirm-modal');
     expect(modal).toBeVisible();
+    const versionSelect = within(modal).getByRole('option', { name: new RegExp(`v${expected}`) }).closest('select');
+    expect(versionSelect).toHaveValue(expected);
+    if (automatic && versionSelect) {
+      fireEvent.change(versionSelect, { target: { value: '2.10.3' } });
+      expect(versionSelect).toHaveValue('2.10.3');
+    }
+    if (type === 'bug') expect(mockFetchUspMembers).toHaveBeenCalledWith('2.10.3', 'release-current');
+    else expect(mockFetchUspMembers).not.toHaveBeenCalled();
     // 关闭弹窗并等 Popup 过渡结束，避免 react-transition-group 定时器在测试环境销毁后触发
     await act(async () => {
       fireEvent.click(within(modal).getByLabelText('关闭'));

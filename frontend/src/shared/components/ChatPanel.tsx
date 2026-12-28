@@ -1792,7 +1792,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     sessionId: string;
     project: string;
     projectId: string;
+    isBug: boolean;
   } | null>(null);
+  const quickVersionAskRef = useRef(quickVersionAsk);
+  useEffect(() => { quickVersionAskRef.current = quickVersionAsk; }, [quickVersionAsk]);
   // 快速提单 USP产品 的简化确认弹窗（与 ticketConfirm 大弹窗并行，互斥打开）
   const [quickConfirm, setQuickConfirm] = useState<{
     visible: boolean;
@@ -2665,12 +2668,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
           // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板
           if (data.version_ask && data.quick_ticket) {
-            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            const qt = data.quick_ticket as { project?: string; project_id?: string; ticket_type?: string };
             setQuickVersionAsk({
               visible: true,
               sessionId: sid,
               project: String(qt.project || 'USP产品'),
               projectId: String(qt.project_id || ''),
+              isBug: qt.ticket_type === 'bug',
             });
           }
           // 车型追问气泡（0930）：附件+文字路径与纯文字路径统一挂可点按钮
@@ -3145,12 +3149,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
           // 快速提单（ORS-1332）：USP产品 选完项目 → 弹版本面板（版本列表由面板拉取）
           if (currentEvent === 'result' && data.version_ask && data.quick_ticket) {
-            const qt = data.quick_ticket as { project?: string; project_id?: string };
+            const qt = data.quick_ticket as { project?: string; project_id?: string; ticket_type?: string };
             setQuickVersionAsk({
               visible: true,
               sessionId: sid,
               project: String(qt.project || 'USP产品'),
               projectId: String(qt.project_id || ''),
+              isBug: qt.ticket_type === 'bug',
             });
           }
           // 车型追问气泡（0930）：result 携带 vehicle_choices → 挂到本轮 assistant
@@ -4016,12 +4021,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         project_id: ask.projectId,
         ...quickBody,
       });
+      if (convRef.current !== convAtRequest || quickVersionAskRef.current !== ask) return;
       if (res?.code !== 0 || !res?.data?.draft) {
         Toast({ message: res?.message || '生成工单草稿失败，请重试', theme: 'error' });
         return;
       }
       const draft = res.data.draft as TicketDraft;
-      if (convRef.current !== convAtRequest) return; // 请求期间已切走会话
       setQuickVersionAsk(null);
       if (isQuickUspDraft(draft)) {
         setQuickConfirm({ visible: true, sessionId: ask.sessionId, draft });
@@ -5265,6 +5270,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         {/* 快速提单（ORS-1332）：USP产品 版本选择面板 */}
         <QuickVersionSheet
           visible={!!quickVersionAsk?.visible}
+          preferPreviousForBug={quickVersionAsk?.isBug}
           onClose={() => {
             const ask = quickVersionAsk;
             setQuickVersionAsk(null);

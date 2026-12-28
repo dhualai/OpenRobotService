@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '@/stores/auth';
 import UspProduct from '../admin/UspProduct';
 import UspFeatures from '../admin/UspFeatures';
 import { ProductContext } from '../admin/components/productApi';
@@ -60,6 +61,16 @@ function renderPage(url = '/admin/usp', product: 'usp' | 'ors' = 'usp') {
 }
 
 const releaseUrl = '/version-management/release';
+const tester = { user_id: 'usp-tester', role: '测试', name: '测试同事', username: 'tester', default_for: [] };
+const weeklyVersions = {
+  items: [
+    { version_id: '2.11.8', status: '计划中', development_start: '2026-12-14T09:00:00+08:00' },
+    { version_id: '2.11.0', status: '当前', development_start: '2026-12-07T09:00:00+08:00' },
+    { version_id: '2.10.0', status: '历史', development_start: '2026-11-30T09:00:00+08:00' },
+    { version_id: '2.10.7', status: '历史', development_start: '2026-11-23T09:00:00+08:00' },
+  ],
+  current_version_id: '2.11.0', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true,
+};
 const releaseTaskOptions = { can_edit: true, product_manager: { id: 'pm', name: '产品经理' }, using_default_steps: false,
   steps: [{ id: '101', step_name: '版本规划' }, { id: '102', step_name: '发布验证' }] };
 
@@ -99,7 +110,62 @@ describe('USP 产品页', () => {
     api.saveUspKnowledgeRelease.mockReset();
     api.saveUspKnowledgeRelease.mockImplementation(async (versionId: string, payload: object) => ({ ...editableRelease, ...payload, version_id: versionId, revision: 'r2' }));
   });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { cleanup(); useAuthStore.setState({ userId: '' }); vi.useRealTimers(); });
+
+  it('默认选版：按当前版本的测试角色打开准确的上周版本，手动选回当前不会跳走', async () => {
+    useAuthStore.setState({ userId: tester.user_id });
+    api.fetchUspManagedVersions.mockResolvedValue(weeklyVersions);
+    api.fetchUspMembers.mockResolvedValueOnce({ items: [tester], can_edit: true });
+    renderPage();
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.10.0');
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.0', 'release-1');
+    expect(await screen.findByText('历史版本说明')).toBeInTheDocument();
+    expect(api.fetchUspKnowledgeRelease).not.toHaveBeenCalledWith('2.11.0');
+
+    fireEvent.change(screen.getByRole('combobox', { name: '选择版本' }), { target: { value: '2.11.0' } });
+    expect(await screen.findByText('真实新增内容')).toBeInTheDocument();
+    await act(async () => { fireEvent.focus(window); });
+    expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+  });
+
+  it.each(['/admin/usp?version=2.11.0', '/admin/usp?version=2.10.7', releaseUrl, '/admin/ors'])('默认选版：不覆盖直达版本，也不影响其他页面 %s', async (url) => {
+    useAuthStore.setState({ userId: tester.user_id });
+    api.fetchUspManagedVersions.mockResolvedValue(weeklyVersions);
+    api.fetchUspMembers.mockResolvedValue({ items: [tester], can_edit: true });
+    const product = url === '/admin/ors' ? 'ors' : 'usp';
+    if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
+    renderPage(url, product);
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue(url.endsWith('2.10.7') ? '2.10.7' : '2.11.0');
+  });
+
+  it('默认选版：跨周刷新后按新当前版本重新确认测试角色', async () => {
+    useAuthStore.setState({ userId: tester.user_id });
+    api.fetchUspManagedVersions.mockResolvedValueOnce(weeklyVersions).mockResolvedValue({
+      ...weeklyVersions, current_version_id: '2.11.8', next_refresh_at: '2026-12-21T09:00:00+08:00',
+      items: weeklyVersions.items.map((version) => version.version_id === '2.11.8'
+        ? { ...version, status: '当前' } : { ...version, status: '历史' }),
+    });
+    api.fetchUspMembers.mockImplementation(async (versionId: string) => ({ items: versionId === '2.11.0' ? [tester] : [], can_edit: true }));
+    renderPage();
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.10.0');
+
+    vi.setSystemTime(new Date('2026-12-14T01:00:00Z'));
+    await act(async () => { fireEvent.focus(window); });
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.8');
+    expect(api.fetchUspMembers).toHaveBeenCalledWith('2.11.8', undefined);
+  });
+
+  it.each(['非测试角色', '其他测试账号', '角色读取失败', '上周缺少版本'])('默认选版：%s 时仍打开当前开发版本', async (scenario) => {
+    useAuthStore.setState({ userId: tester.user_id });
+    api.fetchUspManagedVersions.mockResolvedValue(scenario === '上周缺少版本'
+      ? { ...weeklyVersions, items: weeklyVersions.items.filter(({ version_id }) => version_id !== '2.10.0') }
+      : weeklyVersions);
+    if (scenario === '角色读取失败') api.fetchUspMembers.mockRejectedValueOnce(new Error('人员请求失败'));
+    else api.fetchUspMembers.mockResolvedValue({ items: [scenario === '非测试角色' ? { ...tester, role: '前端' }
+      : scenario === '其他测试账号' ? { ...tester, user_id: 'different-user' } : tester], can_edit: true });
+    renderPage();
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.0');
+  });
 
   it('版本加载后不展示版本定制分支卡片', async () => {
     renderPage();
@@ -372,6 +438,13 @@ describe('USP 产品页', () => {
     expect(await screen.findByText('暂无测试报告')).toBeInTheDocument();
     expect(screen.getByText('通知暂未接入')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /新增分支|添加 tip/ })).not.toBeInTheDocument();
+  });
+
+  it.each(['usp', 'ors'] as const)('%s 产品页在版本文档正上方展示自动化测试与通知', async (product) => {
+    if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
+    renderPage(`/admin/${product}`, product);
+    const reports = await screen.findByRole('region', { name: '自动化测试与通知' });
+    expect(reports.nextElementSibling).toHaveAttribute('aria-label', '版本文档');
   });
 
   it('产品页切换版本时重新读取人员和 Release，不再显示旧的 Release 入口', async () => {
