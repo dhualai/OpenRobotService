@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -56,7 +57,8 @@ def _compute_avg_score(feedbacks: dict) -> float:
 
 async def _settle_due_reviews(db: AsyncSession) -> int:
     """扫描到期的评审需求单并结算，返回结算条数。"""
-    now = datetime.now()
+    # curr_step_endtime 约定用 naive UTC 存库，查询窗口也必须用 UTC
+    now = datetime.utcnow()
     # 截止前 24H 的时间窗口：endtime 在 (now, now + 24H] 之间
     window_end = now + timedelta(hours=SETTLE_BEFORE_HOURS)
 
@@ -85,7 +87,7 @@ async def _settle_due_reviews(db: AsyncSession) -> int:
         avg = _compute_avg_score(feedbacks)
         meta["review_avg_score"] = round(avg, 2)
         meta["review_settled"] = True
-        meta["review_settled_at"] = int(datetime.now().timestamp())
+        meta["review_settled_at"] = int(time.time())
 
         if avg <= PASS_SCORE:
             # 均分 ≤ 3：标记为补充需求状态（status 不变，用 meta 标记）

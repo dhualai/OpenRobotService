@@ -5745,8 +5745,9 @@ async def submit_requirement_supplement(
     ticket.metadata_info = meta
 
     # 重置评审截止时间（48H）；status 保持 in_progress 不变
+    # curr_step_endtime 约定用 naive UTC 存库（与其他节点时间写入一致）
     from datetime import datetime, timedelta
-    ticket.curr_step_endtime = datetime.now() + timedelta(hours=48)
+    ticket.curr_step_endtime = datetime.utcnow() + timedelta(hours=48)
 
     await db.commit()
 
