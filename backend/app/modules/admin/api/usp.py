@@ -321,6 +321,31 @@ def create_version(
     return {**get_versions(db, actor), "version_id": version_id}
 
 
+@router.post("/versions/{version_id}/skip")
+def skip_version(
+    version_id: VersionId,
+    body: VersionCreate,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(get_current_active_user_from_token),
+):
+    if not can_edit_members(actor):
+        raise HTTPException(403, detail="需要智库编辑或管理员权限才能维护版本")
+    current_id = normalize_version_id(version_id)
+    target_id = normalize_version_id(body.version_id)
+    now = version_schedule.utcnow()
+    try:
+        version_schedule.skip_current_version(db, now, kb_browse.KB_ROOT, current_id, target_id, actor.get("id") or actor["username"])
+        listing = version_schedule.version_listing(db, now)
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409, detail=str(error)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="版本配置发生冲突，请刷新后重试") from None
+    return {**listing, "can_edit": True, "version_id": target_id}
+
+
 @router.patch("/versions/{version_id}")
 def rename_version(
     version_id: VersionId,

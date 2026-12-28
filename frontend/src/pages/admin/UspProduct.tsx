@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
+import { skipUspCurrentVersion } from '@/api/usp';
 import { setOrsCurrentVersion } from '@/api/ors';
+import { ApiError } from '@/api/client';
 import { useProductApi } from './components/productApi';
 import { uspVersionStatus } from '@/shared/utils/uspVersion';
 import { UspCard, UspResourceState } from './components/UspCard';
@@ -31,10 +33,14 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const [releaseContext, setReleaseContext] = useState<{ versionId: string; managed: UspManagedVersions } | null>(null);
   const selection = releaseContext?.managed || managed.data;
   const versions = selection?.items || [];
-  const activeId = releaseContext?.versionId || (versions.some((version) => version.version_id === selectedId) ? selectedId : selection?.current_version_id || '');
+  const currentId = selection?.current_version_id || '';
+  const activeId = releaseContext?.versionId || (versions.some((version) => version.version_id === selectedId) ? selectedId : currentId);
   const release = resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === activeId);
   const statusFor = (version: UspManagedVersion) => version.status || (version.version_id === selection?.current_version_id ? '当前' : manual ? '计划中' : uspVersionStatus(version.version_id, new Date()));
   const activeVersion = versions.find((version) => version.version_id === activeId);
+  const nextPlannedId = selection?.next_planned_version_id;
+  const canSkip = !manual && !releaseOnly && selection?.can_edit && currentId && activeId === currentId && nextPlannedId;
+  const skipDisabled = Boolean(editor || releaseContext || currentSaving || managed.loading || managed.error);
   const reloadManaged = managed.reload;
   const nextRefreshAt = managed.data?.next_refresh_at;
   useEffect(() => {
@@ -79,6 +85,20 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
       setCurrentSaving(false);
     }
   };
+  const skipCurrent = async () => {
+    if (!canSkip || !nextPlannedId || skipDisabled) return;
+    if (!window.confirm(`跳过 v${currentId}，将 v${nextPlannedId} 提前为本周开发版本？\n原版本的工单、文档和 Release 等资料会保留。`)) return;
+    setCurrentSaving(true);
+    setCurrentError('');
+    try {
+      onVersionSaved(await skipUspCurrentVersion(currentId, nextPlannedId));
+    } catch (failure) {
+      setCurrentError(failure instanceof Error ? failure.message : '跳过当前版本失败，请重试');
+      if (failure instanceof ApiError && failure.statusCode === 409) reloadManaged();
+    } finally {
+      setCurrentSaving(false);
+    }
+  };
 
   return (
     <div className={releaseOnly ? 'usp-product' : 'admin-view usp-product'}>
@@ -91,6 +111,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
               {versions.map((version) => <option key={version.version_id} value={version.version_id}>v{version.version_id}（{statusFor(version)}）</option>)}
             </select></>}
             {selection?.can_edit && <><button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving} onClick={() => setEditor('create')}>新增版本</button>{activeId && <button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving || resource.loading || Boolean(resource.error)} title={resource.loading || resource.error ? '等待 Release 映射完成后再迁移历史配置' : undefined} onClick={() => setEditor('rename')}>修改版本号</button>}{manual && activeId && activeId !== selection.current_version_id && <button className="usp-button usp-button--primary" type="button" disabled={releaseContext !== null || editor !== null || currentSaving} onClick={setCurrent}>{currentSaving ? '正在切换…' : '设为当前开发版本'}</button>}</>}
+            {canSkip && <button className="usp-button" type="button" disabled={skipDisabled} onClick={skipCurrent}>{currentSaving ? '正在切换…' : '跳过当前版本'}</button>}
           </div>
         </section>
         <p className="usp-hint">{manual ? '版本号和当前开发版本均由人工维护，不按日期自动创建或切换版本。' : '每周一 09:00（北京时间）更新开发版本，人工指定的版本号优先。'}</p>

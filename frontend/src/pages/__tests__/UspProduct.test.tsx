@@ -32,7 +32,7 @@ const api = vi.hoisted(() => ({
   fetchUspVersions: vi.fn(), fetchUspRelease: vi.fn(), fetchUspKnowledgeRelease: vi.fn(), fetchUspRequirements: vi.fn(),
   fetchUspGraph: vi.fn(), fetchUspMembers: vi.fn(), fetchUspMemberOptions: vi.fn(), saveUspMembers: vi.fn(),
   fetchUspDocuments: vi.fn(), saveUspDocuments: vi.fn(),
-  fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(),
+  fetchUspManagedVersions: vi.fn(), createUspVersion: vi.fn(), renameUspVersion: vi.fn(), skipUspCurrentVersion: vi.fn(),
   saveUspKnowledgeRelease: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
   fetchUspKnowledgeReleaseByPath: vi.fn(), saveUspKnowledgeReleaseByPath: vi.fn(),
   fetchUspReleaseTask: vi.fn(), triggerUspReleaseTask: vi.fn(),
@@ -60,6 +60,15 @@ function renderPage(url = '/admin/usp', product: 'usp' | 'ors' = 'usp') {
 }
 
 const releaseUrl = '/version-management/release';
+const weeklyVersions = {
+  items: [
+    { version_id: '2.11.8', status: '计划中', development_start: '2026-12-14T09:00:00+08:00' },
+    { version_id: '2.11.0', status: '当前', development_start: '2026-12-07T09:00:00+08:00' },
+    { version_id: '2.10.0', status: '历史', development_start: '2026-11-30T09:00:00+08:00' },
+    { version_id: '2.10.7', status: '历史', development_start: '2026-11-23T09:00:00+08:00' },
+  ],
+  current_version_id: '2.11.0', next_refresh_at: '2026-12-14T09:00:00+08:00', can_edit: true,
+};
 const releaseTaskOptions = { can_edit: true, product_manager: { id: 'pm', name: '产品经理' }, using_default_steps: false,
   steps: [{ id: '101', step_name: '版本规划' }, { id: '102', step_name: '发布验证' }] };
 
@@ -100,6 +109,42 @@ describe('USP 产品页', () => {
     api.saveUspKnowledgeRelease.mockImplementation(async (versionId: string, payload: object) => ({ ...editableRelease, ...payload, version_id: versionId, revision: 'r2' }));
   });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('确认跳过后打开被提前的版本，取消时不修改排期', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    api.fetchUspManagedVersions.mockResolvedValue({ ...weeklyVersions, next_planned_version_id: '2.11.8' });
+    api.skipUspCurrentVersion.mockResolvedValue({ ...weeklyVersions, version_id: '2.11.8', current_version_id: '2.11.8', next_planned_version_id: null,
+      items: weeklyVersions.items.map((item) => ({ ...item, status: item.version_id === '2.11.8' ? '当前' : '历史' })),
+    });
+    try {
+      renderPage();
+      const skip = await screen.findByRole('button', { name: '跳过当前版本' });
+      fireEvent.click(skip);
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/v2\.11\.0.*v2\.11\.8/));
+      expect(api.skipUspCurrentVersion).not.toHaveBeenCalled();
+      fireEvent.click(skip);
+      expect(api.skipUspCurrentVersion).toHaveBeenCalledWith('2.11.0', '2.11.8');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: '选择版本' })).toHaveValue('2.11.8'));
+      expect(screen.getByRole('option', { name: 'v2.11.0（历史）' })).toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it.each([
+    ['/admin/usp', 'usp', { can_edit: false }],
+    ['/admin/usp', 'usp', { next_planned_version_id: null }],
+    ['/admin/usp?version=2.10.0', 'usp', {}],
+    ['/admin/ors', 'ors', {}],
+    [releaseUrl, 'usp', {}],
+  ] as const)('不在不支持跳过的视图中显示按钮：%s', async (url, product, overrides) => {
+    api.fetchUspManagedVersions.mockResolvedValue({ ...weeklyVersions, next_planned_version_id: '2.11.8', ...overrides });
+    if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
+    renderPage(url, product);
+    await screen.findByRole('combobox', { name: '选择版本' });
+    expect(screen.queryByRole('button', { name: '跳过当前版本' })).not.toBeInTheDocument();
+  });
+
 
   it('版本加载后不展示版本定制分支卡片', async () => {
     renderPage();
