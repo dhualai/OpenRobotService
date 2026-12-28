@@ -4,7 +4,7 @@
 1. 咨询类问题 → LLM 自己调 search_kb → 基于检索结果回答
 2. 咨询不满意 → 提单 → submit_ticket 工具 → 追问/弹窗
 
-运行：python ai/scripts/test_diag_tool_loop.py
+运行：python ai/scripts/check_diag_tool_loop.py
 """
 import asyncio
 import os

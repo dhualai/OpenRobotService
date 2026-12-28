@@ -1,7 +1,7 @@
 """取消提单场景验证：收集过程中说「不提单了」→ 状态清空恢复正常。
 
 通过 run_in_copy.py 运行：
-  python run_in_copy.py scripts/test_tool_loop_cancel.py
+  python run_in_copy.py scripts/check_tool_loop_cancel.py
 """
 import asyncio
 import os

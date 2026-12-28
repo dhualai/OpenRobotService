@@ -25,75 +25,13 @@ if _env_file.exists():
     print(f"[OK] 已加载 {_env_file}")
 
 
-def _preload_database_module():
-    """直接从文件加载 ai.core.database，绕过 ai/core/__init__.py 的 qdrant 依赖。"""
-    import importlib.util
-    import types
-
-    # 1. 创建 ai / ai.core 空包，避免触发 __init__.py
-    if "ai" not in sys.modules:
-        ai_pkg = types.ModuleType("ai")
-        ai_pkg.__path__ = [str(_project_root / "ai")]
-        sys.modules["ai"] = ai_pkg
-    if "ai.core" not in sys.modules:
-        core_pkg = types.ModuleType("ai.core")
-        core_pkg.__path__ = [str(_project_root / "ai" / "core")]
-        sys.modules["ai.core"] = core_pkg
-
-    # 2. 从文件加载 database.py
-    db_file = _project_root / "ai" / "core" / "database.py"
-    spec = importlib.util.spec_from_file_location("ai.core.database", db_file)
-    db_mod = importlib.util.module_from_spec(spec)
-    sys.modules["ai.core.database"] = db_mod
-    spec.loader.exec_module(db_mod)
-    return db_mod
-
-
-def _load_report_modules():
-    """直接从文件加载报告模块，绕过 agents/__init__.py 的完整导入链。"""
-    import importlib.util
-    import types
-
-    # 确保 ai.agents 和 ai.agents.AiDataAnalysisPlatform 作为空包存在
-    for mod_name, sub_dir in [
-        ("ai.agents", "agents"),
-        ("ai.agents.AiDataAnalysisPlatform", "agents/AiDataAnalysisPlatform"),
-    ]:
-        if mod_name not in sys.modules:
-            pkg = types.ModuleType(mod_name)
-            pkg.__path__ = [str(_project_root / "ai" / sub_dir)]
-            sys.modules[mod_name] = pkg
-
-    # 按依赖顺序加载模块
-    module_files = [
-        ("ai.agents.AiDataAnalysisPlatform.report_schemas", "agents/AiDataAnalysisPlatform/report_schemas.py"),
-        ("ai.agents.AiDataAnalysisPlatform.config", "agents/AiDataAnalysisPlatform/config.py"),
-        ("ai.agents.AiDataAnalysisPlatform.llm_client", "agents/AiDataAnalysisPlatform/llm_client.py"),
-        ("ai.agents.AiDataAnalysisPlatform.report_prompts", "agents/AiDataAnalysisPlatform/report_prompts.py"),
-        ("ai.agents.AiDataAnalysisPlatform.report_generator", "agents/AiDataAnalysisPlatform/report_generator.py"),
-    ]
-    loaded = {}
-    for mod_name, rel_path in module_files:
-        if mod_name in sys.modules:
-            loaded[mod_name.split(".")[-1]] = sys.modules[mod_name]
-            continue
-        file_path = _project_root / "ai" / rel_path
-        spec = importlib.util.spec_from_file_location(mod_name, file_path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod_name] = mod
-        spec.loader.exec_module(mod)
-        loaded[mod_name.split(".")[-1]] = mod
-    return loaded
-
-
-async def test_data_collection():
+async def check_data_collection():
     """测试数据采集（不需要 LLM）。"""
     print("\n" + "=" * 60)
     print("  测试 1：数据库连通性 & 数据采集")
     print("=" * 60)
 
-    # 使用预加载的数据库模块
-    db_mod = _preload_database_module()
+    from ai.core import database as db_mod
     SessionLocal = db_mod.SessionLocal
     Task = db_mod.Task
     ProjectDelivery = db_mod.ProjectDelivery
@@ -126,8 +64,7 @@ async def test_data_collection():
 
     # 3. 用 ReportDataCollector 采集
     print("\n--- ReportDataCollector 采集测试 ---")
-    mods = _load_report_modules()
-    ReportDataCollector = mods["report_generator"].ReportDataCollector
+    from ai.agents.AiDataAnalysisPlatform.report_generator import ReportDataCollector
 
     today = date.today()
     start = datetime.combine(today, datetime.min.time())
@@ -156,7 +93,7 @@ async def test_data_collection():
         return False
 
 
-async def test_report_generation():
+async def check_report_generation():
     """测试完整报告生成（需要 LLM 服务）。"""
     print("\n" + "=" * 60)
     print("  测试 2：完整日报生成（调用 LLM）")
@@ -173,10 +110,9 @@ async def test_report_generation():
         return
 
     try:
-        mods = _load_report_modules()
-        generate_report = mods["report_generator"].generate_report
+        from ai.agents.AiDataAnalysisPlatform.report_generator import generate_report
         # 项目必选：从数据库取第一个项目 code 作为报告范围
-        db_mod = _preload_database_module()
+        from ai.core import database as db_mod
         db = db_mod.SessionLocal()
         try:
             first_project_code = (
@@ -214,12 +150,11 @@ async def main():
     print("=" * 60)
     print("  日报/周报功能测试")
     print(f"  日期: {date.today().isoformat()}")
-    print(f"  DATABASE_URL: {os.getenv('DATABASE_URL', '(默认)')[:60]}...")
     print("=" * 60)
 
-    ok = await test_data_collection()
+    ok = await check_data_collection()
     if ok:
-        await test_report_generation()
+        await check_report_generation()
 
     print("\n" + "=" * 60)
     print("  测试完成")

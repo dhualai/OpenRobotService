@@ -1,7 +1,7 @@
 """USP 偏置修复验证：不带"服务号"关键词的问法应归到服务号平台，而非 USP。
 
 用法:
-    python -m ai.tools.test_platform_bias
+    python -m ai.tools.check_platform_bias
 """
 import asyncio
 import json

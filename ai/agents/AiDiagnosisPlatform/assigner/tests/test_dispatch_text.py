@@ -5,12 +5,10 @@
     pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_dispatch_text.py -v
 """
 
-import pytest
-
 from ai.agents.AiDiagnosisPlatform.assigner.recall.dispatch_text import (
-    build_dispatch_ticket_text,
-    _slot,
     _DESC_MAX,
+    _slot,
+    build_dispatch_ticket_text,
 )
 
 
@@ -40,7 +38,9 @@ class TestBuildDispatchTicketText:
     def test_skip_empty_omits_empty_slots(self):
         """正常流程：skip_empty=True 时空车型/故障码不写栏。"""
         text = build_dispatch_ticket_text(
-            title="test", description="desc", skip_empty=True,
+            title="test",
+            description="desc",
+            skip_empty=True,
         )
         assert "车型" not in text
         assert "故障码" not in text
@@ -48,8 +48,10 @@ class TestBuildDispatchTicketText:
     def test_skip_empty_keeps_filled_slots(self):
         """正常流程：skip_empty=True 但有值仍写出。"""
         text = build_dispatch_ticket_text(
-            title="t", description="d",
-            robot_type="S20", fault_code="E1001",
+            title="t",
+            description="d",
+            robot_type="S20",
+            fault_code="E1001",
             skip_empty=True,
         )
         assert "车型：S20" in text

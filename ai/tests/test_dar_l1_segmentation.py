@@ -1,19 +1,41 @@
-# -*- coding: utf-8 -*-
-"""dar_l1 长会话分窗单测（0913：输出截断致后半 rounds 落默认值 → 滑窗续号）。
+"""直答率 L1 的话题切分、分窗续号和降级行为。"""
 
-mock _classify_once（不依赖 LLM），验证 classify 的窗口切分与 topic 续号拼接。
-跑法：python -m pytest ai/tests/test_dar_l1_window.py -q
-"""
 import asyncio
-import importlib.util
-import os
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_SRC = os.path.join(_HERE, "..", "scripts", "dar_l1.py")
+import pytest
 
-_spec = importlib.util.spec_from_file_location("dl1w", _SRC)
-dl1 = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(dl1)
+from ai.scripts import dar_l1 as dl1
+
+
+def _cls(topics):
+    return [{"q": True, "t": False, "topic": t} for t in topics]
+
+
+@pytest.mark.parametrize(
+    ("topics", "expected"),
+    [
+        pytest.param([0, 0, 1, 1, 2], [[0, 1], [2, 3], [4]], id="contiguous"),
+        pytest.param([0, 1, 0], [[0], [1], [2]], id="return-to-topic"),
+        pytest.param([0, 0, 1, 1, 1], [[0, 1], [2, 3, 4]], id="manual-renumber"),
+        pytest.param([], [], id="empty"),
+    ],
+)
+def test_segments_split_on_topic_change(topics, expected):
+    assert dl1._segments(_cls(topics)) == expected
+
+
+def test_missing_topic_key_treated_as_zero():
+    """缺 topic 字段的回合按 0 处理，不炸。"""
+    cls = [{"q": True, "t": False}, {"q": True, "t": False}, {"q": True, "t": False, "topic": 1}]
+    assert dl1._segments(cls) == [[0, 1], [2]]
+
+
+def test_segments_partition_all_rounds():
+    """不丢回合、不重回合：各段长度和 = 回合数，索引恰好覆盖 0..n-1。"""
+    for topics in ([0, 1, 0, 2, 2, 0], [0], [0, 0, 0], [0, 1, 2, 3]):
+        segs = dl1._segments(_cls(topics))
+        flat = [i for s in segs for i in s]
+        assert flat == list(range(len(topics)))
 
 
 def test_no_window_short_conversation(monkeypatch):
@@ -41,8 +63,7 @@ def test_windowed_topic_base_continues(monkeypatch):
         out = []
         half = len(rounds) // 2
         for i in range(len(rounds)):
-            out.append({"q": True, "t": False,
-                        "topic": base if i < half else base + 1})
+            out.append({"q": True, "t": False, "topic": base if i < half else base + 1})
         out.append({"n_topics": 2})
         return out
 
@@ -65,12 +86,11 @@ def test_window_degrade_keeps_base(monkeypatch):
             out = [{"q": True, "t": False, "topic": 0} for _ in rounds]
             out.append({"n_topics": 1})
             return out
-        return [{"q": True, "t": False, "topic": base} for _ in rounds] + [
-            {"n_topics": 0}]
+        return [{"q": True, "t": False, "topic": base} for _ in rounds] + [{"n_topics": 0}]
 
     monkeypatch.setattr(dl1, "_classify_once", fake_once)
     n = dl1.CLASSIFY_WINDOW + 3
     rounds = [{"q": "q", "a": ["a"], "at": ""} for _ in range(n)]
     res = asyncio.run(dl1.classify(rounds))
     assert res[-1]["n_topics"] == 1
-    assert all(r["topic"] == 1 for r in res[:-1][dl1.CLASSIFY_WINDOW:])
+    assert all(r["topic"] == 1 for r in res[:-1][dl1.CLASSIFY_WINDOW :])

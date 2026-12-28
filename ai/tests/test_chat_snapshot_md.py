@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """项目题候选 md 文字化：metadata_.project_choices 在工单对话记录 md 里渲染成
 编号列表（前端按钮的文字版）。纯函数测试，无 DB/MinIO 依赖。"""
+
 import json
 import sys
 from pathlib import Path
@@ -9,8 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from ai.core.chat_snapshot import _expand_project_choices, _turns_to_markdown
 
-CHOICES = [{"index": 1, "name": "摇人吧服务号", "code": "YRB"},
-           {"index": 2, "name": "南京本川项目"}]
+CHOICES = [{"index": 1, "name": "摇人吧服务号", "code": "YRB"}, {"index": 2, "name": "南京本川项目"}]
 
 
 def _meta(choices, double=False):
@@ -21,9 +21,9 @@ def _meta(choices, double=False):
 def test_expand_inserts_listing_between_head_tail():
     content = "出单前确认一下关联项目\n\n点击下方按钮选择，或直接回复【序号】"
     out = _expand_project_choices({"metadata_": _meta(CHOICES)}, content)
-    assert out == ("出单前确认一下关联项目\n\n"
-                   "1. 摇人吧服务号\n2. 南京本川项目\n\n"
-                   "点击下方按钮选择，或直接回复【序号】")
+    assert out == (
+        "出单前确认一下关联项目\n\n1. 摇人吧服务号\n2. 南京本川项目\n\n点击下方按钮选择，或直接回复【序号】"
+    )
 
 
 def test_expand_double_encoded_metadata():
@@ -50,8 +50,11 @@ def test_expand_ignores_missing_or_invalid():
 def test_turns_to_markdown_renders_listing():
     turns = [
         {"role": "user", "content": "提单给贾爽，车不动了", "created_at": ""},
-        {"role": "assistant", "content": "出单前确认一下关联项目\n\n回复【序号】我帮你预填",
-         "metadata_": _meta(CHOICES)},
+        {
+            "role": "assistant",
+            "content": "出单前确认一下关联项目\n\n回复【序号】我帮你预填",
+            "metadata_": _meta(CHOICES),
+        },
         {"role": "user", "content": "1", "created_at": ""},
         {"role": "assistant", "content": "已确认项目为摇人吧服务号。", "created_at": ""},
     ]

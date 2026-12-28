@@ -3,6 +3,7 @@
 抽取纪律决定用例可不可信 —— 尤其是「材料必须早于提问」那条，
 松掉它整个核对就变成抄答案。
 """
+
 from ai.agents.AiTaskPlatform.regression.build_cases import (
     is_system_notice,
     material_before,
@@ -20,6 +21,7 @@ def _render(rows, per_comment=None):
 
 # ── 系统通知 ────────────────────────────────────────────────
 
+
 def test_system_notice_filtered():
     assert is_system_notice("工单状态变更为 in_progress") is True
     assert is_system_notice("开始归档工单") is True
@@ -31,6 +33,7 @@ def test_human_talk_is_not_a_system_notice():
 
 
 # ── 问答配对 ────────────────────────────────────────────────
+
 
 def test_pair_is_question_then_next_ai_answer():
     comments = [
@@ -61,14 +64,17 @@ def test_question_without_at_u_is_not_a_question():
 def test_per_ticket_limits_samples():
     """默认一张工单只取 1 条：否则 20 条可能其实只有 1 个观测。"""
     comments = [
-        _c("张三", "@U老师 问题一"), _c("U老师", "答一"),
-        _c("张三", "@U老师 问题二"), _c("U老师", "答二"),
+        _c("张三", "@U老师 问题一"),
+        _c("U老师", "答一"),
+        _c("张三", "@U老师 问题二"),
+        _c("U老师", "答二"),
     ]
     assert len(pick_qa_pairs(comments)) == 1
     assert len(pick_qa_pairs(comments, per_ticket=2)) == 2
 
 
 # ── 材料 ────────────────────────────────────────────────────
+
 
 def test_material_excludes_the_question_and_everything_after():
     """**最关键的一条**：提问之后的评论绝不进材料，否则核对变成抄答案。"""

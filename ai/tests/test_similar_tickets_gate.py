@@ -4,11 +4,10 @@
 余弦分与库大小无关，用生产同款 bge-base-zh-v1.5 标定：无关 0.39~0.49 /
 沾边 0.67 / 同题 0.86 → 缺省下限 0.55。
 """
+
 import asyncio
-import sys
 import os
-import pytest
-from dataclasses import replace
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -21,8 +20,13 @@ from ai.core.retrieval import (
 
 def _hit(tid, rrf=0.02, vec=0.8, content="问题：…\n根因：…\n解决：…"):
     return RetrievalResult(
-        id=str(tid), score=rrf, title=f"工单{tid}", content=content,
-        vector_score=vec, task_id=str(tid), review_status="approved",
+        id=str(tid),
+        score=rrf,
+        title=f"工单{tid}",
+        content=content,
+        vector_score=vec,
+        task_id=str(tid),
+        review_status="approved",
     )
 
 
@@ -41,13 +45,14 @@ class TestCosineFloor:
         """无关卡（余弦 0.49）被过滤，相关卡（0.86）保留；纯稀疏命中（无 dense
         分）同样出局——没有语义证据的兜进来就是用户投诉的形态。"""
         from ai.core.retrieval import RetrievalService
+
         svc = object.__new__(RetrievalService)
 
         async def _fake_retrieve(q, top_k):
             return [
-                _hit(462, vec=0.49),   # 无关（库小排第一，但语义不像）
-                _hit(775, vec=0.86),   # 相关
-                _hit(639, vec=0.0),    # 纯稀疏命中，无语义证据
+                _hit(462, vec=0.49),  # 无关（库小排第一，但语义不像）
+                _hit(775, vec=0.86),  # 相关
+                _hit(639, vec=0.0),  # 纯稀疏命中，无语义证据
             ]
 
         monkeypatch.setattr(svc, "retrieve_task_resolutions", _fake_retrieve)
@@ -59,6 +64,7 @@ class TestCosineFloor:
     def test_floor_disabled_passes_all(self, monkeypatch):
         monkeypatch.setenv("SIMILAR_TICKET_MIN_COSINE", "0")
         from ai.core.retrieval import RetrievalService
+
         svc = object.__new__(RetrievalService)
 
         async def _fake_retrieve(q, top_k):

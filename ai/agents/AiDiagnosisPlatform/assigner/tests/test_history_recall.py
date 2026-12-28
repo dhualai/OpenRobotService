@@ -46,18 +46,15 @@ class TestDispatchTicketText:
 
     def test_query_uses_same_template(self):
         rec = HistoryRecall(_cfg())
-        q = rec._build_query_text(_ticket(
-            title="定位漂移",
-            problem_description="无法重定位",
-            robot_type="S20",
-            fault_code="E1001",
-        ))
-        assert q == (
-            "标题：定位漂移\n"
-            "描述：无法重定位\n"
-            "车型：S20\n"
-            "故障码：E1001"
+        q = rec._build_query_text(
+            _ticket(
+                title="定位漂移",
+                problem_description="无法重定位",
+                robot_type="S20",
+                fault_code="E1001",
+            )
         )
+        assert q == ("标题：定位漂移\n描述：无法重定位\n车型：S20\n故障码：E1001")
 
 
 class TestRetrieveTopKFromConfig:
@@ -87,13 +84,20 @@ class TestSimilarHitsScoring:
         hits = [
             {"engineer_id": "u-a", "score": 0.90, "feed_type": "normal"},
             {
-                "engineer_id": "u-b", "score": 0.80, "feed_type": "reassign",
-                "rejected_id": "u-a", "reason": "不归硬件",
+                "engineer_id": "u-b",
+                "score": 0.80,
+                "feed_type": "reassign",
+                "rejected_id": "u-a",
+                "reason": "不归硬件",
             },
         ]
         scores, confirmed, rejected = score_similar_hits(
-            hits, sim_threshold=0.3, half_life_days=90, decay_floor=0.4,
-            confirm_boost=0.15, reject_factor=0.70,
+            hits,
+            sim_threshold=0.3,
+            half_life_days=90,
+            decay_floor=0.4,
+            confirm_boost=0.15,
+            reject_factor=0.70,
         )
         assert confirmed["u-b"] == "不归硬件"
         assert rejected["u-a"] == "不归硬件"
@@ -103,7 +107,10 @@ class TestSimilarHitsScoring:
     def test_stage_feed_type_does_not_learn(self):
         hits = [{"engineer_id": "u-b", "score": 0.80, "feed_type": "normal"}]
         scores, confirmed, rejected = score_similar_hits(
-            hits, sim_threshold=0.3, half_life_days=90, decay_floor=0.4,
+            hits,
+            sim_threshold=0.3,
+            half_life_days=90,
+            decay_floor=0.4,
         )
         assert confirmed == {}
         assert rejected == {}
@@ -115,7 +122,10 @@ class TestSimilarHitsScoring:
             {"engineer_id": "u-c", "score": 0.85, "feed_type": "normal", "ticket_id": "101"},
         ]
         scores, confirmed, rejected = score_similar_hits(
-            hits, sim_threshold=0.3, half_life_days=90, decay_floor=0.4,
+            hits,
+            sim_threshold=0.3,
+            half_life_days=90,
+            decay_floor=0.4,
             reject_factor=0.70,
             extra_pairs=[{"from_id": "u-a", "to_id": "u-b", "reason": "派错了"}],
         )

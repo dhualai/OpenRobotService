@@ -2,19 +2,17 @@
 
 不调 LLM。查项目 / 用户表用 mock。
 运行（仓库根）：
-    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_step7.py -v
+    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_fallback_assignee.py -v
 """
 
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
-
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.fallback_decision import (
-    FallbackDecision,
     REASON_STEP6,
     REASON_VAGUE,
+    FallbackDecision,
 )
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.tags import match_vague_strong_signal
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, TicketContext
@@ -49,9 +47,12 @@ class TestFallbackOrder:
     def test_contact_wins(self):
         """正常流程：有对接人 → 派对接人，理由原样带上。"""
         out = FallbackDecision().decide(
-            contact_id="u-c", contact_name="对接",
-            project_pm_id="u-pm", project_pm_name="经理",
-            config_pm_id="u-cfg", config_pm_name="配置",
+            contact_id="u-c",
+            contact_name="对接",
+            project_pm_id="u-pm",
+            project_pm_name="经理",
+            config_pm_id="u-cfg",
+            config_pm_name="配置",
             reason=REASON_STEP6,
         )
         assert out is not None
@@ -64,8 +65,10 @@ class TestFallbackOrder:
     def test_project_pm_if_no_contact(self):
         """正常流程：无对接人 → 派本单项目经理。"""
         out = FallbackDecision().decide(
-            project_pm_id="u-pm", project_pm_name="经理",
-            config_pm_id="u-cfg", config_pm_name="配置",
+            project_pm_id="u-pm",
+            project_pm_name="经理",
+            config_pm_id="u-cfg",
+            config_pm_name="配置",
             reason=REASON_VAGUE,
         )
         assert out.engineer_id == "u-pm"
@@ -74,7 +77,8 @@ class TestFallbackOrder:
     def test_config_pm_last(self):
         """正常流程：项目字段也空 → 用配置项目经理。"""
         out = FallbackDecision().decide(
-            config_pm_id="u-cfg", config_pm_name="配置",
+            config_pm_id="u-cfg",
+            config_pm_name="配置",
             reason=REASON_STEP6,
         )
         assert out.engineer_id == "u-cfg"
@@ -90,9 +94,13 @@ class TestVagueSkipFlag:
     def test_description_no_skip(self):
         """正常流程：描述含旧标记也不截断。"""
         cfg = SimpleNamespace(vague_strong_signals={"enabled": True})
-        assert match_vague_strong_signal(
-            _ticket(problem_description="车子停了 [问题描述不完整]"), cfg,
-        ) is False
+        assert (
+            match_vague_strong_signal(
+                _ticket(problem_description="车子停了 [问题描述不完整]"),
+                cfg,
+            )
+            is False
+        )
 
     def test_dispatch_hint_severe_would_skip(self):
         """正常流程：诊断 dispatch_hint=severe → 主流程将跳过 Step3–6。"""
@@ -108,10 +116,17 @@ class TestRunStep7:
         """正常流程：无对接人时派项目表上的经理，不看精排。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")):
+        with (
+            patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")),
+            patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")),
+        ):
             out = flow._run_step7(
-                row, None, None, [_eng("u-other", "路人")], REASON_STEP6, "[派单:t-step7]",
+                row,
+                None,
+                None,
+                [_eng("u-other", "路人")],
+                REASON_STEP6,
+                "[派单:t-step7]",
             )
         assert out.engineer_id == "u-pm"
         assert out.engineer_name == "现场经理"
@@ -121,11 +136,17 @@ class TestRunStep7:
         """正常流程：兜底人可以不在智能派单准入池（画像不必完整）。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
-             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-out", "u-pm"}, "")):
+        with (
+            patch.object(DispatchFlow, "_config_project_manager", return_value=None),
+            patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-out", "u-pm"}, "")),
+        ):
             out = flow._run_step7(
-                row, "u-out", "编外对接", [_eng("u-other", "路人")],
-                REASON_STEP6, "[派单:t-step7]",
+                row,
+                "u-out",
+                "编外对接",
+                [_eng("u-other", "路人")],
+                REASON_STEP6,
+                "[派单:t-step7]",
             )
         assert out.engineer_id == "u-out"
         assert out.engineer_name == "编外对接"
@@ -133,26 +154,38 @@ class TestRunStep7:
     def test_empty_returns_unassignable(self):
         """异常流程：对接人、项目经理、配置都空 → 未指派结果，写 tip 标记，不抛错。"""
         flow = DispatchFlow()
-        with patch.object(DispatchFlow, "_config_project_manager", return_value=None), \
-             patch.object(DispatchFlow, "_active_users", return_value={}):
+        with (
+            patch.object(DispatchFlow, "_config_project_manager", return_value=None),
+            patch.object(DispatchFlow, "_active_users", return_value={}),
+        ):
             out = flow._run_step7(
-                None, None, None, [_eng("u-a", "甲")], REASON_STEP6, "[派单:t-step7]",
+                None,
+                None,
+                None,
+                [_eng("u-a", "甲")],
+                REASON_STEP6,
+                "[派单:t-step7]",
             )
         assert out.engineer_id == ""
         assert out.decision_type == "fallback"
         assert (out.profile or {}).get("unassignable") is True
         assert "对接人" in (out.reasoning or "")
 
-
     def test_inactive_contact_is_skipped_to_project_pm(self):
         """兜底人已不在 active 用户表时跳过，继续尝试下一级。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")):
+        with (
+            patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")),
+            patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-pm", "u-cfg"}, "")),
+        ):
             out = flow._run_step7(
-                row, "u-gone", "已离职对接", [_eng("u-a", "甲")],
-                REASON_STEP6, "[派单:t-step7]",
+                row,
+                "u-gone",
+                "已离职对接",
+                [_eng("u-a", "甲")],
+                REASON_STEP6,
+                "[派单:t-step7]",
             )
         assert out.engineer_id == "u-pm"
         assert out.engineer_name == "现场经理"
@@ -161,11 +194,17 @@ class TestRunStep7:
         """对接人、项目经理、配置项目经理都失效时返回未指派。"""
         flow = DispatchFlow()
         row = SimpleNamespace(project_manager_id="u-pm", project_manager="现场经理")
-        with patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")), \
-             patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-other"}, "")):
+        with (
+            patch.object(DispatchFlow, "_config_project_manager", return_value=("u-cfg", "配置")),
+            patch.object(DispatchFlow, "_active_users", return_value=dict.fromkeys({"u-other"}, "")),
+        ):
             out = flow._run_step7(
-                row, "u-gone", "已离职对接", [_eng("u-a", "甲")],
-                REASON_STEP6, "[派单:t-step7]",
+                row,
+                "u-gone",
+                "已离职对接",
+                [_eng("u-a", "甲")],
+                REASON_STEP6,
+                "[派单:t-step7]",
             )
         assert out.engineer_id == ""
         assert (out.profile or {}).get("unassignable") is True
@@ -214,6 +253,7 @@ class TestDiagnosisFromMeta:
         from ai.agents.AiDiagnosisPlatform.assigner.pipeline.worker import (
             _diagnosis_from_meta,
         )
+
         meta = {
             "diagnosis_hypotheses": ["错误平铺，不该读"],
             "diagnosis": {
@@ -236,6 +276,7 @@ class TestDiagnosisFromMeta:
         from ai.agents.AiDiagnosisPlatform.assigner.pipeline.worker import (
             _diagnosis_from_meta,
         )
+
         assert _diagnosis_from_meta({})["diagnosis_hypotheses"] is None
         assert _diagnosis_from_meta(None)["diagnosis_rounds"] is None
         assert _diagnosis_from_meta("null")["diagnosis_hypotheses"] is None

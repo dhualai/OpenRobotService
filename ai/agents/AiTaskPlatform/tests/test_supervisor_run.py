@@ -26,8 +26,7 @@ class _CapA(BaseCapability):
 
     async def run(self, **kwargs):
         type(self).calls.append(kwargs.get("query", ""))
-        return CapabilityResult(text=f"A的结果({kwargs.get('query','')})",
-                                terminate=type(self).terminate)
+        return CapabilityResult(text=f"A的结果({kwargs.get('query', '')})", terminate=type(self).terminate)
 
 
 class _CapB(BaseCapability):
@@ -47,8 +46,7 @@ class _SeqLLM:
         self.decisions = list(decisions)
         self.prompts: list[str] = []
 
-    async def complete(self, prompt, system_prompt=None, max_tokens=2000,
-                       temperature=0.1, thinking=False):
+    async def complete(self, prompt, system_prompt=None, max_tokens=2000, temperature=0.1, thinking=False):
         self.prompts.append(prompt)
         if self.decisions:
             return self.decisions.pop(0)
@@ -73,17 +71,18 @@ def caps():
     CapabilityRegistry.register(_CapA)
     CapabilityRegistry.register(_CapB)
     yield
-    for key in [k for k, v in CapabilityRegistry._capabilities.items()
-                if v in (_CapA, _CapB)]:
+    for key in [k for k, v in CapabilityRegistry._capabilities.items() if v in (_CapA, _CapB)]:
         CapabilityRegistry._capabilities.pop(key, None)
 
 
 def _run(llm, ctx=None, caps=None):
-    return asyncio.run(Supervisor(llm_client=llm).run(
-        task_context="工单上下文",
-        available_caps=caps or ["run_stub_a", "run_stub_b"],
-        runtime_ctx=ctx if ctx is not None else {},
-    ))
+    return asyncio.run(
+        Supervisor(llm_client=llm).run(
+            task_context="工单上下文",
+            available_caps=caps or ["run_stub_a", "run_stub_b"],
+            runtime_ctx=ctx if ctx is not None else {},
+        )
+    )
 
 
 def test_site_log_analysis_waits_for_single_window_query(monkeypatch, tmp_path):
@@ -93,8 +92,7 @@ def test_site_log_analysis_waits_for_single_window_query(monkeypatch, tmp_path):
     calls = []
     log_file = tmp_path / "TMS.log"
     log_file.write_text(
-        "2026-12-09 21:51:17,000 - INFO - before\n"
-        "2026-12-09 21:51:19,000 - INFO - key event after anchor\n",
+        "2026-12-09 21:51:17,000 - INFO - before\n2026-12-09 21:51:19,000 - INFO - key event after anchor\n",
         encoding="utf-8",
     )
     window = {"start": "2026-12-09 21:51:17", "end": "2026-12-09 21:51:19"}
@@ -102,9 +100,13 @@ def test_site_log_analysis_waits_for_single_window_query(monkeypatch, tmp_path):
     async def pull(self, **kwargs):
         calls.append("pull")
         assert kwargs["usp_ssh_env_id"] == 7
-        return CapabilityResult(text="window", meta={
-            "window": window, "artifacts": {"log_paths": [str(log_file)]},
-        })
+        return CapabilityResult(
+            text="window",
+            meta={
+                "window": window,
+                "artifacts": {"log_paths": [str(log_file)]},
+            },
+        )
 
     async def analyze(self, **kwargs):
         calls.append("analyze")
@@ -140,8 +142,12 @@ def test_verified_history_skips_implicitly_added_site_query(monkeypatch):
     monkeypatch.setattr(UspLogWindowCapability, "run", unexpected_pull)
     plan = [_step("retrieve_history"), _step("log_analyze")]
     result = _run(
-        _SeqLLM(_dec(plan=plan)), ctx={"usp_ssh_env_id": 7}, caps=[
-            "retrieve_history", "log_analyze", "usp_log_window",
+        _SeqLLM(_dec(plan=plan)),
+        ctx={"usp_ssh_env_id": 7},
+        caps=[
+            "retrieve_history",
+            "log_analyze",
+            "usp_log_window",
         ],
     )
     assert set(result["results"]) == {"retrieve_history"}
@@ -165,8 +171,7 @@ def test_local_log_does_not_trigger_site_query(monkeypatch, tmp_path):
     monkeypatch.setattr(LogSubAgent, "analyze", analyze)
     log_file = tmp_path / "TMS.log"
     log_file.write_text(
-        "2026-12-09 21:51:17,000 - INFO - before anchor\n"
-        "2026-12-09 21:51:19,000 - INFO - after anchor\n",
+        "2026-12-09 21:51:17,000 - INFO - before anchor\n2026-12-09 21:51:19,000 - INFO - after anchor\n",
         encoding="utf-8",
     )
     result = _run(
@@ -179,6 +184,7 @@ def test_local_log_does_not_trigger_site_query(monkeypatch, tmp_path):
 
 
 # ── 单轮基线（改造前就该绿，改造后必须仍然绿）────────────────
+
 
 def test_simple_plans_once_and_dispatches_nothing(caps):
     """规划器说 simple → 只规划一次、一个能力都不派。"""
@@ -211,11 +217,12 @@ def test_results_keyed_by_capability_name(caps):
 
 # ── 多轮追规 ────────────────────────────────────────────────
 
+
 def test_second_round_planner_sees_what_already_ran(caps):
     """追规那轮必须看得到「上一轮派了什么、结果如何」，否则只会重复派。"""
     llm = _SeqLLM(
         _dec("medium", [_step("run_stub_a", "查A")]),
-        _dec("simple"),                      # 次轮：够了
+        _dec("simple"),  # 次轮：够了
     )
     _run(llm)
 
@@ -230,7 +237,7 @@ def test_second_round_cannot_redispatch_a_done_capability(caps):
     _CapB.calls.clear()
     llm = _SeqLLM(
         _dec("medium", [_step("run_stub_a", "第一次")]),
-        _dec("complex", [_step("run_stub_a", "又来一次")]),   # 非法：A 已派过
+        _dec("complex", [_step("run_stub_a", "又来一次")]),  # 非法：A 已派过
     )
     res = _run(llm)
 
@@ -252,7 +259,7 @@ def test_at_most_two_rounds(caps):
     llm = _SeqLLM(
         _dec("medium", [_step("run_stub_a", "一")]),
         _dec("medium", [_step("run_stub_b", "二")]),
-        _dec("medium", [_step("run_stub_b", "三")]),   # 不该被用到
+        _dec("medium", [_step("run_stub_b", "三")]),  # 不该被用到
     )
     _run(llm)
 
@@ -269,14 +276,14 @@ def test_quota_block_is_marked_explicitly(caps):
 
     ctx = {}
     usage.ledger(ctx)
-    ctx["cap_usage"]["run_stub_b"] = 0     # 确保台账存在（无上限能力不会被拦）
+    ctx["cap_usage"]["run_stub_b"] = 0  # 确保台账存在（无上限能力不会被拦）
 
     res = _run(_SeqLLM(_dec("medium", [_step("run_stub_b", "B")])), ctx=ctx)
     assert res["results"]["run_stub_b"]["ok"] is True
 
 
-
 # ── 返回形状与埋点 ──────────────────────────────────────────
+
 
 def test_two_rounds_append_plan_and_capability_spans_in_order(caps):
     """过程区/span 树靠结构渲染：两轮应追加第二组「plan + 能力」，顺序不乱。
@@ -293,8 +300,7 @@ def test_two_rounds_append_plan_and_capability_spans_in_order(caps):
     roots = [s for s in res["spans"] if s["name"] == "supervisor.run"]
     assert len(roots) == 1, "整场仍归一个根节点"
     names = [c["name"] for c in roots[0]["children"]]
-    assert names == ["plan", "run_stub_a", "plan", "run_stub_b"], \
-        f"两轮应各留一组 plan + 能力，实际 {names}"
+    assert names == ["plan", "run_stub_a", "plan", "run_stub_b"], f"两轮应各留一组 plan + 能力，实际 {names}"
     assert names.count("plan") == 2
 
 
@@ -346,12 +352,13 @@ def test_executed_block_stays_bounded(caps):
 
 # ── B：能力结果互相喂养 ─────────────────────────────────────
 
+
 def test_default_wave_order_is_unchanged(caps):
     """没有任何步骤写 after 时，必须沿用改造前的顺序：检索先、日志后。"""
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import _plan_waves
 
     waves = _plan_waves([{"capability": "log_analyze"}, {"capability": "retrieve_kb"}])
-    caps_of = lambda w: [s["capability"] for _, s in w]        # noqa: E731
+    caps_of = lambda w: [s["capability"] for _, s in w]  # noqa: E731
     assert len(waves) == 2, "旧行为就是两波"
     assert caps_of(waves[0]) == ["retrieve_kb"], "非日志的先跑"
     assert caps_of(waves[1]) == ["log_analyze"], "日志后跑（历史命中就不用读了）"
@@ -364,11 +371,13 @@ def test_default_wave_order_is_unchanged(caps):
 def test_explicit_after_orders_and_injects(caps):
     """显式 after：后跑的那步要等到前一步的**结果**，并拿到它作为输入。"""
     llm = _SeqLLM(
-        _dec("complex", [
-            _step("run_stub_a", "先查A"),
-            {"capability": "run_stub_b", "goal": "据A继续", "parallel": True,
-             "after": ["run_stub_a"]},
-        ]),
+        _dec(
+            "complex",
+            [
+                _step("run_stub_a", "先查A"),
+                {"capability": "run_stub_b", "goal": "据A继续", "parallel": True, "after": ["run_stub_a"]},
+            ],
+        ),
     )
     _run(llm)
 
@@ -379,10 +388,15 @@ def test_explicit_after_orders_and_injects(caps):
 
 def test_after_without_dependency_gets_no_injection(caps):
     """没写 after 的步骤不该被灌上游结论 —— 否则等于给 query 掺水。"""
-    llm = _SeqLLM(_dec("complex", [
-        _step("run_stub_a", "查A"),
-        _step("run_stub_b", "查B"),
-    ]))
+    llm = _SeqLLM(
+        _dec(
+            "complex",
+            [
+                _step("run_stub_a", "查A"),
+                _step("run_stub_b", "查B"),
+            ],
+        )
+    )
     _run(llm)
 
     assert _CapB.calls == ["查B"], "B 的 query 应当原样，不含 A 的结果"
@@ -398,9 +412,12 @@ def test_after_pointing_outside_plan_is_dropped(caps):
 
     sup = Supervisor(llm_client=None)
     sup._runtime_ctx = {}
-    d = SupervisorDecision(complexity="complex", plan=[
-        {"capability": "run_stub_a", "goal": "g", "after": ["根本没这能力"]},
-    ])
+    d = SupervisorDecision(
+        complexity="complex",
+        plan=[
+            {"capability": "run_stub_a", "goal": "g", "after": ["根本没这能力"]},
+        ],
+    )
     out = sup._guard_decision(d, ["run_stub_a", "run_stub_b"], 5)
     assert "after" not in out.plan[0], "落空的依赖必须摘掉"
 
@@ -409,10 +426,12 @@ def test_cyclic_after_does_not_deadlock(caps):
     """after 成环 → 剩下的并作一波照跑，绝不卡死。"""
     from ai.agents.AiTaskPlatform.capabilities.core.supervisor import _plan_waves
 
-    waves = _plan_waves([
-        {"capability": "run_stub_a", "after": ["run_stub_b"]},
-        {"capability": "run_stub_b", "after": ["run_stub_a"]},
-    ])
+    waves = _plan_waves(
+        [
+            {"capability": "run_stub_a", "after": ["run_stub_b"]},
+            {"capability": "run_stub_b", "after": ["run_stub_a"]},
+        ]
+    )
     assert len(waves) == 1, "成环时并跑，不是无限等"
     assert len(waves[0]) == 2
 
@@ -433,8 +452,10 @@ def test_upstream_block_is_bounded(caps):
 
 # ── C：失败的能力可以在追规那轮重试 ────────────────────────
 
+
 class _FlakyCap(BaseCapability):
     """第一次失败、第二次成功 —— 模拟「一次抖动毁掉整轮」。"""
+
     name = "run_stub_flaky"
     description = "第一次失败、之后成功的替身"
     attempts: list = []
@@ -443,7 +464,7 @@ class _FlakyCap(BaseCapability):
         type(self).attempts.append(kwargs.get("query", ""))
         if len(type(self).attempts) == 1:
             return CapabilityResult.failure("第一次失败（模拟抖动）")
-        return CapabilityResult(text=f"第二次成功({kwargs.get('query','')})")
+        return CapabilityResult(text=f"第二次成功({kwargs.get('query', '')})")
 
 
 @pytest.fixture
@@ -499,6 +520,7 @@ def test_executed_block_marks_retryable(flaky):
 
 # ── D：原生工具调用取计划（拿不到就回退 JSON）────────────────
 
+
 class _ToolLLM:
     """只会原生工具调用的假 LLM：按需返回 submit_plan 的 tool_calls。"""
 
@@ -509,27 +531,34 @@ class _ToolLLM:
         self.calls = 0
         self.used_complete = 0
 
-    async def complete_with_tools(self, tools, messages=None, prompt=None,
-                                  system_prompt=None, max_tokens=2000,
-                                  temperature=0.1, thinking=None):
+    async def complete_with_tools(
+        self,
+        tools,
+        messages=None,
+        prompt=None,
+        system_prompt=None,
+        max_tokens=2000,
+        temperature=0.1,
+        thinking=None,
+    ):
         self.calls += 1
         assert tools and tools[0]["function"]["name"] == "submit_plan"
         if self.raise_exc:
             raise self.raise_exc
-        return {"content": "", "reasoning": "", "tool_calls": [
-            {"id": "call_1", "name": self.name, "arguments": self.arguments}
-        ]}
+        return {
+            "content": "",
+            "reasoning": "",
+            "tool_calls": [{"id": "call_1", "name": self.name, "arguments": self.arguments}],
+        }
 
-    async def complete(self, prompt, system_prompt=None, max_tokens=2000,
-                       temperature=0.1, thinking=False):
+    async def complete(self, prompt, system_prompt=None, max_tokens=2000, temperature=0.1, thinking=False):
         self.used_complete += 1
-        return _dec("simple")           # JSON 回退路径
+        return _dec("simple")  # JSON 回退路径
 
 
 def test_tool_path_is_used_when_available(caps):
     """llm 支持工具调用时，用它取计划 —— 参数已是 dict，不必再抠 JSON。"""
-    llm = _ToolLLM({"complexity": "medium",
-                    "plan": [{"capability": "run_stub_a", "goal": "查A"}]})
+    llm = _ToolLLM({"complexity": "medium", "plan": [{"capability": "run_stub_a", "goal": "查A"}]})
     res = _run(llm)
 
     # 每轮各调一次（两轮 = 2 次）；关键是**一次都没走 JSON 路径**
@@ -547,11 +576,15 @@ def test_tool_path_not_called_when_llm_lacks_it(caps):
     assert res["results"]["run_stub_a"]["ok"] is True
 
 
-@pytest.mark.parametrize("llm_kwargs", [
-    {"arguments": None, "raise_exc": RuntimeError("中转站不认 tools")},
-    {"arguments": {"plan": []}, "name": "some_other_tool"},
-    {"arguments": "这是个字符串不是 dict"},
-], ids=["tool_call_errors", "different_tool", "non_dict_arguments"])
+@pytest.mark.parametrize(
+    "llm_kwargs",
+    [
+        {"arguments": None, "raise_exc": RuntimeError("中转站不认 tools")},
+        {"arguments": {"plan": []}, "name": "some_other_tool"},
+        {"arguments": "这是个字符串不是 dict"},
+    ],
+    ids=["tool_call_errors", "different_tool", "non_dict_arguments"],
+)
 def test_tool_path_fallback_to_json(caps, llm_kwargs):
     """工具调用抛错 / 调错工具 / arguments 非 dict → 回退 JSON 路径，绝不让调度失败。"""
     llm = _ToolLLM(**llm_kwargs)
@@ -563,9 +596,15 @@ def test_tool_path_fallback_to_json(caps, llm_kwargs):
 
 def test_tool_plan_goes_through_the_same_guard(caps):
     """工具路径的计划同样要过护栏：未知能力照样被丢弃。"""
-    llm = _ToolLLM({"complexity": "complex",
-                    "plan": [{"capability": "根本没这能力", "goal": "x"},
-                             {"capability": "run_stub_a", "goal": "查A"}]})
+    llm = _ToolLLM(
+        {
+            "complexity": "complex",
+            "plan": [
+                {"capability": "根本没这能力", "goal": "x"},
+                {"capability": "run_stub_a", "goal": "查A"},
+            ],
+        }
+    )
     res = _run(llm)
     assert _CapA.calls == ["查A"]
     assert "根本没这能力" not in res["results"]
@@ -573,15 +612,21 @@ def test_tool_plan_goes_through_the_same_guard(caps):
 
 def test_tool_path_supports_after(caps):
     """工具路径也要支持 after（否则 D 会把 B 的能力掐掉一半）。"""
-    llm = _ToolLLM({"complexity": "complex", "plan": [
-        {"capability": "run_stub_a", "goal": "先查A"},
-        {"capability": "run_stub_b", "goal": "据A继续", "after": ["run_stub_a"]},
-    ]})
+    llm = _ToolLLM(
+        {
+            "complexity": "complex",
+            "plan": [
+                {"capability": "run_stub_a", "goal": "先查A"},
+                {"capability": "run_stub_b", "goal": "据A继续", "after": ["run_stub_a"]},
+            ],
+        }
+    )
     _run(llm)
     assert "A的结果(先查A)" in _CapB.calls[0]
 
 
 # ── F：墙上时钟安全阀 + 耗时观测 ─────────────────────────────
+
 
 def test_deadline_stops_starting_new_rounds(caps):
     """超时不打断正在跑的能力，但**不再开始新的一轮**。
@@ -593,10 +638,10 @@ def test_deadline_stops_starting_new_rounds(caps):
 
     llm = _SeqLLM(
         _dec("medium", [_step("run_stub_a", "一")]),
-        _dec("medium", [_step("run_stub_b", "二")]),   # 不该被用到
+        _dec("medium", [_step("run_stub_b", "二")]),  # 不该被用到
     )
     orig = supmod._max_run_seconds
-    supmod._max_run_seconds = lambda: -1.0             # 立刻过期
+    supmod._max_run_seconds = lambda: -1.0  # 立刻过期
     try:
         res = _run(llm)
     finally:

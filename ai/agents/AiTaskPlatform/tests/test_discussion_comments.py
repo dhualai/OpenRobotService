@@ -10,6 +10,7 @@ ID（讨论区 UI 显示的是真实姓名），模型只能靠正文猜人名�
 
 注：本文件用合成占位 ID/姓名，不引用任何真实用户数据。
 """
+
 import sys
 
 import pytest
@@ -18,16 +19,10 @@ from ai.agents.AiTaskPlatform.contexts import comments as _comments
 from ai.agents.AiTaskPlatform.contexts.comments import (
     _author_display_map,
     _rows_from_comments,
+    format_discussion_thread,
     render_comment_lines,
 )
-
-
-class _C:
-    """替身：只需要 created_by / content 两个属性。"""
-
-    def __init__(self, created_by, content="正文"):
-        self.created_by = created_by
-        self.content = content
+from ai.tests.fakes import FakeComment
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +35,7 @@ def _reset_wx_placeholders():
 
 def test_wechat_author_resolved_to_real_name():
     rows = _rows_from_comments(
-        [_C("wechat_AbCdEfGhIj", "小屏页面是否需要适配？")],
+        [FakeComment("wechat_AbCdEfGhIj", "小屏页面是否需要适配？")],
         {"wechat_AbCdEfGhIj": "张三"},
     )
     assert rows[0]["author"] == "张三"
@@ -48,7 +43,7 @@ def test_wechat_author_resolved_to_real_name():
 
 def test_render_uses_resolved_name():
     rows = _rows_from_comments(
-        [_C("wechat_AbCdEfGhIj", "小屏页面是否需要适配？")],
+        [FakeComment("wechat_AbCdEfGhIj", "小屏页面是否需要适配？")],
         {"wechat_AbCdEfGhIj": "张三"},
     )
     assert render_comment_lines(rows) == ["[张三] 小屏页面是否需要适配？"]
@@ -56,33 +51,31 @@ def test_render_uses_resolved_name():
 
 def test_internal_user_resolved_too():
     """非微信用户（created_by=admin）同样要吃映射。"""
-    rows = _rows_from_comments([_C("admin", "问")], {"admin": "管理员"})
+    rows = _rows_from_comments([FakeComment("admin", "问")], {"admin": "管理员"})
     assert rows[0]["author"] == "管理员"
 
 
 def test_unknown_author_keeps_raw_id():
     """映射里没有的作者不得被吞掉，保留原始 ID 便于排查。"""
-    rows = _rows_from_comments(
-        [_C("wechat_unknown", "hi")], {"wechat_AbCdEfGhIj": "张三"}
-    )
+    rows = _rows_from_comments([FakeComment("wechat_unknown", "hi")], {"wechat_AbCdEfGhIj": "张三"})
     assert rows[0]["author"] == "wechat_unknown"
 
 
 def test_u_teacher_author_preserved():
     """U老师不在用户表里，须原样保留（render_comment_lines 会特判它）。"""
-    rows = _rows_from_comments([_C("U老师", "答")], {"admin": "管理员"})
+    rows = _rows_from_comments([FakeComment("U老师", "答")], {"admin": "管理员"})
     assert rows[0]["author"] == "U老师"
     assert render_comment_lines(rows) == ["[U老师] 答"]
 
 
 def test_missing_created_by_falls_back_to_placeholder():
-    rows = _rows_from_comments([_C(None, "x")], {})
+    rows = _rows_from_comments([FakeComment(None, "x")], {})
     assert rows[0]["author"] == "?"
 
 
 def test_empty_and_none_name_map_keep_raw():
-    assert _rows_from_comments([_C("wechat_x")], {})[0]["author"] == "wechat_x"
-    assert _rows_from_comments([_C("wechat_x")], None)[0]["author"] == "wechat_x"
+    assert _rows_from_comments([FakeComment("wechat_x")], {})[0]["author"] == "wechat_x"
+    assert _rows_from_comments([FakeComment("wechat_x")], None)[0]["author"] == "wechat_x"
 
 
 def test_empty_comments_returns_empty():
@@ -98,11 +91,12 @@ def test_author_display_map_degrades_on_import_failure(monkeypatch):
 
 # ── 未实名账号的保护（issues.md #21 口径）─────────────────────
 
+
 def test_unverified_wechat_account_hides_openid():
     """映射命中但只给得出 wechat_ 形式的 username（= 未实名）→ 代称，绝不露 openid。"""
     rows = _rows_from_comments(
-        [_C("wechat_oD5oY3abc", "未实名的发言")],
-        {"wechat_oD5oY3abc": "wechat_oD5oY3abc"},   # 映射的取值规则：name or username
+        [FakeComment("wechat_oD5oY3abc", "未实名的发言")],
+        {"wechat_oD5oY3abc": "wechat_oD5oY3abc"},  # 映射的取值规则：name or username
     )
     assert rows[0]["author"] == "（微信用户1）"
     assert "wechat_" not in rows[0]["author"]
@@ -112,7 +106,7 @@ def test_unverified_wechat_account_hides_openid():
 def test_unverified_same_person_same_number():
     """同人同号：同一个账号出现多次，编号不变。"""
     m = {"wechat_AAA111": "wechat_AAA111"}
-    rows = _rows_from_comments([_C("wechat_AAA111"), _C("wechat_AAA111")], m)
+    rows = _rows_from_comments([FakeComment("wechat_AAA111"), FakeComment("wechat_AAA111")], m)
     assert rows[0]["author"] == rows[1]["author"] == "（微信用户1）"
     assert len(_comments._WX_PLACEHOLDERS) == 1
 
@@ -120,7 +114,7 @@ def test_unverified_same_person_same_number():
 def test_unverified_different_people_different_numbers():
     """不同人不同号。"""
     m = {"wechat_AAA111": "wechat_AAA111", "wechat_BBB222": "wechat_BBB222"}
-    rows = _rows_from_comments([_C("wechat_AAA111"), _C("wechat_BBB222")], m)
+    rows = _rows_from_comments([FakeComment("wechat_AAA111"), FakeComment("wechat_BBB222")], m)
     assert rows[0]["author"] == "（微信用户1）"
     assert rows[1]["author"] == "（微信用户2）"
 
@@ -131,26 +125,24 @@ def test_unverified_matches_username_and_bare_openid_as_same_person():
     注意 username 是 `wechat_{openid[:10]}`——前缀后**正好 10 位**，
     按前 10 位认人这条规则才成立。
     """
-    full = "oD5oY3abcX" + "YZ123456789"     # 裸 openid（users.id 形式）
-    short = "wechat_oD5oY3abcX"             # username 形式（openid 前 10 位）
+    full = "oD5oY3abcX" + "YZ123456789"  # 裸 openid（users.id 形式）
+    short = "wechat_oD5oY3abcX"  # username 形式（openid 前 10 位）
     assert len(short) - len("wechat_") == 10
     m = {full: full, short: short}
-    rows = _rows_from_comments([_C(full), _C(short)], m)
+    rows = _rows_from_comments([FakeComment(full), FakeComment(short)], m)
     assert rows[0]["author"] == rows[1]["author"] == "（微信用户1）"
 
 
 def test_named_wechat_account_still_shows_real_name():
     """已实名的微信账号不受影响 —— 保护只针对「给不出真名」的。"""
-    rows = _rows_from_comments(
-        [_C("wechat_AbCdEfGhIj", "已实名")], {"wechat_AbCdEfGhIj": "张三"}
-    )
+    rows = _rows_from_comments([FakeComment("wechat_AbCdEfGhIj", "已实名")], {"wechat_AbCdEfGhIj": "张三"})
     assert rows[0]["author"] == "张三"
 
 
 def test_unverified_protection_applies_in_rendered_lines():
     """渲染层是模型实际看到的东西，端到端确认没有指纹漏出去。"""
     rows = _rows_from_comments(
-        [_C("wechat_oD5oY3abc", "一句话")], {"wechat_oD5oY3abc": "wechat_oD5oY3abc"}
+        [FakeComment("wechat_oD5oY3abc", "一句话")], {"wechat_oD5oY3abc": "wechat_oD5oY3abc"}
     )
     assert render_comment_lines(rows) == ["[（微信用户1）] 一句话"]
 
@@ -162,7 +154,7 @@ def test_unverified_bare_openid_also_protected():
     而 users.id 本身可以是裸 openid —— 它不以 `wechat_` 开头，容易漏挡。
     """
     bare = "oD5oY3abcX" + "YZ123456789"
-    rows = _rows_from_comments([_C(bare, "发言")], {bare: bare})
+    rows = _rows_from_comments([FakeComment(bare, "发言")], {bare: bare})
     assert rows[0]["author"] == "（微信用户1）"
     assert "oD5oY3" not in rows[0]["author"]
 
@@ -190,5 +182,28 @@ def test_empty_map_is_loud(monkeypatch, caplog):
     with caplog.at_level(_logging.ERROR):
         assert _author_display_map() == {}
 
-    assert any("姓名映射为空" in str(r.message) for r in caplog.records), \
+    assert any("姓名映射为空" in str(r.message) for r in caplog.records), (
         "空映射必须打 ERROR，否则整片退化不可见"
+    )
+
+
+def test_thread_keeps_order_and_full_reply():
+    text = format_discussion_thread(
+        [
+            {"author": "张三", "content": "车在折返"},
+            {"author": "U老师", "content": "先看调度是否来回切换。" + "证" * 300},
+            {"created_by_name": "李四", "content": "调度确实在切"},
+        ]
+    )
+    assert text.index("[张三]") < text.index("[U老师]") < text.index("[李四]")
+    assert "证" * 300 in text
+    assert "AI历史分析" not in text
+
+
+def test_thread_keeps_head_and_tail_when_long():
+    comments = [{"author": "开单", "content": "开头现象"}]
+    comments += [{"author": f"u{i}", "content": f"第{i}条 " + "x" * 80} for i in range(30)]
+    text = format_discussion_thread(comments, per_comment=100, total=500)
+    assert text.startswith("[开单] 开头现象")
+    assert "省略" in text
+    assert "[u29]" in text

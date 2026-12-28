@@ -4,6 +4,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.services.redispatch_tip_service import build_redispatch_tip
+
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline import preferred
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
@@ -11,7 +13,6 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
     EngineerProfile,
     TicketContext,
 )
-from app.services.redispatch_tip_service import build_redispatch_tip
 
 
 def _ticket(**kw) -> TicketContext:
@@ -43,14 +44,16 @@ def test_incomplete_preferred_first_sets_guard_flag():
     ticket = _ticket()
 
     async def _go():
-        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
-             patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value=None), \
-             patch.object(flow, "_resolve_contact_assignee", return_value=None), \
-             patch(
-                 "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.match_vague_strong_signal",
-                 return_value=True,
-             ), \
-             patch.object(flow, "_run_step7") as step7:
+        with (
+            patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)),
+            patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value=None),
+            patch.object(flow, "_resolve_contact_assignee", return_value=None),
+            patch(
+                "ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow.match_vague_strong_signal",
+                return_value=True,
+            ),
+            patch.object(flow, "_run_step7") as step7,
+        ):
             step7.return_value = AssignmentResult(
                 engineer_id="u-other",
                 engineer_name="马晓庆",
@@ -71,21 +74,25 @@ def test_incomplete_preferred_second_direct_assign():
     flow = DispatchFlow()
     pool = [_pool_eng()]
     ticket = _ticket()
-    everyone = [{
-        "id": "u-liuyi",
-        "name": "刘义",
-        "department": None,
-        "job_level": 0,
-        "responsibility_modules": {},
-    }]
+    everyone = [
+        {
+            "id": "u-liuyi",
+            "name": "刘义",
+            "department": None,
+            "job_level": 0,
+            "responsibility_modules": {},
+        }
+    ]
 
     async def _go():
-        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
-             patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"), \
-             patch(
-                 "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",
-                 return_value=everyone,
-             ):
+        with (
+            patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)),
+            patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"),
+            patch(
+                "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",
+                return_value=everyone,
+            ),
+        ):
             return await flow.aassign(ticket, pool)
 
     result = asyncio.run(_go())
@@ -108,21 +115,25 @@ def test_complete_preferred_second_also_direct_assign():
     )
     pool = [_pool_eng(), complete]
     ticket = _ticket()
-    everyone = [{
-        "id": "u-liuyi",
-        "name": "刘义",
-        "department": "智能移动研究院",
-        "job_level": 1,
-        "responsibility_modules": {"车端软件": {"界面": ["异常提示"]}},
-    }]
+    everyone = [
+        {
+            "id": "u-liuyi",
+            "name": "刘义",
+            "department": "智能移动研究院",
+            "job_level": 1,
+            "responsibility_modules": {"车端软件": {"界面": ["异常提示"]}},
+        }
+    ]
 
     async def _go():
-        with patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)), \
-             patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"), \
-             patch(
-                 "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",
-                 return_value=everyone,
-             ):
+        with (
+            patch.object(preferred, "detect_preferred_assignee", return_value=(None, None)),
+            patch.object(DispatchFlow, "_prev_dispatch_preferred_id", return_value="u-liuyi"),
+            patch(
+                "ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync._fetch_from_users_table",
+                return_value=everyone,
+            ),
+        ):
             return await flow.aassign(ticket, pool)
 
     result = asyncio.run(_go())

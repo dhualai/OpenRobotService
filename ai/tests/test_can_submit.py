@@ -3,6 +3,7 @@
 完整对话/按钮/混合提单链路走真实 pipeline，覆盖在 test_ticket_submit.py 与
 test_conversation_logic.py；本文件只直接测这三个生产判定函数。
 """
+
 import pytest
 
 from ai.agents.AiDiagnosisPlatform.pipeline import (
@@ -36,10 +37,17 @@ class TestCanSubmit:
         assert "新问题" in reason or "新现象" in reason
 
         # 刚提完单 + 用户又发了新消息 → 放行
-        assert _can_submit(make_state(
-            "resolved", "另一台车报错",
-            last_submitted_ticket={"ticket_id": "T-1"},
-            user_spoke_after_submit=True))[0] is True
+        assert (
+            _can_submit(
+                make_state(
+                    "resolved",
+                    "另一台车报错",
+                    last_submitted_ticket={"ticket_id": "T-1"},
+                    user_spoke_after_submit=True,
+                )
+            )[0]
+            is True
+        )
 
 
 class TestAssessTicketReadiness:
@@ -64,12 +72,15 @@ class TestAssessTicketReadiness:
 class TestCheckRequiredFields:
     """弹窗确认的 project 铁律校验（project 或 project_id 至少一个非空）。"""
 
-    @pytest.mark.parametrize("ticket,ok", [
-        ({"project": "华大基地"}, True),
-        ({"project_id": "P-123"}, True),
-        ({"project": "", "project_id": ""}, False),
-        ({}, False),
-    ])
+    @pytest.mark.parametrize(
+        "ticket,ok",
+        [
+            ({"project": "华大基地"}, True),
+            ({"project_id": "P-123"}, True),
+            ({"project": "", "project_id": ""}, False),
+            ({}, False),
+        ],
+    )
     def test_check_required_fields(self, ticket, ok):
         result = _check_required_fields(ticket)
         assert result["ok"] is ok
