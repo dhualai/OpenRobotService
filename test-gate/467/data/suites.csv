@@ -1,0 +1,4 @@
+"DESCRIPTION","DURATION IN MS","NAME","PARENT SUITE","START TIME","STATUS","STOP TIME","SUB SUITE","SUITE","TEST CLASS","TEST METHOD"
+"","0","test_service_account_business_rules[service-learning]","tests","2026-12-28","skipped","2026-12-28","","test_service_account_rules","",""
+"","0","test_service_account_business_rules[service-knowledge-finance]","tests","2026-12-28","skipped","2026-12-28","","test_service_account_rules","",""
+"","0","test_service_account_business_rules[service-challenge]","tests","2026-12-28","skipped","2026-12-28","","test_service_account_rules","",""
