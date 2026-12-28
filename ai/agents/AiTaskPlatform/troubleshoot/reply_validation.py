@@ -105,7 +105,7 @@ def _target(value):
 
 def _normalized(value):
     # 仅用于与历史问题去重，不限制公开建议的句式。
-    main = re.sub(rf"^(?:请)?{_READ}", "", value.partition("；")[0])
+    main = re.sub(rf"^(?:请)?{_READ}", "", value)
     return re.sub(r"[\W_]+", "", main).casefold()
 
 
@@ -162,17 +162,31 @@ def check_request(value, *, target=None, prior=()):
         # 不把普通冒号（如时间、编号）当作分支边界，也不恢复模型给出的因果定论。
         if not target or "；" not in branches or request[-1].isdigit():
             return None
-        if target not in prior and _normalized(target) not in _normalized(request):
+        if target in prior:
+            # 保留首个检查的对象清单，不继承分号后的判断或附加操作。
+            main = first.partition("；")[0]
+            if all(main.count(a) == main.count(b) for a, b in ("「」", "『』", "“”", "（）", "()")):
+                return _reply({"reply": main + end})
+            return None
+        if _normalized(target) not in _normalized(request):
             request += f"。重点核实「{target}」"
     return _reply({"reply": request + end})
 
 
-def supported_fields(raw, *, located=False):
+def supported_fields(raw, *, located=False, feedback=None):
     """工具引文只证明一处观测，不能独立证明因果或排除上游。旧计划保持原协议。"""
     if "claim" not in raw and "routes" not in raw and not raw.get("exclusions"):
         return raw
     claim = raw.get("claim")
-    if not raw.get("exclusions") and (claim == "reported" or (located and claim == "observed")):
+    # exclusions 是独立的状态提议，不能授权或作废正文。
+    if claim == "reported":
+        # 首轮分析和咨询保留解释。跟进已有排查时，把转述和独立取证步骤分开；
+        # 不能把混在转述里的新推断当作工程师的原话。
+        text = raw.get("reply")
+        if feedback is None or not raw.get("check") or (
+                isinstance(text, str) and any(text in s for s in feedback)):
+            return raw
+    if located and claim == "observed":
         return raw
     # 只留下独立的核对方法，避免同一结论从检查字段或旧版回退字段再次发布。
     reply, check = raw.get("reply"), raw.get("check")

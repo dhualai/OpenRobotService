@@ -203,7 +203,7 @@ ROUTES = {
 EXCLUSIONS = {
     "type": "array",
     "description": "逐项标注本轮想排除的解释，即使 claim 是转述。无则 []。"
-                   "[{direction:假设,scope:反证原文中的对象或时段,field:预期与原文共有的观测项,expected:假设成立必有的现象,"
+                   "[{direction:假设,scope:涉及对象或时段,field:观测项,expected:假设成立必有的现象,"
                    "quote:与之矛盾的本轮人工原话或工具引文，缺证留空}]。只填直接矛盾，不以没查到为反证。",
     "items": {"type": "object", "required": ["direction", "scope", "field", "expected", "quote"],
               "properties": {k: {"type": "string", "maxLength": 120}
@@ -542,7 +542,7 @@ class Investigation:
         required = [k for k in ASSESSMENT_SCHEMA["required"] if k in fields]
         if self.brief:
             fields.update(claim=CLAIM, routes=ROUTES, exclusions=EXCLUSIONS,
-                          check={"type": "string", "description": "独立的只读取证步骤，结果分歧放在 routes。"})
+                          check={"type": "string", "description": "给工程师的独立建议，说明为什么查、只读查法。结果分歧放在 routes。"})
             required.extend(("claim", "exclusions"))
         if self.chain_steps and not self.assessment:
             fields["observed_step"] = {
@@ -592,7 +592,8 @@ class Investigation:
         frame["addressed"] = _question(raw.get("addressed"))
         frame["comparison"] = _comparison(frame.get("comparison"))
         # 规划阶段没有经过逐字定位的引用。查到了来源或命中了编号也不能直接发布因果判断。
-        proposal = supported_fields(raw)
+        feedback = self.additions + self.supplements if self.turns and frame.get("step") in self.steps else None
+        proposal = supported_fields(raw, feedback=feedback)
         draft = validate_draft(proposal, separate=not legacy)
         if draft.check:
             self.terminal = (draft.check, raw.get("terminal"))
@@ -811,9 +812,13 @@ class Investigation:
         # 工程师回应了问题，但新一轮仍明确待核时，不因目标相同丢掉独立的取证步骤。
         still_open = (self.assessment.get("new_input") and self.assessment.get("reply") == check
                       and target in (self.assessment.get("pending") or ()))
+        # 旧协议把条件分支拼在检查后；新协议的分号后可能是新证据的核查步骤。
+        def key(text):
+            return _normalized(text.partition("；")[0] if self.assessment.get("branches") else text)
+
         return ((target in self._closed_targets() and not still_open)
                 or self._repeated_comparison(target, self.assessment.get("comparison"))
-                or _normalized(check) in {_normalized(a) for a in self._asked()})
+                or key(check) in {key(a) for a in self._asked()})
 
     def _restates_check(self, check):
         """仅折叠同一问题的近乎逐字复述，保留变更的记录名、参数和时间。"""
@@ -1121,6 +1126,16 @@ class Investigation:
                 guard.message = question + "\n" + guard.message
             else:
                 guard.clarification = question
+            if (not question and not guard.message and not guard.action and not guard.routes
+                    and not guard.partial and not guard.live and self.scope == "usp"
+                    and (self.assessment.get("new_input") or not self.turns)):
+                # 问过同一查法后，优先追问尚未回答的具体结果。
+                pending = [q for q in self.assessment.get("pending") or ()
+                           if q not in guard.closed and q not in (history or "") and _target(q)]
+                if pending:
+                    pending.sort(key=lambda q: q in self.pending)
+                    focus = "；".join(pending[:2])
+                    guard.clarification = _public_text(f"还需要核实：{focus}。", limit=260)
         if self.terminal and guard.action == self.terminal[0]:
             guard.terminal = self.terminal[1]
         return guard
@@ -1164,7 +1179,7 @@ def _locate_quote(result, quote):
 
 
 def exclusion_notes(items, sources, label):
-    """记录待排假设及反证出处。引文匹配只核实来源，暂排始终限定在本次对象。"""
+    """只记录待核假设及可定位的候选反证，不自动核销假设。"""
     notes = []
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict):
@@ -1174,16 +1189,14 @@ def exclusion_notes(items, sources, label):
         )
         if not direction:
             continue
-        supported = (scope and len(scope) >= 2 and expected and quote and len(quote) >= 8
-                     and field and field != scope and field in expected and field in quote
-                     and scope in quote and expected not in quote and quote not in expected
-                     and any(quote in s for s in sources))
         note = {"direction": direction, "scope": scope, "field": field, "expected": expected}
-        if supported:
+        # 逐字定位只能证明出处，无法证明两句话互相矛盾。假设与原文并列供复核。
+        line = f"待核假设「{direction}」。"
+        if expected:
+            line += f"预期：{expected}。"
+        if quote and any(quote in s for s in sources):
             note.update(source=label, quote=quote)
-            line = f"暂排「{direction}」（仅限{scope}）。按该假设应有{expected}，{label}为「{quote}」。"
-        else:
-            line = f"「{direction}」仍待核实。" + (f"需要核对是否有{expected}。" if expected else "")
+            line += f"{label}（候选反证）：「{quote}」。"
         if _public_text(line, limit=560):
             notes.append({**note, "text": line})
     return notes
@@ -1302,7 +1315,7 @@ class EvidenceGuard:
                 action = request if request not in self.asked else None
         # 工具结果可能晚于规划。只有本轮引文已校验才能据此改写下一步。
         if verified and not self.stale and self.verified_fingerprint not in self.seen:
-            draft = validate_draft(supported_fields(obj, located=True), separate=True)
+            draft = validate_draft(supported_fields(obj, located=True, feedback=[quote]), separate=True)
             if self.expert and (self.late or "routes" in obj):
                 routes = self.expert.branches(obj.get("routes"))
             message, insight = draft.message, draft.insight
@@ -1345,7 +1358,6 @@ class EvidenceGuard:
                 notes = exclusion_notes(obj.get("exclusions"), [quote], "现场引文")
             if notes:
                 self.audit["exclusions"] = notes
-                ref += "\n".join(note["text"] for note in notes) + "\n"
             if routes:
                 lines = [f"若{r['when']}，{r['check']}" for r in routes]
                 body = message or "\n".join(filter(None, (insight, action)))

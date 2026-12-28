@@ -925,7 +925,7 @@ class DiscussFlow:
                           if f"若{r['when']}，{r['check']}" in reply]
                 if routes:
                     turn["conditional_routes"] = routes
-                notes = [n for n in guard.audit.get("exclusions", []) if n["text"] in reply]
+                notes = guard.audit.get("exclusions")
                 if notes:
                     turn["exclusions"] = notes
             reasoning_trace["investigation"].update(turn)
