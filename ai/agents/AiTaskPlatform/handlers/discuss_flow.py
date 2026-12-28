@@ -810,6 +810,8 @@ class DiscussFlow:
                 if investigation.scope == "usp" and not investigation.assessment.get("stale"):
                     reasoning_trace["scheduling"] = investigation.expert.decision(
                         turn.get("observed_step"), turn.get("step"))
+                    if execution := investigation.execution():
+                        reasoning_trace["scheduling"]["execution"] = execution
             elif clarify_questions:
                 is_clarify = True
                 logger.info(f"[discuss] ask_user 澄清：附带确认 {len(clarify_questions)} 项问题")
@@ -918,6 +920,9 @@ class DiscussFlow:
         if turn:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
+            if guard and turn.get("action") and (routes := guard.audit.get("conditional_routes")):
+                if all(r["when"] in reply for r in routes):
+                    turn["conditional_routes"] = routes
             reasoning_trace["investigation"].update(turn)
             reasoning_trace["investigation"]["assessment"] = {
                 "scope": investigation.scope, "step": turn.get("step"),

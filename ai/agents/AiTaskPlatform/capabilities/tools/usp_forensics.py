@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
-from ...troubleshoot.field_links import ID_FIELDS, related_ids
+from ...troubleshoot.field_links import ID_FIELDS, locate_handoffs, related_ids
 from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
     find_occurred_at,
     occurred_at_offset as _tz_offset,
@@ -251,6 +251,67 @@ def query_scope(name, kwargs):
     kinds = [(key, sorted(_as_list(p[key]))) for key in ID_FIELDS if p.get(key)]
     return (sorted(vehicles), sorted(resolve_tasks(kwargs)), window,
             sorted(resolve_sources(kwargs).split(",")), sorted(resolve_keywords(kwargs)), kinds)
+
+
+def bind_evidence(name, kwargs, records, *, dependent=False):
+    """只给已选的现场工具补参数。显式对象优先，时间冲突或关联有歧义时不猜。"""
+    p = _params(kwargs)
+    if not records or str(p.get("mode") or "").lower() not in ("", "historical") or not _env_id(kwargs):
+        return {}
+    vehicles = resolve_vehicles(kwargs)
+    tasks = resolve_tasks(kwargs)
+    if len(vehicles) > 1 or tasks:
+        return {}
+    if name == "usp_vehicle_state":
+        # 未明确要求历史车态时，保留实时语义。
+        at = query_scope(name, kwargs)[1]
+        if not at or vehicles:
+            return {}
+        cars = {v for r in records if r.get("at") == _fmt(at) for v in r.get("vehicles", [])}
+        return {"vehicles": list(cars)} if len(cars) == 1 else {}
+
+    if name != "usp_log_window" or resolve_keywords(kwargs) or bool(p.get("start")) != bool(p.get("end")):
+        return {}
+    if wants_latest(kwargs):
+        if not dependent:
+            return {}
+        stamps = {r["at"] for r in records if r.get("at")}
+        if len(stamps) != 1:
+            return {}
+        at = stamps.pop()
+    else:
+        at = None
+    args = {**kwargs, "params": {**p, "at": at}} if at else kwargs
+    window = [_fmt(t) for t in resolve_window(args)[:2]]
+    anchor = None if _explicit_window(args) else resolve_anchor(args)
+    sources = set(_as_list(p.get("sources")))
+    links, cars = set(), set()
+    for record in records:
+        if record.get("window") != window and not (anchor and record.get("at") == _fmt(anchor)):
+            continue
+        if anchor and record.get("at") and record["at"] != _fmt(anchor):
+            continue
+        ids = record.get("vehicles") or []
+        if vehicles and vehicles != ids:
+            continue
+        cars.update(ids)
+        for link in record.get("links", []):
+            if (link["next_source"] in sources and link["next_source"] != link["source"]
+                    and len(link["id"]) >= 3 and _ID_RE.fullmatch(link["id"])):
+                links.add((link["kind"], link["id"]))
+    if len(cars) > 1 or len(links) > 1:
+        return {}
+    fill = {}
+    if links:
+        kind, value = links.pop()
+        key = next((k for k, v in ID_FIELDS.items() if v == kind), None)
+        if key:
+            fill[key] = value
+    elif not vehicles and cars:
+        fill["vehicles"] = list(cars)
+    if at and (fill or vehicles and vehicles == list(cars)):
+        fill["at"] = at
+    return fill
 
 
 def _emit(kwargs: Dict[str, Any], pid: str, desc: str, status: str) -> None:
@@ -590,10 +651,14 @@ class UspLogWindowCapability(BaseCapability):
                                              vehicles=vehicles, tasks=tasks + expanded, sources=follow_sources,
                                              keywords=keywords, anchor=(_fmt(at) if at else None))
             # 重查可能遭遇日志轮转、预算耗尽。同来源的命中数相等也未必包含原始关联。
-            def identities(records):
-                return {(r["origin"], r["seed"], r["kind"], r["id"], r["source"], r["at"]) for r in records}
+            def identity(r):
+                return r["origin"], r["seed"], r["kind"], r["id"], r["source"], r["at"]
 
-            if res2.get("ok") and identities(links) <= identities(related_ids(res2, tasks, typed=typed)):
+            replay = related_ids(res2, tasks, typed=typed) if res2.get("ok") else []
+            original = {identity(r) for r in links}
+            if original <= {identity(r) for r in replay}:
+                # 复查结果里的条目序号可能已变化，不能拿首查序号定位复查原文。
+                links = [r for r in replay if identity(r) in original]
                 res = res2
                 sources = follow_sources
                 tasks = tasks + expanded
@@ -601,6 +666,7 @@ class UspLogWindowCapability(BaseCapability):
                 partial = True
                 wnotes.append("扩展检索未能复核首查关联，保留首查记录，未核实下游。")
 
+        locate_handoffs(res, links)
         redacted = _redact_groups(res.get("sources") or {})
         paths, tmp_dirs = _materialize(res.get("sources") or {})
         quote_ranges = []
@@ -615,7 +681,8 @@ class UspLogWindowCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={
-                "env_id": env_id, "window": res.get("window"), "hits": hits,
+                "env_id": env_id, "window": res.get("window") or {"start": _fmt(start), "end": _fmt(end)},
+                "hits": hits, "anchor": _fmt(at) if at else None,
                 "evidence": res.get("_evidence"),
                 "quote_ranges": quote_ranges,
                 "vehicles": vehicles, "tasks": tasks,

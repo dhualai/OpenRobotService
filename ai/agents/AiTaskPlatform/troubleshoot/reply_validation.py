@@ -147,8 +147,42 @@ def _without_repeat(message, check):
     return None
 
 
+def check_request(value, *, target=None, prior=()):
+    """仅恢复独立检查中的首个请求，保留新增待核项，不继承后面的推断。"""
+    if not isinstance(value, str) or len(value) > 480 or not value.isprintable():
+        return None
+    first, end, rest = value.partition("。")
+    if not end or not rest.strip() or not _reply({"reply": first + end}):
+        return None
+    request, separator, branches = first.partition("：")
+    if not request.strip() or any(request.count(a) != request.count(b)
+                                  for a, b in ("「」", "『』", "“”", "（）", "()")):
+        return None
+    if separator:
+        # 不把普通冒号（如时间、编号）当作分支边界，也不恢复模型给出的因果定论。
+        if not target or "；" not in branches or request[-1].isdigit():
+            return None
+        if target not in prior and _normalized(target) not in _normalized(request):
+            request += f"。重点核实「{target}」"
+    return _reply({"reply": request + end})
+
+
+def supported_fields(raw, *, located=False):
+    """工具引文只证明一处观测，不能独立证明因果或排除上游。旧计划保持原协议。"""
+    if "claim" not in raw and "routes" not in raw:
+        return raw
+    claim = raw.get("claim")
+    if claim == "reported" or (located and claim == "observed"):
+        return raw
+    # 只留下独立的核对方法，避免同一结论从检查字段或旧版回退字段再次发布。
+    reply, check = raw.get("reply"), raw.get("check")
+    if isinstance(reply, str) and reply.strip() and isinstance(check, str) and reply.strip() in check:
+        check = None
+    return {"reply": "", "check": check}
+
+
 def validate_draft(raw, *, separate=False):
-    """只对整段或独立字段做选择，不剪接未通过校验的模型正文。"""
+    """判断与检查分别按整段校验，不裁剪结论或引文。"""
     if "reply" not in raw and (not separate or "insight" in raw or "branches" in raw):
         check, branches = _legacy_proposal(raw)
         return Draft(check=check, insight=_public_text(raw.get("insight")), branches=branches)

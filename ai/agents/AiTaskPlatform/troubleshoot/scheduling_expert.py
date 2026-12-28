@@ -100,6 +100,73 @@ class SchedulingExpert:
         result["paths"] = [list(path) for path in paths]
         return result
 
+    def branches(self, focus, routes):
+        """结果是假设。只允许沿当前环节的真实相邻依赖查证，不从旁证或相似度推导交接。"""
+        from .reply_validation import _public_text
+
+        if not isinstance(focus, str) or focus not in self.steps or not isinstance(routes, list):
+            return []
+        branches = []
+        for route in routes[:2]:
+            if not isinstance(route, dict):
+                continue
+            dest = route.get("step")
+            if not isinstance(dest, str) or dest not in self.steps or dest == focus:
+                continue
+            step = self.steps[dest]
+            if dest not in self.steps[focus]["_producers"] and focus not in step["_producers"]:
+                continue
+            condition = _public_text(route.get("when"), limit=72)
+            if not condition or any(c in condition for c in "。！？；;"):
+                continue
+            if any(b["when"] == condition or b["step"] == dest for b in branches):
+                continue
+            if step["minimumEvidence"] and _public_text(f"若{condition}，核对{step['minimumEvidence']}。", limit=240):
+                branches.append({"when": condition, "step": dest})
+        return branches
+
+    def execution(self, observed, focus, records):
+        """目录只决定核对顺序；现场只标记可定位的日志和编号，缺记录不推断失败。"""
+        from .field_links import log_sources
+
+        decision = self.decision(observed, focus)
+        if not decision:
+            return None
+        paths = decision["paths"]
+        nodes = paths[0] if len(paths) == 1 else list(dict.fromkeys(filter(None, (decision["observed"], focus))))
+        checks = {key: log_sources(self.steps, key, None) for key in nodes}
+        coverage, links = {}, []
+        for row in records:
+            source_id = row.get("source_id", row["tool"])
+            if row["tool"] == "usp_vehicle_state" and row.get("at"):
+                for source in row.get("sources", ()):
+                    key = {"mqtt_state": "base.mqtt", "dynamic_map": "algo:DYNAMIC_MAP"}[source]
+                    coverage.setdefault(key, []).append([source_id, 1, False])
+            if row["tool"] != "usp_log_window":
+                continue
+            for src, count in row.get("hits", {}).items():
+                coverage.setdefault(src, []).append([source_id, count, bool(row.get("partial"))])
+            for edge in row.get("links", []):
+                if edge["next_source"] != edge["source"]:
+                    links.append({"取证": source_id, "来源": [edge["source"], edge["entry"]],
+                                  "关联": [edge["origin"], edge["seed"], edge["kind"], edge["id"]],
+                                  "查证端": edge["next_source"], "同类型同号条目": edge.get("next_entry")})
+        if not coverage and not links:
+            return None
+        steps = {}
+        for key, sources in checks.items():
+            rows = [item for src in sources for item in coverage.get(src, ())]
+            if not rows:
+                status = "尚无对应记录"
+            elif any(count and not partial for _, count, partial in rows):
+                status = "来源有命中，执行待核"
+            elif any(partial for _, _, partial in rows):
+                status = "记录不完整"
+            else:
+                status = "所查窗口未命中"
+            steps[key] = {"来源": sources, "取证": status}
+        return {"环节": steps, "来源覆盖[工具,命中数,不完整]": coverage, "编号关联": links}
+
     def context(self, observed, focus):
         decision = self.decision(observed, focus)
         if not decision or not decision["observed"] or observed == focus:
