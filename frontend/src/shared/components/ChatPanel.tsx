@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 
 import { Textarea, Toast, Popup, Tag, Loading, Popover } from 'tdesign-mobile-react';
-import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench, BookOpen } from 'lucide-react';
+import { ArrowUp, Plus, MessageSquarePlus, TicketPlus, Paperclip, ThumbsUp, ThumbsDown, Copy, Pencil, Check, X, FolderClosed, User, CheckCircle2, Globe, FileText, Download, Wrench, BookOpen, Newspaper, ChevronRight } from 'lucide-react';
 import { DatePicker } from 'antd';
 import dayjs from 'dayjs';
 import { useAuthStore } from '@/stores/auth';
@@ -4744,6 +4744,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               >
                 <BookOpen size={18} strokeWidth={2} />
                 <span>点我分享你的问题排查经验，通过有现金奖励哦！</span>
+              </button>
+            )}
+            {isCall && (
+              <button type="button" className="chat-release-entry" onClick={() => navigate('/call/usp-releases')}>
+                <Newspaper size={18} strokeWidth={2} />
+                了解 USP 发布说明
+                <ChevronRight size={16} />
               </button>
             )}
           </div>

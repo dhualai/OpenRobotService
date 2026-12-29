@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
+from app.models.usp_version import UspVersion
 from app.models.usp_release_workbench import (
     UspReleaseDocument,
     UspReleaseItem,
@@ -153,6 +154,35 @@ def _require_version(db: Session, version_id: str) -> list[UspReleaseSourceItem]
     if not sources and document is None:
         raise HTTPException(404, detail="版本不存在或尚未导入来源数据")
     return sources
+
+
+# 截止此版本使用历史归档。之后仅接受 USP 产品页确认发布的正文。
+ARCHIVE_END = (2, 11, 3)
+
+
+@router.get("/overview")
+def release_overview(db: Session = Depends(get_db)):
+    records = {}
+    for version, content in db.execute(select(UspReleaseDocument.version_id, UspReleaseDocument.content)):
+        parts = _natural_key(version)
+        if len(parts) == 3 and parts <= ARCHIVE_END and content and content.strip():
+            records[version] = {"version_id": version, "content": content, "release_date": ""}
+
+    meta = UspVersion.version_meta
+    state = meta["release_state"]
+    published = state["published_at"].as_string()
+    rows = db.execute(select(
+        UspVersion.version_id, state["content"].as_string(), published,
+    ).where(
+        state["source"].as_string() == "usp_editor", published.is_not(None),
+        state["sync_pending"].as_boolean().is_not(True),
+        meta["schedule_superseded"].as_boolean().is_not(True),
+    ))
+    for version, content, date in rows:
+        version = version.lstrip("vV")
+        if len(_natural_key(version)) == 3 and date and content and content.strip():
+            records[version] = {"version_id": version, "content": content, "release_date": date[:10]}
+    return {"items": [records[key] for key in sorted(records, key=_natural_key)]}
 
 
 @router.get("/versions")

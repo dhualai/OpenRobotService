@@ -50,18 +50,24 @@ def release_view(row, *, can_edit=False):
         draft = meta.get("release_draft") or {}
         if not draft and (meta.get("release_state") or {}).get("sync_pending"):
             draft = meta["release_state"]
+        customer = meta.get("customer_release_state") or {}
+        customer_draft = meta.get("customer_release_draft") or {}
         result.update(
+            customer_content=customer.get("content"),
+            customer_published_at=customer.get("published_at"),
+            customer_draft_content=customer_draft.get("content"),
             draft_supported=True,
             draft_content=draft.get("content"),
             draft_tip=draft.get("tip"),
+            change_records=(draft if "content" in draft else published).get("change_records", []),
             feature_changes=(draft if "content" in draft else published).get("feature_changes", []),
             generation_status=(meta.get("release_generation") or {}).get("status"),
-            revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}"),
+            revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}|{customer.get('head', '')}|{customer_draft.get('head', '')}"),
         )
     return result
 
 
-def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=(), trusted_task_ids=()):
+def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=(), trusted_task_ids=(), change_records=()):
     record = {
         "head": uuid4().hex,
         "content": content,
@@ -72,6 +78,8 @@ def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=()
         "updated_by": actor.get("id") or actor.get("username"),
         "updated_by_name": actor.get("name") or actor.get("username"),
     }
+    if change_records:
+        record["change_records"] = list(change_records)
     if feature_changes:
         record["feature_changes"] = list(feature_changes)
     if trusted_task_ids:
@@ -79,7 +87,8 @@ def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=()
     return record
 
 
-def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature_changes=None):
+def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature_changes=None,
+               customer_content=None, publish_customer=False, change_records=None):
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES or len(tip) > 10000:
         raise HTTPException(422, "Release 不超过 128 KiB，版本 tip 不超过 10000 字")
     if publish and not content.strip():
@@ -89,6 +98,27 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
         raise HTTPException(409, "Release 已更新，请载入最新版本后核对")
     meta = dict(row.version_meta or {})
     previous = published_release(meta)
+    if publish_customer and not (customer_content or "").strip():
+        raise HTTPException(422, "发布前请填写客户版发布说明")
+    if customer_content is not None:
+        if len(customer_content.encode("utf-8")) > MAX_CONTENT_BYTES:
+            raise HTTPException(422, "客户版发布说明不能超过 128 KiB")
+        customer = {"head": uuid4().hex, "content": customer_content.strip(),
+                    "updated_by": actor.get("id") or actor.get("username")}
+        if publish_customer:
+            if not publish and not previous.get("content"):
+                raise HTTPException(422, "请先发布研发版或同时发布两版")
+            meta["customer_release_state"] = {**customer, "source": "usp_editor", "published_at": utc_timestamp()}
+            meta.pop("customer_release_draft", None)
+            if not publish:
+                # 单独发布客户版不触碰研发草稿、功能表及生成任务。
+                row.version_meta = meta
+                db.commit()
+                return release_view(row, can_edit=True)
+        elif customer_content.strip() != (meta.get("customer_release_state") or {}).get("content", ""):
+            meta["customer_release_draft"] = customer
+        else:
+            meta.pop("customer_release_draft", None)
     draft = meta.get("release_draft") or previous
     suggestions = draft.get("feature_changes", []) if feature_changes is None else feature_changes
     trusted = draft.get("trusted_task_ids", ())
@@ -96,7 +126,8 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     suggestions = [change for change in suggestions if change["bullet"] in bullets]
     task_ids = dict.fromkeys([*draft.get("task_ids", ()), *(task_id for change in suggestions for task_id in change["task_ids"])])
     record = draft_record(content, tip, actor, source="usp_editor", task_ids=task_ids,
-                          feature_changes=suggestions, trusted_task_ids=trusted)
+                          feature_changes=suggestions, trusted_task_ids=trusted,
+                          change_records=draft.get("change_records", ()) if change_records is None else change_records)
     if publish:
         catalog_changes = publish_catalog_changes(db, row, content, suggestions, previous.get("catalog_changes", []), actor, set(trusted))
         if catalog_changes:

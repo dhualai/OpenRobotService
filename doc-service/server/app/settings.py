@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore")
 
+    usp_release_internal_token: SecretStr | None = None
     database_url: str = Field(..., min_length=8)
     session_secret: str = Field(..., min_length=16)
     topo_content_key: str = Field(..., min_length=32)

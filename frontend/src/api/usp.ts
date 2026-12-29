@@ -42,20 +42,26 @@ export type UspManagedVersion = { version_id: string; status?: '历史' | '当�
 export type UspManagedVersions = { items: UspManagedVersion[]; current_version_id: string | null; next_refresh_at?: string; can_edit: boolean };
 export type UspVersionSaved = UspManagedVersions & { version_id: string };
 export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
+export type UspChangeRecord = {
+  sources: string[]; features: string[]; steps: string[]; history: string[]; evidence_refs?: string[];
+  section: string; platform: string; name: string; condition: string; change: string; customer: string;
+};
+
 export type UspKnowledgeRelease = {
   version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string>;
   tip?: string; revision?: string; can_edit?: boolean; updated_by?: string | null; updated_by_name?: string | null;
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
+  customer_content?: string | null; customer_draft_content?: string | null; customer_published_at?: string | null;
   draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;
-  feature_changes?: UspReleaseFeatureChange[];
+  change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[];
 };
 export type UspReleaseFeatureChange = {
   bullet: string; task_ids: string[]; feature_id?: string | null; related_feature_ids: string[];
   name: string; platform: string; change_type: string; scope_additions: string[];
 };
-export type UspReleaseUpdate = { content: string; tip: string; revision: string; publish?: boolean; feature_changes?: UspReleaseFeatureChange[] };
+export type UspReleaseUpdate = { customer_content?: string; publish_customer?: boolean; content: string; tip: string; revision: string; publish?: boolean; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseHistoryItem = {
   id: string; parent_id?: string | null; content: string; tip: string; updated_by?: string | null;
   updated_by_name?: string | null; updated_at?: string | null; source?: string;
@@ -73,7 +79,7 @@ export type UspReleaseSubtask = UspReleaseWorkOrder & {
   progress_percent?: number | null;
   relations?: UspReleaseSubtaskRelation[];
 };
-export type UspReleaseDraft = { content: string; task_ids: string[]; feature_changes?: UspReleaseFeatureChange[] };
+export type UspReleaseDraft = { customer_content?: string; content: string; task_ids: string[]; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
   subtasks?: UspReleaseSubtask[];
@@ -140,9 +146,9 @@ export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledg
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }
 
-export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision, publish, feature_changes }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
+export function saveUspKnowledgeRelease(versionId: string, { content, tip, revision, publish, change_records, feature_changes, customer_content, publish_customer }: UspReleaseUpdate): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, {
-    method: 'PUT', body: JSON.stringify({ content, tip, revision, publish, feature_changes }),
+    method: 'PUT', body: JSON.stringify({ content, tip, revision, publish, change_records, feature_changes, customer_content, publish_customer }),
   });
 }
 
