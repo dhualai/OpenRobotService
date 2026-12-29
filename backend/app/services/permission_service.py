@@ -25,6 +25,10 @@ PERM_PROJECT_INFO_TEMPLATE = "frontend:admin:project-info-template:show"
 PERM_PROJECT_LEDGER_IMPORT = "frontend:admin:project-ledger-import:show"
 PERM_KNOWLEDGE_CONTRIBUTION = "frontend:admin:knowledge:show"
 
+# USP 插件中心入口（后台管理 → 其他 → USP插件中心）：默认派生给全局角色「开发者」「超级管理员」，
+# 其他角色可在权限管理里显式勾选；前端入口与 /plugins 页面都读这个码（超管名单风味茄子/胡健楠前端另行放行）。
+PERM_PLUGIN_CENTER = "frontend:admin:plugin-center:show"
+
 # 后台「公告管理」（活动中心公告的发布 / 下线 / 置顶）的可见/可调判据。
 # 公告是运营动作，默认只开给全局角色「超级管理员」（admin 账号照旧直通）；
 # 其他角色要在权限管理里显式勾选——该码由 announcement.ensure_announcement_permission
@@ -48,7 +52,7 @@ PERM_KB_ADMIN = "frontend:kb:admin"
 # 「拥有哪个全局角色 → 额外获得哪些权限码」。开发者 / 超级管理员可编辑详情模板；
 # 一键导入全部项目、公告管理只开给超级管理员（admin 账号照旧直通）。
 _GLOBAL_ROLE_DERIVED_PERMISSIONS: Dict[str, tuple] = {
-    "开发者": (PERM_PROJECT_INFO_TEMPLATE,),
+    "开发者": (PERM_PROJECT_INFO_TEMPLATE, PERM_PLUGIN_CENTER),
     "超级管理员": (
         PERM_PROJECT_INFO_TEMPLATE,
         PERM_PROJECT_LEDGER_IMPORT,
@@ -56,6 +60,7 @@ _GLOBAL_ROLE_DERIVED_PERMISSIONS: Dict[str, tuple] = {
         PERM_LEARNING,
         PERM_KB_ADMIN,
         PERM_AI_REVIEW_LEDGER,
+        PERM_PLUGIN_CENTER,
     ),
 }
 _user_roles_cache: Dict[str, Dict[str, Any]] = {}

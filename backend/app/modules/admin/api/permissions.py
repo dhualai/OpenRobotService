@@ -8,6 +8,23 @@ from app.modules.admin.api.auth import get_current_active_user_from_token, requi
 
 router = APIRouter(prefix="/permissions", tags=["admin-permissions"])
 
+
+def ensure_plugin_center_permission() -> None:
+    """确保 USP 插件中心入口权限码已注册到 permissions 表（幂等，已存在自动跳过）。
+
+    只在「权限管理」列表的注册块（get_all_permissions）里调用，保证权限管理页可勾选；
+    切勿放到接口函数体内——require_permission 依赖先于函数体执行，无权限账号会先被 403 挡住。
+    """
+    from app.services.identity_service import IdentityService
+    IdentityService.add_permission(
+        permission_id="perm_frontend_admin_plugin_center_show",
+        code="frontend:admin:plugin-center:show",
+        name="USP插件中心",
+        resource_type="frontend",
+        action="show",
+        description="后台「其他」中显示 USP 插件中心入口（在线插件开发 / 插件中心 / 我的插件）",
+    )
+
 def get_current_admin_user(current_user: Dict[str, Any] = Depends(get_current_active_user_from_token)) -> Dict[str, Any]:
     if "admin" not in current_user.get('permissions', []):
         raise HTTPException(
@@ -55,6 +72,8 @@ async def get_all_permissions(
     try:
         from app.modules.admin.api.dispatch_dev import ensure_dispatch_dev_permission
         ensure_dispatch_dev_permission()
+        from app.modules.admin.api.permissions import ensure_plugin_center_permission
+        ensure_plugin_center_permission()
         from app.modules.admin.api.task_policy import ensure_task_policy_permission
         ensure_task_policy_permission()
         from app.modules.admin.services.knowledge_permissions import ensure_knowledge_contribution_permission
