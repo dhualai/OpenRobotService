@@ -223,6 +223,40 @@ async def test_learner_badge_deduplicates_only_own_current_answers(learning_db, 
 
 
 @pytest.mark.asyncio
+async def test_learner_orders_questions_and_courses_easy_to_hard(learning_db, monkeypatch):
+    article_id, question_id = await published_question(learning_db, monkeypatch)
+    second = await confirmed_article(learning_db)
+    now = learner_service.utcnow()
+    for item in [
+        LearningQuestion(
+            article_id=article_id, article_version=1,
+            payload={**question(), "stem": "简单题1", "difficulty": "easy"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+        LearningQuestion(
+            article_id=article_id, article_version=1,
+            payload={**question(), "stem": "简单题2", "difficulty": "easy"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+        LearningQuestion(
+            article_id=second["id"], article_version=1,
+            payload={**question(), "stem": "困难题", "difficulty": "hard"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+    ]:
+        learning_db.add(item)
+    await learning_db.commit()
+    learner = actor("alice")
+
+    detail = await learner_service.get_article(learning_db, learner, article_id)
+    assert [item["stem"] for item in detail["questions"]][:2] == ["简单题1", "简单题2"]
+    assert detail["questions"][-1]["id"] == question_id
+
+    listed = await learner_service.list_articles(learning_db, learner)
+    assert [item["id"] for item in listed["items"]][:2] == [article_id, second["id"]]
+
+
+@pytest.mark.asyncio
 async def test_learner_progress_ignores_disabled_questions_with_saved_answers(learning_db, monkeypatch):
     article_id, question_id = await published_question(learning_db, monkeypatch)
     learner = actor("alice")
