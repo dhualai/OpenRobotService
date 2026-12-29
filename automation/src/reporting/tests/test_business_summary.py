@@ -138,7 +138,7 @@ def test_leadership_steps_expand_for_each_known_flow_without_exposing_evidence()
     ):
         flows = dict(re.findall(r'<details id="flow-([^"]+)">(.*?)</details>', page, re.S))
         expected_flows = (
-            inputs[0], ("p0-ticket-return", "工单退回闭环", 6, "刷新并回查工单"),
+            inputs[0], ("p0-ticket-return", "工单退回闭环", 8, "刷新并回查工单"),
             inputs[-1], *inputs[1:-1],
         )
         assert list(flows) == [scenario_id for scenario_id, *_ in expected_flows]

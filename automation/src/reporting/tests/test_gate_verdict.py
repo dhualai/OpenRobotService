@@ -254,6 +254,12 @@ def test_business_report_can_load_evidence_from_a_selected_ui_run():
     record = next(step for step in ui_steps if step.get("id") == "record-evidence")
     assert "inputs.deployment_commit == github.sha" in record["if"]
     assert "steps.recheck-deployment.outcome == 'success'" in record["if"]
+    screenshots = next(step for step in ui_steps if step.get("id") == "ticket-return-shots")
+    assert ui_steps.index(screenshots) < ui_steps.index(record)
+    assert "steps.recheck-deployment.outcome == 'success'" in screenshots["if"]
+    assert screenshots["with"]["path"].endswith("/ui-business-evidence/p0-ticket-return/*.png")
+    assert record["env"]["TICKET_RETURN_SCREENSHOT_URL"] == "${{ steps.ticket-return-shots.outputs.artifact-url }}"
+    assert '"screenshot_artifact_url": os.environ["TICKET_RETURN_SCREENSHOT_URL"]' in record["run"]
     artifacts = upload["with"]["path"].splitlines()
     assert any(path.endswith("/service-account-ui-run.json") for path in artifacts)
     assert any(path.endswith("/p0-ticket-return-evidence.json") for path in artifacts)

@@ -596,6 +596,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload ticket return screenshots
+        id: ticket-return-shots
+        if: ${{ !cancelled() && steps.recheck-deployment.outcome == 'success' && hashFiles('automation/output/ui-business-evidence/p0-ticket-return/*.png') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticket-return-screenshots-${{ github.run_attempt }}
+          path: automation/output/ui-business-evidence/p0-ticket-return/*.png
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Record business evidence origin
         id: record-evidence
         if: ${{ !cancelled() && !inputs.feature_flow_only && (steps.recheck-deployment.outcome == 'success' || (!inputs.direct_test_site && inputs.deployment_commit == github.sha)) }}
@@ -606,6 +616,7 @@ jobs:
           UI_DEPLOYMENT_ID: ${{ steps.verify-deployment.outputs.deployment_id }}
           APP_TREES_MATCH: ${{ steps.verify-deployment.outputs.app_matches }}
           MODULE_ENTRY_SCREENSHOT_URL: ${{ steps.module-entry-shots.outputs.artifact-url }}
+          TICKET_RETURN_SCREENSHOT_URL: ${{ steps.ticket-return-shots.outputs.artifact-url }}
         run: |
           python - <<'PY'
           import os
@@ -653,7 +664,10 @@ jobs:
               out.mkdir(parents=True, exist_ok=True)
               flow = read_object(ticket_return_file)
               (out / "p0-ticket-return-evidence.json").write_text(
-                  json.dumps({"run": meta, "flow": flow}, ensure_ascii=False), encoding="utf-8",
+                  json.dumps({
+                      "run": meta, "flow": flow,
+                      "screenshot_artifact_url": os.environ["TICKET_RETURN_SCREENSHOT_URL"],
+                  }, ensure_ascii=False), encoding="utf-8",
               )
           learner_file = out / "learner-course-run.json"
           if learner_file.is_file():
@@ -692,6 +706,7 @@ jobs:
             automation/output/ui-business-evidence/course-source.json
             automation/output/ui-business-evidence/learner-course-run.json
             automation/output/ui-business-evidence/p0-ticket-return-evidence.json
+            automation/output/ui-business-evidence/p0-ticket-return/*.png
           if-no-files-found: warn
           overwrite: true
 
