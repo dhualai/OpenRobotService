@@ -30,9 +30,16 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from plugin_agent.agent.agent import PluginDevAgent  # noqa: E402
-from plugin_agent.agent.catalog import Catalog  # noqa: E402
-from plugin_agent.agent.llm import LLMClient  # noqa: E402
+_PLUGIN_ROOT = _REPO_ROOT / "ai" / "plugin_agent"
+if _PLUGIN_ROOT.is_dir():
+    from ai.plugin_agent.agent.agent import PluginDevAgent
+    from ai.plugin_agent.agent.catalog import Catalog
+    from ai.plugin_agent.agent.llm import LLMClient
+else:
+    _PLUGIN_ROOT = _REPO_ROOT / "plugin_agent"
+    from plugin_agent.agent.agent import PluginDevAgent
+    from plugin_agent.agent.catalog import Catalog
+    from plugin_agent.agent.llm import LLMClient
 
 PLUGIN_CENTER_PERMISSION = "frontend:admin:plugin-center:show"
 PLUGIN_CENTER_SUPERUSERS = {"胡健楠", "风味茄子"}
@@ -103,7 +110,7 @@ DEMO_ROOT = Path(
     or (Path(tempfile.gettempdir()) / "openrobot_plugin_center_demo")
 )
 DEMO_ROOT.mkdir(parents=True, exist_ok=True)
-_CATALOG_PATH = _REPO_ROOT / "plugin_agent" / "demo_catalog.json"
+_CATALOG_PATH = _PLUGIN_ROOT / "demo_catalog.json"
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
@@ -414,7 +421,7 @@ def start_develop(req: DevelopRequest, actor: Dict[str, Any] = Depends(_require_
 def _example_summaries() -> List[Dict[str, Any]]:
     """把 plugin_agent/examples 下已跑通的示例插件作为「我的插件」内置示例返回。"""
     out: List[Dict[str, Any]] = []
-    examples_dir = _REPO_ROOT / "plugin_agent" / "examples"
+    examples_dir = _PLUGIN_ROOT / "examples"
     if not examples_dir.is_dir():
         return out
     for report_path in sorted(examples_dir.glob("*/dist/delivery_report.json")):
@@ -511,7 +518,7 @@ def get_report(job_id: str, actor: Dict[str, Any] = Depends(_require_plugin_cent
 @router.get("/examples/{plugin_id}/package")
 def download_example_package(plugin_id: str, actor: Dict[str, Any] = Depends(_require_plugin_center_user)):
     """下载 plugin_agent/examples 下示例插件的 zip 交付包。"""
-    examples_dir = _REPO_ROOT / "plugin_agent" / "examples"
+    examples_dir = _PLUGIN_ROOT / "examples"
     target = None
     if examples_dir.is_dir():
         for d in examples_dir.iterdir():
