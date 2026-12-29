@@ -1,7 +1,8 @@
 """知识库图片在任务 Agent 回复里的 URL 改写与兜底。"""
+
+from ai.agents.AiTaskPlatform.handlers.discuss_flow import _fix_reply_kb_images
 from ai.core.kb_retrieval import format_docs, rewrite_kb_images
 from ai.core.retrieval import RetrievalResult
-from ai.agents.AiTaskPlatform.handlers.discuss_flow import _fix_reply_kb_images
 
 
 def _result():
@@ -78,9 +79,13 @@ def test_reply_bare_kb_url_missing_media_segment_repaired():
 
 def test_rewrite_kb_images_root_level_markdown():
     r = RetrievalResult(
-        id="c2", score=1.0, title="根目录文档",
+        id="c2",
+        score=1.0,
+        title="根目录文档",
         content="![](./media/image1.png)",
-        domain="industry", sub_domain="gb", source_file="guide.md",
+        domain="industry",
+        sub_domain="gb",
+        source_file="guide.md",
     )
     out = rewrite_kb_images(r.content, r)
     assert "/api/ai/media/kb/industry/media/image1.png" in out

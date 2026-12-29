@@ -5,6 +5,7 @@ from pathlib import Path
 
 def _load_lint():
     import importlib.util
+
     p = Path(__file__).resolve().parents[1] / "scripts" / "kb_lint.py"
     spec = importlib.util.spec_from_file_location("kb_lint_mod", p)
     mod = importlib.util.module_from_spec(spec)
@@ -43,12 +44,24 @@ def _make_kb(tmp_path: Path, card_text: str = CARD, extra_files: dict | None = N
     p.write_text(card_text, encoding="utf-8")
     meta = kb / "_meta"
     meta.mkdir()
-    (meta / "kb_manifest.json").write_text(json.dumps({
-        "schema": 1,
-        "defaults": {"applicable_version": "v2.11.2", "owner": "USP 产品团队"},
-        "files": {rel: {"doc_type": "diagnosis_card", "module": "task",
-                        "applicable_version": "v2.11.2", "owner": "USP 产品团队"}},
-    }, ensure_ascii=False), encoding="utf-8")
+    (meta / "kb_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "defaults": {"applicable_version": "v2.11.2", "owner": "USP 产品团队"},
+                "files": {
+                    rel: {
+                        "doc_type": "diagnosis_card",
+                        "module": "task",
+                        "applicable_version": "v2.11.2",
+                        "owner": "USP 产品团队",
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     for r, t in (extra_files or {}).items():
         fp = kb / r
         fp.parent.mkdir(parents=True, exist_ok=True)

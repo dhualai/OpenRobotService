@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """版本号定向召回单测：查询里的版本号（v2.8.3）→ 对应版本历史文件。"""
+
 from pathlib import Path
 
 from ai.core import version_catalog as vc
-from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
+from ai.tests.fakes import FakeSearchResult, platform_with_retriever
 
 
 def _make_history(tmp_path: Path) -> Path:
@@ -40,38 +41,21 @@ def test_version_source_files(tmp_path):
     assert files == ["USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md"]
 
 
-class _FakeResult:
-    def __init__(self, rid, title, *, vector_score=0.0, sparse_score=0.0, domain="", sub_domain=""):
-        self.id = rid
-        self.title = title
-        self.vector_score = vector_score
-        self.sparse_score = sparse_score
-        self.domain = domain
-        self.sub_domain = sub_domain
-
-
-def _platform_with_fake_retriever(calls, ret):
-    p = AiDiagnosisPlatform()
-    r = type("R", (), {})()
-
-    async def retrieve_domain_dual(query, domain, top_k=8, query_filter=None):
-        calls.append({"query": query, "domain": domain, "top_k": top_k, "filter": query_filter})
-        return ret() if callable(ret) else ret
-
-    r.retrieve_domain_dual = retrieve_domain_dual
-    p._retriever = r
-    return p
-
-
 async def test_version_history_retrieve_filters_release_files(monkeypatch):
     monkeypatch.setattr(vc, "match_release_versions", lambda q, kb_root=None: ["2.8.3"])
-    monkeypatch.setattr(vc, "version_source_files", lambda vs, kb_root=None: [
-        "USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md"])
+    monkeypatch.setattr(
+        vc,
+        "version_source_files",
+        lambda vs, kb_root=None: ["USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md"],
+    )
     calls = []
-    p = _platform_with_fake_retriever(calls, (
-        [_FakeResult("a", "v2.8.3（2026-09-18） 功能与问题", vector_score=0.5)],
-        [],
-    ))
+    p = platform_with_retriever(
+        calls,
+        (
+            [FakeSearchResult("a", "v2.8.3（2026-09-18） 功能与问题", vector_score=0.5)],
+            [],
+        ),
+    )
     out = await p._version_history_retrieve("v2.8.3 修复了哪些问题")
     assert [r.id for r in out] == ["a"]
     assert out[0].domain == "team"
@@ -85,18 +69,21 @@ async def test_version_history_retrieve_filters_release_files(monkeypatch):
 async def test_version_history_retrieve_skips_when_no_version(monkeypatch):
     monkeypatch.setattr(vc, "match_release_versions", lambda q, kb_root=None: [])
     calls = []
-    p = _platform_with_fake_retriever(calls, ([], []))
+    p = platform_with_retriever(calls, ([], []))
     assert await p._version_history_retrieve("自动门对接失败怎么办") == []
     assert calls == []
 
 
 async def test_version_history_retrieve_tolerates_error(monkeypatch):
     monkeypatch.setattr(vc, "match_release_versions", lambda q, kb_root=None: ["2.8.3"])
-    monkeypatch.setattr(vc, "version_source_files", lambda vs, kb_root=None: [
-        "USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md"])
+    monkeypatch.setattr(
+        vc,
+        "version_source_files",
+        lambda vs, kb_root=None: ["USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md"],
+    )
 
     def boom():
         raise TimeoutError("qdrant timeout")
 
-    p = _platform_with_fake_retriever([], boom)
+    p = platform_with_retriever([], boom)
     assert await p._version_history_retrieve("v2.8.3 修复了哪些问题") == []

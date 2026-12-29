@@ -10,15 +10,17 @@ AI 诊断系统测试 — 共享 Fixture
 在 _ensure_clients() 之前直接设置 self._llm_client / self._memory_manager / self._retriever，
 绕过真实服务初始化。
 """
+
 import json
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import pytest
 
 # ================================================================
 # Layer 0: 纯数据构造
 # ================================================================
+
 
 @pytest.fixture
 def make_state():
@@ -58,6 +60,7 @@ def make_request():
 # Layer 1: Mock 平台实例
 # ================================================================
 
+
 @pytest.fixture
 def mock_llm():
     """Mock LLM — 返回可控的诊断 JSON
@@ -67,25 +70,31 @@ def mock_llm():
     mock = MagicMock()
 
     _DIAGNOSIS_RESPONSE = (
-        '```json\n'
-        + json.dumps({
-            "thinking": "用户描述了机器人故障",
-            "action": "answer",
-            "intent": "troubleshoot",
-            "message": "根据您的描述，这可能是激光传感器故障。请检查：\n1. 传感器连接线是否松动\n2. 传感器供电是否正常",
-            "state_update": {"problem_summary": "机器人激光传感器无数据"},
-        }, ensure_ascii=False)
-        + '\n```\n'
-        + '=== 根据您的描述，这可能是激光传感器故障。请检查：\n1. 传感器连接线是否松动\n2. 传感器供电是否正常'
+        "```json\n"
+        + json.dumps(
+            {
+                "thinking": "用户描述了机器人故障",
+                "action": "answer",
+                "intent": "troubleshoot",
+                "message": "根据您的描述，这可能是激光传感器故障。请检查：\n1. 传感器连接线是否松动\n2. 传感器供电是否正常",
+                "state_update": {"problem_summary": "机器人激光传感器无数据"},
+            },
+            ensure_ascii=False,
+        )
+        + "\n```\n"
+        + "=== 根据您的描述，这可能是激光传感器故障。请检查：\n1. 传感器连接线是否松动\n2. 传感器供电是否正常"
     )
 
-    _TICKET_RESPONSE = json.dumps({
-        "title": "机器人激光传感器故障",
-        "type": "problem",
-        "priority": "中",
-        "description": "用户报告激光传感器无数据，需要排查硬件连接和供电。",
-        "project": "华大制造基地",
-    }, ensure_ascii=False)
+    _TICKET_RESPONSE = json.dumps(
+        {
+            "title": "机器人激光传感器故障",
+            "type": "problem",
+            "priority": "中",
+            "description": "用户报告激光传感器无数据，需要排查硬件连接和供电。",
+            "project": "华大制造基地",
+        },
+        ensure_ascii=False,
+    )
 
     def _llm_side_effect(prompt: str = "", max_tokens: int = 1500, temperature: float = 0.5, **kwargs):
         """根据 prompt 内容返回诊断或工单 JSON（**kwargs 吞掉 system_prompt/thinking 等新参数）"""
@@ -160,18 +169,19 @@ def mock_retriever():
 
 
 @pytest.fixture
-def mock_upsert_task():
-    """Mock platform.submit() — 返回假工单数据，不写 MySQL
-
-    替代直接 patch upsert_task，因为 task_adapter 模块级导入了 SessionLocal
-    （触发 create_engine），patch 路径 ai.core.task_adapter.upsert_task 需要
-    先导入该模块，会触发 MySQL 连接。
-    """
-    return None  # 标记由 platform fixture 处理
+def mock_intent(monkeypatch):
+    # 规划器独立获取意图客户端。默认走普通诊断，具体路由由用例提供。
+    intent = AsyncMock()
+    intent.complete.return_value = "diagnosis"
+    intent.complete_with_tools.return_value = {"tool_calls": []}
+    get_intent = AsyncMock(return_value=intent)
+    monkeypatch.setattr("ai.core.get_intent_client", get_intent)
+    monkeypatch.setattr("ai.agents.AiDiagnosisPlatform.pipeline.get_intent_client", get_intent)
+    return intent
 
 
 @pytest.fixture
-async def platform(mock_llm, mock_memory, mock_retriever, mock_upsert_task):
+async def platform(mock_llm, mock_memory, mock_retriever, mock_intent):
     """组装完全 mock 的 AiDiagnosisPlatform 实例
 
     直接注入 mock 属性，绕过 _ensure_clients() 的真实服务初始化。
@@ -186,13 +196,19 @@ async def platform(mock_llm, mock_memory, mock_retriever, mock_upsert_task):
     p._retriever = mock_retriever
     # 专有名词抽取客户端复用 mock_llm，避免单测触发真实意图模型网络调用
     p._noun_extract_client = mock_llm
+    # 项目候选由用例显式提供，避免本机历史工单改变提单分支。
+    p._get_user_projects = AsyncMock(return_value=[])
+    p._get_recent_ticket_projects = AsyncMock(return_value=[])
 
     # Mock submit() — 返回假工单，避免 MySQL 依赖
     # 同时模拟真实 submit() 的状态清理行为
     async def _mock_submit(session_id: str, created_by: str = "") -> dict:
+        from ai.agents.AiDiagnosisPlatform.pipeline import AgentState as AS
         from ai.agents.AiDiagnosisPlatform.pipeline import (
-            _save_agent_state, _load_agent_state, AgentState as AS,
+            _load_agent_state,
+            _save_agent_state,
         )
+
         memory = await p._memory_manager.get_memory(session_id)
         agent_state = _load_agent_state(memory.metadata) or AS(session_id=session_id)
 
@@ -231,9 +247,13 @@ async def platform(mock_llm, mock_memory, mock_retriever, mock_upsert_task):
 
     # Mock confirm_submit() — 避免 MySQL 依赖，但保留草稿校验逻辑
     async def _mock_confirm_submit(session_id: str, overrides: dict = None, created_by: str = "") -> dict:
+        from ai.agents.AiDiagnosisPlatform.pipeline import AgentState as AS
         from ai.agents.AiDiagnosisPlatform.pipeline import (
-            _save_agent_state, _load_agent_state, _check_required_fields, AgentState as AS,
+            _check_required_fields,
+            _load_agent_state,
+            _save_agent_state,
         )
+
         memory = await p._memory_manager.get_memory(session_id)
 
         # 检查草稿是否存在
@@ -291,6 +311,7 @@ async def platform(mock_llm, mock_memory, mock_retriever, mock_upsert_task):
 # Layer 2: 真实 Qdrant（integration 测试专用，session 级别复用）
 # ================================================================
 
+
 @pytest.fixture(scope="session")
 def retrieval_service():
     """真实 RetrievalService（读本地 Qdrant 文件），session 级别复用
@@ -298,6 +319,7 @@ def retrieval_service():
     需要 QDRANT_LOCAL_PATH 环境变量或 ai/.env 中配置。
     """
     import asyncio
+
     from ai.config import get_ai_config
 
     config = get_ai_config()

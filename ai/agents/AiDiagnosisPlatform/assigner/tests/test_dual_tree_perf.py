@@ -117,7 +117,7 @@ class TestLlmCallCache:
         async def lru():
             for p in ("a", "b", "c"):
                 await small.complete(llm2, p)
-            await small.complete(llm2, "a")     # 最早的 a 已被挤出
+            await small.complete(llm2, "a")  # 最早的 a 已被挤出
 
         asyncio.run(lru())
         assert len(llm2.calls) == 4
@@ -142,14 +142,18 @@ class TestLlmCallCache:
         assert isinstance(wrap_llm(raw, {"llm_cache": True}), CachedLLM)
         assert wrap_llm(raw, {"llm_cache": False}) is raw
         wrapped = wrap_llm(raw, {"llm_cache": True})
-        assert wrap_llm(wrapped, {"llm_cache": True}) is wrapped      # 不重复包装
+        assert wrap_llm(wrapped, {"llm_cache": True}) is wrapped  # 不重复包装
         LLM_CACHE.configure(enabled=True)
 
 
 def _eng(eid, name):
     return EngineerProfile(
-        id=eid, name=name, department="智能规划研究院", job_level=1,
-        responsibility_modules={"调度USP": {"监控": ["路径规划"]}}, duty_text="负责日常排查",
+        id=eid,
+        name=name,
+        department="智能规划研究院",
+        job_level=1,
+        responsibility_modules={"调度USP": {"监控": ["路径规划"]}},
+        duty_text="负责日常排查",
     )
 
 
@@ -157,13 +161,26 @@ def _sample_catalog():
     return Catalog(
         leaves=[
             SkillLeaf(
-                id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                keywords=["路径规划"], anchor="", engineer_ids=["u1", "u2"], domain="调度系统",
-                description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
+                id="s1",
+                product="调度统筹",
+                iface="路径规划",
+                name="单车路径规划",
+                keywords=["路径规划"],
+                anchor="",
+                engineer_ids=["u1", "u2"],
+                domain="调度系统",
+                description="单车算路",
+                path="调度统筹 / 路径规划 / 单车路径规划",
             ),
         ],
         departments=[
-            OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2"]),
+            OrgNode(
+                id="o1",
+                name="智能规划研究院",
+                domain="调度系统",
+                profile_text="调度",
+                member_ids=["u1", "u2"],
+            ),
         ],
         names={"u1": "徐浩南", "u2": "贾爽"},
         source="resp_trees",
@@ -182,10 +199,14 @@ class _RouterLlm:
         if self.delay:
             await asyncio.sleep(self.delay)
         if "判断这张单落在哪一个问题领域" in prompt:
-            return json.dumps({"domains": [
-                {"name": "调度系统", "weight": 0.9, "reason": "a"},
-                {"name": "车端软件", "weight": 0.8, "reason": "b"},
-            ]})
+            return json.dumps(
+                {
+                    "domains": [
+                        {"name": "调度系统", "weight": 0.9, "reason": "a"},
+                        {"name": "车端软件", "weight": 0.8, "reason": "b"},
+                    ]
+                }
+            )
         if "只给下面这些已经提名的技能节点打权重" in prompt or "请从下面本领域的技能树节点" in prompt:
             ids = re.findall(r"- id=(\S+) ", prompt)
             return json.dumps({"leaves": [{"id": ids[0], "weight": 0.9, "reason": "x"}]})
@@ -200,16 +221,30 @@ class _RouterLlm:
 def _two_domain_catalog():
     leaves, depts = [], []
     for i, domain in enumerate(["调度系统", "车端软件"], 1):
-        leaves.append(SkillLeaf(
-            id=f"s{i}", product=f"产品{i}", iface=f"接口{i}", name=f"叶子{i}",
-            keywords=["规划"], anchor="", engineer_ids=[f"u{i}"], domain=domain,
-            description="d", path=f"产品{i} / 接口{i} / 叶子{i}",
-        ))
-        for j in (1, 2):                     # 每个领域两个部门 → 必须调 choose_department
-            depts.append(OrgNode(
-                id=f"o{i}{j}", name=f"部门{i}{j}", domain=domain, profile_text="p",
-                member_ids=[f"u{i}"],
-            ))
+        leaves.append(
+            SkillLeaf(
+                id=f"s{i}",
+                product=f"产品{i}",
+                iface=f"接口{i}",
+                name=f"叶子{i}",
+                keywords=["规划"],
+                anchor="",
+                engineer_ids=[f"u{i}"],
+                domain=domain,
+                description="d",
+                path=f"产品{i} / 接口{i} / 叶子{i}",
+            )
+        )
+        for j in (1, 2):  # 每个领域两个部门 → 必须调 choose_department
+            depts.append(
+                OrgNode(
+                    id=f"o{i}{j}",
+                    name=f"部门{i}{j}",
+                    domain=domain,
+                    profile_text="p",
+                    member_ids=[f"u{i}"],
+                )
+            )
     return Catalog(leaves=leaves, departments=depts, names={"u1": "甲", "u2": "乙"}, source="resp_trees")
 
 
@@ -217,7 +252,9 @@ def _run_parallel_domains(parallel, delay=0.0):
     ticket = {"title": "规划异常", "problem_description": "路径规划卡住"}
     llm = _RouterLlm(delay=delay)
     experiment = DualTreeExperiment(
-        _two_domain_catalog(), semantic_skill_fallback=True, auto_select_single_dept=True,
+        _two_domain_catalog(),
+        semantic_skill_fallback=True,
+        auto_select_single_dept=True,
         parallel_domains=parallel,
     )
     return asyncio.run(experiment.run(ticket, llm))
@@ -243,14 +280,16 @@ class TestAdapterUsesLlmCache:
         cat = _sample_catalog()
         engs = [_eng("u1", "徐浩南"), _eng("u2", "贾爽")]
         llm = _RouterLlm()
-        ticket = TicketContext(id="t1", title="调度路径异常", problem_description="路径规划卡住", status="new")
+        ticket = TicketContext(
+            id="t1", title="调度路径异常", problem_description="路径规划卡住", status="new"
+        )
 
         r1 = asyncio.run(run_dual_tree(ticket, engs, llm=llm, catalog=cat))
         calls_first = len(llm.prompts)
-        assert calls_first >= 3                     # 判域 + 权重 + 裁决
+        assert calls_first >= 3  # 判域 + 权重 + 裁决
 
         r2 = asyncio.run(run_dual_tree(ticket, engs, llm=llm, catalog=cat))
-        assert len(llm.prompts) == calls_first      # 第二次全部命中缓存，没再打 LLM
+        assert len(llm.prompts) == calls_first  # 第二次全部命中缓存，没再打 LLM
         assert r1.engineer_id == r2.engineer_id
         assert r1.confidence_score == r2.confidence_score
 
@@ -258,7 +297,9 @@ class TestAdapterUsesLlmCache:
         cat = _sample_catalog()
         engs = [_eng("u1", "徐浩南"), _eng("u2", "贾爽")]
         llm = _RouterLlm()
-        ticket = TicketContext(id="t2", title="调度路径异常", problem_description="路径规划卡住", status="new")
+        ticket = TicketContext(
+            id="t2", title="调度路径异常", problem_description="路径规划卡住", status="new"
+        )
         cfg = self._cfg(llm_cache=False)
 
         asyncio.run(run_dual_tree(ticket, engs, llm=llm, catalog=cat, config=cfg))
@@ -269,8 +310,8 @@ class TestAdapterUsesLlmCache:
 
 class TestWarmDispatchCaches:
     def test_warm_loads_embed(self, monkeypatch):
-        from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
         import ai.core as core
+        from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
 
         calls = []
 
@@ -287,14 +328,14 @@ class TestWarmDispatchCaches:
         assert [c[0] for c in calls] == ["embed"]
 
     def test_warm_failures_are_swallowed(self, monkeypatch):
-        from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
         import ai.core as core
+        from ai.agents.AiDiagnosisPlatform.assigner import warm_dispatch_caches
 
         async def boom():
             raise RuntimeError("model missing")
 
         monkeypatch.setattr(core, "get_embed_client", boom)
-        asyncio.run(warm_dispatch_caches())   # 不抛异常
+        asyncio.run(warm_dispatch_caches())  # 不抛异常
 
 
 class _QueueLlm:
@@ -311,16 +352,20 @@ class _QueueLlm:
 
 class TestMergedJudgeWeigh:
     TICKET = {"title": "路径规划异常", "problem_description": "路径规划卡住"}
-    MERGED_OK = json.dumps({
-        "domains": [{"name": "调度系统", "weight": 0.9, "reason": "算路"}],
-        "leaves": [{"id": "s1", "weight": 0.9}],
-    })
+    MERGED_OK = json.dumps(
+        {
+            "domains": [{"name": "调度系统", "weight": 0.9, "reason": "算路"}],
+            "leaves": [{"id": "s1", "weight": 0.9}],
+        }
+    )
     TWO_STEP_DOMAIN = json.dumps({"domains": [{"name": "调度系统", "weight": 0.9, "reason": "算路"}]})
     TWO_STEP_WEIGH = json.dumps({"leaves": [{"id": "s1", "weight": 0.9, "reason": "x"}]})
 
     def _exp(self, merged):
         return DualTreeExperiment(
-            _sample_catalog(), semantic_skill_fallback=True, auto_select_single_dept=True,
+            _sample_catalog(),
+            semantic_skill_fallback=True,
+            auto_select_single_dept=True,
             merge_judge_weigh=merged,
         )
 
@@ -330,12 +375,14 @@ class TestMergedJudgeWeigh:
         two_llm = _QueueLlm([self.TWO_STEP_DOMAIN, self.TWO_STEP_WEIGH])
         two = asyncio.run(self._exp(False).run(dict(self.TICKET), two_llm))
 
-        assert len(merged_llm.prompts) == 1            # 判领域 + 权重只打一次
+        assert len(merged_llm.prompts) == 1  # 判领域 + 权重只打一次
         assert len(two_llm.prompts) == 2
-        assert [(p.user_id, p.sides, p.nodes) for p in merged.people] == \
-               [(p.user_id, p.sides, p.nodes) for p in two.people]
-        assert [(e.action, e.node_id, e.state) for e in merged.events] == \
-               [(e.action, e.node_id, e.state) for e in two.events]
+        assert [(p.user_id, p.sides, p.nodes) for p in merged.people] == [
+            (p.user_id, p.sides, p.nodes) for p in two.people
+        ]
+        assert [(e.action, e.node_id, e.state) for e in merged.events] == [
+            (e.action, e.node_id, e.state) for e in two.events
+        ]
 
     def test_merged_prompt_lists_nominated_leaves_and_domains(self):
         llm = _QueueLlm([self.MERGED_OK])
@@ -351,10 +398,12 @@ class TestMergedJudgeWeigh:
         assert res.people and res.people[0].user_id == "u1"
 
     def test_leaves_outside_nominated_are_ignored(self):
-        bad = json.dumps({
-            "domains": [{"name": "调度系统", "weight": 0.9, "reason": "算路"}],
-            "leaves": [{"id": "not-a-leaf", "weight": 1.0}],
-        })
+        bad = json.dumps(
+            {
+                "domains": [{"name": "调度系统", "weight": 0.9, "reason": "算路"}],
+                "leaves": [{"id": "not-a-leaf", "weight": 1.0}],
+            }
+        )
         llm = _QueueLlm([bad, json.dumps({"leaves": [{"id": "s1", "weight": 0.7}]})])
         res = asyncio.run(self._exp(True).run(dict(self.TICKET), llm))
         # 名单外的 id 不算权重 → 关键词提名的 s1 没有权重 → 走原有的语义补漏（第二次调用）
@@ -368,4 +417,4 @@ class TestMergedJudgeWeigh:
 
         assert DUAL_TREE_PERF_DEFAULTS["merge_judge_weigh"] is True
         cfg = SimpleNamespace(dual_tree_perf={"merge_judge_weigh": False})
-        assert adapter._perf_params(cfg)["merge_judge_weigh"] is False   # 配置可关回两步法
+        assert adapter._perf_params(cfg)["merge_judge_weigh"] is False  # 配置可关回两步法

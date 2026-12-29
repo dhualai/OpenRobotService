@@ -4,11 +4,12 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Loading, Navbar } from 'tdesign-mobile-react';
 import {
   MacUsers, MacTags, MacKeyRound, MacUserCog, MacShuffle, MacScrollText, MacClipboardList,
-  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2, MacScrollText as MacPublishIcon,
+  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2, MacScrollText as MacPublishIcon, MacPuzzle,
 } from '@/shared/components/macaronIcons';
 import { useAuthStore } from '@/stores/auth';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+import { PERM_PLUGIN_CENTER, PLUGIN_CENTER_ROUTE, canAccessPluginCenter } from '@/shared/constants/pluginCenter';
 import { PERM_TASK_POLICY } from '@/pages/admin/TaskPolicyPage';
 import { PERM_WECOM_SHEETS } from '@/api/wecomSheets';
 import { PERM_WXPAY_ADMIN } from '@/api/wxpay';
@@ -37,6 +38,8 @@ interface EntryGroup {
   tone: string;
   /** 一级菜单本身就是外部独立应用时，点击直接新标签页打开（不进二级列表） */
   external?: string;
+  /** 一级菜单直接跳前端路由（不走 /admin/entries/:id 二级列表），用于整页独立入口 */
+  directPath?: string;
   entries: Entry[];
 }
 
@@ -92,6 +95,25 @@ const entryGroups: EntryGroup[] = [
     ],
   },
   {
+    // USP 插件中心：独立全屏页（自带底部三 Tab：在线插件开发 / 插件中心 / 我的插件）。
+    // 短期仅对部门内部开放：按内部权限显示（admin 通配直通），不向普通用户展示。
+    id: 'plugin',
+    label: 'USP插件中心',
+    desc: 'AI 在线插件开发 · 插件市场 · 我的插件',
+    icon: <MacPuzzle />,
+    tone: 'blue-3',
+    directPath: PLUGIN_CENTER_ROUTE,
+    entries: [
+      {
+        path: PLUGIN_CENTER_ROUTE,
+        label: 'USP插件中心',
+        desc: 'AI 在线插件开发 · 插件市场 · 我的插件',
+        icon: <MacPuzzle />,
+        tone: 'blue-3',
+      },
+    ],
+  },
+  {
     // 智库（doc-service）：独立微服务，与摇人吧同源挂在 <base>/kb/ 下。
     // 作为「其他」下的一级菜单，点击直接新标签页打开，不再进二级列表。
     id: 'topology',
@@ -116,6 +138,11 @@ const entryGroups: EntryGroup[] = [
 export default function AdminEntries() {
   const navigate = useNavigate();
   const { category } = useParams<{ category: string }>();
+  const isAdmin = useAuthStore((state) => state.isAdmin);
+  const username = useAuthStore((state) => state.username);
+  const name = useAuthStore((state) => state.name);
+  const hasPluginPerm = useAuthStore((state) => state.hasPermission(PERM_PLUGIN_CENTER));
+  const canShowPluginCenter = canAccessPluginCenter({ isAdmin, hasPermission: hasPluginPerm, name, username });
   const canShowDispatchDev = useAuthStore((state) => state.hasPermission(PERM_DISPATCH_DEV));
   const canShowTaskPolicy = useAuthStore((state) => state.hasPermission(PERM_TASK_POLICY));
   const canShowWecomSheets = useAuthStore((state) => state.hasPermission(PERM_WECOM_SHEETS));
@@ -128,6 +155,7 @@ export default function AdminEntries() {
   const visibleGroups = entryGroups.map((group) => ({
     ...group,
     entries: group.entries.filter((entry) =>
+      (entry.path !== PLUGIN_CENTER_ROUTE || canShowPluginCenter) &&
       (entry.path !== '/admin/dispatch-dev' || canShowDispatchDev) &&
       (entry.path !== '/admin/task-policy' || canShowTaskPolicy) &&
       (entry.path !== '/admin/wecom-sheets' || canShowWecomSheets) &&
@@ -144,7 +172,7 @@ export default function AdminEntries() {
   if (category && !selectedGroup) return <Navigate to="/admin/entries" replace />;
 
   const visibleEntries: Entry[] = selectedGroup?.entries ?? visibleGroups.map((group) => ({
-    path: `/admin/entries/${group.id}`,
+    path: group.directPath ?? `/admin/entries/${group.id}`,
     label: group.label,
     desc: group.desc ?? group.entries.map((entry) => entry.label).join(' · '),
     icon: group.icon,

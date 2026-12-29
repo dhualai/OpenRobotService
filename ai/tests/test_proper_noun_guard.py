@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """用户原话专有名词保真校验单测（工单 1615：耿洪秀小号 → 龚洪秀小号）。"""
+
 import json
 
 import pytest
@@ -16,7 +17,8 @@ class TestParseExtractedTerms:
     def test_keeps_exact_terms_from_user_query(self):
         raw = json.dumps(["耿洪秀小号", "龚洪秀小号", "工单"], ensure_ascii=False)
         assert parse_extracted_terms(raw, "工单怎么操作，提单给耿洪秀小号") == [
-            "耿洪秀小号", "工单",
+            "耿洪秀小号",
+            "工单",
         ]
 
     def test_rejects_term_not_in_user_query(self):
@@ -26,7 +28,8 @@ class TestParseExtractedTerms:
 
     def test_parses_fenced_json_and_dict(self):
         assert parse_extracted_terms('```json\n["华睿", "VDA5050"]\n```', "华睿 VDA5050 怎么配") == [
-            "VDA5050", "华睿",
+            "VDA5050",
+            "华睿",
         ]
         assert parse_extracted_terms('{"terms": ["XQE"]}', "XQE 不上线") == ["XQE"]
 
@@ -109,6 +112,7 @@ class TestExtractProtectedTerms:
         class _Boom:
             async def complete(self, **kwargs):
                 raise RuntimeError("llm down")
+
         assert await extract_protected_terms("提单给耿洪秀小号", llm_client=_Boom()) == []
 
 
@@ -124,8 +128,12 @@ class TestPipelineIntegration:
         memory = await platform._memory_manager.get_memory(state.session_id)
         platform._start_noun_guard_task(state.session_id, "工单怎么操作，提单给耿洪秀小号")
         result = await platform._finalize_diagnosis(
-            state.session_id, state, thinking="", action="answer",
-            message="把「龚洪秀小号」写进描述里", streaming=True,
+            state.session_id,
+            state,
+            thinking="",
+            action="answer",
+            message="把「龚洪秀小号」写进描述里",
+            streaming=True,
         )
         assert "耿洪秀小号" in result["message"]
         assert "龚洪秀" not in result["message"]
@@ -134,17 +142,20 @@ class TestPipelineIntegration:
     @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_run_stream_corrects_tokens_and_result(
-        self, platform, make_request, monkeypatch,
+        self,
+        platform,
+        make_request,
+        monkeypatch,
     ):
         """真实 run_stream → 规划 → 检索 → oneshot 流式回答全链路冒烟。"""
+
         async def _fake_plan(req, state, memory):
             return "diagnosis", []
 
         async def _fake_classify(llm, raw, resolved, context_turns=None):
             return "diagnosis"
 
-        async def _fake_retrieve(session_id, state, context_turns=None, query_override="",
-                                 current_query=""):
+        async def _fake_retrieve(session_id, state, context_turns=None, query_override="", current_query=""):
             return "【知识库】工单操作说明"
 
         async def _fake_stream(*args, **kwargs):

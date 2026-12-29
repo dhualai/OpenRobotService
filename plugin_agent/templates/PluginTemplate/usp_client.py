@@ -61,12 +61,15 @@ class UspClient:
             raise ApiError(method, path, status=resp.status_code,
                            message=f"响应非 JSON: {resp.text[:200]}") from exc
         if resp.status_code >= 400:
-            msg = payload.get("message") if isinstance(payload, dict) else None
+            msg = (payload.get("message") or payload.get("msg")) if isinstance(payload, dict) else None
             raise ApiError(method, path, status=resp.status_code, payload=payload,
                            message=msg or f"HTTP {resp.status_code}")
         if isinstance(payload, dict) and "code" in payload and str(payload.get("code")) != "0":
-            raise ApiError(method, path, status=resp.status_code, payload=payload,
-                           message=str(payload.get("message") or f"code={payload.get('code')}"))
+            msg = payload.get("message") or payload.get("msg") or f"code={payload.get('code')}"
+            err = payload.get("error")
+            if err:
+                msg = f"{msg} (error={err})"
+            raise ApiError(method, path, status=resp.status_code, payload=payload, message=str(msg))
         if isinstance(payload, dict) and "data" in payload:
             return payload["data"]
         return payload

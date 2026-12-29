@@ -219,35 +219,10 @@ def load_task_context(task_id: str) -> TaskContext:
     return ctx
 
 
-# ── 服务号平台项目标记（问题描述里用【】括起的项目名，命中即视为平台工单）──
-# 例如描述: 【摇人吧服务号提单】用户希望调整...
-_PLATFORM_PROJECT_MARKERS = (
-    "服务号",      # 覆盖 摇人吧服务号 / XXXX服务号提单
-    "摇人吧",
-)
-
-
 def is_platform_ticket(context: TaskContext) -> bool:
-    """判断工单是否属于服务号平台自身问题（非 AGV/USP 调度）。
-
-    依据：工单问题描述/标题里用【】括起来的"所属项目"标注。
-    项目标准名如「摇人吧服务号」，命中即视为服务号平台工单，无需关键词拆解正文。
-    """
-    text = " ".join(filter(None, [
-        context.description or "",
-        context.title or "",
-    ]))
-    # 只检查 【...】 括起的项目标注部分，避免正文无关内容误判
-    for scope in _find_project_annotations(text):
-        if any(marker in scope for marker in _PLATFORM_PROJECT_MARKERS):
-            return True
-    return False
-
-
-def _find_project_annotations(text: str) -> list:
-    """提取文本中所有【...】括起的内容（项目标注）。"""
-    import re
-    return re.findall(r"【([^】]+)】", text)
+    """初诊与摘要按项目主键选择参考资料，项目归属不证明故障原因。"""
+    # 与后端 participant_defaults 的服务号项目主键一致。
+    return getattr(context, "project_id", None) == "Leo_test"
 
 
 def build_query(context: TaskContext) -> str:
@@ -396,26 +371,3 @@ def format_project_roles(project_id: str, project_name: str = "") -> str:
     except Exception as exc:
         logger.warning(f"[contexts] 项目主数据角色读取失败: {type(exc).__name__}")
         return ""
-
-
-def asks_project_role(query: str) -> bool:
-    """用户是否在问项目表上的对接人/经理/销售等（确定性，不靠 LLM）。
-
-    纯关键词匹配，宁可多命中也不要漏 —— 漏了会走 Supervisor 派 project_info，
-    虽然也能答出来但多绕一圈 LLM；多命中只是走短路直接用主数据，没有副作用。
-    """
-    blob = (query or "").strip()
-    if not blob:
-        return False
-    keys = (
-        # 直接问角色
-        "对接人", "项目对接人", "调度对接人", "项目经理",
-        "销售是谁", "售前是谁", "实施工程师是谁", "联系人是谁",
-        # 自然问法变体
-        "谁在跟", "谁负责", "谁对接", "谁跟进",
-        "项目负责人", "项目销售", "项目实施",
-        "对接人是谁", "经理是谁", "负责人是谁",
-        "这个项目谁", "项目谁在",
-    )
-    return any(k in blob for k in keys)
-

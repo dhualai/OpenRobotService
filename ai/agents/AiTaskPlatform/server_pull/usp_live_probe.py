@@ -8,19 +8,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import shlex
 from typing import Any, Dict, List, Optional, Tuple
-
-from ai.core.logging import get_logger
-from ai.agents.AiTaskPlatform.server_pull.env_client import fetch_usp_env_ssh_config
-from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout, gate_for
-from ai.agents.AiTaskPlatform.server_pull.ssh_client import SshClient
-
-logger = get_logger("TASK_AGENT")
 
 _MARKER_START = "###USP_LIVE_PROBE_JSON###"
 _MARKER_END = "###USP_LIVE_PROBE_END###"
 
-# 远程探测脚本：不依赖仓库文件，通过 base64 落到目标机执行
+# 远程探测脚本：不依赖仓库文件，通过标准输入执行
 _REMOTE_SCRIPT = r'''
 import json
 import os
@@ -211,13 +205,9 @@ def main():
     ):
         try:
             raw = call()
-            # get_robots_data 返回 (robots_dict, path_ids, extra, obstacles, t)
-            if isinstance(raw, tuple):
-                snap = raw[0] if raw else None
-                source = "ray:DYNAMIC-MAP.get_robots_data"
-            else:
-                snap = raw
-                source = "ray:DYNAMIC-MAP.get_robots_data_snapshot"
+            # 来源由实际调用决定，不根据不同版本的返回结构猜测。
+            source = "ray:DYNAMIC-MAP." + ("get_robots_data" if label == "get_robots_data()" else "get_robots_data_snapshot")
+            snap = (raw[0] if raw else None) if isinstance(raw, tuple) else raw
             break
         except Exception as e:
             err_bits.append("%s: %s" % (label, e))
@@ -254,7 +244,7 @@ def main():
     robots = {}
     for rid, data in (snap or {}).items():
         rid_s = str(rid)
-        if ROBOT_FILTER and rid_s.lower() != ROBOT_FILTER and ROBOT_FILTER not in rid_s.lower():
+        if ROBOT_FILTER and rid_s.lower() != ROBOT_FILTER:
             continue
         try:
             row = _ser_robot(rid_s, data)
@@ -264,20 +254,7 @@ def main():
             continue
         robots[rid_s] = row
 
-    # 若按车号过滤后为空，回退全量，避免误筛
-    if ROBOT_FILTER and not robots and snap:
-        for rid, data in snap.items():
-            try:
-                robots[str(rid)] = _ser_robot(str(rid), data)
-            except Exception as e:
-                robots[str(rid)] = {"robotId": str(rid), "error": str(e)}
-
-    focus = None
-    if ROBOT_FILTER:
-        for k, v in robots.items():
-            if k.lower() == ROBOT_FILTER or ROBOT_FILTER in k.lower():
-                focus = v
-                break
+    focus = next(iter(robots.values()), None) if ROBOT_FILTER else None
 
     _out({
         "ok": True,
@@ -298,10 +275,6 @@ if __name__ == "__main__":
 '''
 
 
-def _sh_quote(s: str) -> str:
-    return "'" + (s or "").replace("'", "'\"'\"'") + "'"
-
-
 def _parse_probe_stdout(stdout: str) -> Dict[str, Any]:
     text = stdout or ""
     i = text.find(_MARKER_START)
@@ -315,56 +288,24 @@ def _parse_probe_stdout(stdout: str) -> Dict[str, Any]:
     return data
 
 
-def _pick_python_candidates(workdir: str) -> List[str]:
-    return [
-        "/opt/conda-envs/usp-algorithm/bin/python",
-        f"{workdir.rstrip('/')}/.venv/bin/python",
-        "python3",
-        "python",
-    ]
+def probe_argv(workdir: str, robot_id: str, map_id: str) -> List[str]:
+    # 参数作为位置参数传递，避免多工单共用临时脚本。
+    return ["bash", "-c", """
+        cd -- "$1" || exit 1
+        export USP_PROBE_PYTHONPATH="$1" USP_PROBE_ROBOT="$2" USP_PROBE_MAP="$3"
+        for py in /opt/conda-envs/usp-algorithm/bin/python "$1/.venv/bin/python" python3 python
+        do
+            if command -v "$py" >/dev/null; then exec "$py" -B -; fi
+        done
+        exit 127
+    """, "usp-live", workdir, robot_id.strip(), map_id.strip()]
 
 
-def _build_remote_cmd(
-    *,
-    workdir: str,
-    docker_container: str = "",
-    docker_sudo: bool = False,
-    robot_id: str = "",
-    map_id: str = "",
-) -> str:
-    """写临时脚本并用 conda/系统 python 执行；有 docker 则进容器。"""
-    b64 = base64.b64encode(_REMOTE_SCRIPT.encode("utf-8")).decode("ascii")
-    remote_py = "/tmp/usp_live_probe_ors.py"
-    py_cands = _pick_python_candidates(workdir)
-    # 逐个试 python，直到成功写出 JSON 标记
-    py_try = " || ".join(
-        f"{_sh_quote(p)} {_sh_quote(remote_py)}" for p in py_cands
-    )
-    env_exports = (
-        f"export USP_PROBE_PYTHONPATH={_sh_quote(workdir)}; "
-        f"export USP_PROBE_ROBOT={_sh_quote((robot_id or '').strip())}; "
-        f"export USP_PROBE_MAP={_sh_quote((map_id or '').strip())}; "
-    )
-    inner = (
-        f"printf '%s' {_sh_quote(b64)} | base64 -d > {_sh_quote(remote_py)} && "
-        f"cd {_sh_quote(workdir)} && {env_exports} ({py_try})"
-    )
-    container = (docker_container or "").strip()
-    if not container:
-        return f"bash -lc {_sh_quote(inner)}"
-    docker = "sudo docker" if docker_sudo else "docker"
-    # 脚本写在宿主机 /tmp，再 docker cp 进容器执行（容器未必有宿主机 /tmp）
-    host_tmp = "/tmp/usp_live_probe_ors.py"
-    write_host = f"printf '%s' {_sh_quote(b64)} | base64 -d > {_sh_quote(host_tmp)}"
-    copy_in = f"{docker} cp {_sh_quote(host_tmp)} {_sh_quote(container)}:{_sh_quote(remote_py)}"
-    run_in = (
-        f"{docker} exec -w {_sh_quote(workdir)} "
-        f"-e USP_PROBE_PYTHONPATH={_sh_quote(workdir)} "
-        f"-e USP_PROBE_ROBOT={_sh_quote((robot_id or '').strip())} "
-        f"-e USP_PROBE_MAP={_sh_quote((map_id or '').strip())} "
-        f"{_sh_quote(container)} bash -lc {_sh_quote(f'({py_try})')}"
-    )
-    return f"{write_host} && {copy_in} && {run_in}"
+def parse_summary(stdout: str, robot_id: str) -> Dict[str, Any]:
+    raw = _parse_probe_stdout(stdout)
+    summary = summarize_probe(raw, robot_id=robot_id)
+    summary.update(raw_ok=bool(raw.get("ok")), ray_addr=raw.get("ray_addr"), namespace=raw.get("namespace"))
+    return summary
 
 
 def summarize_probe(result: Dict[str, Any], robot_id: str = "") -> Dict[str, Any]:
@@ -382,13 +323,14 @@ def summarize_probe(result: Dict[str, Any], robot_id: str = "") -> Dict[str, Any
 
     focus = result.get("focus")
     robots = result.get("robots") or {}
-    if not focus and robot_id:
+    if robot_id and (not focus or str(focus.get("robotId")).lower() != robot_id.strip().lower()):
+        focus = None
         rid = robot_id.strip().lower()
         for k, v in robots.items():
-            if str(k).lower() == rid or rid in str(k).lower():
+            if str(k).lower() == rid:
                 focus = v
                 break
-    if not focus and len(robots) == 1:
+    if not robot_id and not focus and len(robots) == 1:
         focus = next(iter(robots.values()))
 
     out["robot_count"] = int(result.get("robot_count") or len(robots))
@@ -455,6 +397,13 @@ async def probe_usp_robot_live(
     map_id: str = "",
 ) -> Dict[str, Any]:
     """按环境 SSH 探测车态。失败不抛（返回 ok=False），由上层降级。"""
+    from ai.core.logging import get_logger
+    from ai.agents.AiTaskPlatform.server_pull.env_client import fetch_usp_env_ssh_config
+    from ai.agents.AiTaskPlatform.server_pull.host_queue import HostQueueTimeout, gate_for
+    from ai.agents.AiTaskPlatform.server_pull.ssh_client import SshClient
+    from .usp_cli import evidence
+
+    logger = get_logger("TASK_AGENT")
     try:
         cfg = await fetch_usp_env_ssh_config(int(env_id))
         if not cfg:
@@ -473,13 +422,9 @@ async def probe_usp_robot_live(
         docker_container = (cfg.get("docker_container") or "").strip()
         docker_sudo = bool(cfg.get("docker_sudo", False))
 
-        cmd = _build_remote_cmd(
-            workdir=workdir,
-            docker_container=docker_container,
-            docker_sudo=docker_sudo,
-            robot_id=robot_id,
-            map_id=map_id,
-        )
+        prefix = (["sudo"] if docker_sudo else []) + ["docker", "exec", "-i", docker_container] if docker_container else []
+        body = base64.b64encode(_REMOTE_SCRIPT.encode()).decode()
+        cmd = f"printf '%s' {body} | base64 -d | " + shlex.join(prefix + probe_argv(workdir, robot_id, map_id))
         port = int(cfg.get("ssh_port") or 22)
 
         def _run_ssh() -> Tuple[int, str, str]:
@@ -511,7 +456,7 @@ async def probe_usp_robot_live(
                 raise
         blob = f"{out}\n{err}"
         try:
-            raw = _parse_probe_stdout(blob)
+            summary = parse_summary(blob, robot_id)
         except Exception as parse_e:
             return {
                 "ok": False,
@@ -519,10 +464,12 @@ async def probe_usp_robot_live(
                 "notes": [f"现场探测解析失败 code={code}"],
                 "stdout_tail": (out or "")[-400:],
             }
-        summary = summarize_probe(raw, robot_id=robot_id)
-        summary["raw_ok"] = bool(raw.get("ok"))
-        summary["ray_addr"] = raw.get("ray_addr")
-        summary["namespace"] = raw.get("namespace")
+        args = ["--workdir", workdir]
+        if robot_id.strip():
+            args.extend(["--vehicle", robot_id.strip()])
+        if map_id.strip():
+            args.extend(["--map", map_id.strip()])
+        summary["_evidence"] = evidence("live", args, docker_container, docker_sudo, summary)
         logger.info(
             f"[usp_probe] env={env_id} ok={summary.get('ok')} "
             f"robot={summary.get('robot_id')} map={summary.get('map_id')} "

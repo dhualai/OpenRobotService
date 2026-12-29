@@ -4,6 +4,7 @@
 txt 内容可能是日志、文档或普通文本，attachment_parse 应按文本读取原文，
 而不是只抽 ERROR 行。
 """
+
 import asyncio
 
 from ai.agents.AiTaskPlatform.attachments import parser as P
@@ -61,12 +62,18 @@ def test_image_only_comment_rendered_with_attachment_summary():
 
 
 def test_quoted_image_only_comment_uses_context_window(monkeypatch):
-    monkeypatch.setattr(comments, "load_comment_context", lambda cid, k=5: [{
-        "id": 4,
-        "author": "张三",
-        "content": "",
-        "attachments": [_image_att()],
-    }])
+    monkeypatch.setattr(
+        comments,
+        "load_comment_context",
+        lambda cid, k=5: [
+            {
+                "id": 4,
+                "author": "张三",
+                "content": "",
+                "attachments": [_image_att()],
+            }
+        ],
+    )
     block = comments.format_quoted_comment_block(
         {"reply_to": 4, "quoted_comment": {"id": 4, "author": "张三", "content": ""}},
         k=1,
@@ -78,9 +85,16 @@ def test_quoted_image_only_comment_uses_context_window(monkeypatch):
 
 def test_quoted_image_only_comment_fallback_path(monkeypatch):
     monkeypatch.setattr(comments, "load_comment_context", lambda cid, k=5: [])
-    monkeypatch.setattr(comments, "load_quoted_comment", lambda cid: {
-        "id": 4, "author": "张三", "content": "", "attachments": [_image_att()],
-    })
+    monkeypatch.setattr(
+        comments,
+        "load_quoted_comment",
+        lambda cid: {
+            "id": 4,
+            "author": "张三",
+            "content": "",
+            "attachments": [_image_att()],
+        },
+    )
     block = comments.format_quoted_comment_block({"reply_to": 4}, k=1)
     assert "[张三]" in block
     assert "shot.png" in block

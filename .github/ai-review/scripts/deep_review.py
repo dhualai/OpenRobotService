@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Review 第二层：LLM 深度检视（人工触发：PR 加 ai-review 标签或手动 dispatch）。
+"""AI Review 第二层：LLM 深度检视（同仓 PR 打开/更新自动触发；打 ai-review 标签可手动重检）。
 
 用法：
   CI：  python3 deep_review.py --rules-root docs/ai-review --out report.md
@@ -258,6 +258,18 @@ def render_report(parsed, quick_result, pr_number, sha, model_label,
             "⚠️ **本次深度检视未能完成**：原因 " + str(model_label)
             + "。请人工把关，或重新添加 ai-review 标签重试。",
             "",
+        ]
+        # 深度检视自动触发后是唯一检视结果：LLM 失败也要保留确定性快筛命中，
+        # 避免规则高危项随 LLM 失败一起丢失。
+        quick_hits = ((quick_result or {}).get("blockers") or []) \
+            + ((quick_result or {}).get("warnings") or [])
+        if quick_hits:
+            lines.append("### 🔴 规则快筛命中（确定性）")
+            lines.append("")
+            for it in quick_hits:
+                lines.append(f"- `{it['path']}`：{it['label']}——{it['reason']}")
+            lines.append("")
+        lines += [
             "---",
             "🪵 本报告不阻塞合并 · 由人工复核决定",
         ]

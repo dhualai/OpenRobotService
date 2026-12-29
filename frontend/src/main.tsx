@@ -142,6 +142,8 @@ const KnowledgeQuestionDetail = lazyImport(() => import('@/pages/admin/Knowledge
 const KnowledgeContributorPage = lazyImport(() => import('@/pages/admin/KnowledgeContributorPage'));
 const KnowledgeReviewPage = lazyImport(() => import('@/pages/admin/KnowledgeReviewPage'));
 const AdminEntries = lazyImport(() => import('@/pages/admin/AdminEntries'));
+// USP 插件中心（后台管理 → 其他 → USP插件中心；全屏页，自带底部三 Tab）
+const PluginCenterPage = lazyImport(() => import('@/pages/plugins/PluginCenterPage'));
 const QuestionGeneration = lazyImport(() => import('@/pages/admin/learning/QuestionGeneration'));
 const DispatchDev = lazyImport(() => import('@/pages/admin/DispatchDev'));
 const TaskPolicyPage = lazyImport(() => import('@/pages/admin/TaskPolicyPage'));
@@ -223,6 +225,8 @@ const router = createBrowserRouter([
     children: [
       { path: '/login', element: <Login /> },
       { path: '/no-permission', element: <NoPermission /> },
+      // USP 插件中心：全屏页（自带底部三 Tab：在线插件开发 / 插件中心 / 我的插件），入口在后台管理 → 其他
+      { path: '/plugins', element: <AuthGuard><PluginCenterPage /></AuthGuard> },
       {
         path: '/version-management',
         element: <AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement /></React.Suspense></AuthGuard>,

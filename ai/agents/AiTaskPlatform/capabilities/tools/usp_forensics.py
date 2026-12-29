@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ai.agents.AiTaskPlatform.capabilities.core.base import BaseCapability, CapabilityResult
+from ...troubleshoot.field_links import ID_FIELDS, locate_handoffs, related_ids
 from ai.agents.AiTaskPlatform.log_analyzer.log_window import (
     find_occurred_at,
     occurred_at_offset as _tz_offset,
@@ -187,8 +188,8 @@ def resolve_vehicles(kwargs: Dict[str, Any]) -> List[str]:
 
 def resolve_tasks(kwargs: Dict[str, Any]) -> List[str]:
     p = _params(kwargs)
-    # 原子任务编号在不同平台叫 taskNodeId / task_node_id / 子任务号 等：都归到 tasks，按字符串命中
-    given = _merge_alias(p, ("tasks", "task", "task_ids", "task_id", "taskId", "taskNodeId", "task_node_id",
+    # 原始编号只用作日志选择器，关联类型以回传记录的协议字段为准。
+    given = _merge_alias(p, (*ID_FIELDS, "tasks", "task", "task_ids", "task_id", "taskId", "task_node_id",
                              "atomic_task_id", "subtask_id", "原子任务号"))
     return [t for t in given if _ID_RE.match(t)][:MAX_SELECTORS]
 
@@ -247,8 +248,70 @@ def query_scope(name, kwargs):
         return (vehicles[:1], _to_dt(at) if at else None,
                 max(1, min(60, _int(p.get("lookback_minutes"), 10) or 10)) if at else None)
     window = None if wants_latest(kwargs) else resolve_window(kwargs)[:2]
+    kinds = [(key, sorted(_as_list(p[key]))) for key in ID_FIELDS if p.get(key)]
     return (sorted(vehicles), sorted(resolve_tasks(kwargs)), window,
-            sorted(resolve_sources(kwargs).split(",")), sorted(resolve_keywords(kwargs)))
+            sorted(resolve_sources(kwargs).split(",")), sorted(resolve_keywords(kwargs)), kinds)
+
+
+def bind_evidence(name, kwargs, records, *, dependent=False):
+    """只给已选的现场工具补参数。显式对象优先，时间冲突或关联有歧义时不猜。"""
+    p = _params(kwargs)
+    if not records or str(p.get("mode") or "").lower() not in ("", "historical") or not _env_id(kwargs):
+        return {}
+    vehicles = resolve_vehicles(kwargs)
+    tasks = resolve_tasks(kwargs)
+    if len(vehicles) > 1 or tasks:
+        return {}
+    if name == "usp_vehicle_state":
+        # 未明确要求历史车态时，保留实时语义。
+        at = query_scope(name, kwargs)[1]
+        if not at or vehicles:
+            return {}
+        cars = {v for r in records if r.get("at") == _fmt(at) for v in r.get("vehicles", [])}
+        return {"vehicles": list(cars)} if len(cars) == 1 else {}
+
+    if name != "usp_log_window" or resolve_keywords(kwargs) or bool(p.get("start")) != bool(p.get("end")):
+        return {}
+    if wants_latest(kwargs):
+        if not dependent:
+            return {}
+        stamps = {r["at"] for r in records if r.get("at")}
+        if len(stamps) != 1:
+            return {}
+        at = stamps.pop()
+    else:
+        at = None
+    args = {**kwargs, "params": {**p, "at": at}} if at else kwargs
+    window = [_fmt(t) for t in resolve_window(args)[:2]]
+    anchor = None if _explicit_window(args) else resolve_anchor(args)
+    sources = set(_as_list(p.get("sources")))
+    links, cars = set(), set()
+    for record in records:
+        if record.get("window") != window and not (anchor and record.get("at") == _fmt(anchor)):
+            continue
+        if anchor and record.get("at") and record["at"] != _fmt(anchor):
+            continue
+        ids = record.get("vehicles") or []
+        if vehicles and vehicles != ids:
+            continue
+        cars.update(ids)
+        for link in record.get("links", []):
+            if (link["next_source"] in sources and link["next_source"] != link["source"]
+                    and len(link["id"]) >= 3 and _ID_RE.fullmatch(link["id"])):
+                links.add((link["kind"], link["id"]))
+    if len(cars) > 1 or len(links) > 1:
+        return {}
+    fill = {}
+    if links:
+        kind, value = links.pop()
+        key = next((k for k, v in ID_FIELDS.items() if v == kind), None)
+        if key:
+            fill[key] = value
+    elif not vehicles and cars:
+        fill["vehicles"] = list(cars)
+    if at and (fill or vehicles and vehicles == list(cars)):
+        fill["at"] = at
+    return fill
 
 
 def _emit(kwargs: Dict[str, Any], pid: str, desc: str, status: str) -> None:
@@ -515,35 +578,6 @@ def _fail(msg: str, **meta: Any) -> CapabilityResult:
     return CapabilityResult(text="", meta=meta, ok=False, error=msg)
 
 
-# ───────────────────────── 任务号扩展（任务号 ↔ 原子任务号） ─────────────────────────
-# 日志里任务号（taskId）与原子任务号（taskNodeId）来自不同的编号体系。
-# 同一件事在不同来源里只带其中一个（例如 mqtt 订单通道只写 orderId=原子任务号）。
-# 只按字面命中会漏掉这些行，所以第一轮命中后，从同一行里把另一套号捞出来再查一次。
-MAX_EXPANDED_IDS = 4
-_NUM_KEY_RE = re.compile(
-    r"(?:task_node_id|TaskNodeId|taskNodeId|task_id|TaskId|taskId)[\"']?\s*[:=]\s*[\"']?(\d{3,})", re.I
-)
-
-
-def expand_task_ids(res: Dict[str, Any], task_ids: Sequence[str], cap: int = MAX_EXPANDED_IDS) -> List[str]:
-    """从已命中的日志行里找出与给定任务号同行出现的其它号（任务号 / 原子任务号），去重，最多 cap 个。"""
-    want = [str(t).strip() for t in task_ids if str(t).strip()]
-    if not want:
-        return []
-    pat = re.compile(r"(?<!\d)(?:%s)(?!\d)" % "|".join(re.escape(w) for w in sorted(set(want), key=len, reverse=True)))
-    found: List[str] = []
-    for s in (res.get("sources") or {}).values():
-        for line in s.get("entries") or []:
-            if not pat.search(line):
-                continue
-            for m in _NUM_KEY_RE.finditer(line):
-                nid = m.group(1)
-                if nid in want or nid in found:
-                    continue
-                found.append(nid)
-                if len(found) >= cap:
-                    return found
-    return found
 
 
 # ───────────────────────── 能力 ─────────────────────────
@@ -562,9 +596,9 @@ class UspLogWindowCapability(BaseCapability):
         "params（对象）：mode=latest 只看最新；at=完整时间 YYYY-MM-DD HH:MM[:SS]（现场 CST，必须带日期）；"
         "window_minutes=取 at 之前多少分钟（默认15，上限180）；after_minutes=at 之后多少分钟；"
         "start/end=显式窗口（替代 at）；vehicles=车号数组（可选，不给 = 不限车）；"
-        "tasks=任务号 / 原子任务编号数组（可选；各平台叫 taskId / taskNodeId / 子任务号 等，统一写这里，按字符串命中）；"
+        "tasks=编号数组（流程、调度任务、节点、订单、事件或外设任务号）。关联编号仅用于追查，须核实来源与同次动作；"
         "keywords=关键词数组（可选，子串、不分大小写，多个为或，如心跳写 [\"心跳\",\"heartbeat\"]，与车号 / 任务号为且）；"
-        "sources=来源，默认 base.task,base.robot,base.mqtt,algo；算法某服务写 algo:DYNAMIC_MAP；其它平台写 mod:<模块名>。\n"
+        "sources 留空按待核环节与直接交接选源；可显式指定 taskflow、device、base.task、base.robot、base.mqtt、robot_adapter、algo:DYNAMIC_MAP、mod:<模块名>。\n"
         "输出：命中概览 + 注意事项（截断 / 未读 / 未覆盖来源）+ 原文节选。**没有命中 ≠ 没发生**。"
     )
     tags = ["log", "usp", "现场", "取证"]
@@ -596,23 +630,43 @@ class UspLogWindowCapability(BaseCapability):
             _emit(kwargs, pid, f"现场取证失败：{str(res.get('error'))[:80]}", "completed")
             return _fail(f"现场取证失败：{res.get('error')}", env_id=env_id)
 
-        # 任务号扩展：第一轮命中后，把同行出现的另一套号（任务号 ↔ 原子任务号）一起再查一次
-        expanded = expand_task_ids(res, tasks) if tasks else []
+        # 在已有的一次扩展预算中跨平台复查，不递归追号，不改变时间窗。
+        typed = {}
+        for key, kind in ID_FIELDS.items():
+            for value in _as_list(_params(kwargs).get(key)):
+                typed.setdefault(value, set()).add(kind)
+        links = related_ids(res, tasks, typed=typed)
+        expanded = list(dict.fromkeys(link["id"] for link in links if len(link["id"]) >= 3))
+        partial = False
+        if links:
+            wnotes = [*wnotes, "首查同记录关联（仅供追查，不证明交接成功或同号等价）：" + "；".join(
+                f"{link['source']} {link['at']} 第{link['entry']}条 {link['origin']}={link['seed']} → "
+                f"{link['kind']}={link['id']}（查 {link['next_source']}）" for link in links)]
         if expanded:
-            _emit(kwargs, pid, f"按同一任务的另一套号扩展检索：{', '.join(expanded)}", "in_progress")
+            follow_sources = sources
+            if kwargs.get("chain_sources") or not _params(kwargs).get("sources"):
+                follow_sources = ",".join(dict.fromkeys([*sources.split(","), *(link["next_source"] for link in links)]))
+            _emit(kwargs, pid, f"按关联编号继续取证：{', '.join(expanded)}", "in_progress")
             res2 = await usp_ops.pull_window(env_id, start=_fmt(start), end=_fmt(end),
-                                             vehicles=vehicles, tasks=tasks + expanded, sources=sources,
+                                             vehicles=vehicles, tasks=tasks + expanded, sources=follow_sources,
                                              keywords=keywords, anchor=(_fmt(at) if at else None))
-            if res2.get("ok"):
-                res = res2
-                tasks = tasks + expanded
-                wnotes = list(wnotes) + [
-                    f"任务号与原子任务号是两套号段，已把同一行里出现的 {', '.join(expanded)} 一并检索；"
-                    "只按字面查任务号会漏掉只带原子任务号的行（如 mqtt 订单通道）"
-                ]
-            else:
-                wnotes = list(wnotes) + [f"扩展检索失败，仅以原始任务号结果为准：{str(res2.get('error'))[:120]}"]
+            # 重查可能遭遇日志轮转、预算耗尽。同来源的命中数相等也未必包含原始关联。
+            def identity(r):
+                return r["origin"], r["seed"], r["kind"], r["id"], r["source"], r["at"]
 
+            replay = related_ids(res2, tasks, typed=typed) if res2.get("ok") else []
+            original = {identity(r) for r in links}
+            if original <= {identity(r) for r in replay}:
+                # 复查结果里的条目序号可能已变化，不能拿首查序号定位复查原文。
+                links = [r for r in replay if identity(r) in original]
+                res = res2
+                sources = follow_sources
+                tasks = tasks + expanded
+            else:
+                partial = True
+                wnotes.append("扩展检索未能复核首查关联，保留首查记录，未核实下游。")
+
+        locate_handoffs(res, links)
         redacted = _redact_groups(res.get("sources") or {})
         paths, tmp_dirs = _materialize(res.get("sources") or {})
         quote_ranges = []
@@ -627,11 +681,15 @@ class UspLogWindowCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={
-                "env_id": env_id, "window": res.get("window"), "hits": hits,
+                "env_id": env_id, "window": res.get("window") or {"start": _fmt(start), "end": _fmt(end)},
+                "hits": hits, "anchor": _fmt(at) if at else None,
+                "evidence": res.get("_evidence"),
                 "quote_ranges": quote_ranges,
                 "vehicles": vehicles, "tasks": tasks,
                 "truncated": any(s.get("truncated") for s in (res.get("sources") or {}).values()),
-                "incomplete": bool(res.get("time_budget_exhausted")),
+                "links": links,
+                "incomplete": partial or bool(res.get("time_budget_exhausted") or res.get("missing_sources")
+                                              or (res.get("_evidence") or {}).get("partial")),
                 "redacted": redacted,
                 "artifacts": {"log_paths": paths, "tmp_dirs": tmp_dirs},
             },
@@ -659,6 +717,7 @@ class UspLogWindowCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "mode": "latest", "now": res.get("now"), "redacted": redacted,
+                  "evidence": res.get("_evidence"),
                   "groups": {k: {"last_line_ts": g.get("last_line_ts"), "last_hit_ts": g.get("last_hit_ts"),
                                  "age_s": g.get("age_s")} for k, g in groups.items()}},
         )
@@ -724,6 +783,7 @@ class UspVehicleStateCapability(BaseCapability):
             _emit(kwargs, pid, "历史车态还原完成", "completed")
             return CapabilityResult(text=text, meta={
                 "env_id": env_id, "mode": "historical", "found": found, "redacted": n,
+                "evidence": res.get("_evidence"),
                 "quote_ranges": ranges,
                 "vehicles": vehicles[:1], "at": _fmt(at), "lookback_minutes": lookback,
             })
@@ -740,6 +800,7 @@ class UspVehicleStateCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "mode": "live", "robot_id": probe.get("robot_id"),
+                  "evidence": probe.get("_evidence"),
                   "map_id": probe.get("map_id"), "path_id_none": probe.get("path_id_none"),
                   "task_id": probe.get("task_id"), "redacted": n},
         )
@@ -781,5 +842,6 @@ class UspRayStatusCapability(BaseCapability):
         return CapabilityResult(
             text=text,
             meta={"env_id": env_id, "actors": len(actors),
+                  "evidence": res.get("_evidence"),
                   "dead": len(res.get("gcs_dead") or []), "redacted": n},
         )

@@ -105,6 +105,12 @@ def _hits(blob: str, words) -> list[str]:
     return [w for w in words if _norm(w) in blob]
 
 
+def declared_kind(task_type: str) -> tuple[str, str]:
+    """语义排查入口只读提交时的类型，内容归属留给现有规划器。"""
+    kind = _TYPE_KIND.get(_norm(task_type), KIND_UNKNOWN)
+    return kind, "工单类型=" + kind_label(kind) if kind != KIND_UNKNOWN else "待结合业务对象判断"
+
+
 def classify_kind(task_type: str, title: str = "", description: str = "") -> tuple[str, str]:
     """返回 (kind, 依据)。kind 取 fault/feature/question/unknown。"""
     data = _data()

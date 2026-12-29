@@ -1,0 +1,374 @@
+{
+  "requirement": "韩国 TOS 项目（编排版上游对接）：现场有两个输送线接任务的起点和两个输送线搬运的目标终点，起点和终点都装有 PLC 光电检测空满状态。请使用 USP 对外接口文档·编排版（接口目录里的 flow.*，/TaskFlow/usp/... 系列）实现 Service 插件：任一起点库位有货（库位状态 FULL）且至少有一个终点库位有空位（库位状态 EMPTY）时，调用编排版创建任务接口（POST /TaskFlow/usp/task）自动创建一条从有货起点 pick 到有空位终点 drop 的搬运任务；同一搬运需求不要重复下单：用确定性的上游业务单号作为创建任务的 id（同一业务单号未终态时编排版会幂等返回已有任务），并在下单前用编排版查询任务接口按在途状态或 sourceTaskId 查询在途任务避免重复触发；注意上游业务单号（sourceTaskId）与 USP 任务 ID（id）的区别。起点/终点库位列表、业务单号前缀、轮询间隔等通过插件配置指定。",
+  "out_dir": "D:\\Code\\OpenRobotService\\.claude\\tmp\\usp_plugin_demo\\run_flow1\\tos-full-empty-trigger-orch",
+  "model": "deepseek-flash",
+  "skill_version": "0.2.0",
+  "interface_doc": "V2.5",
+  "ok": true,
+  "finished": true,
+  "summary": "已交付插件 tos-full-empty-trigger-orch（v0.1.0，service，入口 plugin:run_once），面向韩国 TOS 项目，全流程使用编排版接口（orchestration_doc=2026-12-16）。\n\n功能：轮询起点库位（start_storages）与终点库位（end_storages）的空满状态；任一起点为 FULL 且至少一个终点为 EMPTY 时，调用编排版创建任务接口下单一条 pick(有货起点)→drop(有空位终点) 的搬运任务。\n\n使用的接口（均来自接口目录，无危险接口，acknowledged_danger=false）：\n- flow.storage.query  POST /storagePlatform/storage/queryStorage（库位空满状态，按 businessId 本地筛选）\n- flow.task.query     GET  /TaskFlow/usp/tasks（下单前查在途任务 CREATED/SCHEDULING）\n- flow.task.create    POST /TaskFlow/usp/task（确定性业务单号 id 创建任务）\n\n幂等去重：请求体 id（响应中为 sourceTaskId）确定性生成 <order_id_prefix>-<起点>-<终点>，同 id 未终态时编排版幂等返回已有任务；下单前先查在途任务，起点被 pick 占用或候选单号已存在于在途 sourceTaskId 时跳过该起点，终点被 drop 占用时不选该终点；严格区分上游业务单号 sourceTaskId 与 USP 任务 ID（data.id），只把 data.id 记入摘要 usp_task_id，不会拿 sourceTaskId 当 taskId 去调用取消/条件触发/release 类接口。每轮创建数受 max_tasks_per_cycle 限制（默认 1），创建失败（如 110557）只记入 errors 并跳过，不抛异常。\n\n配置：config.example.json 提供 usp_base_url/token、轮询间隔、start_storages/end_storages（现场 2 起点 2 终点）、业务单号前缀与分隔符、task_name、source、priority、load_type、notification_url、precondition/postcondition、分页与每轮上限等，全部登记在 manifest.config_schema。\n\n校验：validate_plugin 通过（目录/manifest/接口一致性/pytest 14 passed）；smoke_test(full_empty_trigger, 2 轮) 通过：恰好创建 1 条任务 TOS-TRANSFER-storage-01-storage-02，pick=storage-01(FULL)→drop=storage-02(EMPTY)，第二轮因在途任务已占用起点未重复下单，全部请求命中已登记接口且返回码为 0。已打包 dist/tos-full-empty-trigger-orch-0.1.0.zip 与 dist/delivery_report.json。",
+  "steps": 19,
+  "elapsed_seconds": 83.9,
+  "validation_ok": true,
+  "smoke_ok": true,
+  "package": {
+    "path": "dist/tos-full-empty-trigger-orch-0.1.0.zip",
+    "filename": "tos-full-empty-trigger-orch-0.1.0.zip",
+    "bytes": 15546,
+    "sha256": "98efc259d04958ab819204490da896ecfc6c04c392bfd9551f5af022012c1ce6"
+  },
+  "trace": [
+    {
+      "step": 1,
+      "content": "我先查询接口目录中编排版（flow.*）相关接口。",
+      "tool_calls": [
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"库位 空满 状态 查询\", \"limit\": 8}"
+        },
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"创建任务 TaskFlow\", \"limit\": 8}"
+        }
+      ],
+      "results": [
+        {
+          "name": "search_interfaces",
+          "brief": "命中 8 个: ['flow.storage.query', 'storage.query', 'task.query', 'flow.task.query', 'robot.query', 'flow.robot.query', 'robot.errors.query', 'robot.analysis.query']"
+        },
+        {
+          "name": "search_interfaces",
+          "brief": "命中 8 个: ['task.create_batch', 'flow.task.create', 'task.create', 'flow.callback.task', 'callback.task', 'flow.task.query', 'flow.task.cancel_batch', 'callback.task_node']"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"flow.task.create\"}"
+        },
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"flow.task.query\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "get_interface",
+          "brief": "flow.task.create POST /TaskFlow/usp/task"
+        },
+        {
+          "name": "get_interface",
+          "brief": "flow.task.query GET /TaskFlow/usp/tasks"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"flow.storage.query\"}"
+        },
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"plugin_contract.md\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "get_interface",
+          "brief": "flow.storage.query POST /storagePlatform/storage/queryStorage"
+        },
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"plugin_contract.md\", \"content\": \"# 插件契约与冒烟场景\\n\\n## 1. 目录结构（service 插件）\\n\\n```\\n<plugin_id>/\\n├─ manifest.json         # 必填，见 manifest_sche"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"manifest_schema.md\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"manifest_schema.md\", \"content\": \"# Manifest Schema（`manifest.json`）\\n\\n每个插件目录根下必须有 `manifest.json`。最小示例（service 插件）：\\n\\n```json\\n{\\n  \\\"id"
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "content": "现在让我用 PluginTemplate 生成插件骨架。",
+      "tool_calls": [
+        {
+          "name": "scaffold_plugin",
+          "arguments": "{\"plugin_id\": \"tos-full-empty-trigger-orch\", \"name\": \"韩国TOS输送线空满触发搬运插件（编排版）\", \"description\": \"上游起点库位有货(FULL)且终点库位有空位(EMPTY)时，通过编排版 /TaskFlow/usp/task 幂等创建 pick→drop 搬运任务\", \"plugin_type\": \"service\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "scaffold_plugin",
+          "brief": "{\"ok\": true, \"files\": [\"config.example.json\", \"manifest.json\", \"plugin.py\", \"README.md\", \"tests/test_plugin.py\", \"usp_client.py\"], \"next\": \"阅读模板文件，修改 manifest.j"
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"usp_client.py\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"plugin.py\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_file",
+          "brief": "usp_client.py (3258 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "plugin.py (1905 chars)"
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"manifest.json\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"config.example.json\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"tests/test_plugin.py\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_file",
+          "brief": "manifest.json (856 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "config.example.json (125 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "tests/test_plugin.py (501 chars)"
+        }
+      ]
+    },
+    {
+      "step": 8,
+      "content": "接口细节已确认。现在开始编写实现。",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"plugin.py\", \"content\": \"\\\"\\\"\\\"韩国TOS输送线空满触发搬运插件（编排版）（tos-full-empty-trigger-orch）\\n\\n需求（韩国 TOS 项目，编排版上游对接）：\\n现场有两个输送线接任务的起点（PLC 光电检测空满）与两个输送线搬运的终点（PLC 光电检测空满）。\\n任一起点库位有货（occupyState == FULL）且至少有一个终点库位有空位（occupyState == EMPTY）时，\\n调用编排版创建任务接口 POST /TaskFlow/usp/task 创建一条 pick(起点) -> drop(终点) 的搬运任务。\\n\\n幂等规则（不得重复下单）：\\n1. 上游业务单号（请求体 id，响应/回调里叫 sourceTaskId）是**确定性**生成的：\\n   \\\"<order_id_prefix>-<起点库位业务编号>-<终点库位业务编号>\\\"；\\n   编排版对同一 id 在未终态时幂等返回已有任务（不新建）。\\n2. 下单前先用编排版查询任务接口 GET /TaskFlow/usp/task"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "失败: 工具参数不是合法 JSON: Unterminated string starting at: line 1 column 34 (char 33)"
+        }
+      ]
+    },
+    {
+      "step": 9,
+      "content": "JSON 载荷被截断了，因此我会拆成更小的多次写入，把它写出来。先写辅助模块：",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"rules.py\", \"content\": \"\\\"\\\"\\\"纯逻辑辅助函数（无网络、无副作用），便于单测。\\\"\\\"\\\"\\nfrom __future__ import annotations\\n\\nfrom typing import Any\\n\\n# 编排版任务状态枚举：CREATED/SCHEDULING/FINISHED/FAILED/CANCELLED（双 L）\\nIN_FLIGHT_STATUSES = {\\\"CREATED\\\", \\\"SCHEDULING\\\"}\\n\\n\\ndef text(value: Any) -> str:\\n    \\\"\\\"\\\"把任意值规整为去空白字符串（None -> \\\"\\\"）。\\\"\\\"\\\"\\n    if value is None:\\n        return \\\"\\\"\\n    return str(value).strip()\\n\\n\\ndef as_rows(data: Any) -> list:\\n    \\\"\\\"\\\"把接口 data 规整为行列表（编排版查询接口 data 常见为数组）。\\\"\\\"\\\"\\n    i"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "rules.py (3147 chars)"
+        }
+      ]
+    },
+    {
+      "step": 10,
+      "content": "现在编写主插件模块：",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"plugin.py\", \"content\": \"\\\"\\\"\\\"韩国TOS输送线空满触发搬运插件（编排版）（tos-full-empty-trigger-orch）\\n\\n需求（韩国 TOS 项目，编排版上游对接）：\\n现场有两个输送线接任务的起点与两个输送线搬运的终点，起点/终点均装 PLC 光电检测空满。\\n任一起点库位有货（occupyState == FULL）且至少有一个终点库位有空位（occupyState == EMPTY）时，\\n调用编排版创建任务接口 POST /TaskFlow/usp/task 创建一条 pick(有货起点) -> drop(有空位终点) 的搬运任务。\\n\\n幂等规则（同一搬运需求不重复下单）：\\n1. 上游业务单号（请求体 id，响应/回调里为 sourceTaskId）确定性生成：\\n   \\\"<order_id_prefix>-<起点库位业务编号>-<终点库位业务编号>\\\"；编排版对未终态的同 id 幂等返回已有任务。\\n2. 下单前先用 GET /TaskFlow/usp/tasks 查在途任务（CREATED / SCHE"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "plugin.py (9964 chars)"
+        }
+      ]
+    },
+    {
+      "step": 11,
+      "content": "现在编写配置示例和 manifest 文件：",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"config.example.json\", \"content\": \"{\\n  \\\"usp_base_url\\\": \\\"http://127.0.0.1:8080\\\",\\n  \\\"usp_token\\\": \\\"\\\",\\n  \\\"http_timeout_seconds\\\": 10,\\n  \\\"poll_interval_seconds\\\": 5,\\n  \\\"start_storages\\\": [\\\"storage-01\\\", \\\"storage-04\\\"],\\n  \\\"end_storages\\\": [\\\"storage-02\\\", \\\"storage-03\\\"],\\n  \\\"order_id_prefix\\\": \\\"TOS-TRANSFER\\\",\\n  \\\"order_id_separator\\\": \\\"-\\\",\\n  \\\"task_name\\\": \\\"tos_conveyor_transfer\\\",\\n  \\\"source_tag\\\": \\\"TOS\\\",\\n  \\\"priority\\\": 5,\\n  \\\"load_type\\\": \\\"\\\",\\n  \\\"notifi"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "config.example.json (617 chars)"
+        }
+      ]
+    },
+    {
+      "step": 12,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"manifest.json\", \"content\": \"{\\n  \\\"id\\\": \\\"tos-full-empty-trigger-orch\\\",\\n  \\\"name\\\": \\\"韩国TOS输送线空满触发搬运插件（编排版）\\\",\\n  \\\"version\\\": \\\"0.1.0\\\",\\n  \\\"type\\\": \\\"service\\\",\\n  \\\"entry\\\": \\\"plugin:run_once\\\",\\n  \\\"description\\\": \\\"韩国TOS项目：任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，用确定性上游业务单号调用编排版 POST /TaskFlow/usp/task 幂等创建 pick→drop 搬运任务。\\\",\\n  \\\"usp_compat\\\": {\\n    \\\"interface_doc\\\": \\\"V2.5\\\",\\n    \\\"orchestration_doc\\\": \\\"2026-12-16\\\",\\n    \\\"min_usp_version\\\": null\\n  },\\n  \\\"interfaces\\\": [\\n    "
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "manifest.json (2805 chars)"
+        }
+      ]
+    },
+    {
+      "step": 13,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"tests/test_rules.py\", \"content\": \"\\\"\\\"\\\"业务规则单测：空满触发、幂等去重、业务单号 vs USP 任务 ID。\\\"\\\"\\\"\\nimport json\\nimport sys\\nfrom pathlib import Path\\n\\nROOT = Path(__file__).resolve().parents[1]\\nif str(ROOT) not in sys.path:\\n    sys.path.insert(0, str(ROOT))\\n\\nimport plugin  # noqa: E402\\nimport rules  # noqa: E402\\n\\nDEFINED_PATHS = {\\n    (plugin.PATH_STORAGE_QUERY, \\\"POST\\\"),\\n    (plugin.PATH_TASK_QUERY, \\\"GET\\\"),\\n    (plugin.PATH_TASK_CREATE, \\\"POST\\\"),\\n}\\n\\n\\ndef base_config(**overrides):\\n"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "tests/test_rules.py (6465 chars)"
+        }
+      ]
+    },
+    {
+      "step": 14,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"tests/test_rules.py\", \"content\": \"\\\"\\\"\\\"业务规则单测：空满触发、幂等去重、业务单号 vs USP 任务 ID。\\\"\\\"\\\"\\nimport json\\nimport sys\\nfrom pathlib import Path\\n\\nROOT = Path(__file__).resolve().parents[1]\\nif str(ROOT) not in sys.path:\\n    sys.path.insert(0, str(ROOT))\\n\\nimport plugin  # noqa: E402\\nimport rules  # noqa: E402\\n\\nDEFINED_PATHS = {\\n    (plugin.PATH_STORAGE_QUERY, \\\"POST\\\"),\\n    (plugin.PATH_TASK_QUERY, \\\"GET\\\"),\\n    (plugin.PATH_TASK_CREATE, \\\"POST\\\"),\\n}\\n\\n\\ndef base_config(**overrides):\\n"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "tests/test_rules.py (7986 chars)"
+        }
+      ]
+    },
+    {
+      "step": 15,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"README.md\", \"content\": \"# 韩国 TOS 输送线空满触发搬运插件（编排版）\\n\\n`id`: `tos-full-empty-trigger-orch` ・ `version`: `0.1.0` ・ `type`: `service` ・ `entry`: `plugin:run_once`\\n\\n## 1. 业务场景\\n\\n韩国 TOS 项目，上游（WCS/MES 侧）对接 USP **对外接口文档·编排版（2026-12-16）**：\\n\\n- 现场有 **2 个输送线接任务的起点**（源库位）与 **2 个输送线搬运的目标终点**（目标库位），\\n  两者都由 PLC 光电检测空满，并同步为 USP 库位的 `occupyState`。\\n- 触发规则：**任一起点库位为 `FULL`（有货）且至少一个终点库位为 `EMPTY`（有空位）** 时，\\n  调用编排版创建任务接口创建一条 `pick(有货起点) → drop(有空位终点)` 的搬运任务。\\n- 同一搬运需求 **不重复下单**（见第 3 节）。\\n\\n轮询周期由 `run"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "README.md (4446 chars)"
+        }
+      ]
+    },
+    {
+      "step": 16,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "validate_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "validate_plugin",
+          "brief": "ok=True errors=0"
+        }
+      ]
+    },
+    {
+      "step": 17,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "smoke_test",
+          "arguments": "{\"scenario\": \"full_empty_trigger\", \"cycles\": 2}"
+        }
+      ],
+      "results": [
+        {
+          "name": "smoke_test",
+          "brief": "ok=True tasks_created=1"
+        }
+      ]
+    },
+    {
+      "step": 18,
+      "content": "校验和冒烟测试均已通过。现在开始打包：",
+      "tool_calls": [
+        {
+          "name": "package_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "package_plugin",
+          "brief": "package=tos-full-empty-trigger-orch-0.1.0.zip"
+        }
+      ]
+    },
+    {
+      "step": 19,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "finish",
+          "arguments": "{\"summary\": \"已交付插件 tos-full-empty-trigger-orch（v0.1.0，service，入口 plugin:run_once），面向韩国 TOS 项目，全流程使用编排版接口（orchestration_doc=2026-12-16）。\\n\\n功能：轮询起点库位（start_storages）与终点库位（end_storages）的空满状态；任一起点为 FULL 且至少一个终点为 EMPTY 时，调用编排版创建任务接口下单一条 pick(有货起点)→drop(有空位终点) 的搬运任务。\\n\\n使用的接口（均来自接口目录，无危险接口，acknowledged_danger=false）：\\n- flow.storage.query  POST /storagePlatform/storage/queryStorage（库位空满状态，按 businessId 本地筛选）\\n- flow.task.query     GET  /TaskFlow/usp/tasks（下单前查在途任务 CREATED/SCHEDULING）\\n- flow.task.crea"
+        }
+      ],
+      "results": [
+        {
+          "name": "finish",
+          "brief": "finished=True"
+        }
+      ]
+    }
+  ]
+}

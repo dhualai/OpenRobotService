@@ -10,6 +10,7 @@ from .report_data import read_object
 
 
 REPORT_FILES = {
+    "module-entry-evidence.json": "ui-module-entries",
     "service-account-ui-run.json": "ui-business-evidence",
     "learner-course-run.json": "ui-learner-evidence",
     "p0-ticket-return-evidence.json": "ui-ticket-return-evidence",

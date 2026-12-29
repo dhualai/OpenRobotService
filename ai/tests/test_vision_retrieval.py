@@ -4,6 +4,7 @@
 诊断检索 _retrieve_inner 读取最近图片的检索词，与主查询/改写词并行多查一路，
 并让字段里的错误码参与车端错误码精确检索。
 """
+
 import time
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from ai.agents.AiDiagnosisPlatform.pipeline import (
     _truncate_turn,
 )
 from ai.core.memory import SessionMemory
-
+from ai.tests.fakes import FakeMemoryManager
 
 UPLOAD_MSG = (
     "我上传了 1 个文件：map.png。图片主要内容为："
@@ -25,14 +26,6 @@ UPLOAD_MSG = (
 )
 
 
-class _MemMgr:
-    def __init__(self, mem):
-        self._mem = mem
-
-    async def get_memory(self, session_id):
-        return self._mem
-
-
 class _Retriever:
     def __init__(self):
         self.cheduan_calls = []
@@ -40,6 +33,7 @@ class _Retriever:
     @staticmethod
     def _extract_error_codes(query: str):
         import re
+
         return re.findall(r"(?<![A-Za-z\d])(\d{3,5})(?!\d)", query)
 
     async def retrieve_domain_dual(self, query, domain, top_k=8, query_filter=None):
@@ -55,32 +49,48 @@ class _Retriever:
 
 def _result(rid, title, content, score=0.7):
     return SimpleNamespace(
-        id=rid, title=title, content=content, domain="team",
-        sub_domain="USP/manual", vector_score=score, sparse_score=0.0,
-        score=score, source_file="USP/manual/a.md",
+        id=rid,
+        title=title,
+        content=content,
+        domain="team",
+        sub_domain="USP/manual",
+        vector_score=score,
+        sparse_score=0.0,
+        score=score,
+        source_file="USP/manual/a.md",
     )
 
 
 def _mem_with_vision(turns=None, facts=None):
     mem = SessionMemory(session_id="s-vision")
-    mem.turns = turns if turns is not None else [
-        {"role": "user", "content": UPLOAD_MSG},
-        {"role": "assistant", "content": "【画面类型】调度界面-地图编辑"},
-        {"role": "user", "content": "那个路线为什么那么规划"},
-    ]
-    mem.metadata["vision_facts"] = facts if facts is not None else [{
-        "screen_type": "调度界面-地图编辑",
-        "fields": {"地图/区域名": "单元13", "错误码": "4201"},
-        "search_query": "调度界面-地图编辑 单元13 4201",
-        "uploaded_at": time.time(),
-        "upload_message": UPLOAD_MSG,
-    }]
+    mem.turns = (
+        turns
+        if turns is not None
+        else [
+            {"role": "user", "content": UPLOAD_MSG},
+            {"role": "assistant", "content": "【画面类型】调度界面-地图编辑"},
+            {"role": "user", "content": "那个路线为什么那么规划"},
+        ]
+    )
+    mem.metadata["vision_facts"] = (
+        facts
+        if facts is not None
+        else [
+            {
+                "screen_type": "调度界面-地图编辑",
+                "fields": {"地图/区域名": "单元13", "错误码": "4201"},
+                "search_query": "调度界面-地图编辑 单元13 4201",
+                "uploaded_at": time.time(),
+                "upload_message": UPLOAD_MSG,
+            }
+        ]
+    )
     return mem
 
 
 def _platform(mem, calls):
     p = AiDiagnosisPlatform()
-    p._memory_manager = _MemMgr(mem)
+    p._memory_manager = FakeMemoryManager(mem)
     p._retriever = _Retriever()
 
     async def fake_three_way(query, domains=None):
@@ -144,11 +154,15 @@ async def test_stale_image_facts_not_used():
 
     # 超时同样失效
     calls.clear()
-    expired = _mem_with_vision(facts=[{
-        "search_query": "调度界面-地图编辑 单元13 4201",
-        "uploaded_at": time.time() - 9000,
-        "upload_message": UPLOAD_MSG,
-    }])
+    expired = _mem_with_vision(
+        facts=[
+            {
+                "search_query": "调度界面-地图编辑 单元13 4201",
+                "uploaded_at": time.time() - 9000,
+                "upload_message": UPLOAD_MSG,
+            }
+        ]
+    )
     p2 = _platform(expired, calls)
     await p2._retrieve_inner("s-vision", state, context_turns=expired.turns[-4:])
     assert "调度界面-地图编辑 单元13 4201" not in calls

@@ -3,6 +3,7 @@
 回归背景：只注入被引用的那一句时，模型读不到语境，容易答偏
 （原事故里 AI 正确写出了两个人，回复却说「没有出现两个人」）。
 """
+
 from ai.agents.AiTaskPlatform.contexts import comments
 
 
@@ -40,8 +41,9 @@ def test_falls_back_to_single_comment_when_context_missing(monkeypatch):
 
 
 def test_no_id_still_renders_single_comment(monkeypatch):
-    monkeypatch.setattr(comments, "load_comment_context",
-                        lambda cid, k=5: (_ for _ in ()).throw(AssertionError("不该查库")))
+    monkeypatch.setattr(
+        comments, "load_comment_context", lambda cid, k=5: (_ for _ in ()).throw(AssertionError("不该查库"))
+    )
     block = comments.format_quoted_comment_block(
         {"quoted_comment": {"author": "张三", "content": "一句引用"}}
     )

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { getLearnerProgress, listLearningLeaderboard } from '@/api/learner';
+import { getLearnerProgress, listLearnerArticles, listLearningLeaderboard } from '@/api/learner';
 import { TaskCountsContext } from '@/shared/components/TaskCountsContext';
 import LearnerHome from '../LearnerHome';
 import LearnerLeaderboard from '../LearnerLeaderboard';
@@ -53,6 +53,35 @@ describe('学习任务内容范围', () => {
     expect(screen.queryByRole('button', { name: '刷新审核工单' })).not.toBeInTheDocument();
     // 内部文章版本号不展示给学员（避免误以为是课程版本/关卡）
     expect(screen.queryByText('v2')).not.toBeInTheDocument();
+  });
+});
+
+describe('学习中心同类课程折叠', () => {
+  it('按分类分组展示，点击分类标题可折叠和展开课程', async () => {
+    vi.mocked(listLearnerArticles).mockResolvedValueOnce({ items: [
+      { id: 'a1', title: '车辆空闲自动回休息点的关闭', category: '充电与休息', summary: '空闲回休息点配置',
+        active_version: 1, updated_at: '2026-12-24T05:54:09', total_count: 2, answered_count: 0, correct_count: 0, completed: false },
+      { id: 'a2', title: '车辆与充电桩不在同一楼层时闲时充电不触发', category: '充电与休息', summary: '跨楼层充电排查',
+        active_version: 1, updated_at: '2026-12-23T02:32:27', total_count: 3, answered_count: 1, correct_count: 1, completed: false },
+      { id: 'b1', title: '取放货任务中AGV故障处理', category: '取放货作业', summary: '故障处理',
+        active_version: 3, updated_at: '2026-12-10T08:14:20', total_count: 2, answered_count: 2, correct_count: 2, completed: true },
+    ], total: 3 });
+    render(<MemoryRouter><LearnerHome /></MemoryRouter>);
+
+    expect(await screen.findByText('车辆空闲自动回休息点的关闭')).toBeInTheDocument();
+    const restHeader = screen.getByRole('button', { name: /充电与休息/ });
+    expect(restHeader).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /取放货作业/ })).toBeInTheDocument();
+    expect(screen.getByText('已完成 0/2')).toBeInTheDocument();
+    expect(screen.getByText('已完成 1/1')).toBeInTheDocument();
+
+    fireEvent.click(restHeader);
+    expect(restHeader).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('车辆空闲自动回休息点的关闭')).not.toBeInTheDocument();
+    expect(screen.getByText('取放货任务中AGV故障处理')).toBeInTheDocument();
+
+    fireEvent.click(restHeader);
+    expect(await screen.findByText('车辆空闲自动回休息点的关闭')).toBeInTheDocument();
   });
 });
 

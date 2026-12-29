@@ -1,10 +1,11 @@
 """工单附件图片分析链路：小图放大 + 路网判读提示词（与聊天上传 Vision 2.0 同步）。"""
+
 import base64
 import io
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from PIL import Image
-from unittest.mock import AsyncMock, patch
 
 from ai.agents.AiTaskPlatform.attachments import parser
 
@@ -56,7 +57,7 @@ async def test_analyze_images_upscales_small_image_before_vlm(monkeypatch):
     assert llm.images and len(llm.images) == 1
     raw = base64.b64decode(llm.images[0].split(",", 1)[1])
     im = Image.open(io.BytesIO(raw))
-    assert max(im.size) == 2048   # 242×527 → 长边 2048 后再送 VLM
+    assert max(im.size) == 2048  # 242×527 → 长边 2048 后再送 VLM
     assert "【路网判读】" in llm.desc_prompt
     assert "单元13" in out
     assert "线索分析" in out
