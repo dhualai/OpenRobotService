@@ -28,9 +28,11 @@ def test_memory_store_allows_explicit_remember():
 
 def test_approved_list_allows_flagged_capability():
     cap = MemoryStoreCapability()
-    result = asyncio.run(cap.before_run(
-        content="以后默认看调度版本",
-        user_query="分析一下",
-        approved_capabilities=["memory_store"],
-    ))
+    result = asyncio.run(
+        cap.before_run(
+            content="以后默认看调度版本",
+            user_query="分析一下",
+            approved_capabilities=["memory_store"],
+        )
+    )
     assert result is None

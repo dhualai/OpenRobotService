@@ -2,6 +2,7 @@
 
 全是纯函数，不调 LLM、不连库。
 """
+
 from ai.agents.AiTaskPlatform.contexts.agent_state import (
     STATE_FIELDS,
     build_merge_prompt,
@@ -44,11 +45,13 @@ def test_empty_state_renders_nothing():
 
 
 def test_render_includes_source_for_facts():
-    block = render_state_block({
-        "goal": "看清根因",
-        "confirmed_facts": [{"fact": "车定位飘到电梯外", "source": "评论 12"}],
-        "key_identifiers": ["HY003", "4100005"],
-    })
+    block = render_state_block(
+        {
+            "goal": "看清根因",
+            "confirmed_facts": [{"fact": "车定位飘到电梯外", "source": "评论 12"}],
+            "key_identifiers": ["HY003", "4100005"],
+        }
+    )
     assert "工单状态" in block
     assert "看清根因" in block
     assert "车定位飘到电梯外（出处：评论 12）" in block

@@ -1,6 +1,9 @@
 """转派统计：三个固定信号、重新派单拆开、错派率分母不含未标注。"""
 
 from ai.agents.AiDiagnosisPlatform.assigner.sync.reassign_stats import (
+    _apply_comment_reasons,
+    _unlabeled_groups,
+    _unlabeled_items,
     aggregate_events,
     build_dispatch_funnel,
     build_funnel_weekly,
@@ -10,9 +13,6 @@ from ai.agents.AiDiagnosisPlatform.assigner.sync.reassign_stats import (
     correction_pair,
     event_channel,
     parse_reason_comment,
-    _apply_comment_reasons,
-    _unlabeled_groups,
-    _unlabeled_items,
 )
 
 
@@ -29,11 +29,16 @@ class TestEventChannel:
 
     def test_redispatch_stays_channel_after_verdict(self):
         """正常流程：审核算不准确后仍是重新派单通道，不混进弹窗信号。"""
-        assert event_channel({
-            "preferred_assignee": "u1",
-            "redispatch_verdict": "inaccurate",
-            "kind_source": "review",
-        }) == "redispatch"
+        assert (
+            event_channel(
+                {
+                    "preferred_assignee": "u1",
+                    "redispatch_verdict": "inaccurate",
+                    "kind_source": "review",
+                }
+            )
+            == "redispatch"
+        )
 
     def test_redispatch_description(self):
         """正常流程：旧重新派单靠描述识别。"""
@@ -47,7 +52,6 @@ class TestEventChannel:
         """边界：继续处理改人没有 kind，不算其它。"""
         assert event_channel({"new_assignee": "u2", "from_assignee": "u1"}) == "unlabeled"
 
-
     def test_skipped_not_in_queue(self):
         """正常流程：审核点跳过，不再出现在未标注里。"""
         assert event_channel({"kind_source": "skipped", "new_assignee": "u2"}) == "skipped"
@@ -60,45 +64,66 @@ class TestEventChannel:
 class TestCorrectionPair:
     def test_popup_misassign(self):
         """正常流程：弹窗派错了抽出 A→B。"""
-        assert correction_pair({
-            "kind": "misassign", "from_assignee": "u-a", "new_assignee": "u-b",
-            "reason": "不归硬件",
-        }) == ("u-a", "u-b", "不归硬件")
+        assert correction_pair(
+            {
+                "kind": "misassign",
+                "from_assignee": "u-a",
+                "new_assignee": "u-b",
+                "reason": "不归硬件",
+            }
+        ) == ("u-a", "u-b", "不归硬件")
 
     def test_stage_not_learned(self):
         """正常流程：阶段转派不学。"""
-        assert correction_pair({
-            "kind": "stage", "from_assignee": "u-a", "new_assignee": "u-b",
-        }) is None
+        assert (
+            correction_pair(
+                {
+                    "kind": "stage",
+                    "from_assignee": "u-a",
+                    "new_assignee": "u-b",
+                }
+            )
+            is None
+        )
 
     def test_redispatch_inaccurate(self):
         """正常流程：审核不准确的重新派单也学，压原处理人。"""
-        assert correction_pair({
-            "channel": "redispatch",
-            "from_assignee": "u-a",
-            "preferred_assignee": "u-b",
-            "redispatch_verdict": "inaccurate",
-            "remark": "再派一次",
-        }, "重新派单") == ("u-a", "u-b", "再派一次")
+        assert correction_pair(
+            {
+                "channel": "redispatch",
+                "from_assignee": "u-a",
+                "preferred_assignee": "u-b",
+                "redispatch_verdict": "inaccurate",
+                "remark": "再派一次",
+            },
+            "重新派单",
+        ) == ("u-a", "u-b", "再派一次")
 
     def test_redispatch_scheme_a_auto_learned(self):
         """方案 A：默认重派（非×2）可学，不必再点审核。"""
-        assert correction_pair({
-            "channel": "redispatch",
-            "from_assignee": "u-a",
-            "preferred_assignee": "u-b",
-            "kind_source": "scheme_a_auto",
-            "redispatch_verdict": "inaccurate",
-        }) == ("u-a", "u-b", "")
+        assert correction_pair(
+            {
+                "channel": "redispatch",
+                "from_assignee": "u-a",
+                "preferred_assignee": "u-b",
+                "kind_source": "scheme_a_auto",
+                "redispatch_verdict": "inaccurate",
+            }
+        ) == ("u-a", "u-b", "")
 
     def test_redispatch_preferred_twice_not_learned(self):
         """方案 A：倾向人×2 不进学习。"""
-        assert correction_pair({
-            "channel": "redispatch",
-            "from_assignee": "u-a",
-            "preferred_assignee": "u-a",
-            "preferred_twice_confirm": True,
-        }) is None
+        assert (
+            correction_pair(
+                {
+                    "channel": "redispatch",
+                    "from_assignee": "u-a",
+                    "preferred_assignee": "u-a",
+                    "preferred_twice_confirm": True,
+                }
+            )
+            is None
+        )
 
     def test_redispatch_pending_and_skipped_not_learned(self):
         """边界：无倾向人的 pending 不学；测试不算不学。"""
@@ -117,11 +142,13 @@ class TestCorrectionPair:
 
     def test_redispatch_without_b_still_penalizes_a(self):
         """边界：没有倾向人时仍压原处理人。"""
-        assert correction_pair({
-            "channel": "redispatch",
-            "from_assignee": "u-a",
-            "redispatch_verdict": "inaccurate",
-        }) == ("u-a", "", "")
+        assert correction_pair(
+            {
+                "channel": "redispatch",
+                "from_assignee": "u-a",
+                "redispatch_verdict": "inaccurate",
+            }
+        ) == ("u-a", "", "")
 
 
 class TestAggregate:
@@ -148,16 +175,27 @@ class TestAggregate:
         """方案 A：有倾向人的重派默认不准确；测试不算 / ×2 除外。"""
         events = [
             {"kind": "misassign", "channel": "signal", "task_id": 1},
-            {"kind": "", "channel": "redispatch", "task_id": 2,
-             "redispatch_verdict": "inaccurate",
-             "detail": {"preferred_assignee": "u", "redispatch_verdict": "inaccurate"}},
-            {"kind": "", "channel": "redispatch", "task_id": 3,
-             "redispatch_verdict": "skipped",
-             "detail": {"preferred_assignee": "u", "redispatch_verdict": "skipped"}},
-            {"kind": "", "channel": "redispatch", "task_id": 4,
-             "detail": {"preferred_assignee": "u"}},
-            {"kind": "", "channel": "redispatch", "task_id": 5,
-             "detail": {"preferred_assignee": "u", "preferred_twice_confirm": True}},
+            {
+                "kind": "",
+                "channel": "redispatch",
+                "task_id": 2,
+                "redispatch_verdict": "inaccurate",
+                "detail": {"preferred_assignee": "u", "redispatch_verdict": "inaccurate"},
+            },
+            {
+                "kind": "",
+                "channel": "redispatch",
+                "task_id": 3,
+                "redispatch_verdict": "skipped",
+                "detail": {"preferred_assignee": "u", "redispatch_verdict": "skipped"},
+            },
+            {"kind": "", "channel": "redispatch", "task_id": 4, "detail": {"preferred_assignee": "u"}},
+            {
+                "kind": "",
+                "channel": "redispatch",
+                "task_id": 5,
+                "detail": {"preferred_assignee": "u", "preferred_twice_confirm": True},
+            },
         ]
         m = aggregate_events(events, ai_assign_total=10, ai_assign_tickets=8)
         assert m["redispatch_total"] == 4
@@ -175,15 +213,40 @@ class TestTicketListsAndWeekly:
     def test_ticket_lists_dedupe_latest(self):
         """正常流程：错派清单按工单去重，保留最新一条。"""
         events = [
-            {"task_id": 1, "title": "新", "channel": "signal", "kind": "misassign",
-             "created_at": "2026-09-09T12:00:00", "reason": "第二次"},
-            {"task_id": 1, "title": "旧", "channel": "signal", "kind": "misassign",
-             "created_at": "2026-09-08T12:00:00", "reason": "第一次"},
-            {"task_id": 2, "title": "重派坏", "channel": "redispatch", "kind": "",
-             "redispatch_verdict": "inaccurate", "created_at": "2026-09-09T10:00:00",
-             "detail": {"redispatch_verdict": "inaccurate"}, "reason": ""},
-            {"task_id": 3, "title": "阶段", "channel": "signal", "kind": "stage",
-             "created_at": "2026-09-09T09:00:00", "reason": ""},
+            {
+                "task_id": 1,
+                "title": "新",
+                "channel": "signal",
+                "kind": "misassign",
+                "created_at": "2026-09-09T12:00:00",
+                "reason": "第二次",
+            },
+            {
+                "task_id": 1,
+                "title": "旧",
+                "channel": "signal",
+                "kind": "misassign",
+                "created_at": "2026-09-08T12:00:00",
+                "reason": "第一次",
+            },
+            {
+                "task_id": 2,
+                "title": "重派坏",
+                "channel": "redispatch",
+                "kind": "",
+                "redispatch_verdict": "inaccurate",
+                "created_at": "2026-09-09T10:00:00",
+                "detail": {"redispatch_verdict": "inaccurate"},
+                "reason": "",
+            },
+            {
+                "task_id": 3,
+                "title": "阶段",
+                "channel": "signal",
+                "kind": "stage",
+                "created_at": "2026-09-09T09:00:00",
+                "reason": "",
+            },
         ]
         lists = build_ticket_lists(events)
         assert [x["task_id"] for x in lists["misassign"]] == [1]
@@ -195,12 +258,27 @@ class TestTicketListsAndWeekly:
     def test_weekly_metrics_split_by_week(self):
         """正常流程：两周各自算错派率，不混总盘。"""
         events = [
-            {"task_id": 1, "channel": "signal", "kind": "misassign",
-             "created_at": "2026-09-08T10:00:00", "detail": {}},  # 周二 W37
-            {"task_id": 2, "channel": "signal", "kind": "stage",
-             "created_at": "2026-09-08T11:00:00", "detail": {}},
-            {"task_id": 3, "channel": "signal", "kind": "misassign",
-             "created_at": "2026-09-15T10:00:00", "detail": {}},  # 下一周
+            {
+                "task_id": 1,
+                "channel": "signal",
+                "kind": "misassign",
+                "created_at": "2026-09-08T10:00:00",
+                "detail": {},
+            },  # 周二 W37
+            {
+                "task_id": 2,
+                "channel": "signal",
+                "kind": "stage",
+                "created_at": "2026-09-08T11:00:00",
+                "detail": {},
+            },
+            {
+                "task_id": 3,
+                "channel": "signal",
+                "kind": "misassign",
+                "created_at": "2026-09-15T10:00:00",
+                "detail": {},
+            },  # 下一周
         ]
         ai_rows = [
             {"task_id": 10, "created_at": "2026-09-08T09:00:00"},
@@ -222,27 +300,36 @@ class TestTicketListsAndWeekly:
 class TestDispatchFunnel:
     def test_classify_step0_and_preferred_twice(self):
         """正常流程：Step0 / 倾向人×2 从派单日志字段区分。"""
-        assert classify_dispatch_branch(
-            matched_pref=True,
-            preferred_id="u1",
-            assigned_id="u1",
-            reasoning="提单人指定: 张三 → 张三",
-            profile={"specified_name": "张三"},
-        ) == "step0"
-        assert classify_dispatch_branch(
-            matched_pref=True,
-            preferred_id="u1",
-            assigned_id="u1",
-            reasoning="用户连续两次选择倾向处理人 张三，按指定无条件指派",
-            profile={},
-        ) == "preferred_twice"
-        assert classify_dispatch_branch(
-            matched_pref=True,
-            preferred_id="u1",
-            assigned_id="u1",
-            reasoning="综合画像与相似单决定派给张三",
-            profile={},
-        ) == ""
+        assert (
+            classify_dispatch_branch(
+                matched_pref=True,
+                preferred_id="u1",
+                assigned_id="u1",
+                reasoning="提单人指定: 张三 → 张三",
+                profile={"specified_name": "张三"},
+            )
+            == "step0"
+        )
+        assert (
+            classify_dispatch_branch(
+                matched_pref=True,
+                preferred_id="u1",
+                assigned_id="u1",
+                reasoning="用户连续两次选择倾向处理人 张三，按指定无条件指派",
+                profile={},
+            )
+            == "preferred_twice"
+        )
+        assert (
+            classify_dispatch_branch(
+                matched_pref=True,
+                preferred_id="u1",
+                assigned_id="u1",
+                reasoning="综合画像与相似单决定派给张三",
+                profile={},
+            )
+            == ""
+        )
 
     def test_funnel_excludes_step0_shows_overlap(self):
         """正常流程：扣 Step0；倾向人仅曝光；两错派分支与重合分开。"""
@@ -272,7 +359,9 @@ class TestDispatchFunnel:
             {"task_id": 2, "channel": "signal", "kind": "misassign", "detail": {"kind": "misassign"}},
             {"task_id": 3, "channel": "signal", "kind": "misassign", "detail": {"kind": "misassign"}},
             {
-                "task_id": 3, "channel": "redispatch", "kind": "",
+                "task_id": 3,
+                "channel": "redispatch",
+                "kind": "",
                 "redispatch_verdict": "inaccurate",
                 "detail": {"preferred_assignee": "u", "redispatch_verdict": "inaccurate"},
             },
@@ -327,8 +416,11 @@ class TestDispatchFunnel:
         ]
         events = [
             {
-                "task_id": 1, "channel": "signal", "kind": "misassign",
-                "created_at": "2026-09-22T13:00:00", "detail": {"kind": "misassign"},
+                "task_id": 1,
+                "channel": "signal",
+                "kind": "misassign",
+                "created_at": "2026-09-22T13:00:00",
+                "detail": {"kind": "misassign"},
             },
         ]
         weeks = build_funnel_weekly(tickets, ai_rows, events, flags, keep=8)
@@ -352,18 +444,39 @@ class TestUnlabeledGroups:
     def test_same_ticket_keeps_every_unlabeled_hop(self):
         """正常流程：一张单多次未标转派全部进审核，不只最后一次。"""
         events = [
-            {"id": 3, "task_id": 10, "title": "电机过热", "channel": "unlabeled",
-             "kind": "", "reason": "", "description": "转给王五",
-             "created_at": "2026-09-09T12:00:00",
-             "detail": {"from_assignee": "u2", "new_assignee": "u3"}},
-            {"id": 2, "task_id": 10, "title": "电机过热", "channel": "unlabeled",
-             "kind": "", "reason": "", "description": "转给李四",
-             "created_at": "2026-09-09T11:00:00",
-             "detail": {"from_assignee": "u1", "new_assignee": "u2"}},
-            {"id": 1, "task_id": 10, "title": "电机过热", "channel": "signal",
-             "kind": "stage", "reason": "", "description": "转给张三",
-             "created_at": "2026-09-09T10:00:00",
-             "detail": {"from_assignee": "u0", "new_assignee": "u1", "kind": "stage"}},
+            {
+                "id": 3,
+                "task_id": 10,
+                "title": "电机过热",
+                "channel": "unlabeled",
+                "kind": "",
+                "reason": "",
+                "description": "转给王五",
+                "created_at": "2026-09-09T12:00:00",
+                "detail": {"from_assignee": "u2", "new_assignee": "u3"},
+            },
+            {
+                "id": 2,
+                "task_id": 10,
+                "title": "电机过热",
+                "channel": "unlabeled",
+                "kind": "",
+                "reason": "",
+                "description": "转给李四",
+                "created_at": "2026-09-09T11:00:00",
+                "detail": {"from_assignee": "u1", "new_assignee": "u2"},
+            },
+            {
+                "id": 1,
+                "task_id": 10,
+                "title": "电机过热",
+                "channel": "signal",
+                "kind": "stage",
+                "reason": "",
+                "description": "转给张三",
+                "created_at": "2026-09-09T10:00:00",
+                "detail": {"from_assignee": "u0", "new_assignee": "u1", "kind": "stage"},
+            },
         ]
         names = {"u0": "零号", "u1": "张三", "u2": "李四", "u3": "王五"}
         groups = _unlabeled_groups(events, names)
@@ -378,14 +491,28 @@ class TestUnlabeledGroups:
     def test_fill_from_previous_hop(self):
         """边界：旧日志没有 from_assignee 时，用上一跳的接手人补上。"""
         events = [
-            {"id": 2, "task_id": 8, "title": "旧单", "channel": "unlabeled",
-             "kind": "", "reason": "", "description": "第二次",
-             "created_at": "2026-09-09T11:00:00",
-             "detail": {"new_assignee": "u2"}},
-            {"id": 1, "task_id": 8, "title": "旧单", "channel": "unlabeled",
-             "kind": "", "reason": "", "description": "第一次",
-             "created_at": "2026-09-09T10:00:00",
-             "detail": {"new_assignee": "u1"}},
+            {
+                "id": 2,
+                "task_id": 8,
+                "title": "旧单",
+                "channel": "unlabeled",
+                "kind": "",
+                "reason": "",
+                "description": "第二次",
+                "created_at": "2026-09-09T11:00:00",
+                "detail": {"new_assignee": "u2"},
+            },
+            {
+                "id": 1,
+                "task_id": 8,
+                "title": "旧单",
+                "channel": "unlabeled",
+                "kind": "",
+                "reason": "",
+                "description": "第一次",
+                "created_at": "2026-09-09T10:00:00",
+                "detail": {"new_assignee": "u1"},
+            },
         ]
         groups = _unlabeled_groups(events, {"u1": "甲", "u2": "乙"})
         hops = groups[0]["hops"]
@@ -407,19 +534,25 @@ class TestReasonComment:
             {"id": 1, "created_at": "2026-09-09T10:00:00", "reason": ""},
             {"id": 2, "created_at": "2026-09-09T11:00:00", "reason": ""},
         ]
-        _apply_comment_reasons(hops, [
-            {"created_at": "2026-09-09T10:00:02", "reason": "第一次转走"},
-            {"created_at": "2026-09-09T11:00:03", "reason": "第二次转走"},
-        ])
+        _apply_comment_reasons(
+            hops,
+            [
+                {"created_at": "2026-09-09T10:00:02", "reason": "第一次转走"},
+                {"created_at": "2026-09-09T11:00:03", "reason": "第二次转走"},
+            ],
+        )
         assert hops[0]["reason"] == "第一次转走"
         assert hops[1]["reason"] == "第二次转走"
 
     def test_keep_log_reason(self):
         """边界：日志里已有 reason 时不要被评论覆盖。"""
         hops = [{"id": 1, "created_at": "2026-09-09T10:00:00", "reason": "日志里的原因"}]
-        _apply_comment_reasons(hops, [
-            {"created_at": "2026-09-09T10:00:02", "reason": "评论里的原因"},
-        ])
+        _apply_comment_reasons(
+            hops,
+            [
+                {"created_at": "2026-09-09T10:00:02", "reason": "评论里的原因"},
+            ],
+        )
         assert hops[0]["reason"] == "日志里的原因"
 
 
@@ -427,7 +560,9 @@ class TestEmbedPath:
     def test_resolve_uses_local_when_server_missing(self, tmp_path):
         """正常流程：服务器 Linux 路径不存在时用 EMBEDDING_MODEL_LOCAL。"""
         from pathlib import Path
+
         from ai.core.embed import resolve_embed_model_path
+
         server = tmp_path / "missing" / "bge-base-zh-v1.5"
         local = tmp_path / "local" / "bge-base-zh-v1.5"
         local.mkdir(parents=True)
@@ -438,9 +573,11 @@ class TestEmbedPath:
 
     def test_resolve_skips_empty_stub_dir(self, tmp_path):
         """异常流程：只有空目录不算可用模型，继续报找不到。"""
+        import pytest
+
         from ai.core.embed import resolve_embed_model_path
         from ai.exceptions import EmbeddingError
-        import pytest
+
         stub = tmp_path / "bge-base-zh-v1.5"
         stub.mkdir()
         (stub / "1_Pooling").mkdir()

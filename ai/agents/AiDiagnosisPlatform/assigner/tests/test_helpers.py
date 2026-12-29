@@ -6,19 +6,26 @@
 """
 
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import (
-    _fallback_candidates,
     _dup_names,
+    _fallback_candidates,
 )
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.preferred import _step0_winner_profile
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile
 
 
 def _eng(
-    eid="u1", name="张三", dept="智能规划研究院",
-    job_level=1, modules=None, duty="负责前端",
+    eid="u1",
+    name="张三",
+    dept="智能规划研究院",
+    job_level=1,
+    modules=None,
+    duty="负责前端",
 ) -> EngineerProfile:
     return EngineerProfile(
-        id=eid, name=name, department=dept, job_level=job_level,
+        id=eid,
+        name=name,
+        department=dept,
+        job_level=job_level,
         responsibility_modules=modules or {"调度USP": {"监控": ["路径规划"]}},
         duty_text=duty,
     )
@@ -37,16 +44,21 @@ class TestEngineerProfileDict:
         assert d["missing"] == []
 
     def test_missing_department(self):
-        eng = EngineerProfile(id="u1", name="张三", job_level=1,
-                              responsibility_modules={"调度USP": {"监控": ["路径规划"]}})
+        eng = EngineerProfile(
+            id="u1", name="张三", job_level=1, responsibility_modules={"调度USP": {"监控": ["路径规划"]}}
+        )
         d = eng.dispatch_profile()
         assert "department" in d["missing"]
 
     def test_missing_job_level(self):
         """异常流程：job_level=0 视为缺失。"""
-        eng = EngineerProfile(id="u1", name="张三", department="dept",
-                              job_level=0,
-                              responsibility_modules={"调度USP": {"监控": ["路径规划"]}})
+        eng = EngineerProfile(
+            id="u1",
+            name="张三",
+            department="dept",
+            job_level=0,
+            responsibility_modules={"调度USP": {"监控": ["路径规划"]}},
+        )
         d = eng.dispatch_profile()
         assert "job_level" in d["missing"]
 
@@ -143,8 +155,11 @@ class TestDualTreeProfile:
 
     def test_blank_department_rejected_even_with_modules(self):
         from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
+
         rows = [
-            dict(id="empty", name="乙", department="  ", job_level=1, responsibility_modules={"旧": ["模块"]}),
+            dict(
+                id="empty", name="乙", department="  ", job_level=1, responsibility_modules={"旧": ["模块"]}
+            ),
             dict(id="full", name="甲", department="研发", job_level=1),
         ]
         assert [e.id for e in _build_profiles(rows)] == ["full"]
@@ -167,7 +182,9 @@ class TestDupNames:
 
     def test_multiple_dup_names(self):
         engs = [
-            _eng("u1", "张三"), _eng("u2", "张三"),
-            _eng("u3", "李四"), _eng("u4", "李四"),
+            _eng("u1", "张三"),
+            _eng("u2", "张三"),
+            _eng("u3", "李四"),
+            _eng("u4", "李四"),
         ]
         assert _dup_names(engs) == {"张三", "李四"}

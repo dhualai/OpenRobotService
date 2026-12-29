@@ -4,7 +4,7 @@
 流式 = token 事件之间有明显时间间隔（逐字渲染）；
 非流式 = 全部 token 事件在几毫秒内瞬间到达（整段累积后 burst）。
 
-运行：python ai/scripts/test_stream_timing.py
+运行：python ai/scripts/check_stream_timing.py
 """
 import asyncio
 import os

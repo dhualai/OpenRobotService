@@ -1,4 +1,5 @@
 """@# 相似工单：向量结果去重 / 排除自身（不连 Qdrant）。"""
+
 from ai.core.retrieval import RetrievalResult, rank_similar_tickets
 
 

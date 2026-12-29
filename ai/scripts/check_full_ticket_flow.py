@@ -12,7 +12,7 @@
 - R2 应出现 [tool_loop] 循环完成（submit_ticket 被调用）
 - 若只见 [stream] 旧路径日志 → 工具循环没触发（意图分类或开关问题）
 
-运行：python ai/scripts/test_full_ticket_flow.py
+运行：python ai/scripts/check_full_ticket_flow.py
 """
 import asyncio
 import logging

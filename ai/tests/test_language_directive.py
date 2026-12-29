@@ -1,4 +1,5 @@
 """ORS-1250 语言指令 + 中文提问覆盖浏览器语言（1210 生产实锤：中文问题被答成英/西/日）。"""
+
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     _language_directive,
     _query_is_chinese,

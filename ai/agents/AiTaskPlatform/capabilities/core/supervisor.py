@@ -250,6 +250,11 @@ def _executed_block(plan_all: list, results: dict, follow_up=False) -> str:
         budget = min(_snippet_budget(cap), max(0, share - len(prefix) - len(mark) - 8))
         if len(text) > budget:
             text = text[:budget] + "…（已截断）"
+        if cap in _FIELD_READS | {"usp_ray_status"} and _cap_succeeded(res):
+            from ai.agents.AiTaskPlatform.troubleshoot.playbook import terminal_context
+            context = terminal_context((res.get("meta") or {}).get("evidence"))
+            if context:
+                text += "\n" + context
         lines.append(f"{prefix}{text or '（空）'} {mark}")
     return "\n".join(lines)[:_EXECUTED_BLOCK_CHARS]
 
@@ -470,7 +475,7 @@ class Supervisor:
                 为 None 时用内置默认 prompt。
         """
         self._llm = llm_client
-        self._build_plan_prompt = plan_prompt_builder or self._default_plan_prompt
+        self._build_plan_prompt = plan_prompt_builder or (self._investigation_prompt if investigation else self._default_plan_prompt)
         self._investigation = investigation
         self._runtime_ctx: dict = {}  # 由 run() 设置；派能力时注入 kwargs
 
@@ -515,6 +520,17 @@ class Supervisor:
             "需要向用户确认的具体问题（每一项都应是可直接回答的高价值问题，不要笼统）**；\n"
             "- ask_user=true 时仍可同时派 plan（先用已有依据尽量排查 + 顺带询问缺失项）；"
             "仅当 plan 为空时才作为纯澄清请求返回。\n"
+        )
+
+    @staticmethod
+    def _investigation_prompt(task_context: str, cap_names: list[str]) -> str:
+        """工具计划与排查判断共用一次请求，不再同时索取另一套理由和澄清清单。"""
+        caps = "\n".join(f"- {n}: {_cap_desc(n)}" for n in cap_names) or "无"
+        return (
+            f"可用能力：\n{caps}\n\n{task_context}\n\n"
+            "提交 complexity、plan 和 assessment。只派能改变判断且尚无结果的取证，"
+            "无须取证用 simple 和空计划，单项用 medium，多项用 complex。"
+            "plan 每步用 capability、goal、params，有先后依赖才填 after。"
         )
 
     # ── 主入口 ──
@@ -682,6 +698,14 @@ class Supervisor:
                         if cap in _FIELD_READS:
                             if any(s["capability"] == cap for s in selected):
                                 continue
+                            if cap == "usp_log_window":
+                                from ...troubleshoot.field_links import log_sources
+                                frame = self._investigation.assessment
+                                sources = [] if frame.get("stale") else log_sources(
+                                    self._investigation.steps, frame.get("step"), frame.get("observed_step"))
+                                params = step.get("params") or {}
+                                if sources and isinstance(params, dict) and not params.get("sources"):
+                                    step = {**step, "params": {**params, "sources": sources}, "_chain_sources": True}
                             if _cap_succeeded(results.get(cap)):
                                 prior = next(s for s in plan_all if s["capability"] == cap)
                                 scope = _field_scope(step, self._runtime_ctx)
@@ -777,10 +801,10 @@ class Supervisor:
             tool = _PLAN_TOOL
             if self._investigation:
                 from copy import deepcopy
-                from ai.agents.AiTaskPlatform.troubleshoot.investigation import ASSESSMENT_SCHEMA
                 tool = deepcopy(_PLAN_TOOL)
                 schema = tool["function"]["parameters"]
-                schema["properties"]["assessment"] = ASSESSMENT_SCHEMA
+                schema["properties"].pop("reasoning")
+                schema["properties"]["assessment"] = self._investigation.plan_schema()
                 schema["required"].append("assessment")
             resp = await complete_with_tools(
                 tools=[tool],
@@ -816,9 +840,9 @@ class Supervisor:
         prompt = self._build_plan_prompt(task_context, caps)
         if self._investigation:
             # 原生工具已有 schema，仅纯 JSON 路径需要另附字段说明。
-            from ai.agents.AiTaskPlatform.troubleshoot.investigation import FIELDS
+            fields = self._investigation.plan_schema()["properties"]
             prompt += "\n顶层 assessment 的 pending 为字符串数组，其他字段为字符串：" + "；".join(
-                f"{name}={description}" for name, description in FIELDS.items()
+                f"{name}={field['description']}" for name, field in fields.items()
             )
         for attempt in range(SOFT_LIMIT + 1):
             raw = await self._llm.complete(
@@ -1005,6 +1029,8 @@ class Supervisor:
                     if extra:
                         kwargs["query"] = f"{kwargs['query']}\n\n工程师本轮补充:\n{extra}".strip()
                     kwargs.update(self._runtime_ctx)
+                    if cap_name == "usp_log_window":
+                        kwargs["chain_sources"] = step.get("_chain_sources", False)
                     if required:
                         kwargs.update(required.overrides)
                     for extra_key in ("window_minutes", "before_minutes", "after_minutes", "occurred_at", "params"):

@@ -7,15 +7,20 @@
   4. 三套 prompt 注入：_session_state_block（全量）、收集模式、提单快路径
   5. _build_ticket contact：LLM 未提供联系人时兜底用户注册姓名
 """
+
 import json
 from unittest.mock import AsyncMock
 
 import pytest
 
 from ai.agents.AiDiagnosisPlatform.pipeline import (
-    _USER_PROFILE_CACHE, _flatten_resp_modules, _resolve_user_profile,
-    _user_profile_block, _session_state_block,
+    _USER_PROFILE_CACHE,
+    _flatten_resp_modules,
+    _resolve_user_profile,
+    _session_state_block,
+    _user_profile_block,
 )
+from ai.tests.fakes import ticket_json
 
 
 @pytest.fixture(autouse=True)
@@ -26,23 +31,20 @@ def _clear_profile_cache():
 
 
 def _profile(**kw):
-    base = dict(name="张三", department="调度部", job_level_cn="一线工程师",
-                modules_text="调度USP：路径规划(避障)", duty="负责调度系统日常运维")
+    base = dict(
+        name="张三",
+        department="调度部",
+        job_level_cn="一线工程师",
+        modules_text="调度USP：路径规划(避障)",
+        duty="负责调度系统日常运维",
+    )
     base.update(kw)
     return base
 
 
 def _patch_db(monkeypatch, session_cls):
-    """patch sys.modules 条目（函数内 from-import 的取用目标）。
+    from ai.core import database as mod
 
-    test_report 的 _preload_database_module 会把 sys.modules["ai.core.database"]
-    覆盖成手工副本，此时 `import ai.core.database as db_mod` 走属性链拿到旧
-    对象——patch 它对 from-import 不生效（0904 全量回归实锤的分裂问题）。
-    """
-    import sys
-    mod = sys.modules.get("ai.core.database")
-    if mod is None:
-        mod = __import__("ai.core.database", fromlist=["SessionLocal"])
     monkeypatch.setattr(mod, "SessionLocal", session_cls)
 
 
@@ -84,6 +86,7 @@ def _fake_db(rows_or_error, project_roles=None):
 # 1. responsibility_modules 扁平化
 # ================================================================
 
+
 class TestFlattenModules:
     def test_three_layer(self):
         m = {"调度USP": {"任务界面": ["路径规划", "避障"]}}
@@ -107,11 +110,18 @@ class TestFlattenModules:
 # 2. users 表解析
 # ================================================================
 
+
 class TestResolveUserProfile:
     @pytest.mark.asyncio
     async def test_found(self, monkeypatch):
-        row = ("张三", "调度部", "旧部门", 1,
-               json.dumps({"调度USP": {"任务界面": ["路径规划"]}}), "负责调度系统")
+        row = (
+            "张三",
+            "调度部",
+            "旧部门",
+            1,
+            json.dumps({"调度USP": {"任务界面": ["路径规划"]}}),
+            "负责调度系统",
+        )
         _patch_db(monkeypatch, _fake_db(row))
         p = await _resolve_user_profile("zhangsan")
         assert p["name"] == "张三"
@@ -176,6 +186,7 @@ class TestResolveUserProfile:
 # 3. 【用户】块渲染
 # ================================================================
 
+
 class TestUserProfileBlock:
     def test_full_block(self, make_state):
         out = _user_profile_block(make_state(user_profile=_profile()))
@@ -184,8 +195,9 @@ class TestUserProfileBlock:
         assert "无需每句称呼用户名" in out
 
     def test_name_only(self, make_state):
-        out = _user_profile_block(make_state(user_profile=_profile(
-            department="", job_level_cn="", modules_text="", duty="")))
+        out = _user_profile_block(
+            make_state(user_profile=_profile(department="", job_level_cn="", modules_text="", duty=""))
+        )
         assert out.startswith("【用户】张三\n")
         assert "【用户职责】" not in out
 
@@ -199,11 +211,13 @@ class TestUserProfileBlock:
 # 4. 序列化往返（0904 生产实锤：白名单漏字段 → 跨轮丢画像）
 # ================================================================
 
+
 class TestStateRoundtrip:
     def test_save_load_preserves_profile(self, make_state):
         from types import SimpleNamespace
-        from ai.agents.AiDiagnosisPlatform.pipeline import (
-            _save_agent_state, _load_agent_state)
+
+        from ai.agents.AiDiagnosisPlatform.pipeline import _load_agent_state, _save_agent_state
+
         mem = SimpleNamespace(metadata={"agent_state": {"attachments": ["a.png"]}})
         _save_agent_state(mem, make_state(user_profile=_profile()))
         loaded = _load_agent_state(mem.metadata)
@@ -211,8 +225,9 @@ class TestStateRoundtrip:
         assert loaded.user_profile["name"] == "张三"
         assert loaded.user_profile["department"] == "调度部"
         # 旧数据无该键 → 空画像，不炸
-        mem2 = SimpleNamespace(metadata={"agent_state": {
-            "session_id": "s1", "problem_summary": "", "phase": "idle"}})
+        mem2 = SimpleNamespace(
+            metadata={"agent_state": {"session_id": "s1", "problem_summary": "", "phase": "idle"}}
+        )
         loaded2 = _load_agent_state(mem2.metadata)
         assert loaded2 is not None and loaded2.user_profile == {}
         # 附件保留逻辑不受影响
@@ -223,9 +238,11 @@ class TestStateRoundtrip:
 # 5. 三套 prompt 注入
 # ================================================================
 
+
 class TestPromptInjection:
     def test_session_state_block_contains_user(self, make_state):
         from types import SimpleNamespace
+
         state = make_state(user_profile=_profile())
         mem = SimpleNamespace(metadata={})
         block = _session_state_block(state, mem)
@@ -235,14 +252,15 @@ class TestPromptInjection:
 
     def test_session_state_block_without_profile(self, make_state):
         from types import SimpleNamespace
+
         block = _session_state_block(make_state(), SimpleNamespace(metadata={}))
         assert "【用户】" not in block
 
     @pytest.mark.asyncio
     async def test_collecting_prompt_contains_user(self, platform, make_state):
-        state = make_state(user_profile=_profile(),
-                           ticket_collecting=["robot_id"],
-                           required_fields={"robot_id": "车辆编号"})
+        state = make_state(
+            user_profile=_profile(), ticket_collecting=["robot_id"], required_fields={"robot_id": "车辆编号"}
+        )
         memory = await platform._memory_manager.get_memory("up-collect")
         prompt = platform._build_diagnosis_prompt(state, memory, "")
         assert "【用户】张三" in prompt
@@ -255,8 +273,7 @@ class TestPromptInjection:
         assert "【用户】张三" in prompt
 
     @pytest.mark.asyncio
-    async def test_oneshot_prompt_contains_user(self, platform, mock_llm,
-                                                make_state, make_request):
+    async def test_oneshot_prompt_contains_user(self, platform, mock_llm, make_state, make_request):
         """0904 生产实锤：「我是谁」判 courtesy 走闲聊单轮小 prompt，
         该分支漏注入 → 画像解析成功 LLM 却不知道用户是谁。"""
         captured = {}
@@ -266,6 +283,7 @@ class TestPromptInjection:
 
             async def _gen():
                 yield "你是胡健楠呀"
+
             return _gen()
 
         mock_llm.stream = _fake_stream
@@ -277,8 +295,7 @@ class TestPromptInjection:
         assert "【用户】张三" in captured["system"]
 
     @pytest.mark.asyncio
-    async def test_oneshot_prompt_without_profile(self, platform, mock_llm,
-                                                  make_state, make_request):
+    async def test_oneshot_prompt_without_profile(self, platform, mock_llm, make_state, make_request):
         captured = {}
 
         def _fake_stream(prompt="", system_prompt="", **kw):
@@ -286,6 +303,7 @@ class TestPromptInjection:
 
             async def _gen():
                 yield "你好"
+
             return _gen()
 
         mock_llm.stream = _fake_stream
@@ -300,19 +318,11 @@ class TestPromptInjection:
 # 6. contact 兜底
 # ================================================================
 
-def _llm_json(**extra) -> str:
-    payload = {
-        "title": "激光传感器故障", "type": "problem", "priority": "中",
-        "description": "传感器无数据，需排查。",
-    }
-    payload.update(extra)
-    return json.dumps(payload, ensure_ascii=False)
-
 
 class TestContactFallback:
     @pytest.mark.asyncio
     async def test_contact_falls_back_to_profile_name(self, platform, mock_llm, make_state):
-        mock_llm.complete = AsyncMock(return_value=_llm_json())
+        mock_llm.complete = AsyncMock(return_value=ticket_json())
         memory = await platform._memory_manager.get_memory("up-c1")
         state = make_state(user_profile=_profile())
         result = await platform._build_ticket("up-c1", state, memory)
@@ -320,7 +330,7 @@ class TestContactFallback:
 
     @pytest.mark.asyncio
     async def test_llm_contact_wins(self, platform, mock_llm, make_state):
-        mock_llm.complete = AsyncMock(return_value=_llm_json(contact="王经理"))
+        mock_llm.complete = AsyncMock(return_value=ticket_json(contact="王经理"))
         memory = await platform._memory_manager.get_memory("up-c2")
         state = make_state(user_profile=_profile())
         result = await platform._build_ticket("up-c2", state, memory)
@@ -328,7 +338,7 @@ class TestContactFallback:
 
     @pytest.mark.asyncio
     async def test_no_profile_no_contact(self, platform, mock_llm, make_state):
-        mock_llm.complete = AsyncMock(return_value=_llm_json())
+        mock_llm.complete = AsyncMock(return_value=ticket_json())
         memory = await platform._memory_manager.get_memory("up-c3")
         result = await platform._build_ticket("up-c3", make_state(), memory)
         assert result["contact"] == ""

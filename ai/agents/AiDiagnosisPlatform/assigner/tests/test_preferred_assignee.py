@@ -2,7 +2,7 @@
 
 不调 LLM、不连库。强信号走「指定处理人：X」；全量用户兜底用 mock。
 运行（仓库根）：
-    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_step0.py -v
+    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_preferred_assignee.py -v
 """
 
 import asyncio
@@ -81,7 +81,9 @@ class TestStep0DetectPreferred:
         if not preferred._to_pinyin("加双") or preferred._to_pinyin("加双") != preferred._to_pinyin("贾爽"):
             pytest.skip("pypinyin 不可用或加双/贾爽读音不同")
         result, unresolved = _run_detect(
-            "指定处理人：加双", [_complete("贾爽", "u-jia")], everyone=False,
+            "指定处理人：加双",
+            [_complete("贾爽", "u-jia")],
+            everyone=False,
         )
         assert result is not None
         assert result.engineer_id == "u-jia"
@@ -94,7 +96,9 @@ class TestStep0DetectPreferred:
     def test_not_found_continues_with_specified_name(self):
         """异常流程：指定人找不到 → 不卡住，返回指定名供 profile.specified_name。"""
         result, unresolved = _run_detect(
-            "指定处理人：赵不存在", [_complete()], everyone=False,
+            "指定处理人：赵不存在",
+            [_complete()],
+            everyone=False,
         )
         assert result is None
         assert unresolved == "赵不存在"
@@ -109,34 +113,37 @@ class TestStep0DetectPreferred:
 class TestStep0StrongPhrases:
     """强信号文案：提单 Agent 写入描述的几种写法都要抽出人名。"""
 
-    @pytest.mark.parametrize("text,expected", [
-        ("指定处理人：张三", "张三"),
-        ("指定处理人:张三", "张三"),
-        ("[指定处理人：张三] 现场报障", "张三"),
-        ("指定人：李四", "李四"),
-        ("指定人员：王五", "王五"),
-        ("[指定处理人：张三、李四]", "张三"),
-        ("[指定处理人：张三、李四、王五]", "张三"),
-        ("车辆定位漂移", None),
-        ("转给张三", None),
-        ("用户指定处理人：罗昊。", "罗昊"),
-        ("可通过不同的人更新进信息树。用户指定处理人：罗昊。", "罗昊"),
-        ("指定处理人：张三！", "张三"),
-        ("指定处理人：李四...", "李四"),
-        ("[指定处理人：王五。]", "王五"),
-        ("这个问题建议由罗昊处理", "罗昊"),
-        ("建议让张三跟进一下", "张三"),
-        ("建议请李四看一下地图", "李四"),
-        ("建议交给王五", "王五"),
-        ("建议安排给赵六负责", "赵六"),
-        ("建议最早2.5.0要更新掉", None),
-        ("罗昊才是负责这个的", "罗昊"),
-        ("张三才是负责地图编辑的", "张三"),
-        ("应该是李四负责", "李四"),
-        ("应该由王五来负责这块", "王五"),
-        ("其实是赵六负责的", "赵六"),
-        ("【重新派单备注】钱七才是负责人", "钱七"),
-    ])
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("指定处理人：张三", "张三"),
+            ("指定处理人:张三", "张三"),
+            ("[指定处理人：张三] 现场报障", "张三"),
+            ("指定人：李四", "李四"),
+            ("指定人员：王五", "王五"),
+            ("[指定处理人：张三、李四]", "张三"),
+            ("[指定处理人：张三、李四、王五]", "张三"),
+            ("车辆定位漂移", None),
+            ("转给张三", None),
+            ("用户指定处理人：罗昊。", "罗昊"),
+            ("可通过不同的人更新进信息树。用户指定处理人：罗昊。", "罗昊"),
+            ("指定处理人：张三！", "张三"),
+            ("指定处理人：李四...", "李四"),
+            ("[指定处理人：王五。]", "王五"),
+            ("这个问题建议由罗昊处理", "罗昊"),
+            ("建议让张三跟进一下", "张三"),
+            ("建议请李四看一下地图", "李四"),
+            ("建议交给王五", "王五"),
+            ("建议安排给赵六负责", "赵六"),
+            ("建议最早2.5.0要更新掉", None),
+            ("罗昊才是负责这个的", "罗昊"),
+            ("张三才是负责地图编辑的", "张三"),
+            ("应该是李四负责", "李四"),
+            ("应该由王五来负责这块", "王五"),
+            ("其实是赵六负责的", "赵六"),
+            ("【重新派单备注】钱七才是负责人", "钱七"),
+        ],
+    )
     def test_extract_strong_preferred_phrases(self, text, expected):
         """强信号文案（指定/建议/负责/句末标点）统一抽人名。"""
         names = preferred._parse_strong_preferred_names(text)
@@ -176,7 +183,8 @@ class TestStep0StrongPhrases:
     def test_in_description_not_title(self):
         """正常流程：人名写在描述里（提单 Agent 实际落点）也能命中。"""
         result, unresolved = _run_detect(
-            "虚拟车任务不执行", [_complete()],
+            "虚拟车任务不执行",
+            [_complete()],
             description="[指定处理人：张三] 任务停留在下发阶段",
         )
         assert result is not None
@@ -197,6 +205,7 @@ class TestStep0StrongPhrases:
         assert (result.profile or {}).get("specified_multi") is True
         assert unresolved is None
         from app.services.redispatch_tip_service import build_redispatch_tip
+
         log = SimpleNamespace(
             assigned_id=result.engineer_id,
             preferred_id=result.preferred_id,
@@ -256,7 +265,8 @@ class TestStep0WeakPhrases:
     def test_weak_hit_assigns(self):
         """正常流程：转给张三 → LLM 抽出姓名 → 派此人。"""
         result, unresolved = _run_weak(
-            "这个问题转给张三", [_complete()],
+            "这个问题转给张三",
+            [_complete()],
             '{"has_preference": true, "preferred_name": "张三"}',
         )
         assert result is not None
@@ -267,7 +277,8 @@ class TestStep0WeakPhrases:
     def test_weak_not_found_keeps_specified_name(self):
         """异常流程：口语指定了但人找不到 → specified_name 留给 tip。"""
         result, unresolved = _run_weak(
-            "转给赵不存在", [_complete()],
+            "转给赵不存在",
+            [_complete()],
             '{"has_preference": true, "preferred_name": "赵不存在"}',
             everyone=False,
         )
@@ -277,7 +288,8 @@ class TestStep0WeakPhrases:
     def test_weak_llm_false_is_unspecified(self):
         """边界：预判误报、LLM 认为没指定 → 不算指定人，无 tip 名。"""
         result, unresolved = _run_weak(
-            "给现场看一下日志", [_complete()],
+            "给现场看一下日志",
+            [_complete()],
             '{"has_preference": false, "preferred_name": null}',
         )
         assert result is None
@@ -303,8 +315,8 @@ class TestStep0TipOutlet:
     def test_yaorenba_field_entry_tip(self):
         """正常流程：挂在摇人吧但内容是现场问题 → 提单人侧温和提醒改项目。"""
         from app.services.redispatch_tip_service import (
-            YAORENBA_FIELD_ENTRY_TIP,
             YAORENBA_FIELD_ENTRY_ASSIGNEE_TIP,
+            YAORENBA_FIELD_ENTRY_TIP,
             build_redispatch_tip,
             yaorenba_assignee_tip,
         )
@@ -402,10 +414,7 @@ class TestStep0TipOutlet:
             profile={"missing": []},
             reasoning="提单Agent指定接单人: 加双 → 匹配 贾爽（按拼音匹配）",
         )
-        assert (
-            build_redispatch_tip(log, {"u-jia": "贾爽"})
-            == "系统找到的是【贾爽】，有可能不准确"
-        )
+        assert build_redispatch_tip(log, {"u-jia": "贾爽"}) == "系统找到的是【贾爽】，有可能不准确"
 
     def test_specified_not_found_tip(self):
         """异常流程：指定人找不到，只有 specified_name。"""
@@ -419,8 +428,7 @@ class TestStep0TipOutlet:
             profile={"specified_name": "赵不存在", "missing": []},
         )
         assert (
-            build_redispatch_tip(log, {"u-other": "李四"})
-            == "没找到您指定的【赵不存在】，已按智能派单处理"
+            build_redispatch_tip(log, {"u-other": "李四"}) == "没找到您指定的【赵不存在】，已按智能派单处理"
         )
 
     def test_redispatch_unmatched_uses_detail(self):
@@ -493,10 +501,7 @@ class TestStep0TipOutlet:
             name_collision=True,
             profile={"missing": [], "collision_random": False},
         )
-        assert (
-            build_redispatch_tip(log, {"u-1": "张三"})
-            == "指派人存在同名，已按评估选择【张三】"
-        )
+        assert build_redispatch_tip(log, {"u-1": "张三"}) == "指派人存在同名，已按评估选择【张三】"
 
     def test_multi_and_collision_tip(self):
         """正常流程：指定多人且命中同名 → 两条风险都提醒。"""
@@ -521,13 +526,16 @@ class TestStep0TipOutlet:
     def test_everyone_fallback_incomplete_tip(self):
         """正常流程：准入池没有此人、全量用户兜底派上 → 画像缺项 tip 在。"""
         result, unresolved = _run_detect(
-            "指定处理人：张三", [], everyone=[{"id": "u-zhang", "name": "张三"}],
+            "指定处理人：张三",
+            [],
+            everyone=[{"id": "u-zhang", "name": "张三"}],
         )
         assert result is not None
         assert result.engineer_id == "u-zhang"
         assert (result.profile or {}).get("missing")
         assert unresolved is None
         from app.services.redispatch_tip_service import build_redispatch_tip
+
         log = SimpleNamespace(
             assigned_id=result.engineer_id,
             preferred_id=result.preferred_id,
@@ -570,7 +578,8 @@ class TestPickCollisionCanDetermine:
         """正常流程：给出名单内 selected_id → 派此人。"""
         a, b = _complete("张三", "u-1"), _complete("张三", "u-2")
         winner, reason, rnd = _run_pick(
-            [a, b], '{"selected_id":"u-2","reason":"更熟现场"}',
+            [a, b],
+            '{"selected_id":"u-2","reason":"更熟现场"}',
         )
         assert winner.id == "u-2"
         assert reason == "更熟现场"
@@ -624,7 +633,9 @@ class TestPickCollisionCanDetermine:
         a, b = _complete("张三", "u-1"), _complete("张三", "u-2")
         c = _incomplete("张三", "u-3")
         winner, reason, rnd = _run_pick(
-            [a, b, c], '{"selected_id":"u-3","reason":"误选"}', pick=a,
+            [a, b, c],
+            '{"selected_id":"u-3","reason":"误选"}',
+            pick=a,
         )
         assert winner.id == "u-1"
         assert rnd is True
@@ -643,7 +654,9 @@ class TestStep0EveryoneCollision:
         async def _go():
             ctx = _ticket("指定处理人：张三")
             with patch.object(
-                preferred, "_load_active_rows", return_value=[a.model_dump(), b.model_dump()],
+                preferred,
+                "_load_active_rows",
+                return_value=[a.model_dump(), b.model_dump()],
             ):
                 with patch("ai.core.get_llm_client", AsyncMock(return_value=llm)):
                     with patch(
@@ -730,7 +743,8 @@ class TestStep0WeakPromptDistinguishesQuotedTicket:
     def test_everyone_single_no_collision(self):
         """正常流程：池外只有一个张三 → 不打同名。"""
         result, unresolved = _run_detect(
-            "指定处理人：张三", [],
+            "指定处理人：张三",
+            [],
             everyone=[{"id": "u-zhang", "name": "张三"}],
         )
         assert result is not None
@@ -793,10 +807,13 @@ class TestStep0BlocksRedispatch:
 class TestStep0LlmJson:
     """弱信号 JSON：中文引号也能解析。"""
 
-    @pytest.mark.parametrize("raw,expected", [
-        ("好的\n{“has_preference”: true, “preferred_name”: “张三”}", "张三"),
-        ('{"has_preference": true, "preferred_name": "李四"}', "李四"),
-    ])
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("好的\n{“has_preference”: true, “preferred_name”: “张三”}", "张三"),
+            ('{"has_preference": true, "preferred_name": "李四"}', "李四"),
+        ],
+    )
     def test_loads_json_with_quotes_and_plain(self, raw, expected):
         """标准 JSON 与中文引号包 JSON 都能抽出人名。"""
         data = preferred._loads_llm_json(raw)
@@ -808,14 +825,41 @@ class TestStep0LlmJson:
 class TestAdmissionJobLevel:
     """智能派单准入：职级也要有，旧单责任树空不影响准入。"""
 
-    @pytest.mark.parametrize("row,expected_id", [
-        ({"id": "u-0", "name": "零级", "department": "智能规划研究院", "job_level": 0,
-          "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}}}, None),
-        ({"id": "u-1", "name": "一线", "department": "智能规划研究院", "job_level": 1,
-          "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}}}, "u-1"),
-        ({"id": "u-2", "name": "一线", "department": "智能规划研究院", "job_level": 1,
-          "responsibility_modules": {}}, "u-2"),
-    ])
+    @pytest.mark.parametrize(
+        "row,expected_id",
+        [
+            (
+                {
+                    "id": "u-0",
+                    "name": "零级",
+                    "department": "智能规划研究院",
+                    "job_level": 0,
+                    "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}},
+                },
+                None,
+            ),
+            (
+                {
+                    "id": "u-1",
+                    "name": "一线",
+                    "department": "智能规划研究院",
+                    "job_level": 1,
+                    "responsibility_modules": {"摇人吧服务号": {"前端": ["页面"]}},
+                },
+                "u-1",
+            ),
+            (
+                {
+                    "id": "u-2",
+                    "name": "一线",
+                    "department": "智能规划研究院",
+                    "job_level": 1,
+                    "responsibility_modules": {},
+                },
+                "u-2",
+            ),
+        ],
+    )
     def test_build_profiles_enforces_job_level(self, row, expected_id):
         from ai.agents.AiDiagnosisPlatform.assigner.sync.engineers_sync import _build_profiles
 

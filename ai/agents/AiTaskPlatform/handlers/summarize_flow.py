@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 
 from ai.core.logging import get_logger
-from ai.agents.AiTaskPlatform.contexts import author_display_name
+from ai.agents.AiTaskPlatform.contexts import author_display_name, is_platform_ticket
 from ai.agents.AiTaskPlatform.contexts.comments import comments_after_summary
 from ai.agents.AiTaskPlatform.prompts import (
     SUMMARIZE_FULL_TEMPLATE,
@@ -31,18 +31,6 @@ async def enqueue_proactive_after_summary(task_id: str) -> bool:
         return await enqueue_proactive_review(task_id)
     except Exception as e:
         logger.warning(f"[summarize] 主动介入入队失败 task={task_id}: {e}")
-        return False
-
-
-def _task_is_platform(task, title: str, desc: str) -> bool:
-    """判断任务是否属于摇人吧服务号（平台）场景，用于选 U老师 role。"""
-    try:
-        from ai.agents.AiTaskPlatform.schemas import TaskContext
-        from ai.agents.AiTaskPlatform.contexts.contexts import is_platform_ticket
-        t = task.title if (task is not None and getattr(task, "title", None)) else (title or "")
-        d = task.description if (task is not None and getattr(task, "description", None)) else (desc or "")
-        return is_platform_ticket(TaskContext(task_id="0", title=t or "", description=d or ""))
-    except Exception:
         return False
 
 
@@ -151,6 +139,7 @@ class SummarizeFlow:
             if task is None:
                 return {"task_id": task_id, "skipped": True, "reason": "task_not_found"}
             task_title, task_desc = task.title, task.description
+            platform = is_platform_ticket(task)
             original = task.metadata_info or {}
             original_cursor = original.get("ai_summary_last_comment_id")
             meta = public_summary_meta(db, tid_int, original)
@@ -189,7 +178,7 @@ class SummarizeFlow:
             }
 
         # 用户画像注入（按工单处理人身份调整摘要侧重点）
-        system_prompt = _select_system_prompt(_task_is_platform(task, task_title, task_desc), "summarize")
+        system_prompt = _select_system_prompt(platform, "summarize")
         system_prompt += (
             "\n区分已证实事实、个人推测和计划。计划只能标为拟尝试，不能改写为必需步骤、"
             "已完成操作或验证结论。不得补写讨论中没有依据的生效方式或操作。"

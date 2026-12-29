@@ -5,6 +5,7 @@
   3. 附件列表存入 agent_state.attachments
   4. 文件名中的数字不会被 LLM 误读为错误码
 """
+
 import pytest
 
 
@@ -26,9 +27,7 @@ class TestUploadDoesNotPolluteConversation:
             turns.append({"role": "user", "content": f"我上传了文件：{filenames}"})
 
         # 断言：没有 VLM 描述 → 不应注入任何 turn
-        assert len(turns) == 0, (
-            f"非图片文件不应注入对话 turn，但注入了 {len(turns)} 条"
-        )
+        assert len(turns) == 0, f"非图片文件不应注入对话 turn，但注入了 {len(turns)} 条"
 
     def test_vlm_desc_not_injected_as_user_turn(self):
         """VLM 描述不再伪装成用户发言注入对话"""
@@ -59,17 +58,12 @@ class TestUploadDoesNotPolluteConversation:
 
         # 构建 LLM 会看到的完整文本
         formatted = "\n".join(
-            f"{'用户' if t['role'] == 'user' else '助手'}：{t['content']}"
-            for t in conversation_context
+            f"{'用户' if t['role'] == 'user' else '助手'}：{t['content']}" for t in conversation_context
         )
 
         # 断言：文件名不应出现在对话上下文中
-        assert "jpg_8805" not in formatted, (
-            f"文件名不应出现在对话上下文中，但发现了 'jpg_8805'"
-        )
-        assert "4201" not in formatted, (
-            f"文件名中的数字不应泄漏到对话中，但发现了 '4201'"
-        )
+        assert "jpg_8805" not in formatted, f"文件名不应出现在对话上下文中，但发现了 'jpg_8805'"
+        assert "4201" not in formatted, f"文件名中的数字不应泄漏到对话中，但发现了 '4201'"
 
 
 class TestUploadMetadataCorrectness:
@@ -108,9 +102,7 @@ class TestUploadMetadataCorrectness:
         image_desc = "错误码 4201：通信超时，机器人最后位置在3号产线"
 
         prev = collected_info.get("image_description", "")
-        collected_info["image_description"] = (
-            (prev + "\n" + image_desc).strip() if prev else image_desc
-        )
+        collected_info["image_description"] = (prev + "\n" + image_desc).strip() if prev else image_desc
 
         assert "image_description" in collected_info
         assert "4201" in collected_info["image_description"]
@@ -127,9 +119,7 @@ class TestUploadMetadataCorrectness:
         # 第二张图
         d2 = "图2：错误日志显示网络超时"
         prev = collected_info.get("image_description", "")
-        collected_info["image_description"] = (
-            (prev + "\n" + d2).strip() if prev else d2
-        )
+        collected_info["image_description"] = (prev + "\n" + d2).strip() if prev else d2
 
         assert "图1" in collected_info["image_description"]
         assert "图2" in collected_info["image_description"]
@@ -160,14 +150,11 @@ class TestLLMNotConfusedByFilenames:
 
         # LLM 看到的上下文文本
         visible_text = (
-            f"问题：{prompt_context['problem_summary']}\n"
-            f"已收集：{prompt_context['collected_info']}"
+            f"问题：{prompt_context['problem_summary']}\n已收集：{prompt_context['collected_info']}"
         )
 
         # 断言：8805 不出现在 LLM 可见文本中
-        assert "8805" not in visible_text, (
-            "文件名数字不应出现在 LLM 上下文里"
-        )
+        assert "8805" not in visible_text, "文件名数字不应出现在 LLM 上下文里"
         assert "jpg" not in visible_text.lower()
 
     def test_image_desc_visible_but_not_as_error_code(self):
@@ -182,8 +169,7 @@ class TestLLMNotConfusedByFilenames:
 
         # LLM 看到的上下文（模拟 _build_diagnosis_prompt 的格式）
         visible_text = (
-            f"问题：{prompt_context['problem_summary']}\n"
-            f"已收集：{prompt_context['collected_info']}"
+            f"问题：{prompt_context['problem_summary']}\n已收集：{prompt_context['collected_info']}"
         )
 
         # 图片描述中的内容会被 LLM 看到（这是有用的信息）

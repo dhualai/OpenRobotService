@@ -1,4 +1,5 @@
 """长期记忆命令：列出、删除。"""
+
 import asyncio
 
 from ai.agents.AiTaskPlatform.memory.agent_memory_service import AgentMemoryService

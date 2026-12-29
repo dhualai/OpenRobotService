@@ -4,7 +4,7 @@
 
 运行方式：
     cd ai
-    python -m tests.test_llm_api
+    python -m scripts.check_llm_api
 """
 import sys
 import asyncio
@@ -22,7 +22,7 @@ from ai.core import get_llm_client
 from ai.config import get_ai_config
 
 
-async def test_llm_connection():
+async def check_llm_connection():
     """测试 LLM 连接"""
     print("=" * 60)
     print("开始测试 LLM API 连通性...")
@@ -76,4 +76,4 @@ async def test_llm_connection():
 
 
 if __name__ == "__main__":
-    asyncio.run(test_llm_connection())
+    asyncio.run(check_llm_connection())

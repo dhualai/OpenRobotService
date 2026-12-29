@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """手册/FAQ 切块回归：真实 ### 子标题优先，命令/路径行不能当子标题。"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,7 +13,7 @@ def _ing(tmp_path: Path) -> KBDomainIngester:
 
 
 def test_manual_h3_sections_preferred_over_command_short_lines(tmp_path):
-    long_win = ("这里是 Windows 部署的详细说明文字，包含镜像参数、网络模式与验证步骤。" * 60)
+    long_win = "这里是 Windows 部署的详细说明文字，包含镜像参数、网络模式与验证步骤。" * 60
     manual = (
         "# USP 实施与操作手册\n\n"
         "## **0.1 文档信息**\n\n说明\n\n"
@@ -47,10 +48,7 @@ def test_manual_bullets_still_split_flat_item_names(tmp_path):
     body = "机器人操作说明。\n\n"
     for name in ("取消任务", "暂停车辆", "解除车辆", "禁用车辆"):
         body += f"- {name}\n\n  - {name}的详细说明：{('操作背景与影响说明。' * 70)}\n\n"
-    manual = (
-        "# USP 实施与操作手册\n\n## **0.1 文档信息**\n\n说明\n\n"
-        f"## **2.3 机器人操作**\n\n{body}"
-    )
+    manual = f"# USP 实施与操作手册\n\n## **0.1 文档信息**\n\n说明\n\n## **2.3 机器人操作**\n\n{body}"
     entries = _ing(tmp_path)._split_manual(manual, "USP/manual", "USP/manual/manual.md")
     titles = [e.title for e in entries]
     assert any(t.endswith(" > 取消任务") for t in titles)

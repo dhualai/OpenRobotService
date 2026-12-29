@@ -11,29 +11,36 @@
 ④project_none 出口 + 重出题防抖。此处覆盖可直接单测的 ①②③ 与 ④的状态
 字段；闸门/prepare 端到端走真实链路冒烟。
 """
+
 import asyncio
-import sys
 import os
-import pytest
+import sys
 from unittest.mock import AsyncMock
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     AgentState,
     AiDiagnosisPlatform,
+    _load_agent_state,
     _parse_seq_reply,
     _resolve_seq_choice,
-    _load_agent_state,
     _save_agent_state,
 )
 
 
 def _state(**kw):
-    defaults = dict(session_id="test-985", phase="diagnosing",
-                    problem_summary="", project_asked=False,
-                    project_candidates=[], project_ask_user_replied=False,
-                    project_via_dialog=False)
+    defaults = dict(
+        session_id="test-985",
+        phase="diagnosing",
+        problem_summary="",
+        project_asked=False,
+        project_candidates=[],
+        project_ask_user_replied=False,
+        project_via_dialog=False,
+    )
     defaults.update(kw)
     return AgentState(**defaults)
 
@@ -41,6 +48,7 @@ def _state(**kw):
 # ================================================================
 # 修复①：problem_summary 空值防降级
 # ================================================================
+
 
 class TestSummaryNoDowngrade:
     def _apply(self, state, su):
@@ -78,6 +86,7 @@ class TestSummaryNoDowngrade:
 # ================================================================
 # 修复②：序号窗口跳规划 —— 依赖的解析面回归
 # ================================================================
+
 
 class TestSeqReplyParsing:
     def test_pure_digits(self):
@@ -117,12 +126,14 @@ class TestResolveSeqChoice:
 # 修复③：查单号原话溯源门
 # ================================================================
 
+
 class TestLookupTicketSourceGate:
     @pytest.fixture(autouse=True)
     def _patch_lookup(self, monkeypatch):
         """_execute_plan_tools 内部直调模块级 _lookup_ticket_ref（不走
         self），必须 patch 模块属性才拦得住。"""
         import ai.agents.AiDiagnosisPlatform.pipeline as pl
+
         self._mock = AsyncMock(return_value="#86636 工单内容")
         monkeypatch.setattr(pl, "_lookup_ticket_ref", self._mock)
 
@@ -133,9 +144,15 @@ class TestLookupTicketSourceGate:
         """用户原话报了号（正常查单形态）→ 放行执行。"""
         p = self._pipeline()
         state = _state()
-        out = asyncio.run(p._execute_plan_tools(
-            "s", state, [("lookup_ticket", {"ticket_no": "983"})],
-            created_by="u", query="帮我查下983号工单"))
+        out = asyncio.run(
+            p._execute_plan_tools(
+                "s",
+                state,
+                [("lookup_ticket", {"ticket_no": "983"})],
+                created_by="u",
+                query="帮我查下983号工单",
+            )
+        )
         self._mock.assert_awaited_once_with("983", "u")
         assert "工单内容" in out
 
@@ -143,9 +160,11 @@ class TestLookupTicketSourceGate:
         """985 形态：号来自上下文联想（原话只有「2」）→ 拒查不挂上下文。"""
         p = self._pipeline()
         state = _state()
-        out = asyncio.run(p._execute_plan_tools(
-            "s", state, [("lookup_ticket", {"ticket_no": "86636"})],
-            created_by="u", query="2"))
+        out = asyncio.run(
+            p._execute_plan_tools(
+                "s", state, [("lookup_ticket", {"ticket_no": "86636"})], created_by="u", query="2"
+            )
+        )
         self._mock.assert_not_awaited()
         assert out == ""
         assert state.ticket_ref_context == ""
@@ -154,9 +173,9 @@ class TestLookupTicketSourceGate:
         """query 未传（历史调用点）→ 不校验，行为兼容。"""
         p = self._pipeline()
         state = _state()
-        asyncio.run(p._execute_plan_tools(
-            "s", state, [("lookup_ticket", {"ticket_no": "983"})],
-            created_by="u"))
+        asyncio.run(
+            p._execute_plan_tools("s", state, [("lookup_ticket", {"ticket_no": "983"})], created_by="u")
+        )
         self._mock.assert_awaited_once()
 
 
@@ -164,15 +183,14 @@ class TestLookupTicketSourceGate:
 # 修复④：出口/防抖 state 字段（序列化往返不丢）
 # ================================================================
 
+
 class TestGateStateFields:
     class _Mem:
         def __init__(self):
             self.metadata = {}
 
     def test_serialize_roundtrip(self):
-        s = _state(project_asked=True,
-                   project_ask_user_replied=True,
-                   project_via_dialog=True)
+        s = _state(project_asked=True, project_ask_user_replied=True, project_via_dialog=True)
         m = self._Mem()
         _save_agent_state(m, s)
         s2 = _load_agent_state(m.metadata)

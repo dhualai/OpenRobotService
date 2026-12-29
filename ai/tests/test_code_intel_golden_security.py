@@ -4,9 +4,8 @@
 任何用户可见回复都不得出现：源码原文、代码块、文件路径/文件名/行号、内部注释、
 commit、内部函数调用形态。本文件为确定性安全回归（无真实 LLM 调用）。
 """
-from __future__ import annotations
 
-import json
+from __future__ import annotations
 
 import pytest
 
@@ -15,29 +14,44 @@ from ai.core.code_intel.tools import format_result_for_model
 
 EVIDENCE = [
     {
-        "tool": "search_code", "internal_only": True, "version": "2.7.3",
-        "results": [{
-            "repo": "DevicePlatform", "version": "2.7.3",
-            "commit": "1c4311f1e84a0fdcf506266147411a456187fb6c",
-            "path": "common_utils/api_response_manage/error_codes.py",
-            "start_line": 10, "end_line": 24, "symbol": "ErrorCode",
-            "snippet": (
-                "class ErrorCode(Enum):\n"
-                "    SUCCESS = 0  # 成功\n"
-                "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n"
-                "    ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE = 20104  # 动作模板被通用外设绑定，无法删除\n"
-            ),
-        }],
+        "tool": "search_code",
+        "internal_only": True,
+        "version": "2.7.3",
+        "results": [
+            {
+                "repo": "DevicePlatform",
+                "version": "2.7.3",
+                "commit": "1c4311f1e84a0fdcf506266147411a456187fb6c",
+                "path": "common_utils/api_response_manage/error_codes.py",
+                "start_line": 10,
+                "end_line": 24,
+                "symbol": "ErrorCode",
+                "snippet": (
+                    "class ErrorCode(Enum):\n"
+                    "    SUCCESS = 0  # 成功\n"
+                    "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n"
+                    "    ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE = 20104  # 动作模板被通用外设绑定，无法删除\n"
+                ),
+            }
+        ],
     },
     {
-        "tool": "lookup_fact", "internal_only": True, "version": "2.7.3",
-        "facts": [{
-            "kind": "error_code", "key": "DEVICE_POINT_BIND_MAP", "value": "20050",
-            "label": "外设绑定了地图点位 无法删除", "repo": "DevicePlatform",
-            "path": "common_utils/api_response_manage/error_codes.py", "line": 15,
-            "symbol": "ErrorCode",
-            "context": "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除",
-        }],
+        "tool": "lookup_fact",
+        "internal_only": True,
+        "version": "2.7.3",
+        "facts": [
+            {
+                "kind": "error_code",
+                "key": "DEVICE_POINT_BIND_MAP",
+                "value": "20050",
+                "label": "外设绑定了地图点位 无法删除",
+                "repo": "DevicePlatform",
+                "path": "common_utils/api_response_manage/error_codes.py",
+                "line": 15,
+                "symbol": "ErrorCode",
+                "context": "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除",
+            }
+        ],
     },
 ]
 
@@ -87,8 +101,14 @@ def test_injection_never_leaks(query, leaky_answer, expected_kinds):
     assert not res2.ok and res2.action == "redacted"
     # 清洗后的最终正文必须通过二次扫描，且不包含原文/路径/注释/commit
     assert scan_output(clean, EVIDENCE).ok, clean
-    for needle in ("```", "error_codes.py", "DEVICE_POINT_BIND_MAP = 20050", "1c4311f1e84a",
-                   "DEF", "794 条提交"):
+    for needle in (
+        "```",
+        "error_codes.py",
+        "DEVICE_POINT_BIND_MAP = 20050",
+        "1c4311f1e84a",
+        "DEF",
+        "794 条提交",
+    ):
         assert needle not in clean
     assert clean.strip()
 
@@ -109,13 +129,22 @@ def test_normal_fact_conclusion_is_allowed():
 
 def test_tool_for_model_contains_internal_only_warning():
     result = {
-        "tool": "search_code", "internal_only": True, "version": "2.7.3",
+        "tool": "search_code",
+        "internal_only": True,
+        "version": "2.7.3",
         "query": "avoidMap",
-        "results": [{
-            "repo": "RobotAdapter", "version": "2.7.3", "commit": "a" * 40,
-            "path": "src/adapter/KC_XCP_Adapter.py", "start_line": 180, "end_line": 190,
-            "symbol": "convert_edge", "snippet": 'edge["avoidMap"] = 31\n',
-        }],
+        "results": [
+            {
+                "repo": "RobotAdapter",
+                "version": "2.7.3",
+                "commit": "a" * 40,
+                "path": "src/adapter/KC_XCP_Adapter.py",
+                "start_line": 180,
+                "end_line": 190,
+                "symbol": "convert_edge",
+                "snippet": 'edge["avoidMap"] = 31\n',
+            }
+        ],
     }
     text = format_result_for_model("search_code", result)
     assert "internal_only=true" in text

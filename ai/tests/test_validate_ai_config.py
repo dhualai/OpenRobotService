@@ -5,6 +5,7 @@
 60s）→ 部署失败。修复：三项检查各包 _HEALTHCHECK_TIMEOUT 硬超时 + 并发执行，
 检查只为报状态，不允许拖启动。
 """
+
 import asyncio
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from ai.config import validate_ai_config  # noqa: E402
 
 def _patch_deps(deepseek_sleep: float, deepseek_ok: bool = False):
     """mock 三项依赖：deepseek 可控慢/好，qdrant/redis 恒好。"""
+
     async def _slow_complete(*a, **kw):
         await asyncio.sleep(deepseek_sleep)
         if not deepseek_ok:

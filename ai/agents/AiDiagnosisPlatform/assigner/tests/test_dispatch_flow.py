@@ -2,7 +2,7 @@
 
 全 mock，不连库/LLM/Qdrant/Redis。
 运行（仓库根）：
-    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_e2e_flow.py -v
+    pytest ai/agents/AiDiagnosisPlatform/assigner/tests/test_dispatch_flow.py -v
 """
 
 import asyncio
@@ -21,7 +21,10 @@ from ai.agents.AiDiagnosisPlatform.assigner.schemas import (
 
 def _eng(eid="u1", name="张三", dept="智能规划研究院", job_level=1) -> EngineerProfile:
     return EngineerProfile(
-        id=eid, name=name, department=dept, job_level=job_level,
+        id=eid,
+        name=name,
+        department=dept,
+        job_level=job_level,
         responsibility_modules={"调度USP": {"监控": ["路径规划"]}},
         duty_text="负责路径规划",
     )
@@ -72,15 +75,18 @@ class TestVagueSevereSkipsToStep7:
         dt_mock = AsyncMock(return_value=None)
 
         async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                dt_mock,
-            ), patch.object(flow, "_resolve_contact_assignee", return_value="u1"), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
-               patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=("u-cfg", "配置经理")), \
-               patch.object(flow, "_active_users", return_value=dict.fromkeys({"u1", "u-cfg"}, "")):
+            with (
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                    dt_mock,
+                ),
+                patch.object(flow, "_resolve_contact_assignee", return_value="u1"),
+                patch.object(flow, "_resolve_creator_id", return_value=None),
+                patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+                patch.object(flow, "_load_project_row", return_value=None),
+                patch.object(flow, "_config_project_manager", return_value=("u-cfg", "配置经理")),
+                patch.object(flow, "_active_users", return_value=dict.fromkeys({"u1", "u-cfg"}, "")),
+            ):
                 return await flow.aassign(ticket, engs)
 
         result = asyncio.run(_go())
@@ -107,12 +113,15 @@ class TestDualTreeSuccess:
         )
 
         async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                AsyncMock(return_value=dt_res),
-            ), patch.object(flow, "_resolve_contact_assignee", return_value=None), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None):
+            with (
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                    AsyncMock(return_value=dt_res),
+                ),
+                patch.object(flow, "_resolve_contact_assignee", return_value=None),
+                patch.object(flow, "_resolve_creator_id", return_value=None),
+                patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+            ):
                 return await flow.aassign(_ticket(), engs)
 
         out = asyncio.run(_go())
@@ -131,15 +140,18 @@ class TestDualTreeNoneFallsBackToStep7:
         engs = [_eng("u1", "甲"), _eng("u2", "乙")]
 
         async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                AsyncMock(return_value=None),
-            ), patch.object(flow, "_resolve_contact_assignee", return_value="u1"), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
-               patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None), \
-               patch.object(flow, "_active_users", return_value=dict.fromkeys({"u1"}, "")):
+            with (
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                    AsyncMock(return_value=None),
+                ),
+                patch.object(flow, "_resolve_contact_assignee", return_value="u1"),
+                patch.object(flow, "_resolve_creator_id", return_value=None),
+                patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+                patch.object(flow, "_load_project_row", return_value=None),
+                patch.object(flow, "_config_project_manager", return_value=None),
+                patch.object(flow, "_active_users", return_value=dict.fromkeys({"u1"}, "")),
+            ):
                 return await flow.aassign(_ticket(), engs)
 
         result = asyncio.run(_go())
@@ -168,10 +180,12 @@ class TestEmptyTitleAndDescriptionRaises:
         engs = [_eng()]
 
         with pytest.raises(ValueError, match="问题描述和标题均为空"):
-            asyncio.run(flow.aassign(
-                TicketContext(id="t", title="", problem_description="", status="new"),
-                engs,
-            ))
+            asyncio.run(
+                flow.aassign(
+                    TicketContext(id="t", title="", problem_description="", status="new"),
+                    engs,
+                )
+            )
 
 
 class TestFinalizeAssignment:
@@ -182,12 +196,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲"), _eng("u2", "乙")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="auto",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="auto",
         )
 
         out = flow._finalize_assignment(
-            _ticket(), result, engs, "双树派单", "[派单:t-e2e]",
+            _ticket(),
+            result,
+            engs,
+            "双树派单",
+            "[派单:t-e2e]",
             specified_unresolved=None,
         )
         assert out.profile is not None
@@ -200,12 +221,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="auto",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="auto",
         )
 
         out = flow._finalize_assignment(
-            _ticket(preferred_assignee="u1"), result, engs, "test", "[派单:t-e2e]",
+            _ticket(preferred_assignee="u1"),
+            result,
+            engs,
+            "test",
+            "[派单:t-e2e]",
             specified_unresolved=None,
         )
         assert out.matched_pref is True
@@ -215,12 +243,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="auto",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="auto",
         )
 
         out = flow._finalize_assignment(
-            _ticket(preferred_assignee="u-other"), result, engs, "test", "[派单:t-e2e]",
+            _ticket(preferred_assignee="u-other"),
+            result,
+            engs,
+            "test",
+            "[派单:t-e2e]",
             specified_unresolved=None,
         )
         assert out.matched_pref is False
@@ -230,12 +265,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="auto",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="auto",
         )
 
         out = flow._finalize_assignment(
-            _ticket(), result, engs, "test", "[派单:t-e2e]",
+            _ticket(),
+            result,
+            engs,
+            "test",
+            "[派单:t-e2e]",
             specified_unresolved=None,
         )
         assert out.matched_pref is None
@@ -245,12 +287,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="fallback",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="fallback",
         )
 
         out = flow._finalize_assignment(
-            _ticket(), result, engs, "Step7兜底", "[派单:t-e2e]",
+            _ticket(),
+            result,
+            engs,
+            "Step7兜底",
+            "[派单:t-e2e]",
             specified_unresolved="王五",
         )
         assert out.profile.get("specified_name") == "王五"
@@ -260,12 +309,19 @@ class TestFinalizeAssignment:
         flow._config = _cfg()
         engs = [_eng("u1", "甲")]
         result = AssignmentResult(
-            engineer_id="u1", engineer_name="甲",
-            confidence_score=0.9, reasoning="ok", decision_type="fallback",
+            engineer_id="u1",
+            engineer_name="甲",
+            confidence_score=0.9,
+            reasoning="ok",
+            decision_type="fallback",
         )
 
         out = flow._finalize_assignment(
-            _ticket(), result, engs, "Step7兜底", "[派单:t-e2e]",
+            _ticket(),
+            result,
+            engs,
+            "Step7兜底",
+            "[派单:t-e2e]",
             specified_unresolved=None,
             pref_incomplete_first_guard=True,
         )

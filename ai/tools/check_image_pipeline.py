@@ -3,7 +3,7 @@
 
 用法:
     cd D:\Code\OpenRobotService
-    python ai/tools/test_image_pipeline.py
+    python ai/tools/check_image_pipeline.py
 """
 import asyncio
 import re

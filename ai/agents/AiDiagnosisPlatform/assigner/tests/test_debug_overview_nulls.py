@@ -21,6 +21,8 @@ def test_dispatch_fields_treat_null_and_empty_object_as_blank():
         assert fields["robot_type"] == ""
         assert fields["fault_code"] == ""
         assert fields["diagnosis_hypotheses"] is None
+
+
 def test_index_record_blank_metadata_keeps_empty_fields():
     for raw in ("null", "{}", None, {}):
         row = build_index_record(
@@ -33,4 +35,3 @@ def test_index_record_blank_metadata_keeps_empty_fields():
         )
         assert row["fault_code"] == ""
         assert row["robot_type"] == ""
-
