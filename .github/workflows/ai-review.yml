@@ -1,10 +1,12 @@
 name: AI Review
 
-# AI Review（ORS-1149）：PR 合并前的非阻塞智能检视。
+# AI Review（ORS-1149）：PR 合并前的非阻塞智能检视（目前仅针对合入 test 的 PR）。
 #   - 深度检视（同仓 PR opened/synchronize/reopened 自动）：LLM 全量检视，
 #     内含确定性规则快筛（命中红档置顶展示），约 1~2 分钟出报告；
 #   - 手动重检：PR 打 ai-review 标签可强制再跑一次深度检视，跑完自动摘标签；
-#   - fork PR 无法读取 secrets，自动跳过深度检视，仅跑规则快筛（无评论能力）。
+#   - fork PR 无法读取 secrets，自动跳过深度检视，仅跑规则快筛（无评论能力）；
+#   - 台账同步（sync-ledger job）：每次 PR 事件（等检视结束）与合入 test 的
+#     push 后运行 ledger.py 并推送到摇人吧后台「AI 检视台账」平台。
 #
 # 贡献约定：协作者统一使用主仓分支提 PR（不经过 fork）——fork PR 的
 # labeled 事件 GitHub 不派发给 base 仓库 workflow（4 次实测全零），深度
@@ -24,7 +26,11 @@ name: AI Review
 
 on:
   pull_request:
+    branches: [test]
     types: [opened, synchronize, reopened, labeled]
+  # 合入 test 后（merge/squash push）也同步一次台账，保证已合并 PR 状态最新
+  push:
+    branches: [test]
 
 permissions:
   contents: read
@@ -34,6 +40,7 @@ permissions:
 jobs:
   ai-review:
     name: AI Review
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     concurrency:
@@ -185,7 +192,7 @@ jobs:
           } > wecom.md
           python3 ${{ steps.edir.outputs.dir }}/.github/ai-review/scripts/notify_wecom.py --file wecom.md
 
-      # ---------------- 深度检视（标签触发或带标签自动升级） ----------------
+      # ---------------- 深度检视（PR 创建/更新自动触发 + 标签手动重检） ----------------
       - name: Run deep review
         id: review
         if: steps.deep.outputs.run == 'true'
@@ -228,3 +235,39 @@ jobs:
         env:
           PR: ${{ steps.tgt.outputs.pr }}
         run: gh api -X DELETE "repos/$REPO/issues/$PR/labels/ai-review"
+
+  # ---------------- 台账自动同步到「AI 检视台账」平台 ----------------
+  # PR 事件：等 ai-review 完成（报告评论落库后）再同步；push test（合入）：
+  # ai-review 被跳过，本 job 直接同步。脚本取自 base 快照，PR 不可篡改。
+  sync-ledger:
+    name: Sync AI Review Ledger
+    needs: ai-review
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+    concurrency:
+      group: ai-review-ledger-sync
+      cancel-in-progress: false
+    steps:
+      - name: Checkout rules snapshot
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - name: Push ledger to platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEDGER_REPO: ${{ github.repository }}
+          AI_REVIEW_LEDGER_TOKEN: ${{ secrets.AI_REVIEW_LEDGER_TOKEN }}
+          AI_REVIEW_LEDGER_URL: ${{ vars.AI_REVIEW_LEDGER_URL }}
+        run: |
+          url="${AI_REVIEW_LEDGER_URL:-https://usp.ep-zl.com/p/api/admin/ai-review/ingest}"
+          # 固定从功能上线日全量抓取：后端 ingest 只 upsert 不删旧行，窗口外历史周保留
+          python3 .github/ai-review/scripts/ledger.py \
+            --since 2026-11-23T00:00:00Z \
+            --push "$url"
