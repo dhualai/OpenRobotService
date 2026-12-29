@@ -22,7 +22,7 @@ from app.modules.admin.schemas.role import RoleBatchRemoval, RoleAssignment
 from app.modules.admin.schemas.project import ProjectUserRoleAssignment
 from app.modules.admin.schemas.response import SuccessResponse
 from app.modules.admin.api.auth import get_current_active_user_from_token, require_permission, has_permission_code
-from app.modules.admin.api.kb_scope import KB_DEPT_ID
+from app.modules.admin.api.kb_scope import is_kb_department
 from app.services.hmac_utils import generate_password, chinese_to_pinyin
 from app.models.task import Task, TaskType, TaskPriority
 from app.models.identity import user_project_roles
@@ -276,7 +276,8 @@ ORG_WRITE_PERMISSION = 'backend:user:org:write'
 
 
 def _department_requires_join_approval(department: Department, usp_department_id: str | None) -> bool:
-    return department.id in (KB_DEPT_ID, usp_department_id) or department.name.strip() == '智能规划研究院'
+    return (is_kb_department(department.id) or department.id == usp_department_id
+            or department.name.strip().split('/')[-1] == '智能规划研究院')
 
 
 @router.get("/options", summary="获取公司/部门可选项（主数据表，含审核状态）")
