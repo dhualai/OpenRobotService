@@ -5,16 +5,14 @@ turns 只持久化最近 max_turns 条；context_start 是「窗口内下标」�
 turns[context_start:] 会变成空切片，字段决策/诊断 prompt 看到空对话
 （生产实锤：设备编号/离线时间/现场现象被凭空编出来）。
 """
+
 import pytest
 
 from ai.core.memory import MemoryManager, SessionMemory
 
 
 def _turns(n: int):
-    return [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": f"t{i}"}
-        for i in range(n)
-    ]
+    return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"t{i}"} for i in range(n)]
 
 
 @pytest.fixture
@@ -45,7 +43,8 @@ async def test_add_turn_rebases_context_start_after_trim(manager):
 async def test_save_memory_rebases_when_trimmed(manager):
     """持久化截断同样要前移下标（_reset_state_after_submit 追加收尾轮会超限）。"""
     memory = SessionMemory(
-        session_id="s2", turns=_turns(12),
+        session_id="s2",
+        turns=_turns(12),
         metadata={"agent_state": {"context_start": 12}},
     )
     await manager.save_memory(memory)

@@ -27,7 +27,19 @@ description: 调度（USP）领域工单的排查流程。先判性质与信息�
 
 版本这条最关键：客户描述的功能可能在该版本尚未提供。先确认「这个版本有没有这个能力」，再判断是不是缺陷。
 
-## 三、按现象找方向
+## 指南｜调度分配、充电、库位与页面异常初查
+
+在 Linux 宿主机 Bash 粘贴整段，按提示输入本次任务号、车号或库位编号。示例容器 usp_app。
+
+```bash
+read -rp '任务号、车号或库位编号：' key && [ -n "$key" ] && docker exec -w /home/ubuntu/usp usp_app sh -c '
+for f in base/src/log/task.debug.log storagePlatform/logs/storage.log storagePlatform/logs/load.log; do
+  echo "== $f =="
+  tail -c 2097152 "$f" | grep -aF -- "$1" | tail -n 12 | cut -c1-500
+done' sh "$key"
+```
+
+正常时任务受理后有分配结果，涉及库位时核对相同编号的预约与载具状态。异常时先按下表选一项验证。只查每文件末尾 2 MiB、最后 12 条的前 500 字符，未命中先核对时间和轮转。仅页面异常时在浏览器开发者工具的网络面板查看失败请求和业务返回码，成功响应再核对页面展示，不要求执行无关命令。
 
 没有日志、没有 SSH 时，也要给出可能原因和验证方法。写成「可能 + 怎么验证」，不要写成定论。
 
@@ -42,7 +54,19 @@ description: 调度（USP）领域工单的排查流程。先判性质与信息�
 | 库位/载具对不上 | 库位与载具 | 库位类型、载具绑定关系、车型与载具关系、接驳配置 |
 | 页面白屏或不刷新 | 页面 | 版本与缓存、接口返回、权限 |
 
-## 四、有日志时的查证顺序
+## 指南｜跨平台日志对齐与任务创建、分配、规划、下发、车端执行追踪
+
+在 Linux 宿主机 Bash 粘贴整段，输入任务号，必要时换车号复查。示例容器 usp_app。
+
+```bash
+read -rp '任务号或车号：' key && [ -n "$key" ] && docker exec -w /home/ubuntu/usp usp_app sh -c '
+for f in base/src/log/task.debug.log /usp_algorithm_logs/TASK-MANAGER-USPA-LOGS-/debug_logs.log /usp_algorithm_logs/DYNAMIC_MAP-USPA-LOGS-/debug_logs.log base/src/log/robot.debug.log; do
+  echo "== $f =="
+  tail -c 2097152 "$f" | grep -aF -- "$1" | tail -n 12 | cut -c1-500
+done' sh "$key"
+```
+
+正常时同一任务有规划请求、结果、订单生成、下发与应答。异常时从最后已确认的一步查下一跳。有求解结果但无下发，核对路径释放和订单接续。只有请求先对照接收端及返回链路。每文件只取末尾 2 MiB、最后 12 条的前 500 字符，先确认时间覆盖与编号映射再判断。
 
 按任务生命周期走，先定位断在哪一步，再看异常栈：
 
@@ -55,6 +79,35 @@ description: 调度（USP）领域工单的排查流程。先判性质与信息�
 
 结构化取证时聚合同类事件，保留首次、末次、计数和代表性原文；异常栈按需展开。
 
+## 指南｜自动门、外设事件、设备任务与到位反馈
+
+Linux 宿主机 Bash 执行。示例容器 usp_app。先输入门设备编号，再用查到的外设任务号复查同一次过门。
+
+```bash
+read -rp '设备编号或外设任务号：' key && [ -n "$key" ] && docker exec -w /home/ubuntu/usp usp_app sh -c '
+for f in taskFlowPlatform/logs/taskflow-worker.log base/src/log/task.debug.log devicePlatform/logs/device.log devicePlatform/logs/door.log; do
+  echo "== $f =="
+  tail -c 2097152 "$f" | grep -aF -- "$1" | tail -n 12 | cut -c1-500
+done' sh "$key"
+```
+
+正常时开门触发、外设建单、入队、写指令、开到位反馈能对齐。异常时先确认是路径事件、流程节点还是直接建单。触发后无任务先核投递和受理；已建单未写指令查队列与适配器；写成功无反馈，分别核实门实际动作与反馈位采集。仅查每文件末尾 2 MiB、最后 12 条的前 500 字符，未命中先查时间覆盖及任务号映射。
+
+## 指南｜地图保存、一键发布进度与算法预处理
+
+在 Linux 宿主机 Bash 查最近记录。示例容器 usp_app。浏览器开发者工具的网络面板中，对照同一次操作的保存请求与进度响应。
+
+```bash
+docker exec -w /home/ubuntu/usp usp_app sh -c '
+for f in mapPlatform/src/log/main.log /usp_algorithm_logs/MAP-PREPROCESS-USPA-LOGS-/debug_logs.log /usp_algorithm_logs/PreprocessProgressCollector-USPA-LOGS-/debug_logs.log; do
+  echo "== $f =="
+  tail -c 2097152 "$f" | grep -aE "保存时长|current_status|预处理|Query status|ERROR" | tail -n 12 | cut -c1-500
+done'
+```
+
+正常时普通保存看 /mapPlatform/save 业务返回；一键发布对照 saveAndProcessAndApplyAsync 与 getAsyncTaskProgress 的任务、saveStatus、applyStatus。算法进度另看 getPreprocessStatus，按地图单元及 hash 对齐。
+异常时若 IDLE 且无任务标识，90% 不能证明预处理阻塞，先查保存是否发起、成功或轮询失配。已确认提交预处理再查算法接收、计算与进度回传。每文件只查末尾 2 MiB、最后 12 条的前 500 字符，未命中要核对时间窗和归档。
+
 ## 五、有现场 SSH 时
 
 - 先确定发生时间。没有时间点就走「最新 / 关键词」模式，不要猜时间。
@@ -65,7 +118,7 @@ description: 调度（USP）领域工单的排查流程。先判性质与信息�
 
 ## 六、讨论区线索
 
-- 工程师说「已经试过 X」：只用于排除，不要重复建议。
+- 工程师说「已经试过 X」时，先看试验结果能验证哪个前提。不要重复建议，未恢复不能单独排除原因。
 - 客户补充的现象、时间、车号、版本：当作一等线索写进证据。
 - 别人给出过同样的建议：不要重复，直接接着往下推进。
 

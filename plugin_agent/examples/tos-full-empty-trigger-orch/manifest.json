@@ -1,0 +1,75 @@
+{
+  "id": "tos-full-empty-trigger-orch",
+  "name": "韩国TOS输送线空满触发搬运插件（编排版）",
+  "version": "0.1.0",
+  "type": "service",
+  "entry": "plugin:run_once",
+  "description": "韩国TOS项目：任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，用确定性上游业务单号调用编排版 POST /TaskFlow/usp/task 幂等创建 pick→drop 搬运任务。",
+  "usp_compat": {
+    "interface_doc": "V2.5",
+    "orchestration_doc": "2026-12-16",
+    "min_usp_version": null
+  },
+  "interfaces": [
+    {
+      "id": "flow.storage.query",
+      "method": "POST",
+      "path": "/storagePlatform/storage/queryStorage",
+      "usage": "轮询起点/终点库位的空满状态（occupyState：FULL / EMPTY）"
+    },
+    {
+      "id": "flow.task.query",
+      "method": "GET",
+      "path": "/TaskFlow/usp/tasks",
+      "usage": "下单前查询在途任务（CREATED/SCHEDULING），按 taskNodeList 的 pick/drop 库位与 sourceTaskId 去重"
+    },
+    {
+      "id": "flow.task.create",
+      "method": "POST",
+      "path": "/TaskFlow/usp/task",
+      "usage": "以确定性上游业务单号 id 创建 pick(起点)→drop(终点) 搬运任务（同 id 未终态时幂等）"
+    }
+  ],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "usp_base_url": {"type": "string", "description": "USP 服务地址"},
+      "usp_token": {"type": "string", "description": "可选 Bearer Token"},
+      "http_timeout_seconds": {"type": "number", "minimum": 1},
+      "poll_interval_seconds": {"type": "number", "minimum": 1},
+      "start_storages": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "起点（输送线接任务）库位业务编号列表"
+      },
+      "end_storages": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "终点（输送线搬运目标）库位业务编号列表"
+      },
+      "order_id_prefix": {"type": "string", "description": "上游业务单号前缀"},
+      "order_id_separator": {"type": "string"},
+      "task_name": {"type": "string"},
+      "source_tag": {"type": "string", "description": "任务来源标识（请求体 source）"},
+      "priority": {"type": "integer", "minimum": 0},
+      "load_type": {"type": "string", "description": "载具类型，留空表示按 USP 默认 DEFAULT"},
+      "notification_url": {"type": "string", "description": "任务级回调地址，留空则关闭回调"},
+      "precondition": {"type": "boolean"},
+      "postcondition": {"type": "boolean"},
+      "max_tasks_per_cycle": {"type": "integer", "minimum": 1},
+      "storage_query_page_size": {"type": "integer", "minimum": 1},
+      "storage_query_max_pages": {"type": "integer", "minimum": 1},
+      "in_flight_page_size": {"type": "integer", "minimum": 1},
+      "in_flight_max_pages": {"type": "integer", "minimum": 1}
+    },
+    "required": ["usp_base_url", "start_storages", "end_storages"]
+  },
+  "permissions": ["http:usp:read", "http:usp:write:task"],
+  "acknowledged_danger": false,
+  "notes": "全部使用编排版接口（/TaskFlow/usp/... 与编排版库位查询）；未使用任何危险接口。",
+  "generated_by": {
+    "agent": "usp-plugin-dev-agent",
+    "skill_version": "0.2.0",
+    "model": "deepseek-flash"
+  }
+}

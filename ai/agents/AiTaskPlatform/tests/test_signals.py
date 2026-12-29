@@ -2,6 +2,7 @@
 
 这些信号是「没退化」的唯一依据，算法本身必须先可信。
 """
+
 from ai.agents.AiTaskPlatform.regression.signals import (
     aggregate,
     check_citations,
@@ -14,8 +15,8 @@ from ai.agents.AiTaskPlatform.regression.signals import (
     score_case,
 )
 
-
 # ── S1 人名 ─────────────────────────────────────────────────
+
 
 def test_finds_only_known_names():
     """用 users 表的人名做匹配，不是 NER —— 表里没有的词不该被当人名。"""
@@ -57,6 +58,7 @@ def test_empty_material_is_not_counted_as_pass():
 
 # ── S2 引用 ─────────────────────────────────────────────────
 
+
 def test_citations_are_deduped_and_ordered():
     assert cited_ticket_ids("见 #879 和 #640，另外 #879 也提过") == ["879", "640"]
 
@@ -73,6 +75,7 @@ def test_no_citation_is_not_a_failure():
 
 # ── S3 放弃 ─────────────────────────────────────────────────
 
+
 def test_giveup_detected():
     assert is_giveup("证据不足，暂时无法确认根因")["giveup"] is True
 
@@ -84,12 +87,18 @@ def test_asking_for_more_info_is_not_giveup():
 
 # ── 汇总与比对 ──────────────────────────────────────────────
 
+
 def test_aggregate_denominators_are_honest():
     """分母要写清：没提到人名的用例不进 S1 分母，否则「没提」被算成「提得对」。"""
     rows = [
         {"name_supported": True, "names_unsupported": ["X"], "cited": [], "giveup": False},
-        {"name_supported": True, "names_unsupported": [], "cited": ["1"], "citations_missing": [],
-         "giveup": True},
+        {
+            "name_supported": True,
+            "names_unsupported": [],
+            "cited": ["1"],
+            "citations_missing": [],
+            "giveup": True,
+        },
         {"name_supported": False, "names_unsupported": [], "cited": [], "giveup": False},
     ]
     agg = aggregate(rows)
@@ -126,6 +135,7 @@ def test_score_case_end_to_end():
 
 
 # ── 人名表清洗（实测踩到的：users 表里有 `...` 和 `管理员`）──────
+
 
 def test_role_words_are_not_names():
     """「管理员」是角色词：回答里说「需管理员重启」不该被当成凭空出现的人名。"""

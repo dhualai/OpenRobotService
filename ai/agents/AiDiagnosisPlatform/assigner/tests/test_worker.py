@@ -81,22 +81,29 @@ class TestCasWrite:
         task = SimpleNamespace(id=1, assigned_to=None)
         db.query.return_value.filter.return_value.first.return_value = task
 
-        with patch(
-            "app.core.db.SessionLocal",
-            return_value=db,
-        ), patch(
-            "app.models.task.Task",
-            MagicMock(),
-        ), patch(
-            "app.models.task.TaskOperationLog",
-            MagicMock(),
-        ), patch(
-            "app.models.task.OperationType",
-            MagicMock(),
-        ), patch(
-            "app.models.task_dispatch_log.TaskDispatchLog",
-            MagicMock(),
-        ), patch.object(AssignmentWorker, "_claim_unassigned", return_value=0):
+        with (
+            patch(
+                "app.core.db.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.models.task.Task",
+                MagicMock(),
+            ),
+            patch(
+                "app.models.task.TaskOperationLog",
+                MagicMock(),
+            ),
+            patch(
+                "app.models.task.OperationType",
+                MagicMock(),
+            ),
+            patch(
+                "app.models.task_dispatch_log.TaskDispatchLog",
+                MagicMock(),
+            ),
+            patch.object(AssignmentWorker, "_claim_unassigned", return_value=0),
+        ):
             ok = AssignmentWorker._update_task_assignee(1, _result())
 
         assert ok is False
@@ -110,14 +117,12 @@ class TestCasWrite:
         task = SimpleNamespace(id=2, assigned_to="u-other")
         db.query.return_value.filter.return_value.first.return_value = task
 
-        with patch("app.core.db.SessionLocal", return_value=db), patch(
-            "app.models.task.Task", MagicMock()
-        ), patch(
-            "app.models.task.TaskOperationLog", MagicMock()
-        ), patch(
-            "app.models.task.OperationType", MagicMock()
-        ), patch(
-            "app.models.task_dispatch_log.TaskDispatchLog", MagicMock()
+        with (
+            patch("app.core.db.SessionLocal", return_value=db),
+            patch("app.models.task.Task", MagicMock()),
+            patch("app.models.task.TaskOperationLog", MagicMock()),
+            patch("app.models.task.OperationType", MagicMock()),
+            patch("app.models.task_dispatch_log.TaskDispatchLog", MagicMock()),
         ):
             ok = AssignmentWorker._update_task_assignee(
                 2,
@@ -133,14 +138,24 @@ class TestUnassignableCooldown:
     def test_recent_unassignable_is_skipped(self):
         db = MagicMock()
         db.query.return_value.filter.return_value.order_by.return_value.first.return_value = SimpleNamespace(
-            assigned_id="", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            assigned_id="",
+            profile={"unassignable": True},
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         with patch("app.core.db.SessionLocal", return_value=db):
             assert AssignmentWorker._recently_unassignable(7) is True
 
     def test_old_or_assigned_log_is_not_skipped(self):
-        old = SimpleNamespace(assigned_id="", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1))
-        assigned = SimpleNamespace(assigned_id="u1", profile={"unassignable": True}, created_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        old = SimpleNamespace(
+            assigned_id="",
+            profile={"unassignable": True},
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1),
+        )
+        assigned = SimpleNamespace(
+            assigned_id="u1",
+            profile={"unassignable": True},
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
         for last in (old, assigned):
             db = MagicMock()
             db.query.return_value.filter.return_value.order_by.return_value.first.return_value = last
@@ -187,13 +202,26 @@ class TestClosedIndex:
 
         async def _run():
             worker = AssignmentWorker(interval=60)
-            rec = [{"ticket_id": 1, "engineer_id": "u1", "title": "a",
-                    "description": "b", "modules": [], "task_type": "problem",
-                    "fault_code": "", "robot_type": "", "closed_at": ""}]
-            with patch.object(worker, "_load_recently_finished", return_value=rec), patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer.index_history_records",
-                new_callable=AsyncMock,
-                return_value={"total": 1, "indexed": 0, "skipped": 1, "collection": ""},
+            rec = [
+                {
+                    "ticket_id": 1,
+                    "engineer_id": "u1",
+                    "title": "a",
+                    "description": "b",
+                    "modules": [],
+                    "task_type": "problem",
+                    "fault_code": "",
+                    "robot_type": "",
+                    "closed_at": "",
+                }
+            ]
+            with (
+                patch.object(worker, "_load_recently_finished", return_value=rec),
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer.index_history_records",
+                    new_callable=AsyncMock,
+                    return_value={"total": 1, "indexed": 0, "skipped": 1, "collection": ""},
+                ),
             ):
                 await worker._scan_and_index_closed()
             assert worker._index_since is None
@@ -205,6 +233,7 @@ class TestLearnWindow:
     def test_learn_at_picks_old_log(self):
         """正常流程：旧重新派单审核后靠 learn_at 进入本轮学习窗口。"""
         from datetime import timezone
+
         from ai.agents.AiDiagnosisPlatform.assigner.pipeline.worker import _in_learn_window
 
         since = datetime(2026, 9, 8, 12, 0, 0)

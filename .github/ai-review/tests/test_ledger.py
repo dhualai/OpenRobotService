@@ -145,6 +145,27 @@ def test_parse_quick_items_default_level():
     assert items[0]["item_index"] == 1
 
 
+def test_parse_report_items_keeps_unpinned_bullet():
+    """深度报告未钉行内条目用 `- • ` 前缀，台账不得漏统计。"""
+    body = ("### 🔴 必须采纳\n\n"
+            "- 📍 `a.py:10`：已钉行内问题\n"
+            "- • `b.py`：未钉行内问题\n")
+    items = ledger.parse_report_items(body)
+    assert [it["path"] for it in items] == ["a.py:10", "b.py"]
+    assert [it["item_index"] for it in items] == [1, 2]
+
+
+def test_parse_quick_comment_line_outside_backticks():
+    """快筛评论行号为 `- \`path\`:1：...`（行号在反引号外），台账不得漏统计。"""
+    body = ("<!-- ors-ai-review:quick -->\n**🟡 选择采纳（建议关注）**\n\n"
+            "- `a/b.py`:18：未声明依赖——import x 未声明\n"
+            "- `c/d.yml`：CI/CD 工作流——变更影响门禁\n")
+    items = ledger.parse_report_items(body, default_level="快筛")
+    assert [it["path"] for it in items] == ["a/b.py", "c/d.yml"]
+    assert [it["level"] for it in items] == ["快筛", "快筛"]
+    assert items[0]["desc"].startswith("未声明依赖")
+
+
 def test_build_payload_weeks():
     data = [
         {"pr": 1, "week_start": "2026-12-07", "items": []},

@@ -4,6 +4,7 @@
 且只能看到 enabled + active_version>0 的文章和 approved + enabled 的题目。
 答题写入 learning_answers 表用于进度追踪。
 """
+import re
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -22,6 +23,41 @@ def utcnow():
 
 def _actor_id(actor) -> str:
     return str(actor.get("id") or actor.get("username") or "")
+
+
+DIFFICULTY_ORDER = {"easy": 0, "medium": 1, "hard": 2}
+
+
+def _question_difficulty(payload) -> int:
+    """题目的难度排序权重：easy(0) → medium(1) → hard(2)，未知值按 medium。"""
+    value = str((payload or {}).get("difficulty") or "medium").lower()
+    return DIFFICULTY_ORDER.get(value, 1)
+
+
+def _article_sequence(title: str) -> int:
+    """标题中的知识点序号（如「要点(2)」），没有序号时排在有序列号之后。"""
+    match = re.search(r"[(（](\d+)[)）]", title or "")
+    return int(match.group(1)) if match else 999
+
+
+async def _article_difficulty_scores(db, article_ids):
+    """按已审核且启用的当前版本题目平均难度给知识点文章打分。"""
+    if not article_ids:
+        return {}
+    rows = (await db.execute(
+        select(LearningQuestion.article_id, LearningQuestion.payload)
+        .join(LearningArticle, LearningQuestion.article_id == LearningArticle.id)
+        .where(
+            LearningQuestion.article_id.in_(article_ids),
+            LearningQuestion.article_version == LearningArticle.active_version,
+            LearningQuestion.review_status == "approved",
+            LearningQuestion.enabled.is_(True),
+        )
+    )).all()
+    buckets = {}
+    for article_id, payload in rows:
+        buckets.setdefault(article_id, []).append(_question_difficulty(payload))
+    return {article_id: sum(values) / len(values) for article_id, values in buckets.items()}
 
 
 def _published_articles():
@@ -96,10 +132,16 @@ async def list_articles(db, actor, keyword: str = "", page: int = 1):
     if keyword.strip():
         query = query.where(LearningArticle.title.contains(keyword.strip(), autoescape=True))
 
-    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-    articles = (await db.execute(
-        query.order_by(LearningArticle.updated_at.desc()).offset((page - 1) * 20).limit(20)
-    )).scalars().all()
+    articles = list((await db.execute(
+        query.order_by(LearningArticle.created_at.asc(), LearningArticle.id.asc())
+    )).scalars().all())
+    scores = await _article_difficulty_scores(db, [article.id for article in articles])
+    # 知识点文章按题目平均难度从易到难排列；同难度按创建时间稳定排序。
+    articles.sort(key=lambda article: (
+        scores.get(article.id, 2.0), _article_sequence(article.title), article.created_at, article.id,
+    ))
+    total = len(articles)
+    articles = articles[(page - 1) * 20: page * 20]
 
     counts = await _course_counts(db, _actor_id(actor), [article.id for article in articles])
     items = []
@@ -138,9 +180,11 @@ async def get_article(db, actor, article_id: str):
     if not version_row:
         raise HTTPException(422, "文章版本数据异常")
 
-    questions = (await db.execute(
+    questions = list((await db.execute(
         _course_questions(article).order_by(LearningQuestion.created_at, LearningQuestion.id)
-    )).scalars().all()
+    )).scalars().all())
+    # 同一知识点内题目按难度易 → 中 → 难排序，同难度保持原创建顺序。
+    questions.sort(key=lambda item: (_question_difficulty(item.payload), item.created_at, item.id))
 
     answers = (await db.execute(
         _course_answers(user_id, article)

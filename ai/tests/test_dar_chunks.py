@@ -5,6 +5,7 @@
 pipeline._retrieve_with_context 产出 `---\n{emoji路别} N（标题）：\n内容\n---`，
 另有无编号的 🚗 提示块。跑法：python -m pytest ai/tests/test_dar_chunks.py
 """
+
 import importlib.util
 import os
 
@@ -17,8 +18,10 @@ _spec.loader.exec_module(drc)
 
 
 def test_normal_blocks_with_title():
-    ctx = ("---\n📖 手册 1（RXX 上线流程）：\n1. 打开页面\n2. 点上线\n---\n"
-           "---\n📋 FAQ 2：\nQ: 怎么重置\nA: 设置里点重置\n---")
+    ctx = (
+        "---\n📖 手册 1（RXX 上线流程）：\n1. 打开页面\n2. 点上线\n---\n"
+        "---\n📋 FAQ 2：\nQ: 怎么重置\nA: 设置里点重置\n---"
+    )
     out = drc.parse_retrieval_chunks(ctx)
     assert [c["route"] for c in out] == ["📖 手册", "📋 FAQ"]
     assert out[0]["title"] == "RXX 上线流程"
@@ -53,15 +56,15 @@ def test_cap_and_limit():
 
 def test_env_paths():
     """DAR_ENV 隔离：test/prod 的 OUT 与 MANUAL 互不串（目录隔离关键断言）。"""
-    assert drc.OUT.endswith("export_dar\\test\\processed") or \
-        drc.OUT.endswith("export_dar/test/processed")
+    assert drc.OUT.endswith("export_dar\\test\\processed") or drc.OUT.endswith("export_dar/test/processed")
     assert "prod" not in drc.OUT
     assert drc.MANUAL.endswith("manual_segmentation.json")
 
 
 # ── dar_regress 断言逻辑（线上回归判定核心，纯函数无外部依赖） ──
 _drg_spec = importlib.util.spec_from_file_location(
-    "drg", os.path.join(_HERE, "..", "scripts", "dar_regress.py"))
+    "drg", os.path.join(_HERE, "..", "scripts", "dar_regress.py")
+)
 drg = importlib.util.module_from_spec(_drg_spec)
 _drg_spec.loader.exec_module(drg)
 
@@ -71,13 +74,14 @@ def _turn(answer="", stages=()):
 
 
 def test_check_turns_review_and_extra_fails():
-    ok, fails = drg._check_turns(
-        {"expect_review_any_round": True}, [_turn(stages=["need_info", "review"])])
+    ok, fails = drg._check_turns({"expect_review_any_round": True}, [_turn(stages=["need_info", "review"])])
     assert ok and not fails
     # 落库断言失败要并入多轮断言（extra_fails 链路）
     ok, fails = drg._check_turns(
         {"expect_review_any_round": True, "expect_confirm": True},
-        [_turn(stages=["review"])], extra_fails=["confirm 未落库: HTTP500"])
+        [_turn(stages=["review"])],
+        extra_fails=["confirm 未落库: HTTP500"],
+    )
     assert not ok and any("confirm 未落库" in f for f in fails)
 
 
@@ -90,10 +94,10 @@ def test_check_turns_forbid_review():
 
 def test_check_turns_stages_and_images():
     ok, fails = drg._check_turns(
-        {"expect_stages_any": ["diagnosing"]}, [_turn(stages=["diagnosing", "answering"])])
+        {"expect_stages_any": ["diagnosing"]}, [_turn(stages=["diagnosing", "answering"])]
+    )
     assert ok
-    ok, fails = drg._check_turns(
-        {"expect_stages_any": ["diagnosing"]}, [_turn(stages=["answering"])])
+    ok, fails = drg._check_turns({"expect_stages_any": ["diagnosing"]}, [_turn(stages=["answering"])])
     assert not ok and any("阶段未出现" in f for f in fails)
     img = "步骤如下 ![](/api/ai/media/kb/manual/x.png)"
     ok, _ = drg._check_turns({"min_images": 1}, [_turn(answer=img)])
@@ -104,11 +108,10 @@ def test_check_turns_stages_and_images():
 
 def test_check_text_min_images_and_keywords():
     ok, fails, warns = drg._check_text(
-        {"must_reference": ["813"], "min_images": 1},
-        "错误码813处理：![](/api/ai/media/kb/manual/a.png)")
+        {"must_reference": ["813"], "min_images": 1}, "错误码813处理：![](/api/ai/media/kb/manual/a.png)"
+    )
     assert ok and not fails
-    ok, fails, warns = drg._check_text(
-        {"must_reference": ["813"]}, "错误码是通讯超时")
+    ok, fails, warns = drg._check_text({"must_reference": ["813"]}, "错误码是通讯超时")
     assert not ok and any("缺关键词" in f for f in fails)
 
 

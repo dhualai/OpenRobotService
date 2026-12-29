@@ -55,9 +55,10 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "function": {
             "name": "search_interfaces",
             "description": (
-                "检索 USP 开放接口目录（《USP 产品接口文档》V2.5，已与 PDF 校验）。"
-                "返回匹配接口的精简列表（id、名称、method、path、摘要、是否危险）。"
-                "开发前先用它找接口，再对候选调用 get_interface 看完整字段。"
+                "检索 USP 开放接口目录（47 个接口，已与两份 PDF 机械校验：产品接口文档 V2.5 的 25 个 + "
+                "对外接口文档·编排版 2026-12-16 的 22 个 flow.* 接口）。"
+                "返回匹配接口的精简列表（id、名称、method、path、source_doc、摘要、是否危险）。"
+                "上游 WCS/MES 对接优先编排版 flow.*（/TaskFlow/usp/...）；开发前先检索，再对候选调用 get_interface 看完整字段。"
             ),
             "parameters": {
                 "type": "object",
@@ -73,7 +74,7 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_interface",
-            "description": "获取某个接口的完整定义：请求参数、请求示例、响应字段、响应示例、注意事项、危险标记。参数 id 可传接口目录 id（如 task.create）、路径（如 /api/wcs/task）或中文名。",
+            "description": "获取某个接口的完整定义：请求参数、请求示例、响应字段、响应示例、注意事项、错误码、危险标记、来源文档。参数 id 可传接口目录 id（如 task.create / flow.task.create）、路径（如 /api/wcs/task、/TaskFlow/usp/task）或中文名。",
             "parameters": {
                 "type": "object",
                 "properties": {"id": {"type": "string", "description": "接口目录 id / path / 名称"}},
@@ -160,8 +161,11 @@ TOOL_SPECS: List[Dict[str, Any]] = [
             "description": (
                 "启动本地 Mock USP 并连续调用 run_once 若干轮验证行为。"
                 "Mock 库位：storage-01 为 FULL，storage-02/03/04 为 EMPTY；创建的任务状态固定为 SCHEDULING（不会自动完成）。"
+                "Mock 同时实现产品接口 V2.5 与编排版接口：/TaskFlow/usp/task（支持业务单号 id 幂等：同单号未终态返回已有任务）、"
+                "/TaskFlow/usp/tasks、/TaskFlow/usp/task/cancel/batch、/TaskFlow/usp/task/precondition|postcondition|release、"
+                "/TaskFlow/areaTemplateBindings/resetScan、/TaskFlow/usp/robots、storage query、/api/wcs/task、/api/tasks 等。"
                 "默认场景 full_empty_trigger 断言：连续 2 轮恰好创建 1 条任务（幂等不重复；同一源库位已有在途任务时本轮应跳过该源库位）、"
-                "且为 pick(FULL)→drop(EMPTY) 合法搬运任务。"
+                "且为 pick(FULL)→drop(EMPTY) 合法搬运任务（产品接口或编排版 flow.* 实现均适用）。"
                 "场景 basic 只做运行/接口/返回码检查。"
             ),
             "parameters": {

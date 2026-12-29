@@ -6,6 +6,7 @@
   - 规划器上下文注入引用工单内容
   - API 表单参数解析
 """
+
 import json
 from unittest.mock import AsyncMock
 
@@ -18,18 +19,17 @@ from ai.agents.AiDiagnosisPlatform.pipeline import (
     _build_quick_ticket_draft,
 )
 
-
 # ================================================================
 # 显式引用注入
 # ================================================================
+
 
 @pytest.mark.asyncio
 async def test_apply_reference_ticket_found(platform, make_state, make_request, monkeypatch):
     sid = "ref-found-1"
     state = make_state(session_id=sid)
     request = make_request(session_id=sid, reference_ticket_id=42)
-    lookup = AsyncMock(return_value=(
-        "#42 二楼车不动\n状态：进行中\n提单人：张三\n车在二楼不动，重启无效"))
+    lookup = AsyncMock(return_value=("#42 二楼车不动\n状态：进行中\n提单人：张三\n车在二楼不动，重启无效"))
     monkeypatch.setattr(pipeline_mod, "_lookup_ticket_ref", lookup)
 
     memory = await platform._memory_manager.get_memory(sid)
@@ -153,13 +153,13 @@ async def test_diagnosis_oneshot_prompt_injects_reference_ticket(platform, make_
 
     platform._llm_client.stream = _stream
     sid = "ref-oneshot-1"
-    state = make_state(phase="diagnosing", problem_summary="x",
-                       ticket_ref_context="#42 二楼车不动\n状态：进行中")
+    state = make_state(
+        phase="diagnosing", problem_summary="x", ticket_ref_context="#42 二楼车不动\n状态：进行中"
+    )
     memory = await platform._memory_manager.get_memory(sid)
     request = make_request(session_id=sid, query="这个单现在怎么样")
 
-    events = [e async for e in platform._diagnosis_oneshot_branch(
-        request, state, memory, "知识库资料")]
+    events = [e async for e in platform._diagnosis_oneshot_branch(request, state, memory, "知识库资料")]
     assert "#42 二楼车不动" in captured["system"]
     assert any(e.get("event") == "result" for e in events)
 
@@ -167,6 +167,7 @@ async def test_diagnosis_oneshot_prompt_injects_reference_ticket(platform, make_
 # ================================================================
 # 草稿/提单携带来源工单
 # ================================================================
+
 
 def test_quick_draft_carries_source_ticket():
     state = AgentState(session_id="s1", problem_summary="希望支持导出")
@@ -186,9 +187,16 @@ def test_quick_draft_carries_source_ticket():
 
 @pytest.mark.asyncio
 async def test_build_ticket_carries_source_ticket(platform, mock_llm, make_state):
-    mock_llm.complete = AsyncMock(return_value=json.dumps({
-        "type": "feature", "title": "支持导出", "description": "基于历史问题扩展",
-    }, ensure_ascii=False))
+    mock_llm.complete = AsyncMock(
+        return_value=json.dumps(
+            {
+                "type": "feature",
+                "title": "支持导出",
+                "description": "基于历史问题扩展",
+            },
+            ensure_ascii=False,
+        )
+    )
     sid = "ref-build-1"
     memory = await platform._memory_manager.get_memory(sid)
     state = make_state(session_id=sid, problem_summary="支持导出")
@@ -204,25 +212,27 @@ async def test_build_ticket_carries_source_ticket(platform, mock_llm, make_state
 
 
 @pytest.mark.asyncio
-async def test_quick_branch_reference_preserves_context_and_writes_source(
-        platform, make_state, make_request):
+async def test_quick_branch_reference_preserves_context_and_writes_source(platform, make_state, make_request):
     """基于引用工单快速提扩展单：上下文不被新触发清空，草稿携带来源工单。"""
     sid = "ref-quick-1"
     state = make_state(session_id=sid)
     state.reference_ticket_id = 42
     state.reference_ticket_title = "二楼车不动"
     state.ticket_ref_context = "#42 二楼车不动\n状态：进行中"
-    request = make_request(session_id=sid, query="基于这张单提个扩展需求",
-                           reference_ticket_id=42)
+    request = make_request(session_id=sid, query="基于这张单提个扩展需求", reference_ticket_id=42)
     memory = await platform._memory_manager.get_memory(sid)
 
-    events = [e async for e in platform._quick_ticket_branch(
-        request, state, memory,
-        quick_call={"ticket_type": "feature", "summary": "基于车不动问题增加导出"},
-        project_hint={"name": "客户A", "code": "1"},
-    )]
-    review = next(e["data"] for e in events
-                  if e["event"] == "status" and e["data"].get("stage") == "review")
+    events = [
+        e
+        async for e in platform._quick_ticket_branch(
+            request,
+            state,
+            memory,
+            quick_call={"ticket_type": "feature", "summary": "基于车不动问题增加导出"},
+            project_hint={"name": "客户A", "code": "1"},
+        )
+    ]
+    review = next(e["data"] for e in events if e["event"] == "status" and e["data"].get("stage") == "review")
     assert review["draft"]["source_ticket_id"] == 42
     assert review["draft"]["source_ticket_title"] == "二楼车不动"
     assert state.ticket_ref_context == "#42 二楼车不动\n状态：进行中"
@@ -233,6 +243,7 @@ async def test_quick_branch_reference_preserves_context_and_writes_source(
 # 规划器上下文
 # ================================================================
 
+
 @pytest.mark.asyncio
 async def test_planner_prompt_includes_reference_ticket(monkeypatch, make_state, make_request):
     seen = {}
@@ -240,20 +251,26 @@ async def test_planner_prompt_includes_reference_ticket(monkeypatch, make_state,
     class _FakeLLM:
         async def complete_with_tools(self, **kwargs):
             seen["prompt"] = kwargs.get("prompt", "")
-            return {"tool_calls": [
-                {"name": "route", "arguments": {"intent": "ticket"}},
-                {"name": "quick_ticket",
-                 "arguments": {"ticket_type": "feature", "summary": "基于车不动问题增加导出"}},
-            ]}
+            return {
+                "tool_calls": [
+                    {"name": "route", "arguments": {"intent": "ticket"}},
+                    {
+                        "name": "quick_ticket",
+                        "arguments": {"ticket_type": "feature", "summary": "基于车不动问题增加导出"},
+                    },
+                ]
+            }
 
     async def _fake_get_intent_client():
         return _FakeLLM()
 
     import ai.core as ai_core
+
     monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
     platform = pipeline_mod.AiDiagnosisPlatform.__new__(pipeline_mod.AiDiagnosisPlatform)
     state = make_state(ticket_ref_context="#42 二楼车不动\n状态：进行中")
     from ai.core.memory import SessionMemory
+
     memory = SessionMemory(session_id=state.session_id, turns=[], metadata={})
     request = make_request(query="基于这个工单提一个扩展需求", session_id=state.session_id)
 
@@ -269,8 +286,10 @@ async def test_planner_prompt_includes_reference_ticket(monkeypatch, make_state,
 # API 请求参数解析
 # ================================================================
 
+
 def test_parse_reference_ticket_id():
     from ai.api.router import _parse_reference_ticket_id
+
     assert _parse_reference_ticket_id("") is None
     assert _parse_reference_ticket_id("abc") is None
     assert _parse_reference_ticket_id("-1") is None
@@ -286,6 +305,7 @@ def test_diagnosis_request_reference_default():
 # ================================================================
 # 多工单引用（v1 最多 3 张）
 # ================================================================
+
 
 @pytest.mark.asyncio
 async def test_apply_reference_tickets_multi(platform, make_state, make_request, monkeypatch):
@@ -326,7 +346,8 @@ async def test_apply_reference_tickets_multi(platform, make_state, make_request,
 
 @pytest.mark.asyncio
 async def test_apply_reference_tickets_partial_permission_denied(
-        platform, make_state, make_request, monkeypatch):
+    platform, make_state, make_request, monkeypatch
+):
     sid = "ref-multi-2"
     state = make_state(session_id=sid)
     request = make_request(session_id=sid, reference_ticket_ids=[42, 99])
@@ -422,8 +443,7 @@ def test_reference_source_fields_multi_and_legacy():
     assert fields["source_ticket_ids"] == [42, 43]
     assert fields["source_ticket_titles"] == ["二楼车不动", "希望支持导出"]
 
-    legacy = AgentState(session_id="s-legacy", reference_ticket_id=7,
-                        reference_ticket_title="旧单")
+    legacy = AgentState(session_id="s-legacy", reference_ticket_id=7, reference_ticket_title="旧单")
     lf = pipeline_mod._reference_source_fields(legacy)
     assert lf["source_ticket_id"] == 7
     assert lf["source_ticket_ids"] == [7]
@@ -454,8 +474,13 @@ def test_render_ticket_ref_summary_keeps_newest_comments():
         ]
 
     out = pipeline_mod._render_ticket_ref_summary(
-        _T(), {"u1": "张三", "u2": "李工"},
-        max_chars=350, desc_chars=120, comment_chars=80, include_flow_guide=False)
+        _T(),
+        {"u1": "张三", "u2": "李工"},
+        max_chars=350,
+        desc_chars=120,
+        comment_chars=80,
+        include_flow_guide=False,
+    )
     assert len(out) <= 350
     assert "最新评论" in out
     assert "中间评论" in out
@@ -465,6 +490,7 @@ def test_render_ticket_ref_summary_keeps_newest_comments():
 
 def test_parse_reference_ticket_ids():
     from ai.api.router import _parse_reference_ticket_ids
+
     assert _parse_reference_ticket_ids("") is None
     assert _parse_reference_ticket_ids("abc") is None
     assert _parse_reference_ticket_ids("0") == []
@@ -482,6 +508,7 @@ def test_diagnosis_request_reference_ids_default():
 
 def test_qa_ask_request_accepts_reference_ticket_ids():
     from ai.api.router import QAAskRequest
+
     req = QAAskRequest(session_id="s", query="q", reference_ticket_ids=[10, 20])
     assert req.reference_ticket_ids == [10, 20]
     assert QAAskRequest(session_id="s", query="q").reference_ticket_ids is None
@@ -522,8 +549,7 @@ def test_agent_state_reference_tickets_roundtrip_and_legacy():
 
 
 @pytest.mark.asyncio
-async def test_diagnosis_oneshot_prompt_injects_multi_reference_tickets(
-        platform, make_state, make_request):
+async def test_diagnosis_oneshot_prompt_injects_multi_reference_tickets(platform, make_state, make_request):
     captured = {}
 
     async def _stream(prompt="", system_prompt="", **kwargs):
@@ -533,18 +559,19 @@ async def test_diagnosis_oneshot_prompt_injects_multi_reference_tickets(
     platform._llm_client.stream = _stream
     sid = "ref-oneshot-multi"
     state = make_state(
-        phase="diagnosing", problem_summary="x",
+        phase="diagnosing",
+        problem_summary="x",
         ticket_ref_context="#42 甲\n状态：进行中\n\n#43 乙\n状态：待处理",
         reference_tickets=[
             {"id": 42, "title": "甲", "context": "#42 甲"},
             {"id": 43, "title": "乙", "context": "#43 乙"},
         ],
-        reference_ticket_id=42, reference_ticket_title="甲",
+        reference_ticket_id=42,
+        reference_ticket_title="甲",
     )
     memory = await platform._memory_manager.get_memory(sid)
     request = make_request(session_id=sid, query="对比这两张单")
-    events = [e async for e in platform._diagnosis_oneshot_branch(
-        request, state, memory, "知识库资料")]
+    events = [e async for e in platform._diagnosis_oneshot_branch(request, state, memory, "知识库资料")]
     system = captured["system"]
     assert "#42 甲" in system and "#43 乙" in system
     assert "可能有多张" in system
@@ -552,9 +579,9 @@ async def test_diagnosis_oneshot_prompt_injects_multi_reference_tickets(
 
 
 @pytest.mark.asyncio
-async def test_stream_entry_applies_multi_reference_tickets(
-        platform, make_state, make_request, monkeypatch):
+async def test_stream_entry_applies_multi_reference_tickets(platform, make_state, make_request, monkeypatch):
     """真实流式入口：多引用列表在分支路由前注入 state 并持久化。"""
+
     async def _lookup(ref_text, created_by="", **kwargs):
         rid = int(ref_text)
         return f"#{rid} 工单{rid}\n状态：待处理"
@@ -577,7 +604,8 @@ async def test_stream_entry_applies_multi_reference_tickets(
 
 @pytest.mark.asyncio
 async def test_multi_reference_requeries_oversized_cached_single_summary(
-        platform, make_state, make_request, monkeypatch):
+    platform, make_state, make_request, monkeypatch
+):
     """先单选长摘要、再扩成多选：超 900 字的旧单块重查，避免挤掉后续工单。"""
     sid = "ref-multi-resize"
     long_ctx = "#42 长摘要\n" + "内容" * 700
@@ -585,7 +613,8 @@ async def test_multi_reference_requeries_oversized_cached_single_summary(
         session_id=sid,
         ticket_ref_context=long_ctx,
         reference_tickets=[{"id": 42, "title": "长摘要", "context": long_ctx}],
-        reference_ticket_id=42, reference_ticket_title="长摘要",
+        reference_ticket_id=42,
+        reference_ticket_title="长摘要",
     )
     request = make_request(session_id=sid, reference_ticket_ids=[42, 43])
 

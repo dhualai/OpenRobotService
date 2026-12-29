@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """KB 文档元数据 / 诊断卡锚点入 payload 单测。"""
+
 import json
 from pathlib import Path
 
@@ -10,7 +11,10 @@ from ai.ingestion.parsers.kb_markdown import KBDomainIngester
 def test_infer_doc_type_and_module():
     assert tax.infer_doc_type("team", "USP/diagnosis_cards/task/KB-TASK-002.md") == "diagnosis_card"
     assert tax.infer_module("team", "USP/diagnosis_cards/task/KB-TASK-002.md") == "task"
-    assert tax.infer_doc_type("team", "USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md") == "release_note"
+    assert (
+        tax.infer_doc_type("team", "USP/release_notes/版本历史/2026-09-18 v2.8.3 功能与问题.md")
+        == "release_note"
+    )
     assert tax.infer_doc_type("team", "USP/release_notes/版本历史/USP版本号速查.md") == "release_index"
     assert tax.infer_module("team", "USP/manual/manual.md") == "USP/manual"
     assert tax.infer_doc_type("team", "kb_supplement/x.md") == "kb_supplement"
@@ -94,16 +98,24 @@ def test_manifest_override_applied_to_payload(tmp_path):
     _write(tmp_path, "team/USP/manual/manual.md", "## 第一节\n\n内容\n")
     meta = tmp_path / "_meta"
     meta.mkdir()
-    (meta / "kb_manifest.json").write_text(json.dumps({
-        "schema": 1,
-        "defaults": {"applicable_version": "v2.11.2", "owner": "USP 产品团队"},
-        "files": {
-            "team/USP/manual/manual.md": {
-                "doc_type": "manual", "module": "USP/manual",
-                "applicable_version": "v2.11.3", "owner": "手册组",
+    (meta / "kb_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "defaults": {"applicable_version": "v2.11.2", "owner": "USP 产品团队"},
+                "files": {
+                    "team/USP/manual/manual.md": {
+                        "doc_type": "manual",
+                        "module": "USP/manual",
+                        "applicable_version": "v2.11.3",
+                        "owner": "手册组",
+                    },
+                },
             },
-        },
-    }, ensure_ascii=False), encoding="utf-8")
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     ing = KBDomainIngester(domain="team", kb_root=tmp_path)
     ing.source_paths = [tmp_path / "team/USP/manual/manual.md"]
     chunks = [ing.to_chunk(e) for e in ing.parse()]

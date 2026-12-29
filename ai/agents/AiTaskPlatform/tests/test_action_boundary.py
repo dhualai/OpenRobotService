@@ -1,4 +1,5 @@
 """U老师能力边界：不得声称已执行转派/启动/关闭等工单操作。"""
+
 from ai.agents.AiTaskPlatform.handlers.discuss_flow import (
     _ACTION_BOUNDARY_REPLY,
     _guard_fake_ticket_action_claim,
@@ -26,9 +27,7 @@ def test_prompts_declare_no_ticket_operation_permission():
 
 
 def test_guard_replaces_fake_reassign_success():
-    out = _guard_fake_ticket_action_claim(
-        "已帮你转派给张三了，请留意。", "帮我转派给张三"
-    )
+    out = _guard_fake_ticket_action_claim("已帮你转派给张三了，请留意。", "帮我转派给张三")
     assert out == _ACTION_BOUNDARY_REPLY
     assert "已帮你转派" not in out
 

@@ -233,6 +233,79 @@
   gap: 12px;
 }
 
+/* ========== 按分类折叠的课程列表 ========== */
+.learner-category-list {
+  padding: 4px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.learner-category {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.learner-category__head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.learner-category__head:active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 2px 10px color-mix(in oklab, var(--primary) 8%, transparent);
+}
+.learner-category__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.learner-category__chevron {
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 0.18s ease;
+}
+.learner-category__chevron.is-collapsed { transform: rotate(-90deg); }
+.learner-category__name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.learner-category__count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.learner-category__meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.learner-category__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+
 /* 课程卡片 —— 借鉴 learning-article-card */
 .learner-card {
   position: relative;
@@ -271,7 +344,7 @@
 .learner-card__top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   margin-bottom: 10px;
 }

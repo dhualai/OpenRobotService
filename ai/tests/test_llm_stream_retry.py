@@ -8,9 +8,10 @@
 3. 已向调用方产出内容后不再换模型重发（防重复输出）；
 4. RELAY_THINKING 开关控制中转站 Claude 是否传 thinking 字段。
 """
+
 import asyncio
-import sys
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,10 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key")
 
 from ai.core.llm import (  # noqa: E402
+    DeepSeekProvider,
     LLMClient,
     LLMProvider,
     OpenAIProvider,
-    DeepSeekProvider,
 )
 from ai.exceptions import AITimeoutError, ServiceUnavailableError  # noqa: E402
 
@@ -113,10 +114,20 @@ def _fake_impl():
     )
 
 
-async def _make_llm(monkeypatch, scripts, *, provider=LLMProvider.DEEPSEEK,
-                    model="test-model", relay_fallback="", relay_thinking=False,
-                    impl=None, relay_scripts=None, relay_api_key="",
-                    relay_model="gpt-5.6-sol", relay_base="http://relay-test"):
+async def _make_llm(
+    monkeypatch,
+    scripts,
+    *,
+    provider=LLMProvider.DEEPSEEK,
+    model="test-model",
+    relay_fallback="",
+    relay_thinking=False,
+    impl=None,
+    relay_scripts=None,
+    relay_api_key="",
+    relay_model="gpt-5.6-sol",
+    relay_base="http://relay-test",
+):
     """scripts=主站响应脚本；relay_scripts/relay_api_key=跨站热备（relay 站）。
     返回 (llm, main_fake, relay_fake)：按站点断言请求落在哪个站。"""
     llm = LLMClient.__new__(LLMClient)
@@ -127,24 +138,34 @@ async def _make_llm(monkeypatch, scripts, *, provider=LLMProvider.DEEPSEEK,
     llm._thinking_default = None
     llm.reasoning_effort = "low"
     llm.config = SimpleNamespace(
-        relay_fallback_models=relay_fallback, relay_thinking=relay_thinking,
+        relay_fallback_models=relay_fallback,
+        relay_thinking=relay_thinking,
         llm_stream_first_timeout=0.05,
-        relay_api_key=relay_api_key, relay_model=relay_model,
-        relay_base_url=relay_base, deepseek_api_key="test-key")
+        relay_api_key=relay_api_key,
+        relay_model=relay_model,
+        relay_base_url=relay_base,
+        deepseek_api_key="test-key",
+    )
     llm._provider_impl = impl or _fake_impl()
     fake = _FakeHttpClient(scripts)
     llm._get_client = AsyncMock(return_value=fake)
     relay_fake = _FakeHttpClient(relay_scripts if relay_scripts is not None else [])
     llm._relay_client = relay_fake
+
     async def _client_for(p):
         return await llm._get_client() if p == llm.provider else relay_fake
+
     llm._client_for = _client_for
-    async def _fast_sleep(_): return None
+
+    async def _fast_sleep(_):
+        return None
+
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
     return llm, fake, relay_fake
 
 
 # ---------- 基础重试（deepseek 直连，无降级） ----------
+
 
 async def test_stream_400_retries_then_succeeds(monkeypatch):
     """前两次 400，第三次 200：重试救回，正常结束"""
@@ -166,13 +187,14 @@ async def test_stream_400_exhausted_raises(monkeypatch):
 
 # ---------- relay 模型降级 ----------
 
+
 async def test_stream_relay_fallback_to_claude(monkeypatch):
     """relay 主模型(gpt) 3 次 400 全挂 → 降级 claude 成功出 token"""
     llm, fake, _relay = await _make_llm(
         monkeypatch,
-        [400, 400, 400,
-         ['data: {"choices":[{"delta":{"content":"ok"}}]}', "data: [DONE]"]],
-        provider=LLMProvider.RELAY, model="gpt-5.6",
+        [400, 400, 400, ['data: {"choices":[{"delta":{"content":"ok"}}]}', "data: [DONE]"]],
+        provider=LLMProvider.RELAY,
+        model="gpt-5.6",
         relay_fallback="claude-opus-4-8,claude-sonnet-5",
         impl=OpenAIProvider(),
     )
@@ -190,8 +212,10 @@ async def test_stream_relay_fallback_to_claude(monkeypatch):
 async def test_stream_relay_fallback_exhausted(monkeypatch):
     """整条模型链都 400：3 模型 × 3 次重试 = 9 次后抛错"""
     llm, fake, _relay = await _make_llm(
-        monkeypatch, [400],
-        provider=LLMProvider.RELAY, model="gpt-5.6",
+        monkeypatch,
+        [400],
+        provider=LLMProvider.RELAY,
+        model="gpt-5.6",
         relay_fallback="claude-opus-4-8,claude-sonnet-5",
         impl=OpenAIProvider(),
     )
@@ -209,7 +233,8 @@ async def test_stream_no_fallback_after_yield(monkeypatch):
         monkeypatch,
         # gpt-5.6 走 Responses API，SSE 行须是 responses 事件格式
         [['data: {"type":"response.output_text.delta","delta":"hi"}']],
-        provider=LLMProvider.RELAY, model="gpt-5.6",
+        provider=LLMProvider.RELAY,
+        model="gpt-5.6",
         relay_fallback="claude-opus-4-8",
         impl=OpenAIProvider(),
     )
@@ -228,7 +253,8 @@ async def test_chat_relay_fallback(monkeypatch):
     llm, fake, _relay = await _make_llm(
         monkeypatch,
         [400, {"choices": [{"message": {"content": "答案"}}]}],
-        provider=LLMProvider.RELAY, model="gpt-5.6",
+        provider=LLMProvider.RELAY,
+        model="gpt-5.6",
         relay_fallback="claude-opus-4-8",
         impl=OpenAIProvider(),
     )
@@ -240,8 +266,7 @@ async def test_chat_relay_fallback(monkeypatch):
 
 async def test_stream_deepseek_never_falls_back(monkeypatch):
     """deepseek 直连不启用降级链（.env 配了 fallback 也无效）"""
-    llm, fake, _relay = await _make_llm(
-        monkeypatch, [400], relay_fallback="claude-opus-4-8")
+    llm, fake, _relay = await _make_llm(monkeypatch, [400], relay_fallback="claude-opus-4-8")
     with pytest.raises(ServiceUnavailableError):
         async for _ in llm.stream(prompt="测试"):
             pass
@@ -250,6 +275,7 @@ async def test_stream_deepseek_never_falls_back(monkeypatch):
 
 # ---------- 首块业务数据超时（0916 中转 hang 心跳空转实锤） ----------
 
+
 async def test_stream_first_chunk_timeout_retries_then_raises(monkeypatch):
     """心跳空转：SSE 200 但只发心跳/空行不吐业务块（0916 实锤用户干等 257s 的
     场景）——首块 deadline 触发 → 未产出 token 安全重试 3 次 → 全败抛 AITimeoutError
@@ -257,9 +283,12 @@ async def test_stream_first_chunk_timeout_retries_then_raises(monkeypatch):
     ("busy", sec) 用 time.sleep 真实流逝时钟（asyncio.sleep 被测试基建短路）"""
     llm, fake, _relay = await _make_llm(
         monkeypatch,
-        [[("busy", 0.03), ": keepalive", ""],
-         [("busy", 0.03), ": keepalive", ""],
-         [("busy", 0.03), ": keepalive", ""]])
+        [
+            [("busy", 0.03), ": keepalive", ""],
+            [("busy", 0.03), ": keepalive", ""],
+            [("busy", 0.03), ": keepalive", ""],
+        ],
+    )
     llm.config.llm_stream_first_timeout = 0.01
     with pytest.raises(AITimeoutError):
         async for _ in llm.stream(prompt="测试"):
@@ -272,9 +301,12 @@ async def test_stream_first_chunk_timeout_recovers_on_retry(monkeypatch):
     窗口「重试就过」的实际形态）"""
     llm, fake, _relay = await _make_llm(
         monkeypatch,
-        [[("busy", 0.03), ": keepalive"],
-         [("busy", 0.03), ": keepalive"],
-         ['data: {"choices":[{"delta":{"content":"恢复"}}]}', "data: [DONE]"]])
+        [
+            [("busy", 0.03), ": keepalive"],
+            [("busy", 0.03), ": keepalive"],
+            ['data: {"choices":[{"delta":{"content":"恢复"}}]}', "data: [DONE]"],
+        ],
+    )
     llm.config.llm_stream_first_timeout = 0.01
     tokens = []
     async for tok in llm.stream(prompt="测试"):
@@ -288,10 +320,15 @@ async def test_stream_reasoning_data_exempts_deadline(monkeypatch):
     不能被首块 deadline 误杀"""
     llm, fake, _relay = await _make_llm(
         monkeypatch,
-        [['data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}',
-          ("sleep", 0.3),
-          'data: {"choices":[{"delta":{"content":"答案"}}]}',
-          "data: [DONE]"]])
+        [
+            [
+                'data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}',
+                ("sleep", 0.3),
+                'data: {"choices":[{"delta":{"content":"答案"}}]}',
+                "data: [DONE]",
+            ]
+        ],
+    )
     tokens = []
     async for tok in llm.stream(prompt="测试"):
         tokens.append(tok)
@@ -300,6 +337,7 @@ async def test_stream_reasoning_data_exempts_deadline(monkeypatch):
 
 
 # ---------- relay 思考开关（payload 构建） ----------
+
 
 def test_build_payload_relay_thinking_switch():
     p = OpenAIProvider()
@@ -365,6 +403,7 @@ def _ok_json(content="ok"):
 def _sse(content="ok"):
     return [f'data: {{"choices":[{{"delta":{{"content":"{content}"}}}}]}}]', "data: [DONE]"]
 
+
 def _sse_responses(content="ok"):
     """Responses API 事件流（gpt-5 系在中转站统一走 /responses，事件格式不同）"""
     return [
@@ -376,11 +415,15 @@ def _sse_responses(content="ok"):
 async def test_failover_deepseek_500_to_relay_stream(monkeypatch):
     """主站流式持续 500 → 切中转 RELAY_MODEL 成功出 token"""
     llm, main, relay = await _make_llm(
-        monkeypatch, [400, 400, 400],  # 主站 3 次重试全失败
-        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
-        relay_api_key="rk", relay_model="gpt-5.6-sol",
+        monkeypatch,
+        [400, 400, 400],  # 主站 3 次重试全失败
+        provider=LLMProvider.DEEPSEEK,
+        model="deepseek-flash",
+        relay_api_key="rk",
+        relay_model="gpt-5.6-sol",
         relay_fallback="claude-sonnet-5",
-        relay_scripts=[_sse_responses("来自中转")])
+        relay_scripts=[_sse_responses("来自中转")],
+    )
     tokens = []
     async for tok in llm.stream(prompt="测试", system_prompt="s"):
         tokens.append(tok)
@@ -392,10 +435,14 @@ async def test_failover_deepseek_500_to_relay_stream(monkeypatch):
 async def test_failover_on_timeout_exhausted(monkeypatch):
     """主站连接类失败重试耗尽（AITimeoutError 形态）→ 同样切中转（1015 事故即超时形态）"""
     llm, main, relay = await _make_llm(
-        monkeypatch, ["timeout", "timeout", "timeout"],
-        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
-        relay_api_key="rk", relay_model="gpt-5.6-sol",
-        relay_scripts=[_sse_responses("备胎回复")])
+        monkeypatch,
+        ["timeout", "timeout", "timeout"],
+        provider=LLMProvider.DEEPSEEK,
+        model="deepseek-flash",
+        relay_api_key="rk",
+        relay_model="gpt-5.6-sol",
+        relay_scripts=[_sse_responses("备胎回复")],
+    )
     tokens = []
     async for tok in llm.stream(prompt="测试", system_prompt="s"):
         tokens.append(tok)
@@ -405,11 +452,15 @@ async def test_failover_on_timeout_exhausted(monkeypatch):
 async def test_failover_chain_exhausted_raises(monkeypatch):
     """主站与中转全崩 → 模型链耗尽抛 ServiceUnavailableError"""
     llm, main, relay = await _make_llm(
-        monkeypatch, [500, 500, 500],
-        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
-        relay_api_key="rk", relay_model="gpt-5.6-sol",
+        monkeypatch,
+        [500, 500, 500],
+        provider=LLMProvider.DEEPSEEK,
+        model="deepseek-flash",
+        relay_api_key="rk",
+        relay_model="gpt-5.6-sol",
         relay_fallback="claude-sonnet-5",
-        relay_scripts=[500, 500])
+        relay_scripts=[500, 500],
+    )
     with pytest.raises(ServiceUnavailableError):
         async for _ in llm.stream(prompt="测试", system_prompt="s"):
             pass
@@ -419,10 +470,14 @@ async def test_failover_chain_exhausted_raises(monkeypatch):
 async def test_failover_no_switch_after_yielded(monkeypatch):
     """已产出 token 后主站断流 → 不切换（防重复输出），异常照抛"""
     llm, main, relay = await _make_llm(
-        monkeypatch, [['data: {"choices":[{"delta":{"content":"前半"}}]}']],
-        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
-        relay_api_key="rk", relay_model="gpt-5.6-sol",
-        relay_scripts=[_sse_responses("不该出现")])
+        monkeypatch,
+        [['data: {"choices":[{"delta":{"content":"前半"}}]}']],
+        provider=LLMProvider.DEEPSEEK,
+        model="deepseek-flash",
+        relay_api_key="rk",
+        relay_model="gpt-5.6-sol",
+        relay_scripts=[_sse_responses("不该出现")],
+    )
     tokens = []
     with pytest.raises(ServiceUnavailableError):
         async for tok in llm.stream(prompt="测试", system_prompt="s"):
@@ -434,25 +489,30 @@ async def test_failover_no_switch_after_yielded(monkeypatch):
 async def test_failover_complete_non_stream(monkeypatch):
     """非流式 complete 同样跨站：主站 500 → 中转返回"""
     llm, main, relay = await _make_llm(
-        monkeypatch, [500, 500, 500],
-        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
-        relay_api_key="rk", relay_model="gpt-5.6-sol",
-        relay_scripts=[{"output": [{"type": "message", "content": [{"type": "output_text", "text": "中转补全"}]}]}])
+        monkeypatch,
+        [500, 500, 500],
+        provider=LLMProvider.DEEPSEEK,
+        model="deepseek-flash",
+        relay_api_key="rk",
+        relay_model="gpt-5.6-sol",
+        relay_scripts=[
+            {"output": [{"type": "message", "content": [{"type": "output_text", "text": "中转补全"}]}]}
+        ],
+    )
     out = await llm.complete(prompt="测试", system_prompt="s")
     assert out == "中转补全"
 
 
 def test_failover_chain_shape():
     """链构造：deepseek+relay key → 主+中转主模型+fallback；relay 主站 → 原语义；无 key → 单元素"""
-    from unittest.mock import patch as _patch
 
     def _llm(provider, model, relay_key, fallback):
         llm = LLMClient.__new__(LLMClient)
         llm.provider = provider
         llm.model = model
         llm.config = SimpleNamespace(
-            relay_api_key=relay_key, relay_model="gpt-5.6-sol",
-            relay_fallback_models=fallback)
+            relay_api_key=relay_key, relay_model="gpt-5.6-sol", relay_fallback_models=fallback
+        )
         return llm
 
     # deepseek 主站 + relay key：主 + 中转 gpt + claude（去重、不与主模型同名）

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """USP 版本查询 Skill：功能支持版本 / Bug 修复版本 / 版本汇总。"""
+
 from __future__ import annotations
 
 import uuid
@@ -21,8 +22,9 @@ from ai.agents.AiDiagnosisPlatform.skills.usp_version_lookup import (
 )
 
 
-def _ctx(query: str, *, session_id: str = "", version: str = "",
-         kind: str = "auto", tool_query: str = "") -> SkillContext:
+def _ctx(
+    query: str, *, session_id: str = "", version: str = "", kind: str = "auto", tool_query: str = ""
+) -> SkillContext:
     return SkillContext(
         session_id=session_id or uuid.uuid4().hex,
         username="alice",
@@ -35,9 +37,9 @@ def _ctx(query: str, *, session_id: str = "", version: str = "",
     )
 
 
-async def _run_pipeline_stream(monkeypatch, session_id, query, *,
-                               plan_result=("diagnosis", []),
-                               skill_id="", token="主回复器回答"):
+async def _run_pipeline_stream(
+    monkeypatch, session_id, query, *, plan_result=("diagnosis", []), skill_id="", token="主回复器回答"
+):
     """用最小假 Memory 跑一轮 _agent_think_stream，返回 (captured, events)。
 
     captured 记录主回复器收到的 reference_docs 以及规划器是否被调用。
@@ -45,7 +47,8 @@ async def _run_pipeline_stream(monkeypatch, session_id, query, *,
     import ai.agents.AiDiagnosisPlatform.pipeline as pm
 
     memory = SimpleNamespace(
-        session_id=session_id, turns=[],
+        session_id=session_id,
+        turns=[],
         metadata={"agent_state": {"attachments": []}},
     )
 
@@ -82,15 +85,15 @@ async def _run_pipeline_stream(monkeypatch, session_id, query, *,
 
     pipeline._diagnosis_oneshot_branch = _fake_oneshot
 
-    async def _fake_finalize(session_id, state, thinking, action, message,
-                             streaming=False, vehicle_choices=None):
+    async def _fake_finalize(
+        session_id, state, thinking, action, message, streaming=False, vehicle_choices=None
+    ):
         return {"action": action, "message": message, "title": ""}
 
     pipeline._finalize_diagnosis = _fake_finalize
     monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
 
-    request = pm.DiagnosisRequest(
-        session_id=session_id, query=query, created_by="alice", skill_id=skill_id)
+    request = pm.DiagnosisRequest(session_id=session_id, query=query, created_by="alice", skill_id=skill_id)
     state = pm.AgentState(session_id=session_id)
     state.original_query = query
     events = [event async for event in pipeline._agent_think_stream(request, state, memory)]
@@ -156,13 +159,15 @@ async def test_explicit_selector_current_version_query_detects_intent(monkeypatc
 
     monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
     skill = UspVersionLookupSkill()
-    result = await skill.run(SkillContext(
-        session_id="sel-current",
-        username="alice",
-        query="当前usp是什么版本",
-        skill_id="usp_version_lookup",
-        invocation_source="selector",
-    ))
+    result = await skill.run(
+        SkillContext(
+            session_id="sel-current",
+            username="alice",
+            query="当前usp是什么版本",
+            skill_id="usp_version_lookup",
+            invocation_source="selector",
+        )
+    )
     assert "v2.11.3" in result.message
     assert result.data["kind"] == "current"
 
@@ -207,11 +212,15 @@ async def test_fetch_current_version_calls_internal_endpoint(monkeypatch):
             return FakeResponse()
 
     import httpx
+
     import ai.config as ai_config
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-    monkeypatch.setattr(ai_config, "get_ai_config", lambda: SimpleNamespace(
-        backend_base_url="http://backend.test/", internal_api_key="secret-key"))
+    monkeypatch.setattr(
+        ai_config,
+        "get_ai_config",
+        lambda: SimpleNamespace(backend_base_url="http://backend.test/", internal_api_key="secret-key"),
+    )
     data = await version_skill.fetch_current_version()
     assert data == {"current_version_id": "2.11.3"}
     assert captured["url"] == "http://backend.test/api/admin/usp/current-version"
@@ -225,12 +234,20 @@ async def test_pipeline_current_version_augments_main_responder(monkeypatch):
 
     monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
     captured, events = await _run_pipeline_stream(
-        monkeypatch, "sess-current-version", "当前usp是什么版本",
-        plan_result=("diagnosis", [(
-            "usp_version_lookup",
-            {"query": "当前usp是什么版本", "kind": "current"},
-        )]),
-        token="当前 USP 版本是 v2.11.3。")
+        monkeypatch,
+        "sess-current-version",
+        "当前usp是什么版本",
+        plan_result=(
+            "diagnosis",
+            [
+                (
+                    "usp_version_lookup",
+                    {"query": "当前usp是什么版本", "kind": "current"},
+                )
+            ],
+        ),
+        token="当前 USP 版本是 v2.11.3。",
+    )
     assert "【工具查询结果】" in captured["docs"]
     assert "v2.11.3" in captured["docs"]
     assert any(e["event"] == "token" for e in events)
@@ -243,8 +260,12 @@ async def test_pipeline_explicit_selector_current_version(monkeypatch):
 
     monkeypatch.setattr(version_skill, "fetch_current_version", _fake_fetch)
     captured, events = await _run_pipeline_stream(
-        monkeypatch, "sess-current-selector", "当前usp是什么版本",
-        skill_id="usp_version_lookup", token="当前 USP 版本是 v2.11.3。")
+        monkeypatch,
+        "sess-current-selector",
+        "当前usp是什么版本",
+        skill_id="usp_version_lookup",
+        token="当前 USP 版本是 v2.11.3。",
+    )
     assert captured["planner_called"] is False
     assert "【工具查询结果】" in captured["docs"]
     assert "v2.11.3" in captured["docs"]
@@ -338,8 +359,12 @@ async def test_no_match_with_version_also_falls_back():
 async def test_explicit_selector_no_match_falls_back(monkeypatch):
     """前端选中 Skill 后用户只回「好的」：不能把「暂未找到」模板句当回答。"""
     _, events = await _run_pipeline_stream(
-        monkeypatch, "sess_selector_fallback", "好的",
-        skill_id="usp_version_lookup", token="好的，升级后有问题随时找我。")
+        monkeypatch,
+        "sess_selector_fallback",
+        "好的",
+        skill_id="usp_version_lookup",
+        token="好的，升级后有问题随时找我。",
+    )
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert not any("暂未" in t for t in tokens)
     assert any("好的" in t for t in tokens)
@@ -397,8 +422,7 @@ def test_reference_block_uses_context_turns_for_version_reply():
         {"role": "user", "content": "为什么车在一楼不会自动去二楼休息"},
         {"role": "assistant", "content": "跨楼层自动休息是 USP v2.11.0 起支持的功能。"},
     ]
-    block = build_reference_block("2.10.0", session_id="no-cache-session",
-                                  context_turns=context)
+    block = build_reference_block("2.10.0", session_id="no-cache-session", context_turns=context)
     assert "跨楼层自动休息" in block
     assert "不支持" in block
     assert "v2.11.0" in block
@@ -409,8 +433,7 @@ async def test_pipeline_version_reference_block_method():
     import ai.agents.AiDiagnosisPlatform.pipeline as pm
 
     pipe = object.__new__(pm.AiDiagnosisPlatform)
-    block = await pipe._version_reference_block(
-        "为什么车在一楼不会自动去二楼休息", "sess_ref", [])
+    block = await pipe._version_reference_block("为什么车在一楼不会自动去二楼休息", "sess_ref", [])
     assert "【版本参考】" in block
     assert "v2.11.0" in block
 
@@ -432,16 +455,14 @@ async def test_with_version_reference_appends_and_dedupes():
 @pytest.mark.asyncio
 async def test_pipeline_injects_version_block_into_oneshot_docs(monkeypatch):
     """无 search_kb 的单轮分支也要拿到版本参考块。"""
-    captured, _ = await _run_pipeline_stream(
-        monkeypatch, "sess_ref3", "为什么车在一楼不会自动去二楼休息")
+    captured, _ = await _run_pipeline_stream(monkeypatch, "sess_ref3", "为什么车在一楼不会自动去二楼休息")
     assert "【版本参考】" in captured["docs"]
     assert "v2.11.0" in captured["docs"]
 
 
 @pytest.mark.asyncio
 async def test_pipeline_does_not_inject_for_config_query(monkeypatch):
-    captured, _ = await _run_pipeline_stream(
-        monkeypatch, "sess_ref4", "充电桩怎么配置")
+    captured, _ = await _run_pipeline_stream(monkeypatch, "sess_ref4", "充电桩怎么配置")
     assert "【版本参考】" not in captured["docs"]
 
 
@@ -454,39 +475,43 @@ async def test_plan_tools_exposes_version_skill_and_accepts_call(monkeypatch):
     captured: dict = {}
 
     class _FakeLLM:
-        async def complete_with_tools(self, tools=None, prompt=None,
-                                      system_prompt=None, **kwargs):
+        async def complete_with_tools(self, tools=None, prompt=None, system_prompt=None, **kwargs):
             captured["tools"] = tools or []
-            return {"tool_calls": [
-                {"name": "route", "arguments": {"intent": "diagnosis"}},
-                {"name": "usp_version_lookup",
-                 "arguments": {"query": "跨楼层自动休息", "version": "2.10.0",
-                               "kind": "feature"}},
-            ]}
+            return {
+                "tool_calls": [
+                    {"name": "route", "arguments": {"intent": "diagnosis"}},
+                    {
+                        "name": "usp_version_lookup",
+                        "arguments": {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"},
+                    },
+                ]
+            }
 
     async def _fake_get_intent_client():
         return _FakeLLM()
 
     monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
     pipe = object.__new__(pm.AiDiagnosisPlatform)
-    req = pm.DiagnosisRequest(
-        session_id="s", query="2.10.0 支持跨楼层自动休息吗", created_by="alice")
+    req = pm.DiagnosisRequest(session_id="s", query="2.10.0 支持跨楼层自动休息吗", created_by="alice")
     state = pm.AgentState(session_id="s")
     mem = SimpleNamespace(turns=[], metadata={"agent_state": {"attachments": []}})
     intent, plan = await pipe._plan_tools(req, state, mem)
     names = [t["function"]["name"] for t in captured["tools"]]
     assert "usp_version_lookup" in names
     assert intent == "diagnosis"
-    assert ("usp_version_lookup",
-            {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"}) in plan
+    assert ("usp_version_lookup", {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"}) in plan
 
 
 @pytest.mark.asyncio
 async def test_explicit_selector_augment_goes_to_main_responder(monkeypatch):
     """显式选工具且命中：执行工具后直接交主回复器，不走规划器、不返回模板。"""
     captured, events = await _run_pipeline_stream(
-        monkeypatch, "sess_selector_augment", "2.10.0 支持跨楼层自动休息吗",
-        skill_id="usp_version_lookup", token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。")
+        monkeypatch,
+        "sess_selector_augment",
+        "2.10.0 支持跨楼层自动休息吗",
+        skill_id="usp_version_lookup",
+        token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。",
+    )
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert tokens and "主回复器回答" in tokens[0]
     assert captured["planner_called"] is False
@@ -500,12 +525,20 @@ async def test_explicit_selector_augment_goes_to_main_responder(monkeypatch):
 async def test_pipeline_passes_tool_args_and_augments_main_responder(monkeypatch):
     """规划器选版本 Skill 时，args 必须进 SkillContext；结果交主回复器而非模板短路。"""
     captured, events = await _run_pipeline_stream(
-        monkeypatch, "sess_version", "2.10.0 版本支持跨楼层自动休息吗",
-        plan_result=("diagnosis", [(
-            "usp_version_lookup",
-            {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"},
-        )]),
-        token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。")
+        monkeypatch,
+        "sess_version",
+        "2.10.0 版本支持跨楼层自动休息吗",
+        plan_result=(
+            "diagnosis",
+            [
+                (
+                    "usp_version_lookup",
+                    {"query": "跨楼层自动休息", "version": "2.10.0", "kind": "feature"},
+                )
+            ],
+        ),
+        token="主回复器回答：2.10.0 不支持，需升级到 v2.11.0。",
+    )
     tokens = [str(e["data"]) for e in events if e["event"] == "token"]
     assert tokens and "主回复器回答" in tokens[0]
     assert "【工具查询结果】" in captured["docs"]

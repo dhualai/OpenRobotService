@@ -23,7 +23,6 @@ from ai.agents.AiDiagnosisPlatform.assigner.archive_review.load import (
     pick_by_load_probability,
 )
 
-
 CFG = {
     "domains": {
         "调度系统": ["rev_a", "rev_b"],
@@ -40,16 +39,10 @@ class TestInferDomain:
         assert infer_domain(product="调度USP", allowed_domains=CFG["domains"]) == "调度系统"
 
     def test_project_marker_yaorenba(self):
-        assert (
-            infer_domain(project_name="摇人吧服务号-生产", allowed_domains=CFG["domains"])
-            == "摇人吧"
-        )
+        assert infer_domain(project_name="摇人吧服务号-生产", allowed_domains=CFG["domains"]) == "摇人吧"
 
     def test_keyword_hardware(self):
-        assert (
-            infer_domain(title="货叉不动，轮子卡死", allowed_domains=CFG["domains"])
-            == "车体硬件"
-        )
+        assert infer_domain(title="货叉不动，轮子卡死", allowed_domains=CFG["domains"]) == "车体硬件"
 
     def test_keyword_elevator_peripheral_is_dispatch(self):
         assert (
@@ -90,10 +83,7 @@ class TestLoadProbability:
         loads = {"a": 0, "b": 3}
         # weight a=1, b=0.25 → P(a)=0.8, P(b)=0.2
         rng = random.Random(7)
-        picks = [
-            pick_by_load_probability(["a", "b"], loads, rng=rng)
-            for _ in range(400)
-        ]
+        picks = [pick_by_load_probability(["a", "b"], loads, rng=rng) for _ in range(400)]
         count_a = picks.count("a")
         count_b = picks.count("b")
         assert count_a > count_b

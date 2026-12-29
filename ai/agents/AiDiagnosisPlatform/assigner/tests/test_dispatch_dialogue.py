@@ -7,7 +7,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dialogue import DispatchDialogue
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, TicketContext
@@ -102,5 +102,3 @@ class TestDispatchDialogue:
         assert "Step4 精排" in seen[0][0]["content"]
         assert "甲" in seen[0][0]["content"]
         assert seen[0][-1] == {"role": "user", "content": "请做最终选择"}
-
-

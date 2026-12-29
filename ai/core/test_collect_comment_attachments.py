@@ -1,4 +1,5 @@
 """评论附件收集：空评论不得挤掉更早的日志。"""
+
 from ai.core.task_adapter import (
     _COMMENT_ATTACHMENT_LIMIT,
     _normalize_comment_attachment_items,
@@ -11,10 +12,12 @@ def test_skip_empty_and_temp_id():
     assert _raw_comment_attachment_items([]) == []
     assert _raw_comment_attachment_items(["   "]) == []
     assert _raw_comment_attachment_items(["a1b2c3d4-e5f6-7890-abcd-ef1234567890"]) == []
-    keep = _raw_comment_attachment_items([
-        "helpdesk-comment/x/logs_20260824_180313.zip",
-        {"filename": "a.log", "object_path": "helpdesk-comment/y/a.log"},
-    ])
+    keep = _raw_comment_attachment_items(
+        [
+            "helpdesk-comment/x/logs_20260824_180313.zip",
+            {"filename": "a.log", "object_path": "helpdesk-comment/y/a.log"},
+        ]
+    )
     assert len(keep) == 2
     assert keep[0].endswith("logs_20260824_180313.zip")
 

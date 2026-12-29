@@ -4,6 +4,7 @@
 判定语义：真名 → build_ticket 走「指定处理人」硬指派（描述前缀+special_notes）；
 非真名（职位/描述性指名）不丢弃 → 降级为「派单参考」进 special_notes。
 """
+
 from ai.agents.AiDiagnosisPlatform.pipeline import _assignee_is_real
 
 _UMAP = {"user_1": "张三", "user_2": "毛梦晴", "user_9c63aead": "hujiannan"}
