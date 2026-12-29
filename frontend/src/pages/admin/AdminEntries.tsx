@@ -4,7 +4,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Loading, Navbar } from 'tdesign-mobile-react';
 import {
   MacUsers, MacTags, MacKeyRound, MacUserCog, MacShuffle, MacScrollText, MacClipboardList,
-  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2,
+  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2, MacScrollText as MacPublishIcon,
 } from '@/shared/components/macaronIcons';
 import { useAuthStore } from '@/stores/auth';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
@@ -77,6 +77,7 @@ const entryGroups: EntryGroup[] = [
       { path: '/admin/announcements', label: '公告管理', desc: '活动中心公告发布、上下线、置顶', icon: <MacFileText />, tone: 'blue-2' },
       { path: '/admin/wxpay-rewards', label: '奖励管理', desc: '转账测试、转账单查单与撤销、奖励记录', icon: <MacWallet />, tone: 'blue-1' },
       { path: '/admin/knowledge/challenges?view=manage', label: '高价值问题管理', desc: '发布问题与悬赏、处理状态及最佳解答', icon: <MacFileText />, tone: 'blue-2' },
+      { path: '/admin/wechat-article', label: '微信文章', desc: '服务号图文草稿创建、提交发布、状态查询', icon: <MacPublishIcon />, tone: 'blue-3' },
     ],
   },
   {
