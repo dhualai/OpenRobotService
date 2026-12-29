@@ -12,10 +12,11 @@ GitHub 不派发（无 secrets 必失败，实测 4 次全零），快筛虽能�
 | 深度检视（含规则快筛） | **自动**——同仓 PR 打开/更新/重开即触发（约 1~2 分钟） | 无需操作 |
 | 手动重检深度检视 | PR 页面右侧 Labels 勾选 `ai-review`（跑完自动摘掉） | 任意有写权限成员 |
 | fork PR | 仅规则快筛（无 secrets，不能深度检视、无评论能力） | 协作者请改用主仓分支 |
-| 台账自动同步 | 已配置——PR 事件（等检视完成后）与合入 test 的 push 自动 `ledger.py --since 2026-11-23T00:00:00Z --push` | 无需操作 |
+| 台账自动同步 | 已配置——PR 事件（等检视完成后）与合入 test / dev 的 push 自动 `ledger.py --since 2026-11-23T00:00:00Z --push` | 无需操作 |
 
-> 当前 AI Review 仅针对**合入 `test` 分支**的 PR（workflow `branches: [test]`）；
-> PR 目标分支不是 `test` 时不会触发。
+> 当前 AI Review 仅针对**合入 `test` / `dev` 分支**的 PR（workflow `branches: [test, dev]`）。
+> 合并策略由仓库 ruleset 区分：`test` 允许跳过 AI 深度检视直接合入（不设必填检查）；
+> `dev` 将 `AI Review` 设为必填状态检查，自动触发且检视通过前不可合入（不可跳过）。
 
 深度检视触发后：PR 评论区出现 ⏳ 进度评论（分阶段打勾 + 已进行秒数），
 约 1~2 分钟自动替换为检视报告；报告内含确定性规则快筛命中（置顶红组）。
@@ -59,7 +60,7 @@ python verdict.py --pr 607 --item 2 --reject --reason "误报：正则把 .exec(
 （先回写 PR 评论行尾标记，再落库 `ai_review_ledger_prs/items` 两张表）。
 
 数据由 `ledger.py` 生成并自动推送到后端（GitHub Actions `ai-review.yml` 的
-`sync-ledger` job：PR 事件等检视完成后触发、合入 test 的 push 后触发；
+`sync-ledger` job：PR 事件等检视完成后触发、合入 test / dev 的 push 后触发；
 推送地址默认生产 `https://usp.ep-zl.com/p/api/admin/ai-review/ingest`，
 可用仓库 Variable `AI_REVIEW_LEDGER_URL` 覆盖；token 走仓库 Secret
 `AI_REVIEW_LEDGER_TOKEN`，需与后端 `AI_REVIEW_INGEST_TOKEN` 一致；
