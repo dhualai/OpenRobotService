@@ -54,7 +54,7 @@ def _outbox_records(line):
                 yield record
 
 
-def _pairs(source, line):
+def _pairs(source, line, *, single=False):
     fields = _COMMON.copy()
     if source.startswith(("algo:", "base.")) or source in ("algo", "mod:base", "robot_adapter", "mod:robotAdapter"):
         fields.update(taskid="调度任务", tasknodeid="调度节点", orderid="车辆订单")
@@ -77,8 +77,25 @@ def _pairs(source, line):
                 break
             ids[kind] = value
         else:
-            if len(ids) > 1 and ("外设索引" not in ids or "外设任务" in ids):
+            # TaskFlow 的 deviceDispatchId 本身有类型；外设日志中泛化的 index 必须与任务成对。
+            if "外设索引" in ids and "外设任务" not in ids and source in ("device", "mod:devicePlatform"):
+                continue
+            if ids and (single or len(ids) > 1):
                 yield ids
+
+
+def locate_handoffs(res, links):
+    """仅记录另一来源实际出现的同类型编号。不能据此断言执行成功。"""
+    for link in links:
+        dest = link["next_source"]
+        if dest == link["source"]:
+            continue
+        group = (res.get("sources") or {}).get(dest) or {}
+        for i, line in enumerate(group.get("entries") or (), 1):
+            if any(row.get(link["kind"]) == link["id"] and row.get(link["origin"], link["seed"]) == link["seed"]
+                   for row in _pairs(dest, line, single=True)):
+                link["next_entry"] = i
+                break
 
 
 def related_ids(res, task_ids, cap=4, *, typed=None):

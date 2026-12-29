@@ -68,6 +68,20 @@ async def _view(db, task_id, row):
             TaskComment.id.in_([t["comment"] for t in turns])))).scalars())
         turns = [t for t in turns if t["comment"] in public]
     latest = turns[-1] if turns else {}
+    # 仅展示同环境、同一问题且仍公开的判断。人工纠正立即使历史排除失效。
+    exclusions = {}
+    for turn in reversed(turns):
+        if turn.get("env") != latest.get("env"):
+            continue
+        if turn.get("correction_revision") != correction["revision"]:
+            break
+        for note in turn.get("exclusions") or []:
+            if isinstance(note, dict) and isinstance(note.get("text"), str):
+                exclusions.setdefault((note.get("direction"), note.get("scope")), note)
+        if turn.get("progress") == "new" or turn.get("response") == "corrected":
+            break
+    if exclusions:
+        summary["exclusions"] = [note["text"] for note in exclusions.values()]
     return {
         "summary": summary, "pending": _lines(latest.get("pending")),
         "reported": _lines(latest.get("reported")),

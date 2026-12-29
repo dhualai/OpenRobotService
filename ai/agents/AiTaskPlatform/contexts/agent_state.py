@@ -224,11 +224,18 @@ def load_state(task_id, *, include_investigation=False) -> dict:
                 entries = row.state.get("_investigation_v1")
                 if isinstance(entries, list) and entries:
                     entries = [e for e in entries if isinstance(e, dict) and type(e.get("comment")) is int]
+                    ids = {e["comment"] for e in entries}
+                    ids.update(r["comment"] for e in entries for r in e.get("archive", [])
+                               if isinstance(r, dict) and type(r.get("comment")) is int)
                     public = {cid for cid, in db.query(TaskComment.id).filter(
                         TaskComment.task_id == tid, TaskComment.is_public.is_(True),
-                        TaskComment.id.in_([e["comment"] for e in entries]),
+                        TaskComment.id.in_(ids),
                     )}
                     turns = [e for e in entries if e["comment"] in public]
+                    for entry in turns:
+                        if "archive" in entry:
+                            entry["archive"] = [r for r in entry["archive"] if isinstance(r, dict)
+                                                and r.get("comment") in public and r.get("tool")]
         finally:
             db.close()
     except Exception as e:
@@ -300,7 +307,7 @@ def save_investigation(task_id, comment_id, turn: dict) -> bool:
 def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=None) -> bool:
     """Upsert 工单状态与水位线。失败返回 False（调用方据此保留水位线不动）。"""
     from app.models.task import Task, TaskAgentState, TaskComment
-    from ai.agents.AiTaskPlatform.troubleshoot.investigation import MAX_TURNS
+    from ai.agents.AiTaskPlatform.troubleshoot.investigation import compact_turns
     from app.core.database import SessionLocal
 
     try:
@@ -326,8 +333,11 @@ def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=No
             ).first():
                 return False
             by_comment = {e["comment"]: e for e in entries}
+            if prior := by_comment.get(turn["comment"]):
+                if prior.get("archive") and prior.get("env") == turn.get("env"):
+                    turn["archive"] = prior["archive"]
             by_comment[turn["comment"]] = turn
-            entries = [by_comment[k] for k in sorted(by_comment)[-MAX_TURNS:]]
+            entries = compact_turns([by_comment[k] for k in sorted(by_comment)])
         else:
             if int(row.covered_comment_id or 0) > covered_comment_id:
                 return False
