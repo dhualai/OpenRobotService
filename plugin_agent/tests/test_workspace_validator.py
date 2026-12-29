@@ -84,3 +84,31 @@ def test_validator_rejects_id_dir_mismatch(make_plugin):
     (root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     report = validate_plugin(root, run_tests=False)
     assert any("目录名" in e for e in report["errors"])
+
+
+def test_validator_requires_orchestration_doc_for_flow_interfaces(make_plugin):
+    code = 'PATH = "/TaskFlow/usp/task"\ndef run_once(config):\n    return {}\n'
+    flow_ifaces = [{"id": "flow.task.create", "method": "POST", "path": "/TaskFlow/usp/task", "usage": "x"}]
+    compat_without = {"interface_doc": "V2.5", "min_usp_version": None}
+    root = make_plugin(plugin_id="flow-missing-doc", plugin_code=code, manifest_override={
+        "interfaces": flow_ifaces, "usp_compat": compat_without,
+    })
+    report = validate_plugin(root, run_tests=False)
+    assert any("orchestration_doc" in e for e in report["errors"])
+
+    compat_with = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+    root2 = make_plugin(plugin_id="flow-ok-doc", plugin_code=code, manifest_override={
+        "interfaces": flow_ifaces, "usp_compat": compat_with,
+    })
+    report2 = validate_plugin(root2, run_tests=False)
+    assert report2["ok"] is True, report2["errors"]
+
+
+def test_validator_accepts_shared_path_declared_by_flow_id(make_plugin):
+    code = 'PATH = "/storagePlatform/storage/queryStorage"\ndef run_once(config):\n    return {}\n'
+    compat_with = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+    root = make_plugin(plugin_id="shared-path", plugin_code=code, manifest_override={
+        "interfaces": [{"id": "flow.storage.query"}], "usp_compat": compat_with,
+    })
+    report = validate_plugin(root, run_tests=False)
+    assert report["ok"] is True, report["errors"]

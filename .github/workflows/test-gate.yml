@@ -124,6 +124,7 @@ jobs:
       REAL_U1_PASSWORD: ${{ secrets.REAL_U1_PASSWORD }}
       REAL_U2_PASSWORD: ${{ secrets.REAL_U2_PASSWORD }}
       UI_REGRESSION_CLEANUP_PASSWORD: ${{ secrets.UI_REGRESSION_CLEANUP_PASSWORD }}
+      UI_REGRESSION_PAUSE_PASSWORD: ${{ secrets.UI_REGRESSION_PAUSE_PASSWORD }}
 
   confirmed-s13-bug:
     name: File a confirmed S13 bug in test
@@ -997,6 +998,7 @@ jobs:
           fi
           if [ -n "$DEPLOYMENT_RUN_ID" ]; then
             ui_args+=(--show-ticket-rework --deployment-commit "$TEST_GATE_SHA")
+            ui_args+=(--module-entry-evidence automation/output/ui-module-entries/module-entry-evidence.json)
             s13_result=automation/output/confirmed-s13-bug/s13-bug-result.json
             if [ -s "$s13_result" ]; then
               ui_args+=(--s13-bug-result "$s13_result")
@@ -1111,6 +1113,7 @@ jobs:
               load_ticket_transfer_evidence, load_ticket_rework_evidence,
           )
           from automation.src.reporting.report_data import load_results, read_object
+          from automation.src.reporting.module_entry_evidence import load_module_entry_evidence
 
           commit = os.environ["TEST_GATE_SHA"]
           run_id = os.environ["GITHUB_RUN_ID"]
@@ -1175,6 +1178,10 @@ jobs:
                       run_id=run_id, run_attempt=attempt,
                   ),
                   browser_logs=browser_logs,
+                  module_entry_evidence=load_module_entry_evidence(
+                      output / "ui-module-entries/module-entry-evidence.json", commit=commit,
+                      run_id=run_id, attempt=attempt,
+                  ),
               ),
               encoding="utf-8",
           )

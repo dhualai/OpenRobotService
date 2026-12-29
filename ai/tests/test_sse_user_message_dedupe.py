@@ -1,9 +1,9 @@
 """SSE 用户消息幂等复用：兼容双重 JSON 编码的 metadata_。"""
+
 import json
 from types import SimpleNamespace
 
 from ai.api.router import _meta_client_message_id, _pick_existing_user_message_id
-
 
 CID = "17973983261888hyj"
 

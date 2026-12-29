@@ -121,6 +121,7 @@ const LearnerHome = lazyImport(() => import('@/pages/learning/LearnerHome'));
 const LearningReviewDetail = lazyImport(() => import('@/pages/learning/LearningReviewDetail'));
 const LearnerStudy = lazyImport(() => import('@/pages/learning/LearnerStudy'));
 const LearnerWrongbook = lazyImport(() => import('@/pages/learning/LearnerWrongbook'));
+const LearnerLeaderboard = lazyImport(() => import('@/pages/learning/LearnerLeaderboard'));
 // 我的历史奖励（微信商家转账 · 提现入口）：直挂根路由，保留底部 Tab 可点
 const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
 const KnowledgeContribute = lazyImport(() => import('@/pages/knowledge/KnowledgeContribute'));
@@ -141,6 +142,8 @@ const KnowledgeQuestionDetail = lazyImport(() => import('@/pages/admin/Knowledge
 const KnowledgeContributorPage = lazyImport(() => import('@/pages/admin/KnowledgeContributorPage'));
 const KnowledgeReviewPage = lazyImport(() => import('@/pages/admin/KnowledgeReviewPage'));
 const AdminEntries = lazyImport(() => import('@/pages/admin/AdminEntries'));
+// USP 插件中心（后台管理 → 其他 → USP插件中心；全屏页，自带底部三 Tab）
+const PluginCenterPage = lazyImport(() => import('@/pages/plugins/PluginCenterPage'));
 const QuestionGeneration = lazyImport(() => import('@/pages/admin/learning/QuestionGeneration'));
 const DispatchDev = lazyImport(() => import('@/pages/admin/DispatchDev'));
 const TaskPolicyPage = lazyImport(() => import('@/pages/admin/TaskPolicyPage'));
@@ -198,6 +201,7 @@ const AnswerFeedback = lazyImport(() => import('@/pages/admin/AnswerFeedback'));
 const DailyReportManage = lazyImport(() => import('@/pages/admin/DailyReportManage'));
 const DailySummaryAgent = lazyImport(() => import('@/pages/admin/DailySummaryAgent'));
 const WechatManage = lazyImport(() => import('@/pages/admin/WechatManage'));
+const WechatArticlePublish = lazyImport(() => import('@/pages/admin/WechatArticlePublish'));
 const UserProfile = lazyImport(() => import('@/pages/admin/UserProfile'));
 
 // /admin/* 兜底：未匹配到的 admin 子路由会命中这里，
@@ -221,6 +225,8 @@ const router = createBrowserRouter([
     children: [
       { path: '/login', element: <Login /> },
       { path: '/no-permission', element: <NoPermission /> },
+      // USP 插件中心：全屏页（自带底部三 Tab：在线插件开发 / 插件中心 / 我的插件），入口在后台管理 → 其他
+      { path: '/plugins', element: <AuthGuard><PluginCenterPage /></AuthGuard> },
       {
         path: '/version-management',
         element: <AuthGuard><React.Suspense fallback={<div role="status">加载中…</div>}><VersionManagement /></React.Suspense></AuthGuard>,
@@ -244,6 +250,7 @@ const router = createBrowserRouter([
           { path: 'tasks/learning', element: <LearnerHome /> },
           { path: 'tasks/learning/reviews/:taskId', element: <LearningReviewDetail /> },
           { path: 'tasks/learning/wrongbook', element: <LearnerWrongbook /> },
+          { path: 'tasks/learning/leaderboard', element: <LearnerLeaderboard /> },
           { path: 'tasks/learning/:articleId', element: <LearnerStudy /> },
           { path: 'tasks/:id', element: <TaskDetailPage /> },
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
@@ -342,6 +349,7 @@ const router = createBrowserRouter([
                   { path: 'kb/supplement/:id', element: <KnowledgeSupplementDetail /> },
                   { path: 'kb/feedback', element: <AnswerFeedback /> },
                   { path: 'wechat', element: <WechatManage /> },
+                  { path: 'wechat-article', element: <WechatArticlePublish /> },
                   { path: 'profile', element: <UserProfile /> },
                   // 奖励管理：转账测试 + 转账单/奖励记录运维（与「其他」入口页同一个 AdminLayout 壳）
                   { path: 'wxpay-rewards', element: <WxpayRewardManage /> },

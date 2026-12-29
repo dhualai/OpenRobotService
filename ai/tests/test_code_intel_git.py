@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """代码智识 git 集成测试：用 git fast-import 构造小型版本化仓库验证真实检索链路。"""
+
 from __future__ import annotations
 
 import json
@@ -10,7 +11,6 @@ from pathlib import Path
 import pytest
 
 from ai.core.code_intel.facts_index import build_facts_index
-from ai.core.code_intel.manifest import ReleaseManifest
 from ai.core.code_intel.manifest_builder import ManifestBuilder
 from ai.core.code_intel.service import (
     CodeIntelService,
@@ -22,8 +22,12 @@ pytestmark = pytest.mark.asyncio
 
 def _git(args, cwd, timeout=60):
     proc = subprocess.run(
-        ["git", *args], cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=timeout, check=False,
+        ["git", *args],
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[:400])
@@ -46,7 +50,9 @@ def _build_fixture_repo(root: Path):
         stream.append(data)
         stream.append(b"\n")
 
-    def emit_commit(stream: list[bytes], mark: int, msg: str, files: dict[str, str], from_mark: int | None = None):
+    def emit_commit(
+        stream: list[bytes], mark: int, msg: str, files: dict[str, str], from_mark: int | None = None
+    ):
         stream.append(b"commit refs/heads/main\n")
         stream.append(f"mark :{mark}\n".encode())
         stream.append(f"author Test <test@example.com> {1700000000 + mark * 100} +0000\n".encode())
@@ -65,73 +71,87 @@ def _build_fixture_repo(root: Path):
         stream.append(f"from :{mark}\n\n".encode())
 
     stream: list[bytes] = []
-    emit_commit(stream, 1, "feat: 初始化版本", {
-        "src/error_codes.py": (
-            "from enum import Enum\n\n"
-            "class ErrorCode(Enum):\n"
-            "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n"
-            "    ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE = 20104  # 动作模板被通用外设绑定\n"
-        ),
-        "src/service.py": (
-            "DEFAULT_TIMEOUT = 30  # 默认超时秒数\n\n"
-            "def handle_delete(device):\n"
-            "    # 外设删除校验\n"
-            "    if device.point_bound:\n"
-            "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
-            "    return True\n"
-        ),
-        "src/adapter.py": (
-            "def convert_edge(edge):\n"
-            "    edge[\"avoidMap\"] = 31\n"
-            "    return edge\n"
-        ),
-        "requirements.txt": "USP-Core==1.6.5\nrequests==2.32.0\n",
-        ".env": "SECRET_TOKEN=supersecretvalue123\n",
-        "logs/app.log": "error 20050 supersecretvalue123\n",
-        "secrets.json": "{\"token\": \"supersecretvalue123\"}\n",
-        "dist/bundle.js": "console.log('20050 supersecretvalue123');\n",
-    })
+    emit_commit(
+        stream,
+        1,
+        "feat: 初始化版本",
+        {
+            "src/error_codes.py": (
+                "from enum import Enum\n\n"
+                "class ErrorCode(Enum):\n"
+                "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n"
+                "    ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE = 20104  # 动作模板被通用外设绑定\n"
+            ),
+            "src/service.py": (
+                "DEFAULT_TIMEOUT = 30  # 默认超时秒数\n\n"
+                "def handle_delete(device):\n"
+                "    # 外设删除校验\n"
+                "    if device.point_bound:\n"
+                "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
+                "    return True\n"
+            ),
+            "src/adapter.py": ('def convert_edge(edge):\n    edge["avoidMap"] = 31\n    return edge\n'),
+            "requirements.txt": "USP-Core==1.6.5\nrequests==2.32.0\n",
+            ".env": "SECRET_TOKEN=supersecretvalue123\n",
+            "logs/app.log": "error 20050 supersecretvalue123\n",
+            "secrets.json": '{"token": "supersecretvalue123"}\n',
+            "dist/bundle.js": "console.log('20050 supersecretvalue123');\n",
+        },
+    )
     emit_tag(stream, "v2.7.3", 1)
 
-    emit_commit(stream, 2, "feat: 新增 avoidMap 调整与超时默认值", {
-        "src/adapter.py": (
-            "def convert_edge(edge):\n"
-            "    edge[\"avoidMap\"] = 25\n"
-            "    return edge\n"
-        ),
-        "src/service.py": (
-            "DEFAULT_TIMEOUT = 60  # 默认超时秒数\n\n"
-            "def handle_delete(device):\n"
-            "    # 外设删除校验\n"
-            "    if device.point_bound:\n"
-            "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
-            "    return True\n"
-        ),
-    }, from_mark=1)
+    emit_commit(
+        stream,
+        2,
+        "feat: 新增 avoidMap 调整与超时默认值",
+        {
+            "src/adapter.py": ('def convert_edge(edge):\n    edge["avoidMap"] = 25\n    return edge\n'),
+            "src/service.py": (
+                "DEFAULT_TIMEOUT = 60  # 默认超时秒数\n\n"
+                "def handle_delete(device):\n"
+                "    # 外设删除校验\n"
+                "    if device.point_bound:\n"
+                "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
+                "    return True\n"
+            ),
+        },
+        from_mark=1,
+    )
     emit_tag(stream, "v2.8.0", 2)
 
-    emit_commit(stream, 3, "fix: 修复外设删除超时", {
-        "src/service.py": (
-            "DEFAULT_TIMEOUT = 90  # 默认超时秒数\n\n"
-            "def handle_delete(device):\n"
-            "    # 修复外设删除超时校验\n"
-            "    if device.point_bound:\n"
-            "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
-            "    return True\n"
-        ),
-    }, from_mark=2)
+    emit_commit(
+        stream,
+        3,
+        "fix: 修复外设删除超时",
+        {
+            "src/service.py": (
+                "DEFAULT_TIMEOUT = 90  # 默认超时秒数\n\n"
+                "def handle_delete(device):\n"
+                "    # 修复外设删除超时校验\n"
+                "    if device.point_bound:\n"
+                "        raise ErrorCode.DEVICE_POINT_BIND_MAP\n"
+                "    return True\n"
+            ),
+        },
+        from_mark=2,
+    )
     emit_tag(stream, "v2.8.0.1", 3)
 
     marks_path = root / "marks.txt"
     _git(
         ["fast-import", "--quiet", f"--export-marks={marks_path}"],
-        repo, timeout=60,
+        repo,
+        timeout=60,
     ) if False else None
     # fast-import reads stdin
     proc = subprocess.run(
         ["git", "fast-import", "--quiet", f"--export-marks={marks_path}"],
-        cwd=str(repo), input=b"".join(stream), stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, timeout=60, check=False,
+        cwd=str(repo),
+        input=b"".join(stream),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=60,
+        check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[:400])
@@ -150,21 +170,37 @@ def git_fixture(tmp_path_factory):
     commits = {1: marks[1], 2: marks[2], 3: marks[3]}
     manifest_path = root / "manifest.json"
     manifest_data = {
-        "2.7.3": {"type": "release", "repos": {
-            "Base": {"tag": "v2.7.3", "commit": commits[1]},
-        }},
-        "2.8.0": {"type": "release", "repos": {
-            "Base": {"tag": "v2.8.0", "commit": commits[2]},
-        }},
-        "2.8.0.1": {"type": "patch", "based_on": "2.8.0", "inferred": True,
-                    "inferred_summary": "根据 v2.8.0..v2.8.0.1 提交自动推断：Base（fix: 修复外设删除超时）",
-                    "repos": {"Base": {"tag": "v2.8.0.1", "commit": commits[3]}}},
+        "2.7.3": {
+            "type": "release",
+            "repos": {
+                "Base": {"tag": "v2.7.3", "commit": commits[1]},
+            },
+        },
+        "2.8.0": {
+            "type": "release",
+            "repos": {
+                "Base": {"tag": "v2.8.0", "commit": commits[2]},
+            },
+        },
+        "2.8.0.1": {
+            "type": "patch",
+            "based_on": "2.8.0",
+            "inferred": True,
+            "inferred_summary": "根据 v2.8.0..v2.8.0.1 提交自动推断：Base（fix: 修复外设删除超时）",
+            "repos": {"Base": {"tag": "v2.8.0.1", "commit": commits[3]}},
+        },
     }
     manifest_path.write_text(json.dumps(manifest_data, ensure_ascii=False), encoding="utf-8")
-    old_env = {k: os.environ.get(k) for k in (
-        "CODE_INTEL_HOME", "CODE_INTEL_TOOL_TIMEOUT_S", "CODE_INTEL_BUDGET_SECONDS",
-        "CODE_INTEL_MAX_CODE_CALLS", "CODE_INTEL_FACTS_INDEX",
-    )}
+    old_env = {
+        k: os.environ.get(k)
+        for k in (
+            "CODE_INTEL_HOME",
+            "CODE_INTEL_TOOL_TIMEOUT_S",
+            "CODE_INTEL_BUDGET_SECONDS",
+            "CODE_INTEL_MAX_CODE_CALLS",
+            "CODE_INTEL_FACTS_INDEX",
+        )
+    }
     os.environ["CODE_INTEL_HOME"] = str(root)
     os.environ["CODE_INTEL_TOOL_TIMEOUT_S"] = "20"
     os.environ["CODE_INTEL_BUDGET_SECONDS"] = "60"
@@ -204,8 +240,7 @@ async def test_build_manifest_from_fixture_repo(git_fixture):
     assert report["latest_release"] == "2.8.0"
     # 缺 Core 仓库时映射缺失应进入异常报告而不是静默
     assert report["missing_repos"]
-    assert any(i["repo"] == "Base" and i["core_version"] == "1.6.5"
-               for i in report["core_version_misses"])
+    assert any(i["repo"] == "Base" and i["core_version"] == "1.6.5" for i in report["core_version_misses"])
 
 
 async def test_search_code_versioned_and_excludes_secrets(svc):

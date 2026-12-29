@@ -5,7 +5,7 @@ import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from . import skill as skill_mod
 from .catalog import Catalog
@@ -25,7 +25,8 @@ def _build_system_prompt(catalog: Catalog, workspace_root: Path, model: str) -> 
 ## 运行环境信息（由 Agent 运行时注入）
 
 - 当前插件工作区（也是插件目录）：`{workspace_root}`；目录名 = 插件 id（`manifest.json` 的 `id` 必须与目录名一致）。
-- 当前 Skill 版本：`{skill_mod.current_version()}`；接口文档版本：`{catalog.doc_version}`（共 {stats['interfaces']} 个接口：USP 提供 {stats['usp_provides']} 个、客户提供回调 {stats['customer_provides']} 个；危险接口 {stats['danger_count']} 个）。
+- 当前 Skill 版本：`{skill_mod.current_version()}`；接口目录来自两份文档：产品接口文档 `{catalog.doc_version}` + 对外接口文档编排版 `{catalog.orchestration_doc_version}`，共 {stats['interfaces']} 个接口（产品 {stats['product_interfaces']} 个、编排版 {stats['orchestration_interfaces']} 个；USP 提供 {stats['usp_provides']} 个、客户提供回调 {stats['customer_provides']} 个；危险接口 {stats['danger_count']} 个）。
+- 上游 WCS/MES 对接优先使用编排版 `flow.*` 接口；直连/完整字段可用 V2.5 产品接口（无前缀）。
 - 可用工具：search_interfaces / get_interface / read_skill_reference / scaffold_plugin / list_files / read_file / write_file / validate_plugin / smoke_test / package_plugin / finish。
 - 不要臆造接口路径或字段；接口信息必须来自 search_interfaces / get_interface。发现需求文字与接口目录冲突时，以接口目录为准并写进 README 的假设说明。
 - 结束时必须调用 finish 工具；若调用被拒绝，按返回的提示补齐步骤（validate_plugin → smoke_test → package_plugin）。
@@ -53,16 +54,26 @@ class PluginDevAgent:
         max_steps: int = 45,
         verbose: bool = True,
         trace_dir: Optional[Path] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.llm = llm or LLMClient()
         self.catalog = catalog or Catalog()
         self.max_steps = max_steps
         self.verbose = verbose
         self.trace_dir = Path(trace_dir or RUNS_DIR)
+        self.on_event = on_event
 
     def _log(self, msg: str) -> None:
         if self.verbose:
             print(msg, flush=True)
+
+    def _emit(self, event: Dict[str, Any]) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
+        except Exception:  # noqa: BLE001 - 事件回调失败不影响开发流程
+            pass
 
     def _summarize_result(self, name: str, raw: str) -> str:
         try:
@@ -123,6 +134,7 @@ class PluginDevAgent:
             tool_calls = response.get("tool_calls") or []
             if content:
                 self._log(f"  LLM: {content[:240].replace(chr(10), ' ')}")
+                self._emit({"type": "llm", "step": step, "content": content[:300]})
 
             assistant_msg: Dict[str, Any] = {"role": "assistant", "content": response.get("content") or ""}
             if tool_calls:
@@ -159,6 +171,7 @@ class PluginDevAgent:
                     result = toolbox.dispatch(name, args)
                 brief = self._summarize_result(name, result)
                 self._log(f"  -> {name}({_short_args(args)}) : {brief}")
+                self._emit({"type": "tool", "step": step, "name": name, "brief": brief[:300]})
                 if trace:
                     trace[-1].setdefault("results", []).append({"name": name, "brief": brief[:400]})
                 messages.append({"role": "tool", "tool_call_id": tc.get("id"), "content": result})
@@ -187,6 +200,8 @@ class PluginDevAgent:
             ),
         )
         self._save_trace(requirement, result, trace, elapsed, state)
+        self._emit({"type": "done", "ok": result.ok, "steps": result.steps,
+                    "elapsed": elapsed, "summary": result.summary[:500]})
         return result
 
     def _save_trace(self, requirement: str, result: AgentResult, trace: List[Dict[str, Any]],

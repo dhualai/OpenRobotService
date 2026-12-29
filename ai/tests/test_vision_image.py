@@ -60,4 +60,4 @@ def test_batch():
     out = upscale_data_uris([small, big])
     assert len(out) == 2
     assert out[0] != small  # 小图被放大
-    assert out[1] == big    # 大图原样
+    assert out[1] == big  # 大图原样

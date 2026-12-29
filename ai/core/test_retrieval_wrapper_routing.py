@@ -11,28 +11,14 @@
   1. 源码级：RetrievalService 里不许出现 `self._to_thread(`；
   2. 行为级：读卡 / patch 卡真的走 wrapper 的 `_to_thread`（fake 记账），不只是能跑通。
 """
+
 import inspect
 import re
 
 import pytest
 
 from ai.core import retrieval
-
-
-class _Vec:
-    def __init__(self, v):
-        self._v = v
-
-    def tolist(self):
-        return self._v
-
-
-class FakeEmbed:
-    async def embed(self, text):
-        return _Vec([0.1] * 8)
-
-    async def get_dimension(self):
-        return 8
+from ai.tests.fakes import FakeEmbed
 
 
 class FakePoint:
@@ -58,7 +44,7 @@ class FakeQdrant:
         return func(*args, **kwargs)
 
     def scroll(self, collection_name=None, scroll_filter=None, limit=None, **kw):
-        return self._points[:limit or 64], None
+        return self._points[: limit or 64], None
 
     def set_payload(self, collection_name=None, payload=None, points=None):
         self.set_payloads.append((collection_name, dict(payload or {}), list(points or [])))
@@ -78,7 +64,7 @@ def _make_service(monkeypatch, points, collection="col_ticket_cards"):
     return svc
 
 
-def test_retrievalservice_不能自己调_to_thread():
+def test_retrieval_service_delegates_threading():
     """源码级守卫：这一行曾静默失败两个月，别再回来。"""
     assert hasattr(retrieval.QdrantClientWrapper, "_to_thread")
     assert not hasattr(retrieval.RetrievalService, "_to_thread")
@@ -95,7 +81,7 @@ def test_retrievalservice_不能自己调_to_thread():
     )
 
 
-async def test_读方案卡走_wrapper_的线程池入口(monkeypatch):
+async def test_read_solution_card_uses_wrapper(monkeypatch):
     svc = _make_service(monkeypatch, [FakePoint("p1", {"task_id": "T-1", "content": "x"})])
 
     points = await svc._scroll_task_resolution_points("T-1")
@@ -104,7 +90,7 @@ async def test_读方案卡走_wrapper_的线程池入口(monkeypatch):
     assert svc._qdrant.thread_calls == ["scroll"]
 
 
-async def test_没有集合时不碰_qdrant(monkeypatch):
+async def test_missing_collection_skips_qdrant(monkeypatch):
     svc = _make_service(monkeypatch, [], collection="")
 
     assert await svc._scroll_task_resolution_points("T-1") == []
@@ -112,19 +98,19 @@ async def test_没有集合时不碰_qdrant(monkeypatch):
     assert svc._qdrant.thread_calls == []
 
 
-async def test_patch_方案卡走_wrapper_的线程池入口(monkeypatch):
-    svc = _make_service(monkeypatch, [FakePoint("p1", {"task_id": "T-1"}), FakePoint("p2", {"task_id": "T-1"})])
+async def test_patch_solution_card_uses_wrapper(monkeypatch):
+    svc = _make_service(
+        monkeypatch, [FakePoint("p1", {"task_id": "T-1"}), FakePoint("p2", {"task_id": "T-1"})]
+    )
 
     ok = await svc.patch_task_resolution_payload("T-1", {"review_status": "approved"})
 
     assert ok is True
     assert svc._qdrant.thread_calls == ["scroll", "set_payload"]
-    assert svc._qdrant.set_payloads == [
-        ("col_ticket_cards", {"review_status": "approved"}, ["p1", "p2"])
-    ]
+    assert svc._qdrant.set_payloads == [("col_ticket_cards", {"review_status": "approved"}, ["p1", "p2"])]
 
 
-async def test_找不到卡时_patch_不动_qdrant(monkeypatch):
+async def test_missing_card_skips_patch(monkeypatch):
     svc = _make_service(monkeypatch, [])
 
     assert await svc.patch_task_resolution_payload("T-404", {"verified": "confirmed"}) is False
@@ -132,7 +118,7 @@ async def test_找不到卡时_patch_不动_qdrant(monkeypatch):
 
 
 @pytest.mark.parametrize("bad", ["bogus"])
-def test_verified_取值仍受约束(bad):
+def test_invalid_verified_value_is_rejected(bad):
     """顺带钉住：非法 verified 直接 False，不去读卡。"""
     svc = retrieval.RetrievalService.__new__(retrieval.RetrievalService)
 

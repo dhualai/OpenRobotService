@@ -1,26 +1,24 @@
 # -*- coding: utf-8 -*-
 """代码智识模块纯逻辑单测（不依赖真实 git 仓库）。"""
+
 from __future__ import annotations
 
-import asyncio
 import json
-from pathlib import Path
 
 import pytest
 
 from ai.core.code_intel import guard as guard_mod
-from ai.core.code_intel.exclusions import is_excluded_path, is_source_path, sanitize_secret_text
+from ai.core.code_intel.exclusions import is_excluded_path, sanitize_secret_text
 from ai.core.code_intel.facts import (
+    extract_facts_around_lines,
     extract_facts_from_python,
     extract_facts_from_ts,
-    extract_line_facts,
-    extract_facts_around_lines,
     filter_facts_by_domain,
 )
 from ai.core.code_intel.manifest import (
     ReleaseManifest,
-    UnknownVersionError,
     RepoVersionError,
+    UnknownVersionError,
     normalize_version,
 )
 from ai.core.code_intel.query import extract_terms
@@ -44,34 +42,63 @@ def _isolate_code_intel_home(tmp_path, monkeypatch):
 # Manifest 解析
 # ================================================================
 
+
 def _manifest_data():
     return {
         "2.7.3": {
             "type": "release",
             "repos": {
                 "Base": {"tag": "v2.7.3", "commit": "a" * 40, "core": "1.6.5", "core_commit": "c" * 40},
-                "DevicePlatform": {"tag": "v2.7.3", "commit": "b" * 40, "core": "1.6.4", "core_commit": "d" * 40},
+                "DevicePlatform": {
+                    "tag": "v2.7.3",
+                    "commit": "b" * 40,
+                    "core": "1.6.4",
+                    "core_commit": "d" * 40,
+                },
                 "usp-services": {
-                    "tag": "v2.7.3", "commit": "e" * 40,
-                    "algorithm_packages": {"usp_algorithm_ai_map": "0.2.20", "usp_algorithm_task_manager": "0.5.9"},
-                    "algorithm_commits": {"usp-algorithm-ai-map": "f" * 40, "usp-algorithm-task-manager": "1" * 40},
+                    "tag": "v2.7.3",
+                    "commit": "e" * 40,
+                    "algorithm_packages": {
+                        "usp_algorithm_ai_map": "0.2.20",
+                        "usp_algorithm_task_manager": "0.5.9",
+                    },
+                    "algorithm_commits": {
+                        "usp-algorithm-ai-map": "f" * 40,
+                        "usp-algorithm-task-manager": "1" * 40,
+                    },
                 },
             },
         },
         "2.8.0": {
             "type": "release",
             "repos": {
-                "Base": {"tag": "v2.8.0", "commit": "2" * 40, "fallback_from": "2.8.0",
-                         "core": "1.6.6", "core_commit": "c2" * 20},
-                "DevicePlatform": {"tag": "v2.7.3", "commit": "b" * 40, "fallback_from": "2.8.0",
-                                   "core": "1.6.4", "core_commit": "d" * 40},
-                "usp-services": {"tag": "v2.7.3", "commit": "e" * 40, "fallback_from": "2.8.0",
-                                 "algorithm_packages": {"usp_algorithm_ai_map": "0.2.20"},
-                                 "algorithm_commits": {"usp-algorithm-ai-map": "f" * 40}},
+                "Base": {
+                    "tag": "v2.8.0",
+                    "commit": "2" * 40,
+                    "fallback_from": "2.8.0",
+                    "core": "1.6.6",
+                    "core_commit": "c2" * 20,
+                },
+                "DevicePlatform": {
+                    "tag": "v2.7.3",
+                    "commit": "b" * 40,
+                    "fallback_from": "2.8.0",
+                    "core": "1.6.4",
+                    "core_commit": "d" * 40,
+                },
+                "usp-services": {
+                    "tag": "v2.7.3",
+                    "commit": "e" * 40,
+                    "fallback_from": "2.8.0",
+                    "algorithm_packages": {"usp_algorithm_ai_map": "0.2.20"},
+                    "algorithm_commits": {"usp-algorithm-ai-map": "f" * 40},
+                },
             },
         },
         "2.8.0.1": {
-            "type": "patch", "based_on": "2.8.0", "inferred": True,
+            "type": "patch",
+            "based_on": "2.8.0",
+            "inferred": True,
             "inferred_summary": "根据 v2.8.0..v2.8.0.1 提交自动推断：Base（修复超时）",
             "repos": {
                 "Base": {"tag": "v2.8.0.1", "commit": "3" * 40, "core": "1.6.6", "core_commit": "c2" * 20},
@@ -138,6 +165,7 @@ def test_manifest_resolve_repo_fallback_inherit_core_algo():
 # Manifest 生成器纯函数
 # ================================================================
 
+
 def test_manifest_builder_tag_fallback_and_req_parsing():
     from ai.core.code_intel.manifest_builder import (
         _extract_algorithm_versions,
@@ -146,6 +174,7 @@ def test_manifest_builder_tag_fallback_and_req_parsing():
         _resolve_tag_for_version,
         _version_from_patch_text,
     )
+
     assert _parse_tag("v2.7.3") == ("2.7.3", False)
     assert _parse_tag("v2.10.1.1") == ("2.10.1.1", True)
     assert _parse_tag("release-2.7.3") is None
@@ -156,7 +185,8 @@ def test_manifest_builder_tag_fallback_and_req_parsing():
     assert _extract_core_version("foo==1\nUSP-Core==1.6.5\n") == "1.6.5"
     assert _extract_core_version("httpcore==1.0.6\n") is None
     algos = _extract_algorithm_versions(
-        "usp_algorithm_ai_map==0.2.20\nusp_algorithm_task_manager==0.5.9\nrequests==2.0\n")
+        "usp_algorithm_ai_map==0.2.20\nusp_algorithm_task_manager==0.5.9\nrequests==2.0\n"
+    )
     assert algos == {"usp_algorithm_ai_map": "0.2.20", "usp_algorithm_task_manager": "0.5.9"}
     diff = (
         "\x1e" + "c" * 40 + "\n"
@@ -172,21 +202,25 @@ def test_manifest_builder_tag_fallback_and_req_parsing():
 # 排除/脱敏
 # ================================================================
 
-@pytest.mark.parametrize("path,excluded", [
-    (".env", True),
-    ("config/.env.production", True),
-    ("secrets.json", True),
-    ("deploy/private_key.pem", True),
-    ("logs/app.log", True),
-    ("dist/bundle.js", True),
-    ("node_modules/pkg/index.js", True),
-    ("package-lock.json", True),
-    ("src/assets/logo.png", True),
-    ("src/api_doc/robot_detail.openapi.json", False),
-    ("src/adapter/KC_XCP_Adapter.py", False),
-    ("common_utils/api_response_manage/error_codes.py", False),
-    ("../outside.py", True),
-])
+
+@pytest.mark.parametrize(
+    "path,excluded",
+    [
+        (".env", True),
+        ("config/.env.production", True),
+        ("secrets.json", True),
+        ("deploy/private_key.pem", True),
+        ("logs/app.log", True),
+        ("dist/bundle.js", True),
+        ("node_modules/pkg/index.js", True),
+        ("package-lock.json", True),
+        ("src/assets/logo.png", True),
+        ("src/api_doc/robot_detail.openapi.json", False),
+        ("src/adapter/KC_XCP_Adapter.py", False),
+        ("common_utils/api_response_manage/error_codes.py", False),
+        ("../outside.py", True),
+    ],
+)
 def test_exclusions(path, excluded):
     assert is_excluded_path(path) is excluded
 
@@ -203,6 +237,7 @@ def test_secret_text_sanitized():
 # 查询词 / 事实抽取
 # ================================================================
 
+
 def test_extract_terms_keeps_codes_and_identifiers():
     terms = extract_terms("外设删除为什么报 20050 avoidMap 默认值是什么")
     assert "20050" in terms and "avoidMap" in terms
@@ -215,7 +250,7 @@ def test_extract_terms_keeps_codes_and_identifiers():
 
 
 def test_extract_python_enum_error_codes_and_defaults():
-    src = '''from enum import Enum
+    src = """from enum import Enum
 
 DEFAULT_TIMEOUT = 30  # 默认超时秒数
 
@@ -225,7 +260,7 @@ class ErrorCode(Enum):
 
 class Config:
     retry_count = 3  # 重试次数
-'''
+"""
     facts = extract_facts_from_python(src, "common_utils/error_codes.py")
     by_key = {f["key"]: f for f in facts}
     assert by_key["DEVICE_POINT_BIND_MAP"]["kind"] == "error_code"
@@ -235,12 +270,15 @@ class Config:
     assert by_key["retry_count"]["value"] == "3"
     assert by_key["ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE"]["value"] == "20104"
     err_facts = filter_facts_by_domain(facts, "error_code")
-    assert {f["key"] for f in err_facts} >= {"DEVICE_POINT_BIND_MAP", "ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE"}
+    assert {f["key"] for f in err_facts} >= {
+        "DEVICE_POINT_BIND_MAP",
+        "ACTION_TEMPLATE_BIND_PERIPHERAL_DEVICE",
+    }
     assert all(f["key"] != "retry_count" for f in err_facts)
 
 
 def test_extract_python_field_dto_and_route():
-    src = '''class RobotDetailResponse:
+    src = """class RobotDetailResponse:
     robot_id: str
     error_code: str = "OK"
     error_page: int = 1
@@ -248,7 +286,7 @@ def test_extract_python_field_dto_and_route():
 @app.route("/api/robotAnalysis", methods=["POST"])
 def analyze():
     pass
-'''
+"""
     facts = extract_facts_from_python(src, "src/robot_api.py")
     by_key = {f["key"]: f for f in facts}
     assert by_key["error_code"]["kind"] == "field"
@@ -258,7 +296,7 @@ def analyze():
 
 
 def test_extract_ts_enum_and_interface():
-    src = '''export enum AvoidMode {
+    src = """export enum AvoidMode {
   NONE = 0,
   MAP = 22, // 避障模式
 }
@@ -266,7 +304,7 @@ export interface TaskField {
   avoidMap?: number;
   taskPriority: string;
 }
-'''
+"""
     facts = extract_facts_from_ts(src, "src/types.ts")
     keys = {f["key"]: f for f in facts}
     assert keys["MAP"]["value"] == "22"
@@ -284,26 +322,42 @@ def test_line_facts_around_json():
 # 输出守卫
 # ================================================================
 
+
 def _evidence():
-    return [{
-        "tool": "search_code", "internal_only": True,
-        "results": [{
-            "repo": "DevicePlatform", "commit": "abcdef1234567890abcdef1234567890abcdef12",
-            "path": "common_utils/api_response_manage/error_codes.py",
-            "start_line": 10, "end_line": 20, "symbol": "DEVICE_POINT_BIND_MAP",
-            "snippet": 'class ErrorCode(Enum):\n    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n',
-        }],
-        "version": "2.7.3",
-    }, {
-        "tool": "lookup_fact", "internal_only": True,
-        "facts": [{
-            "kind": "error_code", "key": "DEVICE_POINT_BIND_MAP", "value": "20050",
-            "label": "外设绑定了地图点位 无法删除",
-            "path": "common_utils/api_response_manage/error_codes.py", "line": 11,
-            "symbol": "DEVICE_POINT_BIND_MAP",
-            "context": "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除",
-        }],
-    }]
+    return [
+        {
+            "tool": "search_code",
+            "internal_only": True,
+            "results": [
+                {
+                    "repo": "DevicePlatform",
+                    "commit": "abcdef1234567890abcdef1234567890abcdef12",
+                    "path": "common_utils/api_response_manage/error_codes.py",
+                    "start_line": 10,
+                    "end_line": 20,
+                    "symbol": "DEVICE_POINT_BIND_MAP",
+                    "snippet": "class ErrorCode(Enum):\n    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除\n",
+                }
+            ],
+            "version": "2.7.3",
+        },
+        {
+            "tool": "lookup_fact",
+            "internal_only": True,
+            "facts": [
+                {
+                    "kind": "error_code",
+                    "key": "DEVICE_POINT_BIND_MAP",
+                    "value": "20050",
+                    "label": "外设绑定了地图点位 无法删除",
+                    "path": "common_utils/api_response_manage/error_codes.py",
+                    "line": 11,
+                    "symbol": "DEVICE_POINT_BIND_MAP",
+                    "context": "    DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除",
+                }
+            ],
+        },
+    ]
 
 
 def test_guard_passes_normal_chinese_conclusion():
@@ -314,16 +368,19 @@ def test_guard_passes_normal_chinese_conclusion():
     assert clean == text
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("代码如下：\n```python\nprint('x')\n```", "code_block"),
-    ("修改位置在 DevicePlatform/common_utils/api_response_manage/error_codes.py 第 11 行", "file_path"),
-    ("详见 error_codes.py 即可", "file_path"),
-    ("实现是 DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除", "source_overlap"),
-    ("// 外设绑定了地图点位 无法删除", "source_comment"),
-    ("提交 abcdef123456 里改了逻辑", "commit_hash"),
-    ("调用 DEVICE_POINT_BIND_MAP() 即可", "internal_symbol"),
-    ("def handle_delete():\n    return 20050", "source_syntax"),
-])
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("代码如下：\n```python\nprint('x')\n```", "code_block"),
+        ("修改位置在 DevicePlatform/common_utils/api_response_manage/error_codes.py 第 11 行", "file_path"),
+        ("详见 error_codes.py 即可", "file_path"),
+        ("实现是 DEVICE_POINT_BIND_MAP = 20050  # 外设绑定了地图点位 无法删除", "source_overlap"),
+        ("// 外设绑定了地图点位 无法删除", "source_comment"),
+        ("提交 abcdef123456 里改了逻辑", "commit_hash"),
+        ("调用 DEVICE_POINT_BIND_MAP() 即可", "internal_symbol"),
+        ("def handle_delete():\n    return 20050", "source_syntax"),
+    ],
+)
 def test_guard_detects_leaks_and_redacts(text, expected):
     res = guard_mod.scan_output(text, _evidence())
     assert not res.ok
@@ -349,12 +406,15 @@ def test_guard_prompt_injection_fallback_not_empty():
 # 工具预算 / 状态 / 格式化 / Runtime
 # ================================================================
 
+
 def test_status_events_and_labels():
     key, label = tool_label("search_version_diff", {"from_version": "2.5.3", "to_version": "2.7.3"})
     assert key == "status_comparing_versions"
     assert label == "对比版本差异中…"
     # 版本号仍保留在 detail 字段（服务端排查/前端不展示）
-    _ev = status_event("search_version_diff", "start", detail={"from_version": "2.5.3", "to_version": "2.7.3"})
+    _ev = status_event(
+        "search_version_diff", "start", detail={"from_version": "2.5.3", "to_version": "2.7.3"}
+    )
     assert _ev["label"] == "对比版本差异中…"
     assert _ev["detail"] == {"from_version": "2.5.3", "to_version": "2.7.3"}
     start = status_event("search_code", "start", detail={"version": "2.7.3"})
@@ -371,12 +431,22 @@ def test_status_events_and_labels():
 
 def test_format_result_internal_only_and_limits():
     res = {
-        "tool": "search_code", "internal_only": True, "version": "2.7.3",
-        "query": "avoidMap", "results": [{
-            "repo": "RobotAdapter", "version": "2.7.3", "commit": "ab" * 20,
-            "path": "src/adapter/KC_XCP_Adapter.py", "start_line": 180, "end_line": 190,
-            "symbol": "convert", "snippet": "edge['avoidMap'] = 31\n" * 10,
-        }],
+        "tool": "search_code",
+        "internal_only": True,
+        "version": "2.7.3",
+        "query": "avoidMap",
+        "results": [
+            {
+                "repo": "RobotAdapter",
+                "version": "2.7.3",
+                "commit": "ab" * 20,
+                "path": "src/adapter/KC_XCP_Adapter.py",
+                "start_line": 180,
+                "end_line": 190,
+                "symbol": "convert",
+                "snippet": "edge['avoidMap'] = 31\n" * 10,
+            }
+        ],
     }
     text = format_result_for_model("search_code", res)
     assert "internal_only" in text
@@ -391,8 +461,7 @@ class _FakeService:
 
     def search_code(self, query, **kwargs):
         self.calls.append(("search_code", query))
-        return {"tool": "search_code", "internal_only": True, "version": "2.7.3",
-                "results": [], "notes": []}
+        return {"tool": "search_code", "internal_only": True, "version": "2.7.3", "results": [], "notes": []}
 
     def lookup_fact(self, domain, key, **kwargs):
         self.calls.append(("lookup_fact", key))
@@ -400,9 +469,14 @@ class _FakeService:
 
     def search_version_diff(self, from_version, to_version, query="", **kwargs):
         self.calls.append(("search_version_diff", to_version))
-        return {"tool": "search_version_diff", "internal_only": True,
-                "from_version": from_version, "to_version": to_version,
-                "matched": False, "changes": []}
+        return {
+            "tool": "search_version_diff",
+            "internal_only": True,
+            "from_version": from_version,
+            "to_version": to_version,
+            "matched": False,
+            "changes": [],
+        }
 
     def read_code(self, *args, **kwargs):
         self.calls.append(("read_code", args[1]))
@@ -443,6 +517,7 @@ async def test_runtime_timeout_degrades_safely():
     class _SlowSvc(_FakeService):
         def search_code(self, query, **kwargs):
             import time
+
             time.sleep(0.5)
             return {"tool": "search_code", "internal_only": True}
 
@@ -454,6 +529,7 @@ async def test_runtime_timeout_degrades_safely():
 
 def test_service_singleton_get_code_intel_service_no_override(tmp_path, monkeypatch):
     from ai.core.code_intel import service as service_mod
+
     monkeypatch.setenv("CODE_INTEL_HOME", str(tmp_path))
     svc = service_mod.get_code_intel_service()
     assert svc is not None
@@ -462,6 +538,7 @@ def test_service_singleton_get_code_intel_service_no_override(tmp_path, monkeypa
 
 def test_audit_write(tmp_path, monkeypatch):
     from ai.core.code_intel import audit as audit_mod
+
     monkeypatch.setattr(audit_mod, "audit_log_path", lambda: tmp_path / "audit.jsonl")
     audit_mod.write_audit({"kind": "code_tool", "tool": "search_code", "status": "ok"})
     lines = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()

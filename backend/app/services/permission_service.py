@@ -1,4 +1,5 @@
 from typing import Dict, List, Optional, Any
+import os
 import time
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,6 +26,24 @@ PERM_PROJECT_INFO_TEMPLATE = "frontend:admin:project-info-template:show"
 PERM_PROJECT_LEDGER_IMPORT = "frontend:admin:project-ledger-import:show"
 PERM_KNOWLEDGE_CONTRIBUTION = "frontend:admin:knowledge:show"
 
+# USP 插件中心入口（后台管理 → 其他 → USP插件中心）：默认派生给全局角色「开发者」「超级管理员」，
+# 智能规划研究院部门成员（兼容新旧两个部门 ID/路径名称）默认可见（PLUGIN_CENTER_DEPT_ID / 名称可覆盖），
+# 其他角色可在权限管理里显式勾选；前端入口与 /plugins 页面都读这个码（超管名单风味茄子/胡健楠前端另行放行）。
+PERM_PLUGIN_CENTER = "frontend:admin:plugin-center:show"
+PLUGIN_CENTER_DEPT_ID = os.getenv("PLUGIN_CENTER_DEPT_ID", "")
+PLUGIN_CENTER_DEPT_NAME = os.getenv("PLUGIN_CENTER_DEPT_NAME", "智能规划研究院")
+
+
+def is_plugin_center_department(department_id: Optional[str], department_name: Optional[str] = None) -> bool:
+    """插件中心默认可见部门：智能规划研究院（按部门 ID 或名称，兼容历史数据与组织架构调整）。"""
+    from app.modules.admin.api.kb_scope import is_kb_department
+    if is_kb_department(department_id):
+        return True
+    if PLUGIN_CENTER_DEPT_ID and str(department_id or "") == PLUGIN_CENTER_DEPT_ID:
+        return True
+    name = (department_name or "").strip()
+    return name == PLUGIN_CENTER_DEPT_NAME or name.split("/")[-1] == PLUGIN_CENTER_DEPT_NAME
+
 # 后台「公告管理」（活动中心公告的发布 / 下线 / 置顶）的可见/可调判据。
 # 公告是运营动作，默认只开给全局角色「超级管理员」（admin 账号照旧直通）；
 # 其他角色要在权限管理里显式勾选——该码由 announcement.ensure_announcement_permission
@@ -48,7 +67,7 @@ PERM_KB_ADMIN = "frontend:kb:admin"
 # 「拥有哪个全局角色 → 额外获得哪些权限码」。开发者 / 超级管理员可编辑详情模板；
 # 一键导入全部项目、公告管理只开给超级管理员（admin 账号照旧直通）。
 _GLOBAL_ROLE_DERIVED_PERMISSIONS: Dict[str, tuple] = {
-    "开发者": (PERM_PROJECT_INFO_TEMPLATE,),
+    "开发者": (PERM_PROJECT_INFO_TEMPLATE, PERM_PLUGIN_CENTER),
     "超级管理员": (
         PERM_PROJECT_INFO_TEMPLATE,
         PERM_PROJECT_LEDGER_IMPORT,
@@ -56,6 +75,7 @@ _GLOBAL_ROLE_DERIVED_PERMISSIONS: Dict[str, tuple] = {
         PERM_LEARNING,
         PERM_KB_ADMIN,
         PERM_AI_REVIEW_LEDGER,
+        PERM_PLUGIN_CENTER,
     ),
 }
 _user_roles_cache: Dict[str, Dict[str, Any]] = {}
@@ -401,6 +421,9 @@ class PermissionService:
                 dept = db.query(Department).filter(Department.id == did).first()
                 if dept:
                     department_name = dept.name
+            # 插件中心：智能规划研究院部门成员默认获得入口权限码（后端派生 → 前端 hasPermission 直接可读）
+            if is_plugin_center_department(did, department_name):
+                all_permissions.add(PERM_PLUGIN_CENTER)
             usp_org = resolve_usp_organization(db)
             result = {
                 'id': db_user.id,

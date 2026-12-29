@@ -1,19 +1,30 @@
 # -*- coding: utf-8 -*-
 """lookup_ticket 无号形态（我的工单清单）格式化块的单测。"""
+
 from ai.agents.AiDiagnosisPlatform.pipeline import (
-    AiDiagnosisPlatform,
     _TICKET_STATUS_CN,
+    AiDiagnosisPlatform,
 )
 
 fmt = AiDiagnosisPlatform._format_user_tickets_block
 
 _ROWS = [
-    {"id": 632, "title": "电梯外设频繁离线", "status": "IN_PROGRESS",
-     "project_name": "某仓储项目", "created_at": "2026-09-08 10:00:00",
-     "is_assignee_only": False},
-    {"id": 606, "title": "用户统计日期范围超7天报错", "status": "RESOLVED",
-     "project_name": None, "created_at": "2026-09-05 08:00:00",
-     "is_assignee_only": True},
+    {
+        "id": 632,
+        "title": "电梯外设频繁离线",
+        "status": "IN_PROGRESS",
+        "project_name": "某仓储项目",
+        "created_at": "2026-09-08 10:00:00",
+        "is_assignee_only": False,
+    },
+    {
+        "id": 606,
+        "title": "用户统计日期范围超7天报错",
+        "status": "RESOLVED",
+        "project_name": None,
+        "created_at": "2026-09-05 08:00:00",
+        "is_assignee_only": True,
+    },
 ]
 
 
@@ -47,9 +58,19 @@ def test_status_map_has_canceled():
 
 
 def test_long_title_and_project_caps():
-    b = fmt([{"id": 1, "title": "标" * 60, "status": "new",
-              "project_name": "项" * 30,
-              "created_at": "2026-09-01 00:00:00",
-              "is_assignee_only": False}], 1, False)
+    b = fmt(
+        [
+            {
+                "id": 1,
+                "title": "标" * 60,
+                "status": "new",
+                "project_name": "项" * 30,
+                "created_at": "2026-09-01 00:00:00",
+                "is_assignee_only": False,
+            }
+        ],
+        1,
+        False,
+    )
     assert "标" * 40 in b and "标" * 41 not in b
     assert "项" * 20 in b and "项" * 21 not in b

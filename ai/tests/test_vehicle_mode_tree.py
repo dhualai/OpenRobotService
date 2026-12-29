@@ -75,6 +75,7 @@ def tree(kb: Path) -> list:
 
 # ---- 解析 ----
 
+
 def test_parse_categories_and_skip_admin_sections(tree):
     names = [c["name"] for c in tree]
     assert names == ["车辆停着不动（任务中断）", "堆叠/堆垛失败"]
@@ -101,9 +102,9 @@ def test_parse_missing_tree_returns_empty(tmp_path):
 
 # ---- 匹配 ----
 
+
 def test_match_category_scene_option_deep(tree):
-    assert _match_tree_step("堆叠/堆垛失败", tree, {})[
-        "kind"] == "category"
+    assert _match_tree_step("堆叠/堆垛失败", tree, {})["kind"] == "category"
     nav = {"category": "车辆停着不动（任务中断）"}
     assert _match_tree_step("1.1 行驶途中/半路停下", tree, nav)["kind"] == "scene"
     nav2 = {**nav, "scene": "1.1 行驶途中/半路停下"}
@@ -122,6 +123,7 @@ def test_match_cross_category_jump_and_miss(tree):
 
 
 # ---- 组装（含话术多样化与 nav 写回）----
+
 
 def test_reply_category_with_scenes(tree, kb):
     vm = {"model": "XQE"}
@@ -150,7 +152,10 @@ def test_reply_option_leaf_clears_nav(tree, kb):
 
 
 def test_reply_deep_entry_then_deep_leaf(tree, kb):
-    vm = {"model": "XQE", "tree_nav": {"category": "车辆停着不动（任务中断）", "scene": "1.1 行驶途中/半路停下"}}
+    vm = {
+        "model": "XQE",
+        "tree_nav": {"category": "车辆停着不动（任务中断）", "scene": "1.1 行驶途中/半路停下"},
+    }
     r = tree_direct_reply("无任何提示/正常显示", vm, "XQE", kb_root=kb, rng=random.Random(1))
     assert r["action"] == "ask"
     assert r["choices"] == ["无绿色路径", "有路径但车不动"]
@@ -180,6 +185,7 @@ def test_reply_free_text_returns_none(tree, kb):
 
 # ---- ORS-1082：分叉树按解析出的主目录找（model 是录入车型，不是目录名）----
 
+
 def test_tree_direct_reply_uses_primary_subpath(tree, kb):
     """录入车型 XQE122、车系目录 XQE → 必须靠 subpath 命中树。
 
@@ -187,18 +193,24 @@ def test_tree_direct_reply_uses_primary_subpath(tree, kb):
     LLM 慢路径），这是「扫码后点选项不秒回」的隐性原因之一。
     """
     vm = {}
-    r = tree_direct_reply("车辆停着不动（任务中断）", vm, "XQE122",
-                          kb_root=kb, subpath="vehicle_models/XQE", rng=random.Random(1))
+    r = tree_direct_reply(
+        "车辆停着不动（任务中断）",
+        vm,
+        "XQE122",
+        kb_root=kb,
+        subpath="vehicle_models/XQE",
+        rng=random.Random(1),
+    )
     assert r is not None
     assert r["kind"] == "category"
     # 不给 subpath（按录入串找目录）→ 找不到树 → None
-    assert tree_direct_reply("车辆停着不动（任务中断）", vm, "XQE122",
-                             kb_root=kb) is None
+    assert tree_direct_reply("车辆停着不动（任务中断）", vm, "XQE122", kb_root=kb) is None
 
 
 # ================================================================
 # 管线短路集成：命中树零 LLM 零检索；自由输入穿透走 AI
 # ================================================================
+
 
 async def _drive(platform, sid, query):
     """按真实入口跑一轮（对齐 test_vehicle_mode_pipeline._drive_stream）。"""
@@ -207,8 +219,7 @@ async def _drive(platform, sid, query):
     mem = await platform._memory_manager.get_memory(sid)
     if "vehicle_mode" not in mem.metadata:
         mem.metadata["vehicle_mode"] = {"model": "XQE"}
-    state = AgentState(session_id=sid, phase="idle",
-                       original_query=query, problem_summary=query)
+    state = AgentState(session_id=sid, phase="idle", original_query=query, problem_summary=query)
     request = type("R", (), {})()
     request.session_id = sid
     request.query = query
@@ -235,6 +246,7 @@ async def test_pipeline_tree_shortcut_zero_llm(platform, kb, monkeypatch):
     """点类目按钮（精确类目名）→ 秒回下一层选项，零检索零 LLM，
     choices 全量直出（不受 LLM 幻觉闸门的 ≤3 条截断）。"""
     import ai.api.vehicle_mode as vm_mod
+
     monkeypatch.setattr(vm_mod, "_default_kb_root", lambda: kb)
     sid = "tree-shortcut-cat"
     platform._retriever.retrieve_domain_dual = _boom_async
@@ -253,7 +265,9 @@ async def test_pipeline_tree_leaf_and_free_text_falls_through(platform, kb, monk
     穿透到正常 AI 链路（LLM 被调用，且 turns 带完整树导览上下文）。"""
     import json as _json
     from unittest.mock import AsyncMock
+
     import ai.api.vehicle_mode as vm_mod
+
     monkeypatch.setattr(vm_mod, "_default_kb_root", lambda: kb)
     sid = "tree-leaf-free"
 
@@ -270,11 +284,20 @@ async def test_pipeline_tree_leaf_and_free_text_falls_through(platform, kb, monk
     # 自由输入：树不命中 → 正常链路。检索给空、LLM 给合法 JSON answer。
     async def _dual(q, domain, top_k=8, query_filter=None):
         return [], []
+
     platform._retriever.retrieve_domain_dual = _dual
-    _free_reply = ('```json\n' + _json.dumps({
-        "thinking": "树外自由输入", "action": "answer",
-        "message": "刚才那个问题我再补充问下。",
-    }, ensure_ascii=False) + '\n```')
+    _free_reply = (
+        "```json\n"
+        + _json.dumps(
+            {
+                "thinking": "树外自由输入",
+                "action": "answer",
+                "message": "刚才那个问题我再补充问下。",
+            },
+            ensure_ascii=False,
+        )
+        + "\n```"
+    )
     # stream 保持 None（conftest 同款约定）：pipeline 判定不支持流式 → 走 complete()
     platform._llm_client.stream = None
     platform._llm_client.complete = AsyncMock(return_value=_free_reply)

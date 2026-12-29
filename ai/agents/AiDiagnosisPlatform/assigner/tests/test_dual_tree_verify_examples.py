@@ -11,4 +11,6 @@ def test_build_branches_returns_dual_tree_examples():
     assert dual
     for example in dual:
         assert example["id"].startswith("dual-")
-        assert all(example.get(field) for field in ("label", "title", "desc", "expect_domain", "expect_skill"))
+        assert all(
+            example.get(field) for field in ("label", "title", "desc", "expect_domain", "expect_skill")
+        )

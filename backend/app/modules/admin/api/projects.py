@@ -17,7 +17,7 @@ from app.modules.admin.services.permission_service import PermissionService
 from app.modules.admin.utils_das.config import security, DEBUG_MODE
 from app.core.database import db_manager, get_async_db as get_db
 from app.modules.admin.api.auth import get_request_actor_optional, require_permission, get_current_active_user_from_token, has_permission_code
-from app.modules.admin.api.kb_scope import KB_DEPT_ID
+from app.modules.admin.api.kb_scope import is_kb_department
 import logging
 
 logger = logging.getLogger("admin")
@@ -27,7 +27,7 @@ project_router = APIRouter(prefix="/projects", tags=["admin-projects"])
 
 def _get_manual_contact(user_id: str) -> Dict[str, Any]:
     user = db_manager.get_user_by_id(user_id)
-    if not user or user.get("id") != user_id or user.get("department_id") != KB_DEPT_ID or user.get("status") != "active":
+    if not user or user.get("id") != user_id or not is_kb_department(user.get("department_id")) or user.get("status") != "active":
         raise HTTPException(status_code=422, detail="项目对接人须为智能规划研究院在职人员")
     return user
 

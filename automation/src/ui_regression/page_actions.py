@@ -183,16 +183,48 @@ class UiPageActions:
                 f"确认接单失败: HTTP {response_info.value.status}"
             )
 
+    def open_next_step_picker(self) -> Locator:
+        self._click_test_id("task-complete-step")
+        picker = self.page.get_by_test_id("task-step-next")
+        expect(picker).to_be_visible(timeout=10_000)
+        return picker
+
+    def reassign_ticket(self, ticket_id: int, username: str, display_name: str) -> Response:
+        """Assign an active ticket through its detail-page dialog."""
+        page = self.page
+        dialog = page.locator(".ticket-edit").filter(
+            has=page.get_by_role("heading", name="重新指派", exact=True),
+        )
+        page.get_by_role("button", name="重新指派", exact=True).click()
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button", name="请选择处理人").click()
+
+        picker = dialog.locator(".user-select__panel")
+        picker.get_by_role("textbox").fill(username)
+        option = picker.locator(".user-select__item").filter(
+            has=page.locator(".user-select__item-name").get_by_text(display_name, exact=True),
+        )
+        expect(option).to_have_count(1)
+        option.click()
+        dialog.get_by_role("button").filter(
+            has=page.get_by_text("阶段转派", exact=True),
+        ).click()
+        with page.expect_response(
+            lambda response: response.request.method == "PUT"
+            and urlsplit(response.url).path.endswith(f"/api/tasks/{ticket_id}"),
+        ) as transfer_result:
+            dialog.get_by_role("button", name="确认指派", exact=True).click()
+        return transfer_result.value
+
     def complete_current_step(
         self,
         *,
         next_step_name: str | None = None,
         end_time: str | None = None,
         ticket_id: int | None = None,
+        picker_open: bool = False,
     ) -> None:
-        self._click_test_id("task-complete-step")
-        step_select = self.page.get_by_test_id("task-step-next")
-        expect(step_select).to_be_visible(timeout=10_000)
+        step_select = self.page.get_by_test_id("task-step-next") if picker_open else self.open_next_step_picker()
         if next_step_name:
             matching_options = step_select.locator("option").filter(
                 has_text=next_step_name
@@ -227,8 +259,11 @@ class UiPageActions:
         if response.status != 200:
             raise StepAdvanceError(response)
 
-    def resolve_ticket(self, summary: str) -> None:
-        self._click_test_id("task-resolve")
+    def resolve_ticket(self, summary: str, *, button_name: str | None = None) -> None:
+        if button_name is None:
+            self._click_test_id("task-resolve")
+        else:
+            self.page.get_by_role("button", name=button_name, exact=True).click()
         self._fill_test_id("task-resolution-summary", summary)
         with self.page.expect_response(
             lambda response: "/status" in response.url

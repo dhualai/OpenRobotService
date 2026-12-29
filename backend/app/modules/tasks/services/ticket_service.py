@@ -461,6 +461,7 @@ class TicketService:
         )
 
         async with db.begin():
+            _new_participants: List[str] = []
             db_ticket = Ticket(
                 title=ticket_data.title,
                 description=processed_description,
@@ -487,12 +488,13 @@ class TicketService:
             db.add(db_ticket)
             await db.flush()
 
-            # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
+            # 项目工单默认相关参与人（如张会丽）：写参与关系，事务提交后发参与人通知
             for _participant_username in project_default_participants(
                 ticket_data.project_id, ticket_data.project_name,
                 ticket_data.ticket_type, ticket_data.title,
             ):
                 db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
+                _new_participants.append(_participant_username)
 
             # ── USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
             task_type_str = str(getattr(ticket_data.ticket_type, "value", ticket_data.ticket_type) or "").strip().lower()
@@ -521,6 +523,7 @@ class TicketService:
                                 role=_role,
                                 set_by=_set_by_username,
                             ))
+                            _new_participants.append(_uname)
                     if any(_defaults.values()):
                         logger.info(
                             "create_ticket: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
@@ -586,6 +589,19 @@ class TicketService:
         setattr(ticket, "reporter_name", created_by_name)
         setattr(ticket, "assigned_to_name", created_by_name)
         setattr(ticket, "assignee_name", created_by_name)
+
+        # 新建工单时自动加入的默认参与人（项目工单 + USP 默认业务角色）发送参与人通知
+        if _new_participants:
+            try:
+                await NotificationUtils.send_participant_notification(
+                    ticket_id=ticket.id,
+                    title=ticket.title or "",
+                    operator_name=created_by_name or created_by,
+                    user_names=list(set(_new_participants)),
+                    token=token,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"新建工单参与人通知发送失败 ticket_id={ticket.id}: {e}")
 
         # 新建工单通知：显式指派受理人时（双工单工单2 / 直接指派），通知受理人
         import logging
@@ -1014,6 +1030,24 @@ class TicketService:
             )
             return query.where(Ticket.id.in_(participant_subq))
 
+        # 「需求评审待办」：当前用户是该需求单的评审参与人（task_participant_roles），
+        # 且工单正处于「评审」阶段（requirement + curr_step_name='评审'）。
+        # 用于「待我处理」视图把评审人需要打分的需求单纳入待办。
+        # 安全：忽略前端 value，统一用服务端解析的 current_username。
+        if field_type == 'review_participant':
+            if not current_username:
+                return query.where(Ticket.id.is_(None))
+            keys = TicketService._assignee_match_values(current_username)
+            reviewer_subq = select(TaskParticipantRole.task_id).where(
+                TaskParticipantRole.username.in_(keys) if keys
+                else TaskParticipantRole.username == current_username
+            )
+            return query.where(
+                Ticket.id.in_(reviewer_subq),
+                Ticket.task_type == TaskType.REQUIREMENT,
+                Ticket.curr_step_name == "评审",
+            )
+
         # 「与我相关」人工已读/移除：仅 related 视图带此条件，排除当前用户已标记的工单
         if field_type == 'related_dismissed':
             if not current_username:
@@ -1217,6 +1251,9 @@ class TicketService:
             'followedBy': (None, 'followed'),
             # 「我参与的」：column 留空，特殊类型 participated 走参与人表子查询
             'participatedBy': (None, 'participated'),
+            # 「需求评审待办」：当前用户在该需求单的评审参与人（task_participant_roles）中，
+            # 且工单正处于「评审」阶段（ticket_type=requirement + curr_step_name=评审）
+            'reviewParticipantBy': (None, 'review_participant'),
             # 「与我相关」人工已读/移除：排除当前用户标记过的工单
             'relatedDismissed': (None, 'related_dismissed'),
             # 「我代提的」：created_by 即代理人，语义与 createdBy 相同但语义更清晰

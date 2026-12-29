@@ -1,6 +1,7 @@
 """转发图保存端点测试：qa/forward_image 存文件、返 URL、鉴权 401。"""
+
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -18,8 +19,9 @@ def test_save_and_url(tmp_path, monkeypatch):
     import ai.api.router as router
     import ai.config as config
 
-    monkeypatch.setattr(config, "get_ai_config", lambda: MagicMock(
-        upload_dir=str(tmp_path), media_url_prefix="/api/ai/media"))
+    monkeypatch.setattr(
+        config, "get_ai_config", lambda: MagicMock(upload_dir=str(tmp_path), media_url_prefix="/api/ai/media")
+    )
     monkeypatch.setattr(router, "get_ai_config", config.get_ai_config)
     monkeypatch.setattr(router, "_current_user_from_header", lambda h: ("user1", None))
 
@@ -36,8 +38,9 @@ def test_filename_sanitized(tmp_path, monkeypatch):
     import ai.api.router as router
     import ai.config as config
 
-    monkeypatch.setattr(config, "get_ai_config", lambda: MagicMock(
-        upload_dir=str(tmp_path), media_url_prefix="/api/ai/media"))
+    monkeypatch.setattr(
+        config, "get_ai_config", lambda: MagicMock(upload_dir=str(tmp_path), media_url_prefix="/api/ai/media")
+    )
     monkeypatch.setattr(router, "get_ai_config", config.get_ai_config)
     monkeypatch.setattr(router, "_current_user_from_header", lambda h: ("user1", None))
 
@@ -51,8 +54,9 @@ def test_filename_sanitized(tmp_path, monkeypatch):
 
 
 def test_unauthorized(tmp_path, monkeypatch):
-    import ai.api.router as router
     from fastapi import HTTPException
+
+    import ai.api.router as router
 
     monkeypatch.setattr(router, "_current_user_from_header", lambda h: (None, None))
     with pytest.raises(HTTPException) as ei:

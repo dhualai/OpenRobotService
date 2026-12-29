@@ -45,15 +45,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Optional
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from ai.agents.AiTaskPlatform.schemas import TaskContext
 
-
 # ── 内存 mock LLM ────────────────────────────────────────────
+
 
 class _MockLLM:
     """不调真实 API：complete 按预设意图返回，stream 返回固定文本。"""
@@ -64,21 +62,22 @@ class _MockLLM:
         self.complete_calls: list[str] = []
         self.stream_calls: list[str] = []
 
-    async def complete(self, prompt, system_prompt=None, max_tokens=2000,
-                       temperature=0.1, thinking=False):
+    async def complete(self, prompt, system_prompt=None, max_tokens=2000, temperature=0.1, thinking=False):
         self.complete_calls.append(prompt)
         # Router.classify_full 调 complete 解析 JSON
         if "intent" in prompt.lower() or "意图" in prompt:
-            return json.dumps({
-                "intent": self._intent,
-                "confidence": 0.8,
-                "challenge": self._challenge,
-            }, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "intent": self._intent,
+                    "confidence": 0.8,
+                    "challenge": self._challenge,
+                },
+                ensure_ascii=False,
+            )
         # 其他 complete 调用（fit_ticket_history 等）返回简短文本
         return "（mock 压缩历史）"
 
-    async def stream(self, prompt, system_prompt=None, max_tokens=600,
-                     temperature=0.4):
+    async def stream(self, prompt, system_prompt=None, max_tokens=600, temperature=0.4):
         self.stream_calls.append(prompt)
         yield "（mock 回复）"
 
@@ -142,6 +141,7 @@ def _load_cases() -> list[dict]:
 
 # ── R1: 路由意图断言 ─────────────────────────────────────────
 
+
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c.get("desc", c["query"][:20]))
 @pytest.mark.asyncio
 async def test_router_intent(case):
@@ -153,6 +153,7 @@ async def test_router_intent(case):
 
     mock_llm = _MockLLM(intent=case.get("mock_intent", "general"))
     from ai.agents.AiTaskPlatform.capabilities import Router
+
     cls = await Router.classify_full(
         llm_client=mock_llm,
         query=case["query"],
@@ -162,13 +163,9 @@ async def test_router_intent(case):
 
     if cls:
         if case.get("expect_pure_chat"):
-            assert cls["intent"] == "pure_chat", (
-                f"期望 pure_chat，实际 {cls['intent']} — {case['desc']}"
-            )
+            assert cls["intent"] == "pure_chat", f"期望 pure_chat，实际 {cls['intent']} — {case['desc']}"
         else:
-            assert cls["intent"] != "pure_chat", (
-                f"期望非 pure_chat，实际 {cls['intent']} — {case['desc']}"
-            )
+            assert cls["intent"] != "pure_chat", f"期望非 pure_chat，实际 {cls['intent']} — {case['desc']}"
         if case.get("expect_intent_in"):
             assert cls["intent"] in case["expect_intent_in"], (
                 f"期望 intent 在 {case['expect_intent_in']}，实际 {cls['intent']} — {case['desc']}"
@@ -176,6 +173,7 @@ async def test_router_intent(case):
 
 
 # ── R2: pure_chat 不触发 Supervisor ──────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_pure_chat_skips_fit_history_for_plan():
@@ -186,23 +184,30 @@ async def test_pure_chat_skips_fit_history_for_plan():
     2. _fit_history(for_plan=True) 被 if not is_pure_chat: 条件包裹
     """
     import inspect
+
     from ai.agents.AiTaskPlatform.handlers import discuss_flow
 
-    source = inspect.getsource(discuss_flow.DiscussFlow._discuss_impl)  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
+    source = inspect.getsource(
+        discuss_flow.DiscussFlow._discuss_impl
+    )  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
 
     # 找到 Router 实际调用行（非注释/非 import）
     router_call_line = None
     fit_history_call_line = None
-    for i, line in enumerate(source.split('\n')):
+    for i, line in enumerate(source.split("\n")):
         stripped = line.strip()
         # 跳过注释和 import 行
-        if stripped.startswith('#') or stripped.startswith('from ') or stripped.startswith('import '):
+        if stripped.startswith("#") or stripped.startswith("from ") or stripped.startswith("import "):
             continue
         # Router.classify_full 的实际调用（await 开头或含 = await Router.classify_full）
-        if 'await Router.classify_full' in stripped and router_call_line is None:
+        if "await Router.classify_full" in stripped and router_call_line is None:
             router_call_line = i
         # _fit_history(for_plan=True) 的实际调用
-        if '_fit_history(for_plan=True)' in stripped and 'await ' in stripped and fit_history_call_line is None:
+        if (
+            "_fit_history(for_plan=True)" in stripped
+            and "await " in stripped
+            and fit_history_call_line is None
+        ):
             fit_history_call_line = i
 
     assert router_call_line is not None, "未找到 Router.classify_full 调用"
@@ -214,18 +219,18 @@ async def test_pure_chat_skips_fit_history_for_plan():
 
     # 确认 _fit_history(for_plan=True) 被条件包裹
     # 检查调用之前的最近非空行是否含 if not is_pure_chat
-    lines = source.split('\n')
+    lines = source.split("\n")
     for i in range(fit_history_call_line - 1, -1, -1):
         stripped = lines[i].strip()
-        if stripped and not stripped.startswith('#'):
-            assert 'is_pure_chat' in stripped or 'if not' in stripped, (
-                f"_fit_history(for_plan=True) 应被 if not is_pure_chat 条件包裹，"
-                f"最近的非空行: {stripped}"
+        if stripped and not stripped.startswith("#"):
+            assert "is_pure_chat" in stripped or "if not" in stripped, (
+                f"_fit_history(for_plan=True) 应被 if not is_pure_chat 条件包裹，最近的非空行: {stripped}"
             )
             break
 
 
 # ── R3: 回复非空断言 ─────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_mock_reply_not_empty():
@@ -240,6 +245,7 @@ async def test_mock_reply_not_empty():
 
 # ── R4: 放弃话术检测（复用 signals.is_giveup）──────────────────
 
+
 def test_non_pure_chat_reply_no_giveup():
     """R4：非 pure_chat 路径的回复不能含放弃话术。"""
     from ai.agents.AiTaskPlatform.regression.signals import is_giveup
@@ -251,21 +257,23 @@ def test_non_pure_chat_reply_no_giveup():
     ]
     for reply in sample_replies:
         result = is_giveup(reply)
-        assert not result["giveup"], (
-            f"非 pure_chat 回复不应含放弃话术，命中：{result['hits']}"
-        )
+        assert not result["giveup"], f"非 pure_chat 回复不应含放弃话术，命中：{result['hits']}"
 
 
 # ── 结构性断言：_ask_reanalyze_log 修复验证 ────────────────────
 
+
 def test_ask_reanalyze_log_uses_router_challenge():
     """验证 _ask_reanalyze_log 的计算在 Router 之后（修复既有 bug）。"""
     import inspect
+
     from ai.agents.AiTaskPlatform.handlers import discuss_flow
 
-    source = inspect.getsource(discuss_flow.DiscussFlow._discuss_impl)  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
+    source = inspect.getsource(
+        discuss_flow.DiscussFlow._discuss_impl
+    )  # 主体已移到 _discuss_impl（discuss 入口只做运行登记）
     # Router 赋值 _llm_challenge 的位置
-    router_challenge_pos = source.find("_llm_challenge = bool(_cls.get(\"challenge\"))")
+    router_challenge_pos = source.find('_llm_challenge = bool(_cls.get("challenge"))')
     # _ask_reanalyze_log 计算的位置
     reanalyze_pos = source.find("_ask_reanalyze_log = bool(_llm_challenge)")
     assert 0 < router_challenge_pos < reanalyze_pos, (

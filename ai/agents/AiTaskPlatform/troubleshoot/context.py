@@ -28,6 +28,7 @@ from .resolver import (
     KIND_QUESTION,
     KIND_UNKNOWN,
     classify_kind,
+    declared_kind,
     evidence_hints,
     kind_label,
     resolve_domain,
@@ -179,7 +180,7 @@ def build_investigation_context(
     task_type = str(getattr(ctx, "task_type", "") or "")
 
     if semantic:
-        kind, kind_reason = classify_kind(task_type)
+        kind, kind_reason = declared_kind(task_type)
         domain, domain_reason = "待判断", ""
     else:
         kind, kind_reason = classify_kind(task_type, title, description)
@@ -219,7 +220,7 @@ def build_investigation_context(
         has_discussion=has_discussion,
     )
     rules = _rules_text(kind, has_ssh=ssh_env_id is not None, has_logs=logs > 0)
-    playbook = load_playbook(domain) if kind == KIND_FAULT else ""
+    playbook = load_playbook(domain) if kind == KIND_FAULT and not semantic else ""
 
     return InvestigationContext(
         kind=kind,
@@ -231,7 +232,7 @@ def build_investigation_context(
         evidence=evidence,
         rules=rules,
         playbook=playbook,
-        suggested_evidence=evidence_hints(domain) if domain else [],
+        suggested_evidence=evidence_hints(domain) if domain and not semantic else [],
     )
 
 

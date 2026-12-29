@@ -1,5 +1,6 @@
 import importlib.util
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -199,6 +200,61 @@ async def test_learner_submits_and_reopens_only_own_latest_progress(learning_db,
 
 
 @pytest.mark.asyncio
+async def test_learning_leaderboard_orders_full_completion_and_keeps_retry_time(learning_db, monkeypatch):
+    article_id, question_id = await published_question(learning_db, monkeypatch)
+    learning_db.session.add_all([
+        LearningQuestion(id="second", article_id=article_id, article_version=1, payload=question(),
+            review_status="approved", enabled=True, revision=1, created_at=datetime(2026, 12, 1), updated_at=datetime(2026, 12, 1)),
+        LearningQuestion(id="disabled", article_id=article_id, article_version=1, payload=question(),
+            review_status="approved", enabled=False, revision=1, created_at=datetime(2026, 12, 1), updated_at=datetime(2026, 12, 1)),
+    ])
+    learning_db.session.commit()
+    app = FastAPI()
+    app.include_router(learner_router, prefix="/tasks")
+    app.dependency_overrides[get_async_db] = lambda: learning_db
+    path = "/tasks/learning/leaderboard"
+    with TestClient(app) as client:
+        assert client.get(path).status_code in (401, 403)
+        active_user = "alice"
+        app.dependency_overrides[get_current_active_user_from_token] = lambda: actor(active_user)
+
+        def submit(user, target, minute, choice="A"):
+            nonlocal active_user
+            active_user = user
+            monkeypatch.setattr(service, "utcnow", lambda: datetime(2026, 12, 29, 6, minute))
+            response = client.post(f"/tasks/learning/articles/{article_id}/answer", json={"question_id": target, "answers": [choice]})
+            assert response.status_code == 200, response.text
+
+        assert client.get(path).json()["items"] == []
+        submit("bob", question_id, 1)
+        submit("alice", question_id, 2)
+        submit("voter", question_id, 3)
+        learning_db.session.add_all([
+            LearningAnswer(user_id="voter", article_id=article_id, article_version=1, question_id=question_id,
+                answers=["A"], is_correct=True, created_at=datetime(2026, 12, 29, 6, 4)),
+            LearningAnswer(user_id="voter", article_id=article_id, article_version=0, question_id="second",
+                answers=["A"], is_correct=True, created_at=datetime(2026, 12, 29, 6, 4)),
+            LearningAnswer(user_id="alice", article_id=article_id, article_version=1, question_id="second",
+                answers=["B"], is_correct=False, created_at=datetime(2026, 12, 29, 6, 5)),
+        ])
+        learning_db.session.commit()
+        submit("bob", "second", 10, "B")
+        expected = [
+            {"rank": 1, "name": "提单甲", "completed_at": "2026-12-29T06:05:00Z"},
+            {"rank": 2, "name": "接单乙", "completed_at": "2026-12-29T06:10:00Z"},
+        ]
+        assert client.get(path).json() == {"items": expected, "has_next": False}
+        submit("alice", "second", 15)
+        submit("alice", question_id, 16)
+        assert client.get(path).json() == {"items": expected, "has_next": False}
+        assert client.get(f"{path}?page=2").json() == {"items": [], "has_next": False}
+
+        learning_db.session.execute(LearningArticle.__table__.update().values(enabled=False))
+        learning_db.session.commit()
+        assert client.get(path).json() == {"items": [], "has_next": False}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answer_scope, expected", [
     ("current", 1), ("other_user", 2), ("old_version", 2), ("other_article", 2),
 ])
@@ -220,6 +276,40 @@ async def test_learner_badge_deduplicates_only_own_current_answers(learning_db, 
     await learning_db.commit()
 
     assert await learner_service.question_count(learning_db, actor("alice")) == {"count": expected}
+
+
+@pytest.mark.asyncio
+async def test_learner_orders_questions_and_courses_easy_to_hard(learning_db, monkeypatch):
+    article_id, question_id = await published_question(learning_db, monkeypatch)
+    second = await confirmed_article(learning_db)
+    now = learner_service.utcnow()
+    for item in [
+        LearningQuestion(
+            article_id=article_id, article_version=1,
+            payload={**question(), "stem": "简单题1", "difficulty": "easy"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+        LearningQuestion(
+            article_id=article_id, article_version=1,
+            payload={**question(), "stem": "简单题2", "difficulty": "easy"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+        LearningQuestion(
+            article_id=second["id"], article_version=1,
+            payload={**question(), "stem": "困难题", "difficulty": "hard"},
+            review_status="approved", enabled=True, created_at=now, updated_at=now,
+        ),
+    ]:
+        learning_db.add(item)
+    await learning_db.commit()
+    learner = actor("alice")
+
+    detail = await learner_service.get_article(learning_db, learner, article_id)
+    assert [item["stem"] for item in detail["questions"]][:2] == ["简单题1", "简单题2"]
+    assert detail["questions"][-1]["id"] == question_id
+
+    listed = await learner_service.list_articles(learning_db, learner)
+    assert [item["id"] for item in listed["items"]][:2] == [article_id, second["id"]]
 
 
 @pytest.mark.asyncio
@@ -901,6 +991,25 @@ def test_article_deletion_migration_preserves_existing_articles(learning_db):
             migration.upgrade()
             migration.upgrade()
             assert connection.execute(select(LearningArticle.id, LearningArticle.deleted_at)).one() == ("legacy", None)
+
+
+def test_leaderboard_migration_preserves_existing_answers(learning_db):
+    path = Path(__file__).parents[1] / "alembic/versions/f2b613e4a95c_learning_first_answer_time.py"
+    spec = importlib.util.spec_from_file_location("first_answer_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    answered_at = datetime(2026, 12, 1, 10)
+    table = LearningAnswer.__table__
+    with learning_db.session.get_bind().begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            connection.execute(table.insert().values(id="legacy", user_id="alice", article_id="article",
+                article_version=1, question_id="question", answers=["B"], is_correct=False, created_at=answered_at))
+            migration.upgrade()
+            migration.upgrade()
+            assert connection.execute(select(table.c.answers, table.c.created_at, table.c.first_answered_at)).one() == (
+                ["B"], answered_at, None,
+            )
 
 
 def test_migration_creates_five_tables_and_permission_idempotently(learning_db):

@@ -1,4 +1,5 @@
 """技能反哺与三路打分。"""
+
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import PersonHit
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.catalog import Catalog, SkillLeaf
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.fusion import fuse_score, needs_tie_break, rank_people
@@ -13,8 +14,14 @@ from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.skill_learning import (
 
 def _leaf(name="科钛适配", keywords=None):
     return SkillLeaf(
-        id="s1", product="调度", iface="适配层", name=name,
-        keywords=list(keywords or ["科钛"]), anchor="", engineer_ids=["u1"], domain="调度系统",
+        id="s1",
+        product="调度",
+        iface="适配层",
+        name=name,
+        keywords=list(keywords or ["科钛"]),
+        anchor="",
+        engineer_ids=["u1"],
+        domain="调度系统",
     )
 
 

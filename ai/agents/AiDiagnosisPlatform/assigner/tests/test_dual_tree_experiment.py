@@ -94,31 +94,39 @@ class TestMerge:
 class TestWalk:
     def test_missing_skill_still_returns_org_people(self):
         """正常流程：技能树没有提名时，组织树选定的部门仍能给出人。"""
-        llm = _Llm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"停在规划"}]}',
-            '{"department_id":"d1","reason":"调度部门"}',
-        ])
-        result = asyncio.run(DualTreeExperiment(_catalog()).run(
-            {"title": "页面打不开", "problem_description": "后台白屏", "robot_type": ""},
-            llm,
-        ))
+        llm = _Llm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"停在规划"}]}',
+                '{"department_id":"d1","reason":"调度部门"}',
+            ]
+        )
+        result = asyncio.run(
+            DualTreeExperiment(_catalog()).run(
+                {"title": "页面打不开", "problem_description": "后台白屏", "robot_type": ""},
+                llm,
+            )
+        )
         assert result.issues == []
         assert [person.name for person in result.people] == ["甲", "丁"]
         assert all(person.sides == ["组织"] for person in result.people)
 
     def test_vehicle_anchor_opens_department(self):
         """正常流程：车型对照打开部门，不再请模型选部门。"""
-        llm = _Llm([
-            '{"domains":[{"name":"调度系统","weight":0.8,"reason":"调度"}]}',
-            '{"leaves":[{"id":"1","weight":0.9,"reason":"规划路径中"}]}',
-        ])
-        result = asyncio.run(DualTreeExperiment(
-            _catalog(),
-            vehicle_map={"叉车": "d1"},
-        ).run(
-            {"title": "全部叉车卡在规划路径中", "problem_description": "", "robot_type": "叉车机器人"},
-            llm,
-        ))
+        llm = _Llm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.8,"reason":"调度"}]}',
+                '{"leaves":[{"id":"1","weight":0.9,"reason":"规划路径中"}]}',
+            ]
+        )
+        result = asyncio.run(
+            DualTreeExperiment(
+                _catalog(),
+                vehicle_map={"叉车": "d1"},
+            ).run(
+                {"title": "全部叉车卡在规划路径中", "problem_description": "", "robot_type": "叉车机器人"},
+                llm,
+            )
+        )
         assert result.issues == []
         assert any(event.action == "打开" and event.node_name == "智能规划研究院" for event in result.events)
         assert result.people[0].name == "甲"
@@ -126,7 +134,9 @@ class TestWalk:
 
     def test_light_without_nominate_is_invalid(self):
         """异常流程：没有提名就点亮，痕迹检查会指出来。"""
-        issues = check_trace([
-            WalkEvent("点亮", "技能", "1", "路径规划", "调度", "点亮", "主站"),
-        ])
+        issues = check_trace(
+            [
+                WalkEvent("点亮", "技能", "1", "路径规划", "调度", "点亮", "主站"),
+            ]
+        )
         assert issues

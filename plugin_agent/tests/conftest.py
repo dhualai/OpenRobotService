@@ -121,6 +121,104 @@ def test_run_once_callable():
 '''
 
 
+VALID_FLOW_TRIGGER_CODE = '''"""最小编排版实现：flow.storage.query + flow.task.query + flow.task.create。"""
+from __future__ import annotations
+from usp_client import UspClient
+
+ACTIVE = {"CREATED", "SCHEDULING"}
+
+
+class Plugin:
+    def __init__(self, config, client):
+        self.sources = list(config.get("source_storage_ids") or [])
+        self.targets = list(config.get("target_storage_ids") or [])
+        self.biz_prefix = str(config.get("biz_id_prefix") or "TOS")
+        self.client = client
+
+    def _storages(self, state):
+        data = self.client.request("POST", "/storagePlatform/storage/queryStorage", json_body={
+            "page": 1, "size": 100,
+            "filters": {"field": "occupyState", "op": "eq", "value": state},
+        })
+        return data or []
+
+    def _active_pairs(self):
+        data = self.client.request("GET", "/TaskFlow/usp/tasks", params={
+            "page": 1, "size": 100, "status": "SCHEDULING",
+        })
+        busy_sources, pairs = set(), set()
+        for task in (data or []):
+            if task.get("status") not in ACTIVE:
+                continue
+            nodes = task.get("taskNodeList") or []
+            pick = next((n.get("storageLocationId") for n in nodes if n.get("action") == "pick"), None)
+            drop = next((n.get("storageLocationId") for n in nodes if n.get("action") == "drop"), None)
+            if pick:
+                busy_sources.add(pick)
+            if pick and drop:
+                pairs.add((pick, drop))
+        return busy_sources, pairs
+
+    def run_once(self):
+        full = {s["id"] for s in self._storages("FULL")}
+        empty = {s["id"] for s in self._storages("EMPTY")}
+        sources = [s for s in self.sources if s in full]
+        targets = [t for t in self.targets if t in empty]
+        if not sources or not targets:
+            return {"created": 0}
+        busy_sources, pairs = self._active_pairs()
+        for src in sources:
+            if src in busy_sources:
+                continue
+            for dst in targets:
+                if (src, dst) in pairs:
+                    continue
+                data = self.client.request("POST", "/TaskFlow/usp/task", json_body={
+                    "id": f"{self.biz_prefix}-{src}-{dst}",
+                    "name": "auto-transfer",
+                    "priority": 0,
+                    "taskNodeList": [
+                        {"storageLocationId": src, "action": "pick"},
+                        {"storageLocationId": dst, "action": "drop"},
+                    ],
+                })
+                return {"created": 1, "task_id": (data or {}).get("id"),
+                        "source_task_id": (data or {}).get("sourceTaskId")}
+        return {"created": 0}
+
+
+def run_once(config):
+    client = UspClient(config["usp_base_url"], token=(config.get("usp_token") or None),
+                       timeout=float(config.get("http_timeout_seconds", 10)))
+    return Plugin(config, client).run_once()
+'''
+
+VALID_FLOW_TRIGGER_TEST = '''import json, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def test_manifest_basic():
+    manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == ROOT.name
+    assert manifest["usp_compat"]["orchestration_doc"] == "2026-12-16"
+
+
+def test_run_once_callable():
+    import plugin
+    assert callable(plugin.run_once)
+'''
+
+FLOW_COMPAT = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+FLOW_INTERFACES = [
+    {"id": "flow.storage.query", "method": "POST", "path": "/storagePlatform/storage/queryStorage", "usage": "查库位空满"},
+    {"id": "flow.task.query", "method": "GET", "path": "/TaskFlow/usp/tasks", "usage": "查在途任务"},
+    {"id": "flow.task.create", "method": "POST", "path": "/TaskFlow/usp/task", "usage": "创建任务"},
+]
+
+
 @pytest.fixture
 def make_plugin(tmp_path):
     def _make(*, plugin_id="demo-plugin", plugin_code=None, config=None,

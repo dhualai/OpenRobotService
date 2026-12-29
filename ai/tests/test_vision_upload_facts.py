@@ -1,4 +1,5 @@
 """上传链路集成：小图放大后送 VLM + VLM 字段写入 memory.metadata.vision_facts。"""
+
 import base64
 import io
 from types import SimpleNamespace
@@ -69,14 +70,17 @@ async def test_upload_upscales_image_and_stores_vision_facts():
     mgr = _FakeMgr()
     llm = _FakeLLM()
     cfg = SimpleNamespace(vision_base_url="http://vlm", vision_api_key="k", minio_bucket="b")
-    uf = UploadFile(filename="shot.png", file=io.BytesIO(_small_png()),
-                    headers=Headers({"content-type": "image/png"}))
+    uf = UploadFile(
+        filename="shot.png", file=io.BytesIO(_small_png()), headers=Headers({"content-type": "image/png"})
+    )
 
-    with patch("ai.core.minio_client.minio_client", _FakeMinio()), \
-         patch.object(ai_router, "get_memory_manager", new=AsyncMock(return_value=mgr)), \
-         patch("ai.core.get_llm_client", new=AsyncMock(return_value=llm)), \
-         patch.object(ai_router, "get_ai_config", return_value=cfg), \
-         patch.object(ai_router, "_current_user_from_header", return_value=("tester", False)):
+    with (
+        patch("ai.core.minio_client.minio_client", _FakeMinio()),
+        patch.object(ai_router, "get_memory_manager", new=AsyncMock(return_value=mgr)),
+        patch("ai.core.get_llm_client", new=AsyncMock(return_value=llm)),
+        patch.object(ai_router, "get_ai_config", return_value=cfg),
+        patch.object(ai_router, "_current_user_from_header", return_value=("tester", False)),
+    ):
         events = []
         async for ev in ai_router._upload_events("s-upload", [uf], "", ""):
             events.append(ev)
@@ -110,6 +114,7 @@ async def test_upload_upscales_image_and_stores_vision_facts():
 
 def test_build_image_only_query():
     from ai.api.router import _build_image_only_query
+
     assert _build_image_only_query("", {}) == ""
     assert _build_image_only_query("   ", {}) == ""
     q = _build_image_only_query(
@@ -155,27 +160,44 @@ async def test_upload_image_only_runs_main_diagnosis_sse():
             yield {"event": "status", "data": {"stage": "analyzing", "round": 1}}
             yield {"event": "token", "data": "根据截图，错误码 4201 可能是"}
             yield {"event": "token", "data": "车辆定位模块异常，先检查……"}
-            yield {"event": "result", "data": {"message": "根据截图，错误码 4201 可能是车辆定位模块异常，先检查……", "action": "answer"}}
+            yield {
+                "event": "result",
+                "data": {
+                    "message": "根据截图，错误码 4201 可能是车辆定位模块异常，先检查……",
+                    "action": "answer",
+                },
+            }
 
     mgr = _FakeMgr()
     llm = _DoubleLLM()
     cfg = SimpleNamespace(vision_base_url="http://vlm", vision_api_key="k", minio_bucket="b")
     files = [
-        UploadFile(filename=f"shot{i}.png", file=io.BytesIO(_small_png()),
-                   headers=Headers({"content-type": "image/png"}))
+        UploadFile(
+            filename=f"shot{i}.png",
+            file=io.BytesIO(_small_png()),
+            headers=Headers({"content-type": "image/png"}),
+        )
         for i in (1, 2)
     ]
     fake_pipeline = _FakePipeline()
-    with patch("ai.core.minio_client.minio_client", _FakeMinio()), \
-         patch.object(ai_router, "get_memory_manager", new=AsyncMock(return_value=mgr)), \
-         patch("ai.core.get_llm_client", new=AsyncMock(return_value=llm)), \
-         patch.object(ai_router, "get_pipeline", new=AsyncMock(return_value=fake_pipeline)), \
-         patch.object(ai_router, "get_ai_config", return_value=cfg), \
-         patch.object(ai_router, "_current_user_from_header", return_value=("tester", False)):
+    with (
+        patch("ai.core.minio_client.minio_client", _FakeMinio()),
+        patch.object(ai_router, "get_memory_manager", new=AsyncMock(return_value=mgr)),
+        patch("ai.core.get_llm_client", new=AsyncMock(return_value=llm)),
+        patch.object(ai_router, "get_pipeline", new=AsyncMock(return_value=fake_pipeline)),
+        patch.object(ai_router, "get_ai_config", return_value=cfg),
+        patch.object(ai_router, "_current_user_from_header", return_value=("tester", False)),
+    ):
         resp = await ai_router.upload_files(
-            session_id="s-upload", files=files, message="", language="",
-            web_search="0", skill_id="", attachment_object_path="",
-            authorization="Bearer x", accept="text/event-stream",
+            session_id="s-upload",
+            files=files,
+            message="",
+            language="",
+            web_search="0",
+            skill_id="",
+            attachment_object_path="",
+            authorization="Bearer x",
+            accept="text/event-stream",
         )
         chunks = []
         async for chunk in resp.body_iterator:

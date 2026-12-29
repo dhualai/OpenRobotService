@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from sqlalchemy import Boolean, Column, DateTime, Index, Integer, JSON, String, UniqueConstraint
+from sqlalchemy.dialects.mysql import DATETIME
 
 from app.models.base import Base
 
@@ -98,6 +99,7 @@ class LearningAnswer(Base):
     answers = Column(JSON, nullable=False)  # 用户提交的选项 key 列表，如 ["A", "C"]
     is_correct = Column(Boolean, nullable=False)
     created_at = Column(DateTime, nullable=False)
+    first_answered_at = Column(DateTime().with_variant(DATETIME(fsp=6), "mysql", "mariadb"), nullable=True)
 
 
 class LearningWrongBook(Base):

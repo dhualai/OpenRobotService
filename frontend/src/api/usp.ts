@@ -39,7 +39,7 @@ export type UspVersion = { id: string; semver: string; tags?: string[]; tag?: st
 export type UspVersions = { versions: UspVersion[]; tags: Record<string, { id: string; semver?: string } | null> };
 export type UspReleaseReference = { path: string; date?: string; title?: string; version_id?: string };
 export type UspManagedVersion = { version_id: string; status?: '历史' | '当前' | '计划中'; development_start?: string | null; release?: UspReleaseReference | null };
-export type UspManagedVersions = { items: UspManagedVersion[]; current_version_id: string | null; next_refresh_at?: string; can_edit: boolean };
+export type UspManagedVersions = { items: UspManagedVersion[]; current_version_id: string | null; next_planned_version_id?: string | null; next_refresh_at?: string; can_edit: boolean };
 export type UspVersionSaved = UspManagedVersions & { version_id: string };
 export type UspRelease = { id: string; semver: string; added?: string; fixed?: string; remark?: string };
 export type UspKnowledgeRelease = {
@@ -124,6 +124,10 @@ export function fetchUspManagedVersions(): Promise<UspManagedVersions> {
 
 export function createUspVersion(versionId: string): Promise<UspVersionSaved> {
   return adminRequest('/usp/versions', { method: 'POST', body: JSON.stringify({ version_id: versionId }) });
+}
+
+export function skipUspCurrentVersion(currentId: string, nextId: string): Promise<UspVersionSaved> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(currentId)}/skip`, { method: 'POST', body: JSON.stringify({ version_id: nextId }) });
 }
 
 export function renameUspVersion(versionId: string, targetId: string, fallbackVersionId?: string): Promise<UspVersionSaved> {

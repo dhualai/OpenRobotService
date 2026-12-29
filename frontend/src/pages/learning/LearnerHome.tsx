@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Navbar, Loading, Toast } from 'tdesign-mobile-react';
-import { BookOpen, RefreshCw, CheckCircle, ChevronRight, Trophy, Target, TrendingUp, Sparkles, BookX } from 'lucide-react';
+import { BookOpen, RefreshCw, CheckCircle, ChevronRight, ChevronDown, Trophy, Target, TrendingUp, Sparkles, BookX } from 'lucide-react';
 import { listLearnerArticles, getLearnerProgress, type LearnerArticleSummary, type LearnerProgress } from '@/api/learner';
 import './learner.css';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
@@ -16,6 +16,26 @@ function smartBack(navigate: ReturnType<typeof useNavigate>, fallback: string) {
   }
 }
 
+interface ArticleCategoryGroup {
+  name: string;
+  items: LearnerArticleSummary[];
+}
+
+/** 按分类聚合课程，保持接口返回的分类/文章顺序，便于折叠分组展示 */
+function groupArticlesByCategory(articles: LearnerArticleSummary[]): ArticleCategoryGroup[] {
+  const map = new Map<string, LearnerArticleSummary[]>();
+  const order: string[] = [];
+  for (const article of articles) {
+    const name = (article.category || '').trim() || '未分类';
+    if (!map.has(name)) {
+      map.set(name, []);
+      order.push(name);
+    }
+    map.get(name)!.push(article);
+  }
+  return order.map((name) => ({ name, items: map.get(name)! }));
+}
+
 export default function LearnerHome() {
   const navigate = useNavigate();
   const { learningCount: unanswered } = useTaskCounts();
@@ -24,7 +44,17 @@ export default function LearnerHome() {
   const [progress, setProgress] = useState<LearnerProgress | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
+  const groups = groupArticlesByCategory(articles);
+  const toggleCategory = useCallback((name: string) => {
+    setCollapsedCategories((previous) => {
+      const next = new Set(previous);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -100,14 +130,23 @@ export default function LearnerHome() {
           </div>
         </div>
 
-        {/* 错题本快捷入口 */}
-        <div className="learner-wrongbook-entry" onClick={() => navigate('/tasks/learning/wrongbook')}>
-          <div className="learner-wrongbook-entry__icon"><BookX size={22} /></div>
-          <div className="learner-wrongbook-entry__text">
-            <strong>错题本</strong>
-            <span>曾经答错的题目，可以重新做并标记掌握</span>
-          </div>
-          <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+        <div className="learner-shortcuts">
+          <Link className="learner-wrongbook-entry" to="/tasks/learning/leaderboard">
+            <div className="learner-wrongbook-entry__icon"><Trophy size={22} /></div>
+            <div className="learner-wrongbook-entry__text">
+              <strong>排行榜</strong>
+              <span>越早完成，排名越高</span>
+            </div>
+            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+          </Link>
+          <Link className="learner-wrongbook-entry" to="/tasks/learning/wrongbook">
+            <div className="learner-wrongbook-entry__icon"><BookX size={22} /></div>
+            <div className="learner-wrongbook-entry__text">
+              <strong>错题本</strong>
+              <span>曾经答错的题目，可以重新做并标记掌握</span>
+            </div>
+            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+          </Link>
         </div>
       </section>
 
@@ -134,52 +173,84 @@ export default function LearnerHome() {
           <span>请等待管理员发布知识点</span>
         </div>
       ) : (
-        <div className="learner-list">
-          {articles.map((article) => {
-            const percent = article.total_count > 0 ? Math.round((article.answered_count / article.total_count) * 100) : 0;
+        <div className="learner-category-list">
+          {groups.map((group, groupIndex) => {
+            const collapsed = collapsedCategories.has(group.name);
+            const completedCount = group.items.filter((article) => article.completed).length;
+            const panelId = `learner-category-panel-${groupIndex}`;
             return (
-              <article
-                key={article.id}
-                className={`learner-card ${article.completed ? 'is-completed' : ''}`}
-                onClick={() => navigate(`/tasks/learning/${article.id}`)}
-              >
-                <div className="learner-card__glow" aria-hidden="true" />
-                <div className="learner-card__top">
-                  <span className="learner-card__category">{article.category}</span>
-                  {article.completed ? (
-                    <span className="learner-card__status is-done">
-                      <CheckCircle size={13} /> 已完成
-                    </span>
-                  ) : article.answered_count > 0 ? (
-                    <span className="learner-card__status is-in-progress">
-                      继续学习
-                    </span>
-                  ) : (
-                    <span className="learner-card__status is-new">开始学习</span>
-                  )}
-                </div>
+              <section className="learner-category" key={group.name}>
+                <button
+                  type="button"
+                  className="learner-category__head"
+                  aria-expanded={!collapsed}
+                  aria-controls={panelId}
+                  onClick={() => toggleCategory(group.name)}
+                >
+                  <span className="learner-category__heading">
+                    <ChevronDown
+                      size={16}
+                      className={`learner-category__chevron ${collapsed ? 'is-collapsed' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="learner-category__name">{group.name}</span>
+                    <span className="learner-category__count">{group.items.length} 篇</span>
+                  </span>
+                  <span className="learner-category__meta">
+                    已完成 {completedCount}/{group.items.length}
+                  </span>
+                </button>
+                {!collapsed && (
+                  <div className="learner-category__list" id={panelId}>
+                    {group.items.map((article) => {
+                      const percent = article.total_count > 0 ? Math.round((article.answered_count / article.total_count) * 100) : 0;
+                      return (
+                        <article
+                          key={article.id}
+                          className={`learner-card ${article.completed ? 'is-completed' : ''}`}
+                          onClick={() => navigate(`/tasks/learning/${article.id}`)}
+                        >
+                          <div className="learner-card__glow" aria-hidden="true" />
+                          <div className="learner-card__top">
+                            {article.completed ? (
+                              <span className="learner-card__status is-done">
+                                <CheckCircle size={13} /> 已完成
+                              </span>
+                            ) : article.answered_count > 0 ? (
+                              <span className="learner-card__status is-in-progress">
+                                继续学习
+                              </span>
+                            ) : (
+                              <span className="learner-card__status is-new">开始学习</span>
+                            )}
+                          </div>
 
-                <h3 className="learner-card__title">{article.title}</h3>
+                          <h3 className="learner-card__title">{article.title}</h3>
 
-                {article.summary && (
-                  <p className="learner-card__summary">{article.summary.slice(0, 80)}{article.summary.length > 80 ? '…' : ''}</p>
-                )}
+                          {article.summary && (
+                            <p className="learner-card__summary">{article.summary.slice(0, 80)}{article.summary.length > 80 ? '…' : ''}</p>
+                          )}
 
-                {article.total_count > 0 && (
-                  <div className="learner-card__progress">
-                    <div className="learner-card__progress-bar">
-                      <div className="learner-card__progress-fill" style={{ width: `${percent}%` }} />
-                    </div>
-                    <span className="learner-card__progress-text">
-                      {article.answered_count} / {article.total_count} 题 · {percent}%
-                    </span>
+                          {article.total_count > 0 && (
+                            <div className="learner-card__progress">
+                              <div className="learner-card__progress-bar">
+                                <div className="learner-card__progress-fill" style={{ width: `${percent}%` }} />
+                              </div>
+                              <span className="learner-card__progress-text">
+                                {article.answered_count} / {article.total_count} 题 · {percent}%
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="learner-card__footer">
+                            <ChevronRight size={16} />
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
                 )}
-
-                <div className="learner-card__footer">
-                  <ChevronRight size={16} />
-                </div>
-              </article>
+              </section>
             );
           })}
         </div>

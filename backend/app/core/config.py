@@ -300,7 +300,32 @@ class Settings(BaseSettings):
     @property
     def WECHAT_QRCODE_CREATE_URL(self) -> str:
         return f"{self.WECHAT_API_BASE_URL}/cgi-bin/qrcode/create"
-    
+
+    # ---- 发布能力（草稿箱 + 发布）----
+    @property
+    def WECHAT_MATERIAL_ADD_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/material/add_material"
+
+    @property
+    def WECHAT_UPLOADIMG_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/media/uploadimg"
+
+    @property
+    def WECHAT_DRAFT_ADD_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/draft/add"
+
+    @property
+    def WECHAT_FREEPUBLISH_SUBMIT_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/submit"
+
+    @property
+    def WECHAT_FREEPUBLISH_GET_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/get"
+
+    @property
+    def WECHAT_FREEPUBLISH_BATCHGET_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/batchget"
+
     @model_validator(mode='after')
     def validate_secret_key(self) -> 'Settings':
         if not self.SECRET_KEY and self.JWT_SECRET:
