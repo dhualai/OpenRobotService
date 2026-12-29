@@ -2241,8 +2241,15 @@ export default function TaskDetailPage() {
            // 完整 HTML 转义，防止标题/URL 中的 < > & " ' 触发存储型 XSS
            const esc = (s: string) => s.replace(/[&<>"']/g, (c) =>
              c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;');
-           const label = esc(doc.title || doc.url || '需求文档');
-           const url = esc(doc.url || '');
+           // URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+           const rawUrl = doc.url || '';
+           const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+           const label = esc(doc.title || rawUrl || '需求文档');
+           const url = esc(safeUrl);
+           // 协议不合法时渲染为纯文本（不可点击），避免 javascript: 执行
+           if (!safeUrl) {
+             return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <span style="color: var(--muted-foreground);">${label}（链接已被拦截）</span></p>`;
+           }
            return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a></p>`;
          }).join('')}
        </div>`

@@ -5828,20 +5828,28 @@ async def link_requirement_doc(
 
     meta = dict(ticket.metadata_info or {})
 
+    # URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+    import re as _re
+    _SAFE_URL = _re.compile(r'^https?://', _re.IGNORECASE)
+
+    def _filter_safe_docs(docs: list[dict]) -> list[dict]:
+        return [d for d in docs if isinstance(d, dict) and _SAFE_URL.match(str(d.get("url") or ""))]
+
     # 优先使用新字段 requirement_docs（数组）；兼容旧字段 requirement_doc_url（单字符串）
     if body.requirement_docs is not None:
         docs = [d.model_dump() for d in body.requirement_docs]
+        docs = _filter_safe_docs(docs)
         meta["requirement_docs"] = docs
         # 清理旧字段，避免双写
         meta.pop("requirement_doc_url", None)
     elif body.requirement_doc_url is not None:
         # 兼容旧路径：单 URL → 数组
         url = body.requirement_doc_url.strip()
-        if url:
+        if url and _SAFE_URL.match(url):
             meta["requirement_docs"] = [{"id": "", "title": "", "url": url}]
         else:
             meta.pop("requirement_docs", None)
-        meta["requirement_doc_url"] = url or None
+        meta["requirement_doc_url"] = url if _SAFE_URL.match(url) else None
     else:
         # 两个字段都未传，不做任何变更
         pass

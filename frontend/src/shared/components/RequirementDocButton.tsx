@@ -7,7 +7,7 @@
  *   - 「保存」按钮整体提交列表
  * - 仅需求单（ticket_type=requirement）时渲染
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
 import AppButton from '@/shared/components/AppButton';
 import { linkRequirementDoc, type RequirementDocItem } from '@/api/ticket';
@@ -36,8 +36,16 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
   if (!canEdit) return null;
 
   // 打开弹窗时：初始化已关联列表 + 拉取智库需求文档列表
+  // 只在 visible 从 false → true 时初始化一次，避免父组件重新渲染时覆盖用户已添加但未保存的文档
+  const prevVisibleRef = useRef(false);
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      prevVisibleRef.current = false;
+      return;
+    }
+    if (prevVisibleRef.current) return; // 已初始化过，跳过
+    prevVisibleRef.current = true;
+
     setDocs(currentDocs);
     setSelectedId('');
     setLoadingOptions(true);
@@ -50,7 +58,9 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
         Toast({ message: '拉取智库需求文档列表失败', theme: 'error' });
       })
       .finally(() => setLoadingOptions(false));
-  }, [visible, currentDocs]);
+    // 故意不依赖 currentDocs：只在弹窗打开时初始化一次，之后用户操作不被重置
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
 
   // 已关联文档 id 集合（用于下拉选项禁用）
   const linkedIds = useMemo(() => new Set(docs.map((d) => d.id)), [docs]);
