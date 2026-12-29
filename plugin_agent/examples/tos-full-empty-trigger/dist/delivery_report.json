@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "service",
   "description": "韩国 TOS 项目：任一起点库位有货(FULL)且至少一个终点库位有空位(EMPTY)时，自动创建 pick→drop 搬运任务，并按在途任务去重避免重复下单。",
-  "requirement": "韩国 TOS 项目：现场有两个输送线接任务的起点和两个输送线搬运的目标终点，起点和终点都装有 PLC 光电检测空满状态。要求任一起点有货（库位状态 FULL）且至少有一个终点有空位（库位状态 EMPTY）时，自动触发一条搬运任务：从有货的起点 pick，搬运到有空位的终点 drop。同一搬运需求不要重复下单。请做一个 Service 插件实现这一逻辑：起点/终点库位列表、轮询间隔等可通过插件配置指定。",
-  "skill_version": "0.1.0",
+  "requirement": "韩国 TOS 项目：空满触发搬运（产品接口版）",
+  "skill_version": "0.2.0",
   "interface_doc": "V2.5",
   "model": "deepseek-flash",
   "interfaces": [
@@ -36,8 +36,8 @@
     },
     {
       "path": "manifest.json",
-      "bytes": 3677,
-      "sha256": "7f8887719dec1e653b1f41a9432afb79ab406ac8a138365810fad7b465c1a99c"
+      "bytes": 4209,
+      "sha256": "34e0ba5973f954cb5ab2f0a2a7048ca645b55b8c30a5bf72a2cd667d3a5b26dc"
     },
     {
       "path": "plugin.py",
@@ -56,8 +56,8 @@
     },
     {
       "path": "usp_client.py",
-      "bytes": 3305,
-      "sha256": "e29bd406d3225e3e89c681864770f83e305908aa651d9cd3c8d7ac86293fc805"
+      "bytes": 3450,
+      "sha256": "fa0dba3012919fdfbd24617cae7209e54cfa84e54dabe638e55cceb3973832d8"
     }
   ],
   "validation": {
@@ -86,7 +86,7 @@
       {
         "name": "pytest",
         "ok": true,
-        "detail": "16 passed in 1.38s"
+        "detail": "16 passed in 1.45s"
       }
     ],
     "errors": [],
@@ -164,8 +164,8 @@
   "package": {
     "path": "dist/tos-full-empty-trigger-0.1.0.zip",
     "filename": "tos-full-empty-trigger-0.1.0.zip",
-    "bytes": 15562,
-    "sha256": "fbb0b791507223a8388d210d13424b359fec6d63d090b869f654b921e45aeed7"
+    "bytes": 15643,
+    "sha256": "45eaaa9074a2ae051478a45bec7d35d0b786419129b433d9e9e3f4f9936d5ca2"
   },
-  "generated_at": "2026-12-18T11:21:57+00:00"
+  "generated_at": "2026-12-20T16:41:56+00:00"
 }

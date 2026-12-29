@@ -1,0 +1,173 @@
+{
+  "plugin_id": "tos-full-empty-trigger-orch",
+  "name": "韩国TOS输送线空满触发搬运插件（编排版）",
+  "version": "0.1.0",
+  "type": "service",
+  "description": "韩国TOS项目：任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，用确定性上游业务单号调用编排版 POST /TaskFlow/usp/task 幂等创建 pick→drop 搬运任务。",
+  "requirement": "韩国 TOS 项目（编排版上游对接）：现场有两个输送线接任务的起点和两个输送线搬运的目标终点，起点和终点都装有 PLC 光电检测空满状态。请使用 USP 对外接口文档·编排版（接口目录里的 flow.*，/TaskFlow/usp/... 系列）实现 Service 插件：任一起点库位有货（库位状态 FULL）且至少有一个终点库位有空位（库位状态 EMPTY）时，调用编排版创建任务接口（POST /TaskFlow/usp/task）自动创建一条从有货起点 pick 到有空位终点 drop 的搬运任务；同一搬运需求不要重复下单：用确定性的上游业务单号作为创建任务的 id（同一业务单号未终态时编排版会幂等返回已有任务），并在下单前用编排版查询任务接口按在途状态或 sourceTaskId 查询在途任务避免重复触发；注意上游业务单号（sourceTaskId）与 USP 任务 ID（id）的区别。起点/终点库位列表、业务单号前缀、轮询间隔等通过插件配置指定。",
+  "skill_version": "0.2.0",
+  "interface_doc": "V2.5",
+  "model": "deepseek-flash",
+  "interfaces": [
+    {
+      "id": "flow.storage.query",
+      "method": "POST",
+      "path": "/storagePlatform/storage/queryStorage",
+      "usage": "轮询起点/终点库位的空满状态（occupyState：FULL / EMPTY）"
+    },
+    {
+      "id": "flow.task.query",
+      "method": "GET",
+      "path": "/TaskFlow/usp/tasks",
+      "usage": "下单前查询在途任务（CREATED/SCHEDULING），按 taskNodeList 的 pick/drop 库位与 sourceTaskId 去重"
+    },
+    {
+      "id": "flow.task.create",
+      "method": "POST",
+      "path": "/TaskFlow/usp/task",
+      "usage": "以确定性上游业务单号 id 创建 pick(起点)→drop(终点) 搬运任务（同 id 未终态时幂等）"
+    }
+  ],
+  "files": [
+    {
+      "path": "config.example.json",
+      "bytes": 639,
+      "sha256": "8eff147cb5924db3314c6b4b901b4344ba9b3c1cca2caac98903348aec398973"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 3382,
+      "sha256": "42c76e82810c3e0ad172717b9adc3f34cd367afd844353cf85aec958b6fee7fc"
+    },
+    {
+      "path": "plugin.py",
+      "bytes": 11262,
+      "sha256": "f215b69311dcec4726993c39c9bc0f6afe2e1b595da7a7b84362f5988f670a24"
+    },
+    {
+      "path": "README.md",
+      "bytes": 7234,
+      "sha256": "ed11d65eb0d4998a7c08d8ccea94ee903fc2b22f8c01dbd47a1dcd3397c9368e"
+    },
+    {
+      "path": "rules.py",
+      "bytes": 3787,
+      "sha256": "1d37cb598c0c756706997b196cac047f0ffb9c90d9b2ff5fbb93e4611c9895a8"
+    },
+    {
+      "path": "tests/test_plugin.py",
+      "bytes": 545,
+      "sha256": "57034e45259d1d84ce71329ce63dce89c8f99b54e6f7ce29557e622170bbee72"
+    },
+    {
+      "path": "tests/test_rules.py",
+      "bytes": 8326,
+      "sha256": "74e0136c2ddce56cf15f68f6f2b9170b90a5a09ab9f348aa8329ac307d1afe8a"
+    },
+    {
+      "path": "usp_client.py",
+      "bytes": 3450,
+      "sha256": "fa0dba3012919fdfbd24617cae7209e54cfa84e54dabe638e55cceb3973832d8"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "checks": [
+      {
+        "name": "structure",
+        "ok": true,
+        "detail": "目录结构完整"
+      },
+      {
+        "name": "python_syntax",
+        "ok": true,
+        "detail": "5 个 .py 文件语法通过"
+      },
+      {
+        "name": "interface_literals",
+        "ok": true,
+        "detail": "代码中出现的 1 个接口路径均在接口目录中"
+      },
+      {
+        "name": "manifest_and_static",
+        "ok": true,
+        "detail": "manifest 字段、接口声明与代码静态检查通过"
+      },
+      {
+        "name": "pytest",
+        "ok": true,
+        "detail": "14 passed in 1.26s"
+      }
+    ],
+    "errors": [],
+    "warnings": []
+  },
+  "smoke": {
+    "ok": true,
+    "scenario": "full_empty_trigger",
+    "cycles_requested": 2,
+    "checks": [
+      {
+        "name": "plugin_runs",
+        "ok": true,
+        "detail": "2 轮 run_once 正常返回"
+      },
+      {
+        "name": "documented_endpoints_only",
+        "ok": true,
+        "detail": "全部请求都命中接口目录"
+      },
+      {
+        "name": "usp_calls_succeeded",
+        "ok": true,
+        "detail": "USP 返回码均为 0"
+      },
+      {
+        "name": "no_duplicate_active_tasks",
+        "ok": true,
+        "detail": "无重复在途搬运任务"
+      },
+      {
+        "name": "exactly_one_task_created",
+        "ok": true,
+        "detail": "连续 2 轮（库位状态不变）期望恰好创建 1 条任务，实际 1 条"
+      },
+      {
+        "name": "valid_transfer_task",
+        "ok": true,
+        "detail": "pick=storage-01(FULL) -> drop=storage-02(EMPTY)"
+      }
+    ],
+    "tasks_created": [
+      {
+        "id": "10001",
+        "status": "SCHEDULING",
+        "name": "tos_conveyor_transfer",
+        "nodes": [
+          {
+            "storageLocationId": "storage-01",
+            "action": "pick"
+          },
+          {
+            "storageLocationId": "storage-02",
+            "action": "drop"
+          }
+        ]
+      }
+    ],
+    "requests_summary": [
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "GET /TaskFlow/usp/tasks -> HTTP 200 code=0",
+      "POST /TaskFlow/usp/task -> HTTP 200 code=0",
+      "POST /storagePlatform/storage/queryStorage -> HTTP 200 code=0",
+      "GET /TaskFlow/usp/tasks -> HTTP 200 code=0"
+    ]
+  },
+  "package": {
+    "path": "dist/tos-full-empty-trigger-orch-0.1.0.zip",
+    "filename": "tos-full-empty-trigger-orch-0.1.0.zip",
+    "bytes": 15546,
+    "sha256": "98efc259d04958ab819204490da896ecfc6c04c392bfd9551f5af022012c1ce6"
+  },
+  "generated_at": "2026-12-20T16:48:06+00:00"
+}
