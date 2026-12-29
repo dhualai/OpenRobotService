@@ -2288,10 +2288,18 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   }, [conversationId, messages]);
 
   // call 场景：进入时若带工单讨论上下文，注入引导消息（一次性消费）
+  // 同时把 ticketId 存到 ref，供 knowledge 模式发送时取用（chatContext 被 consume 后会清空）
+  const knowledgeTaskIdRef = useRef<string>('');
+  const knowledgeConvIdRef = useRef<string>('');
   useEffect(() => {
     if (!isCall) return;
     const ctx = consumeChatContext();
     if (ctx) {
+      // 智库 Agent 模式：保存 task_id 和生成 conversation_id
+      if (chatMode === 'knowledge') {
+        knowledgeTaskIdRef.current = ctx.ticketId || '';
+        knowledgeConvIdRef.current = `kb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -3082,14 +3090,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
 
       // 智库 Agent 模式：接口返回普通 JSON（非 SSE 流式），单独处理。
       if (isKnowledgeMode) {
-        // 从 chatContext 取 task_id（注入引导消息时已写入）
-        const taskId = chatContext?.ticketId || '';
-        const kbBody = JSON.stringify({ message: content, task_id: taskId || undefined });
+        // 从 ref 取 task_id 和 conversation_id（chatContext 已被 consume 清空，不能再依赖它）
+        const taskId = knowledgeTaskIdRef.current || '';
+        const convId = knowledgeConvIdRef.current || '';
+        const kbBody = JSON.stringify({
+          message: content,
+          task_id: taskId || undefined,
+          conversation_id: convId || undefined,
+        });
         const kbResp = await fetchWithAuth(apiPath, { method: 'POST', body: kbBody, signal: controller.signal });
         if (!kbResp.ok) throw new Error(`HTTP ${kbResp.status}`);
         const kbData = await kbResp.json();
         const kbReply = kbData?.data?.reply || kbData?.reply || '（无回复）';
         const kbCreated = kbData?.data?.created === true;
+        // 后端返回的 conversation_id 存回 ref，后续轮次复用
+        if (kbData?.conversation_id) {
+          knowledgeConvIdRef.current = kbData.conversation_id;
+        }
         // 把回复作为 assistant 消息上屏
         setMessages((prev) => prev.map((m) => m.id === assistantId ? {
           ...m, content: kbReply, streaming: false, phase: undefined, statusText: undefined,

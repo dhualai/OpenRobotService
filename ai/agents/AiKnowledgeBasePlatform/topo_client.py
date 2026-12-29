@@ -16,12 +16,19 @@ import httpx
 
 # 与前端 KB_PORTAL_URL 同源：staging=/t/app/kb/、production=/p/app/kb/，
 # 但那是前端路由前缀；后端直连 doc-service 的 API 基地址取这里的独立配置。
-_DEFAULT_TOPO_API = "https://usp.ep-zl.com"
-
-
 def _topo_base_url() -> str:
-    """智库 doc-service 的 API 基地址（不含 /api/v1 后缀）。"""
-    return (os.getenv("TOPO_API_BASE_URL") or _DEFAULT_TOPO_API).rstrip("/")
+    """智库 doc-service 的 API 基地址（不含 /api/v1 后缀）。
+
+    必须通过环境变量 TOPO_API_BASE_URL 配置，不再硬编码生产地址。
+    未配置时直接抛错，避免测试/开发环境误写生产数据。
+    """
+    url = os.getenv("TOPO_API_BASE_URL", "").strip()
+    if not url:
+        raise RuntimeError(
+            "环境变量 TOPO_API_BASE_URL 未配置。请设置为智库 doc-service 的 API 基地址"
+            "（例如 https://usp.ep-zl.com 或测试环境地址），避免测试环境误写生产数据。"
+        )
+    return url.rstrip("/")
 
 
 class TopoDocClient:

@@ -18,20 +18,20 @@ logger = get_logger(__name__)
 
 router = APIRouter()
 
-# 按 conversation_id 缓存 Agent 实例，保留多轮对话历史
-# key: conversation_id, value: KnowledgeBaseAgent
+# 按 username:conversation_id 缓存 Agent 实例，保留多轮对话历史
+# key 绑定用户名，防止其他用户传同一个 conversation_id 越权复用对方的 Agent（含 Bearer token）
 _agent_cache: dict[str, KnowledgeBaseAgent] = {}
 # 缓存上限，防止内存泄漏
 _MAX_CACHED_AGENTS = 50
 
 
-def _get_or_create_agent(conversation_id: str, user_bearer: str, task_id: str | None) -> KnowledgeBaseAgent:
-    """按 conversation_id 取缓存的 Agent；不存在则新建并缓存。
+def _get_or_create_agent(cache_key: str, user_bearer: str, task_id: str | None) -> KnowledgeBaseAgent:
+    """按 cache_key（username:conversation_id）取缓存的 Agent；不存在则新建并缓存。
 
     如果 task_id 在新会话中指定了，更新已有 Agent 的 task_id。
     """
-    if conversation_id in _agent_cache:
-        agent = _agent_cache[conversation_id]
+    if cache_key in _agent_cache:
+        agent = _agent_cache[cache_key]
         # 更新 task_id（用户可能在不同对话中关联不同工单）
         if task_id:
             agent._task_id = task_id
@@ -45,7 +45,7 @@ def _get_or_create_agent(conversation_id: str, user_bearer: str, task_id: str | 
         oldest_key = next(iter(_agent_cache))
         del _agent_cache[oldest_key]
 
-    _agent_cache[conversation_id] = agent
+    _agent_cache[cache_key] = agent
     return agent
 
 
@@ -87,9 +87,10 @@ async def chat(req: KnowledgeChatRequest, http_req: Request):
     if not bearer or not username:
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
 
-    # 用 conversation_id 缓存 Agent 实例，保留多轮对话历史
-    conv_id = req.conversation_id or f"{username}_{id(req)}"
-    agent = _get_or_create_agent(conv_id, user_bearer=bearer, task_id=req.task_id)
+    # 用 username:conversation_id 作为 cache key，防止其他用户传同一个 conversation_id 越权
+    conv_id = req.conversation_id or f"auto_{id(req)}"
+    cache_key = f"{username}:{conv_id}"
+    agent = _get_or_create_agent(cache_key, user_bearer=bearer, task_id=req.task_id)
     try:
         result = await agent.chat(req.message)
         return {"code": 0, "data": result, "conversation_id": conv_id}

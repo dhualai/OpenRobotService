@@ -129,7 +129,10 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
                   已关联（{docs.length}）
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {docs.map((doc) => (
+                  {docs.map((doc) => {
+                    // URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+                    const safeUrl = /^https?:\/\//i.test(doc.url) ? doc.url : '';
+                    return (
                     <div
                       key={doc.id || doc.url}
                       style={{
@@ -138,17 +141,28 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
                         background: 'var(--secondary)', borderRadius: 8,
                       }}
                     >
-                      <a
-                        href={doc.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{
-                          flex: 1, fontSize: 13, color: 'var(--blue-2)',
-                          textDecoration: 'underline', wordBreak: 'break-all',
-                        }}
-                      >
-                        {doc.title || doc.url}
-                      </a>
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            flex: 1, fontSize: 13, color: 'var(--blue-2)',
+                            textDecoration: 'underline', wordBreak: 'break-all',
+                          }}
+                        >
+                          {doc.title || doc.url}
+                        </a>
+                      ) : (
+                        <span
+                          style={{
+                            flex: 1, fontSize: 13, color: 'var(--muted-foreground)',
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          {doc.title || doc.url}（链接已被拦截）
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleRemove(doc.id || doc.url)}
@@ -162,7 +176,8 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
                         ×
                       </button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
