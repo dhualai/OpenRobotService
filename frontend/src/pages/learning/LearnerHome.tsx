@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Navbar, Loading, Toast } from 'tdesign-mobile-react';
 import { BookOpen, RefreshCw, CheckCircle, ChevronRight, Trophy, Target, TrendingUp, Sparkles, BookX } from 'lucide-react';
 import { listLearnerArticles, getLearnerProgress, type LearnerArticleSummary, type LearnerProgress } from '@/api/learner';
@@ -100,14 +100,23 @@ export default function LearnerHome() {
           </div>
         </div>
 
-        {/* 错题本快捷入口 */}
-        <div className="learner-wrongbook-entry" onClick={() => navigate('/tasks/learning/wrongbook')}>
-          <div className="learner-wrongbook-entry__icon"><BookX size={22} /></div>
-          <div className="learner-wrongbook-entry__text">
-            <strong>错题本</strong>
-            <span>曾经答错的题目，可以重新做并标记掌握</span>
-          </div>
-          <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+        <div className="learner-shortcuts">
+          <Link className="learner-wrongbook-entry" to="/tasks/learning/leaderboard">
+            <div className="learner-wrongbook-entry__icon"><Trophy size={22} /></div>
+            <div className="learner-wrongbook-entry__text">
+              <strong>排行榜</strong>
+              <span>越早完成，排名越高</span>
+            </div>
+            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+          </Link>
+          <Link className="learner-wrongbook-entry" to="/tasks/learning/wrongbook">
+            <div className="learner-wrongbook-entry__icon"><BookX size={22} /></div>
+            <div className="learner-wrongbook-entry__text">
+              <strong>错题本</strong>
+              <span>曾经答错的题目，可以重新做并标记掌握</span>
+            </div>
+            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+          </Link>
         </div>
       </section>
 

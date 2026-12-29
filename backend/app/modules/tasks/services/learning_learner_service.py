@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy import and_, case, func, select
 
+from app.models.identity import UserDB
 from app.models.learning import (
     LearningAnswer, LearningArticle, LearningArticleVersion, LearningQuestion, LearningWrongBook,
 )
@@ -216,6 +217,48 @@ async def question_count(db, actor):
     article_ids = (await db.execute(_published_articles().with_only_columns(LearningArticle.id))).scalars().all()
     counts = await _course_counts(db, _actor_id(actor), article_ids)
     return {"count": sum(total - answered for total, answered, _ in counts.values())}
+
+
+async def list_leaderboard(db, page: int):
+    """Rank learners by the first time they had answered every currently available question."""
+    articles = _published_articles().with_only_columns(LearningArticle.id, LearningArticle.active_version).subquery()
+    questions = _enabled_questions().with_only_columns(
+        LearningQuestion.id, LearningQuestion.article_id, LearningQuestion.article_version,
+    ).join(articles, and_(
+        LearningQuestion.article_id == articles.c.id,
+        LearningQuestion.article_version == articles.c.active_version,
+    )).cte("leaderboard_questions")
+    first_answers = select(
+        LearningAnswer.user_id,
+        func.min(func.coalesce(LearningAnswer.first_answered_at, LearningAnswer.created_at)).label("first_answered_at"),
+    ).join(questions, and_(
+        LearningAnswer.question_id == questions.c.id,
+        LearningAnswer.article_id == questions.c.article_id,
+        LearningAnswer.article_version == questions.c.article_version,
+    )).group_by(LearningAnswer.user_id, LearningAnswer.question_id).subquery()
+    completed = select(
+        first_answers.c.user_id,
+        func.max(first_answers.c.first_answered_at).label("completed_at"),
+    ).group_by(first_answers.c.user_id).having(
+        func.count() == select(func.count()).select_from(questions).scalar_subquery(),
+    ).subquery()
+
+    page_size = 50
+    offset = (page - 1) * page_size
+    rows = (await db.execute(
+        select(UserDB.name, completed.c.completed_at)
+        .join(completed, UserDB.id == completed.c.user_id)
+        .order_by(completed.c.completed_at, completed.c.user_id)
+        .offset(offset).limit(page_size + 1)
+    )).all()
+    return {
+        "items": [
+            {"rank": rank, "name": (row.name or "").strip() or "未设置姓名",
+             "completed_at": row.completed_at.isoformat() + "Z"}
+            for rank, row in enumerate(rows[:page_size], start=offset + 1)
+        ],
+        "has_next": len(rows) > page_size,
+    }
 
 
 def _visible_wrongbook(user_id):

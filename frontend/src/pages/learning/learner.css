@@ -805,17 +805,23 @@
 }
 
 /* 错题本快捷入口 */
+.learner-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
 .learner-wrongbook-entry {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 12px;
   padding: 12px 14px;
   background: rgba(255, 255, 255, 0.22);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 14px;
   cursor: pointer;
+  text-decoration: none;
   transition: transform 0.1s ease, background 0.15s ease;
 }
 .learner-wrongbook-entry:active {
@@ -853,6 +859,68 @@
 .learner-wrongbook-entry__arrow {
   color: rgba(255, 255, 255, 0.8);
   flex-shrink: 0;
+}
+
+.learner-leaderboard {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.learner-leaderboard h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+.learner-leaderboard > p {
+  margin: 0 0 16px;
+  color: var(--muted-foreground);
+}
+.learner-leaderboard__table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+  font-size: 14px;
+}
+.learner-leaderboard__table :is(th, td) {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.learner-leaderboard__table :is(th, td):first-child,
+.learner-leaderboard__table time {
+  white-space: nowrap;
+}
+.learner-leaderboard__table td:nth-child(2) {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.learner-leaderboard__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.learner-leaderboard__pagination {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+@media (max-width: 480px) {
+  .learner-shortcuts {
+    gap: 8px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry {
+    gap: 8px;
+    padding: 10px 8px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry__icon {
+    width: 32px;
+    height: 32px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry__arrow {
+    display: none;
+  }
 }
 
 /* ========== 错题本 LearnerWrongbook ========== */
