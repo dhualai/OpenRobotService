@@ -109,19 +109,42 @@ class KnowledgeBaseAgent:
         return doc
 
     async def _link_back_to_ticket(self, doc: dict[str, Any]) -> None:
-        """调后端 PUT /tasks/{id}/requirement-doc 关联回工单。"""
+        """调后端 PUT /tasks/{id}/requirement-doc 关联回工单。
+
+        采用「先读-再写」的追加语义：先 GET 工单详情取出当前 requirement_docs，
+        把新文档追加到列表末尾（同 id 去重），再整体 PUT 回去，避免覆盖用户已关联的其他文档。
+        """
         import httpx
-        from ai.config import get_ai_config
+        import os
 
-        cfg = get_ai_config()
-        # 后端地址：AI 服务与 backend 同机，默认走 http://127.0.0.1:8000
         backend_url = (os.getenv("BACKEND_URL") or "http://127.0.0.1:8000").rstrip("/")
-        url = f"{backend_url}/api/tasks/{self._task_id}/requirement-doc"
+        headers = dict(self._topo._headers)
+
         async with httpx.AsyncClient(timeout=10.0) as client:
-            # 透传同一个 Bearer token（用户登录态）给 backend 做鉴权
-            headers = dict(self._topo._headers)
-            await client.put(url, json={"requirement_docs": [doc]}, headers=headers)
+            # ① 读取工单当前的 requirement_docs 列表
+            current_docs: list[dict[str, Any]] = []
+            try:
+                detail_resp = await client.get(
+                    f"{backend_url}/api/tasks/{self._task_id}", headers=headers
+                )
+                if detail_resp.status_code == 200:
+                    data = detail_resp.json()
+                    detail = data.get("data") or data
+                    meta = (detail.get("metadata_info") or {}) if isinstance(detail, dict) else {}
+                    existing = meta.get("requirement_docs") or []
+                    if isinstance(existing, list):
+                        current_docs = [
+                            d for d in existing
+                            if isinstance(d, dict) and d.get("id") != doc.get("id")
+                        ]
+            except Exception as e:
+                # 读取失败时不阻断：降级为只保存新文档（但会覆盖旧列表），
+                # 记录 warning 让运维排查
+                logger.warning("读取工单现有 requirement_docs 失败，降级为仅保存新文档: %s", e)
 
+            # ② 追加新文档到列表末尾
+            merged_docs = [*current_docs, doc]
 
-# 为 _link_back_to_ticket 里的 os.getenv 补 import
-import os  # noqa: E402
+            # ③ 整体 PUT 完整列表
+            url = f"{backend_url}/api/tasks/{self._task_id}/requirement-doc"
+            await client.put(url, json={"requirement_docs": merged_docs}, headers=headers)
