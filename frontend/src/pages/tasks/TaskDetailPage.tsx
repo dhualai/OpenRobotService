@@ -2238,8 +2238,11 @@ export default function TaskDetailPage() {
     ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 8px 0 4px;" />
        <div style="margin: 0; display: flex; flex-direction: column; gap: 2px;">
          ${_requirementDocs.map((doc) => {
-           const label = (doc.title || doc.url || '需求文档').replace(/"/g, '&quot;');
-           const url = (doc.url || '').replace(/"/g, '&quot;');
+           // 完整 HTML 转义，防止标题/URL 中的 < > & " ' 触发存储型 XSS
+           const esc = (s: string) => s.replace(/[&<>"']/g, (c) =>
+             c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;');
+           const label = esc(doc.title || doc.url || '需求文档');
+           const url = esc(doc.url || '');
            return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a></p>`;
          }).join('')}
        </div>`
