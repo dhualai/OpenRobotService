@@ -47,6 +47,18 @@ SUB_DOMAIN_LABELS: Dict[str, str] = {
     "huarui": "🤖 华睿", "USP/huarui": "🤖 华睿",
     "product_catalog": "🏢 产品", "vda5050_protocol": "🏢 协议",
     "navigation": "📐 导航", "standards": "📐 标准",
+    "market": "🏭 行业·市场", "terminology": "🏭 行业·术语",
+    "products": "🏭 行业·产品", "dispatch": "🏭 行业·调度",
+    "safety_power_comm": "🏭 行业·安全", "integration": "🏭 行业·集成",
+    "scenarios": "🏭 行业·场景", "delivery": "🏭 行业·交付",
+    "operations": "🏭 行业·运维", "business": "🏭 行业·商务",
+    "governance": "🏭 行业·治理",
+    "行业与市场": "🏭 行业·市场", "术语与指标": "🏭 行业·术语",
+    "产品与选型": "🏭 行业·产品", "运动控制与调度": "🏭 行业·调度",
+    "安全与供电通信": "🏭 行业·安全", "系统集成": "🏭 行业·集成",
+    "场景解决方案": "🏭 行业·场景", "实施与交付": "🏭 行业·交付",
+    "运维与故障": "🏭 行业·运维", "案例与商务": "🏭 行业·商务",
+    "知识治理": "🏭 行业·治理",
     "kb_supplement": "💡 知识补充",
     "USP/release_notes/版本历史": "📅 版本历史",
     "USP/manual": "📖 手册", "USP/overview": "📘 模块文档",
@@ -102,8 +114,7 @@ def infer_doc_type(domain: str, source_file: str, frontmatter: Optional[dict] = 
     elif domain == "industry":
         if sf.startswith("standards/"):
             return "standard"
-        if sf.startswith("navigation/"):
-            return "industry_doc"
+        return "industry_doc"
     return "doc"
 
 
