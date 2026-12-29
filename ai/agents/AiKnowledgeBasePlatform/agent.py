@@ -77,20 +77,31 @@ class KnowledgeBaseAgent:
         return {"reply": reply_text, "created": False}
 
     def _parse_create_action(self, text: str) -> dict[str, str] | None:
-        """从 LLM 回复中解析 {"action": "create", ...} JSON。"""
-        # 尝试提取 JSON 块
-        m = re.search(r'\{[^{}]*"action"\s*:\s*"create"[^{}]*\}', text, re.DOTALL)
-        if not m:
+        """从 LLM 回复中解析 {"action": "create", ...} JSON。
+
+        不依赖正则（正则遇到 markdown 正文里的花括号会断掉），
+        改用 json.JSONDecoder().raw_decode 从第一个 { 开始容错解析。
+        """
+        # 先尝试去掉 ```json 围栏
+        cleaned = re.sub(r'```json\s*', '', text)
+        cleaned = re.sub(r'```\s*$', '', cleaned)
+
+        decoder = json.JSONDecoder()
+        # 从文本中找第一个 { 的位置
+        start = cleaned.find('{')
+        if start < 0:
             return None
+
         try:
-            data = json.loads(m.group(0))
-            if data.get("action") == "create" and data.get("title"):
-                return {
-                    "title": str(data["title"]).strip(),
-                    "markdown": str(data.get("markdown") or "").strip(),
-                }
+            obj, end = decoder.raw_decode(cleaned, start)
         except json.JSONDecodeError:
-            pass
+            return None
+
+        if isinstance(obj, dict) and obj.get("action") == "create" and obj.get("title"):
+            return {
+                "title": str(obj["title"]).strip(),
+                "markdown": str(obj.get("markdown") or "").strip(),
+            }
         return None
 
     async def _execute_create(self, action: dict[str, str]) -> dict[str, Any]:
@@ -112,7 +123,11 @@ class KnowledgeBaseAgent:
         """调后端 PUT /tasks/{id}/requirement-doc 关联回工单。
 
         采用「先读-再写」的追加语义：先 GET 工单详情取出当前 requirement_docs，
-        把新文档追加到列表末尾（同 id 去重），再整体 PUT 回去，避免覆盖用户已关联的其他文档。
+        把新文档追加到列表末尾（同 id 去重），再整体 PUT 回去。
+
+        安全约束：如果读取工单详情失败（网络异常/权限不足/工单不存在），
+        绝不拿空列表去 PUT 覆盖——直接抛错，由上层 catch 后提示用户
+        「文档已创建但自动关联失败，请手动关联」，避免误删已有文档。
         """
         import httpx
         import os
@@ -122,29 +137,36 @@ class KnowledgeBaseAgent:
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             # ① 读取工单当前的 requirement_docs 列表
-            current_docs: list[dict[str, Any]] = []
-            try:
-                detail_resp = await client.get(
-                    f"{backend_url}/api/tasks/{self._task_id}", headers=headers
+            detail_resp = await client.get(
+                f"{backend_url}/api/tasks/{self._task_id}", headers=headers
+            )
+            if detail_resp.status_code != 200:
+                # 读取失败：抛错，绝不拿空列表覆盖
+                raise RuntimeError(
+                    f"读取工单详情失败 (HTTP {detail_resp.status_code})，"
+                    f"为保护已有需求文档关联，已取消自动关联。"
+                    f"文档已创建：{doc.get('title')}，请手动在工单详情页关联。"
                 )
-                if detail_resp.status_code == 200:
-                    data = detail_resp.json()
-                    detail = data.get("data") or data
-                    meta = (detail.get("metadata_info") or {}) if isinstance(detail, dict) else {}
-                    existing = meta.get("requirement_docs") or []
-                    if isinstance(existing, list):
-                        current_docs = [
-                            d for d in existing
-                            if isinstance(d, dict) and d.get("id") != doc.get("id")
-                        ]
-            except Exception as e:
-                # 读取失败时不阻断：降级为只保存新文档（但会覆盖旧列表），
-                # 记录 warning 让运维排查
-                logger.warning("读取工单现有 requirement_docs 失败，降级为仅保存新文档: %s", e)
 
-            # ② 追加新文档到列表末尾
+            data = detail_resp.json()
+            detail = data.get("data") or data
+            meta = (detail.get("metadata_info") or {}) if isinstance(detail, dict) else {}
+            existing = meta.get("requirement_docs") or []
+            if not isinstance(existing, list):
+                existing = []
+
+            # 同 id 去重后追加新文档到列表末尾
+            current_docs = [
+                d for d in existing
+                if isinstance(d, dict) and d.get("id") != doc.get("id")
+            ]
             merged_docs = [*current_docs, doc]
 
-            # ③ 整体 PUT 完整列表
+            # ② 整体 PUT 完整列表
             url = f"{backend_url}/api/tasks/{self._task_id}/requirement-doc"
-            await client.put(url, json={"requirement_docs": merged_docs}, headers=headers)
+            put_resp = await client.put(url, json={"requirement_docs": merged_docs}, headers=headers)
+            if put_resp.status_code not in (200, 201):
+                raise RuntimeError(
+                    f"关联回工单失败 (HTTP {put_resp.status_code})，"
+                    f"文档已创建：{doc.get('title')}，请手动在工单详情页关联。"
+                )
