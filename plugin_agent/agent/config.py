@@ -8,6 +8,7 @@ from typing import Dict
 
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 REPO_ROOT = AGENT_ROOT.parent
+AI_ENV_PATH = (REPO_ROOT if __package__ == "ai.plugin_agent.agent" else REPO_ROOT / "ai") / ".env"
 SKILL_DIR = AGENT_ROOT / "skill"
 TEMPLATE_DIR = AGENT_ROOT / "templates" / "PluginTemplate"
 CATALOG_PATH = AGENT_ROOT / "catalog" / "usp_interface_catalog.json"
@@ -48,7 +49,7 @@ class LLMSettings:
 
 def load_llm_settings() -> LLMSettings:
     """优先级：进程环境变量 > 仓库 ai/.env > 默认。"""
-    file_env = _read_env_file(REPO_ROOT / "ai" / ".env")
+    file_env = _read_env_file(AI_ENV_PATH)
 
     def get(key: str, default: str = "") -> str:
         return os.environ.get(key) or file_env.get(key) or default
