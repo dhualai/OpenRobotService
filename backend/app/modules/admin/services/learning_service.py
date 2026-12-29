@@ -732,9 +732,11 @@ async def grade_and_record_answer(db, user_id, article, question, answers, *, cu
         db.add(LearningAnswer(
             user_id=user_id, article_id=article_id,
             article_version=article.active_version, question_id=question_id,
-            answers=list(answers), is_correct=is_correct, created_at=now,
+            answers=list(answers), is_correct=is_correct, created_at=now, first_answered_at=now,
         ))
     else:
+        if current_answer.first_answered_at is None:
+            current_answer.first_answered_at = current_answer.created_at
         current_answer.answers = list(answers)
         current_answer.is_correct = is_correct
         current_answer.created_at = now

@@ -121,6 +121,7 @@ const LearnerHome = lazyImport(() => import('@/pages/learning/LearnerHome'));
 const LearningReviewDetail = lazyImport(() => import('@/pages/learning/LearningReviewDetail'));
 const LearnerStudy = lazyImport(() => import('@/pages/learning/LearnerStudy'));
 const LearnerWrongbook = lazyImport(() => import('@/pages/learning/LearnerWrongbook'));
+const LearnerLeaderboard = lazyImport(() => import('@/pages/learning/LearnerLeaderboard'));
 // 我的历史奖励（微信商家转账 · 提现入口）：直挂根路由，保留底部 Tab 可点
 const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
 const KnowledgeContribute = lazyImport(() => import('@/pages/knowledge/KnowledgeContribute'));
@@ -249,6 +250,7 @@ const router = createBrowserRouter([
           { path: 'tasks/learning', element: <LearnerHome /> },
           { path: 'tasks/learning/reviews/:taskId', element: <LearningReviewDetail /> },
           { path: 'tasks/learning/wrongbook', element: <LearnerWrongbook /> },
+          { path: 'tasks/learning/leaderboard', element: <LearnerLeaderboard /> },
           { path: 'tasks/learning/:articleId', element: <LearnerStudy /> },
           { path: 'tasks/:id', element: <TaskDetailPage /> },
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
