@@ -592,13 +592,13 @@ class DiscussFlow:
                 consultation = _investigation.kind == "question" or intent == "howto"
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history,
                                             consultation=consultation)
+                runtime_ctx["investigating_fault"] = True
                 if consultation:
                     # 咨询沿用普通回答，不开启故障取证或写入排查状态。
                     product_context = investigation.consultation_context()
                     investigation = None
                 else:
                     product_context = investigation.product_context
-                    runtime_ctx["investigating_fault"] = True
                 runtime_ctx["usp_product_context"] = product_context
             task_ctx_for_plan = (
                 (f"仅当问本工单流转时，按以下实时信息指引，不代办，不把评论当作流程提交：{workflow}\n" if workflow else "")
@@ -846,11 +846,9 @@ class DiscussFlow:
                 except Exception as exc:
                     logger.warning(f"[discuss] 写回附件记忆失败: {exc}")
 
-        if not turn:
-            # 规划回退或协议不完整时，普通回复也应看到相同的证据边界。
-            runtime_ctx["investigating_fault"] = bool(investigation and investigation.scope not in ("other", "unknown"))
-            if runtime_ctx["investigating_fault"]:
-                facultative += investigation.fallback_context()
+        # 证据边界共用，只有调度排查回退时才带入候选流程。
+        if not turn and investigation and investigation.scope not in ("other", "unknown"):
+            facultative += investigation.fallback_context()
         guard = investigation.reply_guard(questions=clarify_questions, history=discussion_history) if turn else None
         if guard and not guard.needs_citation(self._llm_client):
             # 纯讨论已在规划阶段给出建议，不再构造一份不会使用的提示或压缩历史。

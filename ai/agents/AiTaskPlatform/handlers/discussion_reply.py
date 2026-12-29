@@ -198,11 +198,11 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
             facultative_analysis=evidence,
         )
         system_prompt = select_system_prompt(platform, "discuss")
-        if runtime.get("investigating_fault") and not platform:
-            from ai.agents.AiTaskPlatform.troubleshoot.investigation import REPLY_RULES
-            system_prompt += "\n" + REPLY_RULES
         max_tokens = 2000 if "/api/ai/media/kb/" in evidence else 600
 
+    if runtime.get("investigating_fault") and not platform and not runtime.get("workflow_only"):
+        from ai.agents.AiTaskPlatform.troubleshoot.investigation import REPLY_RULES
+        system_prompt += "\n" + REPLY_RULES
     if runtime.get("workflow"):
         system_prompt += (
             "\n仅回答本单流转问题时使用以下实时信息，优先于讨论和历史回复。只说与请求相关的下一步，"

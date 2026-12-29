@@ -173,20 +173,18 @@ def check_request(value, *, target=None, prior=()):
     return _reply({"reply": request + end})
 
 
-def supported_fields(raw, *, located=False, feedback=None):
+RESPONSES = ("none", "answered", "partial", "blocked", "corrected")
+
+
+def supported_fields(raw, *, located=False, followup=False):
     """工具引文只证明一处观测，不能独立证明因果或排除上游。旧计划保持原协议。"""
     if "claim" not in raw and "routes" not in raw and not raw.get("exclusions"):
         return raw
     claim = raw.get("claim")
-    # exclusions 是独立的状态提议，不能授权或作废正文。
-    if claim == "reported":
-        # 首轮分析和咨询保留解释。跟进已有排查时，把转述和独立取证步骤分开；
-        # 不能把混在转述里的新推断当作工程师的原话。
-        text = raw.get("reply")
-        if feedback is None or not raw.get("check") or (
-                isinstance(text, str) and any(text in s for s in feedback)):
-            return raw
-    if located and claim == "observed":
+    # 解释不要求复述输入。只有工具观测需要定位原文，推断与排除不能借转述取得证据资格。
+    if claim == "reported" and (not followup or raw.get("response") in RESPONSES):
+        return raw
+    if claim == "observed" and located:
         return raw
     # 只留下独立的核对方法，避免同一结论从检查字段或旧版回退字段再次发布。
     reply, check = raw.get("reply"), raw.get("check")
