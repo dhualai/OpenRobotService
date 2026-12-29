@@ -12,7 +12,8 @@ def test_skill_version_and_frontmatter_consistent():
     assert re.fullmatch(r"\d+\.\d+\.\d+", v)
     text = skill_mod.load_skill_text()
     assert f'metadata:\n  version: "{v}"' in text
-    assert 'interface_doc: "V2.5"' in text
+    assert 'interface_doc: "V2.5 + orchestration 2026-12-16"' in text
+    assert "编排版" in text and "flow." in text
 
 
 def test_skill_references_exist_and_readable():
@@ -33,7 +34,8 @@ def test_skill_reference_rejects_traversal():
 
 def test_skill_states_core_rules():
     text = skill_mod.load_skill_text()
-    for phrase in ("只用接口目录中存在的接口", "危险接口红线", "幂等", "validate_plugin", "smoke_test", "finish"):
+    for phrase in ("只用接口目录中存在的接口", "危险接口红线", "幂等", "validate_plugin", "smoke_test", "finish",
+                   "sourceTaskId", "orchestration_doc", "CANCELLED"):
         assert phrase in text
 
 

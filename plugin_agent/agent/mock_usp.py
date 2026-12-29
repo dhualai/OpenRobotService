@@ -1,4 +1,4 @@
-"""本地 Mock USP：按接口目录实现文档化接口，用于插件冒烟（不访问真实 USP）。"""
+"""本地 Mock USP：按接口目录实现文档化接口（产品接口 V2.5 + 编排版 flow.*），用于插件冒烟。"""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+
+ACTIVE_FLOW_STATUSES = {"CREATED", "SCHEDULING"}
+TERMINAL_FLOW_STATUSES = {"FINISHED", "FAILED", "CANCELLED"}
 
 
 def _norm_path(path: str) -> str:
@@ -41,11 +44,15 @@ def _default_storages(scenario: str) -> List[Dict[str, Any]]:
             "operateHeight": 0.15,
             "storageType": "FLAT_STORAGE",
             "occupyState": state,
-            "businessId": f"mock-{i:02d}",
+            "businessId": sid,
             "pointId": f"point-{i:02d}",
             "detectPointId": f"detect-{i:02d}",
         })
     return out
+
+
+def _now_iso_z() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 class MockState:
@@ -66,8 +73,11 @@ class MockState:
         ]
         self.requests_log: List[Dict[str, Any]] = []
         self._seq = 0
+        self._flow_seq = 10000
+        self._node_seq = 1000
         self._lock = threading.Lock()
 
+    # ---------- task creation (V2.5 /api/wcs/task) ----------
     def next_task_id(self) -> str:
         self._seq += 1
         return f"mock-task-{self._seq:03d}"
@@ -94,9 +104,10 @@ class MockState:
         tid = body.get("id") or self.next_task_id()
         if any(t["id"] == str(tid) for t in self.tasks):
             return None, f"任务 id 重复: {tid}"
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = _now_iso_z()
         task = {
             "id": str(tid),
+            "sourceTaskId": None,
             "name": body.get("name"),
             "robotId": body.get("robotId"),
             "priority": body.get("priority", 0),
@@ -115,12 +126,104 @@ class MockState:
                     "status": "SCHEDULING",
                     "precondition": bool(n.get("precondition", False)),
                     "postcondition": bool(n.get("postcondition", False)),
+                    "actionParameters": n.get("actionParameters"),
+                    "notificationUrl": n.get("notificationUrl") or "",
                 }
                 for i, n in enumerate(clean_nodes)
             ],
+            "releasePoints": [],
         }
         self.tasks.append(task)
         return task, None
+
+    # ---------- task creation (编排版 /TaskFlow/usp/task) ----------
+    def next_flow_task_id(self) -> str:
+        self._flow_seq += 1
+        return str(self._flow_seq)
+
+    def next_node_id(self) -> int:
+        self._node_seq += 1
+        return self._node_seq
+
+    def create_flow_task(self, body: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool]:
+        """返回 (task, error, is_existing)。"""
+        if not isinstance(body, dict):
+            return None, "请求体必须是对象", False
+        nodes = body.get("taskNodeList")
+        if not isinstance(nodes, list) or not nodes:
+            return None, "taskNodeList 必填且不能为空数组", False
+        clean_nodes = []
+        for idx, node in enumerate(nodes):
+            if not isinstance(node, dict):
+                return None, f"taskNodeList[{idx}] 必须是对象", False
+            sid = node.get("storageLocationId")
+            if not sid:
+                if node.get("areaId"):
+                    return None, f"taskNodeList[{idx}] mock 仅支持 storageLocationId（areaId 自动选库需真实环境）", False
+                return None, f"taskNodeList[{idx}] 需要 storageLocationId", False
+            if sid not in self.storage_ids:
+                return None, f"库位不存在: {sid}（mock 可用: {sorted(self.storage_ids)}）", False
+            action = node.get("action")
+            if action not in ("pick", "drop", "move"):
+                return None, f"taskNodeList[{idx}].action 只能是 pick / drop / move，收到: {action!r}", False
+            clean_nodes.append(dict(node))
+
+        biz_id = body.get("id")
+        if biz_id is not None and str(biz_id).strip() != "":
+            for t in self.tasks:
+                if t.get("sourceTaskId") == str(biz_id) and t.get("status") not in TERMINAL_FLOW_STATUSES:
+                    return t, None, True
+
+        tid = self.next_flow_task_id()
+        now = _now_iso_z()
+        task_nodes = []
+        release_points = []
+        for n in clean_nodes:
+            nid = self.next_node_id()
+            node = {
+                "id": nid,
+                "storageLocationId": n.get("storageLocationId"),
+                "action": n.get("action"),
+                "status": "RUNNING",
+                "precondition": bool(n.get("precondition", False)),
+                "postcondition": bool(n.get("postcondition", False)),
+                "actionParameters": n.get("actionParameters"),
+                "notificationUrl": n.get("notificationUrl") or "",
+                "createdTime": now,
+                "updatedTime": now,
+                "startTime": None,
+                "endTime": None,
+            }
+            task_nodes.append(node)
+            if node["precondition"]:
+                release_points.append({
+                    "id": str(nid), "kind": "precondition", "nodeSubType": node.get("action") or "move",
+                    "name": f"{node.get('action')} precondition", "latched": False, "canRelease": True,
+                })
+            if node["postcondition"]:
+                release_points.append({
+                    "id": str(nid), "kind": "postcondition", "nodeSubType": node.get("action") or "move",
+                    "name": f"{node.get('action')} postcondition", "latched": False, "canRelease": True,
+                })
+        task = {
+            "id": tid,
+            "sourceTaskId": str(biz_id) if biz_id is not None and str(biz_id).strip() != "" else None,
+            "name": body.get("name"),
+            "robotId": body.get("robotId"),
+            "priority": body.get("priority", 0),
+            "source": body.get("source") or "SCHEDULER",
+            "type": "FLOW_TASK",
+            "status": "SCHEDULING",
+            "createdTime": now,
+            "updatedTime": now,
+            "startTime": None,
+            "endTime": None,
+            "taskNodeList": task_nodes,
+            "releasePoints": release_points,
+            "extra": {"selectionMode": "auto"},
+        }
+        self.tasks.append(task)
+        return task, None, False
 
 
 def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]):
@@ -129,6 +232,36 @@ def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]
             if regex.match(norm):
                 return methods
         return None
+
+    def flow_task_view(t: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": t["id"],
+            "sourceTaskId": t.get("sourceTaskId"),
+            "name": t.get("name"),
+            "robotId": t.get("robotId"),
+            "priority": 0 if t.get("type") == "FLOW_TASK" else t.get("priority", 0),
+            "createdTime": t.get("createdTime"),
+            "updatedTime": t.get("updatedTime"),
+            "startTime": None,
+            "endTime": None,
+            "source": t.get("source"),
+            "type": "FLOW_TASK",
+            "status": t.get("status"),
+            "taskNodeList": [
+                {
+                    "id": n.get("id"), "storageLocationId": n.get("storageLocationId"),
+                    "action": n.get("action"), "precondition": n.get("precondition", False),
+                    "postcondition": n.get("postcondition", False),
+                    "actionParameters": n.get("actionParameters"),
+                    "notificationUrl": n.get("notificationUrl") or "",
+                    "status": n.get("status"), "createdTime": t.get("createdTime"),
+                    "updatedTime": t.get("updatedTime"), "startTime": None, "endTime": None,
+                }
+                for n in (t.get("taskNodeList") or [])
+            ],
+            "releasePoints": t.get("releasePoints") or [],
+            "extra": t.get("extra") or {},
+        }
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -200,7 +333,146 @@ def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]
             def err(message, code="1", status=200):
                 return status, {"code": code, "data": None, "message": message, "pagination": {}}
 
-            # ---------- 真实实现的文档接口 ----------
+            def okf(data, msg="操作成功", pagination=None):
+                return 200, {"code": 0, "data": data, "msg": msg, "error": None, "pagination": pagination or {}}
+
+            def errf(message, code=110400, key="WCS_REQUEST_FAILED", data=None, pagination=None):
+                return 200, {
+                    "code": code, "data": data, "msg": message,
+                    "error": {"key": key, "params": {"message": message}},
+                    "pagination": pagination or {},
+                }
+
+            def parse_page_size(src: dict, default_size: int) -> Tuple[int, int]:
+                try:
+                    page = int(src.get("page") or 1)
+                    size = int(src.get("size") or default_size)
+                except (TypeError, ValueError):
+                    raise ValueError("page/size 必须是整数")
+                return max(1, page), max(1, size)
+
+            # ================= 编排版 TaskFlow 接口 =================
+            if norm == "/taskflow/usp/task" and method == "POST":
+                task, error, existing = state.create_flow_task(body)
+                if error:
+                    return errf(error, code=110400, key="WCS_TASK_CREATE_FAILED")
+                return okf(task)
+
+            if norm == "/taskflow/usp/tasks" and method == "GET":
+                try:
+                    page, size = parse_page_size(query, 20)
+                except ValueError as exc:
+                    return errf(str(exc), code=110901, key="INVALID_REQUEST")
+                items = [t for t in state.tasks if t.get("type") == "FLOW_TASK"]
+                task_id = query.get("taskId")
+                task_ids = query.get("taskIds")
+                source_task_id = query.get("sourceTaskId")
+                name = query.get("name")
+                status_q = query.get("status")
+                if task_id:
+                    items = [t for t in items if t["id"] == task_id]
+                elif task_ids:
+                    wanted = {x.strip() for x in task_ids.split(",") if x.strip()}
+                    items = [t for t in items if t["id"] in wanted]
+                elif name:
+                    items = [t for t in items if name.lower() in str(t.get("name") or "").lower()]
+                if source_task_id:
+                    items = [t for t in items if str(t.get("sourceTaskId")) == source_task_id]
+                if status_q:
+                    items = [t for t in items if str(t.get("status")) == status_q]
+                total = len(items)
+                start = max(0, (page - 1) * size)
+                sliced = items[start:start + size]
+                pages = (total + size - 1) // size if size > 0 else 0
+                return okf([flow_task_view(t) for t in sliced],
+                           pagination={"page": page, "pages": pages, "size": len(sliced), "total": total})
+
+            if norm == "/taskflow/usp/task/cancel/batch" and method == "POST":
+                if not isinstance(body, list):
+                    return errf("请求体必须为字符串数组", code=110402, key="WCS_TASK_CANCEL_FAILED", data=False)
+                ids = [str(x) for x in body]
+                if any(not x.isdigit() for x in ids):
+                    return errf("任务 ID 不是数字", code=110402, key="WCS_TASK_CANCEL_FAILED", data=False)
+                wanted = set(ids)
+                now = _now_iso_z()
+                for t in state.tasks:
+                    if t["id"] in wanted and t.get("status") not in ("FINISHED", "FAILED", "CANCELLED"):
+                        t["status"] = "CANCELLED"
+                        t["updatedTime"] = now
+                return okf(True)
+
+            if norm in ("/taskflow/usp/task/precondition", "/taskflow/usp/task/postcondition") and method == "POST":
+                label = "前置" if norm.endswith("precondition") else "后置"
+                if not isinstance(body, dict):
+                    return errf("请求体必须是对象", code=110901, key="INVALID_REQUEST")
+                tid = str(body.get("taskId") or "")
+                nid = str(body.get("taskNodeId") or "")
+                if not tid.isdigit() or not nid.isdigit():
+                    return errf("taskId / taskNodeId 不是数字", code=110901, key="INVALID_REQUEST")
+                task = next((t for t in state.tasks if t["id"] == tid and t.get("type") == "FLOW_TASK"), None)
+                if not task:
+                    return errf("任务不存在", code=110401, key="TASK_NOT_FOUND")
+                node = next((n for n in (task.get("taskNodeList") or []) if str(n.get("id")) == nid), None)
+                if not node:
+                    return errf("节点不存在或不属于该任务", code=110401, key="TASK_NODE_NOT_FOUND")
+                flag = "precondition" if norm.endswith("precondition") else "postcondition"
+                if not node.get(flag):
+                    return errf(f"未启用{label}等待", code=110407, key="CONDITION_NOT_ENABLED")
+                return okf(True, msg=f"触发{label}条件成功")
+
+            if norm == "/taskflow/usp/task/release" and method == "POST":
+                if not isinstance(body, dict):
+                    return errf("请求体必须是对象", code=110901, key="INVALID_REQUEST")
+                tid = str(body.get("taskId") or "")
+                rpid = str(body.get("releasePointId") or "")
+                kind = body.get("kind")
+                if not tid.isdigit() or not rpid.isdigit():
+                    return errf("taskId / releasePointId 不是数字", code=110901, key="INVALID_REQUEST")
+                if kind not in ("precondition", "postcondition", "manual_wait"):
+                    return errf(f"非法 kind: {kind}", code=110412, key="RELEASE_KIND_INVALID")
+                task = next((t for t in state.tasks if t["id"] == tid and t.get("type") == "FLOW_TASK"), None)
+                if not task:
+                    return errf("任务不存在", code=110401, key="TASK_NOT_FOUND")
+                points = task.get("releasePoints") or []
+                match = next((p for p in points if str(p.get("id")) == rpid and p.get("kind") == kind), None)
+                if not match:
+                    if any(str(p.get("id")) == rpid for p in points):
+                        return errf("kind 与节点类型不匹配", code=110413, key="RELEASE_KIND_MISMATCH")
+                    return errf("节点不存在或不属于该任务", code=110401, key="TASK_NODE_NOT_FOUND")
+                return okf({
+                    "ok": True, "mode": "immediate", "kind": kind,
+                    "flowInstanceId": int(tid), "releasePointId": int(rpid),
+                }, msg="放行成功")
+
+            if norm == "/taskflow/areatemplatebindings/resetscan" and method == "POST":
+                if not isinstance(body, dict) or not body.get("areaId"):
+                    return errf("areaId 为空或库区不存在", code=110218, key="FLOW_INVALID_AREA")
+                return okf({"areaId": str(body["areaId"]), "updatedCount": 0})
+
+            if norm == "/taskflow/usp/robots" and method == "GET":
+                try:
+                    page, size = parse_page_size(query, 10)
+                except ValueError as exc:
+                    return errf(str(exc), code=110901, key="INVALID_REQUEST")
+                items = []
+                for r in state.robots:
+                    item = {
+                        "robotId": r.get("robotId"), "robotTypeId": r.get("robotTypeId"),
+                        "connectionState": r.get("connectionState"), "workState": r.get("workState"),
+                        "paused": "true" if r.get("paused") else "false",
+                        "mapId": r.get("mapId"), "operatingMode": r.get("operatingMode"),
+                        "existError": "true" if r.get("existError") else "false",
+                    }
+                    if all(str(item.get(k)) == str(v) for k, v in query.items()
+                           if k in ("robotId", "robotTypeId", "connectionState", "workState", "paused", "mapId", "operatingMode", "existError")):
+                        items.append(item)
+                total = len(items)
+                start = max(0, (page - 1) * size)
+                sliced = items[start:start + size]
+                pages = (total + size - 1) // size if size > 0 else 0
+                return okf(sliced, pagination={"page": page, "pages": pages, "size": len(sliced), "total": total})
+
+            # ================= 产品接口 V2.5 =================
             if method == "POST" and norm == "/storageplatform/storage/querystorage":
                 if body is None:
                     body = {}
@@ -258,7 +530,7 @@ def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]
                     size = int(query.get("size") or 10)
                 except ValueError:
                     return err("page/size 必须是整数")
-                items = list(state.tasks)
+                items = [t for t in state.tasks if t.get("type") != "FLOW_TASK"]
                 for key in ("taskId", "status", "name", "robotId"):
                     val = query.get(key)
                     if val:
@@ -275,7 +547,7 @@ def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]
                 if not isinstance(ids, list):
                     return err("taskIds 必须是数组")
                 wanted = {str(x) for x in ids}
-                return ok([t for t in state.tasks if t["id"] in wanted])
+                return ok([t for t in state.tasks if t["id"] in wanted and t.get("type") != "FLOW_TASK"])
 
             if method == "GET" and norm == "/api/robots":
                 items = list(state.robots)
@@ -329,7 +601,7 @@ class MockUspServer:
         path_methods = [
             (it["path"], it.get("method", "POST"))
             for it in catalog.interfaces
-            if it.get("path")
+            if it.get("path") and it.get("method") != "WS"
         ]
         self._known_patterns = _compile_known(path_methods)
         handler = _make_handler(self.state, self._known_patterns)

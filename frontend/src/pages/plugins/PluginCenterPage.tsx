@@ -4,49 +4,26 @@ import { useNavigate } from 'react-router-dom';
 import { Toast } from 'tdesign-mobile-react';
 import { useAuthStore } from '@/stores/auth';
 import { PERM_PLUGIN_CENTER, canAccessPluginCenter } from '@/shared/constants/pluginCenter';
+import {
+  analyzeRequirement,
+  downloadExamplePackage,
+  downloadJobPackage,
+  downloadJobReport,
+  fetchPluginCatalog,
+  fetchPluginJob,
+  fetchPluginJobs,
+  startPluginDevelop,
+  type DevJobEvent,
+  type DevJobResult,
+  type DevJobSummary,
+  type PluginCatalogItem,
+  type PluginSpec,
+} from '@/api/pluginCenter';
 import './PluginCenterPage.css';
 
 type Tab = 'dev' | 'market' | 'mine';
 type MineSeg = 'dev' | 'installed';
 type MarketCat = '全部' | '编排' | '适配' | '只读';
-
-interface MarketPlugin {
-  id: string;
-  name: string;
-  version: string;
-  cat: Exclude<MarketCat, '全部'>;
-  tags: string[];
-  color: 'blue' | 'sky' | 'lilac' | 'mint' | 'rose';
-  icon: 'log' | 'power' | 'wave' | 'move' | 'lift' | 'transfer';
-  desc: string;
-  installed: boolean;
-  destructive?: boolean;
-}
-
-const INITIAL_PLUGINS: MarketPlugin[] = [
-  {
-    id: 'usp.log_viewer', name: '日志望远镜', version: '0.4.0', cat: '只读', tags: ['运维', '只读'], color: 'sky', icon: 'log',
-    desc: 'supervisor 与各子平台业务日志实时查看、跨文件关键词搜索、上下文回放。纯只读。', installed: true,
-  },
-  {
-    id: 'usp.robot_park', name: '一键停机', version: '0.2.0', cat: '编排', tags: ['编排', '设备控制'], color: 'rose', icon: 'power', destructive: true,
-    desc: '把 base 的三个原子动作编排成场景动作：断接单 → 结束任务 → 机器人停止 → 轮询确认。', installed: false,
-  },
-  {
-    id: 'usp.mqtt_scope', name: '报文望远镜', version: '0.2.0', cat: '只读', tags: ['MQTT', '只读'], color: 'sky', icon: 'wave',
-    desc: '直连 broker 订阅适配器 topic，把 VDA5050 报文翻成可读字段：位置、电量、任务、动作状态。', installed: false,
-  },
-  {
-    id: 'usp.order_sim', name: '方向下发器', version: '0.2.0', cat: '适配', tags: ['仿真', 'MQTT'], color: 'lilac', icon: 'move', destructive: true,
-    desc: '选一台仿真车，模拟 base 下发 VDA5050 order 让车真的走一段；默认 dryRun，须显式确认。', installed: false,
-  },
-  {
-    id: 'usp.elevator_access', name: '提升机接入', version: '0.2.0', cat: '适配', tags: ['设备', '外设'], color: 'mint', icon: 'lift', destructive: true,
-    desc: '调外设平台接提升机：查状态、下发移层/开关门/复位，下发后轮询到位确认；超时只报 PARTIAL。', installed: false,
-  },
-];
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /* ---------- 线性图标（与原型 / lucide 同款线条） ---------- */
 function SvgIcon({ children, size = 19 }: { children: ReactNode; size?: number }) {
@@ -75,7 +52,7 @@ const IconMove = () => <SvgIcon size={20}><path d="M12 3v18M3 12h18" /><path d="
 const IconLift = () => <SvgIcon size={20}><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 8v8M15 8v8M9 16l3-2 3 2" /></SvgIcon>;
 const IconTransfer = () => <SvgIcon size={20}><path d="M4 7h13l-3-3M20 17H7l3 3" /></SvgIcon>;
 
-const PLUGIN_ICONS: Record<MarketPlugin['icon'], ReactNode> = {
+const PLUGIN_ICONS: Record<PluginCatalogItem['icon'], ReactNode> = {
   log: <IconLog />, power: <IconPower />, wave: <IconWave />,
   move: <IconMove />, lift: <IconLift />, transfer: <IconTransfer />,
 };
@@ -85,16 +62,16 @@ interface WorkStep { text: ReactNode; done: boolean }
 type ChatMsg =
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'work'; title: string; done: boolean; steps: WorkStep[] }
-  | { id: number; kind: 'spec'; confirmed: boolean }
-  | { id: number; kind: 'delivery' };
+  | { id: number; kind: 'spec'; spec: PluginSpec; requirement: string; confirmed: boolean }
+  | { id: number; kind: 'delivery'; jobId: string; result: DevJobResult }
+  | { id: number; kind: 'error'; text: string };
 
 type ChatMsgInput =
   | { kind: 'user'; text: string }
   | { kind: 'work'; title: string; done: boolean; steps: WorkStep[] }
-  | { kind: 'spec'; confirmed: boolean }
-  | { kind: 'delivery' };
-
-const SPEC_INTERFACES = ['flow.storage.query', 'flow.task.query', 'flow.task.create'];
+  | { kind: 'spec'; spec: PluginSpec; requirement: string; confirmed: boolean }
+  | { kind: 'delivery'; jobId: string; result: DevJobResult }
+  | { kind: 'error'; text: string };
 
 const QUICK_PROMPTS: { kind: 'ticket' | 'tos' | 'clone'; label: string }[] = [
   { kind: 'ticket', label: '引用工单开发' },
@@ -102,11 +79,34 @@ const QUICK_PROMPTS: { kind: 'ticket' | 'tos' | 'clone'; label: string }[] = [
   { kind: 'clone', label: '从已有插件改版' },
 ];
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 function requirementFor(kind: 'ticket' | 'tos' | 'clone' | 'custom', input?: string): string {
   if (kind === 'custom') return input || '';
   if (kind === 'ticket') return '引用工单 #1234：牵引车完成送货后需要弹窗 + 滴滴声提醒，方便人工及时处理。';
   if (kind === 'clone') return '基于 usp.log_viewer 改一版：只看 ERROR/WARN，并支持按机器人编号过滤。';
   return '韩国 TOS 项目：两个起点两个终点，光电检测空满，任一起点有货且终点有空位时自动创建 pick→drop 搬运任务，不要重复下单。';
+}
+
+function fmtTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function eventToStep(ev: DevJobEvent): WorkStep | null {
+  if (ev.type === 'tool') {
+    return {
+      text: <span><code className="pc-mono">{ev.name || 'tool'}</code> {ev.brief || ''}</span>,
+      done: true,
+    };
+  }
+  if (ev.type === 'status' && ev.text) {
+    return { text: ev.text, done: true };
+  }
+  return null;
 }
 
 export default function PluginCenterPage() {
@@ -124,7 +124,6 @@ export default function PluginCenterPage() {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [demoStarted, setDemoStarted] = useState(false);
-  const [hasDelivery, setHasDelivery] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const msgSeq = useRef(0);
   const runningRef = useRef(false);
@@ -134,10 +133,15 @@ export default function PluginCenterPage() {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // ---------- 插件市场 / 我的插件 ----------
-  const [plugins, setPlugins] = useState<MarketPlugin[]>(INITIAL_PLUGINS);
+  const [plugins, setPlugins] = useState<PluginCatalogItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
   const [marketQuery, setMarketQuery] = useState('');
   const [marketCat, setMarketCat] = useState<MarketCat>('全部');
   const [mineSeg, setMineSeg] = useState<MineSeg>('dev');
+  const [jobs, setJobs] = useState<DevJobSummary[]>([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsError, setJobsError] = useState('');
 
   useEffect(() => {
     aliveRef.current = true;
@@ -164,6 +168,38 @@ export default function PluginCenterPage() {
     setMessages((prev) => prev.map((m) => (m.id === id ? updater(m) : m)));
   }, []);
 
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogError('');
+    try {
+      const items = await fetchPluginCatalog();
+      if (aliveRef.current) setPlugins(items);
+    } catch (err) {
+      if (aliveRef.current) setCatalogError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (aliveRef.current) setCatalogLoading(false);
+    }
+  }, []);
+
+  const loadJobs = useCallback(async () => {
+    setJobsLoading(true);
+    setJobsError('');
+    try {
+      const items = await fetchPluginJobs();
+      if (aliveRef.current) setJobs(items);
+    } catch (err) {
+      if (aliveRef.current) setJobsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (aliveRef.current) setJobsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
+  useEffect(() => {
+    if (tab === 'mine') void loadJobs();
+  }, [tab, loadJobs]);
+
+  // ---------- 真实插件开发流程 ----------
   const startDemo = useCallback(async (kind: 'ticket' | 'tos' | 'clone' | 'custom', customText?: string) => {
     if (runningRef.current) return;
     runningRef.current = true;
@@ -171,65 +207,91 @@ export default function PluginCenterPage() {
     setDemoStarted(true);
     try {
       setTab('dev');
-      pushMsg({ kind: 'user', text: requirementFor(kind, customText) });
-
-      const workId = pushMsg({ kind: 'work', title: '正在处理…', done: false, steps: [] });
-      await sleep(450);
-      if (!aliveRef.current) return;
-
-      const steps: ReactNode[] = [
-        <span key="s1">检索接口目录：命中 <code className="pc-mono">flow.storage.query</code> → <code className="pc-mono">flow.task.query</code> → <code className="pc-mono">flow.task.create</code></span>,
-        <span key="s2">读取 Skill v0.2.0 与 UspPlugins 模板（MCP 插件进程契约）</span>,
-        <span key="s3">生成需求规格（3 个接口 · 幂等策略 · 验收场景）</span>,
-      ];
-      for (const text of steps) {
-        updateMsg(workId, (m) => m.kind === 'work' ? { ...m, steps: [...m.steps, { text, done: false }] } : m);
-        await sleep(520);
+      const req = requirementFor(kind, customText);
+      pushMsg({ kind: 'user', text: req });
+      const workId = pushMsg({
+        kind: 'work', title: '正在分析需求…', done: false,
+        steps: [{ text: '调用 LLM 检索接口目录并生成需求规格…', done: false }],
+      });
+      try {
+        const spec = await analyzeRequirement(req);
         if (!aliveRef.current) return;
         updateMsg(workId, (m) => {
           if (m.kind !== 'work') return m;
-          const next = m.steps.map((s, i) => (i === m.steps.length - 1 ? { ...s, done: true } : s));
-          return { ...m, steps: next };
+          return { ...m, done: true, title: '分析完成 · 需要你确认', steps: m.steps.map((s) => ({ ...s, done: true })) };
         });
+        pushMsg({ kind: 'spec', spec, requirement: req, confirmed: false });
+      } catch (err) {
+        if (!aliveRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        updateMsg(workId, (m) => {
+          if (m.kind !== 'work') return m;
+          return { ...m, done: true, title: '需求分析失败', steps: m.steps.map((s) => ({ ...s, done: false })) };
+        });
+        pushMsg({ kind: 'error', text: `需求分析失败：${msg}` });
+        toast('需求分析失败，请稍后重试');
       }
-      updateMsg(workId, (m) => m.kind === 'work' ? { ...m, done: true, title: '处理完成 · 需要你确认' } : m);
-      pushMsg({ kind: 'spec', confirmed: false });
     } finally {
       runningRef.current = false;
       if (aliveRef.current) setRunning(false);
     }
-  }, [pushMsg, updateMsg]);
+  }, [pushMsg, updateMsg, toast]);
 
-  const develop = useCallback(async (specId: number) => {
+  const develop = useCallback(async (specMsg: { id: number; requirement: string; spec: PluginSpec }) => {
     if (confirmingRef.current) return;
     confirmingRef.current = true;
-    updateMsg(specId, (m) => m.kind === 'spec' ? { ...m, confirmed: true } : m);
+    updateMsg(specMsg.id, (m) => (m.kind === 'spec' ? { ...m, confirmed: true } : m));
+    const workId = pushMsg({ kind: 'work', title: '正在开发…', done: false, steps: [{ text: '启动插件开发 Agent…', done: false }] });
     try {
-      const workId = pushMsg({ kind: 'work', title: '开发中…', done: false, steps: [] });
-      const steps: ReactNode[] = [
-        <span key="d1">生成脚手架：<code className="pc-mono">main.py</code> / <code className="pc-mono">manifest.json</code> / <code className="pc-mono">base_client.py</code> / <code className="pc-mono">tests/</code></span>,
-        <span key="d2">静态校验：<code className="pc-mono">check_plugin.py</code>（manifest / PREFIX+TOOLS / 端口 / destructive）</span>,
-        <span key="d3">MCP 冒烟：<code className="pc-mono">GET /health</code> → <code className="pc-mono">tools/list</code> → <code className="pc-mono">tools/call tos_sync</code></span>,
-        <span key="d4">打包：<code className="pc-mono">usp.tos_transfer-0.1.0.usp-plugin</code></span>,
-      ];
-      await sleep(350);
-      for (const text of steps) {
-        updateMsg(workId, (m) => m.kind === 'work' ? { ...m, steps: [...m.steps, { text, done: false }] } : m);
-        await sleep(620);
+      const { job_id } = await startPluginDevelop(specMsg.requirement, specMsg.spec);
+      let consecutiveErrors = 0;
+      for (;;) {
         if (!aliveRef.current) return;
+        await sleep(1200);
+        if (!aliveRef.current) return;
+        let job;
+        try {
+          job = await fetchPluginJob(job_id);
+          consecutiveErrors = 0;
+        } catch (err) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 4) throw err;
+          continue;
+        }
+        const mapped = (job.events || []).map(eventToStep).filter((s): s is WorkStep => s !== null);
+        const steps = mapped.length ? mapped.slice(-14) : [{ text: '插件开发 Agent 运行中…', done: false }];
+        const isDone = job.status === 'succeeded';
         updateMsg(workId, (m) => {
           if (m.kind !== 'work') return m;
-          const next = m.steps.map((s, i) => (i === m.steps.length - 1 ? { ...s, done: true } : s));
-          return { ...m, steps: next };
+          return {
+            ...m,
+            steps: steps.map((s, i) => ({ ...s, done: isDone ? true : i < steps.length - 1 })),
+          };
         });
+        if (job.status === 'succeeded') {
+          updateMsg(workId, (m) => (m.kind === 'work' ? { ...m, done: true, title: '开发完成' } : m));
+          const result: DevJobResult = job.result || { plugin_id: job.plugin_id || specMsg.spec.plugin_id };
+          pushMsg({ kind: 'delivery', jobId: job_id, result });
+          toast('插件开发完成');
+          void loadJobs();
+          break;
+        }
+        if (job.status === 'failed') {
+          updateMsg(workId, (m) => (m.kind === 'work' ? { ...m, done: true, title: '开发失败' } : m));
+          pushMsg({ kind: 'error', text: `开发失败：${job.error || 'Agent 未完成开发'}` });
+          void loadJobs();
+          break;
+        }
       }
-      updateMsg(workId, (m) => m.kind === 'work' ? { ...m, done: true, title: '开发完成' } : m);
-      pushMsg({ kind: 'delivery' });
-      setHasDelivery(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      updateMsg(workId, (m) => (m.kind === 'work' ? { ...m, done: true, title: '启动开发失败' } : m));
+      pushMsg({ kind: 'error', text: `启动开发失败：${msg}` });
+      toast('启动开发失败，请稍后重试');
     } finally {
       confirmingRef.current = false;
     }
-  }, [pushMsg, updateMsg]);
+  }, [pushMsg, updateMsg, toast, loadJobs]);
 
   const handleSend = useCallback(() => {
     const text = input.trim();
@@ -238,21 +300,30 @@ export default function PluginCenterPage() {
     void startDemo('custom', text);
   }, [input, startDemo, toast]);
 
-  const handleConfirm = useCallback((specId: number) => {
-    void develop(specId);
-  }, [develop]);
-
   const handleEditSpec = useCallback(() => {
     setInput('再补充一点：');
     inputRef.current?.focus();
-    toast('可以继续补充需求（演示）');
+    toast('可以继续补充需求');
   }, [toast]);
 
   const handleInstall = useCallback((id: string) => {
     setPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, installed: true } : p)));
     const target = plugins.find((p) => p.id === id);
-    toast(`已安装 ${target?.name || id}（演示）`);
+    toast(`已安装 ${target?.name || id}（演示：仅标记状态）`);
   }, [plugins, toast]);
+
+  const handleDownloadJob = useCallback(async (job: DevJobSummary) => {
+    try {
+      if (job.example && job.plugin_id) {
+        await downloadExamplePackage(job.plugin_id);
+      } else {
+        await downloadJobPackage(job.id, job.package?.filename || `${job.plugin_id || 'plugin'}.zip`);
+      }
+      toast('插件包已开始下载');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '下载失败');
+    }
+  }, [toast]);
 
   const filteredPlugins = useMemo(() => {
     const q = marketQuery.trim().toLowerCase();
@@ -293,7 +364,7 @@ export default function PluginCenterPage() {
                 <button type="button" className="pc-icon-btn" title="历史会话" aria-label="历史会话" onClick={() => setSheetOpen(true)}>
                   <IconHistory />
                 </button>
-                <button type="button" className="pc-icon-btn" title="新会话" aria-label="新会话" onClick={() => { setTab('dev'); toast('新会话已创建（演示）'); }}>
+                <button type="button" className="pc-icon-btn" title="新会话" aria-label="新会话" onClick={() => { setTab('dev'); toast('新会话已创建'); }}>
                   <IconPlus />
                 </button>
               </>
@@ -330,7 +401,7 @@ export default function PluginCenterPage() {
               if (msg.kind === 'user') {
                 return (
                   <div key={msg.id} className="pc-msg pc-msg--user">
-                    <span className="pc-avatar pc-avatar--user">胡</span>
+                    <span className="pc-avatar pc-avatar--user">我</span>
                     <div className="pc-bubble">{msg.text}</div>
                   </div>
                 );
@@ -356,32 +427,45 @@ export default function PluginCenterPage() {
                   </div>
                 );
               }
+              if (msg.kind === 'error') {
+                return (
+                  <div key={msg.id} className="pc-msg pc-msg--agent">
+                    <span className="pc-avatar pc-avatar--agent">✦</span>
+                    <div className="pc-bubble pc-error-bubble">{msg.text}</div>
+                  </div>
+                );
+              }
               if (msg.kind === 'spec') {
+                const spec = msg.spec;
+                const details = spec.interface_details?.length
+                  ? spec.interface_details.map((d) => d.id)
+                  : spec.interfaces;
                 return (
                   <div key={msg.id} className="pc-msg pc-msg--agent">
                     <span className="pc-avatar pc-avatar--agent">✦</span>
                     <div className="pc-spec-card">
                       <div className="pc-spec-head">
-                        <b>需求规格卡 · 待确认</b>
+                        <b>需求规格卡 · {spec.name}</b>
                         <span className={`pc-spec-status${msg.confirmed ? ' is-ok' : ''}`}>{msg.confirmed ? '已确认' : '待确认'}</span>
                       </div>
                       <div className="pc-spec-body">
-                        <div className="pc-spec-row"><span className="pc-k">插件 ID</span><span className="pc-v"><code>usp.tos_transfer</code> · 空满触发搬运</span></div>
-                        <div className="pc-spec-row"><span className="pc-k">项目绑定</span><span className="pc-v"><code>YHJFWQ82</code>（可留空）</span></div>
-                        <div className="pc-spec-row"><span className="pc-k">插件形态</span><span className="pc-v">MCP 插件进程 · <code>PREFIX = tos</code> · 能力 <code>tos_status</code>（只读）/ <code>tos_sync</code>（destructive）</span></div>
+                        <div className="pc-spec-row"><span className="pc-k">插件 ID</span><span className="pc-v"><code>{spec.plugin_id}</code> · {spec.summary}</span></div>
                         <div className="pc-spec-row">
                           <span className="pc-k">依赖接口</span>
                           <span className="pc-v pc-iface-chips">
-                            {SPEC_INTERFACES.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}
+                            {details.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}
                           </span>
                         </div>
-                        <div className="pc-spec-row"><span className="pc-k">配置项</span><span className="pc-v">起点库位、终点库位、轮询间隔、业务单号前缀（写入 <code>config.schema.json</code>）</span></div>
-                        <div className="pc-spec-row"><span className="pc-k">幂等规则</span><span className="pc-v">确定性业务单号 id + 查询在途任务；同一源库位在途时跳过</span></div>
-                        <div className="pc-spec-row"><span className="pc-k">验收场景</span><span className="pc-v">连续 2 轮恰好创建 1 条 <code>pick(FULL) → drop(EMPTY)</code> 任务；仅调用已登记接口</span></div>
-                        <div className="pc-spec-row"><span className="pc-k">假设/边界</span><span className="pc-v">库位空满状态由 USP 外设平台维护，插件只读 <code>occupyState</code></span></div>
+                        <div className="pc-spec-row"><span className="pc-k">配置项</span><span className="pc-v">{spec.config_items.join('、')}</span></div>
+                        <div className="pc-spec-row"><span className="pc-k">幂等规则</span><span className="pc-v">{spec.idempotency}</span></div>
+                        <div className="pc-spec-row"><span className="pc-k">验收场景</span><span className="pc-v">{spec.acceptance}</span></div>
+                        <div className="pc-spec-row"><span className="pc-k">假设/边界</span><span className="pc-v">{spec.assumptions}</span></div>
+                        {spec.llm_used === false && (
+                          <div className="pc-spec-row"><span className="pc-k">说明</span><span className="pc-v">LLM 未返回结果，规格按接口目录检索生成（回退）</span></div>
+                        )}
                       </div>
                       <div className="pc-spec-actions">
-                        <button type="button" className="pc-btn pc-btn--primary" disabled={msg.confirmed || running} onClick={() => handleConfirm(msg.id)}>
+                        <button type="button" className="pc-btn pc-btn--primary" disabled={msg.confirmed} onClick={() => void develop(msg)}>
                           {msg.confirmed ? '开发中…' : '确认开发'}
                         </button>
                         <button type="button" className="pc-btn pc-btn--ghost" disabled={msg.confirmed} onClick={handleEditSpec}>修改需求</button>
@@ -391,6 +475,9 @@ export default function PluginCenterPage() {
                 );
               }
               if (msg.kind === 'delivery') {
+                const r = msg.result;
+                const ifaces = (r.interfaces || []).map((i) => i.id).filter(Boolean);
+                const pkg = r.package || {};
                 return (
                   <div key={msg.id} className="pc-msg pc-msg--agent">
                     <span className="pc-avatar pc-avatar--agent">✦</span>
@@ -398,25 +485,35 @@ export default function PluginCenterPage() {
                       <div className="pc-delivery-head">
                         <span className="pc-ok-badge"><IconCheck /></span>
                         <div>
-                          <b>usp.tos_transfer v0.1.0 开发完成</b>
-                          <span>校验 + MCP 冒烟通过，可安装到当前环境</span>
+                          <b>{r.plugin_id} {r.version ? `v${r.version}` : ''} 开发完成</b>
+                          <span>校验 + MCP 冒烟通过，可下载插件包</span>
                         </div>
                       </div>
                       <div className="pc-delivery-body">
                         <div className="pc-kv-line">
-                          <span className="pc-tag pc-tag--green">✓ check_plugin</span>
-                          <span className="pc-tag pc-tag--green">✓ MCP 冒烟</span>
-                          <span className="pc-tag">3 个接口</span>
-                          <span className="pc-tag">Skill v0.2.0</span>
+                          <span className={`pc-tag ${r.validation?.ok ? 'pc-tag--green' : 'pc-tag--rose'}`}>{r.validation?.ok ? '✓' : '✗'} check_plugin</span>
+                          <span className={`pc-tag ${r.smoke?.ok ? 'pc-tag--green' : 'pc-tag--rose'}`}>{r.smoke?.ok ? '✓' : '✗'} MCP 冒烟</span>
+                          <span className="pc-tag">{ifaces.length} 个接口</span>
+                          {r.skill_version && <span className="pc-tag">Skill v{r.skill_version}</span>}
                         </div>
-                        <div className="pc-kv-line">交付物：<b>usp.tos_transfer-0.1.0.usp-plugin</b>（约 15 KB）+ 交付报告</div>
+                        {ifaces.length > 0 && (
+                          <div className="pc-iface-chips">{ifaces.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}</div>
+                        )}
                         <div className="pc-kv-line">
-                          验收：连续 2 轮恰好创建 1 条任务
-                          <span className="pc-pill pc-mono">pick storage-01 → drop storage-02</span>
+                          交付物：<b>{pkg.filename || '插件包'}</b>
+                          {pkg.bytes ? `（${Math.max(1, Math.round(pkg.bytes / 1024))} KB）` : ''}
+                          {r.steps ? ` · ${r.steps} 步生成` : ''}
                         </div>
                         <div className="pc-spec-actions pc-spec-actions--inline">
-                          <button type="button" className="pc-btn pc-btn--primary" onClick={() => toast('已安装并启动 usp.tos_transfer（演示）')}>安装到当前环境</button>
-                          <button type="button" className="pc-btn pc-btn--ghost" onClick={() => toast('打开交付报告：接口 / 校验 / 冒烟 / sha256（演示）')}>交付报告</button>
+                          <button type="button" className="pc-btn pc-btn--primary" onClick={() => void handleDownloadJob({ id: msg.jobId, status: 'succeeded', requirement: '', created_at: '', updated_at: '', package: pkg, plugin_id: r.plugin_id })}>
+                            下载插件包
+                          </button>
+                          <button type="button" className="pc-btn pc-btn--ghost" onClick={() => downloadJobReport(msg.jobId, `${r.plugin_id}-delivery_report.json`).catch((e) => toast(String(e?.message || e)))}>
+                            交付报告
+                          </button>
+                          <button type="button" className="pc-btn pc-btn--ghost" onClick={() => toast('演示环境未接现场插件中心，请下载插件包后导入')}>
+                            安装到当前环境
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -462,17 +559,26 @@ export default function PluginCenterPage() {
           </div>
           <button type="button" className="pc-ai-banner" onClick={() => setTab('dev')}>
             <span className="pc-ai-ico"><IconSpread /></span>
-            <span className="pc-ai-text"><b>没找到合适的插件？</b><span>用 AI 生成一个，校验通过后可发布到插件库</span></span>
+            <span className="pc-ai-text"><b>没找到合适的插件？</b><span>用 AI 生成一个，校验通过后可下载插件包</span></span>
             <span className="pc-ai-arrow">去生成 →</span>
           </button>
           <div className="pc-plugin-list">
-            {filteredPlugins.length === 0 && (
+            {catalogLoading && plugins.length === 0 && <div className="pc-empty-hint">正在加载插件目录…</div>}
+            {catalogError && plugins.length === 0 && (
+              <div className="pc-empty-hint">
+                加载插件目录失败：{catalogError}
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => void loadCatalog()}>重试</button>
+                </div>
+              </div>
+            )}
+            {!catalogLoading && !catalogError && filteredPlugins.length === 0 && (
               <div className="pc-empty-hint">没有找到匹配的插件，试试上方「用 AI 生成一个」</div>
             )}
             {filteredPlugins.map((p) => (
               <div key={p.id} className="pc-plugin-card">
                 <div className="pc-plugin-top">
-                  <span className={`pc-plugin-ico pc-color-${p.color}`}>{PLUGIN_ICONS[p.icon]}</span>
+                  <span className={`pc-plugin-ico pc-color-${p.color}`}>{PLUGIN_ICONS[p.icon] || <IconTransfer />}</span>
                   <div className="pc-plugin-info">
                     <div className="pc-plugin-name-row">
                       <b>{p.name}</b>
@@ -488,8 +594,8 @@ export default function PluginCenterPage() {
                   <span className="pc-spacer" />
                   {p.installed ? (
                     <>
-                      <span className="pc-tag pc-tag--green">已安装 · 运行中</span>
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('打开插件工作台（演示）')}>工作台</button>
+                      <span className="pc-tag pc-tag--green">已安装</span>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('演示环境未接现场插件中心工作台')}>工作台</button>
                     </>
                   ) : (
                     <button type="button" className="pc-btn pc-btn--sm pc-btn--primary" onClick={() => handleInstall(p.id)}>安装</button>
@@ -509,84 +615,85 @@ export default function PluginCenterPage() {
           <div className="pc-mine-list">
             {mineSeg === 'dev' && (
               <>
-                <div className="pc-mine-card">
-                  <div className="pc-mine-top">
-                    <span className="pc-plugin-ico pc-color-blue"><IconTransfer /></span>
-                    <div className="pc-mine-title">
-                      <div className="pc-row"><b>空满触发搬运</b><span className="pc-plugin-id">usp.tos_transfer</span><span className="pc-tag pc-tag--amber">待发布</span></div>
-                      <div className="pc-mine-meta">在线插件开发 · v0.1.0 · 刚刚</div>
+                {jobsLoading && jobs.length === 0 && <div className="pc-empty-hint">正在加载开发记录…</div>}
+                {jobsError && jobs.length === 0 && (
+                  <div className="pc-empty-hint">
+                    加载开发记录失败：{jobsError}
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => void loadJobs()}>重试</button>
                     </div>
                   </div>
-                  <div className="pc-iface-chips">{SPEC_INTERFACES.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}</div>
-                  <div className="pc-mine-note">校验通过（check_plugin）· MCP 冒烟通过（2 轮恰好 1 条 pick(FULL)→drop(EMPTY)）· 包 usp.tos_transfer-0.1.0.usp-plugin</div>
-                  <div className="pc-mine-actions">
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--primary" onClick={() => toast('已发布到插件库（演示）')}>发布到插件库</button>
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('打开交付报告（演示）')}>交付报告</button>
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => { setTab('dev'); toast('继续会话（演示）'); }}>继续会话</button>
-                  </div>
-                </div>
-                <div className="pc-mine-card">
-                  <div className="pc-mine-top">
-                    <span className="pc-plugin-ico pc-color-rose"><IconPower /></span>
-                    <div className="pc-mine-title">
-                      <div className="pc-row"><b>牵引车完成弹窗提醒</b><span className="pc-plugin-id">usp.car_popup_alert</span><span className="pc-tag pc-tag--amber">规格待确认</span></div>
-                      <div className="pc-mine-meta">引用工单 #1234 · 2 轮对话 · 昨天</div>
+                )}
+                {!jobsLoading && !jobsError && jobs.length === 0 && (
+                  <div className="pc-empty-hint">还没有开发记录，去「在线插件开发」描述一个需求试试吧</div>
+                )}
+                {jobs.map((job) => {
+                  const ok = job.status === 'succeeded';
+                  const failed = job.status === 'failed';
+                  return (
+                    <div key={job.id} className="pc-mine-card">
+                      <div className="pc-mine-top">
+                        <span className={`pc-plugin-ico ${failed ? 'pc-color-rose' : ok ? 'pc-color-blue' : 'pc-color-sky'}`}><IconTransfer /></span>
+                        <div className="pc-mine-title">
+                          <div className="pc-row">
+                            <b>{job.name || job.plugin_id || '插件开发任务'}</b>
+                            {job.plugin_id && <span className="pc-plugin-id">{job.plugin_id}</span>}
+                            <span className={`pc-tag ${failed ? 'pc-tag--rose' : ok ? 'pc-tag--green' : 'pc-tag--amber'}`}>
+                              {failed ? '失败' : ok ? '已完成' : '开发中'}
+                            </span>
+                            {job.example && <span className="pc-tag pc-tag--gray">内置示例</span>}
+                          </div>
+                          <div className="pc-mine-meta">
+                            {job.version ? `v${job.version} · ` : ''}{job.example ? 'plugin_agent/examples' : '在线插件开发'} · {fmtTime(job.created_at)}
+                          </div>
+                        </div>
+                      </div>
+                      {job.requirement && <div className="pc-mine-note">{job.requirement}</div>}
+                      {failed && job.error && <div className="pc-mine-note">{job.error}</div>}
+                      <div className="pc-mine-actions">
+                        {ok && (
+                          <button type="button" className="pc-btn pc-btn--sm pc-btn--primary" onClick={() => void handleDownloadJob(job)}>
+                            下载插件包
+                          </button>
+                        )}
+                        {ok && !job.example && (
+                          <button
+                            type="button"
+                            className="pc-btn pc-btn--sm pc-btn--ghost"
+                            onClick={() => downloadJobReport(job.id, `${job.plugin_id || 'plugin'}-delivery_report.json`).catch((e) => toast(String(e?.message || e)))}
+                          >
+                            交付报告
+                          </button>
+                        )}
+                        {!ok && !failed && (
+                          <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => void loadJobs()}>刷新进度</button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div className="pc-mine-note">待确认：弹窗触发时机（节点完成 / 整单完成）与提示音时长；确认后开始生成代码。</div>
-                  <div className="pc-mine-actions">
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--primary" onClick={() => { setTab('dev'); toast('继续对话（演示）'); }}>继续对话</button>
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('跳转工单 #1234（演示）')}>查看工单 #1234</button>
-                  </div>
-                </div>
-                <div className="pc-mine-card">
-                  <div className="pc-mine-top">
-                    <span className="pc-plugin-ico pc-color-mint"><IconLift /></span>
-                    <div className="pc-mine-title">
-                      <div className="pc-row"><b>车辆状态上报</b><span className="pc-plugin-id">usp.agv_status_report</span><span className="pc-tag pc-tag--gray">本地 Agent 上传</span></div>
-                      <div className="pc-mine-meta">v0.1.0 · Skill v0.2.0 · 12-27</div>
-                    </div>
-                  </div>
-                  <div className="pc-mine-note">由本地 IDE Agent 开发并上传元信息，等待云端编译签名。</div>
-                  <div className="pc-mine-actions">
-                    <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('查看详情（演示）')}>查看详情</button>
-                  </div>
-                </div>
+                  );
+                })}
               </>
             )}
             {mineSeg === 'installed' && (
               <>
+                {installedPlugins.length === 0 && (
+                  <div className="pc-empty-hint">暂无已安装插件（演示：可在「插件中心」点安装）</div>
+                )}
                 {installedPlugins.map((p) => (
                   <div key={p.id} className="pc-mine-card">
                     <div className="pc-mine-top">
-                      <span className={`pc-plugin-ico pc-color-${p.color}`}>{PLUGIN_ICONS[p.icon]}</span>
+                      <span className={`pc-plugin-ico pc-color-${p.color}`}>{PLUGIN_ICONS[p.icon] || <IconTransfer />}</span>
                       <div className="pc-mine-title">
                         <div className="pc-row"><b>{p.name}</b><span className="pc-plugin-id">{p.id}</span><span className="pc-tag pc-tag--green">运行中</span></div>
-                        <div className="pc-mine-meta">v{p.version} · 端口已分配 · 项目 YHJFWQ82</div>
+                        <div className="pc-mine-meta">v{p.version} · 项目 YHJFWQ82</div>
                       </div>
                     </div>
                     <div className="pc-mine-actions">
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('日志（演示）')}>日志</button>
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('停止（演示）')}>停止</button>
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('升级（演示）')}>升级</button>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('演示环境未接现场插件中心日志')}>日志</button>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('演示环境未接现场插件中心停启')}>停止</button>
                     </div>
                   </div>
                 ))}
-                {hasDelivery && (
-                  <div className="pc-mine-card">
-                    <div className="pc-mine-top">
-                      <span className="pc-plugin-ico pc-color-blue"><IconTransfer /></span>
-                      <div className="pc-mine-title">
-                        <div className="pc-row"><b>空满触发搬运</b><span className="pc-plugin-id">usp.tos_transfer</span><span className="pc-tag pc-tag--green">运行中</span></div>
-                        <div className="pc-mine-meta">v0.1.0 · 刚安装 · 来自在线插件开发</div>
-                      </div>
-                    </div>
-                    <div className="pc-mine-actions">
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('日志（演示）')}>日志</button>
-                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => toast('停止（演示）')}>停止</button>
-                    </div>
-                  </div>
-                )}
               </>
             )}
           </div>
@@ -618,19 +725,7 @@ export default function PluginCenterPage() {
                 <b>会话记录</b>
                 <button type="button" className="pc-icon-btn" aria-label="关闭" onClick={() => setSheetOpen(false)}><IconX /></button>
               </div>
-              {[
-                { key: 'tos', title: 'TOS 空满触发搬运', sub: 'usp.tos_transfer · 开发完成 · 待发布', time: '10 分钟前' },
-                { key: 'truck', title: '牵引车完成弹窗提醒', sub: '引用工单 #1234 · 规格待确认', time: '昨天' },
-                { key: 'report', title: '车辆状态上报插件', sub: '本地 Agent 上传 · v0.1.0', time: '12-27' },
-              ].map((s) => (
-                <button key={s.key} type="button" className="pc-session-item" onClick={() => { setSheetOpen(false); setTab('dev'); toast('打开历史会话（演示）'); }}>
-                  <span className="pc-session-main">
-                    <span className="pc-session-title">{s.title}</span>
-                    <span className="pc-session-sub">{s.sub}</span>
-                  </span>
-                  <span className="pc-session-time">{s.time}</span>
-                </button>
-              ))}
+              <div className="pc-empty-hint">演示版暂未保存历史会话；开发完成的任务可在「我的插件」查看</div>
             </div>
           </div>
         )}

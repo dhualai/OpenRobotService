@@ -430,6 +430,10 @@ app.include_router(task_agent_router)
 app.include_router(wecom_router)
 app.include_router(assigner_router)
 
+# ── 挂载 USP 插件中心 demo 路由（在线插件开发 / 插件目录 / 开发任务）──
+from ai.api.plugin_center import router as plugin_center_router
+app.include_router(plugin_center_router)
+
 # ── 挂载 AiDataAnalysisPlatform 路由（数据分析）──────────────
 from ai.agents.AiDataAnalysisPlatform.router import router as analysis_router
 app.include_router(analysis_router, prefix="/api/ai/analysis", tags=["AI数据分析"])
