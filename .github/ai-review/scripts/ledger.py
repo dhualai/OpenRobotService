@@ -54,8 +54,10 @@ RED_TOTAL_RE = re.compile(
     r"🔴 \*\*(?:发现 (\d+) 项必须采纳|规则快筛命中 (\d+) 项高危)")
 GREEN_RE = re.compile(r"🟢 \*\*未发现必须采纳的高危改动\*\*")
 SENTINEL_PR_RE = re.compile(r"PR#(\d+)")
-# 意见条目行：`- \`path\`：...`；行内钉回为 `- 📍 \`path:line\`：...`
-ITEM_RE = re.compile(r"^- (?:📍 )?`([^`]+)`：(.+)$", re.M)
+# 意见条目行：`- \`path\`：...`；行内钉回为 `- 📍 \`path:line\`：...`，
+# 未钉回条目为 `- • \`path\`：...`，快筛评论带行号为 `- \`path\`:line：...`
+# （三种 bullet + 行号位置差异均需识别，否则会漏 AI 未钉回项/快筛带行号项）
+ITEM_RE = re.compile(r"^- (?:[📍•]\s)?`([^`]+)`(?::\d+)?：(.+)$", re.M)
 # 人工判定表行：| 日期 | #PR | 级别 | 摘要(可含 ×N) | 判定 | 备注 |
 LEDGER_ROW_RE = re.compile(
     r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*#(\d+)\s*\|\s*([^|]*?)\s*\|\s*"
@@ -172,6 +174,33 @@ def parse_report_items(body, default_level="AI"):
     return items
 
 
+def fetch_comments(repo, since):
+    """按 since 一次分页拉全仓 issue 评论，返回 {PR号: [评论]}。
+
+    用仓库级 `/issues/comments` 接口替代逐 PR 请求（原来每个 PR 1 次 API，
+    400+ PR 每次同步要 400+ 次请求，定时自动同步时易撞 GITHUB_TOKEN 限流）。
+    PR 的评论也属于 issue comments，由 issue_url 末尾 /issues/<N> 反查 PR 号。
+    """
+    grouped = {}
+    page = 1
+    while True:
+        raw = gh(["api",
+                  "repos/%s/issues/comments?since=%s&per_page=100&page=%d"
+                  "&sort=created&direction=asc" % (repo, since, page)])
+        batch = json.loads(raw or "[]")
+        if not batch:
+            break
+        for c in batch:
+            m = re.search(r"/issues/(\d+)$", c.get("issue_url") or "")
+            if not m:
+                continue
+            grouped.setdefault(int(m.group(1)), []).append(c)
+        if len(batch) < 100:
+            break
+        page += 1
+    return grouped
+
+
 def fetch(since, until=None):
     """拉 PR / runs / 评论，组装成逐 PR 记录。"""
     repo = os.environ.get("LEDGER_REPO", REPO_DEFAULT)
@@ -187,6 +216,8 @@ def fetch(since, until=None):
         "run", "list", "--repo", repo,
         "--workflow", WORKFLOW, "--limit", "1000",
         "--json", "databaseId,createdAt,conclusion,headBranch,displayTitle"]))
+
+    comments_by_pr = fetch_comments(repo, since)
 
     # 哨兵触发的深度检视（历史架构）：run 挂在 ai-review-go 分支，
     # 按 displayTitle 的 PR#N 归属
@@ -209,9 +240,7 @@ def fetch(since, until=None):
         n_runs = sum(1 for r in runs if r["headBranch"] == branch
                      and lo <= parse_ts(r["createdAt"]) < hi)
 
-        raw = gh(["api",
-                  "repos/%s/issues/%d/comments?per_page=100" % (repo, p["number"])])
-        comments = json.loads(raw or "[]")
+        comments = comments_by_pr.get(p["number"], [])
         report_comment = None
         quick_comment = None
         for c in comments:
