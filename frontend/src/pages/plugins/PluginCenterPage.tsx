@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Toast } from 'tdesign-mobile-react';
 import { useAuthStore } from '@/stores/auth';
-import { PERM_PLUGIN_CENTER } from '@/shared/constants/pluginCenter';
+import { PERM_PLUGIN_CENTER, canAccessPluginCenter } from '@/shared/constants/pluginCenter';
 import './PluginCenterPage.css';
 
 type Tab = 'dev' | 'market' | 'mine';
@@ -112,8 +112,10 @@ function requirementFor(kind: 'ticket' | 'tos' | 'clone' | 'custom', input?: str
 export default function PluginCenterPage() {
   const navigate = useNavigate();
   const isAdmin = useAuthStore((s) => s.isAdmin);
+  const username = useAuthStore((s) => s.username);
+  const name = useAuthStore((s) => s.name);
   const hasPerm = useAuthStore((s) => s.hasPermission(PERM_PLUGIN_CENTER));
-  const canAccess = isAdmin || hasPerm;
+  const canAccess = canAccessPluginCenter({ isAdmin, hasPermission: hasPerm, name, username });
 
   const [tab, setTab] = useState<Tab>('dev');
 

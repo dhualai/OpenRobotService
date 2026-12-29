@@ -9,7 +9,7 @@ import {
 import { useAuthStore } from '@/stores/auth';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
-import { PERM_PLUGIN_CENTER, PLUGIN_CENTER_ROUTE } from '@/shared/constants/pluginCenter';
+import { PERM_PLUGIN_CENTER, PLUGIN_CENTER_ROUTE, canAccessPluginCenter } from '@/shared/constants/pluginCenter';
 import { PERM_TASK_POLICY } from '@/pages/admin/TaskPolicyPage';
 import { PERM_WECOM_SHEETS } from '@/api/wecomSheets';
 import { PERM_WXPAY_ADMIN } from '@/api/wxpay';
@@ -139,8 +139,10 @@ export default function AdminEntries() {
   const navigate = useNavigate();
   const { category } = useParams<{ category: string }>();
   const isAdmin = useAuthStore((state) => state.isAdmin);
+  const username = useAuthStore((state) => state.username);
+  const name = useAuthStore((state) => state.name);
   const hasPluginPerm = useAuthStore((state) => state.hasPermission(PERM_PLUGIN_CENTER));
-  const canShowPluginCenter = isAdmin || hasPluginPerm;
+  const canShowPluginCenter = canAccessPluginCenter({ isAdmin, hasPermission: hasPluginPerm, name, username });
   const canShowDispatchDev = useAuthStore((state) => state.hasPermission(PERM_DISPATCH_DEV));
   const canShowTaskPolicy = useAuthStore((state) => state.hasPermission(PERM_TASK_POLICY));
   const canShowWecomSheets = useAuthStore((state) => state.hasPermission(PERM_WECOM_SHEETS));
