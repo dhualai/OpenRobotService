@@ -32,7 +32,7 @@ from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
 from app.core.user_identity import to_user_id, user_matches
-from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
+from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_department, is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.models.wxpay import RewardRecord
 from app.models.task import TaskParticipant
@@ -47,8 +47,8 @@ kb_supplement_router = APIRouter(prefix="/kb/supplement-questions",
 
 KB_ROOT = Path(os.getenv("KB_DIR") or "/data/apps/OpenRobotService-Data/kb").resolve()
 
-# 智能规划研究院（生产/测试库同 ID，见 departments 表）
-DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
+# 智能规划研究院（兼容新旧两个部门 ID，见 kb_scope.py）
+DEPT_ID = KB_DEPT_ID
 REVIEWERS = {
     x.strip() for x in os.getenv(
         "KB_SUPPLEMENT_REVIEWERS",
@@ -89,7 +89,7 @@ def _is_admin(user: Dict[str, Any]) -> bool:
 
 
 def _is_dept_member(user: Dict[str, Any]) -> bool:
-    return str(user.get("department_id") or "") == DEPT_ID
+    return is_kb_department(user.get("department_id"))
 
 
 def _is_reviewer(user: Dict[str, Any]) -> bool:

@@ -78,6 +78,14 @@ def test_department_member_can_browse(make_client):
     assert media.status_code == 200
 
 
+def test_new_department_member_can_browse(make_client):
+    """2026-12-23 组织架构调整后的新部门 ID 同样可浏览知识库。"""
+    user = {**DEPT, "id": "u-new", "department_id": "26c24e4f-c44a-4e60-9d9f-1419b1df2da6"}
+    client = make_client(user)
+    assert client.get("/api/admin/kb/tree").status_code == 200
+    assert client.get("/api/admin/kb/tree", params={"path": "a"}).status_code == 200
+
+
 def test_admin_can_browse(make_client):
     resp = make_client(ADMIN).get("/api/admin/kb/tree")
     assert resp.status_code == 200

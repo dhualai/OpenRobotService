@@ -31,6 +31,29 @@ def test_department_member_allowed_in_strict_mode(monkeypatch):
                          "department_id": kb_scope.KB_DEPT_ID})
 
 
+def test_both_kb_departments_allowed_in_strict_mode(monkeypatch):
+    """组织架构调整后新旧两个「智能规划研究院」部门 ID 都要放行。"""
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    assert kb_scope.DEFAULT_KB_DEPT_IDS == (
+        "34555bff-3321-4628-9a21-31d3beb5a0d0",
+        "26c24e4f-c44a-4e60-9d9f-1419b1df2da6",
+    )
+    for dept_id in kb_scope.DEFAULT_KB_DEPT_IDS:
+        assert is_kb_viewer({"name": "同事", "username": "c", "department_id": dept_id})
+
+
+def test_dept_ids_env_accepts_multiple_values():
+    assert kb_scope._parse_dept_ids(" dept-a, dept-b;dept-c ") == ("dept-a", "dept-b", "dept-c")
+    assert kb_scope._parse_dept_ids("") == kb_scope.DEFAULT_KB_DEPT_IDS
+
+
+def test_strict_mode_uses_configured_dept_ids(monkeypatch):
+    monkeypatch.setenv("KB_PERMISSION_MODE", "dept")
+    monkeypatch.setattr(kb_scope, "KB_DEPT_IDS", ("dept-new",))
+    assert is_kb_viewer({"name": "同事", "username": "c", "department_id": "dept-new"})
+    assert not is_kb_viewer({"name": "旧同事", "username": "o", "department_id": "34555bff-3321-4628-9a21-31d3beb5a0d0"})
+
+
 def test_open_mode_allows_logged_in_user(monkeypatch):
     monkeypatch.setenv("KB_PERMISSION_MODE", "open")
     assert is_kb_viewer({"name": "路人", "username": "bob"})
