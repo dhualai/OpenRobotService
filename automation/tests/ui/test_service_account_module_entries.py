@@ -44,7 +44,7 @@ ENTRIES_BY_ROLE = {
     "admin": ("测试管理员", (
         ADMIN,
         Entry("projects", "/admin/project-manage", (*ADMIN.menu, (".dashboard-more-card__label", "项目管理")),
-              'input[placeholder="输入项目名称关键词模糊查找"]', "显示项目搜索框"),
+              "button.mac-selector", "显示项目选择按钮"),
         Entry("knowledge", "/admin/kb", (*ADMIN.menu, (".dashboard-more-card__label", "数据资源"), ("span", "知识库")),
               ".kb-item, .kb-empty:text-is('这个目录下没有内容')", "加载知识库列表或空目录提示"),
         Entry("users", "/admin/users", (*ADMIN_USERS, (".admin-entries-card__label", "用户管理")),
