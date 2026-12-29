@@ -438,6 +438,10 @@ app.include_router(plugin_center_router)
 from ai.agents.AiDataAnalysisPlatform.router import router as analysis_router
 app.include_router(analysis_router, prefix="/api/ai/analysis", tags=["AI数据分析"])
 
+# ── 挂载 AiKnowledgeBasePlatform 路由（智库 Agent）────────────
+from ai.agents.AiKnowledgeBasePlatform.router import router as knowledge_agent_router
+app.include_router(knowledge_agent_router, prefix="/api/ai/knowledge", tags=["智库Agent"])
+
 # ── 静态资源（知识库图片等）───────────────────────────────────
 from ai.config import get_docs_dir, get_ai_config
 _ai_cfg = get_ai_config()

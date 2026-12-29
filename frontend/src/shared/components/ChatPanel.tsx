@@ -1189,7 +1189,7 @@ function createStatusController(
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
   const { token, name, username } = useAuthStore();
-  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation } = useWorkbenchStore();
+  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode } = useWorkbenchStore();
   const isCall = scene === 'call';
   const cfg = SCENE_CONFIG[scene];
   const navigate = useNavigate();
@@ -3048,7 +3048,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       }
 
       // 提单 Agent
-      const apiPath = `${API_CONFIG.AI.BASE_URL}/qa/ask/stream`;
+      // 智库 Agent 模式（?mode=knowledge 进入）：路由到独立的 /api/ai/knowledge/chat 接口，
+      // 该接口负责整理需求文档并自动关联回工单；不走普通 QA 流式链路。
+      const isKnowledgeMode = chatMode === 'knowledge';
+      const apiPath = isKnowledgeMode
+        ? `${API_CONFIG.AI.BASE_URL}/knowledge/chat`
+        : `${API_CONFIG.AI.BASE_URL}/qa/ask/stream`;
       // 把已落库的会话 id 传给后端，由后端在流式中增量落库 assistant 回复（刷新/切 Tab 可从 DB 恢复）。
       // persist_user_message + client_message_id：单写入方——后端确保 user 消息已落库
       // （前端已写则按幂等键复用，写失败则代建）并建 assistant 占位（parent 指向 user）。
@@ -3074,6 +3079,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       // AbortController：切换会话/卸载时主动中断流式，避免后台 setMessages 串台丢消息
       const controller = new AbortController();
       abortRef.current = controller;
+
+      // 智库 Agent 模式：接口返回普通 JSON（非 SSE 流式），单独处理。
+      if (isKnowledgeMode) {
+        // 从 chatContext 取 task_id（注入引导消息时已写入）
+        const taskId = chatContext?.ticketId || '';
+        const kbBody = JSON.stringify({ message: content, task_id: taskId || undefined });
+        const kbResp = await fetchWithAuth(apiPath, { method: 'POST', body: kbBody, signal: controller.signal });
+        if (!kbResp.ok) throw new Error(`HTTP ${kbResp.status}`);
+        const kbData = await kbResp.json();
+        const kbReply = kbData?.data?.reply || kbData?.reply || '（无回复）';
+        const kbCreated = kbData?.data?.created === true;
+        // 把回复作为 assistant 消息上屏
+        setMessages((prev) => prev.map((m) => m.id === assistantId ? {
+          ...m, content: kbReply, streaming: false, phase: undefined, statusText: undefined,
+        } : m));
+        // 创建成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
+        if (kbCreated) {
+          refreshTasks();
+        }
+        return; // 不走下方 SSE 流式解析
+      }
+
       const response = await fetchWithAuth(apiPath, { method: 'POST', body: apiBody, signal: controller.signal });
       if (referenceTicketIds !== undefined && referenceTicketIds.length === 0 && response.ok) {
         referenceClearedRef.current = false;

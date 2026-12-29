@@ -1,0 +1,91 @@
+"""智库（doc-service）HTTP 客户端
+
+所有调用都**透传当前用户的摇人吧 JWT** 作为 Bearer token ——
+doc-service 的 `current_principal` 会先经 `ors_auth.principal_from_ors`
+校验该 JWT（账号统一由摇人吧登录态提供），无需单独维护 Agent token。
+
+智库地址取自环境变量 KB_PORTAL_URL（与前端 VITE_KB_PORTAL_URL 同源），
+缺省回退生产地址 https://usp.ep-zl.com。
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+import httpx
+
+# 与前端 KB_PORTAL_URL 同源：staging=/t/app/kb/、production=/p/app/kb/，
+# 但那是前端路由前缀；后端直连 doc-service 的 API 基地址取这里的独立配置。
+_DEFAULT_TOPO_API = "https://usp.ep-zl.com"
+
+
+def _topo_base_url() -> str:
+    """智库 doc-service 的 API 基地址（不含 /api/v1 后缀）。"""
+    return (os.getenv("TOPO_API_BASE_URL") or _DEFAULT_TOPO_API).rstrip("/")
+
+
+class TopoDocClient:
+    """智库 doc-service 只读/写入客户端。
+
+    每个请求透传一次用户 Bearer token，不做缓存 —— 权限以实时登录态为准。
+    """
+
+    def __init__(self, user_bearer: str, timeout: float = 20.0):
+        # user_bearer 形如 "Bearer xxx" 或裸 token
+        token = user_bearer.strip()
+        if token and not token.lower().startswith("bearer "):
+            token = f"Bearer {token}"
+        self._headers = {"Authorization": token} if token else {}
+        self._timeout = timeout
+        self._base = _topo_base_url()
+
+    async def _post(self, path: str, json: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self._base}/api/v1{path}"
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            resp = await client.post(url, json=json, headers=self._headers)
+            resp.raise_for_status()
+            return resp.json()
+
+    async def _get(self, path: str) -> dict[str, Any]:
+        url = f"{self._base}/api/v1{path}"
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            resp = await client.get(url, headers=self._headers)
+            resp.raise_for_status()
+            return resp.json()
+
+    # ── 业务端点 ──────────────────────────────────────────────
+
+    async def create_requirement(
+        self, product: str, title: str, markdown: str
+    ) -> dict[str, Any]:
+        """创建需求文档，返回 doc-service 的创建结果（含 id / url）。
+
+        对应 POST /products/{product}/requirements，body={title, markdown}。
+        """
+        out = await self._post(f"/products/{product}/requirements", {
+            "title": title,
+            "markdown": markdown,
+        })
+        # 归一化返回：doc-service 返回结构 {id, title, ...}，url 需按规则拼
+        req_id = str(out.get("id") or "")
+        url = f"{self._base}/{product}/requirements/{req_id}" if req_id else ""
+        return {
+            "id": req_id,
+            "title": out.get("title") or title,
+            "url": url,
+            "raw": out,
+        }
+
+    async def list_requirements(self, product: str) -> list[dict[str, Any]]:
+        """列出智库需求文档（用于去重/回填）。"""
+        out = await self._get(f"/products/{product}/requirements")
+        items = out if isinstance(out, list) else out.get("items", [])
+        return [
+            {
+                "id": str(it.get("id") or ""),
+                "title": it.get("title") or "",
+                "url": f"{self._base}/{product}/requirements/{it.get('id')}",
+            }
+            for it in items
+            if it.get("id")
+        ]

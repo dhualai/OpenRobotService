@@ -2,42 +2,84 @@
  * 详情页「添加需求文档」入口：
  * - 按钮挂在「问题描述」标题行右侧（与「详细问题文档」并列）
  * - 弹窗内：
- *   - 已关联的需求文档链接展示（蓝色可跳转）+「解除关联」
- *   - 输入框：粘贴智库中已创建的需求文档 URL → 关联
- *   - 「在智库中创建新需求文档」按钮 → 跳转 KB_PORTAL_URL
+ *   - 已关联的需求文档列表（标题 + 蓝色下划线链接，点击跳转智库详情）
+ *   - 下拉选择器：从智库拉取需求文档列表，支持多选（点击添加到已关联列表）
+ *   - 「保存」按钮整体提交列表
  * - 仅需求单（ticket_type=requirement）时渲染
  */
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
 import AppButton from '@/shared/components/AppButton';
-import { linkRequirementDoc } from '@/api/ticket';
-import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+import { linkRequirementDoc, type RequirementDocItem } from '@/api/ticket';
+import { fetchTopologyDocuments, topologyDocumentUrl, type TopologyDocumentOption } from '@/api/productDocuments';
 import { isPC } from '@/shared/utils/device';
 
 interface Props {
   taskId: number | string;
-  /** 当前已关联的需求文档 URL（来自 detail.metadata_info.requirement_doc_url） */
-  currentDocUrl?: string;
+  /** 当前已关联的需求文档列表（来自 detail.metadata_info.requirement_docs） */
+  currentDocs?: RequirementDocItem[];
   /** 是否可编辑（处理人/创建人） */
   canEdit: boolean;
   /** 关联成功后回调（刷新详情） */
   onLinked?: () => void;
 }
 
-export default function RequirementDocButton({ taskId, currentDocUrl, canEdit, onLinked }: Props) {
+export default function RequirementDocButton({ taskId, currentDocs = [], canEdit, onLinked }: Props) {
   const [visible, setVisible] = useState(false);
-  const [urlInput, setUrlInput] = useState(currentDocUrl || '');
   const [saving, setSaving] = useState(false);
+  const [loadingOptions, setLoadingOptions] = useState(false);
+  const [options, setOptions] = useState<TopologyDocumentOption[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [docs, setDocs] = useState<RequirementDocItem[]>([]);
   const pc = isPC();
 
   if (!canEdit) return null;
 
-  const handleLink = async () => {
-    const url = urlInput.trim();
+  // 打开弹窗时：初始化已关联列表 + 拉取智库需求文档列表
+  useEffect(() => {
+    if (!visible) return;
+    setDocs(currentDocs);
+    setSelectedId('');
+    setLoadingOptions(true);
+    fetchTopologyDocuments('usp')
+      .then((list) => {
+        // 只保留 requirement 类型（智库需求文档），过滤掉 module
+        setOptions(list.filter((o) => o.type === 'requirement'));
+      })
+      .catch(() => {
+        Toast({ message: '拉取智库需求文档列表失败', theme: 'error' });
+      })
+      .finally(() => setLoadingOptions(false));
+  }, [visible, currentDocs]);
+
+  // 已关联文档 id 集合（用于下拉选项禁用）
+  const linkedIds = useMemo(() => new Set(docs.map((d) => d.id)), [docs]);
+
+  const handleAdd = () => {
+    if (!selectedId) {
+      Toast({ message: '请先选择要关联的需求文档', theme: 'warning' });
+      return;
+    }
+    const opt = options.find((o) => o.id === selectedId);
+    if (!opt) return;
+    if (linkedIds.has(opt.id)) {
+      Toast({ message: '该文档已在已关联列表中', theme: 'warning' });
+      return;
+    }
+    const url = topologyDocumentUrl('usp', opt);
+    setDocs((prev) => [...prev, { id: opt.id, title: opt.title, url }]);
+    setSelectedId('');
+  };
+
+  const handleRemove = (id: string) => {
+    setDocs((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const handleSave = async () => {
     setSaving(true);
     try {
-      await linkRequirementDoc(taskId, url);
-      Toast({ message: url ? '需求文档已关联' : '已解除关联', theme: 'success' });
+      await linkRequirementDoc(taskId, docs);
+      Toast({ message: docs.length ? `已关联 ${docs.length} 篇需求文档` : '已清空关联', theme: 'success' });
       setVisible(false);
       onLinked?.();
     } catch (e) {
@@ -47,24 +89,15 @@ export default function RequirementDocButton({ taskId, currentDocUrl, canEdit, o
     }
   };
 
-  const openCreatePage = () => {
-    // 跳转智库需求文档列表页（该页有「新建」按钮，创建后复制 URL 回来关联）
-    const listUrl = `${KB_PORTAL_URL.replace(/\/+$/, '')}/usp/requirements`;
-    window.open(listUrl, '_blank');
-  };
-
   return (
     <>
       <button
         type="button"
         className="detail-card__h-action"
         style={{ marginLeft: 8 }}
-        onClick={() => {
-          setUrlInput(currentDocUrl || '');
-          setVisible(true);
-        }}
+        onClick={() => setVisible(true)}
       >
-        {currentDocUrl ? '需求文档 ✓' : '添加需求文档'}
+        {currentDocs.length > 0 ? `需求文档 ✓ (${currentDocs.length})` : '添加需求文档'}
       </button>
 
       <Popup
@@ -79,58 +112,106 @@ export default function RequirementDocButton({ taskId, currentDocUrl, canEdit, o
           <div style={{ padding: '20px 16px', maxWidth: 480, margin: '0 auto' }}>
             <h3 style={{ margin: '0 0 16px', fontSize: 16, fontWeight: 600 }}>关联需求文档</h3>
 
-            {/* 已关联展示 */}
-            {currentDocUrl && (
-              <div style={{ marginBottom: 16, padding: '10px 12px', background: 'var(--secondary)', borderRadius: 8 }}>
-                <div style={{ fontSize: 12, color: 'var(--muted-foreground)', marginBottom: 4 }}>当前已关联：</div>
-                <a
-                  href={currentDocUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: 'var(--blue-2)', fontSize: 13, wordBreak: 'break-all' }}
-                >
-                  {currentDocUrl}
-                </a>
+            {/* 已关联文档列表 */}
+            {docs.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--foreground)', marginBottom: 8 }}>
+                  已关联（{docs.length}）
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {docs.map((doc) => (
+                    <div
+                      key={doc.id || doc.url}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8,
+                        padding: '8px 10px',
+                        background: 'var(--secondary)', borderRadius: 8,
+                      }}
+                    >
+                      <a
+                        href={doc.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{
+                          flex: 1, fontSize: 13, color: 'var(--blue-2)',
+                          textDecoration: 'underline', wordBreak: 'break-all',
+                        }}
+                      >
+                        {doc.title || doc.url}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleRemove(doc.id || doc.url)}
+                        style={{
+                          flex: '0 0 auto', border: 'none', background: 'transparent',
+                          color: 'var(--muted-foreground)', fontSize: 16, cursor: 'pointer',
+                          padding: '0 4px',
+                        }}
+                        aria-label="移除"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
-            {/* 输入框 */}
+            {/* 下拉选择器：从智库拉取需求文档列表 */}
             <div style={{ marginBottom: 12 }}>
               <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--foreground)', display: 'block', marginBottom: 6 }}>
-                需求文档 URL
+                从智库选择需求文档
               </label>
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="粘贴智库中已创建的需求文档链接（留空解除关联）"
+              <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                <select
+                  value={selectedId}
+                  onChange={(e) => setSelectedId(e.target.value)}
+                  disabled={loadingOptions}
+                  style={{
+                    flex: '1 1 auto', minWidth: 0, padding: '8px 10px',
+                    border: '1px solid var(--border)', borderRadius: 8,
+                    fontSize: 13, background: 'var(--background)',
+                    color: 'var(--foreground)',
+                  }}
+                >
+                  <option value="">{loadingOptions ? '加载中…' : '请选择需求文档…'}</option>
+                  {options.map((opt) => (
+                    <option key={opt.id} value={opt.id} disabled={linkedIds.has(opt.id)}>
+                      {opt.title}{linkedIds.has(opt.id) ? '（已关联）' : ''}
+                    </option>
+                  ))}
+                </select>
+                <AppButton size="small" theme="default" onClick={handleAdd} disabled={!selectedId || loadingOptions} style={{ flex: '0 0 auto' }}>
+                  添加
+                </AppButton>
+              </div>
+              {options.length === 0 && !loadingOptions && (
+                <div style={{ fontSize: 12, color: 'var(--muted-foreground)', marginTop: 6 }}>
+                  智库中暂无需求文档
+                </div>
+              )}
+              {/* 「新建文档」入口：跳转到「我要摇人」聊天页，以智库 Agent 模式开启新对话 */}
+              <a
+                href={`/call?mode=knowledge&task_id=${encodeURIComponent(String(taskId))}`}
+                target="_blank"
+                rel="noreferrer"
                 style={{
-                  width: '100%', padding: '8px 10px', border: '1px solid var(--border)',
-                  borderRadius: 8, fontSize: 13, background: 'var(--background)',
-                  color: 'var(--foreground)', boxSizing: 'border-box',
+                  display: 'inline-flex', alignItems: 'center', gap: 4,
+                  fontSize: 12, color: 'var(--blue-2)', textDecoration: 'underline',
+                  marginTop: 8,
                 }}
-              />
+              >
+                没有要关联的文档？前往 AI 助手新建需求文档 →
+              </a>
             </div>
 
             {/* 操作按钮 */}
-            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-              <AppButton size="small" theme="primary" onClick={handleLink} loading={saving}>
-                {currentDocUrl ? '更新关联' : '关联文档'}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <AppButton size="small" theme="default" onClick={() => setVisible(false)} disabled={saving}>
+                取消
               </AppButton>
-              {currentDocUrl && (
-                <AppButton size="small" theme="default" onClick={() => setUrlInput('')} disabled={saving}>
-                  清除
-                </AppButton>
-              )}
-            </div>
-
-            {/* 跳转创建 */}
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-              <div style={{ fontSize: 12, color: 'var(--muted-foreground)', marginBottom: 6 }}>
-                还没有需求文档？在智库需求列表中新建，然后复制文档链接回到这里关联：
-              </div>
-              <AppButton size="small" theme="default" onClick={openCreatePage}>
-                前往智库需求列表
+              <AppButton size="small" theme="primary" onClick={handleSave} loading={saving}>
+                保存
               </AppButton>
             </div>
           </div>
