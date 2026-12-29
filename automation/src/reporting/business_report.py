@@ -18,6 +18,10 @@ import os
 import re
 
 if __package__:
+    from .module_entry_evidence import (
+        MODULE_ENTRY_ID, MODULE_ENTRY_TITLE, load_module_entry_evidence, module_entry_results,
+        module_entry_screenshot_url, module_entry_summary,
+    )
     from .api_acceptance_report import (
         API_ACCEPTANCE_STYLE, api_acceptance_totals, api_pass_text, render_api_acceptance,
     )
@@ -42,6 +46,10 @@ if __package__:
         load_ticket_transfer_evidence,
     )
 else:
+    from module_entry_evidence import (
+        MODULE_ENTRY_ID, MODULE_ENTRY_TITLE, load_module_entry_evidence, module_entry_results,
+        module_entry_screenshot_url, module_entry_summary,
+    )
     from api_acceptance_report import (
         API_ACCEPTANCE_STYLE, api_acceptance_totals, api_pass_text, render_api_acceptance,
     )
@@ -1174,14 +1182,15 @@ def _order_summary_rows(rows):
 
 
 def _summary_flow_card(
-    flow_id, title, steps, *, source_badge="", notes="", case_id="",
+    flow_id, title, steps, *, source_badge="", notes="", case_id="", evidence_links=None,
 ):
     rows = []
     for number, (step_html, expected, actual) in enumerate(steps, 1):
         step_number = f"S{number:02d}" if case_id else str(number)
+        evidence = (evidence_links or {}).get(number, "")
         rows.append(
             f'<tr><th scope="row">{step_number}. {step_html}</th>'
-            f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}</td></tr>"
+            f"<td>{esc(expected)}</td><td>{'<br>'.join(esc(line) for line in actual.splitlines())}{evidence}</td></tr>"
         )
     case_note = f'<p class="flow-source">用例编号 · {esc(case_id)}</p>' if case_id else ""
     return (
@@ -1190,6 +1199,27 @@ def _summary_flow_card(
         f'{case_note}{notes}<div class="table-wrap"><table><thead>'
         '<tr><th>步骤</th><th>预期结果</th><th>本次结果</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div></details>"
+    )
+
+
+def _module_entry_card(evidence):
+    checks, missing = module_entry_results(evidence)
+    artifact_url = module_entry_screenshot_url(evidence)
+    steps, screenshots = [], {}
+    for number, (role, step) in enumerate(checks, 1):
+        outcome = step.get("outcome", "unverified")
+        actual = {
+            "passed": "通过", "failed": "未通过", "broken": "执行中断",
+        }.get(outcome, "本次未验证")
+        if step.get("actual"):
+            actual += f" · {step['actual']}"
+        steps.append((f'<span class="step-role">{esc(role)}</span>{esc(step["action"])}', step["expected"], actual))
+        if outcome in {"failed", "broken"} and step.get("screenshots") and artifact_url:
+            names = "、".join(pathlib.PurePosixPath(shot["path"]).name for shot in step["screenshots"])
+            screenshots[number] = f'<br>{_linked_text("下载失败截图", artifact_url)}<br><small>{esc(names)}</small>'
+    notes = f'<p class="flow-note">本次无结果角色 · {esc("、".join(missing))}</p>' if missing else ""
+    return _summary_flow_card(
+        f"flow-{MODULE_ENTRY_ID}", MODULE_ENTRY_TITLE, steps, notes=notes, evidence_links=screenshots,
     )
 
 
@@ -1450,7 +1480,7 @@ def business_summary_page(
     deployment_run_id: str = "", deployment_run_attempt: str = "",
     ticket_transfer_evidence=None, show_ticket_transfer=False,
     ticket_rework_evidence=None, show_ticket_rework=False, deployment_commit: str = "",
-    api_evidence=None, browser_logs=None, s13_bug_result=None,
+    api_evidence=None, browser_logs=None, s13_bug_result=None, module_entry_evidence=None,
 ) -> str:
     """Render business verdicts and their short explanations without case payloads."""
     rows = list(_summary_rows(
@@ -1459,6 +1489,9 @@ def business_summary_page(
         show_ticket_transfer=show_ticket_transfer,
         ticket_rework_evidence=ticket_rework_evidence, show_ticket_rework=show_ticket_rework,
     ))
+    include_module_entries = bool(deployment_run_id) or module_entry_evidence is not None
+    if include_module_entries:
+        rows.append(module_entry_summary(module_entry_evidence))
     counts = collections.Counter(row[2] for row in rows)
     rows = _order_summary_rows(rows)
     overall = "未验证"
@@ -1524,6 +1557,8 @@ def business_summary_page(
         ticket_rework_evidence,
         deployment_commit=deployment_commit or (commit if deployment_run_id and deployment_run_attempt else ""),
     )
+    if include_module_entries:
+        flows.append(_module_entry_card(module_entry_evidence))
     title = '自动化验收报告' if deployment_run_id and deployment_run_attempt else '自动化验收摘要'
     mock_excluded = [s for s in SCENARIOS.values() if _source_kind(s.source) == 'mock']
     contract_excluded = [s for sid, s in SCENARIOS.items() if sid in CONTRACT_ONLY_SCENARIOS]
@@ -1625,6 +1660,7 @@ def main(argv=None):
                         help='本次部署的验收打回工单页面实跑证据')
     parser.add_argument('--show-ticket-rework', action='store_true',
                         help='在部署报告展示验收打回流程')
+    parser.add_argument('--module-entry-evidence', type=pathlib.Path, help='本次部署的核心模块入口验收证据')
     parser.add_argument('--show-ticket-transfer', action='store_true',
                         help='展示本次转派闭环，缺少证据时显示未验证')
     args = parser.parse_args(argv)
@@ -1870,6 +1906,12 @@ def main(argv=None):
         _order_summary_rows(flow_rows), results, ui_run, return_evidence, learner_course,
         transfer_evidence, rework_evidence, deployment_commit=deployment_commit,
     ))
+    module_entries = load_module_entry_evidence(
+        args.module_entry_evidence, commit=deployment_commit, run_id=os.getenv("GITHUB_RUN_ID", ""),
+        attempt=os.getenv("GITHUB_RUN_ATTEMPT", ""),
+    ) if args.module_entry_evidence else None
+    if args.module_entry_evidence or deployment_run_id:
+        p.append(f'<section class="flow-steps">{_module_entry_card(module_entries)}</section>')
     p.append(render_api_acceptance(
         api_evidence, run_id=deployment_run_id, attempt=deployment_run_attempt, commit=deployment_commit,
     ))
@@ -1913,7 +1955,7 @@ def main(argv=None):
                 ticket_rework_evidence=rework_evidence, show_ticket_rework=args.show_ticket_rework,
                 deployment_commit=deployment_commit,
                 deployment_run_id=deployment_run_id, deployment_run_attempt=deployment_run_attempt,
-                api_evidence=api_evidence, s13_bug_result=s13_bug_result,
+                api_evidence=api_evidence, s13_bug_result=s13_bug_result, module_entry_evidence=module_entries,
             ),
             encoding='utf-8',
         )
