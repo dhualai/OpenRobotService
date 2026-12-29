@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -34,7 +34,69 @@ from plugin_agent.agent.agent import PluginDevAgent  # noqa: E402
 from plugin_agent.agent.catalog import Catalog  # noqa: E402
 from plugin_agent.agent.llm import LLMClient  # noqa: E402
 
-router = APIRouter(prefix="/api/ai/plugin-center", tags=["插件中心 demo"])
+PLUGIN_CENTER_PERMISSION = "frontend:admin:plugin-center:show"
+PLUGIN_CENTER_SUPERUSERS = {"胡健楠", "风味茄子"}
+
+
+def _require_plugin_center_user(request: Request) -> Dict[str, Any]:
+    """校验登录态 + USP 插件中心内部权限（admin / 权限码 / 智能规划研究院部门 / 超管名单）。
+
+    nginx 把 /api/ai/* 直接转发到 AI 服务、没有网关鉴权，所以这里必须自己校验 Bearer JWT；
+    /develop 会触发 LLM 生成代码 + 写文件 + 执行 pytest/打包，未鉴权等于开放远程任务执行与刷 LLM。
+    """
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="未登录或缺少令牌")
+    try:
+        from app.core.security import decode_token  # 惰性：与 ai.api.router 同源验签
+        payload = decode_token(token)
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"[plugin-center] decode_token 失败: {exc}")
+        raise HTTPException(status_code=503, detail="鉴权服务暂不可用") from exc
+    if not payload:
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    username = (payload.get("sub") or "").strip()
+    if not username:
+        raise HTTPException(status_code=401, detail="无效的登录令牌")
+    try:
+        from app.core.database import get_user_with_roles
+        user = get_user_with_roles(username) or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"[plugin-center] 读取用户权限失败: {exc}")
+        raise HTTPException(status_code=503, detail="权限校验服务暂不可用") from exc
+    if not user:
+        raise HTTPException(status_code=403, detail="无 USP 插件中心权限")
+    perms = set(user.get("permissions") or [])
+    names = {
+        str(user.get("name") or "").strip(),
+        str(user.get("username") or "").strip(),
+        username,
+    }
+    if not (
+        "admin" in perms
+        or PLUGIN_CENTER_PERMISSION in perms
+        or bool(names & PLUGIN_CENTER_SUPERUSERS)
+    ):
+        raise HTTPException(status_code=403, detail="仅部门内部成员可使用 USP 插件中心")
+    return {
+        "username": str(user.get("username") or username),
+        "name": str(user.get("name") or ""),
+        "is_admin": "admin" in perms,
+    }
+
+
+def _audit(actor: Dict[str, Any], action: str, **fields: Any) -> None:
+    """USP 插件中心 demo 调用审计（谁、何时、做了什么；requirement 只记摘要）。"""
+    extra = " ".join(f"{k}={str(v)[:120]!r}" for k, v in fields.items())
+    logger.info(f"[plugin-center][audit] user={actor.get('username')} action={action} {extra}".strip())
+
+
+router = APIRouter(
+    prefix="/api/ai/plugin-center",
+    tags=["插件中心 demo"],
+    dependencies=[Depends(_require_plugin_center_user)],
+)
 
 DEMO_ROOT = Path(
     os.getenv("PLUGIN_CENTER_DEMO_DIR")
@@ -301,14 +363,16 @@ def get_catalog() -> Dict[str, Any]:
 
 
 @router.post("/spec")
-def create_spec(req: SpecRequest) -> Dict[str, Any]:
+def create_spec(req: SpecRequest, actor: Dict[str, Any] = Depends(_require_plugin_center_user)) -> Dict[str, Any]:
     """分析需求并生成《需求规格卡》（真实调用 LLM + 接口目录）。"""
-    spec = build_spec(req.requirement.strip())
+    requirement = req.requirement.strip()
+    spec = build_spec(requirement)
+    _audit(actor, "spec", requirement=requirement[:80], plugin_id=spec.get("plugin_id"), llm_used=spec.get("llm_used"))
     return {"ok": True, "spec": spec}
 
 
 @router.post("/develop")
-def start_develop(req: DevelopRequest) -> Dict[str, Any]:
+def start_develop(req: DevelopRequest, actor: Dict[str, Any] = Depends(_require_plugin_center_user)) -> Dict[str, Any]:
     """确认规格后启动真实插件开发 Agent（后台线程执行，返回 job_id 供轮询）。"""
     global _ACTIVE_JOBS
     requirement = req.requirement.strip()
@@ -330,12 +394,14 @@ def start_develop(req: DevelopRequest) -> Dict[str, Any]:
             "requirement": requirement,
             "spec": spec,
             "plugin_id": plugin_id,
+            "created_by": actor.get("username"),
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
             "events": [{"ts": time.time(), "type": "status", "text": "任务已创建"}],
             "error": None,
             "result": None,
         }
+    _audit(actor, "develop", requirement=requirement[:80], plugin_id=plugin_id, job_id=job_id)
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, requirement, spec, plugin_id, plugin_dir, job_dir),
@@ -416,7 +482,7 @@ def _job_dir(job_id: str) -> Path:
 
 
 @router.get("/jobs/{job_id}/package")
-def download_package(job_id: str):
+def download_package(job_id: str, actor: Dict[str, Any] = Depends(_require_plugin_center_user)):
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
     if not job:
@@ -430,11 +496,12 @@ def download_package(job_id: str):
     target = next((p for p in candidates if p.name == filename), candidates[0] if candidates else None)
     if target is None or not target.is_file():
         raise HTTPException(status_code=404, detail="插件包不存在")
+    _audit(actor, "download_package", job_id=job_id, filename=target.name)
     return FileResponse(path=str(target), media_type="application/zip", filename=target.name)
 
 
 @router.get("/jobs/{job_id}/report")
-def get_report(job_id: str) -> Dict[str, Any]:
+def get_report(job_id: str, actor: Dict[str, Any] = Depends(_require_plugin_center_user)) -> Dict[str, Any]:
     job_dir = _job_dir(job_id)
     reports = list(job_dir.rglob("delivery_report.json")) if job_dir.exists() else []
     if not reports:
@@ -442,7 +509,7 @@ def get_report(job_id: str) -> Dict[str, Any]:
     return json.loads(reports[0].read_text(encoding="utf-8"))
 
 @router.get("/examples/{plugin_id}/package")
-def download_example_package(plugin_id: str):
+def download_example_package(plugin_id: str, actor: Dict[str, Any] = Depends(_require_plugin_center_user)):
     """下载 plugin_agent/examples 下示例插件的 zip 交付包。"""
     examples_dir = _REPO_ROOT / "plugin_agent" / "examples"
     target = None
@@ -468,4 +535,5 @@ def download_example_package(plugin_id: str):
                     pass
     if target is None or not target.is_file():
         raise HTTPException(status_code=404, detail="示例插件包不存在")
+    _audit(actor, "download_example_package", plugin_id=plugin_id, filename=target.name)
     return FileResponse(path=str(target), media_type="application/zip", filename=target.name)
