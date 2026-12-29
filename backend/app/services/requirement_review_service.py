@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
-from app.models.task import Ticket, TaskStatus
+from app.models.task import Task, TaskStatus
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +63,13 @@ async def _settle_due_reviews(db: AsyncSession) -> int:
     window_end = now + timedelta(hours=SETTLE_BEFORE_HOURS)
 
     rows = (await db.execute(
-        select(Ticket).where(
-            Ticket.task_type == "requirement",
-            Ticket.curr_step_name == "评审",
-            Ticket.status == TaskStatus.IN_PROGRESS.value,
-            Ticket.curr_step_endtime.is_not(None),
-            Ticket.curr_step_endtime > now,
-            Ticket.curr_step_endtime <= window_end,
+        select(Task).where(
+            Task.task_type == "requirement",
+            Task.curr_step_name == "评审",
+            Task.status == TaskStatus.IN_PROGRESS.value,
+            Task.curr_step_endtime.is_not(None),
+            Task.curr_step_endtime > now,
+            Task.curr_step_endtime <= window_end,
         )
     )).scalars().all()
 
