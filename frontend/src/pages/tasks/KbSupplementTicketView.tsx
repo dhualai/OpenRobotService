@@ -372,7 +372,8 @@ export default function KbSupplementTicketView({ ticket, onBack, onRefresh }: Pr
             数据取 ticket.redispatch，后端已按「接单人 / 提单人 / 管理员」过滤。 */}
         {(() => {
           const dispatchReason = (ticket.redispatch?.result?.reasoning || '').trim();
-          const reassignReason = (ticket.redispatch?.reassign_reason || '').trim();
+          // 转派原因优先取工单详情 redispatch；兜底取知识点详情接口返回的 ticket_reassign_reason
+          const reassignReason = (ticket.redispatch?.reassign_reason || q?.ticket_reassign_reason || '').trim();
           if (!dispatchReason && !reassignReason) return null;
           return (
             <div className="kbt-card">

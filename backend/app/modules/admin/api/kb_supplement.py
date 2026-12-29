@@ -31,11 +31,11 @@ from starlette.concurrency import run_in_threadpool
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
-from app.core.user_identity import to_user_id, user_matches
+from app.core.user_identity import same_identity, to_user_id, user_matches
 from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_department, is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.models.wxpay import RewardRecord
-from app.models.task import TaskParticipant
+from app.models.task import OperationType, TaskOperationLog, TaskParticipant
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
@@ -129,6 +129,28 @@ async def _live_assignee(db: AsyncSession, q: KbSupplementQuestion) -> str | Non
         if t is not None and t.assigned_to:
             assignee = t.assigned_to
     return assignee
+
+
+_REASSIGN_KIND_ZH = {"misassign": "派错了", "stage": "阶段转派", "other": "其它"}
+
+
+async def _latest_reassign_reason(db: AsyncSession, ticket_id: int) -> str:
+    """最近一次人工转派原因（task_operation_logs.REASSIGN.detail.reason，缺省用转派类型兜底）。"""
+    try:
+        log = (await db.execute(
+            select(TaskOperationLog).where(
+                TaskOperationLog.task_id == int(ticket_id),
+                TaskOperationLog.operation_type == OperationType.REASSIGN,
+            ).order_by(TaskOperationLog.id.desc()).limit(1)
+        )).scalars().first()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 读取转派原因失败 ticket={ticket_id}: {e}")
+        return ""
+    detail = getattr(log, "detail", None) if log is not None else None
+    if not isinstance(detail, dict):
+        return ""
+    return (str(detail.get("reason") or "").strip()
+            or _REASSIGN_KIND_ZH.get(str(detail.get("kind") or ""), "") or "")
 
 
 def _is_assignee(uid: str, assignee: str | None) -> bool:
@@ -395,6 +417,21 @@ async def question_detail(
     # 在途工单以工单当前处理人为准（转派/自动派单后快照可能还没刷新）
     live_assignee = await _live_assignee(db, q)
     me_uid = _uid(user)
+    # 转派后遗留的 rejected 状态修复：被驳回的接单人是提交过草稿的人；
+    # 当前处理人没有自己的草稿（例如原接单人被驳回后又转派给新人）→ 旧驳回意见
+    # 属于原接单人，不能展示给新接单人，状态也回到「待填写」。
+    if q.status == "rejected" and q.ticket_id and live_assignee:
+        _own_draft = any(
+            (not getattr(d, "is_merged", False))
+            and getattr(d, "author_id", None)
+            and same_identity(str(d.author_id), str(live_assignee))
+            for d in drafts
+        )
+        if not _own_draft:
+            q.status = "ticketed"
+            q.review_comment = None
+            await db.commit()
+            logger.info(f"[kb-supplement] 转派后清理遗留驳回状态 qid={qid} assignee={live_assignee}")
     can_write = bool(
         _is_admin(user)
         or _is_assignee(me_uid, live_assignee)
@@ -423,6 +460,16 @@ async def question_detail(
                     q.assignee_id = t.assigned_to
                     q.assignee_name = ticket_assignee_name
                     await db.commit()
+    # 最近一次人工转派原因：与工单详情同一口径（接单人 / 提单人 / 知识库管理员或审核人可见）
+    ticket_reassign_reason = ""
+    if ticket_obj is not None:
+        _can_see_reassign = bool(
+            _is_reviewer(user) or _is_admin(user) or _is_operator(user)
+            or _is_assignee(me_uid, live_assignee)
+            or user_matches(user, getattr(ticket_obj, "created_by", None))
+        )
+        if _can_see_reassign:
+            ticket_reassign_reason = await _latest_reassign_reason(db, ticket_obj.id)
     can_review_role = bool(_is_reviewer(user) or _is_admin(user))
     # 审核权限按单收敛：接单人不能审核自己提交的内容；审核列表权限仅代表可进入工作台
     # （自己给自已派的补充单由 _is_supplement_submitter 放行，避免无独立审核人死局）
@@ -440,6 +487,7 @@ async def question_detail(
             "ticket_deadline_at": ticket_deadline_at,
             "ticket_assignee_id": ticket_assignee_id,
             "ticket_assignee_name": ticket_assignee_name,
+            "ticket_reassign_reason": ticket_reassign_reason,
         },
         "drafts": [_d_out(d) for d in drafts],
         "me": {
