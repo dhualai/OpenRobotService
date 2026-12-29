@@ -536,3 +536,83 @@ def test_failover_chain_shape():
     # 无 relay key：单元素零降级（与旧行为一致）
     llm3 = _llm(LLMProvider.DEEPSEEK, "deepseek-flash", "", "")
     assert llm3._failover_chain() == [(LLMProvider.DEEPSEEK, "deepseek-flash")]
+
+
+# ---------- 非流式超时降级（2026-12-29 生产实锤：DS 返回 200 后 hang 读超时） ----------
+# 回归：@retry 的 reraise=True 让重试耗尽抛原始 httpx 异常（非 RetryError），
+# 穿透 except RetryError 与 _run_with_fallback，导致 complete/chat/tools 的
+# 跨站热备静默失效；同时 _complete_responses(gpt-5) 未走带重试归一化的路径。
+
+
+async def test_failover_complete_on_timeout_exhausted(monkeypatch):
+    """非流式 complete 主站超时重试耗尽 → 切中转成功（原 bug 的直接复现）"""
+    llm, main, relay = await _make_llm(
+        monkeypatch, ["timeout", "timeout", "timeout"],
+        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
+        relay_api_key="rk", relay_model="gpt-5.6-sol",
+        relay_scripts=[
+            {"output": [{"type": "message",
+                         "content": [{"type": "output_text", "text": "中转补全"}]}]}
+        ])
+    out = await llm.complete(prompt="测试", system_prompt="s")
+    assert out == "中转补全"
+    assert main.calls == 3, "主站瞬时网络错误应容忍重试 3 次"
+    assert relay.calls == 1, "重试耗尽后应恰好切换中转一次"
+
+
+async def test_failover_chat_on_timeout_exhausted(monkeypatch):
+    """非流式 chat 主站超时重试耗尽 → 切中转成功"""
+    llm, main, relay = await _make_llm(
+        monkeypatch, ["timeout", "timeout", "timeout"],
+        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
+        relay_api_key="rk", relay_model="gpt-5.6-sol",
+        relay_scripts=[_ok_json("中转答案")])
+    out = await llm.chat([{"role": "user", "content": "测试"}])
+    assert out == "中转答案"
+    assert main.calls == 3
+    assert relay.calls == 1
+
+
+async def test_failover_complete_with_tools_on_timeout_exhausted(monkeypatch):
+    """带工具补全（原本无 except RetryError）主站超时 → 切中转成功"""
+    llm, main, relay = await _make_llm(
+        monkeypatch, ["timeout", "timeout", "timeout"],
+        provider=LLMProvider.DEEPSEEK, model="deepseek-flash",
+        relay_api_key="rk", relay_model="gpt-5.6-sol",
+        relay_scripts=[_ok_json("工具补全")])
+    out = await llm.complete_with_tools(
+        tools=[{"type": "function", "function": {"name": "noop"}}],
+        prompt="测试", system_prompt="s")
+    assert out["content"] == "工具补全"
+    assert main.calls == 3
+    assert relay.calls == 1
+
+
+async def test_failover_responses_timeout_to_next_model(monkeypatch):
+    """gpt-5 Responses API 非流式超时 → 归一化后继续降级到下一模型"""
+    llm, main, relay = await _make_llm(
+        monkeypatch, ["timeout", "timeout", "timeout", _ok_json("claude补全")],
+        provider=LLMProvider.RELAY, model="gpt-5.6-sol",
+        relay_fallback="claude-opus-4-8",
+        impl=OpenAIProvider())
+    out = await llm.complete(prompt="测试", system_prompt="s")
+    assert out == "claude补全"
+    assert main.calls == 4
+    assert [p.get("model") for p in main.payloads] == [
+        "gpt-5.6-sol", "gpt-5.6-sol", "gpt-5.6-sol", "claude-opus-4-8"]
+
+
+async def test_vision_request_timeout_exhausted_raises_ai_timeout(monkeypatch):
+    """Vision 请求重试耗尽抛 AITimeoutError（与文本请求统一，不再漏原始 httpx 异常）"""
+    llm = LLMClient.__new__(LLMClient)
+    llm.config = SimpleNamespace(vision_api_key="vk", vision_model="gpt-4o")
+    fake = _FakeHttpClient(["timeout", "timeout", "timeout"])
+    llm._get_vision_client = lambda: fake
+
+    async def _fast_sleep(_):
+        return None
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    with pytest.raises(AITimeoutError):
+        await llm._vision_request(llm.config, url="http://v", payload={}, t_start=0.0)
+    assert fake.calls == 3
