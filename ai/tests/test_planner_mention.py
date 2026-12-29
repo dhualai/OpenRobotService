@@ -92,3 +92,61 @@ class TestMentionGate:
         req = make_request(query="跟上个单一个项目，再提一单")
         await platform._plan_tools(req, state, memory)
         assert state.mentioned_project == {"name": "东昇汽配厂潜伏车项目", "code": "X1"}
+
+
+@pytest.mark.asyncio
+async def test_bare_usp_mention_without_project_attribution_rejected(
+        platform, mock_intent, make_state, make_request, monkeypatch):
+    """正文顺带提到 usp 时，规划器把 USP 当项目提及也要拒收（摇人吧内容不误判 USP）。"""
+    projects = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "摇人吧服务号", "code": "Leo_test"},
+    ]
+    monkeypatch.setattr(platform, "_get_user_projects", AsyncMock(return_value=projects))
+    monkeypatch.setattr(
+        platform, "_get_all_project_names",
+        AsyncMock(return_value=[p["name"] for p in projects]),
+    )
+    mock_intent.complete_with_tools.return_value = {
+        "tool_calls": [
+            _tc_route(),
+            {"name": "quick_ticket",
+             "arguments": {"ticket_type": "bug", "summary": "摇人吧页面 USP 查询结果不对"}},
+            _tc_mention("USP"),
+        ]
+    }
+    state = make_state()
+    memory = await platform._memory_manager.get_memory("mg-usp-1")
+    req = make_request(query="给张文星提单：摇人吧页面里的 USP 查询结果不对")
+    intent, plan = await platform._plan_tools(req, state, memory)
+    assert intent == "ticket"
+    assert state.mentioned_project is None
+    assert "quick_project_hint" not in [n for n, _ in plan]
+
+
+@pytest.mark.asyncio
+async def test_explicit_usp_bug_attribution_mention_kept(
+        platform, mock_intent, make_state, make_request, monkeypatch):
+    """明确「USP的bug」归属时，规划器项目提及仍保留。"""
+    projects = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "摇人吧服务号", "code": "Leo_test"},
+    ]
+    monkeypatch.setattr(platform, "_get_user_projects", AsyncMock(return_value=projects))
+    monkeypatch.setattr(
+        platform, "_get_all_project_names",
+        AsyncMock(return_value=[p["name"] for p in projects]),
+    )
+    mock_intent.complete_with_tools.return_value = {
+        "tool_calls": [
+            _tc_route(),
+            {"name": "quick_ticket",
+             "arguments": {"ticket_type": "bug", "summary": "页面报错"}},
+            _tc_mention("USP的bug"),
+        ]
+    }
+    state = make_state()
+    memory = await platform._memory_manager.get_memory("mg-usp-2")
+    req = make_request(query="给张文星提单：USP的bug，页面报错")
+    await platform._plan_tools(req, state, memory)
+    assert state.mentioned_project == {"name": "USP产品", "code": "000"}

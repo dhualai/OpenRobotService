@@ -115,10 +115,26 @@ _NO_PROJECT_NAMES = ("没有我的项目", "列表里没有我的项目")
 def _is_none_project_text(value: str) -> bool:
     return str(value or "").strip() in _NO_PROJECT_NAMES
 
-# 用户在口语里常把 USP产品 说成「usp / usp的bug / usp产品」，项目名精确匹配
-# 匹配不到。只在快速提单的选项目还原里认这个产品简称（词边界匹配，不碰 USPEX/AGV-USP）；
-# 普通提单仍按原项目名规则，不扩大匹配面。
-_USP_PRODUCT_ALIAS_RE = re.compile(r"(?<![A-Za-z0-9_-])usp(?![A-Za-z0-9_-])", re.IGNORECASE)
+# 用户把 USP产品 当作本次提单对象时的明确归属表述（如「usp的bug」「USP的需求」
+# 「提个USP」）。仅在正文里顺带提到 usp 字样（如「摇人吧页面里 USP 版本查询…」
+# 「描述里提到了 usp」）不算 USP 单——否则摇人吧/服务号内容会被误判成 USP产品。
+# 词边界避免 USPEX / AGV-USP / AGV_USP 等误命中。
+_USP_PRODUCT_EXACT_RE = re.compile(r"usp\s*产品", re.IGNORECASE)
+_USP_PROJECT_ATTR_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])usp\s*(?:的\s*)?(?:bug(?:s)?|缺陷|需求|feature|工单|单(?!独)|项目|产品)"
+    r"|(?<![A-Za-z0-9_-])(?:提|报|建|开|记)\s*(?:个|一个|张|一)?\s*usp(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])在\s*usp\s*(?:上|里|中)?\s*(?:有个|有)?\s*(?:的)?\s*(?:bug(?:s)?|缺陷|需求|问题)",
+    re.IGNORECASE,
+)
+
+
+def _has_usp_project_attribution(text: str) -> bool:
+    """用户是否明确把本次提单归属到 USP产品（而非正文里顺带提到 usp 字样）。"""
+    t = str(text or "")
+    return bool(
+        _USP_PRODUCT_EXACT_RE.search(t)
+        or _USP_PROJECT_ATTR_RE.search(t)
+    )
 _QUICK_TICKET_TYPES = ("bug", "feature")
 # 主链路可用工单类型（与 backend TaskType 对齐；fix/requirement/release 为 1211 新增）
 _TICKET_TYPE_VALUES = ("problem", "bug", "feature", "support", "other")
@@ -2170,6 +2186,10 @@ _PLANNER_TOOLS = [
                        "也算项目提及，正常调用——服务号自身也是真实项目（摇人吧服务"
                        "号），用户报平台问题/提需求时指的就是它；服务端子串唯一性"
                        "校验兜底，不会收错。"
+                       "🔴 正文里顺带提到的产品/系统名不等于提单项目：描述摇人吧/服务号"
+                       "的问题时提到「USP」「某模块/接口」等，不要把它当项目填入 "
+                       "mention_project；只有用户明确把本次问题归属到该项目（如「摇人吧/"
+                       "服务号的 bug」「USP的bug/需求」「USP产品」）才按它填。"
                        "用户明确指代**上一张工单**的项目（如「项目还是上次提单的项目」"
                        "「跟上个单一个项目」）时，project_name 填 \"last\"。纯设备"
                        "故障/操作咨询、完全没提任何公司/客户/产品/场地时，不用调。",
@@ -3861,9 +3881,9 @@ class AiDiagnosisPlatform:
         hits = [p for p in pool
                 if str(p.get("name") or "").strip()
                 and str(p["name"]).strip() in q]
-        # 「usp的bug」「usp产品」这类产品简称：只在快速提单里落 USP产品
-        # （USP产品 不在 user_project_roles，用户常用简称；词边界避免 USPEX）
-        if _USP_PRODUCT_ALIAS_RE.search(q):
+        # 「usp的bug」「usp产品」这类明确归属 USP 的表述：只在快速提单里落 USP产品
+        # （USP产品 不在 user_project_roles，用户常用简称；仅顺带提到 usp 不算）
+        if _has_usp_project_attribution(q):
             usp = next((p for p in pool if _is_usp_product_project(p)), None)
             if usp and all(p.get("name") != usp.get("name") for p in hits):
                 hits.append(usp)
@@ -4823,6 +4843,12 @@ class AiDiagnosisPlatform:
                         _hit = self._match_project_mention(
                             mention_raw, _pool,
                             all_names=await self._get_all_project_names())
+                        if (_hit and _hit.get("name") == _USP_PRODUCT_NAME
+                                and not _has_usp_project_attribution(mention_raw)):
+                            logger.info(
+                                f"[mention] 拒收 USP 项目提及（原话仅出现 usp 字样、"
+                                f"未明确归属 USP）: mention={mention_raw!r}")
+                            _hit = None
                         if _hit:
                             state.mentioned_project = _hit
                             state.ambiguous_project_candidates = []
@@ -4836,6 +4862,9 @@ class AiDiagnosisPlatform:
                             _conf = self._match_project_mention(
                                 mention_raw, state.ambiguous_project_candidates,
                                 all_names=await self._get_all_project_names())
+                            if (_conf and _conf.get("name") == _USP_PRODUCT_NAME
+                                    and not _has_usp_project_attribution(mention_raw)):
+                                _conf = None
                             if _conf:
                                 state.mentioned_project = _conf
                                 state.ambiguous_project_candidates = []
@@ -7059,7 +7088,13 @@ class AiDiagnosisPlatform:
         if project_hint and not state.quick_project:
             _h = project_hint if isinstance(project_hint, dict) else {}
             _hn = str(_h.get("name") or "").strip()
-            if _hn:
+            if (_hn == _USP_PRODUCT_NAME
+                    and not _has_usp_project_attribution(request.query or "")):
+                # 规划器把正文里顺带提到的 usp 误当项目提及时拒收，避免走成 USP 单
+                logger.info(
+                    f"[quick_ticket] 拒收 USP 项目提示（本轮原话未明确归属 USP）: "
+                    f"session={request.session_id}, query={str(request.query or '')[:60]!r}")
+            elif _hn:
                 state.quick_project = {
                     "name": _hn,
                     "code": str(_h.get("code") or "").strip(),
@@ -7079,7 +7114,7 @@ class AiDiagnosisPlatform:
             # 同轮已明确提到项目（如「提一个USP的bug单」）先记下，下一轮补完
             # 描述后直接跳到版本/草稿，不再让用户重复选项目。
             state.quick_version = None
-            if not state.quick_project and _USP_PRODUCT_ALIAS_RE.search(request.query or ""):
+            if not state.quick_project and _has_usp_project_attribution(request.query or ""):
                 _usp = await self._get_usp_product_project()
                 if _usp:
                     state.quick_project = {

@@ -129,6 +129,27 @@ def test_quick_project_usp_alias():
     )
 
 
+def test_quick_project_usp_incidental_mention_not_treated_as_project():
+    """摇人吧/服务号内容里顺带提到 usp，不能被误判成 USP产品 单。"""
+    pool = [
+        {"name": "USP产品", "code": "000"},
+        {"name": "客户A", "code": "1"},
+        {"name": "摇人吧服务号", "code": "Leo_test"},
+        {"name": "河北沧州恩硕USP多品牌混行展厅项目", "code": "2"},
+    ]
+    m = pipeline_mod.AiDiagnosisPlatform._match_quick_project
+    # 内容提到 USP 但实际是摇人吧内容 → 不落 USP产品（交给项目题让用户选）
+    assert m("给张文星提单：摇人吧页面里的 USP 版本查询结果不对", pool) is None
+    assert m("给张文星提单：描述里提到了 usp，但说的是服务号工单列表", pool) is None
+    # 项目全名完整出现 → 仍正确命中摇人吧服务号（不被 usp 字样抢成 USP产品）
+    assert m("给张文星提单：摇人吧服务号页面里 USP 版本查询不对", pool) == {
+        "name": "摇人吧服务号", "code": "Leo_test",
+    }
+    # 明确归属 USP 的表述仍有效（保持原 ORS-1332 体验）
+    assert m("给张文星提单：usp 的 bug，页面报错", pool) == {"name": "USP产品", "code": "000"}
+    assert m("提个USP需求，加导出", pool) == {"name": "USP产品", "code": "000"}
+
+
 def test_usp_version_normalize_and_text_parse():
     assert _normalize_usp_version({"id": "usp_v2103", "semver": "v2.10.3"}) == {
         "id": "usp_v2103",
@@ -295,6 +316,37 @@ async def test_quick_branch_asks_project_with_usp_first(platform, make_state, ma
     assert result["quick_ticket"]["stage"] == "project"
     assert state.project_candidates[0]["name"] == "USP产品"
     assert "ticket_draft" not in memory.metadata
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_rejects_spurious_usp_hint_for_yaoren_content(
+        platform, make_state, make_request, monkeypatch):
+    """规划器把正文里的 usp 误当项目提示（USP产品）时拒收，走项目题而非 USP 版本题。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "摇人吧页面 USP 版本查询不对"}
+    request = make_request(
+        query="给张文星提单：摇人吧页面里的 USP 版本查询结果不对",
+        session_id=state.session_id,
+    )
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project",
+        AsyncMock(return_value={"name": "USP产品", "code": "000"}),
+    )
+    monkeypatch.setattr(
+        platform, "_get_project_candidates",
+        AsyncMock(return_value=[{"name": "摇人吧服务号", "code": "Leo_test"}]),
+    )
+
+    events = _events([
+        e async for e in platform._quick_ticket_branch(
+            request, state, memory, None, {"name": "USP产品", "code": "000"})
+    ])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert result.get("version_ask") is not True
+    assert result["project_ask"] is True
+    assert state.quick_project is None
+    assert [c["name"] for c in result["project_choices"]] == ["USP产品", "摇人吧服务号"]
 
 
 @pytest.mark.asyncio
