@@ -52,6 +52,15 @@ def test_render_report_llm_failed():
     assert "<!-- ors-ai-review:report -->" in md
 
 
+def test_render_report_llm_failed_keeps_quick_hits():
+    """LLM 失败时确定性快筛命中不得丢失（自动深度检视下的唯一结果）。"""
+    quick = screen([f("backend/alembic/versions/a.py", "+op.add_column('t','c')\n")])
+    md = render_report(None, quick, 431, "abcdef123456", "双通道超时")
+    assert "未能完成" in md
+    assert "规则快筛命中（确定性）" in md
+    assert "数据库迁移" in md
+
+
 def test_render_report_full():
     parsed = {
         "conclusion": "高风险",

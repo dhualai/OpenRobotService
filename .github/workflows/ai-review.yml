@@ -1,14 +1,14 @@
 name: AI Review
 
 # AI Review（ORS-1149）：PR 合并前的非阻塞智能检视。
-#   - 规则快筛（opened/synchronize/reopened 自动）：确定性规则，零 LLM 成本；
-#     命中高危才落评论 + 推企微开源小组群，否则保持沉默；
-#   - 深度检视（同仓 PR 打 ai-review 标签）：LLM 全量检视，跑完自动摘标签；
-#     带标签的 PR 在每次更新（synchronize）时自动升级深度检视（标签=开关）。
+#   - 深度检视（同仓 PR opened/synchronize/reopened 自动）：LLM 全量检视，
+#     内含确定性规则快筛（命中红档置顶展示），约 1~2 分钟出报告；
+#   - 手动重检：PR 打 ai-review 标签可强制再跑一次深度检视，跑完自动摘标签；
+#   - fork PR 无法读取 secrets，自动跳过深度检视，仅跑规则快筛（无评论能力）。
 #
 # 贡献约定：协作者统一使用主仓分支提 PR（不经过 fork）——fork PR 的
 # labeled 事件 GitHub 不派发给 base 仓库 workflow（4 次实测全零），深度
-# 检视无法触发；fork PR 的快筛仍会跑，但无评论能力。
+# 检视无法触发。
 #
 # 安全红线：
 #   - PR 代码零检出、零执行（diff 全走 API 内存处理）；
@@ -51,9 +51,10 @@ jobs:
       AI_REVIEW_FALLBACK_BASE_URL: ${{ secrets.AI_REVIEW_FALLBACK_BASE_URL }}
       AI_REVIEW_FALLBACK_MODEL: ${{ vars.AI_REVIEW_FALLBACK_MODEL }}
     steps:
-      # 深度检视升级条件：事件本身是打 ai-review 标签（labeled），
-      # 或 PR 已带该标签（synchronize 更新时自动升级，标签=开关）。
-      # fork PR 不升级（pull_request 事件无 secrets，深度检视会静默失败）。
+      # 深度检视触发条件（2026-12-29 起自动）：
+      #   - 同仓 PR opened/synchronize/reopened → 自动深度检视（无需打标签）；
+      #   - labeled 且标签为 ai-review → 手动重检（跑完自动摘标签）；
+      #   - fork PR 不触发（pull_request 事件无 secrets，深度检视会静默失败）。
       - name: Resolve target
         id: tgt
         env:
@@ -64,15 +65,18 @@ jobs:
           echo "mode=auto" >> "$GITHUB_OUTPUT"
           echo "pr=${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
           echo "base_ref=${{ github.event.pull_request.base.ref }}" >> "$GITHUB_OUTPUT"
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
           labeled_run=false
           if [ "$ACTION" = "labeled" ] && [ "$LABEL_NAME" = "ai-review" ]; then
             labeled_run=true
           fi
-          # fork PR 不做深度升级（无 secrets 必失败）；协作者请改用主仓分支
+          is_fork=false
           if [ "$HEAD_REPO" != "$REPO" ]; then
+            is_fork=true
             labeled_run=false
             echo "::notice::fork PR 深度检视不可用（无 secrets），快筛照常；协作者请改用主仓分支提 PR"
           fi
+          echo "is_fork=$is_fork" >> "$GITHUB_OUTPUT"
           echo "labeled_run=$labeled_run" >> "$GITHUB_OUTPUT"
 
       - name: Resolve PR base sha
@@ -106,19 +110,21 @@ jobs:
         id: deep
         if: steps.tgt.outputs.mode == 'auto'
         env:
-          PR: ${{ steps.tgt.outputs.pr }}
+          ACTION: ${{ steps.tgt.outputs.action }}
+          IS_FORK: ${{ steps.tgt.outputs.is_fork }}
           LABELED_RUN: ${{ steps.tgt.outputs.labeled_run }}
         run: |
-          if [ "$LABELED_RUN" = "true" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          run=false
+          if [ "$IS_FORK" = "false" ]; then
+            if [ "$LABELED_RUN" = "true" ]; then
+              run=true
+            else
+              case "$ACTION" in
+                opened|synchronize|reopened) run=true ;;
+              esac
+            fi
           fi
-          n=$(gh api "repos/$REPO/issues/$PR/labels/ai-review" --jq '.name' 2>/dev/null || true)
-          if [ "$n" = "ai-review" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
       # ---------------- 规则快筛（自动，非深度模式） ----------------
       - name: Run quick screen
