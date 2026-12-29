@@ -9,7 +9,7 @@
  */
 import { useState } from 'react';
 import { Popup, Toast } from 'tdesign-mobile-react';
-import { AppButton } from '@/shared/components/AppButton';
+import AppButton from '@/shared/components/AppButton';
 import { linkRequirementDoc } from '@/api/ticket';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 import { isPC } from '@/shared/utils/device';
