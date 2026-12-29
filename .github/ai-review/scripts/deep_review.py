@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Review 第二层：LLM 深度检视（同仓 PR 打开/更新自动触发；打 ai-review 标签可手动重检）。
+"""AI Review 第二层：LLM 深度检视（同仓 PR 创建时自动触发；打 ai-review 标签可手动重检）。
 
 用法：
   CI：  python3 deep_review.py --rules-root docs/ai-review --out report.md

@@ -1,8 +1,9 @@
 name: AI Review
 
 # AI Review（ORS-1149）：PR 合并前的非阻塞智能检视。
-#   - 深度检视（同仓 PR opened/synchronize/reopened 自动）：LLM 全量检视，
+#   - 深度检视（同仓 PR 创建时 opened 自动触发一次）：LLM 全量检视，
 #     内含确定性规则快筛（命中红档置顶展示），约 1~2 分钟出报告；
+#   - 后续 push（synchronize/reopened）只自动跑确定性规则快筛，不重复调 LLM；
 #   - 手动重检：PR 打 ai-review 标签可强制再跑一次深度检视，跑完自动摘标签；
 #   - fork PR 无法读取 secrets，自动跳过深度检视，仅跑规则快筛（无评论能力）。
 #
@@ -52,7 +53,8 @@ jobs:
       AI_REVIEW_FALLBACK_MODEL: ${{ vars.AI_REVIEW_FALLBACK_MODEL }}
     steps:
       # 深度检视触发条件（2026-12-29 起自动）：
-      #   - 同仓 PR opened/synchronize/reopened → 自动深度检视（无需打标签）；
+      #   - 同仓 PR opened → 自动深度检视一次（无需打标签）；
+      #   - synchronize/reopened 仅跑规则快筛，不重复调用 LLM（控制成本）；
       #   - labeled 且标签为 ai-review → 手动重检（跑完自动摘标签）；
       #   - fork PR 不触发（pull_request 事件无 secrets，深度检视会静默失败）。
       - name: Resolve target
@@ -120,7 +122,7 @@ jobs:
               run=true
             else
               case "$ACTION" in
-                opened|synchronize|reopened) run=true ;;
+                opened) run=true ;;
               esac
             fi
           fi
@@ -185,7 +187,7 @@ jobs:
           } > wecom.md
           python3 ${{ steps.edir.outputs.dir }}/.github/ai-review/scripts/notify_wecom.py --file wecom.md
 
-      # ---------------- 深度检视（标签触发或带标签自动升级） ----------------
+      # ---------------- 深度检视（PR 创建自动触发 / 标签手动重检） ----------------
       - name: Run deep review
         id: review
         if: steps.deep.outputs.run == 'true'
@@ -220,8 +222,7 @@ jobs:
           NOTIFY_WEBHOOKS: ${{ secrets.NOTIFY_WEBHOOKS }}
         run: python3 ${{ steps.edir.outputs.dir }}/.github/ai-review/scripts/notify_wecom.py --file wecom.md
 
-      # 标签触发跑完自动摘标签（下次再打即再次触发）；
-      # 带标签的 synchronize 升级不摘（保留开关语义）
+      # 标签触发跑完自动摘标签（下次再打即再次触发）
       - name: Remove trigger label
         if: steps.tgt.outputs.labeled_run == 'true'
         continue-on-error: true
