@@ -39,6 +39,29 @@ describe('Auth Store', () => {
       expect(state.token).toBe('saved-token');
       expect(state.isLoading).toBe(false);
     });
+
+    it('should restore cached permissions before detail refresh completes', () => {
+      localStorage.setItem('auth_token', 'saved-token');
+      localStorage.setItem('username', 'dept-user');
+      localStorage.setItem('permissions', JSON.stringify(['user', 'frontend:admin:plugin-center:show']));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise<Response>(() => {}));
+
+      useAuthStore.getState().checkLoginStatus();
+
+      expect(useAuthStore.getState().permissions).toEqual(['user', 'frontend:admin:plugin-center:show']);
+      expect(useAuthStore.getState().hasPermission('frontend:admin:plugin-center:show')).toBe(true);
+      fetchSpy.mockRestore();
+    });
+
+    it('ignores malformed cached permissions', () => {
+      localStorage.setItem('auth_token', 'saved-token');
+      localStorage.setItem('username', 'dept-user');
+      localStorage.setItem('permissions', '{not-json');
+
+      useAuthStore.getState().checkLoginStatus();
+
+      expect(useAuthStore.getState().permissions).toEqual([]);
+    });
   });
 
   describe('hasPermission', () => {
@@ -255,6 +278,7 @@ describe('Auth Store', () => {
 
       expect(useAuthStore.getState().permissions).toEqual(userData.permissions);
       expect(useAuthStore.getState().hasPermission('frontend:admin:dispatch-dev:show')).toBe(true);
+      expect(JSON.parse(localStorage.getItem('permissions') || '[]')).toEqual(userData.permissions);
     });
 
     it('should set isAdmin when user has admin role', async () => {

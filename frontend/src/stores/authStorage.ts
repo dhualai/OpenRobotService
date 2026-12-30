@@ -34,6 +34,7 @@ export const AUTH_STORAGE_KEYS = {
   NAME: `${P}profile_name`,
   AVATAR_RESOURCE_ID: `${P}profile_avatar_resource_id`,
   PROJECT_IDS: `${P}profile_project_ids`,
+  PERMISSIONS: `${P}permissions`,
 } as const;
 
 /** 升级前的无前缀旧 key（跨环境仅一份）——只用于回退读取与一次性迁移 */
@@ -46,6 +47,7 @@ const LEGACY_KEYS = {
   NAME: 'profile_name',
   AVATAR_RESOURCE_ID: 'profile_avatar_resource_id',
   PROJECT_IDS: 'profile_project_ids',
+  PERMISSIONS: 'permissions',
 } as const;
 
 type AuthKeyName = keyof typeof LEGACY_KEYS;

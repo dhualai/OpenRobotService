@@ -28,13 +28,8 @@ import { checkUrlTokens } from '@/shared/utils/url';
 // 导致 AuthGuard 里的 checkUrlTokens 再也取不到 token。提前在这里取出存入 localStorage，
 // 再恢复登录态，带 token 的直链即可直接登录。
 checkUrlTokens();
+// checkLoginStatus 内部会用 token/username 异步回填姓名/头像/角色/权限
 useAuthStore.getState().checkLoginStatus();
-// 刷新后从后端回填头像/姓名/角色：头像此前只存于内存 store，刷新即丢失。
-// checkLoginStatus 同步恢复了 token/username，这里据此异步拉取资料。
-const { token, username } = useAuthStore.getState();
-if (token && username) {
-  void useAuthStore.getState().fetchUserDetails(username, token);
-}
 
 // 懒加载兜底：部署后旧 chunk hash 失效，import() 会 reject。
 //   - lazyImport：失败时自动刷新页面（取最新 index.html，含新 chunk 引用），
