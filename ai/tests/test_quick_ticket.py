@@ -719,7 +719,7 @@ async def test_quick_branch_usp_alias_skips_project_ask(platform, make_state, ma
 
 @pytest.mark.asyncio
 async def test_quick_branch_usp_denies_non_developer(platform, make_state, make_request, monkeypatch):
-    """非 USP 研发人员选 USP产品：直接拒绝，不进版本面板、不生成草稿。"""
+    """不在 USP 版本参与人员名单的用户选 USP产品：直接拒绝，不进版本面板、不生成草稿。"""
     state = make_state()
     state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
     state.quick_project = {"name": "USP产品", "code": "000"}
@@ -730,7 +730,7 @@ async def test_quick_branch_usp_denies_non_developer(platform, make_state, make_
     events = _events([e async for e in platform._quick_ticket_branch(request, state, memory)])
     result = next(e["data"] for e in events if e["event"] == "result")
     assert not result.get("version_ask")
-    assert "USP 研发人员" in result["message"]
+    assert "版本参与人员" in result["message"]
     assert state.quick_ticket is None
     assert state.quick_project is None
     assert "ticket_draft" not in memory.metadata
@@ -758,7 +758,7 @@ async def test_quick_branch_usp_mention_denies_non_developer_before_summary_ask(
         ]
     )
     result = next(e["data"] for e in events if e["event"] == "result")
-    assert "USP 研发人员" in result["message"]
+    assert "版本参与人员" in result["message"]
     assert result.get("quick_ticket", {}).get("stage") == "denied"
     assert state.quick_ticket is None
     assert state.quick_project is None
@@ -1281,7 +1281,7 @@ def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_ada
 
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_state, monkeypatch):
-    """非 USP 研发人员不能提交 USP 需求单或保存请求草稿。"""
+    """不在 USP 版本参与人员名单的用户不能提交 USP 需求单或保存请求草稿。"""
     import sys
     import types
 
@@ -1336,7 +1336,7 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_st
 
     res = await real_confirm(state.session_id, overrides={}, created_by="outsider")
     assert res["code"] == 1
-    assert "USP 研发人员" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert called["upsert"] == 0
 
     # 保存草稿同样拦截
@@ -1347,7 +1347,7 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_st
 
 @pytest.mark.asyncio
 async def test_confirm_submit_allows_usp_baseline_for_dept(platform, make_state, monkeypatch):
-    """USP 研发名单成员可提交 USP 入基线需求。"""
+    """USP 版本参与人员名单成员可提交 USP 入基线需求。"""
     import sys
     import types
 
@@ -1412,7 +1412,7 @@ async def test_confirm_submit_allows_usp_baseline_for_dept(platform, make_state,
 async def test_prepare_quick_ticket_blocks_non_developer_for_usp(
     platform, make_state, monkeypatch, authenticated, ticket_access
 ):
-    """USP 需求/Bug 仅 USP 研发人员可提：具体版本与版本待定都拦截，伪造用户名无效。"""
+    """USP 需求/Bug 仅 USP 版本参与人员可提：具体版本与版本待定都拦截，伪造用户名无效。"""
     state = make_state()
     state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
     state.quick_project = {"name": "USP产品", "code": "000"}
@@ -1431,7 +1431,7 @@ async def test_prepare_quick_ticket_blocks_non_developer_for_usp(
         authenticated=authenticated,
     )
     assert res["code"] == 1
-    assert "USP 研发人员" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert "ticket_draft" not in memory.metadata
 
     # 版本待定同样是 USP 需求单，不能绕过
@@ -1440,13 +1440,13 @@ async def test_prepare_quick_ticket_blocks_non_developer_for_usp(
         created_by="outsider", authenticated=authenticated,
     )
     assert res2["code"] == 1
-    assert "USP 研发人员" in res2["message"]
+    assert "版本参与人员" in res2["message"]
     assert "ticket_draft" not in memory.metadata
 
 
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(platform, make_state, monkeypatch):
-    """非 USP 研发人员的 USP 需求/Bug 草稿（含版本待定）不能提交。"""
+    """非 USP 版本参与人员的 USP 需求/Bug 草稿（含版本待定）不能提交。"""
     import sys
     import types
 
@@ -1509,5 +1509,5 @@ async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(platform,
         created_by="outsider",
     )
     assert res["code"] == 1
-    assert "USP 研发人员" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert called["upsert"] == 0

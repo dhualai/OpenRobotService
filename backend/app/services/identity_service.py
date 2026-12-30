@@ -16,7 +16,7 @@ from app.core.usp_access import (
     has_usp_product_access,
     has_usp_ticket_submit_access,
     resolve_usp_organization,
-    usp_developer_user_ids,
+    usp_ticket_submitter_user_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,7 +160,7 @@ class IdentityService:
         db_user: UserDB,
         org_names: Dict[str, Optional[str]],
         usp_org: UspOrganization | None,
-        usp_developer_ids: Optional[set[str]] = None,
+        usp_submitter_ids: Optional[set[str]] = None,
     ) -> Dict[str, Any]:
         """UserDB → 对外 dict（含 wechat_openid，供 identity_keys 互认）。"""
         ec = {}
@@ -176,7 +176,7 @@ class IdentityService:
             rm = {}
         product_access = has_usp_product_access(db_user, usp_org)
         can_submit_usp_ticket = has_usp_ticket_submit_access(
-            db_user, usp_org, usp_developer_ids or set()
+            db_user, usp_org, usp_submitter_ids or set()
         )
         return {
             "id": db_user.id,
@@ -258,7 +258,7 @@ class IdentityService:
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
                 return IdentityService._user_dict(
-                    db_user, org_names, resolve_usp_organization(db), usp_developer_user_ids(db)
+                    db_user, org_names, resolve_usp_organization(db), usp_ticket_submitter_user_ids(db)
                 )
             return None
         finally:
@@ -285,7 +285,7 @@ class IdentityService:
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db) if db_users else None
-            usp_developer_ids = usp_developer_user_ids(db) if db_users else set()
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db) if db_users else set()
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
@@ -293,7 +293,7 @@ class IdentityService:
                     getattr(db_user, "department_id", None),
                 )
                 found.append(IdentityService._user_dict(
-                    db_user, org_names, usp_org, usp_developer_ids
+                    db_user, org_names, usp_org, usp_submitter_ids
                 ))
             return choose_usp_login_user(found, name)
         finally:
@@ -323,7 +323,7 @@ class IdentityService:
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db) if db_users else None
-            usp_developer_ids = usp_developer_user_ids(db) if db_users else set()
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db) if db_users else set()
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
@@ -331,7 +331,7 @@ class IdentityService:
                     getattr(db_user, "department_id", None),
                 )
                 found.append(IdentityService._user_dict(
-                    db_user, org_names, usp_org, usp_developer_ids
+                    db_user, org_names, usp_org, usp_submitter_ids
                 ))
             return found[0] if found else None
         finally:
@@ -354,7 +354,7 @@ class IdentityService:
                 return None
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db)
-            usp_developer_ids = usp_developer_user_ids(db)
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db)
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
@@ -362,7 +362,7 @@ class IdentityService:
                     getattr(db_user, "department_id", None),
                 )
                 found.append(IdentityService._user_dict(
-                    db_user, org_names, usp_org, usp_developer_ids
+                    db_user, org_names, usp_org, usp_submitter_ids
                 ))
             return choose_usp_login_user(found, mail)
         finally:
@@ -385,7 +385,7 @@ class IdentityService:
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
                 return IdentityService._user_dict(
-                    db_user, org_names, resolve_usp_organization(db), usp_developer_user_ids(db)
+                    db_user, org_names, resolve_usp_organization(db), usp_ticket_submitter_user_ids(db)
                 )
             return None
         finally:

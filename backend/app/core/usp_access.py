@@ -13,11 +13,9 @@ from app.models.organization import Company, Department
 USP_PRODUCT_NAME = "USP产品"
 USP_PRODUCT_CODE = "000"
 USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
-# USP 版本参与人员中属于「研发」的角色（含历史一级分组角色名）。
-USP_TICKET_SUBMITTER_ROLES = ("研发", "前端", "后端", "算法", "数据")
 # USP 产品的需求单与 Bug 单（含版本待定的 feature/bug 与入基线的 requirement/fix）。
 USP_DEVELOPER_TICKET_TYPES = ("bug", "fix", "feature", "requirement")
-USP_DEVELOPER_REQUIRED_MESSAGE = "USP 产品的需求单和 Bug 单仅限 USP 研发人员提交"
+USP_PARTICIPANT_REQUIRED_MESSAGE = "USP 产品的需求单和 Bug 单仅限 USP 版本参与人员提交"
 
 _VERSION_RE = re.compile(r"[vV]?(\d+)\.(\d+)\.(\d+)")
 
@@ -163,13 +161,13 @@ def _latest_usp_version_id(version_ids) -> str | None:
     return best[1] if best else None
 
 
-def usp_developer_user_ids(db: Session) -> set[str]:
-    """最新 USP 版本「版本参与人员」里的研发角色 user_id 集合（活跃判断在调用方）。"""
+def usp_ticket_submitter_user_ids(db: Session) -> set[str]:
+    """最新 USP 版本「版本参与人员」全部 user_id 集合（活跃判断在调用方）。"""
     try:
         from app.models.usp_version import UspVersion, UspVersionMember
 
         rows = db.execute(
-            select(UspVersionMember.version_id, UspVersionMember.role, UspVersionMember.user_id)
+            select(UspVersionMember.version_id, UspVersionMember.user_id)
         ).all()
         version_ids = set(db.scalars(select(UspVersion.version_id)).all())
         version_ids.update(row.version_id for row in rows)
@@ -178,20 +176,19 @@ def usp_developer_user_ids(db: Session) -> set[str]:
             return set()
         return {
             row.user_id for row in rows
-            if row.role in USP_TICKET_SUBMITTER_ROLES
-            and _canonical_usp_version(row.version_id) == latest
+            if _canonical_usp_version(row.version_id) == latest
         }
     except Exception:
-        # 部分轻量单测的临时库未建 USP 版本表；无名单视为无研发资格（管理端仍兜底）。
+        # 部分轻量单测的临时库未建 USP 版本表；无名单视为无提交资格（管理端仍兜底）。
         return set()
 
 
-async def usp_developer_user_ids_async(db: AsyncSession) -> set[str]:
+async def usp_ticket_submitter_user_ids_async(db: AsyncSession) -> set[str]:
     try:
         from app.models.usp_version import UspVersion, UspVersionMember
 
         rows = (await db.execute(
-            select(UspVersionMember.version_id, UspVersionMember.role, UspVersionMember.user_id)
+            select(UspVersionMember.version_id, UspVersionMember.user_id)
         )).all()
         version_ids = set((await db.execute(select(UspVersion.version_id))).scalars().all())
         version_ids.update(row.version_id for row in rows)
@@ -200,16 +197,15 @@ async def usp_developer_user_ids_async(db: AsyncSession) -> set[str]:
             return set()
         return {
             row.user_id for row in rows
-            if row.role in USP_TICKET_SUBMITTER_ROLES
-            and _canonical_usp_version(row.version_id) == latest
+            if _canonical_usp_version(row.version_id) == latest
         }
     except Exception:
         return set()
 
 
 def has_usp_ticket_submit_access(user: Any, org: UspOrganization | None,
-                                 developer_ids: set[str]) -> bool:
-    """USP 需求单 / Bug 单提交权限：有效产品访问 + 最新 USP 版本研发名单（admin 兜底）。"""
+                                 submitter_ids: set[str]) -> bool:
+    """USP 需求单 / Bug 单提交权限：有效产品访问 + 最新 USP 版本参与人员名单（admin 兜底）。"""
     if not has_usp_product_access(user, org):
         return False
     if _field(user, "username") == "admin":
@@ -217,7 +213,7 @@ def has_usp_ticket_submit_access(user: Any, org: UspOrganization | None,
     user_id = _field(user, "id") or _field(user, "user_id")
     if not user_id:
         return False
-    return str(user_id) in (developer_ids or set())
+    return str(user_id) in (submitter_ids or set())
 
 
 async def can_submit_usp_ticket(db: AsyncSession, user: Any) -> bool:
@@ -235,5 +231,5 @@ async def can_submit_usp_ticket(db: AsyncSession, user: Any) -> bool:
         return False
     if _field(current, "username") == "admin":
         return True
-    developer_ids = await usp_developer_user_ids_async(db)
-    return str(_field(current, "id") or user_id) in developer_ids
+    submitter_ids = await usp_ticket_submitter_user_ids_async(db)
+    return str(_field(current, "id") or user_id) in submitter_ids

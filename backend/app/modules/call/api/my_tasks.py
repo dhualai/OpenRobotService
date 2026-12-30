@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 from app.core.database import get_async_db as get_db
 from app.core.usp_access import (
-    USP_DEVELOPER_REQUIRED_MESSAGE,
+    USP_PARTICIPANT_REQUIRED_MESSAGE,
     can_submit_usp_ticket,
     is_usp_requirement_or_bug_ticket,
 )
@@ -124,7 +124,7 @@ async def create_my_task(
                 "usp_product_visible": row.usp_product_visible,
             } if row else {})
             if not await can_submit_usp_ticket(db, current):
-                raise HTTPException(status_code=403, detail=USP_DEVELOPER_REQUIRED_MESSAGE)
+                raise HTTPException(status_code=403, detail=USP_PARTICIPANT_REQUIRED_MESSAGE)
         comment_attachment_map = {}
         ticket = await TicketService.create_ticket(db, ticket_create, username, comment_attachment_map, token)
         return ticket

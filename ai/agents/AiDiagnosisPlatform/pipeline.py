@@ -931,8 +931,8 @@ _USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
 _USP_DEVELOPER_TICKET_TYPES = ("bug", "fix", "feature", "requirement")
 _USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
 _USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
-_USP_DEVELOPER_REQUIRED = (
-    "USP 产品的需求单和 Bug 单仅限 USP 研发人员提交；如需提单，请联系 USP 研发同学。"
+_USP_TEAM_REQUIRED = (
+    "USP 产品的需求单和 Bug 单仅限 USP 版本参与人员提交；如需提单，请联系 USP 团队同学。"
 )
 
 
@@ -956,7 +956,7 @@ def _is_usp_requirement_or_bug_ticket(ticket: dict) -> bool:
 
 
 async def _has_usp_ticket_access(username: str) -> bool:
-    """USP 需求单 / Bug 单提交资格：读取后端按当前 USP 研发名单算出的字段。"""
+    """USP 需求单 / Bug 单提交资格：读取后端按当前 USP 版本参与人员名单算出的字段。"""
     if not username:
         return False
     try:
@@ -6721,10 +6721,10 @@ class AiDiagnosisPlatform:
                                           prefill_project=agent_state.pending_prefill_project)
         if _is_usp_requirement_or_bug_ticket(ticket) and not await _has_usp_ticket_access(created_by):
             logger.warning(
-                f"[submit] 拒收非 USP 研发人员的 USP 需求/Bug 工单: "
+                f"[submit] 拒收非 USP 版本参与人员的 USP 需求/Bug 工单: "
                 f"session={session_id}, user={created_by}, type={ticket.get('type')}"
             )
-            raise ValueError(_USP_DEVELOPER_REQUIRED)
+            raise ValueError(_USP_TEAM_REQUIRED)
 
         # 同一会话多次转单：ticket_seq 自增，确保 external_id 唯一（不同话题各自独立工单）
         agent_state.ticket_seq += 1
@@ -7032,9 +7032,9 @@ class AiDiagnosisPlatform:
     # 快速提单（ORS-1332）：一句话提 bug/需求
     # ================================================================
 
-    async def _reject_usp_ticket_without_developer(self, request, state: AgentState, memory,
+    async def _reject_usp_ticket_without_access(self, request, state: AgentState, memory,
                                                    project: Optional[Dict[str, str]], ttype: str):
-        """USP 需求/Bug 仅限 USP 研发人员提交：非研发在快速提单分支直接拒绝并清状态。"""
+        """USP 需求/Bug 仅限 USP 版本参与人员提交：名单外用户在快速提单分支直接拒绝并清状态。"""
         if not project or not _is_usp_product_project(project):
             return None
         if _normalize_quick_type(ttype) not in ("bug", "feature"):
@@ -7048,13 +7048,13 @@ class AiDiagnosisPlatform:
         _save_agent_state(memory, state)
         await self._memory_manager.save_memory(memory)
         logger.info(
-            f"[quick_ticket] 拒绝非 USP 研发人员提交 USP 需求/Bug: "
+            f"[quick_ticket] 拒绝非 USP 版本参与人员提交 USP 需求/Bug: "
             f"session={request.session_id}, user={getattr(request, 'created_by', '')!r}, type={ttype}"
         )
         data = await self._finalize_diagnosis(
-            request.session_id, state, "", "ask", _USP_DEVELOPER_REQUIRED, streaming=True)
+            request.session_id, state, "", "ask", _USP_TEAM_REQUIRED, streaming=True)
         data["quick_ticket"] = {"ticket_type": ttype, "stage": "denied"}
-        return _USP_DEVELOPER_REQUIRED, data
+        return _USP_TEAM_REQUIRED, data
 
     async def _quick_ticket_branch(self, request, state: AgentState, memory,
                                    quick_call: Optional[dict] = None,
@@ -7186,7 +7186,7 @@ class AiDiagnosisPlatform:
                     logger.info(f"[quick_ticket] 补描述前记下项目提及: "
                                 f"{state.quick_project['name']}({state.quick_project['code']}), "
                                 f"session={request.session_id}")
-            _denied = await self._reject_usp_ticket_without_developer(
+            _denied = await self._reject_usp_ticket_without_access(
                 request, state, memory, state.quick_project, ttype)
             if _denied:
                 text, data = _denied
@@ -7273,9 +7273,9 @@ class AiDiagnosisPlatform:
                 yield {"event": "result", "data": data}
                 return
 
-        # ---- 2.5 USP 需求/Bug：仅 USP 研发人员可提（版本待定同受限） ----
+        # ---- 2.5 USP 需求/Bug：仅 USP 版本参与人员可提（版本待定同受限） ----
         if _is_usp_product_project(project):
-            _denied = await self._reject_usp_ticket_without_developer(
+            _denied = await self._reject_usp_ticket_without_access(
                 request, state, memory, project, ttype)
             if _denied:
                 text, data = _denied
@@ -7402,7 +7402,7 @@ class AiDiagnosisPlatform:
         if _is_usp_product_project(project):
             # USP 产品快速单只有需求/Bug 两类：仅 USP 研发名单成员可提交（版本待定同受限）
             if not authenticated or not await _has_usp_ticket_access(created_by):
-                return {"code": 1, "message": _USP_DEVELOPER_REQUIRED}
+                return {"code": 1, "message": _USP_TEAM_REQUIRED}
             if usp_version_pending:
                 version_pending = True
             else:
@@ -7558,11 +7558,11 @@ class AiDiagnosisPlatform:
         if _is_usp_requirement_or_bug_ticket(ticket):
             if not authenticated or not await _has_usp_ticket_access(created_by):
                 logger.warning(
-                    f"[confirm] 拒收非 USP 研发人员的 USP 需求/Bug 工单: "
+                    f"[confirm] 拒收非 USP 版本参与人员的 USP 需求/Bug 工单: "
                     f"session={session_id}, user={created_by}, "
                     f"type={ticket.get('type')}"
                 )
-                return {"code": 1, "message": _USP_DEVELOPER_REQUIRED}
+                return {"code": 1, "message": _USP_TEAM_REQUIRED}
         else:
             _ticket_is_usp = (
                 str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME

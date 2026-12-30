@@ -137,7 +137,7 @@ def test_non_dept_cannot_save_baseline_draft_types(monkeypatch):
         for t in ("requirement", "fix", "feature", "bug"):
             resp = client.put("/api/tasks/1001/draft", json={"type": t})
             assert resp.status_code == 403, resp.text
-            assert "USP 研发人员" in resp.json()["detail"]
+            assert "版本参与人员" in resp.json()["detail"]
             assert ticket.task_type == TaskType.BUG  # 未被改
             assert "usp_version_pending" in ticket.metadata_info
 
@@ -158,7 +158,7 @@ def test_non_dept_cannot_submit_baseline_draft(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.post("/api/tasks/1001/submit-draft")
     assert resp.status_code == 403
-    assert "USP 研发人员" in resp.json()["detail"]
+    assert "版本参与人员" in resp.json()["detail"]
     assert ticket.status == TaskStatus.DRAFT
 
 
@@ -170,7 +170,7 @@ def test_non_dept_cannot_submit_normal_usp_draft(monkeypatch):
         with _make_client(OTHER_USER) as client:
             resp = client.post("/api/tasks/1001/submit-draft")
         assert resp.status_code == 403, resp.text
-        assert "USP 研发人员" in resp.json()["detail"]
+        assert "版本参与人员" in resp.json()["detail"]
         assert ticket.status == TaskStatus.DRAFT
 
 
@@ -186,20 +186,31 @@ def test_dept_can_submit_normal_usp_draft(monkeypatch):
     assert ticket.status == TaskStatus.NEW
 
 
-def test_latest_version_roles_decide_usp_developer_eligibility(monkeypatch):
-    """按最新 USP 版本研发名单判定：旧版本研发、最新版本产品/测试角色都不放行。"""
+@pytest.mark.parametrize("role", ["负责人", "产品经理", "研发", "前端", "后端", "算法", "数据", "测试"])
+def test_latest_version_participants_can_submit_any_role(monkeypatch, role):
+    """最新 USP 版本参与人员名单内全部角色（含产品经理/测试/负责人）都可提交。"""
+    ticket = _draft(created_by="u1", task_type=TaskType.FEATURE, description="希望支持夜间模式",
+                    metadata_info={"quick_intake": True, "draft_assigned_to": "u9"})
+    monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=ticket))
+    with _make_client(DEPT_USER, members=[("2.11.0", role, "u1")]) as client:
+        resp = client.put("/api/tasks/1001/draft", json={"type": "requirement"})
+    assert resp.status_code == 200, resp.text
+    assert ticket.task_type == TaskType.REQUIREMENT
+
+
+def test_only_latest_version_participants_are_eligible(monkeypatch):
+    """只在旧版本名单、不在最新版本名单的用户不放行。"""
     ticket = _draft(created_by="u1", task_type=TaskType.FEATURE, description="希望支持夜间模式",
                     metadata_info={"quick_intake": True, "draft_assigned_to": "u9"})
     monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=ticket))
     members = [
         ("2.10.3", "后端", "u1"),
-        ("2.11.0", "产品经理", "u1"),
-        ("2.11.0", "测试", "u1"),
+        ("2.11.0", "产品经理", "u2"),
     ]
     with _make_client(DEPT_USER, members=members) as client:
         resp = client.put("/api/tasks/1001/draft", json={"type": "requirement"})
     assert resp.status_code == 403, resp.text
-    assert "USP 研发人员" in resp.json()["detail"]
+    assert "版本参与人员" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_create_usp_baseline_ticket(monkeypatch):
@@ -212,8 +223,23 @@ def test_non_dept_cannot_create_usp_baseline_ticket(monkeypatch):
                 "project_name": "USP产品", "project_id": "000",
             })
             assert resp.status_code == 403, resp.text
-            assert "USP 研发人员" in resp.json()["detail"]
+            assert "版本参与人员" in resp.json()["detail"]
     create.assert_not_awaited()
+
+
+def test_non_participant_can_create_other_usp_ticket_types(monkeypatch):
+    """只限制 USP 需求单/Bug 单；咨询/支持/问题等其他类型不受名单限制。"""
+    create = AsyncMock(side_effect=RuntimeError("gate passed"))
+    monkeypatch.setattr(TicketService, "create_ticket", create)
+    with _make_client(OTHER_USER, override=False) as client:
+        for t in ("support", "problem", "other"):
+            create.reset_mock()
+            resp = client.post("/api/tasks/", json={
+                "title": "usptest", "description": "x", "ticket_type": t,
+                "project_name": "USP产品", "project_id": "000",
+            })
+            assert resp.status_code == 500, resp.text
+            create.assert_awaited_once()
 
 
 def test_create_usp_ticket_with_concrete_version_requires_product_access(monkeypatch):
@@ -225,7 +251,7 @@ def test_create_usp_ticket_with_concrete_version_requires_product_access(monkeyp
             'metadata_info': {'usp_version': {'id': '2.11.1', 'semver': '2.11.1'}},
         })
     assert resp.status_code == 403, resp.text
-    assert 'USP 研发人员' in resp.json()['detail']
+    assert '版本参与人员' in resp.json()['detail']
     create.assert_not_awaited()
 
 
@@ -241,7 +267,7 @@ def test_non_dept_cannot_convert_usp_ticket_to_baseline(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.put("/api/tasks/1001", json={"ticket_type": "fix"})
     assert resp.status_code == 403
-    assert "USP 研发人员" in resp.json()["detail"]
+    assert "版本参与人员" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_move_ticket_into_usp_bug(monkeypatch):
@@ -256,11 +282,11 @@ def test_non_dept_cannot_move_ticket_into_usp_bug(monkeypatch):
     with _make_client(OTHER_USER) as client:
         resp = client.put("/api/tasks/1001", json={"project_name": "USP产品", "project_id": "000"})
     assert resp.status_code == 403, resp.text
-    assert "USP 研发人员" in resp.json()["detail"]
+    assert "版本参与人员" in resp.json()["detail"]
 
 
 def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
-    """非 USP 研发人员保存/提交 USP 草稿（含版本待定）一律拦截。"""
+    """非 USP 版本参与人员保存/提交 USP 草稿（含版本待定）一律拦截。"""
     ticket = _draft(task_type=TaskType.FEATURE, description="希望支持夜间模式",
                     metadata_info={"quick_intake": True, "usp_version_pending": True,
                                    "draft_assigned_to": "u9"})
@@ -271,7 +297,7 @@ def test_non_dept_cannot_set_or_submit_concrete_usp_version(monkeypatch):
             "usp_version_pending": False,
         })
         assert resp.status_code == 403, resp.text
-        assert "USP 研发人员" in resp.json()["detail"]
+        assert "版本参与人员" in resp.json()["detail"]
         assert "usp_version" not in ticket.metadata_info
         assert ticket.metadata_info["usp_version_pending"] is True
 
@@ -315,8 +341,8 @@ def test_draft_and_submit_use_persisted_product_access(monkeypatch, actor, overr
         assert ticket.status == (TaskStatus.NEW if expected == 200 else TaskStatus.DRAFT)
 
 
-def test_identity_payload_exposes_usp_developer_ticket_eligibility(monkeypatch):
-    """AI 身份查询读取 can_submit_usp_ticket：仅最新版本研发角色且具备产品访问权为真。"""
+def test_identity_payload_exposes_usp_ticket_submit_eligibility(monkeypatch):
+    """AI 身份查询读取 can_submit_usp_ticket：最新版本参与人员且具备产品访问权为真。"""
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for name in ("companies", "departments", "users", "usp_version_settings", "usp_version_members"):
@@ -337,6 +363,8 @@ def test_identity_payload_exposes_usp_developer_ticket_eligibility(monkeypatch):
                    company_id="company-a", department_id="migrated"),
             UserDB(id="u2", username="pm", password_hash="x", status="active",
                    company_id="company-a", department_id="migrated", usp_product_visible=True),
+            UserDB(id="u3", username="outsider", password_hash="x", status="active",
+                   company_id="company-a", department_id="migrated"),
             UserDB(id="admin_id", username="admin", password_hash="x", status="active",
                    company_id="company-b", department_id="other"),
             UspVersion(version_id="2.11.0", document_ids=[], members_configured=True, updated_by="anchor"),
@@ -348,7 +376,10 @@ def test_identity_payload_exposes_usp_developer_ticket_eligibility(monkeypatch):
         assert IdentityService.get_user("dev")["can_submit_usp_ticket"] is True
         pm = IdentityService.get_user("pm")
         assert pm["usp_product_access"] is True
-        assert pm["can_submit_usp_ticket"] is False
+        assert pm["can_submit_usp_ticket"] is True  # 产品经理也可提需求
+        outsider = IdentityService.get_user("outsider")
+        assert outsider["usp_product_access"] is True
+        assert outsider["can_submit_usp_ticket"] is False  # 不在版本参与人员名单
         assert IdentityService.get_user("admin")["can_submit_usp_ticket"] is True
     finally:
         engine.dispose()
@@ -380,7 +411,7 @@ async def test_my_tasks_create_guards_usp_requirement_and_bug(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await my_tasks.create_my_task(request, dict(payload), _Db())
     assert exc.value.status_code == 403
-    assert "USP 研发人员" in exc.value.detail
+    assert "版本参与人员" in exc.value.detail
     create.assert_not_awaited()
 
     monkeypatch.setattr(my_tasks, "can_submit_usp_ticket", AsyncMock(return_value=True))
