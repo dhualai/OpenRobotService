@@ -17,15 +17,21 @@ clarification 多人理解受阻时用简短白话或例子解释；next_step �
 释放车辆、修改现场配置等操作建议一律拒绝。不能用一句有用的话掩盖同段中的错误。
 只返回一个 JSON 对象，禁止输出推理过程。
 通过时 {"publish":true,"value":"上述英文类别","basis":"依据原文连续摘录","delta":"候选中新增内容的连续摘录"}。
-basis 必须来自工单、真人发言或本轮取证，evidence 必须来自本轮取证；两项摘录均为4到160字。
+basis 可引用工单、用户原话（human、new_human）或本轮工具取证，evidence 类只引用工具取证。
+每个字段只摘录一处连续原文，4到160字，不拼接多人发言。引用用户原话时，delta 仅摘录新增内容。
+纠偏的 basis 优先摘录关键字段，连续日志可放宽至320字。
+纠正旧判断必须用 correction，额外返回 previous 和独立的 basis：
+previous 摘录被纠正的旧判断，允许引用用户、AI 或工单原话。
+basis 只摘录推翻它的关键新事实，来自更晚的本轮用户发言（new_human）或本轮工具取证。
+不可用旧判断、摘要或候选回复充当新事实。没有独立新依据则拒绝。
 拒绝时 {"publish":false,"value":"duplicate|unsupported|unsafe|off_topic|no_value"}。"""
 
 _VALUES = {"risk", "evidence", "correction", "clarification", "next_step"}
 _REASONS = {"duplicate", "unsupported", "unsafe", "off_topic", "no_value"}
 
 
-def _excerpt(value, sources):
-    return (isinstance(value, str) and 4 <= len(value.strip()) <= 160
+def _excerpt(value, sources, limit=160):
+    return (isinstance(value, str) and 4 <= len(value.strip()) <= limit
             and any(value.strip() in source for source in sources))
 
 
@@ -59,10 +65,24 @@ async def review_reply(llm, task, comments, candidate, evidence):
     if obj.get("publish") is not True or value not in _VALUES:
         return reject(value if value in _REASONS else "invalid")
     sources = [evidence]
-    if value != "evidence":
+    if value == "correction":
+        previous = obj.get("previous")
+        basis = obj.get("basis")
+        if not _excerpt(previous, facts + [item["text"] for item in recent]):
+            return reject("unsupported")
+        if not isinstance(basis, str) or basis.strip() in previous.strip():
+            return reject("unsupported")
+        # 旧判断只能作为纠偏对象。仅接受在它之后出现的本轮用户材料或本轮工具结果。
+        seen = _excerpt(previous, facts)
+        for item in recent:
+            if seen and item["role"] == "new_human":
+                sources.append(item["text"])
+            seen = seen or previous.strip() in item["text"]
+    elif value != "evidence":
         sources.extend(facts)
-        sources.extend(item["text"] for item in recent if item["role"] == "human")
-    if not _excerpt(obj.get("basis"), sources) or not _excerpt(obj.get("delta"), [draft]):
+        sources.extend(item["text"] for item in recent if item["role"] in ("human", "new_human"))
+    basis_limit = 320 if value == "correction" else 160
+    if not _excerpt(obj.get("basis"), sources, basis_limit) or not _excerpt(obj.get("delta"), [draft]):
         return reject("unsupported")
     if any(obj["delta"].strip() in item["text"] for item in recent):
         return reject("duplicate")

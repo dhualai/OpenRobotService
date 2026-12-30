@@ -103,6 +103,7 @@ def test_gate_cooldown_and_daily_limit():
         ('```json\n{"action":"investigate","reason":"需要看日志","query":"日志记录了什么？"}\n```', "investigate"),
         ('{"action":"reply","query":"解释未到期指第二个动作提前到期"}', "skip"),
         ('{"action":"reply","query":"告诉大家根因已确认是配置错误？"}', "skip"),
+        ('{"action":"reply","query":"日志说明了什么？请提单人确认。"}', "skip"),
         ('前言 {"action":"skip","reason":"已有相同建议","query":""} 后记', "skip"),
     ],
 )
@@ -472,7 +473,8 @@ async def test_proactive_value_replay(monkeypatch, history, draft, value, basis,
     judge = AsyncMock()
     judge.complete.side_effect = [
         '{"action":"reply","reason":"待核实","query":"当前讨论还遗漏了什么？"}',
-        json.dumps(dict(publish=bool(basis), value=value, basis=basis, delta=draft[:12])),
+        json.dumps(dict(publish=bool(basis), value=value, basis=basis, delta=draft[:12],
+                        previous="之前推测是轮廓问题" if value == "correction" else "")),
     ]
     agent = _draft_agent(monkeypatch, comments, draft)
     result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
@@ -545,3 +547,56 @@ async def test_exact_repeat_skips_review_call():
     judge = _FakeLLM()
     result = await w.review_reply(judge, {}, [("ai", "已确认楼层为空")], "已确认楼层为空", "")
     assert not result["publish"] and judge.calls == 0
+
+
+@pytest.mark.parametrize("role,previous,basis,expected", [
+    ("ai", "初步怀疑车辆离线", "payload.destination=null", True),
+    ("human", "初步怀疑车辆离线", "payload.destination=null", True),
+    ("human", "初步怀疑车辆离线", "本轮查到未入队", True),
+    ("ai", "初步怀疑车辆离线", "初步怀疑车辆离线", False),
+    ("ai", "初步怀疑车辆离线", "早前记录车辆未响应", False),
+    ("ai", "初步怀疑车辆离线", "工单原始描述", False),
+    ("ai", "初步怀疑车辆离线", "payload.destination=123", False),
+    ("ai", "不存在的旧判断", "payload.destination=null", False),
+    ("ai", "", "payload.destination=null", False),
+    ("human", "同一条发言", "payload.destination=null", False),
+])
+async def test_correction_requires_separate_new_evidence(role, previous, basis, expected):
+    comments = [(role, "初步怀疑车辆离线"), ("human", "早前记录车辆未响应"),
+                ("new_human", "同一条发言：payload.destination=null")]
+    draft = "先查提交端的目的地字段。"
+    judge = _FakeLLM(json.dumps(dict(publish=True, value="correction", previous=previous,
+                                     basis=basis, delta=draft)))
+    result = await w.review_reply(judge, {"description": "工单原始描述"}, comments, draft, "本轮查到未入队")
+    assert result["publish"] is expected
+
+
+async def test_user_quote_as_basis_and_in_draft():
+    quote = "我也没看懂这个需求"
+    delta = "统一入口可以一次查到各模块的接口文档。"
+    judge = _FakeLLM(json.dumps(dict(publish=True, value="clarification", basis=quote, delta=delta)))
+    result = await w.review_reply(judge, {}, [("human", quote)], f"你提到「{quote}」，{delta}", "")
+    assert result["publish"]
+
+
+async def test_gateway_log_correction_after_new_user_comment(monkeypatch):
+    log = ("10:12:03.104 req=R51 task=T7301 validation failed: destination is required, "
+           "payload.destination=null；10:12:03.105 req=R51 task=T7301 HTTP 422, enqueued=false, dispatch_count=0。")
+    previous = "初步怀疑车辆离线"
+    draft = "网关校验未通过，任务没有入队，先查提交端目的地字段。"
+    comments = [_c(1, "U老师", previous), _c(2, "甲", "暂时没别的信息"), _c(3, "乙", log)]
+    snap = _snapshot(comments, metadata={"ai_proactive_checked_comment_id": 2})
+    _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = [
+        '{"action":"reply","query":"网关日志对之前的判断有什么影响？"}',
+        json.dumps(dict(publish=True, value="correction", previous=previous, basis=log, delta=draft)),
+    ]
+    agent = _draft_agent(monkeypatch, comments, draft)
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    assert not result["skipped"]
+    agent._add_diagnosis_comment_short.assert_called_once()
+    assert agent._add_diagnosis_comment_short.call_args.args == (7, draft)
+    assert agent._add_diagnosis_comment_short.call_args.kwargs["trigger"] == "proactive"
+    discussion = json.loads(judge.complete.await_args.kwargs["prompt"])["discussion"]
+    assert [item["role"] for item in discussion] == ["ai", "human", "new_human"]

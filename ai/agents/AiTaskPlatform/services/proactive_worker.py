@@ -67,7 +67,8 @@ PROACTIVE_JUDGE_SYSTEM_PROMPT = """你是工单讨论区的 U老师，现在要�
 - 已有相同建议或答案、纯寒暄/感谢/重复消息、没有新增信息、信息不足且无需追问时必须 skip。
 - 用户已经显式 @U老师 的讨论不由这里处理。
 - 摘要只作线索，优先核对原始讨论和日志。未提供配置生效机制时，是否需要重启未知，不能断言需要或不需要。
-- query 必须是以问号结尾的开放问题，不写答案、指令或预设结论。不要替他人定义术语或断言根因。
+- query 只写一个以问号结尾的开放问题，问号后立即结束，不追加请求、指令、答案或预设结论。
+  纠偏时可问“新增材料对先前判断有什么影响，下一步应核对什么？”不要替他人定义术语或断言根因。
 - 不要为了刷存在感回复；拿不准就 skip。
 - 只输出一个 JSON 对象，不要任何解释或 Markdown。"""
 
@@ -636,8 +637,15 @@ async def evaluate_proactive_reply(
         return {"task_id": tid, "skipped": True, "reason": "discussion_changed"}
 
     # 审核不复用首轮判断的结论和摘要，只给原始公开讨论、工单和本轮材料。
-    recent = [("ai" if _is_ai_comment(row) else "human", row.get("content") or "")
-              for row in fresh["comments"] if _is_ai_comment(row) or _is_human_comment(row)]
+    recent = []
+    for row in sorted(fresh["comments"], key=_comment_id):
+        if _is_ai_comment(row):
+            role = "ai"
+        elif _is_human_comment(row):
+            role = "new_human" if _comment_id(row) > gate["last_checked"] else "human"
+        else:
+            continue
+        recent.append((role, row.get("content") or ""))
     reviewer = partial(review_reply, judge_llm, fresh["task"], recent[-_RECENT_WINDOW:])
     if agent is None:
         from ai.agents.AiTaskPlatform.pipeline import AiTaskAgent
