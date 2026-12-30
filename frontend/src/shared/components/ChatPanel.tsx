@@ -1195,7 +1195,7 @@ function createStatusController(
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
   const { token, name, username } = useAuthStore();
-  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode } = useWorkbenchStore();
+  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, conversationTitle, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode } = useWorkbenchStore();
   const isCall = scene === 'call';
   const cfg = SCENE_CONFIG[scene];
   const navigate = useNavigate();
@@ -3147,6 +3147,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // （表现为「后端已 200 返回 reply，前端却显示空气泡」）。
         acc = kbReply;
         drainFinished = true;
+        // knowledge 模式的 AI 回复也必须落库到前端会话表，否则再次打开会话时只剩用户消息
+        // （后端 knowledge/chat 不负责写前端会话表，需前端手动调 appendMessage）
+        if (sentConvId) {
+          appendMessage(sentConvId, 'assistant', kbReply).catch((e) => {
+            console.warn('[ChatPanel] knowledge 模式 AI 回复落库失败:', e);
+          });
+          // knowledge 模式不走 SSE 的 title 事件，首条用户消息发送后手动更新会话标题
+          // （否则标题永远停留在「新建会话」）
+          if (conversationTitle === '新建会话' || conversationTitle === '新会话') {
+            const title = content.trim().slice(0, 20) + (content.trim().length > 20 ? '…' : '');
+            if (title) {
+              setConversationTitle(title);
+              renameConversation(sentConvId, title).catch(() => {});
+              refreshConversations();
+            }
+          }
+        }
         // 创建/更新成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
         if (kbCreated || kbUpdated) {
           refreshTasks();
