@@ -1792,7 +1792,7 @@ class TicketService:
         )
         processed_attachments = []
         for attachment in comment_data.attachments or []:
-            if attachment in comment_attachment_map:
+            if isinstance(attachment, str) and attachment in comment_attachment_map:
                 mapped = list(comment_attachment_map.get(attachment) or [])
                 processed_attachments.extend(mapped)
                 comment_attachment_map[attachment] = []
@@ -1821,10 +1821,11 @@ class TicketService:
 
         ticket.reply_count = ticket.reply_count + 1
 
+        from .proactive import enqueue_comment, record_change
         db.add(comment)
+        await db.run_sync(record_change, comment)
         await db.commit()
         await db.refresh(comment)
-        from .proactive import enqueue_comment
         await enqueue_comment(comment)
         await db.refresh(ticket)
 
@@ -1875,19 +1876,23 @@ class TicketService:
             update_data["content"] = processed_content
 
         processed_attachments = []
-        for attachment in update_data.get("attachments", []):
-            if attachment in comment_attachment_map:
+        for attachment in update_data.get("attachments") or []:
+            if isinstance(attachment, str) and attachment in comment_attachment_map:
                 processed_attachments.extend(comment_attachment_map[attachment])
                 comment_attachment_map[attachment].clear()
             else:
                 processed_attachments.append(attachment)
 
+        from .proactive import enqueue_comment, record_change
         comment.updated_at = func.now()
-        comment.attachments = processed_attachments
-        comment.content = update_data["content"]
-
+        if "attachments" in update_data:
+            comment.attachments = processed_attachments
+        if "content" in update_data:
+            comment.content = update_data["content"]
+        await db.run_sync(record_change, comment)
         await db.commit()
         await db.refresh(comment)
+        await enqueue_comment(comment)
         return comment
 
     @staticmethod
@@ -1904,6 +1909,8 @@ class TicketService:
         if ticket and ticket.reply_count > 0:
             ticket.reply_count = ticket.reply_count - 1
         
+        from .proactive import record_change
+        await db.run_sync(record_change, comment, True)
         await db.delete(comment)
         await db.commit()
         return True

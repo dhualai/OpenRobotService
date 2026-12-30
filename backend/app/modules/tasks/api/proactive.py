@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+@router.get("/internal/proactive/due")
+async def proactive_due(after: int = 0, _: str = Depends(verify_sync_api_key), db: AsyncSession = Depends(get_db)):
+    return await db.run_sync(proactive.due_tasks, after)
+
+
 @router.get("/{task_id}/internal/proactive")
 async def proactive_snapshot(task_id: int, _: str = Depends(verify_sync_api_key), db: AsyncSession = Depends(get_db)):
     data = await db.run_sync(proactive.snapshot, task_id)
@@ -26,16 +31,21 @@ async def proactive_snapshot(task_id: int, _: str = Depends(verify_sync_api_key)
 async def proactive_change(task_id: int, body: proactive.Change, _: str = Depends(verify_sync_api_key),
                            db: AsyncSession = Depends(get_db)):
     result = await db.run_sync(proactive.change, task_id, body)
-    await db.commit()
+    if result.get("reason") == "discussion_changed" and body.token:
+        await db.run_sync(proactive.change, task_id, proactive.Change(operation="release", token=body.token))
+    newer = None
     if result["ok"] and body.operation == "finish":
-        # 判断期间的事件可能已被另一消费者取走并因锁跳过。释放锁后补投最早未处理的公开发言。
+        # 兼容未保存待办的旧入口，先在同一事务中登记未处理评论，再唤醒消费者。
         from sqlalchemy import select
         newer = await db.scalar(select(TaskComment).where(
             TaskComment.task_id == task_id, TaskComment.id > body.anchor,
             TaskComment.is_public.is_(True), TaskComment.created_by.notin_(("system", "U老师")),
         ).order_by(TaskComment.id).limit(1))
         if newer is not None:
-            await proactive.enqueue_comment(newer)
+            await db.run_sync(proactive.record_change, newer)
+    await db.commit()
+    if newer is not None:
+        await proactive.enqueue_comment(newer)
     if result.get("comment_id"):
         try:
             comment = await db.get(TaskComment, result["comment_id"])

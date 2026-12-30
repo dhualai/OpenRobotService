@@ -4,11 +4,12 @@ import httpx
 from ai.config import get_ai_config
 
 
-async def request(task_id: int, **change):
+async def request(task_id: int | None, *, after=0, **change):
     cfg = get_ai_config()
     if not cfg.backend_base_url or not cfg.internal_api_key:
         raise RuntimeError("主动回复缺少 Backend 内部接口配置")
-    url = f"{cfg.backend_base_url.rstrip('/')}/api/tasks/{int(task_id)}/internal/proactive"
+    path = f"{int(task_id)}/internal/proactive" if task_id is not None else f"internal/proactive/due?after={after}"
+    url = f"{cfg.backend_base_url.rstrip('/')}/api/tasks/{path}"
     async with httpx.AsyncClient(timeout=10, headers={"X-API-Key": cfg.internal_api_key}) as client:
         response = await client.post(url, json=change) if change else await client.get(url)
         if not change and response.status_code == 404:
@@ -21,12 +22,20 @@ async def load_snapshot(task_id):
     return await request(task_id)
 
 
-async def claim_task(task_id, *, expected_checked, token):
-    return (await request(task_id, operation="claim", expected_checked=expected_checked, token=token))["ok"]
+async def due_tasks(after):
+    return await request(None, after=after)
 
 
-async def checkpoint_skip(task_id, *, expected_checked, anchor_id, reason):
-    return await request(task_id, operation="checkpoint", expected_checked=expected_checked,
+async def retry_task(task_id, token, *, anchor, reason):
+    return await request(task_id, operation="retry", token=token, anchor=anchor, reason=reason)
+
+
+async def claim_task(task_id, *, expected_checked, token, revision=""):
+    return (await request(task_id, operation="claim", revision=revision, expected_checked=expected_checked, token=token))["ok"]
+
+
+async def checkpoint_skip(task_id, *, expected_checked, anchor_id, reason, revision=""):
+    return await request(task_id, operation="checkpoint", revision=revision, expected_checked=expected_checked,
                          anchor=anchor_id, reason=reason)
 
 
@@ -48,9 +57,10 @@ def task_context(snapshot):
     from ..schemas import TaskContext
 
     task = dict(snapshot["task"])
-    attachments = list(task.pop("attachments", None) or [])
-    for row in snapshot["comments"]:
-        attachments.extend(row.get("attachments") or [])
+    changed = set(snapshot.get("pending_ids") or [])
+    rows = sorted(snapshot["comments"], key=lambda row: row["id"] not in changed)
+    attachments = [item for row in rows for item in row.get("attachments") or []]
+    attachments.extend(task.pop("attachments", None) or [])
     files = []
     for item in attachments:
         if isinstance(item, str) and item:

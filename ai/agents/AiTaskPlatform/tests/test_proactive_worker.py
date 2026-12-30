@@ -158,7 +158,8 @@ class _FakeAgent:
 
 
 def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
-    state = {"finish": [], "release": [], "claims": []}
+    state = {"finish": [], "release": [], "claims": [], "retry": AsyncMock(return_value={"ok": True})}
+    monkeypatch.setattr(w, "_retry_task", state["retry"])
     if not isinstance(snaps, list):
         snaps = [snaps]
     calls = {"n": 0}
@@ -168,7 +169,7 @@ def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
         calls["n"] += 1
         return snaps[idx]
 
-    async def _claim(tid, *, expected_checked, token):
+    async def _claim(tid, *, expected_checked, token, **kwargs):
         state["claims"].append((tid, expected_checked, token))
         return claim
 
@@ -234,7 +235,7 @@ def test_evaluate_skip_advances_checkpoint_without_discuss(monkeypatch):
     assert state["finish"][0].get("replied") is not True
 
 
-def test_judge_error_skips_duplicate_without_counting_reply(monkeypatch):
+def test_judge_error_allows_replay_without_counting_reply(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap)
     llm = _FakeLLM(error=RuntimeError("llm down"))
@@ -242,10 +243,11 @@ def test_judge_error_skips_duplicate_without_counting_reply(monkeypatch):
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=_FakeAgent(), now_ts=1_700_000_000))
 
     assert res["skipped"] is True and res["reason"] == "llm_error"
-    assert state["finish"][0]["advance_to"] == 1
-    assert not state["finish"][0].get("replied")
+    assert not state["finish"]
+    state["retry"].assert_awaited_once()
+    llm.error, llm.reply = None, '{"action":"skip","reason":"已核实"}'
     again = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=_FakeAgent()))
-    assert again["reason"] == "no_new_comments" and llm.calls == 1
+    assert again["reason"] == "已核实" and llm.calls == 2
 
 
 def test_evaluate_claim_failure_does_nothing(monkeypatch):
@@ -292,7 +294,7 @@ def test_evaluate_active_run_skips(monkeypatch):
     assert state["finish"][0].get("replied") is not True
 
 
-def test_evaluate_no_comment_published_releases_claim(monkeypatch):
+def test_evaluate_no_comment_published_schedules_retry(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap)
     llm = _FakeLLM('{"action":"reply","reason":"补充","query":"如何核对配置？"}')
@@ -301,7 +303,7 @@ def test_evaluate_no_comment_published_releases_claim(monkeypatch):
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=1_700_000_000))
 
     assert res["skipped"] is True and res["reason"] == "no_comment_published"
-    assert len(state["release"]) == 1
+    state["retry"].assert_awaited_once()
     assert state["finish"] == []
 
 
@@ -404,6 +406,11 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         assert judge.complete.await_count == 2
         write.assert_not_called()
         state["publish"].assert_awaited_once()
+    elif case in ("empty", "timeout", "late_error"):
+        assert (await evaluate())["skipped"]
+        write.assert_not_called()
+        state["retry"].assert_awaited_once()
+        assert not state["finish"]
     else:
         assert (await evaluate())["skipped"]
         write.assert_not_called()
@@ -525,7 +532,11 @@ async def test_review_fails_closed(monkeypatch, response, reason):
     result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
     assert result["reason"] == "review_" + reason
     agent._add_diagnosis_comment_short.assert_not_called()
-    assert not state["finish"][0].get("replied")
+    if reason in ("timeout", "unavailable", "invalid"):
+        state["retry"].assert_awaited_once()
+        assert not state["finish"]
+    else:
+        assert not state["finish"][0].get("replied")
 
 
 async def test_review_checks_actual_evidence_and_redacts_secrets():
@@ -705,5 +716,128 @@ async def test_clarification_omits_old_ai_suggestions_but_review_keeps_history(m
     await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
     context = agent.calls[0]["context"]
     assert context["_direct_material"] == [("new_human", "我没看懂这个需求")]
-    assert "CI" in str(context["_review_reply"].args)
+    judge.reply = '{"publish":false,"value":"no_value"}'
+    judge.complete = AsyncMock(return_value=judge.reply)
+    await context["_review_reply"]("接口文档统一入口", "")
+    assert "CI" in judge.complete.await_args.kwargs["prompt"]
     assert "模型代拟" not in agent.calls[0]["query"]
+
+
+def test_attachment_only_and_quote_keep_turn_without_raw_credentials():
+    snap = _snapshot([_c(1, "甲", "请核对时间线"), dict(_c(2, "乙", ""), reply_to=1,
+                     attachments=["private/folder/dispatch.log?token=object-secret"])],
+                     metadata={"ai_proactive_checked_comment_id": 1, "ai_summary": "token=forgotten-secret"})
+    snap["task"].update(title="password=title-secret", description="电话13812345678")
+    gate = w._evaluate_gate(snap)
+    assert gate["eligible"]
+    prompt = w.build_judge_prompt(snap, gate)
+    assert "dispatch.log" in prompt and "回复 #1" in prompt
+    assert "private/folder" not in prompt and "-secret" not in prompt and "13812345678" not in prompt
+
+
+def test_directed_turn_and_mention_priority():
+    snap = _snapshot([_c(1, "甲", "@张工 为什么失败？"), _c(2, "甲", "昨天升级之后出现的")])
+    assert w._evaluate_gate(snap)["reason"] == "directed_question"
+    snap["comments"].append(_c(3, "乙", "@U老师 请看日志"))
+    assert w._evaluate_gate(snap)["reason"] == "explicit_mention"
+
+
+async def test_debounce_never_advances_and_edit_reopens_checked_id(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "目的地校验失败")], metadata={"ai_proactive_checked_comment_id": 1})
+    snap.update(pending_ids=[1], ready_at=1010, revision="new")
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    llm = _FakeLLM('{"action":"skip","reason":"已确认"}')
+    result = await w.evaluate_proactive_reply(7, comment_id=1, llm=llm, now_ts=1001)
+    assert result["reason"] == "debouncing" and not state["finish"] and not state["claims"]
+    result = await w.evaluate_proactive_reply(7, comment_id=1, llm=llm, now_ts=1011)
+    assert result["reason"] == "已确认" and llm.calls == 1
+
+
+@pytest.mark.parametrize("value,allowed", [("correction", True), ("clarification", False)])
+async def test_cooldown_requires_reviewed_increment(monkeypatch, value, allowed):
+    snap = _snapshot([_c(1, "U老师", "车辆可能离线"), _c(2, "甲", "网关返回 HTTP 422，任务未入队")],
+                     metadata={"ai_proactive_checked_comment_id": 1, "ai_proactive_last_reply_epoch": 9900})
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = ['{"action":"reply","purpose":"correction"}',
+        json.dumps(dict(publish=True, value=value, previous="车辆可能离线", basis="任务未入队", delta="先撤回离线推测"))]
+    agent = _draft_agent(monkeypatch, snap["comments"], "先撤回离线推测，任务在入口就被拒绝了。")
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent, now_ts=10000)
+    assert judge.complete.await_count == 2
+    assert bool(result.get("comment_id")) == allowed
+    assert state["publish"].await_count == int(allowed)
+    snap["metadata"].update(ai_proactive_reply_day="1970-01-01", ai_proactive_reply_day_count=3,
+                            ai_proactive_checked_comment_id=1)
+    assert w._evaluate_gate(snap, now_ts=10000, max_per_day=3)["reason"] == "daily_limit"
+
+
+async def test_same_id_changed_during_judgement(monkeypatch):
+    first = dict(_snapshot([_c(1, "甲", "任务A")]), revision="old")
+    second = dict(_snapshot([_c(1, "甲", "任务B")]), revision="new")
+    state = _patch_runtime(monkeypatch, snaps=[first, second])
+    agent = _FakeAgent()
+    result = await w.evaluate_proactive_reply(7, llm=_FakeLLM('{"action":"reply","purpose":"risk"}'), agent=agent)
+    assert result["reason"] == "discussion_changed"
+    assert not agent.calls and state["release"] and not state["finish"]
+
+
+async def test_model_filter_cleans_tool_results_and_does_not_leak_across_tasks():
+    from ai.core.llm import _filtered_payload, model_text_filter
+
+    payload = {"messages": [{"role": "tool", "content": "token=tool-secret 13812345678"},
+                            {"role": "user", "content": [{"type": "text", "text": "password=demo-secret"}]}],
+               "input": [{"content": "a@example.org"}], "instructions": "Bearer abc123456789"}
+    async def inspect(filtered):
+        if filtered:
+            with model_text_filter(w._clean):
+                await asyncio.sleep(0)
+                return _filtered_payload(payload)
+        return _filtered_payload(payload)
+    protected, normal = await asyncio.gather(inspect(True), inspect(False))
+    for secret in ("tool-secret", "13812345678", "demo-secret", "a@example.org", "abc123456789"):
+        assert secret not in str(protected) and secret in str(normal)
+    assert _filtered_payload(payload) is payload
+
+
+async def test_durable_recovery_handles_multiple_pages_without_moving_scheduled_deadline(monkeypatch):
+    pages = AsyncMock(side_effect=[list(range(1, 101)), [201]])
+    monkeypatch.setattr(w, "_due_tasks", pages)
+    redis = AsyncMock()
+    await w._recover_pending(redis, "test")
+    assert [c.args[0] for c in pages.await_args_list] == [0, 100]
+    assert redis.zadd.await_count == 2
+    redis.zadd.assert_awaited_with("test:scheduled", {"201": 0}, nx=True)
+
+
+async def test_explicit_skip_does_not_retry_or_publish(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "已解决")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    agent = _draft_agent(monkeypatch, snap["comments"], "SKIP")
+    result = await w.evaluate_proactive_reply(7, llm=_FakeLLM('{"action":"reply","purpose":"risk"}'), agent=agent)
+    assert result["reason"] == "review_no_value"
+    state["retry"].assert_not_awaited()
+    state["publish"].assert_not_awaited()
+
+
+async def test_pending_turn_ignores_past_mentions_and_keeps_public_reply_context(monkeypatch):
+    snap = _snapshot([_c(1, "乙", "@U老师 昨天已解决"), _c(4, "甲", "任务 A 失败"),
+                      dict(_c(6, "乙", "新证据"), reply_to=4)], metadata={"ai_summary": ""})
+    snap.update(pending_ids=[6], revision="public-turn")
+    _patch_runtime(monkeypatch, snaps=snap)
+    judge = _FakeLLM('{"action":"investigate","source":"discussion","query":"任务 A 的原始记录是什么？"}')
+    agent = _FakeAgent()
+    result = await w.evaluate_proactive_reply(7, comment_id=0, llm=judge, agent=agent)
+    assert result["comment_id"] == 88
+    assert "回复 #4" in w.build_judge_prompt(snap, w._evaluate_gate(snap))
+    snap["pending_ids"] = []
+    assert (await w.evaluate_proactive_reply(7, comment_id=0, llm=judge))["reason"] == "no_new_comments"
+    assert judge.calls == 1
+
+
+def test_judge_redacts_sensitive_values_before_clipping():
+    snap = _snapshot([_c(1, "甲", 'access_token=secret-abc Authorization: Bearer abcdefghi123'),
+                      _c(2, "乙", '手机号13800001111，"password": "pass phrase forgotten"')])
+    snap["task"]["description"] = "client_secret=secretXYZ"
+    prompt = w.build_judge_prompt(snap, w._evaluate_gate(snap))
+    for secret in ("secret-abc", "abcdefghi123", "13800001111", "pass phrase", "forgotten", "secretXYZ"):
+        assert secret not in prompt

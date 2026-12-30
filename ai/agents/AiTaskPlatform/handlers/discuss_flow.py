@@ -182,6 +182,8 @@ async def _broadcast_ai_progress_await(task_id, run_id, todos, phase: str) -> No
 
 
 async def _review_proactive(context, task_id, reply, evidence):
+    if reply is None or reply == "SKIP":
+        return "", {"publish": False, "value": "no_value"}
     if not reply:
         return "", None
     try:
@@ -997,6 +999,8 @@ class DiscussFlow:
                 reply += f"\n\n```bash\n{command}\n```"
         review = None
         if proactive:
+            if guard and guard.stale:
+                reply = None
             reply, review = await _review_proactive(context, task_id, reply, "\n".join(review_evidence))
         self._add_trace(self.NODE_LLM, "ok" if draft.strip() else "error",
                         output={"reply_chars": len(reply), "streamed": True},

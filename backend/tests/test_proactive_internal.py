@@ -23,7 +23,8 @@ pytestmark = pytest.mark.asyncio
 def database():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
-        for table in (Task.__table__, TaskComment.__table__, TaskAgentReplyOrigin.__table__):
+        for table in (Task.__table__, TaskComment.__table__, TaskAgentReplyOrigin.__table__,
+                      proactive.TaskProactivePending.__table__):
             ddl = str(CreateTable(table).compile(engine)).replace("BIGINT", "INTEGER")
             connection.exec_driver_sql(ddl)
     return engine
@@ -109,17 +110,20 @@ async def test_publish_rechecks_after_generation(local, case):
 async def test_queue_only_public_user_comments(monkeypatch):
     redis = MagicMock()
     client = redis.return_value.__aenter__.return_value
-    client.lpush = AsyncMock()
+    client.zadd = AsyncMock()
     monkeypatch.setattr("redis.asyncio.Redis", redis)
     for public, author in [(False, "甲"), (True, "system"), (True, "U老师"), (True, "甲")]:
         await proactive.enqueue_comment(SimpleNamespace(task_id=7, id=3, is_public=public, created_by=author))
-    client.lpush.assert_awaited_once_with(settings.PROACTIVE_WORKER_QUEUE, "7:3")
-    client.lpush.side_effect = TimeoutError
+    client.zadd.assert_awaited_once()
+    key, events = client.zadd.await_args.args
+    assert key == settings.PROACTIVE_WORKER_QUEUE + ":scheduled" and list(events) == ["7"]
+    client.zadd.side_effect = TimeoutError
     await proactive.enqueue_comment(SimpleNamespace(task_id=7, id=4, is_public=True, created_by="甲"))
 
 
 async def test_finish_requeues_comment_arriving_while_claimed(local, monkeypatch):
     app, engine, _ = local
+    monkeypatch.setattr(proactive, "QUIET_SECONDS", 0)
     enqueue = AsyncMock()
     monkeypatch.setattr(proactive, "enqueue_comment", enqueue)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local", headers=KEY) as client:
@@ -133,6 +137,7 @@ async def test_finish_requeues_comment_arriving_while_claimed(local, monkeypatch
         assert not (await client.post(URL, json=finish)).json()["ok"]
         enqueue.assert_awaited_once()
         assert enqueue.await_args.args[0].content == "新证据"
+        assert (await client.get(URL)).json()["pending_ids"] == [enqueue.await_args.args[0].id]
         assert not (await client.post(URL, json=claim)).json()["ok"]
         assert (await client.post(URL, json={**claim, "expected_checked": 1})).json()["ok"]
 
@@ -144,7 +149,7 @@ async def test_comment_service_emits_only_after_commit(monkeypatch):
     monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=ticket))
     monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
     monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
-    db = SimpleNamespace(add=MagicMock(), commit=AsyncMock(), refresh=AsyncMock())
+    db = SimpleNamespace(add=MagicMock(), commit=AsyncMock(), refresh=AsyncMock(), run_sync=AsyncMock())
     data = SimpleNamespace(content="补充日志", is_public=True, attachments=[], reply_to=None)
 
     async def emit(comment):
@@ -175,3 +180,176 @@ async def test_progress_uses_internal_key_without_user_jwt(monkeypatch):
         assert (await client.post(url, json=body, headers={"X-API-Key": "bad"})).status_code == 401
         assert (await client.post(url, json=body, headers=KEY)).status_code == 200
     emit.assert_awaited_once_with(7, {"type": "ai.progress", **body})
+
+
+@pytest.mark.parametrize("kind", ["edit", "delete", "attachment", "description"])
+async def test_publish_detects_same_latest_id_change(local, kind):
+    _, engine, _ = local
+    with Session(engine) as db:
+        db.add(TaskComment(id=3, task_id=7, created_by="乙", content="收到", reply_to=1))
+        db.commit()
+        def change(op, **kw):
+            result = proactive.change(db, 7, proactive.Change(operation=op, token="abc", **kw))
+            db.commit()
+            return result["ok"]
+        assert change("claim")
+        if kind == "edit":
+            db.get(TaskComment, 3).content = "@U老师 改查 B"
+        elif kind == "delete":
+            db.delete(db.get(TaskComment, 1))
+        elif kind == "description":
+            db.get(Task, 7).description = "改查 B"
+        else:
+            db.get(TaskComment, 1).attachments = ["logs/latest.log"]
+        db.commit()
+        assert not change("publish", anchor=3, content="旧结论")
+        assert db.query(TaskAgentReplyOrigin).count() == 0
+        assert change("release")
+
+
+async def test_durable_coalescing_rollback_and_recovery_after_consumer_exit(local, monkeypatch):
+    app, engine, broadcast = local
+    now = [1000]
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: now[0]))
+    with Session(engine) as db:
+        def record(text, **extra):
+            comment = TaskComment(task_id=7, created_by="甲", content=text, is_public=True, **extra)
+            db.add(comment)
+            proactive.record_change(db, comment)
+            return comment.id
+
+        record("回滚")
+        db.rollback()
+        assert not db.get(proactive.TaskProactivePending, 7)
+        first = record("看附件", reply_to=2)
+        db.commit()
+        now[0] += 6
+        second = record("", attachments=["logs/new.log"], reply_to=first)
+        db.commit()
+        now[0] += 5
+        assert not proactive.due_tasks(db)
+        data = proactive.snapshot(db, 7)
+        assert data["pending_ids"] == [first, second]
+        assert data["comments"][-1]["reply_to"] == first and data["comments"][-2]["reply_to"] is None
+        now[0] += 5
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+        url = "/api/tasks/internal/proactive/due"
+        assert (await client.get(url)).status_code == 401
+        client.headers.update(KEY)
+        assert (await client.get(url)).json() == [7]
+        assert (await client.get(url + "?after=7")).json() == []
+        claim = dict(operation="claim", token="abandoned", revision=data["revision"])
+        assert (await client.post(URL, json=claim)).json()["ok"]
+        assert not (await client.post(URL, json=claim)).json()["ok"]
+        assert (await client.get(url)).json() == []  # 长时间取证期间不重复补投
+        now[0] += proactive.CLAIM_TTL + 1
+        assert (await client.get(url)).json() == [7]
+        assert (await client.post(URL, json={**claim, "token": "new"})).json()["ok"]
+        body = dict(operation="publish", anchor=second, content="已核对日志", action="reply")
+        assert not (await client.post(URL, json={**body, "token": "abandoned"})).json()["ok"]
+        assert (await client.post(URL, json={**body, "token": "new"})).json()["ok"]
+        assert (await client.get(url)).json() == []
+        broadcast.assert_awaited_once()
+
+
+async def test_retry_backoff_exhaustion_and_restart_after_edit(local, monkeypatch):
+    _, engine, broadcast = local
+    now = [1000]
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: now[0]))
+    with Session(engine) as db:
+        def apply(op, **kwargs):
+            result = proactive.change(db, 7, proactive.Change(operation=op, token="a", **kwargs))
+            db.commit()
+            return result
+        for delay in (*proactive.RETRY_DELAYS, None):
+            assert apply("claim")["ok"]
+            result = apply("retry", anchor=1, reason="llm_error")
+            assert result["ok"]
+            if delay:
+                assert result["retry_at"] == now[0] + delay
+                assert not proactive.due_tasks(db) and not apply("claim")["ok"]
+                assert not db.get(Task, 7).metadata_info.get("ai_proactive_checked_comment_id")
+                now[0] += delay
+                assert proactive.due_tasks(db) == [7]
+        assert not result["retry_at"] and not proactive.due_tasks(db)
+        meta = db.get(Task, 7).metadata_info
+        assert meta["ai_proactive_last_decision"]["action"] == "failed"
+        assert meta["ai_proactive_checked_comment_id"] == 1
+        assert not meta.get("ai_proactive_reply_day_count")
+        broadcast.assert_not_awaited()
+        old = proactive.snapshot(db, 7)["revision"]
+        comment = db.get(TaskComment, 1)
+        comment.content = "新的任务号 B"
+        proactive.record_change(db, comment)
+        db.commit()
+        now[0] += proactive.QUIET_SECONDS
+        assert not apply("checkpoint", revision=old, expected_checked=1, anchor=1)["ok"]
+        assert not apply("claim", revision=old, expected_checked=1)["ok"]
+        assert apply("claim", revision=proactive.snapshot(db, 7)["revision"], expected_checked=1)["ok"]
+        assert apply("publish", anchor=1, content="新结论", action="reply")["ok"]
+        assert not proactive.due_tasks(db)
+
+
+async def test_midflight_edit_survives_old_finish(local, monkeypatch):
+    app, engine, _ = local
+    monkeypatch.setattr(proactive, "QUIET_SECONDS", 0)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local", headers=KEY) as client:
+        assert (await client.post(URL, json=dict(operation="claim", token="old"))).json()["ok"]
+        with Session(engine) as db:
+            row = db.get(TaskComment, 1)
+            row.content = "更正任务号"
+            proactive.record_change(db, row)
+            db.commit()
+        finish = dict(operation="finish", token="old", anchor=1)
+        assert not (await client.post(URL, json=finish)).json()["ok"]
+        assert (await client.get(URL)).json()["pending_ids"] == [1]
+        assert (await client.post(URL, json=dict(operation="claim", token="new"))).json()["ok"]
+
+
+async def test_service_attachment_only_edit_and_delete_keep_correct_pending_ids(local, monkeypatch):
+    from app.modules.tasks.services.ticket_service import TicketService
+    from app.modules.tasks.schemas.ticket import TicketCommentCreate, TicketCommentUpdate
+
+    _, engine, _ = local
+    with Session(engine, expire_on_commit=False) as db:
+        async def run_sync(fn, *args):
+            return fn(db, *args)
+
+        adapter = SimpleNamespace(run_sync=run_sync, add=db.add, commit=AsyncMock(side_effect=db.commit),
+                                  execute=AsyncMock(side_effect=db.execute), refresh=AsyncMock(side_effect=db.refresh),
+                                  delete=AsyncMock(side_effect=db.delete))
+        monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=db.get(Task, 7)))
+        monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
+        monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
+        monkeypatch.setattr(proactive, "enqueue_comment", AsyncMock())
+        files = [{"filename": "a.log", "path": "logs/a.log"}]
+        row = await TicketService.add_comment(adapter, 7, TicketCommentCreate(content="", attachments=files), "甲", {})
+        assert proactive.snapshot(db, 7)["pending_ids"] == [row.id]
+        await TicketService.update_comment(adapter, row.id, TicketCommentUpdate(content="新日志"), {})
+        assert row.attachments == files
+        await TicketService.update_comment(adapter, row.id, TicketCommentUpdate(attachments=["logs/b.log"]), {})
+        assert row.content == "新日志" and row.attachments == ["logs/b.log"]
+        await TicketService.delete_comment(adapter, row.id)
+        assert not proactive.snapshot(db, 7)["pending_ids"]
+
+
+async def test_pending_table_migration_is_idempotent_for_create_all():
+    import runpy
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/bc0945a816ef_proactive_pending.py"
+    migration = runpy.run_path(str(path))
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        conn.exec_driver_sql("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+        migration["upgrade"]()
+        migration["upgrade"]()
+        table = proactive.TaskProactivePending.__table__
+        assert {c["name"] for c in inspect(conn).get_columns(table.name)} == set(table.columns.keys())
+        assert any(idx["column_names"] == ["ready_at"] for idx in inspect(conn).get_indexes(table.name))
+        migration["downgrade"]()
+        assert not inspect(conn).has_table(table.name)
+    engine.dispose()
