@@ -236,31 +236,51 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
 
 async def stream_reply(client, options, on_token, on_rewrite):
     parts = []
+    started = False
     try:
         async for token in client.stream(**options):
             if token:
                 parts.append(token)
-                await _emit_discuss_hook(on_token, token)
-        return "".join(parts)
+                if started:
+                    await _emit_discuss_hook(on_token, token)
+                elif token.strip():
+                    # 暂存前导空白，空流重试时不向客户端发送占位内容。
+                    started = True
+                    await _emit_discuss_hook(on_token, "".join(parts))
+        if started:
+            return "".join(parts)
+        logger.warning("[discuss] 流结束但正文为空，关闭思考重试一次")
     except Exception as exc:
         logger.warning(f"[discuss] stream 失败，回退 complete: {type(exc).__name__}: {exc}")
-        reply = await client.complete(**options) or ""
-        if parts and on_rewrite is not None:
-            await _emit_discuss_hook(on_rewrite, reply)
-        elif reply:
-            await _emit_discuss_hook(on_token, reply)
-        return reply
+
+    try:
+        reply = await client.complete(**{**options, "thinking": False}) or ""
+    except Exception as exc:
+        logger.warning("[discuss] 正文重试失败: %s", type(exc).__name__)
+        return ""
+    if not reply.strip():
+        logger.warning("[discuss] 重试后正文仍为空")
+        return ""
+    await _emit_discuss_hook(on_rewrite if started and on_rewrite else on_token, reply)
+    return reply
 
 
-def finish_reply(draft, query, evidence, history, questions, saved_memory, workflow=""):
+def finish_reply(draft, query, evidence, history, questions, saved_memory, workflow="", *,
+                 investigating_fault=False, trigger="mention"):
     reply = _guard_fake_ticket_action_claim(_fix_reply_kb_images(draft, evidence), query or "", workflow)
+    # 主动介入没有正文时，澄清附录或记忆回执也不能单独成为一条评论。
+    if trigger != "mention" and not reply.strip():
+        return ""
     previous = (history or "").lower()
     pending = [q for q in questions if q and q.strip() and q.strip().lower() not in previous][:3]
     if pending and CLARIFY_SUGGEST_MARKER.lower() not in previous:
-        reply = (reply.rstrip() + "\n\n---\n" + CLARIFY_SUGGEST_MARKER + "\n"
-                 + "基于现有信息初步判断到这一步。如果能有以下信息，定位会更准：\n"
-                 + "\n".join(f"- {q}" for q in pending)
-                 + "\n（没有这些信息也能按上面的方向继续排查。）")
+        intro = "为了更准确地回答，请补充以下信息："
+        if investigating_fault:
+            intro = "基于现有信息初步判断到这一步。如果能有以下信息，定位会更准：" if reply.strip() else "补充以下信息有助于定位问题："
+        supplement = CLARIFY_SUGGEST_MARKER + "\n" + intro + "\n" + "\n".join(f"- {q}" for q in pending)
+        if investigating_fault and reply.strip():
+            supplement += "\n（没有这些信息也能按上面的方向继续排查。）"
+        reply = (reply.rstrip() + "\n\n---\n" if reply.strip() else "") + supplement
     if saved_memory and f"已记住：{saved_memory}" not in reply:
         reply = f"✅ 已记住：{saved_memory}\n\n{reply.lstrip()}"
-    return reply.strip() or "本轮排查步骤已跑完，但没有生成文字结论。请再 @U老师 一次，或根据过程区步骤补充问题。"
+    return reply.strip() or "这次未能生成回复，请稍后再试。"

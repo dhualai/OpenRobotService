@@ -592,7 +592,7 @@ class DiscussFlow:
                 consultation = _investigation.kind == "question" or intent == "howto"
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history,
                                             consultation=consultation)
-                runtime_ctx["investigating_fault"] = True
+                runtime_ctx["investigating_fault"] = not consultation
                 if consultation:
                     # 咨询沿用普通回答，不开启故障取证或写入排查状态。
                     product_context = investigation.consultation_context()
@@ -886,6 +886,9 @@ class DiscussFlow:
         if internal:
             options["prompt"] += "\n" + internal
         t_llm = time.perf_counter()
+        # 主动介入只发布通过发布检查的完整评论，避免流中断时留下半条回复。
+        if trigger != "mention":
+            on_token = on_rewrite = None
         if guard:
             if internal:
                 guard.code_evidence = code["runtime"].evidence
@@ -914,7 +917,8 @@ class DiscussFlow:
         else:
             draft = await stream_reply(self._llm_client, options, on_token, on_rewrite)
         reply = finish_reply(draft, query, facultative, history,
-                             clarify_questions if is_clarify else [], saved_memory, workflow=workflow)
+                             clarify_questions if is_clarify else [], saved_memory, workflow=workflow,
+                             investigating_fault=bool(runtime_ctx.get("investigating_fault")), trigger=trigger)
         if turn:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
@@ -939,22 +943,24 @@ class DiscussFlow:
             command = native_command(guard.terminal, runtime_ctx["guidance"], list(receipts.values()))
             if command:
                 reply += f"\n\n```bash\n{command}\n```"
-        self._add_trace(self.NODE_LLM, "ok", output={"reply_chars": len(reply), "streamed": True},
+        self._add_trace(self.NODE_LLM, "ok" if draft.strip() else "error",
+                        output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
-        if reply != draft:
+        if reply and reply != draft:
             await _emit_discuss_hook(on_rewrite, reply)
 
         # 客户端断开后仍保存已完成的回复，主动介入仍须通过发布检查。
         if await _client_cancelled(is_cancelled):
             logger.info(f"[discuss] 客户端已离开，仍写入评论 task={task_id}")
         comment_id = None
-        try:
-            comment_id = self._add_diagnosis_comment_short(
-                int(task_id), reply, trigger=trigger or "mention",
-                publish_guard=(context or {}).get("_publish_guard") if trigger == "proactive" else None,
-            )
-        except Exception as e:
-            logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
+        if reply:
+            try:
+                comment_id = self._add_diagnosis_comment_short(
+                    int(task_id), reply, trigger=trigger or "mention",
+                    publish_guard=(context or {}).get("_publish_guard") if trigger == "proactive" else None,
+                )
+            except Exception as e:
+                logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
         if comment_id and _as_on and turn and investigation.should_save(turn, guard):
             try:

@@ -36,6 +36,7 @@ _TYPE_KIND = {
     "problem": KIND_FAULT,
     "bug": KIND_FAULT,
     "feature": KIND_FEATURE,
+    "requirement": KIND_FEATURE,
     "support": KIND_QUESTION,
 }
 
