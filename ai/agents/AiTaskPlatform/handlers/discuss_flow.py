@@ -371,6 +371,7 @@ class DiscussFlow:
         from ai.agents.AiTaskPlatform.capabilities import Supervisor, CapabilityRegistry
 
         facultative = ""
+        review_evidence = []
         reasoning_trace = {}  # 透明化 planning（G6）：记录 Supervisor 的调度 plan/todo
         receipts = {}
         # 澄清闭环（P4）：当 Supervisor 判定需向用户确认关键信息且无子任务可派时为 True
@@ -739,6 +740,11 @@ class DiscussFlow:
                         if receipt:
                             receipts[cap_name] = receipt
                     if isinstance(res, dict) and res.get("text"):
+                        # 只用本轮成功的公开取证文本，排除规划指令、旧讨论及私有代码上下文。
+                        if (trigger == "proactive" and res.get("ok")
+                                and cap_name.split("#")[0] in (*_USP_FORENSIC_CAPS, "log_analyze",
+                                                              "retrieve_kb", "image_analyze", "attachment_parse")):
+                            review_evidence.append(f"[{cap_name}] {res['text'][:1500]}")
                         from ai.agents.AiTaskPlatform.troubleshoot.investigation import TOOLS
                         label = TOOLS.get(cap_name.removesuffix("#1"), cap_name)
                         if cap_name.endswith("#1"):
@@ -952,6 +958,18 @@ class DiscussFlow:
             command = native_command(guard.terminal, runtime_ctx["guidance"], list(receipts.values()))
             if command:
                 reply += f"\n\n```bash\n{command}\n```"
+        review = None
+        if trigger == "proactive" and reply:
+            reviewer = (context or {}).get("_review_reply")
+            review = {"publish": False, "value": "unavailable"}
+            if reviewer:
+                try:
+                    review = await reviewer(reply, "\n".join(review_evidence))
+                except Exception as exc:
+                    logger.warning(f"[proactive] 发布审核异常 task={task_id}: {type(exc).__name__}")
+            if not review["publish"]:
+                logger.info(f"[proactive] 放弃发布 task={task_id} reason={review['value']}")
+                reply = ""
         self._add_trace(self.NODE_LLM, "ok" if draft.strip() else "error",
                         output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
@@ -995,6 +1013,7 @@ class DiscussFlow:
             "task_id": task_id,
             "reply": reply.strip(),
             "comment_id": comment_id,
+            **({"proactive_review": review} if review is not None else {}),
             "reasoning_trace": reasoning_trace,  # 透明化 planning（G6）
             "_trace": self._pop_trace(),
             "_total_ms": total_ms,

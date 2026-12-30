@@ -99,8 +99,10 @@ def test_gate_cooldown_and_daily_limit():
 @pytest.mark.parametrize(
     "raw,expected_action",
     [
-        ('{"action":"reply","reason":"补充排查方向","query":"检查库位配置"}', "reply"),
-        ('```json\n{"action":"investigate","reason":"需要看日志","query":"查日志"}\n```', "investigate"),
+        ('{"action":"reply","reason":"补充排查方向","query":"如何检查库位配置？"}', "reply"),
+        ('```json\n{"action":"investigate","reason":"需要看日志","query":"日志记录了什么？"}\n```', "investigate"),
+        ('{"action":"reply","query":"解释未到期指第二个动作提前到期"}', "skip"),
+        ('{"action":"reply","query":"告诉大家根因已确认是配置错误？"}', "skip"),
         ('前言 {"action":"skip","reason":"已有相同建议","query":""} 后记', "skip"),
     ],
 )
@@ -199,7 +201,7 @@ def test_evaluate_replies_proactively_and_checkpoints(monkeypatch):
             {
                 "action": "investigate",
                 "reason": "可以补充库位参数排查",
-                "query": "检查库位参数配置",
+                "query": "如何检查库位参数配置？",
             },
             ensure_ascii=False,
         )
@@ -210,7 +212,7 @@ def test_evaluate_replies_proactively_and_checkpoints(monkeypatch):
 
     assert res["skipped"] is False and res["comment_id"] == 88
     assert agent.calls[0]["trigger"] == "proactive"
-    assert agent.calls[0]["query"] == "检查库位参数配置"
+    assert agent.calls[0]["query"] == "如何检查库位参数配置？"
     assert state["finish"][0]["replied"] is True
     assert state["finish"][0]["reply_comment_id"] == 88
     assert state["finish"][0]["advance_to"] == 88
@@ -266,7 +268,7 @@ def test_evaluate_pre_publish_guard_blocks_explicit_mention(monkeypatch):
         ]
     )
     state = _patch_runtime(monkeypatch, snaps=[first, second])
-    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"看看配置"}')
+    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"如何核对配置？"}')
     agent = _FakeAgent()
 
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=1_700_000_000))
@@ -279,7 +281,7 @@ def test_evaluate_pre_publish_guard_blocks_explicit_mention(monkeypatch):
 def test_evaluate_active_run_skips(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap, active_run=True)
-    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"看看配置"}')
+    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"如何核对配置？"}')
     agent = _FakeAgent()
 
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=1_700_000_000))
@@ -292,7 +294,7 @@ def test_evaluate_active_run_skips(monkeypatch):
 def test_evaluate_no_comment_published_releases_claim(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap)
-    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"看看配置"}')
+    llm = _FakeLLM('{"action":"reply","reason":"补充","query":"如何核对配置？"}')
     agent = _FakeAgent(comment_id=None)
 
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=1_700_000_000))
@@ -387,7 +389,11 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         task_id="7", task_type="problem" if fault else "requirement", title="车辆状态",
     ))
     write = agent._add_diagnosis_comment_short = Mock(return_value=88)
-    judge = _FakeLLM('{"action":"investigate","reason":"补充","query":"检查车辆状态"}')
+    judge = _FakeLLM('{"action":"investigate","reason":"补充","query":"如何检查车辆状态？"}')
+    if case == "recovered":
+        judge.complete = AsyncMock(side_effect=[
+            judge.reply, '{"publish":true,"value":"next_step","basis":"车辆在二楼停住了","delta":"恢复后的正文"}',
+        ])
 
     async def evaluate():
         return await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
@@ -403,6 +409,7 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         write.assert_called_once()
     elif case == "recovered":
         assert (await evaluate())["comment_id"] == 88
+        assert judge.complete.await_count == 2
         write.assert_called_once()
         assert state["finish"][0]["replied"]
     else:
@@ -418,3 +425,123 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         assert judge.calls == 2
     assert [phase for _, phase in progress] == ["running", "done"]
     assert progress[0][0] == progress[1][0]
+
+
+# 生产讨论脱敏回放：保留先后关系和分歧，不使用真实账号、附件或现场地址。
+@pytest.mark.parametrize("messages,reason", [
+    (["甲 确认同意节点「排期」，达成协商一致",
+      "乙 预期「排期」时间（周五）。缘由：正在协调。（本轮协商回合：2/3）"], "no_human_comments"),
+    (["信息描述不清晰", "@工程师 未到期是什么意思？"], "directed_question"),
+], ids=["ORS-1470", "ORS-1549"])
+async def test_skip_before_planning(monkeypatch, messages, reason):
+    earlier = "版本可在心跳中上报，老版本兼容处理。" if reason == "no_human_comments" else "需核对货叉动作时间。"
+    snap = _snapshot([_c(1, "U老师", earlier)] +
+                     [_c(i, "甲", s) for i, s in enumerate(messages, 2)],
+                     metadata={"ai_proactive_checked_comment_id": 1})
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = _FakeLLM()
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=_FakeAgent())
+    assert result["reason"] == reason
+    assert not state["claims"] and judge.calls == 0
+
+
+@pytest.mark.parametrize("history,draft,value,basis,expected", [
+    (["扫码点原地等待，第二段沿用同车", "甲 完成阶段「需求澄清」，进入「测试」"],
+     "若读码失败或第二段未下发，车辆可能长期占道。建议补充超时告警和人工接管条件。",
+     "risk", "扫码点原地等待", True),
+    (["AI:之前推测是轮廓问题", "截图显示休息任务没打断", "乙 确认协商节点「等待外部条件」，开始处理工单"],
+     "轮廓假设证据不足。请对齐停车、取消请求和任务结束的时间，区分先停车还是先取消。",
+     "correction", "截图显示休息任务没打断", True),
+    (["截图显示休息任务没打断"], "手动取消休息任务，恢复就能确认根因。", "unsafe", "", False),
+    (["任务804记录 floor=None", "已确认楼层参数为空，转交排查"], "808和809楼层参数为空。", "evidence", "808和809楼层参数为空", False),
+    (["任务804记录 floor=None", "已确认楼层参数为空，转交排查"], "楼层没有值，并非超范围。", "duplicate", "", False),
+    (["AI:建议由 CI 校验接口清单", "看不懂这个是要干嘛？", "我也没看懂"],
+     "各模块列出已有的可调用接口并统一文档入口。例如算法模块列出调用方式、输入和输出。",
+     "clarification", "统一文档入口", True),
+    (["AI:建议由 CI 校验接口清单", "看不懂这个是要干嘛？", "我也没看懂"],
+     "发布时必须由 CI 校验接口清单。", "clarification", "建议由 CI 校验接口清单", False),
+], ids=["ORS-1522", "ORS-1624", "ORS-1624-unsafe", "ORS-1649-wrong-id", "ORS-1649-repeat",
+        "ORS-1685", "ORS-1685-invented-requirement"])
+async def test_proactive_value_replay(monkeypatch, history, draft, value, basis, expected):
+    comments = [_c(i, "U老师" if msg.startswith("AI:") else f"用户{i}", msg.removeprefix("AI:"))
+                for i, msg in enumerate(history, 1)]
+    snap = _snapshot(comments)
+    snap["task"].update(title="讨论", description="各模块已有接口统一文档入口" if "我也没看懂" in history else "")
+    snap["metadata"]["ai_summary"] = "已生成摘要"
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = [
+        '{"action":"reply","reason":"待核实","query":"当前讨论还遗漏了什么？"}',
+        json.dumps(dict(publish=bool(basis), value=value, basis=basis, delta=draft[:12])),
+    ]
+    agent = _draft_agent(monkeypatch, comments, draft)
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    assert judge.complete.await_count == 2
+    prompt = judge.complete.await_args.kwargs["prompt"]
+    assert draft in prompt and comments[0]["content"] in prompt
+    assert result["skipped"] is not expected
+    assert agent._add_diagnosis_comment_short.call_count == int(expected)
+    if expected:
+        assert agent._add_diagnosis_comment_short.call_args.args == (7, draft)
+    assert bool(state["finish"][0].get("replied")) is expected
+    if not expected:
+        assert state["finish"][0]["advance_to"] == len(comments)
+        assert (await w.evaluate_proactive_reply(7, llm=judge, agent=agent))["reason"] == "no_new_comments"
+
+
+def _draft_agent(monkeypatch, comments, draft):
+    """固定候选正文，运行真实讨论、审核、评论发布和水位线分支。"""
+    import ai.config as cfg
+    from ai.agents.AiTaskPlatform import memory
+    from ai.agents.AiTaskPlatform.capabilities import Router
+    from ai.agents.AiTaskPlatform.contexts import agent_state
+    from ai.agents.AiTaskPlatform.pipeline import AiTaskAgent
+    from ai.agents.AiTaskPlatform.schemas import TaskContext
+
+    monkeypatch.setattr(cfg, "agent_state_enabled", lambda: False)
+    monkeypatch.setattr(agent_state, "discussion_snapshot", lambda *a, **kw: ("", [], comments, 0))
+    monkeypatch.setattr(memory, "prepare_discuss_memory", AsyncMock(return_value=("", "")))
+    monkeypatch.setattr(Router, "classify_full", AsyncMock(return_value={"intent": "pure_chat"}))
+
+    async def stream(**kwargs):
+        yield draft
+
+    agent = AiTaskAgent()
+    agent._retriever = Mock()
+    agent._llm_client = Mock(stream=stream)
+    agent._load_task_context = AsyncMock(return_value=TaskContext(task_id="7", title="讨论"))
+    agent._add_diagnosis_comment_short = Mock(return_value=88)
+    return agent
+
+
+@pytest.mark.parametrize("response,reason", [
+    (TimeoutError(), "timeout"), (RuntimeError(), "unavailable"), ("不是 JSON", "invalid"),
+    ('{"publish":"true","value":"risk"}', "invalid"),
+    ('{"publish":true,"value":"risk","basis":"原地等待","delta":"不存在的增量"}', "unsupported"),
+])
+async def test_review_fails_closed(monkeypatch, response, reason):
+    snap = _snapshot([_c(1, "甲", "原地等待")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = ['{"action":"reply","query":"有哪些风险？"}', response]
+    agent = _draft_agent(monkeypatch, snap["comments"], "若后续任务未下发，可能会长期占道。")
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    assert result["reason"] == "review_" + reason
+    agent._add_diagnosis_comment_short.assert_not_called()
+    assert not state["finish"][0].get("replied")
+
+
+async def test_review_checks_actual_evidence_and_redacts_secrets():
+    judge = _FakeLLM('{"publish":true,"value":"evidence","basis":"任务804楼层为空","delta":"任务804楼层为空"}')
+    result = await w.review_reply(judge, {}, [("human", "任务804楼层为空")], "核对发现任务804楼层为空", "")
+    assert not result["publish"]
+    judge.complete = AsyncMock(return_value=judge.reply)
+    result = await w.review_reply(judge, {}, [], "核对发现任务804楼层为空", "token=secret123 任务804楼层为空")
+    assert result["publish"]
+    assert "secret123" not in judge.complete.await_args.kwargs["prompt"]
+
+
+async def test_exact_repeat_skips_review_call():
+    judge = _FakeLLM()
+    result = await w.review_reply(judge, {}, [("ai", "已确认楼层为空")], "已确认楼层为空", "")
+    assert not result["publish"] and judge.calls == 0
