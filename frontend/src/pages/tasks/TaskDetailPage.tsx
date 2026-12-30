@@ -35,7 +35,7 @@ import UserSelect from '@/shared/components/UserSelect';
 import type { UserItem } from '@/api/users';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { useAuthStore } from '@/stores/auth';
-import { uploadCommentAttachment, getProxyRelations, submitRequirementReview, submitRequirementSupplement, type AiParticipationMode, type ProxyRelation } from '@/api/ticket';
+import { uploadCommentAttachment, getProxyRelations, submitRequirementReview, submitRequirementSupplement, type AiParticipationMode, type ProxyRelation, type RequirementDocItem } from '@/api/ticket';
 import ParticipantRolesModal from '@/shared/components/ParticipantRolesModal';
 import ProxyRelationBanner from '@/shared/components/ProxyRelationBanner';
 import { TICKET_TYPE_DISPLAY_MAP, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, canEditPriority } from '@/shared/constants/ticket';
@@ -302,10 +302,8 @@ export default function TaskDetailPage() {
   const [showEscalatePopup, setShowEscalatePopup] = useState(false);
   // 业务角色参与人设置弹窗
   const [showParticipantRolesModal, setShowParticipantRolesModal] = useState(false);
-  // 需求单进入「评审」阶段时自动弹出的「设置参与评审人员」弹窗
+  // 需求单「当前阶段完成」推进到「评审」步骤时弹出的「设置参与评审人员」弹窗
   const [showReviewParticipantsModal, setShowReviewParticipantsModal] = useState(false);
-  // 记录已自动弹过评审弹窗的工单 id，避免同一工单反复弹出
-  const reviewModalAutoOpenedRef = useRef<string | number | null>(null);
   // 需求评审表单：评审人打分（1-5）+ 评审意见
   const [showReviewForm, setShowReviewForm] = useState(false);
   const [reviewScore, setReviewScore] = useState<number | null>(null);
@@ -1223,17 +1221,13 @@ export default function TaskDetailPage() {
     refreshTasks();
   };
 
-  // 需求单进入「评审」阶段时自动弹出「设置参与评审人员」弹窗（同一工单只自动弹一次）
-  useEffect(() => {
-    if (!detail || !detailId) return;
-    const isRequirement = detail.ticket_type === 'requirement';
-    const isInProgress = (detail.status || '').toLowerCase() === 'in_progress';
-    const isReviewStep = (detail.curr_step_name || '').trim() === '评审';
-    if (!isRequirement || !isInProgress || !isReviewStep) return;
-    if (reviewModalAutoOpenedRef.current === detailId) return;
-    reviewModalAutoOpenedRef.current = detailId;
+  // 需求单「当前阶段完成」推进成功后的钩子：仅当推进到「评审」步骤时弹出「设置参与评审人员」弹窗
+  // （其他场景：直接打开已处于评审阶段的工单、评审中重新进入详情页，均不自动弹出）
+  const handleStepAdvanced = (nextStepName: string | null) => {
+    if (detail?.ticket_type !== 'requirement') return;
+    if ((nextStepName || '').trim() !== '评审') return;
     setShowReviewParticipantsModal(true);
-  }, [detail, detailId]);
+  };
 
   // 判断当前用户是否为该需求单的评审参与人（participant_roles 任意角色中包含当前用户）
   const isReviewParticipant = useMemo(() => {
@@ -1250,6 +1244,29 @@ export default function TaskDetailPage() {
     if (!feedbacks || !username) return null;
     return feedbacks[username] || null;
   }, [detail?.metadata_info, username]);
+
+  // 全部评审反馈列表（处理人视角：查看每个评审人的打分 + 意见）
+  const allReviewFeedbacks = useMemo(() => {
+    const feedbacks = (detail?.metadata_info as any)?.review_feedbacks;
+    if (!feedbacks || typeof feedbacks !== 'object') return [];
+    return Object.entries(feedbacks as Record<string, { score?: number; comment?: string; at?: number }>)
+      .map(([reviewer, fb]) => ({
+        reviewer,
+        score: typeof fb?.score === 'number' ? fb.score : null,
+        comment: typeof fb?.comment === 'string' ? fb.comment : '',
+        at: typeof fb?.at === 'number' ? fb.at : null,
+      }))
+      .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  }, [detail?.metadata_info]);
+
+  // username → 展示名反查（优先用 participants 数组里的 name，找不到回退 username）
+  const reviewerNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    (detail?.participants || []).forEach((p) => {
+      if (p?.username) map[p.username] = p.name || p.username;
+    });
+    return map;
+  }, [detail?.participants]);
 
   // 提交需求评审打分 + 意见
   const handleSubmitReview = async () => {
@@ -1288,7 +1305,9 @@ export default function TaskDetailPage() {
   };
 
   // 工单阶段性处理（协商节点）+ 结束工单（解决方式）：抽到共享 hook，与历史工单详情页复用
-  const negotiation = useStepNegotiation(detailId ?? '', detail, refreshDetail);
+  const negotiation = useStepNegotiation(detailId ?? '', detail, refreshDetail, {
+    onStepAdvanced: handleStepAdvanced,
+  });
 
   // DRAFT 草稿启动：PATCH status=NEW，可选指派处理人；不选则后端自动触发 AI 派单 Worker
   const handleStartTicket = async (assigneeId?: string | null) => {
@@ -2202,11 +2221,38 @@ export default function TaskDetailPage() {
         (bugSeverityField || bugFrequencyField) && `<p style="margin-top: 12px; color: var(--muted-foreground); font-size: 12px;">严重程度：${bugSeverityField || '—'}　·　出现频率：${bugFrequencyField || '—'}</p>`,
       ].filter(Boolean).join('')
     : '';
-  // 需求文档链接段落：在问题描述末尾追加【需求文档】蓝色跳转链接
-  const _requirementDocUrl = (detail.metadata_info as any)?.requirement_doc_url;
-  const _requirementDocBlock = _requirementDocUrl
-    ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />
-       <p style="margin: 4px 0;"><strong>【需求文档】</strong> <a href="${_requirementDocUrl}" target="_blank" rel="noreferrer" style="color: var(--blue-2); word-break: break-all;">${_requirementDocUrl}</a></p>`
+  // 需求文档链接段落：在问题描述末尾追加【需求文档】蓝色下划线跳转链接（支持多文档）
+  const _meta = detail.metadata_info as any;
+  const _rawDocs: Array<Record<string, unknown>> = Array.isArray(_meta?.requirement_docs)
+    ? _meta.requirement_docs
+    // 兼容旧字段：单 URL 字符串
+    : _meta?.requirement_doc_url
+      ? [{ id: '', title: '', url: _meta.requirement_doc_url }]
+      : [];
+  const _requirementDocs = _rawDocs.map((d) => ({
+    id: String(d.id || ''),
+    title: String(d.title || ''),
+    url: String(d.url || ''),
+  })) as RequirementDocItem[];
+  const _requirementDocBlock = _requirementDocs.length
+    ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 8px 0 4px;" />
+       <div style="margin: 0; display: flex; flex-direction: column; gap: 2px;">
+         ${_requirementDocs.map((doc) => {
+           // 完整 HTML 转义，防止标题/URL 中的 < > & " ' 触发存储型 XSS
+           const esc = (s: string) => s.replace(/[&<>"']/g, (c) =>
+             c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;');
+           // URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+           const rawUrl = doc.url || '';
+           const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+           const label = esc(doc.title || rawUrl || '需求文档');
+           const url = esc(safeUrl);
+           // 协议不合法时渲染为纯文本（不可点击），避免 javascript: 执行
+           if (!safeUrl) {
+             return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <span style="color: var(--muted-foreground);">${label}（链接已被拦截）</span></p>`;
+           }
+           return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a></p>`;
+         }).join('')}
+       </div>`
     : '';
   const _fullDescription = `${detail.description || ''}${_bugExtraBlock ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0;" />${_bugExtraBlock}` : ''}${_requirementDocBlock}`;
 
@@ -2621,16 +2667,19 @@ export default function TaskDetailPage() {
             {/* 标题行右侧常驻「详细问题文档」入口（问题描述为空也展示，弹窗内再判断有无文档/权限） */}
             <h4 className="detail-card__h detail-card__h--with-action">
               问题描述
-              <SpecDocCard taskId={detail.id} canEdit={canEditSpecDoc} />
-              {/* 需求单专属：「添加需求文档」入口，关联智库中的需求文档 */}
-              {detail.ticket_type === 'requirement' && (
-                <RequirementDocButton
-                  taskId={detail.id}
-                  currentDocUrl={_requirementDocUrl}
-                  canEdit={canEditSpecDoc}
-                  onLinked={refreshDetail}
-                />
-              )}
+              {/* 按钮组整体靠右：避免 space-between 把多个按钮均匀分布导致中间按钮被推到中间 */}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+                <SpecDocCard taskId={detail.id} canEdit={canEditSpecDoc} />
+                {/* 需求单专属：「添加需求文档」入口，关联智库中的需求文档 */}
+                {detail.ticket_type === 'requirement' && (
+                  <RequirementDocButton
+                    taskId={detail.id}
+                    currentDocs={_requirementDocs}
+                    canEdit={canEditSpecDoc}
+                    onLinked={refreshDetail}
+                  />
+                )}
+              </span>
             </h4>
             <SafeHtml className="detail-card__body detail-card__body--pre" html={_fullDescription || '<p style="color:var(--muted-foreground)">无描述</p>'} />
           </div>
@@ -2845,6 +2894,53 @@ export default function TaskDetailPage() {
                 </div>
               )}
 
+              {/* 评审汇总（处理人视角）：展示所有评审人打分 + 意见 */}
+              {detail.ticket_type === 'requirement'
+                && (detail.curr_step_name === '评审' || (detail.metadata_info as any)?.review_phase === 'supplementing')
+                && getCurrentUserRoles().isAssignee
+                && allReviewFeedbacks.length > 0 && (
+                <div style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--secondary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: accent }}>
+                      评审汇总（{allReviewFeedbacks.length} 人已提交）
+                    </span>
+                    {(detail.metadata_info as any)?.review_avg_score != null && (
+                      <span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>
+                        均分：{(detail.metadata_info as any).review_avg_score} / 5
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {allReviewFeedbacks.map((fb) => (
+                      <div
+                        key={fb.reviewer}
+                        style={{
+                          padding: '8px 10px',
+                          border: '1px solid var(--border)',
+                          borderRadius: 8,
+                          background: 'var(--background)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--foreground)' }}>
+                            {reviewerNameMap[fb.reviewer] || fb.reviewer}
+                          </span>
+                          <span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>
+                            {fb.score != null ? `${fb.score} 分` : '未打分'}
+                            {fb.at ? ` · ${new Date(fb.at * 1000).toLocaleString('zh-CN', { hour12: false })}` : ''}
+                          </span>
+                        </div>
+                        {fb.comment && (
+                          <div style={{ fontSize: 12, color: 'var(--muted-foreground)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                            {fb.comment}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* 需求单「补充需求」阶段：处理人看到补充需求按钮 + 编辑表单 */}
               {detail.ticket_type === 'requirement' && (detail.metadata_info as any)?.review_phase === 'supplementing' && (
                 <div style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--secondary)' }}>
@@ -2859,7 +2955,7 @@ export default function TaskDetailPage() {
                         onClick={() => {
                           // 预填上次需求描述，方便处理人在此基础上补充
                           setSupplementText(detail.description || '');
-                          setSupplementDocUrl(_requirementDocUrl || '');
+                          setSupplementDocUrl(_requirementDocs[0]?.url || '');
                           setShowSupplementForm(true);
                         }}
                       >

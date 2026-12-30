@@ -5783,24 +5783,38 @@ async def submit_requirement_supplement(
     }
 
 
+class RequirementDocItem(BaseModel):
+    """关联的需求文档条目：id（智库文档 ID）+ title（文档标题）+ url（跳转链接）。"""
+    id: str = Field(..., max_length=128)
+    title: str = Field(..., max_length=256)
+    url: str = Field(..., max_length=512)
+
+
 class RequirementDocLinkRequest(BaseModel):
-    """PUT /tasks/{id}/requirement-doc 关联/更新需求文档链接。"""
+    """PUT /tasks/{id}/requirement-doc 关联/更新需求文档列表。
+
+    - requirement_docs: 完整的文档列表（整体覆盖式保存，传空列表表示清空所有关联）
+    - requirement_doc_url: 兼容旧字段（单 URL），仅当 requirement_docs 为空时使用
+    """
+    requirement_docs: Optional[list[RequirementDocItem]] = Field(
+        default=None, description="关联的需求文档列表（整体覆盖式保存）"
+    )
     requirement_doc_url: Optional[str] = Field(
-        default=None, max_length=512, description="需求文档链接；传空字符串表示解除关联"
+        default=None, max_length=512, description="兼容旧字段：单文档 URL；传空字符串表示解除关联"
     )
 
 
 @router.put("/{task_id}/requirement-doc",
-            summary="关联或更新需求文档链接")
+            summary="关联或更新需求文档列表")
 async def link_requirement_doc(
     task_id: int,
     body: RequirementDocLinkRequest,
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
-    """在工单 metadata_info 中存/删 ``requirement_doc_url``。
+    """在工单 metadata_info 中存/删 ``requirement_docs``（列表）。
 
-    用于「添加需求文档」按钮：关联已创建的需求文档或解除关联。
+    用于「添加需求文档」按钮：关联多个已创建的需求文档或解除关联。
     处理人/创建人/管理员可操作。
     """
     ticket = await TicketService.get_ticket_by_id(db, task_id)
@@ -5813,16 +5827,45 @@ async def link_requirement_doc(
         raise HTTPException(status_code=403, detail="仅处理人或创建人可关联需求文档")
 
     meta = dict(ticket.metadata_info or {})
-    url = (body.requirement_doc_url or "").strip()
-    if url:
-        meta["requirement_doc_url"] = url
-    else:
+
+    # URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+    import re as _re
+    _SAFE_URL = _re.compile(r'^https?://', _re.IGNORECASE)
+
+    def _filter_safe_docs(docs: list[dict]) -> list[dict]:
+        return [d for d in docs if isinstance(d, dict) and _SAFE_URL.match(str(d.get("url") or ""))]
+
+    # 优先使用新字段 requirement_docs（数组）；兼容旧字段 requirement_doc_url（单字符串）
+    if body.requirement_docs is not None:
+        docs = [d.model_dump() for d in body.requirement_docs]
+        docs = _filter_safe_docs(docs)
+        meta["requirement_docs"] = docs
+        # 清理旧字段，避免双写
         meta.pop("requirement_doc_url", None)
+    elif body.requirement_doc_url is not None:
+        # 兼容旧路径：单 URL → 数组
+        url = body.requirement_doc_url.strip()
+        if url and _SAFE_URL.match(url):
+            meta["requirement_docs"] = [{"id": "", "title": "", "url": url}]
+        else:
+            meta.pop("requirement_docs", None)
+        meta["requirement_doc_url"] = url if _SAFE_URL.match(url) else None
+    else:
+        # 两个字段都未传，不做任何变更
+        pass
+
     ticket.metadata_info = meta
     ticket.updated_at = func.now()
     await db.commit()
 
-    return {"code": 0, "data": {"task_id": task_id, "requirement_doc_url": url or None}}
+    return {
+        "code": 0,
+        "data": {
+            "task_id": task_id,
+            "requirement_docs": meta.get("requirement_docs", []),
+            "requirement_doc_url": meta.get("requirement_doc_url"),
+        },
+    }
 
 
 # ───────────────────────────────────────────────────────────────────────────

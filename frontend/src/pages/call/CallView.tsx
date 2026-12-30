@@ -53,6 +53,8 @@ export default function CallView() {
     conversationTitle,
     requestNewConversation,
     setVehicleContext,
+    setChatContext,
+    setChatMode,
   } = useWorkbenchStore();
   const username = useAuthStore((s) => s.username);
   const isAdmin = useAuthStore((s) => s.isAdmin);
@@ -72,6 +74,8 @@ export default function CallView() {
   const [bonusVisible, setBonusVisible] = useState(false);
   // 同一个场景值只查一次、只弹一次（用户关掉后本次访问不再重弹）
   const handledSceneRef = useRef<string | null>(null);
+  // 智库 Agent 模式：?mode=knowledge&task_id=xxx 时开新对话并注入引导消息（只触发一次）
+  const handledKnowledgeRef = useRef(false);
 
   useEffect(() => {
     (async () => {
@@ -133,6 +137,31 @@ export default function CallView() {
       setVehicleDialogVisible(true);
     })();
   }, [sceneCode, searchParams, setSearchParams]);
+
+  // 智库 Agent 模式：?mode=knowledge&task_id=xxx 进入时开新对话并注入引导消息。
+  // 复用现有 ChatPanel 会话历史能力，不新建独立聊天页。
+  useEffect(() => {
+    if (handledKnowledgeRef.current) return;
+    const mode = (searchParams.get('mode') || '').trim();
+    const taskId = (searchParams.get('task_id') || '').trim();
+    if (mode !== 'knowledge' || !taskId) return;
+    handledKnowledgeRef.current = true;
+
+    // 一次性消费 query 参数
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('mode');
+    nextParams.delete('task_id');
+    setSearchParams(nextParams, { replace: true });
+
+    // 开新对话 + 注入智库 Agent 引导消息
+    requestNewConversation();
+    setChatMode('knowledge');
+    setChatContext({
+      ticketId: taskId,
+      title: '智库 Agent',
+      description: `你好，我是智库 Agent。请描述你想创建的需求文档要点（标题、主要内容、涉及场景），我会帮你整理成正式文档并创建到智库，创建后自动关联回当前工单 #${taskId}。`,
+    });
+  }, [searchParams, requestNewConversation, setChatContext, setChatMode, setSearchParams]);
 
   // 转发卡片（ORS-1086）：进「我要摇人」即预置本页的分享卡片。
   // 企微无 JS-SDK，只能读 head（setShareMeta 写 og 标签）；微信内再由 JS-SDK 精确指定

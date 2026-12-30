@@ -482,16 +482,23 @@ export const submitRequirementSupplement = (
     },
   );
 
-/** PUT /{task_id}/requirement-doc —— 关联或更新需求文档链接（传空字符串解除关联） */
+/** 关联的需求文档条目（智库需求文档） */
+export type RequirementDocItem = {
+  id: string;
+  title: string;
+  url: string;
+};
+
+/** PUT /{task_id}/requirement-doc —— 关联/更新需求文档列表（整体覆盖式保存） */
 export const linkRequirementDoc = (
   taskId: number | string,
-  requirementDocUrl: string,
+  requirementDocs: RequirementDocItem[],
 ) =>
-  request<{ code: number; data: { task_id: number; requirement_doc_url: string | null } }>(
+  request<{ code: number; data: { task_id: number; requirement_docs: RequirementDocItem[] } }>(
     `/${Number(taskId)}/requirement-doc`,
     {
       method: 'PUT',
-      body: JSON.stringify({ requirement_doc_url: requirementDocUrl }),
+      body: JSON.stringify({ requirement_docs: requirementDocs }),
     },
   );
 
