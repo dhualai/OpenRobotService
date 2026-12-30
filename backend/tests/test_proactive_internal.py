@@ -149,7 +149,8 @@ async def test_comment_service_emits_only_after_commit(monkeypatch):
     monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=ticket))
     monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
     monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
-    db = SimpleNamespace(add=MagicMock(), commit=AsyncMock(), refresh=AsyncMock(), run_sync=AsyncMock())
+    db = SimpleNamespace(add=MagicMock(), commit=AsyncMock(), refresh=AsyncMock(), run_sync=AsyncMock(),
+                         execute=AsyncMock())
     data = SimpleNamespace(content="补充日志", is_public=True, attachments=[], reply_to=None)
 
     async def emit(comment):
@@ -433,3 +434,50 @@ async def test_concurrent_claims_renewal_and_expired_owner_cannot_publish(local,
         assert not await apply("publish", owner)
         assert sum(await asyncio.gather(*(apply("publish", "new") for _ in contenders))) == 1
         broadcast.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("code", "failures"), [(1213, 1), (1305, 1), (1213, 2)])
+async def test_deadlock_restarts_comment_transaction_without_ghost_events(local, monkeypatch, code, failures):
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from app.modules.tasks.schemas.ticket import TicketCommentCreate
+    from app.modules.tasks.services.ticket_service import TicketService
+
+    _, engine, _ = local
+    attempts = []
+    enqueue = AsyncMock()
+    monkeypatch.setattr(proactive, "enqueue_comment", enqueue)
+    monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
+    monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def interrupt(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("INSERT INTO task_proactive_pending"):
+            attempts.append(statement)
+            if len(attempts) <= failures:
+                detail = "Deadlock" if code == 1213 else "SAVEPOINT sa_savepoint_1 does not exist"
+                raise OperationalError("insert pending", {}, Exception(code, detail))
+
+    with Session(engine, expire_on_commit=False, autoflush=False) as db:
+        async def run_sync(fn, *args):
+            return fn(db, *args)
+
+        adapter = SimpleNamespace(run_sync=run_sync, add=db.add, commit=AsyncMock(side_effect=db.commit),
+                                  rollback=AsyncMock(side_effect=db.rollback), execute=AsyncMock(side_effect=db.execute),
+                                  refresh=AsyncMock(side_effect=db.refresh))
+        monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=db.get(Task, 7)))
+        data = TicketCommentCreate(content="仅一次", attachments=["temp-file"])
+        row = await TicketService.add_comment(adapter, 7, data, "甲", {"temp-file": ["logs/test.log"]})
+        assert len(attempts) == 2
+        assert adapter.rollback.await_count == failures
+        enqueue.assert_awaited_once_with(row)
+        assert row.attachments == ["logs/test.log"]
+        assert db.query(TaskComment).filter_by(content="仅一次").count() == 1
+        assert db.get(Task, 7).reply_count == 1
+        assert proactive.snapshot(db, 7)["pending_ids"] == [row.id]
+        meta = db.get(Task, 7).metadata_info
+        if failures == 2:
+            assert [e["id"] for e in meta["ai_proactive_deferred"]] == [row.id]
+            assert not db.get(proactive.TaskProactivePending, 7)
+        else:
+            assert "ai_proactive_deferred" not in meta

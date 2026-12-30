@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import threading
 from contextlib import asynccontextmanager
@@ -5,7 +6,8 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, and_, case, false
+from sqlalchemy import select, func, or_, and_, case, false, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
@@ -28,6 +30,50 @@ from app.modules.tasks.usp_participant_sync import (
 from app.models.task import TaskParticipantRole
 
 logger = logging.getLogger(__name__)
+
+
+async def _commit_comment(db, ticket_id, fields, *, comment_id=None, deleting=False):
+    """重试只覆盖数据库事务。附件已解析，通知和刷新留到提交成功后。"""
+    from .proactive import record_change, transaction_rolled_back
+
+    for attempt in range(3):
+        try:
+            if comment_id is None:
+                await db.execute(update(Ticket).where(Ticket.id == ticket_id).values(
+                    reply_count=Ticket.reply_count + 1).execution_options(synchronize_session=False))
+                comment = TicketComment(ticket_id=ticket_id, **fields)
+                db.add(comment)
+            else:
+                # 与主动发布保持相同锁顺序。等待期间可能已有并发删除，必须重新读取。
+                await db.execute(select(Ticket.id).where(Ticket.id == ticket_id).with_for_update())
+                result = await db.execute(select(TicketComment).where(
+                    TicketComment.id == comment_id, TicketComment.task_id == ticket_id,
+                ).with_for_update().execution_options(populate_existing=True))
+                comment = result.scalar_one_or_none()
+                if comment is None:
+                    return None
+                if deleting:
+                    await db.execute(update(Ticket).where(Ticket.id == ticket_id, Ticket.reply_count > 0).values(
+                        reply_count=Ticket.reply_count - 1).execution_options(synchronize_session=False))
+                else:
+                    comment.updated_at = func.now()
+                    for key, value in fields.items():
+                        setattr(comment, key, value)
+
+            # 连续两次整笔回滚后，仅保存可补偿的事件，避免可选待办再次阻断评论。
+            await db.run_sync(record_change, comment, deleting, attempt == 2)
+            if deleting:
+                await db.delete(comment)
+            await db.commit()
+            return comment
+        except DBAPIError as exc:
+            if exc.connection_invalidated or not transaction_rolled_back(exc):
+                raise
+            await db.rollback()
+            if attempt == 2:
+                raise
+            logger.warning("评论事务回滚，重试 task=%s attempt=%s", ticket_id, attempt + 1)
+            await asyncio.sleep(0.02 * (attempt + 1))
 
 
 def _open_requirement_review():
@@ -1810,21 +1856,11 @@ class TicketService:
                 continue
             processed_attachments.append(attachment)
 
-        comment = TicketComment(
-            ticket_id=ticket_id,
-            content=processed_content,
-            is_public=comment_data.is_public,
-            attachments=processed_attachments,
-            created_by=created_by,
-            reply_to=comment_data.reply_to
-        )
-
-        ticket.reply_count = ticket.reply_count + 1
-
-        from .proactive import enqueue_comment, record_change
-        db.add(comment)
-        await db.run_sync(record_change, comment)
-        await db.commit()
+        from .proactive import enqueue_comment
+        comment = await _commit_comment(db, ticket_id, dict(
+            content=processed_content, is_public=comment_data.is_public, attachments=processed_attachments,
+            created_by=created_by, reply_to=comment_data.reply_to,
+        ))
         await db.refresh(comment)
         await enqueue_comment(comment)
         await db.refresh(ticket)
@@ -1883,37 +1919,26 @@ class TicketService:
             else:
                 processed_attachments.append(attachment)
 
-        from .proactive import enqueue_comment, record_change
-        comment.updated_at = func.now()
+        from .proactive import enqueue_comment
+        fields = {}
         if "attachments" in update_data:
-            comment.attachments = processed_attachments
+            fields["attachments"] = processed_attachments
         if "content" in update_data:
-            comment.content = update_data["content"]
-        await db.run_sync(record_change, comment)
-        await db.commit()
+            fields["content"] = update_data["content"]
+        comment = await _commit_comment(db, comment.task_id, fields, comment_id=comment_id)
+        if comment is None:
+            return None
         await db.refresh(comment)
         await enqueue_comment(comment)
         return comment
 
     @staticmethod
     async def delete_comment(db: AsyncSession, comment_id: int) -> bool:
-        result = await db.execute(
-            select(TicketComment).where(TicketComment.id == comment_id)
-        )
-        comment = result.scalar_one_or_none()
-        
-        if not comment:
+        result = await db.execute(select(TicketComment.task_id).where(TicketComment.id == comment_id))
+        ticket_id = result.scalar_one_or_none()
+        if ticket_id is None:
             return False
-        
-        ticket = await TicketService.get_ticket_by_id(db, int(comment.ticket_id))
-        if ticket and ticket.reply_count > 0:
-            ticket.reply_count = ticket.reply_count - 1
-        
-        from .proactive import record_change
-        await db.run_sync(record_change, comment, True)
-        await db.delete(comment)
-        await db.commit()
-        return True
+        return await _commit_comment(db, ticket_id, {}, comment_id=comment_id, deleting=True) is not None
 
     @staticmethod
     async def update_ticket_status(

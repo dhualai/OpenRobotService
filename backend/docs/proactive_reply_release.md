@@ -5,6 +5,7 @@
 - [ ] 确认测试环境与生产环境使用独立的 Redis 队列、内部 API 地址和凭据。仅在隔离环境创建测试评论。
 - [ ] 请数据库负责人核对建表权限和外键依赖。此次变更不需要执行 Alembic 版本 `bc0945a816ef`。Backend 启动时通过 ORM 单独检查并创建 `task_proactive_pending`。如果环境禁止应用建表，请负责人在更新 Backend 前按 `TaskProactivePending` 模型建表。
 - [ ] 若该表已存在，使用 `SHOW CREATE TABLE task_proactive_pending` 核对结构。应包含主键 `task_id`、指向 `tasks.id` 的级联删除外键、JSON 列 `comment_ids`、带索引的 `ready_at` 以及 `failures`。启动检查不会修改已有表结构。旧版纯 ID 数组仍可读取。
+- [ ] 在隔离的 MySQL 8 / InnoDB 测试库验证并发。将 `PROACTIVE_MYSQL_TEST_URL` 指向本机 `127.0.0.1`、库名以 `_test` 或 `_lab` 结尾的专用库，驱动使用 `mysql+asyncmy` 或 `mysql+aiomysql`。在仓库根目录执行 `python -m pytest -q backend/tests/test_proactive_mysql.py`，确认用例实际执行。测试会创建缺失的表，结束后删除本次生成的测试工单。
 
 ## 按顺序发布
 
@@ -14,7 +15,8 @@
 
 ## 降级、恢复和回退
 
-- 待办表不存在或写入失败时，Backend 回滚待办保存点，仍提交人工评论。工单元数据 `ai_proactive_deferred` 只记评论 ID、变更标记和时间，不复制正文。评论自身的约束错误或主库连接中断仍按原事务处理。
+- 人工评论写待办时，MySQL 的行锁与元数据锁等待上限各为 1 秒，退出待办步骤时恢复原会话设置。这个上限只适用于待办操作。若 InnoDB 因死锁回滚整个事务，则从评论写入开始重试，连续两次回滚后第三次将事件暂存到工单元数据。连接中断或提交结果不明时不自动重放。
+- 待办表不存在或写入失败且保存点仍有效时，Backend 回滚待办保存点，仍提交人工评论。工单元数据 `ai_proactive_deferred` 只记评论 ID、变更标记和时间，不复制正文。评论自身的约束错误或主库连接中断仍按原事务处理。
 - 表和权限恢复后，Worker 每 30 秒扫描到期待办和降级记录。有效认领期间不会重复处理。核对降级记录逐步清空、重复发言数为零。无需手动重放队列。
 - 紧急停用时，将所有 AI 实例的 `ENABLE_PROACTIVE_REPLY` 设为 `0`，保持调度器和 Redis 在线。恢复前确认 Redis 键 `<主动回复队列>:disabled-through` 为 `off`。重新开启后该键变为恢复时间，之前积压的事件静默跳过。若停用期间调度器或 Redis 全程不可用，先在停用状态下恢复两者并确认标记，再开启主动回复。
 - 回退时先停用主动回复，先回退 AI 再回退 Backend。保留表和待办记录，不自动执行删表或降级 DDL。

@@ -3,11 +3,13 @@ import hashlib
 import json
 import logging
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy import func, inspect
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
@@ -47,7 +49,49 @@ def _save_pending(db, task_id, pending, events, ready_at):
     return pending
 
 
-def record_change(db, comment, deleting=False):
+def transaction_rolled_back(exc):
+    """InnoDB 死锁会回滚整个事务，驱动有时只向上报告保存点已丢失。"""
+    args = getattr(getattr(exc, "orig", None), "args", ())
+    return bool(args and (args[0] == 1213 or (
+        args[0] == 1305 and "SAVEPOINT" in str(exc.orig).upper()
+    )))
+
+
+@contextmanager
+def _bounded_pending_wait(db):
+    """只限制待办的行锁和元数据锁等待，归还连接前还原会话设置。"""
+    conn = db.connection()
+    if conn.dialect.name != "mysql":
+        yield
+        return
+    row_wait, ddl_wait = conn.exec_driver_sql(
+        "SELECT @@SESSION.innodb_lock_wait_timeout, @@SESSION.lock_wait_timeout"
+    ).one()
+    try:
+        conn.exec_driver_sql("SET SESSION innodb_lock_wait_timeout=1, SESSION lock_wait_timeout=1")
+        yield
+    finally:
+        if not conn.invalidated:
+            try:
+                conn.exec_driver_sql(
+                    f"SET SESSION innodb_lock_wait_timeout={int(row_wait)}, SESSION lock_wait_timeout={int(ddl_wait)}"
+                )
+            except BaseException:
+                # 连接池不能复用未还原的会话。
+                conn.invalidate()
+                raise
+
+
+def _lock_pending_for_write(db, tid):
+    if db.get_bind().dialect.name == "mysql":
+        # 对不存在的主键先 FOR UPDATE 会锁住整个空区间，两个不同工单插入时互相等待。
+        # 先原子地取得或创建该行，保留已有的事件、重试次数和时间。
+        insert = mysql_insert(TaskProactivePending).values(task_id=tid, comment_ids=[], ready_at=0, failures=0)
+        db.execute(insert.on_duplicate_key_update(task_id=tid))
+    return db.get(TaskProactivePending, tid, with_for_update=True, populate_existing=True)
+
+
+def record_change(db, comment, deleting=False, defer=False):
     """评论先写入主事务，只有可选待办操作放进保存点。"""
     if not comment.is_public or comment.created_by in ("U老师", "system"):
         return
@@ -59,22 +103,26 @@ def record_change(db, comment, deleting=False):
     meta = dict(locked_meta or {})
     event = {"id": comment.id, "edited": edited, "at": time.time(), "deleted": deleting}
     deferred = [e for e in meta.get(_DEFERRED, []) if e["id"] != comment.id] + [event]
-    try:
-        with db.begin_nested():
-            pending = db.get(TaskProactivePending, tid, with_for_update=True)
-            events = _events(pending, {_DEFERRED: deferred})
-            _save_pending(db, tid, pending, events, int(event["at"]) + QUIET_SECONDS)
-            db.flush()
-    except SQLAlchemyError as exc:
-        if not db.is_active or getattr(exc, "connection_invalidated", False):
-            raise
-        # 保存点回滚后只保留编号和事件时间，表恢复后由同一补偿扫描接管。
-        logger.error("主动待办降级 task=%s error=%s", tid, type(exc).__name__)
+    if defer:
         db.get(Task, tid).metadata_info = {**meta, _DEFERRED: deferred}
-    else:
-        if _DEFERRED in meta:
-            meta.pop(_DEFERRED)
-            db.get(Task, tid).metadata_info = meta
+        return
+    with _bounded_pending_wait(db):
+        try:
+            with db.begin_nested():
+                pending = _lock_pending_for_write(db, tid)
+                events = _events(pending, {_DEFERRED: deferred})
+                _save_pending(db, tid, pending, events, int(event["at"]) + QUIET_SECONDS)
+                db.flush()
+        except SQLAlchemyError as exc:
+            if transaction_rolled_back(exc) or not db.is_active or getattr(exc, "connection_invalidated", False):
+                raise
+            # 保存点回滚后只保留编号和事件时间，表恢复后由同一补偿扫描接管。
+            logger.error("主动待办降级 task=%s error=%s", tid, type(exc).__name__)
+            db.get(Task, tid).metadata_info = {**meta, _DEFERRED: deferred}
+        else:
+            if _DEFERRED in meta:
+                meta.pop(_DEFERRED)
+                db.get(Task, tid).metadata_info = meta
 
 
 def due_tasks(db, after=0):
@@ -184,7 +232,16 @@ def change(db, task_id, cmd):
         task.metadata_info = {**meta, "ai_proactive_claim_epoch": now}
         db.flush()
         return {"ok": True}
-    pending = db.get(TaskProactivePending, task_id, with_for_update=True)
+    # 缺表恢复和旧任务重试同样可能是首次写入，避免在空区间上加锁后再插入。
+    may_create = op == "retry" or (op == "claim" and meta.get(_DEFERRED))
+    pending = (_lock_pending_for_write(db, task_id) if may_create
+               else db.get(TaskProactivePending, task_id, with_for_update=True))
+
+    def reject(**details):
+        if may_create and pending is not None and not pending.comment_ids:
+            db.delete(pending)  # 认领被拒时清除本事务创建的占位行
+        return {"ok": False, **details}
+
     events = _events(pending, meta)
     if op != "release":
         rows = db.query(TaskComment).filter_by(task_id=task_id, is_public=True).order_by(
@@ -194,15 +251,15 @@ def change(db, task_id, cmd):
         if expected and expected != revision:
             # 原有旧版 finish 只消费过期快照里的旧评论，不确认新事务中的待办。
             if op != "finish" or pending or meta.get(_DEFERRED) or not rows or rows[-1].id <= cmd.anchor:
-                return {"ok": False, "reason": "discussion_changed"}
+                return reject(reason="discussion_changed")
     if op == "claim":
         if not active or not cmd.token or live or checked != cmd.expected_checked:
-            return {"ok": False}
+            return reject()
         ready_at = pending.ready_at if pending else 0
         if meta.get(_DEFERRED):
             ready_at = int(meta[_DEFERRED][-1]["at"]) + QUIET_SECONDS
         if ready_at > now:
-            return {"ok": False}
+            return reject()
         if meta.pop(_DEFERRED, None):
             pending = _save_pending(db, task_id, pending, events, ready_at)
         meta.update(ai_proactive_claim_token=cmd.token, ai_proactive_claim_epoch=now,
@@ -215,8 +272,10 @@ def change(db, task_id, cmd):
                 return {"ok": False}
         if op == "retry":
             if pending is None:
-                pending = TaskProactivePending(task_id=task_id, comment_ids=[cmd.anchor], failures=0)
+                pending = TaskProactivePending(task_id=task_id, failures=0)
                 db.add(pending)
+            if not pending.comment_ids:
+                pending.comment_ids = [cmd.anchor]
             pending.failures += 1
             if pending.failures <= len(RETRY_DELAYS):
                 pending.ready_at = now + RETRY_DELAYS[pending.failures - 1]
@@ -232,7 +291,7 @@ def change(db, task_id, cmd):
             db.add(comment)
             db.flush()
             db.add(TaskAgentReplyOrigin(comment_id=comment.id, trigger="proactive"))
-            task.reply_count = (task.reply_count or 0) + 1
+            task.reply_count = Task.reply_count + 1
             stamp = datetime.fromtimestamp(now, timezone.utc)
             day = stamp.strftime("%Y-%m-%d")
             count = meta.get("ai_proactive_reply_day_count", 0) if meta.get("ai_proactive_reply_day") == day else 0
