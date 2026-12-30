@@ -1,4 +1,4 @@
-"""本地 Mock USP：按接口目录实现文档化接口（产品接口 V2.5 + 编排版 flow.*），用于插件冒烟。"""
+"""本地 Mock USP：按当前 USP 版本目录实现接口路由（含常用任务/库位有状态 mock + 目录示例响应兜底）。"""
 from __future__ import annotations
 
 import json
@@ -226,11 +226,38 @@ class MockState:
         return task, None, False
 
 
-def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]):
+def _generic_payload(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = entry.get("response_example")
+    if raw is None or raw == "":
+        return None
+    data: Any = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            data = json.loads(text)
+        except Exception:
+            return None
+    if isinstance(data, dict) and "code" in data:
+        return data
+    return {"code": "0", "data": data, "message": "操作成功", "pagination": {}}
+
+
+def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]],
+                  generic_patterns: Optional[List[Tuple[re.Pattern, Dict[str, Dict[str, Any]]]]] = None):
+    generic_patterns = generic_patterns or []
+
     def match_known(norm: str) -> Optional[set]:
         for regex, methods in known_patterns:
             if regex.match(norm):
                 return methods
+        return None
+
+    def find_generic(norm: str, method: str) -> Optional[Dict[str, Any]]:
+        for regex, by_method in generic_patterns:
+            if regex.match(norm):
+                return by_method.get(method.upper())
         return None
 
     def flow_task_view(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -577,10 +604,15 @@ def _make_handler(state: MockState, known_patterns: List[Tuple[re.Pattern, set]]
                     {"page": 1, "size": 20, "total": 1, "pages": 1},
                 )
 
-            # ---------- 其余已登记的文档接口：统一返回成功并记录 ----------
+            # ---------- 其余已登记的文档接口：按目录示例响应返回，没有示例则统一返回成功 ----------
             methods = match_known(norm)
             if methods is not None:
                 if method in methods:
+                    generic_entry = find_generic(norm, method)
+                    if generic_entry is not None:
+                        payload = _generic_payload(generic_entry)
+                        if payload is not None:
+                            return 200, payload
                     return ok(True)
                 return err(f"method 不允许: {method}（文档方法: {sorted(methods)}）", code="405", status=405)
 
@@ -604,7 +636,17 @@ class MockUspServer:
             if it.get("path") and it.get("method") != "WS"
         ]
         self._known_patterns = _compile_known(path_methods)
-        handler = _make_handler(self.state, self._known_patterns)
+        generic_map: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for it in catalog.interfaces:
+            if not it.get("path") or it.get("method") == "WS":
+                continue
+            norm = _norm_path(it["path"])
+            generic_map.setdefault(norm, {}).setdefault(str(it.get("method") or "POST").upper(), it)
+        generic_patterns = []
+        for norm, by_method in generic_map.items():
+            regex = "^" + re.escape(norm).replace(re.escape("/{}"), r"/[^/]+") + "$"
+            generic_patterns.append((re.compile(regex), by_method))
+        handler = _make_handler(self.state, self._known_patterns, generic_patterns)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.httpd.daemon_threads = True
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

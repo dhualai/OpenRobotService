@@ -86,7 +86,7 @@ def test_validator_rejects_id_dir_mismatch(make_plugin):
     assert any("目录名" in e for e in report["errors"])
 
 
-def test_validator_requires_orchestration_doc_for_flow_interfaces(make_plugin):
+def test_validator_requires_usp_compat_version_fields(make_plugin):
     code = 'PATH = "/TaskFlow/usp/task"\ndef run_once(config):\n    return {}\n'
     flow_ifaces = [{"id": "flow.task.create", "method": "POST", "path": "/TaskFlow/usp/task", "usage": "x"}]
     compat_without = {"interface_doc": "V2.5", "min_usp_version": None}
@@ -94,9 +94,9 @@ def test_validator_requires_orchestration_doc_for_flow_interfaces(make_plugin):
         "interfaces": flow_ifaces, "usp_compat": compat_without,
     })
     report = validate_plugin(root, run_tests=False)
-    assert any("orchestration_doc" in e for e in report["errors"])
+    assert any("usp_compat" in e or "min_usp_version" in e or "catalog_version" in e for e in report["errors"])
 
-    compat_with = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+    compat_with = {"usp_version": "2.11.2", "min_usp_version": "2.11.2", "catalog_version": "3.0"}
     root2 = make_plugin(plugin_id="flow-ok-doc", plugin_code=code, manifest_override={
         "interfaces": flow_ifaces, "usp_compat": compat_with,
     })
@@ -104,9 +104,17 @@ def test_validator_requires_orchestration_doc_for_flow_interfaces(make_plugin):
     assert report2["ok"] is True, report2["errors"]
 
 
+def test_validator_rejects_min_usp_version_above_catalog(make_plugin):
+    root = make_plugin(plugin_id="future-min-version", manifest_override={
+        "usp_compat": {"usp_version": "2.11.2", "min_usp_version": "9.0.0", "catalog_version": "3.0"},
+    })
+    report = validate_plugin(root, run_tests=False)
+    assert any("min_usp_version" in e for e in report["errors"])
+
+
 def test_validator_accepts_shared_path_declared_by_flow_id(make_plugin):
     code = 'PATH = "/storagePlatform/storage/queryStorage"\ndef run_once(config):\n    return {}\n'
-    compat_with = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+    compat_with = {"usp_version": "2.11.2", "min_usp_version": "2.11.2", "catalog_version": "3.0"}
     root = make_plugin(plugin_id="shared-path", plugin_code=code, manifest_override={
         "interfaces": [{"id": "flow.storage.query"}], "usp_compat": compat_with,
     })

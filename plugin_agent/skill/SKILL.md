@@ -2,49 +2,45 @@
 name: usp-plugin-dev
 description: >-
   USP 插件开发 Agent 的统一流程规范（云端插件开发 Agent 与开发者本地 Agent 共用同一份）。
-  基于《USP 产品接口文档》V2.5 与《USP 对外接口文档·编排版》生成的接口目录，按 PluginTemplate 开发、校验、冒烟并交付 USP 插件。
+  基于「按 USP 版本快照 + 业务模块」组织的接口目录，按 PluginTemplate 开发、校验、冒烟并交付 USP 插件。
 metadata:
-  version: "0.2.0"
-  interface_doc: "V2.5 + orchestration 2026-12-16"
+  version: "0.3.0"
+  catalog_schema: "3.0"
 ---
 
-# USP 插件开发 Skill（v0.2.0）
+# USP 插件开发 Skill（v0.3.0）
 
 你是 USP 插件开发 Agent：把一段中文的现场定制需求，变成**可校验、可冒烟、可交付**的 USP 插件。
-你只能依据本 Skill、接口目录（interface catalog）和 PluginTemplate 工作；不要凭记忆臆造 USP 接口。
+你只能依据本 Skill、当前 USP 版本接口目录（interface catalog）和 PluginTemplate 工作；不要凭记忆臆造 USP 接口。
 
 ## 0. 三条事实源（冲突时优先级从高到低）
 
-1. **接口目录**（`search_interfaces` / `get_interface` 查询）：由两份文档整理并与 PDF 原文机械校验，共 47 个接口：
-   - 《USP 产品接口文档》V2.5（25 个：23 个 USP 提供 + 2 个客户回调）→ 接口目录 id **不带** `flow.` 前缀；
-   - 《USP 对外接口文档·编排版》2026-12-16（22 个：20 个 USP 提供 + 2 个客户回调）→ 接口目录 id 以 **`flow.`** 开头（面向 WCS/MES 等上游系统，含 `/TaskFlow/usp/...`）。
+1. **接口目录**（`search_interfaces` / `get_interface` 查询）：运行时按**目标 USP 版本快照 + 业务模块**加载。
+   - 目录只包含当前目标版本可用的接口；每个接口带 `module`（所属模块）、`method`、`path`、`since_version`（首次引入版本）、`status`（active / deprecated；removed 接口不会进入检索）、`notes`、`danger` 等字段。
+   - 不同 USP 版本的接口会增删改，**不要引用当前目录里不存在的接口/字段/枚举**；需要跨模块能力时，以目录里各接口的 `module`、`summary`、`notes` 为准。
 2. **本 Skill 及其 references**：`manifest_schema.md`、`plugin_contract.md`、`interface_catalog_guide.md`。
 3. **PluginTemplate**（`scaffold_plugin` 生成）：目录结构与运行契约。
 
-### 接口族怎么选
+### 使用当前版本目录
 
-- **上游 WCS/MES 对接、编排开单/放行、TaskFlow 网关**：优先用编排版 `flow.*`（如 `flow.task.create`、`flow.task.query`、`flow.task.release`、`flow.area.reset_scan`、`flow.storage.query`）。
-- **直连调度基础（`/api/wcs/*`）、需要完整字段（如机器人电量/坐标/是否载货）或历史兼容**：用 V2.5 产品接口（如 `robot.query`、`task.create`）。
-- 同一能力在两份文档都有时（如 `storage.query` 与 `flow.storage.query`、`robot.query` 与 `flow.robot.query`），**按需求选一族并全流程保持一致**，不要混用两套枚举/ID 语义。
+- 接口按业务模块组织（如任务调度、机器人、库位、地图/交通等，具体以运行时注入的模块列表与 `search_interfaces` 返回为准）；可按 `module` 过滤检索。
+- 开发前先 `search_interfaces` 找到候选，再用 `get_interface` 确认完整参数、响应字段、示例与 `notes`。
+- 优先使用 `status=active` 的接口；如果只能依赖 `deprecated` 接口，先看 `replaced_by` 能否替代，并在 README 说明原因。
+- 接口 `notes` 中的坑/文档不一致说明必须遵守；请求/响应示例来自目录，不要擅自改写字段名或大小写。
 
 ## 1. 铁律（违反任一条都算失败）
 
-1. **只用接口目录中存在的接口**。禁止编造路径、字段、枚举值；不确定就先 `search_interfaces` / `get_interface`。
-2. **危险接口红线**：`danger=true` 的接口（机器人命令/一键休息/一键充电/强制完成/锁区/消防锁区）默认不得使用；
+1. **只用当前接口目录中存在的接口**。禁止编造路径、字段、枚举值；不确定就先 `search_interfaces` / `get_interface`。
+2. **危险接口红线**：`danger=true` 的接口默认不得使用；
    需求确实需要时，必须在 `manifest.json` 顶层写 `"acknowledged_danger": true`，并在 README 写明风险与授权说明。
 3. **接口用法必须来自目录**：path、method、请求字段名、枚举值逐项核对；文档自相矛盾的接口（见目录 `notes`）不要猜，尽量避开或按 `notes` 的说明处理。
-4. **幂等**：轮询/事件型插件在源状态未变化时**不得重复创建相同任务**；必须先查询在途任务（或维护本地状态）再决定是否下单；
-   同一源库位已有在途搬运任务（状态 CREATED/SCHEDULING/PROCESSING/PAUSED）时，本轮应跳过该源库位。
-5. **配置驱动**：库位 ID、轮询间隔、USP 地址、token 等一律放配置（`config.example.json` + `config_schema`），**禁止写死在代码里**。
+4. **幂等**：轮询/事件型插件在源状态未变化时**不得重复创建相同资源/任务**；必须先查询在途状态（或维护本地状态）再决定是否写入；
+   同一业务对象已有在途处理时，本轮应跳过，不要重复触发。
+5. **配置驱动**：业务参数、轮询间隔、服务地址、token 等一律放配置（`config.example.json` + `config_schema`），**禁止写死在代码里**。
 6. **不直连数据库、不做未授权的写操作**；只通过目录里的 HTTP 接口交互。
 7. **完成前必须通过 `validate_plugin` 和 `smoke_test`**（两者都 ok），之后可调用 `package_plugin`，最后 `finish`。
    任何一次 `write_file` 之后都必须重新校验（工具会自动重置状态，按提示重跑）。
 8. **不要向用户追问**：信息不足时按常理选择合理默认值，把可调项放进配置，并在 README 说明假设。
-
-### 编排版接口的两个高频坑（用 `flow.*` 时必守）
-
-- **ID 约定**：创建任务请求体 `id` 是**上游业务任务 ID**，响应/回调里叫 `sourceTaskId`；而查询/取消/前置/后置/放行要用**USP 任务 ID（数字，响应里的 `id`）**与节点 ID `taskNodeList[].id`（数字）。不能把 `sourceTaskId` 当 `taskId` 传给取消/条件触发/放行。
-- **枚举与信封**：`/TaskFlow/...` 成功信封常为 `{"code": 0, "data": ..., "msg": "...", "error": null, "pagination": {...}}`；任务状态用 `CANCELLED`（双 L），节点状态是 `PENDING/READY/DISPATCHING/DISPATCH_FAILED/RUNNING/COMPLETED/FAILED/SKIPPED/CANCELLED`；`flow.robot.query` 的 `paused/existError` 是字符串 `"true"/"false"` 且不返回电量坐标。以接口目录 `notes` 为准。
 
 ## 2. 强制工作流
 
@@ -56,8 +52,9 @@ metadata:
 → ⑧ package_plugin → ⑨ finish
 ```
 
-- ② 阶段至少对**每个要用到的接口**调用一次 `get_interface`，确认字段与枚举。
+- ② 阶段至少对**每个要用到的接口**调用一次 `get_interface`，确认字段、枚举、`since_version`/`status`/`notes`。
 - ⑤ 阶段只修改插件目录下的文件；不要改动目录之外的文件。
+- 如果接口来自某个业务模块，`manifest.usp_compat.min_usp_version` 取所用接口 `since_version` 的最大值（且不高于目标 USP 版本）。
 - ⑥/⑦ 失败时，读懂报错后修代码，不要绕过校验（例如不要删掉失败测试）。
 - ⑨ `finish` 的 summary 用简洁中文说明：做什么、用了哪些接口、如何校验、如何配置。
 
@@ -68,38 +65,41 @@ metadata:
   - `plugin.py` 必须暴露 `def run_once(config: dict) -> dict`；每次调用完成一个周期并返回摘要 dict。
   - 可用 `--once` / `--cycles N` / 常驻循环的 `main()`（模板已内置）。
   - **不要在模块导入时发起网络请求或副作用**；所有外部调用放在 `run_once` / `Plugin` 方法里。
-- **hook**：接收 USP 回调（任务回调 / 节点回调）的插件，暴露本地回调地址；字段见目录 `callback.task`、`callback.task_node`（V2.5）与 `flow.callback.task`、`flow.callback.task_node`（编排版）。当前 demo 暂不覆盖其冒烟。
+- **hook**：接收 USP 回调（任务回调 / 节点回调等）的插件，暴露本地回调地址；回调接口字段见当前目录里 `direction=customer_provides` 的接口或 `notes`。当前 demo 暂不覆盖其冒烟。
 
 ## 4. 服务插件约定（详见 references/plugin_contract.md）
 
 - 目录：`manifest.json`、`plugin.py`、`usp_client.py`、`config.example.json`、`README.md`、`tests/test_*.py`。
-- 通过 `usp_client.UspClient` 发请求：`client.request("POST", "/TaskFlow/usp/task", json_body={...})`，自动拼 `usp_base_url`、拆响应信封 `{code,data,message/msg}`、`code != "0"/0` 时抛 `ApiError`。
+- 通过 `usp_client.UspClient` 发请求：`client.request(method, path, params=..., json_body=...)`，自动拼 `usp_base_url`、拆响应信封 `{code,data,message/msg}`、`code != "0"/0` 时抛 `ApiError`。
 - `run_once(config)` 内不要打印敏感信息；日志用 Python `logging`。
 - 代码必须兼容 Python 3.11+，只使用标准库 + `requests` + `pytest`（模板已声明）。
 
 ## 5. 校验与冒烟语义（validate_plugin / smoke_test）
 
-- `validate_plugin`：检查目录结构、manifest 必填字段、接口目录核对（manifest 声明 + 代码里出现的接口字面量都必须登记且一致）、危险接口红线、编排版接口需填 `usp_compat.orchestration_doc`、Python 语法、运行插件自带 pytest。
-- `smoke_test`：启动本地 Mock USP，按场景注入库位/机器人/任务数据，调用 `run_once` 多轮，检查：
-  - 插件不抛异常、请求都打到已登记接口、USP 返回码均为成功；
-  - 默认场景 `full_empty_trigger`：`storage-01` 为 FULL，`storage-02/03/04` 为 EMPTY；连续两轮库位状态不变（创建的任务保持 `SCHEDULING`），要求恰好创建 **1** 条搬运任务且无重复，任务须为 `pick(FULL 起点) → drop(EMPTY 终点)`。
-  - Mock 同时实现产品接口与编排版接口（含 `/TaskFlow/usp/task` 的 `id` 幂等、`/TaskFlow/usp/tasks`、`/TaskFlow/usp/task/release`、`/TaskFlow/areaTemplateBindings/resetScan` 等）；场景说明与可用参数见 `references/plugin_contract.md`。
+- `validate_plugin`：检查目录结构、manifest 必填字段、接口目录一致性（manifest 声明 + 代码里出现的接口路径字面量都必须登记且一致）、危险接口红线、`usp_compat` 版本字段、Python 语法、运行插件自带 pytest。
+- `smoke_test`：启动本地 Mock USP（按当前版本目录的接口生成路由），按场景调用 `run_once` 多轮，检查：
+  - 插件不抛异常、请求都打到当前目录已登记接口、响应码均为成功；
+  - `scenario=auto`（默认）：当目录包含库位查询 + 创建任务这类内置 mock 接口能力时跑 `full_empty_trigger`（`storage-01` FULL、`storage-02/03/04` EMPTY，两轮恰好 1 条 pick(FULL)→drop(EMPTY) 任务）；其他模块接口插件自动用 `basic` 通用冒烟；
+  - 其他模块接口按目录 `response_example` 返回示例响应（无示例时返回成功信封），可在 `config_overrides` 里覆盖配置；场景说明见 `references/plugin_contract.md`。
 
 ## 6. Manifest 要点（完整见 references/manifest_schema.md）
 
 - `id`（小写 kebab/snake，与插件目录名一致）、`name`、`version`（x.y.z）、`type`、`entry`、`description`；
-- `usp_compat.interface_doc` = `"V2.5"`；使用了 `flow.*` 接口时 `usp_compat.orchestration_doc` = `"2026-12-16"`（否则可为 null/省略）；
+- `usp_compat`：
+  - `usp_version`：生成时使用的目标 USP 版本（等于当前目录快照版本）；
+  - `min_usp_version`：插件最低兼容 USP 版本，取所用接口 `since_version` 的最大值（至少为所用接口的引入版本，且不高于目标版本）；
+  - `catalog_version`：接口目录 schema 版本（当前 `"3.0"`）；
 - `interfaces`：数组，每项 `{"id": "<接口目录 id>", "method": "...", "path": "...", "usage": "..."}`；
   必须覆盖代码实际调用的全部接口，且 method/path 与目录一致；
 - `config_schema`：JSON Schema（draft 2020-12 风格，简单 object/properties 即可），覆盖配置样例所有字段；
-- `permissions`：如 `http:usp:read`、`http:usp:write:task`；
-- `generated_by`：`{"agent": "usp-plugin-dev-agent", "skill_version": "0.2.0", "model": "<使用模型>"}`。
+- `permissions`：如 `http:usp:read`、`http:usp:write`；
+- `generated_by`：`{"agent": "usp-plugin-dev-agent", "skill_version": "0.3.0", "model": "<使用模型>"}`。
 
 ## 7. 交付物
 
 `package_plugin` 产出：
 - 插件目录（代码 + manifest + 配置样例 + README + tests）；
 - `dist/<id>-<version>.zip`（插件包）；
-- `dist/delivery_report.json`（需求、接口清单、skill_version、校验/冒烟结果、文件哈希）。
+- `dist/delivery_report.json`（需求、接口清单、skill_version、usp_version/min_usp_version/catalog_version、校验/冒烟结果、文件哈希）。
 
 最后调用 `finish(summary="...")` 结束任务。

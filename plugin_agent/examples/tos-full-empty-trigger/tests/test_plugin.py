@@ -82,7 +82,9 @@ def test_manifest_basic():
     assert manifest["version"]
     assert manifest["type"] == "service"
     assert manifest["entry"] == "plugin:run_once"
-    assert manifest["usp_compat"]["interface_doc"] == "V2.5"
+    assert manifest["usp_compat"]["usp_version"] == "2.11.2"
+    assert manifest["usp_compat"]["min_usp_version"] == "2.11.2"
+    assert manifest["usp_compat"]["catalog_version"] == "3.0"
     ids = {item["id"] for item in manifest["interfaces"]}
     assert {"storage.query", "task.query", "task.create"} <= ids
     assert manifest["acknowledged_danger"] is False
