@@ -1589,6 +1589,10 @@ class TicketService:
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
+        if getattr(ticket, "task_type", None) == TaskType.RELEASE:
+            from app.modules.admin.services.usp_release_binding import check_ticket_update
+            await check_ticket_update(db, ticket, update_data)
+
         # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
         _prev_ticket_type = getattr(ticket, "task_type", None)
 
@@ -1923,10 +1927,9 @@ class TicketService:
         if not ticket:
             return None
 
-        # ── 版本单/需求单说明 ──
-        # 版本单 (TaskType.RELEASE) 和需求单 (TaskType.REQUIREMENT) 的子阶段
-        # 由 task_steps / curr_step_name 承载，TaskStatus 使用通用枚举
-        # （NEW / IN_PROGRESS / RESOLVED / CLOSED），此处不再做版本专属状态校验。
+        if getattr(ticket, "task_type", None) == TaskType.RELEASE:
+            from app.modules.admin.services.usp_release_binding import check_ticket_update
+            await check_ticket_update(db, ticket, {"status": status, "assigned_to": assigned_to})
 
         if ticket.source == "learning_review":
             from fastapi import HTTPException
@@ -2057,6 +2060,17 @@ class TicketService:
         if status in _REMINDER_CANCELLED_STATUSES:
             _cancel_reminders_safely(ticket_id)
 
+        await TicketService.notify_status_change(db, ticket, status, operator_id, token)
+
+        # 返回给 PATCH /status 接口：轻量查询，不带 joinedload（评论列表在前端 fetch 详情时单独拉）
+        result = await db.execute(
+            select(Ticket).where(Ticket.id == ticket_id)
+        )
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def notify_status_change(db, ticket, status, operator_id, token=None, *, wait=False):
+        ticket_id = ticket.id
         # ── 通知发送：轻量路径 → 立即执行；重量 pymysql 用户表查询(_get_user_map) → 后台 fire-and-forget ──
         # 背景：原实现同步 await _get_user_map（pymysql 全量用户表），冷启动/无缓存时阻塞 2-10s。
         # 优化：通知发送内部 send_ticket_update_notification 已是 run_in_executor 立即返回（不阻塞），
@@ -2105,15 +2119,12 @@ class TicketService:
                         logger = logging.getLogger(__name__)
                         logger.warning(f"后台通知失败 ticket={ticket_id_copy}: {_e}")
 
-                _aio.create_task(_notify_bg())
+                if wait:
+                    await _notify_bg()
+                else:
+                    _aio.create_task(_notify_bg())
         except Exception:
             pass
-
-        # 返回给 PATCH /status 接口：轻量查询，不带 joinedload（评论列表在前端 fetch 详情时单独拉）
-        result = await db.execute(
-            select(Ticket).where(Ticket.id == ticket_id)
-        )
-        return result.scalar_one_or_none()
 
     @staticmethod
     async def assign_ticket(db: AsyncSession, ticket_id: int, user_id: str) -> Optional[Ticket]:
@@ -2124,6 +2135,10 @@ class TicketService:
             from fastapi import HTTPException
 
             raise HTTPException(422, "请在题目审核详情中转派，审核奖金随工单保留")
+
+        if getattr(ticket, "task_type", None) == TaskType.RELEASE:
+            from app.modules.admin.services.usp_release_binding import check_ticket_update
+            await check_ticket_update(db, ticket, {"assigned_to": user_id})
 
         # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
         ticket.assigned_to = to_user_id(user_id) or user_id

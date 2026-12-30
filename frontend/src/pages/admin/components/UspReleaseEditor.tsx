@@ -16,6 +16,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   const [customer, setCustomer] = useState(snapshot.customer_draft_content ?? snapshot.customer_content ?? '');
   const [reviewed, setReviewed] = useState(false);
   const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
+  const [reviewItems, setReviewItems] = useState(snapshot.review_items);
   const [records, setRecords] = useState(snapshot.change_records);
   const [featureChanges, setFeatureChanges] = useState(snapshot.feature_changes);
   const [busy, setBusy] = useState(false);
@@ -60,6 +61,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       if (!active.current) return;
       if (!latest) throw new Error('Release 关联已失效，草稿已保留，请确认后重试');
       setBase(latest);
+      setReviewItems(latest.review_items);
       setReviewed(false);
       setCompared(true);
       setNeedsRefresh(false);
@@ -99,6 +101,13 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       {knowledgePath && <p className="usp-hint">知识库编辑只更新正文，版本 tip 保持不变。</p>}
       {!picking && <button className="usp-button" type="button" disabled={busy} onClick={() => setPicking(true)}>从工单生成 AI 草稿</button>}
       {picking && <UspReleaseDraftPicker versionId={base.version_id} onCancel={() => setPicking(false)} onDraft={(draft) => {
+        setReviewItems(draft.review_items);
+        if (!draft.content.trim()) {
+          setError('未找到可确认的交付内容，已保留原稿，请核对待审来源。');
+          setReviewed(false);
+          setPicking(false);
+          return;
+        }
         setContent(draft.content);
         if (dual) {
           setReviewed(false);
@@ -109,6 +118,12 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
         if (base.draft_supported && !knowledgePath) setFeatureChanges(draft.feature_changes ?? []);
         setPicking(false);
       }} />}
+      {dual && !!reviewItems?.length && <section aria-label="未列入正文的来源">
+        <strong>未列入正文，请核对（{reviewItems.length} 项）</strong>
+        {reviewItems.map(item => <p key={item.source} className="usp-hint">
+          #{item.source} · {item.outcome} · {item.reason}
+        </p>)}
+      </section>}
       {dual && !!records?.length && <details>
         <summary>查看生成依据（{records.length} 项，编辑正文后保留原始记录）</summary>
         {records.map(r => <div key={r.sources.join(',')} className="usp-hint">

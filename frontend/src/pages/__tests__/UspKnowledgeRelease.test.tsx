@@ -36,12 +36,14 @@ describe('Release 人工编辑与审阅草稿', () => {
 
   it('关联版本单必须审核后一起发布两版，成功才显示处理完成', async () => {
     const linked = { ...snapshot, draft_supported: true, release_task_id: '1590',
+      review_items: [{ source: '18', outcome: '证据不足', reason: '需要核实车型' }],
       draft_content: '审核后研发版', customer_draft_content: '客户稿' };
     api.fetchUspKnowledgeRelease.mockResolvedValue(linked);
     api.saveUspKnowledgeRelease.mockResolvedValue({ ...snapshot, completed_release_task_id: '1590' });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
     fireEvent.click(await screen.findByRole('button', { name: '编辑并发布 Release' }));
     const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/#18 · 证据不足 · 需要核实车型/)).toBeInTheDocument();
     const publish = dialog.getByRole('button', { name: '发布两版并完成工单' });
     expect(dialog.queryByRole('button', { name: /仅发布/ })).toBeNull();
     expect(publish).toBeDisabled();

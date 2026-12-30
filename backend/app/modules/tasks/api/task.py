@@ -3513,6 +3513,9 @@ async def complete_task_step(
     deferred_users = set()
     if version_id:
         from app.modules.admin.services.usp_release_handoff import register
+        from app.modules.admin.services.usp_release_binding import require_publisher
+        if next_assignee:
+            await require_publisher(next_assignee.username)
         deferred_users = await db.run_sync(
             register, ticket, version_id, old_step_name, old_assignee, next_assignee, username,
         )
@@ -3927,6 +3930,12 @@ async def reopen_step(
     ticket.curr_step_agreed = False
     ticket.step_negotiation_round = 0
     ticket.step_phase_round = 0  # 打回重开：阶段回合数归零，回到第一轮
+    if target_step.step_name == "发布":
+        from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
+        version_id = await enqueue_on_release_step(db, ticket, None)
+        if version_id:
+            from app.modules.admin.services.usp_release_handoff import register
+            await db.run_sync(register, ticket, version_id, None, ticket.assigned_to, None, username)
     # 打回提案按真实操作人侧别记录（已确认跟进的被代理人同属 creator 侧）；
     # 纯管理员/运维等非参与者 fallback 为 creator（打回语义即「轮到处理人确认」）
     ticket.step_last_updated_by = _actor_side(ticket, current_user, username) or _ACTOR_SIDE_CREATOR
@@ -5096,6 +5105,11 @@ async def _sync_duplicate_status(
             continue
 
         old_status_val = target_task.status.value if hasattr(target_task.status, 'value') else str(target_task.status)
+
+        if new_status in (TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVED):
+            from app.modules.admin.services.usp_release_binding import paired, ticket_version
+            if ticket_version(target_task) and await db.run_sync(paired, target_task):
+                continue
 
         # 直接 ORM 更新状态——跳过 update_task_status 的额外校验（管理员显式开启的策略）
         target_task.status = new_status

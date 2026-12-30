@@ -54,6 +54,7 @@ export type UspKnowledgeRelease = {
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
   customer_content?: string | null; customer_draft_content?: string | null; customer_published_at?: string | null;
   draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
+  review_items?: UspReviewItem[];
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;
   change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[];
@@ -80,7 +81,8 @@ export type UspReleaseSubtask = UspReleaseWorkOrder & {
   progress_percent?: number | null;
   relations?: UspReleaseSubtaskRelation[];
 };
-export type UspReleaseDraft = { customer_content?: string; content: string; task_ids: string[]; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
+export type UspReviewItem = { source: string; outcome: string; reason: string };
+export type UspReleaseDraft = { review_items?: UspReviewItem[]; customer_content?: string; content: string; task_ids: string[]; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
   subtasks?: UspReleaseSubtask[];

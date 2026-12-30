@@ -12,7 +12,7 @@ from app.models.task import TaskType
 from app.models.usp_version import UspVersion
 from app.modules.admin.services import usp_release_ai
 from app.modules.admin.services.usp_release_store import draft_record, published_release
-from app.modules.admin.services.usp_version_schedule import canonical_id, version_indexes
+from app.modules.admin.services.usp_release_binding import drafts_ready, has_text, ticket_version, version_for
 
 
 logger = logging.getLogger(__name__)
@@ -20,45 +20,34 @@ RELEASE_STEP = "发布"
 MAX_ATTEMPTS = 3
 
 
-def _locked_version(db, version_id):
-    return db.scalar(select(UspVersion).where(UspVersion.version_id == version_id)
-                     .with_for_update().execution_options(populate_existing=True))
-
-
 def enqueue(db, ticket):
-    ticket_meta = ticket.metadata_info or {}
-    raw_version = ticket_meta.get("release_version")
-    if not isinstance(raw_version, str) or ticket_meta.get("release_product", "usp") != "usp":
-        return
-    version_id = canonical_id(raw_version.strip())
-    row = _locked_version(db, version_id)
-    if row is None:
-        versions, aliases = version_indexes(list(db.scalars(select(UspVersion))))
-        matched = aliases.get(version_id) or versions.get(version_id)
-        if matched is not None:
-            row = _locked_version(db, matched.version_id)
-    if row is None or row.version_id.lower().startswith("ors:"):
-        logger.warning("版本单 %s 未关联已有 USP 版本，未启动 Release 草稿生成", ticket.id)
-        return
+    row = version_for(db, ticket, lock=True)
+    if not row:
+        return None
     meta = dict(row.version_meta or {})
-    job = meta.get("release_generation") or {}
-    if meta.get("release_draft") or (meta.get("release_state") or {}).get("sync_pending"):
-        return row.version_id
-    if job.get("status") in {"pending", "running"} or (
-        job.get("task_id") == str(ticket.id) and job.get("status") != "failed"
-    ):
-        return row.version_id
-    meta["release_generation"] = {
-        "task_id": str(ticket.id), "status": "pending", "attempts": 0, "retry_at": 0,
-    }
+    # 每次真正进入发布都是新交接。旧 token 必须失效，晚到的结果不得覆盖新一轮。
+    previous = meta.get("release_handoff")
+    draft = meta.get("release_draft") or {}
+    if previous and draft.get("source") == "ai":
+        meta.pop("release_draft", None)
+        if (meta.get("customer_release_draft") or {}).get("head") == draft.get("head"):
+            meta.pop("customer_release_draft", None)
+    if not drafts_ready(meta) and not (meta.get("release_state") or {}).get("sync_pending"):
+        meta["release_generation"] = {
+            "task_id": str(ticket.id), "status": "pending", "attempts": 0, "retry_at": 0,
+        }
+    elif (meta.get("release_generation") or {}).get("status") in {"pending", "running"}:
+        meta["release_generation"] = {"task_id": str(ticket.id), "status": "superseded"}
     row.version_meta = {**meta, "configuration_locked": True}
     return row.version_id
 
 
 async def enqueue_on_release_step(db, ticket, previous_step):
     if (ticket.task_type == TaskType.RELEASE and ticket.curr_step_name == RELEASE_STEP
-            and previous_step != RELEASE_STEP):
+            and previous_step != RELEASE_STEP and ticket_version(ticket)):
         version_id = await db.run_sync(enqueue, ticket)
+        if not version_id:
+            return None
         from app.modules.admin.services import usp_feature_catalog
         await db.run_sync(usp_feature_catalog.sync_candidates_for_ticket, ticket)
         return version_id
@@ -97,22 +86,32 @@ def finish_generation(db, job, result):
         return
     meta = dict(row.version_meta)
     task_id = job["task_id"]
-    if result is not None and not meta.get("release_draft"):
-        meta["release_draft"] = draft_record(
-            result["content"], published_release(meta).get("tip", ""),
-            {"username": "release-ai", "name": "AI Release"}, source="ai", task_ids=result["task_ids"],
-            change_records=result.get("change_records", ()),
-            feature_changes=result.get("feature_changes", ()), trusted_task_ids=[
-                task_id for change in result.get("feature_changes", ()) for task_id in change["task_ids"]
-            ],
-        )
-        if result.get("customer_content") and not meta.get("customer_release_draft"):
-            meta["customer_release_draft"] = {
-                "content": result["customer_content"], "head": meta["release_draft"]["head"],
-            }
-        meta["release_generation"] = {"task_id": task_id, "status": "completed"}
-    elif meta.get("release_draft"):
+    draft = meta.get("release_draft") or {}
+    if drafts_ready(meta):
         meta["release_generation"] = {"task_id": task_id, "status": "superseded"}
+    elif result and result.get("content", "").strip() and (
+        result.get("customer_content", "").strip() or result.get("change_records")
+    ):
+        if not has_text(draft):
+            meta["release_draft"] = draft_record(
+                result["content"], draft.get("tip", published_release(meta).get("tip", "")),
+                {"username": "release-ai", "name": "AI Release"}, source="ai", task_ids=result["task_ids"],
+                change_records=result.get("change_records", ()), review_items=result.get("review_items", ()),
+                feature_changes=result.get("feature_changes", ()), trusted_task_ids=[
+                    sid for change in result.get("feature_changes", ()) for sid in change["task_ids"]
+                ],
+            )
+        elif result.get("review_items"):
+            meta["release_draft"] = {**draft, "review_items": result["review_items"]}
+        if not has_text(meta.get("customer_release_draft")) and result.get("customer_content", "").strip():
+            meta["customer_release_draft"] = {
+                "content": result["customer_content"], "head": uuid4().hex if has_text(draft) else meta["release_draft"]["head"],
+            }
+        # 只包含内部变更时保留研发稿，客户稿留空，不能触发“已生成”的卡片和通知。
+        meta["release_generation"] = {"task_id": task_id, "status": "completed" if drafts_ready(meta) else "failed"}
+    elif result and result.get("review_items"):
+        # 只有待确认事项，交给人审核，不能把占位文字当作完成的双版。
+        meta["release_generation"] = {"task_id": task_id, "status": "failed", "review_items": result["review_items"]}
     elif job["attempts"] < MAX_ATTEMPTS:
         meta["release_generation"] = {**job, "status": "pending", "retry_at": int(time()) + 60, "token": None}
     else:
@@ -135,9 +134,9 @@ async def process_next_generation():
                 usp_release_ai.generate_release_draft(
                     db, None, version_id, [task_id], job_token=job["token"],
                 ),
-                timeout=120,
+                timeout=240,
             )
-            if not result.get("customer_content"):
+            if not (result.get("customer_content") or result.get("review_items") or result.get("change_records")):
                 result = None
                 logger.warning("USP Release 未返回客户版，按生成失败重试 version=%s", version_id)
     except Exception:

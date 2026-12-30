@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.modules.admin.services.usp_release_content import (
     MAX_CONTENT_BYTES, PUBLIC_NOTICE, digest, locked_row, public_version_id,
 )
+from app.modules.admin.services.usp_release_binding import drafts_ready
 from app.modules.admin.services.usp_release_features import publish_catalog_changes, release_bullets
 
 
@@ -64,13 +65,14 @@ def release_view(row, *, can_edit=False):
             draft_tip=draft.get("tip"),
             change_records=(draft if "content" in draft else published).get("change_records", []),
             feature_changes=(draft if "content" in draft else published).get("feature_changes", []),
+            review_items=draft.get("review_items") or (meta.get("release_generation") or {}).get("review_items", []),
             generation_status=(meta.get("release_generation") or {}).get("status"),
             revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}|{customer.get('head', '')}|{customer_draft.get('head', '')}{handoff_key}"),
         )
     return result
 
 
-def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=(), trusted_task_ids=(), change_records=()):
+def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=(), trusted_task_ids=(), change_records=(), review_items=()):
     record = {
         "head": uuid4().hex,
         "content": content,
@@ -81,6 +83,8 @@ def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=()
         "updated_by": actor.get("id") or actor.get("username"),
         "updated_by_name": actor.get("name") or actor.get("username"),
     }
+    if review_items:
+        record["review_items"] = list(review_items)
     if change_records:
         record["change_records"] = list(change_records)
     if feature_changes:
@@ -130,7 +134,7 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     suggestions = [change for change in suggestions if change["bullet"] in bullets]
     task_ids = dict.fromkeys([*draft.get("task_ids", ()), *(task_id for change in suggestions for task_id in change["task_ids"])])
     record = draft_record(content, tip, actor, source="usp_editor", task_ids=task_ids,
-                          feature_changes=suggestions, trusted_task_ids=trusted,
+                          feature_changes=suggestions, trusted_task_ids=trusted, review_items=draft.get("review_items", ()),
                           change_records=draft.get("change_records", ()) if change_records is None else change_records)
     if publish:
         catalog_changes = publish_catalog_changes(db, row, content, suggestions, previous.get("catalog_changes", []), actor, set(trusted))
@@ -149,7 +153,7 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     else:
         meta["release_draft"] = record
     generation = meta.get("release_generation")
-    if generation and generation.get("status") != "completed":
+    if generation and generation.get("status") != "completed" and (publish or drafts_ready(meta)):
         meta["release_generation"] = {"task_id": generation["task_id"], "status": "superseded"}
     row.version_meta = {**meta, "configuration_locked": True}
     if commit:

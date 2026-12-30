@@ -559,6 +559,7 @@ def test_release_transition_only_splits_changed_owner(monkeypatch, side_effects,
         curr_step_name=previous, task_type=TaskType.RELEASE, assigned_to=old,
         metadata_info={"release_product": product, "release_version": "2.11.0"},
     ))
+    monkeypatch.setattr("app.modules.admin.services.usp_release_binding.require_publisher", AsyncMock())
     owner = SimpleNamespace(id="u2", username="owner", name="发布同事", wechat_openid="wx2")
     db = _FakeSession(_step(11, 3, previous, "release"), _step(12, 4, "发布", "release"), owner)
     db.add = Mock()

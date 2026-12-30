@@ -136,7 +136,8 @@ def _subtask_relations(db, task_ids, release_id):
     return relations
 
 
-def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
+def release_scope(row, release_id=None, *, product="usp"):
+    """版本页与自动生成共用同一组显式绑定及递归子任务。"""
     version = Task.metadata_info["ors_version" if product == "ors" else "usp_version"]
     version_number = func.coalesce(
         func.nullif(func.trim(version["semver"].as_string()), ""),
@@ -167,6 +168,11 @@ def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
         .join(selected, selected.c.id == TaskRelation.source_task_id)
         .where(*eligible, TaskRelation.relation_type == RelationType.SUBTASK, selected.c.can_inherit, can_inherit)
     )
+    return selected
+
+
+def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
+    selected = release_scope(row, release_id, product=product)
     children = db.execute(
         select(Task.id, Task.title, Task.task_type, Task.status, Task.curr_step_id, Task.curr_step_name, Task.assigned_to)
         .join(selected, selected.c.id == Task.id)

@@ -10,7 +10,8 @@ from app.core.db import SessionLocal
 from app.models.notification import NotificationOutbox
 from app.models.task import Task, TaskComment, TaskStatus, TaskType
 from app.models.usp_version import UspVersion
-from app.modules.admin.services.usp_version_schedule import canonical_id, version_indexes
+from app.modules.admin.services.usp_version_schedule import canonical_id
+from app.modules.admin.services.usp_release_binding import drafts_ready, matches_owner, ticket_version, version_for
 from app.services.notification_outbox_service import NotificationOutboxService
 from app.utils.notification_utils import NotificationUtils
 
@@ -31,6 +32,9 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
     """与推进、生成任务一起提交。返回应从即时通知中剔除的同一用户的所有标识。"""
     if not version_id or ticket.task_type != TaskType.RELEASE or ticket.curr_step_name != "发布":
         return set()
+    row = db.get(UspVersion, version_id)
+    if not row or not ticket_version(ticket) or not matches_owner(row, ticket):
+        return set()
     now = now or datetime.utcnow()
     keys = set()
     if previous == "测试" and new_owner:
@@ -47,7 +51,6 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
     # 无交接的进入发布仍保留草稿卡片，绝不新增通知。
     event_id = uuid4().hex
     # enqueue 已锁定版本。仅信任服务器登记的交接，不能用草稿引用的来源工单来决定完成谁。
-    row = db.get(UspVersion, version_id)
     row.version_meta = {**(row.version_meta or {}), "release_handoff": {
         "id": event_id, "task_id": ticket.id, "round": ticket.step_phase_round,
     }}
@@ -62,23 +65,11 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
 
 
 def _version(db, ticket, expected):
-    meta = ticket.metadata_info or {}
-    raw = meta.get("release_version")
-    if meta.get("release_product", "usp") != "usp" or not isinstance(raw, str):
+    row = version_for(db, ticket)
+    if not row:
         return None
-    current = canonical_id(raw.strip())
-    if current == expected:
-        row = db.get(UspVersion, expected)
-        if row:
-            return row
-    # 生成中可能改号，允许历史别名，但不能把改绑到另一版本的工单指过去。
-    versions, aliases = version_indexes(list(db.scalars(select(UspVersion))))
-
-    def resolve(key):
-        return versions.get(canonical_id(key)) or aliases.get(canonical_id(key))
-
-    row = resolve(expected)
-    return row if row is resolve(current) else None
+    previous = (row.version_meta or {}).get("previous_ids", [])
+    return row if canonical_id(expected) in {canonical_id(v) for v in [row.version_id, *previous] if v} else None
 
 
 def _due(now):
@@ -116,7 +107,11 @@ def _prepare(sessions, event_id, task_id, now):
             return None, None
         meta = version.version_meta or {}
         job = meta.get("release_generation") or {}
-        ready = bool(meta.get("release_draft"))
+        binding = meta.get("release_handoff") or {}
+        if binding and binding.get("id") != event.id:
+            event.status = "cancelled"
+            return None, None
+        ready = drafts_ready(meta)
         generating = job.get("status") in ("pending", "running")
         if not ready and generating and (event.status == CARD_ONLY or now < datetime.fromisoformat(data["deadline"])):
             event.scheduled_at = now + POLL
@@ -124,7 +119,7 @@ def _prepare(sessions, event_id, task_id, now):
 
         card = None
         if ready and not data.get("comment_id"):
-            editions = "研发版、客户版" if meta.get("customer_release_draft") else "研发版"
+            editions = "研发版、客户版"
             card = TaskComment(task_id=task_id, created_by="system", is_public=True,
                                content=f"USP v{canonical_id(version.version_id)} Release 草稿已就绪（{editions}）")
             db.add(card)

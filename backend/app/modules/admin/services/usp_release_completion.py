@@ -33,7 +33,9 @@ def linked_task(db, row, *, lock=False):
         task = db.get(Task, int(task_id), with_for_update=lock, populate_existing=lock)
     else:
         return None
-    if task and task.task_type == TaskType.RELEASE and task.status == TaskStatus.RESOLVED:
+    if task and task.task_type == TaskType.RELEASE and task.status in (
+        TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVING, TaskStatus.ARCHIVED,
+    ):
         return None
     if (task and task.task_type == TaskType.RELEASE and task.status == TaskStatus.IN_PROGRESS
             and task.curr_step_name == "发布" and (not key or task.external_id == key)
@@ -104,10 +106,17 @@ def complete(db, task, row, actor):
     return comment
 
 
-async def broadcast_completion(task_id, task, comment):
+async def broadcast_completion(task_id, task, comment, operator):
     from app.modules.tasks.api.ws import ws_broadcast_comment, ws_broadcast_task_updated
     try:
         await ws_broadcast_task_updated(task_id, task)
         await ws_broadcast_comment("comment.created", task_id, comment)
     except Exception:
         logger.exception("版本单已完成，实时刷新失败 task=%s", task_id)
+    try:
+        from app.core.db import AsyncSessionLocal
+        from app.modules.tasks.services.ticket_service import TicketService
+        async with AsyncSessionLocal() as db:
+            await TicketService.notify_status_change(db, task, TaskStatus.RESOLVED, operator, wait=True)
+    except Exception:
+        logger.exception("版本单完成通知失败 task=%s", task_id)

@@ -133,7 +133,7 @@ async def test_outcomes(lab, case):
             row.version_meta = {**row.version_meta, "previous_ids": ["2.11.0"]}
     when = NOW + timedelta(minutes=10 if case == "timeout" else 0)
     await handoff.process_due(sessions, when)
-    if case in ("rollback", "owner", "phase", "closed"):
+    if case in ("rollback", "owner", "phase", "closed", "manual"):
         sent.assert_not_awaited()
         return
     sent.assert_awaited_once()
@@ -150,8 +150,7 @@ async def test_outcomes(lab, case):
         ws.assert_awaited_once()
         card = ws.await_args.args[2]
         assert ("2.11.3" if case == "rename" else "2.11.0") in card.content
-        if case == "manual":
-            assert "客户版" not in card.content
+        assert "客户版" in card.content
 
 
 @pytest.mark.asyncio

@@ -556,7 +556,7 @@ def put_release(
     if task:
         result["completed_release_task_id"] = str(task.id)
         if background_tasks is not None:
-            background_tasks.add_task(usp_release_completion.broadcast_completion, task.id, task, comment)
+            background_tasks.add_task(usp_release_completion.broadcast_completion, task.id, task, comment, actor.get("username") or actor.get("id"))
     return result
 
 
