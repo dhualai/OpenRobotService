@@ -577,6 +577,7 @@ html, body, #root {
   margin: 0 auto;
   padding-right: 220px;
 }
+.kb-doc-panel__diagram { display: block; width: min(100%, 920px); height: auto; margin: 18px auto; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: #f7f8fb; }
 .kb-doc-panel__error {
   flex-shrink: 0;
   padding: 6px 12px;

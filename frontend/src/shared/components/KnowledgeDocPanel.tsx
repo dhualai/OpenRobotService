@@ -20,6 +20,14 @@ import { createRequest, ApiError } from '@/api/client';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 
+function splitInlineSvg(markdown: string): { text: string; svg?: string } {
+  const start = markdown.search(/(?:\\?\s*)<rect\b/i);
+  if (start < 0 || !/<text\b/i.test(markdown.slice(start))) return { text: markdown };
+  const fragment = markdown.slice(start).replace(/\\(?=<\/??(?:rect|text|svg)\b)/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="920" height="280" viewBox="0 0 920 280">${fragment}</svg>`;
+  return { text: markdown.slice(0, start).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+}
+
 // 复用 client.ts 的请求封装：支持 skipCache、token 自动注入、401 刷新重试
 const KB_API_BASE = `${KB_PORTAL_URL.replace(/\/+$/, '')}/api/v1/products/usp/requirements`;
 const docsRequest = createRequest(KB_API_BASE, 'USP 智库');
@@ -55,6 +63,7 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
   const latestMarkdownRef = useRef<string>('');
   // 预览视图用的 markdown 副本（state 驱动，切到预览时重渲染）
   const [previewMarkdown, setPreviewMarkdown] = useState<string>('');
+  const previewParts = splitInlineSvg(previewMarkdown);
   const outline = previewMarkdown.split('\n').map((line) => {
     const match = /^(#{1,3})\s+(.+?)\s*$/.exec(line);
     return match ? { level: match[1].length, text: match[2].replace(/[*_`]/g, '') } : null;
@@ -217,7 +226,10 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
           /* 预览：渲染当前编辑中的 markdown（含未保存修改），与保存按钮状态解耦 */
           <div className="kb-doc-panel__preview markdown-body">
             {loading ? '加载中…' : previewMarkdown ? (
-              <MarkdownRenderer content={previewMarkdown} />
+              <>
+                <MarkdownRenderer content={previewParts.text} />
+                {previewParts.svg && <img className="kb-doc-panel__diagram" src={previewParts.svg} alt="需求文档示意图" />}
+              </>
             ) : (
               <p style={{ color: 'var(--muted-foreground, #6b7280)', fontSize: 13 }}>暂无内容</p>
             )}
