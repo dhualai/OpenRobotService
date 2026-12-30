@@ -3111,6 +3111,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         setMessages((prev) => prev.map((m) => m.id === assistantId ? {
           ...m, content: kbReply, streaming: false, phase: undefined, statusText: undefined,
         } : m));
+        // 关键：knowledge 模式不走普通流式逐字累积，acc 始终为空。
+        // 若不同步 acc 并标记 drainFinished，finally 块会用空 acc 覆盖掉刚回填的回复
+        // （表现为「后端已 200 返回 reply，前端却显示空气泡」）。
+        acc = kbReply;
+        drainFinished = true;
         // 创建成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
         if (kbCreated) {
           refreshTasks();
