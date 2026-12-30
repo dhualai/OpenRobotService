@@ -37,10 +37,11 @@ interface Props {
   title?: string;
   /** 刷新触发器：父组件在 AI update 后自增此值，强制重新 GET（docId 相同时也能刷新） */
   refreshKey?: number;
+  onCollapse?: () => void;
 }
 
 const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function KnowledgeDocPanel(
-  { docId, title, refreshKey = 0 }, ref,
+  { docId, title, refreshKey = 0, onCollapse }, ref,
 ) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,6 +55,15 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
   const latestMarkdownRef = useRef<string>('');
   // 预览视图用的 markdown 副本（state 驱动，切到预览时重渲染）
   const [previewMarkdown, setPreviewMarkdown] = useState<string>('');
+  const outline = previewMarkdown.split('\n').map((line) => {
+    const match = /^(#{1,3})\s+(.+?)\s*$/.exec(line);
+    return match ? { level: match[1].length, text: match[2].replace(/[*_`]/g, '') } : null;
+  }).filter((item): item is { level: number; text: string } => !!item);
+  const jumpToHeading = (text: string) => {
+    const headings = Array.from(document.querySelectorAll('.kb-doc-panel__preview h1, .kb-doc-panel__preview h2, .kb-doc-panel__preview h3'));
+    const heading = headings.find((node) => node.textContent?.trim() === text);
+    heading?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const editor = useEditor({
     extensions: [
@@ -149,20 +159,22 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
   return (
     <div className="kb-doc-panel">
       <div className="kb-doc-panel__header">
-        <span className="kb-doc-panel__title">{title || '需求文档'}</span>
+        <span className="kb-doc-panel__title" title={title || '需求文档'}>{title || '需求文档'}</span>
         <span className="kb-doc-panel__status">
           {loading ? '加载中…' : savedAt && !dirtyUi ? `已保存 · ${savedAt}` : dirtyUi ? '● 有未保存修改' : ''}
         </span>
+        <button type="button" className="kb-doc-panel__collapse-btn" onClick={onCollapse} aria-label="折叠需求文档">收起</button>
         {/* 智库风格：预览态只暴露「编辑」入口；编辑态才显示保存 + 返回预览 */}
         {viewMode === 'preview' ? (
-          <button
-            type="button"
-            className="kb-doc-panel__edit-btn"
-            onClick={() => setViewMode('edit')}
-            disabled={loading}
-          >
-            ✏️ 编辑
-          </button>
+          <>
+            <button type="button" className="kb-doc-panel__save-btn" onClick={handleSave}
+              disabled={!dirtyUi || saving || loading}>
+              {saving ? '保存中…' : '保存'}
+            </button>
+            <button type="button" className="kb-doc-panel__edit-btn" onClick={() => setViewMode('edit')} disabled={loading}>
+              ✏️ 编辑
+            </button>
+          </>
         ) : (
           <>
             <button
@@ -189,6 +201,16 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
       </div>
       {loadError && <div className="kb-doc-panel__error">{loadError}</div>}
       <div className="kb-doc-panel__body">
+        {viewMode === 'preview' && outline.length > 0 && (
+          <nav className="kb-doc-panel__outline" aria-label="文档目录">
+            <div className="kb-doc-panel__outline-title">文档目录</div>
+            {outline.map((item, index) => (
+              <button key={`${item.text}-${index}`} type="button" style={{ paddingLeft: 8 + item.level * 10 }} onClick={() => jumpToHeading(item.text)}>
+                {item.text}
+              </button>
+            ))}
+          </nav>
+        )}
         {viewMode === 'edit' ? (
           <EditorContent editor={editor} />
         ) : (

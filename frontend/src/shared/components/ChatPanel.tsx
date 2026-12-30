@@ -2373,6 +2373,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 右屏文档：knowledge 模式下已创建/已关联的需求文档 id（create/update 后由后端返回填充）
   const [knowledgeDocId, setKnowledgeDocId] = useState<string>('');
   const [knowledgeDocTitle, setKnowledgeDocTitle] = useState<string>('');
+  const [knowledgeDocCollapsed, setKnowledgeDocCollapsed] = useState(false);
+  const [knowledgeDocWidth, setKnowledgeDocWidth] = useState(50);
   // refreshKey：AI update 后 docId 引用不变时，靠自增此值强制 KnowledgeDocPanel 重新 GET
   const [knowledgeDocRefreshKey, setKnowledgeDocRefreshKey] = useState<number>(0);
   const knowledgeDocPanelRef = useRef<KnowledgeDocPanelHandle | null>(null);
@@ -4911,9 +4913,20 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const showSuggestedRefresh = !debouncedKeyword;
 
   const isKbSplit = chatMode === 'knowledge' && !!knowledgeDocId;
+  const isKbVisible = isKbSplit && !knowledgeDocCollapsed;
+  const startDocResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const move = (e: PointerEvent) => {
+      const width = ((window.innerWidth - e.clientX) / window.innerWidth) * 100;
+      setKnowledgeDocWidth(Math.min(70, Math.max(30, width)));
+    };
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop, { once: true });
+  }, []);
 
   return (
-    <div className={`chat-panel${compact ? ' is-compact' : ''}${isKbSplit ? ' chat-panel--kb-split' : ''}`}>
+    <div className={`chat-panel${compact ? ' is-compact' : ''}${isKbVisible ? ' chat-panel--kb-split' : ''}`} style={{ '--kb-doc-width': `${knowledgeDocWidth}%` } as CSSProperties}>
 
       {/* 左屏容器：普通模式全宽透传；knowledge 分栏模式收进左侧 50% 宽，
           避免右屏文档面板（绝对定位右侧 50%）盖住左屏输入栏 */}
@@ -6056,12 +6069,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
 
       {/* 右屏需求文档视图：仅 knowledge 模式 + 已有 docId 时渲染（AC-1：无 docId 不占位） */}
       {isKbSplit && (
+        <>
+        {!isKbVisible && (
+          <button type="button" className="kb-doc-panel__reopen-btn" onClick={() => setKnowledgeDocCollapsed(false)}>
+            展开需求文档
+          </button>
+        )}
+        <div className={isKbVisible ? '' : 'kb-doc-panel--collapsed'}>
+        {isKbVisible && <div className="kb-doc-panel__resize-handle" onPointerDown={startDocResize} role="separator" aria-label="调整文档区域宽度" />}
         <KnowledgeDocPanel
           ref={knowledgeDocPanelRef}
           docId={knowledgeDocId}
           title={knowledgeDocTitle}
           refreshKey={knowledgeDocRefreshKey}
+          onCollapse={() => setKnowledgeDocCollapsed(true)}
         />
+        </div>
+        </>
       )}
     </div>
   );

@@ -446,8 +446,8 @@ html, body, #root {
 }
 /* knowledge 分栏模式：收进左侧 50% 宽 */
 .chat-panel--kb-split .chat-left-pane {
-  width: 50%;
-  max-width: 50%;
+  width: calc(100% - var(--kb-doc-width, 50%));
+  max-width: calc(100% - var(--kb-doc-width, 50%));
   border-right: 1px solid var(--border, #e5e7eb);
 }
 .chat-panel--kb-split .chat-left-pane .chat-view__messages {
@@ -464,10 +464,19 @@ html, body, #root {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 50%;
+  width: var(--kb-doc-width, 50%);
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+.kb-doc-panel__resize-handle { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
+.kb-doc-panel__resize-handle:hover { background: var(--blue-2, #2563eb); opacity: .35; }
+@media (max-width: 768px) {
+  .chat-panel--kb-split .chat-left-pane { width: 100%; max-width: 100%; }
+  .chat-panel--kb-split .kb-doc-panel {
+    width: 100%;
+    background: var(--background, #fff);
+  }
 }
 
 /* KnowledgeDocPanel 右屏文档编辑器 */
@@ -484,6 +493,26 @@ html, body, #root {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border, #e5e7eb);
   background: var(--muted, #f9fafb);
+}
+.kb-doc-panel__collapse-btn,
+.kb-doc-panel__reopen-btn {
+  border: 1px solid var(--border, #e5e7eb);
+  background: var(--background, #fff);
+  color: var(--muted-foreground, #6b7280);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kb-doc-panel__collapse-btn:hover,
+.kb-doc-panel__reopen-btn:hover { color: var(--foreground, #111); background: var(--muted, #f9fafb); }
+.kb-doc-panel--collapsed { display: none; }
+.kb-doc-panel__reopen-btn {
+  position: absolute;
+  z-index: 5;
+  top: 10px;
+  right: 12px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
 }
 .kb-doc-panel__title {
   font-size: 13px;
@@ -541,9 +570,11 @@ html, body, #root {
 }
 /* 预览视图容器 */
 .kb-doc-panel__preview {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 14px;
+  line-height: 1.8;
   color: var(--foreground, #111);
+  max-width: 900px;
+  margin: 0 auto;
 }
 .kb-doc-panel__error {
   flex-shrink: 0;
@@ -556,8 +587,18 @@ html, body, #root {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 20px 24px 32px;
 }
+.kb-doc-panel__outline {
+  float: left;
+  width: 190px;
+  margin: 0 24px 20px 0;
+  padding: 10px 0;
+  border-right: 1px solid var(--border, #e5e7eb);
+}
+.kb-doc-panel__outline-title { padding: 0 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted-foreground, #6b7280); }
+.kb-doc-panel__outline button { display: block; width: 100%; border: 0; background: transparent; padding-top: 4px; padding-bottom: 4px; text-align: left; font-size: 12px; color: var(--muted-foreground, #4b5563); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-doc-panel__outline button:hover { color: var(--foreground, #111); background: var(--muted, #f9fafb); }
 .kb-doc-panel__editor {
   outline: none;
   min-height: 200px;
