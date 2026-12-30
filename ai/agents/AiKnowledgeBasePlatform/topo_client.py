@@ -17,16 +17,23 @@ import httpx
 # 与前端 KB_PORTAL_URL 同源：staging=/t/app/kb/、production=/p/app/kb/，
 # 但那是前端路由前缀；后端直连 doc-service 的 API 基地址取这里的独立配置。
 def _topo_base_url() -> str:
-    """智库 doc-service 的 API 基地址（不含 /api/v1 后缀）。
+    """智库 doc-service 的 API 基地址（含部署前缀，不含末尾斜杠）。
 
     必须通过环境变量 TOPO_API_BASE_URL 配置，不再硬编码生产地址。
     未配置时直接抛错，避免测试/开发环境误写生产数据。
+
+    测试环境部署在 /t 前缀下：doc-service 真实 API 为 https://host/t/api/v1/...，
+    故 TOPO_API_BASE_URL 应配置为「含部署前缀的根」，例如：
+        测试：https://usp.ep-zl.com/t
+        生产：https://usp.ep-zl.com/p   （或 https://usp.ep-zl.com 直连）
+    本函数统一去掉末尾斜杠，再在 _post/_get 内拼接 /api/v1{path}。
     """
     url = os.getenv("TOPO_API_BASE_URL", "").strip()
     if not url:
         raise RuntimeError(
             "环境变量 TOPO_API_BASE_URL 未配置。请设置为智库 doc-service 的 API 基地址"
-            "（例如 https://usp.ep-zl.com 或测试环境地址），避免测试环境误写生产数据。"
+            "（含部署前缀，如测试 https://usp.ep-zl.com/t、生产 https://usp.ep-zl.com/p），"
+            "避免测试环境误写生产数据。"
         )
     return url.rstrip("/")
 
@@ -73,9 +80,11 @@ class TopoDocClient:
             "title": title,
             "markdown": markdown,
         })
-        # 归一化返回：doc-service 返回结构 {id, title, ...}，url 需按规则拼
+        # 归一化返回：doc-service 返回结构 {id, title, ...}，url 按前端智库详情页规则拼。
+        # 前端智库页面在 {部署前缀}/app/kb/ 下（如 /t/app/kb/usp/requirements/{id}），
+        # 与 API 路径 {base}/api/v1/... 不同，不能直接复用 base 拼详情页地址。
         req_id = str(out.get("id") or "")
-        url = f"{self._base}/{product}/requirements/{req_id}" if req_id else ""
+        url = f"{self._base}/app/kb/{product}/requirements/{req_id}" if req_id else ""
         return {
             "id": req_id,
             "title": out.get("title") or title,
