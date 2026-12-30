@@ -28,12 +28,11 @@ def _dual_tree_history_off_by_default(monkeypatch):
 
     需要历史召回的用例在用例内再 monkeypatch `adapter._recall_history` 覆盖即可。
     """
+
     async def _empty(ticket, config=None):
         return {}, []
 
-    monkeypatch.setattr(
-        "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter._recall_history", _empty
-    )
+    monkeypatch.setattr("ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter._recall_history", _empty)
 
 
 @pytest.fixture(autouse=True)

@@ -7,7 +7,6 @@ import { buildUspVersionOptions, managedVersionsToUspVersions } from '@/shared/u
 import { getUsers, type UserItem } from '@/api/users';
 import type { TicketDraft } from '@/api/ai';
 import { useAuthStore } from '@/stores/auth';
-import { canSubmitUspBaseline } from '@/shared/utils/quickTicket';
 
 const TYPE_OPTIONS = [
   { value: 'bug', label: 'Bug（缺陷）' },
@@ -46,9 +45,7 @@ function versionText(semver: string): string {
 
 /** USP产品快速提单的简化确认弹窗：Bug/需求共用一套表单，类型可切换，版本可改。 */
 export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSaveDraft, onClose }: Props) {
-  const departmentId = useAuthStore((s) => s.departmentId);
-  // USP 能进基线的需求/基线缺陷仅智能规划研究院可提：非本部门只能选「版本待定」走普通 bug/feature
-  const canBaseline = canSubmitUspBaseline(departmentId);
+  const canBaseline = useAuthStore((s) => s.uspProductAccess);
   const [type, setType] = useState<'bug' | 'feature'>('bug');
   // 草稿原始类型：已入库的 requirement/fix 在版本待定时应保持原类型，不被表单二选一压平
   const [originalType, setOriginalType] = useState<TicketDraft['type']>('bug');
@@ -57,7 +54,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
   const [versions, setVersions] = useState<UspVersion[]>([]);
   const [currentVersionId, setCurrentVersionId] = useState<string | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
-  // 指派人只允许选「我们部门」的人（后台 /usp/member-options，智能规划研究院）
+  // 指派人范围由 /usp/member-options 返回的 USP 所属部门决定。
   const [departmentUsers, setDepartmentUsers] = useState<UserItem[]>([]);
   const [departmentLoading, setDepartmentLoading] = useState(false);
   const [steps, setSteps] = useState('');
@@ -82,7 +79,6 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
     setType((draft.type === 'feature' || draft.type === 'requirement') ? 'feature' : 'bug');
     setPriority(str(draft.priority) || '中');
     if (!canBaseline) {
-      // 非本部门不能选具体版本（有具体版本会自动升级为 requirement/fix 入基线）
       setVersionPick({ pending: true });
     } else if (draft.usp_version?.semver) {
       setVersionPick({
@@ -156,7 +152,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
       .finally(() => setVersionsLoading(false));
   }, [visible]);
 
-  // USP 快速单的指派人限定在智能规划研究院（/usp/member-options）。
+  // USP 快速单的指派人限定在 USP 所属部门（/usp/member-options）。
   // 失败只提示，不回落全量用户，避免把非本部门的人加进来。
   useEffect(() => {
     if (!visible) return;
@@ -393,7 +389,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
                 </optgroup>
               )}
               <option value="__pending__">
-                {canBaseline ? '版本待定（后续确认后再关联）' : '版本待定（非本部门仅支持待定）'}
+                {canBaseline ? '版本待定（后续确认后再关联）' : '版本待定（无产品访问权限）'}
               </option>
               {canBaseline && historyVersionOptions.length > 0 && (
                 <optgroup label="历史版本">
@@ -405,7 +401,7 @@ export default function QuickTicketConfirmModal({ visible, draft, onSubmit, onSa
             </select>
             {!canBaseline && (
               <span className="quick-ticket-confirm__note">
-                仅智能规划研究院成员可选择具体版本提交入基线需求或基线缺陷；非本部门只能提交版本待定的普通工单。
+                选择具体版本需要 USP／ORS 产品访问权限；没有权限时可提交版本待定的普通工单。
               </span>
             )}
             {versionsLoading && <span className="quick-ticket-confirm__note">版本加载中…</span>}

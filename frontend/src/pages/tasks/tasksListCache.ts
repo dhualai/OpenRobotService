@@ -32,9 +32,12 @@ export function buildTasksListCacheKeyFromState(s: {
   priorityFilter: string[];
   typeFilter: string[];
   relevanceFilter: string;
+  subFilter: string;
   projectFilter: string[];
   assigneeFilter: string;
   creatorFilter: string;
+  bizCycle: string;
+  bizCategory: string;
   createdStart: string;
   createdEnd: string;
   resolvedStart: string;
@@ -55,9 +58,12 @@ export function buildTasksListCacheKeyFromState(s: {
     priorityFilter: s.priorityFilter,
     typeFilter: s.typeFilter,
     relevanceFilter: s.relevanceFilter,
+    subFilter: s.subFilter,
     projectFilter: s.projectFilter,
     assigneeFilter: s.assigneeFilter,
     creatorFilter: s.creatorFilter,
+    bizCycle: s.bizCycle,
+    bizCategory: s.bizCategory,
     createdStart: s.createdStart,
     createdEnd: s.createdEnd,
     resolvedStart: s.resolvedStart,

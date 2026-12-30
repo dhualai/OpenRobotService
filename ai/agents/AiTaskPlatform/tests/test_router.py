@@ -6,6 +6,7 @@
 
 不调真 LLM：假客户端按需吐 JSON。
 """
+
 import asyncio
 import json
 
@@ -20,8 +21,7 @@ class _LLM:
         self.reply = reply
         self.prompts = []
 
-    async def complete(self, prompt, system_prompt=None, max_tokens=2000,
-                       temperature=0.1, thinking=False):
+    async def complete(self, prompt, system_prompt=None, max_tokens=2000, temperature=0.1, thinking=False):
         self.prompts.append(prompt)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -63,11 +63,15 @@ def test_prompt_asks_for_challenge():
 
 def test_low_confidence_returns_none_not_a_guess():
     """低置信 → None，调用方据此回退（回退到关键词，不是回退到「不是质疑」）。"""
-    out = _full(json.dumps({
-        "intent": "general",
-        "confidence": CONFIDENCE_THRESHOLD - 0.1,
-        "challenge": True,
-    }))
+    out = _full(
+        json.dumps(
+            {
+                "intent": "general",
+                "confidence": CONFIDENCE_THRESHOLD - 0.1,
+                "challenge": True,
+            }
+        )
+    )
     assert out is None
 
 

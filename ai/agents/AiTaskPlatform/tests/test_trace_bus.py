@@ -1,4 +1,5 @@
 """TraceBus span 树契约：父子归属、attribute 合并、settlement、add/pop 兼容。"""
+
 import pytest
 
 from ai.agents.AiTaskPlatform.tracing import TraceBus
@@ -47,7 +48,10 @@ def test_parent_child_and_tree():
     # 扁平 pop 仍能取出每个 span 一条
     flat = bus.pop()
     assert [x["node"] for x in flat] == [
-        "plan", "log_analyze", "retrieve_history", "supervisor.run",
+        "plan",
+        "log_analyze",
+        "retrieve_history",
+        "supervisor.run",
     ]
 
 
@@ -95,6 +99,7 @@ def test_reset_keeps_trace_list_identity():
 
 def test_nest_progress_todos_groups_log_rounds():
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
+
     items = [
         {"id": "planning", "description": "规划", "capability": ""},
         {"id": 1, "description": "分析日志", "capability": "log_analyze"},
@@ -110,20 +115,28 @@ def test_nest_progress_todos_groups_log_rounds():
 
 def test_nest_progress_todos_honors_parent_and_span_events():
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
+
     items = [
         {"id": "hist", "description": "查历史方案", "capability": "retrieve_history"},
-        {"id": "note", "description": "命中已验证方案", "capability": "retrieve_history", "parent_id": "hist"},
+        {
+            "id": "note",
+            "description": "命中已验证方案",
+            "capability": "retrieve_history",
+            "parent_id": "hist",
+        },
         {"id": "log_r1", "description": "R1", "capability": "log_analyze"},
         {"id": "logs", "description": "分析日志", "capability": "log_analyze"},
     ]
-    tree = [{
-        "name": "retrieve_history",
-        "events": [
-            {"name": "retrieve", "ts": 1, "attributes": {"count": 2}},
-            {"name": "R1", "ts": 2, "attributes": {"id": "log_r1"}},
-        ],
-        "children": [],
-    }]
+    tree = [
+        {
+            "name": "retrieve_history",
+            "events": [
+                {"name": "retrieve", "ts": 1, "attributes": {"count": 2}},
+                {"name": "R1", "ts": 2, "attributes": {"id": "log_r1"}},
+            ],
+            "children": [],
+        }
+    ]
     out = nest_progress_todos(items, span_tree=tree)
     hist = next(x for x in out if x["id"] == "hist")
     child_ids = [c["id"] for c in hist["children"]]
@@ -136,24 +149,37 @@ def test_nest_progress_todos_honors_parent_and_span_events():
 
 def _supervisor_tree(log_status="running"):
     """真实埋点形状：supervisor.run →（plan + 各能力）。能力 span 是 plan 的兄弟。"""
-    return [{
-        "span_id": "s1", "name": "supervisor.run", "status": "running",
-        "events": [], "children": [
-            {"span_id": "s2", "name": "plan", "status": "ok",
-             "events": [], "children": []},
-            {"span_id": "s3", "name": "log_analyze", "status": log_status,
-             "events": [{"name": "R1", "ts": 2, "attributes": {"id": "log_r1"}}],
-             "children": []},
-            {"span_id": "s4", "name": "retrieve_history", "status": "ok",
-             "events": [{"name": "retrieve", "ts": 3, "attributes": {"count": 2}}],
-             "children": []},
-        ],
-    }]
+    return [
+        {
+            "span_id": "s1",
+            "name": "supervisor.run",
+            "status": "running",
+            "events": [],
+            "children": [
+                {"span_id": "s2", "name": "plan", "status": "ok", "events": [], "children": []},
+                {
+                    "span_id": "s3",
+                    "name": "log_analyze",
+                    "status": log_status,
+                    "events": [{"name": "R1", "ts": 2, "attributes": {"id": "log_r1"}}],
+                    "children": [],
+                },
+                {
+                    "span_id": "s4",
+                    "name": "retrieve_history",
+                    "status": "ok",
+                    "events": [{"name": "retrieve", "ts": 3, "attributes": {"count": 2}}],
+                    "children": [],
+                },
+            ],
+        }
+    ]
 
 
 def test_nest_progress_todos_mirrors_real_span_tree():
     """过程区结构照搬真实埋点：分析 →（规划 + 各能力）→ 各能力的子步骤/事件。"""
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
+
     items = [
         {"id": "planning", "description": "规划", "capability": ""},
         {"id": 1, "description": "分析日志", "capability": "log_analyze"},
@@ -182,6 +208,7 @@ def test_nest_progress_todos_mirrors_real_span_tree():
 def test_nest_progress_todos_keeps_unmatched_rows_on_top():
     """没有对应 span 的行留在顶层，不因重排丢掉。"""
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
+
     items = [
         {"id": "planning", "description": "规划", "capability": ""},
         {"id": 1, "description": "分析日志", "capability": "log_analyze"},
@@ -195,6 +222,7 @@ def test_nest_progress_todos_keeps_unmatched_rows_on_top():
 def test_span_forest_handles_missing_ids_and_empty_tree():
     """span 缺 span_id、空树都不能炸；什么都没贡献的 span 不留空壳。"""
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
+
     items = [{"id": 1, "description": "分析日志", "capability": "log_analyze"}]
     out = nest_progress_todos(items, span_tree=[{"name": "supervisor.run", "children": []}])
     assert [x["id"] for x in out] == [1], "挂不上的行留在顶层，不因重排丢掉"
@@ -205,12 +233,18 @@ def test_span_forest_handles_missing_ids_and_empty_tree():
 def test_span_node_does_not_override_row_status():
     """行自带 status/phase 时以行为准，span 状态只用来给合成节点定状态。"""
     from ai.agents.AiTaskPlatform.tracing import nest_progress_todos
-    items = [{"id": "planning", "description": "规划", "capability": "",
-              "status": "completed", "phase": "done"}]
-    tree = [{
-        "name": "supervisor.run", "status": "running", "events": [],
-        "children": [{"name": "plan", "status": "running", "events": [], "children": []}],
-    }]
+
+    items = [
+        {"id": "planning", "description": "规划", "capability": "", "status": "completed", "phase": "done"}
+    ]
+    tree = [
+        {
+            "name": "supervisor.run",
+            "status": "running",
+            "events": [],
+            "children": [{"name": "plan", "status": "running", "events": [], "children": []}],
+        }
+    ]
     out = nest_progress_todos(items, span_tree=tree)
     plan = out[0]["children"][0]
     assert plan["status"] == "completed" and plan["phase"] == "done"
@@ -220,6 +254,7 @@ def test_span_node_does_not_override_row_status():
 def test_span_forest_accepts_live_trace_bus_tree():
     """真 TraceBus.tree() 的产出直接喂进来也要能排（校验桩与真实埋点同构）。"""
     from ai.agents.AiTaskPlatform.tracing import TraceBus, nest_progress_todos
+
     bus = TraceBus()
     with bus.start_span("supervisor.run"):
         with bus.start_span("plan"):

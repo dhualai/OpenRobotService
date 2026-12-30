@@ -41,11 +41,14 @@ Runner 启动本地 Mock USP（实现接口目录里的文档化接口），读�
 | `storage-04` | `EMPTY` |
 
 - Mock 的 `POST /api/wcs/task` 会校验 `taskNodeList`、`storageLocationId` 存在、`action ∈ {pick, drop}`，创建后的任务状态固定为 `SCHEDULING`（两轮之间不会自动完成）。
-- Mock 支持 `POST /storagePlatform/storage/queryStorage`（`filters` 支持 `{"field":"occupyState","op":"eq","value":"FULL"|"EMPTY"}`，也支持不传 filters 返回全部）、
-  `GET /api/tasks`（含分页与 status/taskId 过滤）、`GET /api/robots`、`POST /api/robotErrors`、`POST /api/robotAnalysis`、
-  `POST /api/wcs/tasks`（批量创建）；其余目录内接口返回成功信封并记录日志。
-- 默认场景 `full_empty_trigger` 的通过条件：
-  1. 每一轮 `run_once` 不抛异常，请求都打到已登记接口，USP 返回码均为 `"0"`；
+- Mock 支持产品接口（`storage.query`、`task.create`、`task.query`、`wcs/tasks`、`robots`、`robotErrors`、`robotAnalysis` 等）
+  与编排版接口（`POST /TaskFlow/usp/task`（支持 `id` 幂等：同业务单号未终态返回已有任务）、`GET /TaskFlow/usp/tasks`、
+  `POST /TaskFlow/usp/task/cancel/batch`、`POST /TaskFlow/usp/task/precondition|postcondition|release`、
+  `POST /TaskFlow/areaTemplateBindings/resetScan`、`GET /TaskFlow/usp/robots` 等）；其余目录内接口返回成功信封并记录日志。
+- 响应信封：产品接口常见 `{"code": "0", "data": ..., "message": ...}`；编排版 `/TaskFlow/...` 常见 `{"code": 0, "data": ..., "msg": "...", "error": null}`。
+  `UspClient.request()` 两种都兼容（`str(code)` 为 `"0"` 即成功，错误信息取 `message` 或 `msg`），并返回 `data`。
+- 默认场景 `full_empty_trigger` 的通过条件（产品接口与编排版接口实现均适用）：
+  1. 每一轮 `run_once` 不抛异常，请求都打到已登记接口，USP 返回码均为成功；
   2. 连续两轮（库位状态不变）**恰好创建 1 条任务**（幂等，不能重复下单；同一源库位已有在途任务时本轮跳过该源库位）；
   3. 该任务为 `pick(某个 FULL 库位) → drop(某个 EMPTY 库位)` 的合法搬运任务。
 - 通用场景 `basic`：只做 1/异常/接口白名单检查，不要求创建数量。

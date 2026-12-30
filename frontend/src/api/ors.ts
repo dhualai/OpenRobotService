@@ -16,6 +16,7 @@ export const orsProductApi: Omit<
   | 'USP_ROLE_TO_TASK_ROLES'
   | 'TASK_ROLE_FROM_USP_ROLES'
   | 'fetchDefaultParticipants'
+  | 'skipUspCurrentVersion'
 > = {
   uspPortalUrl: portalUrl,
   fetchUspVersions: async () => ({ versions: [], tags: {} }),

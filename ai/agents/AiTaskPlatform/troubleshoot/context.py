@@ -28,6 +28,7 @@ from .resolver import (
     KIND_QUESTION,
     KIND_UNKNOWN,
     classify_kind,
+    declared_kind,
     evidence_hints,
     kind_label,
     resolve_domain,
@@ -55,7 +56,9 @@ class InvestigationContext:
         return self.kind == KIND_FEATURE
 
     def render(self) -> str:
-        if self.domain:
+        if self.domain == "待判断":
+            domain_line = "由本轮规划结合实际业务对象与状态判断；候选知识不代表工单归属。"
+        elif self.domain:
             domain_line = (
                 f"调度 · {self.domain}（依据：{self.domain_reason}"
                 + (
@@ -67,7 +70,7 @@ class InvestigationContext:
         else:
             domain_line = f"未识别为调度领域（{self.domain_reason}），不注入调度排查流程"
         parts = [
-            "## 排查前置（程序生成，优先级高于后文）",
+            "## 排查前置（领域为初筛提示，以实际业务过程和证据为准）",
             f"【工单性质】{kind_label(self.kind)}（依据：{self.kind_reason}）",
             f"【问题领域】{domain_line}",
             "【项目基线】\n" + self.project_baseline,
@@ -147,9 +150,8 @@ def _rules_text(kind: str, *, has_ssh: bool, has_logs: bool) -> str:
         return "先确认这是现场故障还是需求，再决定是否取证；不要凭标题猜。"
     if not has_ssh and not has_logs:
         return (
-            "当前没有现场连接，也没有日志附件。先按现象给出可能原因和验证方法"
-            "（写明是推测），不要编造日志内容；引导工程师补充发生时间、车号、"
-            "日志或开放现场环境。"
+            "当前没有现场连接，也没有日志附件。区分现场反馈与推测，指导工程师在现场核对"
+            "最有用的一项记录。确需补充时只要最小脱敏片段，不要求开放环境或提交完整报文。"
         )
     if has_ssh:
         return (
@@ -167,6 +169,7 @@ def build_investigation_context(
     *,
     query: str = "",
     attachment_paths: Optional[Iterable[str]] = None,
+    semantic: bool = False,
     ssh_env_id: Optional[int] = None,
     has_discussion: bool = False,
 ) -> InvestigationContext:
@@ -176,8 +179,12 @@ def build_investigation_context(
     problem_summary = str(getattr(ctx, "problem_summary", "") or "")
     task_type = str(getattr(ctx, "task_type", "") or "")
 
-    kind, kind_reason = classify_kind(task_type, title, description)
-    domain, domain_reason = resolve_domain(title, description, problem_summary, query)
+    if semantic:
+        kind, kind_reason = declared_kind(task_type)
+        domain, domain_reason = "待判断", ""
+    else:
+        kind, kind_reason = classify_kind(task_type, title, description)
+        domain, domain_reason = resolve_domain(title, description, problem_summary, query)
     project_id = str(getattr(ctx, "project_id", "") or "")
     project_name = str(getattr(ctx, "project_name", "") or "")
     metadata = getattr(ctx, "metadata_info", None)
@@ -213,7 +220,7 @@ def build_investigation_context(
         has_discussion=has_discussion,
     )
     rules = _rules_text(kind, has_ssh=ssh_env_id is not None, has_logs=logs > 0)
-    playbook = load_playbook(domain) if kind == KIND_FAULT else ""
+    playbook = load_playbook(domain) if kind == KIND_FAULT and not semantic else ""
 
     return InvestigationContext(
         kind=kind,
@@ -225,13 +232,14 @@ def build_investigation_context(
         evidence=evidence,
         rules=rules,
         playbook=playbook,
-        suggested_evidence=evidence_hints(domain) if domain else [],
+        suggested_evidence=evidence_hints(domain) if domain and not semantic else [],
     )
 
 
 def build_investigation_for_context(
     ctx: Any,
     *,
+    semantic: bool = False,
     query: str = "",
     ssh_env_id: Optional[int] = None,
     has_discussion: bool = False,
@@ -239,6 +247,7 @@ def build_investigation_for_context(
     """入口层统一调用：附件路径由 context 自己从 ctx.attachments 提取。"""
     return build_investigation_context(
         ctx,
+        semantic=semantic,
         query=query,
         ssh_env_id=ssh_env_id,
         has_discussion=has_discussion,

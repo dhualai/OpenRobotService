@@ -10,7 +10,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.tasks.models.ticket import Ticket, TicketComment, TicketStatus, TicketPriority, TicketType
-from app.models.task import TaskFollower, TaskParticipant, TaskRelatedDismissal, TaskRelation, RelationType, TaskStep, ArchiveReport
+from app.models.task import TaskFollower, TaskParticipant, TaskRelatedDismissal, TaskRelation, RelationType, TaskStep, ArchiveReport, TaskType
 from app.models.task_proxy_relation import TaskProxyRelation, ProxyRelationStatus
 from app.models.identity import UserDB
 from app.modules.tasks.schemas.ticket import TicketCreate, TicketUpdate, TicketCommentCreate, TicketCommentUpdate, TicketQueryParams, TicketFilterRequest, TicketListItemResponse, QuotedComment
@@ -461,6 +461,7 @@ class TicketService:
         )
 
         async with db.begin():
+            _new_participants: List[str] = []
             db_ticket = Ticket(
                 title=ticket_data.title,
                 description=processed_description,
@@ -487,12 +488,13 @@ class TicketService:
             db.add(db_ticket)
             await db.flush()
 
-            # 项目工单默认相关参与人（如张会丽）：只写参与关系，不发通知
+            # 项目工单默认相关参与人（如张会丽）：写参与关系，事务提交后发参与人通知
             for _participant_username in project_default_participants(
                 ticket_data.project_id, ticket_data.project_name,
                 ticket_data.ticket_type, ticket_data.title,
             ):
                 db.add(TaskParticipant(task_id=db_ticket.id, username=_participant_username))
+                _new_participants.append(_participant_username)
 
             # ── USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
             task_type_str = str(getattr(ticket_data.ticket_type, "value", ticket_data.ticket_type) or "").strip().lower()
@@ -521,6 +523,7 @@ class TicketService:
                                 role=_role,
                                 set_by=_set_by_username,
                             ))
+                            _new_participants.append(_uname)
                     if any(_defaults.values()):
                         logger.info(
                             "create_ticket: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
@@ -586,6 +589,19 @@ class TicketService:
         setattr(ticket, "reporter_name", created_by_name)
         setattr(ticket, "assigned_to_name", created_by_name)
         setattr(ticket, "assignee_name", created_by_name)
+
+        # 新建工单时自动加入的默认参与人（项目工单 + USP 默认业务角色）发送参与人通知
+        if _new_participants:
+            try:
+                await NotificationUtils.send_participant_notification(
+                    ticket_id=ticket.id,
+                    title=ticket.title or "",
+                    operator_name=created_by_name or created_by,
+                    user_names=list(set(_new_participants)),
+                    token=token,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"新建工单参与人通知发送失败 ticket_id={ticket.id}: {e}")
 
         # 新建工单通知：显式指派受理人时（双工单工单2 / 直接指派），通知受理人
         import logging
@@ -1014,6 +1030,24 @@ class TicketService:
             )
             return query.where(Ticket.id.in_(participant_subq))
 
+        # 「需求评审待办」：当前用户是该需求单的评审参与人（task_participant_roles），
+        # 且工单正处于「评审」阶段（requirement + curr_step_name='评审'）。
+        # 用于「待我处理」视图把评审人需要打分的需求单纳入待办。
+        # 安全：忽略前端 value，统一用服务端解析的 current_username。
+        if field_type == 'review_participant':
+            if not current_username:
+                return query.where(Ticket.id.is_(None))
+            keys = TicketService._assignee_match_values(current_username)
+            reviewer_subq = select(TaskParticipantRole.task_id).where(
+                TaskParticipantRole.username.in_(keys) if keys
+                else TaskParticipantRole.username == current_username
+            )
+            return query.where(
+                Ticket.id.in_(reviewer_subq),
+                Ticket.task_type == TaskType.REQUIREMENT,
+                Ticket.curr_step_name == "评审",
+            )
+
         # 「与我相关」人工已读/移除：仅 related 视图带此条件，排除当前用户已标记的工单
         if field_type == 'related_dismissed':
             if not current_username:
@@ -1209,6 +1243,19 @@ class TicketService:
             'resolvedAt': (Ticket.resolved_at, 'datetime'),
             'closedAt': (Ticket.closed_at, 'datetime'),
             'deadlineAt': (Ticket.deadline_at, 'datetime'),
+            # 业务周期（本周/本月/本年）统一比较的时间基准：
+            # 需求单/版本单按「要上的时间」（期望交付日 / 计划发布时间），其余工单按创建时间；
+            # 特殊日期为空时回退创建时间，保证每张单都能被周期过滤命中。
+            'bizPeriodAt': (
+                case(
+                    (
+                        Ticket.task_type.in_([TaskType.REQUIREMENT, TaskType.RELEASE]),
+                        func.coalesce(Ticket.expected_delivery_date, Ticket.planned_release_at, Ticket.created_at),
+                    ),
+                    else_=Ticket.created_at,
+                ),
+                'datetime',
+            ),
             # 回合协商：支持按"最近改 step 的操作方侧标识"过滤（assigned/creator）
             'stepUpdatedBy': (Ticket.step_last_updated_by, 'enum'),
             # 当前协商节点是否已协商一致：用于"待我处理"按回合精确过滤
@@ -1217,6 +1264,9 @@ class TicketService:
             'followedBy': (None, 'followed'),
             # 「我参与的」：column 留空，特殊类型 participated 走参与人表子查询
             'participatedBy': (None, 'participated'),
+            # 「需求评审待办」：当前用户在该需求单的评审参与人（task_participant_roles）中，
+            # 且工单正处于「评审」阶段（ticket_type=requirement + curr_step_name=评审）
+            'reviewParticipantBy': (None, 'review_participant'),
             # 「与我相关」人工已读/移除：排除当前用户标记过的工单
             'relatedDismissed': (None, 'related_dismissed'),
             # 「我代提的」：created_by 即代理人，语义与 createdBy 相同但语义更清晰
@@ -1248,6 +1298,27 @@ class TicketService:
             for sort in filter_request.sorts:
                 field = sort.field
                 direction = sort.direction.lower()
+
+                # 「已到期优先」：deadline 已过且仍在办的工单置顶（「待我处理」分类下前端附加此排序键）。
+                # DB 会话固定 UTC（db.py 的 _ensure_utc_session），func.now() 与 naive UTC 的 deadline_at 可直接比较；
+                # 到期口径与 get_user_ticket_stats 一致（不含 pending_requested 时亦保守加入）。
+                if field == 'overdueFirst':
+                    overdue_flag = case(
+                        (
+                            and_(
+                                Ticket.deadline_at.isnot(None),
+                                Ticket.deadline_at < func.now(),
+                                Ticket.status.in_([
+                                    TicketStatus.NEW, TicketStatus.IN_PROGRESS,
+                                    TicketStatus.PENDING_REQUESTED, TicketStatus.PENDING,
+                                ]),
+                            ),
+                            0,
+                        ),
+                        else_=1,
+                    )
+                    query = query.order_by(overdue_flag.asc() if direction == 'asc' else overdue_flag.desc())
+                    continue
 
                 if field not in FIELD_MAPPING:
                     continue

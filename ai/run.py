@@ -50,6 +50,8 @@ if _backend_env.exists():
         os.environ["SECRET_KEY"] = _sk
     if _vals.get("ALGORITHM"):
         os.environ["ALGORITHM"] = _vals["ALGORITHM"]
+    if "USP_ORG_REFERENCE_USER_ID" in _vals:
+        os.environ["USP_ORG_REFERENCE_USER_ID"] = _vals["USP_ORG_REFERENCE_USER_ID"] or ""
 # 硬编码兜底（backend/.env 也不存在时）
 if not os.environ.get("SECRET_KEY"):
     os.environ["SECRET_KEY"] = "change-me-to-a-random-long-secret"
@@ -428,9 +430,17 @@ app.include_router(task_agent_router)
 app.include_router(wecom_router)
 app.include_router(assigner_router)
 
+# ── 挂载 USP 插件中心 demo 路由（在线插件开发 / 插件目录 / 开发任务）──
+from ai.api.plugin_center import router as plugin_center_router
+app.include_router(plugin_center_router)
+
 # ── 挂载 AiDataAnalysisPlatform 路由（数据分析）──────────────
 from ai.agents.AiDataAnalysisPlatform.router import router as analysis_router
 app.include_router(analysis_router, prefix="/api/ai/analysis", tags=["AI数据分析"])
+
+# ── 挂载 AiKnowledgeBasePlatform 路由（智库 Agent）────────────
+from ai.agents.AiKnowledgeBasePlatform.router import router as knowledge_agent_router
+app.include_router(knowledge_agent_router, prefix="/api/ai/knowledge", tags=["智库Agent"])
 
 # ── 静态资源（知识库图片等）───────────────────────────────────
 from ai.config import get_docs_dir, get_ai_config

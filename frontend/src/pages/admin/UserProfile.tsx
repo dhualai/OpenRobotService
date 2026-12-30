@@ -15,7 +15,7 @@ import FilterableSelect from '@/shared/components/FilterableSelect';
 import { UserCircleIcon, AddIcon } from 'tdesign-icons-react';
 import { useAuthStore } from '@/stores/auth';
 import {
-  getMyProfile, getProfileOptions, generateUspUsername, updateMyProfile,
+  getMyProfile, getProfileOptions, generateUspUsername, updateMyProfile, submitDepartmentJoinRequest,
   uploadAvatar, avatarUrl, submitNewCompany, submitNewDepartment,
   getMyTimezone, updateMyTimezone, detectTimezone,
   type MyProfile, type OrgOption, type ProfileFieldOptions,
@@ -90,6 +90,8 @@ export default function UserProfile() {
   const [companyNameDraft, setCompanyNameDraft] = useState('');
   const [departmentIdDraft, setDepartmentIdDraft] = useState('');
   const [departmentNameDraft, setDepartmentNameDraft] = useState('');
+  const [joiningDepartment, setJoiningDepartment] = useState(false);
+  const [joinRequestTicketId, setJoinRequestTicketId] = useState<number | null>(null);
   const [uspUsernameDraft, setUspUsernameDraft] = useState('');
   // USP 密码：已设置时后端返回 "-" 哨兵（选填，留空则保留原密码），未设置时需必填
   const [uspPasswordDraft, setUspPasswordDraft] = useState('');
@@ -282,6 +284,8 @@ export default function UserProfile() {
   const departmentOptions = useMemo(() => {
     return departmentsByCompany[companyNameDraft] || [];
   }, [departmentsByCompany, companyNameDraft]);
+  const needsJoinRequest = departmentIdDraft !== original.departmentId
+    && departmentOptions.some((option) => option.id === departmentIdDraft && option.requires_join_approval);
 
   // 公司选项转为名称数组供 FilterableSelect 使用，pending 项加标记
   const companyNames = useMemo(() => {
@@ -492,6 +496,25 @@ export default function UserProfile() {
     setAppCheckStep('select');
     setTimeout(() => navigate('/app/call', { replace: true }), 300);
   }, [navigate]);
+
+  const requestDepartmentJoin = async () => {
+    if (!needsJoinRequest || joiningDepartment) return;
+    setJoiningDepartment(true);
+    try {
+      const { ticket_id } = await submitDepartmentJoinRequest(departmentIdDraft);
+      setJoinRequestTicketId(ticket_id);
+      setCompanyIdDraft(original.companyId);
+      setCompanyNameDraft(companyOptions.find((option) => option.id === original.companyId)?.name || '');
+      setDepartmentIdDraft(original.departmentId);
+      setDepartmentNameDraft(Object.values(departmentsByCompany).flat()
+        .find((option) => option.id === original.departmentId)?.name || '');
+      Toast({ message: '加入申请已提交', theme: 'success' });
+    } catch (err) {
+      Toast({ message: `申请失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
+    } finally {
+      setJoiningDepartment(false);
+    }
+  };
 
   const saveProfile = useCallback(async () => {
     const trimmedName = (nameDraft || '').trim();
@@ -766,6 +789,8 @@ export default function UserProfile() {
             )}
           </div>
         </Field>
+        {needsJoinRequest && <p role="status">加入该部门须先申请，审核通过前不会变更归属。</p>}
+        {joinRequestTicketId !== null && <p role="status">申请工单 #{joinRequestTicketId} 已提交。</p>}
       </div>
 
       <div style={{ background: '#fff', borderRadius: 12, padding: 16, marginTop: 16 }}>
@@ -849,12 +874,12 @@ export default function UserProfile() {
       <Button
         theme="primary"
         block
-        loading={saving}
-        onClick={saveProfile}
-        disabled={loading}
+        loading={saving || joiningDepartment}
+        onClick={needsJoinRequest ? requestDepartmentJoin : saveProfile}
+        disabled={loading || saving || joiningDepartment}
         style={{ marginTop: 16 }}
       >
-        保存
+        {needsJoinRequest ? '提交加入申请' : '保存'}
       </Button>
 
       <Button theme="danger" variant="outline" block style={{ marginTop: 16 }} onClick={handleLogout}>

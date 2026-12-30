@@ -4,27 +4,13 @@
 验证：override 生效时工单卡读写全部走独立集合、ID 加 test: 命名空间、
 ensure 不写 company 指针；无 override 时行为与旧版一致。
 """
+
 import uuid
 
 import pytest
 
 from ai.core import retrieval
-
-
-class _Vec:
-    def __init__(self, v):
-        self._v = v
-
-    def tolist(self):
-        return self._v
-
-
-class FakeEmbed:
-    async def embed(self, text):
-        return _Vec([0.1] * 8)
-
-    async def get_dimension(self):
-        return 8
+from ai.tests.fakes import FakeEmbed
 
 
 class FakeQdrant:
@@ -100,6 +86,7 @@ def patch_config(monkeypatch):
 
 # ---------------- override 生效 ----------------
 
+
 @pytest.mark.asyncio
 async def test_index_writes_override_collection_and_test_id(patch_config, monkeypatch):
     patch_config["cfg"].ticket_card_collection = "test_ticket_resolutions"
@@ -107,14 +94,18 @@ async def test_index_writes_override_collection_and_test_id(patch_config, monkey
     monkeypatch.setattr(retrieval, "generate_bm25_sparse", lambda t: {1: 1.0})
 
     ok = await svc.index_task_resolution(
-        task_id="770", title="T", root_cause="r", solution_steps="s",
-        problem_summary="p", review_status="approved")
+        task_id="770",
+        title="T",
+        root_cause="r",
+        solution_steps="s",
+        problem_summary="p",
+        review_status="approved",
+    )
     assert ok is True
     col, ids = svc._qdrant.upserted[0]
     assert col == "test_ticket_resolutions"
     # ID 带 test: 命名空间，与生产同号工单不撞
-    assert ids[0] == str(uuid.uuid5(uuid.NAMESPACE_URL,
-                                    "test:yaorenba:task_resolution:770"))
+    assert ids[0] == str(uuid.uuid5(uuid.NAMESPACE_URL, "test:yaorenba:task_resolution:770"))
 
 
 @pytest.mark.asyncio
@@ -125,13 +116,17 @@ async def test_index_without_override_uses_pointer_and_plain_id(patch_config, mo
     monkeypatch.setattr("ai.config.get_active_collection_for", lambda d: "company_20260922")
 
     ok = await svc.index_task_resolution(
-        task_id="770", title="T", root_cause="r", solution_steps="s",
-        problem_summary="p", review_status="approved")
+        task_id="770",
+        title="T",
+        root_cause="r",
+        solution_steps="s",
+        problem_summary="p",
+        review_status="approved",
+    )
     assert ok is True
     col, ids = svc._qdrant.upserted[0]
     assert col == "company_20260922"
-    assert ids[0] == str(uuid.uuid5(uuid.NAMESPACE_URL,
-                                    "yaorenba:task_resolution:770"))
+    assert ids[0] == str(uuid.uuid5(uuid.NAMESPACE_URL, "yaorenba:task_resolution:770"))
 
 
 @pytest.mark.asyncio
@@ -140,8 +135,9 @@ async def test_retrieve_passes_override_collection(patch_config, monkeypatch):
     svc = make_service(monkeypatch)
     captured = {}
 
-    async def fake_domain(query, domain, top_k=3, sub_domain=None,
-                          query_filter=None, skip_rerank=False, collection=""):
+    async def fake_domain(
+        query, domain, top_k=3, sub_domain=None, query_filter=None, skip_rerank=False, collection=""
+    ):
         captured["collection"] = collection
         captured["sub_domain"] = sub_domain
         return []
@@ -158,8 +154,7 @@ async def test_ensure_override_creates_without_writing_pointer(patch_config, mon
     svc = make_service(monkeypatch)
     written = []
 
-    monkeypatch.setattr("ai.config.write_active_collection_for",
-                        lambda d, n: written.append((d, n)))
+    monkeypatch.setattr("ai.config.write_active_collection_for", lambda d, n: written.append((d, n)))
     col = await svc.ensure_task_resolutions_collection()
     assert col == "test_ticket_resolutions"
     assert svc._qdrant.created == ["test_ticket_resolutions"]

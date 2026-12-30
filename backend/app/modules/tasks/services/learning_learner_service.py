@@ -4,11 +4,13 @@
 且只能看到 enabled + active_version>0 的文章和 approved + enabled 的题目。
 答题写入 learning_answers 表用于进度追踪。
 """
+import re
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import and_, case, func, select
 
+from app.models.identity import UserDB
 from app.models.learning import (
     LearningAnswer, LearningArticle, LearningArticleVersion, LearningQuestion, LearningWrongBook,
 )
@@ -22,6 +24,41 @@ def utcnow():
 
 def _actor_id(actor) -> str:
     return str(actor.get("id") or actor.get("username") or "")
+
+
+DIFFICULTY_ORDER = {"easy": 0, "medium": 1, "hard": 2}
+
+
+def _question_difficulty(payload) -> int:
+    """题目的难度排序权重：easy(0) → medium(1) → hard(2)，未知值按 medium。"""
+    value = str((payload or {}).get("difficulty") or "medium").lower()
+    return DIFFICULTY_ORDER.get(value, 1)
+
+
+def _article_sequence(title: str) -> int:
+    """标题中的知识点序号（如「要点(2)」），没有序号时排在有序列号之后。"""
+    match = re.search(r"[(（](\d+)[)）]", title or "")
+    return int(match.group(1)) if match else 999
+
+
+async def _article_difficulty_scores(db, article_ids):
+    """按已审核且启用的当前版本题目平均难度给知识点文章打分。"""
+    if not article_ids:
+        return {}
+    rows = (await db.execute(
+        select(LearningQuestion.article_id, LearningQuestion.payload)
+        .join(LearningArticle, LearningQuestion.article_id == LearningArticle.id)
+        .where(
+            LearningQuestion.article_id.in_(article_ids),
+            LearningQuestion.article_version == LearningArticle.active_version,
+            LearningQuestion.review_status == "approved",
+            LearningQuestion.enabled.is_(True),
+        )
+    )).all()
+    buckets = {}
+    for article_id, payload in rows:
+        buckets.setdefault(article_id, []).append(_question_difficulty(payload))
+    return {article_id: sum(values) / len(values) for article_id, values in buckets.items()}
 
 
 def _published_articles():
@@ -96,10 +133,16 @@ async def list_articles(db, actor, keyword: str = "", page: int = 1):
     if keyword.strip():
         query = query.where(LearningArticle.title.contains(keyword.strip(), autoescape=True))
 
-    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-    articles = (await db.execute(
-        query.order_by(LearningArticle.updated_at.desc()).offset((page - 1) * 20).limit(20)
-    )).scalars().all()
+    articles = list((await db.execute(
+        query.order_by(LearningArticle.created_at.asc(), LearningArticle.id.asc())
+    )).scalars().all())
+    scores = await _article_difficulty_scores(db, [article.id for article in articles])
+    # 知识点文章按题目平均难度从易到难排列；同难度按创建时间稳定排序。
+    articles.sort(key=lambda article: (
+        scores.get(article.id, 2.0), _article_sequence(article.title), article.created_at, article.id,
+    ))
+    total = len(articles)
+    articles = articles[(page - 1) * 20: page * 20]
 
     counts = await _course_counts(db, _actor_id(actor), [article.id for article in articles])
     items = []
@@ -138,9 +181,11 @@ async def get_article(db, actor, article_id: str):
     if not version_row:
         raise HTTPException(422, "文章版本数据异常")
 
-    questions = (await db.execute(
+    questions = list((await db.execute(
         _course_questions(article).order_by(LearningQuestion.created_at, LearningQuestion.id)
-    )).scalars().all()
+    )).scalars().all())
+    # 同一知识点内题目按难度易 → 中 → 难排序，同难度保持原创建顺序。
+    questions.sort(key=lambda item: (_question_difficulty(item.payload), item.created_at, item.id))
 
     answers = (await db.execute(
         _course_answers(user_id, article)
@@ -216,6 +261,48 @@ async def question_count(db, actor):
     article_ids = (await db.execute(_published_articles().with_only_columns(LearningArticle.id))).scalars().all()
     counts = await _course_counts(db, _actor_id(actor), article_ids)
     return {"count": sum(total - answered for total, answered, _ in counts.values())}
+
+
+async def list_leaderboard(db, page: int):
+    """Rank learners by the first time they had answered every currently available question."""
+    articles = _published_articles().with_only_columns(LearningArticle.id, LearningArticle.active_version).subquery()
+    questions = _enabled_questions().with_only_columns(
+        LearningQuestion.id, LearningQuestion.article_id, LearningQuestion.article_version,
+    ).join(articles, and_(
+        LearningQuestion.article_id == articles.c.id,
+        LearningQuestion.article_version == articles.c.active_version,
+    )).cte("leaderboard_questions")
+    first_answers = select(
+        LearningAnswer.user_id,
+        func.min(func.coalesce(LearningAnswer.first_answered_at, LearningAnswer.created_at)).label("first_answered_at"),
+    ).join(questions, and_(
+        LearningAnswer.question_id == questions.c.id,
+        LearningAnswer.article_id == questions.c.article_id,
+        LearningAnswer.article_version == questions.c.article_version,
+    )).group_by(LearningAnswer.user_id, LearningAnswer.question_id).subquery()
+    completed = select(
+        first_answers.c.user_id,
+        func.max(first_answers.c.first_answered_at).label("completed_at"),
+    ).group_by(first_answers.c.user_id).having(
+        func.count() == select(func.count()).select_from(questions).scalar_subquery(),
+    ).subquery()
+
+    page_size = 50
+    offset = (page - 1) * page_size
+    rows = (await db.execute(
+        select(UserDB.name, completed.c.completed_at)
+        .join(completed, UserDB.id == completed.c.user_id)
+        .order_by(completed.c.completed_at, completed.c.user_id)
+        .offset(offset).limit(page_size + 1)
+    )).all()
+    return {
+        "items": [
+            {"rank": rank, "name": (row.name or "").strip() or "未设置姓名",
+             "completed_at": row.completed_at.isoformat() + "Z"}
+            for rank, row in enumerate(rows[:page_size], start=offset + 1)
+        ],
+        "has_next": len(rows) > page_size,
+    }
 
 
 def _visible_wrongbook(user_id):

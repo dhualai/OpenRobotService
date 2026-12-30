@@ -44,11 +44,12 @@ class _UnlimitedStub(BaseCapability):
 def stubs():
     """注册替身后复原注册表，避免污染其它用例的 list_available()。"""
     _LimitedStub.ran = 0
-    CapabilityRegistry.register(_LimitedStub)   # 幂等；上一轮 teardown 摘掉过
+    CapabilityRegistry.register(_LimitedStub)  # 幂等；上一轮 teardown 摘掉过
     CapabilityRegistry.register(_UnlimitedStub)
     yield _LimitedStub
-    for key in [k for k, v in CapabilityRegistry._capabilities.items()
-                if v in (_LimitedStub, _UnlimitedStub)]:
+    for key in [
+        k for k, v in CapabilityRegistry._capabilities.items() if v in (_LimitedStub, _UnlimitedStub)
+    ]:
         CapabilityRegistry._capabilities.pop(key, None)
 
 
@@ -74,7 +75,8 @@ def test_guard_drops_steps_beyond_limit(stubs):
     """计划里排了 4 次 → 只留 2 次，且必须留下明确的「已拦下」说明。"""
     sup = Supervisor(llm_client=None)
     decision = SupervisorDecision(
-        complexity="complex", reasoning="",
+        complexity="complex",
+        reasoning="",
         plan=[{"capability": "quota_stub", "goal": f"g{i}"} for i in range(4)],
     )
     out = sup._guard_decision(decision, ["quota_stub"], max_sub_tasks=8)
@@ -99,8 +101,7 @@ def test_dispatch_refuses_when_exhausted(stubs):
     todo = TodoList()
     todo.add("分析日志", capability="quota_stub")
 
-    results = asyncio.run(sup._dispatch_group(
-        [(0, {"capability": "quota_stub", "goal": "g"})], todo, None))
+    results = asyncio.run(sup._dispatch_group([(0, {"capability": "quota_stub", "goal": "g"})], todo, None))
 
     assert _LimitedStub.ran == 0, "超限就不该跑"
     assert results["quota_stub"]["ok"] is False
@@ -119,9 +120,13 @@ def test_dispatch_within_limit_runs_and_stays_quiet(stubs):
     todo.add("第 1 次", capability="quota_stub")
     todo.add("第 2 次", capability="quota_stub")
 
-    results = asyncio.run(sup._dispatch_group(
-        [(0, {"capability": "quota_stub", "goal": "a"}),
-         (1, {"capability": "quota_stub", "goal": "b"})], todo, None))
+    results = asyncio.run(
+        sup._dispatch_group(
+            [(0, {"capability": "quota_stub", "goal": "a"}), (1, {"capability": "quota_stub", "goal": "b"})],
+            todo,
+            None,
+        )
+    )
 
     assert _LimitedStub.ran == 2
     assert results["quota_stub"]["ok"] is True

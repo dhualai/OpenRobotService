@@ -8,6 +8,8 @@ import './learner.css';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 import { ArticleMediaGallery, extractInlineMediaIds, replaceInlineMediaTokens, useInlineMediaUrls } from '@/pages/admin/learning/ArticleMedia';
 
+const INCORRECT_ANSWER_MESSAGE = '回答错误，请重新作答';
+
 export default function LearnerStudy() {
   const navigate = useNavigate();
   const { articleId } = useParams<{ articleId: string }>();
@@ -51,6 +53,7 @@ export default function LearnerStudy() {
   // 当前题目是否已答过
   const isAnswered = question ? answeredIds.has(question.id) : false;
   const prevAnswered = question ? answeredMap[question.id] : undefined;
+  const correctResult = showResult && lastResult?.is_correct ? lastResult : null;
 
   // 当切换题目时，重置选择状态
   useEffect(() => {
@@ -89,7 +92,7 @@ export default function LearnerStudy() {
         }],
       } : prev);
       refreshCounts();
-      Toast({ message: result.is_correct ? '回答正确！🎉' : '答错了，看看解析吧', theme: result.is_correct ? 'success' : 'warning' });
+      Toast({ message: result.is_correct ? '回答正确！🎉' : INCORRECT_ANSWER_MESSAGE, theme: result.is_correct ? 'success' : 'warning' });
     } catch (err) {
       Toast({ message: `提交失败：${err instanceof Error ? err.message : ''}`, theme: 'error' });
     } finally {
@@ -235,18 +238,16 @@ export default function LearnerStudy() {
               <div className="learner-quiz__options">
                 {question.options.map((opt) => {
                   const isSelected = selected.includes(opt.key);
-                  const correctKey = showResult && lastResult?.correct_answer.includes(opt.key);
-                  const wrongKey = showResult && isSelected && !lastResult?.correct_answer.includes(opt.key);
+                  const correctKey = correctResult?.correct_answer.includes(opt.key);
                   return (
                     <button
                       key={opt.key}
-                      className={`learner-option ${isSelected ? 'is-selected' : ''} ${correctKey ? 'is-correct' : ''} ${wrongKey ? 'is-wrong' : ''}`}
+                      className={`learner-option ${isSelected ? 'is-selected' : ''} ${correctKey ? 'is-correct' : ''}`}
                       onClick={() => toggleOption(opt.key)}
                     >
                       <span className="learner-option__key">{opt.key}</span>
                       <span className="learner-option__text">{opt.text}</span>
                       {correctKey && <Check size={16} className="learner-option__icon is-correct" />}
-                      {wrongKey && <X size={16} className="learner-option__icon is-wrong" />}
                     </button>
                   );
                 })}
@@ -264,28 +265,26 @@ export default function LearnerStudy() {
                 <div className={`learner-quiz__feedback ${prevAnswered.is_correct ? 'is-done-correct' : 'is-done-wrong'}`}>
                   {prevAnswered.is_correct
                     ? <><Check size={16} /> 上次答对了，再答一次也可以</>
-                    : <><X size={16} /> 上次答错了，试试能不能改对</>}
+                    : <><X size={16} /> {showResult ? INCORRECT_ANSWER_MESSAGE : '上次答错了，试试能不能改对'}</>}
                 </div>
               )}
 
               {/* 解析区 */}
-              {showResult && lastResult && (
+              {correctResult && (
                 <div className="learner-quiz__explanation">
-                  <div className="learner-quiz__explanation-title">
-                    {lastResult.is_correct ? '🎉 回答正确！' : '答案不对，看看解析'}
-                  </div>
+                  <div className="learner-quiz__explanation-title">🎉 回答正确！</div>
                   <div className="learner-quiz__ans">
                     <span className="learner-quiz__ans-label">正确答案：</span>
-                    {lastResult.correct_answer.join(' / ')}
+                    {correctResult.correct_answer.join(' / ')}
                   </div>
                   <div className="learner-quiz__ans">
                     <span className="learner-quiz__ans-label">解析：</span>
-                    {lastResult.explanation}
+                    {correctResult.explanation}
                   </div>
-                  {lastResult.source_excerpt && (
+                  {correctResult.source_excerpt && (
                     <div className="learner-quiz__source">
                       <AlertTriangle size={14} />
-                      依据：{lastResult.source_excerpt}
+                      依据：{correctResult.source_excerpt}
                     </div>
                   )}
                 </div>

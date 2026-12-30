@@ -225,18 +225,46 @@ def inherit_members(db: Session, now: datetime) -> None:
     db.flush()
 
 
+def development_versions(rows: list[UspVersion], start: datetime) -> tuple[UspVersion | None, UspVersion | None]:
+    current = None
+    upcoming = None
+    upcoming_start = None
+    for row in rows:
+        row_start = slot_for_row(row)
+        if row_start == start and (current is None or row_priority(row) > row_priority(current)):
+            current = row
+        if not row_start or row_start <= start or not version_parts(row.version_id):
+            continue
+        if upcoming is None or row_start < upcoming_start or (row_start == upcoming_start and row_priority(row) > row_priority(upcoming)):
+            upcoming = row
+            upcoming_start = row_start
+    return current, upcoming
+
+
+def skip_current_version(db: Session, now: datetime, kb_root: Path, current_id: str, target_id: str, actor_id: str) -> None:
+    rows = list(canonical_rows(lock_version_rows(db)).values())
+    start = current_slot(now)
+    current, upcoming = development_versions(rows, start)
+    if not current or not upcoming or canonical_id(current.version_id) != current_id or canonical_id(upcoming.version_id) != target_id:
+        raise ValueError("当前版本或下一排期版本已变化，请刷新后重试")
+    current.version_meta = {**(current.version_meta or {}), "schedule_superseded": True, "schedule_skipped_by": actor_id}
+    upcoming.version_meta = {**manual_metadata(upcoming, now), "development_start": start.isoformat()}
+    db.flush()
+    sync_versions(db, now, kb_root, scan_history=False)
+
+
 def version_listing(db: Session, now: datetime) -> dict:
     rows = list(canonical_rows(list(db.scalars(select(UspVersion)))).values())
     start = current_slot(now)
-    active_rows = [row for row in rows if slot_for_row(row) == start]
-    current = max(active_rows, key=row_priority).version_id if active_rows else None
+    active, upcoming = development_versions(rows, start)
+    current = active.version_id if active else None
     by_id = {canonical_id(row.version_id): row for row in rows if version_parts(row.version_id) or (row.version_meta or {}).get("release")}
     for version_id in db.scalars(select(UspVersionMember.version_id)):
         if version_parts(version_id):
             by_id.setdefault(canonical_id(version_id), None)
     if current is None:
         calendar_parts = version_parts(_proposed_version(start, None))
-        legacy_ids = [version_id for version_id, row in by_id.items() if (row is None or slot_for_row(row) is None) and version_parts(version_id) and version_parts(version_id) <= calendar_parts]
+        legacy_ids = [version_id for version_id, row in by_id.items() if (row is None or (slot_for_row(row) is None and not (row.version_meta or {}).get("schedule_superseded"))) and version_parts(version_id) and version_parts(version_id) <= calendar_parts]
         current = max(legacy_ids, key=version_parts) if legacy_ids else None
     items = []
     for version_id, row in by_id.items():
@@ -244,4 +272,9 @@ def version_listing(db: Session, now: datetime) -> dict:
         status = "当前" if version_id == canonical_id(current or "") else "计划中" if row_start and row_start > start else "历史"
         items.append({"version_id": version_id, "status": status, "development_start": row_start.isoformat() if row_start else None, "release": (row.version_meta or {}).get("release") if row else None})
     items.sort(key=lambda item: (item["development_start"] or "", version_parts(item["version_id"]) or (), item["version_id"]), reverse=True)
-    return {"items": items, "current_version_id": canonical_id(current) if current else None, "next_refresh_at": next_refresh(now).isoformat()}
+    return {
+        "items": items,
+        "current_version_id": canonical_id(current) if current else None,
+        "next_planned_version_id": canonical_id(upcoming.version_id) if active and upcoming else None,
+        "next_refresh_at": next_refresh(now).isoformat(),
+    }

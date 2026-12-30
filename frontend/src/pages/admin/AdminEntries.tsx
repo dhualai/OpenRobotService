@@ -4,11 +4,12 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Loading, Navbar } from 'tdesign-mobile-react';
 import {
   MacUsers, MacTags, MacKeyRound, MacUserCog, MacShuffle, MacScrollText, MacClipboardList,
-  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2,
+  MacTable2, MacWallet, MacFileText, MacCalendarDays, MacBuilding2, MacScrollText as MacPublishIcon, MacPuzzle,
 } from '@/shared/components/macaronIcons';
 import { useAuthStore } from '@/stores/auth';
 import { PERM_DISPATCH_DEV } from '@/shared/constants/dispatchDev';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+import { PERM_PLUGIN_CENTER, PLUGIN_CENTER_ROUTE, canAccessPluginCenter } from '@/shared/constants/pluginCenter';
 import { PERM_TASK_POLICY } from '@/pages/admin/TaskPolicyPage';
 import { PERM_WECOM_SHEETS } from '@/api/wecomSheets';
 import { PERM_WXPAY_ADMIN } from '@/api/wxpay';
@@ -37,6 +38,8 @@ interface EntryGroup {
   tone: string;
   /** 一级菜单本身就是外部独立应用时，点击直接新标签页打开（不进二级列表） */
   external?: string;
+  /** 一级菜单直接跳前端路由（不走 /admin/entries/:id 二级列表），用于整页独立入口 */
+  directPath?: string;
   entries: Entry[];
 }
 
@@ -71,12 +74,14 @@ const entryGroups: EntryGroup[] = [
     tone: 'blue-3',
     entries: [
       { path: '/admin/question-generation', label: '题目生成', desc: 'AI提炼知识点、生成题目与日常题库维护', icon: <MacFileText />, tone: 'blue-2' },
+      { path: '/admin/agv-quiz-manage', label: 'AGV 阳光保卫战题库', desc: 'AGV 阳光保卫战题库维护、Excel 批量导入与启停', icon: <MacClipboardList />, tone: 'blue-2' },
       { path: '/admin/qrcode-manage', label: '二维码管理', desc: '带参数二维码批量创建、发布、状态流转', icon: <MacScrollText />, tone: 'blue-3' },
       { path: '/admin/wecom-sheets', label: '企微表格', desc: '企微智能表格接入、测试连接、定时同步', icon: <MacTable2 />, tone: 'blue-2' },
       { path: '/admin/work-calendar', label: '工作日历', desc: '公司工作时间、法定节假日与调休（工单提醒按此推送）', icon: <MacCalendarDays />, tone: 'blue-3' },
       { path: '/admin/announcements', label: '公告管理', desc: '活动中心公告发布、上下线、置顶', icon: <MacFileText />, tone: 'blue-2' },
       { path: '/admin/wxpay-rewards', label: '奖励管理', desc: '转账测试、转账单查单与撤销、奖励记录', icon: <MacWallet />, tone: 'blue-1' },
       { path: '/admin/knowledge/challenges?view=manage', label: '高价值问题管理', desc: '发布问题与悬赏、处理状态及最佳解答', icon: <MacFileText />, tone: 'blue-2' },
+      { path: '/admin/wechat-article', label: '微信文章', desc: '服务号图文草稿创建、提交发布、状态查询', icon: <MacPublishIcon />, tone: 'blue-3' },
     ],
   },
   {
@@ -88,6 +93,25 @@ const entryGroups: EntryGroup[] = [
       { path: '/admin/operation-logs', label: '操作记录', desc: '操作日志审计与追溯', icon: <MacScrollText />, tone: 'blue-4' },
       { path: '/admin/dispatch-dev', label: '开发者模式', desc: '派单调试、界面图鉴、可达环境、长期记忆', icon: <MacClipboardList />, tone: 'blue-4' },
       { path: '/admin/ai-review-ledger', label: 'AI 检视台账', desc: '每周 PR 检视覆盖、红档意见、采纳率与判定回写', icon: <MacScrollText />, tone: 'blue-4' },
+    ],
+  },
+  {
+    // USP 插件中心：独立全屏页（自带底部三 Tab：在线插件开发 / 插件中心 / 我的插件）。
+    // 短期仅对部门内部开放：按内部权限显示（admin 通配直通），不向普通用户展示。
+    id: 'plugin',
+    label: 'USP插件中心',
+    desc: 'AI 在线插件开发 · 插件市场 · 我的插件',
+    icon: <MacPuzzle />,
+    tone: 'blue-3',
+    directPath: PLUGIN_CENTER_ROUTE,
+    entries: [
+      {
+        path: PLUGIN_CENTER_ROUTE,
+        label: 'USP插件中心',
+        desc: 'AI 在线插件开发 · 插件市场 · 我的插件',
+        icon: <MacPuzzle />,
+        tone: 'blue-3',
+      },
     ],
   },
   {
@@ -115,6 +139,11 @@ const entryGroups: EntryGroup[] = [
 export default function AdminEntries() {
   const navigate = useNavigate();
   const { category } = useParams<{ category: string }>();
+  const isAdmin = useAuthStore((state) => state.isAdmin);
+  const username = useAuthStore((state) => state.username);
+  const name = useAuthStore((state) => state.name);
+  const hasPluginPerm = useAuthStore((state) => state.hasPermission(PERM_PLUGIN_CENTER));
+  const canShowPluginCenter = canAccessPluginCenter({ isAdmin, hasPermission: hasPluginPerm, name, username });
   const canShowDispatchDev = useAuthStore((state) => state.hasPermission(PERM_DISPATCH_DEV));
   const canShowTaskPolicy = useAuthStore((state) => state.hasPermission(PERM_TASK_POLICY));
   const canShowWecomSheets = useAuthStore((state) => state.hasPermission(PERM_WECOM_SHEETS));
@@ -127,6 +156,7 @@ export default function AdminEntries() {
   const visibleGroups = entryGroups.map((group) => ({
     ...group,
     entries: group.entries.filter((entry) =>
+      (entry.path !== PLUGIN_CENTER_ROUTE || canShowPluginCenter) &&
       (entry.path !== '/admin/dispatch-dev' || canShowDispatchDev) &&
       (entry.path !== '/admin/task-policy' || canShowTaskPolicy) &&
       (entry.path !== '/admin/wecom-sheets' || canShowWecomSheets) &&
@@ -135,6 +165,7 @@ export default function AdminEntries() {
       (entry.path !== '/admin/work-calendar' || canShowWorkCalendar) &&
       (entry.path !== '/admin/ai-review-ledger' || canShowAiReviewLedger) &&
       (entry.path !== '/admin/question-generation' || canManageLearning) &&
+      (entry.path !== '/admin/agv-quiz-manage' || canManageLearning) &&
       (entry.path !== '/admin/announcements' || canShowAnnouncement),
     ),
   })).filter((group) => group.entries.length > 0 || group.external);
@@ -143,7 +174,7 @@ export default function AdminEntries() {
   if (category && !selectedGroup) return <Navigate to="/admin/entries" replace />;
 
   const visibleEntries: Entry[] = selectedGroup?.entries ?? visibleGroups.map((group) => ({
-    path: `/admin/entries/${group.id}`,
+    path: group.directPath ?? `/admin/entries/${group.id}`,
     label: group.label,
     desc: group.desc ?? group.entries.map((entry) => entry.label).join(' · '),
     icon: group.icon,

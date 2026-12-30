@@ -47,6 +47,8 @@ export interface SupplementQuestion {
   /** 在途工单的实时接单人（自动派单派到人后即可见；后端会顺带回填快照） */
   ticket_assignee_id?: string | null;
   ticket_assignee_name?: string | null;
+  /** 最近一次人工转派原因（仅接单人/提单人/知识库管理员/审核人可见） */
+  ticket_reassign_reason?: string;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
   /** 最近一次接单人退回原因 / 退回人显示名 / 退回时间 */
@@ -138,7 +140,7 @@ export async function mergeSupplementDrafts(id: string): Promise<string> {
 }
 
 /** 把知识点转成补充工单。assignee 传空串 = 走自动派单；已有在途单会原样返回。
- *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 7 天后。 */
+ *  deadlineAt：UTC ISO 字符串（按接单人时间可调）；不传则后端默认 30 天后。 */
 export async function createSupplementTicket(
   id: string,
   assignee: string,

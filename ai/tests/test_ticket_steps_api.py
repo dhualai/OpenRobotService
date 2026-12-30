@@ -1,4 +1,5 @@
 """提单弹窗处理阶段接口：同名重复阶段去重（工单 #1627）。"""
+
 from types import SimpleNamespace
 
 import ai.api.router as router_mod
@@ -14,7 +15,9 @@ def test_ticket_step_items_dedupes_same_name_preserving_order():
     ]
     steps = router_mod._ticket_step_items(rows)
     assert [(s["id"], s["step_name"]) for s in steps] == [
-        (25, "等待外部条件"), (26, "等待前置工单"), (4, "问题确认"),
+        (25, "等待外部条件"),
+        (26, "等待前置工单"),
+        (4, "问题确认"),
     ]
 
 

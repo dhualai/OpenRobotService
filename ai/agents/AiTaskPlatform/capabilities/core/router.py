@@ -5,11 +5,12 @@
 
 设计约定（见 TASK_AGENT_TARGET_ARCH.md §3）：
   - temperature=0, max_tokens 很低（意图分类很快）
-  - 置信度 < 阈值或解析失败 → 返回 None，调用方（discuss_flow）回退到关键词/默认行为
+  - 置信度 < 阈值或解析失败 → 返回 None，调用方（discuss_flow）交回正常规划
   - 产品无关：不绑定工单/产品
 
 intent 枚举（与 discuss_flow 对齐）：
   - pure_chat      纯闲聊/常识/平台问答 → 走短 prompt，不派工具
+  - workflow       只问本工单流转 → 读取实时状态和角色，不派排查工具
   - log_analysis   有日志附件 & 问日志 → 走日志能力
   - image_analysis 有图片附件 & 问图   → 走图片能力
   - history        查历史相似工单
@@ -28,7 +29,7 @@ from ai.core.logging import get_logger
 logger = get_logger("TASK_AGENT")
 
 # 可用 intent
-INTENTS = ["pure_chat", "log_analysis", "image_analysis", "history", "code", "general"]
+INTENTS = ["pure_chat", "workflow", "project_role", "howto", "attachment_analysis", "log_analysis", "image_analysis", "history", "code", "general"]
 
 # 置信度阈值（低于则回退）
 CONFIDENCE_THRESHOLD = 0.6
@@ -42,38 +43,41 @@ class Router:
     )
 
     @staticmethod
-    def _build_prompt(query: str, has_attachments: bool, has_logs: bool) -> str:
+    def _build_prompt(query: str, has_attachments: bool, has_logs: bool, guide_index: str = "") -> str:
         hint = []
         if has_attachments:
             hint.append("- 有工单附件")
         if has_logs:
             hint.append("- 附件含日志文件")
         hint_str = ("\n".join(hint)) or "- 无附件"
+        guide_hint = (
+            f"- 可选排查指南：{guide_index}。按本轮要学习的方法或待查现象选最相关的至多两项，"
+            "无关选空数组。\n" if guide_index else ""
+        )
+        guide_field = ', "guides": [编号]' if guide_index else ""
         return (
             "判断下面用户问题的意图（从候选里选一个）：\n\n"
             f"## 工单上下文\n{hint_str}\n\n"
             f"## 用户问题\n{query}\n\n"
             "# 意图候选\n"
-            "- pure_chat     : 纯闲聊/礼貌寒暄/问AI能做什么。"
-            "**注意：只要问题涉及工单信息（对接人/项目/车型/配置/状态/进度/方案），"
-            "就不是 pure_chat**，应归为 general。\n"
+            "- pure_chat : 仅社交或询问助手自身能力，无需任何工单信息。\n"
+            "- workflow : 只要求操作本工单或咨询本单当前如何流转、由谁操作。设备操作、USP任务流程不属于工单流转。"
+            "如果还需要技术分析，选相应分析意图并设 also_workflow=true，其他情况为 false。\n"
+            "- project_role : 只查项目主数据里登记的人员。若还涉及故障归因、责任判断或分工，按实际业务意图选择。\n"
+            "- howto : 仅请教操作或排查方法。要求实际查询、解读结果或诊断现场时选相应分析意图。\n"
+            "- attachment_analysis : 需要阅读工单所附文档或综合多种附件。\n"
             "- log_analysis  : 明确要分析日志、看错误/异常/时序\n"
             "- image_analysis: 明确要看图片/截图/照片\n"
             "- history       : 查历史相似工单/参考以前案例\n"
             "- code          : 要看代码/源码/实现逻辑\n"
-            "- general       : 综合问题，需要查工单信息/知识库/方案建议。\n"
-            "  包括但不限于：问对接人/项目经理/销售人员是谁、"
-            "问车型/软件版本/外设/现场信息、问工单状态/进度、"
-            "问排查方法/错误码含义/操作指引、需要分析或建议的问题。\n\n"
+            "- general : 需综合业务背景或多种信息的问题。意图不明确时也选这一项。\n"
             "# 判断原则\n"
-            "- 拿不准时不要判 pure_chat，用 general（宁可多走一遍也不要漏掉需要查信息的问题）\n"
-            "- pure_chat 只限：谢谢/好的/在吗/你是谁/能做什么 这类不需要查任何工单信息的\n\n"
-            "# 另一个字段（顺带判，不要为它多花心思）\n"
-            "- challenge：用户是否在**质疑/推翻此前的结论**"
-            "（「你上次分析错了」「不对吧」「重新看一遍」「之前那个判断有问题」）。\n"
-            "  仅在明确质疑时 true；追问细节、补充信息、换个问法都算 false。\n\n"
-            "输出 JSON（无其他文字）：\n"
-            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false}'
+            "- challenge 表示质疑先前判断或要求重新核验。仅补充信息不算质疑。\n"
+            "- all_images 表示明确需要所有图片，而非只分析所引用的图。\n"
+            "- platform 表示问题对象是摇人吧工单系统自身。提单渠道或现场描述提到的平台名不决定归属。\n"
+            f"{guide_hint}输出 JSON（无其他文字）：\n"
+            '{"intent": "<one of>", "confidence": 0.0~1.0, "challenge": true|false, "also_workflow": true|false, "all_images": true|false, "platform": true|false'
+            + guide_field + '}'
         )
 
     @staticmethod
@@ -94,9 +98,11 @@ class Router:
         if isinstance(data, dict) and data.get("intent") in INTENTS:
             return {
                 "intent": data["intent"],
+                **({"guides": data["guides"]} if isinstance(data.get("guides"), list) else {}),
+                **{k: True for k in ("also_workflow", "all_images", "platform") if data.get(k) is True},
                 "confidence": float(data.get("confidence", 0)),
                 # challenge：用户是否在质疑此前的结论。分类器没给就按「不是」处理（保守）。
-                "challenge": bool(data.get("challenge", False)),
+                "challenge": data.get("challenge") is True,
             }
         return None
 
@@ -107,19 +113,20 @@ class Router:
         query: str,
         has_attachments: bool = False,
         has_logs: bool = False,
+        guide_index: str = "",
     ) -> Optional[dict]:
         """完整分类结果：{"intent","confidence","challenge"}。
 
         调用失败 / 解析失败 / 置信度低于阈值 → **返回 None**，调用方须回退到
-        关键词或默认行为（这是本模块的既定约定，不要在这里编一个默认值糊过去）。
+        正常规划，让规划器结合工单上下文判断。
         """
         if not query or not llm_client:
             return None
         try:
             raw = await llm_client.complete(
-                prompt=cls._build_prompt(query, has_attachments, has_logs),
+                prompt=cls._build_prompt(query, has_attachments, has_logs, guide_index),
                 system_prompt=cls._SYSTEM_PROMPT,
-                max_tokens=60,
+                max_tokens=128 if guide_index else 96,
                 temperature=0.0,
             )
         except Exception as e:

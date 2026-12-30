@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import redis.asyncio as redis
+
 from ai.agents.AiTaskPlatform.services import resolution_worker as worker
 
 
@@ -42,6 +43,7 @@ def test_database_fallback_and_redis_replay(monkeypatch):
     import sys
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
+
     from sqlalchemy import JSON, Column, Integer, create_engine
     from sqlalchemy.orm import declarative_base, sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -59,13 +61,20 @@ def test_database_fallback_and_redis_replay(monkeypatch):
     monkeypatch.setitem(sys.modules, "app.core.db", SimpleNamespace(SessionLocal=session))
     monkeypatch.setitem(sys.modules, "app.models.task", SimpleNamespace(Task=Task))
     now = datetime.now(timezone.utc)
-    meta = {"resolution_gen_state": "pending", "resolution_request_id": "abc",
-            "resolution_requested_at": now.isoformat()}
+    meta = {
+        "resolution_gen_state": "pending",
+        "resolution_request_id": "abc",
+        "resolution_requested_at": now.isoformat(),
+    }
     with session.begin() as db:
         db.add(Task(id=1520, metadata_info=meta))
         db.add(Task(id=1521, metadata_info={**meta, "resolution_claimed": True}))
-        db.add(Task(id=1522, metadata_info={**meta, "resolution_requested_at":
-                                          (now - timedelta(minutes=5)).isoformat()}))
+        db.add(
+            Task(
+                id=1522,
+                metadata_info={**meta, "resolution_requested_at": (now - timedelta(minutes=5)).isoformat()},
+            )
+        )
     assert worker._pending_requests(10) == [(1520, "abc")]
     assert not worker._claim_request(1522, "abc")
     assert not worker._claim_request(1520, "stale")

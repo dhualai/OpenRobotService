@@ -45,18 +45,28 @@ describe('USP auth visibility', () => {
     await useAuthStore.getState().fetchUserDetails('viewer', 'token');
     expect(useAuthStore.getState().uspProductAccess).toBe(grant === true);
     expect(useAuthStore.getState().uspProductVisible).toBe(true);
+    expect(useAuthStore.getState().canSubmitUspBaseline).toBe(false);
     expect(useAuthStore.getState().uspAccessLoading).toBe(false);
   });
 
   it('clears grants on error and logout', async () => {
-    useAuthStore.setState({ uspProductAccess: true, uspProductVisible: true });
+    useAuthStore.setState({ uspProductAccess: true, uspProductVisible: true, canSubmitUspBaseline: true });
     request.mockRejectedValue(new Error('offline'));
     await useAuthStore.getState().fetchUserDetails('viewer', 'token');
     expect(useAuthStore.getState().uspProductAccess).toBe(false);
-    useAuthStore.setState({ uspProductAccess: true, uspProductVisible: true });
+    expect(useAuthStore.getState().canSubmitUspBaseline).toBe(false);
+    useAuthStore.setState({ uspProductAccess: true, uspProductVisible: true, canSubmitUspBaseline: true });
     useAuthStore.getState().logout();
     expect(useAuthStore.getState().uspProductAccess).toBe(false);
     expect(useAuthStore.getState().uspProductVisible).toBeNull();
+    expect(useAuthStore.getState().canSubmitUspBaseline).toBe(false);
+  });
+
+  it('uses server baseline eligibility independently of product access', async () => {
+    request.mockResolvedValue({ usp_product_access: false, can_submit_usp_baseline: true });
+    await useAuthStore.getState().fetchUserDetails('viewer', 'token');
+    expect(useAuthStore.getState().uspProductAccess).toBe(false);
+    expect(useAuthStore.getState().canSubmitUspBaseline).toBe(true);
   });
 
   it.each(['logout', 'account switch'])('ignores a late grant after %s', async (transition) => {

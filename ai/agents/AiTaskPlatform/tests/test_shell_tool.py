@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """只读 CLI 白名单：不打 LLM。"""
+
 from pathlib import Path
 
 from ai.agents.AiTaskPlatform.log_analyzer.shell_tool import run_readonly_shell

@@ -7,6 +7,7 @@
 
 运行：python ai/tests/test_chart_builder.py
 """
+
 import sys
 from pathlib import Path
 
@@ -67,10 +68,19 @@ def _sample_collected() -> dict:
         },
         "risk": {
             "assessment": [
-                {"项目代码": "PROJ001", "项目名称": "示例项目", "风险分数": 85,
-                 "风险等级": "高", "未关闭工单数": 6, "近30天新增工单数": 3,
-                 "AGV数量": 10, "AGV种类": 2, "项目类型": "PK项目",
-                 "人工风险点": "高风险承接", "风险因素": ["未关闭工单 6 条"]},
+                {
+                    "项目代码": "PROJ001",
+                    "项目名称": "示例项目",
+                    "风险分数": 85,
+                    "风险等级": "高",
+                    "未关闭工单数": 6,
+                    "近30天新增工单数": 3,
+                    "AGV数量": 10,
+                    "AGV种类": 2,
+                    "项目类型": "PK项目",
+                    "人工风险点": "高风险承接",
+                    "风险因素": ["未关闭工单 6 条"],
+                },
             ],
             "by_level": {"高": 5, "中": 10, "低": 15},
             "items_dist": {"高": 5, "中": 10, "低": 15},
@@ -90,9 +100,7 @@ def test_build_charts(mods) -> bool:
     ok = True
 
     # 1a. 单值 → 卡片
-    charts, cards = build_charts(
-        ["ticket.total", "ticket.resolve_rate", "ticket.new_count"], collected
-    )
+    charts, cards = build_charts(["ticket.total", "ticket.resolve_rate", "ticket.new_count"], collected)
     assert not charts, "单值指标不应产出图表"
     assert len(cards) == 3, f"期望 3 张卡片，实际 {len(cards)}"
     by_label = {c.label: c for c in cards}
@@ -159,9 +167,21 @@ def test_localize(mods) -> bool:
     assert localized["项目"]["活跃数"] == 3
 
     raw = json.dumps(localized, ensure_ascii=False)
-    for en_key in ("new_count", "resolve_rate", "by_status", "new_by_day",
-                   "active_count", "by_level", "date_range", "ticket", "project", "risk",
-                   "assessment", "high_risk_count", "assessed_count"):
+    for en_key in (
+        "new_count",
+        "resolve_rate",
+        "by_status",
+        "new_by_day",
+        "active_count",
+        "by_level",
+        "date_range",
+        "ticket",
+        "project",
+        "risk",
+        "assessment",
+        "high_risk_count",
+        "assessed_count",
+    ):
         assert en_key not in raw, f"中文化后仍存在英文字段名 {en_key}"
     # 明细列表内的中文 key 原样保留
     assert localized["工单"]["逾期明细"][0]["工单ID"] == 1
@@ -195,11 +215,13 @@ def main():
     print("  chart_builder 单元测试（无需 LLM / 数据库）")
     print("=" * 60)
     mods = _load_platform_modules()
-    ok = all([
-        test_build_charts(mods),
-        test_localize(mods),
-        test_sanitize(mods),
-    ])
+    ok = all(
+        [
+            test_build_charts(mods),
+            test_localize(mods),
+            test_sanitize(mods),
+        ]
+    )
     print("\n" + "=" * 60)
     print("  测试完成：" + ("全部通过" if ok else "存在失败"))
     print("=" * 60)

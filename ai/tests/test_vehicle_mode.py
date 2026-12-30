@@ -9,24 +9,13 @@
 
 DB 用 sqlite 内存库建真实表（不走 MySQL）；memory 用 conftest 的 mock_memory。
 """
-import shutil
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
-# 收集阶段先 import 真包占位：test_report 的 _preload_database_module 在
-# 「sys.modules 里还没有 ai 真包」时会连假 ai/ai.core 空包一起造出来，
-# 污染后续所有 ai.api import（ImportError: get_llm_client from 'ai.core'）。
-# 真包先进 sys.modules → report 只替换 ai.core.database 模块（不造假包），
-# 该替换由下方 fixture 的运行时解析兜住。
-import ai.core.database  # noqa: F401
+from ai.core import database as db_mod
 
-
-# ================================================================
-# 夹具
-# ================================================================
 
 @pytest.fixture
 def vehicle_db(monkeypatch):
@@ -35,17 +24,7 @@ def vehicle_db(monkeypatch):
     StaticPool + check_same_thread=False：内存库单连接复用（否则每个新连接
     都是空库）且允许跨线程（_lookup_qrcode 走 asyncio.to_thread）；
     生产 MySQL 无此问题，仅 sqlite 内存库需要。
-
-    ⚠️ 一律从 sys.modules 直取模块（不走 import as 属性链）：test_report 的
-    _preload_database_module 会把 sys.modules["ai.core.database"] 换成手工副本，
-    而被测函数内是 from-import（命中 sys.modules 副本）——`import as` 走父包
-    属性链拿到的是真包旧对象，patch 它对 from-import 不生效（双实例撕裂，
-    0904 全量回归同款坑）。sys.modules.get 与 from-import 命中同一实例。"""
-    import sys
-
-    db_mod = sys.modules.get("ai.core.database")
-    if db_mod is None:
-        import ai.core.database as db_mod  # noqa: F811
+    """
 
     engine = create_engine(
         "sqlite:///:memory:",
@@ -71,9 +50,16 @@ def kb_tmp(tmp_path):
     return tmp_path
 
 
-def _seed_qrcode(engine, qr_id=101, model="XQE", project="试点项目",
-                 customer="试点客户", location="上海",
-                 status="published", project_code="P-001"):
+def _seed_qrcode(
+    engine,
+    qr_id=101,
+    model="XQE",
+    project="试点项目",
+    customer="试点客户",
+    location="上海",
+    status="published",
+    project_code="P-001",
+):
     """插一条录入信息行（行 id 即扫码 scene 值）。"""
     import sys
 
@@ -83,20 +69,36 @@ def _seed_qrcode(engine, qr_id=101, model="XQE", project="试点项目",
     if db_mod is None:
         import ai.core.database as db_mod  # noqa: F811
     with engine.begin() as conn:
-        conn.execute(insert(db_mod.WechatQrcode).values(
-            id=qr_id, status=status, project_code=project_code,
-            project_name=project, project_location=location,
-            customer_name=customer, vehicle_model=model,
-        ))
+        conn.execute(
+            insert(db_mod.WechatQrcode).values(
+                id=qr_id,
+                status=status,
+                project_code=project_code,
+                project_name=project,
+                project_location=location,
+                customer_name=customer,
+                vehicle_model=model,
+            )
+        )
 
 
-def _make_request(session_id="sess-xqe-1", scene="101", model="XQE",
-                  project_name="弹窗项目", customer_name="弹窗客户", vehicle_code=""):
+def _make_request(
+    session_id="sess-xqe-1",
+    scene="101",
+    model="XQE",
+    project_name="弹窗项目",
+    customer_name="弹窗客户",
+    vehicle_code="",
+):
     """构造请求：项目/客户默认特意与库内 seed 值不同，用于验证「以库内为准」。"""
     from ai.api.vehicle_mode import ModeConfirmRequest
+
     return ModeConfirmRequest(
-        session_id=session_id, scene=scene, model=model,
-        project_name=project_name, customer_name=customer_name,
+        session_id=session_id,
+        scene=scene,
+        model=model,
+        project_name=project_name,
+        customer_name=customer_name,
         vehicle_code=vehicle_code,
     )
 
@@ -104,6 +106,7 @@ def _make_request(session_id="sess-xqe-1", scene="101", model="XQE",
 # ================================================================
 # 手册清单
 # ================================================================
+
 
 def test_list_manual_docs_scans_dir(kb_tmp):
     from ai.api.vehicle_mode import list_manual_docs
@@ -138,6 +141,7 @@ def test_model_to_domain():
 # 扫码行查询规则（按主键精确取行）
 # ================================================================
 
+
 async def test_lookup_qrcode_by_id(vehicle_db):
     from ai.api.vehicle_mode import _lookup_qrcode
 
@@ -156,6 +160,7 @@ async def test_lookup_qrcode_by_id(vehicle_db):
 # ================================================================
 # 模式注册主流程
 # ================================================================
+
 
 async def test_register_mode_success(vehicle_db, kb_tmp, mock_memory, monkeypatch):
     from ai.api import vehicle_mode as vm
@@ -184,10 +189,13 @@ async def test_register_mode_success(vehicle_db, kb_tmp, mock_memory, monkeypatc
     assert mode["location"] == "上海"
 
 
-@pytest.mark.parametrize("seed_kwargs,scene", [
-    (None, "999"),               # 查无此码
-    ({"status": "init"}, "101"),  # 码存在但未发布（未出厂）
-])
+@pytest.mark.parametrize(
+    "seed_kwargs,scene",
+    [
+        (None, "999"),  # 查无此码
+        ({"status": "init"}, "101"),  # 码存在但未发布（未出厂）
+    ],
+)
 async def test_register_mode_unusable_scene_blocks(vehicle_db, mock_memory, seed_kwargs, scene):
     from ai.api import vehicle_mode as vm
 
@@ -227,8 +235,12 @@ async def test_register_mode_empty_model_blocked(vehicle_db, mock_memory):
     # 防御分支：绕过 pydantic 校验直接构造 + 行内车型也为空 → 兜底报错
     _seed_qrcode(vehicle_db, model=None)
     req = vm.ModeConfirmRequest.model_construct(
-        session_id="sess-xqe-1", scene="101", model="", project_name="",
-        customer_name="", vehicle_code="",
+        session_id="sess-xqe-1",
+        scene="101",
+        model="",
+        project_name="",
+        customer_name="",
+        vehicle_code="",
     )
     resp = await vm.register_mode(req, memory_manager=mock_memory)
     assert resp["code"] == 1
@@ -288,6 +300,7 @@ async def test_register_mode_falls_back_to_request_model(vehicle_db, kb_tmp, moc
 # 开场大方向引导题（0930：随机 5 + 故障码保底，服务端直出）
 # ================================================================
 
+
 @pytest.fixture
 def kb_fork(tmp_path):
     """带 9 大类顶层节点的分叉树（### 子节点不算顶层）。"""
@@ -299,7 +312,8 @@ def kb_fork(tmp_path):
         "## 2. 取货失败\n## 3. 卸货/放货异常\n## 4. 堆叠/堆垛失败\n"
         "## 5. 界面报故障码\n## 6. 自检失败/开机异常\n## 7. 充电异常\n"
         "## 8. 车体异常（异响/漏油）\n## 9. 多车/调度异常\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     return tmp_path
 
 
@@ -335,7 +349,7 @@ def test_build_opening_random5_keeps_code():
         op = build_opening(levels, rng=rng)
         assert op is not None
         assert len(op["choices"]) == 4 and len(op["collapsed_choices"]) == 5
-        assert "界面报故障码" in op["choices"]          # 保底在常驻
+        assert "界面报故障码" in op["choices"]  # 保底在常驻
         assert not set(op["choices"]) & set(op["collapsed_choices"])  # 不重叠
         assert op["question"] and op["hint"]
         seen.update(op["choices"] + op["collapsed_choices"])
@@ -378,12 +392,22 @@ async def test_register_mode_opening_none_without_tree(vehicle_db, kb_tmp, mock_
 # 开场题折叠 + 车型资料引导（1012 v2，本分支新增功能）
 # ================================================================
 
+
 def test_build_opening_collapse_arrow_data():
     # 常驻 4 + 折叠剩余的数据形态：前端「展开全部」点击后补渲染 collapsed
     from ai.api.vehicle_mode import build_opening
 
-    cats = ["1. 界面报故障码", "2. 车辆停着不动", "3. 取货失败", "4. 卸货/放货异常",
-            "5. 堆叠失败", "6. 自检失败", "7. 充电异常", "8. 车体异常", "9. 多车调度"]
+    cats = [
+        "1. 界面报故障码",
+        "2. 车辆停着不动",
+        "3. 取货失败",
+        "4. 卸货/放货异常",
+        "5. 堆叠失败",
+        "6. 自检失败",
+        "7. 充电异常",
+        "8. 车体异常",
+        "9. 多车调度",
+    ]
     op = build_opening(cats, rng=__import__("random").Random(1))
     assert len(op["choices"]) == 4 and len(op["collapsed_choices"]) == 5
     assert set(op["choices"]) | set(op["collapsed_choices"]) == set(cats)
@@ -397,12 +421,13 @@ def test_build_vehicle_guide_scans_model_pages(tmp_path):
     xqe.mkdir(parents=True)
     (xqe / "XQE122.md").write_text("# x", encoding="utf-8")
     (xqe / "XQE151.md").write_text("# x", encoding="utf-8")
-    (xqe / "05_车型概览.md").write_text("# x", encoding="utf-8")   # 非型号页排除
+    (xqe / "05_车型概览.md").write_text("# x", encoding="utf-8")  # 非型号页排除
     (xqe / "90_问题清单分类.md").write_text("# x", encoding="utf-8")
 
     assert build_vehicle_guide("XQE", kb_root=tmp_path) == {
         "question": "想了解 XQE 车型信息？点击查看型号介绍",
-        "choices": ["XQE122 车型介绍", "XQE151 车型介绍"]}
+        "choices": ["XQE122 车型介绍", "XQE151 车型介绍"],
+    }
     assert build_vehicle_guide("XQE", kb_root=tmp_path / "nope") is None
 
 
@@ -423,8 +448,7 @@ def kb_dirs(tmp_path):
     + 平铺目录 product_catalog（66 款车型页平铺）。"""
     xqe = tmp_path / "company" / "vehicle_models" / "XQE"
     xqe.mkdir(parents=True)
-    (xqe / "00_故障分叉树.md").write_text(
-        "# 树\n## 1. 车辆停着不动\n", encoding="utf-8")
+    (xqe / "00_故障分叉树.md").write_text("# 树\n## 1. 车辆停着不动\n", encoding="utf-8")
     (xqe / "01_故障码表.md").write_text("# 码\n", encoding="utf-8")
     (xqe / "36_异常处理标准流程SOP.md").write_text("# SOP\n", encoding="utf-8")
     (xqe / "XQE122.md").write_text("# XQE122\n", encoding="utf-8")
@@ -437,25 +461,32 @@ def kb_dirs(tmp_path):
     return tmp_path
 
 
-@pytest.mark.parametrize("model,expected_family,expected_dirs,expected_files,expected_primary", [
-    ("XQE", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    # 型号 → 车系目录：XQE122 / xqe122-2 / XQE-151 / XQE151 全部归到 XQE（生产主力）
-    ("XQE122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    ("xqe122-2", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    ("XQE-151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    ("XQE151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    ("XQE 122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
-    # 车系无目录 → 平铺目录 + 文件名白名单（XQC → product_catalog 三款，排除其它车型）
-    ("XQC", "XQC", ["product_catalog"],
-     {"product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]}, "product_catalog"),
-    # 具体型号在平铺目录里 → 同样落到 product_catalog + 单文件白名单
-    ("XFL201", "XFL", ["product_catalog"], {"product_catalog": ["XFL201.md"]}, "product_catalog"),
-    # KB 里彻底没有的车型 → 回退原值当目录名（不阻塞注册，手册空 + 0 召回）
-    ("ZZZ999", "ZZZ", ["vehicle_models/ZZZ999"], {}, "vehicle_models/ZZZ999"),
-    ("", "", [], {}, ""),
-])
-def test_resolve_model_dirs(kb_dirs, model, expected_family, expected_dirs,
-                            expected_files, expected_primary):
+@pytest.mark.parametrize(
+    "model,expected_family,expected_dirs,expected_files,expected_primary",
+    [
+        ("XQE", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        # 型号 → 车系目录：XQE122 / xqe122-2 / XQE-151 / XQE151 全部归到 XQE（生产主力）
+        ("XQE122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        ("xqe122-2", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        ("XQE-151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        ("XQE151", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        ("XQE 122", "XQE", ["vehicle_models/XQE"], {}, "vehicle_models/XQE"),
+        # 车系无目录 → 平铺目录 + 文件名白名单（XQC → product_catalog 三款，排除其它车型）
+        (
+            "XQC",
+            "XQC",
+            ["product_catalog"],
+            {"product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]},
+            "product_catalog",
+        ),
+        # 具体型号在平铺目录里 → 同样落到 product_catalog + 单文件白名单
+        ("XFL201", "XFL", ["product_catalog"], {"product_catalog": ["XFL201.md"]}, "product_catalog"),
+        # KB 里彻底没有的车型 → 回退原值当目录名（不阻塞注册，手册空 + 0 召回）
+        ("ZZZ999", "ZZZ", ["vehicle_models/ZZZ999"], {}, "vehicle_models/ZZZ999"),
+        ("", "", [], {}, ""),
+    ],
+)
+def test_resolve_model_dirs(kb_dirs, model, expected_family, expected_dirs, expected_files, expected_primary):
     from ai.api.vehicle_mode import resolve_model_dirs
 
     r = resolve_model_dirs(model, kb_root=kb_dirs)
@@ -480,8 +511,7 @@ def test_list_manual_docs_multi_dirs_and_whitelist(kb_dirs):
     from ai.api.vehicle_mode import list_manual_docs_multi
 
     # 车系目录：引导设施（分叉树/故障码表）不外显
-    docs = list_manual_docs_multi(["vehicle_models/XQE"], None, kb_root=kb_dirs,
-                                  exclude_guide_docs=True)
+    docs = list_manual_docs_multi(["vehicle_models/XQE"], None, kb_root=kb_dirs, exclude_guide_docs=True)
     titles = [d["title"] for d in docs]
     assert "36_异常处理标准流程SOP" in titles
     assert "00_故障分叉树" not in titles
@@ -490,8 +520,8 @@ def test_list_manual_docs_multi_dirs_and_whitelist(kb_dirs):
 
     # 平铺目录 + 白名单：只出本族型号页（XFL201 不得混进来）
     docs2 = list_manual_docs_multi(
-        ["product_catalog"], {"product_catalog": ["XQC161.md", "XQC163.md"]},
-        kb_root=kb_dirs)
+        ["product_catalog"], {"product_catalog": ["XQC161.md", "XQC163.md"]}, kb_root=kb_dirs
+    )
     assert [d["title"] for d in docs2] == ["XQC161", "XQC163"]
     assert docs2[0]["path"] == "company/product_catalog/XQC161.md"
 
@@ -503,22 +533,25 @@ def test_list_manual_docs_multi_dirs_and_whitelist(kb_dirs):
     assert list_manual_docs_multi(["NOPE"], None, kb_root=kb_dirs) == []
 
 
-@pytest.mark.parametrize("model,expected_model", [
-    ("XQE122", "XQE122"),        # 生产主力车型
-    ("xqe122-2", "XQE122-2"),    # 小写 + 后缀（生产有 3 条）
-])
+@pytest.mark.parametrize(
+    "model,expected_model",
+    [
+        ("XQE122", "XQE122"),  # 生产主力车型
+        ("xqe122-2", "XQE122-2"),  # 小写 + 后缀（生产有 3 条）
+    ],
+)
 async def test_register_mode_model_resolves_to_series(
-        vehicle_db, kb_dirs, mock_memory, monkeypatch, model, expected_model):
+    vehicle_db, kb_dirs, mock_memory, monkeypatch, model, expected_model
+):
     """录入车型模糊解析到车系目录，手册/分叉树不再是空的。"""
     from ai.api import vehicle_mode as vm
 
     _seed_qrcode(vehicle_db, qr_id=303, model=model)
     monkeypatch.setattr(vm, "_default_kb_root", lambda: kb_dirs)
 
-    resp = await vm.register_mode(_make_request(scene="303", model=model),
-                                  memory_manager=mock_memory)
+    resp = await vm.register_mode(_make_request(scene="303", model=model), memory_manager=mock_memory)
     assert resp["code"] == 0
-    assert resp["data"]["model"] == expected_model   # 展示/追溯用归一后录入串
+    assert resp["data"]["model"] == expected_model  # 展示/追溯用归一后录入串
     assert resp["data"]["model_raw"] == model
     assert resp["data"]["model_family"] == "XQE"
     assert resp["data"]["model_dirs"] == ["vehicle_models/XQE"]
@@ -534,8 +567,7 @@ async def test_register_mode_model_resolves_to_series(
     assert mode["model_primary"] == "vehicle_models/XQE"
 
 
-async def test_register_mode_xqc_flat_catalog(vehicle_db, kb_dirs, mock_memory,
-                                              monkeypatch):
+async def test_register_mode_xqc_flat_catalog(vehicle_db, kb_dirs, mock_memory, monkeypatch):
     """XQC（车系无 SOP 资产）→ 平铺目录本族型号页；无分叉树 → 无开场题。
 
     1A 口径：XQC 先给车型资料页，排障类问题如实答「手册未收录，建议转工单」。
@@ -545,17 +577,17 @@ async def test_register_mode_xqc_flat_catalog(vehicle_db, kb_dirs, mock_memory,
     _seed_qrcode(vehicle_db, qr_id=202, model="XQC")
     monkeypatch.setattr(vm, "_default_kb_root", lambda: kb_dirs)
 
-    resp = await vm.register_mode(_make_request(scene="202", model="XQC"),
-                                  memory_manager=mock_memory)
+    resp = await vm.register_mode(_make_request(scene="202", model="XQC"), memory_manager=mock_memory)
     assert resp["code"] == 0
     assert resp["data"]["model"] == "XQC"
     assert resp["data"]["model_dirs"] == ["product_catalog"]
-    assert resp["data"]["model_files"] == {
-        "product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]}
-    assert [d["title"] for d in resp["data"]["manual_docs"]] == [
-        "XQC161", "XQC163", "XQC201"]
+    assert resp["data"]["model_files"] == {"product_catalog": ["XQC161.md", "XQC163.md", "XQC201.md"]}
+    assert [d["title"] for d in resp["data"]["manual_docs"]] == ["XQC161", "XQC163", "XQC201"]
     # 平铺目录里没有分叉树 → 无开场引导题（如实退化为纯输入框）
     assert resp["data"]["opening"] is None
     # 车型介绍按钮只出本族三款（不把 66 款全塞进来）
     assert resp["data"]["vehicle_guide"]["choices"] == [
-        "XQC161 车型介绍", "XQC163 车型介绍", "XQC201 车型介绍"]
+        "XQC161 车型介绍",
+        "XQC163 车型介绍",
+        "XQC201 车型介绍",
+    ]

@@ -1,0 +1,22 @@
+{
+  "usp_base_url": "http://127.0.0.1:8080",
+  "usp_token": "",
+  "http_timeout_seconds": 10,
+  "poll_interval_seconds": 5,
+  "start_storages": ["storage-01", "storage-04"],
+  "end_storages": ["storage-02", "storage-03"],
+  "order_id_prefix": "TOS-TRANSFER",
+  "order_id_separator": "-",
+  "task_name": "tos_conveyor_transfer",
+  "source_tag": "TOS",
+  "priority": 5,
+  "load_type": "",
+  "notification_url": "",
+  "precondition": false,
+  "postcondition": false,
+  "max_tasks_per_cycle": 1,
+  "storage_query_page_size": 200,
+  "storage_query_max_pages": 5,
+  "in_flight_page_size": 100,
+  "in_flight_max_pages": 3
+}

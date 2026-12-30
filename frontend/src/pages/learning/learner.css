@@ -233,6 +233,79 @@
   gap: 12px;
 }
 
+/* ========== 按分类折叠的课程列表 ========== */
+.learner-category-list {
+  padding: 4px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.learner-category {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.learner-category__head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.learner-category__head:active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 2px 10px color-mix(in oklab, var(--primary) 8%, transparent);
+}
+.learner-category__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.learner-category__chevron {
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 0.18s ease;
+}
+.learner-category__chevron.is-collapsed { transform: rotate(-90deg); }
+.learner-category__name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.learner-category__count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.learner-category__meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.learner-category__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+
 /* 课程卡片 —— 借鉴 learning-article-card */
 .learner-card {
   position: relative;
@@ -271,7 +344,7 @@
 .learner-card__top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   margin-bottom: 10px;
 }
@@ -805,17 +878,23 @@
 }
 
 /* 错题本快捷入口 */
+.learner-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
 .learner-wrongbook-entry {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 12px;
   padding: 12px 14px;
   background: rgba(255, 255, 255, 0.22);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 14px;
   cursor: pointer;
+  text-decoration: none;
   transition: transform 0.1s ease, background 0.15s ease;
 }
 .learner-wrongbook-entry:active {
@@ -853,6 +932,68 @@
 .learner-wrongbook-entry__arrow {
   color: rgba(255, 255, 255, 0.8);
   flex-shrink: 0;
+}
+
+.learner-leaderboard {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.learner-leaderboard h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+.learner-leaderboard > p {
+  margin: 0 0 16px;
+  color: var(--muted-foreground);
+}
+.learner-leaderboard__table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+  font-size: 14px;
+}
+.learner-leaderboard__table :is(th, td) {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.learner-leaderboard__table :is(th, td):first-child,
+.learner-leaderboard__table time {
+  white-space: nowrap;
+}
+.learner-leaderboard__table td:nth-child(2) {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.learner-leaderboard__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.learner-leaderboard__pagination {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+@media (max-width: 480px) {
+  .learner-shortcuts {
+    gap: 8px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry {
+    gap: 8px;
+    padding: 10px 8px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry__icon {
+    width: 32px;
+    height: 32px;
+  }
+  .learner-shortcuts .learner-wrongbook-entry__arrow {
+    display: none;
+  }
 }
 
 /* ========== 错题本 LearnerWrongbook ========== */

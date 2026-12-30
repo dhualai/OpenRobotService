@@ -10,6 +10,8 @@ Wave 2.1 完成：双 Project 合并为单一 `Project` 类（表 `project`，St
 from app.models.base import Base
 from app.models.product_test_report import ProductTestReport
 from app.models.learning import LearningArticle, LearningArticleVersion, LearningQuestion, LearningGeneration, LearningAudit
+# AGV 行业 100 题闯关小游戏
+from app.models.agv_quiz import AgvQuizQuestion, AgvQuizPlay, AgvQuizPvzPlay
 from app.models.knowledge import (
     KnowledgePublication, KnowledgeLike, KnowledgeLikeEvent,
     ArchiveReviewDecision, KnowledgeSettlement, KnowledgeDiscussion,
@@ -269,4 +271,6 @@ __all__ = [
     # wxpay
     "RewardRecord", "RewardStatus", "TransferBill", "TransferBillState",
     "WxpayNotifyLog", "derive_reward_status",
+    # agv quiz
+    "AgvQuizQuestion", "AgvQuizPlay",
 ]

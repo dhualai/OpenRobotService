@@ -3,17 +3,20 @@
 
 调用真实 AiDiagnosisPlatform 方法，通过 mock LLM/Memory/Retriever 注入。
 """
+
 import json
+
 import pytest
 
 from ai.agents.AiDiagnosisPlatform.pipeline import (
-    AiDiagnosisPlatform, AgentState,
+    AgentState,
+    AiDiagnosisPlatform,
 )
-
 
 # ================================================================
 # 1. 状态转换
 # ================================================================
+
 
 class TestStateTransitions:
     """AgentState phase 生命周期：idle → diagnosing → resolved/escalated"""
@@ -41,15 +44,18 @@ class TestStateTransitions:
         # 清除 side_effect 再设 return_value（side_effect 优先级更高）
         platform._llm_client.complete.side_effect = None
         platform._llm_client.complete.return_value = (
-            '```json\n'
-            + json.dumps({
-                "thinking": "给出解答",
-                "action": "answer",
-                "intent": "troubleshoot",
-                "message": "请检查传感器连接线。",
-                "state_update": {"problem_summary": "激光传感器故障"},
-            }, ensure_ascii=False)
-            + '\n```\n请检查传感器连接线。'
+            "```json\n"
+            + json.dumps(
+                {
+                    "thinking": "给出解答",
+                    "action": "answer",
+                    "intent": "troubleshoot",
+                    "message": "请检查传感器连接线。",
+                    "state_update": {"problem_summary": "激光传感器故障"},
+                },
+                ensure_ascii=False,
+            )
+            + "\n```\n请检查传感器连接线。"
         )
         memory = await platform._memory_manager.get_memory(request.session_id)
 
@@ -69,15 +75,18 @@ class TestStateTransitions:
         request = make_request(query="通讯模块报错1999")
         platform._llm_client.complete.side_effect = None
         platform._llm_client.complete.return_value = (
-            '```json\n'
-            + json.dumps({
-                "thinking": "新问题诊断",
-                "action": "answer",
-                "intent": "troubleshoot",
-                "message": "通讯模块超时可能是信号干扰导致。",
-                "state_update": {},
-            }, ensure_ascii=False)
-            + '\n```\n通讯模块超时可能是信号干扰导致。'
+            "```json\n"
+            + json.dumps(
+                {
+                    "thinking": "新问题诊断",
+                    "action": "answer",
+                    "intent": "troubleshoot",
+                    "message": "通讯模块超时可能是信号干扰导致。",
+                    "state_update": {},
+                },
+                ensure_ascii=False,
+            )
+            + "\n```\n通讯模块超时可能是信号干扰导致。"
         )
         memory = await platform._memory_manager.get_memory(request.session_id)
 
@@ -92,6 +101,7 @@ class TestStateTransitions:
 # 2. 转工单意图识别（统一走 LLM，不再用关键词字符串匹配）
 # ================================================================
 
+
 class TestTicketIntent:
     """转工单意图由 LLM 判断，后处理链（_can_submit / _assess_ticket_readiness）兜底"""
 
@@ -100,21 +110,25 @@ class TestTicketIntent:
     async def test_submit_blocked_when_just_submitted(self, platform, make_state, make_request):
         """刚提完单（last_submitted_ticket）+ 无新 problem + LLM 输出 submit → 闭环拦截"""
         state = make_state(
-            phase="resolved", problem_summary="",
+            phase="resolved",
+            problem_summary="",
             last_submitted_ticket={"ticket_id": "T-1", "db_id": 1, "title": "旧工单", "topic": "旧问题"},
         )
         request = make_request(query="帮我转工单")
         platform._llm_client.complete.side_effect = None
         platform._llm_client.complete.return_value = (
-            '```json\n'
-            + json.dumps({
-                "thinking": "用户要求提单",
-                "action": "submit",
-                "intent": "troubleshoot",
-                "message": "好的，已为你生成工单。",
-                "state_update": {},
-            }, ensure_ascii=False)
-            + '\n```\n好的，已为你生成工单。'
+            "```json\n"
+            + json.dumps(
+                {
+                    "thinking": "用户要求提单",
+                    "action": "submit",
+                    "intent": "troubleshoot",
+                    "message": "好的，已为你生成工单。",
+                    "state_update": {},
+                },
+                ensure_ascii=False,
+            )
+            + "\n```\n好的，已为你生成工单。"
         )
         memory = await platform._memory_manager.get_memory(request.session_id)
 
@@ -126,21 +140,26 @@ class TestTicketIntent:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_submit_sets_ticket_collecting_when_fields_missing(self, platform, make_state, make_request):
+    async def test_submit_sets_ticket_collecting_when_fields_missing(
+        self, platform, make_state, make_request
+    ):
         """idle + 无必填字段 + LLM 输出 submit → 拦截为 ask + ticket_collecting 激活"""
         state = make_state(phase="idle", problem_summary="机器人报错")
         request = make_request(query="给我下个工单")
         platform._llm_client.complete.side_effect = None
         platform._llm_client.complete.return_value = (
-            '```json\n'
-            + json.dumps({
-                "thinking": "用户要提单",
-                "action": "submit",
-                "intent": "troubleshoot",
-                "message": "好的，让我帮你提交。",
-                "state_update": {},
-            }, ensure_ascii=False)
-            + '\n```\n好的，让我帮你提交。'
+            "```json\n"
+            + json.dumps(
+                {
+                    "thinking": "用户要提单",
+                    "action": "submit",
+                    "intent": "troubleshoot",
+                    "message": "好的，让我帮你提交。",
+                    "state_update": {},
+                },
+                ensure_ascii=False,
+            )
+            + "\n```\n好的，让我帮你提交。"
         )
         memory = await platform._memory_manager.get_memory(request.session_id)
 
@@ -152,10 +171,13 @@ class TestTicketIntent:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("query", [
-        "怎么调试激光传感器",
-        "我不转工单，就问问这个报错什么意思",
-    ])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "怎么调试激光传感器",
+            "我不转工单，就问问这个报错什么意思",
+        ],
+    )
     async def test_non_submit_query_not_blocked(self, platform, make_state, make_request, query):
         """普通查询或否定句 → LLM 正常应答，不被提单拦截"""
         state = make_state(phase="idle")
@@ -171,6 +193,7 @@ class TestTicketIntent:
 # ================================================================
 # 3. LLM 输出解析（_parse_agent_output 纯同步方法）
 # ================================================================
+
 
 class TestParseAgentOutput:
     """_parse_agent_output 处理各种 LLM 输出格式"""
@@ -207,13 +230,16 @@ class TestParseAgentOutput:
         """state_update 子结构为 null/数组/字符串时不能抛异常打断整轮。"""
         p = AiDiagnosisPlatform()
         state = AgentState(session_id="s")
-        p._apply_state_update(state, {
-            "ticket_type": "bug",
-            "ruled_out": None,
-            "hypotheses": "不是列表",
-            "collected_info": [],
-            "required_fields": "不是字典",
-        })
+        p._apply_state_update(
+            state,
+            {
+                "ticket_type": "bug",
+                "ruled_out": None,
+                "hypotheses": "不是列表",
+                "collected_info": [],
+                "required_fields": "不是字典",
+            },
+        )
         assert state.ticket_type == "bug"
         assert state.ruled_out == []
         assert state.hypotheses == ["不是列表"]
@@ -223,13 +249,12 @@ class TestParseAgentOutput:
     def test_reset_state_records_numeric_ticket_id(self):
         """上一单对外引用的是数字工单号，不是 AI 内部编号（#595 引用回归）。"""
         from types import SimpleNamespace
+
         from ai.agents.AiDiagnosisPlatform.pipeline import _reset_state_after_submit
 
         state = AgentState(session_id="s")
         memory = SimpleNamespace(turns=[{"role": "user", "content": "上一单"}], metadata={})
-        _reset_state_after_submit(
-            state, memory,
-            {"ticket_id": "AI-abc-123", "title": "上一单"}, db_id=595)
+        _reset_state_after_submit(state, memory, {"ticket_id": "AI-abc-123", "title": "上一单"}, db_id=595)
         assert state.last_submitted_ticket["ticket_id"] == "595"
         assert state.last_submitted_ticket["ai_ticket_id"] == "AI-abc-123"
 
@@ -286,6 +311,7 @@ class TestParseAgentOutput:
 # 5. 状态更新（_apply_state_update 纯同步方法）
 # ================================================================
 
+
 class TestStateUpdate:
     """_apply_state_update 合并 LLM 提炼的信息到 AgentState"""
 
@@ -302,14 +328,19 @@ class TestStateUpdate:
         assert state.problem_summary == "新的问题摘要"
 
     def test_update_filter_useless_values(self, updater):
-        """"无"/"不清楚"/"不知道" 是用户明确回答，保留为标准值以满足固定字段。"""
+        """ "无"/"不清楚"/"不知道" 是用户明确回答，保留为标准值以满足固定字段。"""
         state = AgentState(session_id="test")
-        updater(state, {"collected_info": {
-            "location": "华大",
-            "robot_type": "无",
-            "error_code": "不清楚",
-            "fault": "不知道",
-        }})
+        updater(
+            state,
+            {
+                "collected_info": {
+                    "location": "华大",
+                    "robot_type": "无",
+                    "error_code": "不清楚",
+                    "fault": "不知道",
+                }
+            },
+        )
         assert state.collected_info.get("location") == "华大"
         assert state.collected_info["robot_type"] == "无"
         assert state.collected_info["error_code"] == "无"

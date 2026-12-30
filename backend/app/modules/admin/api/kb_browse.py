@@ -195,6 +195,27 @@ DIR_LABELS = {
     # 行业知识
     "navigation": "导航规范",
     "standards": "行业标准",
+    "market": "行业与市场",
+    "products": "产品与选型",
+    "dispatch": "运动控制与调度",
+    "safety_power_comm": "安全与供电通信",
+    "integration": "系统集成",
+    "scenarios": "场景解决方案",
+    "delivery": "实施与交付",
+    "operations": "运维与故障",
+    "business": "案例与商务",
+    "governance": "知识治理",
+    "行业与市场": "行业与市场",
+    "术语与指标": "术语与指标",
+    "产品与选型": "产品与选型",
+    "运动控制与调度": "运动控制与调度",
+    "安全与供电通信": "安全与供电通信",
+    "系统集成": "系统集成",
+    "场景解决方案": "场景解决方案",
+    "实施与交付": "实施与交付",
+    "运维与故障": "运维与故障",
+    "案例与商务": "案例与商务",
+    "知识治理": "知识治理",
     # 其他
     "media": "图片",
 }
@@ -272,6 +293,7 @@ _UUID_TAIL = re.compile(r"_[0-9a-f]{8}-[0-9a-f]{3}$", re.I)
 
 
 _CARD_FILE = re.compile(r"^KB-[A-Z]+-\d+\.md$", re.I)
+_ARTICLE_FILE = re.compile(r"^\d{2}_.+\.md$")
 
 
 def _card_title(p: Path) -> str:
@@ -290,6 +312,17 @@ def _card_title(p: Path) -> str:
         return m.group(1).strip().strip("\"'")[:60]
     m = re.search(r"^#\s+(.+)$", head, re.M)
     return m.group(1).strip()[:60] if m else ""
+
+
+def _article_title(p: Path) -> str:
+    """行业知识点文章取正文 H1 作为前端展示名（去掉 01_ 编号和 .md）。"""
+    try:
+        with open(p, encoding="utf-8") as fh:
+            head = fh.read(1200)
+    except OSError:
+        return ""
+    m = re.search(r"^#\s+(.+)$", head, re.M)
+    return m.group(1).strip()[:100] if m else ""
 
 
 def _label(name: str) -> str:
@@ -408,6 +441,10 @@ def kb_tree(path: str = Query("", description="相对 kb 根的目录路径")) -
                 title = _card_title(e)
                 if title:
                     label = title
+            elif _ARTICLE_FILE.match(e.name):
+                title = _article_title(e)
+                if title:
+                    label = title
             files.append({"name": e.name, "label": label, "path": rel,
                           "size": e.stat().st_size})
 
@@ -438,7 +475,7 @@ def kb_file(path: str = Query(..., description="md 相对路径")) -> Dict[str, 
     return {"code": 0, "data": {
         "path": _virt_rel(p.relative_to(KB_ROOT).as_posix()),
         "name": p.name,
-        "label": _label(p.name),
+        "label": (_article_title(p) if _ARTICLE_FILE.match(p.name) else "") or _label(p.name),
         "size": p.stat().st_size,
         "content": text,
         # 库内图片短时签名（<img> 带不了 Authorization 头，且不能把 JWT 拼进 URL）

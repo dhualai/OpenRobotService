@@ -185,7 +185,7 @@ describe('ChatPanel Skill 生成文件', () => {
     await flush();
   });
 
-  it('文本问答首帧不先闪「思考中…」，依次显示「检索资料中…」→「思考中…」', async () => {
+  it('文本问答首帧不先闪「思考中…」，依次显示「检索知识库中…」→「思考中…」', async () => {
     const gates: Array<(() => void) | undefined> = [];
     const waitGate = (index: number) => new Promise<void>((resolve) => { gates[index] = resolve; });
     const chunks = [
@@ -243,7 +243,7 @@ data: {}
     expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull();
 
     await act(async () => { gates[0]?.(); await Promise.resolve(); });
-    await waitFor(() => expect(within(view.container).getByLabelText('AI 检索资料中…')).toBeTruthy());
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 检索知识库中…')).toBeTruthy());
     expect(within(view.container).queryByLabelText('AI 思考中…')).toBeNull();
 
     await act(async () => { gates[2]?.(); await Promise.resolve(); });
@@ -387,4 +387,115 @@ data: {}
     expect(await within(view.container).findByText('[未收到 AI 回复，请重试]')).toBeTruthy();
     await flush();
   });
+
+  it('代码工具 status：start 显示真实阶段（含版本对比），end 保持，正文开始后清除', async () => {
+    Object.defineProperty(window.navigator, 'language', { value: 'zh-CN', configurable: true });
+    const gates: Record<number, Promise<void>> = {};
+    const resolvers: Record<number, (() => void)> = {};
+    for (const idx of [2, 4, 6]) {
+      gates[idx] = new Promise<void>((resolve) => { resolvers[idx] = resolve; });
+    }
+    const chunks = [
+      `event: message_created\ndata: {"message_id":77}\n\n`,
+      `event: status\ndata: {"stage":"tool","phase":"start","tool":"search_code","label_key":"status_searching_code","label":"查找代码中…"}\n\n`,
+      `event: status\ndata: {"stage":"tool","phase":"end","tool":"search_code","status":"ok","elapsed_ms":120}\n\n`,
+      `event: status\ndata: {"stage":"tool","phase":"start","tool":"search_version_diff","label_key":"status_comparing_versions","label":"对比版本差异中…","detail":{"from_version":"2.5.3","to_version":"2.7.3"}}\n\n`,
+      `event: status\ndata: {"stage":"tool","phase":"end","tool":"search_version_diff","status":"ok","elapsed_ms":800}\n\n`,
+      `event: status\ndata: {"stage":"organizing","label_key":"status_organizing","label":"正在整理结论…"}\n\n`,
+      `data: {"token":"最终结论：升级后需检查该配置项。"}\n\n`,
+      `event: result\ndata: {"action":"answer","message":"最终结论：升级后需检查该配置项。"}\n\n`,
+      `event: done\ndata: {}\n\n`,
+    ];
+    const encoder = new TextEncoder();
+    let step = 0;
+    mockAskStream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (step === 2) await gates[2];
+            if (step === 4) await gates[4];
+            if (step === 6) await gates[6];
+            if (step >= chunks.length) return { done: true, value: undefined };
+            const value = encoder.encode(chunks[step]);
+            step += 1;
+            return { done: false, value };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('升级后有什么变化');
+
+    // 第一个工具 start 立即显示
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 查找代码中…')).toBeTruthy());
+
+    // 等待最小展示时长后放行 end + 版本对比 start
+    await act(async () => { await new Promise((r) => setTimeout(r, 660)); resolvers[2](); });
+    await waitFor(() => expect(
+      within(view.container).getByLabelText('AI 对比版本差异中…')).toBeTruthy(),
+      { timeout: 2000 });
+    // 长文案必须放在可换行文本容器内（否则逐字 flex 项会横向撑出屏幕）
+    const versionTyping = within(view.container).getByLabelText('AI 对比版本差异中…');
+    expect(versionTyping.querySelector('.chat-bubble__typing-text')?.textContent)
+      .toBe('对比版本差异中…');
+
+    // 等待最小展示时长后放行 organizing
+    await act(async () => { await new Promise((r) => setTimeout(r, 660)); resolvers[4](); });
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 正在整理结论…')).toBeTruthy(), { timeout: 2000 });
+
+    // 正文开始：清除进度，正常显示结论，且不残留 pending 状态
+    await act(async () => { resolvers[6](); });
+    await waitFor(() => expect(within(view.container).getByText('最终结论：升级后需检查该配置项。')).toBeTruthy());
+    expect(within(view.container).queryByLabelText('AI 正在整理结论…')).toBeNull();
+    expect(within(view.container).queryByLabelText('AI 查找代码中…')).toBeNull();
+    await flush();
+  });
+
+  it('tool 状态 label_key 映射：核对字段与配置中…', async () => {
+    Object.defineProperty(window.navigator, 'language', { value: 'zh-CN', configurable: true });
+    const gate = new Promise<void>((resolve) => {
+      (globalThis as unknown as { __resolveFactGate?: () => void }).__resolveFactGate = resolve;
+    });
+    const chunks = [
+      `event: message_created\ndata: {"message_id":78}\n\n`,
+      `event: status\ndata: {"stage":"tool","phase":"start","tool":"lookup_fact","label_key":"status_checking_facts","label":"核对字段与配置中…"}\n\n`,
+      `data: {"token":"答案"}\n\n`,
+      `event: result\ndata: {"action":"answer","message":"答案"}\n\n`,
+      `event: done\ndata: {}\n\n`,
+    ];
+    const encoder = new TextEncoder();
+    let step = 0;
+    mockAskStream.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (step === 2) await gate;
+            if (step >= chunks.length) return { done: true, value: undefined };
+            const value = encoder.encode(chunks[step]);
+            step += 1;
+            return { done: false, value };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    });
+    storeRef = useWorkbenchStore as unknown as typeof storeRef;
+    const view = renderPanel();
+    await flush();
+    await sendMessage('20050 是什么错误');
+    await waitFor(() => expect(within(view.container).getByLabelText('AI 核对字段与配置中…')).toBeTruthy());
+    await act(async () => {
+      (globalThis as unknown as { __resolveFactGate?: () => void }).__resolveFactGate?.();
+    });
+    await waitFor(() => expect(within(view.container).getByText('答案')).toBeTruthy());
+    await flush();
+  });
+
 });

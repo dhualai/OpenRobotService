@@ -7,8 +7,8 @@
 
 注：本文件用合成工单号/文本，不引用任何真实数据，也不连库。
 """
-from ai.agents.AiTaskPlatform.contexts import contexts
-from ai.agents.AiTaskPlatform.contexts import comments
+
+from ai.agents.AiTaskPlatform.contexts import comments, contexts
 from ai.agents.AiTaskPlatform.runtime import report_cache
 from ai.agents.AiTaskPlatform.schemas import TaskContext
 
@@ -79,7 +79,8 @@ def test_each_ticket_gets_its_own_report(monkeypatch):
     report_cache.clear()
     report_cache.put("1", "工单一的报告")
     monkeypatch.setattr(
-        contexts, "load_referenced_task_context",
+        contexts,
+        "load_referenced_task_context",
         lambda rid: TaskContext(task_id=rid, title=f"标题{rid}"),
     )
     monkeypatch.setattr(comments, "load_discussion", lambda rid, limit=10: "")

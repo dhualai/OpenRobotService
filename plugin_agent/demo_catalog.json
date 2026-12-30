@@ -1,0 +1,62 @@
+[
+  {
+    "id": "usp.log_viewer",
+    "name": "日志望远镜",
+    "version": "0.4.0",
+    "cat": "只读",
+    "tags": ["运维", "只读"],
+    "color": "sky",
+    "icon": "log",
+    "desc": "supervisor 与各子平台业务日志实时查看、跨文件关键词搜索、上下文回放。纯只读，不写任何文件、不调任何模块接口。",
+    "installed": false,
+    "destructive": false
+  },
+  {
+    "id": "usp.robot_park",
+    "name": "一键停机",
+    "version": "0.2.0",
+    "cat": "编排",
+    "tags": ["编排", "设备控制"],
+    "color": "rose",
+    "icon": "power",
+    "desc": "把 base 的三个原子动作编排成场景动作：断接单 → 结束任务 → 机器人侧停止 → 轮询确认；超时只报 PARTIAL。",
+    "installed": false,
+    "destructive": true
+  },
+  {
+    "id": "usp.mqtt_scope",
+    "name": "报文望远镜",
+    "version": "0.2.0",
+    "cat": "只读",
+    "tags": ["MQTT", "只读"],
+    "color": "sky",
+    "icon": "wave",
+    "desc": "直连 broker 订阅适配器 topic，把 VDA5050 风格的报文选段翻成人话：位置、朝向、电量、当前任务、动作状态、叉高侧移。",
+    "installed": false,
+    "destructive": false
+  },
+  {
+    "id": "usp.order_sim",
+    "name": "方向下发器",
+    "version": "0.2.0",
+    "cat": "适配",
+    "tags": ["仿真", "MQTT"],
+    "color": "lilac",
+    "icon": "move",
+    "desc": "选一台仿真车，模拟 base 下发 VDA5050 order 让车真的走一段；默认 dryRun，必须显式 confirm=true 才下发。",
+    "installed": false,
+    "destructive": true
+  },
+  {
+    "id": "usp.elevator_access",
+    "name": "提升机接入",
+    "version": "0.2.0",
+    "cat": "适配",
+    "tags": ["设备", "外设"],
+    "color": "mint",
+    "icon": "lift",
+    "desc": "调外设平台接提升机：查状态、前置校验、下发移层/开关门/复位，下发后轮询 currentFloor 与门状态确认是否真的到位。",
+    "installed": false,
+    "destructive": true
+  }
+]

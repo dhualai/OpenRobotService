@@ -2,9 +2,11 @@
 
 不碰真库：_Profiles 直接猴补内存数据，LLM 路径 monkeypatch 成可控返回。
 """
+
 import asyncio
-import sys
 import os
+import sys
+
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,12 +23,30 @@ class _Mem:
 def _profiles():
     p = pr._Profiles()
     p.by_code = {
-        "P1": {"code": "P1", "name": "XNA 智能工厂项目", "desc": "",
-               "stage": "正在实施", "region": "杭州", "ext_vehicles": []},
-        "P2": {"code": "P2", "name": "旧厂改造项目", "desc": "",
-               "stage": "项目中止", "region": "杭州", "ext_vehicles": []},
-        "P3": {"code": "P3", "name": "XNA 二期扩建", "desc": "",
-               "stage": "验收运营", "region": "苏州", "ext_vehicles": []},
+        "P1": {
+            "code": "P1",
+            "name": "XNA 智能工厂项目",
+            "desc": "",
+            "stage": "正在实施",
+            "region": "杭州",
+            "ext_vehicles": [],
+        },
+        "P2": {
+            "code": "P2",
+            "name": "旧厂改造项目",
+            "desc": "",
+            "stage": "项目中止",
+            "region": "杭州",
+            "ext_vehicles": [],
+        },
+        "P3": {
+            "code": "P3",
+            "name": "XNA 二期扩建",
+            "desc": "",
+            "stage": "验收运营",
+            "region": "苏州",
+            "ext_vehicles": [],
+        },
     }
     p.vehicle_map = {"XNA": {"P1", "P3"}}
     p.customer_map = {"某某锂电": {"P1"}}
@@ -41,10 +61,10 @@ def test_stage_is_tier_not_score():
     monkey.setattr(pr, "_PROFILES", _profiles())
     try:
         # 纯信号分不含阶段：P1(实施) 与 P2(中止) 同区域同分
-        sig = {"vehicles": [], "customers": [], "regions": ["杭州"],
-               "project_codes": [], "project_names": []}
-        assert pr._score_project(sig, pr._PROFILES.by_code["P1"]) == \
-               pr._score_project(sig, pr._PROFILES.by_code["P2"])
+        sig = {"vehicles": [], "customers": [], "regions": ["杭州"], "project_codes": [], "project_names": []}
+        assert pr._score_project(sig, pr._PROFILES.by_code["P1"]) == pr._score_project(
+            sig, pr._PROFILES.by_code["P2"]
+        )
 
         # 推荐结果里：XNA 命中时 P1（实施中）入选，P3（验收运营）被剔除
         class _Mem:
@@ -52,6 +72,7 @@ def test_stage_is_tier_not_score():
             turns = []
 
         import asyncio
+
         out = asyncio.run(pr.rank_for_session(_Mem(), []))
         codes = [r["code"] for r in out]
         assert "P1" in codes, f"进行中的 XNA 项目应进推荐: {codes}"
@@ -63,9 +84,13 @@ def test_stage_is_tier_not_score():
             turns = []
 
         async def _fake_row(_scene):
-            return {"project_code": "P3", "project_name": "XNA 二期扩建",
-                    "customer_name": "", "vehicle_model": "XNA",
-                    "project_location": ""}
+            return {
+                "project_code": "P3",
+                "project_name": "XNA 二期扩建",
+                "customer_name": "",
+                "vehicle_model": "XNA",
+                "project_location": "",
+            }
 
         orig = pr._lookup_qrcode_row
         pr._lookup_qrcode_row = _fake_row
@@ -83,10 +108,22 @@ def test_active_tier_beats_presales_tier():
     monkey = pytest.MonkeyPatch()
     p = pr._Profiles()
     p.by_code = {
-        "A": {"code": "A", "name": "进行中项目", "desc": "", "stage": "正在实施",
-              "region": "杭州", "ext_vehicles": []},
-        "B": {"code": "B", "name": "售前项目", "desc": "", "stage": "售前方案",
-              "region": "杭州", "ext_vehicles": []},
+        "A": {
+            "code": "A",
+            "name": "进行中项目",
+            "desc": "",
+            "stage": "正在实施",
+            "region": "杭州",
+            "ext_vehicles": [],
+        },
+        "B": {
+            "code": "B",
+            "name": "售前项目",
+            "desc": "",
+            "stage": "售前方案",
+            "region": "杭州",
+            "ext_vehicles": [],
+        },
     }
     # B 多拿客户分（25），A 只有地点分（15）——分层优先于分数
     p.customer_map = {"某客户": {"B"}}
@@ -94,14 +131,17 @@ def test_active_tier_beats_presales_tier():
     p._loaded_at = pr.time.time()
     monkey.setattr(pr, "_PROFILES", p)
     try:
+
         class _Mem:
             metadata = {}
             turns = []
 
         # 直接构造信号走机械评分路径（绕开 LLM）
         import asyncio
+
         async def _no_llm(_turns):
             return None
+
         orig = pr.extract_signals_llm
         pr.extract_signals_llm = _no_llm
         try:
@@ -112,9 +152,16 @@ def test_active_tier_beats_presales_tier():
         # 直接验证排序键：同分/低分情况下 tier 0 在前
         scored = []
         for proj in p.by_code.values():
-            s = pr._score_project({"vehicles": [], "customers": ["某客户"],
-                                   "regions": ["杭州"], "project_codes": [],
-                                   "project_names": []}, proj)
+            s = pr._score_project(
+                {
+                    "vehicles": [],
+                    "customers": ["某客户"],
+                    "regions": ["杭州"],
+                    "project_codes": [],
+                    "project_names": [],
+                },
+                proj,
+            )
             if s > 0:
                 scored.append((pr._stage_tier(proj["stage"]), -s, proj["name"], proj))
         scored.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -128,15 +175,20 @@ def test_vehicle_match_beats_region():
     monkey = pytest.MonkeyPatch()
     monkey.setattr(pr, "_PROFILES", _profiles())
     try:
-        sig = {"vehicles": ["XNA"], "customers": [], "regions": ["苏州"],
-               "project_codes": [], "project_names": []}
+        sig = {
+            "vehicles": ["XNA"],
+            "customers": [],
+            "regions": ["苏州"],
+            "project_codes": [],
+            "project_names": [],
+        }
         p1 = pr._score_project(sig, pr._PROFILES.by_code["P1"])  # 车型+杭州≠苏州
         p3 = pr._score_project(sig, pr._PROFILES.by_code["P3"])  # 车型+苏州+验收
         # P3 总分可能更高（多了地点分），但车型组与非车型组的差距由用例保证：
         p_novehicle = pr._score_project(
-            {"vehicles": [], "customers": [], "regions": ["杭州"],
-             "project_codes": [], "project_names": []},
-            pr._PROFILES.by_code["P2"])
+            {"vehicles": [], "customers": [], "regions": ["杭州"], "project_codes": [], "project_names": []},
+            pr._PROFILES.by_code["P2"],
+        )
         assert p1 > p_novehicle, "车型命中应显著高于仅地点命中"
     finally:
         monkey.undo()
@@ -147,8 +199,13 @@ def test_qrcode_project_top():
     monkey = pytest.MonkeyPatch()
     monkey.setattr(pr, "_PROFILES", _profiles())
     try:
-        sig = {"vehicles": ["XNA"], "customers": [], "regions": [],
-               "project_codes": ["P2"], "project_names": []}
+        sig = {
+            "vehicles": ["XNA"],
+            "customers": [],
+            "regions": [],
+            "project_codes": ["P2"],
+            "project_names": [],
+        }
         p2 = pr._score_project(sig, pr._PROFILES.by_code["P2"])
         p1 = pr._score_project(sig, pr._PROFILES.by_code["P1"])
         assert p2 > p1, "扫码自带项目应高于仅车型命中"
@@ -164,8 +221,11 @@ def test_split_multi():
 
 
 def test_collect_vehicle_like():
-    ext = {"robots": [{"name": "r1", "model": "XQE122"}],
-           "network": {"vlan": 100}, "note": "车型说明很长的一段描述文字不应该被收进来因为超过长度限制哦"}
+    ext = {
+        "robots": [{"name": "r1", "model": "XQE122"}],
+        "network": {"vlan": 100},
+        "note": "车型说明很长的一段描述文字不应该被收进来因为超过长度限制哦",
+    }
     out = pr._collect_vehicle_like(ext)
     assert "XQE122" in out
     assert all(len(x) <= 32 for x in out)
@@ -173,6 +233,7 @@ def test_collect_vehicle_like():
 
 def test_rank_degrades_when_profiles_unavailable(monkeypatch):
     """画像加载失败 → 空推荐（弹窗退化现状排序，不抛异常）。"""
+
     class _Broken:
         by_code = {}
         vehicle_map = {}
@@ -194,8 +255,7 @@ def test_rank_mechanical_top(monkeypatch):
         raise AssertionError("机械强命中不应调 LLM 提取")
 
     monkeypatch.setattr(pr, "extract_signals_llm", _no_llm)
-    out = asyncio.run(pr.rank_for_session(
-        _Mem(metadata={"vehicle_mode": {"model": "XNA"}}), []))
+    out = asyncio.run(pr.rank_for_session(_Mem(metadata={"vehicle_mode": {"model": "XNA"}}), []))
     assert out, "车型模式信号应产出推荐"
     assert out[0]["code"] in ("P1", "P3")
     assert all(set(r) >= {"code", "name"} for r in out)

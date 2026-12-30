@@ -109,6 +109,8 @@
 
 同一环境并发互斥（`concurrency`），不会出现两人同时发布互相覆盖。
 
+`ai_code.tar.gz` 随 AI 服务打包 USP 插件中心运行所需的 `plugin_agent` 源码、接口目录、Skill、模板和内置示例。构建与部署端重新打包都从同一个规则取文件；插件运行文件缺失时中止打包，不上传本地运行记录或 `.env`。
+
 ### 智库组件（`kb`）
 
 - **构建**：`doc-service/web` 按环境注入 `VITE_BASE`（test `/t/app/kb/`、prod `/p/app/kb/`）后执行 `npm run build`；server 源码与 `web/dist` 打成 `kb_portal.tar.gz`（不含 `.venv` / `.env` / `logs` / 测试）。

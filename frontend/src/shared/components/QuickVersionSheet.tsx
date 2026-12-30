@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Popup } from 'tdesign-mobile-react';
-import { fetchUspManagedVersions } from '@/api/usp';
+import { fetchUspManagedVersions, fetchUspMembers, fetchUspVersions } from '@/api/usp';
+import { isUspTestMember, previousDevelopmentVersion } from '@/shared/utils/uspTesterVersion';
 import {
   buildUspVersionOptions,
   managedVersionsToUspVersions,
@@ -8,7 +9,6 @@ import {
 } from '@/shared/utils/uspVersionOptions';
 import type { UspVersion } from '@/api/usp';
 import { useAuthStore } from '@/stores/auth';
-import { canSubmitUspBaseline } from '@/shared/utils/quickTicket';
 
 export type QuickVersionPick =
   | { kind: 'version'; id: string; semver: string }
@@ -16,6 +16,7 @@ export type QuickVersionPick =
 
 type Props = {
   visible: boolean;
+  preferPreviousForBug?: boolean;
   /** 版本面板选定后回调：父组件调 /qa/ticket/quick 生成草稿并打开确认弹窗 */
   onConfirm: (version: QuickVersionPick) => Promise<void> | void;
   onClose: () => void;
@@ -32,46 +33,63 @@ function optionTag(option: UspVersionOption): string {
   return '历史版本';
 }
 
-export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props) {
-  const departmentId = useAuthStore((s) => s.departmentId);
-  // 非智能规划研究院成员只能提交「版本待定」普通工单，不能选具体版本/入基线
-  const canBaseline = canSubmitUspBaseline(departmentId);
+export default function QuickVersionSheet({ visible, preferPreviousForBug = false, onConfirm, onClose }: Props) {
+  const canBaseline = useAuthStore((s) => s.uspProductAccess);
+  const userId = useAuthStore((s) => s.userId);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<UspVersion[]>([]);
   const [currentVersionId, setCurrentVersionId] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [picking, setPicking] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    setShowAll(false);
+    setPicking('');
+    setError('');
     if (!canBaseline) {
       setLoading(false);
-      setError('');
       setVersions([]);
       setCurrentVersionId(null);
       return;
     }
     setLoading(true);
-    setError('');
-    try {
-      // 版本号统一从后台管理（USP 产品 → 新增版本，usp_versions）拉，
-      // 不再直连智库 release 接口；后台返回的全部版本（含未来计划中）都要展示。
-      const data = await fetchUspManagedVersions();
-      setVersions(managedVersionsToUspVersions(data));
-      setCurrentVersionId(data?.current_version_id || null);
-    } catch {
-      setError('版本列表加载失败，请重试');
-    } finally {
-      setLoading(false);
-    }
-  }, [canBaseline]);
-
-  useEffect(() => {
-    if (!visible) return;
-    setShowAll(false);
-    setPicking('');
+    const resolveDefault = async (currentId: string, previousId: string) => {
+      const releases = await fetchUspVersions().catch(() => null);
+      if (cancelled) return;
+      const fallbackId = releases?.versions?.find((version) => version.semver.replace(/^v/i, '') === currentId)?.id;
+      const matches = await fetchUspMembers(currentId, fallbackId)
+        .then(({ items }) => isUspTestMember(items, userId), () => false);
+      if (cancelled || !matches) return;
+      setPicking(previousId);
+      try {
+        await onConfirm({ kind: 'version', id: previousId, semver: previousId });
+      } finally {
+        if (!cancelled) setPicking('');
+      }
+    };
+    const load = async () => {
+      try {
+        const data = await fetchUspManagedVersions();
+        if (cancelled) return;
+        setVersions(managedVersionsToUspVersions(data));
+        setCurrentVersionId(data?.current_version_id || null);
+        if (preferPreviousForBug && userId && data?.current_version_id) {
+          const previousId = previousDevelopmentVersion(data);
+          if (previousId) await resolveDefault(data.current_version_id, previousId);
+        }
+      } catch {
+        if (!cancelled) setError('版本列表加载失败，请重试');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
     void load();
-  }, [visible, load]);
+    return () => { cancelled = true; };
+  }, [visible, canBaseline, preferPreviousForBug, userId, attempt, onConfirm]);
 
   const options = useMemo(
     () => buildUspVersionOptions(versions, currentVersionId),
@@ -134,7 +152,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
   return (
     <Popup
       visible={visible}
-      onClose={onClose}
+      onClose={() => { if (!picking) onClose(); }}
       placement="bottom"
       showOverlay
       closeOnOverlayClick={false}
@@ -146,13 +164,14 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
             <p className="quick-version-sheet__hint">
               {canBaseline
                 ? '这张 USP 产品工单要关联哪个版本？可选择当前版本、未来计划版本或历史版本。'
-                : '仅智能规划研究院成员可选择具体 USP 版本；非本部门成员只能提交版本待定的普通工单。'}
+                : '选择具体 USP 版本需要 USP／ORS 产品访问权限；没有权限时可提交版本待定的普通工单。'}
             </p>
           </div>
           <button
             type="button"
             className="quick-version-sheet__close"
             aria-label="关闭"
+            disabled={!!picking}
             onClick={onClose}
           >
             ✕
@@ -163,7 +182,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
         {!loading && error && (
           <div className="quick-version-sheet__status">
             {error}
-            <button type="button" className="quick-version-sheet__retry" onClick={() => void load()}>
+            <button type="button" className="quick-version-sheet__retry" onClick={() => setAttempt((value) => value + 1)}>
               重试
             </button>
           </div>
@@ -174,7 +193,7 @@ export default function QuickVersionSheet({ visible, onConfirm, onClose }: Props
 
         {!canBaseline && (
           <div className="quick-version-sheet__list quick-version-sheet__list--quick">
-            <div className="quick-version-sheet__section-title">非智能规划研究院成员</div>
+            <div className="quick-version-sheet__section-title">无 USP 基线资格</div>
             {pendingButton}
           </div>
         )}

@@ -3,8 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 
 const mockFetchVersions = vi.fn();
+const mockFetchMembers = vi.fn();
 vi.mock('@/api/usp', () => ({
   fetchUspManagedVersions: () => mockFetchVersions(),
+  fetchUspVersions: async () => ({ versions: [] }),
+  fetchUspMembers: (...args: unknown[]) => mockFetchMembers(...args),
 }));
 
 // 日历周版本（默认 2.10.3，便于复用原有用例；单测可改成 2.11.1 验证本周版本）
@@ -31,14 +34,56 @@ function managed(ids: string[], current: string | null = ids[0] || null) {
 }
 
 const MANAGED = managed(['2.10.3', '2.10.2', '2.10.1', '2.10.0', '2.11.0']);
+const WEEKLY = {
+  ...MANAGED,
+  items: [
+    { version_id: '2.10.3', status: '当前', development_start: '2026-11-23T09:00:00+08:00' },
+    { version_id: '2.10.2', status: '历史', development_start: '2026-11-16T09:00:00+08:00' },
+    { version_id: '2.10.1', status: '历史', development_start: '2026-11-09T09:00:00+08:00' },
+  ],
+  next_refresh_at: '2026-11-30T09:00:00+08:00',
+};
 
 describe('QuickVersionSheet', () => {
   beforeEach(() => {
     cleanup();
-    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID });
+    useAuthStore.setState({ userId: '', departmentId: 'migrated-dept', uspProductAccess: true, canSubmitUspBaseline: false });
     versionState.current = '2.10.3';
     mockFetchVersions.mockReset();
     mockFetchVersions.mockResolvedValue(MANAGED);
+    mockFetchMembers.mockReset();
+  });
+
+  it.each(['缺上周版本', '角色读取失败', '只有其他账号是测试人员'])('Bug 单无法默认选上周（%s），仍可手选或待定', async (scenario) => {
+    useAuthStore.setState({ userId: 'login-user' });
+    if (scenario === '缺上周版本') {
+      mockFetchVersions.mockResolvedValue({ ...WEEKLY, items: WEEKLY.items.filter(({ version_id }) => version_id !== '2.10.2') });
+    } else {
+      mockFetchVersions.mockResolvedValue(WEEKLY);
+      if (scenario === '角色读取失败') mockFetchMembers.mockRejectedValue(new Error('人员列表暂不可用'));
+      else mockFetchMembers.mockResolvedValue({ items: [{ user_id: 'other-user', role: '测试' }] });
+    }
+    const onConfirm = vi.fn();
+    render(<QuickVersionSheet visible preferPreviousForBug onClose={() => {}} onConfirm={onConfirm} />);
+    expect(await screen.findByText('v2.10.3')).toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
+    if (scenario === '缺上周版本') expect(mockFetchMembers).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /版本待定/ }));
+    expect(onConfirm).toHaveBeenCalledWith({ kind: 'pending' });
+  });
+
+  it('选版面板关闭后不使用迟到的测试角色结果生成草稿', async () => {
+    useAuthStore.setState({ userId: 'login-user' });
+    mockFetchVersions.mockResolvedValue(WEEKLY);
+    let resolveMembers!: (value: { items: { user_id: string; role: string }[] }) => void;
+    mockFetchMembers.mockReturnValue(new Promise((resolve) => { resolveMembers = resolve; }));
+    const onConfirm = vi.fn();
+    const panel = render(<QuickVersionSheet visible preferPreviousForBug onClose={() => {}} onConfirm={onConfirm} />);
+    await waitFor(() => expect(mockFetchMembers).toHaveBeenCalled());
+    panel.rerender(<QuickVersionSheet visible={false} preferPreviousForBug onClose={() => {}} onConfirm={onConfirm} />);
+    resolveMembers({ items: [{ user_id: 'login-user', role: '测试' }] });
+    await Promise.resolve();
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it('展示当前版本 + 全部未来计划版本 + 最近两个历史版本 + 待定 + 全部版本', async () => {
@@ -178,13 +223,13 @@ describe('QuickVersionSheet', () => {
     expect(screen.getByText('v2.11.0')).toBeTruthy();
   });
 
-  it('非智能规划研究院成员只能选版本待定，不展示具体版本', async () => {
-    useAuthStore.setState({ departmentId: 'other-dept' });
+  it('无产品访问权限只能选版本待定，不展示具体版本', async () => {
+    useAuthStore.setState({ departmentId: KB_DEPARTMENT_ID, uspProductAccess: false, canSubmitUspBaseline: true });
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     render(
       <QuickVersionSheet visible onClose={() => {}} onConfirm={onConfirm} />,
     );
-    expect(screen.getByText(/仅智能规划研究院成员可选择具体 USP 版本/)).toBeTruthy();
+    expect(screen.getByText(/选择具体 USP 版本需要 USP／ORS 产品访问权限/)).toBeTruthy();
     expect(screen.queryByText('v2.10.3')).toBeNull();
     expect(screen.queryByText('全部版本…')).toBeNull();
     fireEvent.click(screen.getByText('版本待定').closest('button')!);

@@ -22,6 +22,7 @@ from sqlalchemy.orm import sessionmaker
 def _compile_tinyint_sqlite(type_, compiler, **kw):
     return "INTEGER"
 
+
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import run_dual_tree
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import (
     DualTreeExperiment,
@@ -94,6 +95,7 @@ class TestCatalogFromRespTrees:
     def test_load_resp_trees_solid_only_and_vehicle_map(self):
         import sys
         from pathlib import Path
+
         backend_dir = str(Path(__file__).resolve().parents[5] / "backend")
         if backend_dir not in sys.path:
             sys.path.insert(0, backend_dir)
@@ -118,12 +120,22 @@ class TestCatalogFromRespTrees:
         Session = sessionmaker(bind=engine)
         db = Session()
         try:
-            db.add_all([
-                UserDB(id="u1", username="u1", password_hash="x", name="专人甲", status="active", job_level=1),
-                UserDB(id="u2", username="u2", password_hash="x", name="领导乙", status="active", job_level=2),
-                UserDB(id="u3", username="u3", password_hash="x", name="虚线丙", status="active", job_level=1),
-                UserDB(id="u4", username="u4", password_hash="x", name="前移丁", status="active", job_level=1),
-            ])
+            db.add_all(
+                [
+                    UserDB(
+                        id="u1", username="u1", password_hash="x", name="专人甲", status="active", job_level=1
+                    ),
+                    UserDB(
+                        id="u2", username="u2", password_hash="x", name="领导乙", status="active", job_level=2
+                    ),
+                    UserDB(
+                        id="u3", username="u3", password_hash="x", name="虚线丙", status="active", job_level=1
+                    ),
+                    UserDB(
+                        id="u4", username="u4", password_hash="x", name="前移丁", status="active", job_level=1
+                    ),
+                ]
+            )
             t_skill = RespTree(kind="skill", name="技能·六域")
             t_org = RespTree(kind="org", name="公司组织")
             db.add_all([t_skill, t_org])
@@ -133,40 +145,60 @@ class TestCatalogFromRespTrees:
             d_disp = RespNode(tree_id=t_skill.id, parent_id=None, name="调度系统", node_kind="umbrella")
             db.add(d_disp)
             db.flush()
-            n_coord = RespNode(tree_id=t_skill.id, parent_id=d_disp.id, name="调度统筹", node_kind="module", description="统筹")
+            n_coord = RespNode(
+                tree_id=t_skill.id,
+                parent_id=d_disp.id,
+                name="调度统筹",
+                node_kind="module",
+                description="统筹",
+            )
             db.add(n_coord)
             db.flush()
             n_path = RespNode(
-                tree_id=t_skill.id, parent_id=n_coord.id, name="单车路径规划",
-                node_kind="leaf", keywords=["路径规划", "VDA5050"], description="单车算路",
+                tree_id=t_skill.id,
+                parent_id=n_coord.id,
+                name="单车路径规划",
+                node_kind="leaf",
+                keywords=["路径规划", "VDA5050"],
+                description="单车算路",
             )
             db.add(n_path)
             db.flush()
 
-            db.add_all([
-                RespNodeLink(user_id="u2", node_id=n_coord.id, link_type="solid", role="leader"),
-                RespNodeLink(user_id="u1", node_id=n_path.id, link_type="solid", role="specialist"),
-                RespNodeLink(user_id="u2", node_id=n_path.id, link_type="solid", role="leader"),
-                RespNodeLink(user_id="u3", node_id=n_path.id, link_type="dotted", role="specialist"),
-            ])
+            db.add_all(
+                [
+                    RespNodeLink(user_id="u2", node_id=n_coord.id, link_type="solid", role="leader"),
+                    RespNodeLink(user_id="u1", node_id=n_path.id, link_type="solid", role="specialist"),
+                    RespNodeLink(user_id="u2", node_id=n_path.id, link_type="solid", role="leader"),
+                    RespNodeLink(user_id="u3", node_id=n_path.id, link_type="dotted", role="specialist"),
+                ]
+            )
 
             # 组织树：车体硬件 -> 中力(company) -> 前移式事业部(XQE122, u4 solid, u3 dotted)
             o_hw = RespNode(tree_id=t_org.id, parent_id=None, name="车体硬件", node_kind="umbrella")
             db.add(o_hw)
             db.flush()
-            o_comp = RespNode(tree_id=t_org.id, parent_id=o_hw.id, name="浙江中力", node_kind="org", org_kind="company")
+            o_comp = RespNode(
+                tree_id=t_org.id, parent_id=o_hw.id, name="浙江中力", node_kind="org", org_kind="company"
+            )
             db.add(o_comp)
             db.flush()
             o_dept = RespNode(
-                tree_id=t_org.id, parent_id=o_comp.id, name="前移式事业部",
-                node_kind="org", org_kind="department", vehicle_models="XQE122、XQE150",
+                tree_id=t_org.id,
+                parent_id=o_comp.id,
+                name="前移式事业部",
+                node_kind="org",
+                org_kind="department",
+                vehicle_models="XQE122、XQE150",
             )
             db.add(o_dept)
             db.flush()
-            db.add_all([
-                RespNodeLink(user_id="u4", node_id=o_dept.id, link_type="solid", role="member"),
-                RespNodeLink(user_id="u3", node_id=o_dept.id, link_type="dotted", role="member"),
-            ])
+            db.add_all(
+                [
+                    RespNodeLink(user_id="u4", node_id=o_dept.id, link_type="solid", role="member"),
+                    RespNodeLink(user_id="u3", node_id=o_dept.id, link_type="dotted", role="member"),
+                ]
+            )
             db.commit()
 
             cat = load_catalog(db)
@@ -204,22 +236,37 @@ class TestDualTreeProductionAlgorithm:
         cat = Catalog(
             leaves=[
                 SkillLeaf(
-                    id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                    keywords=["蓝路径"], anchor="", engineer_ids=["u1"], domain="调度系统",
-                    description="单车找路", path="调度统筹 / 路径规划 / 单车路径规划",
+                    id="s1",
+                    product="调度统筹",
+                    iface="路径规划",
+                    name="单车路径规划",
+                    keywords=["蓝路径"],
+                    anchor="",
+                    engineer_ids=["u1"],
+                    domain="调度系统",
+                    description="单车找路",
+                    path="调度统筹 / 路径规划 / 单车路径规划",
                 ),
             ],
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2"]),
+                OrgNode(
+                    id="o1",
+                    name="智能规划研究院",
+                    domain="调度系统",
+                    profile_text="调度",
+                    member_ids=["u1", "u2"],
+                ),
             ],
             names={"u1": "徐浩南", "u2": "王卓"},
             source="resp_trees",
         )
         # 无关键词命中 -> 触发 semantic_nominate_and_weigh；单部门自动选定 -> 不再调 choose_department
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.95,"reason":"调度算路"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"语义匹配单车路径"}]}',
-        ])
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.95,"reason":"调度算路"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"语义匹配单车路径"}]}',
+            ]
+        )
         exp = DualTreeExperiment(cat, semantic_skill_fallback=True, auto_select_single_dept=True)
         res = asyncio.run(exp.run({"title": "车子一直找不到路线", "problem_description": "现场卡住"}, llm))
         assert res.issues == []
@@ -229,8 +276,14 @@ class TestDualTreeProductionAlgorithm:
 
     def test_case_insensitive_keyword_nomination(self):
         leaf = SkillLeaf(
-            id="s1", product="车端统筹", iface="车端统筹", name="车载通信",
-            keywords=["VDA5050"], anchor="", engineer_ids=["u1"], domain="车端软件",
+            id="s1",
+            product="车端统筹",
+            iface="车端统筹",
+            name="车载通信",
+            keywords=["VDA5050"],
+            anchor="",
+            engineer_ids=["u1"],
+            domain="车端软件",
         )
         assert [x.id for x in nominate([leaf], "vda5050 协议超时")] == ["s1"]
 
@@ -238,44 +291,72 @@ class TestDualTreeProductionAlgorithm:
         cat = Catalog(
             leaves=[
                 SkillLeaf(
-                    id="m1", product="调度统筹", iface="适配层", name="适配层",
-                    keywords=["适配层"], anchor="", engineer_ids=["u_owner"], domain="调度系统",
-                    path="调度统筹 / 适配层", node_kind="module",
+                    id="m1",
+                    product="调度统筹",
+                    iface="适配层",
+                    name="适配层",
+                    keywords=["适配层"],
+                    anchor="",
+                    engineer_ids=["u_owner"],
+                    domain="调度系统",
+                    path="调度统筹 / 适配层",
+                    node_kind="module",
                 ),
                 SkillLeaf(
-                    id="e1", product="调度统筹", iface="空叶子", name="空叶子",
-                    keywords=["避障模式"], anchor="", engineer_ids=[], domain="调度系统",
-                    path="调度统筹 / 空叶子", node_kind="leaf",
+                    id="e1",
+                    product="调度统筹",
+                    iface="空叶子",
+                    name="空叶子",
+                    keywords=["避障模式"],
+                    anchor="",
+                    engineer_ids=[],
+                    domain="调度系统",
+                    path="调度统筹 / 空叶子",
+                    node_kind="leaf",
                 ),
                 SkillLeaf(
-                    id="l1", product="调度统筹", iface="避障模式映射", name="避障模式映射",
-                    keywords=["避障模式"], anchor="", engineer_ids=["u_child"], domain="调度系统",
-                    path="调度统筹 / 适配层 / 避障模式映射", node_kind="leaf",
+                    id="l1",
+                    product="调度统筹",
+                    iface="避障模式映射",
+                    name="避障模式映射",
+                    keywords=["避障模式"],
+                    anchor="",
+                    engineer_ids=["u_child"],
+                    domain="调度系统",
+                    path="调度统筹 / 适配层 / 避障模式映射",
+                    node_kind="leaf",
                 ),
             ],
             departments=[
                 OrgNode(
-                    id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度",
+                    id="o1",
+                    name="智能规划研究院",
+                    domain="调度系统",
+                    profile_text="调度",
                     member_ids=["u_owner", "u_child"],
                 ),
             ],
             names={"u_owner": "模块负责人", "u_child": "避障专人"},
             source="resp_trees",
         )
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}],'
-            '"leaves":[{"id":"l1","weight":0.9,"reason":"避障模式"}]}'
-        ])
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}],'
+                '"leaves":[{"id":"l1","weight":0.9,"reason":"避障模式"}]}'
+            ]
+        )
         exp = DualTreeExperiment(
             cat,
             semantic_skill_fallback=True,
             auto_select_single_dept=True,
             merge_judge_weigh=True,
         )
-        res = asyncio.run(exp.run(
-            {"title": "适配层避障模式异常", "problem_description": "避障不生效", "robot_type": ""},
-            llm,
-        ))
+        res = asyncio.run(
+            exp.run(
+                {"title": "适配层避障模式异常", "problem_description": "避障不生效", "robot_type": ""},
+                llm,
+            )
+        )
         assert "id=m1" not in llm.prompts[0]
         assert "id=e1" not in llm.prompts[0]
         people = {p.user_id: p for p in res.people}
@@ -287,17 +368,34 @@ class TestDualTreeAdapterAndArbitration:
     """adapter.run_dual_tree：单人直出、多人 LLM 裁决、重派避开原处理人、异常降级。"""
 
     def _sample_catalog(self, *, with_leaves=True, members=("u1", "u2", "u_alt")):
-        leaves = [
-            SkillLeaf(
-                id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                keywords=["路径规划"], anchor="", engineer_ids=["u1", "u2"], domain="调度系统",
-                description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
-            ),
-        ] if with_leaves else []
+        leaves = (
+            [
+                SkillLeaf(
+                    id="s1",
+                    product="调度统筹",
+                    iface="路径规划",
+                    name="单车路径规划",
+                    keywords=["路径规划"],
+                    anchor="",
+                    engineer_ids=["u1", "u2"],
+                    domain="调度系统",
+                    description="单车算路",
+                    path="调度统筹 / 路径规划 / 单车路径规划",
+                ),
+            ]
+            if with_leaves
+            else []
+        )
         return Catalog(
             leaves=leaves,
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=list(members)),
+                OrgNode(
+                    id="o1",
+                    name="智能规划研究院",
+                    domain="调度系统",
+                    profile_text="调度",
+                    member_ids=list(members),
+                ),
             ],
             names={"u1": "徐浩南", "u2": "贾爽", "u_alt": "测试小号"},
             source="resp_trees",
@@ -309,16 +407,22 @@ class TestDualTreeAdapterAndArbitration:
             _eng("u1", "徐浩南", duty="常规路径规划、充电休息"),
             _eng("u2", "贾爽", duty="单车路径规划、智能派单"),
         ]
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-            '{"engineer_id":"u2","confidence":0.91,"reason":"贾爽负责单车路径规划且非原处理人"}',
-        ])
-        res = asyncio.run(run_dual_tree(
-            _ticket(), engs,
-            prev_assignee_id="u1",
-            llm=llm, catalog=cat,
-        ))
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+                '{"engineer_id":"u2","confidence":0.91,"reason":"贾爽负责单车路径规划且非原处理人"}',
+            ]
+        )
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(),
+                engs,
+                prev_assignee_id="u1",
+                llm=llm,
+                catalog=cat,
+            )
+        )
         assert res is not None
         assert res.engineer_id == "u2"
         assert res.engineer_name == "贾爽"
@@ -331,7 +435,10 @@ class TestDualTreeAdapterAndArbitration:
         # 裁决依据双树节点和职责，不引入旧单树数据。
         assert "责任模块=" not in llm.prompts[2]
         assert "命中节点=[" in llm.prompts[2]
-        assert "职责=常规路径规划、充电休息" in llm.prompts[2]
+        assert len(llm.prompts) == 3
+        assert llm.prompts[2].count("当前职责=调度统筹 / 路径规划 / 单车路径规划") == 2
+        assert llm.prompts[2].count("：单车算路") == 1
+        assert "常规路径规划、充电休息" not in llm.prompts[2]
 
     def test_explicit_preferred_leader_wins_over_skill_rank(self):
         cat = self._sample_catalog()
@@ -341,16 +448,22 @@ class TestDualTreeAdapterAndArbitration:
             _eng("u1", "徐浩南", duty="常规路径规划"),
             _eng("u2", "贾爽", job_level=2, duty="调度统筹领导"),
         ]
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-        ])
-        res = asyncio.run(run_dual_tree(
-            _ticket(), engs,
-            preferred_assignee_id="u2",
-            prev_assignee_id="u1",
-            llm=llm, catalog=cat,
-        ))
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+            ]
+        )
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(),
+                engs,
+                preferred_assignee_id="u2",
+                prev_assignee_id="u1",
+                llm=llm,
+                catalog=cat,
+            )
+        )
         assert res is not None
         assert res.engineer_id == "u2"
         assert res.confidence_score >= 0.9
@@ -361,25 +474,33 @@ class TestDualTreeAdapterAndArbitration:
     def test_arbitration_failure_falls_back_skipping_prev_assignee(self):
         cat = self._sample_catalog()
         engs = [_eng("u1", "徐浩南"), _eng("u2", "贾爽")]
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-            'invalid json',
-        ])
-        res = asyncio.run(run_dual_tree(
-            _ticket(), engs,
-            prev_assignee_id="u1",
-            llm=llm, catalog=cat,
-        ))
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+                "invalid json",
+            ]
+        )
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(),
+                engs,
+                prev_assignee_id="u1",
+                llm=llm,
+                catalog=cat,
+            )
+        )
         assert res is not None
         assert res.engineer_id == "u2"  # 避开 prev_assignee u1
 
     def test_org_only_filters_out_unprofiled_alt_accounts(self):
         cat = self._sample_catalog(with_leaves=False, members=["u_alt", "u1"])
         engs = [_eng("u1", "徐浩南")]
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
-        ])
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"调度"}]}',
+            ]
+        )
         res = asyncio.run(run_dual_tree(_ticket(), engs, llm=llm, catalog=cat))
         assert res is not None
         assert res.engineer_id == "u1"
@@ -405,12 +526,15 @@ class TestDispatchFlowDualTreeFlow:
         )
 
         async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                AsyncMock(return_value=dt_res),
-            ), patch.object(flow, "_resolve_contact_assignee", return_value=None), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None):
+            with (
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                    AsyncMock(return_value=dt_res),
+                ),
+                patch.object(flow, "_resolve_contact_assignee", return_value=None),
+                patch.object(flow, "_resolve_creator_id", return_value=None),
+                patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+            ):
                 return await flow.aassign(_ticket(), engs)
 
         out = asyncio.run(_go())
@@ -426,28 +550,31 @@ class TestDispatchFlowDualTreeFlow:
         dt_mock = AsyncMock(return_value=None)
 
         async def _go():
-            with patch(
-                "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
-                dt_mock,
-            ), patch.object(flow, "_resolve_contact_assignee", return_value=contact_assignee), \
-               patch.object(flow, "_resolve_creator_id", return_value=None), \
-               patch.object(flow, "_resolve_prev_assignee_id", return_value=None), \
-               patch.object(flow, "_load_project_row", return_value=None), \
-               patch.object(flow, "_config_project_manager", return_value=None), \
-               patch.object(flow, "_active_users", return_value=dict.fromkeys(active_ids, "")):
+            with (
+                patch(
+                    "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                    dt_mock,
+                ),
+                patch.object(flow, "_resolve_contact_assignee", return_value=contact_assignee),
+                patch.object(flow, "_resolve_creator_id", return_value=None),
+                patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+                patch.object(flow, "_load_project_row", return_value=None),
+                patch.object(flow, "_config_project_manager", return_value=None),
+                patch.object(flow, "_active_users", return_value=dict.fromkeys(active_ids, "")),
+            ):
                 return await flow.aassign(ticket, engs)
 
         return asyncio.run(_go()), dt_mock
 
     def test_dual_tree_none_falls_back_to_step7(self):
-        out, _ = self._run_step7_fallback(
-            [_eng("u1", "甲"), _eng("u2", "乙")], _ticket(), "u2", ["u2"])
+        out, _ = self._run_step7_fallback([_eng("u1", "甲"), _eng("u2", "乙")], _ticket(), "u2", ["u2"])
         assert out.engineer_id == "u2"
         assert out.decision_type == "fallback"
 
     def test_severe_vague_honors_step7_without_dual_tree(self):
         out, dt_mock = self._run_step7_fallback(
-            [_eng("u1", "甲")], _ticket(dispatch_hint="severe"), "u1", ["u1"])
+            [_eng("u1", "甲")], _ticket(dispatch_hint="severe"), "u1", ["u1"]
+        )
         assert out.decision_type == "fallback"
         assert out.engineer_id == "u1"
         dt_mock.assert_not_awaited()
@@ -460,13 +587,26 @@ class TestUspProductKnowledgePrompts:
         return Catalog(
             leaves=[
                 SkillLeaf(
-                    id="s1", product="适配层", iface="适配层", name="避障模式映射",
-                    keywords=["避障模式"], anchor="", engineer_ids=["u1", "u2"], domain="调度系统",
-                    description="避障模式由适配层按厂家协议翻译", path="适配层 / 避障模式映射",
+                    id="s1",
+                    product="适配层",
+                    iface="适配层",
+                    name="避障模式映射",
+                    keywords=["避障模式"],
+                    anchor="",
+                    engineer_ids=["u1", "u2"],
+                    domain="调度系统",
+                    description="避障模式由适配层按厂家协议翻译",
+                    path="适配层 / 避障模式映射",
                 ),
             ],
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1", "u2"]),
+                OrgNode(
+                    id="o1",
+                    name="智能规划研究院",
+                    domain="调度系统",
+                    profile_text="调度",
+                    member_ids=["u1", "u2"],
+                ),
             ],
             names={"u1": "刘青源", "u2": "齐子谦"},
             source="resp_trees",
@@ -474,7 +614,9 @@ class TestUspProductKnowledgePrompts:
 
     def test_domain_judge_prompt_carries_boundaries_not_truncated(self):
         llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}'])
-        exp = DualTreeExperiment(self._avoid_catalog(), semantic_skill_fallback=False, auto_select_single_dept=True)
+        exp = DualTreeExperiment(
+            self._avoid_catalog(), semantic_skill_fallback=False, auto_select_single_dept=True
+        )
         asyncio.run(exp.run({"title": "科钛车避障模式不对", "problem_description": "库区里不避障"}, llm))
         judge_prompt = llm.prompts[0]
         assert "适配层" in judge_prompt
@@ -482,29 +624,40 @@ class TestUspProductKnowledgePrompts:
         assert "避障宽度或范围" in judge_prompt
         assert "睿芯行" in judge_prompt
 
-    def test_weigh_prompt_includes_usp_product_knowledge(self):
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"避障模式"}]}',
-        ])
-        exp = DualTreeExperiment(self._avoid_catalog(), semantic_skill_fallback=False, auto_select_single_dept=True)
+    def test_weigh_prompt_uses_scoped_rules_and_candidate_skills(self):
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"避障模式"}]}',
+            ]
+        )
+        exp = DualTreeExperiment(
+            self._avoid_catalog(), semantic_skill_fallback=False, auto_select_single_dept=True
+        )
         asyncio.run(exp.run({"title": "避障模式不对", "problem_description": "库区里不避障"}, llm))
         weigh_prompt = llm.prompts[1]
-        assert "【USP 产品结构】" in weigh_prompt
-        assert "避让是多车交通层面" in weigh_prompt
+        assert "【USP 产品结构】" not in weigh_prompt
+        assert "按能完成的具体工作选技能" in weigh_prompt
+        assert "s1" in weigh_prompt and "避障模式" in weigh_prompt
 
     def test_arbitration_prompt_adds_vendor_rule_for_usp_domains(self):
         cat = self._avoid_catalog()
         engs = [_eng("u1", "刘青源", duty="自研车适配"), _eng("u2", "齐子谦", duty="科钛适配")]
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"避障模式"}]}',
-            '{"engineer_id":"u2","confidence":0.8,"reason":"科钛车选科钛适配负责人"}',
-        ])
-        res = asyncio.run(run_dual_tree(
-            _ticket(title="科钛车避障模式不对", problem_description="库区里不避障"),
-            engs, llm=llm, catalog=cat,
-        ))
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"避障模式"}]}',
+                '{"engineer_id":"u2","confidence":0.8,"reason":"科钛车选科钛适配负责人"}',
+            ]
+        )
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(title="科钛车避障模式不对", problem_description="库区里不避障"),
+                engs,
+                llm=llm,
+                catalog=cat,
+            )
+        )
         assert res is not None and res.engineer_id == "u2"
         assert "厂家规则" in llm.prompts[2]
         assert "【USP 产品结构】" in llm.prompts[2]
@@ -530,18 +683,27 @@ class TestHistoryDrivenFalsePositiveFixes:
     def test_unprofiled_shared_account_not_dispatched_without_vehicle_anchor(self):
         # 部门里只有没入画像池的共用账号，且工单没有车型锚点：返回 None，由调用方降级旧流水线
         cat = self._upstream_catalog()
-        res = asyncio.run(run_dual_tree(
-            _ticket(title="任务模板接口报错"), [_eng("u1", "徐浩南")], llm=self._domain_llm(), catalog=cat,
-        ))
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(title="任务模板接口报错"),
+                [_eng("u1", "徐浩南")],
+                llm=self._domain_llm(),
+                catalog=cat,
+            )
+        )
         assert res is None
 
     def test_unprofiled_org_members_kept_when_vehicle_anchored(self):
         # 车型锚点精确指向某个暂无画像的新事业部：仍保留组织树实线成员
         cat = self._upstream_catalog(vehicle_map={"XQE122": "o1"})
-        res = asyncio.run(run_dual_tree(
-            _ticket(title="XQE122 异常", robot_type="XQE122"), [_eng("u1", "徐浩南")],
-            llm=self._domain_llm(), catalog=cat,
-        ))
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(title="XQE122 异常", robot_type="XQE122"),
+                [_eng("u1", "徐浩南")],
+                llm=self._domain_llm(),
+                catalog=cat,
+            )
+        )
         assert res is not None
         assert res.engineer_id == "u_das"
 
@@ -549,7 +711,11 @@ class TestHistoryDrivenFalsePositiveFixes:
         llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":0.9,"reason":"适配层"}]}'])
         cat = Catalog(
             leaves=[],
-            departments=[OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1"])],
+            departments=[
+                OrgNode(
+                    id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=["u1"]
+                )
+            ],
             names={"u1": "徐浩南"},
             source="resp_trees",
         )
@@ -562,6 +728,7 @@ class TestHistoryDrivenFalsePositiveFixes:
 
     def test_usp_knowledge_covers_history_gaps(self):
         from ai.agents.AiDiagnosisPlatform.assigner.prompts.shared import USP_PRODUCT_KNOWLEDGE as K
+
         assert "避让任务是算法生成的让路任务" in K
         assert "先由适配层查下发日志和任务链" in K
         assert "库位载具参数" in K
@@ -572,8 +739,8 @@ class TestHistoryDrivenFalsePositiveFixes:
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import (  # noqa: E402
     _apply_history,
     _build_candidate_pool,
-    _recall_history as _real_recall_history,
 )
+from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import _recall_history as _real_recall_history
 from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import PersonHit  # noqa: E402
 
 
@@ -584,13 +751,26 @@ class TestDualTreeHistoryRoute:
         return Catalog(
             leaves=[
                 SkillLeaf(
-                    id="s1", product="调度统筹", iface="路径规划", name="单车路径规划",
-                    keywords=["路径规划"], anchor="", engineer_ids=["u1"], domain="调度系统",
-                    description="单车算路", path="调度统筹 / 路径规划 / 单车路径规划",
+                    id="s1",
+                    product="调度统筹",
+                    iface="路径规划",
+                    name="单车路径规划",
+                    keywords=["路径规划"],
+                    anchor="",
+                    engineer_ids=["u1"],
+                    domain="调度系统",
+                    description="单车算路",
+                    path="调度统筹 / 路径规划 / 单车路径规划",
                 ),
             ],
             departments=[
-                OrgNode(id="o1", name="智能规划研究院", domain="调度系统", profile_text="调度", member_ids=list(members)),
+                OrgNode(
+                    id="o1",
+                    name="智能规划研究院",
+                    domain="调度系统",
+                    profile_text="调度",
+                    member_ids=list(members),
+                ),
             ],
             names={"u1": "徐浩南", "u2": "夏泽龙"},
             source="resp_trees",
@@ -603,16 +783,14 @@ class TestDualTreeHistoryRoute:
         async def _fake(ticket, config=None):
             return scores, hits
 
-        monkeypatch.setattr(
-            "ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter._recall_history", _fake
-        )
+        monkeypatch.setattr("ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter._recall_history", _fake)
 
     def test_apply_history_attaches_scores_and_adds_only_profiled_extras(self):
         tree_people = [PersonHit(user_id="u1", name="徐浩南", sides=["技能", "组织"], nodes=["单车路径规划"])]
         eng_map = {e.id: e for e in self._engs()}
         extras = _apply_history(
             tree_people,
-            {"u1": 0.7, "u2": 0.8, "ghost": 0.9, "u3": 0.2},   # ghost 不在画像池；u3 分数太低
+            {"u1": 0.7, "u2": 0.8, "ghost": 0.9, "u3": 0.2},  # ghost 不在画像池；u3 分数太低
             eng_map,
             {"u2": "夏泽龙"},
             min_score=0.5,
@@ -625,7 +803,12 @@ class TestDualTreeHistoryRoute:
     def test_apply_history_respects_top_n(self):
         eng_map = {f"u{i}": _eng(f"u{i}", f"人{i}") for i in range(5)}
         extras = _apply_history(
-            [], {f"u{i}": 0.9 - i * 0.05 for i in range(5)}, eng_map, {}, min_score=0.5, top_n=2,
+            [],
+            {f"u{i}": 0.9 - i * 0.05 for i in range(5)},
+            eng_map,
+            {},
+            min_score=0.5,
+            top_n=2,
         )
         assert [p.user_id for p in extras] == ["u0", "u1"]
 
@@ -646,7 +829,10 @@ class TestDualTreeHistoryRoute:
 
     def test_candidate_pool_is_capped_and_keeps_preferred(self):
         from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import MAX_CANDIDATE_POOL
-        people = [PersonHit(user_id=f"b{i}", name=f"双路{i}", sides=["技能", "组织"], nodes=[]) for i in range(12)]
+
+        people = [
+            PersonHit(user_id=f"b{i}", name=f"双路{i}", sides=["技能", "组织"], nodes=[]) for i in range(12)
+        ]
         people += [PersonHit(user_id=f"s{i}", name=f"仅技能{i}", sides=["技能"], nodes=[]) for i in range(4)]
         people += [PersonHit(user_id=f"o{i}", name=f"仅组织{i}", sides=["组织"], nodes=[]) for i in range(25)]
         eng_map = {p.user_id: _eng(p.user_id, p.name) for p in people}
@@ -658,14 +844,21 @@ class TestDualTreeHistoryRoute:
     def test_tree_and_history_candidates_go_to_arbitration(self, monkeypatch):
         hits = [{"engineer_id": "u2", "title": "路径规划中排查", "score": 0.82}]
         self._patch_history(monkeypatch, {"u2": 0.82}, hits)
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-            '{"engineer_id":"u2","confidence":0.8,"reason":"相似旧单都是夏泽龙处理的"}',
-        ])
-        res = asyncio.run(run_dual_tree(
-            _ticket(title="路径规划中卡住"), self._engs(), llm=llm, catalog=self._catalog(),
-        ))
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+                '{"engineer_id":"u2","confidence":0.8,"reason":"相似旧单都是夏泽龙处理的"}',
+            ]
+        )
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(title="路径规划中卡住"),
+                self._engs(),
+                llm=llm,
+                catalog=self._catalog(),
+            )
+        )
         assert res is not None
         assert res.engineer_id == "u2"
         assert res.reasoning
@@ -676,11 +869,13 @@ class TestDualTreeHistoryRoute:
 
     def test_org_only_candidate_can_win_over_dual_tree_hit_via_arbitration(self):
         cat = self._catalog(members=["u1", "u2"])
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-            '{"engineer_id":"u2","confidence":0.86,"reason":"职责描述更匹配路径规划"}',
-        ])
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+                '{"engineer_id":"u2","confidence":0.86,"reason":"职责描述更匹配路径规划"}',
+            ]
+        )
         res = asyncio.run(run_dual_tree(_ticket(), self._engs(), llm=llm, catalog=cat))
         assert res is not None
         assert res.engineer_id == "u2"
@@ -689,10 +884,15 @@ class TestDualTreeHistoryRoute:
 
     def test_history_alone_can_dispatch_when_trees_find_nobody(self, monkeypatch):
         self._patch_history(monkeypatch, {"u2": 0.8}, [{"engineer_id": "u2", "title": "旧单", "score": 0.8}])
-        llm = _MockLlm(['{"domains":[]}'])   # 领域判不出 -> 树这边没有人
-        res = asyncio.run(run_dual_tree(
-            _ticket(title="很短的标题"), self._engs(), llm=llm, catalog=self._catalog(),
-        ))
+        llm = _MockLlm(['{"domains":[]}'])  # 领域判不出 -> 树这边没有人
+        res = asyncio.run(
+            run_dual_tree(
+                _ticket(title="很短的标题"),
+                self._engs(),
+                llm=llm,
+                catalog=self._catalog(),
+            )
+        )
         assert res is not None and res.engineer_id == "u2"
         assert res.reasoning
         assert "历史相似命中" in res.candidates[0]["tags"]
@@ -701,20 +901,26 @@ class TestDualTreeHistoryRoute:
 
     def test_no_history_keeps_original_behavior(self):
         # conftest 默认把历史召回置空：行为必须和接入前一致
-        llm = _MockLlm([
-            '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
-            '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
-        ])
+        llm = _MockLlm(
+            [
+                '{"domains":[{"name":"调度系统","weight":0.9,"reason":"路径"}]}',
+                '{"leaves":[{"id":"s1","weight":0.9,"reason":"路径规划"}]}',
+            ]
+        )
         res = asyncio.run(run_dual_tree(_ticket(), self._engs(), llm=llm, catalog=self._catalog()))
         assert res is not None and res.engineer_id == "u1"
         assert len(llm.prompts) == 2
         assert all("技能判断" not in prompt for prompt in llm.prompts)
         assert res.profile["dual_tree"]["history"]["added"] == []
 
-    @pytest.mark.parametrize("enabled,side_effect", [
-        (False, AssertionError("不应被调用")),
-        (True, RuntimeError("qdrant down")),
-    ], ids=["disabled_by_config", "failure_swallowed"])
+    @pytest.mark.parametrize(
+        "enabled,side_effect",
+        [
+            (False, AssertionError("不应被调用")),
+            (True, RuntimeError("qdrant down")),
+        ],
+        ids=["disabled_by_config", "failure_swallowed"],
+    )
     def test_history_disabled_or_failing_returns_empty(self, enabled, side_effect):
         cfg = SimpleNamespace(dual_tree_history={"enabled": enabled}, history_recall={})
         with patch(
