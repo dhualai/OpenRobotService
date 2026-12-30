@@ -16,6 +16,7 @@ import html
 import json
 import os
 import re
+from urllib.parse import quote
 
 if __package__:
     from .module_entry_evidence import (
@@ -35,8 +36,9 @@ if __package__:
         read_object, report_overview, run_metadata,
     )
     from .ticket_return_evidence import (
-        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
-        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence, ui_failure_code,
+        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID,
+        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence,
+        ticket_return_screenshot_files, ticket_return_steps, ui_failure_code,
     )
     from .ticket_rework_evidence import (
         TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
@@ -64,8 +66,9 @@ else:
     )
 
     from ticket_return_evidence import (
-        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID, TICKET_RETURN_STEPS,
-        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence, ui_failure_code,
+        CLEANUP_RESULTS, TICKET_RETURN_CASE_ID, TICKET_RETURN_FLOW, TICKET_RETURN_ID,
+        UI_FAILURE_REASONS, load_ticket_return_evidence, parse_ticket_flow_evidence,
+        ticket_return_screenshot_files, ticket_return_steps, ui_failure_code,
     )
     from ticket_rework_evidence import (
         TICKET_REWORK_ID, TICKET_REWORK_STEPS, TICKET_REWORK_TITLE, load_ticket_rework_evidence,
@@ -1125,11 +1128,15 @@ def _ticket_flow_actual(step, result, *, show_http=False):
         return _STEP_UNVERIFIED
     if result.outcome == "passed":
         http = f" · HTTP {result.http_status}" if show_http and result.http_status is not None else ""
-        return f"通过 · {step.expected}{http}"
-    if result.http_status is not None and result.http_status >= 400:
+        actual = f"通过 · {result.detail or step.expected}{http}"
+    elif result.http_status is not None and result.http_status >= 400:
         detail = f" · {result.reason}" if result.reason else ""
-        return f"未通过 · HTTP {result.http_status}{detail}"
-    return result.reason or ("执行中断" if result.outcome == "broken" else "断言未通过")
+        actual = f"未通过 · HTTP {result.http_status}{detail}"
+    else:
+        actual = result.reason or ("执行中断" if result.outcome == "broken" else "断言未通过")
+    if result.outcome != "passed" and result.detail:
+        actual += f" · {result.detail}"
+    return actual
 
 
 def _summary_rows(
@@ -1161,7 +1168,7 @@ def _summary_rows(
         yield _overdue_notification_row(results)
     if cards or results is not None or ticket_return_evidence is not None:
         yield _ticket_flow_summary_row(
-            ticket_return_evidence, TICKET_RETURN_ID, TICKET_RETURN_FLOW, TICKET_RETURN_STEPS,
+            ticket_return_evidence, TICKET_RETURN_ID, TICKET_RETURN_FLOW, ticket_return_steps(ticket_return_evidence),
         )
     if show_ticket_transfer or ticket_transfer_evidence is not None:
         yield _ticket_flow_summary_row(
@@ -1234,6 +1241,45 @@ def _ticket_flow_steps(definitions, evidence, *, show_http=False):
     ]
 
 
+def _ticket_return_screenshot_links(evidence, local_screenshots=None):
+    if not evidence:
+        return {}
+    local_screenshots = local_screenshots or {}
+    links = {}
+    for number, key in enumerate(ticket_return_steps(evidence), 1):
+        step = evidence.steps.get(key)
+        if not step or not step.screenshots:
+            continue
+        rows = []
+        missing = []
+        for name in step.screenshots:
+            if name in local_screenshots:
+                path = quote(local_screenshots[name])
+                rows.append(f'<a href="{esc(path)}">查看截图 · {esc(name)}</a>')
+            else:
+                missing.append(name)
+        if missing and evidence.screenshot_artifact_url:
+            label = "下载步骤截图" if step.outcome == "passed" else "下载失败截图"
+            rows.append(_linked_text(label, evidence.screenshot_artifact_url))
+            rows.append(f'<small>{esc("、".join(missing))}</small>')
+        if rows:
+            links[number] = '<br>' + '<br>'.join(rows)
+    return links
+
+
+def _local_return_screenshot_paths(evidence_path, evidence, report_path):
+    if not evidence_path or not evidence:
+        return {}
+    directory = report_path.parent.resolve()
+    result = {}
+    for name, image in ticket_return_screenshot_files(evidence_path, evidence).items():
+        try:
+            result[name] = image.resolve().relative_to(directory).as_posix()
+        except ValueError:
+            continue
+    return result
+
+
 def _ticket_flow_notes(
     evidence=None, *, report_deployment="", verified_deployment="", ticket_flow=True,
     uses_temporary_actor=False,
@@ -1275,7 +1321,7 @@ def _ticket_flow_notes(
 
 def _render_summary_flows(
     rows, results, service_account_ui, ticket_return_evidence=None, learner_course=None,
-    ticket_transfer_evidence=None, ticket_rework_evidence=None, *, deployment_commit="",
+    ticket_transfer_evidence=None, ticket_rework_evidence=None, *, deployment_commit="", local_return_screenshots=None,
 ):
     """Render public, allowlisted outcomes from this run alongside the step definitions."""
     scenario_evidence, overdue_evidence = _collect_step_evidence(results or ())
@@ -1351,7 +1397,7 @@ def _render_summary_flows(
                 trigger += f'<p class="flow-source">本次验证 · {run_link}</p>'
         elif scenario_id in (TICKET_RETURN_ID, TICKET_TRANSFER_ID, TICKET_REWORK_ID):
             module, definitions, evidence = {
-                TICKET_RETURN_ID: (TICKET_RETURN_FLOW, TICKET_RETURN_STEPS, ticket_return_evidence),
+                TICKET_RETURN_ID: (TICKET_RETURN_FLOW, ticket_return_steps(ticket_return_evidence), ticket_return_evidence),
                 TICKET_TRANSFER_ID: (TICKET_TRANSFER_TITLE, TICKET_TRANSFER_STEPS, ticket_transfer_evidence),
                 TICKET_REWORK_ID: (TICKET_REWORK_TITLE, TICKET_REWORK_STEPS, ticket_rework_evidence),
             }[scenario_id]
@@ -1381,6 +1427,10 @@ def _render_summary_flows(
         flows.append(_summary_flow_card(
             f"flow-{scenario_id}", f"{module}测试流程", steps, source_badge=source_badge, notes=trigger,
             case_id=TICKET_RETURN_CASE_ID if scenario_id == TICKET_RETURN_ID else "",
+            evidence_links=(
+                _ticket_return_screenshot_links(ticket_return_evidence, local_return_screenshots)
+                if scenario_id == TICKET_RETURN_ID else None
+            ),
         ))
 
     return flows
@@ -1905,6 +1955,9 @@ def main(argv=None):
     p.extend(_render_summary_flows(
         _order_summary_rows(flow_rows), results, ui_run, return_evidence, learner_course,
         transfer_evidence, rework_evidence, deployment_commit=deployment_commit,
+        local_return_screenshots=_local_return_screenshot_paths(
+            args.ticket_return_evidence, return_evidence, out_path,
+        ),
     ))
     module_entries = load_module_entry_evidence(
         args.module_entry_evidence, commit=deployment_commit, run_id=os.getenv("GITHUB_RUN_ID", ""),

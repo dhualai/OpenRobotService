@@ -102,6 +102,9 @@ def test_deployment_report_workflow_waits_for_browser_evidence_and_upload():
     assert "--ticket-rework-evidence" in build_report and "--show-ticket-rework" in build_report
     assert "ticket_rework_evidence=ticket_rework" in stage_report
     assert "show_ticket_rework=bool(deployment_run)" in stage_report
+    upload_report = report["steps"][steps["Upload business report"]]["with"]["path"]
+    assert "automation/output/ui-ticket-return-evidence/p0-ticket-return/*.png" in upload_report
+    assert "p0-ticket-return/*.png" not in stage_report
 
     browser_steps = ui["jobs"]["ui-regression"]["steps"]
     run_ui = next(step for step in browser_steps if step.get("name") == "Run UI regression")
@@ -112,3 +115,42 @@ def test_deployment_report_workflow_waits_for_browser_evidence_and_upload():
     assert notify["needs"] == ["prepare-deployment-report", "allure-report"]
     assert "needs.prepare-deployment-report.result == 'success'" in notify["if"]
     assert "$BUSINESS_REPORT_ATTEMPT" in notify["steps"][0]["run"]
+
+
+def test_stage_return_screenshots_requires_matching_run_and_listed_png(tmp_path):
+    identity = {
+        "commit": "a" * 40, "deployment_run_id": "15", "deployment_run_attempt": "2",
+        "run_id": "18", "run_attempt": "5",
+    }
+    source = tmp_path / "ui-deployment-evidence"
+    screenshot_dir = source / "p0-ticket-return"
+    screenshot_dir.mkdir(parents=True)
+    observed = "工单456-restart-audit-01.png"
+    other = "工单456-restart-audit-02.png"
+    for name in (observed, other):
+        (screenshot_dir / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+    payload = {
+        "run": {
+            "commit": identity["commit"], "deployment_commit": identity["commit"],
+            "deployment_run_id": "15", "deployment_run_attempt": "2", "run_id": "18", "attempt": "4",
+            "environment": "service-account-test", "application_trees_match": True, "deployment_drift": False,
+        },
+        "flow": {
+            "ticket_id": 456,
+            "restart_audit_version": 1,
+            "steps": {
+                **{key: {"outcome": "passed"} for key in ("submit", "accept", "return", "receive", "restart")},
+                "restart_audit": {"outcome": "failed", "screenshots": [f"p0-ticket-return/{observed}"]},
+            },
+        },
+    }
+    filename = "p0-ticket-return-evidence.json"
+    (source / filename).write_text(json.dumps(payload), encoding="utf-8")
+    output = tmp_path / "ui-ticket-return-evidence" / "p0-ticket-return"
+    assert stage_deployment_ui_results(tmp_path, **identity) == []
+    assert not output.exists()
+
+    payload["run"]["attempt"] = "5"
+    (source / filename).write_text(json.dumps(payload), encoding="utf-8")
+    assert stage_deployment_ui_results(tmp_path, **identity) == [filename]
+    assert [path.name for path in output.iterdir()] == [observed]
