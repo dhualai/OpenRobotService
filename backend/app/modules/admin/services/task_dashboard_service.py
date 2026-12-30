@@ -266,6 +266,7 @@ class TaskDashboardService:
         db: AsyncSession,
         project_ids: Optional[List[str]] = None,
         company_id: Optional[str] = None,
+        exclude_dept_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """提单人组织分布 —— 按提单人公司/部门归组累加工单数量，供工单数据看板
         「提单人公司/部门分布」卡片（饼图 + 公司下拉筛选）。
@@ -273,6 +274,8 @@ class TaskDashboardService:
         - 不传 company_id：dimension=company，按提单人所属公司（companies.name）分组；
         - 传 company_id：dimension=department，仅统计该公司提单人的工单，
           按其所属部门（departments.name）分组；
+        - 传 exclude_dept_name：排除提单人所属部门为该名称的工单（如
+          「除智能规划研究院」筛选），仍按公司归组，与 company_id 互斥使用；
         - 关联关系：companies.id ↔ departments.company_id，users 表以
           company_id / department_id 挂接公司/部门（工单 created_by = users.id）；
         - 提单人无公司/部门归入「未分配公司」/「未分配部门」，每个提单人的工单
@@ -293,9 +296,10 @@ class TaskDashboardService:
         creator_rows = (await db.execute(creator_query)).all()
         tickets_by_creator = {uid: cnt for uid, cnt in creator_rows if uid}
 
-        # 2) 提单人 → 组织标签（None = 不在所选公司内，不计）
+        # 2) 提单人 → 组织标签（None = 不在所选公司内/被排除部门，不计）
+        exclude_dept_ids = await TaskDashboardService.resolve_exclude_dept_ids(db, exclude_dept_name)
         creator_labels = await TaskDashboardService.resolve_creator_org_labels(
-            db, list(tickets_by_creator), company_id, company_names,
+            db, list(tickets_by_creator), company_id, company_names, exclude_dept_ids,
         )
 
         org_counter: Counter = Counter()
@@ -320,17 +324,30 @@ class TaskDashboardService:
         return companies, company_names
 
     @staticmethod
+    async def resolve_exclude_dept_ids(db: AsyncSession, exclude_dept_name: Optional[str]) -> List[str]:
+        """把「除某部门」筛选的部门名称解析为部门 id 列表（同名部门全部排除）。"""
+        if not exclude_dept_name:
+            return []
+        rows = (await db.execute(
+            select(Department.id).where(Department.name == exclude_dept_name)
+        )).all()
+        return [row[0] for row in rows]
+
+    @staticmethod
     async def resolve_creator_org_labels(
         db: AsyncSession,
         creator_ids: List[str],
         company_id: Optional[str],
         company_names: Dict[str, str],
+        exclude_dept_ids: Optional[List[str]] = None,
     ) -> Dict[str, Optional[str]]:
         """批量把提单人 id 映射为组织标签（与 get_creator_org_analysis 同口径）。
 
         - 不传 company_id：标签 = 公司名，无公司归「未分配公司」；
         - 传 company_id：仅该公司提单人有标签（部门名 / 「未分配部门」），
-          其余返回 None 表示不计入。
+          其余返回 None 表示不计入；
+        - 传 exclude_dept_ids：提单人属于这些部门之一时返回 None（「除某部门」
+          筛选，优先于公司/部门归组）。
         两条 SQL（users 归属 + 该公司部门名），避免循环内逐行查库。
         """
         if not creator_ids:
@@ -351,7 +368,10 @@ class TaskDashboardService:
         labels: Dict[str, Optional[str]] = {}
         for uid in creator_ids:
             cid, did = user_org.get(uid, (None, None))
-            if company_id:
+            if exclude_dept_ids and did in exclude_dept_ids:
+                # 「除某部门」：该部门提单人的工单不计入任何组织
+                labels[uid] = None
+            elif company_id:
                 # 选择公司后仅统计该公司提单人的工单
                 labels[uid] = dept_names.get(did or "", "未分配部门") if cid == company_id else None
             else:

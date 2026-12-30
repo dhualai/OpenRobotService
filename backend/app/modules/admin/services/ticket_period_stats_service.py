@@ -311,6 +311,7 @@ class TicketPeriodStatsService:
         window_size: int = 1,
         project_ids: Optional[List[str]] = None,
         company_id: Optional[str] = None,
+        exclude_dept_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """返回时间窗的四张卡片统计 + 去年同期对照 + 窗口内各期的趋势序列。
 
@@ -373,6 +374,7 @@ class TicketPeriodStatsService:
         if project_ids is None or len(project_ids) > 0:
             rows, response_seconds, creator_labels = await TicketPeriodStatsService._load_rows(
                 db, granularity, starts, compare_starts, project_ids, company_id, company_names,
+                exclude_dept_name,
             )
 
         # 行 → 周期 key（按业务时区自然日归属）
@@ -471,8 +473,13 @@ class TicketPeriodStatsService:
         project_ids: Optional[List[str]],
         company_id: Optional[str],
         company_names: Dict[str, str],
+        exclude_dept_name: Optional[str] = None,
     ) -> Tuple[List[_Row], Dict[int, float], Dict[str, Optional[str]]]:
-        """一次取出「当前 N 期 ∪ 去年 N 期」两个区间内的工单轻量行、响应秒数与提单人组织标签。"""
+        """一次取出「当前 N 期 ∪ 去年 N 期」两个区间内的工单轻量行、响应秒数与提单人组织标签。
+
+        exclude_dept_name：排除提单人所属部门为该名称的工单（只影响组织标签，
+        与 company_id 同口径：仅作用于 creator_org，不波及其他卡片）。
+        """
         current_range = (to_utc_naive(starts[0]), to_utc_naive(period_end(granularity, starts[-1])))
         compare_range = (
             to_utc_naive(compare_starts[0]),
@@ -511,8 +518,9 @@ class TicketPeriodStatsService:
         response_seconds = await TaskDashboardService.resolve_response_seconds(db, view_rows)
 
         creator_ids = sorted({r.created_by for r in rows if r.created_by})
+        exclude_dept_ids = await TaskDashboardService.resolve_exclude_dept_ids(db, exclude_dept_name)
         creator_labels = await TaskDashboardService.resolve_creator_org_labels(
-            db, creator_ids, company_id, company_names,
+            db, creator_ids, company_id, company_names, exclude_dept_ids,
         )
         return rows, response_seconds, creator_labels
 

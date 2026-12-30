@@ -23,7 +23,7 @@ import {
   type TicketPeriodStats, type PeriodInfo,
 } from '@/api/dashboard';
 import { useAuthStore } from '@/stores/auth';
-import TicketDashboard from '../admin/TicketDashboard';
+import TicketDashboard, { EXCLUDE_ZHINENG } from '../admin/TicketDashboard';
 import { clampWindowSize, formatYoy, shiftAnchor, shiftWindowAnchor, todayIso, yoyRate } from '../admin/ticketPeriod';
 
 // 固定「今天」为 2026-12-08（只伪造 Date，计时器保持真实，waitFor 不受影响）
@@ -185,7 +185,7 @@ describe('工单看板时间窗与同比趋势', () => {
     await renderPage();
     await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '月' })); });
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年12月'));
-    expect(fetchTicketPeriodStats).toHaveBeenCalledWith('month', TODAY, 10, ['P1'], undefined);
+    expect(fetchTicketPeriodStats).toHaveBeenCalledWith('month', TODAY, 10, ['P1'], undefined, undefined);
 
     // ① 工单监测保持全量口径：中心「工单总数」、全量 66（监测/类型/组织三张环图中心），无「本期新增」对照行与同比角标
     expect(screen.getByText('工单总数', { selector: '.mac-donut__label' })).toBeInTheDocument();
@@ -238,12 +238,12 @@ describe('工单看板时间窗与同比趋势', () => {
     vi.mocked(fetchTicketPeriodStats).mockResolvedValue(prevStats);
     await act(async () => { fireEvent.click(screen.getByLabelText('上一周期')); });
     // 默认窗口 10 个月：‹ 往前平移 10 个月
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', '2026-02-01', 10, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', '2026-02-01', 10, ['P1'], undefined, undefined]);
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年11月'));
     expect(screen.getByLabelText('下一周期')).toBeEnabled();
 
     await act(async () => { fireEvent.click(screen.getByText('回到本期')); });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', TODAY, 10, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', TODAY, 10, ['P1'], undefined, undefined]);
     expect(fetchTicketPeriodStats).toHaveBeenCalledTimes(3);
   });
 
@@ -254,7 +254,7 @@ describe('工单看板时间窗与同比趋势', () => {
     await act(async () => {
       fireEvent.change(screen.getByDisplayValue('全部公司'), { target: { value: 'C1' } });
     });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', TODAY, 10, ['P1'], 'C1']);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', TODAY, 10, ['P1'], 'C1', undefined]);
 
     await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '全部' })); });
     expect(screen.queryByTestId('trend-chart')).not.toBeInTheDocument();
@@ -262,19 +262,35 @@ describe('工单看板时间窗与同比趋势', () => {
     expect(legendRow('待处理', 'li')).toHaveTextContent('66');
   });
 
+  it('下拉选「除智能规划研究院」：全量与周期接口带上 exclude_dept，标题标注排除项，仍按公司维度', async () => {
+    await renderPage();
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '月' })); });
+    await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年12月'));
+    await act(async () => {
+      fireEvent.change(screen.getByDisplayValue('全部公司'), { target: { value: EXCLUDE_ZHINENG } });
+    });
+    expect(vi.mocked(fetchTicketCreatorOrgAnalysis).mock.calls.at(-1))
+      .toEqual([['P1'], undefined, '智能规划研究院']);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1))
+      .toEqual(['month', TODAY, 10, ['P1'], undefined, '智能规划研究院']);
+    // 标题标注排除项，维度仍为公司（非部门）
+    expect(screen.getByText('提单人公司分布（除智能规划研究院）')).toBeInTheDocument();
+    expect(screen.queryByText('提单人部门分布')).not.toBeInTheDocument();
+  });
+
   it('时间窗大小：默认 10、快捷预设与自定义输入任意值、翻页按窗口长度平移、切粒度重置', async () => {
     vi.mocked(fetchTicketPeriodStats).mockResolvedValue(buildStats({ granularity: 'day' }));
     await renderPage();
     await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '日' })); });
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('2026年12月'));
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 10, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 10, ['P1'], undefined, undefined]);
 
     // 快捷预设：日粒度 3天/7天/14天；默认 10 不在预设中（无选中胶囊），点击 3天 快速设置
     const windowGroup = screen.getByRole('group', { name: '时间窗大小' });
     expect(within(windowGroup).queryByRole('button', { name: '1天' })).not.toBeInTheDocument();
     expect(within(windowGroup).getByRole('button', { name: '14天' })).toBeInTheDocument();
     await act(async () => { fireEvent.click(within(windowGroup).getByRole('button', { name: '3天' })); });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 3, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 3, ['P1'], undefined, undefined]);
 
     // 自定义输入任意大小：输入 5 → 失焦提交 window_size=5
     const input = within(windowGroup).getByRole('spinbutton', { name: '自定义时间窗大小' });
@@ -282,14 +298,14 @@ describe('工单看板时间窗与同比趋势', () => {
       fireEvent.change(input, { target: { value: '5' } });
       fireEvent.blur(input);
     });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 5, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 5, ['P1'], undefined, undefined]);
 
     // 超过粒度上限自动夹紧：999 → 366，输入框同步显示生效值
     await act(async () => {
       fireEvent.change(input, { target: { value: '999' } });
       fireEvent.blur(input);
     });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 366, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', TODAY, 366, ['P1'], undefined, undefined]);
     expect(input).toHaveValue(366);
 
     // 非法输入恢复当前窗口值，不发起新请求
@@ -303,11 +319,11 @@ describe('工单看板时间窗与同比趋势', () => {
 
     // 翻页按窗口长度平移：‹ → 锚点往前 366 天
     await act(async () => { fireEvent.click(screen.getByLabelText('上一周期')); });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', '2025-12-07', 366, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['day', '2025-12-07', 366, ['P1'], undefined, undefined]);
 
     // 切回月粒度：窗口大小重置为默认 10，输入框同步（月预设 4/6/8 个月）
     await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '月' })); });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', '2025-12-07', 10, ['P1'], undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls.at(-1)).toEqual(['month', '2025-12-07', 10, ['P1'], undefined, undefined]);
     const monthGroup = screen.getByRole('group', { name: '时间窗大小' });
     expect(within(monthGroup).getByRole('spinbutton', { name: '自定义时间窗大小' })).toHaveValue(10);
     expect(within(monthGroup).getByRole('button', { name: '8个月' })).toBeInTheDocument();
@@ -322,7 +338,7 @@ describe('工单看板时间窗与同比趋势', () => {
     vi.mocked(fetchTicketPeriodStats).mockRejectedValueOnce(new Error('boom'));
     await renderPage();
     await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '周' })); });
-    expect(vi.mocked(fetchTicketPeriodStats).mock.calls[0]).toEqual(['week', TODAY, 10, undefined, undefined]);
+    expect(vi.mocked(fetchTicketPeriodStats).mock.calls[0]).toEqual(['week', TODAY, 10, undefined, undefined, undefined]);
     await waitFor(() => expect(screen.getByTestId('period-title')).toHaveTextContent('加载失败'));
     expect(screen.queryByTestId('trend-chart')).not.toBeInTheDocument();
   });

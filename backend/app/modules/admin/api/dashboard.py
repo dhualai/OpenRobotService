@@ -191,6 +191,7 @@ async def get_ticket_source_analysis(
 async def get_ticket_creator_org_analysis(
     project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
     company_id: Optional[str] = Query(None, description="公司ID：不传按公司统计，传入后按该公司下的部门统计"),
+    exclude_dept: Optional[str] = Query(None, description="排除部门名称（如「智能规划研究院」）：提单人属于该部门时不计入，仍按公司归组"),
     db: AsyncSession = Depends(get_db),
 ):
     """提单人公司/部门分布 —— 供工单数据看板「提单人公司/部门分布」卡片（饼图 + 公司下拉筛选）。
@@ -198,6 +199,8 @@ async def get_ticket_creator_org_analysis(
     不传 company_id 时 dimension=company，按提单人所属公司归组累加工单数量；
     传入 company_id 时 dimension=department，仅统计该公司提单人的工单并按部门归组
     （见 task_dashboard_service.get_creator_org_analysis）。companies 供公司下拉框选项。
+    exclude_dept 传入部门名称（如「智能规划研究院」）时，剔除该部门提单人的工单
+    （「除智能规划研究院」筛选项，与 company_id 互斥），仍按公司维度归组。
 
     响应结构：
     {
@@ -210,7 +213,9 @@ async def get_ticket_creator_org_analysis(
     }
     """
     pid_list = _parse_project_ids(project_ids)
-    data = await task_dashboard_service.get_creator_org_analysis(db, pid_list, company_id)
+    # FastAPI 请求解析后 exclude_dept 为 str/None；直接调用（单测）时是未解析的 Query 对象 → 按 None 处理
+    exclude = exclude_dept if isinstance(exclude_dept, str) else None
+    data = await task_dashboard_service.get_creator_org_analysis(db, pid_list, company_id, exclude)
     return {"code": 0, "data": data}
 
 
@@ -270,6 +275,7 @@ async def get_ticket_period_stats(
     window_size: Optional[int] = Query(None, ge=1, description="时间窗大小（周期数，任意正整数，按粒度上限截断）；默认 1=单周期"),
     project_ids: Optional[str] = Query(None, description="项目ID列表，逗号分隔；传入后仅统计这些项目内的工单"),
     company_id: Optional[str] = Query(None, description="公司ID：提单人分布不传按公司，传入后按该公司下的部门"),
+    exclude_dept: Optional[str] = Query(None, description="排除部门名称（如「智能规划研究院」）：提单人属于该部门时不计入"),
     db: AsyncSession = Depends(get_db),
 ):
     """工单数据看板「限定时间窗 + 同比趋势」—— 以 日/周/月/季/年 为单位，
@@ -313,6 +319,7 @@ async def get_ticket_period_stats(
         db, granularity, anchor=anchor,
         window_size=window_size if isinstance(window_size, int) else 1,
         project_ids=pid_list, company_id=company_id,
+        exclude_dept_name=exclude_dept if isinstance(exclude_dept, str) else None,
     )
     return {"code": 0, "data": data}
 
