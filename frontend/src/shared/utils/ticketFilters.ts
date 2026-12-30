@@ -15,13 +15,24 @@ export const DEFAULT_TASK_STATUS_VALUES: string[] = [
   'draft', 'new', 'in_progress', 'pending_requested', 'pending', 'resolved',
 ];
 
+// 普通分类共享用户选择的状态，两类归档任务各自保留独立选择。
+export const DEFAULT_STATUS_BY_GROUP = {
+  regular: DEFAULT_TASK_STATUS_VALUES,
+  archive_mine: ['archiving', 'archived'],
+  archive_review: ['archiving'],
+};
+
+export function statusGroup(relevance: string) {
+  return relevance === 'archive_mine' || relevance === 'archive_review' ? relevance : 'regular';
+}
+
 const sameStatusSet = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((value) => b.includes(value));
 
 /**
  * 列表「状态」过滤条件（列表与分类角标共用，保证角标数 = 切过去能看到的总数）。
  *
- * - archive_mine / archive_review：自动补 archiving / archived，避免默认状态集挡掉归档单；
+ * - 缺省值由调用方按分组初始化，此处不覆盖 URL 或用户显式选择；
  * - related + 默认状态集：额外保留「已关闭的知识补充单」。补充单审核通过即自动关单，
  *   但提单人（审核人）和接单人都需要能回看审核结果，不能从「与我相关」里彻底消失；
  * - 用户主动调整过状态筛选时，严格按用户选择，不做任何放宽。
@@ -34,12 +45,8 @@ export function buildStatusFilterConditions(
   if (statusFilter.length === 0 || sameStatusSet(statusFilter, allStatusValues)) {
     return [];
   }
-  const archiveRelated = relevance === 'archive_mine' || relevance === 'archive_review';
-  const effective = archiveRelated
-    ? Array.from(new Set([...statusFilter, 'archiving', 'archived']))
-    : [...statusFilter];
   const statusCondition: TicketFilterCondition = {
-    field: 'status', op: 'in', value: effective,
+    field: 'status', op: 'in', value: statusFilter,
   };
   if (relevance === 'related' && sameStatusSet(statusFilter, DEFAULT_TASK_STATUS_VALUES)) {
     return [{
@@ -67,10 +74,21 @@ export const buildRelevanceFilters = (
     return [];
   }
   if (relevance === 'mine' && username) {
-    const workingStatusFilters = [
+    const activeStatusFilters = [
       { field: 'status', op: 'eq', value: 'new' },
       { field: 'status', op: 'eq', value: 'in_progress' },
+    ];
+    const workingStatusFilters = [
+      ...activeStatusFilters,
       { field: 'status', op: 'eq', value: 'pending' },
+    ];
+    // 协商卡只在普通工单的新建、进行中阶段接受答复。
+    const creatorTurn = [
+      { or: activeStatusFilters },
+      { field: 'currStepId', op: 'not_null' },
+      { field: 'ticketType', op: 'not_in', value: ['requirement', 'release', 'fix'] },
+      { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
+      { field: 'currStepAgreed', op: 'eq', value: false },
     ];
     return [{
       or: [
@@ -78,6 +96,7 @@ export const buildRelevanceFilters = (
           and: [
             { or: workingStatusFilters },
             { field: 'assignedTo', op: 'eq', value: username },  // username 或 users.id，后端双键解析
+            { field: 'assigneeAction', op: 'eq', value: true },
           ],
         },
         {
@@ -117,39 +136,23 @@ export const buildRelevanceFilters = (
           ],
         },
         // 回合协商：接单人刚改过 step 且尚未协商一致，轮到提单人确认/答复
-        // 需求单/版本单不走协商流程，不再因此挂到待办里（它们的 step 推进是单向的，
-        // 由处理人从主卡片直接点击"当前阶段完成"，创建人不参与回合确认）。
         {
           and: [
-            { or: workingStatusFilters },
+            ...creatorTurn,
             { field: 'createdBy', op: 'eq', value: username },
-            { field: 'ticketType', op: 'ne', value: 'requirement' },
-            { field: 'ticketType', op: 'ne', value: 'release' },
-            { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
-            { field: 'currStepAgreed', op: 'eq', value: false },
           ],
         },
         // 回合协商（被代理人，仅已确认跟进者参与）：接单人刚改过 step，轮到我答复
-        // 同样排除需求单/版本单
         {
           and: [
-            { or: workingStatusFilters },
+            ...creatorTurn,
             { field: 'principalBy', op: 'eq', value: true },
             { field: 'proxyRelationStatus', op: 'eq', value: 'acknowledged' },
-            { field: 'ticketType', op: 'ne', value: 'requirement' },
-            { field: 'ticketType', op: 'ne', value: 'release' },
-            { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
-            { field: 'currStepAgreed', op: 'eq', value: false },
           ],
         },
         // 需求评审待办：我是该需求单的评审参与人，且工单正处于「评审」阶段，
         // 需要我打分。后端按 token 解析当前用户，前端 value 仅为占位。
-        {
-          and: [
-            { or: workingStatusFilters },
-            { field: 'reviewParticipantBy', op: 'eq', value: true },
-          ],
-        },
+        { field: 'reviewParticipantBy', op: 'eq', value: true },
       ],
     }];
   }

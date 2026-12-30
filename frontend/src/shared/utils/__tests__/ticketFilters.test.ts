@@ -92,11 +92,13 @@ describe('buildRelevanceFilters', () => {
       (b) =>
         hasCond([b], 'principalBy') &&
         hasCond([b], 'proxyRelationStatus', 'acknowledged') &&
-        WORKING_STATUSES.every((s) => hasCond([b], 'status', s)),
+        ['new', 'in_progress'].every((s) => hasCond([b], 'status', s)),
     );
 
     // 唯一一条 acknowledged 在办分支必须是「轮到被代理人答复」的回合协商
     expect(principalAckWorking).toHaveLength(1);
+    expect(hasCond(principalAckWorking, 'status', 'pending')).toBe(false);
+    expect(hasCond(principalAckWorking, 'currStepId')).toBe(true);
     expect(hasCond([principalAckWorking[0]], 'stepUpdatedBy', 'assigned')).toBe(true);
     expect(hasCond([principalAckWorking[0]], 'currStepAgreed', false)).toBe(true);
   });
@@ -206,10 +208,11 @@ describe('buildStatusFilterConditions', () => {
     expect(buildStatusFilterConditions([...ALL_STATUSES], 'related', ALL_STATUSES)).toEqual([]);
   });
 
-  it('归档分类：自动补 archiving / archived', () => {
-    const conds = buildStatusFilterConditions([...DEFAULT_TASK_STATUS_VALUES], 'archive_mine', ALL_STATUSES);
-    const value = (conds[0].value as string[]) || [];
-    expect(value).toContain('archiving');
-    expect(value).toContain('archived');
+  it.each(['archive_mine', 'archive_review'])('%s 保留显式指定的普通状态和单项归档状态', (group) => {
+    for (const selected of [[...DEFAULT_TASK_STATUS_VALUES], ['archiving'], ['archived']]) {
+      expect(buildStatusFilterConditions(selected, group, ALL_STATUSES)).toEqual([
+        { field: 'status', op: 'in', value: selected },
+      ]);
+    }
   });
 });
