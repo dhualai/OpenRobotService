@@ -102,7 +102,7 @@ CONTENT_RULES = [
 # deploy/import_audit.py；归一与别名口径与该文件保持同步（改这里必同步那边）。
 _IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_.]*)")
 _IMPORT_ALLOW_MARK = "import-audit: allow"
-_REPO_TOP_PACKAGES = {"app", "ai", "backend", "frontend", "deploy", "automation", "co"}
+_REPO_TOP_PACKAGES = {"app", "ai", "backend", "frontend", "deploy", "automation", "co", "plugin_agent"}
 _IMPORT_TO_DIST = {
     "jwt": "PyJWT", "yaml": "PyYAML", "dotenv": "python-dotenv",
     "pil": "pillow", "cv2": "opencv-python", "sklearn": "scikit-learn",

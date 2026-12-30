@@ -1,10 +1,4 @@
 """诊断：直接测试 retrieve_cheduan"""
-import sys, asyncio
-from pathlib import Path
-_project_root = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(_project_root))
-from dotenv import load_dotenv
-load_dotenv(_project_root / "ai" / ".env")
 
 async def main():
     from ai.core.retrieval import get_retrieval_service
@@ -30,7 +24,10 @@ async def main():
         from ai.config import get_active_cheduan_collection
         col = get_active_cheduan_collection()
         print(f"活跃集合: {col}")
-        print(f"Qdrant 可用: {not retriever._qdrant.is_unavailable}")
+        if not col:
+            print("未配置活跃集合，跳过直接查询")
+            return
+        print(f"Qdrant 可用: {not retriever.is_qdrant_unavailable}")
         print()
 
         # 直接查 Qdrant
@@ -49,4 +46,13 @@ async def main():
             p = hits[0].payload
             print(f"  error_code={p.get('error_code')}, desc={p.get('description_cn','')[:80]}")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    import asyncio
+    import sys
+    from pathlib import Path
+    from dotenv import load_dotenv
+
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root))
+    load_dotenv(root / "ai" / ".env")
+    asyncio.run(main())

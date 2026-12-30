@@ -167,7 +167,8 @@ def test_declared_alias_import_not_flagged():
 
 def test_stdlib_and_repo_imports_not_flagged():
     r = screen([f("backend/app/x.py",
-                  "+import logging\n+from app.modules.call import schemas\n")],
+                  "+import logging\n+from app.modules.call import schemas\n"
+                  "+from plugin_agent.agent.catalog import Catalog\n")],
                declared=DECLARED)
     assert not any(it["label"] == "未声明依赖" for it in r["warnings"])
 

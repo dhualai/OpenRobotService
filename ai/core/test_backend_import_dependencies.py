@@ -32,6 +32,20 @@ with patch.object(MetaData, "create_all"), patch.object(
     from app.modules.call.services.message_service import MessageService
     from jwt import PyJWK
 
+    from app.core.config import settings
+    from app.core.auth_service import AuthService
+    from app.modules.admin.api.user import router
+    from app.modules.call.services_user import user_service
+    assert user_service.AuthService is AuthService
+    with patch.object(settings, "DATABASE_URL", None):
+        from app.modules.admin.utils_das import database_init as das
+        from app.utils import database_init as fqa
+        assert das.Base is fqa.Base
+        assert das.init_das_db() and fqa.init_fqa_db()
+
+    with patch("asyncio.run", side_effect=AssertionError("导入时不应启动检索")):
+        from ai.ingestion import debug_retrieval
+
 print("BACKEND_CHAT_IMPORTS_OK")
 """
 
