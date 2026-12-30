@@ -67,6 +67,8 @@ class KnowledgeBaseAgent:
         self._llm = None
         self._topo = TopoDocClient(user_bearer)
         self._task_id = task_id
+        # 前端会话表 id：关联回工单时写入 requirement_docs，详情页据此跳转会话
+        self._frontend_conversation_id: str | None = None
         # 当前已创建/更新的需求文档 id；create 成功后写入，update 时复用
         self._current_doc_id: str | None = None
         self._history: list[dict[str, str]] = [
@@ -252,7 +254,11 @@ class KnowledgeBaseAgent:
                 d for d in existing
                 if isinstance(d, dict) and d.get("id") != doc.get("id")
             ]
-            merged_docs = [*current_docs, doc]
+            # 注入前端会话 id：详情页据此渲染「打开会话」入口
+            doc_to_link = {**doc}
+            if self._frontend_conversation_id:
+                doc_to_link["conversation_id"] = self._frontend_conversation_id
+            merged_docs = [*current_docs, doc_to_link]
 
             # ② 整体 PUT 完整列表
             url = f"{backend_url}/api/tasks/{self._task_id}/requirement-doc"

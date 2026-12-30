@@ -3181,6 +3181,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           message: content,
           task_id: taskId || undefined,
           conversation_id: convId || undefined,
+          // 前端会话表 id：后端关联回工单时写入 requirement_docs，详情页据此跳转会话
+          frontend_conversation_id: sentConvId || undefined,
         });
         const kbResp = await fetchWithAuth(apiPath, { method: 'POST', body: kbBody, signal: controller.signal });
         if (!kbResp.ok) throw new Error(`HTTP ${kbResp.status}`);
