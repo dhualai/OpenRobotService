@@ -2218,13 +2218,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
             knowledgeTaskIdRef.current = tid;
             if (tid) {
-              tasksRequest<{ code?: number; data?: { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } } }>(
+              // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
-              ).then((resp) => {
+              ).then((data) => {
                 if (convRef.current !== conversationId) return;
-                // 后端返回 { code: 0, data: {...} }，createRequest 不解包，需读 .data
-                const meta = resp?.data?.metadata_info;
-                const docs = meta?.requirement_docs ?? [];
+                const docs = data?.metadata_info?.requirement_docs ?? [];
                 const first = docs[0];
                 if (first?.id) {
                   setKnowledgeDocId(String(first.id));
@@ -2286,13 +2285,12 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             knowledgeTaskIdRef.current = tid;
             // 拉工单 requirement_docs 恢复右屏文档
             if (tid) {
-              tasksRequest<{ code?: number; data?: { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } } }>(
+              // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
-              ).then((resp) => {
+              ).then((data) => {
                 if (cancelled || convRef.current !== conversationId) return;
-                // 后端返回 { code: 0, data: {...} }，createRequest 不解包，需读 .data
-                const meta = resp?.data?.metadata_info;
-                const docs = meta?.requirement_docs ?? [];
+                const docs = data?.metadata_info?.requirement_docs ?? [];
                 const first = docs[0];
                 if (first?.id) {
                   setKnowledgeDocId(String(first.id));

@@ -5797,6 +5797,8 @@ class RequirementDocItem(BaseModel):
     id: str = Field(..., max_length=128)
     title: str = Field(..., max_length=256)
     url: str = Field(..., max_length=512)
+    # 创建该文档的前端会话 id（由本系统 knowledge 会话创建时注入，可选）
+    conversation_id: Optional[str] = Field(None, max_length=64)
 
 
 class RequirementDocLinkRequest(BaseModel):
