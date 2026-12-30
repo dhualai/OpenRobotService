@@ -2202,21 +2202,29 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // knowledge 模式恢复：同缓存分支也需读 metadata 恢复右屏
         try {
           let metaObj: Record<string, unknown> = {};
-          if (full.metadata_) {
-            let parsed: unknown = JSON.parse(full.metadata_);
-            if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-            if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+          const rawMeta = full.metadata_;
+          if (rawMeta) {
+            // metadata_ 可能是三种形态：已解析的对象 / 单次 JSON 字符串 / 双重 JSON 编码字符串
+            if (typeof rawMeta === 'object') {
+              metaObj = rawMeta as Record<string, unknown>;
+            } else {
+              let parsed: unknown = JSON.parse(String(rawMeta));
+              if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+              if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+            }
           }
           if (metaObj.chat_mode === 'knowledge') {
             setChatMode('knowledge');
             const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
             knowledgeTaskIdRef.current = tid;
             if (tid) {
-              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+              tasksRequest<{ code?: number; data?: { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
-              ).then((data) => {
+              ).then((resp) => {
                 if (convRef.current !== conversationId) return;
-                const docs = data?.metadata_info?.requirement_docs ?? [];
+                // 后端返回 { code: 0, data: {...} }，createRequest 不解包，需读 .data
+                const meta = resp?.data?.metadata_info;
+                const docs = meta?.requirement_docs ?? [];
                 const first = docs[0];
                 if (first?.id) {
                   setKnowledgeDocId(String(first.id));
@@ -2261,10 +2269,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // knowledge 模式恢复：从会话 metadata 读 chat_mode，刷新/切 Tab 后自动恢复右屏分栏
         try {
           let metaObj: Record<string, unknown> = {};
-          if (full.metadata_) {
-            let parsed: unknown = JSON.parse(full.metadata_);
-            if (typeof parsed === 'string') parsed = JSON.parse(parsed); // 兼容后端双重 JSON 编码
-            if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+          const rawMeta = full.metadata_;
+          if (rawMeta) {
+            // metadata_ 可能是三种形态：已解析的对象 / 单次 JSON 字符串 / 双重 JSON 编码字符串
+            if (typeof rawMeta === 'object') {
+              metaObj = rawMeta as Record<string, unknown>;
+            } else {
+              let parsed: unknown = JSON.parse(String(rawMeta));
+              if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+              if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+            }
           }
           if (metaObj.chat_mode === 'knowledge') {
             setChatMode('knowledge');
@@ -2272,11 +2286,13 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             knowledgeTaskIdRef.current = tid;
             // 拉工单 requirement_docs 恢复右屏文档
             if (tid) {
-              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+              tasksRequest<{ code?: number; data?: { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
-              ).then((data) => {
+              ).then((resp) => {
                 if (cancelled || convRef.current !== conversationId) return;
-                const docs = data?.metadata_info?.requirement_docs ?? [];
+                // 后端返回 { code: 0, data: {...} }，createRequest 不解包，需读 .data
+                const meta = resp?.data?.metadata_info;
+                const docs = meta?.requirement_docs ?? [];
                 const first = docs[0];
                 if (first?.id) {
                   setKnowledgeDocId(String(first.id));
