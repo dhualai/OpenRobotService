@@ -2219,15 +2219,17 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             knowledgeTaskIdRef.current = tid;
             if (tid) {
               // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
-              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string; conversation_id?: string | null }> } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
               ).then((data) => {
                 if (convRef.current !== conversationId) return;
                 const docs = data?.metadata_info?.requirement_docs ?? [];
-                const first = docs[0];
-                if (first?.id) {
-                  setKnowledgeDocId(String(first.id));
-                  if (first.title) setKnowledgeDocTitle(String(first.title));
+                // 优先找与当前会话关联的文档；否则退到第一个有 id 的文档
+                const convId = String(conversationId);
+                const linked = docs.find((d) => d?.conversation_id === convId) ?? docs.find((d) => d?.id);
+                if (linked?.id) {
+                  setKnowledgeDocId(String(linked.id));
+                  if (linked.title) setKnowledgeDocTitle(String(linked.title));
                 }
               }).catch(() => {});
             }
@@ -2286,15 +2288,17 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
             // 拉工单 requirement_docs 恢复右屏文档
             if (tid) {
               // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
-              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string; conversation_id?: string | null }> } }>(
                 `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
               ).then((data) => {
                 if (cancelled || convRef.current !== conversationId) return;
                 const docs = data?.metadata_info?.requirement_docs ?? [];
-                const first = docs[0];
-                if (first?.id) {
-                  setKnowledgeDocId(String(first.id));
-                  if (first.title) setKnowledgeDocTitle(String(first.title));
+                // 优先找与当前会话关联的文档；否则退到第一个有 id 的文档
+                const convId = String(conversationId);
+                const linked = docs.find((d) => d?.conversation_id === convId) ?? docs.find((d) => d?.id);
+                if (linked?.id) {
+                  setKnowledgeDocId(String(linked.id));
+                  if (linked.title) setKnowledgeDocTitle(String(linked.title));
                 }
               }).catch(() => { /* 拉取失败不阻塞对话 */ });
             }
