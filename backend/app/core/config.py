@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     APP_ENV: str = Field(default="dev")
     PRODUCT_TEST_REPORTS_ENABLED: bool = Field(default=False)
     PRODUCT_TEST_REPORT_RATE_LIMIT: int = Field(default=10, ge=0)
+    USP_ORG_REFERENCE_USER_ID: str = Field(default="", description="用于确定 USP/ORS 默认授权组织的用户 ID")
     KNOWLEDGE_CHALLENGES_ENABLED: bool = Field(default=True, description="高价值问题参与及到期自动评奖开关")
 
     # 服务监听端口（main.py 启动时读取，优先来自 backend/.env）
@@ -299,7 +300,32 @@ class Settings(BaseSettings):
     @property
     def WECHAT_QRCODE_CREATE_URL(self) -> str:
         return f"{self.WECHAT_API_BASE_URL}/cgi-bin/qrcode/create"
-    
+
+    # ---- 发布能力（草稿箱 + 发布）----
+    @property
+    def WECHAT_MATERIAL_ADD_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/material/add_material"
+
+    @property
+    def WECHAT_UPLOADIMG_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/media/uploadimg"
+
+    @property
+    def WECHAT_DRAFT_ADD_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/draft/add"
+
+    @property
+    def WECHAT_FREEPUBLISH_SUBMIT_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/submit"
+
+    @property
+    def WECHAT_FREEPUBLISH_GET_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/get"
+
+    @property
+    def WECHAT_FREEPUBLISH_BATCHGET_URL(self) -> str:
+        return f"{self.WECHAT_API_BASE_URL}/cgi-bin/freepublish/batchget"
+
     @model_validator(mode='after')
     def validate_secret_key(self) -> 'Settings':
         if not self.SECRET_KEY and self.JWT_SECRET:

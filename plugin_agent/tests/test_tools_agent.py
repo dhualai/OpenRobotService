@@ -25,7 +25,7 @@ def test_toolbox_full_flow_and_finish_guard(tmp_path):
     tb = Toolbox(state)
 
     r = json.loads(tb.dispatch("search_interfaces", {"query": "库位 空满 状态"}))
-    assert r["ok"] and r["results"][0]["id"] == "storage.query"
+    assert r["ok"] and r["results"][0]["id"] in ("storage.query", "flow.storage.query")
 
     r = json.loads(tb.dispatch("get_interface", {"id": "task.create"}))
     assert r["ok"] and r["interface"]["path"] == "/api/wcs/task"

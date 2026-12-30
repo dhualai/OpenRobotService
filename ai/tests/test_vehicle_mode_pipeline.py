@@ -9,8 +9,10 @@
 - 【车辆】块注入 session_state / 收集 / 快路径
 - 检索域换成车型域优先配额（ORS-1082：MatchAny 多目录 + 平台手册域追加）
 """
-import pytest
+
 from unittest.mock import AsyncMock
+
+import pytest
 
 from ai.agents.AiDiagnosisPlatform.pipeline import (
     AiDiagnosisPlatform,
@@ -30,14 +32,18 @@ def _memory(vm=None, draft=None):
 
 
 _VM = {
-    "model": "XQE", "domain": "xqe", "vehicle_code": "XQE-122",
-    "project_name": "试点项目", "customer_name": "试点客户",
+    "model": "XQE",
+    "domain": "xqe",
+    "vehicle_code": "XQE-122",
+    "project_name": "试点项目",
+    "customer_name": "试点客户",
 }
 
 
 # ================================================================
 # _vehicle_mode_block
 # ================================================================
+
 
 def test_vehicle_block_empty_for_normal_session():
     # 常规会话（无 vehicle_mode）→ 空串零注入
@@ -77,6 +83,7 @@ def test_vehicle_block_last_choices():
 # 会连**下一层**的新分叉一起压住（实机：点「报识别超时」沿树下钻的方向被摊
 # 成正文段落、不出气泡）。判定依据＝本轮 query 是否为选项原文。
 
+
 def test_vehicle_block_answered_choice_drops_stale_rule():
     vm = dict(_VM, last_choices=["报识别超时", "反复调整后任务失败"])
     for query in ("报识别超时", "  报识别超时 "):
@@ -92,8 +99,7 @@ def test_vehicle_block_answered_choice_drops_stale_rule():
 def test_vehicle_block_unanswered_keeps_stale_rule(query):
     """用户这轮没答选项（问的是别的/不传 query 的旧调用）→ 保持旧规则，防重复出题。"""
     vm = dict(_VM, last_choices=["报识别超时", "反复调整后任务失败"])
-    out = _vehicle_mode_block(_memory(vm)) if query is None else \
-        _vehicle_mode_block(_memory(vm), query)
+    out = _vehicle_mode_block(_memory(vm)) if query is None else _vehicle_mode_block(_memory(vm), query)
     assert "尚未回答" in out
     assert "不要重复给出选项" in out
     assert "用户已选择" not in out
@@ -115,8 +121,7 @@ def test_collect_prompt_passes_query_to_vehicle_block():
 
     p = AiDiagnosisPlatform()
     mem = _memory(dict(_VM, last_choices=["报识别超时", "反复调整后任务失败"]))
-    state = _AS(session_id="s-vm", phase="idle",
-                original_query="报识别超时", problem_summary="报识别超时")
+    state = _AS(session_id="s-vm", phase="idle", original_query="报识别超时", problem_summary="报识别超时")
     out = p._build_diagnosis_prompt(state, mem, "")
     assert "用户已选择「报识别超时」" in out
     assert "且用户尚未回答" not in out
@@ -132,6 +137,7 @@ def test_vehicle_block_minimal_fields():
 # ================================================================
 # _vehicle_mode_domains（检索域配额）
 # ================================================================
+
 
 async def test_domains_none_for_normal_session():
     p = AiDiagnosisPlatform()
@@ -196,8 +202,7 @@ async def test_domains_multi_dirs_from_fuzzy_match(monkeypatch, tmp_path):
     (tmp_path / "company" / "vehicle_models" / "XQE").mkdir(parents=True)
     monkeypatch.setattr("ai.api.vehicle_mode._default_kb_root", lambda: tmp_path)
     p = AiDiagnosisPlatform()
-    p._memory_manager = MagicMockMem(
-        _memory(dict(_VM, model="XQE122", model_dirs=["XQE"], model_files={})))
+    p._memory_manager = MagicMockMem(_memory(dict(_VM, model="XQE122", model_dirs=["XQE"], model_files={})))
     domains, files = await p._vehicle_mode_domains("s-vm")
     assert list(domains[0][2].must[0].match.any) == ["vehicle_models/XQE"]
     assert files is None
@@ -206,9 +211,16 @@ async def test_domains_multi_dirs_from_fuzzy_match(monkeypatch, tmp_path):
 async def test_domains_flat_dir_carries_family_file_whitelist():
     """XQC 落在平铺目录 product_catalog → 域过滤 + 文件名白名单随行返回。"""
     p = AiDiagnosisPlatform()
-    p._memory_manager = MagicMockMem(_memory(dict(
-        _VM, model="XQC", model_dirs=["product_catalog"],
-        model_files={"product_catalog": ["XQC161.md", "XQC163.md"]})))
+    p._memory_manager = MagicMockMem(
+        _memory(
+            dict(
+                _VM,
+                model="XQC",
+                model_dirs=["product_catalog"],
+                model_files={"product_catalog": ["XQC161.md", "XQC163.md"]},
+            )
+        )
+    )
     domains, files = await p._vehicle_mode_domains("s-vm")
     assert list(domains[0][2].must[0].match.any) == ["product_catalog"]
     assert files == {"product_catalog": ["XQC161.md", "XQC163.md"]}
@@ -229,6 +241,7 @@ async def test_domains_none_on_memory_error():
 # ================================================================
 # 车型族文件白名单 + 手册入口（ORS-1082）
 # ================================================================
+
 
 def test_file_in_allow_only_filters_listed_dir():
     """白名单只约束平铺目录：白名单目录外的文件被丢弃，其它目录一律放行。"""
@@ -289,6 +302,7 @@ class MagicMockMem:
 # _three_way_retrieve 域参数化
 # ================================================================
 
+
 def _platform_with_retriever(capture):
     """capture: list，记录 retrieve_domain_dual 的 (query, domain, filter) 调用。"""
     p = AiDiagnosisPlatform()
@@ -320,8 +334,7 @@ async def test_three_way_custom_domains():
     capture = []
     p = _platform_with_retriever(capture)
     _f = object()
-    await p._three_way_retrieve(
-        "货叉不动", domains=[("company", 8, _f), ("team", 2)])
+    await p._three_way_retrieve("货叉不动", domains=[("company", 8, _f), ("team", 2)])
     assert [(d, f) for _, d, f in capture] == [("company", _f), ("team", None)]
 
 
@@ -345,6 +358,7 @@ async def test_three_way_custom_domain_exception_tolerated():
 # _session_state_block 集成
 # ================================================================
 
+
 @pytest.mark.parametrize("vm,expected", [(_VM, True), (None, False)])
 def test_session_state_vehicle_block_presence(make_state, vm, expected):
     out = _session_state_block(make_state(), _memory(vm))
@@ -357,10 +371,10 @@ def test_session_state_vehicle_block_presence(make_state, vm, expected):
 # vehicle_choices 校验 + last_choices 记账（0930 选项引导）
 # ================================================================
 
+
 def test_validate_vehicle_choices_ok():
     p = AiDiagnosisPlatform()
-    vc = p._validate_vehicle_choices(
-        {"vehicle_choices": ["行驶途中停下", "在取货位停住"]})
+    vc = p._validate_vehicle_choices({"vehicle_choices": ["行驶途中停下", "在取货位停住"]})
     assert vc == ["行驶途中停下", "在取货位停住"]
     # 前后空白清洗
     assert p._validate_vehicle_choices({"vehicle_choices": [" a ", "b"]}) == ["a", "b"]
@@ -371,25 +385,25 @@ def test_validate_vehicle_choices_truncates():
     （正文里明令不许列选项，连清单都没有），截断只少分支且输入框「其他」兜底。"""
     p = AiDiagnosisPlatform()
     got = p._validate_vehicle_choices(
-        {"vehicle_choices": ["识别超时", "反复调整后失败", "货物滑动倒塌", "空库位报有物料"]})
+        {"vehicle_choices": ["识别超时", "反复调整后失败", "货物滑动倒塌", "空库位报有物料"]}
+    )
     assert got == ["识别超时", "反复调整后失败", "货物滑动倒塌"]
-    assert len(p._validate_vehicle_choices(
-        {"vehicle_choices": [f"分支{i}" for i in range(7)]})) == 3
+    assert len(p._validate_vehicle_choices({"vehicle_choices": [f"分支{i}" for i in range(7)]})) == 3
     # 清洗 + 去重后仍够 2 条 → 照样可展示（截断取模型给的顺序）
-    assert p._validate_vehicle_choices(
-        {"vehicle_choices": ["a", "a", "b", "c", "d"]}) == ["a", "b", "c"]
+    assert p._validate_vehicle_choices({"vehicle_choices": ["a", "a", "b", "c", "d"]}) == ["a", "b", "c"]
 
 
 def test_validate_vehicle_choices_rejects():
     """只有机械挽救后不足 2 条才整批丢弃——一条选项不成题，无从展示。"""
     p = AiDiagnosisPlatform()
     bad = [
-        None, [],                       # 非法/空
-        ["只有一项"],                    # <2
-        ["同", "同"],                    # 去重后只剩 1 条
-        ["a", 123],                     # 非字符串被清洗掉 → 1 条
-        ["a", "   "],                   # 空串被清洗掉 → 1 条
-        ["x" * 31, "y"],                # 超 30 字被清洗掉 → 1 条
+        None,
+        [],  # 非法/空
+        ["只有一项"],  # <2
+        ["同", "同"],  # 去重后只剩 1 条
+        ["a", 123],  # 非字符串被清洗掉 → 1 条
+        ["a", "   "],  # 空串被清洗掉 → 1 条
+        ["x" * 31, "y"],  # 超 30 字被清洗掉 → 1 条
     ]
     for vc in bad:
         assert p._validate_vehicle_choices({"vehicle_choices": vc}) is None, vc
@@ -402,10 +416,12 @@ async def test_finalize_last_choices_accounting(monkeypatch):
     monkeypatch.setattr(p, "_cleanup_kb_image_urls", lambda m: m)
     monkeypatch.setattr(p, "_strip_unknown_kb_images", lambda m, sid: m)
     from ai.agents.AiDiagnosisPlatform.pipeline import AgentState
+
     state = AgentState(session_id="s-vm", phase="diagnosing", problem_summary="t")
     state.diagnosis_rounds = 0
-    await p._finalize_diagnosis("s-vm", state, "", "ask", "好的",
-                                vehicle_choices=["行驶途中停下", "在取货位停住"])
+    await p._finalize_diagnosis(
+        "s-vm", state, "", "ask", "好的", vehicle_choices=["行驶途中停下", "在取货位停住"]
+    )
     mem = await p._memory_manager.get_memory("s-vm")
     assert mem.metadata["vehicle_mode"]["last_choices"] == ["行驶途中停下", "在取货位停住"]
     await p._finalize_diagnosis("s-vm", state, "", "ask", "好的", vehicle_choices=None)
@@ -420,10 +436,10 @@ async def test_finalize_normal_session_never_writes_vm(monkeypatch):
     monkeypatch.setattr(p, "_cleanup_kb_image_urls", lambda m: m)
     monkeypatch.setattr(p, "_strip_unknown_kb_images", lambda m, sid: m)
     from ai.agents.AiDiagnosisPlatform.pipeline import AgentState
+
     state = AgentState(session_id="s-vm", phase="diagnosing", problem_summary="t")
     state.diagnosis_rounds = 0
-    await p._finalize_diagnosis("s-vm", state, "", "ask", "好的",
-                                vehicle_choices=["a", "b"])
+    await p._finalize_diagnosis("s-vm", state, "", "ask", "好的", vehicle_choices=["a", "b"])
     assert "vehicle_mode" not in mem0.metadata
 
 
@@ -433,9 +449,9 @@ async def test_finalize_normal_session_never_writes_vm(monkeypatch):
 # 内容」的唯一可疑点，必须走真链路口径验证。
 # ================================================================
 
-_FIXED_CODE_MSG = ("故障码比较多，就不列选项啦。\n\n"
-                   "请直接把界面显示的故障码输入给我（一个或多个都行），"
-                   "我帮您查处理方法。")
+_FIXED_CODE_MSG = (
+    "故障码比较多，就不列选项啦。\n\n请直接把界面显示的故障码输入给我（一个或多个都行），我帮您查处理方法。"
+)
 _OPEN_CATS = ["界面报故障码", "堆垛失败", "车辆停着不动"]
 
 
@@ -445,8 +461,7 @@ async def _drive_stream(platform, sid, query):
 
     mem = await platform._memory_manager.get_memory(sid)
     mem.metadata["vehicle_mode"] = dict(_VM, opening_choices=list(_OPEN_CATS))
-    state = AgentState(session_id=sid, phase="idle",
-                       original_query=query, problem_summary=query)
+    state = AgentState(session_id=sid, phase="idle", original_query=query, problem_summary=query)
     request = type("R", (), {})()
     request.session_id = sid
     request.query = query
@@ -471,11 +486,15 @@ async def test_opening_fault_code_shortcut_zero_retrieval(platform):
     assert "result" in events
 
 
-@pytest.mark.parametrize("sid,query", [
-    ("vm-open-stack", "堆垛失败"),            # 非故障码类目（在开场选项里）
-    ("vm-open-typed", "界面报故障码 665"),     # 自由输入，不是点气泡
-])
-async def test_opening_non_shortcut_still_retrieves(platform, sid, query):
+@pytest.mark.parametrize(
+    "sid,query",
+    [
+        ("vm-open-stack", "堆垛失败"),  # 非故障码类目（在开场选项里）
+        ("vm-open-typed", "界面报故障码 665"),  # 自由输入，不是点气泡
+    ],
+)
+@pytest.mark.parametrize("route", ["legacy", "planned-search", "planner-timeout"])
+async def test_opening_non_shortcut_still_retrieves(platform, mock_intent, sid, query, route, monkeypatch):
     """非故障码类目或自由输入不短接，仍走常规检索链路。"""
     hit = []
 
@@ -483,8 +502,23 @@ async def test_opening_non_shortcut_still_retrieves(platform, sid, query):
         hit.append(domain)
         return [], []
 
+    monkeypatch.setenv("AI_PLAN_EXECUTE", "0" if route == "legacy" else "1")
+    classify = AsyncMock(wraps=platform._classify_intent)
+    monkeypatch.setattr(platform, "_classify_intent", classify)
+    if route == "planner-timeout":
+        mock_intent.complete_with_tools.side_effect = TimeoutError()
+    elif route == "planned-search":
+        mock_intent.complete_with_tools.return_value = {
+            "tool_calls": [{"name": "search_kb", "arguments": {"query": query}}]
+        }
     platform._retriever.retrieve_domain_dual = _dual
     text, _ = await _drive_stream(platform, sid, query)
+    if route == "legacy":
+        classify.assert_awaited_once()
+        mock_intent.complete_with_tools.assert_not_awaited()
+    else:
+        classify.assert_not_awaited()
+        mock_intent.complete_with_tools.assert_awaited_once()
     assert text != _FIXED_CODE_MSG, "不得走输码引导"
     assert hit, "必须仍走检索"
 
@@ -508,6 +542,7 @@ async def _boom_stream(*a, **k):
 # 表摊平在正文里（实锤：卸货/放货异常 A~G 全表直出，前端零气泡）。
 # 本组用例走真实入口 _agent_think_stream，断言路由分流与 result 取数口。
 # ================================================================
+
 
 async def _route_probe(platform, monkeypatch, query, *, vehicle):
     """真实入口跑一轮，返回三分支各自的进入次数。"""
@@ -539,12 +574,11 @@ async def _route_probe(platform, monkeypatch, query, *, vehicle):
     monkeypatch.setattr(platform, "_build_diagnosis_prompt", _build_spy)
     platform._retriever.retrieve_domain_dual = _dual
 
-    sid = f"route-{'vm' if vehicle else 'normal'}-{hash(query) & 0xffff}"
+    sid = f"route-{'vm' if vehicle else 'normal'}-{hash(query) & 0xFFFF}"
     mem = await platform._memory_manager.get_memory(sid)
     if vehicle:
         mem.metadata["vehicle_mode"] = dict(_VM, opening_choices=list(_OPEN_CATS))
-    state = AgentState(session_id=sid, phase="idle",
-                       original_query=query, problem_summary=query)
+    state = AgentState(session_id=sid, phase="idle", original_query=query, problem_summary=query)
     request = type("R", (), {})()
     request.session_id = sid
     request.query = query
@@ -578,34 +612,47 @@ async def test_vehicle_session_ignores_diagnosis_tool_loop(platform, monkeypatch
     assert calls["mainloop"] == 1
 
 
-@pytest.mark.parametrize("sid,choices,expected", [
-    ("vm-choices-result", ["货放歪/没对准", "卸货报识别超时"], ["货放歪/没对准", "卸货报识别超时"]),
-    ("vm-choices-over-limit",
-     ["报识别超时", "反复调整后任务失败", "堆垛后货物滑动/倒塌", "空库位报识别到物料"],
-     ["报识别超时", "反复调整后任务失败", "堆垛后货物滑动/倒塌"]),
-])
+@pytest.mark.parametrize(
+    "sid,choices,expected",
+    [
+        ("vm-choices-result", ["货放歪/没对准", "卸货报识别超时"], ["货放歪/没对准", "卸货报识别超时"]),
+        (
+            "vm-choices-over-limit",
+            ["报识别超时", "反复调整后任务失败", "堆垛后货物滑动/倒塌", "空库位报识别到物料"],
+            ["报识别超时", "反复调整后任务失败", "堆垛后货物滑动/倒塌"],
+        ),
+    ],
+)
 async def test_vehicle_session_choices_reach_result_event(platform, sid, choices, expected):
     """出题轮的 vehicle_choices 必须随 result 下发并记 last_choices（≥4 条截前 3）——
     这是前端唯一的气泡来源，也是本修复的最终产物断言。"""
     import json as _json
+
     from ai.agents.AiDiagnosisPlatform.pipeline import AgentState
 
     async def _dual(q, domain, top_k=8, query_filter=None):
         return [], []
 
     platform._retriever.retrieve_domain_dual = _dual
-    platform._llm_client.complete = AsyncMock(side_effect=lambda *a, **k: (
-        '```json\n' + _json.dumps({
-            "thinking": "知识库有互斥分支",
-            "action": "answer",
-            "message": "具体是什么表现？",
-            "vehicle_choices": choices,
-        }, ensure_ascii=False) + '\n```'))
+    platform._llm_client.complete = AsyncMock(
+        side_effect=lambda *a, **k: (
+            "```json\n"
+            + _json.dumps(
+                {
+                    "thinking": "知识库有互斥分支",
+                    "action": "answer",
+                    "message": "具体是什么表现？",
+                    "vehicle_choices": choices,
+                },
+                ensure_ascii=False,
+            )
+            + "\n```"
+        )
+    )
 
     mem = await platform._memory_manager.get_memory(sid)
     mem.metadata["vehicle_mode"] = dict(_VM, opening_choices=list(_OPEN_CATS))
-    state = AgentState(session_id=sid, phase="idle",
-                       original_query="堆垛失败", problem_summary="堆垛失败")
+    state = AgentState(session_id=sid, phase="idle", original_query="堆垛失败", problem_summary="堆垛失败")
     request = type("R", (), {})()
     request.session_id = sid
     request.query = "堆垛失败"
@@ -617,5 +664,6 @@ async def test_vehicle_session_choices_reach_result_event(platform, sid, choices
             result = ev["data"]
     assert result is not None, "必须发出 result 事件"
     assert result.get("vehicle_choices") == expected, "选项必须随 result 下发到前端"
-    assert mem.metadata["vehicle_mode"]["last_choices"] == expected, \
+    assert mem.metadata["vehicle_mode"]["last_choices"] == expected, (
         "出题轮必须记 last_choices（下一轮不重复出题）"
+    )

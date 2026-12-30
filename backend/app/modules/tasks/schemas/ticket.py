@@ -502,10 +502,17 @@ class ParticipantRolesUpsertRequest(BaseModel):
 
     客户端发送完整映射，后端按 task_id 先删后插，幂等。
     空数组表示「该角色没有任何人」（会清掉旧记录）。
+
+    ``notify_override``：可选，覆盖参与人通知的「处理措施」文案。
+        不传则默认「{操作人} 将你添加为参与人」；评审场景传「有需求待你参与评审」。
     """
     roles: Dict[str, List[str]] = Field(
         ...,
         description="{ '产品经理': ['alice'], '开发': ['bob','carol'], '测试': [], '关注': ['dave'] }",
+    )
+    notify_override: Optional[str] = Field(
+        default=None,
+        description="覆盖参与人通知的「处理措施」文案；为空则用默认文案",
     )
 
     def clean(self) -> Dict[str, List[str]]:

@@ -10,6 +10,7 @@ import logging
 import asyncio
 import os
 import re
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
 from app.core.usp_access import (
-    is_usp_baseline_dept_member, is_usp_baseline_ticket, is_usp_product_project,
+    can_submit_usp_baseline, is_usp_baseline_ticket, is_usp_product_project,
 )
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
@@ -88,6 +89,13 @@ from app.modules.tasks.services.knowledge_review import raw_access_guard, projec
 from app.services import similar_tickets
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(raw_access_guard)])
+_USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
+_USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
+
+
+def _has_concrete_usp_version(version: Any) -> bool:
+    return isinstance(version, dict) and bool(str(version.get("semver") or "").strip())
+
 
 # 转派类型的中文名。转派人只选了类型、没写说明时，用这个当「转派原因」兜底 ——
 # 选类型本身就是他给的原因（前端工单动态另有一套同名映射，用于渲染类型徽章）。
@@ -459,6 +467,15 @@ async def _sync_kb_supplement_assignee(db: AsyncSession, ticket, assignee: str, 
         q = await db.get(KbSupplementQuestion, str(qid))
         if q is None:
             return
+        _old_assignee = q.assignee_id
+        _changed = bool(_old_assignee and assignee
+                        and not same_identity(str(_old_assignee), str(assignee)))
+        if _changed:
+            # 转派给另一人：上一轮的审核驳回意见是写给原接单人的，不带进新接单人的页面；
+            # 「已驳回/补充中」对新人来说就是一张待填写的单，重置回 ticketed。
+            if q.status in ("rejected", "drafting"):
+                q.status = "ticketed"
+            q.review_comment = None
         q.assignee_id = assignee
         q.assignee_name = assignee_name
         await db.commit()
@@ -699,12 +716,11 @@ async def create_task(
     import logging
     logger = logging.getLogger(__name__)
 
-    if (is_usp_baseline_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type)
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-        )
+    baseline = is_usp_baseline_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type)
+    specific_version = (is_usp_product_project(ticket_data.project_name, ticket_data.project_id)
+                        and _has_concrete_usp_version((ticket_data.metadata_info or {}).get("usp_version")))
+    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
+        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
     
     try:
         username = actor_username(current_user) if current_user else "system"
@@ -2015,10 +2031,10 @@ async def update_task(
         _new_tt = ticket_update.ticket_type
         _old_tt = ticket.task_type
         if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _new_tt)
-                and not is_usp_baseline_dept_member(current_user)):
+                and not await can_submit_usp_baseline(db, current_user)):
             raise HTTPException(
                 status_code=403,
-                detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
+                detail=_USP_BASELINE_REQUIRED,
             )
         # 1. BUG → FIX
         if _old_tt == TicketType.BUG and _new_tt == TicketType.FIX:
@@ -2112,6 +2128,17 @@ async def update_task(
             )
             await _add_system_comment(db, task_id, f"{user_name} 升级了工单（第{prev_count + 1}次），协商不再受回合上限限制", username, token)
         elif op_type_str == 'return':
+            # 退回工单：状态回到 NEW（待启动），清空当前步骤字段，
+            # 让创建人收到退回工单后看到「启动工单」按钮而非「当前阶段完成」
+            ticket.status = TicketStatus.NEW
+            ticket.curr_step_id = None
+            ticket.curr_step_name = None
+            ticket.curr_step_endtime = None
+            ticket.step_last_updated_by = None
+            ticket.step_last_updated_at = None
+            ticket.step_negotiation_round = 0
+            ticket.step_phase_round = 0
+            ticket.curr_step_agreed = False
             await OperationLogService.log(
                 db=db, task_id=task_id, op_type=OperationType.RETURN,
                 operator=username, operator_name=user_name,
@@ -2244,27 +2271,16 @@ async def update_ticket_draft(
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
     _final_type = body.type if body.type in ("bug", "feature", "fix", "requirement") else ticket.task_type
-    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-        )
+    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
 
-    # 非本部门快速草稿只能保持「版本待定」，不能通过改类型/直调草稿接口挂具体版本
     _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
     _incoming_concrete = (
         body.usp_version_pending is not True
-        and isinstance(_incoming_ver, dict)
-        and bool(str(_incoming_ver.get("semver") or "").strip())
+        and _has_concrete_usp_version(_incoming_ver)
     )
-    if (is_usp_product_project(ticket.project_name, ticket.project_id)
-            and _incoming_concrete
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
-        )
+    specific_version = _incoming_concrete and is_usp_product_project(ticket.project_name, ticket.project_id)
+    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
+        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
 
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
@@ -2364,21 +2380,12 @@ async def submit_ticket_draft(
     """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
-    if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可提交 USP 的入基线需求或基线缺陷",
-        )
+    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
     _usp_ver = meta.get("usp_version")
-    if (is_usp_product_project(ticket.project_name, ticket.project_id)
-            and isinstance(_usp_ver, dict)
-            and str(_usp_ver.get("semver") or "").strip()
-            and not is_usp_baseline_dept_member(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="仅智能规划研究院成员可选择具体 USP 版本；非本部门请选择「版本待定」",
-        )
+    specific_version = (is_usp_product_project(ticket.project_name, ticket.project_id)
+                        and _has_concrete_usp_version(_usp_ver))
+    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
+        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):
         # BUG 和 FIX 共享 bug 专属字段（复现步骤/预期/实际）
@@ -2409,6 +2416,7 @@ async def submit_ticket_draft(
     ticket.updated_at = func.now()
     # 草稿转正式提交：项目工单补默认相关参与人（草稿阶段不挂，避免草稿进「与我相关」）
     from app.modules.tasks.participant_defaults import project_default_participants
+    _new_participants: List[str] = []
     for participant_username in project_default_participants(ticket.project_id, ticket.project_name, ticket.task_type, ticket.title):
         exists = (await db.execute(
             select(TaskParticipant.id).where(
@@ -2418,6 +2426,7 @@ async def submit_ticket_draft(
         )).first()
         if not exists:
             db.add(TaskParticipant(task_id=task_id, username=participant_username))
+            _new_participants.append(participant_username)
 
     # ── 草稿转正式提交：USP 默认业务角色参与人（REQUIREMENT / FIX 工单）──
     _tt_str = str(getattr(ticket.task_type, "value", ticket.task_type) or "").strip().lower()
@@ -2435,6 +2444,7 @@ async def submit_ticket_draft(
             for _role, _usernames in _defaults.items():
                 for _uname in _usernames:
                     db.add(TaskParticipantRole(task_id=task_id, username=_uname, role=_role, set_by=_set_by))
+                    _new_participants.append(_uname)
             if any(_defaults.values()):
                 logger.info(
                     "submit-draft: 工单 %s (type=%s) 预填 USP 默认参与人：%s",
@@ -2449,6 +2459,17 @@ async def submit_ticket_draft(
     username = actor_username(current_user)
     user_name = current_user.get("name", username) if isinstance(current_user, dict) else username
     token = request.headers.get("Authorization", "").replace("Bearer ", "") if request else ""
+
+    # 草稿转正式提交时新挂上的默认参与人发送参与人通知
+    if _new_participants:
+        try:
+            await NotificationUtils.send_participant_notification(
+                ticket_id=ticket.id, title=ticket.title or "",
+                operator_name=user_name, user_names=list(set(_new_participants)),
+                token=token or None,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"草稿提交参与人通知发送失败 ticket_id={ticket.id}: {e}")
 
     if ticket.assigned_to:
         try:
@@ -5540,6 +5561,7 @@ async def get_participant_roles(
 async def upsert_participant_roles(
     task_id: int,
     body: ParticipantRolesUpsertRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
 ):
@@ -5549,16 +5571,25 @@ async def upsert_participant_roles(
         raise HTTPException(status_code=404, detail="工单不存在")
 
     # 权限：处理人 / 创建人 / 管理员
+    # 注意：tasks.assigned_to / created_by 写入时已归一成 users.id（见 to_user_id），
+    # 旧工单也可能存 username——必须用 user_matches 双边匹配，否则处理人会被 403 误拦。
     username = current_user.get("username") if isinstance(current_user, dict) else None
     is_operator = (
-        ticket.assigned_to == username
-        or ticket.created_by == username
+        user_matches(current_user, ticket.assigned_to, ticket.created_by)
         or has_permission_code(current_user, 'backend:tasks:operate')
     )
     if not is_operator:
         raise HTTPException(status_code=403, detail="仅处理人、创建人或管理员可设置参与人")
 
     cleaned = body.clean()
+
+    # 0. 先抓取旧名单，用于对比出「本次新增」的参与人（只通知新增，避免反复重发）
+    old_rows = (await db.execute(
+        select(TaskParticipantRole.username).where(TaskParticipantRole.task_id == task_id)
+    )).all()
+    old_usernames: set = {r[0] for r in old_rows if r[0]}
+    new_usernames: set = {u for users in cleaned.values() for u in users}
+    added_usernames = [u for u in new_usernames if u not in old_usernames]
 
     # 1. 全删
     await db.execute(
@@ -5574,6 +5605,27 @@ async def upsert_participant_roles(
             )
     await db.commit()
 
+    # 2.5 本次新增的参与人发送参与人通知（模板 11 复用）
+    if added_usernames:
+        operator_name = current_user.get("name", username) if isinstance(current_user, dict) else username
+        token = request.headers.get("Authorization", "").replace("Bearer ", "") if request else ""
+        # 需求单处于「评审」阶段时，无论前端是否显式传 notify_override，
+        # 通知文案统一为「有需求待你参与评审」（覆盖默认的「将你添加为参与人」）
+        notify_override = body.notify_override
+        _tt_str = str(getattr(ticket.ticket_type, "value", ticket.ticket_type) or "").strip().lower()
+        _step_name = str(getattr(ticket, "curr_step_name", "") or "").strip()
+        if _tt_str == "requirement" and _step_name == "评审" and not notify_override:
+            notify_override = "有需求待你参与评审"
+        try:
+            await NotificationUtils.send_participant_notification(
+                ticket_id=task_id, title=ticket.title or "",
+                operator_name=operator_name, user_names=added_usernames,
+                token=token or None,
+                action_detail_override=notify_override,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"手动参与人通知发送失败 task_id={task_id}: {e}")
+
     # 3. 返回（含默认角色空数组占位）
     rows = (await db.execute(
         select(TaskParticipantRole.role, TaskParticipantRole.username)
@@ -5585,6 +5637,244 @@ async def upsert_participant_roles(
             result[role] = []
         result[role].append(uname)
     return result
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# 需求评审：评审人打分 + 评审意见（存 metadata_info.review_feedbacks）
+# ───────────────────────────────────────────────────────────────────────────
+
+class RequirementReviewSubmitRequest(BaseModel):
+    """POST /tasks/{id}/requirement-review 提交需求评审打分与意见。"""
+    score: int = Field(..., ge=1, le=5, description="打分档次 1-5（5=完全理解需求）")
+    comment: str = Field(default="", max_length=1000, description="评审意见")
+
+
+@router.post("/{task_id}/requirement-review",
+             summary="提交需求评审打分与意见")
+async def submit_requirement_review(
+    task_id: int,
+    body: RequirementReviewSubmitRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """需求单处于「评审」阶段时，评审参与人提交打分（1-5 档）与评审意见。
+
+    数据存 ``metadata_info.review_feedbacks[username] = {score, comment, at}``，
+    同一评审人重复提交覆盖旧值。仅允许需求单且处于「评审」阶段。
+    """
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    _tt_str = str(getattr(ticket.task_type, "value", ticket.task_type) or "").strip().lower()
+    if _tt_str != "requirement":
+        raise HTTPException(status_code=400, detail="仅需求单可提交评审意见")
+    if str(getattr(ticket, "curr_step_name", "") or "").strip() != "评审":
+        raise HTTPException(status_code=400, detail="工单未处于「评审」阶段，无法提交评审")
+
+    username = actor_username(current_user)
+    if not username:
+        raise HTTPException(status_code=401, detail="无法识别当前用户")
+
+    meta = dict(ticket.metadata_info or {})
+    feedbacks = dict(meta.get("review_feedbacks") or {})
+    feedbacks[username] = {
+        "score": body.score,
+        "comment": body.comment or "",
+        "at": int(time.time()),
+    }
+    meta["review_feedbacks"] = feedbacks
+    ticket.metadata_info = meta
+    ticket.updated_at = func.now()
+    await db.commit()
+
+    return {"code": 0, "data": {"task_id": task_id, "review_feedbacks": feedbacks}}
+
+
+class RequirementSupplementSubmitRequest(BaseModel):
+    """POST /tasks/{id}/requirement-supplement 处理人补充需求后重新提交评审。"""
+    supplement_text: str = Field(..., min_length=1, max_length=5000, description="补充完善后的需求描述")
+    requirement_doc_url: Optional[str] = Field(
+        default=None, max_length=512, description="关联的需求文档链接（doc-service 生成的 URL）"
+    )
+
+
+@router.post("/{task_id}/requirement-supplement",
+             summary="处理人补充需求后重新提交评审")
+async def submit_requirement_supplement(
+    task_id: int,
+    body: RequirementSupplementSubmitRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """处理人补充完善需求，提交后：
+
+    1. 重置评审截止时间（默认顺延 48 小时）
+    2. 清空上次评审打分（review_feedbacks），重新结算标记 review_settled=False
+    3. review_phase 从 supplementing 回到 in_review（status 保持 in_progress 不变）
+    4. 通知所有评审参与人「有需求待你参与评审」
+    """
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    _tt_str = str(getattr(ticket.task_type, "value", ticket.task_type) or "").strip().lower()
+    if _tt_str != "requirement":
+        raise HTTPException(status_code=400, detail="仅需求单可补充需求")
+
+    meta = dict(ticket.metadata_info or {})
+    # 检查 meta 标记而非 status：仅 review_phase=supplementing 时可提交补充
+    if str(meta.get("review_phase", "") or "").strip() != "supplementing":
+        raise HTTPException(status_code=400, detail="工单未处于「补充需求」阶段")
+
+    # 权限：处理人或创建人
+    username = actor_username(current_user)
+    is_operator = user_matches(current_user, ticket.assigned_to, ticket.created_by)
+    if not is_operator:
+        raise HTTPException(status_code=403, detail="仅处理人或创建人可提交补充需求")
+
+    # 保存补充记录（追加到历史，不覆盖）
+    supplements = list(meta.get("requirement_supplements") or [])
+    supplements.append({
+        "by": username,
+        "text": body.supplement_text,
+        "at": int(time.time()),
+    })
+    meta["requirement_supplements"] = supplements
+    # 关联需求文档链接（如有）：覆盖之前的链接
+    if body.requirement_doc_url:
+        meta["requirement_doc_url"] = body.requirement_doc_url
+    # 重置评审状态：清空旧打分、取消结算标记、review_phase 回到 in_review
+    meta["review_feedbacks"] = {}
+    meta["review_settled"] = False
+    meta["review_need_supplement"] = False
+    meta["review_phase"] = "in_review"
+    meta.pop("review_avg_score", None)
+    ticket.metadata_info = meta
+
+    # 重置评审截止时间（48H）；status 保持 in_progress 不变
+    # curr_step_endtime 约定用 naive UTC 存库（与其他节点时间写入一致）
+    from datetime import datetime, timedelta
+    ticket.curr_step_endtime = datetime.utcnow() + timedelta(hours=48)
+
+    await db.commit()
+
+    # 通知所有评审参与人重新打分（复用模板 11）
+    operator_name = current_user.get("name", username) if isinstance(current_user, dict) else username
+    token = request.headers.get("Authorization", "").replace("Bearer ", "") if request else ""
+    # 收集评审参与人 username
+    reviewer_usernames: List[str] = []
+    reviewer_rows = (await db.execute(
+        select(TaskParticipantRole.username).where(TaskParticipantRole.task_id == task_id)
+    )).all()
+    reviewer_usernames = [r[0] for r in reviewer_rows if r[0]]
+    if reviewer_usernames:
+        try:
+            await NotificationUtils.send_participant_notification(
+                ticket_id=task_id, title=ticket.title or "",
+                operator_name=operator_name, user_names=reviewer_usernames,
+                token=token or None,
+                action_detail_override="有需求待你参与评审（需求已补充，请重新打分）",
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"补充需求后通知评审人失败 task_id={task_id}: {e}")
+
+    return {
+        "code": 0,
+        "data": {
+            "task_id": task_id,
+            "status": ticket.status,
+            "review_phase": "in_review",
+            "curr_step_endtime": str(ticket.curr_step_endtime),
+            "review_feedbacks": {},
+        },
+    }
+
+
+class RequirementDocItem(BaseModel):
+    """关联的需求文档条目：id（智库文档 ID）+ title（文档标题）+ url（跳转链接）。"""
+    id: str = Field(..., max_length=128)
+    title: str = Field(..., max_length=256)
+    url: str = Field(..., max_length=512)
+
+
+class RequirementDocLinkRequest(BaseModel):
+    """PUT /tasks/{id}/requirement-doc 关联/更新需求文档列表。
+
+    - requirement_docs: 完整的文档列表（整体覆盖式保存，传空列表表示清空所有关联）
+    - requirement_doc_url: 兼容旧字段（单 URL），仅当 requirement_docs 为空时使用
+    """
+    requirement_docs: Optional[list[RequirementDocItem]] = Field(
+        default=None, description="关联的需求文档列表（整体覆盖式保存）"
+    )
+    requirement_doc_url: Optional[str] = Field(
+        default=None, max_length=512, description="兼容旧字段：单文档 URL；传空字符串表示解除关联"
+    )
+
+
+@router.put("/{task_id}/requirement-doc",
+            summary="关联或更新需求文档列表")
+async def link_requirement_doc(
+    task_id: int,
+    body: RequirementDocLinkRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_active_user_from_token),
+):
+    """在工单 metadata_info 中存/删 ``requirement_docs``（列表）。
+
+    用于「添加需求文档」按钮：关联多个已创建的需求文档或解除关联。
+    处理人/创建人/管理员可操作。
+    """
+    ticket = await TicketService.get_ticket_by_id(db, task_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    username = actor_username(current_user)
+    is_operator = user_matches(current_user, ticket.assigned_to, ticket.created_by)
+    if not is_operator:
+        raise HTTPException(status_code=403, detail="仅处理人或创建人可关联需求文档")
+
+    meta = dict(ticket.metadata_info or {})
+
+    # URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
+    import re as _re
+    _SAFE_URL = _re.compile(r'^https?://', _re.IGNORECASE)
+
+    def _filter_safe_docs(docs: list[dict]) -> list[dict]:
+        return [d for d in docs if isinstance(d, dict) and _SAFE_URL.match(str(d.get("url") or ""))]
+
+    # 优先使用新字段 requirement_docs（数组）；兼容旧字段 requirement_doc_url（单字符串）
+    if body.requirement_docs is not None:
+        docs = [d.model_dump() for d in body.requirement_docs]
+        docs = _filter_safe_docs(docs)
+        meta["requirement_docs"] = docs
+        # 清理旧字段，避免双写
+        meta.pop("requirement_doc_url", None)
+    elif body.requirement_doc_url is not None:
+        # 兼容旧路径：单 URL → 数组
+        url = body.requirement_doc_url.strip()
+        if url and _SAFE_URL.match(url):
+            meta["requirement_docs"] = [{"id": "", "title": "", "url": url}]
+        else:
+            meta.pop("requirement_docs", None)
+        meta["requirement_doc_url"] = url if _SAFE_URL.match(url) else None
+    else:
+        # 两个字段都未传，不做任何变更
+        pass
+
+    ticket.metadata_info = meta
+    ticket.updated_at = func.now()
+    await db.commit()
+
+    return {
+        "code": 0,
+        "data": {
+            "task_id": task_id,
+            "requirement_docs": meta.get("requirement_docs", []),
+            "requirement_doc_url": meta.get("requirement_doc_url"),
+        },
+    }
 
 
 # ───────────────────────────────────────────────────────────────────────────

@@ -128,10 +128,6 @@ class AiTaskAgent(DiagnoseFlow, DiscussFlow, SummarizeFlow, SolutionFlow):
     # 私有：三路分析
     # ============================================================
 
-    # ── 平台问题关键词（命中 → 启用平台参考文档检索，跳过排查树）──
-    # 定义与判断逻辑已拆至 contexts.is_platform_ticket。
-    _PLATFORM_ISSUE_KW = []
-
     @classmethod
     def _is_platform_ticket(cls, context: TaskContext) -> bool:
         """判断工单是否属于服务号平台自身问题。委托 contexts.is_platform_ticket。"""

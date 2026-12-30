@@ -173,6 +173,15 @@ async def progress(
     return await service.get_progress(db, actor)
 
 
+@router.get("/leaderboard")
+async def leaderboard(
+    page: int = Query(1, ge=1),
+    db=Depends(get_async_db),
+    actor=Depends(get_current_active_user_from_token),
+):
+    return await service.list_leaderboard(db, page)
+
+
 @router.get("/wrongbook")
 async def wrongbook(
     status: str = Query("", max_length=16),

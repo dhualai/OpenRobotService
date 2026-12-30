@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
+from app.core.usp_access import resolve_usp_organization, usp_member_filter
 from app.models.identity import UserDB
 from app.models.usp_version import UspVersion, UspVersionMember
 
@@ -128,7 +129,8 @@ def fetch_default_participants(
         return {role: [] for role in DEFAULT_PARTICIPANT_ROLES}
 
     user_rows = db.execute(
-        select(UserDB.id, UserDB.username).where(UserDB.id.in_(user_ids))
+        select(UserDB.id, UserDB.username)
+        .where(UserDB.id.in_(user_ids), usp_member_filter(resolve_usp_organization(db)))
     ).all()
     user_id_to_username = {row.id: row.username for row in user_rows if row.username}
 

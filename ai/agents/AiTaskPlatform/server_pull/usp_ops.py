@@ -106,6 +106,10 @@ async def execute(
     except Exception as e:  # noqa: BLE001
         return _fail(f"execute_failed: {type(e).__name__}: {str(e)[:200]}")
     res["_wall_ms"] = round((time.time() - t0) * 1000)
+    if res.get("ok"):
+        from .usp_cli import evidence
+        res["_evidence"] = evidence("actors" if script is not None else "logs", args,
+                                    cfg.get("docker_container") or "", cfg.get("docker_sudo"), res)
     return res
 
 

@@ -606,6 +606,8 @@ erDiagram
 
 ORM：`backend/app/models/learning.py`；迁移：`a4c8e2f6b901 → b5d9f307ca12`。新增以下五张表，不修改现有归档知识、工单状态或学习任务结构。ID采用UUID十六进制字符串，时间为naive UTC，实体间均为逻辑关联，没有新增物理外键。本轮仅使用隔离SQLite验证迁移，不代表真实环境已部署。
 
+答题表 `learning_answers` 增加可空的 `first_answered_at`（UTC，迁移 `f2b613e4a95c`），用于学习排行榜。`created_at` 仍记录当前存储记录的最近提交时间；首次时间缺失时，用现存 `created_at` 近似，并在下一次重答更新前保留该值。
+
 | 表 | 关键字段及约束 |
 |---|---|
 | `learning_articles` | `id`、标题/分类、可空编辑草稿 `draft` JSON、脱敏来源 `sources` JSON、当前确认版本号 `active_version`、启用标记、乐观锁 `revision`、创建人与时间；每篇至多一个编辑草稿 |

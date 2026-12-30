@@ -4,6 +4,7 @@
 已有卡只改 payload（放行 + 换 solution），没卡才用同一个提炼器补建。
 隔离 DB / Qdrant。
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -53,8 +54,7 @@ ROW = {
 async def test_existing_card_only_patches_payload_vector_untouched(monkeypatch):
     """逐字相同：已有卡只改 payload（放行 + 换 solution），绝不重写向量。"""
     marked = {}
-    monkeypatch.setattr(solution_sink, "mark_archived_sunk",
-                        lambda tid, st: marked.setdefault(tid, st))
+    monkeypatch.setattr(solution_sink, "mark_archived_sunk", lambda tid, st: marked.setdefault(tid, st))
     existing_card = {
         "problem_summary": "提炼的问题摘要",
         "root_cause": "提炼的根因",
@@ -68,7 +68,7 @@ async def test_existing_card_only_patches_payload_vector_untouched(monkeypatch):
 
     assert status == "indexed"
     assert marked[77] == "indexed"
-    retriever.index_task_resolution.assert_not_awaited()      # 向量一字不动
+    retriever.index_task_resolution.assert_not_awaited()  # 向量一字不动
     args = retriever.patch_task_resolution_payload.await_args.args
     assert args[0] == "77"
     patch = args[1]
@@ -87,14 +87,19 @@ async def test_existing_card_only_patches_payload_vector_untouched(monkeypatch):
 async def test_no_card_falls_back_to_distiller_as_approved(monkeypatch):
     """没卡才补建：用同一个提炼器（素材=归档报告），构造与 closed 路一致。"""
     marked = {}
-    monkeypatch.setattr(solution_sink, "mark_archived_sunk",
-                        lambda tid, st: marked.setdefault(tid, st))
+    monkeypatch.setattr(solution_sink, "mark_archived_sunk", lambda tid, st: marked.setdefault(tid, st))
     monkeypatch.setattr(solution_sink, "load_comments_text", lambda tid: ("", ""))
     monkeypatch.setattr(solution_sink, "_resolver_from_oplog", lambda tid: "")
 
     import ai.core.solution_distiller as distiller
-    card = {"problem_summary": "摘要", "root_cause": "根因",
-            "solution_steps": "步骤", "fault_code": "E9", "robot_type": "R9"}
+
+    card = {
+        "problem_summary": "摘要",
+        "root_cause": "根因",
+        "solution_steps": "步骤",
+        "fault_code": "E9",
+        "robot_type": "R9",
+    }
     seen = {}
 
     async def fake_distill(**kwargs):
@@ -109,7 +114,7 @@ async def test_no_card_falls_back_to_distiller_as_approved(monkeypatch):
     assert status == "indexed"
     assert marked[77] == "indexed"
     retriever.patch_task_resolution_payload.assert_not_awaited()
-    assert seen["resolution_summary"] == ROW["report_content"]   # 报告当解法素材
+    assert seen["resolution_summary"] == ROW["report_content"]  # 报告当解法素材
     kwargs = retriever.index_task_resolution.await_args.kwargs
     assert kwargs["review_status"] == "approved"
     assert kwargs["problem_summary"] == card["problem_summary"]
@@ -121,12 +126,10 @@ async def test_no_card_falls_back_to_distiller_as_approved(monkeypatch):
 @pytest.mark.asyncio
 async def test_empty_report_skips_without_touching_qdrant(monkeypatch):
     marked = {}
-    monkeypatch.setattr(solution_sink, "mark_archived_sunk",
-                        lambda tid, st: marked.setdefault(tid, st))
+    monkeypatch.setattr(solution_sink, "mark_archived_sunk", lambda tid, st: marked.setdefault(tid, st))
     retriever = _retriever()
 
-    status = await solution_sink.process_archived_ticket(
-        {"id": 88, "report_content": "   "}, retriever)
+    status = await solution_sink.process_archived_ticket({"id": 88, "report_content": "   "}, retriever)
 
     assert status == "empty"
     assert marked[88] == "empty"
@@ -137,21 +140,19 @@ async def test_empty_report_skips_without_touching_qdrant(monkeypatch):
 @pytest.mark.asyncio
 async def test_patch_failure_leaves_unmarked(monkeypatch):
     marked = {}
-    monkeypatch.setattr(solution_sink, "mark_archived_sunk",
-                        lambda tid, st: marked.setdefault(tid, st))
+    monkeypatch.setattr(solution_sink, "mark_archived_sunk", lambda tid, st: marked.setdefault(tid, st))
     retriever = _retriever(existing={"problem_summary": "s"}, patch_ok=False)
 
     status = await solution_sink.process_archived_ticket(dict(ROW), retriever)
 
     assert status == "failed"
-    assert marked == {}          # 失败不标记，下轮重试
+    assert marked == {}  # 失败不标记，下轮重试
 
 
 @pytest.mark.asyncio
 async def test_no_card_and_distiller_empty_marks_skipped(monkeypatch):
     marked = {}
-    monkeypatch.setattr(solution_sink, "mark_archived_sunk",
-                        lambda tid, st: marked.setdefault(tid, st))
+    monkeypatch.setattr(solution_sink, "mark_archived_sunk", lambda tid, st: marked.setdefault(tid, st))
     monkeypatch.setattr(solution_sink, "load_comments_text", lambda tid: ("", ""))
 
     import ai.core.solution_distiller as distiller

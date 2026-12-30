@@ -82,6 +82,11 @@ export interface LearnerProgress {
 
 export interface PageResult<Item> { items: Item[]; total: number }
 
+export interface LearningLeaderboardPage {
+  items: { rank: number; name: string; completed_at: string }[];
+  has_next: boolean;
+}
+
 // 错题本
 export type WrongbookStatus = 'wrong' | 'mastered' | 'skipped';
 
@@ -134,6 +139,9 @@ export const submitLearnerAnswer = (articleId: string, questionId: string, answe
 /** 获取当前用户整体学习进度统计 */
 export const getLearnerProgress = () =>
   request<LearnerProgress>(`/progress`);
+
+export const listLearningLeaderboard = (page = 1) =>
+  request<LearningLeaderboardPage>(`/leaderboard?page=${page}`);
 
 /** 获取错题本列表 */
 export const listWrongbook = (status: WrongbookStatus | '' = '') => {

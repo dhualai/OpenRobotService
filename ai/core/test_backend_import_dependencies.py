@@ -7,7 +7,6 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _IMPORT_CHECK = """
 from pathlib import Path
@@ -45,7 +44,8 @@ def test_ai_requirements_declare_shared_backend_jwt_dependency():
         if line.split("#", 1)[0].strip()
     ]
     jwt_requirements = [
-        requirement for requirement in requirements
+        requirement
+        for requirement in requirements
         if canonicalize_name(requirement.name) == "pyjwt"
         and (requirement.marker is None or requirement.marker.evaluate())
     ]

@@ -39,8 +39,19 @@ def test_prompt_without_context():
     assert "未显示" in prompt
     assert "禁止反问用户意图" in prompt
     assert "不要给排查步骤" in prompt
-    for scene in ("地图编辑", "区域属性", "监控大屏", "任务列表", "错误弹窗",
-                  "配置页面", "机器人报表/车端", "设备现场照", "聊天截图", "文档表格", "其他"):
+    for scene in (
+        "地图编辑",
+        "区域属性",
+        "监控大屏",
+        "任务列表",
+        "错误弹窗",
+        "配置页面",
+        "机器人报表/车端",
+        "设备现场照",
+        "聊天截图",
+        "文档表格",
+        "其他",
+    ):
         assert scene in prompt
     # 字段按画面类型分支，不要求非地图画面套用路网字段
     assert "只按【画面类型】对应的一行抽取" in prompt
@@ -80,8 +91,7 @@ def test_prompt_targeted_screenshot_hints():
 
 def test_prompt_with_dialog_context():
     ctx = "用户：两台车在通道交汇处互相等待\nAI：需要看区域配置"
-    prompt = build_chat_upload_vision_user_prompt(
-        image_name="shot.png", dialog_context=ctx)
+    prompt = build_chat_upload_vision_user_prompt(image_name="shot.png", dialog_context=ctx)
     assert "以下是最近的对话记录，供你理解图片背景：" in prompt
     assert ctx in prompt
     # 前缀只出现一次
@@ -90,14 +100,14 @@ def test_prompt_with_dialog_context():
 
 def test_prompt_with_atlas_block():
     prompt = build_chat_upload_vision_user_prompt(
-        image_name="shot.png", atlas_block="【界面图鉴参考】标准界面：USP · 地图编辑")
+        image_name="shot.png", atlas_block="【界面图鉴参考】标准界面：USP · 地图编辑"
+    )
     assert "【界面图鉴参考】" in prompt
     assert prompt.index("【界面图鉴参考】") < prompt.index("【画面类型】")
 
 
 def test_screen_types_enum():
-    for t in ("调度界面-地图编辑", "调度界面-区域属性",
-              "错误弹窗", "设备现场照", "文档表格", "其他"):
+    for t in ("调度界面-地图编辑", "调度界面-区域属性", "错误弹窗", "设备现场照", "文档表格", "其他"):
         assert t in SCREEN_TYPES
 
 
@@ -107,7 +117,9 @@ def test_vision_chat_shares_formal_prompt():
 
     assert vision_chat.CHAT_UPLOAD_VISION_SYSTEM is CHAT_UPLOAD_VISION_SYSTEM
     dev_prompt = vision_chat.build_chat_upload_vision_user_prompt(
-        image_name="shot.png", dialog_context="用户：帮忙看下")
+        image_name="shot.png", dialog_context="用户：帮忙看下"
+    )
     formal_prompt = build_chat_upload_vision_user_prompt(
-        image_name="shot.png", dialog_context="用户：帮忙看下")
+        image_name="shot.png", dialog_context="用户：帮忙看下"
+    )
     assert dev_prompt == formal_prompt

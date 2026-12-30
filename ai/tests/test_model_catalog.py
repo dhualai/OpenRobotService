@@ -4,19 +4,28 @@
 背景：生产实锤「XP1的通道要求」漏答 XP1201 的「单侧取卸货通道宽度仅2.3m」——
 产品目录在 company 域被手册/工单噪音淹没，进不了精排池。
 """
+
 from pathlib import Path
 
-import pytest
-
 from ai.core import model_catalog as mc
-from ai.agents.AiDiagnosisPlatform.pipeline import AiDiagnosisPlatform
+from ai.tests.fakes import FakeSearchResult, platform_with_retriever
 
 
 def _make_catalog(tmp_path: Path) -> Path:
     root = tmp_path
     d = root / "company" / "product_catalog"
     d.mkdir(parents=True)
-    for name in ["XP1151", "XP1152", "XP1153", "XP1201", "XPL201", "XPL201P", "XPL201T", "XTD-H30", "XCS101U"]:
+    for name in [
+        "XP1151",
+        "XP1152",
+        "XP1153",
+        "XP1201",
+        "XPL201",
+        "XPL201P",
+        "XPL201T",
+        "XTD-H30",
+        "XCS101U",
+    ]:
         (d / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8")
     (d / "index.md").write_text("# index\n", encoding="utf-8")
     return root
@@ -48,39 +57,21 @@ def test_match_catalog_models_prefix_and_exact(tmp_path):
 
 def test_catalog_source_files(tmp_path):
     assert mc.catalog_source_files(["XP1201", "XP1151"]) == [
-        "product_catalog/XP1201.md", "product_catalog/XP1151.md"]
-
-
-class _FakeResult:
-    def __init__(self, rid, title, *, vector_score=0.0, sparse_score=0.0, domain="", sub_domain=""):
-        self.id = rid
-        self.title = title
-        self.vector_score = vector_score
-        self.sparse_score = sparse_score
-        self.domain = domain
-        self.sub_domain = sub_domain
-
-
-def _platform_with_fake_retriever(calls, ret):
-    p = AiDiagnosisPlatform()
-    r = type("R", (), {})()
-
-    async def retrieve_domain_dual(query, domain, top_k=8, query_filter=None):
-        calls.append({"query": query, "domain": domain, "top_k": top_k, "filter": query_filter})
-        return ret() if callable(ret) else ret
-
-    r.retrieve_domain_dual = retrieve_domain_dual
-    p._retriever = r
-    return p
+        "product_catalog/XP1201.md",
+        "product_catalog/XP1151.md",
+    ]
 
 
 async def test_model_catalog_retrieve_filters_catalog_files(monkeypatch):
     monkeypatch.setattr(mc, "match_catalog_models", lambda q, kb_root=None: ["XP1201", "XP1151"])
     calls = []
-    p = _platform_with_fake_retriever(calls, (
-        [_FakeResult("a", "XP1201 薄背搬运式机器人", vector_score=0.45)],
-        [_FakeResult("b", "XP1151 点对点智能搬运机器人", sparse_score=0.4)],
-    ))
+    p = platform_with_retriever(
+        calls,
+        (
+            [FakeSearchResult("a", "XP1201 薄背搬运式机器人", vector_score=0.45)],
+            [FakeSearchResult("b", "XP1151 点对点智能搬运机器人", sparse_score=0.4)],
+        ),
+    )
     out = await p._model_catalog_retrieve("XP1的通道要求")
     assert [r.id for r in out] == ["a", "b"]
     assert all(r.domain == "company" and r.sub_domain == "product_catalog" for r in out)
@@ -94,7 +85,7 @@ async def test_model_catalog_retrieve_filters_catalog_files(monkeypatch):
 async def test_model_catalog_retrieve_skips_when_no_model(monkeypatch):
     monkeypatch.setattr(mc, "match_catalog_models", lambda q, kb_root=None: [])
     calls = []
-    p = _platform_with_fake_retriever(calls, ([], []))
+    p = platform_with_retriever(calls, ([], []))
     assert await p._model_catalog_retrieve("自动门对接失败") == []
     assert calls == []
 
@@ -105,5 +96,5 @@ async def test_model_catalog_retrieve_tolerates_retrieval_error(monkeypatch):
     def boom():
         raise TimeoutError("qdrant timeout")
 
-    p = _platform_with_fake_retriever([], boom)
+    p = platform_with_retriever([], boom)
     assert await p._model_catalog_retrieve("XP1的通道要求") == []

@@ -12,11 +12,11 @@ from ai.agents.AiDiagnosisPlatform.assigner.ui_atlas_scan import (
 
 
 def test_parse_hard_regions_only():
-    raw = '''
+    raw = """
     这是说明文字
     {"page_caption":"监控页：左车列表右地图",
      "regions":[{"x":0.7,"y":0.8,"w":0.1,"h":0.05,"question":"右下百分比是什么？"}]}
-    '''
+    """
     data = _parse_scan_json(raw)
     assert data["page_caption"] == "监控页：左车列表右地图"
     assert len(data["regions"]) == 1
@@ -42,10 +42,18 @@ def test_parse_drops_oversized_box():
 
 
 def test_merge_keeps_existing_and_skips_overlap():
-    existing = [{
-        "id": "e1", "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1,
-        "question": "旧", "answer": "电量", "status": "answered",
-    }]
+    existing = [
+        {
+            "id": "e1",
+            "x": 0.1,
+            "y": 0.1,
+            "w": 0.1,
+            "h": 0.1,
+            "question": "旧",
+            "answer": "电量",
+            "status": "answered",
+        }
+    ]
     newly = [
         {"id": "n1", "x": 0.11, "y": 0.11, "w": 0.1, "h": 0.1, "question": "重复"},
         {"id": "n2", "x": 0.7, "y": 0.7, "w": 0.1, "h": 0.1, "question": "新点"},

@@ -1,6 +1,6 @@
 from typing import List, Dict, Optional, Any
 from app.core.database import db_manager, UserDB
-from app.core.usp_access import has_usp_product_access
+from app.core.usp_access import has_usp_product_access, resolve_usp_organization
 from app.schemas.user import User, UserInDB
 from app.services.permission_service import permission_service
 from app.models import role_permissions
@@ -31,6 +31,7 @@ class UserService:
             result = []
             user_ids = [user_record.id for user_record in paginated_user_records]
             all_users_roles = db_manager.get_all_users_roles_all_projects(user_ids)
+            usp_org = resolve_usp_organization(db) if paginated_user_records else None
             
             for user_record in paginated_user_records:
                 user_roles = all_users_roles.get(user_record.id, {})
@@ -69,7 +70,7 @@ class UserService:
                     'name': getattr(user_record, 'name', None),
                     'status': getattr(user_record, 'status', 'inactive'),
                     'usp_product_visible': getattr(user_record, 'usp_product_visible', None),
-                    'usp_product_access': has_usp_product_access(user_record),
+                    'usp_product_access': has_usp_product_access(user_record, usp_org),
                     'external_credentials': external_credentials,
                     'company_id': cid,
                     'department_id': did,

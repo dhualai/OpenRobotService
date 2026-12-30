@@ -42,7 +42,7 @@ class DiscussionReadCapability(BaseCapability):
         "读取本工单讨论区的**原始发言**（区别于已在上下文里的结构化状态）。"
         "适用于：需要核对某句话说没说、谁说的、找出处；或问题涉及较早的讨论细节，"
         "而当前上下文里的状态不足以判断时。"
-        "输入: comment_id(可选，定位到某条评论) 或 keyword(可选，按关键词找发言)。"
+        "输入: params.comment_id 定位评论或 params.keyword 查找原话，省略则读最近讨论。已给出的原文无需再读。"
         "输出: 讨论原文（含发言人）。"
     )
     tags = ["discussion_read", "讨论原文", "原话", "出处", "核对"]
@@ -64,30 +64,30 @@ class DiscussionReadCapability(BaseCapability):
         if not task_id:
             return CapabilityResult.failure("discussion_read 缺少 task_id")
 
-        comment_id = kwargs.get("comment_id") or runtime_ctx.get("comment_id")
-        keyword = (kwargs.get("keyword") or kwargs.get("query") or "").strip()
+        # query 是调度器的自然语言任务目标，不能用整段话过滤讨论。
+        params = kwargs.get("params")
+        params = params if isinstance(params, dict) else {}
+        comment_id = params.get("comment_id") or kwargs.get("comment_id") or runtime_ctx.get("comment_id")
+        keyword = params.get("keyword") or kwargs.get("keyword")
+        keyword = keyword.strip() if isinstance(keyword, str) else ""
 
         try:
-            from ai.agents.AiTaskPlatform.contexts.comments import (
-                load_comment_context,
-                load_comment_rows_after,
-            )
+            from ai.agents.AiTaskPlatform.contexts.comments import load_comment_rows_after
         except Exception as e:
             return CapabilityResult.failure(f"读取讨论原文失败: {type(e).__name__}: {e}")
 
         try:
-            # 形态一：点名某条评论 → 该条 + 前后各 _NEIGHBOR_K 条
+            # 先限定本工单公开评论，再按模型提供的位置缩小范围。
+            rows = load_comment_rows_after(task_id, after_id=0)
             if comment_id:
-                rows = load_comment_context(comment_id, k=_NEIGHBOR_K)
-                if rows:
-                    return self._ok(rows, source="comment_id", comment_id=comment_id)
+                matches = [r["id"] for r in rows if str(r.get("id")) == str(comment_id)]
+                if matches:
+                    return self._ok(self._with_neighbors(rows, matches), source="comment_id", comment_id=comment_id)
                 return CapabilityResult(
                     text="（未找到该条评论，可能已被删除）",
                     meta={"count": 0, "comment_id": comment_id},
                     ok=True,
                 )
-
-            rows = load_comment_rows_after(task_id, after_id=0)
 
             # 形态二：按关键词在正文里找
             if keyword:

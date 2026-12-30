@@ -476,7 +476,7 @@ def _matches_entry(text, matchers, excludes, keywords):
 
 def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, max_hits: int,
               keep_full: bool = False, deadline: float = 0.0, must: list = None, anchor: str = None,
-              *, inline: bool = False):
+              *, inline: bool = False, focus_tasks=()):
     """按「条目」扫描：一条 = 一行时间戳开头 + 其后的续行（traceback 等）。
 
     普通文件先二分定位到 start，越过 end 即停止读取，不读完 512MB 轮转文件。
@@ -508,6 +508,11 @@ def scan_file(path: str, start: str, end: str, matchers: list, excludes: list, m
         if ts is None or not lines or ts < start or ts > end:
             return
         text = "\n".join(lines)
+        if focus_tasks and "refreshRobotStates" in text:
+            # 仅保留精确命中的状态原文。不能因其他车的历史任务或数字碰巧相同而引入全车广播。
+            text = focused_states(text, focus_tasks)
+            if not text:
+                return
         if not _matches_entry(text, matchers, excludes, must):
             return
         if anchor is not None:
@@ -602,6 +607,20 @@ def build_keyword_matchers(keywords) -> list:
     return [re.compile(re.escape(k), re.I) for k in (keywords or []) if k]
 
 
+_CURRENT_TASK = re.compile(r"""["']currentTaskState["']\s*:\s*\{[^{}]{1,900}\}""")
+
+
+_STATE_ID = re.compile(r"""["'](?:taskId|taskNodeId)["']\s*:\s*["']?([A-Za-z0-9_.-]+)""")
+
+
+def focused_states(text, tasks):
+    selected = [s[0] for s in _CURRENT_TASK.finditer(text)
+                if any(value in tasks for value in _STATE_ID.findall(s[0]))]
+    if not selected:
+        return ""
+    return text[:23] + " …[车队状态节选] " + " … ".join(selected)
+
+
 def cap_entry(text: str) -> str:
     if len(text) <= ENTRY_CHAR_CAP:
         return text
@@ -655,6 +674,7 @@ def run_window(a) -> dict:
             hits, info = scan_file(
                 path, start, end, matchers, excludes, a.max_hits_per_file,
                 deadline=t_start + time_budget, must=must, anchor=anchor, inline=inline,
+                focus_tasks=a.task if name == "base.task" and not (a.raw or a.exclude or must) else (),
             )
             scanned_n += 1
             src_total += info["hits_total"]

@@ -35,6 +35,10 @@ export function useStepNegotiation(
   taskId: string | number,
   detail: StepNegotiationTicket | null,
   refreshDetail: () => Promise<void>,
+  options?: {
+    /** complete-step 推进成功、refreshDetail 完成后触发（可拿到推进后的新 step_name） */
+    onStepAdvanced?: (nextStepName: string | null, nextStepId: number | null) => void;
+  },
 ) {
   const request = useMemo(() => createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务'), []);
 
@@ -122,6 +126,9 @@ export function useStepNegotiation(
         body: JSON.stringify(body),
       });
       await refreshDetail();
+      // 推进成功后：从 stepTemplate 查出新阶段名称，通知调用方（用于需求单进入「评审」时弹出配置评审参与人弹窗）
+      const advancedStep = stepTemplate.find((s) => s.id === completeNextStepId) || null;
+      options?.onStepAdvanced?.(advancedStep?.step_name ?? null, advancedStep?.id ?? null);
       Toast({ message: '已推进到下一阶段，等待创建人确认', theme: 'success' });
       setShowCompleteStepPopup(false);
       setCompleteNextStepId(null);

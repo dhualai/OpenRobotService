@@ -45,6 +45,8 @@ export interface WorkbenchState {
   chatContext: ChatContext | null;
   /** 待注入对话的车辆上下文（扫码确认后写入），ChatPanel 消费后置空 */
   vehicleContext: VehicleContext | null;
+  /** 当前对话模式：'normal'（默认）| 'knowledge'（智库 Agent，发送时路由到 /api/ai/knowledge/chat） */
+  chatMode: 'normal' | 'knowledge';
   /** 工单列表刷新触发器，+1 即触发 TasksView 重新拉取 */
   tasksRefreshKey: number;
   /** 联动选中的工单 id，建单/跳转后自动展开详情 */
@@ -63,6 +65,7 @@ export interface WorkbenchState {
   setTicketDraft: (draft: TicketDraft | null) => void;
   setChatContext: (ctx: ChatContext | null) => void;
   setVehicleContext: (ctx: VehicleContext | null) => void;
+  setChatMode: (mode: 'normal' | 'knowledge') => void;
   setSelectedTicketId: (id: string | null) => void;
   refreshTasks: () => void;
 
@@ -88,6 +91,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   ticketDraft: null,
   chatContext: null,
   vehicleContext: null,
+  chatMode: 'normal',
   tasksRefreshKey: 0,
   selectedTicketId: null,
 
@@ -124,6 +128,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setTicketDraft: (draft) => set({ ticketDraft: draft }),
   setChatContext: (ctx) => set({ chatContext: ctx }),
   setVehicleContext: (ctx) => set({ vehicleContext: ctx }),
+  setChatMode: (mode) => set({ chatMode: mode }),
   setSelectedTicketId: (id) => set({ selectedTicketId: id }),
   refreshTasks: () => set((s) => ({ tasksRefreshKey: s.tasksRefreshKey + 1 })),
 

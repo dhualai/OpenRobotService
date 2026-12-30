@@ -1,4 +1,5 @@
 """日志分析：工单上下文整段放入；查询回灌未到窗口用原文。"""
+
 import asyncio
 from pathlib import Path
 
@@ -12,13 +13,16 @@ from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import (
 
 def test_ticket_context_keeps_full_description_and_discussion():
     desc = "车停在路径规划中。" + "现场补充" * 80
-    text = _build_context({
-        "title": "单车取货后卡规划",
-        "description": desc,
-        "discussion": "[张三] 调度没有下发\n[U老师] 先看规划是否一直重试",
-        "attachment_summaries": ["对话记录.md: 车号 A1"],
-        "fault_code": "E100",
-    }, "为什么一直规划中")
+    text = _build_context(
+        {
+            "title": "单车取货后卡规划",
+            "description": desc,
+            "discussion": "[张三] 调度没有下发\n[U老师] 先看规划是否一直重试",
+            "attachment_summaries": ["对话记录.md: 车号 A1"],
+            "fault_code": "E100",
+        },
+        "为什么一直规划中",
+    )
     assert desc in text
     assert "[张三] 调度没有下发" in text
     assert "对话记录.md: 车号 A1" in text
@@ -27,11 +31,14 @@ def test_ticket_context_keeps_full_description_and_discussion():
 
 
 def test_ticket_context_keeps_site_vehicle_and_dispatch():
-    text = _build_context({
-        "title": "单车取货后卡规划",
-        "description": "车停在路径规划中",
-        "project_facts": "【车型与载具】\n- 型号: XQE-6\n\n【调度软件】\n- 调度版本: USP 3.2.1",
-    }, "为什么一直规划中")
+    text = _build_context(
+        {
+            "title": "单车取货后卡规划",
+            "description": "车停在路径规划中",
+            "project_facts": "【车型与载具】\n- 型号: XQE-6\n\n【调度软件】\n- 调度版本: USP 3.2.1",
+        },
+        "为什么一直规划中",
+    )
     assert "XQE-6" in text
     assert "USP 3.2.1" in text
     assert "现场档案（车型与调度版本）" in text
@@ -39,6 +46,7 @@ def test_ticket_context_keeps_site_vehicle_and_dispatch():
 
 def test_parse_structured_log_steps():
     from ai.agents.AiTaskPlatform.log_analyzer.sub_agent import _parse_llm_command
+
     anchor = _parse_llm_command(
         '{"action":"anchor","phenomenon":"路径规划中","time_start":"2026-08-11 10:58","robot":"A1"}'
     )
@@ -46,7 +54,9 @@ def test_parse_structured_log_steps():
     contrast = _parse_llm_command(
         '{"action":"contrast","analysis":"对照","query":{"time_start":"2026-08-11 10:50","time_end":"2026-08-11 11:00"}}'
     )
-    attr = _parse_llm_command('{"action":"attribute","module":"TMS","because":"本文件没有新任务","need_feed":"TMS"}')
+    attr = _parse_llm_command(
+        '{"action":"attribute","module":"TMS","because":"本文件没有新任务","need_feed":"TMS"}'
+    )
     assert anchor["action"] == "anchor"
     assert hypo["hypothesis"] == "求解一直失败"
     assert contrast["action"] == "contrast"
@@ -73,27 +83,34 @@ class _ScriptedLLM:
 def test_bookkeeping_steps_do_not_scan_until_a_real_query(tmp_path: Path):
     log = tmp_path / "robot.log"
     log.write_text(
-        "2026-08-11 11:01:44 INFO XNA-169 idle\n"
-        "2026-08-11 11:01:45 ERROR 一致性校验失败 lock_id=8842\n",
+        "2026-08-11 11:01:44 INFO XNA-169 idle\n2026-08-11 11:01:45 ERROR 一致性校验失败 lock_id=8842\n",
         encoding="utf-8",
     )
-    llm = _ScriptedLLM([
-        '{"action":"anchor","phenomenon":"一致性校验失败","time_start":"2026-08-11 11:01","robot":"XNA-169"}',
-        '{"action":"shell","analysis":"过早取证","cmd":"grep -n ERROR | head -n 5"}',
-        '{"action":"contrast","analysis":"还没给查询"}',
-        '{"action":"hypothesis","hypothesis":"锁号 8842 导致校验失败"}',
-        '{"action":"contrast","analysis":"对照故障分钟","query":{"time_start":"2026-08-11 11:01","time_end":"2026-08-11 11:02","robot_filter":"","keyword_filter":"一致性","error_only":true,"max_results":10}}',
-        '{"action":"attribute","module":"TMS","because":"本文件只有校验失败","need_feed":"TMS"}',
-        '{"action":"conclude","conclusion":"校验失败但缺 TMS","confidence":0.4,"need_feed":"TMS","evidence_lines":[]}',
-    ])
+    llm = _ScriptedLLM(
+        [
+            '{"action":"anchor","phenomenon":"一致性校验失败","time_start":"2026-08-11 11:01","robot":"XNA-169"}',
+            '{"action":"shell","analysis":"过早取证","cmd":"grep -n ERROR | head -n 5"}',
+            '{"action":"contrast","analysis":"还没给查询"}',
+            '{"action":"hypothesis","hypothesis":"锁号 8842 导致校验失败"}',
+            '{"action":"contrast","analysis":"对照故障分钟","query":{"time_start":"2026-08-11 11:01","time_end":"2026-08-11 11:02","robot_filter":"","keyword_filter":"一致性","error_only":true,"max_results":10}}',
+            '{"action":"attribute","module":"TMS","because":"本文件只有校验失败","need_feed":"TMS"}',
+            '{"action":"conclude","conclusion":"校验失败但缺 TMS","confidence":0.4,"need_feed":"TMS","evidence_lines":[]}',
+        ]
+    )
     agent = LogSubAgent(str(log), source_name="robot.log")
     agent._llm = llm
     steps = []
-    result = asyncio.run(agent.analyze(
-        {"title": "校验失败", "description": "11:01 左右报一致性校验失败", "project_facts": "【车型与载具】\n- 型号: XQE-6"},
-        user_question="看一下一致性校验",
-        progress=steps.append,
-    ))
+    result = asyncio.run(
+        agent.analyze(
+            {
+                "title": "校验失败",
+                "description": "11:01 左右报一致性校验失败",
+                "project_facts": "【车型与载具】\n- 型号: XQE-6",
+            },
+            user_question="看一下一致性校验",
+            progress=steps.append,
+        )
+    )
     joined = "\n".join(llm.user_turns)
     assert "已记录锚定" in joined
     assert "不要在查询之前 shell" in joined

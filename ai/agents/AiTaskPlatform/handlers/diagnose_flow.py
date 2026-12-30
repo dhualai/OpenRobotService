@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ai.core.logging import get_logger
 from ai.agents.AiTaskPlatform.prompts import (
-    DIAGNOSE_SYSTEM_PROMPT, DIAGNOSE_USER_TEMPLATE,
+    DIAGNOSE_USER_TEMPLATE,
     select_system_prompt as _select_system_prompt,
 )
 from ai.agents.AiTaskPlatform.contexts import build_task_ctx, build_img_ctx
@@ -237,184 +237,26 @@ def _discovery_to_text(triage_result: dict) -> str:
     return "\n".join(parts)
 
 
-# ── 关键信息查漏（P3）────────────────────────────────────────────
-# 高价值前提：故障发生时间 / 是否可复现 / 变更了什么 / 现场信息。
-# 核心原则（尊重提单已收集信息）：
-#   提单 Agent 在 dialog 里通常已把这些信息收进 collected_info
-#   （如 occurrence_time=发生时间 / frequency=每次|偶尔|首次，以及 description 会总结
-#   "版本、发生时间"等关键信息）。**diagnose 不复查、不重复追问**——只有当某项
-#   被确认缺失（collected_info 无对应键 且 描述/日志/讨论里也没有）时才建议补充。
-# 且只列【缺失且对定位有决定性作用】的项，最多 3 条，杜绝"审问式"轰炸。
-#
-# 【产品无关原则（重要）】内核不绑死调度 USP：通用维度（时间/复现/变更）产品无关；
-# 现场/动作维度 [按产品分流]——AGV/调度关注"车辆现场动作"，服务号平台关注"平台操作"，
-# 通过 is_platform 参数选中对应关键词集，避免用调度词去套服务号问题。
-_TIME_KW = ["时间", "几点", "上午", "下午", "昨天", "今天", "分", "时", "点", "发生",
-            "occurred", "14:", "15:", "16:", "17:", "18:", "19:", "20:", "21:", "22:", "23:"]
-_REPRO_KW = ["复现", "复现频率", "偶尔", "经常", "每次", "偶发", "一次", "多次", "连续", "间歇", "规律", "触发", "频率"]
-_CHANGE_KW = ["变更", "升级", "版本", "更新", "部署", "配置", "改动", "新版本", "回退", "上线", "改", "调整"]
-# 现场维度：AGV/调度（车辆动作）vs 服务号平台（平台操作）——按产品分流
-_SCENE_KW_AGV = ["操作", "现场", "按了", "点了", "执行", "运行时", "步骤", "路径",
-                 "搬运", "装载", "卸货", "充电", "避让", "对接", "入库", "取货"]
-_SCENE_KW_PLATFORM = ["操作", "现场", "按了", "点了", "页面", "功能", "账号", "接口", "登录",
-                      "权限", "按钮", "菜单", "报错", "页面加载", "配置了", "点击"]
-
-
-def _has_any(text: str, kws) -> bool:
-    t = (text or "").lower()
-    return any(k in t for k in kws)
-
-
-# collected_info 里可能承载"时间/频率"的键（提单 Agent 常用，做结构化识别）
-_TIME_KEYS = {"occurrence_time", "时间", "发生时间", "occurred_at", "occurred", "time"}
-_REPRO_KEYS = {"frequency", "复现", "频率", "复现频率", "reproducibility", "frequency_desc"}
-
-
-def _ci_has(ci: dict, keys) -> bool:
-    """collected_info 中是否有任一给定键且非空（结构化识别，避免 keyword 误判）。"""
-    if not isinstance(ci, dict):
-        return False
-    for k in keys:
-        v = ci.get(k)
-        if v and str(v).strip() and str(v).strip().lower() not in ("无", "无无", "不清楚", "不知道", "暂无", "未知"):
-            return True
-    return False
-
-
-def _info_gap_detect(context, att_has_logs: bool, att_log_summary: str,
-                     user_discussion: str, is_platform: bool = False) -> list:
-    """识别对定位有决定性作用、但当前**确实缺失**的关键信息。
-
-    Args:
-        is_platform: 是否为服务号平台问题（True=平台，关注平台操作；False=调度/AGV，关注车辆现场）。
-
-    Returns:
-        list[{key, question, why}]，最多 3 条；通常为空（提单已收集好）。
-        每条 question 是可直接回答的表述（供前端/讨论引导）。
-    """
-    desc = (getattr(context, "description", None) or "") or ""
-    ci = getattr(context, "collected_info", None) or {}
-    if not isinstance(ci, dict):
-        ci = {}
-    ci_text = " ".join(str(v) for v in ci.values() if v)
-    collated = f"{desc} {ci_text} {user_discussion or ''} {att_log_summary or ''}"
-
-    # 现场关键词按产品分流
-    scene_kw = _SCENE_KW_PLATFORM if is_platform else _SCENE_KW_AGV
-
-    gaps = []
-
-    # ① 故障发生时间：提单通常已收（occurrence_time）或描述里带着。
-    #    仅当【有日志但全链路都没有时间】才建议——用于时间窗定向。
-    if (
-        att_has_logs
-        and not _ci_has(ci, _TIME_KEYS)
-        and not _has_any(collated, _TIME_KW)
-    ):
-        gaps.append({
-            "key": "occurred_at",
-            "question": "故障大概在什么时间发生？",
-            "why": "有了时间可以只分析故障前那一段日志，定位更快更准",
-        })
-
-    # ② 是否可复现/频率：提单通常已收（frequency）。缺失且全文未见才建议。
-    if (
-        not _ci_has(ci, _REPRO_KEYS)
-        and not _has_any(collated, _REPRO_KW)
-    ):
-        gaps.append({
-            "key": "reproducible",
-            "question": "这个问题是每次必现还是偶发？能不能稳定复现？",
-            "why": "判断是版本缺陷还是偶发竞态，直接影响定位方向",
-        })
-
-    # ③ 变更了什么（产品无关，通用）：提单描述里若带"版本/配置"通常已含。缺失才建议。
-    if not _has_any(collated, _CHANGE_KW):
-        gaps.append({
-            "key": "change",
-            "question": ("故障发生前后有做过什么变更吗（升级/配置调整/新增功能/加车等）？"
-                         if not is_platform else
-                         "故障发生前后有做过什么变更吗（版本升级/配置调整/权限/账号等）？"),
-            "why": "很多故障是变更引入的，知道变更能快速缩小范围",
-        })
-
-    # ④ 现场/操作信息（[按产品分流]）：
-    #    服务号平台问题不问"车辆动作"（不适用），只问平台操作。
-    if not _has_any(collated, scene_kw):
-        if is_platform:
-            gaps.append({
-                "key": "scene",
-                "question": "操作了什么功能/页面时出现的报错？具体操作步骤是什么？",
-                "why": "平台问题的操作路径（页面/功能/接口）是定位的关键线索",
-            })
-        else:
-            gaps.append({
-                "key": "scene",
-                "question": "故障发生时车在做什么（搬运/充电/避让等），操作了什么？",
-                "why": "操作与故障的关联是常见定位线索",
-            })
-
-    return gaps[:3]
-
-
 class DiagnoseFlow:
     # ============================================================
     # diagnose — 诊断报告（[帮我分析] 按钮）
     # ============================================================
 
-    async def _diag_load_history(self, context) -> tuple[bool, str]:
-        """历史工单方案检索（独立只读）。"""
+    async def _diag_reference(self, query: str, kind: str) -> str:
+        """空命中取决于检索器返回的记录，不从文档正文推断。"""
+        from ..retrieval.retrieval_utils import format_retrieval_results
         try:
-            query_text = self._build_query(context)
-            history_text = await self._retrieve_task_resolutions(query_text)
-            return bool(history_text and "无" not in history_text[:20]), (history_text or "")[:1000]
-        except Exception:
-            return False, ""
-
-    async def _diag_load_platform(self, context) -> str:
-        """平台参考文档检索（仅服务号/平台问题启用，独立只读）。"""
-        try:
-            if self._is_platform_ticket(context):
-                platform_text = await self._retrieve_platform_reference(self._build_query(context))
-                if platform_text and "无" not in platform_text[:10]:
-                    return platform_text[:1000]
-        except Exception:
+            if kind == "ai_kb":
+                from ai.core.kb_retrieval import NO_HIT_TEXT
+                text = await self._retriever.retrieve_ai_kb(query, top_k=6)
+                return text[:1200] if text and text != NO_HIT_TEXT else ""
+            retrieve = getattr(self._retriever, f"retrieve_{kind}")
+            rows = await retrieve(query, top_k=3)
+            records = [row for row in rows or [] if (getattr(row, "content", None) or "").strip()]
+            return format_retrieval_results(records, kind)[:1000] if records else ""
+        except Exception as exc:
+            logger.warning("[diagnose] %s 检索不可用: %s", kind, type(exc).__name__)
             return ""
-        return ""
-
-    async def _diag_load_kb(self, context) -> tuple[str, str]:
-        """知识库 + 排查树检索（独立只读）。
-
-        [帮我分析] 报告需要知识库/排查树作为依据（提单 Agent 当年的检索结论并未落库，
-        且诊断历史流程只查历史工单+平台文档，缺通用知识库与排查树）。这里随手并行检索：
-          - retrieve_ai_kb：操作手册/FAQ/错误码/VDA5050 等通用知识库（team/company/industry 三路域）
-          - retrieve_troubleshooting：排查树根因+方案结论
-        两者任一出错/无命中都不阻塞，缺则如实标注，绝不编造。
-        """
-        try:
-            query_text = self._build_query(context)
-
-            async def _kb() -> str:
-                try:
-                    if not hasattr(self._retriever, "retrieve_ai_kb"):
-                        return ""
-                    return (await self._retriever.retrieve_ai_kb(query_text, top_k=6)) or ""
-                except Exception:
-                    return ""
-
-            async def _ts() -> str:
-                try:
-                    txt = await self._retrieve_troubleshooting_conclusions(query_text)
-                    return txt if txt and "无" not in txt[:10] else ""
-                except Exception:
-                    return ""
-
-            kb_text, ts_text = await asyncio.gather(_kb(), _ts())
-            # 去掉空命中提示，仅保留有实质内容的片段
-            kb_ref = kb_text[:1200] if kb_text and "无" not in kb_text[:10] else ""
-            return kb_ref, ts_text[:1000]
-        except Exception:
-            return "", ""
 
     async def _diag_load_discussion(self, task_id) -> str:
         """读取讨论评论（独立只读）。"""
@@ -460,11 +302,7 @@ class DiagnoseFlow:
         )
 
     async def _diagnose_impl(self, task_id: str, username: str = "", run=None) -> dict:
-        """全能力诊断 → 即时返回报告 JSON（不存库）。
-
-        使用能力：附件分析 + 历史工单检索。
-        不检索排查树——提单 Agent 已经走过，结论在 diagnosis JSON 里。
-        """
+        """综合附件、讨论、历史和候选机制生成报告；只保存诊断摘要。"""
         t0 = time.perf_counter()
         self._pop_trace()
         await self._ensure_clients()
@@ -723,28 +561,22 @@ class DiagnoseFlow:
         # 3. 历史工单检索 + 平台参考 + 讨论评论（改造点 B / G2 并行化：均为独立只读，用 gather 并行）
         t3 = time.perf_counter()
         prog.add("retrieval", "检索历史工单与平台资料", capability="retrieve_history")
-        (hist_found, hist_summary), platform_ref, (kb_ref, ts_ref), user_discussion = await asyncio.gather(
-            self._diag_load_history(context),
-            self._diag_load_platform(context),
-            self._diag_load_kb(context),
+        query = self._build_query(context)
+        platform = self._is_platform_ticket(context)
+        hist_summary, platform_ref, kb_ref, ts_ref, user_discussion = await asyncio.gather(
+            self._diag_reference(query, "task_resolutions"),
+            self._diag_reference(query, "platform_reference") if platform else asyncio.sleep(0, result=""),
+            self._diag_reference(query, "ai_kb"),
+            self._diag_reference(query, "troubleshooting"),
             self._diag_load_discussion(task_id),
         )
+        hist_found = bool(hist_summary)
         self._add_trace(self.NODE_KNOWLEDGE, "ok",
                         output={"hist_found": hist_found, "platform": bool(platform_ref),
                                 "kb": bool(kb_ref), "troubleshooting": bool(ts_ref),
                                 "discussion": bool(user_discussion)},
                         elapsed_ms=round((time.perf_counter() - t3) * 1000))
 
-        # 3.5 关键信息查漏（P3）：识别缺失但对定位有决定性作用的信息
-        # 排查优先 + 一次性建议：报告主体照常生成，missing_info 只作为"补充建议"呈现，不阻塞、不打断。
-        # 产品无关：is_platform 决定"现场"维度用平台操作词还是车辆动作词，避免用调度词套服务号。
-        missing_info = _info_gap_detect(
-            context, att_has_logs, att_log_summary, user_discussion,
-            is_platform=self._is_platform_ticket(context),
-        )
-        self._add_trace(self.NODE_KNOWLEDGE, "ok",
-                        output={"missing": [g["key"] for g in missing_info]},
-                        elapsed_ms=0)
         prog.done("retrieval", "历史工单与平台资料检索完成",
                   result_summary=("命中历史方案" if hist_found else "无历史方案"))
 
@@ -769,30 +601,25 @@ class DiagnoseFlow:
             fault_parts.append(f"位置: {context.location}")
         fault_info = "\n".join(fault_parts) if fault_parts else "（无特殊故障信息）"
 
-        # 关键信息查漏（P3）：若存在缺失，作为"补充建议"注入 prompt，让报告末尾自然带出
-        if missing_info:
-            mi_lines = "\n".join(f"{i+1}. {g['question']}（{g['why']}）"
-                                 for i, g in enumerate(missing_info))
-            missing_info_text = (
-                "以下是与定位相关的补充信息，**可能缺失**。请先基于现有材料给出分析；\n"
-                "若确实需要这些信息才能更准定位，可在报告末尾用一两句【建议】补充，\n"
-                "**不要为了追问而放弃分析**：\n"
-                + mi_lines
-            )
-        else:
-            missing_info_text = "（信息较充分，无需补充建议）"
-
-        # 排查前置（调度领域第一版）：性质、领域、项目基线、证据条件、领域流程
         from ai.agents.AiTaskPlatform.troubleshoot import build_investigation_for_context
         _investigation = build_investigation_for_context(
             context,
-            query=self._build_query(context),
+            semantic=True,
             ssh_env_id=None,  # 诊断入口不带现场环境；现场取证由 discuss 侧按选择的环境进行
             has_discussion=bool((user_discussion or "").strip()),
         )
 
+        from ai.agents.AiTaskPlatform.troubleshoot.investigation import CAUSAL_CONTEXT, Investigation
+        knowledge = ""
+        if not platform:
+            guide = Investigation(_investigation.domain, [], None)
+            await guide.prepare(context.title, context.description, user_discussion or "")
+            if guide.brief:
+                knowledge = "\n【USP 候选流程，仅供核对，不代表本单归属或实际执行】\n" + guide.brief
+            knowledge += guide.product_context
+
         prompt = DIAGNOSE_USER_TEMPLATE.format(
-            investigation_context=_investigation.render(),
+            investigation_context=_investigation.render() + knowledge,
             title=context.title or "",
             description=context.description or "",
             task_type=context.task_type or "problem",
@@ -803,15 +630,14 @@ class DiagnoseFlow:
             collected_info=json.dumps(context.collected_info, ensure_ascii=False) if context.collected_info else "（无）",
             rounds=context.diagnosis_rounds,
             fault_info=fault_info,
-            platform_reference=platform_ref or "（非平台问题，跳过平台参考文档检索）",
+            platform_reference=platform_ref or "（本次没有可用的平台参考材料）",
             kb_context=kb_context,
             attachment_analysis=att_text,
             historical_solutions=hist_text,
             user_discussion=user_discussion or "（无用户讨论补充）",
-            missing_info=missing_info_text,
         )
 
-        system_prompt = _select_system_prompt(self._is_platform_ticket(context), "diagnose")
+        system_prompt = _select_system_prompt(platform, "diagnose") + "\n" + CAUSAL_CONTEXT
         # 注入用户画像到 system prompt（有画像时追加，无画像保持原样）
         if user_profile_block:
             system_prompt = f"{system_prompt}\n\n{user_profile_block}"
@@ -858,7 +684,7 @@ class DiagnoseFlow:
         from ai.agents.AiTaskPlatform.runtime import report_cache
         report_cache.put(task_id, report_md)
 
-        # 结构化摘要落库：只存根因一句话 + 置信度 + 缺失信息，不存完整报告。
+        # 只保存报告摘录和置信度，不能将首行当作已证实的根因。
         # 供 discuss 流跨进程 / 重启后引用"上次诊断说了啥"。
         # 按实际情况记录，没话不硬说：root_cause 取报告首条实质行（≤200字），无则留空。
         from datetime import datetime
@@ -867,22 +693,21 @@ class DiagnoseFlow:
             save_diag_summary(task_id, {
                 "root_cause": root_cause[:200] if root_cause and root_cause != report_md else "",
                 "confidence": conf,
-                "missing_info": [g.get("key") for g in (missing_info or [])],
+                "missing_info": [],
                 "created_at": datetime.now().isoformat(timespec="seconds"),
             })
         except Exception as _e:
             logger.warning(f"[diagnose] 写入 diag_summary 失败 task={task_id}: {_e}")
 
-        # P3：needs_more_info 由"查漏出的缺失信息"驱动（而非仅 conf<0.5），
-        # 更有意义——代表"确实有高价值信息缺失，建议补充"。
+        # 具体取证建议由本次诊断结合原始材料给出，不再根据措辞生成缺失字段清单。
         return {
             "task_id": task_id,
             "root_cause_analysis": root_cause,
             "suggested_actions": [],
             "references": [],
             "confidence": conf,
-            "needs_more_info": bool(missing_info) or conf < 0.5,
-            "missing_info": missing_info,  # P3：缺失的高价值信息（供前端「🤔 还需确认」区块 / 讨论引导）
+            "needs_more_info": conf < 0.5,
+            "missing_info": [],
             "attachment_analysis": {"has_logs": att_has_logs, "summary": att_log_summary},
             "history_found": hist_found,
             "report_md": report_md,

@@ -2,10 +2,10 @@
 
 不连库、不调真 LLM：DB / claim / finish 全部 monkeypatch，LLM 和 agent 用替身。
 """
+
 import asyncio
 import inspect
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +28,7 @@ def _snapshot(comments, *, metadata=None, status="in_progress"):
 
 # ── 代码闸门 ─────────────────────────────────────────────────
 
+
 def test_gate_eligible_with_new_human_comments():
     snap = _snapshot([_c(1, "张三", "车在二楼不走了"), _c(2, "李四", "重试也一样")])
     gate = w._evaluate_gate(snap, now_ts=1_700_000_000, cooldown_minutes=30, max_per_day=3)
@@ -36,19 +37,38 @@ def test_gate_eligible_with_new_human_comments():
     assert gate["anchor_id"] == 2
 
 
-@pytest.mark.parametrize("snap,reason", [
-    (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_participation_mode": "manual"}), "participation_manual"),
-    (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_participation_mode": "off"}), "participation_manual"),
-    (_snapshot([_c(1, "张三", "车停了")], status="resolved"), "ticket_inactive"),
-    (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_summary": ""}), "no_ai_summary"),
-    (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_proactive_checked_comment_id": 1}), "no_new_comments"),
-    (_snapshot([_c(1, "系统", "工单状态变更为 in_progress")]), "no_human_comments"),
-    (_snapshot([_c(1, "张三", "@U老师 帮我看下")]), "explicit_mention"),
-    (_snapshot([_c(1, "张三", "车停了"), _c(2, "U老师", "好的，我先看")]), "already_replied"),
-], ids=[
-    "manual_mode", "off_mode", "resolved", "no_summary", "no_new_comments",
-    "system_notice_only", "explicit_mention", "already_replied",
-])
+@pytest.mark.parametrize(
+    "snap,reason",
+    [
+        (
+            _snapshot([_c(1, "张三", "车停了")], metadata={"ai_participation_mode": "manual"}),
+            "participation_manual",
+        ),
+        (
+            _snapshot([_c(1, "张三", "车停了")], metadata={"ai_participation_mode": "off"}),
+            "participation_manual",
+        ),
+        (_snapshot([_c(1, "张三", "车停了")], status="resolved"), "ticket_inactive"),
+        (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_summary": ""}), "no_ai_summary"),
+        (
+            _snapshot([_c(1, "张三", "车停了")], metadata={"ai_proactive_checked_comment_id": 1}),
+            "no_new_comments",
+        ),
+        (_snapshot([_c(1, "系统", "工单状态变更为 in_progress")]), "no_human_comments"),
+        (_snapshot([_c(1, "张三", "@U老师 帮我看下")]), "explicit_mention"),
+        (_snapshot([_c(1, "张三", "车停了"), _c(2, "U老师", "好的，我先看")]), "already_replied"),
+    ],
+    ids=[
+        "manual_mode",
+        "off_mode",
+        "resolved",
+        "no_summary",
+        "no_new_comments",
+        "system_notice_only",
+        "explicit_mention",
+        "already_replied",
+    ],
+)
 def test_gate_skips(snap, reason):
     gate = w._evaluate_gate(snap, now_ts=1_700_000_000, cooldown_minutes=30, max_per_day=3)
     assert gate["eligible"] is False
@@ -74,11 +94,15 @@ def test_gate_cooldown_and_daily_limit():
 
 # ── 判断解析 / prompt ────────────────────────────────────────
 
-@pytest.mark.parametrize("raw,expected_action", [
-    ('{"action":"reply","reason":"补充排查方向","query":"检查库位配置"}', "reply"),
-    ('```json\n{"action":"investigate","reason":"需要看日志","query":"查日志"}\n```', "investigate"),
-    ('前言 {"action":"skip","reason":"已有相同建议","query":""} 后记', "skip"),
-])
+
+@pytest.mark.parametrize(
+    "raw,expected_action",
+    [
+        ('{"action":"reply","reason":"补充排查方向","query":"检查库位配置"}', "reply"),
+        ('```json\n{"action":"investigate","reason":"需要看日志","query":"查日志"}\n```', "investigate"),
+        ('前言 {"action":"skip","reason":"已有相同建议","query":""} 后记', "skip"),
+    ],
+)
 def test_parse_decision(raw, expected_action):
     d = w.parse_proactive_decision(raw)
     assert d is not None and d["action"] == expected_action
@@ -104,6 +128,7 @@ def test_build_prompt_contains_summary_and_new_comments():
 
 
 # ── 编排：claim / 调用 discuss / 幂等写回 ────────────────────
+
 
 class _FakeLLM:
     def __init__(self, reply=None, error=None):
@@ -166,9 +191,16 @@ def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
 def test_evaluate_replies_proactively_and_checkpoints(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap)
-    llm = _FakeLLM(json.dumps({
-        "action": "investigate", "reason": "可以补充库位参数排查", "query": "检查库位参数配置",
-    }, ensure_ascii=False))
+    llm = _FakeLLM(
+        json.dumps(
+            {
+                "action": "investigate",
+                "reason": "可以补充库位参数排查",
+                "query": "检查库位参数配置",
+            },
+            ensure_ascii=False,
+        )
+    )
     agent = _FakeAgent(comment_id=88)
 
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=1_700_000_000))
@@ -222,10 +254,12 @@ def test_evaluate_claim_failure_does_nothing(monkeypatch):
 
 def test_evaluate_pre_publish_guard_blocks_explicit_mention(monkeypatch):
     first = _snapshot([_c(1, "张三", "车在二楼不走了")])
-    second = _snapshot([
-        _c(1, "张三", "车在二楼不走了"),
-        _c(2, "李四", "@U老师 再帮我确认下"),
-    ])
+    second = _snapshot(
+        [
+            _c(1, "张三", "车在二楼不走了"),
+            _c(2, "李四", "@U老师 再帮我确认下"),
+        ]
+    )
     state = _patch_runtime(monkeypatch, snaps=[first, second])
     llm = _FakeLLM('{"action":"reply","reason":"补充","query":"看看配置"}')
     agent = _FakeAgent()
@@ -264,8 +298,8 @@ def test_evaluate_no_comment_published_releases_claim(monkeypatch):
 
 
 def test_summarize_enqueues_proactive_after_summary(monkeypatch):
-    from ai.agents.AiTaskPlatform.handlers import summarize_flow as sf
     import ai.config as cfg
+    from ai.agents.AiTaskPlatform.handlers import summarize_flow as sf
     from ai.agents.AiTaskPlatform.services import proactive_worker as pw
 
     calls = []
@@ -290,6 +324,6 @@ def test_discuss_flow_accepts_trigger_and_returns_comment_id():
     impl = inspect.getsource(DiscussFlow._discuss_impl)
     assert 'trigger: str = "mention"' in src
     assert "trigger=trigger" in src
-    assert "trigger: str = \"mention\"" in impl
+    assert 'trigger: str = "mention"' in impl
     assert 'trigger=trigger or "mention"' in impl
     assert '"comment_id": comment_id' in impl

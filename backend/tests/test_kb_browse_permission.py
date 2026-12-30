@@ -78,9 +78,33 @@ def test_department_member_can_browse(make_client):
     assert media.status_code == 200
 
 
+def test_new_department_member_can_browse(make_client):
+    """2026-12-23 组织架构调整后的新部门 ID 同样可浏览知识库。"""
+    user = {**DEPT, "id": "u-new", "department_id": "26c24e4f-c44a-4e60-9d9f-1419b1df2da6"}
+    client = make_client(user)
+    assert client.get("/api/admin/kb/tree").status_code == 200
+    assert client.get("/api/admin/kb/tree", params={"path": "a"}).status_code == 200
+
+
 def test_admin_can_browse(make_client):
     resp = make_client(ADMIN).get("/api/admin/kb/tree")
     assert resp.status_code == 200
+
+
+def test_industry_dirs_and_article_titles_show_chinese_labels(make_client, tmp_path):
+    d = tmp_path / "industry" / "行业与市场"
+    d.mkdir(parents=True)
+    (d / "01_demo.md").write_text("# 测试知识点标题\n\n## 知识结论\n内容\n", encoding="utf-8")
+    client = make_client(DEPT)
+    root = client.get("/api/admin/kb/tree").json()
+    industry = next(x for x in root["data"]["dirs"] if x["name"] == "industry")
+    assert industry["label"] == "行业知识"
+    sub = client.get("/api/admin/kb/tree", params={"path": "industry/行业与市场"}).json()
+    assert sub["data"]["crumbs"][-1]["label"] == "行业与市场"
+    article = next(x for x in sub["data"]["files"] if x["name"] == "01_demo.md")
+    assert article["label"] == "测试知识点标题"
+    doc = client.get("/api/admin/kb/file", params={"path": "industry/行业与市场/01_demo.md"}).json()
+    assert doc["data"]["label"] == "测试知识点标题"
 
 
 def test_kb_file_returns_signed_media(make_client):

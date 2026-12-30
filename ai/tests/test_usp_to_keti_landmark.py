@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """摇人吧 Skill：USP 地图 JSON → 科钛二维码地图。"""
+
 from __future__ import annotations
 
 import json
@@ -21,33 +22,34 @@ from ai.agents.AiDiagnosisPlatform.skills.usp_to_keti_landmark import (
 
 
 def _source(points, maps=1):
-    return {
-        "maps": [
-            {"content": {"points": list(points)}}
-            for _ in range(maps)
-        ]
-    }
+    return {"maps": [{"content": {"points": list(points)}} for _ in range(maps)]}
 
 
 def test_convert_preserves_ids_and_coordinates():
-    source = _source([
-        {"qrCodeId": "3001", "x": 0, "y": 0},
-        {"qrCodeId": 3002, "x": -1.25, "y": 3.5},
-    ])
+    source = _source(
+        [
+            {"qrCodeId": "3001", "x": 0, "y": 0},
+            {"qrCodeId": 3002, "x": -1.25, "y": 3.5},
+        ]
+    )
     result, count = convert_usp_map_to_landmark(source)
     assert count == 2
     assert result == {
-        "maps": [{
-            "id": 1,
-            "info": "qr_code_map",
-            "sections": [{
+        "maps": [
+            {
                 "id": 1,
-                "landmarks": [
-                    {"id": 3001, "x": 0, "y": 0},
-                    {"id": 3002, "x": -1.25, "y": 3.5},
+                "info": "qr_code_map",
+                "sections": [
+                    {
+                        "id": 1,
+                        "landmarks": [
+                            {"id": 3001, "x": 0, "y": 0},
+                            {"id": 3002, "x": -1.25, "y": 3.5},
+                        ],
+                    }
                 ],
-            }],
-        }]
+            }
+        ]
     }
 
 
@@ -67,9 +69,7 @@ def test_convert_merges_all_map_units_in_order():
 
 
 def test_convert_numeric_string_drops_leading_zero():
-    result, count = convert_usp_map_to_landmark(
-        _source([{"qrCodeId": "001", "x": 1, "y": 2}])
-    )
+    result, count = convert_usp_map_to_landmark(_source([{"qrCodeId": "001", "x": 1, "y": 2}]))
     assert count == 1
     assert result["maps"][0]["sections"][0]["landmarks"][0]["id"] == 1
 
@@ -84,10 +84,21 @@ def test_convert_numeric_string_drops_leading_zero():
         ({"maps": [{"content": {"points": [{"qrCodeId": 1, "x": 0}]}}]}, "缺少字段"),
         ({"maps": [{"content": {"points": [{"qrCodeId": 1, "x": "0", "y": 0}]}}]}, "有限数字"),
         ({"maps": [{"content": {"points": [{"qrCodeId": "A-001", "x": 0, "y": 0}]}}]}, "有效数字"),
-        ({"maps": [{"content": {"points": [
-            {"qrCodeId": 1, "x": 0, "y": 0},
-            {"qrCodeId": "1", "x": 1, "y": 1},
-        ]}}]}, "重复"),
+        (
+            {
+                "maps": [
+                    {
+                        "content": {
+                            "points": [
+                                {"qrCodeId": 1, "x": 0, "y": 0},
+                                {"qrCodeId": "1", "x": 1, "y": 1},
+                            ]
+                        }
+                    }
+                ]
+            },
+            "重复",
+        ),
     ],
 )
 def test_convert_rejects_invalid_source(source, message):
@@ -103,7 +114,9 @@ def test_skill_available_requires_json_and_owner():
     assert skill.available(SkillContext("s", "alice", "随便说点什么", [attachment]))
     assert skill.available(SkillContext("s", "alice", "", [attachment]))
     assert not skill.available(SkillContext("s", "alice", "转换地图", []))
-    assert not skill.available(SkillContext("s", "alice", "转换地图", [{"filename": "a.txt", "object_path": "helpdesk/a.txt"}]))
+    assert not skill.available(
+        SkillContext("s", "alice", "转换地图", [{"filename": "a.txt", "object_path": "helpdesk/a.txt"}])
+    )
     assert not skill.available(SkillContext("s", "bob", "转换地图", [attachment]))
 
 
@@ -124,14 +137,20 @@ def test_explicit_attachment_path_selects_exact_file():
         {"filename": "1.json", "object_path": "helpdesk/s/1.json", "size": 20, "uploaded_by": "alice"},
     ]
     context = SkillContext(
-        "s", "alice", "", attachments,
+        "s",
+        "alice",
+        "",
+        attachments,
         skill_id="usp_to_keti_landmark",
         attachment_object_path="helpdesk/s/1.json",
     )
     assert skill._select_attachment(context)["object_path"] == "helpdesk/s/1.json"
 
     invalid = SkillContext(
-        "s", "alice", "", attachments,
+        "s",
+        "alice",
+        "",
+        attachments,
         skill_id="usp_to_keti_landmark",
         attachment_object_path="helpdesk/s/missing.json",
     )
@@ -161,6 +180,7 @@ def test_registry_manifest_exposes_selector_metadata():
 @pytest.mark.asyncio
 async def test_registry_dispatch_explicit_checks_availability_and_runs():
     """显式调度仍必须满足前置条件；满足时按 selector 来源执行。"""
+
     class _Skill(UspToKetiLandmarkSkill):
         async def run(self, context):
             return SkillResult(message=f"selected:{context.skill_id}:{context.invocation_source}")
@@ -170,20 +190,30 @@ async def test_registry_dispatch_explicit_checks_availability_and_runs():
     registry.register(skill)
 
     attachment = {"filename": "1.json", "object_path": "helpdesk/s/1.json", "uploaded_by": "alice"}
-    result = await registry.dispatch_explicit(SkillContext(
-        "s", "alice", "普通文本", [attachment],
-        skill_id="usp_to_keti_landmark",
-        invocation_source="selector",
-    ))
+    result = await registry.dispatch_explicit(
+        SkillContext(
+            "s",
+            "alice",
+            "普通文本",
+            [attachment],
+            skill_id="usp_to_keti_landmark",
+            invocation_source="selector",
+        )
+    )
     assert result is not None
     assert result.message == "selected:usp_to_keti_landmark:selector"
 
     with pytest.raises(SkillError, match="该 Skill 当前不可用"):
-        await registry.dispatch_explicit(SkillContext(
-            "s", "alice", "普通文本", [],
-            skill_id="usp_to_keti_landmark",
-            invocation_source="selector",
-        ))
+        await registry.dispatch_explicit(
+            SkillContext(
+                "s",
+                "alice",
+                "普通文本",
+                [],
+                skill_id="usp_to_keti_landmark",
+                invocation_source="selector",
+            )
+        )
 
     with pytest.raises(SkillError, match="不存在或已下线"):
         await registry.dispatch_explicit(SkillContext("s", "alice", "", [], skill_id="missing"))
@@ -206,8 +236,9 @@ async def test_qa_skills_endpoint_returns_public_manifests(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_qa_skills_endpoint_requires_login(monkeypatch):
-    from ai.api import router as ai_router
     from fastapi import HTTPException
+
+    from ai.api import router as ai_router
 
     monkeypatch.setattr(ai_router, "_current_user", lambda request: ("", False))
     with pytest.raises(HTTPException) as error:
@@ -266,12 +297,14 @@ async def test_skill_run_generates_downloadable_artifact(monkeypatch):
         session_id="sess_1",
         username="alice",
         query="帮我把这个地图转换为科钛车端的二维码地图",
-        attachments=[{
-            "filename": "1.json",
-            "object_path": "helpdesk/sess_1/1.json",
-            "size": len(raw),
-            "uploaded_by": "alice",
-        }],
+        attachments=[
+            {
+                "filename": "1.json",
+                "object_path": "helpdesk/sess_1/1.json",
+                "size": len(raw),
+                "uploaded_by": "alice",
+            }
+        ],
     )
     result = await UspToKetiLandmarkSkill().run(context)
     assert "已转换为科钛车端二维码地图" in result.message
@@ -307,18 +340,20 @@ async def test_plan_tools_exposes_skill_only_when_attachment_present(monkeypatch
     captured: dict = {}
 
     class _FakeLLM:
-        async def complete_with_tools(self, tools=None, prompt=None,
-                                      system_prompt=None, **kwargs):
+        async def complete_with_tools(self, tools=None, prompt=None, system_prompt=None, **kwargs):
             captured["tools"] = tools or []
-            return {"tool_calls": [
-                {"name": "route", "arguments": {"intent": "diagnosis"}},
-                {"name": "usp_to_keti_landmark", "arguments": {}},
-            ]}
+            return {
+                "tool_calls": [
+                    {"name": "route", "arguments": {"intent": "diagnosis"}},
+                    {"name": "usp_to_keti_landmark", "arguments": {}},
+                ]
+            }
 
     async def _fake_get_intent_client():
         return _FakeLLM()
 
     import ai.core as ai_core
+
     monkeypatch.setattr(ai_core, "get_intent_client", _fake_get_intent_client)
     pipe = object.__new__(pm.AiDiagnosisPlatform)
     req = pm.DiagnosisRequest(session_id="s", query="帮我把这个地图转成科钛格式", created_by="alice")
@@ -346,7 +381,8 @@ async def test_pipeline_runs_skill_selected_by_planner(monkeypatch):
     from ai.agents.AiDiagnosisPlatform.skills import skill_registry
 
     memory = SimpleNamespace(
-        session_id="sess_1", turns=[],
+        session_id="sess_1",
+        turns=[],
         metadata={"agent_state": {"attachments": []}},
     )
 
@@ -357,8 +393,12 @@ async def test_pipeline_runs_skill_selected_by_planner(monkeypatch):
             return memory
 
     artifact = Artifact(
-        id="a" * 32, name="landmark.json", content_type="application/json",
-        size=10, sha256="b" * 64, skill="usp_to_keti_landmark",
+        id="a" * 32,
+        name="landmark.json",
+        content_type="application/json",
+        size=10,
+        sha256="b" * 64,
+        skill="usp_to_keti_landmark",
     )
 
     class _FakeSkill:
@@ -369,8 +409,7 @@ async def test_pipeline_runs_skill_selected_by_planner(monkeypatch):
             return SkillResult(message="转换完成", artifacts=[artifact])
 
     fake_skill = _FakeSkill()
-    monkeypatch.setattr(skill_registry, "get",
-                        lambda name: fake_skill if name == fake_skill.name else None)
+    monkeypatch.setattr(skill_registry, "get", lambda name: fake_skill if name == fake_skill.name else None)
     monkeypatch.setenv("AI_PLAN_EXECUTE", "1")
 
     pipeline = object.__new__(pm.AiDiagnosisPlatform)
@@ -404,7 +443,8 @@ async def test_pipeline_runs_explicit_selector_skill_without_planner(monkeypatch
     from ai.agents.AiDiagnosisPlatform.skills import skill_registry
 
     memory = SimpleNamespace(
-        session_id="sess_1", turns=[],
+        session_id="sess_1",
+        turns=[],
         metadata={"agent_state": {"attachments": []}},
     )
 
@@ -415,8 +455,12 @@ async def test_pipeline_runs_explicit_selector_skill_without_planner(monkeypatch
             return memory
 
     artifact = Artifact(
-        id="c" * 32, name="landmark.json", content_type="application/json",
-        size=10, sha256="d" * 64, skill="usp_to_keti_landmark",
+        id="c" * 32,
+        name="landmark.json",
+        content_type="application/json",
+        size=10,
+        sha256="d" * 64,
+        skill="usp_to_keti_landmark",
     )
 
     class _FakeSkill:
@@ -430,8 +474,7 @@ async def test_pipeline_runs_explicit_selector_skill_without_planner(monkeypatch
             return SkillResult(message="选择器转换完成", artifacts=[artifact])
 
     fake_skill = _FakeSkill()
-    monkeypatch.setattr(skill_registry, "get",
-                        lambda name: fake_skill if name == fake_skill.name else None)
+    monkeypatch.setattr(skill_registry, "get", lambda name: fake_skill if name == fake_skill.name else None)
 
     async def _unexpected_plan(request, state, mem):
         raise AssertionError("显式选择器调用不应进入规划器")
@@ -445,7 +488,9 @@ async def test_pipeline_runs_explicit_selector_skill_without_planner(monkeypatch
 
     pipeline._finalize_diagnosis = _finalize
     request = pm.DiagnosisRequest(
-        session_id="sess_1", query="转换地图", created_by="alice",
+        session_id="sess_1",
+        query="转换地图",
+        created_by="alice",
         skill_id="usp_to_keti_landmark",
         attachment_object_path="helpdesk/sess_1/1.json",
     )
@@ -479,7 +524,8 @@ async def test_pipeline_real_skill_generates_artifact(monkeypatch):
         "size": len(raw),
     }
     memory = SimpleNamespace(
-        session_id="sess_1", turns=[],
+        session_id="sess_1",
+        turns=[],
         metadata={"agent_state": {"attachments": [attachment]}},
     )
 
@@ -502,8 +548,7 @@ async def test_pipeline_real_skill_generates_artifact(monkeypatch):
         return {"action": action, "message": message, "title": ""}
 
     pipeline._finalize_diagnosis = _finalize
-    request = pm.DiagnosisRequest(
-        session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
+    request = pm.DiagnosisRequest(session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
     state = pm.AgentState(session_id="sess_1")
     events = [e async for e in pipeline._agent_think_stream(request, state, memory)]
     result = events[-1]["data"]
@@ -520,7 +565,8 @@ async def test_pipeline_skill_without_attachment_returns_friendly_error(monkeypa
     import ai.agents.AiDiagnosisPlatform.pipeline as pm
 
     memory = SimpleNamespace(
-        session_id="sess_1", turns=[],
+        session_id="sess_1",
+        turns=[],
         metadata={"agent_state": {"attachments": []}},
     )
 
@@ -543,8 +589,7 @@ async def test_pipeline_skill_without_attachment_returns_friendly_error(monkeypa
         return {"action": action, "message": message, "title": ""}
 
     pipeline._finalize_diagnosis = _finalize
-    request = pm.DiagnosisRequest(
-        session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
+    request = pm.DiagnosisRequest(session_id="sess_1", query="把这个地图转成科钛格式", created_by="alice")
     state = pm.AgentState(session_id="sess_1")
     events = [e async for e in pipeline._agent_think_stream(request, state, memory)]
     result = events[-1]["data"]

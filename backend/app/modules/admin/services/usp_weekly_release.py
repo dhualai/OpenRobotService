@@ -10,7 +10,7 @@ from app.models.identity import UserDB
 from app.models.notification import NotificationOutbox
 from app.models.task import ArchiveReport, OperationType, RelationType, Task, TaskOperationLog, TaskRelation, TaskStatus, TaskStep, TaskType
 from app.models.usp_version import UspVersion
-from app.modules.admin.api.kb_scope import KB_DEPT_ID
+from app.core.usp_access import resolve_usp_organization, usp_member_filter
 from app.modules.admin.services.usp_version_schedule import SYSTEM_EDITOR, canonical_id, canonical_rows, current_slot, local_time, lock_version_rows, slot_for_row, version_listing
 
 
@@ -69,12 +69,11 @@ def manager_configuration(db, row, *, lock=False):
     managers = {member["user_id"] for member in (settings.members if settings else []) if member.get("role") == "产品经理"}
     if len(managers) != 1:
         return None, "请在该版本参与人员中配置且仅配置一位产品经理，系统会自动重试生成版本单"
-    query = select(UserDB.id, UserDB.name, UserDB.username).where(
-        UserDB.id.in_(managers), UserDB.department_id == KB_DEPT_ID, UserDB.status == "active",
-    )
+    org = resolve_usp_organization(db, lock=lock)
+    query = select(UserDB.id, UserDB.name, UserDB.username).where(UserDB.id.in_(managers), usp_member_filter(org))
     manager = db.execute(query.with_for_update() if lock else query).first()
     if manager is None:
-        return None, "该版本产品经理须为智能规划研究院在职人员，请重新配置"
+        return None, "该版本产品经理须为 USP 所属部门在职人员，请重新配置"
     return manager, ""
 
 

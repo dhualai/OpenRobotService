@@ -193,8 +193,8 @@ _BRANCH_TREE = [
         "title": "提单人指定",
         "desc": "用户在描述中写「指定处理人：张三」「转给张三」 → 直接指派",
         "children": [
-            {"id": "step0-hit", "title": "命中指定人", "desc": "匹配到候选人 → 直接返回", "tests": ["test_step0"]},
-            {"id": "step0-miss", "title": "未命中指定人", "desc": "写 tip 后进入后续流程", "tests": ["test_step0"]},
+            {"id": "step0-hit", "title": "命中指定人", "desc": "匹配到候选人 → 直接返回", "tests": ["test_preferred_assignee"]},
+            {"id": "step0-miss", "title": "未命中指定人", "desc": "写 tip 后进入后续流程", "tests": ["test_preferred_assignee"]},
         ],
     },
     {
@@ -203,8 +203,8 @@ _BRANCH_TREE = [
         "title": "用户倾向处理人",
         "desc": "连续两次同一倾向人 ID → 无条件直派；首次画像完整才准入",
         "children": [
-            {"id": "preferred-twice", "title": "连续两次确认直派", "desc": "同一 preferred_id 出现两次", "tests": ["test_pref_incomplete_guard"]},
-            {"id": "pref-incomplete", "title": "画像不完整首次护栏", "desc": "不准入 + tip", "tests": ["test_pref_incomplete_guard"]},
+            {"id": "preferred-twice", "title": "连续两次确认直派", "desc": "同一 preferred_id 出现两次", "tests": ["test_preferred_profile_guard"]},
+            {"id": "pref-incomplete", "title": "画像不完整首次护栏", "desc": "不准入 + tip", "tests": ["test_preferred_profile_guard"]},
         ],
     },
     {
@@ -213,7 +213,7 @@ _BRANCH_TREE = [
         "title": "dispatch_hint=severe",
         "desc": "dispatch_hint=severe → 跳过双树，直接进 Step7",
         "children": [
-            {"id": "severe", "title": "severe 信号跳 Step7", "desc": "dispatch_hint=severe", "tests": ["test_step7", "test_e2e_flow"]},
+            {"id": "severe", "title": "severe 信号跳 Step7", "desc": "dispatch_hint=severe", "tests": ["test_fallback_assignee", "test_dispatch_flow"]},
         ],
     },
     {
@@ -222,8 +222,8 @@ _BRANCH_TREE = [
         "title": "技能树 + 组织树",
         "desc": "双树候选池 → 单人直出 / 多人 LLM 裁决；无结果 → Step7",
         "children": [
-            {"id": "dual-tree", "title": "双树给出人选", "desc": "技能/组织/历史相似命中", "tests": ["test_dual_tree_integration", "test_e2e_flow"]},
-            {"id": "dual-tree-miss", "title": "双树无结果", "desc": "进入 Step7 兜底", "tests": ["test_e2e_flow"]},
+            {"id": "dual-tree", "title": "双树给出人选", "desc": "技能/组织/历史相似命中", "tests": ["test_dual_tree_integration", "test_dispatch_flow"]},
+            {"id": "dual-tree-miss", "title": "双树无结果", "desc": "进入 Step7 兜底", "tests": ["test_dispatch_flow"]},
         ],
     },
     {
@@ -232,10 +232,10 @@ _BRANCH_TREE = [
         "title": "兜底",
         "desc": "对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip",
         "children": [
-            {"id": "step7-contact", "title": "派对接人", "desc": "工单有对接人", "tests": ["test_step7", "test_e2e_flow"]},
-            {"id": "step7-project-pm", "title": "派本单项目经理", "desc": "项目配置了 PM", "tests": ["test_step7"]},
-            {"id": "step7-config-pm", "title": "派配置项目经理", "desc": "全局 fallback PM", "tests": ["test_step7"]},
-            {"id": "step7-unassignable", "title": "无法指派", "desc": "都没配 → 写 tip 不派人", "tests": ["test_step7"]},
+            {"id": "step7-contact", "title": "派对接人", "desc": "工单有对接人", "tests": ["test_fallback_assignee", "test_dispatch_flow"]},
+            {"id": "step7-project-pm", "title": "派本单项目经理", "desc": "项目配置了 PM", "tests": ["test_fallback_assignee"]},
+            {"id": "step7-config-pm", "title": "派配置项目经理", "desc": "全局 fallback PM", "tests": ["test_fallback_assignee"]},
+            {"id": "step7-unassignable", "title": "无法指派", "desc": "都没配 → 写 tip 不派人", "tests": ["test_fallback_assignee"]},
         ],
     },
 ]
@@ -312,7 +312,7 @@ async def debug_test_branches_refresh():
         failed: set = set()
         for line in (proc.stdout + proc.stderr).splitlines():
             line = line.strip()
-            # pytest 输出格式: "test_step0.py::TestX::test_y PASSED"
+            # pytest 输出格式: "test_preferred_assignee.py::TestX::test_y PASSED"
             if "::" in line and (" PASSED" in line or " FAILED" in line or " ERROR" in line):
                 name = line.split(" ")[0]
                 if " PASSED" in line:

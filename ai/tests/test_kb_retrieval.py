@@ -3,13 +3,15 @@
 
 需要真实 Qdrant 本地数据。使用 retrieval_service session-scoped fixture。
 """
-import pytest
-from ai.core.retrieval import RetrievalResult
 
+import pytest
+
+from ai.core.retrieval import RetrievalResult
 
 # ================================================================
 # 车端错误码（company/cheduan_errors）
 # ================================================================
+
 
 @pytest.mark.integration
 class TestCheduanErrors:
@@ -37,8 +39,7 @@ class TestCheduanErrors:
         results = await retrieval_service.retrieve_cheduan("激光传感器无数据")
         assert len(results) >= 1
         found_sensor = any(
-            "激光" in r.content or "传感器" in r.content or "LiDAR" in r.content
-            for r in results
+            "激光" in r.content or "传感器" in r.content or "LiDAR" in r.content for r in results
         )
         assert found_sensor, f"应该命中激光/传感器相关，实际: {[r.content[:80] for r in results]}"
 
@@ -62,6 +63,7 @@ class TestCheduanErrors:
 # ================================================================
 # FAQ（team/faq）
 # ================================================================
+
 
 @pytest.mark.integration
 class TestFAQRetrieval:
@@ -90,6 +92,7 @@ class TestFAQRetrieval:
 # 翻译表（team/translation）
 # ================================================================
 
+
 @pytest.mark.integration
 class TestTranslationRetrieval:
     """USP 翻译表检索"""
@@ -116,6 +119,7 @@ class TestTranslationRetrieval:
 # ================================================================
 # USP 实施手册（team/usp_manual）
 # ================================================================
+
 
 @pytest.mark.integration
 class TestUSPManualRetrieval:
@@ -151,6 +155,7 @@ class TestUSPManualRetrieval:
 # 诊断卡片（team/diagnosis）
 # ================================================================
 
+
 @pytest.mark.integration
 class TestDiagnosisRetrieval:
     """诊断卡片检索"""
@@ -171,6 +176,7 @@ class TestDiagnosisRetrieval:
 # ================================================================
 # 产品目录（company/product_catalog）
 # ================================================================
+
 
 @pytest.mark.integration
 class TestProductCatalogRetrieval:
@@ -197,6 +203,7 @@ class TestProductCatalogRetrieval:
 # 行业标准（industry/standards）
 # ================================================================
 
+
 @pytest.mark.integration
 class TestIndustryStandardsRetrieval:
     """行业标准检索"""
@@ -204,23 +211,20 @@ class TestIndustryStandardsRetrieval:
     @pytest.mark.asyncio
     async def test_standards_gb_exact(self, retrieval_service):
         """精确查询 "GB/T 30029" → 命中"""
-        results = await retrieval_service.retrieve_domain(
-            "GB/T 30029", domain="industry"
-        )
+        results = await retrieval_service.retrieve_domain("GB/T 30029", domain="industry")
         assert len(results) >= 1
 
     @pytest.mark.asyncio
     async def test_standards_safety(self, retrieval_service):
         """安全规范 → 命中"""
-        results = await retrieval_service.retrieve_domain(
-            "安全规范", domain="industry"
-        )
+        results = await retrieval_service.retrieve_domain("安全规范", domain="industry")
         assert len(results) >= 1
 
 
 # ================================================================
 # 通讯协议（company/vda5050_protocol）
 # ================================================================
+
 
 @pytest.mark.integration
 class TestVDA5050ProtocolRetrieval:
@@ -229,31 +233,26 @@ class TestVDA5050ProtocolRetrieval:
     @pytest.mark.asyncio
     async def test_protocol_velocity(self, retrieval_service):
         """英文查询 "VDA5050 velocity" → 命中"""
-        results = await retrieval_service.retrieve_domain(
-            "VDA5050 velocity", domain="company"
-        )
+        results = await retrieval_service.retrieve_domain("VDA5050 velocity", domain="company")
         assert len(results) >= 1
 
     @pytest.mark.asyncio
     async def test_protocol_heartbeat_cn(self, retrieval_service):
         """中文查询 "VDA5050 心跳" → 命中"""
-        results = await retrieval_service.retrieve_domain(
-            "VDA5050 心跳", domain="company"
-        )
+        results = await retrieval_service.retrieve_domain("VDA5050 心跳", domain="company")
         assert len(results) >= 1
 
     @pytest.mark.asyncio
     async def test_protocol_state_report_cn(self, retrieval_service):
         """中文查询 "机器人通讯协议 状态上报" → 命中"""
-        results = await retrieval_service.retrieve_domain(
-            "机器人通讯协议 状态上报", domain="company"
-        )
+        results = await retrieval_service.retrieve_domain("机器人通讯协议 状态上报", domain="company")
         assert len(results) >= 1
 
 
 # ================================================================
 # retrieve_domain 通用接口
 # ================================================================
+
 
 @pytest.mark.integration
 class TestRetrieveDomain:
@@ -273,9 +272,7 @@ class TestRetrieveDomain:
     @pytest.mark.asyncio
     async def test_domain_no_sub_filter(self, retrieval_service):
         """不设 sub_domain → 返回 company 下所有子域"""
-        results = await retrieval_service.retrieve_domain(
-            "机器人", domain="company"
-        )
+        results = await retrieval_service.retrieve_domain("机器人", domain="company")
         assert len(results) >= 1
 
     @pytest.mark.asyncio
@@ -298,21 +295,25 @@ class TestRetrieveDomain:
         results = await retrieval_service.retrieve_faq("机器人上轨", top_k=3)
         if len(results) >= 2:
             for i in range(len(results) - 1):
-                assert results[i].score >= results[i + 1].score, \
-                    f"结果应按分数降序: [{i}]={results[i].score}, [{i+1}]={results[i+1].score}"
+                assert results[i].score >= results[i + 1].score, (
+                    f"结果应按分数降序: [{i}]={results[i].score}, [{i + 1}]={results[i + 1].score}"
+                )
 
 
 # ================================================================
 # 补充知识子域保底（kb_supplement）
 # ================================================================
 
+
 def _rr(rid, score, sub_domain="kb_supplement"):
-    return RetrievalResult(id=rid, score=score, title=rid, content=rid,
-                           vector_score=score, sub_domain=sub_domain)
+    return RetrievalResult(
+        id=rid, score=score, title=rid, content=rid, vector_score=score, sub_domain=sub_domain
+    )
 
 
 def test_pick_kb_supplement_floor_filters_subdomain_and_threshold():
     from ai.agents.AiDiagnosisPlatform.pipeline import _pick_kb_supplement_floor
+
     results = [
         _rr("manual", 0.90, "USP/manual"),
         _rr("supp_hi", 0.72),
@@ -325,6 +326,7 @@ def test_pick_kb_supplement_floor_filters_subdomain_and_threshold():
 
 def test_pick_kb_supplement_floor_limit_two():
     from ai.agents.AiDiagnosisPlatform.pipeline import _pick_kb_supplement_floor
+
     results = [_rr("a", 0.70), _rr("b", 0.69), _rr("c", 0.68)]
     picked = _pick_kb_supplement_floor(results, set(), limit=2)
     assert [r.id for r in picked] == ["a", "b"]
@@ -333,6 +335,7 @@ def test_pick_kb_supplement_floor_limit_two():
 def test_section_key_manual_h3_subsections_are_distinct():
     """手册 2.1.1/2.1.2/2.1.3 是并列主题，不能共用父节 key 被同节 cap 挤掉。"""
     from ai.agents.AiDiagnosisPlatform.pipeline import _section_key
+
     keys = {
         _section_key("2.1 机器人上线 > 2.1.1 自研车上线", "USP/manual/manual.md"),
         _section_key("2.1 机器人上线 > 2.1.2 睿芯行/RXX车上线", "USP/manual/manual.md"),
@@ -343,12 +346,13 @@ def test_section_key_manual_h3_subsections_are_distinct():
 
 def test_section_key_faq_and_ors_still_group_by_topic():
     from ai.agents.AiDiagnosisPlatform.pipeline import _section_key
+
     # FAQ：H1 / 主题 / 问题 → 同一主题下的问题共用 key（cap 仍生效）
-    assert _section_key("USP 常见问题 / 库位配置 / 问题A", "USP/faq/faq.md") == \
-        _section_key("USP 常见问题 / 库位配置 / 问题B", "USP/faq/faq.md")
+    assert _section_key("USP 常见问题 / 库位配置 / 问题A", "USP/faq/faq.md") == _section_key(
+        "USP 常见问题 / 库位配置 / 问题B", "USP/faq/faq.md"
+    )
     # ORS：文档名带「 · 」不能把整篇算成同一节
-    k = _section_key("摇人吧 · 产品功能文档（知识库版） / 4.5 工单类型",
-                     "ORS/product_features.md")
+    k = _section_key("摇人吧 · 产品功能文档（知识库版） / 4.5 工单类型", "ORS/product_features.md")
     assert k[1].startswith("4.5")
 
 

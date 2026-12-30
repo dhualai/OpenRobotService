@@ -69,11 +69,13 @@ def _diagnosis_from_meta(meta) -> dict:
 
 def _meta_fields(meta) -> dict:
     """从 metadata_info 取出派单字段。null 与 {} 都当空白户，字段留空。"""
+    from ai.agents.AiDiagnosisPlatform.assigner.schemas import REQUEST_FIELDS
     from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import _parse_metadata
 
     parsed = _parse_metadata(meta)
     return {
         "session_id": parsed.get("session_id") or "",
+        "request_fields": {k: parsed[k] for k in REQUEST_FIELDS if isinstance(parsed.get(k), str)},
         "location": parsed.get("location") or "",
         "robot_type": parsed.get("robot_type") or "",
         "fault_code": parsed.get("fault_code") or "",
@@ -368,6 +370,7 @@ class AssignmentWorker:
             diagnosis_rounds=ticket.get("diagnosis_rounds"),
             dispatch_hint=ticket.get("dispatch_hint") or None,
             curr_step_name=ticket.get("curr_step_name") or None,
+            request_fields=ticket.get("request_fields"),
         )
 
         # 派单结果写回数据库

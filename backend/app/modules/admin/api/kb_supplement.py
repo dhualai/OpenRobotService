@@ -31,11 +31,11 @@ from starlette.concurrency import run_in_threadpool
 from app.core.auth_routes import get_current_active_user_from_token
 from app.core.config import settings
 from app.core.database import get_async_db as get_db, AsyncSessionLocal
-from app.core.user_identity import to_user_id, user_matches
-from app.modules.admin.api.kb_scope import is_kb_superuser, is_kb_viewer
+from app.core.user_identity import same_identity, to_user_id, user_matches
+from app.modules.admin.api.kb_scope import KB_DEPT_ID, is_kb_department, is_kb_superuser, is_kb_viewer
 from app.models.kb_supplement import KbSupplementDraft, KbSupplementQuestion
 from app.models.wxpay import RewardRecord
-from app.models.task import TaskParticipant
+from app.models.task import OperationType, TaskOperationLog, TaskParticipant
 from app.modules.tasks.models.ticket import Ticket, TicketStatus, TicketPriority, TicketType
 from app.modules.tasks.schemas.ticket import TicketCreate
 from app.modules.tasks.services.ticket_service import TicketService
@@ -47,8 +47,8 @@ kb_supplement_router = APIRouter(prefix="/kb/supplement-questions",
 
 KB_ROOT = Path(os.getenv("KB_DIR") or "/data/apps/OpenRobotService-Data/kb").resolve()
 
-# 智能规划研究院（生产/测试库同 ID，见 departments 表）
-DEPT_ID = os.getenv("KB_SUPPLEMENT_DEPT_ID", "34555bff-3321-4628-9a21-31d3beb5a0d0")
+# 智能规划研究院（兼容新旧两个部门 ID，见 kb_scope.py）
+DEPT_ID = KB_DEPT_ID
 REVIEWERS = {
     x.strip() for x in os.getenv(
         "KB_SUPPLEMENT_REVIEWERS",
@@ -57,6 +57,14 @@ REVIEWERS = {
 }
 
 QTYPES = ("故障处置", "操作指引", "功能咨询", "状态查询", "资料查询", "其他")
+
+# 知识补充单默认截止时间（天）：提单时未指定 deadline 则按当前时间 + 30 天
+KB_SUPPLEMENT_TICKET_DEADLINE_DAYS = 30
+
+
+def _default_supplement_deadline(now_dt: datetime) -> datetime:
+    """知识补充单未传截止时间时的默认截止时间：当前 + 30 天。"""
+    return now_dt + timedelta(days=KB_SUPPLEMENT_TICKET_DEADLINE_DAYS)
 
 # 可发起补充工单的人（姓名/用户名，逗号分隔）。当前只有胡健楠，加人改环境变量即可
 OPERATORS = {x.strip() for x in os.getenv(
@@ -81,7 +89,7 @@ def _is_admin(user: Dict[str, Any]) -> bool:
 
 
 def _is_dept_member(user: Dict[str, Any]) -> bool:
-    return str(user.get("department_id") or "") == DEPT_ID
+    return is_kb_department(user.get("department_id"))
 
 
 def _is_reviewer(user: Dict[str, Any]) -> bool:
@@ -121,6 +129,28 @@ async def _live_assignee(db: AsyncSession, q: KbSupplementQuestion) -> str | Non
         if t is not None and t.assigned_to:
             assignee = t.assigned_to
     return assignee
+
+
+_REASSIGN_KIND_ZH = {"misassign": "派错了", "stage": "阶段转派", "other": "其它"}
+
+
+async def _latest_reassign_reason(db: AsyncSession, ticket_id: int) -> str:
+    """最近一次人工转派原因（task_operation_logs.REASSIGN.detail.reason，缺省用转派类型兜底）。"""
+    try:
+        log = (await db.execute(
+            select(TaskOperationLog).where(
+                TaskOperationLog.task_id == int(ticket_id),
+                TaskOperationLog.operation_type == OperationType.REASSIGN,
+            ).order_by(TaskOperationLog.id.desc()).limit(1)
+        )).scalars().first()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[kb-supplement] 读取转派原因失败 ticket={ticket_id}: {e}")
+        return ""
+    detail = getattr(log, "detail", None) if log is not None else None
+    if not isinstance(detail, dict):
+        return ""
+    return (str(detail.get("reason") or "").strip()
+            or _REASSIGN_KIND_ZH.get(str(detail.get("kind") or ""), "") or "")
 
 
 def _is_assignee(uid: str, assignee: str | None) -> bool:
@@ -387,6 +417,21 @@ async def question_detail(
     # 在途工单以工单当前处理人为准（转派/自动派单后快照可能还没刷新）
     live_assignee = await _live_assignee(db, q)
     me_uid = _uid(user)
+    # 转派后遗留的 rejected 状态修复：被驳回的接单人是提交过草稿的人；
+    # 当前处理人没有自己的草稿（例如原接单人被驳回后又转派给新人）→ 旧驳回意见
+    # 属于原接单人，不能展示给新接单人，状态也回到「待填写」。
+    if q.status == "rejected" and q.ticket_id and live_assignee:
+        _own_draft = any(
+            (not getattr(d, "is_merged", False))
+            and getattr(d, "author_id", None)
+            and same_identity(str(d.author_id), str(live_assignee))
+            for d in drafts
+        )
+        if not _own_draft:
+            q.status = "ticketed"
+            q.review_comment = None
+            await db.commit()
+            logger.info(f"[kb-supplement] 转派后清理遗留驳回状态 qid={qid} assignee={live_assignee}")
     can_write = bool(
         _is_admin(user)
         or _is_assignee(me_uid, live_assignee)
@@ -415,6 +460,16 @@ async def question_detail(
                     q.assignee_id = t.assigned_to
                     q.assignee_name = ticket_assignee_name
                     await db.commit()
+    # 最近一次人工转派原因：与工单详情同一口径（接单人 / 提单人 / 知识库管理员或审核人可见）
+    ticket_reassign_reason = ""
+    if ticket_obj is not None:
+        _can_see_reassign = bool(
+            _is_reviewer(user) or _is_admin(user) or _is_operator(user)
+            or _is_assignee(me_uid, live_assignee)
+            or user_matches(user, getattr(ticket_obj, "created_by", None))
+        )
+        if _can_see_reassign:
+            ticket_reassign_reason = await _latest_reassign_reason(db, ticket_obj.id)
     can_review_role = bool(_is_reviewer(user) or _is_admin(user))
     # 审核权限按单收敛：接单人不能审核自己提交的内容；审核列表权限仅代表可进入工作台
     # （自己给自已派的补充单由 _is_supplement_submitter 放行，避免无独立审核人死局）
@@ -432,6 +487,7 @@ async def question_detail(
             "ticket_deadline_at": ticket_deadline_at,
             "ticket_assignee_id": ticket_assignee_id,
             "ticket_assignee_name": ticket_assignee_name,
+            "ticket_reassign_reason": ticket_reassign_reason,
         },
         "drafts": [_d_out(d) for d in drafts],
         "me": {
@@ -937,7 +993,7 @@ class TicketReq(BaseModel):
     assignee: str = ""      # 接单人 users.id 或用户名；留空 = 走自动派单
     # 奖励机制：审核通过后给接单人的奖励（分）。0=无奖励；提单时选 200/500/1000 或自定义
     reward_cents: int = 0
-    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 7 天后
+    # 截止时间：可按接单人时间调整（ISO）；为空 = 默认 30 天后
     deadline_at: Optional[datetime] = None
 
 
@@ -956,7 +1012,7 @@ async def create_supplement_ticket(
 
     - 复用通用建单服务，不走前端提单表单；无项目、优先级默认「中」
     - 专属号从 1 起：metadata.kb_no = 现有最大号 + 1，界面显示「知识补充 #n」
-    - 截止时间统一 +7 天
+    - 截止时间默认 +30 天（未传 deadline_at 时）
     - 幂等：已有在途工单直接返回原单
     """
     user = _require_operator(user)
@@ -1000,7 +1056,7 @@ async def create_supplement_ticket(
             user_map = {}
         assignee_name = user_map.get(assignee_id) or assignee
 
-    # 截止时间：可按接单人时间调整；不传默认 7 天后。只接受未来 180 天内。
+    # 截止时间：可按接单人时间调整；不传默认 30 天后。只接受未来 180 天内。
     now_dt = datetime.now(timezone.utc)
     deadline = req.deadline_at
     if deadline is not None:
@@ -1011,7 +1067,7 @@ async def create_supplement_ticket(
         if deadline > now_dt + timedelta(days=180):
             raise HTTPException(400, "截止时间不能超过 180 天")
     else:
-        deadline = now_dt + timedelta(days=7)
+        deadline = _default_supplement_deadline(now_dt)
 
     reward_line = (f"完成奖励：¥{reward / 100:.2f}（审核通过后发放给接单人）\n"
                    if reward > 0 else "")

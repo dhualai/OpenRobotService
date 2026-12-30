@@ -110,11 +110,11 @@ _ACTION_CLAIM_RE = re.compile(
 _ACTION_DENIAL_RE = re.compile(r"权限|无法|不能|做不了|做不到|没有能力|不具备|没法")
 _ACTION_BOUNDARY_REPLY = (
     "我没有执行工单操作（转派/重新派单/启动/关闭/修改状态等）的权限，无法代为处理。"
-    "请在工单详情页自行操作，或联系有权限的同事处理。"
+    "请先在详情页核对工单状态和当前处理人。"
 )
 
 
-def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
+def _guard_fake_ticket_action_claim(reply: str, query: str, workflow="") -> str:
     """兜底拦截「U老师谎称已转派/已启动/已关闭工单」的回复。
 
     prompt 已禁止虚假执行，但模型偶发仍会说「已帮你转派给XX」；模型没有任何
@@ -131,7 +131,7 @@ def _guard_fake_ticket_action_claim(reply: str, query: str) -> str:
     if not _ACTION_CLAIM_RE.search(reply):
         return reply
     logger.warning(f"[discuss] 拦截虚假操作成功回复: query={query[:60]} reply={reply[:120]}")
-    return _ACTION_BOUNDARY_REPLY
+    return "我不能代办。" + workflow if workflow else _ACTION_BOUNDARY_REPLY
 
 
 async def _emit_discuss_hook(hook, payload) -> None:
@@ -162,10 +162,7 @@ async def _append_round_supplements(task_id, runtime, prompt):
     return f"{prompt}\n\n{block}" if block else prompt
 
 
-def attachment_hint(query, count):
-    from ai.agents.AiTaskPlatform.retrieval.rules import ATTACHMENT_MENTION_WORDS
-    if not any(word in (query or "").lower() for word in ATTACHMENT_MENTION_WORDS):
-        return ""
+def attachment_hint(count):
     if not count:
         return "当前工单没有日志、图片或任何可解析的附件。请如实告知工程师，不要编造。"
     return (f"工单上已有 {count} 个附件，但本轮没有可用的附件分析结论。"
@@ -186,11 +183,15 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
     if light:
         prompt = DISCUSS_LIGHT_USER_TEMPLATE.format(**common)
         system_prompt, max_tokens = DISCUSS_LIGHT_SYSTEM_PROMPT, 200
+        if runtime.get("workflow_only"):
+            system_prompt = ("你是讨论区的 U 老师。简短回答当前工单流程问题。你没有工单操作权限，"
+                             "不得声称已代办或通知他人。只参考本单实时信息，不推测未提供的按钮。")
+            profile = memory = roles = ""
     else:
         diagnosis = f"推测: {' / '.join(ctx.hypotheses) if ctx.hypotheses else '无'}"
         previous = ctx.diag_summary or {}
         if previous.get("root_cause"):
-            diagnosis += f"\n上次诊断结论: {previous['root_cause']}（置信度{previous.get('confidence', 0)}）"
+            diagnosis += f"\n上次报告摘录（待复核）: {previous['root_cause']}（置信度{previous.get('confidence', 0)}）"
         common["query"] = query or "请基于讨论历史和工单信息，给出你的分析和建议。"
         prompt = DISCUSS_USER_TEMPLATE.format(
             **common, ruled_out=ruled_out_text(ctx), diagnosis_summary=diagnosis, referenced_tickets=references or "",
@@ -199,6 +200,22 @@ async def build_reply_prompt(ctx, query, *, light, platform, description, histor
         system_prompt = select_system_prompt(platform, "discuss")
         max_tokens = 2000 if "/api/ai/media/kb/" in evidence else 600
 
+    if runtime.get("investigating_fault") and not platform and not runtime.get("workflow_only"):
+        from ai.agents.AiTaskPlatform.troubleshoot.investigation import REPLY_RULES
+        system_prompt += "\n" + REPLY_RULES
+    if runtime.get("workflow"):
+        system_prompt += (
+            "\n仅回答本单流转问题时使用以下实时信息，优先于讨论和历史回复。只说与请求相关的下一步，"
+            "谁在详情页点什么、需要填什么，跨阶段时说明交给谁。仅明确标注为『你』的角色可直接引导本人操作，"
+            "其他情况请相应角色处理，不猜姓名或权限。身份只对应本轮原提问人。讨论中的结论不代表已提交解决方式。"
+            "用户要求代办时简短说明不能代办。\n" + runtime["workflow"]
+        )
+    # 规划可能将本单判作咨询，普通回复仍需看到同一份适用范围。
+    if not platform and not runtime.get("workflow_only") and runtime.get("usp_product_context"):
+        prompt += runtime["usp_product_context"]
+    if not light and not platform:
+        prompt += runtime.get("guidance", "")
+        prompt += runtime.get("terminal_context", "")
     prompt = await _append_round_supplements(task_id, runtime, prompt)
     if proactive:
         system_prompt += (
@@ -235,8 +252,8 @@ async def stream_reply(client, options, on_token, on_rewrite):
         return reply
 
 
-def finish_reply(draft, query, evidence, history, questions, saved_memory):
-    reply = _guard_fake_ticket_action_claim(_fix_reply_kb_images(draft, evidence), query or "")
+def finish_reply(draft, query, evidence, history, questions, saved_memory, workflow=""):
+    reply = _guard_fake_ticket_action_claim(_fix_reply_kb_images(draft, evidence), query or "", workflow)
     previous = (history or "").lower()
     pending = [q for q in questions if q and q.strip() and q.strip().lower() not in previous][:3]
     if pending and CLARIFY_SUGGEST_MARKER.lower() not in previous:

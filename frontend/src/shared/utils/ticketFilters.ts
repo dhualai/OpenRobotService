@@ -142,6 +142,14 @@ export const buildRelevanceFilters = (
             { field: 'currStepAgreed', op: 'eq', value: false },
           ],
         },
+        // 需求评审待办：我是该需求单的评审参与人，且工单正处于「评审」阶段，
+        // 需要我打分。后端按 token 解析当前用户，前端 value 仅为占位。
+        {
+          and: [
+            { or: workingStatusFilters },
+            { field: 'reviewParticipantBy', op: 'eq', value: true },
+          ],
+        },
       ],
     }];
   }

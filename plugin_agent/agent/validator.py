@@ -17,7 +17,8 @@ from .workspace import PLUGIN_ID_RE
 REQUIRED_FILES = ["manifest.json", "plugin.py", "usp_client.py", "config.example.json", "README.md"]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+([\-+][0-9A-Za-z.\-]+)?$")
 USP_PATH_LITERAL_RE = re.compile(
-    r"""['"](/(?:api|storagePlatform|mapPlatform|monitorPlatform)/[^'"\s]*)['"]"""
+    r"""['"](/(?:api|storagePlatform|mapPlatform|monitorPlatform|TaskFlow)/[^'"\s]*)['"]""",
+    re.IGNORECASE,
 )
 DB_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+(pymysql|MySQLdb|mysql|sqlalchemy|psycopg2?|sqlite3)\b", re.M)
 
@@ -98,12 +99,18 @@ def validate_plugin(
             m_errs.append("manifest.description 必填")
 
         compat = manifest.get("usp_compat")
+        compat_doc_v = None
         if not isinstance(compat, dict):
             m_errs.append("manifest.usp_compat 必须是对象")
         else:
-            doc_v = compat.get("interface_doc")
-            if doc_v != catalog.doc_version:
-                m_errs.append(f"manifest.usp_compat.interface_doc 应为 {catalog.doc_version}，实际 {doc_v!r}")
+            compat_doc_v = compat.get("interface_doc")
+            if compat_doc_v != catalog.doc_version:
+                m_errs.append(f"manifest.usp_compat.interface_doc 应为 {catalog.doc_version}，实际 {compat_doc_v!r}")
+            orch_doc_v = compat.get("orchestration_doc")
+            if orch_doc_v not in (None, "", catalog.orchestration_doc_version):
+                m_errs.append(
+                    f"manifest.usp_compat.orchestration_doc 应为 {catalog.orchestration_doc_version}，实际 {orch_doc_v!r}"
+                )
 
         gen = manifest.get("generated_by")
         if not isinstance(gen, dict):
@@ -150,6 +157,14 @@ def validate_plugin(
                     m_errs.append(
                         f"接口 {item['id']} 标记为危险接口，需在 manifest 顶层设置 acknowledged_danger=true 并说明风险"
                     )
+        # 使用了编排版接口时，要求 usp_compat.orchestration_doc 与目录版本一致
+        if any((catalog.by_id.get(i) or {}).get("source_doc") == "orchestration" for i in declared_ids):
+            orch_v = (compat or {}).get("orchestration_doc") if isinstance(compat, dict) else None
+            if orch_v != catalog.orchestration_doc_version:
+                m_errs.append(
+                    f"使用了编排版接口，manifest.usp_compat.orchestration_doc 必填且应为 "
+                    f"{catalog.orchestration_doc_version}，实际 {orch_v!r}"
+                )
 
         # config.example.json 与 config_schema 一致性
         cfg_path = plugin_dir / "config.example.json"
@@ -192,14 +207,21 @@ def validate_plugin(
             m_errs.append(f"禁止直连数据库（只允许通过接口目录中的 HTTP 接口）: {', '.join(sorted(set(db_violations)))}")
 
         for path, rel in sorted(used_paths.items()):
-            entry = catalog.path_exists(path)
-            if not entry:
+            candidates = catalog.path_candidates(path)
+            if not candidates:
                 m_errs.append(f"代码 {rel} 使用了接口目录中不存在的路径: {path}")
                 continue
-            if entry["id"] not in declared_ids:
-                m_errs.append(f"代码 {rel} 使用了接口 {entry['id']}（{path}），但 manifest.interfaces 未声明")
-            if entry.get("danger") and not ack_danger:
-                m_errs.append(f"代码 {rel} 使用了危险接口 {entry['id']}，但 manifest.acknowledged_danger 不为 true")
+            declared_here = [c for c in candidates if c["id"] in declared_ids]
+            if not declared_here:
+                m_errs.append(
+                    f"代码 {rel} 使用了接口 {path}（候选接口: {', '.join(c['id'] for c in candidates)}），"
+                    "但 manifest.interfaces 未声明"
+                )
+                continue
+            if any(c.get("danger") for c in declared_here) and not ack_danger:
+                m_errs.append(
+                    f"代码 {rel} 使用了危险接口 {declared_here[0]['id']}，但 manifest.acknowledged_danger 不为 true"
+                )
         if used_paths:
             ok("interface_literals", f"代码中出现的 {len(used_paths)} 个接口路径均在接口目录中")
 

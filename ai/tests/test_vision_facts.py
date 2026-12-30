@@ -14,7 +14,6 @@ from ai.core.vision_facts import (
     parse_vision_output,
 )
 
-
 SAMPLE = """【画面类型】调度界面-地图编辑
 【可见要点】蓝色路径线、绿色路径线；两个机器人图标（标有“XQE-1”“XQE-2”）。
 【字段】
@@ -95,17 +94,16 @@ def test_screen_type_ignores_trailing_parens():
 
 def test_error_codes_only_from_error_code_fields():
     # 车型 XQE-169 里的 169 不能被当成错误码
-    facts = parse_vision_output(
-        "【画面类型】错误弹窗\n【字段】\n- 错误码：4201\n- 车型：XQE-169\n")
+    facts = parse_vision_output("【画面类型】错误弹窗\n【字段】\n- 错误码：4201\n- 车型：XQE-169\n")
     assert "169" in build_image_search_query(facts)  # 仍参与语义检索
     assert extract_image_error_codes(facts) == ["4201"]
 
     # E813 这类带前缀写法取尾部数字；多个码去重保序
-    facts2 = parse_vision_output(
-        "【画面类型】错误弹窗\n【字段】\n- 故障码：E813 / 1301\n")
+    facts2 = parse_vision_output("【画面类型】错误弹窗\n【字段】\n- 故障码：E813 / 1301\n")
     assert extract_image_error_codes(facts2) == ["1301", "813"]
 
     # 没有错误码字段 → 不提取任何码
     facts3 = parse_vision_output(
-        "【画面类型】调度界面-任务列表\n【字段】\n- 任务号：T10023\n- 车辆：XQE-169\n")
+        "【画面类型】调度界面-任务列表\n【字段】\n- 任务号：T10023\n- 车辆：XQE-169\n"
+    )
     assert extract_image_error_codes(facts3) == []
