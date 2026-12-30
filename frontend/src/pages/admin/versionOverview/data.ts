@@ -49,6 +49,10 @@ export function parseReleaseMarkdown(content: string, platformOrder: string[]): 
     } else if (raw.startsWith('# ')) {
       continue;
     } else if (line.startsWith('- ')) {
+      if (curSec && !curGrp) {
+        curGrp = { name: '未分组', items: [] };
+        curSec.groups.push(curGrp);
+      }
       if (curGrp) curGrp.items.push(line.slice(2).trim());
     } else if (line && curGrp && curGrp.items.length > 0) {
       curGrp.items[curGrp.items.length - 1] += ' ' + line;

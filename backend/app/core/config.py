@@ -2,9 +2,11 @@ import os
 import re
 from typing import Optional, List, Dict
 from pydantic_settings import BaseSettings
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 class Settings(BaseSettings):
+    USP_RELEASE_DOC_URL: str = ""
+    USP_RELEASE_INTERNAL_TOKEN: SecretStr | None = None
     APP_NAME: str = Field(default="用户认证与权限管理服务")
     APP_VERSION: str = Field(default="1.0.0")
     API_V1_STR: str = Field(default="/api")

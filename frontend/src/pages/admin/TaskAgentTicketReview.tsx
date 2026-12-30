@@ -4,6 +4,8 @@ import { Loading } from 'tdesign-mobile-react';
 import { createRequest } from '@/api/client';
 import API_CONFIG from '@/config/api';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
+import AttachmentViewer, { type AttachmentViewItem } from '@/shared/components/AttachmentViewer';
+import { attachmentPreviewKind, commentFileProxyUrl } from '@/shared/utils/attachmentPreview';
 import { TICKET_STATUS_MAP } from '@/shared/constants/dashboard';
 
 export type Outcome = 'resolved' | 'root_cause' | 'advanced' | 'no_progress' | 'misleading' | 'undetermined' | 'out_of_scope';
@@ -17,6 +19,8 @@ export interface AuditTicket {
   evidence_comment_id: string | null;
 }
 
+type CommentAttachment = string | { path?: string; object_path?: string; filename?: string; size?: number };
+
 type Discussion = {
   id: string;
   content: string;
@@ -25,13 +29,26 @@ type Discussion = {
   trigger?: string | null;
   created_at: string;
   reply_to: string | null;
+  attachments?: CommentAttachment[];
 };
 
 type TicketContext = {
   title: string;
   description: string;
   status: string;
+  attachments?: CommentAttachment[];
+  resolution_summary?: string;
   comments: Discussion[];
+};
+
+type AiSuggestion = {
+  comment_id: string;
+  outcome: Outcome;
+  verdict: string;
+  reason: string;
+  evidence_comment_id: string | null;
+  confidence: number;
+  model?: string;
 };
 
 const request = createRequest(API_CONFIG.ADMIN.BASE_URL, '排查分析');
@@ -42,6 +59,76 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeStyle: 'short',
 });
 const statusLabels: Record<string, string> = { archiving: '归档中', archived: '已归档' };
+
+function normalizeAttachmentPath(rawPath: string): string {
+  if (!/^https?:\/\//i.test(rawPath)) return rawPath.replace(/^\/+/, '');
+  try {
+    const url = new URL(rawPath);
+    return decodeURIComponent(url.pathname).replace(/^\/+/, '');
+  } catch {
+    return rawPath;
+  }
+}
+
+function parseCommentAttachment(attachment: CommentAttachment) {
+  const rawPath = typeof attachment === 'string'
+    ? attachment
+    : (attachment.object_path || attachment.path || '');
+  const objectPath = normalizeAttachmentPath(rawPath);
+  const fallbackName = objectPath.split('/').pop() || objectPath;
+  const filename = typeof attachment === 'string'
+    ? fallbackName
+    : (attachment.filename || fallbackName || '文件');
+  return { objectPath, filename, size: typeof attachment === 'object' ? attachment.size : undefined };
+}
+
+function AttachmentGrid({ attachments, onOpen }: {
+  attachments?: CommentAttachment[];
+  onOpen: (item: AttachmentViewItem) => void;
+}) {
+  if (!attachments?.length) return null;
+  return (
+    <div className="detail-chat-attachments">
+      {attachments.map((attachment, index) => {
+        const { objectPath, filename, size } = parseCommentAttachment(attachment);
+        if (!objectPath) return null;
+        const url = commentFileProxyUrl(API_CONFIG.TASKS.BASE_URL, objectPath);
+        const kind = attachmentPreviewKind(filename, url);
+        const openViewer = () => onOpen({
+          filename,
+          size,
+          previewUrl: url,
+          downloadUrl: url,
+          previewKind: kind,
+        });
+        if (kind === 'image') {
+          return (
+            <img
+              key={`${objectPath}-${index}`}
+              src={url}
+              alt={filename}
+              title={filename}
+              className="detail-chat-attachment-img"
+              loading="lazy"
+              decoding="async"
+              onClick={openViewer}
+            />
+          );
+        }
+        return (
+          <button
+            key={`${objectPath}-${index}`}
+            type="button"
+            className="detail-chat-attachment-file"
+            onClick={openViewer}
+          >
+            📎 {filename}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavingChange }: {
   ticket: AuditTicket;
@@ -57,6 +144,11 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
   const [evidenceId, setEvidenceId] = useState(ticket.evidence_comment_id);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [viewer, setViewer] = useState<AttachmentViewItem | null>(null);
+  const [aiSuggestion, setAiSuggestion] = useState<AiSuggestion | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+
 
   useEffect(() => {
     let active = true;
@@ -68,6 +160,33 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
       });
     return () => { active = false; };
   }, [ticket.task_id, retry]);
+
+  async function requestAiSuggestion() {
+    if (aiLoading || saving) return;
+    setAiLoading(true);
+    setAiError('');
+    try {
+      const { data } = await request<{ data: AiSuggestion }>(
+        `${base}/${ticket.comment_id}/ai-suggestion`, { method: 'POST', skipCache: true },
+      );
+      setAiSuggestion(data);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 预判失败');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  const aiEvidence = aiSuggestion?.evidence_comment_id
+    ? context?.comments.find((comment) => comment.id === aiSuggestion.evidence_comment_id)
+    : undefined;
+
+  function applyAiSuggestion() {
+    if (!aiSuggestion) return;
+    setOutcome(aiSuggestion.outcome);
+    setEvidenceId(aiEvidence?.id ?? null);
+    if (!note.trim() && aiSuggestion.reason) setNote(aiSuggestion.reason);
+  }
 
   const optionalEvidence = outcome === 'no_progress' || outcome === 'undetermined' || outcome === 'out_of_scope';
   const selectedEvidence = context?.comments.find((comment) => comment.id === evidenceId);
@@ -123,6 +242,18 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
                 <MarkdownRenderer content={context.description} compact breaks />
               </details>
             )}
+            {context.attachments && context.attachments.length > 0 && (
+              <details open>
+                <summary>工单附件 · {context.attachments.length}</summary>
+                <AttachmentGrid attachments={context.attachments} onOpen={setViewer} />
+              </details>
+            )}
+            {context.resolution_summary?.trim() && (
+              <details open>
+                <summary>解决方式</summary>
+                <MarkdownRenderer content={context.resolution_summary} compact breaks />
+              </details>
+            )}
             <strong className="task-agent-evaluation__discussion-title">全部公开讨论 · {context.comments.length} 条</strong>
             <ul className="task-agent-evaluation__list task-agent-evaluation__discussion">
               {context.comments.map((comment) => (
@@ -140,13 +271,59 @@ export default function TaskAgentTicketReview({ ticket, labels, onSaved, onSavin
                     </button>
                   </div>
                   <MarkdownRenderer content={comment.content} compact breaks />
+                  <AttachmentGrid attachments={comment.attachments} onOpen={setViewer} />
                 </li>
               ))}
             </ul>
           </>
         )}
       </div>
+      <AttachmentViewer item={viewer} onClose={() => setViewer(null)} />
       <form className="task-agent-evaluation__form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <div className={`task-agent-evaluation__ai-suggestion${
+          aiSuggestion && ['resolved', 'root_cause', 'advanced'].includes(aiSuggestion.outcome) ? ' is-advanced' : ''
+        }`}>
+          <div className="task-agent-evaluation__ai-head">
+            <strong>AI 建议</strong>
+            {!aiLoading && !aiSuggestion && !aiError && (
+              <button type="button" className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                disabled={saving || !context} onClick={requestAiSuggestion}>生成审核建议</button>
+            )}
+            {aiLoading && <span>AI 预判中…</span>}
+            {aiSuggestion && (
+              <>
+                <span className="task-agent-evaluation__ai-verdict">
+                  {aiSuggestion.verdict} · {labels[aiSuggestion.outcome]}
+                </span>
+                {aiSuggestion.confidence > 0 && (
+                  <span>置信度 {Math.round(aiSuggestion.confidence * 100)}%</span>
+                )}
+                <button type="button" className="dispatch-dev__btn dispatch-dev__btn--ghost"
+                  disabled={saving} onClick={applyAiSuggestion}>
+                  采用 AI 建议
+                </button>
+              </>
+            )}
+          </div>
+          {aiSuggestion && (
+            <>
+              {aiSuggestion.reason && <p className="task-agent-evaluation__ai-reason">{aiSuggestion.reason}</p>}
+              {aiEvidence && (
+                <p className="task-agent-evaluation__ai-evidence">
+                  参考评论：{aiEvidence.author}：{aiEvidence.content.slice(0, 80)}
+                  {aiEvidence.content.length > 80 ? '…' : ''}
+                </p>
+              )}
+            </>
+          )}
+          {aiError && (
+            <p className="dispatch-dev__hint dispatch-dev__hint--error">
+              {aiError}{' '}
+              <button type="button" className="task-agent-evaluation__drill-link"
+                onClick={requestAiSuggestion}>重试</button>
+            </p>
+          )}
+        </div>
         <fieldset disabled={saving || !context} className="task-agent-evaluation__outcomes">
           <legend>审核结论</legend>
           {Object.entries(labels).map(([key, label]) => (

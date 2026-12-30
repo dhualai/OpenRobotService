@@ -445,7 +445,7 @@ export default function TaskAgentEvaluationPanel() {
                 </div>
               )}
             </div>
-            <TaskAgentTicketReview key={selected.task_id} ticket={selected} labels={reviewLabels}
+            <TaskAgentTicketReview key={selected.comment_id} ticket={selected} labels={reviewLabels}
               onSaved={afterSave} onSavingChange={setSaving} />
           </div>}
         </section>

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import { fetchUspReleaseDetail, fetchUspReleaseVersions, type UspReleaseVersionSummary } from '@/api/uspRelease';
+import { fetchPublishedReleases, type PublishedRelease } from '@/api/uspRelease';
 import { loadUspFeaturePreview, type UspFeature } from '../components/uspFeaturePreview';
 import { STATIC_DATA } from './staticData';
 import {
-  FIX_SECTIONS, deriveReleaseSections, normalizeVersionKey, releaseCounts, resolveFirstIndex, sectionCount, seriesOf,
+  FIX_SECTIONS, parseReleaseMarkdown, normalizeVersionKey, releaseCounts, resolveFirstIndex, sectionCount, seriesOf,
 } from './data';
 import type { OverviewFeature, RelSection, StaticPage, VersionItem } from './types';
 import './VersionOverview.css';
@@ -17,37 +17,32 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: 'pages', label: '页面' },
   { key: 'features', label: '功能' },
 ];
-const PRESETS = [
-  { key: 'latest', label: '最新一版', a: 'v2.11.1', b: 'v2.11.2' },
-  { key: 'minor', label: '2.11 系列', a: 'v2.10.3', b: 'v2.11.2' },
-  { key: 'v2', label: 'v2.0 至今', a: 'v2.0.0', b: 'v2.11.2' },
-  { key: 'all', label: '全周期', a: 'v1.0.1', b: 'v2.11.2' },
-];
-const STATIC_VERSIONS = STATIC_DATA.versions;
+// 历史快照的索引与页面区间绑定，后续发布版本只追加，不重排快照。
+const STATIC_VERSIONS = STATIC_DATA.versions.filter(v => v.early || normalizeVersionKey(v.id).localeCompare('2.11.3', 'en', { numeric: true }) <= 0);
 const PAGES = STATIC_DATA.pages;
 const LAST = STATIC_VERSIONS.length - 1;
 const staticIdx = (id: string) => STATIC_VERSIONS.findIndex((v) => v.id === id);
-const LATEST_IDX = staticIdx(STATIC_DATA.latest_version) >= 0 ? staticIdx(STATIC_DATA.latest_version) : LAST;
 const DEFAULT_A = staticIdx('v2.10.3') >= 0 ? staticIdx('v2.10.3') : 0;
 const MAX_COMPARE_DETAIL_VERSIONS = 12;
 
 const PAGES_ADD_AT: StaticPage[][] = Array.from({ length: STATIC_VERSIONS.length }, () => []);
 const PAGES_DEL_AT: StaticPage[][] = Array.from({ length: STATIC_VERSIONS.length }, () => []);
 PAGES.forEach((p) => p.segments.forEach((seg, k) => {
-  PAGES_ADD_AT[seg[0]].push(p);
+  PAGES_ADD_AT[seg[0]]?.push(p);
   const next = p.segments[k + 1];
   if (seg[1] + 1 < STATIC_VERSIONS.length && !(next && next[0] === seg[1] + 1)) PAGES_DEL_AT[seg[1] + 1].push(p);
 }));
 
 function presentAt(p: StaticPage, i: number): boolean {
+  i = Math.min(i, LAST);
   return p.segments.some((s) => i >= s[0] && i <= s[1]);
 }
 function effSnapIdx(i: number): number {
-  for (let k = i; k >= 0; k--) if (STATIC_VERSIONS[k].has_snapshot) return k;
+  for (let k = Math.min(i, LAST); k >= 0; k--) if (STATIC_VERSIONS[k].has_snapshot) return k;
   return -1;
 }
 function pageSegText(p: StaticPage): string {
-  return p.segments.map((s) => STATIC_VERSIONS[s[0]].id + ' → ' + (s[1] === LAST ? '最新' : STATIC_VERSIONS[s[1]].id)).join('；');
+  return p.segments.filter(([start]) => start <= LAST).map(([start, end]) => STATIC_VERSIONS[start].id + ' → ' + (end >= LAST ? '最新' : STATIC_VERSIONS[end].id)).join('；');
 }
 function cssEsc(s: string): string {
   return s.replace(/["\\]/g, '\\$&');
@@ -110,17 +105,9 @@ export default function VersionOverview() {
   const [searchParams] = useSearchParams();
   const [tab, setTab] = useState<TabKey>('versions');
   const [gq, setGq] = useState('');
-  const [vIdx, setVIdx] = useState<number>(() => {
-    const qv = searchParams.get('version');
-    if (qv) {
-      const k = normalizeVersionKey(qv);
-      const i = STATIC_VERSIONS.findIndex((v) => normalizeVersionKey(v.id) === k);
-      if (i >= 0) return i;
-    }
-    return LATEST_IDX;
-  });
+  const [selection, setVIdx] = useState<number>();
   const [cmpA, setCmpA] = useState(DEFAULT_A);
-  const [cmpB, setCmpB] = useState(LATEST_IDX);
+  const [comparisonEnd, setCmpB] = useState<number>();
   const [pageQ, setPageQ] = useState('');
   const [pageStatus, setPageStatus] = useState('');
   const [pageFocus, setPageFocus] = useState<string | null>(null);
@@ -129,13 +116,8 @@ export default function VersionOverview() {
   const [ftFocus, setFtFocus] = useState<string | null>(null);
 
   const [featuresRaw, setFeaturesRaw] = useState<UspFeature[] | null>(null);
-  const [summaries, setSummaries] = useState<Record<string, UspReleaseVersionSummary> | null>(null);
+  const [published, setPublished] = useState<PublishedRelease[] | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [details, setDetails] = useState<Record<string, RelSection[]>>({});
-  const detailsRef = useRef<Record<string, RelSection[]>>({});
-  const summariesRef = useRef<Record<string, UspReleaseVersionSummary> | null>(null);
-  const fetchingRef = useRef<Set<string>>(new Set());
-  summariesRef.current = summaries;
 
   const load = useCallback(() => {
     setLoadError('');
@@ -145,60 +127,45 @@ export default function VersionOverview() {
         setFeaturesRaw((prev) => prev ?? []);
         setLoadError(err instanceof Error ? err.message : '加载功能表失败');
       });
-    fetchUspReleaseVersions()
-      .then((res) => {
-        const map: Record<string, UspReleaseVersionSummary> = {};
-        res.items.forEach((it) => { map[it.version_id] = it; });
-        setSummaries(map);
-      })
-      .catch((err) => {
-        setSummaries((prev) => prev ?? {});
-        setLoadError((prev) => prev || (err instanceof Error ? err.message : '加载版本说明失败'));
+    fetchPublishedReleases()
+      .then(res => setPublished(res.items))
+      .catch(err => {
+        setPublished([]);
+        setLoadError(prev => prev || (err instanceof Error ? err.message : '加载版本说明失败'));
       });
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  const ensureDetail = useCallback((key: string) => {
-    if (!key || detailsRef.current[key] || fetchingRef.current.has(key)) return;
-    if (!summariesRef.current || !summariesRef.current[key]) return;
-    fetchingRef.current.add(key);
-    fetchUspReleaseDetail(key)
-      .then((detail) => {
-        const secs = deriveReleaseSections(detail, STATIC_DATA.platformOrder);
-        detailsRef.current = { ...detailsRef.current, [key]: secs };
-        setDetails(detailsRef.current);
-      })
-      .catch(() => {
-        detailsRef.current = { ...detailsRef.current, [key]: [] };
-        setDetails(detailsRef.current);
-      })
-      .finally(() => fetchingRef.current.delete(key));
-  }, []);
-
-  // 当前版本说明
-  useEffect(() => {
-    ensureDetail(normalizeVersionKey(STATIC_VERSIONS[vIdx].id));
-  }, [vIdx, summaries, ensureDetail]);
-
-  // 对比区间内版本说明（区间过大时不逐个拉取）
-  useEffect(() => {
-    if (tab !== 'compare' || !summaries) return;
-    const start = Math.min(cmpA, cmpB);
-    const end = Math.max(cmpA, cmpB);
-    const spanLen = end === start ? 1 : end - start;
-    if (spanLen > MAX_COMPARE_DETAIL_VERSIONS) return;
-    for (let i = start + (end === start ? 0 : 1); i <= end; i++) {
-      ensureDetail(normalizeVersionKey(STATIC_VERSIONS[i].id));
+  const versions = useMemo<VersionItem[]>(() => {
+    const byId = new Map(published?.map(item => [normalizeVersionKey(item.version_id), item]));
+    const archived = STATIC_VERSIONS.map((sv, index) => {
+      const key = normalizeVersionKey(sv.id);
+      const content = byId.get(key)?.content;
+      const sections = content ? parseReleaseMarkdown(content, STATIC_DATA.platformOrder) : STATIC_DATA.earlySections[sv.id] ?? [];
+      return { ...sv, index, key, planned: false, content, sections };
+    });
+    const last = archived[LAST].key;
+    for (const [key, item] of byId) {
+      if (key.localeCompare(last, 'en', { numeric: true }) <= 0) continue;
+      archived.push({
+        id: 'v' + key, label: 'v' + key, date: item.release_date, index: archived.length,
+        early: false, planned: false, has_snapshot: false, tags: [], tag_alias: null, key,
+        sections: parseReleaseMarkdown(item.content, STATIC_DATA.platformOrder), content: item.content,
+      });
     }
-  }, [tab, cmpA, cmpB, summaries, ensureDetail]);
-
-  const versions = useMemo<VersionItem[]>(() => STATIC_VERSIONS.map((sv, i) => {
-    const key = normalizeVersionKey(sv.id);
-    const release = summaries?.[key];
-    const sections = details[key] ?? STATIC_DATA.earlySections[sv.id] ?? [];
-    return { ...sv, index: i, key, release, sections };
-  }), [summaries, details]);
+    return archived;
+  }, [published]);
+  const latest = versions.length - 1;
+  const requested = normalizeVersionKey(searchParams.get('version') || '');
+  const vIdx = selection ?? versions.find(v => v.key === requested)?.index ?? latest;
+  const cmpB = comparisonEnd ?? latest;
+  const presets = [
+    { label: '最新一版', a: latest - 1, b: latest },
+    { label: '2.11 系列', a: DEFAULT_A, b: LAST },
+    { label: 'v2.0 至今', a: staticIdx('v2.0.0'), b: latest },
+    { label: '全周期', a: staticIdx('v1.0.1'), b: latest },
+  ];
 
   const idxByKey = useMemo(() => new Map(versions.map((v) => [v.key, v.index])), [versions]);
 
@@ -216,10 +183,10 @@ export default function VersionOverview() {
   }, [featuresRaw, idxByKey]);
 
   const featsAt = useMemo(() => {
-    const arr: OverviewFeature[][] = Array.from({ length: STATIC_VERSIONS.length }, () => []);
+    const arr: OverviewFeature[][] = Array.from({ length: versions.length }, () => []);
     features.forEach((f) => { if (f.firstIndex != null) arr[f.firstIndex].push(f); });
     return arr;
-  }, [features]);
+  }, [features, versions.length]);
 
   const featuresByPage = useMemo(() => {
     const map = new Map<string, OverviewFeature[]>();
@@ -247,7 +214,7 @@ export default function VersionOverview() {
     [platformStats],
   );
 
-  const loading = featuresRaw === null || summaries === null;
+  const loading = featuresRaw === null || published === null;
   const searching = gq.trim().length > 0;
 
   // 跳转后滚动定位
@@ -293,10 +260,7 @@ export default function VersionOverview() {
     window.scrollTo(0, 0);
   };
 
-  const vCounts = (v: VersionItem): { add: number; fix: number } => {
-    if (v.release) return { add: v.release.counts.requirement, fix: v.release.counts.bug };
-    return releaseCounts(STATIC_DATA.earlySections[v.id] || []);
-  };
+  const vCounts = (v: VersionItem) => releaseCounts(v.sections);
 
   const pageChip = (p: StaticPage, del = false) => (
     <button key={p.route} type="button" className={`vo-chip ${del ? 'vo-chip--del' : 'vo-chip--add'}`} onClick={() => jumpPage(p.route)}>
@@ -324,8 +288,7 @@ export default function VersionOverview() {
     const addF = featsAt[vIdx] || [];
     const rc = vCounts(v);
     const tags: ReactNode[] = [];
-    if (vIdx === LATEST_IDX) tags.push(<span key="latest" className="vo-tag vo-tag--blue">最新</span>);
-    else if (v.planned && vIdx > LATEST_IDX) tags.push(<span key="plan" className="vo-tag vo-tag--amber">计划中</span>);
+    if (vIdx === latest) tags.push(<span key="latest" className="vo-tag vo-tag--blue">最新</span>);
     if (v.early) tags.push(<span key="early" className="vo-tag">早期构建</span>);
     if (v.has_snapshot) {
       const tagTxt = v.tags.join(' / ') + (v.tag_alias ? `（按日期归入 ${v.id}）` : '');
@@ -334,10 +297,9 @@ export default function VersionOverview() {
       const snap = effSnapIdx(vIdx);
       tags.push(<span key="nosnap" className="vo-tag vo-tag--dim">无前端快照{snap >= 0 ? ` · 沿用 ${STATIC_VERSIONS[snap].id}` : ''}</span>);
     }
-    const sameSeries = STATIC_VERSIONS
+    const sameSeries = versions
       .map((sv, i) => ({ sv, i }))
       .filter(({ sv }) => seriesOf(sv) === seriesOf(v));
-    const detailPending = !!v.release && details[v.key] === undefined;
     const relTotal = rc.add + rc.fix;
 
     return (
@@ -358,11 +320,12 @@ export default function VersionOverview() {
           )}
         </div>
 
+
         <article className="vo-card vo-vcard">
           <div className="vo-vtitle"><div className="vo-vtitle__ver">{v.label}</div><div className="vo-vtitle__date">{v.date}</div></div>
           <div className="vo-tags">{tags}</div>
           <div className="vo-stats">
-            <div className="vo-stat"><b className="vo-stat__v">{rc.add}</b><span className="vo-stat__k">新增功能</span></div>
+            <div className="vo-stat"><b className="vo-stat__v">{rc.add}</b><span className="vo-stat__k">新增与优化</span></div>
             <div className="vo-stat"><b className="vo-stat__v">{rc.fix}</b><span className="vo-stat__k">修复问题</span></div>
             <div className="vo-stat"><b className="vo-stat__v">＋{addP.length}<small> －{delP.length}</small></b><span className="vo-stat__k">页面变化</span></div>
             <div className="vo-stat"><b className="vo-stat__v">{addF.length}</b><span className="vo-stat__k">功能表新增</span></div>
@@ -393,9 +356,8 @@ export default function VersionOverview() {
 
           <div className="vo-block">
             <h3 className="vo-block__t">版本说明<span className="vo-block__meta">按模块{relTotal ? ` · ${relTotal} 条` : ''}</span></h3>
-            {detailPending ? <p className="vo-hint">版本说明加载中…</p>
-              : v.sections.length > 0 ? <ReleaseSectionTree sections={v.sections} idPrefix={v.id} />
-                : <p className="vo-hint">暂无版本说明记录。</p>}
+            {v.sections.length > 0 ? <ReleaseSectionTree sections={v.sections} idPrefix={v.id} />
+                : <p className="vo-hint">{v.content || '暂无版本说明记录。'}</p>}
           </div>
 
           <div className="vo-vnav">
@@ -404,7 +366,7 @@ export default function VersionOverview() {
                 <span className="vo-vnav__dir">‹ 上一版本</span><span className="vo-vnav__id">{versions[vIdx - 1].label}</span>
               </button>
             ) : <span />}
-            {vIdx < LAST ? (
+            {vIdx < latest ? (
               <button type="button" className="vo-vnav__btn vo-vnav__btn--next" onClick={() => { setVIdx(vIdx + 1); setGq(''); }}>
                 <span className="vo-vnav__dir">下一版本 ›</span><span className="vo-vnav__id">{versions[vIdx + 1].label}</span>
               </button>
@@ -433,9 +395,9 @@ export default function VersionOverview() {
     const notes: string[] = [];
     if (!single) {
       [cmpA, cmpB].forEach((x) => {
-        if (!STATIC_VERSIONS[x].has_snapshot) {
+        if (!versions[x].has_snapshot) {
           const snap = effSnapIdx(x);
-          notes.push(`${STATIC_VERSIONS[x].id} 无前端 tag，页面轴${snap >= 0 ? `沿用 ${STATIC_VERSIONS[snap].id}` : '无数据'}`);
+          notes.push(`${versions[x].id} 无前端 tag，页面轴${snap >= 0 ? `沿用 ${STATIC_VERSIONS[snap].id}` : '无数据'}`);
         }
       });
     }
@@ -493,9 +455,9 @@ export default function VersionOverview() {
             </select>
           </div>
           <div className="vo-cmp-presets">
-            {PRESETS.map((p) => {
-              const active = staticIdx(p.a) === cmpA && staticIdx(p.b) === cmpB;
-              return <button key={p.key} type="button" className={`vo-chipbtn${active ? ' is-active' : ''}`} onClick={() => { setCmpA(staticIdx(p.a)); setCmpB(staticIdx(p.b)); }}>{p.label}</button>;
+            {presets.map((p) => {
+              const active = p.a === cmpA && p.b === cmpB;
+              return <button key={p.label} type="button" className={`vo-chipbtn${active ? ' is-active' : ''}`} onClick={() => { setCmpA(p.a); setCmpB(p.b); }}>{p.label}</button>;
             })}
           </div>
         </div>
@@ -532,9 +494,7 @@ export default function VersionOverview() {
                 {!detailReady ? <p className="vo-hint">区间版本较多（{span.length} 个），请在「版本」页逐版本查看版本说明。</p> : spanNotes.map((v) => (
                   <div key={v.id} className="vo-vgroup">
                     <div className="vo-vgroup__h"><b>{v.id}</b><span>{v.date} · {vCounts(v).add} 条</span></div>
-                    {details[v.key] !== undefined
-                      ? <ReleaseMini sections={v.sections.filter((s) => !FIX_SECTIONS.includes(s.name))} />
-                      : <p className="vo-hint">版本说明加载中…</p>}
+                    <ReleaseMini sections={v.sections.filter((s) => !FIX_SECTIONS.includes(s.name))} />
                   </div>
                 ))}
               </div>
@@ -552,9 +512,7 @@ export default function VersionOverview() {
                 {!detailReady ? <p className="vo-hint">区间版本较多（{span.length} 个），请在「版本」页逐版本查看版本说明。</p> : spanFixed.map((v) => (
                   <div key={v.id} className="vo-vgroup">
                     <div className="vo-vgroup__h"><b>{v.id}</b><span>{v.date} · 修复 {vCounts(v).fix} 个</span></div>
-                    {details[v.key] !== undefined
-                      ? <ReleaseMini sections={v.sections.filter((s) => FIX_SECTIONS.includes(s.name))} />
-                      : <p className="vo-hint">版本说明加载中…</p>}
+                    <ReleaseMini sections={v.sections.filter((s) => FIX_SECTIONS.includes(s.name))} />
                   </div>
                 ))}
               </div>
@@ -840,7 +798,7 @@ export default function VersionOverview() {
       <footer className="vo-foot">
         <details>
           <summary>数据口径说明（点开）</summary>
-          <p>版本与发布说明：测试/生产 Release 工作台（usp_release_documents，按「新增功能 / 功能优化 / 功能变更 / 问题修复」→ 子平台模块分组；早期构建沿用历史发布说明）。前端页面：ep-rcs-front 全部 69 个 git tag 的 src/router/index.js 有效路由（剔除测试路由与 /login，去掉被注释的路由）。页面名与菜单分组：ui_pages.md。功能表：usp_features。最早前端 tag「V1.1.1」（2025-06-10）按日期归入 v1.0.1，与 7 月的 v1.1.1 不是同一版本。</p>
+          <p>截至 v2.11.3 显示历史归档，之后仅展示在 USP 调度产品页确认发布的研发版。前端页面：ep-rcs-front 全部 69 个 git tag 的 src/router/index.js 有效路由（剔除测试路由与 /login，去掉被注释的路由）。页面名与菜单分组：ui_pages.md。功能表：usp_features。最早前端 tag「V1.1.1」（2025-06-10）按日期归入 v1.0.1，与 7 月的 v1.1.1 不是同一版本。</p>
         </details>
       </footer>
     </div>

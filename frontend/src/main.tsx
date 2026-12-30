@@ -108,6 +108,7 @@ const NoPermission = lazyImport(() => import('@/pages/NoPermission'));
 const MainLayout = lazyImport(() => import('@/shared/components/MainLayout'));
 const CallView = lazyImport(() => import('@/pages/call/CallView'));
 const HistoryTicketsPage = lazyImport(() => import('@/pages/call/HistoryTicketsPage'));
+const UspReleaseNotes = lazyImport(() => import('@/pages/call/UspReleaseNotes'));
 const TicketDetailPage = lazyImport(() => import('@/pages/call/TicketDetailPage'));
 const TasksView = lazyImport(() => import('@/pages/tasks/TasksView'));
 const TaskDetailPage = lazyImport(() => import('@/pages/tasks/TaskDetailPage'));
@@ -238,6 +239,7 @@ const router = createBrowserRouter([
           { index: true, element: <Navigate to="/call" replace /> },
           { path: 'call', element: <CallView /> },
           { path: 'call/history', element: <HistoryTicketsPage /> },
+          { path: 'call/usp-releases', element: <UspReleaseNotes /> },
           { path: 'call/ticket/:id', element: <TicketDetailPage /> },
           { path: 'tasks', element: <TasksView /> },
           { path: 'tasks/reviews/:taskId', element: <LearningReviewDetail /> },

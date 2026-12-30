@@ -2191,6 +2191,20 @@ html, body, #root {
 }
 .chat-view__empty-emoji { font-size: 48px; margin-bottom: 12px; }
 .chat-view__empty-sub { font-size: 13px; margin-top: 8px; }
+.chat-release-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px auto 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--mac-blue-4);
+  background: var(--surface-card, #fff);
+  color: var(--mac-blue-2);
+  font-size: 13.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
 .chat-knowledge-entry {
   display: inline-flex;
   align-items: center;

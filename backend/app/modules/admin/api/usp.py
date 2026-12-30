@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -17,6 +17,7 @@ from app.core.usp_access import eligible_usp_member_ids, resolve_usp_organizatio
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
 from app.modules.admin.services import usp_release_content, usp_release_store
+from app.modules.admin.services.usp_release_changes import Change
 from app.modules.admin.services.usp_release_features import MAX_CHANGES, ReleaseFeatureChange, rename_published_changes
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
@@ -83,6 +84,9 @@ class ReleaseUpdate(BaseModel):
     tip: str = Field(max_length=10000)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     publish: bool = False
+    customer_content: str | None = Field(default=None, max_length=131072)
+    publish_customer: bool = False
+    change_records: list[Change] | None = Field(default=None, max_length=MAX_CHANGES)
     feature_changes: list[ReleaseFeatureChange] | None = Field(default=None, max_length=MAX_CHANGES)
 
 
@@ -518,6 +522,8 @@ def put_release(
     try:
         usp_release_store.save_draft(
             db, settings, actor, body.content, body.tip, body.revision, publish=body.publish,
+            customer_content=body.customer_content, publish_customer=body.publish_customer,
+            change_records=[c.model_dump() for c in body.change_records] if body.change_records is not None else None,
             feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
         )
     except IntegrityError:
@@ -600,14 +606,16 @@ def release_work_orders(
 
 @router.post("/versions/{version_id}/release-draft")
 async def release_draft(
-    version_id: VersionId, body: ReleaseDraftRequest,
+    version_id: VersionId, body: ReleaseDraftRequest, request: Request,
     db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
     require_release_editor(actor)
     from app.modules.admin.services.usp_release_ai import generate_release_draft
 
     settings = release_settings(db, version_id)
-    return await generate_release_draft(db, actor, settings.version_id, body.task_ids)
+    bearer = request.headers.get("Authorization", "")
+    auth = {"authorization": bearer} if bearer.startswith("Bearer ") else {}
+    return await generate_release_draft(db, actor, settings.version_id, body.task_ids, **auth)
 
 
 @public_router.get("/member-options")

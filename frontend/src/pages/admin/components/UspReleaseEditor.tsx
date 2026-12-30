@@ -8,10 +8,14 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   snapshot: UspKnowledgeRelease; knowledgePath?: string; loadCurrent: () => Promise<UspKnowledgeRelease | null>;
   onSaved: (snapshot: UspKnowledgeRelease) => void; onClose: () => void;
 }) {
-  const { api: { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath } } = useProductApi();
+  const { product, api: { saveUspKnowledgeRelease, saveUspKnowledgeReleaseByPath } } = useProductApi();
   const [base, setBase] = useState(snapshot);
   const [content, setContent] = useState(snapshot.draft_content ?? snapshot.pending_content ?? snapshot.content ?? '');
+  const dual = product === 'usp' && snapshot.draft_supported && !knowledgePath;
+  const [customer, setCustomer] = useState(snapshot.customer_draft_content ?? snapshot.customer_content ?? '');
+  const [reviewed, setReviewed] = useState(false);
   const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
+  const [records, setRecords] = useState(snapshot.change_records);
   const [featureChanges, setFeatureChanges] = useState(snapshot.feature_changes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -21,14 +25,18 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
-  const save = async (publish = false) => {
+  const save = async (publish = false, customerOnly = false) => {
     if (!base.revision || !base.can_edit || needsRefresh || picking || busy) return;
+    if ((publish || customerOnly) && reviewed && !customer.trim()) return;
     setBusy(true);
     setError('');
     try {
       const saved = knowledgePath
         ? await saveUspKnowledgeReleaseByPath(knowledgePath, { content, revision: base.revision })
         : await saveUspKnowledgeRelease(base.version_id, { content, tip, revision: base.revision, ...(publish ? { publish } : {}),
+          ...(dual && customer !== (base.customer_draft_content ?? base.customer_content ?? '') ? { customer_content: customer } : {}),
+          ...(dual && reviewed && (publish || customerOnly) ? { customer_content: customer, publish_customer: true } : {}),
+          ...(dual && records ? { change_records: records } : {}),
           ...(featureChanges ? { feature_changes: featureChanges } : {}) });
       if (active.current) onSaved(saved);
     } catch (failure) {
@@ -50,6 +58,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       if (!active.current) return;
       if (!latest) throw new Error('Release 关联已失效，草稿已保留，请确认后重试');
       setBase(latest);
+      setReviewed(false);
       setCompared(true);
       setNeedsRefresh(false);
       setError('');
@@ -63,22 +72,52 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   return <div className="usp-editor-backdrop">
     <div className="usp-editor usp-release-editor" role="dialog" aria-modal="true" aria-label="编辑 Release 与 tip">
       <h3>编辑 Release 与 tip · v{base.version_id}</h3>
-      <p className="usp-release-notice">Release 将公开，请勿包含敏感信息</p>
+      <p className="usp-release-notice">{dual ? '客户版需单独确认，发布后所有登录用户均可查看。' : 'Release 将公开，请勿包含敏感信息'}</p>
       <p className="usp-hint">{base.draft_supported ? '草稿仅编辑人员可见。核对内容后，可在版本页发布。' : '只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。'}</p>
       {base.sync_warning && <p className="usp-error" role="alert">{base.sync_warning}</p>}
       {(compared || base.pending_content != null) && <section className="usp-release-comparison" aria-label="服务器当前内容">
-        <div><h4>服务器当前内容</h4><pre>{base.draft_content ?? base.content ?? ''}</pre><h4>服务器当前 tip</h4><pre>{base.draft_tip ?? base.tip ?? ''}</pre></div>
+        <div><h4>服务器当前内容</h4><pre>{base.draft_content ?? base.content ?? ''}</pre><h4>服务器当前 tip</h4><pre>{base.draft_tip ?? base.tip ?? ''}</pre>{dual && <><h4>服务器当前客户版</h4><pre>{base.customer_draft_content ?? base.customer_content}</pre></>}</div>
         {base.pending_content != null && <div><h4>已保存待同步内容</h4><pre>{base.pending_content}</pre></div>}
       </section>}
-      <label className="usp-release-field">Release 内容<textarea aria-label="Release 内容" rows={12} value={content} disabled={busy || picking} onChange={(event) => setContent(event.target.value)} /></label>
+      <label className="usp-release-field">{dual ? '研发版 Release' : 'Release 内容'}<textarea aria-label="Release 内容" rows={12} value={content} disabled={busy || picking} onChange={(event) => setContent(event.target.value)} /></label>
       {!knowledgePath && <label className="usp-release-field">版本 tip<textarea aria-label="版本 tip" rows={3} value={tip} disabled={busy || picking} onChange={(event) => setTip(event.target.value)} /></label>}
+      {dual && <>
+        <label className="usp-release-field">客户版发布说明
+          <textarea aria-label="客户版发布说明" value={customer} rows={8} disabled={busy || picking}
+            placeholder="按新增功能、功能优化、问题修复分组，说明用户能做什么、哪些问题已解决。"
+            onChange={e => { setCustomer(e.target.value); setReviewed(false); }} />
+        </label>
+        <label className="usp-hint">
+          <input type="checkbox" checked={reviewed} disabled={busy || picking || !customer.trim()}
+            onChange={e => setReviewed(e.target.checked)} /> 我已审核客户版，确认可在「我要摇人」公开
+        </label>
+      </>}
       {knowledgePath && <p className="usp-hint">知识库编辑只更新正文，版本 tip 保持不变。</p>}
       {!picking && <button className="usp-button" type="button" disabled={busy} onClick={() => setPicking(true)}>从工单生成 AI 草稿</button>}
       {picking && <UspReleaseDraftPicker versionId={base.version_id} onCancel={() => setPicking(false)} onDraft={(draft) => {
         setContent(draft.content);
+        if (dual) {
+          setReviewed(false);
+          setRecords(draft.change_records ?? []);
+          if (draft.customer_content) setCustomer(draft.customer_content);
+          setError(draft.customer_content ? '' : '未生成客户版，原有客户稿已保留，请重新生成或手动填写。');
+        }
         if (base.draft_supported && !knowledgePath) setFeatureChanges(draft.feature_changes ?? []);
         setPicking(false);
       }} />}
+      {dual && !!records?.length && <details>
+        <summary>查看生成依据（{records.length} 项，编辑正文后保留原始记录）</summary>
+        {records.map(r => <div key={r.sources.join(',')} className="usp-hint">
+          <strong>{r.platform} · {r.name}</strong>　{r.sources.map(id => '#' + id).join('、')}
+          {r.condition && <div>适用条件 · {r.condition}</div>}
+          <div>{r.change}</div>
+          <div>客户版 · {r.customer || '仅研发版'}</div>
+          {!!r.features.length && <div>功能 · {r.features.join('、')}</div>}
+          {!!r.steps.length && <div>关联环节 · {r.steps.join('、')}</div>}
+          {!!r.evidence_refs?.length && <div>生成时参考的任务与文档 · {r.evidence_refs.join('、')}</div>}
+          {!!r.history.length && <div>历史参考（版本/行） · {r.history.join('、')}</div>}
+        </div>)}
+      </details>}
       {base.draft_supported && !knowledgePath && !!featureChanges?.length && <UspReleaseFeatureReview
         changes={featureChanges} content={content} disabled={busy || picking} onChange={setFeatureChanges} />}
       {error && <p className="usp-error" role="alert">{error}</p>}
@@ -86,7 +125,13 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       <div className="usp-editor__actions">
         <button className="usp-button" type="button" disabled={busy} onClick={onClose}>取消</button>
         <button className="usp-button usp-button--primary" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={() => save()}>{busy ? '正在处理…' : base.draft_supported ? '保存草稿' : '保存 Release'}</button>
-        {base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save(true)}>确认发布</button>}
+        {base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save(true)}>{dual && reviewed ? '发布两版' : dual && customer.trim() ? '仅发布研发版' : '确认发布'}</button>}
+        {dual && base.content && reviewed && <button className="usp-button" type="button"
+          title="只更新客户版，研发版如有修改请先保存草稿"
+          disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision ||
+            content !== (base.draft_content ?? base.content) || tip !== (base.draft_tip ?? base.tip ?? '') ||
+            featureChanges !== base.feature_changes}
+          onClick={() => save(false, true)}>仅发布客户版</button>}
       </div>
     </div>
   </div>;
