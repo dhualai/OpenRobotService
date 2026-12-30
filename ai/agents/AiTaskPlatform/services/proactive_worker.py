@@ -555,12 +555,19 @@ async def evaluate_proactive_reply(
     if not _claim_task(tid, expected_checked=gate["last_checked"], token=token):
         return {"task_id": tid, "skipped": True, "reason": "claim_failed"}
 
+    def finish_failure(reason):
+        # 只消费本轮判断所见的评论，不吞掉生成期间新增的发言，也不计入回复额度。
+        _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason=reason)
+        return {"task_id": tid, "skipped": True, "reason": reason}
+
     try:
         judge_llm = await _get_llm(llm)
-    except Exception as e:
+    except asyncio.CancelledError:
         _release_claim(tid, token)
+        raise
+    except Exception as e:
         logger.warning(f"[proactive] 获取 LLM 失败 task={tid}: {e}")
-        return {"task_id": tid, "skipped": True, "reason": "llm_unavailable"}
+        return finish_failure("llm_unavailable")
 
     prompt = build_judge_prompt(snapshot, gate)
     try:
@@ -573,10 +580,12 @@ async def evaluate_proactive_reply(
             ),
             timeout=60,
         )
-    except Exception as e:
+    except asyncio.CancelledError:
         _release_claim(tid, token)
+        raise
+    except Exception as e:
         logger.warning(f"[proactive] 判断调用失败 task={tid}: {e}")
-        return {"task_id": tid, "skipped": True, "reason": "llm_error"}
+        return finish_failure("llm_error")
 
     decision = parse_proactive_decision(raw)
     if decision is None or decision["action"] == "skip":
@@ -620,13 +629,17 @@ async def evaluate_proactive_reply(
             username="",
             trigger=TRIGGER_PROACTIVE,
         )
-    except Exception as e:
+    except asyncio.CancelledError:
         _release_claim(tid, token)
+        raise
+    except Exception as e:
         logger.warning(f"[proactive] 主动回复失败 task={tid}: {e}")
-        return {"task_id": tid, "skipped": True, "reason": "discuss_error"}
+        return finish_failure("discuss_error")
 
     reply_comment_id = result.get("comment_id") if isinstance(result, dict) else None
     if not reply_comment_id:
+        if isinstance(result, dict) and result.get("reply") == "":
+            return finish_failure("empty_reply")
         _release_claim(tid, token)
         logger.warning(f"[proactive] discuss 未发布评论 task={tid} action={decision['action']}")
         return {"task_id": tid, "skipped": True, "reason": "no_comment_published"}

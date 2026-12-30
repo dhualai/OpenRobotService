@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import json
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -170,6 +171,8 @@ def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
 
     def _finish(tid, token, **kwargs):
         state["finish"].append({"task_id": tid, "token": token, **kwargs})
+        if "advance_to" in kwargs:
+            snaps[-1]["metadata"]["ai_proactive_checked_comment_id"] = kwargs["advance_to"]
         return True
 
     def _release(tid, token):
@@ -228,7 +231,7 @@ def test_evaluate_skip_advances_checkpoint_without_discuss(monkeypatch):
     assert state["finish"][0].get("replied") is not True
 
 
-def test_evaluate_llm_error_releases_claim_and_does_not_advance(monkeypatch):
+def test_judge_error_skips_duplicate_without_counting_reply(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap)
     llm = _FakeLLM(error=RuntimeError("llm down"))
@@ -236,8 +239,10 @@ def test_evaluate_llm_error_releases_claim_and_does_not_advance(monkeypatch):
     res = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=_FakeAgent(), now_ts=1_700_000_000))
 
     assert res["skipped"] is True and res["reason"] == "llm_error"
-    assert len(state["release"]) == 1
-    assert state["finish"] == []
+    assert state["finish"][0]["advance_to"] == 1
+    assert not state["finish"][0].get("replied")
+    again = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=_FakeAgent()))
+    assert again["reason"] == "no_new_comments" and llm.calls == 1
 
 
 def test_evaluate_claim_failure_does_nothing(monkeypatch):
@@ -327,3 +332,89 @@ def test_discuss_flow_accepts_trigger_and_returns_comment_id():
     assert 'trigger: str = "mention"' in impl
     assert 'trigger=trigger or "mention"' in impl
     assert '"comment_id": comment_id' in impl
+
+
+@pytest.mark.parametrize("case", ["empty", "stale", "timeout", "late_error", "recovered", "mention", "cancel"])
+async def test_proactive_discussion_lifecycle(monkeypatch, case):
+    """走真实 discuss 和发布判断，替换外部存储、模型、进度传输。"""
+    import ai.config as cfg
+    from ai.agents.AiTaskPlatform import memory
+    from ai.agents.AiTaskPlatform.capabilities import Router, Supervisor
+    from ai.agents.AiTaskPlatform.contexts import agent_state
+    from ai.agents.AiTaskPlatform.handlers import discuss_flow
+    from ai.agents.AiTaskPlatform.pipeline import AiTaskAgent
+    from ai.agents.AiTaskPlatform.schemas import TaskContext
+    from ai.agents.AiTaskPlatform.troubleshoot.investigation import Investigation
+
+    snap = _snapshot([_c(1, "用户", "车辆在二楼停住了")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    monkeypatch.setattr(cfg, "agent_state_enabled", lambda: False)
+    monkeypatch.setattr(agent_state, "discussion_snapshot", lambda *a, **kw: ("", [], snap["comments"], 0))
+    monkeypatch.setattr(memory, "prepare_discuss_memory", AsyncMock(return_value=("", "")))
+    fault = case in ("stale", "mention")
+    intent = "log_analysis" if fault else "howto"
+    monkeypatch.setattr(Router, "classify_full", AsyncMock(return_value={"intent": intent}))
+    plan = AsyncMock(return_value={})
+    if case == "timeout":
+        plan.side_effect = TimeoutError()
+    if case == "cancel":
+        plan.side_effect = asyncio.CancelledError()
+    if case == "late_error":
+        monkeypatch.setattr(discuss_flow, "build_reply_prompt", AsyncMock(side_effect=RuntimeError()))
+    monkeypatch.setattr(Supervisor, "run", plan)
+
+    async def prepare(inv, *args, **kwargs):
+        inv.update({"scope": "usp", "check": "检查车辆状态"}, {})
+        inv.update({}, {}, replan=True)
+        assert inv.assessment["stale"]
+
+    if fault:
+        monkeypatch.setattr(Investigation, "prepare", prepare)
+        monkeypatch.setattr(Investigation, "plan_context", lambda self: "")
+
+    progress = []
+
+    async def capture(task_id, run_id, todos, phase):
+        progress.append((run_id, phase))
+
+    monkeypatch.setattr(discuss_flow, "_broadcast_ai_progress_await", capture)
+    agent = AiTaskAgent()
+    agent._retriever = Mock()
+    agent._llm_client = Mock()
+    agent._llm_client.stream = Mock(return_value=AsyncMock())
+    agent._llm_client.complete = AsyncMock(return_value="恢复后的正文" if case == "recovered" else "")
+    agent._load_task_context = AsyncMock(return_value=TaskContext(
+        task_id="7", task_type="problem" if fault else "requirement", title="车辆状态",
+    ))
+    write = agent._add_diagnosis_comment_short = Mock(return_value=88)
+    judge = _FakeLLM('{"action":"investigate","reason":"补充","query":"检查车辆状态"}')
+
+    async def evaluate():
+        return await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+
+    if case == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate()
+        write.assert_not_called()
+        assert len(state["release"]) == 1
+    elif case == "mention":
+        result = await agent.discuss(task_id="7", query="检查车辆状态", context={}, trigger="mention")
+        assert "未能完成对新增材料的判断" in result["reply"]
+        write.assert_called_once()
+    elif case == "recovered":
+        assert (await evaluate())["comment_id"] == 88
+        write.assert_called_once()
+        assert state["finish"][0]["replied"]
+    else:
+        assert (await evaluate())["skipped"]
+        write.assert_not_called()
+        assert state["finish"][0]["advance_to"] == 1
+        assert not state["finish"][0].get("replied")
+        assert (await evaluate())["reason"] == "no_new_comments"
+        assert judge.calls == 1
+        snap["comments"].append(_c(2, "用户", "有新的车辆记录"))
+        judge.reply = '{"action":"skip","reason":"已处理"}'
+        await evaluate()
+        assert judge.calls == 2
+    assert [phase for _, phase in progress] == ["running", "done"]
+    assert progress[0][0] == progress[1][0]
