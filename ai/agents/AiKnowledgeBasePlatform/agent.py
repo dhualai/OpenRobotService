@@ -37,7 +37,9 @@ class KnowledgeBaseAgent:
     """智库 Agent：对话 + 创建需求文档 + 自动关联回工单。"""
 
     def __init__(self, user_bearer: str, task_id: str | None = None):
-        self._llm = get_llm_client()
+        # get_llm_client() 是 async 函数，__init__ 不能 await；
+        # 改为懒加载：首次 chat() 时 await 初始化
+        self._llm = None
         self._topo = TopoDocClient(user_bearer)
         self._task_id = task_id
         self._history: list[dict[str, str]] = [
@@ -49,6 +51,10 @@ class KnowledgeBaseAgent:
 
         如果回复中含 {"action": "create", ...}，则执行创建 + 关联。
         """
+        # 懒加载 LLM 客户端（get_llm_client 是 async，首次调用时初始化）
+        if self._llm is None:
+            self._llm = await get_llm_client()
+
         self._history.append({"role": "user", "content": user_message})
 
         # 调 LLM（复用项目统一的 LLMClient）
