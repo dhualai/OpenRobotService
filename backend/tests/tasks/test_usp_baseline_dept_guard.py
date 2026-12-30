@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -15,10 +16,13 @@ from app.core.usp_access import (
     is_usp_baseline_ticket,
     is_usp_product_project,
 )
-from app.models.task import TaskPriority, TaskStatus, TaskType
+from app.models.task import TaskPriority, TaskStatus, TaskStep, TaskType
 from app.modules.admin.api.kb_scope import KB_DEPT_ID
 from app.modules.tasks.api import task as task_mod
 from app.modules.tasks.api.task import router, get_db
+from app.modules.tasks.models.ticket import Ticket
+from app.modules.tasks.schemas.ticket import TicketCreate
+from app.modules.tasks.services import ticket_service as ticket_service_mod
 from app.modules.tasks.services.ticket_service import TicketService
 
 DEPT_USER = {
@@ -234,3 +238,124 @@ def test_draft_and_submit_use_persisted_product_access(monkeypatch, actor, overr
         submitted = client.post('/api/tasks/1001/submit-draft')
         assert submitted.status_code == expected, submitted.text
         assert ticket.status == (TaskStatus.NEW if expected == 200 else TaskStatus.DRAFT)
+
+
+class _StubResult:
+    def __init__(self, value=None):
+        self._value = value
+
+    def unique(self):
+        return self
+
+    def scalar_one_or_none(self):
+        return self._value
+
+    def scalar_one(self):
+        return self._value
+
+
+class _StubBegin:
+    def __init__(self, db):
+        self._db = db
+
+    async def __aenter__(self):
+        if self._db.in_transaction():
+            raise InvalidRequestError("A transaction is already begun on this Session.")
+        self._db._tx_active = True
+        self._db.begin_calls += 1
+        return self._db
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self._db.commit()
+        else:
+            await self._db.rollback()
+        return False
+
+
+class _AutobeginSession:
+    """最小异步会话替身：查询触发 autobegin，已有事务时 begin() 抛 SQLAlchemy 原生错误。"""
+
+    def __init__(self):
+        self._tx_active = False
+        self.begin_calls = 0
+        self.commits = 0
+        self.rollbacks = 0
+        self._ticket = None
+
+    def in_transaction(self):
+        return self._tx_active
+
+    def begin(self):
+        return _StubBegin(self)
+
+    async def execute(self, stmt, *args, **kwargs):
+        self._tx_active = True
+        desc = getattr(stmt, "column_descriptions", None) or []
+        entity = desc[0].get("entity") if desc else None
+        return _StubResult(self._ticket if entity is Ticket else None)
+
+    async def flush(self):
+        return None
+
+    def add(self, obj):
+        if isinstance(obj, Ticket):
+            obj.id = 1001
+            self._ticket = obj
+
+    async def commit(self):
+        self.commits += 1
+        self._tx_active = False
+
+    async def rollback(self):
+        self.rollbacks += 1
+        self._tx_active = False
+
+
+def _patch_create_ticket_deps(monkeypatch):
+    monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={"u1": "用户一", "u2": "处理人"}))
+    monkeypatch.setattr(ticket_service_mod, "project_default_participants", lambda *a, **k: [])
+    monkeypatch.setattr(ticket_service_mod, "fetch_default_participants_standalone", lambda *a, **k: {})
+    monkeypatch.setattr(ticket_service_mod.NotificationUtils, "send_ticket_create_notification", AsyncMock())
+
+
+def _usp_requirement_payload():
+    return TicketCreate(
+        title="去掉USP上的更多按钮",
+        description="创建子任务事务回归",
+        ticket_type=TaskType.REQUIREMENT,
+        priority=TaskPriority.MEDIUM,
+        assigned_to="u2",
+        project_name="USP产品",
+        project_id="000",
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_usp_requirement_ticket_after_permission_read(monkeypatch):
+    """前置权限校验的只读查询触发 autobegin 后，创建 USP 需求单不应因重复 begin 失败。"""
+    _patch_create_ticket_deps(monkeypatch)
+    db = _AutobeginSession()
+    await db.execute(select(TaskStep).limit(1))  # 模拟 can_submit_usp_baseline 的只读查询
+    assert db.in_transaction()
+
+    ticket = await TicketService.create_ticket(db, _usp_requirement_payload(), "u1", {})
+
+    assert ticket.id == 1001
+    assert db.begin_calls == 0
+    assert db.commits == 1
+    assert db.rollbacks == 0
+
+
+@pytest.mark.asyncio
+async def test_create_ticket_without_active_transaction_keeps_begin(monkeypatch):
+    """会话尚无事务时仍走 db.begin() 原路径。"""
+    _patch_create_ticket_deps(monkeypatch)
+    db = _AutobeginSession()
+
+    ticket = await TicketService.create_ticket(db, _usp_requirement_payload(), "u1", {})
+
+    assert ticket.id == 1001
+    assert db.begin_calls == 1
+    assert db.commits == 1
+    assert db.rollbacks == 0

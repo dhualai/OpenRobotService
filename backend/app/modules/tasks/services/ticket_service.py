@@ -1,5 +1,6 @@
 import logging
 import threading
+from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timedelta, timezone
 
@@ -69,6 +70,29 @@ def _assignee_action():
         Ticket.id.in_(select(TaskParticipantRole.task_id)),
     )
     return and_(waiting_for_creator.is_not(True), waiting_for_review.is_not(True))
+
+
+@asynccontextmanager
+async def _write_transaction(db: AsyncSession):
+    """在请求级 AsyncSession 上执行写事务。
+
+    FastAPI 的异步会话依赖在请求内共享：调用方在 ``create_ticket`` 之前若已用同一
+    会话做过只读查询（如 USP 基线权限校验），SQLAlchemy 的 autobegin 已开启事务，
+    此时再调用 ``db.begin()`` 会抛出
+    ``A transaction is already begun on this Session.``。
+    已有事务时复用当前事务，退出时提交、异常回滚；无事务时保持原有 begin 语义。
+    """
+    if db.in_transaction():
+        try:
+            yield
+        except BaseException:
+            await db.rollback()
+            raise
+        else:
+            await db.commit()
+    else:
+        async with db.begin():
+            yield
 
 
 # ──────────────────────────────────────────────────────────────
@@ -502,7 +526,7 @@ class TicketService:
             ticket_data.on_behalf_of, created_by_id, created_by_name, user_map
         )
 
-        async with db.begin():
+        async with _write_transaction(db):
             _new_participants: List[str] = []
             db_ticket = Ticket(
                 title=ticket_data.title,
