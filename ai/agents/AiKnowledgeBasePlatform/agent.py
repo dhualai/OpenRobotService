@@ -131,6 +131,13 @@ class KnowledgeBaseAgent:
                 }
             elif action_type == "update":
                 doc_id = action.get("doc_id") or self._current_doc_id
+                if not doc_id:
+                    # 极端场景：LLM 输出 update 但从未 create，且无历史 doc_id
+                    return {
+                        "reply": "尚未创建文档，无法执行 update。请先让我创建一份文档。",
+                        "created": False,
+                        "updated": False,
+                    }
                 result = await self._topo.update_requirement(
                     doc_id=doc_id,
                     markdown=action["markdown"],

@@ -32,10 +32,12 @@ interface Props {
   docId: string;
   /** 标题（可选，顶部展示） */
   title?: string;
+  /** 刷新触发器：父组件在 AI update 后自增此值，强制重新 GET（docId 相同时也能刷新） */
+  refreshKey?: number;
 }
 
 const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function KnowledgeDocPanel(
-  { docId, title }, ref,
+  { docId, title, refreshKey = 0 }, ref,
 ) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -107,7 +109,7 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [docId, editor]);
+  }, [docId, editor, refreshKey]);
 
   // 暴露给父组件
   useImperativeHandle(ref, () => ({

@@ -2295,6 +2295,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 右屏文档：knowledge 模式下已创建/已关联的需求文档 id（create/update 后由后端返回填充）
   const [knowledgeDocId, setKnowledgeDocId] = useState<string>('');
   const [knowledgeDocTitle, setKnowledgeDocTitle] = useState<string>('');
+  // refreshKey：AI update 后 docId 引用不变时，靠自增此值强制 KnowledgeDocPanel 重新 GET
+  const [knowledgeDocRefreshKey, setKnowledgeDocRefreshKey] = useState<number>(0);
   const knowledgeDocPanelRef = useRef<KnowledgeDocPanelHandle | null>(null);
   useEffect(() => {
     if (!isCall) return;
@@ -3146,7 +3148,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (kbDoc?.id) {
           // AC-6：AI update 回写前若右屏有未保存修改，弹确认避免静默覆盖
           if (kbUpdated && knowledgeDocPanelRef.current?.isDirty()) {
-            const ok = window.confirm('右屏有未保存的修改，AI 更新将覆盖。是否继续？');
+            const ok = window.confirm('右屏有未保存的修改，AI 更新将覆盖。是否继续？（提示：取消不会回滚 AI 已完成的智库更新）');
             if (!ok) {
               // 用户选取消：保留右屏未保存内容，不刷新右屏
               return;
@@ -3154,6 +3156,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           }
           setKnowledgeDocId(String(kbDoc.id));
           if (kbDoc.title) setKnowledgeDocTitle(String(kbDoc.title));
+          // update 成功时 docId 引用不变，靠 refreshKey 自增强制右屏重新 GET 最新版
+          if (kbUpdated) {
+            setKnowledgeDocRefreshKey((k) => k + 1);
+          }
         }
         return; // 不走下方 SSE 流式解析
       }
@@ -5945,6 +5951,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           ref={knowledgeDocPanelRef}
           docId={knowledgeDocId}
           title={knowledgeDocTitle}
+          refreshKey={knowledgeDocRefreshKey}
         />
       )}
     </div>
