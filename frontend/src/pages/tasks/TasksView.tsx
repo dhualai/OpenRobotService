@@ -1090,6 +1090,11 @@ function FilterMenuDropdown({
   );
 }
 
+function TaskCountBadge({ count }: { count?: number }) {
+  if (count == null || count <= 0) return null;
+  return <span className="tasks-count-badge">{count > 999 ? '999+' : count}</span>;
+}
+
 export default function TasksView() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -2397,11 +2402,7 @@ export default function TasksView() {
                   onClick={() => { handleRelevanceChange(option.value); }}
                 >
                   {option.label}
-                  {typeof relevanceCounts[option.value] === 'number' && (
-                    <span className="tasks-count-badge">
-                      {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
-                    </span>
-                  )}
+                  <TaskCountBadge count={relevanceCounts[option.value]} />
                 </button>
               ))}
               <span className="tasks-view__filter-divider" aria-hidden="true" />
@@ -2598,11 +2599,7 @@ export default function TasksView() {
                   onClick={() => { draftRelevanceChange(option.value); }}
                 >
                   {option.label}
-                  {typeof relevanceCounts[option.value] === 'number' && (
-                    <span className="tasks-count-badge">
-                      {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
-                    </span>
-                  )}
+                  <TaskCountBadge count={relevanceCounts[option.value]} />
                 </button>
               ))}
             </div>
