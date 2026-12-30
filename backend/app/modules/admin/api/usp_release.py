@@ -160,12 +160,16 @@ def _require_version(db: Session, version_id: str) -> list[UspReleaseSourceItem]
 ARCHIVE_END = (2, 11, 3)
 
 
+def _is_archived(version_id: str) -> bool:
+    parts = _natural_key(version_id.lstrip("vV"))
+    return len(parts) == 3 and parts <= ARCHIVE_END
+
+
 @router.get("/overview")
 def release_overview(db: Session = Depends(get_db)):
     records = {}
     for version, content in db.execute(select(UspReleaseDocument.version_id, UspReleaseDocument.content)):
-        parts = _natural_key(version)
-        if len(parts) == 3 and parts <= ARCHIVE_END and content and content.strip():
+        if not version.startswith(("v", "V")) and _is_archived(version) and content and content.strip():
             records[version] = {"version_id": version, "content": content, "release_date": ""}
 
     meta = UspVersion.version_meta
@@ -258,7 +262,7 @@ def get_version(
         ] if can_view_sources else [],
         "items": [_release_item_dict(item) for item in release_items],
         "document": _document_dict(document),
-        "can_edit": can_edit,
+        "can_edit": can_edit and not _is_archived(version_id),
         "can_view_sources": can_view_sources,
     }
 
@@ -272,6 +276,9 @@ def save_content(
 ):
     require_release_editor(actor)
     sources = _require_version(db, version_id)
+    # 全景直接读取历史归档。修订走产品页的草稿与发布流程，不能改写原件。
+    if _is_archived(version_id):
+        raise HTTPException(409, detail="历史 Release 已归档，请在 USP 产品页编辑草稿并确认发布")
     updates = body.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(422, detail="没有需要保存的内容")
