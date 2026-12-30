@@ -5,6 +5,7 @@ MIGRATION.md 阶段 3：承接 fqa/ticket 全部（工单/评论/状态机/派�
 """
 from fastapi import APIRouter
 from app.modules.tasks.api.task import router as task_router
+from app.modules.tasks.api.proactive import router as proactive_router
 from app.modules.tasks.api.tasks import router as async_tasks_router
 from app.modules.tasks.api.users import router as assignable_users_router
 from app.modules.tasks.api.attachment import router as attachment_router
@@ -25,6 +26,7 @@ tasks_router.include_router(spec_doc_router)
 tasks_router.include_router(investigation_router)
 tasks_router.include_router(problem_doc_router)
 tasks_router.include_router(archive_report_router)
+tasks_router.include_router(proactive_router)
 tasks_router.include_router(task_router)
 tasks_router.include_router(async_tasks_router)
 tasks_router.include_router(ws_router)

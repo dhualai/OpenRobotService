@@ -50,7 +50,7 @@ def test_gate_eligible_with_new_human_comments():
             "participation_manual",
         ),
         (_snapshot([_c(1, "张三", "车停了")], status="resolved"), "ticket_inactive"),
-        (_snapshot([_c(1, "张三", "车停了")], metadata={"ai_summary": ""}), "no_ai_summary"),
+
         (
             _snapshot([_c(1, "张三", "车停了")], metadata={"ai_proactive_checked_comment_id": 1}),
             "no_new_comments",
@@ -63,7 +63,7 @@ def test_gate_eligible_with_new_human_comments():
         "manual_mode",
         "off_mode",
         "resolved",
-        "no_summary",
+
         "no_new_comments",
         "system_notice_only",
         "explicit_mention",
@@ -163,22 +163,22 @@ def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
         snaps = [snaps]
     calls = {"n": 0}
 
-    def _load(tid):
+    async def _load(tid):
         idx = min(calls["n"], len(snaps) - 1)
         calls["n"] += 1
         return snaps[idx]
 
-    def _claim(tid, *, expected_checked, token):
+    async def _claim(tid, *, expected_checked, token):
         state["claims"].append((tid, expected_checked, token))
         return claim
 
-    def _finish(tid, token, **kwargs):
+    async def _finish(tid, token, **kwargs):
         state["finish"].append({"task_id": tid, "token": token, **kwargs})
         if "advance_to" in kwargs:
             snaps[-1]["metadata"]["ai_proactive_checked_comment_id"] = kwargs["advance_to"]
         return True
 
-    def _release(tid, token):
+    async def _release(tid, token):
         state["release"].append((tid, token))
         return True
 
@@ -189,8 +189,10 @@ def _patch_runtime(monkeypatch, *, snaps, claim=True, active_run=False):
     monkeypatch.setattr(w, "_claim_task", _claim)
     monkeypatch.setattr(w, "_finish_task", _finish)
     monkeypatch.setattr(w, "_release_claim", _release)
-    monkeypatch.setattr(w, "_checkpoint_skip", lambda *a, **k: True)
+    monkeypatch.setattr(w, "_checkpoint_skip", AsyncMock(return_value=True))
     monkeypatch.setattr(w, "_has_active_run", lambda tid: active_run)
+    state["publish"] = AsyncMock(return_value=88)
+    monkeypatch.setattr(w, "_publish_comment", state["publish"])
     return state
 
 
@@ -214,10 +216,8 @@ def test_evaluate_replies_proactively_and_checkpoints(monkeypatch):
     assert res["skipped"] is False and res["comment_id"] == 88
     assert agent.calls[0]["trigger"] == "proactive"
     assert agent.calls[0]["query"] == "如何检查库位参数配置？"
-    assert state["finish"][0]["replied"] is True
-    assert state["finish"][0]["reply_comment_id"] == 88
-    assert state["finish"][0]["advance_to"] == 88
-    assert state["finish"][0]["action"] == "investigate"
+    assert not state["finish"]  # 成功发布时由 Backend 原子推进
+    assert "_publish_proactive" in agent.calls[0]["context"]
 
 
 def test_evaluate_skip_advances_checkpoint_without_discuss(monkeypatch):
@@ -305,24 +305,14 @@ def test_evaluate_no_comment_published_releases_claim(monkeypatch):
     assert state["finish"] == []
 
 
-def test_summarize_enqueues_proactive_after_summary(monkeypatch):
-    import ai.config as cfg
-    from ai.agents.AiTaskPlatform.handlers import summarize_flow as sf
-    from ai.agents.AiTaskPlatform.services import proactive_worker as pw
+def test_new_comment_without_summary_is_eligible():
+    snap = _snapshot([_c(1, "甲", "日志显示请求被拒绝")], metadata={"ai_summary": ""})
+    assert w._evaluate_gate(snap)["eligible"]
 
-    calls = []
 
-    async def _enqueue(tid):
-        calls.append(tid)
-        return True
-
-    monkeypatch.setattr(cfg, "proactive_reply_enabled", lambda: True)
-    monkeypatch.setattr(pw, "enqueue_proactive_review", _enqueue)
-    assert asyncio.run(sf.enqueue_proactive_after_summary("7")) is True
-    assert calls == ["7"]
-
-    monkeypatch.setattr(cfg, "proactive_reply_enabled", lambda: False)
-    assert asyncio.run(sf.enqueue_proactive_after_summary("8")) is False
+def test_summary_has_no_proactive_side_effects():
+    from ai.agents.AiTaskPlatform.handlers import summarize_flow
+    assert "enqueue_proactive" not in inspect.getsource(summarize_flow)
 
 
 def test_discuss_flow_accepts_trigger_and_returns_comment_id():
@@ -355,6 +345,7 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
     monkeypatch.setattr(agent_state, "discussion_snapshot", lambda *a, **kw: ("", [], snap["comments"], 0))
     monkeypatch.setattr(memory, "prepare_discuss_memory", AsyncMock(return_value=("", "")))
     fault = case in ("stale", "mention")
+    snap["task"]["task_type"] = "problem" if fault else "requirement"
     intent = "log_analysis" if fault else "howto"
     monkeypatch.setattr(Router, "classify_full", AsyncMock(return_value={"intent": intent}))
     plan = AsyncMock(return_value={})
@@ -411,8 +402,8 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
     elif case == "recovered":
         assert (await evaluate())["comment_id"] == 88
         assert judge.complete.await_count == 2
-        write.assert_called_once()
-        assert state["finish"][0]["replied"]
+        write.assert_not_called()
+        state["publish"].assert_awaited_once()
     else:
         assert (await evaluate())["skipped"]
         write.assert_not_called()
@@ -482,10 +473,11 @@ async def test_proactive_value_replay(monkeypatch, history, draft, value, basis,
     prompt = judge.complete.await_args.kwargs["prompt"]
     assert draft in prompt and comments[0]["content"] in prompt
     assert result["skipped"] is not expected
-    assert agent._add_diagnosis_comment_short.call_count == int(expected)
+    agent._add_diagnosis_comment_short.assert_not_called()
+    assert state["publish"].await_count == int(expected)
     if expected:
-        assert agent._add_diagnosis_comment_short.call_args.args == (7, draft)
-    assert bool(state["finish"][0].get("replied")) is expected
+        assert state["publish"].await_args.args == (7, draft)
+        assert not state["finish"]
     if not expected:
         assert state["finish"][0]["advance_to"] == len(comments)
         assert (await w.evaluate_proactive_reply(7, llm=judge, agent=agent))["reason"] == "no_new_comments"
@@ -586,7 +578,7 @@ async def test_gateway_log_correction_after_new_user_comment(monkeypatch):
     draft = "网关校验未通过，任务没有入队，先查提交端目的地字段。"
     comments = [_c(1, "U老师", previous), _c(2, "甲", "暂时没别的信息"), _c(3, "乙", log)]
     snap = _snapshot(comments, metadata={"ai_proactive_checked_comment_id": 2})
-    _patch_runtime(monkeypatch, snaps=snap)
+    state = _patch_runtime(monkeypatch, snaps=snap)
     judge = AsyncMock()
     judge.complete.side_effect = [
         '{"action":"reply","query":"网关日志对之前的判断有什么影响？"}',
@@ -595,8 +587,48 @@ async def test_gateway_log_correction_after_new_user_comment(monkeypatch):
     agent = _draft_agent(monkeypatch, comments, draft)
     result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
     assert not result["skipped"]
-    agent._add_diagnosis_comment_short.assert_called_once()
-    assert agent._add_diagnosis_comment_short.call_args.args == (7, draft)
-    assert agent._add_diagnosis_comment_short.call_args.kwargs["trigger"] == "proactive"
+    state["publish"].assert_awaited_once()
+    assert state["publish"].await_args.args == (7, draft)
+    assert state["publish"].await_args.kwargs["anchor"] == 3
     discussion = json.loads(judge.complete.await_args.kwargs["prompt"])["discussion"]
     assert [item["role"] for item in discussion] == ["ai", "human", "new_human"]
+
+
+async def test_first_comment_event_ignores_historical_mention_and_duplicate(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "@U老师 看一下"), _c(7, "乙", "新证据")], metadata={"ai_summary": ""})
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    llm = _FakeLLM('{"action":"skip","reason":"已处理"}')
+    assert (await w.evaluate_proactive_reply(7, comment_id=7, llm=llm))["reason"] == "已处理"
+    assert state["finish"][0]["advance_to"] == 7
+    snap["comments"].append(_c(8, "甲", "新讨论"))
+    assert (await w.evaluate_proactive_reply(7, comment_id=7, llm=llm))["reason"] == "no_new_comments"
+    assert llm.calls == 1
+
+
+async def test_snapshot_error_releases_claim_without_database_fallback(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "补充日志")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    monkeypatch.setattr(w, "_load_snapshot", AsyncMock(side_effect=[snap, TimeoutError()]))
+    llm = _FakeLLM('{"action":"reply","query":"新证据说明什么？"}')
+    with pytest.raises(TimeoutError):
+        await w.evaluate_proactive_reply(7, llm=llm)
+    assert len(state["release"]) == 1
+    state["publish"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("raw,expected", [(b"7:18", 18), (b"7", None)])
+async def test_consumer_decodes_comment_and_legacy_events(monkeypatch, raw, expected):
+    stop = asyncio.Event()
+
+    async def pop(*args, **kwargs):
+        stop.set()
+        return b"queue", raw
+
+    redis = AsyncMock()
+    redis.brpop.side_effect = pop
+    monkeypatch.setattr("redis.asyncio.from_url", Mock(return_value=redis))
+    evaluate = AsyncMock(return_value={"skipped": True})
+    monkeypatch.setattr(w, "evaluate_proactive_reply", evaluate)
+    await w._consumer("queue", stop)
+    evaluate.assert_awaited_once_with(7, comment_id=expected)
+    redis.aclose.assert_awaited_once()

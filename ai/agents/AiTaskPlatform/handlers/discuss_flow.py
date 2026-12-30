@@ -280,13 +280,21 @@ class DiscussFlow:
                 logger.warning(f"[discuss] 用户画像解析失败(降级无画像): user={username}, err={e}")
 
         # 1. 工单上下文
-        ctx = await self._load_task_context(task_id)
+        proactive = trigger == "proactive"
+        if proactive:
+            from ..services.proactive_api import task_context
+            snapshot = (context or {}).get("_proactive_snapshot")
+            if not snapshot or str(snapshot["task"]["id"]) != str(task_id):
+                return {"reply": "", "comment_id": None}
+            ctx = task_context(snapshot)
+        else:
+            ctx = await self._load_task_context(task_id)
 
         # 1b. @# 跨工单引用（L2 注入）：解析用户 query 里 @#编号 引用的历史工单，
         #     预加载其上下文（基本信息 + diagnosis + solution + 讨论评论），
         #     作为"新加入的上下文"注入 prompt。预加载路径（Q3c=B）：不走 Supervisor。
         referenced_tickets = ""
-        if query:
+        if query and not proactive:
             try:
                 _ref_ids = extract_referenced_task_ids(query)
                 if _ref_ids:
@@ -314,18 +322,23 @@ class DiscussFlow:
         )
         investigation = turn = None
         _as_on = False
-        try:
-            from ai.config import agent_state_enabled
-            _as_on = bool(agent_state_enabled())
-            saved = load_state(task_id, include_investigation=True) if _as_on else {}
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
-            correction = saved.get("correction")
-            if not isinstance(correction, dict):
-                correction = None
-        except Exception as exc:
-            logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+        if proactive:
+            # 复用通过发布前检查的公开快照，禁止回退到本地库或混入后续发言。
+            state_block, prior_turns, public_rows, covered = "", [], snapshot["comments"], 0
             correction = None
+        else:
+            try:
+                from ai.config import agent_state_enabled
+                _as_on = bool(agent_state_enabled())
+                saved = load_state(task_id, include_investigation=True) if _as_on else {}
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
+                correction = saved.get("correction")
+                if not isinstance(correction, dict):
+                    correction = None
+            except Exception as exc:
+                logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+                correction = None
         correction_block = correction_context(correction)
         comment_lines = render_comment_lines(public_rows)
         discussion_history = "\n".join(comment_lines) or "（暂无讨论）"
@@ -362,7 +375,8 @@ class DiscussFlow:
         saved_memory = ""
         try:
             from ai.agents.AiTaskPlatform.memory import prepare_discuss_memory
-            memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
+            if not proactive:
+                memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
         except Exception as _m_e:
             logger.warning(f"[discuss] 长期记忆准备失败: {_m_e}")
 
@@ -407,7 +421,7 @@ class DiscussFlow:
         # @# 确定性引用已在本函数入口预加载注入（Q3c=B 主路径）→ 让大脑不再派发 ticket_ref，
         # 避免对同一个 @#编号 重复注入。只有当入口 query 没有顶层 @#（没有预加载）时，
         # 才保留 ticket_ref 给大脑"按需检索相似工单"（形态 C 大脑决策版）。
-        if referenced_tickets:
+        if referenced_tickets or proactive:
             available_caps = [c for c in available_caps if c != "ticket_ref"]
         # memory_store 由入口触发词确定性写入，不让 Supervisor 自行抽取
         available_caps = [c for c in available_caps if c != "memory_store"]
@@ -851,7 +865,7 @@ class DiscussFlow:
             completed_todos.extend(final_todo)
 
             updates = files.memory_updates(sup_result.get("results") or {})
-            if updates and not (run and run.superseded):
+            if updates and not proactive and not (run and run.superseded):
                 try:
                     from ai.core.task_adapter import update_attachment_analysis
                     update_attachment_analysis(task_id, updates)
@@ -982,10 +996,10 @@ class DiscussFlow:
         comment_id = None
         if reply:
             try:
-                comment_id = self._add_diagnosis_comment_short(
-                    int(task_id), reply, trigger=trigger or "mention",
-                    publish_guard=(context or {}).get("_publish_guard") if trigger == "proactive" else None,
-                )
+                if proactive:
+                    comment_id = await context["_publish_proactive"](reply)
+                else:
+                    comment_id = self._add_diagnosis_comment_short(int(task_id), reply, trigger=trigger or "mention")
             except Exception as e:
                 logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 

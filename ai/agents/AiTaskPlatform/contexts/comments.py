@@ -494,19 +494,18 @@ def add_diagnosis_comment(
         db.close()
 
 
-def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None, publish_guard=None) -> Optional[int]:
+def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None) -> Optional[int]:
     """简短回复写入 task_comments（用于 @AI 讨论/摘要/诊断），返回 comment_id。
 
     写库后回调后端 WS 广播（实时上屏，best-effort）。
     """
+    if trigger == "proactive":
+        raise ValueError("主动回复必须由 Backend 内部接口发布")
     from app.models.task import TaskComment
     from app.core.database import SessionLocal
 
     db = SessionLocal()
     try:
-        if trigger == "proactive" and (not publish_guard or not publish_guard(db, task_id)):
-            logger.info(f"[proactive] 工单或讨论已变化，放弃旧回复 task={task_id}")
-            return None
         comment = TaskComment(task_id=task_id, content=content,
                               created_by="U老师", is_public=True)
         db.add(comment)

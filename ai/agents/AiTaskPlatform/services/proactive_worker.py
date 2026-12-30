@@ -1,7 +1,7 @@
-"""主动介入 Worker — ai_summary 刷新后，U老师 判断是否值得主动加入讨论。
+"""主动介入 Worker — 公开评论提交后，U老师 判断是否值得主动加入讨论。
 
 链路：
-  1. summarize_flow 生成/更新 metadata_info.ai_summary 后，把工单推入 Redis 队列；
+  1. Backend 提交公开评论后，把工单和评论编号推入 Redis 队列；
   2. 本 Worker 取任务，先用代码闸门过滤：
      - 参与模式（metadata_info.ai_participation_mode，manual/off 不主动）
      - 工单仍在活跃状态
@@ -14,7 +14,7 @@
   5. 用 metadata_info 水位线 + 行锁 claim 保证重复入队/重复执行不重复回复。
 
 进程模型与 resolution_worker / agent_state_worker 一致：独立于 backend，
-Redis List 队列 + 有限并发消费者；写评论后调用现有 WS 广播回调实时上屏。
+Redis List 队列 + 有限并发消费者；Backend 原子发布后广播 WS。
 """
 
 from __future__ import annotations
@@ -34,6 +34,10 @@ from ai.config import (
     proactive_reply_max_per_day,
 )
 from ai.core.logging import get_logger
+from .proactive_api import (
+    load_snapshot as _load_snapshot, claim_task as _claim_task, finish_task as _finish_task,
+    release_claim as _release_claim, checkpoint_skip as _checkpoint_skip, publish_comment as _publish_comment,
+)
 from .proactive_review import review_reply
 
 logger = get_logger("TASK_AGENT")
@@ -41,7 +45,6 @@ logger = get_logger("TASK_AGENT")
 TRIGGER_PROACTIVE = "proactive"
 ACTIVE_STATUSES = ("new", "in_progress", "pending")
 MENTION_MARKERS = ("@U老师", "@小U", "@AI助手")
-_CLAIM_TTL_SECONDS = 300
 _RECENT_WINDOW = 12
 _PROMPT_LINE_CHARS = 300
 _MAX_COMMENT_CHARS = 2000
@@ -150,6 +153,7 @@ def _evaluate_gate(
     snapshot: dict,
     *,
     now_ts: Optional[float] = None,
+    baseline: int = 0,
     cooldown_minutes: Optional[int] = None,
     max_per_day: Optional[int] = None,
 ) -> dict:
@@ -177,7 +181,7 @@ def _evaluate_gate(
 
     latest_id = _comment_id(comments[-1])
     last_checked = int(metadata.get("ai_proactive_checked_comment_id") or 0)
-    delta = [c for c in comments if _comment_id(c) > last_checked]
+    delta = [c for c in comments if _comment_id(c) > max(last_checked, baseline)]
     if not delta:
         return {"eligible": False, "reason": "no_new_comments", "anchor_id": last_checked,
                 "last_checked": last_checked, "new_comments": []}
@@ -189,10 +193,6 @@ def _evaluate_gate(
     status = str(task.get("status") or "").strip().lower()
     if status not in ACTIVE_STATUSES:
         return {"eligible": False, "reason": "ticket_inactive", "anchor_id": latest_id,
-                "last_checked": last_checked, "new_comments": []}
-
-    if not str(metadata.get("ai_summary") or "").strip():
-        return {"eligible": False, "reason": "no_ai_summary", "anchor_id": latest_id,
                 "last_checked": last_checked, "new_comments": []}
 
     if not any(_is_human_comment(c) for c in delta):
@@ -231,7 +231,7 @@ def _evaluate_gate(
             "last_checked": last_checked, "new_comments": human_delta}
 
 
-def _publish_guard(snapshot: dict) -> tuple[bool, str, int]:
+def _publish_guard(snapshot: dict, baseline=0) -> tuple[bool, str, int]:
     """调用 discuss 发布前再检查一次权限/状态/显式提及/是否已有回复。
 
     Returns:
@@ -253,7 +253,7 @@ def _publish_guard(snapshot: dict) -> tuple[bool, str, int]:
         return False, "already_replied", latest_id
     checked = int(metadata.get("ai_proactive_checked_comment_id") or 0)
     for c in comments:
-        if _comment_id(c) <= checked or not _is_human_comment(c):
+        if _comment_id(c) <= max(checked, baseline) or not _is_human_comment(c):
             continue
         content = str(c.get("content") or "")
         if any(marker in content for marker in MENTION_MARKERS):
@@ -316,185 +316,6 @@ def parse_proactive_decision(raw: str) -> Optional[dict]:
     return None
 
 
-def _load_snapshot(task_id) -> Optional[dict]:
-    """读取工单、metadata 与全部评论（作者名按生产口径还原）。"""
-    try:
-        tid = int(task_id)
-    except (TypeError, ValueError):
-        return None
-    from app.models.task import Task, TaskComment
-    from app.core.database import SessionLocal
-    from ai.agents.AiTaskPlatform.contexts.comments import _author_display_map, author_display_name
-
-    db = SessionLocal()
-    try:
-        task = db.query(Task).filter(Task.id == tid).first()
-        if task is None:
-            return None
-        rows = (
-            db.query(TaskComment)
-            .filter(TaskComment.task_id == tid, TaskComment.is_public.is_(True))
-            .order_by(TaskComment.id.asc())
-            .all()
-        )
-        try:
-            name_map = _author_display_map()
-        except Exception:
-            name_map = {}
-        comments = [
-            {
-                "id": c.id,
-                "created_by": c.created_by or "",
-                "author": author_display_name(c.created_by, name_map),
-                "content": c.content or "",
-                "created_at": c.created_at,
-            }
-            for c in rows
-        ]
-        from ai.core.task_adapter import public_summary_meta
-        status = getattr(task.status, "value", task.status)
-        return {
-            "task": {
-                "id": task.id,
-                "title": task.title or "",
-                "description": task.description or "",
-                "status": str(status or "").lower(),
-                "assigned_to": task.assigned_to or "",
-                "created_by": task.created_by or "",
-            },
-            "metadata": public_summary_meta(db, tid, task.metadata_info),
-            "comments": comments,
-        }
-    except Exception as e:
-        logger.warning(f"[proactive] 读取工单失败 task={task_id}: {e}")
-        return None
-    finally:
-        db.close()
-
-
-def _claim_task(task_id: int, *, expected_checked: int, token: str) -> bool:
-    """行锁 claim：确保同一工单只有一次在途判断；claim 五分钟后自动失效。"""
-    from app.models.task import Task
-    from app.core.database import SessionLocal
-
-    with SessionLocal() as db:
-        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
-        if task is None:
-            return False
-        metadata = dict(task.metadata_info or {})
-        if _participation_mode(metadata) != "active":
-            return False
-        if int(metadata.get("ai_proactive_checked_comment_id") or 0) != int(expected_checked or 0):
-            return False
-        now = time.time()
-        old_token = metadata.get("ai_proactive_claim_token")
-        old_epoch = float(metadata.get("ai_proactive_claim_epoch") or 0)
-        if old_token and now - old_epoch < _CLAIM_TTL_SECONDS:
-            return False
-        metadata["ai_proactive_claim_token"] = token
-        metadata["ai_proactive_claim_epoch"] = int(now)
-        task.metadata_info = metadata
-        db.commit()
-        return True
-
-
-def _checkpoint_skip(task_id: int, *, expected_checked: int, anchor_id: int, reason: str) -> bool:
-    """未进入 LLM 判断就跳过时推进水位线（只在状态未被其他 worker 推进时写）。"""
-    from app.models.task import Task
-    from app.core.database import SessionLocal
-
-    anchor = int(anchor_id or 0)
-    with SessionLocal() as db:
-        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
-        if task is None:
-            return False
-        metadata = dict(task.metadata_info or {})
-        current = int(metadata.get("ai_proactive_checked_comment_id") or 0)
-        if current != int(expected_checked or 0):
-            return False
-        new_checked = max(current, anchor)
-        if new_checked == current and (metadata.get("ai_proactive_last_decision") or {}).get("reason") == reason:
-            return False
-        metadata["ai_proactive_checked_comment_id"] = new_checked
-        metadata["ai_proactive_last_decision"] = {
-            "action": "skip", "reason": (reason or "")[:200], "at": int(time.time()),
-        }
-        task.metadata_info = metadata
-        db.commit()
-        return True
-
-
-def _finish_task(
-    task_id: int,
-    token: str,
-    *,
-    advance_to: Optional[int] = None,
-    replied: bool = False,
-    reply_comment_id: Optional[int] = None,
-    action: str = "skip",
-    reason: str = "",
-    query: str = "",
-) -> bool:
-    from app.models.task import Task
-    from app.core.database import SessionLocal
-
-    with SessionLocal() as db:
-        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
-        if task is None:
-            return False
-        metadata = dict(task.metadata_info or {})
-        if metadata.get("ai_proactive_claim_token") != token:
-            return False
-        now_ts = time.time()
-        if advance_to is not None:
-            metadata["ai_proactive_checked_comment_id"] = max(
-                int(metadata.get("ai_proactive_checked_comment_id") or 0),
-                int(advance_to or 0),
-            )
-        if replied:
-            day = datetime.fromtimestamp(now_ts, tz=timezone.utc).strftime("%Y-%m-%d")
-            if metadata.get("ai_proactive_reply_day") == day:
-                metadata["ai_proactive_reply_day_count"] = int(metadata.get("ai_proactive_reply_day_count") or 0) + 1
-            else:
-                metadata["ai_proactive_reply_day"] = day
-                metadata["ai_proactive_reply_day_count"] = 1
-            metadata["ai_proactive_last_reply_epoch"] = int(now_ts)
-            metadata["ai_proactive_last_reply_at"] = datetime.fromtimestamp(
-                now_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            if reply_comment_id is not None:
-                metadata["ai_proactive_last_reply_comment_id"] = int(reply_comment_id)
-        metadata["ai_proactive_last_decision"] = {
-            "action": action or ("reply" if replied else "skip"),
-            "reason": (reason or "")[:200],
-            "at": int(now_ts),
-        }
-        if query:
-            metadata["ai_proactive_last_query"] = query[:200]
-        metadata.pop("ai_proactive_claim_token", None)
-        metadata.pop("ai_proactive_claim_epoch", None)
-        task.metadata_info = metadata
-        db.commit()
-        return True
-
-
-def _release_claim(task_id: int, token: str) -> bool:
-    from app.models.task import Task
-    from app.core.database import SessionLocal
-
-    with SessionLocal() as db:
-        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
-        if task is None:
-            return False
-        metadata = dict(task.metadata_info or {})
-        if metadata.get("ai_proactive_claim_token") != token:
-            return False
-        metadata.pop("ai_proactive_claim_token", None)
-        metadata.pop("ai_proactive_claim_epoch", None)
-        task.metadata_info = metadata
-        db.commit()
-        return True
-
-
 def _has_active_run(task_id: int) -> bool:
     try:
         from ai.agents.AiTaskPlatform.runtime import run_registry
@@ -503,29 +324,15 @@ def _has_active_run(task_id: int) -> bool:
         return False
 
 
-def _publication_guard(token, anchor):
-    """在写评论的事务内重查工单和公开讨论，模型运行期间不持锁。"""
-    def check(db, task_id):
-        from app.models.task import Task, TaskComment
-        from ai.agents.AiTaskPlatform.runtime import run_registry
+async def _publish(task_id, token, anchor, decision, content):
+    from ai.agents.AiTaskPlatform.runtime import run_registry
 
-        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
-        if not task or task.status.value not in ACTIVE_STATUSES:
-            return False
-        meta = task.metadata_info or {}
-        if meta.get("ai_proactive_claim_token") != token or _participation_mode(meta) != "active":
-            return False
-        current = run_registry.current_run()
-        if current and current.superseded:
-            return False
-        if any(r["ticket_id"] == str(task_id) and r["kind"] == "discuss" for r in run_registry.snapshot()):
-            return False
-        latest = db.query(TaskComment.id).filter(
-            TaskComment.task_id == task_id, TaskComment.is_public.is_(True)
-        ).order_by(TaskComment.id.desc()).with_for_update().first()
-        return latest is not None and latest.id == anchor
-
-    return check
+    current = run_registry.current_run()
+    if current and current.superseded:
+        return None
+    if any(r["ticket_id"] == str(task_id) and r["kind"] == "discuss" for r in run_registry.snapshot()):
+        return None
+    return await _publish_comment(task_id, content, token=token, anchor=anchor, decision=decision)
 
 
 async def _get_llm(llm):
@@ -540,11 +347,12 @@ async def evaluate_proactive_reply(
     *,
     llm=None,
     agent=None,
+    comment_id=None,
     now_ts: Optional[float] = None,
 ) -> dict:
     """对一张工单执行一次主动介入判断；必要时调用 discuss 发布评论。
 
-    返回用于日志/排查的结果字典，不向调用方抛异常（失败只记日志）。
+    返回判断结果。内部接口异常由队列消费者记录，不回退直连数据库。
     """
     if not proactive_reply_enabled():
         return {"task_id": task_id, "skipped": True, "reason": "disabled"}
@@ -553,15 +361,21 @@ async def evaluate_proactive_reply(
     except (TypeError, ValueError):
         return {"task_id": task_id, "skipped": True, "reason": "invalid_task_id"}
 
-    snapshot = _load_snapshot(tid)
+    snapshot = await _load_snapshot(tid)
     if snapshot is None:
         return {"task_id": tid, "skipped": True, "reason": "task_not_found"}
 
     checked = int((snapshot.get("metadata") or {}).get("ai_proactive_checked_comment_id") or 0)
-    gate = _evaluate_gate(snapshot, now_ts=now_ts)
+    if comment_id and comment_id <= checked:
+        return {"task_id": tid, "skipped": True, "reason": "no_new_comments"}
+    if comment_id and not any(_comment_id(c) == comment_id for c in snapshot["comments"]):
+        return {"task_id": tid, "skipped": True, "reason": "comment_gone"}
+    # 首次独立触发时保留历史作为上下文，不把几个月前的 @ 当成本轮新评论。
+    baseline = comment_id - 1 if comment_id and not checked else checked
+    gate = _evaluate_gate(snapshot, now_ts=now_ts, baseline=baseline)
     if not gate["eligible"]:
         if gate["reason"] not in ("no_new_comments", "no_comments") and gate["anchor_id"] != checked:
-            _checkpoint_skip(
+            await _checkpoint_skip(
                 tid, expected_checked=checked, anchor_id=gate["anchor_id"], reason=gate["reason"],
             )
         logger.info(
@@ -571,22 +385,22 @@ async def evaluate_proactive_reply(
 
     from uuid import uuid4
     token = uuid4().hex
-    if not _claim_task(tid, expected_checked=gate["last_checked"], token=token):
+    if not await _claim_task(tid, expected_checked=gate["last_checked"], token=token):
         return {"task_id": tid, "skipped": True, "reason": "claim_failed"}
 
-    def finish_failure(reason):
+    async def finish_failure(reason):
         # 只消费本轮判断所见的评论，不吞掉生成期间新增的发言，也不计入回复额度。
-        _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason=reason)
+        await _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason=reason)
         return {"task_id": tid, "skipped": True, "reason": reason}
 
     try:
         judge_llm = await _get_llm(llm)
     except asyncio.CancelledError:
-        _release_claim(tid, token)
+        await _release_claim(tid, token)
         raise
     except Exception as e:
         logger.warning(f"[proactive] 获取 LLM 失败 task={tid}: {e}")
-        return finish_failure("llm_unavailable")
+        return await finish_failure("llm_unavailable")
 
     prompt = build_judge_prompt(snapshot, gate)
     try:
@@ -600,40 +414,44 @@ async def evaluate_proactive_reply(
             timeout=60,
         )
     except asyncio.CancelledError:
-        _release_claim(tid, token)
+        await _release_claim(tid, token)
         raise
     except Exception as e:
         logger.warning(f"[proactive] 判断调用失败 task={tid}: {e}")
-        return finish_failure("llm_error")
+        return await finish_failure("llm_error")
 
     decision = parse_proactive_decision(raw)
     if decision is None or decision["action"] == "skip":
         reason = decision["reason"] if decision else "unparsable_decision"
-        _finish_task(
+        await _finish_task(
             tid, token, advance_to=gate["anchor_id"], action="skip", reason=reason,
         )
         logger.info(f"[proactive] skip task={tid} judge={reason}")
         return {"task_id": tid, "skipped": True, "reason": reason}
 
     if _has_active_run(tid):
-        _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason="active_run")
+        await _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason="active_run")
         logger.info(f"[proactive] skip task={tid} reason=active_run")
         return {"task_id": tid, "skipped": True, "reason": "active_run"}
 
-    fresh = _load_snapshot(tid)
+    try:
+        fresh = await _load_snapshot(tid)
+    except (Exception, asyncio.CancelledError):
+        await _release_claim(tid, token)
+        raise
     if fresh is None:
-        _release_claim(tid, token)
+        await _release_claim(tid, token)
         return {"task_id": tid, "skipped": True, "reason": "task_gone"}
-    ok, guard_reason, latest_id = _publish_guard(fresh)
+    ok, guard_reason, latest_id = _publish_guard(fresh, baseline)
     if not ok:
-        _finish_task(
+        await _finish_task(
             tid, token, advance_to=latest_id, action="skip", reason=guard_reason,
         )
         logger.info(f"[proactive] skip task={tid} before_publish={guard_reason}")
         return {"task_id": tid, "skipped": True, "reason": guard_reason}
 
     if latest_id != gate["anchor_id"]:
-        _release_claim(tid, token)
+        await _release_claim(tid, token)
         return {"task_id": tid, "skipped": True, "reason": "discussion_changed"}
 
     # 审核不复用首轮判断的结论和摘要，只给原始公开讨论、工单和本轮材料。
@@ -642,7 +460,7 @@ async def evaluate_proactive_reply(
         if _is_ai_comment(row):
             role = "ai"
         elif _is_human_comment(row):
-            role = "new_human" if _comment_id(row) > gate["last_checked"] else "human"
+            role = "new_human" if _comment_id(row) > baseline else "human"
         else:
             continue
         recent.append((role, row.get("content") or ""))
@@ -656,38 +474,30 @@ async def evaluate_proactive_reply(
             query=decision["query"],
             context={"proactive": True, "trigger": TRIGGER_PROACTIVE,
                      "_review_reply": reviewer,
-                     "_publish_guard": _publication_guard(token, latest_id)},
+                     "_proactive_snapshot": fresh,
+                     "_publish_proactive": partial(_publish, tid, token, latest_id, decision)},
             username="",
             trigger=TRIGGER_PROACTIVE,
         )
     except asyncio.CancelledError:
-        _release_claim(tid, token)
+        await _release_claim(tid, token)
         raise
     except Exception as e:
         logger.warning(f"[proactive] 主动回复失败 task={tid}: {e}")
-        return finish_failure("discuss_error")
+        return await finish_failure("discuss_error")
 
     reply_comment_id = result.get("comment_id") if isinstance(result, dict) else None
     if not reply_comment_id:
         review = result.get("proactive_review") if isinstance(result, dict) else None
         if review and not review["publish"]:
-            return finish_failure("review_" + review["value"])
+            return await finish_failure("review_" + review["value"])
         if isinstance(result, dict) and result.get("reply") == "":
-            return finish_failure("empty_reply")
-        _release_claim(tid, token)
+            return await finish_failure("empty_reply")
+        await _release_claim(tid, token)
         logger.warning(f"[proactive] discuss 未发布评论 task={tid} action={decision['action']}")
         return {"task_id": tid, "skipped": True, "reason": "no_comment_published"}
 
-    checked_to = max(gate["anchor_id"], int(reply_comment_id), int(latest_id or 0))
-    _finish_task(
-        tid, token,
-        advance_to=checked_to,
-        replied=True,
-        reply_comment_id=int(reply_comment_id),
-        action=decision["action"],
-        reason=decision["reason"],
-        query=decision["query"],
-    )
+    # 发布接口在同一事务中记录回复、水位线、额度并释放锁。
     logger.info(
         f"[proactive] replied task={tid} action={decision['action']} "
         f"comment={reply_comment_id} reason={decision['reason'][:80]}"
@@ -724,12 +534,18 @@ async def _consumer(queue_key: str, stop: asyncio.Event) -> None:
                 continue
             _, raw = item
             try:
-                task_id = int(raw)
+                event = raw.decode() if isinstance(raw, bytes) else str(raw)
+                task, _, comment = event.partition(":")
+                task_id = int(task)
+                comment_id = int(comment) if comment else None
             except (TypeError, ValueError):
                 logger.warning(f"[proactive] 非法任务载荷 {raw!r}，忽略")
                 continue
             try:
-                await evaluate_proactive_reply(task_id)
+                result = await evaluate_proactive_reply(task_id, comment_id=comment_id)
+                if result.get("reason") in ("discussion_changed", "no_comment_published"):
+                    # 同工单的后续事件可能已被其他消费者取走并因锁跳过。
+                    await evaluate_proactive_reply(task_id, comment_id=comment_id)
             except Exception as e:
                 logger.error(f"[proactive] 处理 #{task_id} 异常: {e}")
     except asyncio.CancelledError:
@@ -753,20 +569,6 @@ class ProactiveReplyWorker:
         self.queue_key = getattr(cfg, "proactive_worker_queue", "ors:proactive")
         self._stop = asyncio.Event()
         self._consumers: list[asyncio.Task] = []
-
-    async def enqueue(self, task_id) -> bool:
-        """把工单推入主动介入队列；失败只告警，不影响摘要主流程。"""
-        try:
-            import redis.asyncio as aioredis
-            r = aioredis.from_url(get_ai_config().redis_url or "redis://localhost:6379/0")
-            try:
-                await r.lpush(self.queue_key, str(int(task_id)))
-            finally:
-                await r.aclose()
-            return True
-        except Exception as e:
-            logger.warning(f"[proactive] enqueue #{task_id} 失败: {e}")
-            return False
 
     async def run(self) -> None:
         logger.info(
@@ -792,19 +594,6 @@ class ProactiveReplyWorker:
         logger.info("主动介入 Worker 已停止")
 
 
-_worker_singleton: Optional[ProactiveReplyWorker] = None
-
-
 def proactive_worker_start() -> tuple[ProactiveReplyWorker, asyncio.Task]:
-    global _worker_singleton
     worker = ProactiveReplyWorker()
-    _worker_singleton = worker
-    task = asyncio.create_task(worker.run())
-    return worker, task
-
-
-async def enqueue_proactive_review(task_id) -> bool:
-    """摘要更新后调用；Worker 未启动时静默跳过（测试/离线场景安全）。"""
-    if _worker_singleton is None:
-        return False
-    return await _worker_singleton.enqueue(task_id)
+    return worker, asyncio.create_task(worker.run())

@@ -1824,6 +1824,8 @@ class TicketService:
         db.add(comment)
         await db.commit()
         await db.refresh(comment)
+        from .proactive import enqueue_comment
+        await enqueue_comment(comment)
         await db.refresh(ticket)
 
         user_map = await TicketService._get_user_map(token)
