@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, inspect
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.models.task import Task, TaskComment
@@ -18,48 +19,79 @@ logger = logging.getLogger(__name__)
 CLAIM_TTL = 300
 QUIET_SECONDS = 10
 RETRY_DELAYS = (5, 20)
+_DEFERRED = "ai_proactive_deferred"
+
+
+def _events(pending, meta):
+    """兼容旧的 ID 数组。保留变更顺序，最后一次编辑覆盖同评论之前的事件。"""
+    events = {}
+    for item in (pending.comment_ids if pending else []) + (meta.get(_DEFERRED) or []):
+        event = item if isinstance(item, dict) else {"id": item, "at": 0}
+        events.pop(event["id"], None)
+        if not event.get("deleted"):
+            events[event["id"]] = event
+    return list(events.values())
+
+
+def _save_pending(db, task_id, pending, events, ready_at):
+    if not events:
+        if pending is not None:
+            db.delete(pending)
+        return None
+    if pending is None:
+        pending = TaskProactivePending(task_id=task_id)
+        db.add(pending)
+    pending.comment_ids = events
+    pending.failures = 0
+    pending.ready_at = ready_at
+    return pending
 
 
 def record_change(db, comment, deleting=False):
-    """与评论同一事务。按工单串行合并发言，编辑已处理的评论也能重新触发。"""
+    """评论先写入主事务，只有可选待办操作放进保存点。"""
     if not comment.is_public or comment.created_by in ("U老师", "system"):
         return
+    edited = inspect(comment).persistent and db.is_modified(comment, include_collections=False)
+    tid = comment.task_id
     with db.no_autoflush:
-        db.query(Task.id).filter_by(id=comment.task_id).with_for_update().one()
-    db.flush()
-    pending = db.get(TaskProactivePending, comment.task_id, with_for_update=True)
-    ids = list(pending.comment_ids) if pending else []
-    if comment.id in ids:
-        ids.remove(comment.id)
-    if not deleting:
-        ids.append(comment.id)
-    if not ids:
-        if pending:
-            db.delete(pending)
-        return
-    if pending is None:
-        pending = TaskProactivePending(task_id=comment.task_id)
-        db.add(pending)
-    pending.comment_ids = ids
-    pending.failures = 0
-    pending.ready_at = int(time.time()) + QUIET_SECONDS
+        locked_meta = db.query(Task.metadata_info).filter_by(id=tid).with_for_update().one()[0]
+    db.flush()  # 评论约束或主库异常必须原样抛出，不能被待办降级吞掉。
+    meta = dict(locked_meta or {})
+    event = {"id": comment.id, "edited": edited, "at": time.time(), "deleted": deleting}
+    deferred = [e for e in meta.get(_DEFERRED, []) if e["id"] != comment.id] + [event]
+    try:
+        with db.begin_nested():
+            pending = db.get(TaskProactivePending, tid, with_for_update=True)
+            events = _events(pending, {_DEFERRED: deferred})
+            _save_pending(db, tid, pending, events, int(event["at"]) + QUIET_SECONDS)
+            db.flush()
+    except SQLAlchemyError as exc:
+        if not db.is_active or getattr(exc, "connection_invalidated", False):
+            raise
+        # 保存点回滚后只保留编号和事件时间，表恢复后由同一补偿扫描接管。
+        logger.error("主动待办降级 task=%s error=%s", tid, type(exc).__name__)
+        db.get(Task, tid).metadata_info = {**meta, _DEFERRED: deferred}
+    else:
+        if _DEFERRED in meta:
+            meta.pop(_DEFERRED)
+            db.get(Task, tid).metadata_info = meta
 
 
 def due_tasks(db, after=0):
-    """Redis 丢失或消费者退出后，分页补投到期未确认的工单。"""
+    """分页恢复待办。缺表期间的事件即使 Redis 同时不可用也可以重新发现。"""
     now = int(time.time())
     claimed = Task.metadata_info["ai_proactive_claim_epoch"].as_integer()
-    rows = db.query(TaskProactivePending.task_id).join(Task, Task.id == TaskProactivePending.task_id).filter(
-        TaskProactivePending.ready_at <= now, TaskProactivePending.task_id > after,
-        func.coalesce(claimed, 0) <= now - CLAIM_TTL,
-    ).order_by(TaskProactivePending.task_id).limit(100)
-    return [row.task_id for row in rows]
+    available = (Task.id > after, func.coalesce(claimed, 0) <= now - CLAIM_TTL)
+    due = db.query(Task.id).join(TaskProactivePending, Task.id == TaskProactivePending.task_id).filter(
+        *available, TaskProactivePending.ready_at <= now)
+    deferred = db.query(Task.id).filter(*available, Task.metadata_info[_DEFERRED].as_string().isnot(None))
+    return [row[0] for row in due.union(deferred).order_by(Task.id).limit(100)]
 
 
-def _revision(task, rows, pending):
+def _revision(task, rows, events):
     # 不依赖秒级 updated_at。旧入口直接写评论或修改工单也会使先前判断失效。
     data = [task.title, task.description, task.attachments, task.task_type.value,
-            pending.comment_ids if pending else [],
+            events,
             [(r.id, r.created_by, r.content, r.attachments, r.reply_to) for r in rows]]
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -79,7 +111,7 @@ async def enqueue_comment(comment):
 
 
 class Change(BaseModel):
-    operation: Literal["claim", "checkpoint", "release", "finish", "publish", "retry"]
+    operation: Literal["claim", "renew", "checkpoint", "release", "finish", "publish", "retry"]
     token: str = Field(default="", max_length=64)
     revision: str = Field(default="", max_length=64)
     expected_checked: int = Field(default=0, ge=0)
@@ -104,6 +136,10 @@ def snapshot(db, task_id):
         public["ai_summary"] = meta.get("ai_summary") or ""
     rows = db.query(TaskComment).filter_by(task_id=task_id, is_public=True).order_by(TaskComment.id).all()
     pending = db.get(TaskProactivePending, task_id)
+    events = _events(pending, meta)
+    ready_at = pending.ready_at if pending else 0
+    if meta.get(_DEFERRED):
+        ready_at = int(meta[_DEFERRED][-1]["at"]) + QUIET_SECONDS
     public_ids = {r.id for r in rows}
     authors = {}
     comments = []
@@ -119,8 +155,11 @@ def snapshot(db, task_id):
                      status=task.status.value, task_type=task.task_type.value, priority=task.priority.value,
                      project_id=str(task.project_id or ""), project_name=task.project_name,
                      assigned_to=task.assigned_to, created_at=str(task.created_at), attachments=task.attachments or []),
-        "metadata": public, "comments": comments, "revision": _revision(task, rows, pending),
-        "pending_ids": pending.comment_ids if pending else [], "ready_at": pending.ready_at if pending else 0,
+        "metadata": public, "comments": comments, "revision": _revision(task, rows, events),
+        "pending_ids": [e["id"] for e in events if e["id"] in public_ids],
+        "edited_ids": [e["id"] for e in events if e.get("edited") and e["id"] in public_ids],
+        "event_times": {str(e["id"]): e["at"] for e in events if e["id"] in public_ids},
+        "ready_at": ready_at, "has_deferred": bool(meta.get(_DEFERRED)),
     }
 
 
@@ -137,28 +176,42 @@ def change(db, task_id, cmd):
     active = mode == "active" and task.status.value in ("new", "in_progress", "pending")
     op = cmd.operation
     comment = None
-    pending = db.get(TaskProactivePending, task_id, with_for_update=True)
     if op not in ("claim", "checkpoint") and (not cmd.token or owner != cmd.token):
         return {"ok": False}
+    if op == "renew":
+        if not active or not live:
+            return {"ok": False}
+        task.metadata_info = {**meta, "ai_proactive_claim_epoch": now}
+        db.flush()
+        return {"ok": True}
+    pending = db.get(TaskProactivePending, task_id, with_for_update=True)
+    events = _events(pending, meta)
     if op != "release":
         rows = db.query(TaskComment).filter_by(task_id=task_id, is_public=True).order_by(
             TaskComment.id).populate_existing().with_for_update().all()
-        revision = _revision(task, rows, pending)
+        revision = _revision(task, rows, events)
         expected = cmd.revision if op in ("claim", "checkpoint") else meta.get("ai_proactive_claim_revision")
         if expected and expected != revision:
             # 原有旧版 finish 只消费过期快照里的旧评论，不确认新事务中的待办。
-            if op != "finish" or pending or not rows or rows[-1].id <= cmd.anchor:
+            if op != "finish" or pending or meta.get(_DEFERRED) or not rows or rows[-1].id <= cmd.anchor:
                 return {"ok": False, "reason": "discussion_changed"}
     if op == "claim":
         if not active or not cmd.token or live or checked != cmd.expected_checked:
             return {"ok": False}
-        if pending and pending.ready_at > now:
+        ready_at = pending.ready_at if pending else 0
+        if meta.get(_DEFERRED):
+            ready_at = int(meta[_DEFERRED][-1]["at"]) + QUIET_SECONDS
+        if ready_at > now:
             return {"ok": False}
+        if meta.pop(_DEFERRED, None):
+            pending = _save_pending(db, task_id, pending, events, ready_at)
         meta.update(ai_proactive_claim_token=cmd.token, ai_proactive_claim_epoch=now,
                     ai_proactive_claim_revision=revision)
     else:
         if op == "checkpoint":
-            if live or checked != cmd.expected_checked or (cmd.anchor <= checked and not pending):
+            if live or checked != cmd.expected_checked:
+                return {"ok": False}
+            if cmd.anchor <= checked and not pending and not meta.get(_DEFERRED):
                 return {"ok": False}
         if op == "retry":
             if pending is None:
@@ -188,6 +241,7 @@ def change(db, task_id, cmd):
                         ai_proactive_last_reply_at=stamp.strftime("%Y-%m-%d %H:%M:%S UTC"),
                         ai_proactive_last_query=cmd.query[:200])
         if op not in ("release", "retry"):
+            meta.pop(_DEFERRED, None)
             if pending:
                 db.delete(pending)
             meta["ai_proactive_checked_comment_id"] = max(checked, comment.id if comment else cmd.anchor)

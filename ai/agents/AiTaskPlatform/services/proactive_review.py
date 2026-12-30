@@ -25,6 +25,7 @@ clarification 多人理解受阻时用简短白话或例子解释；next_step �
 只返回一个 JSON 对象，禁止输出推理过程。
 通过时 {"publish":true,"value":"上述英文类别","basis":"依据原文连续摘录","delta":"候选中新增内容的连续摘录"}。
 basis 可引用工单、用户原话（human、new_human）或本轮工具取证，evidence 类只引用本轮用户新增的可核实材料（new_human）或本轮工具取证（evidence）。
+所有类别都禁止从 candidate 摘取 basis。候选只能用于 delta。clarification 的 basis 优先从 ticket 中逐字摘录原始需求，或引用用户原话；先核对能在来源中连续找到该片段，再输出。
 基于用户日志纠正旧判断时选 correction。指出旧推测为何失效属于新增价值，不等同于复述日志。
 拒绝擅自展开历史 AI 建议、附加提问清单、空泛排查步骤或将假设写成确认事实的整段回复。
 每个字段只摘录一处连续原文，4到160字，不拼接多人发言。引用用户原话时，delta 仅摘录新增内容。

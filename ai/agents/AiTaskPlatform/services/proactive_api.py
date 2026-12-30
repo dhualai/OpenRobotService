@@ -43,6 +43,10 @@ async def finish_task(task_id, token, *, advance_to, reason, action="skip"):
     return await request(task_id, operation="finish", token=token, anchor=advance_to, reason=reason, action=action)
 
 
+async def renew_claim(task_id, token):
+    return (await request(task_id, operation="renew", token=token))["ok"]
+
+
 async def release_claim(task_id, token):
     return await request(task_id, operation="release", token=token)
 

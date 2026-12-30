@@ -186,6 +186,8 @@ async def _review_proactive(context, task_id, reply, evidence):
         return "", {"publish": False, "value": "no_value"}
     if not reply:
         return "", None
+    from ..server_pull.redact import redact_text
+    reply = redact_text(reply)[0].strip()
     try:
         review = await context["_review_reply"](reply, evidence)
     except Exception as exc:

@@ -34,7 +34,7 @@ _HOT_ENV_TTL = 5.0
 _hot_env_cache: dict[str, tuple[float, str]] = {}
 
 
-def fresh_env(key: str, default: str = "") -> str:
+def fresh_env(key: str, default: str = "", *, refresh: bool = False) -> str:
     """读环境变量的**当前**值（带 TTL 缓存，改 .env 后最多 5 秒生效）。
 
     优先读 ai/.env（改了不必重启）；文件里没有该键时退回进程环境变量
@@ -43,7 +43,7 @@ def fresh_env(key: str, default: str = "") -> str:
     import time
     now = time.time()
     hit = _hot_env_cache.get(key)
-    if hit is not None and now - hit[0] < _HOT_ENV_TTL:
+    if not refresh and hit is not None and now - hit[0] < _HOT_ENV_TTL:
         return hit[1]
 
     value = None
@@ -135,7 +135,8 @@ def agent_state_debug_dump() -> bool:
 
 def proactive_reply_enabled() -> bool:
     """公开评论提交后是否允许 U老师 判断并主动回复（默认开）。"""
-    return _hot_bool("ENABLE_PROACTIVE_REPLY", True)
+    # 发布前也走这里，紧急关闭不能继续使用缓存的旧值。
+    return fresh_env("ENABLE_PROACTIVE_REPLY", "1", refresh=True).lower() in ("1", "true", "yes", "on")
 
 
 def proactive_reply_cooldown_minutes() -> int:

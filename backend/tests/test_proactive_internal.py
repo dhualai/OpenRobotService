@@ -333,23 +333,103 @@ async def test_service_attachment_only_edit_and_delete_keep_correct_pending_ids(
         assert not proactive.snapshot(db, 7)["pending_ids"]
 
 
-async def test_pending_table_migration_is_idempotent_for_create_all():
-    import runpy
-    from pathlib import Path
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
+async def test_optional_pending_table_bootstrap_and_failure_isolation(monkeypatch):
     from sqlalchemy import inspect
+    from sqlalchemy.exc import OperationalError
+    from app.models.task_proactive_pending import create_service_tables
 
-    path = Path(__file__).resolve().parents[1] / "alembic/versions/bc0945a816ef_proactive_pending.py"
-    migration = runpy.run_path(str(path))
     engine = create_engine("sqlite://")
-    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-        conn.exec_driver_sql("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
-        migration["upgrade"]()
-        migration["upgrade"]()
-        table = proactive.TaskProactivePending.__table__
-        assert {c["name"] for c in inspect(conn).get_columns(table.name)} == set(table.columns.keys())
-        assert any(idx["column_names"] == ["ready_at"] for idx in inspect(conn).get_indexes(table.name))
-        migration["downgrade"]()
-        assert not inspect(conn).has_table(table.name)
+    table = proactive.TaskProactivePending.__table__
+    required = [Task.__table__, TaskComment.__table__]
+    with monkeypatch.context() as m:
+        m.setattr(table, "create", MagicMock(side_effect=OperationalError("DDL", {}, RuntimeError())))
+        create_service_tables(engine, required + [table])
+        assert inspect(engine).has_table("task_comments")
+        assert not inspect(engine).has_table(table.name)
+    for _ in range(2):
+        create_service_tables(engine, required + [table])
+    assert {c["name"] for c in inspect(engine).get_columns(table.name)} == set(table.columns.keys())
+    assert any(idx["column_names"] == ["ready_at"] for idx in inspect(engine).get_indexes(table.name))
     engine.dispose()
+
+
+@pytest.mark.parametrize("fault", ["missing", "write"])
+async def test_comment_survives_outbox_failure_and_recovers_once(local, monkeypatch, fault):
+    from sqlalchemy import event
+    from app.modules.tasks.services.ticket_service import TicketService
+    from app.modules.tasks.schemas.ticket import TicketCommentCreate, TicketCommentUpdate
+
+    _, engine, _ = local
+    table = proactive.TaskProactivePending.__table__
+    now = [1000]
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: now[0]))
+    def deny_write(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("INSERT INTO task_proactive_pending"):
+            from sqlalchemy.exc import OperationalError
+            raise OperationalError("insert pending", {}, RuntimeError())
+
+    if fault == "missing":
+        table.drop(engine)
+    else:
+        event.listen(engine, "before_cursor_execute", deny_write)
+    with Session(engine, expire_on_commit=False, autoflush=False) as db:
+        async def run_sync(fn, *args):
+            return fn(db, *args)
+        adapter = SimpleNamespace(run_sync=run_sync, add=db.add, commit=AsyncMock(side_effect=db.commit),
+                                  execute=AsyncMock(side_effect=db.execute), refresh=AsyncMock(side_effect=db.refresh),
+                                  delete=AsyncMock(side_effect=db.delete))
+        monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=db.get(Task, 7)))
+        monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
+        monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
+        monkeypatch.setattr(proactive, "enqueue_comment", AsyncMock())
+        first = await TicketService.add_comment(adapter, 7, TicketCommentCreate(content="评论必须保存"), "甲", {})
+        await TicketService.update_comment(adapter, 1, TicketCommentUpdate(content="更正任务号"), {})
+        other = await TicketService.add_comment(adapter, 7, TicketCommentCreate(content="随后删除"), "乙", {})
+        await TicketService.delete_comment(adapter, other.id)
+        first_id = first.id
+    if fault == "missing":
+        table.create(engine)
+    else:
+        event.remove(engine, "before_cursor_execute", deny_write)
+    now[0] += proactive.QUIET_SECONDS
+    with Session(engine) as db:
+        assert db.get(TaskComment, first_id).content == "评论必须保存"
+        assert db.get(TaskComment, 1).content == "更正任务号"
+        assert proactive.due_tasks(db) == [7]
+        snap = proactive.snapshot(db, 7)
+        assert snap["pending_ids"] == [first_id, 1] and snap["edited_ids"] == [1]
+        for op in ("claim", "publish"):
+            result = proactive.change(db, 7, proactive.Change(operation=op, token="a", revision=snap["revision"],
+                                                               anchor=first_id, content="补偿成功"))
+            assert result["ok"]
+            db.commit()
+        assert proactive.due_tasks(db) == []
+        assert not proactive.snapshot(db, 7)["pending_ids"]
+        assert db.query(TaskComment).filter_by(created_by="U老师").count() == 1
+
+
+async def test_concurrent_claims_renewal_and_expired_owner_cannot_publish(local, monkeypatch):
+    import asyncio
+    app, engine, broadcast = local
+    now = [1000]
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: now[0]))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local", headers=KEY) as client:
+        async def apply(op, token):
+            await asyncio.sleep(0)
+            resp = await client.post(URL, json=dict(operation=op, token=token, anchor=1, content="一次结论"))
+            return resp.json()["ok"]
+        contenders = [str(i) for i in range(12)]
+        claims = await asyncio.gather(*(apply("claim", x) for x in contenders))
+        assert sum(claims) == 1
+        owner = contenders[claims.index(True)]
+        now[0] += proactive.CLAIM_TTL - 1
+        assert not await apply("renew", "other")
+        assert await apply("renew", owner)
+        now[0] += 10
+        assert not await apply("claim", "other")
+        now[0] += proactive.CLAIM_TTL
+        assert not await apply("renew", owner)
+        assert await apply("claim", "new")
+        assert not await apply("publish", owner)
+        assert sum(await asyncio.gather(*(apply("publish", "new") for _ in contenders))) == 1
+        broadcast.assert_awaited_once()

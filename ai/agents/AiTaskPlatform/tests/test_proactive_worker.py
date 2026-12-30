@@ -841,3 +841,150 @@ def test_judge_redacts_sensitive_values_before_clipping():
     prompt = w.build_judge_prompt(snap, w._evaluate_gate(snap))
     for secret in ("secret-abc", "abcdefghi123", "13800001111", "pass phrase", "forgotten", "secretXYZ"):
         assert secret not in prompt
+
+
+async def test_review_and_publish_share_safe_body(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "网关返回 422，任务未入队")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = ['{"action":"reply","purpose":"risk"}',
+        json.dumps(dict(publish=True, value="risk", basis="任务未入队", delta="请先核对目的地字段"))]
+    agent = _draft_agent(monkeypatch, snap["comments"], "请先核对目的地字段。token=example-only-123，电话13800001111")
+    await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    reviewed = json.loads(judge.complete.await_args.kwargs["prompt"])["candidate"]
+    assert "example-only-123" not in reviewed and "13800001111" not in reviewed
+    state["publish"].assert_awaited_once()
+    assert state["publish"].await_args.args[1] == reviewed
+
+
+async def test_switch_off_during_review_prevents_publication_and_retries(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "目的地为空")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    async def answer(**kw):
+        if "candidate" not in kw["prompt"]:
+            return '{"action":"reply","purpose":"risk"}'
+        monkeypatch.setattr(w, "proactive_reply_enabled", lambda: False)
+        return json.dumps(dict(publish=True, value="risk", basis="目的地为空", delta="请核对目的地字段"))
+    agent = _draft_agent(monkeypatch, snap["comments"], "请核对目的地字段。")
+    llm = AsyncMock()
+    llm.complete.side_effect = answer
+    result = await w.evaluate_proactive_reply(7, llm=llm, agent=agent)
+    assert result["reason"] == "disabled"
+    state["publish"].assert_not_awaited()
+    state["retry"].assert_not_awaited()
+    assert state["finish"][0]["reason"] == "disabled"
+
+
+async def test_disabled_backlog_does_not_reopen_on_resume(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "@U老师 旧问题"), _c(2, "乙", "停用期间的补充")])
+    snap.update(pending_ids=[1, 2], event_times={"1": 10, "2": 15}, revision="before")
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    llm = _FakeLLM('{"action":"skip","reason":"无需回复"}')
+    result = await w.evaluate_proactive_reply(7, comment_id=0, disabled_through=20, llm=llm)
+    assert result["reason"] == "disabled" and llm.calls == 0
+    w._checkpoint_skip.assert_awaited_once()
+    snap["comments"].append(_c(3, "乙", "新的现场问题"))
+    snap["pending_ids"].append(3)
+    snap["event_times"]["3"] = 21
+    result = await w.evaluate_proactive_reply(7, comment_id=0, disabled_through=20, llm=llm)
+    assert result["reason"] == "无需回复" and llm.calls == 1
+    assert len(state["claims"]) == 1
+
+
+@pytest.mark.parametrize("tail_ai", [True, False])
+async def test_history_edit_stays_in_generation_and_correction_review(monkeypatch, tail_ai):
+    rows = [_c(1, "甲", "更正，同一请求 HTTP 422 未入队")]
+    rows.extend(_c(i, "甲", "早先的发言") for i in range(2, 18))
+    rows.append(_c(18, "U老师", "初步推测车辆离线"))
+    if not tail_ai:
+        rows.append(_c(19, "乙", "稍后看"))
+    snap = _snapshot(rows, metadata={"ai_proactive_checked_comment_id": rows[-1]["id"]})
+    snap.update(pending_ids=[1], edited_ids=[1], revision="after")
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    agent = _draft_agent(monkeypatch, rows, "撤回离线推测，任务被网关拒绝。")
+    llm = AsyncMock()
+    llm.complete.side_effect = ['{"action":"reply","purpose":"correction"}',
+         json.dumps(dict(publish=True, value="correction", previous="初步推测车辆离线",
+                         basis="HTTP 422 未入队", delta="撤回离线推测"))]
+    original = agent.discuss
+    agent.discuss = AsyncMock(side_effect=original)
+    result = await w.evaluate_proactive_reply(7, comment_id=0, llm=llm, agent=agent)
+    assert result.get("comment_id") == 88
+    material = agent.discuss.await_args.kwargs["context"]["_direct_material"]
+    assert material[-1] == ("new_human", rows[0]["content"])
+    state["publish"].assert_awaited_once()
+    snap["edited_ids"] = []
+    if tail_ai:
+        assert w._evaluate_gate(snap)["reason"] == "already_replied"
+
+
+async def test_clarification_cannot_cite_its_own_candidate():
+    candidate = "把分散的接口文档放在同一处，方便大家查。"
+    judge = _FakeLLM(json.dumps(dict(publish=True, value="clarification", basis=candidate, delta="方便大家查")))
+    result = await w.review_reply(judge, {"description": "各模块已有接口统一文档入口"},
+                                  [("new_human", "我也没看懂")], candidate, "")
+    assert result == {"publish": False, "value": "unsupported"}
+
+
+def test_emergency_stop_is_not_cached(monkeypatch, tmp_path):
+    import ai.config as config
+
+    env = tmp_path / "local.env"
+    monkeypatch.setattr(config, "_ENV_FILE", env)
+    monkeypatch.setattr(config, "_hot_env_cache", {})
+    env.write_text("ENABLE_PROACTIVE_REPLY=1", encoding="utf-8")
+    assert config.proactive_reply_enabled()
+    env.write_text("ENABLE_PROACTIVE_REPLY=0", encoding="utf-8")
+    assert not config.proactive_reply_enabled()
+
+
+async def test_long_run_renews_and_stops_when_cancelled(monkeypatch):
+    renewed = asyncio.Event()
+    async def renew(tid, token):
+        assert tid == 7 and token == "owner"
+        renewed.set()
+        await asyncio.Event().wait()
+    call = AsyncMock(side_effect=renew)
+    monkeypatch.setattr(w, "_RENEW_SECONDS", 0.001)
+    monkeypatch.setattr(w, "_renew_claim", call)
+    monkeypatch.setattr(w, "proactive_reply_enabled", lambda: True)
+    async def run():
+        async with w._renew_while_running(7, "owner"):
+            await asyncio.Event().wait()
+    job = asyncio.create_task(run())
+    await asyncio.wait_for(renewed.wait(), 2)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    call.assert_awaited_once_with(7, "owner")
+
+
+async def test_stop_then_resume_invalidates_old_generation(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "网关返回 422，任务未入队")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = ['{"action":"reply","purpose":"risk"}',
+        json.dumps(dict(publish=True, value="risk", basis="任务未入队", delta="核对目的地字段"))]
+    agent = _draft_agent(monkeypatch, snap["comments"], "核对目的地字段。")
+    redis = AsyncMock()
+    redis.get.return_value = b"1234.5"
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent,
+        same_activation=lambda: w._same_activation(redis, "q", None))
+    assert result["reason"] == "disabled"
+    state["publish"].assert_not_awaited()
+    state["retry"].assert_not_awaited()
+
+
+async def test_hung_investigation_stops_renewing_and_retries_silently(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "有一份调度日志")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    monkeypatch.setattr(w, "_MAX_RUN_SECONDS", .02)
+    agent = AsyncMock()
+    async def hang(**kwargs):
+        await asyncio.Event().wait()
+    agent.discuss.side_effect = hang
+    llm = _FakeLLM('{"action":"investigate","source":"knowledge","query":"如何核对调度条件？"}')
+    result = await w.evaluate_proactive_reply(7, llm=llm, agent=agent)
+    assert result["reason"] == "discuss_error"
+    state["publish"].assert_not_awaited()
+    state["retry"].assert_awaited_once()
