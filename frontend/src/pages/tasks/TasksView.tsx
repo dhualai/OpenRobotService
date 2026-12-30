@@ -73,6 +73,7 @@ interface Ticket {
   curr_step_id?: number | null;
   curr_step_name?: string | null;
   curr_step_agreed?: boolean;
+  review_pending_mine?: boolean;
   step_last_updated_by?: 'assigned' | 'creator' | null;
   // 当前登录用户是否已关注（卡片星标）
   is_followed?: boolean;
@@ -197,6 +198,7 @@ const sameTicketItems = (a: Ticket[], b: Ticket[]) =>
     const o = b[i];
     return t.id === o.id && t.updated_at === o.updated_at && t.status === o.status
       && t.curr_step_id === o.curr_step_id && t.curr_step_agreed === o.curr_step_agreed
+      && t.review_pending_mine === o.review_pending_mine && t.step_last_updated_by === o.step_last_updated_by
       && !!t.is_followed === !!o.is_followed;
   });
 
@@ -385,11 +387,6 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
     && !t.curr_step_agreed
     && (t.status === 'new' || t.status === 'in_progress')
     && !myTurn;
-  // 需求评审待办：需求单处于「评审」阶段，需要当前用户参与打分。
-  // （后端待我处理已按「我是评审参与人 + 评审阶段」过滤纳入，此处仅做角标展示。）
-  const reviewPendingMine = t.ticket_type === 'requirement'
-    && (t.curr_step_name || '').trim() === '评审'
-    && (t.status === 'in_progress' || t.status === 'new');
 
   return (
     <div
@@ -576,7 +573,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
             </span>
           )}
           {/* 需求评审待办：需求单处于「评审」阶段，需要我参与打分 */}
-          {reviewPendingMine && (
+          {t.review_pending_mine && (
             <span
               title="需求单评审阶段，需要你参与打分"
               style={{
@@ -1321,7 +1318,13 @@ export default function TasksView() {
     return merged;
   }, [tickets, relatedTickets, view]);
 
-  const allParents = useMemo(() => parentIds(allTickets), [allTickets]);
+  // 关联记录只提供上下文；待办主列表和分页均以服务端实际命中项为准。
+  const visibleTickets = relevanceFilter === 'mine' ? tickets : allTickets;
+  const contextTickets = allTickets.slice(visibleTickets.length);
+  const allParents = useMemo(() => {
+    const parents = parentIds(visibleTickets);
+    return new Set(visibleTickets.map((t) => String(t.id)).filter((id) => parents.has(id)));
+  }, [visibleTickets]);
   const toggleIn = (set: Set<string>, id: string) => {
     const n = new Set(set);
     if (n.has(id)) n.delete(id); else n.add(id);
@@ -1334,11 +1337,11 @@ export default function TasksView() {
   const handleCollapseAll = useCallback(() => setCollapsed(new Set(allParents)), [allParents]);
 
   // 关系图构建（graph 内已做 number→string id 归一、DONE 终态判断）
-  // flatRefs 只用于扁平视图，用当前页 tickets；rows 用于关系视图，all + visible 都用合并后的 allTickets
+  // 保留完整关系用于依赖提示，只有 visibleTickets 生成主列表行。
   const flatRefs = useMemo(() => buildFlatRefs(tickets, tickets), [tickets]);
   const rows = useMemo(
-    () => buildRelationRows(allTickets, allTickets, collapsed),
-    [allTickets, collapsed],
+    () => buildRelationRows(allTickets, visibleTickets, collapsed),
+    [allTickets, visibleTickets, collapsed],
   );
 
   // username / user_id → avatar_resource_id 查找表：用于工单卡片创建人/处理人头像渲染。
@@ -1536,9 +1539,9 @@ export default function TasksView() {
   }, [search, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
   const fetchTickets = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
-    if (!silent) setLoading(true);
     try {
       // 相关性基础过滤（全部/项目相关/待我处理/与我相关）；
       // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致。
@@ -1570,6 +1573,7 @@ export default function TasksView() {
         skipCache: true,
       });
 
+      if (fetchTicketsRef.current !== fetchTickets) return;
       // 回包与当前数据一致时复用旧引用，避免轮询触发整列表无效重渲染
       const items = data.items || [];
       const related = data.related_tickets ?? [];
@@ -1591,13 +1595,18 @@ export default function TasksView() {
         relatedTickets: related,
       });
     } catch (err) {
-      if (!silent) {
+      if (!silent && fetchTicketsRef.current === fetchTickets) {
+        setTickets([]);
+        setRelatedTickets([]);
+        setTotal(0);
         Toast({ message: `加载失败: ${err instanceof Error ? err.message : ''}`, theme: 'error' });
       }
     } finally {
       isFetchingRef.current = false;
       hasFetchedTicketsOnceRef.current = true;
-      if (!silent) setLoading(false);
+      if (fetchTicketsRef.current !== fetchTickets) {
+        void fetchTicketsRef.current();
+      } else setLoading(false);
     }
   }, [page, listExtraFilters, relevanceFilter, username, userId, projectIds, sortBy, sortOrder, canViewAllTasks, view,
     search, statusFilter, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter,
@@ -1811,6 +1820,7 @@ export default function TasksView() {
         body: JSON.stringify({ queries }),
         skipCache: true,
       });
+      if (fetchCountsRef.current !== fetchRelevanceCounts) return;
       const next: Record<string, number> = {};
       relevanceOptions.forEach((option, i) => {
         const v = totals?.[i];
@@ -1822,9 +1832,14 @@ export default function TasksView() {
       // 计数失败保持旧角标，不打扰页面
     } finally {
       countsFetchingRef.current = false;
+      if (fetchCountsRef.current !== fetchRelevanceCounts) void fetchCountsRef.current();
     }
   }, [relevanceOptions, listExtraFilters, statuses, username, userId, projectIds, canViewAllTasks]);
   fetchCountsRef.current = fetchRelevanceCounts;
+
+  // 批量角标与列表可能在不同时间返回，当前待办使用列表的分页总数。
+  const categoryCount = (key: string) =>
+    key === 'mine' && relevanceFilter === 'mine' && !loading ? total : relevanceCounts[key];
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
   useEffect(() => { if (tasksRefreshKey > 0) fetchRelevanceCounts(); }, [tasksRefreshKey]);
@@ -2381,7 +2396,7 @@ export default function TasksView() {
                   onClick={() => { handleRelevanceChange(option.value); }}
                 >
                   {option.label}
-                  <TaskCountBadge count={relevanceCounts[option.value]} />
+                  <TaskCountBadge count={categoryCount(option.value)} />
                 </button>
               ))}
               <span className="tasks-view__filter-divider" aria-hidden="true" />
@@ -2561,6 +2576,16 @@ export default function TasksView() {
               />
             ))
           )}
+          {!loading && contextTickets.length > 0 && (
+            <details className="tasks-context" key={page}>
+              <summary>关联工单（{contextTickets.length}） · 不计入本页待办</summary>
+              {contextTickets.map((t) => (
+                <button type="button" key={t.id} onClick={() => openDetail(t.id)}>
+                  #{t.id} · {t.title}
+                </button>
+              ))}
+            </details>
+          )}
           <Pagination current={page} total={total} pageSize={pageSize} onChange={setPage} />
         </div>
       </div>
@@ -2578,7 +2603,7 @@ export default function TasksView() {
                   onClick={() => { draftRelevanceChange(option.value); }}
                 >
                   {option.label}
-                  <TaskCountBadge count={relevanceCounts[option.value]} />
+                  <TaskCountBadge count={categoryCount(option.value)} />
                 </button>
               ))}
             </div>

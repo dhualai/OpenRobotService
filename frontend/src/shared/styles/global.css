@@ -4108,6 +4108,9 @@ html, body, #root {
 }
 /* 任务卡片（马卡龙极简：surface-card 白卡 + 柔和阴影 + 大圆角，状态为唯一带色文字） */
 .tasks-cards { padding: 8px 14px 24px; }
+.tasks-context { margin-top: 16px; padding: 12px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 13px; }
+.tasks-context summary { cursor: pointer; }
+.tasks-context button { display: block; width: 100%; padding: 10px 0; border: 0; background: none; color: var(--blue-2); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .task-card2 {
   background: color-mix(in oklab, var(--card) 92%, transparent);
   border-radius: var(--radius-2xl);
