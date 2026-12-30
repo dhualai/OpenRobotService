@@ -467,6 +467,15 @@ async def _sync_kb_supplement_assignee(db: AsyncSession, ticket, assignee: str, 
         q = await db.get(KbSupplementQuestion, str(qid))
         if q is None:
             return
+        _old_assignee = q.assignee_id
+        _changed = bool(_old_assignee and assignee
+                        and not same_identity(str(_old_assignee), str(assignee)))
+        if _changed:
+            # 转派给另一人：上一轮的审核驳回意见是写给原接单人的，不带进新接单人的页面；
+            # 「已驳回/补充中」对新人来说就是一张待填写的单，重置回 ticketed。
+            if q.status in ("rejected", "drafting"):
+                q.status = "ticketed"
+            q.review_comment = None
         q.assignee_id = assignee
         q.assignee_name = assignee_name
         await db.commit()

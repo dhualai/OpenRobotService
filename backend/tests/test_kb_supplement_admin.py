@@ -33,6 +33,9 @@ class _Scalars:
     def all(self):
         return self._rows
 
+    def first(self):
+        return self._rows[0] if self._rows else None
+
 
 class _Res:
     def __init__(self, rows=None):
@@ -638,3 +641,122 @@ def test_approve_allows_self_assigned_ticket_creator(make_client, db, tmp_path):
 def test_supplement_default_deadline_is_30_days():
     now = datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc)
     assert ks._default_supplement_deadline(now) - now == timedelta(days=30)
+
+
+def test_detail_heals_stale_rejected_after_transfer(make_client, db):
+    """被驳回后转派给新人：新接单人没有草稿 → 旧驳回状态清掉，回待填写，不展示前任的驳回理由。"""
+    q = _q(status="rejected", assignee_id="u-new", assignee_name="吴彦清",
+           review_comment="希望给出相关图示来解释路径依赖中不同颜色路径代表的含义")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-new", created_by="u-hu")
+    old_draft = SimpleNamespace(id=1, question_id="q1", author_id="u-old",
+                                author_name="旧人", content_md="旧答案", media=None,
+                                is_merged=False, updated_at=None)
+    db.get.side_effect = lambda model, pk: q if model is KbSupplementQuestion else t
+    db.execute.return_value = _Res(rows=[old_draft])
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks, "same_identity", side_effect=lambda a, b: a == b):
+        body = make_client({"id": "u-new", "username": "wuyq", "name": "吴彦清",
+                            "permissions": [], "roles": {}}).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+    data = body["data"]
+    assert q.status == "ticketed"
+    assert q.review_comment is None
+    assert data["status"] == "ticketed"
+    assert data["review_comment"] == ""
+    db.commit.assert_awaited()
+
+
+def test_detail_keeps_rejected_for_original_assignee(make_client, db):
+    """原接单人本人的草稿还在 → 仍展示驳回原因（正常修改后重提）。"""
+    q = _q(status="rejected", assignee_id="u-x", assignee_name="X",
+           review_comment="请补充图示")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-x", created_by="u-hu")
+    own_draft = SimpleNamespace(id=2, question_id="q1", author_id="u-x",
+                                author_name="X", content_md="答案", media=None,
+                                is_merged=False, updated_at=None)
+    db.get.side_effect = lambda model, pk: q if model is KbSupplementQuestion else t
+    db.execute.return_value = _Res(rows=[own_draft])
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks, "same_identity", side_effect=lambda a, b: a == b):
+        body = make_client(ASSIGNEE).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+    assert q.status == "rejected"
+    assert body["data"]["review_comment"] == "请补充图示"
+
+
+def test_detail_exposes_reassign_reason_only_to_assignee_and_reviewers(make_client, db):
+    """转派原因：接单人/审核人可见；无关的人看不到。"""
+    q = _q(status="ticketed", assignee_id="u-x", assignee_name="X")
+    t = _ticket(status=TicketStatus.IN_PROGRESS, assigned_to="u-x", created_by="u-hu")
+
+    def get(model, pk):
+        return q if model is KbSupplementQuestion else t
+
+    db.get.side_effect = get
+    with patch.object(ks, "to_user_id", side_effect=lambda v: v), \
+         patch.object(ks, "_latest_reassign_reason", new=AsyncMock(return_value="阶段交接给吴彦清")), \
+         patch.object(ks.TicketService, "_get_user_map",
+                      new=AsyncMock(return_value={"u-x": "X", "u-hu": "胡健楠"})):
+        assignee_body = make_client(ASSIGNEE).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+        operator_body = make_client(OPERATOR).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+        other_body = make_client(OTHER).get(
+            "/api/admin/kb/supplement-questions/q1").json()
+    assert assignee_body["data"]["ticket_reassign_reason"] == "阶段交接给吴彦清"
+    assert operator_body["data"]["ticket_reassign_reason"] == "阶段交接给吴彦清"
+    assert other_body["data"]["ticket_reassign_reason"] == ""
+
+
+def test_latest_reassign_reason_reads_log_and_falls_back_to_kind():
+    from app.models.task import OperationType, TaskOperationLog
+
+    class _Scalars:
+        def __init__(self, row):
+            self._row = row
+
+        def first(self):
+            return self._row
+
+    def _run(detail):
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=SimpleNamespace(
+            scalars=lambda: _Scalars(SimpleNamespace(detail=detail))))
+        return asyncio.run(ks._latest_reassign_reason(db, 1499))
+
+    assert _run({"reason": "阶段交接给吴彦清", "kind": "stage"}) == "阶段交接给吴彦清"
+    assert _run({"kind": "stage"}) == "阶段转派"
+    assert _run(None) == ""
+
+
+def test_sync_kb_supplement_assignee_resets_old_rejection_state():
+    """转派给另一人时清掉原接单人的驳回原因，并把 rejected/drafting 重置为新人的待填写。"""
+    from app.modules.tasks.api import task as task_mod
+
+    async def _run(q_status, old_id="u-old", new_id="u-new"):
+        q = _q(status=q_status, assignee_id=old_id, assignee_name="旧人",
+               review_comment="给旧人的驳回意见")
+        db = MagicMock()
+        db.get = AsyncMock(return_value=q)
+        db.commit = AsyncMock()
+        ticket = SimpleNamespace(
+            id=1499, metadata_info={"ticket_kind": "kb_supplement",
+                                    "supplement_question_id": "q1"})
+        with patch.object(task_mod, "same_identity",
+                          side_effect=lambda a, b: a == b):
+            await task_mod._sync_kb_supplement_assignee(db, ticket, new_id, "新人")
+        return q
+
+    q1 = asyncio.run(_run("rejected"))
+    assert q1.status == "ticketed"
+    assert q1.review_comment is None
+    assert q1.assignee_id == "u-new" and q1.assignee_name == "新人"
+
+    q2 = asyncio.run(_run("drafting"))
+    assert q2.status == "ticketed"
+    assert q2.review_comment is None
+
+    # 仍指派给同一个人（非转派）：保留驳回原因和状态
+    q3 = asyncio.run(_run("rejected", old_id="u-old", new_id="u-old"))
+    assert q3.status == "rejected"
+    assert q3.review_comment == "给旧人的驳回意见"

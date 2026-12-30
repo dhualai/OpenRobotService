@@ -186,11 +186,20 @@ export default function KnowledgeSupplementDetail() {
       {/* 用户投稿：提交时系统检索到的已入库相似知识，供审核判断是否重复 */}
 
       {/* 审核驳回 / 接单人退回原因（此前退回原因只写服务端日志、页面看不到） */}
-      {!!q.review_comment && (
+      {/* 驳回意见只给知识库审核侧（审核人/管理员）看，避免被转派的新接单人看到前任的驳回原因 */}
+      {(me?.can_review || me?.can_ticket) && !!q.review_comment && (
         <div className="ksd-sec" style={{ background: '#fef2f2', border: '1px solid #fecaca' }}>
           <h4>审核驳回 <span className="who">最近一次审核意见</span></h4>
           <div style={{ fontSize: 13.5, color: '#991b1b', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
             {q.review_comment}
+          </div>
+        </div>
+      )}
+      {!!q.ticket_reassign_reason && (
+        <div className="ksd-sec" style={{ background: '#f0f9ff', border: '1px solid #bae6fd' }}>
+          <h4>转派原因 <span className="who">最近一次人工转派说明</span></h4>
+          <div style={{ fontSize: 13.5, color: '#0e7490', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+            {q.ticket_reassign_reason}
           </div>
         </div>
       )}
