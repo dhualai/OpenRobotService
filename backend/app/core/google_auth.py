@@ -9,6 +9,9 @@
   issuer=accounts.google.com + 强制要求 exp/iat/iss/aud/sub。
 - kid 缓存 6 小时；未知 kid（Google 轮换密钥）时强制刷新一次，刷新失败回退
   旧缓存再试一次，仍失败才报 503/401。
+- 时钟容差 30 秒（leeway）：2026-12-30 事故——服务器时钟漂移慢 11.9 秒，
+  Google token 的 iat 被判为“尚未生效”（ImmatureSignatureError），验签全挂
+  但对外只显示「登录凭据无效」。服务器已接 NTP；代码上加 leeway 兜住小偏差。
 - 自动建号（2026-12-15 用户确认）：首登按 external_credentials.google.sub →
   users.email（仅 email_verified 时）匹配存量用户，都未命中则自动建号
   （默认 user 角色，status=active）；密码为随机值，该账号不走账密通道。
@@ -33,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 _GOOGLE_ISSUER = "https://accounts.google.com"
 _JWKS_CACHE_TTL = 6 * 3600
+# 验签时钟容差：服务器时钟漂移时 Google 的 iat 会被判为“未来时间”，
+# 16 ppm 级漂移几天就能超 1 秒，给 30 秒容差兜底（2026-12-30 生产/测试双环境事故）。
+_CLOCK_SKEW_LEEWAY_SECONDS = 30
 # 默认角色解析（2026-12-17 修）：此前硬编码 role_e9351224，但各环境 roles 表里都没有这个 id
 # （prod 普通用户=role_1af8c2d2、test 普通用户=role_ef0c8cf7，后 8 位随机生成），
 # 导致 google 首登自动建号的默认角色分配恒失败（被 catch 不阻塞，但新号没有任何角色）。
@@ -125,11 +131,16 @@ def verify_google_id_token(credential: str) -> Dict[str, Any]:
                 algorithms=["RS256"],
                 audience=settings.GOOGLE_OAUTH_CLIENT_ID.strip(),
                 issuer=_GOOGLE_ISSUER,
+                leeway=_CLOCK_SKEW_LEEWAY_SECONDS,
                 options={"require": ["exp", "iat", "iss", "aud", "sub"]},
             )
             return claims
         except pyjwt.ExpiredSignatureError:
             raise GoogleAuthError("登录凭据已过期，请刷新页面重试")
+        except pyjwt.ImmatureSignatureError as exc:
+            # 签名/aud 已通过，只是 iat 超前服务器时钟（时钟漂移）
+            last_err = f"服务器时钟偏差: {exc}"
+            continue
         except pyjwt.InvalidAudienceError:
             raise GoogleAuthError("登录凭据与站点不匹配")
         except pyjwt.PyJWTError as exc:
