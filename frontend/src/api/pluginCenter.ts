@@ -4,9 +4,21 @@
  * 在线插件开发（真实 LLM 生成规格 → 确认开发 → 轮询进度 → 下载插件包）、插件目录、开发任务列表。
  */
 import API_CONFIG from '@/config/api';
-import { fetchWithAuth } from '@/api/ai';
+import { fetchWithAuth, listAiReferenceTickets, type AiReferenceTicket } from '@/api/ai';
+import { createRequest } from '@/api/client';
+import type { PluginTicketDetail } from '@/shared/utils/pluginTicket';
 
 const BASE = `${API_CONFIG.AI.BASE_URL}/plugin-center`;
+const taskRequest = createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务');
+
+export type PluginTicket = AiReferenceTicket;
+export type { PluginTicketDetail };
+
+export const listPluginTickets = (keyword = '', limit = 30): Promise<PluginTicket[]> =>
+  listAiReferenceTickets(keyword, limit);
+
+export const fetchPluginTicketDetail = (ticketId: number | string): Promise<PluginTicketDetail> =>
+  taskRequest<PluginTicketDetail>(`/${Number(ticketId)}?load_comments=true`, { skipCache: true });
 
 export interface PluginCatalogItem {
   id: string;
