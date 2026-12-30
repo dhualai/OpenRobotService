@@ -12,6 +12,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
   const [base, setBase] = useState(snapshot);
   const [content, setContent] = useState(snapshot.draft_content ?? snapshot.pending_content ?? snapshot.content ?? '');
   const dual = product === 'usp' && snapshot.draft_supported && !knowledgePath;
+  const paired = dual && Boolean(base.release_task_id || base.release_requires_both);
   const [customer, setCustomer] = useState(snapshot.customer_draft_content ?? snapshot.customer_content ?? '');
   const [reviewed, setReviewed] = useState(false);
   const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
@@ -27,6 +28,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
 
   const save = async (publish = false, customerOnly = false) => {
     if (!base.revision || !base.can_edit || needsRefresh || picking || busy) return;
+    if (paired && (customerOnly || (publish && (!reviewed || !customer.trim() || !content.trim())))) return;
     if ((publish || customerOnly) && reviewed && !customer.trim()) return;
     setBusy(true);
     setError('');
@@ -69,11 +71,16 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
     }
   };
 
+  const customerReview = <label className="usp-hint">
+          <input type="checkbox" checked={reviewed} disabled={busy || picking || !customer.trim()}
+            onChange={e => setReviewed(e.target.checked)} /> 我已审核客户版，确认可在「我要摇人」公开
+        </label>;
+
   return <div className="usp-editor-backdrop">
     <div className="usp-editor usp-release-editor" role="dialog" aria-modal="true" aria-label="编辑 Release 与 tip">
       <h3>编辑 Release 与 tip · v{base.version_id}</h3>
-      <p className="usp-release-notice">{dual ? '客户版需单独确认，发布后所有登录用户均可查看。' : 'Release 将公开，请勿包含敏感信息'}</p>
-      <p className="usp-hint">{base.draft_supported ? '草稿仅编辑人员可见。核对内容后，可在版本页发布。' : '只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。'}</p>
+      <p className="usp-release-notice">{paired ? '研发版和客户版将一起发布。发布后，所有登录用户均可查看客户版。' : dual ? '客户版需单独确认，发布后所有登录用户均可查看。' : 'Release 将公开，请勿包含敏感信息'}</p>
+      <p className="usp-hint">{paired && base.release_task_id ? `发布成功后，版本单 #${base.release_task_id} 将自动标记为处理完成。保存草稿不改变工单状态。` : base.draft_supported ? '草稿仅编辑人员可见。核对内容后，可在版本页发布。' : '只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。'}</p>
       {base.sync_warning && <p className="usp-error" role="alert">{base.sync_warning}</p>}
       {(compared || base.pending_content != null) && <section className="usp-release-comparison" aria-label="服务器当前内容">
         <div><h4>服务器当前内容</h4><pre>{base.draft_content ?? base.content ?? ''}</pre><h4>服务器当前 tip</h4><pre>{base.draft_tip ?? base.tip ?? ''}</pre>{dual && <><h4>服务器当前客户版</h4><pre>{base.customer_draft_content ?? base.customer_content}</pre></>}</div>
@@ -87,10 +94,7 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
             placeholder="按新增功能、功能优化、问题修复分组，说明用户能做什么、哪些问题已解决。"
             onChange={e => { setCustomer(e.target.value); setReviewed(false); }} />
         </label>
-        <label className="usp-hint">
-          <input type="checkbox" checked={reviewed} disabled={busy || picking || !customer.trim()}
-            onChange={e => setReviewed(e.target.checked)} /> 我已审核客户版，确认可在「我要摇人」公开
-        </label>
+        {!paired && customerReview}
       </>}
       {knowledgePath && <p className="usp-hint">知识库编辑只更新正文，版本 tip 保持不变。</p>}
       {!picking && <button className="usp-button" type="button" disabled={busy} onClick={() => setPicking(true)}>从工单生成 AI 草稿</button>}
@@ -122,16 +126,22 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
         changes={featureChanges} content={content} disabled={busy || picking} onChange={setFeatureChanges} />}
       {error && <p className="usp-error" role="alert">{error}</p>}
       {needsRefresh && <button className="usp-button" type="button" disabled={busy || picking} onClick={refresh}>载入最新版本进行比较</button>}
+      <div className={paired ? 'usp-release-publish' : undefined}>
+      {paired && customerReview}
       <div className="usp-editor__actions">
         <button className="usp-button" type="button" disabled={busy} onClick={onClose}>取消</button>
-        <button className="usp-button usp-button--primary" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={() => save()}>{busy ? '正在处理…' : base.draft_supported ? '保存草稿' : '保存 Release'}</button>
-        {base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save(true)}>{dual && reviewed ? '发布两版' : dual && customer.trim() ? '仅发布研发版' : '确认发布'}</button>}
-        {dual && base.content && reviewed && <button className="usp-button" type="button"
+        <button className={paired ? 'usp-button' : 'usp-button usp-button--primary'} type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision} onClick={() => save()}>{busy ? '正在处理…' : base.draft_supported ? '保存草稿' : '保存 Release'}</button>
+        {paired && <button className="usp-button usp-button--primary" type="button"
+          disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !reviewed || !content.trim() || !customer.trim()}
+          onClick={() => save(true)}>{base.release_task_id ? '发布两版并完成工单' : '发布两版'}</button>}
+        {!paired && base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save(true)}>{dual && reviewed ? '发布两版' : dual && customer.trim() ? '仅发布研发版' : '确认发布'}</button>}
+        {!paired && dual && base.content && reviewed && <button className="usp-button" type="button"
           title="只更新客户版，研发版如有修改请先保存草稿"
           disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision ||
             content !== (base.draft_content ?? base.content) || tip !== (base.draft_tip ?? base.tip ?? '') ||
             featureChanges !== base.feature_changes}
           onClick={() => save(false, true)}>仅发布客户版</button>}
+      </div>
       </div>
     </div>
   </div>;

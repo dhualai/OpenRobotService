@@ -48,6 +48,7 @@ export type UspChangeRecord = {
 };
 
 export type UspKnowledgeRelease = {
+  release_task_id?: string; release_requires_both?: boolean; completed_release_task_id?: string;
   version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string>;
   tip?: string; revision?: string; can_edit?: boolean; updated_by?: string | null; updated_by_name?: string | null;
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;

@@ -52,6 +52,9 @@ def release_view(row, *, can_edit=False):
             draft = meta["release_state"]
         customer = meta.get("customer_release_state") or {}
         customer_draft = meta.get("customer_release_draft") or {}
+        handoff = meta.get("release_handoff") or {}
+        # 打回重进可能仍然使用同一份草稿。旧编辑器不能完成新一轮交接。
+        handoff_key = f"|{handoff['id']}" if handoff.get("id") else ""
         result.update(
             customer_content=customer.get("content"),
             customer_published_at=customer.get("published_at"),
@@ -62,7 +65,7 @@ def release_view(row, *, can_edit=False):
             change_records=(draft if "content" in draft else published).get("change_records", []),
             feature_changes=(draft if "content" in draft else published).get("feature_changes", []),
             generation_status=(meta.get("release_generation") or {}).get("status"),
-            revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}|{customer.get('head', '')}|{customer_draft.get('head', '')}"),
+            revision=digest(f"{row.version_id}|{published.get('head', '')}|{draft.get('head', '')}|{customer.get('head', '')}|{customer_draft.get('head', '')}{handoff_key}"),
         )
     return result
 
@@ -88,7 +91,7 @@ def draft_record(content, tip, actor, *, source, task_ids=(), feature_changes=()
 
 
 def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature_changes=None,
-               customer_content=None, publish_customer=False, change_records=None):
+               customer_content=None, publish_customer=False, change_records=None, commit=True):
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES or len(tip) > 10000:
         raise HTTPException(422, "Release 不超过 128 KiB，版本 tip 不超过 10000 字")
     if publish and not content.strip():
@@ -113,7 +116,8 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
             if not publish:
                 # 单独发布客户版不触碰研发草稿、功能表及生成任务。
                 row.version_meta = meta
-                db.commit()
+                if commit:
+                    db.commit()
                 return release_view(row, can_edit=True)
         elif customer_content.strip() != (meta.get("customer_release_state") or {}).get("content", ""):
             meta["customer_release_draft"] = customer
@@ -148,5 +152,6 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     if generation and generation.get("status") != "completed":
         meta["release_generation"] = {"task_id": generation["task_id"], "status": "superseded"}
     row.version_meta = {**meta, "configuration_locked": True}
-    db.commit()
+    if commit:
+        db.commit()
     return release_view(row, can_edit=True)

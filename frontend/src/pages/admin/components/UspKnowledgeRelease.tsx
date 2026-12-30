@@ -10,8 +10,8 @@ import UspReleaseHistory from './UspReleaseHistory';
 import '@/shared/styles/usp-product.css';
 import './UspKnowledgeRelease.css';
 
-export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, onEditingChange, openEditor, children }: {
-  versionId?: string; knowledgePath?: string; openEditor?: boolean; onEdit?: () => void; onEditingChange?: (editing: boolean) => void; children?: ReactNode;
+export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, onEditingChange, openEditor, onTaskCompleted, children }: {
+  versionId?: string; knowledgePath?: string; openEditor?: boolean; onTaskCompleted?: () => void; onEdit?: () => void; onEditingChange?: (editing: boolean) => void; children?: ReactNode;
 }) {
   const { product, api: { fetchUspKnowledgeRelease, fetchUspKnowledgeReleaseByPath } } = useProductApi();
   const [editing, setEditing] = useState(false);
@@ -36,17 +36,24 @@ export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, 
     return latest;
   };
   if (knowledgePath && !document) return <>{children}</>;
-  const editor = editing && document && <UspReleaseEditor snapshot={document} knowledgePath={knowledgePath} loadCurrent={refreshCurrent} onClose={closeEditor} onSaved={(saved) => { resource.setState({ data: saved, loading: false, error: '' }); closeEditor(); }} />;
+  const editor = editing && document && <UspReleaseEditor snapshot={document} knowledgePath={knowledgePath} loadCurrent={refreshCurrent} onClose={closeEditor} onSaved={(saved) => {
+    resource.setState({ data: saved, loading: false, error: '' });
+    if (saved.completed_release_task_id) onTaskCompleted?.();
+    closeEditor();
+  }} />;
   return <div className="usp-release">
     <UspResourceState {...resource} label="知识库版本说明" />
     {document && <>
+      {document.completed_release_task_id && <p className="usp-release-done" role="status">
+        研发版和客户版已发布，版本单 #{document.completed_release_task_id} 已处理完成。
+      </p>}
       {openEditor && !document.can_edit && <p className="usp-hint">当前账号没有 Release 编辑权限，仅可查看已发布内容。</p>}
       <p className="usp-release-notice">{document.public_notice || 'Release 将公开，请勿包含敏感信息'}</p>
       <p className="usp-hint">最后编辑：{document.updated_by_name || document.updated_by || '外部修改（人员未知）'}{document.updated_at && <> · <time dateTime={document.updated_at}>{document.updated_at}</time></>}</p>
       {document.sync_warning && <p className="usp-error" role="alert">{document.sync_warning}</p>}
       {document.pending_content != null && <details open><summary>已保存待同步内容（请与当前正文比较）</summary><pre className="usp-release-pending">{document.pending_content}</pre></details>}
       <div className="usp-release-actions">
-        {document.can_edit && document.revision && <button className="usp-button" type="button" onClick={() => { onEdit?.(); onEditingChange?.(true); setEditing(true); }}>编辑 Release 与 tip</button>}
+        {document.can_edit && document.revision && <button className="usp-button" type="button" onClick={() => { onEdit?.(); onEditingChange?.(true); setEditing(true); }}>{document.release_task_id && !knowledgePath ? '编辑并发布 Release' : '编辑 Release 与 tip'}</button>}
         {(document.generation_status === 'pending' || document.generation_status === 'running') && <button className="usp-button" type="button" onClick={resource.reload}>AI 草稿生成中，刷新状态</button>}
         {document.generation_status === 'failed' && <span className="usp-hint">自动生成失败，可在编辑器中重新生成 AI 草稿。</span>}
         <button className="usp-button" type="button" aria-expanded={history} onClick={() => setHistory((current) => !current)}>{history ? '收起历史' : '查看历史'}</button>

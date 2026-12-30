@@ -10,7 +10,8 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateTable
 
 from app.models.notification import NotificationOutbox
-from app.models.task import Task, TaskComment, TaskStatus, TaskType
+from app.models.task import (RelationType, SystemConfig, Task, TaskComment, TaskOperationLog,
+                             TaskRelation, TaskStatus, TaskType)
 from app.models.usp_version import UspVersion
 from app.modules.admin.services import usp_release_generation as generation
 from app.modules.admin.services import usp_release_handoff as handoff
@@ -23,7 +24,7 @@ OWNER = SimpleNamespace(username="release-owner", id="u2", wechat_openid="wx2")
 def lab(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     with engine.begin() as conn:
-        for table in [Task, TaskComment, NotificationOutbox, UspVersion]:
+        for table in [Task, TaskComment, NotificationOutbox, UspVersion, TaskOperationLog, TaskRelation, SystemConfig]:
             conn.exec_driver_sql(str(CreateTable(table.__table__).compile(engine)).replace("BIGINT", "INTEGER"))
     sessions = sessionmaker(engine, autoflush=False)
     with sessions.begin() as db:
@@ -243,3 +244,112 @@ async def test_start_and_stop_release_workers_are_idempotent(monkeypatch):
     tasks.stop_scheduler()
     await asyncio.sleep(0)
     assert sorted(started) == sorted(stopped) == ["generate", "handoff"]
+
+
+# 发布使用和产品页相同的读写处理函数，不启动应用或连接微信。
+EDITOR = {"id": OWNER.id, "username": OWNER.username, "name": "发布人", "permissions": ["admin"]}
+
+
+def publish(db, *, actor=EDITOR, dev=True, customer=True, revision=None, customer_text="客户发布稿"):
+    from app.modules.admin.api import usp
+    revision = revision or usp.get_release("2.11.0", db, actor)["revision"]
+    body = usp.ReleaseUpdate(content="审核后研发版", tip="已核对", revision=revision,
+                             customer_content=customer_text, publish=dev, publish_customer=customer)
+    return usp.put_release("2.11.0", body, db, actor)
+
+
+def test_publish_both_completes_only_linked_release_once(lab):
+    from app.modules.admin.api import usp
+    sessions, sent, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+        db.add(Task(id=1591, title="同名另一单", description="独立", created_by="pm",
+                    task_type=TaskType.RELEASE, status=TaskStatus.IN_PROGRESS, curr_step_name="发布"))
+    with sessions() as db:
+        assert usp.get_release("2.11.0", db, EDITOR)["release_task_id"] == "1590"
+        saved = publish(db, dev=False, customer=False)
+        assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
+        assert saved["draft_content"] == "审核后研发版" and not saved["content"]
+        result = publish(db)
+        assert result["completed_release_task_id"] == "1590"
+        assert result["content"] == "审核后研发版" and result["customer_content"] == "客户发布稿"
+        assert not result["draft_content"] and not result["customer_draft_content"]
+        ticket = db.get(Task, 1590)
+        assert ticket.status == TaskStatus.RESOLVED and ticket.resolved_at and not ticket.closed_at
+        assert db.get(Task, 1591).status == TaskStatus.IN_PROGRESS
+        assert db.scalars(select(TaskOperationLog)).one().to_status == "resolved"
+        assert "两版" in db.scalars(select(TaskComment)).one().content
+        assert ticket.reply_count == 1
+        assert db.scalars(select(NotificationOutbox)).one().status == "cancelled"
+        publish(db)
+        assert db.query(TaskOperationLog).count() == db.query(TaskComment).count() == 1
+    sent.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case,code", [
+    ("dev_only", 422), ("customer_only", 422), ("blank", 422), ("stale", 409),
+    ("transferred", 403), ("blocked", 422), ("rebound", 409), ("back", 409),
+])
+def test_rejected_publication_leaves_both_drafts_and_ticket_intact(lab, case, code):
+    from fastapi import HTTPException
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+        task = db.get(Task, 1590)
+        if case == "transferred":
+            task.assigned_to = "other"
+        if case == "back":
+            task.curr_step_name = "测试"
+        if case == "rebound":
+            task.metadata_info = {"release_version": "2.10.0"}
+        if case == "blocked":
+            db.add(Task(id=1592, title="前置", description="未完成", created_by="pm",
+                        task_type=TaskType.REQUIREMENT, status=TaskStatus.IN_PROGRESS))
+            db.add(TaskRelation(source_task_id=1590, target_task_id=1592, relation_type=RelationType.PREDECESSOR))
+    with sessions() as db, pytest.raises(HTTPException) as error:
+        publish(db, dev=case != "customer_only", customer=case != "dev_only",
+                revision="0"*64 if case=="stale" else None, customer_text=" " if case=="blank" else "客户发布稿")
+    assert error.value.status_code == code
+    with sessions() as db:
+        meta = db.get(UspVersion, "2.11.0").version_meta
+        assert "release_state" not in meta and "customer_release_state" not in meta
+        assert meta["release_draft"] and meta["customer_release_draft"]
+        assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
+        assert not db.scalar(select(TaskOperationLog)) and not db.scalar(select(TaskComment))
+
+
+def test_release_completion_insert_failure_rolls_back_publication(lab):
+    from sqlalchemy import text
+    from fastapi import HTTPException
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+        db.execute(text("CREATE TRIGGER reject_completion BEFORE INSERT ON task_comments "
+                        "BEGIN SELECT RAISE(ABORT,'write failure'); END"))
+    with sessions() as db, pytest.raises(HTTPException) as error:
+        publish(db)
+    assert error.value.status_code == 409
+    with sessions() as db:
+        assert db.get(Task,1590).status == TaskStatus.IN_PROGRESS
+        assert not db.get(UspVersion,"2.11.0").version_meta.get("release_state")
+        assert not db.scalar(select(TaskOperationLog))
+
+
+def test_completion_keeps_unrelated_notifications(lab):
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+        for key, kind, task_id in [("other", 5, 1590), ("overdue", 6, 1590),
+                                   ("warning", 9, 1590), ("different", 9, 1591)]:
+            db.add(NotificationOutbox(id=key, notify_type=kind, task_id=task_id, recipient_id="pm",
+                                      scheduled_at=NOW, status="pending", idempotency_key=key))
+    with sessions() as db:
+        publish(db)
+        assert db.get(NotificationOutbox, "other").status == "pending"
+        assert db.get(NotificationOutbox, "different").status == "pending"
+        assert db.get(NotificationOutbox, "overdue").status == "cancelled"
+        assert db.get(NotificationOutbox, "warning").status == "cancelled"

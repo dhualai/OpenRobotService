@@ -34,6 +34,30 @@ describe('Release 人工编辑与审阅草稿', () => {
     api.generateUspReleaseDraft.mockResolvedValue({ content: '# AI 待审草稿', task_ids: ['001'] });
   });
 
+  it('关联版本单必须审核后一起发布两版，成功才显示处理完成', async () => {
+    const linked = { ...snapshot, draft_supported: true, release_task_id: '1590',
+      draft_content: '审核后研发版', customer_draft_content: '客户稿' };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(linked);
+    api.saveUspKnowledgeRelease.mockResolvedValue({ ...snapshot, completed_release_task_id: '1590' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑并发布 Release' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const publish = dialog.getByRole('button', { name: '发布两版并完成工单' });
+    expect(dialog.queryByRole('button', { name: /仅发布/ })).toBeNull();
+    expect(publish).toBeDisabled();
+    const checked = dialog.getByRole('checkbox', { name: /我已审核客户版/ });
+    fireEvent.click(checked);
+    expect(publish).toBeEnabled();
+    fireEvent.change(dialog.getByRole('textbox', { name: '客户版发布说明' }), { target: { value: '已核对客户稿' } });
+    expect(publish).toBeDisabled();
+    fireEvent.click(checked);
+    fireEvent.click(publish);
+    await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
+      publish: true, publish_customer: true, customer_content: '已核对客户稿', content: '审核后研发版',
+    })));
+    expect(await screen.findByText(/版本单 #1590 已处理完成/)).toBeInTheDocument();
+  });
+
   it('显示公开警告、tip、编辑人和时间，人工保存内容及 revision', async () => {
     const onEdit = vi.fn();
     render(<UspKnowledgeRelease versionId="2.11.0" onEdit={onEdit} />);

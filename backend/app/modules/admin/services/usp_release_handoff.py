@@ -46,6 +46,11 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
     ).values(status="cancelled"))
     # 无交接的进入发布仍保留草稿卡片，绝不新增通知。
     event_id = uuid4().hex
+    # enqueue 已锁定版本。仅信任服务器登记的交接，不能用草稿引用的来源工单来决定完成谁。
+    row = db.get(UspVersion, version_id)
+    row.version_meta = {**(row.version_meta or {}), "release_handoff": {
+        "id": event_id, "task_id": ticket.id, "round": ticket.step_phase_round,
+    }}
     db.add(NotificationOutbox(
         id=event_id, notify_type=NotificationUtils.STEP_NOTIFICATION, task_id=ticket.id,
         recipient_id=str(new_owner.id) if keys else "", scheduled_at=now,

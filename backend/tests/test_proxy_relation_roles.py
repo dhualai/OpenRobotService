@@ -564,7 +564,8 @@ def test_release_transition_only_splits_changed_owner(monkeypatch, side_effects,
     db.add = Mock()
 
     async def run_sync(fn, *args):
-        return fn(SimpleNamespace(add=db.add, execute=Mock(), flush=Mock()), *args)
+        return fn(SimpleNamespace(add=db.add, execute=Mock(), flush=Mock(),
+                                  get=Mock(return_value=SimpleNamespace(version_meta={}))), *args)
 
     db.run_sync = run_sync
     monkeypatch.setattr(task_api, "has_permission_code", lambda *args: True)

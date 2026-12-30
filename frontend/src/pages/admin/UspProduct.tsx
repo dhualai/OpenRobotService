@@ -30,6 +30,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const [searchParams, setSearchParams] = useSearchParams();
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
+  const [releaseTaskRefresh, setReleaseTaskRefresh] = useState(0);
   const [selectedId, setSelectedId] = useState(() => searchParams.get('version') || '');
   const [editor, setEditor] = useState<'create' | 'rename' | null>(null);
   const [currentSaving, setCurrentSaving] = useState(false);
@@ -153,9 +154,9 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         {!releaseOnly && <>
         {activeId && <>
         <UspCard title="Release 与版本 tip">
-          <UspKnowledgeRelease key={activeId} versionId={activeId} openEditor={cardVersion === activeId} onEditingChange={onReleaseEditingChange} />
+          <UspKnowledgeRelease key={activeId} versionId={activeId} openEditor={cardVersion === activeId} onTaskCompleted={() => setReleaseTaskRefresh((n) => n + 1)} onEditingChange={onReleaseEditingChange} />
         </UspCard>
-        <UspReleaseTask key={`${product}:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
+        <UspReleaseTask key={`${product}:${activeId}:${releaseTaskRefresh}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         <ProductTestReports versionId={activeId} />
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}
