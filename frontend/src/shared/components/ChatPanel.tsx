@@ -176,6 +176,11 @@ const CHAT_TIME_DIVIDER_GAP_MS = 60 * 1000;
  *  不用预签名 URL（其 host=MINIO_ENDPOINT=localhost:9000，生产浏览器访问不了 → 碎图）。 */
 const attachmentUrl = (objectPath: string) => `${API_CONFIG.CALL.BASE_URL}/files/${objectPath}`;
 
+// 工单请求封装（模块级单例）：支持 skipCache、token 自动注入、401 刷新重试。
+// 与 fetchWithAuth（仅 fetch + 自动认证）不同，createRequest 还带 GET 缓存语义，
+// 因此 skipCache 是其合法选项；fetchWithAuth 不支持该参数。
+const tasksRequest = createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务');
+
 /** 待发送附件类型：file 与预览 url 绑定为单一对象（与 ChatPanel 内 pendingItems 一致） */
 type PendingItem = { file: File; url?: string };
 
@@ -2309,9 +2314,11 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // Task 6：若工单已关联需求文档，刷新页面后右屏自动恢复展示最新版（OQ-1）
         const tid = ctx.ticketId;
         if (tid) {
-          fetchWithAuth(`/api/tasks/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true })
+          tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+            `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+          )
             .then((data) => {
-              const meta = (data as { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } })?.metadata_info;
+              const meta = data?.metadata_info;
               const docs = Array.isArray(meta?.requirement_docs) ? meta.requirement_docs : [];
               const first = docs[0];
               if (first?.id) {

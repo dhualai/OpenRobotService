@@ -16,10 +16,12 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from '@tiptap/markdown';
-import { fetchWithAuth } from '@/api/ai';
+import { createRequest, ApiError } from '@/api/client';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 
+// 复用 client.ts 的请求封装：支持 skipCache、token 自动注入、401 刷新重试
 const KB_API_BASE = `${KB_PORTAL_URL.replace(/\/+$/, '')}/api/v1/products/usp/requirements`;
+const docsRequest = createRequest(KB_API_BASE, 'USP 智库');
 
 export interface KnowledgeDocPanelHandle {
   /** 右屏是否有未保存的编辑（AI update 回写前父组件用此拦截） */
@@ -87,10 +89,10 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
     let cancelled = false;
     setLoading(true);
     setLoadError('');
-    fetchWithAuth(`${KB_API_BASE}/${encodeURIComponent(docId)}`, { skipCache: true })
+    docsRequest<{ markdown?: string }>(`/${encodeURIComponent(docId)}`, { skipCache: true })
       .then((data) => {
         if (cancelled) return;
-        const md = (data as { markdown?: string }).markdown || '';
+        const md = data.markdown || '';
         initialMarkdownRef.current = md;
         latestMarkdownRef.current = md;
         dirtyRef.current = false;
@@ -122,7 +124,7 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
     setSaving(true);
     try {
       const md = latestMarkdownRef.current;
-      await fetchWithAuth(`${KB_API_BASE}/${encodeURIComponent(docId)}`, {
+      await docsRequest(`/${encodeURIComponent(docId)}`, {
         method: 'PATCH',
         body: JSON.stringify({ markdown: md }),
       });
@@ -131,7 +133,8 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
       setDirtyUi(false);
       setSavedAt(new Date().toTimeString().slice(0, 5));
     } catch (e) {
-      setLoadError(`保存失败：${e?.message || e}`);
+      // createRequest 错误为 ApiError（含 message），与 fetchWithAuth 抛裸错误的文案口径保持一致
+      setLoadError(`保存失败：${(e as ApiError | null)?.message || e}`);
     } finally {
       setSaving(false);
     }
