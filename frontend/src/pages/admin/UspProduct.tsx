@@ -7,7 +7,7 @@ import { setOrsCurrentVersion } from '@/api/ors';
 import { ApiError } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { useProductApi } from './components/productApi';
-import { uspVersionStatus } from '@/shared/utils/uspVersion';
+import { uspVersionSchedule, uspVersionStatus } from '@/shared/utils/uspVersion';
 import { UspCard, UspResourceState } from './components/UspCard';
 import { useUspResource } from './components/uspResource';
 import { isUspTestMember, previousDevelopmentVersion } from '@/shared/utils/uspTesterVersion';
@@ -21,10 +21,21 @@ import UspReleaseTask from './components/UspReleaseTask';
 import ProductTestReports from './components/ProductTestReports';
 import '@/shared/styles/usp-product.css';
 
+function VersionSchedule({ start }: { start?: string | null }) {
+  const schedule = uspVersionSchedule(start);
+  if (!schedule) return <span className="usp-hint">暂无排期</span>;
+  return (
+    <div className="usp-version-schedule">
+      <span>开发时间：{schedule.development}</span>
+      <span>测试时间：{schedule.testing}</span>
+    </div>
+  );
+}
+
 export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
   const { product, api: { fetchUspManagedVersions, fetchUspVersions, fetchUspMembers } } = useProductApi();
   const manual = product === 'ors';
-  const roleBasedDefault = !manual && !releaseOnly;
+  const isUspProductPage = !manual && !releaseOnly;
   const userId = useAuthStore((state) => state.userId);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -39,7 +50,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const versions = selection?.items || [];
   const currentId = selection?.current_version_id || '';
   const explicitId = versions.some((version) => version.version_id === selectedId) ? selectedId : '';
-  const previousId = roleBasedDefault && userId && selection && currentId && !explicitId && !releaseContext
+  const previousId = isUspProductPage && userId && selection && currentId && !explicitId && !releaseContext
     ? previousDevelopmentVersion(selection) : undefined;
   const currentReleaseId = previousId ? resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === currentId)?.id : undefined;
   const roleLookupKey = previousId && !resource.loading ? JSON.stringify([userId, currentId, currentReleaseId]) : '';
@@ -57,7 +68,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const statusFor = (version: UspManagedVersion) => version.status || (version.version_id === selection?.current_version_id ? '当前' : manual ? '计划中' : uspVersionStatus(version.version_id, new Date()));
   const activeVersion = versions.find((version) => version.version_id === activeId);
   const nextPlannedId = selection?.next_planned_version_id;
-  const canSkip = !manual && !releaseOnly && selection?.can_edit && currentId && activeId === currentId && nextPlannedId;
+  const canSkip = isUspProductPage && selection?.can_edit && currentId && activeId === currentId && nextPlannedId;
   const skipDisabled = Boolean(editor || releaseContext || currentSaving || managed.loading || managed.error);
   const reloadManaged = managed.reload;
   const nextRefreshAt = managed.data?.next_refresh_at;
@@ -88,7 +99,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   };
   const onVersionSaved = (response: UspVersionSaved) => {
     managed.setState({ data: response, loading: false, error: '' });
-    setSelectedId(!roleBasedDefault && response.version_id === response.current_version_id ? '' : response.version_id);
+    setSelectedId(!isUspProductPage && response.version_id === response.current_version_id ? '' : response.version_id);
     setEditor(null);
   };
   const setCurrent = async () => {
@@ -123,9 +134,20 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
       {!releaseOnly && <Navbar title={manual ? 'ORS 服务号' : 'USP 调度产品'} leftArrow onLeftClick={() => navigate('/admin')} fixed />}
       <main className="usp-product__content">
         <section className="mac-card usp-version-banner" aria-label="当前查看版本">
-          <div><span className="usp-hint">当前查看版本</span>{activeId && <><div className="usp-version-banner__number">v{activeId}</div><UspVersionProgress key={activeId} summary={null} /></>}<UspResourceState {...managed} label="版本列表" />{checkingRole ? <p className="usp-hint" role="status">正在确认默认查看版本…</p> : selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}</div>
+          <div>
+            <span className="usp-hint">当前查看版本</span>
+            {activeId && <>
+              <div className="usp-version-banner__heading">
+                <div className="usp-version-banner__number">v{activeId}</div>
+                {isUspProductPage && <VersionSchedule start={activeVersion?.development_start} />}
+              </div>
+              <UspVersionProgress key={activeId} summary={null} />
+            </>}
+            <UspResourceState {...managed} label="版本列表" />
+            {checkingRole ? <p className="usp-hint" role="status">正在确认默认查看版本…</p> : selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}
+          </div>
           <div className="usp-version-banner__selector">{activeVersion && <><span className="usp-badge">{statusFor(activeVersion)}</span>
-            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); setSelectedId(!roleBasedDefault && event.target.value === currentId ? '' : event.target.value); }}>
+            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); setSelectedId(!isUspProductPage && event.target.value === currentId ? '' : event.target.value); }}>
               {versions.map((version) => <option key={version.version_id} value={version.version_id}>v{version.version_id}（{statusFor(version)}）</option>)}
             </select></>}
             {selection?.can_edit && <><button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving} onClick={() => setEditor('create')}>新增版本</button>{activeId && <button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving || resource.loading || Boolean(resource.error)} title={resource.loading || resource.error ? '等待 Release 映射完成后再迁移历史配置' : undefined} onClick={() => setEditor('rename')}>修改版本号</button>}{manual && activeId && activeId !== selection.current_version_id && <button className="usp-button usp-button--primary" type="button" disabled={releaseContext !== null || editor !== null || currentSaving} onClick={setCurrent}>{currentSaving ? '正在切换…' : '设为当前开发版本'}</button>}</>}
