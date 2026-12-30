@@ -15,13 +15,24 @@ export const DEFAULT_TASK_STATUS_VALUES: string[] = [
   'draft', 'new', 'in_progress', 'pending_requested', 'pending', 'resolved',
 ];
 
+// 普通分类共享用户选择的状态，两类归档任务各自保留独立选择。
+export const DEFAULT_STATUS_BY_GROUP = {
+  regular: DEFAULT_TASK_STATUS_VALUES,
+  archive_mine: ['archiving', 'archived'],
+  archive_review: ['archiving'],
+};
+
+export function statusGroup(relevance: string) {
+  return relevance === 'archive_mine' || relevance === 'archive_review' ? relevance : 'regular';
+}
+
 const sameStatusSet = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((value) => b.includes(value));
 
 /**
  * 列表「状态」过滤条件（列表与分类角标共用，保证角标数 = 切过去能看到的总数）。
  *
- * - archive_mine / archive_review：自动补 archiving / archived，避免默认状态集挡掉归档单；
+ * - 归档分类使用各自的默认状态，不把已沉淀工单混入待审核；
  * - related + 默认状态集：额外保留「已关闭的知识补充单」。补充单审核通过即自动关单，
  *   但提单人（审核人）和接单人都需要能回看审核结果，不能从「与我相关」里彻底消失；
  * - 用户主动调整过状态筛选时，严格按用户选择，不做任何放宽。
@@ -34,14 +45,11 @@ export function buildStatusFilterConditions(
   if (statusFilter.length === 0 || sameStatusSet(statusFilter, allStatusValues)) {
     return [];
   }
-  const archiveRelated = relevance === 'archive_mine' || relevance === 'archive_review';
-  const effective = archiveRelated
-    ? Array.from(new Set([...statusFilter, 'archiving', 'archived']))
-    : [...statusFilter];
+  const isDefault = sameStatusSet(statusFilter, DEFAULT_TASK_STATUS_VALUES);
   const statusCondition: TicketFilterCondition = {
-    field: 'status', op: 'in', value: effective,
+    field: 'status', op: 'in', value: isDefault ? DEFAULT_STATUS_BY_GROUP[statusGroup(relevance)] : statusFilter,
   };
-  if (relevance === 'related' && sameStatusSet(statusFilter, DEFAULT_TASK_STATUS_VALUES)) {
+  if (relevance === 'related' && isDefault) {
     return [{
       or: [
         statusCondition,

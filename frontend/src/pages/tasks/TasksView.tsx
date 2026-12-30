@@ -32,7 +32,7 @@ import { useAuthStore } from '@/stores/auth';
 import { normalizeStatus, STATUS_DISPLAY_MAP, PRIORITY_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP, TICKET_TYPE_VALUE_MAP } from '@/shared/constants/ticket';
 import { formatDateTime } from '@/shared/utils/url';
 // 相关性分类过滤条件：列表查询与分类角标计数共用（底部导航「待我处理」角标复用同一口径）
-import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_TASK_STATUS_VALUES, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
+import { buildRelevanceFilters, buildStatusFilterConditions, DEFAULT_STATUS_BY_GROUP, statusGroup, type TicketFilterCondition } from '@/shared/utils/ticketFilters';
 import { Search, Calendar, SlidersHorizontal, ChevronDown, ChevronLeft, Star, Check, CheckCheck, Plus, Minus, ArrowDown } from 'lucide-react';
 import type { DepRef, RelationRow } from './task-graph';
 import { buildFlatRefs, buildRelationRows, parentIds } from './task-graph';
@@ -98,7 +98,6 @@ const pageSize = 20;
 
 // 默认选中的任务状态：草稿 / 待处理 / 进行中 / 暂停请求中 / 已挂起 / 已解决（排除 已取消 / 已关闭）
 // 「与我相关」额外保留已关闭的知识补充单，见 buildStatusFilterConditions。
-const DEFAULT_STATUS_VALUES: string[] = DEFAULT_TASK_STATUS_VALUES;
 const ALL_STATUS_VALUES: string[] = Object.keys(STATUS_DISPLAY_MAP);
 // 优先级默认全选（low / medium / high / urgent）
 const ALL_PRIORITY_VALUES: string[] = Object.keys(PRIORITY_DISPLAY_MAP);
@@ -108,16 +107,18 @@ const ALL_TYPE_VALUES: string[] = Object.values(TICKET_TYPE_VALUE_MAP);
 
 // 从 URL 查询参数解析筛选状态的工具函数
 const parseFilterFromUrl = (params: URLSearchParams) => {
+  const rawRelevance = params.get('relevance') || 'mine';
+  const defaults = DEFAULT_STATUS_BY_GROUP[statusGroup(rawRelevance)];
   const rawStatus = params.get('status');
   // 约定：URL 中缺失 status 时使用默认值；status=all 表示全部选中（无状态过滤）；否则按逗号分隔解析
   let statusFilter: string[];
   if (rawStatus === null) {
-    statusFilter = [...DEFAULT_STATUS_VALUES];
+    statusFilter = defaults;
   } else if (rawStatus === 'all') {
     statusFilter = [...ALL_STATUS_VALUES];
   } else {
     const parsed = rawStatus.split(',').map((s) => s.trim()).filter(Boolean);
-    statusFilter = parsed.length > 0 ? parsed : [...DEFAULT_STATUS_VALUES];
+    statusFilter = parsed.length > 0 ? parsed : defaults;
   }
   // 优先级多选：缺失或 'all' 视为全选，否则按逗号分隔解析
   const rawPriority = params.get('priority');
@@ -136,13 +137,6 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
   } else {
     const parsed = rawType.split(',').map((s) => s.trim()).filter(Boolean);
     typeFilter = parsed.length > 0 ? parsed : [...ALL_TYPE_VALUES];
-  }
-  // 归档分类在 URL 中出现时，也默认覆盖 statusFilter，与面板行为一致
-  const rawRelevance = params.get('relevance') || 'mine';
-  if (rawRelevance === 'archive_mine' && rawStatus === null) {
-    statusFilter = ['archiving', 'archived'];
-  } else if (rawRelevance === 'archive_review' && rawStatus === null) {
-    statusFilter = ['archiving'];
   }
   return {
     search: params.get('q') || '',
@@ -310,7 +304,7 @@ const buildFilterParams = (filter: {
   const params = new URLSearchParams();
   if (filter.search) params.set('q', filter.search);
   // 与默认值一致时省略 status 参数，保持 URL 简洁
-  if (!sameSet(filter.statusFilter, DEFAULT_STATUS_VALUES)) {
+  if (!sameSet(filter.statusFilter, DEFAULT_STATUS_BY_GROUP[statusGroup(filter.relevanceFilter)])) {
     if (sameSet(filter.statusFilter, ALL_STATUS_VALUES)) {
       params.set('status', 'all');
     } else if (filter.statusFilter.length > 0) {
@@ -1090,6 +1084,16 @@ function FilterMenuDropdown({
   );
 }
 
+function toggleStatus(statuses: typeof DEFAULT_STATUS_BY_GROUP, relevance: string, value: string) {
+  const group = statusGroup(relevance);
+  const current = statuses[group];
+  const defaults = DEFAULT_STATUS_BY_GROUP[group];
+  const next = value === 'all'
+    ? (sameSet(current, ALL_STATUS_VALUES) ? defaults : ALL_STATUS_VALUES)
+    : current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
+  return { ...statuses, [group]: next.length ? next : defaults };
+}
+
 function TaskCountBadge({ count }: { count?: number }) {
   if (count == null || count <= 0) return null;
   return <span className="tasks-count-badge">{count > 999 ? '999+' : count}</span>;
@@ -1158,11 +1162,15 @@ export default function TasksView() {
     }, 400);
     return () => clearTimeout(t);
   }, [searchInput]);
-  const [statusFilter, setStatusFilter] = useState(() => initialFilter.current.statusFilter);
+  const [statuses, setStatuses] = useState(() => ({
+    ...DEFAULT_STATUS_BY_GROUP,
+    [statusGroup(initialFilter.current.relevanceFilter)]: initialFilter.current.statusFilter,
+  }));
   const [priorityFilter, setPriorityFilter] = useState<string[]>(() => initialFilter.current.priorityFilter);
   // 工单类型多选过滤（全部选中时表示不过滤）
   const [typeFilter, setTypeFilter] = useState<string[]>(() => initialFilter.current.typeFilter);
   const [relevanceFilter, setRelevanceFilter] = useState(() => initialFilter.current.relevanceFilter);
+  const statusFilter = statuses[statusGroup(relevanceFilter)];
   // 项目过滤：空数组 = 「全部」；否则为选中项目的 id 列表
   const [projectFilter, setProjectFilter] = useState<string[]>(() => initialFilter.current.projectFilter);
   // 当前用户关联的项目列表（用于项目过滤下拉）
@@ -1190,7 +1198,7 @@ export default function TasksView() {
   const [showFilterMenu, setShowFilterMenu] = useState(false);
   // 筛选弹窗草稿：弹窗内选择先写入草稿，点「确定」才提交生效；关闭（遮罩/返回）则丢弃。
   const [draft, setDraft] = useState<{
-    relevance: string; status: string[]; project: string[]; assignee: string; creator: string; priority: string[]; type: string[];
+    relevance: string; statuses: typeof DEFAULT_STATUS_BY_GROUP; project: string[]; assignee: string; creator: string; priority: string[]; type: string[];
     createdStart: string; createdEnd: string;
     resolvedStart: string; resolvedEnd: string;
     closedStart: string; closedEnd: string;
@@ -1479,7 +1487,7 @@ export default function TasksView() {
       filters.push({ or: searchConditions });
     }
     // 任务状态过滤不在这里拼：分类角标要按各自分类套用不同状态口径
-    // （归档补归档状态、「与我相关」放宽已关闭补充单），统一走 buildStatusFilterConditions。
+    // （归档分类独立选择状态、「与我相关」放宽已关闭补充单），统一走 buildStatusFilterConditions。
     // 优先级多选过滤：未全选时按 in 操作过滤，全选则不施加优先级条件
     if (priorityFilter.length > 0 && !sameSet(priorityFilter, ALL_PRIORITY_VALUES)) {
       filters.push({ field: 'priority', op: 'in', value: priorityFilter });
@@ -1789,8 +1797,8 @@ export default function TasksView() {
         return {
           filters: [
             ...buildRelevanceFilters(key, userId || username, projectIds),
-            // 状态口径按分类分别构建：归档补归档态；「与我相关」放宽已关闭补充单。
-            ...buildStatusFilterConditions(statusFilter, key, ALL_STATUS_VALUES),
+            // 状态口径按分类分别构建：归档分类独立选择状态；「与我相关」放宽已关闭补充单。
+            ...buildStatusFilterConditions(statuses[statusGroup(key)], key, ALL_STATUS_VALUES),
             ...listExtraFilters,
           ],
           sorts: [],
@@ -1815,7 +1823,7 @@ export default function TasksView() {
     } finally {
       countsFetchingRef.current = false;
     }
-  }, [relevanceOptions, listExtraFilters, statusFilter, username, userId, projectIds, canViewAllTasks]);
+  }, [relevanceOptions, listExtraFilters, statuses, username, userId, projectIds, canViewAllTasks]);
   fetchCountsRef.current = fetchRelevanceCounts;
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
@@ -1841,18 +1849,7 @@ export default function TasksView() {
   ];
 
   const handleRelevanceChange = (value: string) => {
-    const prevArchiveRelated = relevanceFilter === 'archive_mine' || relevanceFilter === 'archive_review';
-    const nextArchiveRelated = value === 'archive_mine' || value === 'archive_review';
     setRelevanceFilter(value);
-    // 归档分类同步覆盖状态筛选，保持筛选面板状态与查询一致
-    if (value === 'archive_mine') {
-      setStatusFilter(['archiving', 'archived']);
-    } else if (value === 'archive_review') {
-      setStatusFilter(['archiving']);
-    } else if (prevArchiveRelated && !nextArchiveRelated) {
-      // 从归档分类切回普通分类时，恢复默认状态筛选，避免归档状态把普通查询结果清空
-      setStatusFilter([...DEFAULT_STATUS_VALUES]);
-    }
     setPage(1);
   };
 
@@ -1943,16 +1940,7 @@ export default function TasksView() {
 
   // 多选：单个状态点击切换选中/取消；'all' 表示全部选中
   const handleStatusToggle = (value: string) => {
-    setStatusFilter((prev) => {
-      if (value === 'all') {
-        return sameSet(prev, ALL_STATUS_VALUES) ? [...DEFAULT_STATUS_VALUES] : [...ALL_STATUS_VALUES];
-      }
-      if (prev.includes(value)) {
-        const next = prev.filter((v) => v !== value);
-        return next.length > 0 ? next : [...DEFAULT_STATUS_VALUES]; // 至少保留默认集
-      }
-      return [...prev, value];
-    });
+    setStatuses((prev) => toggleStatus(prev, relevanceFilter, value));
     setPage(1);
   };
 
@@ -1990,12 +1978,12 @@ export default function TasksView() {
   const openFilterMenu = () => {
     setDraft({
       relevance: relevanceFilter,
-      status: [...statusFilter],
+      statuses,
       project: projectFilter,
       assignee: assigneeFilter,
       creator: creatorFilter,
-      priority: [...priorityFilter],
-      type: [...typeFilter],
+      priority: priorityFilter,
+      type: typeFilter,
       createdStart,
       createdEnd,
       resolvedStart,
@@ -2007,7 +1995,7 @@ export default function TasksView() {
   };
   // 草稿字段更新（单选类）
   const setDraftField = (patch: Partial<{
-    relevance: string; status: string[]; project: string[]; assignee: string; creator: string; priority: string[]; type: string[];
+    relevance: string; statuses: typeof DEFAULT_STATUS_BY_GROUP; project: string[]; assignee: string; creator: string; priority: string[]; type: string[];
     createdStart: string; createdEnd: string;
     resolvedStart: string; resolvedEnd: string;
     closedStart: string; closedEnd: string;
@@ -2028,17 +2016,8 @@ export default function TasksView() {
   const draftSetClosedStart = (value: string) => setDraftField({ closedStart: value });
   const draftSetClosedEnd = (value: string) => setDraftField({ closedEnd: value });
   // 草稿任务状态切换（与 handleStatusToggle 同逻辑，但作用于草稿）
-  const draftStatusToggle = (value: string) => setDraft((d) => {
-    if (!d) return d;
-    if (value === 'all') {
-      return { ...d, status: sameSet(d.status, ALL_STATUS_VALUES) ? [...DEFAULT_STATUS_VALUES] : [...ALL_STATUS_VALUES] };
-    }
-    if (d.status.includes(value)) {
-      const next = d.status.filter((v) => v !== value);
-      return { ...d, status: next.length > 0 ? next : [...DEFAULT_STATUS_VALUES] };
-    }
-    return { ...d, status: [...d.status, value] };
-  });
+  const draftStatusToggle = (value: string) => setDraft((d) =>
+    d ? { ...d, statuses: toggleStatus(d.statuses, d.relevance, value) } : d);
   // 草稿优先级切换（与 handlePriorityToggle 同逻辑，但作用于草稿）
   const draftPriorityToggle = (value: string) => setDraft((d) => {
     if (!d) return d;
@@ -2067,7 +2046,7 @@ export default function TasksView() {
   // 优先级回「全部」、项目/处理人回「全部」、创建时间清空。仅作用于草稿，未点「确定」前不生效。
   const draftClear = () => setDraft({
     relevance: 'mine',
-    status: [...DEFAULT_STATUS_VALUES],
+    statuses: DEFAULT_STATUS_BY_GROUP,
     project: [],
     assignee: '',
     creator: '',
@@ -2084,7 +2063,7 @@ export default function TasksView() {
   const commitDraft = () => {
     if (!draft) { setShowFilterMenu(false); return; }
     setRelevanceFilter(draft.relevance);
-    setStatusFilter(draft.status);
+    setStatuses(draft.statuses);
     setProjectFilter(draft.project);
     setAssigneeFilter(draft.assignee);
     setCreatorFilter(draft.creator);
@@ -2102,7 +2081,7 @@ export default function TasksView() {
 
   // 弹窗内展示用草稿值（弹窗未打开或 draft 为空时回退到生效值，UI 不致空）
   const dRelevance = draft?.relevance ?? relevanceFilter;
-  const dStatus = draft?.status ?? statusFilter;
+  const dStatus = (draft?.statuses ?? statuses)[statusGroup(dRelevance)];
   const dProject = draft?.project ?? projectFilter;
   const dAssignee = draft?.assignee ?? assigneeFilter;
   const dCreator = draft?.creator ?? creatorFilter;
