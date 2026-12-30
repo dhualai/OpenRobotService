@@ -1195,7 +1195,7 @@ function createStatusController(
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
   const { token, name, username } = useAuthStore();
-  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, conversationTitle, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode } = useWorkbenchStore();
+  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, conversationTitle, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode, setChatMode } = useWorkbenchStore();
   const isCall = scene === 'call';
   const cfg = SCENE_CONFIG[scene];
   const navigate = useNavigate();
@@ -2199,6 +2199,33 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       getConversation(conversationId).then(async (full) => {
         if (convRef.current !== conversationId) return; // 校正期间又切走了，丢弃
         selfHealVehicleBadge(full);
+        // knowledge 模式恢复：同缓存分支也需读 metadata 恢复右屏
+        try {
+          let metaObj: Record<string, unknown> = {};
+          if (full.metadata_) {
+            let parsed: unknown = JSON.parse(full.metadata_);
+            if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+            if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+          }
+          if (metaObj.chat_mode === 'knowledge') {
+            setChatMode('knowledge');
+            const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
+            knowledgeTaskIdRef.current = tid;
+            if (tid) {
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+                `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+              ).then((data) => {
+                if (convRef.current !== conversationId) return;
+                const docs = data?.metadata_info?.requirement_docs ?? [];
+                const first = docs[0];
+                if (first?.id) {
+                  setKnowledgeDocId(String(first.id));
+                  if (first.title) setKnowledgeDocTitle(String(first.title));
+                }
+              }).catch(() => {});
+            }
+          }
+        } catch { /* metadata 解析失败不阻塞 */ }
         // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
         const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
         if (convRef.current !== conversationId) return;
@@ -2231,6 +2258,34 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (cancelled) return;
         convRef.current = full.id;
         selfHealVehicleBadge(full);
+        // knowledge 模式恢复：从会话 metadata 读 chat_mode，刷新/切 Tab 后自动恢复右屏分栏
+        try {
+          let metaObj: Record<string, unknown> = {};
+          if (full.metadata_) {
+            let parsed: unknown = JSON.parse(full.metadata_);
+            if (typeof parsed === 'string') parsed = JSON.parse(parsed); // 兼容后端双重 JSON 编码
+            if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+          }
+          if (metaObj.chat_mode === 'knowledge') {
+            setChatMode('knowledge');
+            const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
+            knowledgeTaskIdRef.current = tid;
+            // 拉工单 requirement_docs 恢复右屏文档
+            if (tid) {
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+                `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+              ).then((data) => {
+                if (cancelled || convRef.current !== conversationId) return;
+                const docs = data?.metadata_info?.requirement_docs ?? [];
+                const first = docs[0];
+                if (first?.id) {
+                  setKnowledgeDocId(String(first.id));
+                  if (first.title) setKnowledgeDocTitle(String(first.title));
+                }
+              }).catch(() => { /* 拉取失败不阻塞对话 */ });
+            }
+          }
+        } catch { /* metadata 解析失败不阻塞对话 */ }
         // mapDbMessages 统一做：附件恢复 + AI 文本清洗（带 }/JSON 残留）+ 空白 AI 气泡过滤
         const restored: Message[] = applyReactions(mapDbMessages(full), reactions);
         // 同一会话（首轮问答完成触发会话定位）→ 增量合并，保留乐观消息与项目题按钮；
@@ -3163,6 +3218,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
               refreshConversations();
             }
           }
+          // 在会话 metadata 里标记 chat_mode=knowledge + task_id，重新打开会话时据此恢复右屏
+          // （否则刷新/切 Tab 后 chatMode 丢失，左右分栏无法恢复）
+          const taskId = knowledgeTaskIdRef.current || '';
+          updateConversationMeta(sentConvId, { chat_mode: 'knowledge', ...(taskId ? { task_id: taskId } : {}) }).catch(() => {});
         }
         // 创建/更新成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
         if (kbCreated || kbUpdated) {
