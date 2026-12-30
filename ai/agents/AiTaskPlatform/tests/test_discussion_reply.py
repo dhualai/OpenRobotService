@@ -88,3 +88,25 @@ async def test_proactive_recovered_answer_can_be_published():
     client = Client([], "开放接口示例")
     draft = await stream_reply(client, {}, None, None)
     assert finish_reply(draft, "", "", "", [], "", trigger="proactive") == "开放接口示例"
+
+
+def test_proactive_never_appends_questionnaire():
+    assert finish_reply("只补充一句。", "", "", "", ["模块？"], "记忆", trigger="proactive") == "只补充一句。"
+
+
+async def test_long_direct_comment_rewritten_once_from_original_material():
+    from ai.agents.AiTaskPlatform.handlers.discussion_reply import direct_proactive_reply
+
+    class Client:
+        calls = []
+
+        async def stream(self, **options):
+            self.calls.append(options)
+            yield "过长" * 90 if len(self.calls) == 1 else "提交前先核对目的地。"
+
+    client = Client()
+    reply = await direct_proactive_reply(client, {"title": "下发失败"}, [("new_human", "字段为空")])
+    assert reply == "提交前先核对目的地。"
+    assert len(client.calls) == 2
+    assert client.calls[0]["prompt"] == client.calls[1]["prompt"]
+    assert "正在旁听讨论的资深工程师" in client.calls[0]["system_prompt"]

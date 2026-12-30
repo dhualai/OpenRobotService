@@ -55,10 +55,11 @@ class DiscussionReadCapability(BaseCapability):
 
     async def run(self, **kwargs) -> CapabilityResult:
         runtime_ctx = kwargs.get("runtime_ctx") or {}
+        current = kwargs.get("current_task") or runtime_ctx.get("current_task") or {}
         task_id = (
             kwargs.get("task_id")
             or runtime_ctx.get("task_id")
-            or (runtime_ctx.get("current_task") or {}).get("task_id")
+            or current.get("task_id")
             or ""
         )
         if not task_id:
@@ -71,14 +72,16 @@ class DiscussionReadCapability(BaseCapability):
         keyword = params.get("keyword") or kwargs.get("keyword")
         keyword = keyword.strip() if isinstance(keyword, str) else ""
 
-        try:
-            from ai.agents.AiTaskPlatform.contexts.comments import load_comment_rows_after
-        except Exception as e:
-            return CapabilityResult.failure(f"读取讨论原文失败: {type(e).__name__}: {e}")
+        if current.get("task_id") and str(task_id) != str(current["task_id"]):
+            return CapabilityResult.failure("discussion_read 工单不匹配")
 
         try:
-            # 先限定本工单公开评论，再按模型提供的位置缩小范围。
-            rows = load_comment_rows_after(task_id, after_id=0)
+            # Supervisor 将运行时上下文展开为 kwargs。空快照也有意义，不能回退读取数据库。
+            if "public_comments" in kwargs or "public_comments" in runtime_ctx:
+                rows = kwargs.get("public_comments", runtime_ctx.get("public_comments")) or []
+            else:
+                from ai.agents.AiTaskPlatform.contexts.comments import load_comment_rows_after
+                rows = load_comment_rows_after(task_id, after_id=0)
             if comment_id:
                 matches = [r["id"] for r in rows if str(r.get("id")) == str(comment_id)]
                 if matches:

@@ -158,3 +158,20 @@ async def test_comment_service_emits_only_after_commit(monkeypatch):
     with pytest.raises(RuntimeError):
         await TicketService.add_comment(db, 7, data, "甲", {})
     enqueue.assert_awaited_once()
+
+
+async def test_progress_uses_internal_key_without_user_jwt(monkeypatch):
+    from app.modules.tasks import tasks_router
+    from app.modules.tasks.api.ws import manager
+    app = FastAPI()
+    app.include_router(tasks_router, prefix="/api")
+    monkeypatch.setattr(settings, "HELPDESK_SYNC_API_KEY", KEY["X-API-Key"])
+    emit = AsyncMock()
+    monkeypatch.setattr(manager, "broadcast", emit)
+    url = "/api/tasks/7/internal/broadcast-ai-progress"
+    body = {"run_id": "run", "phase": "running", "todos": []}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+        assert (await client.post(url, json=body)).status_code == 401
+        assert (await client.post(url, json=body, headers={"X-API-Key": "bad"})).status_code == 401
+        assert (await client.post(url, json=body, headers=KEY)).status_code == 200
+    emit.assert_awaited_once_with(7, {"type": "ai.progress", **body})

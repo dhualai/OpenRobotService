@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_async_db as get_db
 from app.integrations.api import verify_sync_api_key
 from app.models.task import TaskComment
-from app.modules.tasks.api.ws import ws_broadcast_comment
+from app.modules.tasks.api.ws import manager, ws_broadcast_comment
 from app.modules.tasks.services import proactive
 
 logger = logging.getLogger(__name__)
@@ -43,3 +43,27 @@ async def proactive_change(task_id: int, body: proactive.Change, _: str = Depend
         except Exception:
             logger.warning("主动回复广播失败 task=%s", task_id, exc_info=True)
     return result
+
+
+@router.post("/{task_id}/internal/broadcast-ai-progress")
+async def internal_broadcast_ai_progress(
+    task_id: int,
+    body: dict,
+    _: str = Depends(verify_sync_api_key),
+):
+    """AI 服务跨进程回调：把 AI 执行过程（ai.progress）广播进该工单 WS 房间。
+
+    AI 服务在 Supervisor 派发能力期间逐项推送进度（Claude Code 式动态执行过程），
+    由后端转广播给在线客户端实时展示；最终 reply 只写纯答复（不含过程块）。
+    鉴权走 X-API-Key，与广播评论一致。best-effort，失败不阻塞 AI 主流程。
+    """
+    run_id = body.get("run_id")
+    phase = body.get("phase", "running")
+    todos = body.get("todos") or []
+    await manager.broadcast(task_id, {
+        "type": "ai.progress",
+        "run_id": run_id,
+        "phase": phase,
+        "todos": todos,
+    })
+    return {"code": 0, "message": "broadcasted"}

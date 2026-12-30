@@ -202,7 +202,7 @@ def test_evaluate_replies_proactively_and_checkpoints(monkeypatch):
     llm = _FakeLLM(
         json.dumps(
             {
-                "action": "investigate",
+                "action": "investigate", "source": "knowledge",
                 "reason": "可以补充库位参数排查",
                 "query": "如何检查库位参数配置？",
             },
@@ -381,7 +381,7 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         task_id="7", task_type="problem" if fault else "requirement", title="车辆状态",
     ))
     write = agent._add_diagnosis_comment_short = Mock(return_value=88)
-    judge = _FakeLLM('{"action":"investigate","reason":"补充","query":"如何检查车辆状态？"}')
+    judge = _FakeLLM('{"action":"investigate","source":"knowledge","reason":"补充","query":"如何检查车辆状态？"}')
     if case == "recovered":
         judge.complete = AsyncMock(side_effect=[
             judge.reply, '{"publish":true,"value":"next_step","basis":"车辆在二楼停住了","delta":"恢复后的正文"}',
@@ -415,8 +415,11 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         judge.reply = '{"action":"skip","reason":"已处理"}'
         await evaluate()
         assert judge.calls == 2
-    assert [phase for _, phase in progress] == ["running", "done"]
-    assert progress[0][0] == progress[1][0]
+    if case == "mention":
+        assert [phase for _, phase in progress] == ["running", "done"]
+        assert progress[0][0] == progress[1][0]
+    else:
+        assert progress == []
 
 
 # 生产讨论脱敏回放：保留先后关系和分歧，不使用真实账号、附件或现场地址。
@@ -632,3 +635,75 @@ async def test_consumer_decodes_comment_and_legacy_events(monkeypatch, raw, expe
     await w._consumer("queue", stop)
     evaluate.assert_awaited_once_with(7, comment_id=expected)
     redis.aclose.assert_awaited_once()
+
+
+async def test_reply_skips_router_and_planning(monkeypatch):
+    from ai.agents.AiTaskPlatform.capabilities import Router, Supervisor
+    snap = _snapshot([_c(1, "甲", "日志显示请求未入队")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    draft = "先核对提交端的目的地字段。"
+    agent = _draft_agent(monkeypatch, [], draft)
+    plan = AsyncMock()
+    monkeypatch.setattr(Supervisor, "run", plan)
+    judge = AsyncMock()
+    judge.complete.side_effect = ['{"action":"reply","query":"日志说明了什么？"}',
+        json.dumps(dict(publish=True, value="next_step", basis="请求未入队", delta=draft))]
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    assert not result["skipped"]
+    Router.classify_full.assert_not_awaited()
+    plan.assert_not_awaited()
+    state["publish"].assert_awaited_once()
+
+
+async def test_no_investigation_of_missing_screenshot(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "截图显示任务未打断")])
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = _FakeLLM('{"action":"investigate","source":"attachment","query":"截图显示什么？"}')
+    agent = _FakeAgent()
+    result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    assert result["reason"] == "no_investigation_source"
+    assert not agent.calls and not state["publish"].called
+
+
+async def test_evidence_must_match_new_user_or_tool():
+    draft = "本次请求未进入调度。"
+    quote = "HTTP 422, enqueued=false"
+    judge = _FakeLLM(json.dumps(dict(publish=True, value="evidence", basis=quote, delta=draft)))
+    for role in ("ai", "human", "new_human"):
+        result = await w.review_reply(judge, {}, [(role, quote)], draft, "")
+        assert result["publish"] == (role == "new_human")
+    assert (await w.review_reply(judge, {}, [], draft, quote))["publish"]
+
+
+async def test_long_proactive_reply_not_truncated_or_published():
+    judge = _FakeLLM()
+    result = await w.review_reply(judge, {}, [], "甲" * 151, "")
+    assert result["value"] == "too_long" and not judge.calls
+
+
+async def test_discussion_read_uses_flat_snapshot_and_never_falls_back(monkeypatch):
+    from ai.agents.AiTaskPlatform.capabilities.tools.discussion_read import DiscussionReadCapability
+    from ai.agents.AiTaskPlatform.contexts import comments
+    load = Mock(return_value=[])
+    monkeypatch.setattr(comments, "load_comment_rows_after", load)
+    cap = DiscussionReadCapability()
+    ctx = {"current_task": {"task_id": "7"}, "public_comments": [_c(1, "甲", "公开依据")]}
+    result = await cap(**ctx, params={"keyword": "公开依据"})
+    assert result.ok and "公开依据" in result.text
+    assert (await cap(current_task=ctx["current_task"], public_comments=[])).ok
+    assert not (await cap(task_id=8, **ctx)).ok
+    load.assert_not_called()
+    assert (await cap(current_task=ctx["current_task"])).ok
+    load.assert_called_once_with("7", after_id=0)
+
+
+async def test_clarification_omits_old_ai_suggestions_but_review_keeps_history(monkeypatch):
+    snap = _snapshot([_c(1, "U老师", "建议引入 CI 校验"), _c(2, "甲", "我没看懂这个需求")])
+    _patch_runtime(monkeypatch, snaps=snap)
+    judge = _FakeLLM('{"action":"reply","purpose":"clarification","query":"模型代拟的断言。"}')
+    agent = _FakeAgent()
+    await w.evaluate_proactive_reply(7, llm=judge, agent=agent)
+    context = agent.calls[0]["context"]
+    assert context["_direct_material"] == [("new_human", "我没看懂这个需求")]
+    assert "CI" in str(context["_review_reply"].args)
+    assert "模型代拟" not in agent.calls[0]["query"]
