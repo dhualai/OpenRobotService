@@ -2,6 +2,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db as get_db
@@ -30,20 +31,27 @@ async def proactive_snapshot(task_id: int, _: str = Depends(verify_sync_api_key)
 @router.post("/{task_id}/internal/proactive")
 async def proactive_change(task_id: int, body: proactive.Change, _: str = Depends(verify_sync_api_key),
                            db: AsyncSession = Depends(get_db)):
-    result = await db.run_sync(proactive.change, task_id, body)
-    if result.get("reason") == "discussion_changed" and body.token:
-        await db.run_sync(proactive.change, task_id, proactive.Change(operation="release", token=body.token))
-    newer = None
-    if result["ok"] and body.operation == "finish":
-        # 兼容未保存待办的旧入口，先在同一事务中登记未处理评论，再唤醒消费者。
-        from sqlalchemy import select
-        newer = await db.scalar(select(TaskComment).where(
-            TaskComment.task_id == task_id, TaskComment.id > body.anchor,
-            TaskComment.is_public.is_(True), TaskComment.created_by.notin_(("system", "U老师")),
-        ).order_by(TaskComment.id).limit(1))
-        if newer is not None:
-            await db.run_sync(proactive.record_change, newer)
-    await db.commit()
+    try:
+        result = await db.run_sync(proactive.change, task_id, body)
+        if result.get("reason") == "discussion_changed" and body.token:
+            await db.run_sync(proactive.change, task_id, proactive.Change(operation="release", token=body.token))
+        newer = None
+        if result["ok"] and body.operation == "finish":
+            # 兼容未保存待办的旧入口，先在同一事务中登记未处理评论，再唤醒消费者。
+            from sqlalchemy import select
+            newer = await db.scalar(select(TaskComment).where(
+                TaskComment.task_id == task_id, TaskComment.id > body.anchor,
+                TaskComment.is_public.is_(True), TaskComment.created_by.notin_(("system", "U老师")),
+            ).order_by(TaskComment.id).limit(1))
+            if newer is not None:
+                await db.run_sync(proactive.record_change, newer)
+        await db.commit()
+    except DBAPIError as exc:
+        await db.rollback()
+        # 不能将锁冲突当成业务拒绝，更不能带着主表锁返回连接池。
+        if not exc.connection_invalidated and getattr(exc.orig, "args", ()) and exc.orig.args[0] in (1205, 1213, 3572):
+            raise HTTPException(status_code=503, detail="主动回复事务繁忙", headers={"Retry-After": "2"}) from exc
+        raise
     if newer is not None:
         await proactive.enqueue_comment(newer)
     if result.get("comment_id"):

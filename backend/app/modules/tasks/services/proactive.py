@@ -212,6 +212,12 @@ def snapshot(db, task_id):
 
 
 def change(db, task_id, cmd):
+    # Worker 持有工单锁期间，等候其他表也会阻塞人工评论。整个写入阶段使用短等待。
+    with _bounded_pending_wait(db):
+        return _change_locked(db, task_id, cmd)
+
+
+def _change_locked(db, task_id, cmd):
     task = db.query(Task).filter_by(id=task_id).populate_existing().with_for_update().first()
     if task is None:
         return {"ok": False}

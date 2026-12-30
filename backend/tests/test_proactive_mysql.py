@@ -248,3 +248,75 @@ async def test_same_comment_deleted_twice_decrements_once(lab):
     async with sessions() as db:
         assert (await db.get(Task, tid)).reply_count == 1
         assert (await db.run_sync(proactive.snapshot, tid))["pending_ids"] == [second]
+
+
+async def test_claim_blocked_on_pending_releases_task_before_human_write(lab, monkeypatch):
+    from fastapi import HTTPException
+    from app.modules.tasks.api import proactive as api
+
+    sessions, (tid, _), engine = lab
+    monkeypatch.setattr(proactive, "QUIET_SECONDS", 0)
+    await add(sessions, tid)
+    entered = asyncio.Event()
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def observe(conn, cursor, statement, parameters, context, many):
+        if "FROM task_proactive_pending" in statement and "FOR UPDATE" in statement:
+            entered.set()
+
+    async def worker():
+        async with sessions() as db:
+            with pytest.raises(HTTPException) as exc:
+                await api.proactive_change(tid, proactive.Change(operation="claim", token="worker"), db=db)
+            assert exc.value.status_code == 503
+            assert not db.in_transaction()
+
+    async with sessions() as holder:
+        await holder.execute(select(Pending).where(Pending.task_id == tid).with_for_update())
+        job = asyncio.create_task(worker())
+        try:
+            await asyncio.wait_for(entered.wait(), 4)
+            # 第三个连接在 Worker 仍持有工单锁时开始提交，持有待办锁的连接全程不释放。
+            _, cid = await asyncio.wait_for(asyncio.gather(job, add(sessions, tid)), 5)
+        finally:
+            if not job.done():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+    async with sessions() as db:
+        assert (await db.get(Task, tid)).reply_count == 2
+        assert cid in (await db.run_sync(proactive.snapshot, tid))["pending_ids"]
+
+
+@pytest.mark.parametrize("change", ["manual", "publish"])
+async def test_version_edit_preserves_concurrent_participation_and_publication(lab, monkeypatch, change):
+    from app.modules.tasks.api import task as route
+
+    sessions, (tid, _), _engine = lab
+    monkeypatch.setattr(proactive, "QUIET_SECONDS", 0)
+    monkeypatch.setattr(route, "has_permission_code", lambda *_: True)
+    monkeypatch.setattr(route, "ws_broadcast_task_updated", AsyncMock())
+    cid = await add(sessions, tid)
+    async with sessions.begin() as db:
+        assert (await db.run_sync(proactive.change, tid, proactive.Change(operation="claim", token="t")))["ok"]
+
+    async def during_permission_check(*args):
+        async with sessions.begin() as db:
+            if change == "manual":
+                task = await db.get(Task, tid)
+                task.metadata_info = {**task.metadata_info, "ai_participation_mode": "manual"}
+            else:
+                cmd = proactive.Change(operation="publish", token="t", anchor=cid, content="已核实")
+                assert (await db.run_sync(proactive.change, tid, cmd))["ok"]
+
+    monkeypatch.setattr(route, "get_ticket_roles", during_permission_check)
+    async with sessions() as db:
+        await route.update_task_usp_version(tid, route.UspVersionUpdate(pending=True), db, {"username": "tester"})
+    async with sessions() as db:
+        meta = (await db.get(Task, tid)).metadata_info
+        assert meta["usp_version_pending"]
+        if change == "manual":
+            assert meta["ai_participation_mode"] == "manual"
+        else:
+            assert "ai_proactive_claim_token" not in meta
+            assert meta["ai_proactive_reply_day_count"] == 1
+            assert meta["ai_proactive_checked_comment_id"] > cid

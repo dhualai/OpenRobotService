@@ -857,7 +857,7 @@ class DiscussFlow:
             clarify_questions = (sup_result.get("questions") or []) if sup_result.get("ask_user") else []
             results = sup_result.get("results") or {}
             if investigation and investigation.handles(results):
-                turn = investigation.collect(results)
+                turn = investigation.collect(results, proactive=proactive)
                 turn["through"] = through
                 reasoning_trace["investigation"] = dict(turn)
                 if investigation.scope == "usp" and not investigation.assessment.get("stale"):

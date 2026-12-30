@@ -281,7 +281,7 @@ def test_evaluate_pre_publish_guard_blocks_explicit_mention(monkeypatch):
     assert state["finish"][0]["reason"] == "explicit_mention"
 
 
-def test_evaluate_active_run_skips(monkeypatch):
+def test_evaluate_active_run_defers_then_processes(monkeypatch):
     snap = _snapshot([_c(1, "张三", "车在二楼不走了")])
     state = _patch_runtime(monkeypatch, snaps=snap, active_run=True)
     llm = _FakeLLM('{"action":"reply","reason":"补充","query":"如何核对配置？"}')
@@ -291,7 +291,11 @@ def test_evaluate_active_run_skips(monkeypatch):
 
     assert res["skipped"] is True and res["reason"] == "active_run"
     assert agent.calls == []
-    assert state["finish"][0].get("replied") is not True
+    assert not state["finish"] and not state["claims"] and not llm.calls
+    assert res["retry_at"] > 1_700_000_000
+    monkeypatch.setattr(w, "_has_active_run", lambda tid: False)
+    result = asyncio.run(w.evaluate_proactive_reply(7, llm=llm, agent=agent, now_ts=res["retry_at"]))
+    assert not result["skipped"] and len(agent.calls) == 1
 
 
 def test_evaluate_no_comment_published_schedules_retry(monkeypatch):
@@ -636,15 +640,19 @@ async def test_consumer_decodes_comment_and_legacy_events(monkeypatch, raw, expe
 
     async def pop(*args, **kwargs):
         stop.set()
-        return b"queue", raw
+        return raw, b"0", 0.0
 
     redis = AsyncMock()
-    redis.brpop.side_effect = pop
+    monkeypatch.setattr(w, "_pop_due", pop)
+    monkeypatch.setattr(w, "proactive_reply_enabled", lambda: True)
     monkeypatch.setattr("redis.asyncio.from_url", Mock(return_value=redis))
     evaluate = AsyncMock(return_value={"skipped": True})
     monkeypatch.setattr(w, "evaluate_proactive_reply", evaluate)
     await w._consumer("queue", stop)
-    evaluate.assert_awaited_once_with(7, comment_id=expected)
+    evaluate.assert_awaited_once()
+    assert evaluate.await_args.args == (7,)
+    assert evaluate.await_args.kwargs["comment_id"] == expected
+    assert callable(evaluate.await_args.kwargs["same_activation"])
     redis.aclose.assert_awaited_once()
 
 
@@ -967,9 +975,9 @@ async def test_stop_then_resume_invalidates_old_generation(monkeypatch):
         json.dumps(dict(publish=True, value="risk", basis="任务未入队", delta="核对目的地字段"))]
     agent = _draft_agent(monkeypatch, snap["comments"], "核对目的地字段。")
     redis = AsyncMock()
-    redis.get.return_value = b"1234.5"
+    redis.mget.return_value = [b"2", b"1234.5"]
     result = await w.evaluate_proactive_reply(7, llm=judge, agent=agent,
-        same_activation=lambda: w._same_activation(redis, "q", None))
+        same_activation=lambda: w._same_activation(redis, "q", b"0"))
     assert result["reason"] == "disabled"
     state["publish"].assert_not_awaited()
     state["retry"].assert_not_awaited()
@@ -988,3 +996,100 @@ async def test_hung_investigation_stops_renewing_and_retries_silently(monkeypatc
     assert result["reason"] == "discuss_error"
     state["publish"].assert_not_awaited()
     state["retry"].assert_awaited_once()
+
+
+async def test_burst_keeps_early_evidence_in_judgement_draft_and_review(monkeypatch):
+    rows = [_c(1, "U老师", "初步判断车辆离线"),
+            _c(2, "甲", "心跳 HTTP 200 " + "记录" * 550 + " R51 HTTP 422，任务未入队 token=fake-secret-123 " + "结束" * 400)]
+    rows.extend(_c(i, "乙", "等待后续进展") for i in range(3, 17))
+    snap = _snapshot(rows)
+    snap.update(pending_ids=list(range(2, 17)), revision="burst")
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    judge = AsyncMock()
+    judge.complete.side_effect = [
+        '{"action":"reply","purpose":"correction"}',
+        json.dumps(dict(publish=True, value="correction", previous="初步判断车辆离线",
+                        basis="R51 HTTP 422，任务未入队", delta="撤回离线判断")),
+    ]
+    agent = _draft_agent(monkeypatch, rows, "撤回离线判断，网关已经拒绝了任务。")
+    agent.discuss = AsyncMock(side_effect=agent.discuss)
+    await w.evaluate_proactive_reply(7, comment_id=0, llm=judge, agent=agent)
+    prompts = [call.kwargs["prompt"] for call in judge.complete.await_args_list]
+    material = agent.discuss.await_args.kwargs["context"]["_direct_material"]
+    assert all("R51 HTTP 422" in text and "fake-secret-123" not in text for text in [*prompts, str(material)])
+    state["publish"].assert_awaited_once()
+
+
+async def test_run_becomes_active_during_judgement_defers_without_consuming(monkeypatch):
+    snap = _snapshot([_c(1, "甲", "HTTP 422，未入队")])
+    snap.update(pending_ids=[1], revision="v1")
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    monkeypatch.setattr(w, "_has_active_run", Mock(side_effect=[False, True]))
+    judge = _FakeLLM('{"action":"reply","purpose":"risk"}')
+    result = await w.evaluate_proactive_reply(7, comment_id=0, llm=judge, agent=_FakeAgent())
+    assert result["reason"] == "active_run" and result["retry_at"] > 0
+    assert not state["finish"] and len(state["release"]) == 1
+    state["retry"].assert_not_awaited()
+
+
+async def test_diagnosis_starting_before_publish_defers_even_if_it_finishes_immediately(monkeypatch):
+    from ai.agents.AiTaskPlatform.runtime import run_registry
+
+    snap = _snapshot([_c(1, "甲", "日志显示 HTTP 422")])
+    has_active = w._has_active_run
+    state = _patch_runtime(monkeypatch, snaps=snap)
+    monkeypatch.setattr(w, "_has_active_run", has_active)
+    other = []
+    monkeypatch.setattr(run_registry, "snapshot", lambda: other)
+
+    async def draft(**kwargs):
+        other.append({"ticket_id": "7", "kind": "diagnose", "run_id": "diagnosis"})
+        cid = await kwargs["context"]["_publish_proactive"]("应先核对日志中的目的地。")
+        other.clear()
+        return {"comment_id": cid, "reply": "应先核对日志中的目的地。"}
+
+    llm = _FakeLLM('{"action":"reply","purpose":"correction"}')
+    result = await w.evaluate_proactive_reply(7, llm=llm, agent=Mock(discuss=draft))
+    assert result["reason"] == "active_run" and result["retry_at"] > 0
+    assert len(state["release"]) == 1 and not state["finish"]
+    state["publish"].assert_not_awaited()
+    state["retry"].assert_not_awaited()
+
+
+async def test_requirement_goal_and_status_reach_both_draft_and_review(monkeypatch):
+    from ai.agents.AiTaskPlatform.handlers.discussion_reply import direct_proactive_reply
+    from ai.agents.AiTaskPlatform.services.proactive_review import review_reply
+
+    task = {"title": "开放接口文档", "description": "各模块已有接口统一文档入口",
+            "task_type": "requirement", "status": "new"}
+    discussion = [("new_human", "我也没看懂")]
+    draft = "这项需求想把各模块的接口文档放到同一个入口，方便查找。"
+    requests = []
+
+    async def stream(**kwargs):
+        requests.append(kwargs)
+        yield draft
+
+    await direct_proactive_reply(Mock(stream=stream), task, discussion)
+    judge = AsyncMock()
+    judge.complete.return_value = '{"publish":false,"value":"unsupported"}'
+    await review_reply(judge, task, discussion, draft, "")
+    requests.append(judge.complete.await_args.kwargs)
+    for request in requests:
+        data = json.loads(request["prompt"])
+        assert data["task_type"] == "requirement" and data["status"] == "new"
+        assert "需求目标" in request["system_prompt"] and "已上线" in request["system_prompt"]
+
+
+@pytest.mark.parametrize("proactive,ok,text,late", [
+    (True, True, "  ", False), (True, True, "查到新规则", True),
+    (True, False, "", True), (False, True, "", True),
+])
+def test_empty_optional_kb_does_not_invalidate_planned_log(proactive, ok, text, late):
+    from ai.agents.AiTaskPlatform.troubleshoot.investigation import Investigation
+
+    run = Investigation("log_analysis", [], None)
+    log = {"ok": True, "text": "R1624 先结束，后收到取消请求"}
+    run._planned_results = {"log_analyze": log}
+    run.collect({"log_analyze": log, "retrieve_kb": {"ok": ok, "text": text}}, proactive=proactive)
+    assert bool(run.reply_guard().late) == late

@@ -14,7 +14,7 @@ import enum
 
 from sqlalchemy import (
     Column, Integer, String, DateTime, Text, Enum as SQLEnum,
-    BigInteger, Boolean, JSON, ForeignKey, desc, UniqueConstraint, text,
+    BigInteger, Boolean, JSON, ForeignKey, desc, UniqueConstraint, text, event, inspect, select,
 )
 from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.sql import func
@@ -206,6 +206,32 @@ class Task(Base):
     def is_requirement(self) -> bool:
         """是否需求单（TaskType.REQUIREMENT）"""
         return self.task_type == TaskType.REQUIREMENT
+
+
+def is_proactive_key(key):
+    return key == "ai_participation_mode" or key.startswith("ai_proactive_")
+
+
+@event.listens_for(Task, "before_update")
+def _merge_concurrent_metadata(mapper, connection, task):
+    """版本、评审和 AI 各自只回写自己改过的顶层字段，防止旧快照复活已释放的锁。"""
+    history = inspect(task).attrs.metadata_info.history
+    if not history.has_changes():
+        return
+    previous = (history.deleted[0] if history.deleted else None) or {}
+    incoming = task.metadata_info or {}
+    current = connection.execute(
+        select(Task.metadata_info).where(Task.id == task.id).with_for_update()
+    ).scalar_one_or_none() or {}
+    if current == previous:
+        return
+    merged = dict(current)
+    for key in previous.keys() - incoming.keys():
+        merged.pop(key, None)
+    for key, value in incoming.items():
+        if key not in previous or previous[key] != value:
+            merged[key] = value
+    task.metadata_info = merged or None
 
 
 class TaskComment(Base):

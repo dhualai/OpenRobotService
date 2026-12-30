@@ -444,6 +444,16 @@ def load_discussion(task_id: str, limit: int = 20) -> str:
     return "\n".join(lines[-limit:])
 
 
+def _insert_ai_comment(db, comment, trigger):
+    """与人工评论按相同顺序先锁工单，再将计数、正文和来源一起提交。"""
+    from sqlalchemy import update
+    from app.models.task import Task
+
+    db.execute(update(Task).where(Task.id == comment.task_id).values(reply_count=Task.reply_count + 1))
+    db.add(comment)
+    _save_reply_origin(db, comment, trigger)
+
+
 def _save_reply_origin(db, comment, trigger: str | None) -> None:
     if trigger is None:
         return
@@ -483,8 +493,7 @@ def add_diagnosis_comment(
             created_by=created_by,
             is_public=True,
         )
-        db.add(comment)
-        _save_reply_origin(db, comment, trigger)
+        _insert_ai_comment(db, comment, trigger)
         db.commit()
         return True
     except Exception as e:
@@ -508,8 +517,7 @@ def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | No
     try:
         comment = TaskComment(task_id=task_id, content=content,
                               created_by="U老师", is_public=True)
-        db.add(comment)
-        _save_reply_origin(db, comment, trigger)
+        _insert_ai_comment(db, comment, trigger)
         db.commit()
         db.refresh(comment)
         cid = comment.id

@@ -27,7 +27,7 @@ from app.modules.tasks.participant_defaults import project_default_participants
 from app.modules.tasks.usp_participant_sync import (
     fetch_default_participants_standalone,
 )
-from app.models.task import TaskParticipantRole
+from app.models.task import TaskParticipantRole, is_proactive_key
 
 logger = logging.getLogger(__name__)
 
@@ -1634,6 +1634,12 @@ class TicketService:
             from fastapi import HTTPException
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
+
+        if "metadata_info" in update_data:
+            # 通用编辑表单可能带回旧工单快照。主动模式走专用接口，运行状态由 Worker 维护。
+            data = {k: v for k, v in (update_data["metadata_info"] or {}).items() if not is_proactive_key(k)}
+            data.update({k: v for k, v in (ticket.metadata_info or {}).items() if is_proactive_key(k)})
+            update_data["metadata_info"] = data or None
 
         # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
         _prev_ticket_type = getattr(ticket, "task_type", None)

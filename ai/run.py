@@ -331,7 +331,7 @@ async def lifespan(app: FastAPI):
         logger.error(f"工单状态刷新 Worker 启动失败: {e}", exc_info=True)
 
     # 7.7 启动主动介入 Worker（公开评论提交后判断 U老师 是否主动加入讨论）。
-    # 无条件启动：是否启用由 ENABLE_PROACTIVE_REPLY 热控制，关闭时消费者只阻塞在 BRPOP。
+    # 无条件启动：是否启用由 ENABLE_PROACTIVE_REPLY 热控制，关闭时只同步共享开关，不领取工单。
     proactive_worker = None
     try:
         from ai.agents.AiTaskPlatform.services.proactive_worker import (

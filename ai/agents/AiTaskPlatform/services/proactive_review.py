@@ -20,6 +20,7 @@ risk 方案遗漏的具体异常分支及后果；evidence 可核实的新证据
 clarification 多人理解受阻时用简短白话或例子解释；next_step 可区分不同假设的具体核验方法。
 拒绝重复结论或改写已有日志、空泛排查、旧问题、无实质内容的失败提示、替被点名者解释意图。
 历史 AI 回复只能用于查重和纠错，不能证明事实或承诺。不得把建议写成既定需求。
+对于 requirement，区分需求目标和交付事实。若无明确依据就声称已上线、已实现，或擅自排除工作范围，拒绝发布。
 对齐对象、任务号、时间和日志，不可跨任务推断。假设要说明不确定性；没有验证幂等性时不得要求重提或重发任务。无依据的重启、取消、
 释放车辆、修改现场配置等操作建议一律拒绝。不能用一句有用的话掩盖同段中的错误。
 只返回一个 JSON 对象，禁止输出推理过程。
@@ -58,7 +59,8 @@ async def review_reply(llm, task, comments, candidate, evidence):
         return reject("duplicate")
     facts = [redact_text(str(task.get(k) or ""))[0][:1200] for k in ("title", "description")]
     evidence = redact_text(evidence)[0][:3000]
-    payload = {"ticket": facts, "discussion": recent, "evidence": evidence, "candidate": draft}
+    payload = {"ticket": facts, "task_type": task.get("task_type"), "status": task.get("status"),
+               "discussion": recent, "evidence": evidence, "candidate": draft}
     try:
         raw = await asyncio.wait_for(llm.complete(
             system_prompt=REVIEW_SYSTEM, prompt=json.dumps(payload, ensure_ascii=False),

@@ -481,3 +481,56 @@ async def test_deadlock_restarts_comment_transaction_without_ghost_events(local,
             assert not db.get(proactive.TaskProactivePending, 7)
         else:
             assert "ai_proactive_deferred" not in meta
+
+
+@pytest.mark.parametrize("short", [True, False])
+async def test_explicit_ai_comment_counts_and_rolls_back_with_origin(local, monkeypatch, short):
+    import sys
+    from sqlalchemy.orm import sessionmaker
+    from ai.agents.AiTaskPlatform.contexts import comments
+
+    _, engine, _ = local
+    factory = sessionmaker(engine)
+    for name in ("app.core.database", "app.core.db"):
+        monkeypatch.setattr(sys.modules[name], "SessionLocal", factory)
+    monkeypatch.setattr(comments, "notify_backend_comment_broadcast", MagicMock())
+
+    def send():
+        if short:
+            return comments.add_diagnosis_comment_short(7, "答复", trigger="mention")
+        return comments.add_diagnosis_comment(7, SimpleNamespace(root_cause_analysis="答复"), trigger="diagnose")
+
+    with factory() as db:
+        db.get(Task, 7).reply_count = 2
+        db.commit()
+    assert send()
+    with factory() as db:
+        assert db.get(Task, 7).reply_count == db.query(TaskComment).count() == 3
+        assert db.query(TaskAgentReplyOrigin).count() == 1
+    monkeypatch.setattr(comments, "_save_reply_origin", MagicMock(side_effect=RuntimeError("rollback")))
+    assert not send()
+    with factory() as db:
+        assert db.get(Task, 7).reply_count == db.query(TaskComment).count() == 3
+
+
+@pytest.mark.parametrize("form", [None, {"version": "2", "ai_proactive_claim_token": "old",
+                                         "ai_participation_mode": "active"}])
+async def test_generic_ticket_edit_does_not_replace_runtime_fields(local, monkeypatch, form):
+    from app.modules.tasks.services.ticket_service import TicketService
+    from app.modules.tasks.schemas.ticket import TicketUpdate
+
+    _, engine, _ = local
+    with Session(engine, expire_on_commit=False) as db:
+        task = db.get(Task, 7)
+        task.metadata_info = {"ai_participation_mode": "manual", "ai_proactive_reply_day_count": 2}
+        db.commit()
+        monkeypatch.setattr(TicketService, "get_ticket_by_id", AsyncMock(return_value=task))
+        monkeypatch.setattr(TicketService, "_notify_principal_key", AsyncMock(return_value=None))
+        monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
+        monkeypatch.setattr("app.modules.tasks.services.ticket_service.NotificationUtils.send_ticket_update_notification",
+                            AsyncMock())
+        adapter = SimpleNamespace(commit=AsyncMock(side_effect=db.commit), execute=AsyncMock(side_effect=db.execute))
+        await TicketService.update_ticket(adapter, 7, TicketUpdate(metadata_info=form))
+        db.expire_all()
+        assert task.metadata_info == {"ai_participation_mode": "manual", "ai_proactive_reply_day_count": 2,
+                                      **({"version": "2"} if form else {})}

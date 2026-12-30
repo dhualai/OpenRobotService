@@ -1,7 +1,7 @@
 """主动介入 Worker — 公开评论提交后，U老师 判断是否值得主动加入讨论。
 
 链路：
-  1. Backend 随评论保存待办，用 Redis 有序集合合并连续发言，过安静期后入队；
+  1. Backend 随评论保存待办，用 Redis 有序集合合并连续发言，安静期结束后可领取；
   2. 本 Worker 取任务，先用代码闸门过滤：
      - 参与模式（metadata_info.ai_participation_mode，manual/off 不主动）
      - 工单仍在活跃状态
@@ -14,7 +14,7 @@
   5. 用 metadata_info 水位线 + 行锁 claim 保证重复入队/重复执行不重复回复。
 
 进程模型与 resolution_worker / agent_state_worker 一致：独立于 backend，
-Redis List 队列 + 有限并发消费者；Backend 原子发布后广播 WS。
+Redis 有序集合 + 有限并发消费者；Backend 原子发布后广播 WS。
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any, Optional
+from uuid import uuid4
 
 from ai.config import (
     get_ai_config,
@@ -62,7 +63,10 @@ _WORKFLOW_NOTICE = re.compile(
 )
 _EVIDENCE = re.compile(
     r"日志|抓包|报错|错误码|修正|更正|推翻|纠正|实际是|误判|并非|未入队|复现|验证发现|风险|碰撞|急停|安全隐患"
-    r"|\b(?:HTTP\s*\d{3}|error|exception|failed|rejected|traceback)\b|\w+\s*=\s*\S+", re.I,
+    r"|\b(?:HTTP\s*\d{3}|error|exception|failed|rejected|traceback)\b|(?<!\w)\w+\s*=\s*\S+", re.I,
+)
+_CORRECTION_EVIDENCE = re.compile(
+    r"HTTP\s*[45]\d{2}|未入队|更正|误判|纠正|拒绝|rejected|exception|traceback|validation failed", re.I,
 )
 _DIRECTED_QUESTION = re.compile(r"(?<![\w.])[@＠](?!#)[^\s@＠，。？！?,!]+")
 
@@ -170,6 +174,49 @@ def _comment_material(row):
     return quote + files + _clean(row.get("content"))
 
 
+def _evidence_excerpt(text: str, limit: int) -> str:
+    """仅截取已脱敏的文本，片段之间明确标记省略，避免拼出不存在的原话。"""
+    if len(text) <= limit:
+        return text
+    # 长日志的开头常常只有时间戳和配置，优先保留状态码、拒绝或纠正依据。
+    match = _CORRECTION_EVIDENCE.search(text) or _EVIDENCE.search(text)
+    prefix, suffix = limit // 5, limit // 5
+    marker = " […] "
+    width = limit - prefix - suffix - 2 * len(marker)
+    center = match.start() if match else len(text) // 2
+    start = max(prefix, min(center - width // 3, len(text) - suffix - width))
+    if start == prefix:
+        return text[:limit - suffix - len(marker)] + marker + text[-suffix:]
+    if start + width == len(text) - suffix:
+        return text[:prefix] + marker + text[-(limit - prefix - len(marker)):]
+    return marker.join((text[:prefix], text[start:start + width], text[-suffix:]))
+
+
+def _select_context(snapshot, rows):
+    """保留近况、最近一条 AI 结论和本轮关键材料，按讨论顺序交给模型。"""
+    rows = [r for r in rows if _is_human_comment(r) or _is_ai_comment(r)]
+    if len(rows) <= _RECENT_WINDOW:
+        return rows
+    pending = set(snapshot.get("pending_ids") or [])
+    edits = set(snapshot.get("edited_ids") or [])
+    keep = set(range(len(rows) - 4, len(rows)))
+    last_ai = next((i for i in reversed(range(len(rows))) if _is_ai_comment(rows[i])), None)
+    if last_ai is not None:
+        keep.add(last_ai)
+
+    def priority(i):
+        row = rows[i]
+        cid = _comment_id(row)
+        text = row.get("content") or ""
+        important = cid in edits or bool(row.get("attachments") or _CORRECTION_EVIDENCE.search(text))
+        evidence = important or bool(_EVIDENCE.search(text))
+        return (evidence and cid in pending, important, evidence, cid in pending, i)
+
+    candidates = sorted(set(range(len(rows))) - keep, key=priority, reverse=True)
+    keep.update(candidates[:_RECENT_WINDOW - len(keep)])
+    return [rows[i] for i in sorted(keep)]
+
+
 def _render_comment_lines(comments: list[dict]) -> str:
     lines: list[str] = []
     for c in comments or []:
@@ -178,7 +225,7 @@ def _render_comment_lines(comments: list[dict]) -> str:
         content = re.sub(r"\s+", " ", _comment_material(c)).strip()
         if not content:
             continue
-        lines.append(f"#{_comment_id(c)} [{_clean(_comment_author(c))}] {content[:_PROMPT_LINE_CHARS]}")
+        lines.append(f"#{_comment_id(c)} [{_clean(_comment_author(c))}] {_evidence_excerpt(content, _PROMPT_LINE_CHARS)}")
     return "\n".join(lines)
 
 
@@ -348,8 +395,8 @@ def build_judge_prompt(snapshot: dict, gate: dict) -> str:
             len(c.get("attachments") or []) for c in snapshot.get("comments") or []),
         diagnosis_summary=_clean(diagnosis_summary or "无")[:500],
         ai_summary=_clean(metadata.get("ai_summary") or "").strip()[:800],
-        new_lines=_render_comment_lines((gate.get("new_comments") or [])[-_RECENT_WINDOW:]) or "（无）",
-        recent_lines=_render_comment_lines(meaningful[-_RECENT_WINDOW:]) or "（无）",
+        new_lines=_render_comment_lines(_select_context(snapshot, gate.get("new_comments") or [])) or "（无）",
+        recent_lines=_render_comment_lines(_select_context(snapshot, meaningful)) or "（无）",
     )
 
 
@@ -395,24 +442,15 @@ def parse_proactive_decision(raw: str) -> Optional[dict]:
 
 
 def _has_active_run(task_id: int) -> bool:
-    try:
-        from ai.agents.AiTaskPlatform.runtime import run_registry
-        return any(str(r.get("ticket_id")) == str(task_id) for r in run_registry.snapshot())
-    except Exception:
-        return False
-
-
-async def _publish(task_id, token, anchor, decision, content):
-    from ai.agents.AiTaskPlatform.runtime import run_registry
+    from ..runtime import run_registry
 
     current = run_registry.current_run()
     if current and current.superseded:
-        return None
-    if any(r["ticket_id"] == str(task_id) and r["kind"] == "discuss" for r in run_registry.snapshot()):
-        return None
-    if not proactive_reply_enabled():
-        return None
-    return await _publish_comment(task_id, content, token=token, anchor=anchor, decision=decision)
+        return True
+    return any(
+        str(run.get("ticket_id")) == str(task_id) and (not current or run.get("run_id") != current.run_id)
+        for run in run_registry.snapshot()
+    )
 
 
 _RENEW_SECONDS = 90
@@ -484,7 +522,7 @@ async def evaluate_proactive_reply(
             await _checkpoint_skip(tid, expected_checked=checked, anchor_id=anchor,
                                    revision=snapshot["revision"], reason=reason)
             return {"task_id": tid, "skipped": True, "reason": reason}
-    if comment_id == 0 and not pending:
+    if (comment_id == 0 or disabled_through) and not pending:
         return {"task_id": tid, "skipped": True, "reason": "no_new_comments"}
     now = time.time() if now_ts is None else now_ts
     if pending and snapshot.get("ready_at", 0) > now:
@@ -508,7 +546,12 @@ async def evaluate_proactive_reply(
         )
         return {"task_id": tid, "skipped": True, "reason": gate["reason"]}
 
-    from uuid import uuid4
+    def defer_active():
+        retry_at = int(time.time() if now_ts is None else now_ts) + 10
+        return {"task_id": tid, "skipped": True, "reason": "active_run", "retry_at": retry_at}
+
+    if _has_active_run(tid):
+        return defer_active()
     token = uuid4().hex
     if not await _claim_task(tid, expected_checked=gate["last_checked"], token=token, revision=revision):
         return {"task_id": tid, "skipped": True, "reason": "claim_failed"}
@@ -553,6 +596,9 @@ async def evaluate_proactive_reply(
         logger.warning(f"[proactive] 判断调用失败 task={tid}: {e}")
         return await finish_failure("llm_error")
 
+    if _has_active_run(tid):
+        await _release_claim(tid, token)
+        return defer_active()
     decision = parse_proactive_decision(raw)
     if decision is None:
         return await finish_failure("unparsable_decision")
@@ -579,11 +625,6 @@ async def evaluate_proactive_reply(
         if not available.get(source):
             return await finish_failure("no_investigation_source")
 
-    if _has_active_run(tid):
-        await _finish_task(tid, token, advance_to=gate["anchor_id"], action="skip", reason="active_run")
-        logger.info(f"[proactive] skip task={tid} reason=active_run")
-        return {"task_id": tid, "skipped": True, "reason": "active_run"}
-
     try:
         fresh = await _load_snapshot(tid)
     except (Exception, asyncio.CancelledError):
@@ -608,7 +649,8 @@ async def evaluate_proactive_reply(
     # 审核不复用首轮判断的结论和摘要，只给原始公开讨论、工单和本轮材料。
     new_ids = {_comment_id(row) for row in gate["new_comments"]}
     recent = []
-    for row in _turn_order(fresh, sorted(fresh["comments"], key=_comment_id)):
+    ordered = _turn_order(fresh, sorted(fresh["comments"], key=_comment_id))
+    for row in _select_context(fresh, ordered):
         if _is_ai_comment(row):
             role = "ai"
         elif _is_human_comment(row):
@@ -616,20 +658,25 @@ async def evaluate_proactive_reply(
         else:
             continue
         # 附件名和引用编号只用于首轮选取材料，不能充当用户提供的事实依据。
-        recent.append((role, _clean(row.get("content"))))
+        recent.append((role, _evidence_excerpt(_clean(row.get("content")), 600)))
 
     async def reviewer(candidate, evidence):
-        review = await review_reply(judge_llm, fresh["task"], recent[-_RECENT_WINDOW:], candidate, evidence)
+        review = await review_reply(judge_llm, fresh["task"], recent, candidate, evidence)
         if gate.get("cooling") and review["publish"] and review["value"] not in ("correction", "evidence", "risk"):
             return {"publish": False, "value": "cooldown"}
         return review
 
+    interrupted = False
+
     async def publish_approved(content):
-        nonlocal stopped
+        nonlocal stopped, interrupted
         if not proactive_reply_enabled() or (same_activation is not None and not await same_activation()):
             stopped = True
             return None
-        return await _publish(tid, token, latest_id, decision, content)
+        if _has_active_run(tid):
+            interrupted = True
+            return None
+        return await _publish_comment(tid, content, token=token, anchor=latest_id, decision=decision)
 
     if agent is None:
         from ai.agents.AiTaskPlatform.pipeline import AiTaskAgent
@@ -643,7 +690,7 @@ async def evaluate_proactive_reply(
                     context={"proactive": True, "trigger": TRIGGER_PROACTIVE,
                              "_proactive_action": decision["action"],
                              "_review_reply": reviewer,
-                             "_direct_material": [item for item in recent[-_RECENT_WINDOW:]
+                             "_direct_material": [item for item in recent
                                                   if item[0] != "ai" or decision.get("purpose") != "clarification"],
                              "_proactive_snapshot": {**fresh, "comments": _turn_order(fresh, fresh["comments"])},
                              "_publish_proactive": publish_approved},
@@ -659,6 +706,9 @@ async def evaluate_proactive_reply(
 
     reply_comment_id = result.get("comment_id") if isinstance(result, dict) else None
     if not reply_comment_id:
+        if interrupted or _has_active_run(tid):
+            await _release_claim(tid, token)
+            return defer_active()
         review = result.get("proactive_review") if isinstance(result, dict) else None
         if review and not review["publish"]:
             return await finish_failure("review_" + review["value"])
@@ -681,14 +731,29 @@ async def evaluate_proactive_reply(
 
 
 # 0 表示读取该工单当前待办；无待办的旧唤醒不能重新处理历史评论。
-_DISPATCH_DUE = """
-local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
-for _, id in ipairs(ids) do
-    redis.call('LPUSH', KEYS[2], id .. ':0')
-    redis.call('ZREM', KEYS[1], id)
+_POP_DUE = """
+local cutoff = redis.call('GET', KEYS[3])
+if cutoff == 'off' then return nil end
+local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 1)
+local raw
+if #ids > 0 then
+    redis.call('ZREM', KEYS[1], ids[1])
+    raw = ids[1] .. ':0'
+else
+    -- 只读兼容旧版 List，新的唤醒从头到尾都在同一个 ZSET 中去重。
+    raw = redis.call('RPOP', KEYS[2])
 end
-return #ids
+if not raw then return nil end
+return {raw, redis.call('GET', KEYS[4]) or '0', cutoff or '0'}
 """
+
+
+async def _pop_due(redis, queue_key):
+    result = await redis.eval(_POP_DUE, 4, queue_key + ":scheduled", queue_key,
+                              queue_key + ":disabled-through", queue_key + ":activation-version", int(time.time()))
+    if result:
+        raw, version, cutoff = result
+        return raw, version, float(cutoff)
 
 
 async def _recover_pending(redis, queue_key):
@@ -703,45 +768,67 @@ async def _recover_pending(redis, queue_key):
         after = ids[-1]
 
 
-# 同一队列的各进程共享停用边界。停用期间只记下状态，恢复时旧事件静默确认。
-_RESUME = """
-if redis.call('GET', KEYS[1]) == 'off' then
-    redis.call('SET', KEYS[1], ARGV[1])
+# 每个停用的进程只续自己的租约，其他进程无法提前恢复。崩溃后租约自动失效。
+_SYNC_ACTIVATION = """
+local now = redis.call('TIME')
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now[1])
+if ARGV[2] == '0' then
+    redis.call('ZADD', KEYS[1], tonumber(now[1]) + 15, ARGV[1])
+else
+    redis.call('ZREM', KEYS[1], ARGV[1])
 end
+local paused = redis.call('ZCARD', KEYS[1]) > 0
+local was_paused = redis.call('GET', KEYS[2]) == 'off'
+if paused ~= was_paused then
+    redis.call('INCR', KEYS[3])
+    local boundary = now[1] .. '.' .. string.format('%06d', tonumber(now[2]))
+    redis.call('SET', KEYS[2], paused and 'off' or boundary)
+end
+return paused and 0 or 1
 """
 
 
+async def _sync_activation(redis, queue_key, instance, enabled):
+    return bool(await redis.eval(_SYNC_ACTIVATION, 3, queue_key + ":disabled-workers",
+                                 queue_key + ":disabled-through", queue_key + ":activation-version",
+                                 instance, int(enabled)))
+
+
+async def _same_activation(redis, queue_key, initial):
+    version, cutoff = await redis.mget(queue_key + ":activation-version", queue_key + ":disabled-through")
+    return cutoff not in (b"off", "off") and (version or b"0") == initial
+
+
 async def _scheduler(queue_key, stop):
-    """到期才占用消费者。周期性补投覆盖入队失败、BRPOP 后崩溃及超时的 claim。"""
+    """开关心跳独立于待办扫描，补投覆盖入队失败、弹出后崩溃及超时的 claim。"""
     import redis.asyncio as aioredis
 
     redis = aioredis.from_url(get_ai_config().redis_url or "redis://localhost:6379/0")
+    instance = uuid4().hex
     next_recovery = 0
+    recovery = None
     try:
         while not stop.is_set():
             try:
-                if not proactive_reply_enabled():
-                    await redis.set(queue_key + ":disabled-through", "off")
-                else:
-                    await redis.eval(_RESUME, 1, queue_key + ":disabled-through", time.time())
-                    await redis.eval(_DISPATCH_DUE, 2, queue_key + ":scheduled", queue_key, int(time.time()))
-                    if time.monotonic() >= next_recovery:
-                        next_recovery = time.monotonic() + 30
-                        await _recover_pending(redis, queue_key)
+                active = await _sync_activation(redis, queue_key, instance, proactive_reply_enabled())
+                if recovery and recovery.done():
+                    finished, recovery = recovery, None
+                    finished.result()
+                if active and not recovery and time.monotonic() >= next_recovery:
+                    next_recovery = time.monotonic() + 30
+                    recovery = asyncio.create_task(_recover_pending(redis, queue_key))
             except Exception as exc:
                 logger.warning("[proactive] 调度失败: %s", type(exc).__name__)
             await asyncio.sleep(1)
     finally:
+        if recovery:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
         await redis.aclose()
 
 
-async def _same_activation(redis, queue_key, initial):
-    # 即使生成时关停后又重新启用，旧轮次也不能再发言。
-    return await redis.get(queue_key + ":disabled-through") == initial
-
-
 async def _consumer(queue_key: str, stop: asyncio.Event) -> None:
-    """Redis List BRPOP 消费者；超时按空轮询处理（同 agent_state_worker）。"""
+    """消费者空闲时才从有序集合原子取一张到期工单。"""
     r = None
     try:
         import redis.asyncio as aioredis
@@ -750,18 +837,21 @@ async def _consumer(queue_key: str, stop: asyncio.Event) -> None:
         r = aioredis.from_url(get_ai_config().redis_url or "redis://localhost:6379/0")
         while not stop.is_set():
             try:
-                item = await asyncio.wait_for(r.brpop(queue_key, timeout=1), timeout=3)
+                item = None
+                if proactive_reply_enabled():
+                    item = await asyncio.wait_for(_pop_due(r, queue_key), timeout=3)
             except (asyncio.TimeoutError, RedisTimeout):
                 continue
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.warning(f"[proactive] BRPOP 异常，1s 后重试: {e}")
+                logger.warning(f"[proactive] 领取工单异常，1s 后重试: {e}")
                 await asyncio.sleep(1)
                 continue
             if not item:
+                await asyncio.sleep(0.5)
                 continue
-            _, raw = item
+            raw, version, cutoff = item
             try:
                 event = raw.decode() if isinstance(raw, bytes) else str(raw)
                 task, _, comment = event.partition(":")
@@ -771,15 +861,10 @@ async def _consumer(queue_key: str, stop: asyncio.Event) -> None:
                 logger.warning(f"[proactive] 非法任务载荷 {raw!r}，忽略")
                 continue
             try:
-                options = {}
-                if comment_id == 0:
-                    cutoff = await r.get(queue_key + ":disabled-through")
-                    if cutoff in (b"off", "off"):
-                        continue  # 恢复时由待办扫描补投
-                    options["same_activation"] = partial(_same_activation, r, queue_key, cutoff)
-                    if cutoff:
-                        options["disabled_through"] = float(cutoff)
-                result = await evaluate_proactive_reply(task_id, comment_id=comment_id, **options)
+                result = await evaluate_proactive_reply(
+                    task_id, comment_id=comment_id, disabled_through=cutoff,
+                    same_activation=partial(_same_activation, r, queue_key, version),
+                )
                 if result.get("retry_at"):
                     await r.zadd(queue_key + ":scheduled", {str(task_id): result["retry_at"]}, nx=True)
                 elif result.get("reason") == "discussion_changed":
