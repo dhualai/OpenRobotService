@@ -17,6 +17,7 @@ import { detectLanguage } from '@/shared/utils/clientMode';
 import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
 import ProjectSelect from '@/shared/components/ProjectSelect';
+import KnowledgeDocPanel, { type KnowledgeDocPanelHandle } from '@/shared/components/KnowledgeDocPanel';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
@@ -2291,6 +2292,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 同时把 ticketId 存到 ref，供 knowledge 模式发送时取用（chatContext 被 consume 后会清空）
   const knowledgeTaskIdRef = useRef<string>('');
   const knowledgeConvIdRef = useRef<string>('');
+  // 右屏文档：knowledge 模式下已创建/已关联的需求文档 id（create/update 后由后端返回填充）
+  const [knowledgeDocId, setKnowledgeDocId] = useState<string>('');
+  const [knowledgeDocTitle, setKnowledgeDocTitle] = useState<string>('');
+  const knowledgeDocPanelRef = useRef<KnowledgeDocPanelHandle | null>(null);
   useEffect(() => {
     if (!isCall) return;
     const ctx = consumeChatContext();
@@ -2299,6 +2304,21 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (chatMode === 'knowledge') {
         knowledgeTaskIdRef.current = ctx.ticketId || '';
         knowledgeConvIdRef.current = `kb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        // Task 6：若工单已关联需求文档，刷新页面后右屏自动恢复展示最新版（OQ-1）
+        const tid = ctx.ticketId;
+        if (tid) {
+          fetchWithAuth(`/api/tasks/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true })
+            .then((data) => {
+              const meta = (data as { metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } })?.metadata_info;
+              const docs = Array.isArray(meta?.requirement_docs) ? meta.requirement_docs : [];
+              const first = docs[0];
+              if (first?.id) {
+                setKnowledgeDocId(String(first.id));
+                if (first.title) setKnowledgeDocTitle(String(first.title));
+              }
+            })
+            .catch(() => { /* 拉取失败不阻塞对话，右屏保持空 */ });
+        }
       }
       setMessages((prev) => [
         ...prev,
@@ -3103,6 +3123,8 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         const kbData = await kbResp.json();
         const kbReply = kbData?.data?.reply || kbData?.reply || '（无回复）';
         const kbCreated = kbData?.data?.created === true;
+        const kbUpdated = kbData?.data?.updated === true;
+        const kbDoc = kbData?.data?.doc;
         // 后端返回的 conversation_id 存回 ref，后续轮次复用
         if (kbData?.conversation_id) {
           knowledgeConvIdRef.current = kbData.conversation_id;
@@ -3116,9 +3138,22 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         // （表现为「后端已 200 返回 reply，前端却显示空气泡」）。
         acc = kbReply;
         drainFinished = true;
-        // 创建成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
-        if (kbCreated) {
+        // 创建/更新成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
+        if (kbCreated || kbUpdated) {
           refreshTasks();
+        }
+        // 右屏文档视图：create / update 成功后用返回的 doc.id 初始化/刷新右屏（AC-2/AC-4/AC-5）
+        if (kbDoc?.id) {
+          // AC-6：AI update 回写前若右屏有未保存修改，弹确认避免静默覆盖
+          if (kbUpdated && knowledgeDocPanelRef.current?.isDirty()) {
+            const ok = window.confirm('右屏有未保存的修改，AI 更新将覆盖。是否继续？');
+            if (!ok) {
+              // 用户选取消：保留右屏未保存内容，不刷新右屏
+              return;
+            }
+          }
+          setKnowledgeDocId(String(kbDoc.id));
+          if (kbDoc.title) setKnowledgeDocTitle(String(kbDoc.title));
         }
         return; // 不走下方 SSE 流式解析
       }
@@ -4767,7 +4802,7 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   const showSuggestedRefresh = !debouncedKeyword;
 
   return (
-    <div className={`chat-panel${compact ? ' is-compact' : ''}`}>
+    <div className={`chat-panel${compact ? ' is-compact' : ''}${chatMode === 'knowledge' && knowledgeDocId ? ' chat-panel--kb-split' : ''}`}>
 
       {/* 长按消息区禁微信原生菜单（iOS callout/文本选择、安卓 contextmenu）——复制由长按
           菜单接管（0918：原生复制被 0911 转发禁掉后手机端无复制出口），桌面端走每条消息的复制钮 */}
@@ -5903,6 +5938,15 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         })()}
 
       </div>
+
+      {/* 右屏需求文档视图：仅 knowledge 模式 + 已有 docId 时渲染（AC-1：无 docId 不占位） */}
+      {chatMode === 'knowledge' && knowledgeDocId && (
+        <KnowledgeDocPanel
+          ref={knowledgeDocPanelRef}
+          docId={knowledgeDocId}
+          title={knowledgeDocTitle}
+        />
+      )}
     </div>
   );
 }

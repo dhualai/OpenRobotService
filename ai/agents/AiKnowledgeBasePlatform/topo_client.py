@@ -92,6 +92,45 @@ class TopoDocClient:
             "raw": out,
         }
 
+    async def get_requirement(self, doc_id: str) -> dict[str, Any]:
+        """读取单个需求文档最新版（含 markdown 正文）。
+
+        对应 GET /products/{product}/requirements/{doc_id}。
+        归一化为 {id, title, markdown, url}，供前端右屏展示与 Agent update 前取「上一版」。
+        """
+        out = await self._get(f"/products/usp/requirements/{doc_id}")
+        req_id = str(out.get("id") or doc_id)
+        product = "usp"
+        url = f"{self._base}/app/kb/{product}/requirements/{req_id}"
+        return {
+            "id": req_id,
+            "title": out.get("title") or "",
+            "markdown": out.get("markdown") or "",
+            "url": url,
+            "raw": out,
+        }
+
+    async def update_requirement(self, doc_id: str, markdown: str) -> dict[str, Any]:
+        """更新需求文档正文（PATCH）。
+
+        对应 PATCH /products/usp/requirements/{doc_id}，body={"markdown": markdown}。
+        返回归一化对象，与 create_requirement 返回结构对齐，便于前端刷新右屏。
+        """
+        url = f"{self._base}/api/v1/products/usp/requirements/{doc_id}"
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            resp = await client.patch(url, json={"markdown": markdown}, headers=self._headers)
+            resp.raise_for_status()
+            out = resp.json()
+        req_id = str(out.get("id") or doc_id)
+        kb_url = f"{self._base}/app/kb/usp/requirements/{req_id}"
+        return {
+            "id": req_id,
+            "title": out.get("title") or "",
+            "markdown": out.get("markdown") or markdown,
+            "url": kb_url,
+            "raw": out,
+        }
+
     async def list_requirements(self, product: str) -> list[dict[str, Any]]:
         """列出智库需求文档（用于去重/回填）。"""
         out = await self._get(f"/products/{product}/requirements")

@@ -1,0 +1,162 @@
+/**
+ * KnowledgeDocPanel —— 智库 Agent 右屏需求文档查看/编辑面板
+ *
+ * 挂在 ChatPanel 的 knowledge 模式右半屏：
+ *   - docId 变化时 GET /api/v1/products/usp/requirements/{docId} 拉最新 markdown
+ *   - Tiptap 编辑器（StarterKit + TableKit + Markdown，复用项目既有 @tiptap/markdown 方案）
+ *   - 「保存」按钮 PATCH 回写；保存成功显示「已保存 · HH:MM」
+ *   - 暴露 isDirty() / getMarkdown() 给父组件，用于 AI update 回写前的未保存拦截
+ *
+ * 设计约束（来自 spec AC-1~AC-7）：
+ *   - 仅在 knowledge 模式 + 有 docId 时由父组件渲染，组件本身不负责模式判断
+ *   - 不引入新编辑器依赖，复用 @tiptap/react v3 + @tiptap/markdown
+ */
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import { TableKit } from '@tiptap/extension-table';
+import { Markdown } from '@tiptap/markdown';
+import { fetchWithAuth } from '@/api/ai';
+import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+
+const KB_API_BASE = `${KB_PORTAL_URL.replace(/\/+$/, '')}/api/v1/products/usp/requirements`;
+
+export interface KnowledgeDocPanelHandle {
+  /** 右屏是否有未保存的编辑（AI update 回写前父组件用此拦截） */
+  isDirty: () => boolean;
+  /** 当前编辑器 markdown 内容（调试/校验用） */
+  getMarkdown: () => string;
+}
+
+interface Props {
+  docId: string;
+  /** 标题（可选，顶部展示） */
+  title?: string;
+}
+
+const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function KnowledgeDocPanel(
+  { docId, title }, ref,
+) {
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<string>('');
+  const [loadError, setLoadError] = useState<string>('');
+  // dirty 标记：用户改动后变 true，保存成功后复位
+  const dirtyRef = useRef(false);
+  const [dirtyUi, setDirtyUi] = useState(false);
+  const latestMarkdownRef = useRef<string>('');
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        link: { openOnClick: false, isAllowedUri: (value) => {
+          try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; }
+          catch { return false; }
+        } },
+      }),
+      TableKit,
+      Markdown.configure({ markedOptions: { gfm: true, breaks: true } }),
+    ],
+    content: '',
+    contentType: 'markdown',
+    editable: true,
+    shouldRerenderOnTransaction: true,
+    editorProps: {
+      attributes: { role: 'textbox', 'aria-label': '需求文档正文', 'aria-multiline': 'true', class: 'kb-doc-panel__editor' },
+    },
+    onUpdate: ({ editor: current }) => {
+      const md = current.getMarkdown().trimEnd();
+      latestMarkdownRef.current = md;
+      // 与「从智库拉到的初始内容」比对，不一致即 dirty
+      if (md !== initialMarkdownRef.current) {
+        dirtyRef.current = true;
+        setDirtyUi(true);
+      } else {
+        dirtyRef.current = false;
+        setDirtyUi(false);
+      }
+    },
+  });
+
+  // 从智库拉取最新版并初始化编辑器
+  const initialMarkdownRef = useRef<string>('');
+  useEffect(() => {
+    if (!docId) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadError('');
+    fetchWithAuth(`${KB_API_BASE}/${encodeURIComponent(docId)}`, { skipCache: true })
+      .then((data) => {
+        if (cancelled) return;
+        const md = (data as { markdown?: string }).markdown || '';
+        initialMarkdownRef.current = md;
+        latestMarkdownRef.current = md;
+        dirtyRef.current = false;
+        setDirtyUi(false);
+        // 重新 setContent（docId 变化触发的刷新）
+        if (editor) {
+          try {
+            editor.commands.setContent(md, { contentType: 'markdown', emitUpdate: false });
+          } catch {
+            // view getter 防护：editor 未 mount 时 try/catch（project_memory 教训）
+          }
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(`加载文档失败：${e?.message || e}`);
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [docId, editor]);
+
+  // 暴露给父组件
+  useImperativeHandle(ref, () => ({
+    isDirty: () => dirtyRef.current,
+    getMarkdown: () => latestMarkdownRef.current,
+  }), []);
+
+  const handleSave = async () => {
+    if (!docId || saving) return;
+    setSaving(true);
+    try {
+      const md = latestMarkdownRef.current;
+      await fetchWithAuth(`${KB_API_BASE}/${encodeURIComponent(docId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ markdown: md }),
+      });
+      initialMarkdownRef.current = md; // 保存后基准更新
+      dirtyRef.current = false;
+      setDirtyUi(false);
+      setSavedAt(new Date().toTimeString().slice(0, 5));
+    } catch (e) {
+      setLoadError(`保存失败：${e?.message || e}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="kb-doc-panel">
+      <div className="kb-doc-panel__header">
+        <span className="kb-doc-panel__title">{title || '需求文档'}</span>
+        <span className="kb-doc-panel__status">
+          {loading ? '加载中…' : savedAt && !dirtyUi ? `已保存 · ${savedAt}` : dirtyUi ? '● 有未保存修改' : ''}
+        </span>
+        <button
+          type="button"
+          className="kb-doc-panel__save-btn"
+          onClick={handleSave}
+          disabled={!dirtyUi || saving || loading}
+        >
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
+      {loadError && <div className="kb-doc-panel__error">{loadError}</div>}
+      <div className="kb-doc-panel__body">
+        <EditorContent editor={editor} />
+      </div>
+    </div>
+  );
+});
+
+export default KnowledgeDocPanel;
