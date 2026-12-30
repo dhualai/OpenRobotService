@@ -4814,9 +4814,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     : (messages.length === 0 ? randomPool : []);
   const showSuggestedRefresh = !debouncedKeyword;
 
-  return (
-    <div className={`chat-panel${compact ? ' is-compact' : ''}${chatMode === 'knowledge' && knowledgeDocId ? ' chat-panel--kb-split' : ''}`}>
+  const isKbSplit = chatMode === 'knowledge' && !!knowledgeDocId;
 
+  return (
+    <div className={`chat-panel${compact ? ' is-compact' : ''}${isKbSplit ? ' chat-panel--kb-split' : ''}`}>
+
+      {/* 左屏容器：普通模式全宽透传；knowledge 分栏模式收进左侧 50% 宽，
+          避免右屏文档面板（绝对定位右侧 50%）盖住左屏输入栏 */}
+      <div className={isKbSplit ? 'chat-left-pane' : 'chat-left-pane chat-left-pane--full'}>
       {/* 长按消息区禁微信原生菜单（iOS callout/文本选择、安卓 contextmenu）——复制由长按
           菜单接管（0918：原生复制被 0911 转发禁掉后手机端无复制出口），桌面端走每条消息的复制钮 */}
       <div
@@ -5951,9 +5956,10 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         })()}
 
       </div>
+      </div>
 
       {/* 右屏需求文档视图：仅 knowledge 模式 + 已有 docId 时渲染（AC-1：无 docId 不占位） */}
-      {chatMode === 'knowledge' && knowledgeDocId && (
+      {isKbSplit && (
         <KnowledgeDocPanel
           ref={knowledgeDocPanelRef}
           docId={knowledgeDocId}

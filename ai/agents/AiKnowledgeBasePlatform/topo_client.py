@@ -81,10 +81,10 @@ class TopoDocClient:
             "markdown": markdown,
         })
         # 归一化返回：doc-service 返回结构 {id, title, ...}，url 按前端智库详情页规则拼。
-        # 前端智库页面在 {部署前缀}/app/kb/ 下（如 /t/app/kb/usp/requirements/{id}），
-        # 与 API 路径 {base}/api/v1/... 不同，不能直接复用 base 拼详情页地址。
+        # TOPO_API_BASE_URL 本身已含部署前缀 + /app/kb（如 https://usp.ep-zl.com/t/app/kb），
+        # 详情页地址 = {base}/{product}/requirements/{id}，禁止再追加 /app/kb 段（否则出现 /app/kb/app/kb/...）。
         req_id = str(out.get("id") or "")
-        url = f"{self._base}/app/kb/{product}/requirements/{req_id}" if req_id else ""
+        url = f"{self._base}/{product}/requirements/{req_id}" if req_id else ""
         return {
             "id": req_id,
             "title": out.get("title") or title,
@@ -101,7 +101,8 @@ class TopoDocClient:
         out = await self._get(f"/products/usp/requirements/{doc_id}")
         req_id = str(out.get("id") or doc_id)
         product = "usp"
-        url = f"{self._base}/app/kb/{product}/requirements/{req_id}"
+        # 与 create_requirement 同一规则：base 已含 /app/kb，禁止重复追加
+        url = f"{self._base}/{product}/requirements/{req_id}"
         return {
             "id": req_id,
             "title": out.get("title") or "",
@@ -122,7 +123,8 @@ class TopoDocClient:
             resp.raise_for_status()
             out = resp.json()
         req_id = str(out.get("id") or doc_id)
-        kb_url = f"{self._base}/app/kb/usp/requirements/{req_id}"
+        # base 已含 /app/kb，禁止重复追加（否则出现 /app/kb/app/kb/...）
+        kb_url = f"{self._base}/usp/requirements/{req_id}"
         return {
             "id": req_id,
             "title": out.get("title") or "",

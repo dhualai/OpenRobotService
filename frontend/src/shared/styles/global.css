@@ -429,18 +429,35 @@ html, body, #root {
   flex-direction: column;
   position: relative;
 }
-.chat-panel--kb-split .chat-view__messages {
-  /* 左屏消息区占满除输入栏外的剩余高度 */
+/* 左屏容器：把消息区 + 输入栏包成一个纵向 flex 列。
+   此前直接给 messages / input-bar 加 margin-right: 50%，flex 子项被拉伸后
+   右半部分仍落在绝对定位的文档面板下（表现为输入栏被右屏盖住一半） */
+.chat-left-pane {
   flex: 1 1 auto;
+  min-height: 0;
   min-width: 0;
-  /* 右侧让出文档面板宽度，避免消息被文档面板覆盖 */
-  margin-right: 50%;
+  display: flex;
+  flex-direction: column;
+}
+/* 普通模式（非分栏）：全宽透传，不做任何宽度/边框限制 */
+.chat-left-pane--full {
+  width: 100%;
+  max-width: 100%;
+}
+/* knowledge 分栏模式：收进左侧 50% 宽 */
+.chat-panel--kb-split .chat-left-pane {
+  width: 50%;
+  max-width: 50%;
   border-right: 1px solid var(--border, #e5e7eb);
 }
-.chat-panel--kb-split .chat-input-bar {
-  /* 输入栏保持在左屏底部，右侧同样让出文档面板宽度 */
+.chat-panel--kb-split .chat-left-pane .chat-view__messages {
+  /* 消息区占满左屏除输入栏外的剩余高度，且不再带右 margin */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-panel--kb-split .chat-left-pane .chat-input-bar {
   flex: 0 0 auto;
-  margin-right: 50%;
+  width: 100%;
 }
 .chat-panel--kb-split .kb-doc-panel {
   position: absolute;
@@ -496,6 +513,37 @@ html, body, #root {
 .kb-doc-panel__save-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+/* 预览态主按钮：「编辑」（智库风格右上角醒目入口） */
+.kb-doc-panel__edit-btn {
+  flex-shrink: 0;
+  padding: 4px 14px;
+  font-size: 12px;
+  border: none;
+  border-radius: 6px;
+  background: var(--primary, #0052d9);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.kb-doc-panel__edit-btn:hover { opacity: 0.88; }
+.kb-doc-panel__edit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 编辑态次按钮：「返回预览」（次强调，避免与保存按钮视觉权重冲突） */
+.kb-doc-panel__back-btn {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  border: 1px solid var(--border, #d1d5db);
+  border-radius: 6px;
+  background: var(--background, #fff);
+  color: var(--muted-foreground, #6b7280);
+  cursor: pointer;
+}
+/* 预览视图容器 */
+.kb-doc-panel__preview {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--foreground, #111);
 }
 .kb-doc-panel__error {
   flex-shrink: 0;

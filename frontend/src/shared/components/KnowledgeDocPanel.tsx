@@ -18,6 +18,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from '@tiptap/markdown';
 import { createRequest, ApiError } from '@/api/client';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
+import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 
 // 复用 client.ts 的请求封装：支持 skipCache、token 自动注入、401 刷新重试
 const KB_API_BASE = `${KB_PORTAL_URL.replace(/\/+$/, '')}/api/v1/products/usp/requirements`;
@@ -45,10 +46,14 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string>('');
   const [loadError, setLoadError] = useState<string>('');
+  // 视图切换：默认 preview（智库风格：打开即只读预览），点右上角「编辑」进入 edit
+  const [viewMode, setViewMode] = useState<'edit' | 'preview'>('preview');
   // dirty 标记：用户改动后变 true，保存成功后复位
   const dirtyRef = useRef(false);
   const [dirtyUi, setDirtyUi] = useState(false);
   const latestMarkdownRef = useRef<string>('');
+  // 预览视图用的 markdown 副本（state 驱动，切到预览时重渲染）
+  const [previewMarkdown, setPreviewMarkdown] = useState<string>('');
 
   const editor = useEditor({
     extensions: [
@@ -95,6 +100,7 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
         const md = data.markdown || '';
         initialMarkdownRef.current = md;
         latestMarkdownRef.current = md;
+        setPreviewMarkdown(md);
         dirtyRef.current = false;
         setDirtyUi(false);
         // 重新 setContent（docId 变化触发的刷新）
@@ -147,18 +153,54 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
         <span className="kb-doc-panel__status">
           {loading ? '加载中…' : savedAt && !dirtyUi ? `已保存 · ${savedAt}` : dirtyUi ? '● 有未保存修改' : ''}
         </span>
-        <button
-          type="button"
-          className="kb-doc-panel__save-btn"
-          onClick={handleSave}
-          disabled={!dirtyUi || saving || loading}
-        >
-          {saving ? '保存中…' : '保存'}
-        </button>
+        {/* 智库风格：预览态只暴露「编辑」入口；编辑态才显示保存 + 返回预览 */}
+        {viewMode === 'preview' ? (
+          <button
+            type="button"
+            className="kb-doc-panel__edit-btn"
+            onClick={() => setViewMode('edit')}
+            disabled={loading}
+          >
+            ✏️ 编辑
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="kb-doc-panel__back-btn"
+              onClick={() => {
+                // 从编辑切回预览：同步当前内容（含未保存修改），保证所见即所得
+                setPreviewMarkdown(latestMarkdownRef.current);
+                setViewMode('preview');
+              }}
+            >
+              ← 返回预览
+            </button>
+            <button
+              type="button"
+              className="kb-doc-panel__save-btn"
+              onClick={handleSave}
+              disabled={!dirtyUi || saving || loading}
+            >
+              {saving ? '保存中…' : '保存'}
+            </button>
+          </>
+        )}
       </div>
       {loadError && <div className="kb-doc-panel__error">{loadError}</div>}
       <div className="kb-doc-panel__body">
-        <EditorContent editor={editor} />
+        {viewMode === 'edit' ? (
+          <EditorContent editor={editor} />
+        ) : (
+          /* 预览：渲染当前编辑中的 markdown（含未保存修改），与保存按钮状态解耦 */
+          <div className="kb-doc-panel__preview markdown-body">
+            {loading ? '加载中…' : previewMarkdown ? (
+              <MarkdownRenderer content={previewMarkdown} />
+            ) : (
+              <p style={{ color: 'var(--muted-foreground, #6b7280)', fontSize: 13 }}>暂无内容</p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
