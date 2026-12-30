@@ -27,7 +27,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const roleBasedDefault = !manual && !releaseOnly;
   const userId = useAuthStore((state) => state.userId);
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
   const [selectedId, setSelectedId] = useState(() => searchParams.get('version') || '');
@@ -38,7 +38,9 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const selection = releaseContext?.managed || managed.data;
   const versions = selection?.items || [];
   const currentId = selection?.current_version_id || '';
+  const cardVersion = roleBasedDefault && searchParams.get('editRelease') === '1' ? searchParams.get('version') : null;
   const explicitId = versions.some((version) => version.version_id === selectedId) ? selectedId : '';
+  const invalidCard = Boolean(cardVersion && selection && !versions.some((v) => v.version_id === cardVersion));
   const previousId = roleBasedDefault && userId && selection && currentId && !explicitId && !releaseContext
     ? previousDevelopmentVersion(selection) : undefined;
   const currentReleaseId = previousId ? resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === currentId)?.id : undefined;
@@ -83,6 +85,11 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
       setReleaseContext({ versionId: activeId, managed: managed.data });
     } else {
       setReleaseContext(null);
+      if (cardVersion === activeId) {
+        const params = new URLSearchParams(searchParams);
+        params.delete('editRelease');
+        setSearchParams(params, { replace: true });
+      }
       reloadManaged();
     }
   };
@@ -118,6 +125,12 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
     }
   };
 
+  if (invalidCard && !releaseContext) {
+    return <main className="usp-product__content"><p role="alert">卡片对应的版本不存在或已改号，请核对版本号。</p>
+      <button className="usp-button" onClick={() => navigate('/admin/usp', { replace: true })}>查看 USP 版本列表</button>
+    </main>;
+  }
+
   return (
     <div className={releaseOnly ? 'usp-product' : 'admin-view usp-product'}>
       {!releaseOnly && <Navbar title={manual ? 'ORS 服务号' : 'USP 调度产品'} leftArrow onLeftClick={() => navigate('/admin')} fixed />}
@@ -140,7 +153,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         {!releaseOnly && <>
         {activeId && <>
         <UspCard title="Release 与版本 tip">
-          <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
+          <UspKnowledgeRelease key={activeId} versionId={activeId} openEditor={cardVersion === activeId} onEditingChange={onReleaseEditingChange} />
         </UspCard>
         <UspReleaseTask key={`${product}:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         <ProductTestReports versionId={activeId} />

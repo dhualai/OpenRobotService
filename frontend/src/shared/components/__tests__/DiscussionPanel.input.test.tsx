@@ -5,15 +5,16 @@
 //   在输入过程中对内容做了转义/拼接，或 IME 组合输入期间被重置。
 // 本用例锁定「输入框不会自己造出反斜杠」这一事实，为定位到底是代码 bug
 // 还是用户粘贴/输入法侧带入提供判据。
+import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 
-// ---- auth store 替身：无权限（不拉 USP 环境列表），头像/名字为空 ----
+// 仅允许查看产品页，不请求 USP 环境列表。
+const auth = vi.hoisted(() => ({
+  username: 'tester', uspProductAccess: true, name: '测试', avatarResourceId: null, hasPermission: () => false,
+}));
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: Object.assign(
-    () => ({ username: 'tester', name: '测试', avatarResourceId: null, hasPermission: () => false }),
-    { getState: () => ({ username: 'tester', name: '测试', avatarResourceId: null, hasPermission: () => false }) },
-  ),
+  useAuthStore: Object.assign(() => auth, { getState: () => auth }),
 }));
 
 // ---- 只读名单接口不触网 ----
@@ -99,4 +100,27 @@ describe('DiscussionPanel 输入框：值不被改写', () => {
     // 超限提示可见
     expect(screen.getByText(/超出 500 字限制/)).toBeInTheDocument();
   });
+});
+
+it('只把系统生成的 Release 记录显示为对应版本的编辑卡片', () => {
+  const row = { id: 7, created_by: 'system', created_at: '2026-12-30T10:00:00Z',
+    content: 'USP v2.11.0 Release 草稿已就绪（研发版、客户版）' };
+  render(<MemoryRouter><DiscussionPanel comments={[row, { ...row, id: 8, created_by: 'user' }]}
+    onSend={vi.fn()} /></MemoryRouter>);
+  const edit = screen.getAllByRole('link', { name: /查看并编辑 Release/ });
+  expect(edit).toHaveLength(1);
+  expect(edit[0]).toHaveAttribute('href', '/admin/usp?version=2.11.0&editRelease=1');
+});
+
+it('无产品访问权限时只展示草稿状态，不提供编辑入口', () => {
+  auth.uspProductAccess = false;
+  try {
+    const row = { id: 9, created_by: 'system', created_at: '2026-12-30T10:00:00Z',
+      content: 'USP v2.11.0 Release 草稿已就绪（研发版）' };
+    render(<MemoryRouter><DiscussionPanel comments={[row]} onSend={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('研发版草稿已就绪')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /查看并编辑 Release/ })).toBeNull();
+  } finally {
+    auth.uspProductAccess = true;
+  }
 });

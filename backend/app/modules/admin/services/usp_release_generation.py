@@ -43,23 +43,25 @@ def enqueue(db, ticket):
     meta = dict(row.version_meta or {})
     job = meta.get("release_generation") or {}
     if meta.get("release_draft") or (meta.get("release_state") or {}).get("sync_pending"):
-        return
+        return row.version_id
     if job.get("status") in {"pending", "running"} or (
         job.get("task_id") == str(ticket.id) and job.get("status") != "failed"
     ):
-        return
+        return row.version_id
     meta["release_generation"] = {
         "task_id": str(ticket.id), "status": "pending", "attempts": 0, "retry_at": 0,
     }
     row.version_meta = {**meta, "configuration_locked": True}
+    return row.version_id
 
 
 async def enqueue_on_release_step(db, ticket, previous_step):
     if (ticket.task_type == TaskType.RELEASE and ticket.curr_step_name == RELEASE_STEP
             and previous_step != RELEASE_STEP):
-        await db.run_sync(enqueue, ticket)
+        version_id = await db.run_sync(enqueue, ticket)
         from app.modules.admin.services import usp_feature_catalog
         await db.run_sync(usp_feature_catalog.sync_candidates_for_ticket, ticket)
+        return version_id
 
 
 def claim_generation(db):
