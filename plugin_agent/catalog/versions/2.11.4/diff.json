@@ -1,0 +1,4718 @@
+{
+  "usp_version": "2.11.4",
+  "base_version": null,
+  "baseline": true,
+  "summary": {
+    "added": 588,
+    "modified": 0,
+    "deprecated": 0,
+    "removed": 0,
+    "unchanged": 0
+  },
+  "changes": [
+    {
+      "id": "base.actionTemplates",
+      "name": "获取所有动作模板",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.actionTemplate",
+      "name": "创建动作模板",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.actionTemplate.put",
+      "name": "更新动作模板",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.actionTemplates.delete",
+      "name": "根据id批量删除动作模板",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingDevices",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingDevice",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingDevice.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingDevices.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStations",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStation.index",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStation",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStation.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStations.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStation.command",
+      "name": "send robot command",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStrategy",
+      "name": "添加充电策略",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStrategy.put",
+      "name": "更新充电策略",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStrategies",
+      "name": "分页查询充电策略",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.chargingStrategies.delete",
+      "name": "批量删除充电策略",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.config.algorithmConfig",
+      "name": "获取算法配置参数",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.config.algorithmConfig.put",
+      "name": "更新算法配置参数",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.Ep.CreateTask",
+      "name": "create",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.debug.getTaskPool",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.debug.memorySnapshot",
+      "name": "请求TaskProcess立即打印内存快照",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.dispatchResources.unbindResources",
+      "name": "unbind resources",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.dispatchResources.unbindAllResources",
+      "name": "unbind all resource",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.exceptionReportConfigs",
+      "name": "读取对外异常上报配置；未配置过则返回默认值。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.exceptionReportConfig",
+      "name": "整体覆盖写入配置，返回写入后的完整配置（与 GET 同构）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.functionPoints",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.functionPoint.index",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.functionPoint",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.functionPoint.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.functionPoints.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.i18n.enums.language",
+      "name": "get enum by language",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.allocateRobots",
+      "name": "allocate robots",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.createTasks",
+      "name": "create tasks",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.updatePaths",
+      "name": "update paths",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.getChargingStations",
+      "name": "get charging stations",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.getRestPoints",
+      "name": "get rest points",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.getElevators",
+      "name": "get elevators",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.communication.algorithm.cancelTaskBatch",
+      "name": "cancel batch",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.maps",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.map.id",
+      "name": "get one",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.map.id.points",
+      "name": "get points by map id",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.points",
+      "name": "get all point",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.map.monitor.id",
+      "name": "get one map for monitor",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.maps.import",
+      "name": "import map by json file",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.maps.flush",
+      "name": "flush map",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.maps.functionPoints.update",
+      "name": "手动更新功能点到算法服务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.maps.delete",
+      "name": "delete batch",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.operateLogs",
+      "name": "获取操作日志列表（分页）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPositions",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPositions.post",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPosition.index",
+      "name": "get by index",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPosition",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPosition.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.resourcePointPositions.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.restPoints",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.restPoint.index",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.restPoint",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.restPoint.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.restPoints.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAlarmSettings",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAlarmSetting",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots",
+      "name": "查询机器人",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.post",
+      "name": "查询机器人",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robot.command",
+      "name": "机器人命令（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.command",
+      "name": "批量机器人命令（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.setRobotType",
+      "name": "set robot type",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robot",
+      "name": "update robot form property",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.put",
+      "name": "查询机器人",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.enableSchedule",
+      "name": "enable schedule",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.disableSchedule",
+      "name": "disable schedule",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.delete",
+      "name": "查询机器人",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.release",
+      "name": "解除指定机器人或根据状态解除车辆",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robots.getUniqueInfo",
+      "name": "获取所有机器人中的唯一信息",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robot.detail",
+      "name": "机器人详情页聚合接口（机器人列表每行的「详情」按钮进这个页面）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotErrors",
+      "name": "查询机器人异常",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotErrors.post",
+      "name": "查询机器人异常（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotErrors.export",
+      "name": "导出机器人错误信息",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroups",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroups.post",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroup.index",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroup",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroup.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotGroups.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.quickAction.robots.robot_id.quick_rest",
+      "name": "一键休息（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.quickAction.robots.robot_id.quick_charge",
+      "name": "一键充电（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAnalysis",
+      "name": "查询机器人问题诊断",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAnalysis.post",
+      "name": "查询机器人问题诊断（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAnalysis.getAlgorithmVisualizationData",
+      "name": "get algorithm visualization data",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotAnalysis.export",
+      "name": "导出机器人调度分析信息",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotTypes",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotTypes.post",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotType.index",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotType",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotType.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.robotTypes.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.search.tasks",
+      "name": "高级任务查询接口",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.systemSettings",
+      "name": "get by page",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.systemSetting.id",
+      "name": "get by id",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.systemSetting.group.id",
+      "name": "get by group id",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.queryTaskBatch",
+      "name": "批量根据ID查询任务接口",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks",
+      "name": "查询任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task",
+      "name": "create",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.post",
+      "name": "查询任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.restart.batch",
+      "name": "restart tasks",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.cancel.batch",
+      "name": "批量取消任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.cancel.all",
+      "name": "cancel all",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.trigger",
+      "name": "trigger task node",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.precondition",
+      "name": "触发前置条件",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.postcondition",
+      "name": "触发后置条件",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.forceFinish",
+      "name": "强制完成任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.checkExistRunningTask",
+      "name": "check exist running task",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.uniqueInfo",
+      "name": "获取所有任务中的唯一robotId和allowrobotgrouplist",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.query",
+      "name": "高级查询接口，支持多字段筛选与多字段排序",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.export",
+      "name": "导出任务数据 - 使用专门的导出服务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.replayTaskNode",
+      "name": "replay robot task",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.cancelTaskNode",
+      "name": "原子任务节点取消接口",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.insertTaskNode",
+      "name": "原子任务插入接口",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.sendTaskNodeNotification",
+      "name": "手动发送原子任务节点通知（完成或取消）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.appendTaskNode",
+      "name": "Append task nodes to an existing task",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.task.locate",
+      "name": "定位任务在列表中的页码",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.tasks.updatePriority",
+      "name": "修改任务优先级",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskPeakConfigs",
+      "name": "读取任务配置（业务任务限流）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskPeakConfig",
+      "name": "保存任务配置，校验后推给算法，返回写入后的完整配置（与 GET 同构）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.taskSortingStrategy",
+      "name": "获取任务相关设置。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.batchConfig",
+      "name": "更新凑批（任务分流防拆批）配置，立即生效。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.taskSortingStrategy.put",
+      "name": "更新任务排序策略（仅运行时生效）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.formLayout",
+      "name": "获取任务管理表单布局（内置字段的显示/隐藏 + 排序 + 列固定位置）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.formLayout.put",
+      "name": "保存任务管理表单布局（整体覆盖，不做合并）。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.callback",
+      "name": "获取任务回调配置。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskSettings.callback.put",
+      "name": "更新任务回调配置。",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskTemplates",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskTemplates.post",
+      "name": "get",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskTemplate",
+      "name": "create",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskTemplate.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.taskTemplates.delete",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.uspAlgorithm.createTrafficLock",
+      "name": "create traffic lock",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.uspAlgorithm.deleteTrafficLock",
+      "name": "delete traffic lock",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.uspAlgorithm.updateTrafficLockStatus",
+      "name": "更新锁区状态（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.fireRegion.active",
+      "name": "激活消防锁区（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.fireRegion.deactivate",
+      "name": "解除消防锁区（编排版）",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfigs",
+      "name": "get all",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfigs.user",
+      "name": "get by user id",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfig",
+      "name": "add",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfig.put",
+      "name": "update",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfig.index",
+      "name": "delete",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.viewConfigs.delete",
+      "name": "delete batch",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.wcs.tasks",
+      "name": "批量创建任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.wcs.task",
+      "name": "创建任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.wcs.tasks.post",
+      "name": "批量创建任务",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "base.wcs.tasks.cancel.batch",
+      "name": "cancel batch",
+      "module": "调度基础",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.config.fetch_config",
+      "name": "查询当前可热加载配置，返回与 config.yaml 一致的层级 dict。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.config.modify_config",
+      "name": "热加载修改配置，输入 dict 层级严格对齐 config.yaml，支持部分更新。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.actionTemplate.queryActionTemplate",
+      "name": "查询动作模板",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.actionTemplate.queryActionTemplate.post",
+      "name": "查询动作模板",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.actionTemplate.addActionTemplate",
+      "name": "新增动作模板",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.actionTemplate.deleteActionTemplate",
+      "name": "批量删除动作模板",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.actionTemplate.modifyActionTemplate",
+      "name": "修改动作模板",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.addConveyorLine",
+      "name": "新增仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.queryConveyorLines",
+      "name": "查询仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.queryConveyorLines.post",
+      "name": "查询仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.deleteConveyorLines",
+      "name": "批量删除仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.modifyConveyorLine",
+      "name": "修改输送线配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.enableConveyorLines",
+      "name": "批量启用输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.conveyorLine.disableConveyorLines",
+      "name": "批量禁用输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.addDeviceEvent",
+      "name": "新增外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.queryDeviceEvents",
+      "name": "查询外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.queryDeviceEvents.post",
+      "name": "查询外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.deleteDeviceEvents",
+      "name": "批量删除外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.modifyDeviceEvent",
+      "name": "修改外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.addDeviceTaskByEvent",
+      "name": "触发外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.queryDeviceTaskByEvent",
+      "name": "查询外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceEvent.queryDeviceTaskByEvent.post",
+      "name": "查询外设事件",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.addDevicePoints",
+      "name": "新增外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.queryDevicePoints",
+      "name": "查询外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.queryDevicePoints.post",
+      "name": "查询外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.queryDevicePointsData",
+      "name": "查询外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.queryDevicePointsData.post",
+      "name": "查询外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.deleteDevicePoints",
+      "name": "批量删除外设功能点",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.modifyDevicePoints",
+      "name": "修改外设功能点配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.importDevicePoints",
+      "name": "导入外设功能点配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.devicePoint.syncDevicePoints",
+      "name": "同步外设功能点配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.addDoor",
+      "name": "新增外设门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.queryDoors",
+      "name": "查询外设门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.queryDoors.post",
+      "name": "查询外设门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.deleteDoors",
+      "name": "批量删除外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.enableDoors",
+      "name": "批量启用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.disableDoors",
+      "name": "批量禁用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.door.modifyDoor",
+      "name": "修改外设配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.addElevatorAccess",
+      "name": "add elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.queryElevatorAccess",
+      "name": "query elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.queryElevatorAccess.post",
+      "name": "query elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.modifyElevatorAccess",
+      "name": "modify elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.fetchElevators",
+      "name": "match elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevatorAccess.deleteElevatorAccess",
+      "name": "delete elevator access router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.addElevator",
+      "name": "新增外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.queryElevators",
+      "name": "查询外设电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.queryElevators.post",
+      "name": "查询外设电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.deleteElevators",
+      "name": "批量删除外设电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.enableElevators",
+      "name": "批量启用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.disableElevators",
+      "name": "批量禁用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.modifyElevator",
+      "name": "修改外设配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.exportElevatorQrcodes",
+      "name": "导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.exportElevatorQrcodes.post",
+      "name": "导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.previewElevatorQrcode",
+      "name": "查看单张电梯二维码（PNG 内联展示，不打包不下载）。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.elevator.previewElevatorQrcode.post",
+      "name": "查看单张电梯二维码（PNG 内联展示，不打包不下载）。",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.addPeripheralDevice",
+      "name": "新增外设通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.queryPeripheralDevices",
+      "name": "查询外设通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.queryPeripheralDevices.post",
+      "name": "查询外设通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.deletePeripheralDevices",
+      "name": "批量删除外设通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.modifyPeripheralDevice",
+      "name": "修改通用外设配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.enablePeripheralDevices",
+      "name": "批量启用通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.peripheralDevice.disablePeripheralDevices",
+      "name": "批量禁用通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.queryRide",
+      "name": "选层页初始化 + 会话轮询",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.queryRide.post",
+      "name": "选层页初始化 + 会话轮询",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.call",
+      "name": "选定目标楼层后呼叫",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.cancelCall",
+      "name": "取消呼叫（排队中 / 候梯中 / 电梯已到关门前）",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.confirmEnter",
+      "name": "「已进入请立即关门」",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.personElevator.confirmLeave",
+      "name": "「已离开」确认释放占用",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.relationParams",
+      "name": "公共默认参数接口",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.relationParams.post",
+      "name": "公共默认参数接口",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.addRobotStatusLight",
+      "name": "add device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.queryRobotStatusLights",
+      "name": "query device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.queryRobotStatusLights.post",
+      "name": "query device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.deleteRobotStatusLights",
+      "name": "delete device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.modifyRobotStatusLight",
+      "name": "modify device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.enableRobotStatusLights",
+      "name": "enable device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.robotStatusLight.disableRobotStatusLights",
+      "name": "disable device router",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.addSharedSpace",
+      "name": "新增外设共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.querySharedSpaces",
+      "name": "查询外设共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.querySharedSpaces.post",
+      "name": "查询外设共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.deleteSharedSpaces",
+      "name": "批量删除外设共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.modifySharedSpace",
+      "name": "修改外设共用空间配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.enableSharedSpaces",
+      "name": "批量启用共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.disableSharedSpaces",
+      "name": "批量禁用共用空间",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.addSharedSpaceEvents",
+      "name": "新增共用空间外设事件（按 config.yaml SHARED_SPACE 配置生成，入参 {lockId, sharedSpaceId}）",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.sharedSpace.deleteSharedSpaceEvents",
+      "name": "删除共用空间外设事件（按 lockId + sharedSpaceId 精确匹配删除）",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.addDeviceTask",
+      "name": "新增外设任务任务",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.queryDeviceTasks",
+      "name": "查询外设任务",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.queryDeviceTasks.post",
+      "name": "查询外设任务",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.deleteDeviceTasks",
+      "name": "批量删除外设任务",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.modifyDeviceTask",
+      "name": "修改外设任务配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.cancelDeviceTask",
+      "name": "取消外设任务",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.device.door.queryDoor",
+      "name": "查询自动门状态",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.deviceTask.device.door.executeDoorEvent",
+      "name": "触发自动门动作",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.addTrafficLight",
+      "name": "新增外设交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.queryTrafficLights",
+      "name": "查询外设交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.queryTrafficLights.post",
+      "name": "查询外设交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.deleteTrafficLights",
+      "name": "批量删除外设交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.modifyTrafficLight",
+      "name": "修改交通灯配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.enableTrafficLights",
+      "name": "批量启用交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.trafficLight.disableTrafficLights",
+      "name": "批量禁用交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.conveyorLine.addConveyorLine",
+      "name": "新增仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.conveyorLine.queryConveyorLines",
+      "name": "查询仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.conveyorLine.queryConveyorLines.post",
+      "name": "查询仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.conveyorLine.deleteConveyorLines",
+      "name": "批量删除仿真输送线",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.conveyorLine.modifyConveyorLine",
+      "name": "修改仿真输送线配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.door.addDoor",
+      "name": "新增仿真门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.door.queryDoors",
+      "name": "查询仿真门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.door.queryDoors.post",
+      "name": "查询仿真门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.door.deleteDoors",
+      "name": "批量删除仿真门",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.door.modifyDoor",
+      "name": "修改仿真门配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.elevator.addElevator",
+      "name": "新增仿真电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.elevator.queryElevators",
+      "name": "查询仿真电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.elevator.queryElevators.post",
+      "name": "查询仿真电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.elevator.deleteElevators",
+      "name": "批量删除仿真电梯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.elevator.modifyElevator",
+      "name": "修改外设配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.addGenericDevice",
+      "name": "新增仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.queryGenericDevices",
+      "name": "查询仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.queryGenericDevices.post",
+      "name": "查询仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.deleteGenericDevices",
+      "name": "批量删除仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.modifyGenericDevice",
+      "name": "修改仿真通用外设配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.enableGenericDevices",
+      "name": "批量启用仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.genericDevice.disableGenericDevices",
+      "name": "批量禁用仿真通用外设",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.trafficLight.addTrafficLight",
+      "name": "新增仿真交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.trafficLight.queryTrafficLights",
+      "name": "查询仿真交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.trafficLight.queryTrafficLights.post",
+      "name": "查询仿真交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.trafficLight.deleteTrafficLights",
+      "name": "批量删除仿真交通灯",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "devicePlatform.simulator.trafficLight.modifyTrafficLight",
+      "name": "修改仿真交通灯配置",
+      "module": "外设平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.area.addArea",
+      "name": "新增库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.area.queryArea",
+      "name": "查询库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.area.queryArea.post",
+      "name": "查询库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.area.deleteArea",
+      "name": "批量删除库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.area.modifyArea",
+      "name": "修改库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.addLoad",
+      "name": "新增载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.queryLoad",
+      "name": "查询载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.queryLoad.post",
+      "name": "查询载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.queryBriefLoad",
+      "name": "查询载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.deleteLoad",
+      "name": "批量删除载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.load.modifyLoad",
+      "name": "修改载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadDetectModel.addLoadDetectModel",
+      "name": "新增载具识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadDetectModel.queryLoadDetectModel",
+      "name": "查询载具识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadDetectModel.queryLoadDetectModel.post",
+      "name": "查询载具识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadDetectModel.deleteLoadDetectModel",
+      "name": "批量删除载具识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadDetectModel.modifyLoadDetectModel",
+      "name": "修改载具识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadType.addLoadType",
+      "name": "新增载具类型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadType.queryLoadType",
+      "name": "查询载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadType.queryLoadType.post",
+      "name": "查询载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadType.deleteLoadType",
+      "name": "批量删除载具类型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.loadType.modifyLoadType",
+      "name": "修改载具类型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.addRelation",
+      "name": "新增机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.batchAddRelation",
+      "name": "批量新增机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.queryRelation",
+      "name": "查询机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.queryRelation.post",
+      "name": "查询机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.deleteRelation",
+      "name": "删除机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.deleteRelation.post",
+      "name": "删除机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.robotTypeLoadTypeRelation.modifyRelation",
+      "name": "修改机器人类型与载具类型关系",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.addStorage",
+      "name": "新增库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.addStorages",
+      "name": "新增库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.bulkCopyStorages",
+      "name": "新增库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.splitStorage",
+      "name": "库位拆分",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.bulkExpandStorages",
+      "name": "库位批量扩展 - 已存在库位批量修改，新库位批量新增",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.queryStorage",
+      "name": "查询库位 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.queryStorage.post",
+      "name": "查询库位 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.storageMsg",
+      "name": "查询库位定位信息 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.storageMsg.post",
+      "name": "查询库位定位信息 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.formParams",
+      "name": "查询库位 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.formParams.post",
+      "name": "查询库位 - 支持GET和POST方法",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.deleteStorage",
+      "name": "批量删除库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.modifyStorage",
+      "name": "修改库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.modifyStorages",
+      "name": "批量修改库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.bindLoad",
+      "name": "库位绑定载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.loadManage",
+      "name": "库位取放货载具管理",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.unBindLoad",
+      "name": "库位解绑载具",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.bindArea",
+      "name": "库位绑定库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.unBindArea",
+      "name": "库位解绑库区",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.oneKeyBindArea",
+      "name": "库区一键绑定库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.oneKeyUnbindArea",
+      "name": "库区一键解绑库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.batchBindArea",
+      "name": "库区批量绑定库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.batchUnbindArea",
+      "name": "库区批量解绑库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.downloadTemplate",
+      "name": "下载库位数据Excel模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.downloadTemplate.post",
+      "name": "下载库位数据Excel模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.uploadTemplate",
+      "name": "上传库位模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.exportStorageLocations",
+      "name": "导出所有库位数据到Excel",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.exportStorageLocations.post",
+      "name": "导出所有库位数据到Excel",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.syncStorage",
+      "name": "同步库位",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.resetColDepth",
+      "name": "重置并生成列深 - 转调地图平台列深接口，并把列深写回库位表",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storage.modifyStorageReserveState",
+      "name": "修改库位预约状态(纯setter, 供base/调度侧调用)",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.addStorageCarryParams",
+      "name": "新增库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.batchAddStorageCarryParams",
+      "name": "批量新增库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.queryStorageCarryParams",
+      "name": "查询库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.queryStorageCarryParams.post",
+      "name": "查询库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.deleteStorageCarryParams",
+      "name": "批量删除库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.modifyStorageCarryParams",
+      "name": "修改库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.batchModifyStorageCarryParams",
+      "name": "修改库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.generateStorageCarryParams",
+      "name": "批量生成库位载具参数",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.validateStorageCarryParams",
+      "name": "完整校验库位载具参数数据",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageCarryParams.validateStorageCarryParams.post",
+      "name": "完整校验库位载具参数数据",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageDetectModel.addStorageDetectModel",
+      "name": "新增库位识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageDetectModel.queryStorageDetectModel",
+      "name": "查询库位识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageDetectModel.queryStorageDetectModel.post",
+      "name": "查询库位识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageDetectModel.deleteStorageDetectModel",
+      "name": "批量删除库位识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageDetectModel.modifyStorageDetectModel",
+      "name": "修改库位识别模型",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageTemplate.addStorageTemplate",
+      "name": "新增库位参数模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageTemplate.queryStorageTemplate",
+      "name": "查询库位参数模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageTemplate.queryStorageTemplate.post",
+      "name": "查询库位参数模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageTemplate.deleteStorageTemplate",
+      "name": "批量删除库位参数模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storagePlatform.storageTemplate.modifyStorageTemplate",
+      "name": "修改库位参数模板",
+      "module": "仓储平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings.query",
+      "name": "库区模版绑定高级查询。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings.resetScan",
+      "name": "按库区重置扫描标志：起点或终点等于该库区的绑定 isScanned → false（幂等）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings.binding_id",
+      "name": "按 id 获取单条库区模版绑定详情。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings",
+      "name": "新建库区模版绑定。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings.binding_id.put",
+      "name": "更新指定库区模版绑定。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.areaTemplateBindings.binding_id.delete",
+      "name": "删除指定库区模版绑定。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.callbacks.scheduler",
+      "name": "接收调度基础的状态回调（task / taskNode 上报或分配信息）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.callbacks.scheduler.exception",
+      "name": "接收调度基础专用异常事件（与 /scheduler 状态回调分离）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.callbacks.device",
+      "name": "接收设备（外设）回调并更新对应原子任务。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.callbacks.algorithm",
+      "name": "接收算法服务回调（动态地图算法完成后的结果）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.simplified",
+      "name": "简化版实例化：上游不感知模板，按 WCS 任务自动选模版并实例化。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances",
+      "name": "按模板 ID 直接实例化流程（前端/编排页入口）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.instance_id",
+      "name": "按 ID 查询流程实例详情视图。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.query",
+      "name": "流程实例高级列表查询（多字段筛选、排序与分页）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.cancel",
+      "name": "批量取消流程实例（软取消，不物理删除）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.taskChangeByScheduler",
+      "name": "调度基础发起的 task-change（插原子或跨楼层换模版）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.restart",
+      "name": "基于已有流程实例重新实例化一条新流程。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.manualTrigger.node_instance_id",
+      "name": "触发人工等待节点，推进后续流程。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.flow_instance_id.nodes.node_instance_id.precondition",
+      "name": "流程编排页触发取/放/移节点的前置等待。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.flow_instance_id.nodes.node_instance_id.postcondition",
+      "name": "流程编排页触发取/放/移节点的后置等待。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.node_templates",
+      "name": "创建内置节点模板。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.node_templates.get",
+      "name": "查询全部内置节点模板（按 key 升序）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates",
+      "name": "创建流程模板（前端可传 tempId；响应不含 tempIdMap）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.template_id",
+      "name": "获取单个流程模板详情（含 nodes / transitions），用于编辑回显。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.get",
+      "name": "分页查询流程模板摘要列表（不含 nodes / transitions）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.put",
+      "name": "更新流程模板；若提供 nodes/transitions 则全量替换。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.delete",
+      "name": "批量删除流程模板。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.template_id.export",
+      "name": "导出流程模板为可导入的 JSON 附件流。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowTemplate.templates.import",
+      "name": "导入流程模板：上传 JSON 文件并创建新模板。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.outboxes.query",
+      "name": "Outbox 列表查询（分页，支持按流程实例、分段、状态、目标类型筛选）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.outboxes.outbox_id",
+      "name": "Outbox 详情（含完整 payload）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.flow_instance_id.outboxes",
+      "name": "按流程实例查询 Outbox 列表。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.wcsCallbackOutboxes.query",
+      "name": "WCS 回调 Outbox 高级查询（多字段 filters / sorts + 分页）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.wcsCallbackOutboxes.outbox_id",
+      "name": "WCS 回调 Outbox 详情（含 payload 与 retryConfig）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.workflowInstances.flow_instance_id.wcsCallbackOutboxes",
+      "name": "按流程实例查询 WCS 回调 Outbox 列表。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.taskRetry",
+      "name": "任务异常重发：取消指定原子并在其前插入重试点后按 taskNodeList 重做。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.vehicleExceptions.query",
+      "name": "车端异常目录高级查询（枚举底稿 + DB 中 scheduler_retry 覆盖合并后返回）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.vehicleExceptions",
+      "name": "批量更新 scheduler_retry：codes 中的异常码统一设为同一布尔值。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.task",
+      "name": "上游创建任务（WCS 协议入口）：校验 → 绑定编排 → 实例化 → 协议响应。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.tasks",
+      "name": "按上游协议查询任务列表（映射自流程实例）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.task.cancel.batch",
+      "name": "批量取消上游任务（按流程实例 ID）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.algorithm.move_task",
+      "name": "算法批量下发移动任务（可能跨楼层）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.robots",
+      "name": "按协议查询机器人列表（读 usp-core Robot 表）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.task.precondition",
+      "name": "上游触发任务节点前置条件（中转到调度基础）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.task.postcondition",
+      "name": "上游触发任务节点后置条件（中转到调度基础）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "taskFlow.usp.task.release",
+      "name": "流程级放行（前后置或 MANUAL_WAIT）。",
+      "module": "任务编排平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.internal.audit.enrich",
+      "name": "按 trace_id 补全操作日志。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.public_key",
+      "name": "获取 RSA 公钥（前端用于加密密码传输）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.login",
+      "name": "用户登录，返回 JWT Token。密码字段为 RSA 公钥加密后的 Base64 密文。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.verify",
+      "name": "Nginx auth_request 鉴权子请求",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.logout",
+      "name": "登出：清除当前用户会话 jti，该 token 后续不再可用。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.me",
+      "name": "获取当前登录用户信息",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.users",
+      "name": "查询所有用户",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.users.search",
+      "name": "用户高级查询（筛选/排序/分页）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.users.user_id.roles",
+      "name": "修改用户角色",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.users.user_id.status",
+      "name": "修改用户状态（启用/禁用）。禁用时同步清除会话，让该用户即刻下线。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.import_users",
+      "name": "批量导入用户（上传 gzip 压缩文件）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.project_code",
+      "name": "查询当前现场绑定的项目编码（未导入授权包时为 null）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.update_options",
+      "name": "激活/更新弹层：首次激活判定、online/file、必要时联网探测（health）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.sync_from_cloud",
+      "name": "一键从摇人吧拉取并应用授权包。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.auto_sync",
+      "name": "读取自动同步开关。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.auto_sync.put",
+      "name": "开启/关闭自动同步；开启前校验前置与联网。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.roles",
+      "name": "查询所有角色及其权限",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.roles.search",
+      "name": "角色高级查询（筛选/排序/分页）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.roles.post",
+      "name": "创建角色",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.roles.role_id",
+      "name": "修改角色（描述+权限）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.roles.delete",
+      "name": "批量删除角色（原子性）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.permissions",
+      "name": "查询全量权限列表",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.internal.exceptions.report",
+      "name": "上报调度内部异常（occur）或声明恢复（recover）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.exceptions.search",
+      "name": "异常事件高级查询（分页 + 多条件筛选 + 排序）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.exceptions.enums",
+      "name": "异常级别 / 状态 / 平台枚举（含 i18n key 与中英文兜底）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.exceptions.exception_codes",
+      "name": "返回本仓库维护的基础异常码清单（上报不强制校验存在）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.exceptions.event_id",
+      "name": "获取异常事件详情",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.languages",
+      "name": "create language endpoint",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.languages.get",
+      "name": "list languages endpoint",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.keys.seed",
+      "name": "批量 seed keys。幂等：已存在的 namespace+identifier 会被忽略（不更新 description）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations.export",
+      "name": "导出 Excel。参数 locales 用逗号分隔（例如 zh-CN,en-US），若不指定则导出系统所有语言列。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations.import",
+      "name": "上传 Excel 并导入。返回导入报告（成功/失败明细）。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations.key_index",
+      "name": "translation_id 解释为 key_id (i18n_key.index)。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations.batch",
+      "name": "批量按 key 更新 translations。payload.items 每项为 KeyTranslationUpdate 结构。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations.json",
+      "name": "支持通过 language_id（优先）或 language（locale_code）来获取翻译字典。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.i18n.translations",
+      "name": "返回 data 为结构：",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.license.generate",
+      "name": "根据机器码（密文）或明文 MAC 和有效期生成 license 文件，返回内容 + 下载链接",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.license.activate",
+      "name": "激活 License，可传入文件或文本（两者至少一个）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.license.status",
+      "name": "查询当前已激活 License 信息：是否有效、开始/结束时间、授权车数、绑定项目",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.license.download.file_name",
+      "name": "下载 license 文件",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.license.machineCode",
+      "name": "获取机器码（MAC地址加密后的字符串）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.operation_logs.search",
+      "name": "操作日志高级查询（分页 + 多条件筛选 + 排序）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.operation_logs.export",
+      "name": "导出操作日志 CSV（按当前筛选条件，不分页，最多 10000 条）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.operation_logs.modules",
+      "name": "获取操作日志中已有的模块枚举（含计数）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.operation_logs.actions",
+      "name": "获取操作日志中已有的动作枚举（含计数），可按 module 过滤",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.auth.operation_logs.log_id",
+      "name": "获取操作日志详情",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.performance.realtime",
+      "name": "顶部实时仪表盘：整机 CPU/内存/磁盘 + 近5分钟差值 + 各模块内存",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.performance.range_status",
+      "name": "中部时间按钮状态：预设 1h/6h/24h/3d，可选附带 custom",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.performance.history",
+      "name": "历史曲线与超限色带原始数据。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.playback.logs",
+      "name": "分页列出可回放逻辑名及时间范围。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.playback.ws.replay",
+      "name": "websocket replay",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.playback.ws.replay.map_path_path",
+      "name": "websocket replay",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.systemInfo",
+      "name": "查询系统名称和logo",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.systemInfo.post",
+      "name": "保存系统名称和logo",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.restart",
+      "name": "restart service",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.logs.list",
+      "name": "获取日志文件列表（支持复杂筛选、排序、分页）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.logs.download",
+      "name": "下载指定的日志文件",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.logs.export",
+      "name": "批量导出日志（支持跨模块多选，导出为压缩包）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.version",
+      "name": "获取产品及子模块版本信息。",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.apiLogs.search",
+      "name": "高级筛选查询 API 日志（ApiLog 表）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.archives",
+      "name": "列出日志归档文件列表（支持筛选、排序、分页）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.archives.run",
+      "name": "手动执行日志归档任务（压缩包按执行时间命名，每次生成独立文件）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.archives.download",
+      "name": "下载归档文件（支持多选，返回 zip）",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "monitorPlatform.admin.archives.delete",
+      "name": "删除指定的归档文件",
+      "module": "监控平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.apply",
+      "name": "apply map",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.get_json",
+      "name": "get json",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.get_json.unit",
+      "name": "get json unit",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.locationPeripheralSynchronization",
+      "name": "location peripheral synchronization",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.start_process",
+      "name": "start process",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getPreprocessStatus",
+      "name": "按hash获取单个地图组的预处理状态",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.save",
+      "name": "convert json",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.dataCheck",
+      "name": "data check",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.robotTypes",
+      "name": "get robot",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.loadTypes",
+      "name": "get load",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.readMaps",
+      "name": "read all maps",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.obstacleAvoidanceMode",
+      "name": "read obstacle avoidance mode",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.addObstacleAvoidanceMode",
+      "name": "add obstacle avoidance mode",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.updateObstacleAvoidanceMode",
+      "name": "update obstacle avoidance mode",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.deleteObstacleAvoidanceMode",
+      "name": "删除避障模式",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findObstacleAvoidanceMode",
+      "name": "find obstacle avoidance mode",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.revokeProgress",
+      "name": "revoke progress",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findRobotGroup",
+      "name": "find robot group",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findApplyHistory",
+      "name": "find apply history",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.saveSlam",
+      "name": "convert pgm",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findSlam",
+      "name": "find slam",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.deleteSlam",
+      "name": "删除slam图和与路网图的关联",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findDevice",
+      "name": "find device",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.aiGenerated",
+      "name": "ai generated",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getAiMapProgress",
+      "name": "获取AI生成地图状态",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getAiMapResult",
+      "name": "获取AI生成地图结果",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.aiObstacleRecognize",
+      "name": "ai obstacle recognize",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.aiCollisionDetect",
+      "name": "ai collision detect",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.AITools",
+      "name": "ai tools",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.checkRobotType",
+      "name": "check robot type",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.import",
+      "name": "导入地图数据，支持两种模式：",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.import.importAndMerge",
+      "name": "导入地图数据，支持两种模式：",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.readMapPoint",
+      "name": "read map point",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.readMapStorageLocationsNoPoint",
+      "name": "read map storage locations no point",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.readMapAllStorageLocations",
+      "name": "read map all storage locations",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getHistoryJsonNameList",
+      "name": "get history json name list",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getHistoryJson",
+      "name": "get history json",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getForwardJsonNameList",
+      "name": "get forward json name list",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getVersionJsonNameList",
+      "name": "get version json name list",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getMapUnitAppliedVersion",
+      "name": "获取当前应用的地图组文件中，每个地图单元最早被应用的版本号",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getStorageColDepth",
+      "name": "查询当前应用地图组下指定地图单元的库位列深参数（AI 自动生成）",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.enterEdit",
+      "name": "enter edit",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.heartbeat",
+      "name": "心跳上报接口",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.exitEdit",
+      "name": "正常退出编辑，释放指定地图单元的编辑锁",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.forceExitEdit",
+      "name": "强制退出编辑，释放指定地图单元的编辑锁（不校验 UUID）",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getEditStatus",
+      "name": "获取地图文件的编辑状态（支持按地图单元查询）",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.packMap",
+      "name": "pack map",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.packMap.unpack",
+      "name": "解压 .map 格式的地图包文件",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.packMap.import",
+      "name": "导入 .map 格式的地图包文件，将数据恢复到系统中",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.saveImage",
+      "name": "convert image",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.deleteImage",
+      "name": "删除slam图和与路网图的关联",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.deleteFile",
+      "name": "delete file",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.getIdentifier",
+      "name": "get reflector",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.addIdentifier",
+      "name": "add reflector",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.updateIdentifier",
+      "name": "update reflector",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.deleteIdentifier",
+      "name": "删除避障模式",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.findIdentifier",
+      "name": "find reflector",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.trafficLock.add",
+      "name": "add traffic lock",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.trafficLock.delete",
+      "name": "delete traffic lock",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.trafficLock.update",
+      "name": "更新锁区状态（第三方锁区申请）",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.trafficLock",
+      "name": "get traffic lock",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.trafficLock.init",
+      "name": "start all traffic lock",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.get_json.output",
+      "name": "get output json",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.storageBranches",
+      "name": "库区分支查看：按 fileName + mapId 返回库区分支数据（内存缓存 → 磁盘文件，不触发算法）",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.storageBranches.post",
+      "name": "库区分支保存：用前端传的 storageBranches 替换 mapId 对应数据，并落盘持久化。",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.import.importAndProcessAndApply",
+      "name": "一站式导入、校验、预处理和应用地图接口",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.save.saveAndProcessAndApply",
+      "name": "一站式保存、校验、预处理和应用地图接口",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.save.saveAndProcessAndApplyAsync",
+      "name": "异步版本的一站式保存、校验、预处理和应用地图接口",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.updatePreprocessProgress.getAsyncTaskProgress",
+      "name": "查询当前异步任务进度",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "mapPlatform.updatePreprocessProgress.cancelAsyncTask",
+      "name": "取消当前正在执行的异步任务",
+      "module": "地图平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs",
+      "name": "list configs",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.post",
+      "name": "query configs",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.manufacturer.adapter",
+      "name": "get config",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.manufacturer.adapter.patch",
+      "name": "save config",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.manufacturer.adapter.fields",
+      "name": "get fields",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.manufacturer.adapter.effective",
+      "name": "effective params",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.adapter_configs.manufacturer.adapter.robot_types",
+      "name": "robot types",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.export",
+      "name": "export offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.export.get",
+      "name": "export offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.reload",
+      "name": "reload offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.reload.post",
+      "name": "reload offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.import",
+      "name": "import offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.offsets.import.post",
+      "name": "import offsets",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robotAdapter.restart",
+      "name": "restart service",
+      "module": "机器人适配",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.systemParams.query",
+      "name": "读取系统配置",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.addRobot",
+      "name": "新增仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.addRobots",
+      "name": "批量新增仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.queryRobots",
+      "name": "查询仿真车（同步路由：达梦同步驱动不会堵死整个事件循环）",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.queryRobots.post",
+      "name": "查询仿真任务（高级版）",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.uniqueInfo",
+      "name": "获取仿真车唯一性参数",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.deleteRobots",
+      "name": "批量删除仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.enableRobots",
+      "name": "批量启用仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.disableRobots",
+      "name": "批量禁用仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.modifyRobot",
+      "name": "修改仿真车配置",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.modifyRobots",
+      "name": "批量修改仿真车配置",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.modifyRobotsParams",
+      "name": "根据仿真任务修改仿真车配置",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.realTimeModifyRobots",
+      "name": "实时批量修改仿真车配置",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.queryRobotsParams",
+      "name": "查询仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.queryMapRobotsParams",
+      "name": "根据地图ID查询仿真车",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.queryAdapters",
+      "name": "按机器人类型查询可选适配器（下拉：厂商/适配器）。",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.RobotGroupList",
+      "name": "查询车组列表",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.formParams",
+      "name": "公共默认参数接口",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.mapIds",
+      "name": "获得全部地图的id和name信息",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.InitializationRobots",
+      "name": "初始化机器人",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.robot.RobotsRate",
+      "name": "机器人倍速",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.addTask",
+      "name": "新增仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.deleteTask",
+      "name": "删除仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.pauseTask",
+      "name": "暂停仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.triggerTask",
+      "name": "批量触发仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.queryTask",
+      "name": "查询仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.queryTask.post",
+      "name": "查询仿真任务（高级版）",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.querySingleTask",
+      "name": "查询仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.modifyTask",
+      "name": "修改仿真任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.queryAreaTask",
+      "name": "查询库区任务",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.simulationReport",
+      "name": "仿真报告",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.globalRateByMap",
+      "name": "全局倍速（更新全部任务与仿真车）",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "simulatorPlatform.simulator.task.getMapGlobalRate",
+      "name": "获取全局倍速（根据mapId）",
+      "module": "仿真平台",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "licensePlatform.api.license.info",
+      "name": "license info",
+      "module": "许可证管理",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "licensePlatform.api.license.activate",
+      "name": "activate license api",
+      "module": "许可证管理",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    }
+  ]
+}

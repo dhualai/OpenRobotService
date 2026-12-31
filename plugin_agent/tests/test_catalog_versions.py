@@ -90,7 +90,7 @@ WIDGET_LIST_ROW = [
 
 
 def test_default_catalog_is_versioned_module_sample():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     assert cat.usp_version == "2.11.2"
     assert cat.catalog_version == "3.0"
     assert cat.by_id["task.create"]["module"] == "任务调度"

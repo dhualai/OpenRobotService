@@ -16,10 +16,40 @@ ACTIVE_STATUSES = {"CREATED", "SCHEDULING", "PROCESSING", "PAUSED"}
 DEFAULT_SCENARIOS = ("auto", "full_empty_trigger", "basic")
 
 
-def resolve_scenario(catalog: Catalog, scenario: str) -> str:
-    """auto：目录里有库位查询 + 创建任务接口时用 full_empty_trigger，否则用 basic 通用冒烟。"""
+def _plugin_interface_paths(catalog: Catalog, plugin_dir: Path) -> set[str]:
+    manifest_path = plugin_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return set()
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    paths: set[str] = set()
+    for item in manifest.get("interfaces") or []:
+        if not isinstance(item, dict):
+            continue
+        entry = catalog.by_id.get(item.get("id"))
+        if entry and entry.get("path"):
+            paths.add(str(entry["path"]).lower().rstrip("/"))
+        elif item.get("path"):
+            paths.add(str(item["path"]).lower().rstrip("/"))
+    return paths
+
+
+def _paths_need_transfer_scenario(paths: set[str]) -> bool:
+    has_storage = any(p.endswith("/storage/querystorage") for p in paths)
+    has_task = bool(paths & {"/api/wcs/task", "/taskflow/usp/task"})
+    return has_storage and has_task
+
+
+def resolve_scenario(catalog: Catalog, scenario: str, plugin_dir: Optional[Path] = None) -> str:
+    """auto：按插件声明的接口判断——同时涉及库位查询 + 创建任务才跑搬运场景，否则 basic。"""
     if scenario and scenario != "auto":
         return scenario
+    if plugin_dir is not None:
+        declared = _plugin_interface_paths(catalog, Path(plugin_dir))
+        if declared:
+            return "full_empty_trigger" if _paths_need_transfer_scenario(declared) else "basic"
     ids = set(catalog.by_id)
     paths = {str(it.get("path") or "").lower().rstrip("/") for it in catalog.interfaces}
     has_storage = bool(ids & {"storage.query", "flow.storage.query"}) or any(
@@ -57,7 +87,7 @@ def run_smoke(
     plugin_dir = Path(plugin_dir).resolve()
     catalog = catalog or Catalog()
     requested_scenario = scenario
-    scenario = resolve_scenario(catalog, scenario)
+    scenario = resolve_scenario(catalog, scenario, plugin_dir=plugin_dir)
     checks: List[Dict[str, Any]] = []
 
     def add_check(name: str, ok: bool, detail: str = "") -> None:

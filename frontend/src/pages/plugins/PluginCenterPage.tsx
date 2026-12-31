@@ -465,8 +465,8 @@ export default function PluginCenterPage() {
         <main className="pc-content" hidden={tab !== 'dev'}>
           <div className="pc-context-bar">
             <span className="pc-ctx-chip pc-ctx-chip--blue">项目 YHJFWQ82</span>
-            <span className="pc-ctx-chip">USP 2.11.2</span>
-            <span className="pc-ctx-chip">接口目录 2.11.2</span>
+            <span className="pc-ctx-chip">USP 2.11.4</span>
+            <span className="pc-ctx-chip">接口目录 2.11.4</span>
             <span className="pc-ctx-chip">Skill v0.3.0</span>
           </div>
           <div className="pc-chat" ref={chatRef}>
