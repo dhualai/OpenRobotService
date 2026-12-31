@@ -1,0 +1,10 @@
+{
+  "deleted": [
+    "工单(数据库补偿)"
+  ],
+  "database_deleted_rows": {
+    "task_comments": 2,
+    "tasks": 1
+  },
+  "warnings": []
+}
