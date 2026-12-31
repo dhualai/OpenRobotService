@@ -141,8 +141,16 @@ async def test_planner_exposes_code_tools_and_parses_them(monkeypatch, make_stat
     assert {"route", "search_kb", "lookup_ticket", "search_history_tickets"}.issubset(tool_names)
     names = [n for n, _ in plan]
     assert "search_code" in names and "lookup_fact" in names
+    assert names.count("search_code") == 1  # 已选代码工具时不再自动补
     assert "代码事实工具" in seen["system_prompt"]
     assert "严禁" in seen["system_prompt"] or "绝不出现" in seen["system_prompt"]
+    # 诊断场景主动核查（不等用户说「看代码」）；知识库与代码工具可并行
+    assert "默认主动调用代码工具核查" in seen["system_prompt"]
+    assert "不要等用户明确要求查看代码" in seen["system_prompt"]
+    assert "不要为了保险调用代码工具" not in seen["system_prompt"]
+    schema_desc = {t["function"]["name"]: t["function"]["description"] for t in seen["tools"]}
+    assert "无需用户明确要求查看代码" in schema_desc["search_code"]
+    assert "无需用户明确要求查看代码" in schema_desc["lookup_fact"]
 
     # 场景隔离：提单收集/草稿/快速提单/车型模式不暴露
     assert code_tools_ready(make_state(ticket_collecting=["device"]), memory) is False
@@ -152,6 +160,55 @@ async def test_planner_exposes_code_tools_and_parses_them(monkeypatch, make_stat
     mem_vehicle = SessionMemory(session_id="s", turns=[], metadata={"vehicle_mode": {"model": "XQE"}})
     assert code_tools_ready(make_state(), mem_vehicle) is False
     assert code_tools_ready(make_state(), memory) is True
+
+
+@pytest.mark.asyncio
+async def test_planner_auto_adds_search_code_for_diagnosis_material_lookup(
+    monkeypatch, make_state, make_request
+):
+    """规划器只选了知识库/历史工单时，服务端自动补 search_code，保证诊断默认查代码。"""
+    fake_svc = _FakeService()
+    monkeypatch.setattr(code_tools, "get_code_intel_service", lambda *a, **k: fake_svc)
+
+    class _FakeLLM:
+        async def complete_with_tools(self, **kwargs):
+            return {
+                "tool_calls": [
+                    {"name": "route", "arguments": {"intent": "diagnosis"}},
+                    {"name": "search_kb", "arguments": {"query": "调用查询预处理状态算法服务失败"}},
+                    {"name": "search_history_tickets", "arguments": {"query": "预处理状态 连接失败"}},
+                ]
+            }
+
+    async def _fake_intent_client():
+        return _FakeLLM()
+
+    import ai.core as ai_core
+
+    monkeypatch.setattr(ai_core, "get_intent_client", _fake_intent_client)
+    platform = pm.AiDiagnosisPlatform.__new__(pm.AiDiagnosisPlatform)
+    state = make_state()
+    from ai.core.memory import SessionMemory
+
+    memory = SessionMemory(session_id=state.session_id, turns=[], metadata={})
+    query = "进地图报错 调用查询预处理状态算法服务失败 Connection refused"
+    request = make_request(query=query, session_id=state.session_id)
+    intent, plan = await platform._plan_tools(request, state, memory)
+    assert intent == "diagnosis"
+    assert ("search_code", {"query": query}) in plan
+
+    # 非诊断（提单/寒暄）不自动补代码工具
+    class _TicketLLM:
+        async def complete_with_tools(self, **kwargs):
+            return {"tool_calls": [{"name": "route", "arguments": {"intent": "ticket"}}]}
+
+    async def _ticket_client():
+        return _TicketLLM()
+
+    monkeypatch.setattr(ai_core, "get_intent_client", _ticket_client)
+    intent2, plan2 = await platform._plan_tools(make_request(query="提单", session_id=state.session_id), state, memory)
+    assert intent2 == "ticket"
+    assert not any(n == "search_code" for n, _ in plan2)
 
 
 @pytest.mark.asyncio
@@ -275,6 +332,7 @@ async def test_diagnosis_tool_loop_code_tools_budget_guard_and_status(
     first_messages, first_tools = platform._llm_client.messages_seen[0]
     assert {"search_code", "lookup_fact", "search_version_diff", "read_code"}.issubset(set(first_tools))
     assert "内部证据" in first_messages[0]["content"] or "内部推理" in first_messages[0]["content"]
+    assert "默认主动调用代码工具核查" in first_messages[0]["content"]
     # 答案解析经过输出守卫：路径已被清掉
     tokens = "".join(e["data"] for e in events if e["event"] == "token")
     assert "避障模式默认 31" in tokens

@@ -25,8 +25,8 @@ from app.modules.admin.services import knowledge_service as knowledge
 from backend.tests.test_knowledge import actor, db, seed
 
 
-def admin():
-    return {**actor("reviewer"), "is_admin": True}
+def admin(user_id="reviewer"):
+    return {**actor(user_id), "permissions": ["backend:knowledge-challenge:manage"]}
 
 
 async def published(db, key="first", task_id=None, bounty_fen=10000):
@@ -46,6 +46,12 @@ async def submitted(db, challenge_id, user_id="alice", content="先检测电源�
 
 def after_deadline(monkeypatch):
     monkeypatch.setattr(knowledge, "utcnow", lambda: datetime(2026, 11, 22))
+
+
+async def approve(db, challenge_id, answer_id):
+    challenge = db.session.get(KnowledgeChallenge, challenge_id)
+    return await service.override(db, admin(), challenge_id, OverrideBody(
+        action="approve", answer_id=answer_id, reason="经复核，方案可行", version=challenge.version))
 
 
 IMAGE = "/api/tasks/files/helpdesk-comment/spec-doc/images/" + "a" * 32 + ".png"
@@ -82,6 +88,7 @@ async def test_inline_answer_images_keep_positions_through_draft_publication_and
 
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
+    await approve(db, challenge["id"], answer["id"])
     result = await service.detail(db, actor("voter"), challenge["id"])
     assert result["best_answer"]["content"] == public_content
     assert db.session.get(KnowledgeChallenge, challenge["id"]).snapshot["answers"][0]["content"] == public_content
@@ -135,6 +142,7 @@ async def test_answer_images_follow_private_draft_published_edit_and_snapshot(db
 
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
+    await approve(db, challenge["id"], answer.id)
     result = await service.detail(db, actor("voter"), challenge["id"])
     assert result["best_answer"]["images"] == [OTHER_IMAGE]
     assert db.session.get(KnowledgeChallenge, challenge["id"]).snapshot["answers"][0]["images"] == [OTHER_IMAGE]
@@ -181,6 +189,15 @@ async def test_standalone_full_lifecycle_without_creating_tasks(db, monkeypatch)
     after_deadline(monkeypatch)
     assert await service.settle(db, challenge["id"]) is True
     assert await service.settle(db, challenge["id"]) is False
+    pending = await service.detail(db, actor("voter"), challenge["id"])
+    assert pending["state"] == "pending_review"
+    assert pending["best_answer"] is None and not pending["answers"][0]["is_best"]
+    assert not pending["can_like"] and not pending["can_answer"]
+    assert not db.session.scalars(select(RewardRecord)).all()
+    with pytest.raises(HTTPException) as error:
+        await service.community_result(db, actor("voter"), challenge["id"])
+    assert error.value.status_code == 404
+    await approve(db, challenge["id"], answer.id)
     result = await service.detail(db, actor("voter"), challenge["id"])
     assert result["best_answer"]["id"] == answer.id
     assert result["professionally_verified"] is False
@@ -191,6 +208,92 @@ async def test_standalone_full_lifecycle_without_creating_tasks(db, monkeypatch)
     assert reward.status == "pending_audit"
     assert len(db.session.scalars(select(RewardRecord)).all()) == 1
     assert not db.session.scalars(select(Task)).all()
+
+
+@pytest.mark.asyncio
+async def test_rejected_review_requires_explicit_approval_before_first_reward(db, monkeypatch):
+    challenge_id = (await published(db))["id"]
+    answer = await submitted(db, challenge_id)
+    after_deadline(monkeypatch)
+    await service.settle(db, challenge_id)
+    pending = await service.detail(db, admin(), challenge_id)
+    assert pending["state"] == "pending_review"
+    assert (await service.listing(db, actor("voter"), "ended"))["items"][0]["state"] == "pending_review"
+    rejected = await service.override(db, admin(), challenge_id, OverrideBody(
+        action="reject", reason="材料不足", version=pending["version"]))
+    assert rejected["state"] == "rejected" and rejected["best_answer"] is None
+    assert rejected["result_actions"] == ["approve"]
+    assert not await service.settle(db, challenge_id)
+    for action in ("restore", "replace"):
+        with pytest.raises(HTTPException) as error:
+            await service.override(db, admin(), challenge_id, OverrideBody(
+                action=action, answer_id=answer.id, reason="非审核操作", version=rejected["version"]))
+        assert error.value.status_code == 409
+    assert not db.session.scalars(select(RewardRecord)).all()
+    assert (await approve(db, challenge_id, answer.id))["reward_status"] == "pending_audit"
+    assert db.session.scalars(select(RewardRecord)).one().user_id == "alice"
+
+
+@pytest.mark.asyncio
+async def test_review_requires_independent_manager_and_a_frozen_available_answer(db, monkeypatch):
+    seed(db, 1)
+    challenge_id = (await published(db, task_id=1))["id"]
+    answer = await submitted(db, challenge_id, "bob")
+    after_deadline(monkeypatch)
+    await service.settle(db, challenge_id)
+    pending = await service.detail(db, admin(), challenge_id)
+    assert pending["state"] == "pending_review"
+    for reader in (actor("voter"), admin("alice"), admin("bob")):
+        assert not (await service.detail(db, reader, challenge_id)).get("result_actions")
+        for action in ("approve", "reject"):
+            with pytest.raises(HTTPException) as error:
+                await service.override(db, reader, challenge_id, OverrideBody(
+                    action=action, answer_id=answer.id if action == "approve" else None,
+                    reason="复核", version=pending["version"]))
+            assert error.value.status_code == 403
+    for action in ("replace", "restore"):
+        with pytest.raises(HTTPException) as error:
+            await service.override(db, admin(), challenge_id, OverrideBody(
+                action=action, answer_id=answer.id, reason="错误操作", version=pending["version"]))
+        assert error.value.status_code == 409
+    with pytest.raises(HTTPException) as error:
+        await approve(db, challenge_id, answer.id + 99)
+    assert error.value.status_code == 422
+    answer.hidden = True
+    await db.commit()
+    with pytest.raises(HTTPException) as error:
+        await approve(db, challenge_id, answer.id)
+    assert error.value.status_code == 422
+    assert not db.session.scalars(select(RewardRecord)).all()
+
+
+@pytest.mark.asyncio
+async def test_review_failure_keeps_pending_decision_and_can_retry(db, monkeypatch):
+    challenge_id = (await published(db))["id"]
+    answer = await submitted(db, challenge_id)
+    after_deadline(monkeypatch)
+    await service.settle(db, challenge_id)
+    answer_id = answer.id
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "enabled", lambda: False)
+        paused = await service.detail(db, admin(), challenge_id)
+        assert not paused["result_actions"] and paused["review_paused"]
+        with pytest.raises(HTTPException) as error:
+            await approve(db, challenge_id, answer_id)
+        assert error.value.status_code == 409
+    async def fail_commit():
+        await db.flush()
+        raise RuntimeError("commit failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="commit failure"):
+            await approve(db, challenge_id, answer_id)
+        await db.rollback()
+    assert db.session.get(KnowledgeChallenge, challenge_id).state == "pending_review"
+    assert not db.session.scalars(select(RewardRecord)).all()
+    assert not db.session.scalars(select(KnowledgeChallengeAudit).where(KnowledgeChallengeAudit.action == "approve")).all()
+    assert (await approve(db, challenge_id, answer_id))["state"] == "completed"
+    assert db.session.scalars(select(RewardRecord)).one().user_id == "alice"
 
 
 @pytest.mark.asyncio
@@ -215,21 +318,41 @@ def test_bounty_rejects_negative_noninteger_and_overflow_amounts(amount):
 
 
 @pytest.mark.asyncio
-async def test_highest_answer_likes_win_not_question_likes(db, monkeypatch):
+async def test_paid_question_likes_rank_answers_but_reviewer_chooses_winner(db, monkeypatch):
     challenge = await published(db)
+    record = db.session.get(KnowledgeChallenge, challenge["id"])
+    record.rule_version = "likes-first-submit-v1"
+    await db.commit()
     first = await submitted(db, challenge["id"], "alice")
     second = await submitted(db, challenge["id"], "bob", "另一种定位方法")
     await service.set_like(db, actor("voter"), challenge["id"], True)
     await service.set_like(db, actor("voter"), challenge["id"], True, second.id)
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
-    assert db.session.get(KnowledgeChallenge, challenge["id"]).best_answer_id == second.id
-    assert first.id != second.id
+    pending = await service.detail(db, admin(), challenge["id"])
+    assert pending["state"] == "pending_review"
+    assert pending["result_actions"] == ["approve", "reject"]
+    assert [entry["id"] for entry in pending["answers"]] == [second.id, first.id]
+    assert record.default_answer_id is None and record.best_answer_id is None
+    assert record.snapshot["rule_version"] == "manual-review-v1"
+    assert not db.session.scalars(select(RewardRecord)).all()
+    result = await approve(db, challenge["id"], first.id)
+    assert result["state"] == "completed" and result["best_answer"]["id"] == first.id
+    assert db.session.scalars(select(RewardRecord)).one().user_id == "alice"
+    audit = db.session.scalars(select(KnowledgeChallengeAudit).where(KnowledgeChallengeAudit.action == "approve")).one()
+    assert (audit.operator_id, audit.reason, audit.before["state"]) == ("reviewer", "经复核，方案可行", "pending_review")
+    assert audit.after["best_answer_id"] == first.id
+    for version in (pending["version"], result["version"]):
+        with pytest.raises(HTTPException) as error:
+            await service.override(db, admin(), challenge["id"], OverrideBody(
+                action="approve", answer_id=second.id, reason="重复提交", version=version))
+        assert error.value.status_code == 409
+    assert db.session.scalars(select(RewardRecord)).one().user_id == "alice"
 
 
 @pytest.mark.asyncio
 async def test_zero_votes_and_ties_use_first_submission_and_id(db, monkeypatch):
-    challenge = await published(db)
+    challenge = await published(db, bounty_fen=0)
     first = await submitted(db, challenge["id"], "alice")
     await submitted(db, challenge["id"], "bob")
     after_deadline(monkeypatch)
@@ -249,6 +372,7 @@ async def test_drafts_do_not_qualify_and_private_edits_do_not_replace_public_ans
     assert "私有草稿" not in json.dumps(result, ensure_ascii=False)
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
+    await approve(db, challenge["id"], answer.id)
     assert db.session.get(KnowledgeChallenge, challenge["id"]).best_answer_id == answer.id
 
 
@@ -378,10 +502,11 @@ async def test_self_likes_and_stale_answer_versions_are_rejected(db):
 @pytest.mark.asyncio
 async def test_admin_override_keeps_original_finance_record_and_audit(db, monkeypatch):
     challenge = await published(db)
-    await submitted(db, challenge["id"], "alice")
+    first = await submitted(db, challenge["id"], "alice")
     second = await submitted(db, challenge["id"], "bob")
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
+    await approve(db, challenge["id"], first.id)
     original_reward = db.session.scalar(select(RewardRecord))
     original = (original_reward.user_id, original_reward.amount, original_reward.status)
     record = db.session.get(KnowledgeChallenge, challenge["id"])
@@ -393,6 +518,11 @@ async def test_admin_override_keeps_original_finance_record_and_audit(db, monkey
     assert len(db.session.scalars(select(RewardRecord)).all()) == 1
     assert db.session.scalars(select(KnowledgeChallengeAudit).where(
         KnowledgeChallengeAudit.action == "replace")).one().reason == "原答案存在错误"
+    assert "restore" in updated["result_actions"]
+    updated = await service.override(db, admin(), challenge["id"], OverrideBody(
+        action="restore", reason="再次核实，恢复原获奖人", version=updated["version"]))
+    assert updated["best_answer"]["id"] == first.id and not updated["reward_attention"]
+    assert db.session.scalars(select(RewardRecord)).one().id == original_reward.id
     await service.override(db, admin(), challenge["id"], OverrideBody(
         action="reject", reason="结果不予通过", version=updated["version"]))
     assert db.session.get(KnowledgeChallenge, challenge["id"]).best_answer_id is None
@@ -453,6 +583,7 @@ async def test_answer_public_links_survive_draft_publish_edit_and_settlement(db,
     assert manual in row.history[0]["content"]
     after_deadline(monkeypatch)
     await service.settle(db, challenge["id"])
+    await approve(db, challenge["id"], row.id)
     result = await service.detail(db, actor("voter"), challenge["id"])
     assert result["best_answer"]["content"] == updated_manual
     assert db.session.get(KnowledgeChallenge, challenge["id"]).snapshot["answers"][0]["content"] == updated_manual
@@ -496,10 +627,11 @@ async def test_answer_author_is_visible_for_all_readers_and_community_results(db
     if task_id is not None:
         seed(db, task_id)
     challenge = await published(db, task_id=task_id)
-    await submitted(db, challenge["id"], user_id="bob")
+    answer = await submitted(db, challenge["id"], user_id="bob")
     if completed:
         after_deadline(monkeypatch)
         await service.settle(db, challenge["id"])
+        await approve(db, challenge["id"], answer.id)
     for reader in (actor("bob"), actor("voter"), admin()):
         result = await service.detail(db, reader, challenge["id"])
         assert result["answers"][0]["author"] == "接单乙"
@@ -670,7 +802,8 @@ async def test_worker_retries_failed_settlement_without_duplicate_rewards(db, mo
     await tasks.run_once()
     await tasks.run_once()
     assert db.session.get(KnowledgeChallenge, challenge["id"]).last_error is None
-    assert len(db.session.scalars(select(RewardRecord)).all()) == 1
+    assert db.session.get(KnowledgeChallenge, challenge["id"]).state == "pending_review"
+    assert not db.session.scalars(select(RewardRecord)).all()
 
 
 @pytest.mark.asyncio

@@ -4,18 +4,21 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal, get_args
 
+from app.models.task_metadata import final_resolution
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
+from app.core.llm_client import LLMError
 from app.models.task import ArchiveReport, Task, TaskComment, TaskStatus, TaskType
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_agent_review import TaskAgentReview
 from app.modules.admin.api.auth import require_permission
 from app.modules.admin.api.dispatch_dev import PERM
 from app.modules.admin.services.knowledge_service import actor_identities
+from app.modules.admin.services.task_agent_review_ai import generate_ai_review_suggestion
 from app.modules.tasks.services.knowledge_review import raw_access_guard
 from app.modules.tasks.services.ticket_service import TicketService
 
@@ -287,15 +290,17 @@ async def review_context(
 ):
     teacher_reply = select(TaskComment.id).where(TaskComment.task_id == Task.id, *_published_reply()).exists()
     ticket = (await db.execute(
-        select(Task.title, Task.description, Task.status)
+        select(Task.title, Task.description, Task.status, Task.metadata_info, Task.attachments)
         .where(Task.id == task_id, *_eligible_ticket(), teacher_reply)
     )).one_or_none()
     if ticket is None:
         raise HTTPException(status_code=404, detail="找不到可审核的工单")
+    meta = ticket.metadata_info if isinstance(ticket.metadata_info, dict) else {}
+    resolution_summary = final_resolution(meta)
 
     comments = (await db.execute(
         select(TaskComment.id, TaskComment.content, TaskComment.created_by, TaskComment.created_at,
-               TaskComment.reply_to, TaskAgentReplyOrigin.trigger)
+               TaskComment.reply_to, TaskComment.attachments, TaskAgentReplyOrigin.trigger)
         .outerjoin(TaskAgentReplyOrigin, TaskAgentReplyOrigin.comment_id == TaskComment.id)
         .where(TaskComment.task_id == task_id, TaskComment.is_public.is_(True))
         .order_by(TaskComment.created_at, TaskComment.id)
@@ -305,6 +310,8 @@ async def review_context(
         "title": ticket.title,
         "description": ticket.description,
         "status": ticket.status.value,
+        "attachments": ticket.attachments or [],
+        "resolution_summary": resolution_summary,
         "comments": [
             {
                 "id": str(comment.id),
@@ -314,10 +321,67 @@ async def review_context(
                 "trigger": comment.trigger,
                 "created_at": comment.created_at.replace(tzinfo=timezone.utc).isoformat(),
                 "reply_to": str(comment.reply_to) if comment.reply_to is not None else None,
+                "attachments": comment.attachments or [],
             }
             for comment in comments
         ],
     }}
+
+
+@router.post("/evaluation/{comment_id}/ai-suggestion", summary="AI 预判 U 老师回复的审核结论")
+async def ai_review_suggestion(
+    comment_id: int = Path(ge=1, le=2**63 - 1),
+    db: AsyncSession = Depends(get_async_db),
+    _user: dict = require_permission(PERM),
+):
+    target = (await db.execute(
+        select(TaskComment.task_id, Task.title, Task.description, Task.metadata_info)
+        .join(Task, Task.id == TaskComment.task_id)
+        .where(TaskComment.id == comment_id, *_published_reply(), *_eligible_ticket())
+    )).one_or_none()
+    if target is None:
+        raise HTTPException(status_code=404, detail="找不到可审核的 U 老师公开回复")
+
+    meta = target.metadata_info if isinstance(target.metadata_info, dict) else {}
+    resolution_summary = final_resolution(meta)
+
+    rows = (await db.execute(
+        select(TaskComment.id, TaskComment.content, TaskComment.created_by,
+               TaskComment.created_at, TaskComment.attachments, TaskComment.is_public)
+        .where(TaskComment.task_id == target.task_id, TaskComment.is_public.is_(True))
+        .order_by(TaskComment.created_at, TaskComment.id)
+    )).all()
+    authors = await TicketService._get_user_map()
+    comments = [
+        {
+            "id": str(row.id),
+            "content": row.content or "",
+            "author": authors.get(row.created_by, row.created_by),
+            "created_by": row.created_by,
+            "is_teacher": row.created_by == "U老师",
+            "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+            "attachments": row.attachments or [],
+        }
+        for row in rows
+    ]
+    target_comment = next((c for c in comments if c["id"] == str(comment_id)), None)
+    if target_comment is None:
+        raise HTTPException(status_code=404, detail="找不到可审核的 U 老师公开回复")
+
+    try:
+        suggestion = await generate_ai_review_suggestion(
+            title=target.title or "",
+            description=target.description or "",
+            resolution_summary=resolution_summary,
+            comments=comments,
+            target_comment_id=comment_id,
+        )
+    except LLMError:
+        raise HTTPException(status_code=503, detail="AI 预判暂不可用") from None
+    except ValueError:
+        raise HTTPException(status_code=502, detail="AI 预判结果无效") from None
+
+    return {"code": 0, "data": {"comment_id": str(comment_id), **suggestion}}
 
 
 @router.put("/evaluation/{comment_id}", summary="保存 U 老师回复的人工审核")

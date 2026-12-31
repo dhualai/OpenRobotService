@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from app.api.v1.auth import router as auth_router
 from app.api.v1.catalog import router as catalog_router
 from app.api.v1.drafts import router as drafts_router
+from app.api.v1.release_evidence import router as release_evidence_router
 from app.doc_updates import doc_update_closed, migrated_notice, migrated_url
 from app.infra.db import configure
 from app.settings import get_settings
@@ -61,6 +62,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(catalog_router, prefix="/api/v1")
+    app.include_router(release_evidence_router, prefix="/api/v1")
     app.include_router(drafts_router, prefix="/api/v1")
 
     @app.middleware("http")

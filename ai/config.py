@@ -34,7 +34,7 @@ _HOT_ENV_TTL = 5.0
 _hot_env_cache: dict[str, tuple[float, str]] = {}
 
 
-def fresh_env(key: str, default: str = "") -> str:
+def fresh_env(key: str, default: str = "", *, refresh: bool = False) -> str:
     """读环境变量的**当前**值（带 TTL 缓存，改 .env 后最多 5 秒生效）。
 
     优先读 ai/.env（改了不必重启）；文件里没有该键时退回进程环境变量
@@ -43,7 +43,7 @@ def fresh_env(key: str, default: str = "") -> str:
     import time
     now = time.time()
     hit = _hot_env_cache.get(key)
-    if hit is not None and now - hit[0] < _HOT_ENV_TTL:
+    if not refresh and hit is not None and now - hit[0] < _HOT_ENV_TTL:
         return hit[1]
 
     value = None
@@ -134,8 +134,9 @@ def agent_state_debug_dump() -> bool:
 # ── 工单 Agent 主动介入的运行时开关（热生效）──────────────────
 
 def proactive_reply_enabled() -> bool:
-    """ai_summary 更新后是否允许 U老师 判断并主动回复（默认开）。"""
-    return _hot_bool("ENABLE_PROACTIVE_REPLY", True)
+    """公开评论提交后是否允许 U老师 判断并主动回复（默认开）。"""
+    # 发布前也走这里，紧急关闭不能继续使用缓存的旧值。
+    return fresh_env("ENABLE_PROACTIVE_REPLY", "1", refresh=True).lower() in ("1", "true", "yes", "on")
 
 
 def proactive_reply_cooldown_minutes() -> int:
@@ -282,11 +283,11 @@ class AIConfig(BaseModel):
         description="用户引用某条评论再 @U老师 时，前后各取几条作为语境注入",
     )
 
-    # ========== 工单 Agent 主动介入（ai_summary 更新后判断是否主动回复）==========
+    # ========== 工单 Agent 主动介入（公开评论提交后判断是否主动回复）==========
     # 开关与限额的热生效读取函数见 proactive_reply_enabled() 等。
     enable_proactive_reply: bool = Field(
         default=True,
-        description="主动介入总开关：默认开；关时 ai_summary 更新后不入队、不主动回复",
+        description="主动介入总开关：默认开；关停时跳过队列中的评论事件",
     )
     proactive_worker_concurrency: int = Field(
         default=1, description="主动介入 Worker 最大并行数"

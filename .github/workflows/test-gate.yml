@@ -1035,7 +1035,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-report-business
-          path: automation/output/test-report-business.html
+          path: |
+            automation/output/test-report-business.html
+            automation/output/ui-ticket-return-evidence/p0-ticket-return/*.png
           overwrite: true
           if-no-files-found: warn
           retention-days: 14

@@ -62,6 +62,8 @@ def test_image_only_comment_rendered_with_attachment_summary():
 
 
 def test_quoted_image_only_comment_uses_context_window(monkeypatch):
+    # 纯图片引用没有正文，取上下文前会先回查被引用的评论。
+    monkeypatch.setattr(comments, "load_quoted_comment", lambda cid: {"id": cid, "content": ""})
     monkeypatch.setattr(
         comments,
         "load_comment_context",

@@ -207,6 +207,7 @@ def load_task_context(task_id: str) -> TaskContext:
             ctx.resolution_summary = d.get("resolution_summary") or ""
             # AI 讨论摘要（metadata_info.ai_summary），作为"怎么解决"的补充说明
             ctx.ai_summary = d.get("ai_summary") or ""
+            ctx.discussion_revision = d.get("discussion_revision")
             # 诊断报告结构化摘要（metadata_info.diag_summary）
             ctx.diag_summary = d.get("diag_summary") or None
         else:

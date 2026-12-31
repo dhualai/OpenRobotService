@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -10,13 +10,15 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.integrations.api import verify_sync_api_key
 from app.models.identity import UserDB
+from app.models.task import TaskStatus
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.models.ors_version import OrsVersion
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
 from app.core.usp_access import eligible_usp_member_ids, resolve_usp_organization, usp_member_filter
 from app.modules.admin.api import kb_browse
 from app.modules.admin.api.usp_scope import require_usp_access
-from app.modules.admin.services import usp_release_content, usp_release_store
+from app.modules.admin.services import usp_release_completion, usp_release_content, usp_release_store
+from app.modules.admin.services.usp_release_changes import Change
 from app.modules.admin.services.usp_release_features import MAX_CHANGES, ReleaseFeatureChange, rename_published_changes
 from app.modules.admin.services import usp_version_schedule as version_schedule
 from app.modules.admin.services.usp_version_releases import release_directory, release_file
@@ -83,6 +85,9 @@ class ReleaseUpdate(BaseModel):
     tip: str = Field(max_length=10000)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     publish: bool = False
+    customer_content: str | None = Field(default=None, max_length=131072)
+    publish_customer: bool = False
+    change_records: list[Change] | None = Field(default=None, max_length=MAX_CHANGES)
     feature_changes: list[ReleaseFeatureChange] | None = Field(default=None, max_length=MAX_CHANGES)
 
 
@@ -426,7 +431,15 @@ def release_response(db, settings, actor):
     product = version_product(settings.version_id)
     can_edit = can_edit_members(actor)
     if product == "usp":
-        result = usp_release_store.release_view(settings, can_edit=can_edit)
+        result = usp_release_store.release_view(settings, can_edit=can_edit, db=db)
+        if can_edit:
+            task = usp_release_completion.linked_task(db, settings, include_completed=True)
+            if task and task.status == TaskStatus.IN_PROGRESS:
+                result["release_task_id"] = str(task.id)
+            elif task and result.get("published_at") and result.get("customer_published_at"):
+                result["resolved_release_task_id"] = str(task.id)
+            if result.get("release_task_id") or (settings.version_meta or {}).get("release_handoff"):
+                result["release_requires_both"] = True
     else:
         result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
         result["can_edit"] = can_edit
@@ -459,6 +472,19 @@ def release_settings(db, version_id):
     if settings is None:
         raise HTTPException(404, detail="版本不存在或已改号，请刷新版本列表后重试")
     return settings
+
+
+@router.get("/versions/{version_id}/release/generation-status")
+def get_release_generation_status(
+    version_id: VersionId, task_id: int, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    """工单入口只读取当前交接的生成状态，不读取双版正文或触发归属查询。"""
+    meta = release_settings(db, version_id).version_meta or {}
+    job = meta.get("release_generation") or {}
+    binding = meta.get("release_handoff") or {}
+    if str(job.get("task_id")) != str(task_id) or binding.get("task_id", task_id) != task_id:
+        return {"status": None}
+    return {"status": job.get("status")}
 
 
 @router.get("/versions/{version_id}/release-task")
@@ -508,22 +534,90 @@ def trigger_weekly_release_task(
         raise HTTPException(409, detail=str(error)) from None
 
 
+def release_write_db(db: Session = Depends(get_db)):
+    # 等锁前的版本查询不能固定 MySQL 的一致性快照。只调整本次写事务。
+    if db.get_bind().dialect.name == "mysql" and not db.in_transaction():
+        db.connection(execution_options={"isolation_level": "READ COMMITTED"})
+    return db
+
+
+class AttributionUpdate(BaseModel):
+    target: str | None = Field(default=None, pattern="^(draft|published)$")
+    draft_revision: str | None = Field(default=None, max_length=64)
+    model_config = ConfigDict(extra="forbid")
+
+    analysis_id: str = Field(max_length=32)
+    analysis_revision: int = Field(ge=1)
+    publication_id: str | None = Field(default=None, max_length=32)
+    item_id: str = Field(max_length=64)
+    decision: str = Field(pattern="^(assign_existing|create|keep)$")
+    reason: str = Field(min_length=1, max_length=500)
+    feature_id: str | None = Field(default=None, max_length=64)
+    platform: str = Field(default="", max_length=100)
+    name: str = Field(default="", max_length=120)
+
+
+@router.post("/versions/{version_id}/release/attribution")
+def update_attribution(version_id: VersionId, body: AttributionUpdate,
+                       db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access)):
+    from app.modules.admin.services.usp_release_review import revise
+    require_release_editor(actor)
+    row = usp_release_content.locked_row(db, release_settings(db, version_id))
+    revise(db, row, body, actor)
+    db.commit()
+    return release_response(db, row, actor)
+
+
+@router.post("/versions/{version_id}/release/publications/{publication_id}/retry")
+def retry_publication(version_id: VersionId, publication_id: str,
+                      db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access)):
+    from app.modules.admin.services.usp_release_review import retry
+    require_release_editor(actor)
+    row = usp_release_content.locked_row(db, release_settings(db, version_id))
+    retry(db, row, publication_id)
+    db.commit()
+    return release_response(db, row, actor)
+
+
 @router.put("/versions/{version_id}/release")
 def put_release(
     version_id: VersionId, body: ReleaseUpdate,
-    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access),
+    background_tasks: BackgroundTasks = None,
 ):
     require_release_editor(actor)
     settings = release_settings(db, version_id)
+    task = None
     try:
+        if body.publish or body.publish_customer:
+            settings, task = usp_release_completion.lock_publication(db, settings)
+            if task or (settings.version_meta or {}).get("release_handoff"):
+                usp_release_completion.check_publish(db, task, actor, body)
         usp_release_store.save_draft(
             db, settings, actor, body.content, body.tip, body.revision, publish=body.publish,
+            customer_content=body.customer_content, publish_customer=body.publish_customer,
+            change_records=[c.model_dump() for c in body.change_records] if body.change_records is not None else None,
             feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
+            commit=False, completing_task=task is not None,
         )
+        if task:
+            comment = usp_release_completion.complete(db, task, settings, actor)
+            # 后台广播使用提交时快照，避免会话关闭或 expire_on_commit 后再触发查询。
+            db.expunge(comment)
+            db.expunge(task)
+        db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Release 或功能表已更新，请刷新后重试") from None
-    return release_response(db, settings, actor)
+    except Exception:
+        db.rollback()
+        raise
+    result = release_response(db, settings, actor)
+    if task:
+        result["completed_release_task_id"] = str(task.id)
+        if background_tasks is not None:
+            background_tasks.add_task(usp_release_completion.broadcast_completion, task.id, task, comment, actor.get("username") or actor.get("id"))
+    return result
 
 
 @router.get("/versions/{version_id}/release/history")
@@ -533,7 +627,10 @@ def get_release_history(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
-    return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit, read_only=True)
+    return usp_release_store.publication_history(
+        db, release_settings(db, version_id), kb_browse.KB_ROOT,
+        before=before, limit=limit, can_edit=can_edit_members(actor),
+    )
 
 
 def settings_for_release_path(db, path, *, product="usp"):
@@ -600,14 +697,16 @@ def release_work_orders(
 
 @router.post("/versions/{version_id}/release-draft")
 async def release_draft(
-    version_id: VersionId, body: ReleaseDraftRequest,
+    version_id: VersionId, body: ReleaseDraftRequest, request: Request,
     db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
     require_release_editor(actor)
     from app.modules.admin.services.usp_release_ai import generate_release_draft
 
     settings = release_settings(db, version_id)
-    return await generate_release_draft(db, actor, settings.version_id, body.task_ids)
+    bearer = request.headers.get("Authorization", "")
+    auth = {"authorization": bearer} if bearer.startswith("Bearer ") else {}
+    return await generate_release_draft(db, actor, settings.version_id, body.task_ids, **auth)
 
 
 @public_router.get("/member-options")

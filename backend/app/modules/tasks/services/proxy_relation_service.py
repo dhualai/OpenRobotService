@@ -191,16 +191,17 @@ class ProxyRelationService:
 
     @staticmethod
     async def get_task_relation(
-        db: AsyncSession, task_id: int
+        db: AsyncSession, task_id: int, *, lock: bool = False
     ) -> Optional[TaskProxyRelation]:
         """取工单的（唯一）生效关系；无关系返回 None。
 
         关系一对一（创建时确定、全程不变），故取首条即可；
         若历史脏数据有多条，优先返回 pending > acknowledged > declined。
         """
-        result = await db.execute(
-            select(TaskProxyRelation).where(TaskProxyRelation.task_id == task_id)
-        )
+        stmt = select(TaskProxyRelation).where(TaskProxyRelation.task_id == task_id)
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await db.execute(stmt)
         rows = result.scalars().all()
         if not rows:
             return None

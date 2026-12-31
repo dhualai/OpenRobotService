@@ -126,6 +126,8 @@ export default defineConfig(({ command, mode }) => {
       globals: true,
       environment: 'jsdom',
       setupFiles: ['./src/test/setup.ts'],
+      // Markdown 预览包在 ESM 中导入 CSS，交给 Vite 处理。
+      server: { deps: { inline: [/@uiw\//] } },
       css: true,
       env: {
         VITE_DISABLE_AUTH_GUARD: 'false',

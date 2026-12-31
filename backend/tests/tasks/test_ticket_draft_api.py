@@ -64,9 +64,13 @@ def client(monkeypatch):
     app.dependency_overrides[task_mod.get_current_active_user_from_token] = lambda: USER
     # 绕过路由级 raw_access_guard（它内部直接调用鉴权函数，override 不到）
     app.dependency_overrides[task_mod.raw_access_guard] = lambda: None
+    # 本组只测获授权用户的草稿流程，产品权限正反例由 test_usp_baseline_dept_guard 覆盖。
+    monkeypatch.setattr(task_mod, "can_submit_usp_baseline", AsyncMock(return_value=True))
     monkeypatch.setattr(task_mod, "ws_broadcast_task_updated", AsyncMock())
     monkeypatch.setattr(task_mod.OperationLogService, "log", AsyncMock())
     monkeypatch.setattr(task_mod.NotificationUtils, "send_ticket_create_notification", AsyncMock())
+    # 本文件聚焦草稿字段/提交行为；USP 研发名单校验由 test_usp_baseline_dept_guard.py 覆盖。
+    monkeypatch.setattr(task_mod, "can_submit_usp_ticket", AsyncMock(return_value=True))
     with TestClient(app) as c:
         yield c
 

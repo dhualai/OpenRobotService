@@ -12,11 +12,11 @@ import time
 from typing import Optional, List, Dict, Any
 from abc import ABC, abstractmethod
 from enum import Enum
+from contextlib import contextmanager
+from contextvars import ContextVar
 import httpx
 
 from ai.core.logging import get_logger
-
-logger = get_logger("AI")
 
 from tenacity import (
     retry,
@@ -28,6 +28,50 @@ from tenacity import (
 
 from ai.config import get_ai_config
 from ai.exceptions import AITimeoutError, ServiceUnavailableError
+
+
+logger = get_logger("AI")
+
+# 只影响当前异步调用链（含规划器和工具调用），不能修改共享客户端或原始工具结果。
+_text_filter = ContextVar("llm_text_filter", default=None)
+
+
+@contextmanager
+def model_text_filter(clean):
+    token = _text_filter.set(clean)
+    try:
+        yield
+    finally:
+        _text_filter.reset(token)
+
+
+def _filtered_payload(payload):
+    clean = _text_filter.get()
+    if clean is None:
+        return payload
+
+    def transform(value):
+        if isinstance(value, str):
+            return value if value.startswith("data:image/") else clean(value)
+        if isinstance(value, list):
+            return [transform(item) for item in value]
+        if isinstance(value, dict):
+            return {k: transform(v) for k, v in value.items()}
+        return value
+
+    return {k: transform(v) if k in ("messages", "input", "instructions") else v for k, v in payload.items()}
+
+
+# 瞬时网络错误：tenacity 重试白名单（_make_request / _vision_request /
+# _responses_post 共用）。注意：@retry 一律不带 reraise=True——保持默认
+# reraise=False 才会抛 RetryError，由请求入口统一转 AITimeoutError 供跨站
+# 热备降级捕获；若 reraise=True，抛的是原始 httpx 异常，会绕过降级链。
+_TRANSIENT_NET_ERRORS = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,  # 读响应途中断开：瞬时网络错误，和 RemoteProtocolError 同类
+)
 
 
 # ============================================================
@@ -344,13 +388,17 @@ class LLMClient:
 
         降级触发：ServiceUnavailableError（HTTP 非200/解析失败）或 AITimeoutError
         （连接/读超时重试耗尽）——主站「服务器崩」两种形态都要切。已产出内容时
-        由 call 内部自行抛出不可降级异常（流式 has_yielded / 非流式整段返回无此问题）。"""
+        由 call 内部自行抛出不可降级异常（流式 has_yielded / 非流式整段返回无此问题）。
+        RetryError 也纳入捕获作兜底：请求入口已把重试耗尽归一化为 AITimeoutError，
+        这里再兜一层，防止未来某调用方漏转导致降级静默失效。"""
         chain = self._failover_chain()
         for i, (provider, model) in enumerate(chain):
             try:
                 return await call(provider, model)
-            except (ServiceUnavailableError, AITimeoutError) as e:
+            except (ServiceUnavailableError, AITimeoutError, RetryError) as e:
                 if i == len(chain) - 1:
+                    if isinstance(e, RetryError):
+                        raise AITimeoutError(f"LLM 服务响应超时: {e}")
                     raise
                 logger.warning(
                     f"[llm-fallback] {provider.value}/{model} 不可用({str(e)[:120]})，"
@@ -415,22 +463,16 @@ class LLMClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=4),
-        retry=retry_if_exception_type((
-            httpx.TimeoutException,
-            httpx.ConnectError,
-            httpx.RemoteProtocolError,
-            httpx.ReadError,  # 读响应途中断开：瞬时网络错误，和 RemoteProtocolError 同类
-        )),
-        reraise=True,
+        retry=retry_if_exception_type(_TRANSIENT_NET_ERRORS),
     )
-    async def _make_request(
+    async def _make_request_once(
         self,
         model: str,
         messages: List[Dict[str, str]],
         provider: Optional[LLMProvider] = None,
         **kwargs
     ) -> Dict[str, Any]:
-        """发送请求（带重试）。provider 供跨站热备按链元素切换站点。"""
+        """单次真实请求（带 tenacity 重试）。provider 供跨站热备按链元素切换站点。"""
         impl, base_url, _ = self._endpoint(provider or self.provider)
         client = await self._client_for(provider or self.provider)
 
@@ -443,7 +485,7 @@ class LLMClient:
         )
 
         url = impl.get_api_url(base_url)
-        response = await client.post(url, json=payload)
+        response = await client.post(url, json=_filtered_payload(payload))
 
         if response.status_code == 401:
             raise ServiceUnavailableError("LLM", "API密钥无效或已过期")
@@ -461,6 +503,37 @@ class LLMClient:
                 "LLM",
                 f"响应 JSON 解析失败({e})，status={response.status_code}，body 前200字符: {response.text[:200]}"
             )
+
+    async def _make_request(
+        self,
+        model: str,
+        messages: List[Dict[str, str]],
+        provider: Optional[LLMProvider] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        """请求统一入口：瞬时网络错误重试耗尽转 AITimeoutError。
+
+        这样所有调用方（_complete_one / chat / complete_with_tools / 未来新增）
+        都自动获得统一的超时异常类型，交 _run_with_fallback 做跨站热备降级。
+        注意 @retry 不得加 reraise=True，否则抛原始 httpx 异常绕过本转换。
+        """
+        try:
+            return await self._make_request_once(
+                model, messages, provider=provider, **kwargs)
+        except RetryError as e:
+            logger.error(f"LLM 请求超时（重试耗尽）: {e}", exc_info=True)
+            raise AITimeoutError(f"LLM 服务响应超时: {e}")
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=4),
+        retry=retry_if_exception_type(_TRANSIENT_NET_ERRORS),
+    )
+    async def _responses_post(
+        self, client: httpx.AsyncClient, url: str, payload: Dict[str, Any]
+    ) -> httpx.Response:
+        """Responses API 非流式 POST（带瞬时网络错误重试）。"""
+        return await client.post(url, json=_filtered_payload(payload))
 
     async def _complete_responses(
         self, model: str, prompt: str, system_prompt: Optional[str], max_tokens: int, temperature: float,
@@ -486,7 +559,11 @@ class LLMClient:
         if self.reasoning_effort:
             payload["reasoning"] = {"effort": self._effort_floor(model)}
         url = impl.get_responses_url(base_url)
-        response = await client.post(url, json=payload)
+        try:
+            response = await self._responses_post(client, url, payload)
+        except RetryError as e:
+            logger.error(f"LLM 请求超时（重试耗尽）: {e}", exc_info=True)
+            raise AITimeoutError(f"LLM 服务响应超时: {e}")
         if response.status_code != 200:
             raise ServiceUnavailableError(
                 "LLM", f"API返回错误码: {response.status_code}, body: {response.text[:200]}"
@@ -559,35 +636,30 @@ class LLMClient:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        try:
-            response = await self._make_request(
-                model,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                thinking=thinking,
-                provider=provider,
+        response = await self._make_request(
+            model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            thinking=thinking,
+            provider=provider,
+        )
+        # 记录思考过程
+        reasoning = impl.extract_reasoning(response)
+        if reasoning:
+            logger.info(
+                f"[llm-reasoning] {len(reasoning)}chars: {reasoning[:500]}"
+                f"{'…' if len(reasoning) > 500 else ''}"
             )
-            # 记录思考过程
-            reasoning = impl.extract_reasoning(response)
-            if reasoning:
-                logger.info(
-                    f"[llm-reasoning] {len(reasoning)}chars: {reasoning[:500]}"
-                    f"{'…' if len(reasoning) > 500 else ''}"
-                )
-            else:
-                # 调试：检查消息级别是否有其他字段
-                _msg = response.get("choices", [{}])[0].get("message", {})
-                logger.info(
-                    f"[llm-debug] no reasoning_content, "
-                    f"msg_keys={list(_msg.keys())}, "
-                    f"content_len={len(_msg.get('content', '') or '')}"
-                )
-            return impl.extract_content(response)
-
-        except RetryError as e:
-            logger.error(f"LLM 请求超时（重试耗尽）: {e}", exc_info=True)
-            raise AITimeoutError(f"LLM 服务响应超时: {str(e)}")
+        else:
+            # 调试：检查消息级别是否有其他字段
+            _msg = response.get("choices", [{}])[0].get("message", {})
+            logger.info(
+                f"[llm-debug] no reasoning_content, "
+                f"msg_keys={list(_msg.keys())}, "
+                f"content_len={len(_msg.get('content', '') or '')}"
+            )
+        return impl.extract_content(response)
 
     async def complete_with_tools(
         self,
@@ -711,13 +783,6 @@ class LLMClient:
                 )
             return content
 
-        except RetryError as e:
-            elapsed = (time.perf_counter() - t_start) * 1000
-            logger.error(
-                f"[vision] 重试耗尽: elapsed={elapsed:.0f}ms, error={e}",
-                exc_info=True,
-            )
-            raise AITimeoutError(f"Vision 服务响应超时: {str(e)}")
         except Exception as e:
             elapsed = (time.perf_counter() - t_start) * 1000
             if isinstance(e, (AITimeoutError, ServiceUnavailableError)):
@@ -734,22 +799,17 @@ class LLMClient:
             httpx.ConnectError,
             httpx.RemoteProtocolError,
         )),
-        reraise=True,
     )
-    async def _vision_request(
+    async def _vision_request_once(
         self,
         cfg,
         url: str,
         payload: dict,
         t_start: float,
     ) -> dict:
-        """带重试的 Vision HTTP 请求（仅对瞬时网络错误重试）。
-
-        复用常驻的视觉客户端连接池：多个 keepalive 连接可被并发请求复用，
-        大幅降低每次请求重新 TCP+TLS 建连导致的 ConnectTimeout。
-        """
+        """单次真实 Vision HTTP 请求（带 tenacity 重试）。"""
         client = self._get_vision_client()
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, json=_filtered_payload(payload))
         t_resp = time.perf_counter()
         logger.info(
             f"[vision] HTTP响应: status={resp.status_code}, "
@@ -761,6 +821,28 @@ class LLMClient:
             )
             raise ServiceUnavailableError("Vision", f"API {resp.status_code}: {resp.text[:200]}")
         return resp.json()
+
+    async def _vision_request(
+        self,
+        cfg,
+        url: str,
+        payload: dict,
+        t_start: float,
+    ) -> dict:
+        """Vision 请求统一入口：重试耗尽转 AITimeoutError（与文本请求一致）。
+
+        复用常驻的视觉客户端连接池：多个 keepalive 连接可被并发请求复用，
+        大幅降低每次请求重新 TCP+TLS 建连导致的 ConnectTimeout。
+        """
+        try:
+            return await self._vision_request_once(cfg, url=url, payload=payload, t_start=t_start)
+        except RetryError as e:
+            elapsed = (time.perf_counter() - t_start) * 1000
+            logger.error(
+                f"[vision] 重试耗尽: elapsed={elapsed:.0f}ms, error={e}",
+                exc_info=True,
+            )
+            raise AITimeoutError(f"Vision 服务响应超时: {e}")
 
     async def stream_vision(
         self,
@@ -803,7 +885,7 @@ class LLMClient:
 
         for attempt in range(3):
             try:
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     if response.status_code != 200:
                         raise ServiceUnavailableError(
                             "Vision", f"流式响应失败: {response.status_code}: {response.text[:200]}"
@@ -830,7 +912,8 @@ class LLMClient:
                     f"total={(time.perf_counter() - t_start) * 1000:.0f}ms"
                 )
                 return
-            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.TimeoutException) as e:
+            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError,
+                    httpx.TimeoutException) as e:
                 last_error = e
                 logger.warning(
                     f"[vision-stream] 重试: attempt={attempt + 1}, "
@@ -866,26 +949,22 @@ class LLMClient:
         """
         async def _one(provider: LLMProvider, model: str):
             impl, _, _ = self._endpoint(provider)
-            try:
-                response = await self._make_request(
-                    model,
-                    messages=messages,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    thinking=thinking,
-                    provider=provider,
+            response = await self._make_request(
+                model,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                thinking=thinking,
+                provider=provider,
+            )
+            # 记录思考过程
+            reasoning = impl.extract_reasoning(response)
+            if reasoning:
+                logger.info(
+                    f"[llm-reasoning] {len(reasoning)}chars: {reasoning[:500]}"
+                    f"{'…' if len(reasoning) > 500 else ''}"
                 )
-                # 记录思考过程
-                reasoning = impl.extract_reasoning(response)
-                if reasoning:
-                    logger.info(
-                        f"[llm-reasoning] {len(reasoning)}chars: {reasoning[:500]}"
-                        f"{'…' if len(reasoning) > 500 else ''}"
-                    )
-                return impl.extract_content(response)
-            except RetryError as e:
-                logger.error(f"LLM 请求超时（重试耗尽）: {e}", exc_info=True)
-                raise AITimeoutError(f"LLM 服务响应超时: {str(e)}")
+            return impl.extract_content(response)
 
         try:
             return await self._run_with_fallback(_one)
@@ -965,7 +1044,7 @@ class LLMClient:
                 url = impl.get_api_url(base_url)
                 full_content: list[str] = []
                 tool_fragments: Dict[int, Dict[str, str]] = {}
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     if response.status_code != 200:
                         body = await response.aread()
                         raise ServiceUnavailableError(
@@ -1030,8 +1109,8 @@ class LLMClient:
                        "content": "".join(full_content),
                        "reasoning_content": "".join(reasoning_parts)}
                 return
-            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.TimeoutException,
-                    ServiceUnavailableError) as e:
+            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError,
+                    httpx.TimeoutException, ServiceUnavailableError) as e:
                 # ServiceUnavailableError 在此只有一种来源：status != 200（如中转商
                 # upstream_error 的 400/5xx），抛出点在读取任何流数据之前，
                 # has_yielded 恒为 False——重试无重复输出风险。瞬时上游抖动靠这层救回。
@@ -1134,7 +1213,7 @@ class LLMClient:
                 url = (impl.get_responses_url(base_url)
                        if _use_responses else impl.get_api_url(base_url))
                 t_conn = time.perf_counter()
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     t_resp = time.perf_counter()
                     logger.debug(f"[llm-internal] connect={((t_conn-t_stream_start)*1000):.0f}ms  "
                                  f"resp_wait={((t_resp-t_conn)*1000):.0f}ms  "
@@ -1216,8 +1295,8 @@ class LLMClient:
                             f"{'…' if len(full_reasoning) > 500 else ''}"
                         )
                 return  # 正常结束
-            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.TimeoutException,
-                    ServiceUnavailableError) as e:
+            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError,
+                    httpx.TimeoutException, ServiceUnavailableError) as e:
                 # ServiceUnavailableError 在此只有一种来源：status != 200（如中转商
                 # upstream_error 的 400/5xx），抛出点在读取任何流数据之前，
                 # has_yielded 恒为 False——重试无重复输出风险。瞬时上游抖动靠这层救回。

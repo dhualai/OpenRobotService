@@ -74,6 +74,7 @@ const entryGroups: EntryGroup[] = [
     tone: 'blue-3',
     entries: [
       { path: '/admin/question-generation', label: '题目生成', desc: 'AI提炼知识点、生成题目与日常题库维护', icon: <MacFileText />, tone: 'blue-2' },
+      { path: '/admin/agv-quiz-manage', label: 'AGV 阳光保卫战题库', desc: 'AGV 阳光保卫战题库维护、Excel 批量导入与启停', icon: <MacClipboardList />, tone: 'blue-2' },
       { path: '/admin/qrcode-manage', label: '二维码管理', desc: '带参数二维码批量创建、发布、状态流转', icon: <MacScrollText />, tone: 'blue-3' },
       { path: '/admin/wecom-sheets', label: '企微表格', desc: '企微智能表格接入、测试连接、定时同步', icon: <MacTable2 />, tone: 'blue-2' },
       { path: '/admin/work-calendar', label: '工作日历', desc: '公司工作时间、法定节假日与调休（工单提醒按此推送）', icon: <MacCalendarDays />, tone: 'blue-3' },
@@ -164,6 +165,7 @@ export default function AdminEntries() {
       (entry.path !== '/admin/work-calendar' || canShowWorkCalendar) &&
       (entry.path !== '/admin/ai-review-ledger' || canShowAiReviewLedger) &&
       (entry.path !== '/admin/question-generation' || canManageLearning) &&
+      (entry.path !== '/admin/agv-quiz-manage' || canManageLearning) &&
       (entry.path !== '/admin/announcements' || canShowAnnouncement),
     ),
   })).filter((group) => group.entries.length > 0 || group.external);

@@ -11,12 +11,29 @@ function calendarDate(date: Date) {
 }
 
 const CHINA_OFFSET = 8 * 60 * 60 * 1000;
-const WEEK = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const WEEK = 7 * DAY;
+
+function calendarMonday(local: Date): Date {
+  const monday = new Date(local);
+  monday.setUTCDate(local.getUTCDate() - (local.getUTCDay() + 6) % 7);
+  return monday;
+}
+
+export function uspVersionSchedule(start?: string | null) {
+  const timestamp = Date.parse(start ?? '');
+  if (!Number.isFinite(timestamp)) return null;
+  const monday = calendarMonday(new Date(timestamp + CHINA_OFFSET)).getTime();
+  const formatDay = (offset: number) => new Date(monday + offset * DAY).toISOString().slice(0, 10).replace(/-/g, '.');
+  return {
+    development: `${formatDay(0)} ～ ${formatDay(6)}`,
+    testing: `${formatDay(7)} ～ ${formatDay(13)}`,
+  };
+}
 
 function developmentStart(date: Date): Date {
   const local = new Date(date.getTime() + CHINA_OFFSET);
-  const monday = new Date(local);
-  monday.setUTCDate(local.getUTCDate() - (local.getUTCDay() + 6) % 7);
+  const monday = calendarMonday(local);
   monday.setUTCHours(9, 0, 0, 0);
   if (monday.getTime() > local.getTime()) monday.setUTCDate(monday.getUTCDate() - 7);
   return new Date(monday.getTime() - CHINA_OFFSET);

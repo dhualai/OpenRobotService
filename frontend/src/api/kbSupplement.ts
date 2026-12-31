@@ -47,6 +47,8 @@ export interface SupplementQuestion {
   /** 在途工单的实时接单人（自动派单派到人后即可见；后端会顺带回填快照） */
   ticket_assignee_id?: string | null;
   ticket_assignee_name?: string | null;
+  /** 最近一次人工转派原因（仅接单人/提单人/知识库管理员/审核人可见） */
+  ticket_reassign_reason?: string;
   /** 最近一次审核意见（驳回原因） */
   review_comment?: string;
   /** 最近一次接单人退回原因 / 退回人显示名 / 退回时间 */

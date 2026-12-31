@@ -12,7 +12,7 @@ OpenRobotService 一键部署脚本（前端 + 后端 + 算法 + 智库）。
   - 本地构建前端 (npm run build:test / build:prod)，未安装依赖时自动先 npm install
   - 上传 dist 内容到 nginx html 目录
   - 上传 backend/app，重启 supervisor 后端服务
-  - 上传 ai 代码（忽略 run.py），重启 supervisor 算法服务
+  - 上传 ai 代码及插件中心运行资源，重启 supervisor 算法服务
   - 上传智库（doc-service）server 代码与 web-dist，重启 supervisor 智库服务
   - 部署前自动备份远端现状，失败可一键回滚（--list-backups / --rollback / --no-backup）
 使用 tar 打包 + scp 上传 + ssh 远程执行，兼容 Windows 10+ 自带 OpenSSH 与 bsdtar。
@@ -34,12 +34,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 # 防御性修复：Windows 控制台默认 GBK 编码，无法输出 vite 构建日志中的 ✓（\u2713）等非 GBK
 # 字符，会导致 print 抛 UnicodeEncodeError 崩溃（前端部署时踩过，脚本构建到一半中断）。
@@ -468,7 +470,7 @@ _AI_EXCLUDES = [
     "__pycache__", "*.pyc", "*.pyo",
     ".venv", "venv", "env",
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    "kb", "embed_models", "docs", "tests", "uploads",
+    "kb", "embed_models", "docs", "uploads",
     ".env", ".env.*", "*.log", "logs", "*.sqlite3", "*.db",
     ".git", ".idea", ".vscode",
 ]
@@ -476,6 +478,42 @@ _BACKEND_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
                      ".pytest_cache", ".mypy_cache", ".ruff_cache"]
 _KB_EXCLUDES = ["__pycache__", "*.pyc", "*.pyo",
                 ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+_PLUGIN_AGENT_RUNTIME = (
+    "__init__.py", "agent", "catalog/usp_interface_catalog.json", "demo_catalog.json",
+    "examples", "skill", "templates/PluginTemplate",
+)
+
+
+def _ai_artifact(repo_root, out_path, dry_run):
+    ai_root = repo_root / "ai"
+    plugin_root = ai_root / "plugin_agent"
+    if not plugin_root.is_dir():
+        plugin_root = repo_root / "plugin_agent"
+
+    plugin_paths = _PLUGIN_AGENT_RUNTIME if (ai_root / "api" / "plugin_center.py").is_file() else ()
+    missing = [path for path in plugin_paths if not (plugin_root / path).exists()]
+    if missing:
+        raise RuntimeError(f"AI 插件中心运行文件缺失: {', '.join(missing)}")
+
+    def exclude_common(member):
+        parts = PurePosixPath(member.name).parts
+        return None if any(fnmatchcase(part, pattern) for part in parts for pattern in _AI_EXCLUDES) else member
+
+    def exclude_ai(member):
+        parts = PurePosixPath(member.name).parts
+        if parts[:1] == ("plugin_agent",) or "tests" in parts:
+            return None
+        return exclude_common(member)
+
+    tarball = out_path or os.path.join(tempfile.gettempdir(), f"ors_deploy_{uuid.uuid4().hex}.tar.gz")
+    if dry_run:
+        write_info(f"[dryrun] 打包 {ai_root} -> {tarball}")
+        return tarball
+    with tarfile.open(tarball, "w:gz") as archive:
+        archive.add(ai_root, arcname=".", filter=exclude_ai)
+        for path in plugin_paths:
+            archive.add(plugin_root / path, arcname=f"plugin_agent/{path}", filter=exclude_common)
+    return tarball
 
 
 def component_artifact(component, repo_root, out_path=None, dry_run=False):
@@ -494,8 +532,7 @@ def component_artifact(component, repo_root, out_path=None, dry_run=False):
                              excludes=_BACKEND_EXCLUDES,
                              out_path=out_path, dry_run=dry_run), BACKEND_TAR
     if component == "ai":
-        return new_local_tar(repo_root / "ai", ["."], excludes=_AI_EXCLUDES,
-                             out_path=out_path, dry_run=dry_run), AI_TAR
+        return _ai_artifact(repo_root, out_path, dry_run), AI_TAR
     if component == "kb":
         # 只带 server 代码/迁移与构建好的 web/dist；.venv、.env、logs 留在服务器原地，
         # 避免随部署覆盖导致密钥丢失或依赖被清掉。
@@ -1443,7 +1480,7 @@ def _backup_script(environment, env, components, backup_id):
             f'AI="{ai}"',
             'if [ -d "$AI" ]; then',
             f'  tar -czf "$BK/ai.tar.gz" -C "$AI" '
-            f'{_tar_exclude_args(_AI_EXCLUDES)} .',
+            f'{_tar_exclude_args([*_AI_EXCLUDES, "./tests", "./agents/*/tests"])} .',
             '  emit_bkfile ai.tar.gz',
             'else',
             '  echo "BACKUP_SKIP ai 远端目录不存在"',

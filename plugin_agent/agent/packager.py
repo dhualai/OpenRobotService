@@ -6,7 +6,7 @@ import hashlib
 import json
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .workspace import Workspace
 
@@ -27,6 +27,7 @@ def package_plugin(
     model: str,
     validation: Dict[str, Any],
     smoke: Dict[str, Any],
+    verification: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     manifest = json.loads((workspace.root / "manifest.json").read_text(encoding="utf-8"))
     plugin_id = manifest["id"]
@@ -51,7 +52,9 @@ def package_plugin(
         "description": manifest.get("description"),
         "requirement": requirement,
         "skill_version": skill_version,
-        "interface_doc": manifest.get("usp_compat", {}).get("interface_doc"),
+        "usp_version": manifest.get("usp_compat", {}).get("usp_version"),
+        "min_usp_version": manifest.get("usp_compat", {}).get("min_usp_version"),
+        "catalog_version": manifest.get("usp_compat", {}).get("catalog_version"),
         "model": model,
         "interfaces": manifest.get("interfaces", []),
         "files": file_infos,
@@ -69,6 +72,7 @@ def package_plugin(
             "tasks_created": smoke.get("tasks_created", []),
             "requests_summary": smoke.get("requests_summary", []),
         },
+        "verification_env": verification or {},
         "package": {
             "path": str(zip_path.relative_to(workspace.root)).replace("\\", "/"),
             "filename": zip_path.name,

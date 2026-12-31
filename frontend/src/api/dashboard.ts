@@ -140,20 +140,23 @@ export interface TicketCreatorOrgAnalysis {
 const EMPTY_CREATOR_ORG: TicketCreatorOrgAnalysis = { dimension: 'company', companies: [], by_org: [] };
 
 /**
- * GET /api/admin/dashboard/tickets/creator-org-analysis?project_ids=id1,id2&company_id=c1
+ * GET /api/admin/dashboard/tickets/creator-org-analysis?project_ids=id1,id2&company_id=c1&exclude_dept=智能规划研究院
  * 响应：{ code: 0, data: TicketCreatorOrgAnalysis }
  * 数据来源：tasks.created_by → users.company_id / department_id → companies / departments 主数据表
  * （companies.id ↔ departments.company_id），见 task_dashboard_service.get_creator_org_analysis。
- * 不传 companyId 按公司归组；传入后仅统计该公司提单人的工单并按部门归组。
+ * 不传 companyId 按公司归组；传入后仅统计该公司提单人的工单并按部门归组；
+ * excludeDept 传入部门名称时剔除该部门提单人的工单（仍按公司归组，与 companyId 互斥）。
  */
 export async function fetchTicketCreatorOrgAnalysis(
   projectIds?: string[],
   companyId?: string,
+  excludeDept?: string,
 ): Promise<TicketCreatorOrgAnalysis> {
   try {
     const params = new URLSearchParams();
     if (projectIds !== undefined) params.set('project_ids', projectIds.join(','));
     if (companyId) params.set('company_id', companyId);
+    if (excludeDept) params.set('exclude_dept', excludeDept);
     const qs = params.toString();
     const res = await adminRequest<{ code: number; data: TicketCreatorOrgAnalysis }>(
       `/dashboard/tickets/creator-org-analysis${qs ? `?${qs}` : ''}`,
@@ -552,11 +555,11 @@ export interface TicketPeriodStats {
 }
 
 /**
- * GET /api/admin/dashboard/tickets/period-stats?granularity=month&anchor=2026-12-08&window_size=2&project_ids=..&company_id=..
+ * GET /api/admin/dashboard/tickets/period-stats?granularity=month&anchor=2026-12-08&window_size=2&project_ids=..&company_id=..&exclude_dept=..
  * 响应：{ code: 0, data: TicketPeriodStats }
  * 以 日/周/月/季/年 为单位，返回时间窗（anchor 所在周期往前 window_size 个周期）的四张卡片聚合统计、
  * 去年同期同起止同长度对照和最近 N 期趋势，见 backend ticket_period_stats_service.get_period_stats。
- * 工单归属周期按创建时间（东八区）。
+ * 工单归属周期按创建时间（东八区）。excludeDept 剔除该部门提单人（只影响 creator_org，与 companyId 同口径）。
  * 接口失败抛错由页面保持当前展示（不像全量接口那样退回空结构，避免切周期失败时把图清空）。
  */
 export async function fetchTicketPeriodStats(
@@ -565,10 +568,12 @@ export async function fetchTicketPeriodStats(
   windowSize = 1,
   projectIds?: string[],
   companyId?: string,
+  excludeDept?: string,
 ): Promise<TicketPeriodStats> {
   const params = new URLSearchParams({ granularity, anchor, window_size: String(windowSize) });
   if (projectIds !== undefined) params.set('project_ids', projectIds.join(','));
   if (companyId) params.set('company_id', companyId);
+  if (excludeDept) params.set('exclude_dept', excludeDept);
   const res = await adminRequest<{ code: number; data: TicketPeriodStats }>(
     `/dashboard/tickets/period-stats?${params}`,
   );

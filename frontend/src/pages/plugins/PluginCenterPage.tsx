@@ -12,13 +12,21 @@ import {
   fetchPluginCatalog,
   fetchPluginJob,
   fetchPluginJobs,
+  fetchPluginTicketDetail,
+  fetchPluginVersions,
+  listPluginTickets,
   startPluginDevelop,
   type DevJobEvent,
   type DevJobResult,
   type DevJobSummary,
   type PluginCatalogItem,
   type PluginSpec,
+  type PluginTicket,
+  type PluginVersionInfo,
+  type VerificationEnvInfo,
 } from '@/api/pluginCenter';
+import { buildTicketRequirement } from '@/shared/utils/pluginTicket';
+import { STATUS_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 import './PluginCenterPage.css';
 
 type Tab = 'dev' | 'market' | 'mine';
@@ -51,6 +59,10 @@ const IconWave = () => <SvgIcon size={20}><path d="M2 12h3l2.2-6 3.4 12 2.8-8 1.
 const IconMove = () => <SvgIcon size={20}><path d="M12 3v18M3 12h18" /><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" /></SvgIcon>;
 const IconLift = () => <SvgIcon size={20}><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 8v8M15 8v8M9 16l3-2 3 2" /></SvgIcon>;
 const IconTransfer = () => <SvgIcon size={20}><path d="M4 7h13l-3-3M20 17H7l3 3" /></SvgIcon>;
+const IconTicket = () => <SvgIcon size={16}><path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4Z" /><path d="M9 5v14" /></SvgIcon>;
+const IconChevronDown = () => <SvgIcon size={15}><path d="m6 9 6 6 6-6" /></SvgIcon>;
+const IconChevronRight = () => <SvgIcon size={15}><path d="m9 6 6 6-6 6" /></SvgIcon>;
+const IconShield = () => <SvgIcon size={14}><path d="M12 3 5 6v5c0 4.4 2.9 8.4 7 10 4.1-1.6 7-5.6 7-10V6l-7-3Z" /><path d="m9 12 2 2 4-4" /></SvgIcon>;
 
 const PLUGIN_ICONS: Record<PluginCatalogItem['icon'], ReactNode> = {
   log: <IconLog />, power: <IconPower />, wave: <IconWave />,
@@ -61,6 +73,7 @@ const PLUGIN_ICONS: Record<PluginCatalogItem['icon'], ReactNode> = {
 interface WorkStep { text: ReactNode; done: boolean }
 type ChatMsg =
   | { id: number; kind: 'user'; text: string }
+  | { id: number; kind: 'ticket_ref'; ticket: PluginTicket; supplement?: string }
   | { id: number; kind: 'work'; title: string; done: boolean; steps: WorkStep[] }
   | { id: number; kind: 'spec'; spec: PluginSpec; requirement: string; confirmed: boolean }
   | { id: number; kind: 'delivery'; jobId: string; result: DevJobResult }
@@ -68,22 +81,21 @@ type ChatMsg =
 
 type ChatMsgInput =
   | { kind: 'user'; text: string }
+  | { kind: 'ticket_ref'; ticket: PluginTicket; supplement?: string }
   | { kind: 'work'; title: string; done: boolean; steps: WorkStep[] }
   | { kind: 'spec'; spec: PluginSpec; requirement: string; confirmed: boolean }
   | { kind: 'delivery'; jobId: string; result: DevJobResult }
   | { kind: 'error'; text: string };
 
-const QUICK_PROMPTS: { kind: 'ticket' | 'tos' | 'clone'; label: string }[] = [
-  { kind: 'ticket', label: '引用工单开发' },
-  { kind: 'tos', label: '空满触发搬运（TOS）' },
-  { kind: 'clone', label: '从已有插件改版' },
+const QUICK_PROMPTS: { kind: 'tos' | 'clone'; label: string }[] = [
+  { kind: 'tos', label: '空满触发搬运（示例）' },
+  { kind: 'clone', label: '从已有插件改版（示例）' },
 ];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function requirementFor(kind: 'ticket' | 'tos' | 'clone' | 'custom', input?: string): string {
+function requirementFor(kind: 'tos' | 'clone' | 'custom', input?: string): string {
   if (kind === 'custom') return input || '';
-  if (kind === 'ticket') return '引用工单 #1234：牵引车完成送货后需要弹窗 + 滴滴声提醒，方便人工及时处理。';
   if (kind === 'clone') return '基于 usp.log_viewer 改一版：只看 ERROR/WARN，并支持按机器人编号过滤。';
   return '韩国 TOS 项目：两个起点两个终点，光电检测空满，任一起点有货且终点有空位时自动创建 pick→drop 搬运任务，不要重复下单。';
 }
@@ -125,11 +137,27 @@ export default function PluginCenterPage() {
   const [running, setRunning] = useState(false);
   const [demoStarted, setDemoStarted] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [ticketPickerOpen, setTicketPickerOpen] = useState(false);
+  const [ticketQuery, setTicketQuery] = useState('');
+  const [ticketItems, setTicketItems] = useState<PluginTicket[]>([]);
+  const [ticketLoading, setTicketLoading] = useState(false);
+  const [ticketError, setTicketError] = useState('');
+  const [ticketReload, setTicketReload] = useState(0);
+  const [attachedTicket, setAttachedTicket] = useState<PluginTicket | null>(null);
+  const [versions, setVersions] = useState<PluginVersionInfo[]>([]);
+  const [defaultVersion, setDefaultVersion] = useState('');
+  const [verificationEnv, setVerificationEnv] = useState<VerificationEnvInfo | null>(null);
+  const [uspVersion, setUspVersion] = useState('');
+  const [versionSheetOpen, setVersionSheetOpen] = useState(false);
+  const ticketReqSeq = useRef(0);
+  const supplementBaseRef = useRef<string | null>(null);
+  const supplementVersionRef = useRef<string | null>(null);
   const msgSeq = useRef(0);
   const runningRef = useRef(false);
   const confirmingRef = useRef(false);
   const aliveRef = useRef(true);
   const chatRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // ---------- 插件市场 / 我的插件 ----------
@@ -149,9 +177,9 @@ export default function PluginCenterPage() {
   }, []);
 
   useEffect(() => {
-    const el = chatRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    const scroller = contentRef.current || chatRef.current;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }, [messages, messages.length]);
 
   const toast = useCallback((message: string) => {
     Toast({ message });
@@ -199,22 +227,85 @@ export default function PluginCenterPage() {
     if (tab === 'mine') void loadJobs();
   }, [tab, loadJobs]);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetchPluginVersions()
+      .then((data) => {
+        if (cancelled || !aliveRef.current) return;
+        const items = data.items || [];
+        setVersions(items);
+        const def = data.default_version || items.find((item) => item.is_default)?.version || items[0]?.version || '';
+        setDefaultVersion(def);
+        setVerificationEnv(data.verification_env || null);
+        setUspVersion((prev) => prev || def);
+      })
+      .catch(() => {
+        if (cancelled || !aliveRef.current) return;
+        const fallback: PluginVersionInfo[] = [{
+          version: '2.11.4', label: '验证环境版本', is_verification_env: true, is_default: true,
+          interfaces: 588, modules: [],
+        }];
+        setVersions(fallback);
+        setDefaultVersion('2.11.4');
+        setUspVersion((prev) => prev || '2.11.4');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!ticketPickerOpen) { setTicketQuery(''); return; }
+    const seq = ++ticketReqSeq.current;
+    setTicketLoading(true);
+    setTicketError('');
+    const timer = setTimeout(() => {
+      listPluginTickets(ticketQuery, 30)
+        .then((items) => { if (seq === ticketReqSeq.current) setTicketItems(items); })
+        .catch((err) => {
+          if (seq === ticketReqSeq.current) {
+            setTicketItems([]);
+            setTicketError(err instanceof Error ? err.message : String(err));
+          }
+        })
+        .finally(() => { if (seq === ticketReqSeq.current) setTicketLoading(false); });
+    }, ticketQuery.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [ticketPickerOpen, ticketQuery, ticketReload]);
+
   // ---------- 真实插件开发流程 ----------
-  const startDemo = useCallback(async (kind: 'ticket' | 'tos' | 'clone' | 'custom', customText?: string) => {
+  const runSpecFlow = useCallback(async (source: {
+    userMessage: ChatMsgInput;
+    initialStep: string;
+    postLoadStep?: string;
+    version: string;
+    loadRequirement: () => Promise<string>;
+  }) => {
     if (runningRef.current) return;
     runningRef.current = true;
     setRunning(true);
     setDemoStarted(true);
     try {
       setTab('dev');
-      const req = requirementFor(kind, customText);
-      pushMsg({ kind: 'user', text: req });
+      pushMsg(source.userMessage);
       const workId = pushMsg({
         kind: 'work', title: '正在分析需求…', done: false,
-        steps: [{ text: '调用 LLM 检索接口目录并生成需求规格…', done: false }],
+        steps: [{ text: source.initialStep, done: false }],
       });
       try {
-        const spec = await analyzeRequirement(req);
+        const req = await source.loadRequirement();
+        if (!aliveRef.current) return;
+        if (source.postLoadStep) {
+          updateMsg(workId, (m) => {
+            if (m.kind !== 'work') return m;
+            return {
+              ...m,
+              steps: [
+                { text: source.initialStep, done: true },
+                { text: source.postLoadStep!, done: false },
+              ],
+            };
+          });
+        }
+        const spec = await analyzeRequirement(req, source.version);
         if (!aliveRef.current) return;
         updateMsg(workId, (m) => {
           if (m.kind !== 'work') return m;
@@ -237,13 +328,37 @@ export default function PluginCenterPage() {
     }
   }, [pushMsg, updateMsg, toast]);
 
+  const startDemo = useCallback(async (kind: 'tos' | 'clone' | 'custom', customText?: string, displayText?: string, versionOverride?: string) => {
+    supplementBaseRef.current = null;
+    supplementVersionRef.current = null;
+    const req = requirementFor(kind, customText);
+    await runSpecFlow({
+      userMessage: { kind: 'user', text: displayText ?? req },
+      initialStep: '调用 LLM 检索接口目录并生成需求规格…',
+      version: versionOverride || uspVersion,
+      loadRequirement: async () => req,
+    });
+  }, [runSpecFlow, uspVersion]);
+
+  const handlePickTicket = useCallback((ticket: PluginTicket) => {
+    if (runningRef.current) return;
+    setAttachedTicket(ticket);
+    setTicketPickerOpen(false);
+    setInput('');
+    supplementBaseRef.current = null;
+    supplementVersionRef.current = null;
+    inputRef.current?.focus();
+    toast(`已引用工单 #${ticket.id}，可补充说明后发送`);
+  }, [toast]);
+
   const develop = useCallback(async (specMsg: { id: number; requirement: string; spec: PluginSpec }) => {
     if (confirmingRef.current) return;
     confirmingRef.current = true;
     updateMsg(specMsg.id, (m) => (m.kind === 'spec' ? { ...m, confirmed: true } : m));
     const workId = pushMsg({ kind: 'work', title: '正在开发…', done: false, steps: [{ text: '启动插件开发 Agent…', done: false }] });
     try {
-      const { job_id } = await startPluginDevelop(specMsg.requirement, specMsg.spec);
+      const version = specMsg.spec.usp_version || uspVersion;
+      const { job_id } = await startPluginDevelop(specMsg.requirement, specMsg.spec, version);
       let consecutiveErrors = 0;
       for (;;) {
         if (!aliveRef.current) return;
@@ -270,7 +385,10 @@ export default function PluginCenterPage() {
         });
         if (job.status === 'succeeded') {
           updateMsg(workId, (m) => (m.kind === 'work' ? { ...m, done: true, title: '开发完成' } : m));
-          const result: DevJobResult = job.result || { plugin_id: job.plugin_id || specMsg.spec.plugin_id };
+          const result: DevJobResult = job.result || {
+            plugin_id: job.plugin_id || specMsg.spec.plugin_id,
+            usp_version: specMsg.spec.usp_version || version,
+          };
           pushMsg({ kind: 'delivery', jobId: job_id, result });
           toast('插件开发完成');
           void loadJobs();
@@ -291,20 +409,60 @@ export default function PluginCenterPage() {
     } finally {
       confirmingRef.current = false;
     }
-  }, [pushMsg, updateMsg, toast, loadJobs]);
+  }, [pushMsg, updateMsg, toast, loadJobs, uspVersion]);
 
   const handleSend = useCallback(() => {
-    const text = input.trim();
-    if (!text) { toast('先输入需求描述'); return; }
+    const trimmed = input.trim();
+    const ticket = attachedTicket;
+    const base = supplementBaseRef.current;
+    if (!ticket && !trimmed && !base) { toast('描述插件需求，或点「引用工单」选择一张工单'); return; }
+    const supplement = trimmed.replace(/^再补充一点[:：]\s*/, '').trim();
+    if (base) {
+      if (!supplement) { toast('请补充修改内容'); return; }
+      const baseVersion = supplementVersionRef.current || uspVersion;
+      supplementBaseRef.current = null;
+      supplementVersionRef.current = null;
+      setInput('');
+      const combined = `${base}\n\n补充要求：${supplement}`;
+      void startDemo('custom', combined, `补充要求：${supplement}`, baseVersion);
+      return;
+    }
+    if (ticket) {
+      setAttachedTicket(null);
+      setInput('');
+      supplementBaseRef.current = null;
+      supplementVersionRef.current = null;
+      void runSpecFlow({
+        userMessage: { kind: 'ticket_ref', ticket, supplement: supplement || undefined },
+        initialStep: `读取工单 #${ticket.id} 详情…`,
+        postLoadStep: '调用 LLM 检索接口目录并生成需求规格…',
+        version: uspVersion,
+        loadRequirement: async () => {
+          const detail = await fetchPluginTicketDetail(ticket.id);
+          const baseReq = buildTicketRequirement(detail, ticket.title);
+          return supplement ? `${baseReq}\n\n补充要求：${supplement}` : baseReq;
+        },
+      });
+      return;
+    }
+    supplementBaseRef.current = null;
+    supplementVersionRef.current = null;
     setInput('');
-    void startDemo('custom', text);
-  }, [input, startDemo, toast]);
+    void startDemo('custom', trimmed);
+  }, [input, attachedTicket, startDemo, runSpecFlow, toast, uspVersion]);
 
-  const handleEditSpec = useCallback(() => {
+  const handleEditSpec = useCallback((requirement: string, version?: string) => {
+    supplementBaseRef.current = requirement;
+    supplementVersionRef.current = version || uspVersion;
     setInput('再补充一点：');
     inputRef.current?.focus();
     toast('可以继续补充需求');
-  }, [toast]);
+  }, [toast, uspVersion]);
+
+  const openTicketPicker = useCallback(() => {
+    if (runningRef.current) return;
+    setTicketPickerOpen(true);
+  }, []);
 
   const handleInstall = useCallback((id: string) => {
     setPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, installed: true } : p)));
@@ -337,6 +495,12 @@ export default function PluginCenterPage() {
   const installedPlugins = useMemo(() => plugins.filter((p) => p.installed), [plugins]);
 
   const headerTitle = tab === 'dev' ? '在线插件开发' : tab === 'market' ? '插件中心' : '我的插件';
+  const selectedVersionInfo = useMemo(
+    () => versions.find((item) => item.version === uspVersion) || null,
+    [versions, uspVersion],
+  );
+  const envVersion = verificationEnv?.usp_version || (selectedVersionInfo?.is_verification_env ? uspVersion : '') || defaultVersion || '2.11.4';
+  const isEnvVersion = Boolean(uspVersion) && (uspVersion === envVersion || Boolean(selectedVersionInfo?.is_verification_env));
 
   if (!canAccess) {
     return (
@@ -364,7 +528,11 @@ export default function PluginCenterPage() {
                 <button type="button" className="pc-icon-btn" title="历史会话" aria-label="历史会话" onClick={() => setSheetOpen(true)}>
                   <IconHistory />
                 </button>
-                <button type="button" className="pc-icon-btn" title="新会话" aria-label="新会话" onClick={() => { setTab('dev'); toast('新会话已创建'); }}>
+                <button type="button" className="pc-icon-btn" title="新会话" aria-label="新会话" onClick={() => {
+                  setTab('dev'); setMessages([]); setInput(''); setAttachedTicket(null);
+                  supplementBaseRef.current = null; supplementVersionRef.current = null;
+                  setDemoStarted(false); toast('新会话已创建');
+                }}>
                   <IconPlus />
                 </button>
               </>
@@ -373,22 +541,55 @@ export default function PluginCenterPage() {
         </header>
 
         {/* ================= Tab 1：在线插件开发 ================= */}
-        <main className="pc-content" hidden={tab !== 'dev'}>
-          <div className="pc-context-bar">
-            <span className="pc-ctx-chip pc-ctx-chip--blue">项目 YHJFWQ82</span>
-            <span className="pc-ctx-chip">USP 2.11.2</span>
-            <span className="pc-ctx-chip">接口文档 V2.5 + 编排版</span>
-            <span className="pc-ctx-chip">Skill v0.2.0</span>
+        <main className="pc-content" hidden={tab !== 'dev'} ref={contentRef}>
+          <div className="pc-context-card">
+            <button
+              type="button"
+              className="pc-version-trigger"
+              disabled={running}
+              aria-label="切换目标 USP 版本"
+              onClick={() => setVersionSheetOpen(true)}
+            >
+              <span className={`pc-env-dot${isEnvVersion ? ' is-env' : ' is-site'}`} />
+              <span className="pc-version-trigger__main">
+                <span className="pc-version-trigger__kicker">目标 USP 版本</span>
+                <b>USP {uspVersion || '…'}</b>
+              </span>
+              <span className={`pc-version-trigger__label${isEnvVersion ? ' is-env' : ''}`}>
+                {selectedVersionInfo?.label || (isEnvVersion ? '验证环境版本' : '现场版本')}
+              </span>
+              <IconChevronDown />
+            </button>
+            <div className="pc-context-meta">
+              <span>接口目录 {selectedVersionInfo?.interfaces ?? '—'} 个 · {selectedVersionInfo?.modules.length || '—'} 个模块</span>
+              <span className={`pc-env-state${verificationEnv?.configured === false ? ' is-warn' : ''}`}>
+                <IconShield /> 验证环境 {envVersion}{verificationEnv?.configured === false ? ' · 待配置' : ''}
+              </span>
+              <span>Skill v0.4.0</span>
+            </div>
+            {!isEnvVersion && (
+              <div className="pc-version-note">
+                按现场版本 USP {uspVersion} 的接口目录生成；交付前会用 USP {envVersion} 验证环境做连通/版本校验，并在报告中标注版本差异。
+              </div>
+            )}
           </div>
           <div className="pc-chat" ref={chatRef}>
             <div className="pc-msg pc-msg--agent">
               <span className="pc-avatar pc-avatar--agent">✦</span>
               <div className="pc-bubble">
-                <p>你好，我是<b>插件开发 Agent</b>。告诉我你想做的插件，我来查接口、生成代码并跑校验。</p>
-                <p className="pc-muted">也可以从工单或已有插件开始：</p>
-                <div className="pc-quick-grid">
+                <p>你好，我是<b>插件开发 Agent</b>。告诉我你想做的插件，我会按所选 USP 版本查接口、生成代码、跑 Mock 冒烟，并到验证环境完成验证。</p>
+                <button type="button" className="pc-ticket-cta" disabled={running} onClick={openTicketPicker}>
+                  <span className="pc-ticket-cta__icon"><IconTicket /></span>
+                  <span className="pc-ticket-cta__body">
+                    <b>引用工单开发</b>
+                    <span>从工单列表选择一张单，自动带入标题、描述和讨论，还可补充要求</span>
+                  </span>
+                  <span className="pc-ticket-cta__arrow"><IconChevronRight /></span>
+                </button>
+                <div className="pc-quick-row">
+                  <span className="pc-quick-row__label">没有工单？试试示例：</span>
                   {QUICK_PROMPTS.map((q) => (
-                    <button key={q.kind} type="button" className="pc-quick" disabled={running || demoStarted}
+                    <button key={q.kind} type="button" className="pc-quick-chip" disabled={running || demoStarted}
                       onClick={() => void startDemo(q.kind)}>
                       {q.label}
                     </button>
@@ -398,6 +599,31 @@ export default function PluginCenterPage() {
             </div>
 
             {messages.map((msg) => {
+              if (msg.kind === 'ticket_ref') {
+                const ticket = msg.ticket;
+                return (
+                  <div key={msg.id} className="pc-msg pc-msg--user">
+                    <span className="pc-avatar pc-avatar--user">我</span>
+                    <div className="pc-ticket-bubble">
+                      <div className="pc-ticket-bubble__head">
+                        <span className="pc-ticket-bubble__icon"><IconTicket /></span>
+                        <div className="pc-ticket-bubble__title">
+                          <span className="pc-ticket-bubble__kicker">引用工单</span>
+                          <b>#{ticket.id} {ticket.title || '（无标题）'}</b>
+                        </div>
+                      </div>
+                      <div className="pc-ticket-bubble__meta">
+                        <span className="pc-ticket-bubble__status">{STATUS_DISPLAY_MAP[ticket.status] || ticket.status || '—'}</span>
+                        {ticket.type && <span>{TICKET_TYPE_DISPLAY_MAP[ticket.type] || ticket.type}</span>}
+                        {ticket.project && <span>{ticket.project}</span>}
+                      </div>
+                      {msg.supplement && (
+                        <div className="pc-ticket-bubble__supplement">补充要求：{msg.supplement}</div>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
               if (msg.kind === 'user') {
                 return (
                   <div key={msg.id} className="pc-msg pc-msg--user">
@@ -451,6 +677,10 @@ export default function PluginCenterPage() {
                       <div className="pc-spec-body">
                         <div className="pc-spec-row"><span className="pc-k">插件 ID</span><span className="pc-v"><code>{spec.plugin_id}</code> · {spec.summary}</span></div>
                         <div className="pc-spec-row">
+                          <span className="pc-k">目标版本</span>
+                          <span className="pc-v"><span className="pc-iface-chip">USP {spec.usp_version || uspVersion}</span>{spec.catalog_version ? <span className="pc-muted"> · 接口目录 v{spec.catalog_version}</span> : null}</span>
+                        </div>
+                        <div className="pc-spec-row">
                           <span className="pc-k">依赖接口</span>
                           <span className="pc-v pc-iface-chips">
                             {details.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}
@@ -468,7 +698,7 @@ export default function PluginCenterPage() {
                         <button type="button" className="pc-btn pc-btn--primary" disabled={msg.confirmed} onClick={() => void develop(msg)}>
                           {msg.confirmed ? '开发中…' : '确认开发'}
                         </button>
-                        <button type="button" className="pc-btn pc-btn--ghost" disabled={msg.confirmed} onClick={handleEditSpec}>修改需求</button>
+                        <button type="button" className="pc-btn pc-btn--ghost" disabled={msg.confirmed} onClick={() => handleEditSpec(msg.requirement, spec.usp_version || uspVersion)}>修改需求</button>
                       </div>
                     </div>
                   </div>
@@ -486,16 +716,27 @@ export default function PluginCenterPage() {
                         <span className="pc-ok-badge"><IconCheck /></span>
                         <div>
                           <b>{r.plugin_id} {r.version ? `v${r.version}` : ''} 开发完成</b>
-                          <span>校验 + MCP 冒烟通过，可下载插件包</span>
+                          <span>{r.verification_env?.ok ? '校验 + Mock 冒烟 + 环境验证通过，可下载插件包' : '校验 + Mock 冒烟通过，可下载插件包'}</span>
                         </div>
                       </div>
                       <div className="pc-delivery-body">
                         <div className="pc-kv-line">
                           <span className={`pc-tag ${r.validation?.ok ? 'pc-tag--green' : 'pc-tag--rose'}`}>{r.validation?.ok ? '✓' : '✗'} check_plugin</span>
-                          <span className={`pc-tag ${r.smoke?.ok ? 'pc-tag--green' : 'pc-tag--rose'}`}>{r.smoke?.ok ? '✓' : '✗'} MCP 冒烟</span>
+                          <span className={`pc-tag ${r.smoke?.ok ? 'pc-tag--green' : 'pc-tag--rose'}`}>{r.smoke?.ok ? '✓' : '✗'} Mock 冒烟</span>
+                          {r.verification_env && (
+                            <span className={`pc-tag ${r.verification_env.ok ? (r.verification_env.version_match === false ? 'pc-tag--amber' : 'pc-tag--green') : 'pc-tag--rose'}`}>
+                              {r.verification_env.ok ? '✓' : '✗'} 环境验证 {r.verification_env.env_version || ''}{r.verification_env.version_match === false ? '（版本差异）' : ''}
+                            </span>
+                          )}
                           <span className="pc-tag">{ifaces.length} 个接口</span>
+                          {r.usp_version && <span className="pc-tag">USP {r.usp_version}</span>}
                           {r.skill_version && <span className="pc-tag">Skill v{r.skill_version}</span>}
                         </div>
+                        {r.verification_env?.version_match === false && (
+                          <div className="pc-kv-line">
+                            验证环境 USP {r.verification_env.env_version} 与目标版本 USP {r.verification_env.target_version || r.usp_version} 不一致，已记录版本差异
+                          </div>
+                        )}
                         {ifaces.length > 0 && (
                           <div className="pc-iface-chips">{ifaces.map((id) => <span key={id} className="pc-iface-chip">{id}</span>)}</div>
                         )}
@@ -527,12 +768,39 @@ export default function PluginCenterPage() {
 
         {/* 输入栏（仅在线插件开发） */}
         <div className="pc-composer" hidden={tab !== 'dev'}>
+          {attachedTicket && (
+            <div className="pc-attached-ticket">
+              <span className="pc-attached-ticket__icon"><IconTicket /></span>
+              <div className="pc-attached-ticket__body">
+                <span className="pc-attached-ticket__kicker">已引用工单</span>
+                <b>#{attachedTicket.id} {attachedTicket.title || '（无标题）'}</b>
+              </div>
+              <button
+                type="button"
+                className="pc-attached-ticket__remove"
+                aria-label="取消引用工单"
+                onClick={() => setAttachedTicket(null)}
+              >
+                <IconX />
+              </button>
+            </div>
+          )}
           <div className="pc-composer__inner">
+            <button
+              type="button"
+              className={`pc-composer-ticket-btn${attachedTicket ? ' is-on' : ''}`}
+              aria-label="引用工单"
+              disabled={running}
+              onClick={openTicketPicker}
+            >
+              <IconTicket />
+              <span>{attachedTicket ? `#${attachedTicket.id}` : '引用工单'}</span>
+            </button>
             <textarea
               ref={inputRef}
               rows={1}
               value={input}
-              placeholder="描述需求，或输入 / 引用工单"
+              placeholder={attachedTicket ? '补充说明（可选）；直接发送将按工单内容生成插件' : '描述你想做的插件需求，或点左侧「引用工单」'}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
@@ -726,6 +994,112 @@ export default function PluginCenterPage() {
                 <button type="button" className="pc-icon-btn" aria-label="关闭" onClick={() => setSheetOpen(false)}><IconX /></button>
               </div>
               <div className="pc-empty-hint">演示版暂未保存历史会话；开发完成的任务可在「我的插件」查看</div>
+            </div>
+          </div>
+        )}
+
+        {/* USP 版本选择器 */}
+        {versionSheetOpen && (
+          <div className="pc-sheet-mask" onClick={() => setVersionSheetOpen(false)}>
+            <div className="pc-sheet pc-version-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="pc-sheet-head">
+                <b>选择目标 USP 版本</b>
+                <button type="button" className="pc-icon-btn" aria-label="关闭版本选择器" onClick={() => setVersionSheetOpen(false)}><IconX /></button>
+              </div>
+              <div className="pc-version-sheet__sub">默认使用验证环境版本；如果项目现场是其他 USP 版本，可切换到现场版本生成插件。</div>
+              <div className="pc-version-list">
+                {versions.length === 0 ? (
+                  <div className="pc-empty-hint">正在加载 USP 版本目录…</div>
+                ) : versions.map((item) => {
+                  const selected = item.version === uspVersion;
+                  return (
+                    <button
+                      key={item.version}
+                      type="button"
+                      className={`pc-version-option${selected ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        setUspVersion(item.version);
+                        setVersionSheetOpen(false);
+                        toast(`已切换目标版本 USP ${item.version}`);
+                      }}
+                    >
+                      <div className="pc-version-option__top">
+                        <b>USP {item.version}</b>
+                        {item.is_verification_env && <span className="pc-tag pc-tag--green">验证环境版本</span>}
+                        {item.is_default && !item.is_verification_env && <span className="pc-tag">默认</span>}
+                        {selected && <span className="pc-tag pc-tag--blue">当前</span>}
+                      </div>
+                      <div className="pc-version-option__meta">
+                        {item.interfaces} 个接口 · {item.modules.length} 个模块
+                        {item.modules.length > 0 ? ` · ${item.modules.slice(0, 3).map((m) => m.name).join('、')}${item.modules.length > 3 ? '…' : ''}` : ''}
+                      </div>
+                      {item.note && <div className="pc-version-option__note">{item.note}</div>}
+                      <span className="pc-version-option__check">{selected && <IconCheck />}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="pc-version-sheet__foot">
+                验证环境：USP {envVersion} · {verificationEnv?.base_url || '—'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 引用工单选择器 */}
+        {ticketPickerOpen && (
+          <div className="pc-sheet-mask" onClick={() => setTicketPickerOpen(false)}>
+            <div className="pc-sheet pc-ticket-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="pc-sheet-head">
+                <b><IconTicket /> 引用工单</b>
+                <button type="button" className="pc-icon-btn" aria-label="关闭工单选择器" onClick={() => setTicketPickerOpen(false)}><IconX /></button>
+              </div>
+              <div className="pc-ticket-sheet__sub">选择我提过或负责的工单，自动带入标题、描述和最近讨论；选中后可在输入框继续补充要求</div>
+              <div className="pc-search-box pc-ticket-sheet__search">
+                <IconSearch />
+                <input
+                  value={ticketQuery}
+                  placeholder="搜索工单号或标题"
+                  aria-label="搜索工单"
+                  onChange={(e) => setTicketQuery(e.target.value)}
+                />
+              </div>
+              <div className="pc-ticket-list">
+                {ticketLoading && ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">正在加载工单…</div>
+                ) : ticketError && ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">
+                    工单加载失败：{ticketError}
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => setTicketReload((n) => n + 1)}>重试</button>
+                    </div>
+                  </div>
+                ) : ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">{ticketQuery.trim() ? '没有匹配的工单' : '还没有我提过或负责的工单'}</div>
+                ) : (
+                  ticketItems.map((ticket) => (
+                    <button
+                      key={ticket.id}
+                      type="button"
+                      className="pc-ticket-item"
+                      disabled={running}
+                      onClick={() => handlePickTicket(ticket)}
+                    >
+                      <div className="pc-ticket-item__head">
+                        <span className="pc-ticket-item__id">#{ticket.id}</span>
+                        <span className="pc-ticket-item__title">{ticket.title || '（无标题）'}</span>
+                      </div>
+                      <div className="pc-ticket-item__meta">
+                        <span>{STATUS_DISPLAY_MAP[ticket.status] || ticket.status || '—'}</span>
+                        {ticket.type && <span>{TICKET_TYPE_DISPLAY_MAP[ticket.type] || ticket.type}</span>}
+                        {ticket.project && <span>{ticket.project}</span>}
+                        {ticket.assigned_to_name && <span>处理人：{ticket.assigned_to_name}</span>}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="pc-ticket-sheet__foot">仅展示我提过或负责的工单 · 点选即附加到输入框</div>
             </div>
           </div>
         )}

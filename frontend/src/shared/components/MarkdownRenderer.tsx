@@ -15,6 +15,9 @@ import { Component, useMemo, useState, useCallback, useEffect, useRef, createCon
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Link } from 'react-router-dom';
 import { appUrlTransform } from '@/shared/utils/markdown';
 import { encodePathSegment } from '@/shared/utils/attachmentPreview';
@@ -693,11 +696,16 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
   // 剥离 ``` → @# 工单引用链接 → 媒体预处理
   const processedContent = useMemo(() => {
     const stripped = stripCodeFences(content);
+    // remark-math uses $ delimiters. Normalize the TeX delimiters also emitted by
+    // doc-service so both Markdown conventions render through the same KaTeX path.
+    const normalizedMath = stripped
+      .replace(/\\\[([\s\S]*?)\\\]/g, (_m, body) => `$$\n${body}\n$$`)
+      .replace(/\\\(([^\n]*?)\\\)/g, (_m, body) => `$${body}$`);
     // 流式期间不识别/不渲染真实媒体；定稿后才走完整媒体管线
     if (streaming) {
-      return maskMediaForStreaming(preprocessClipboardRef(preprocessTicketRef(stripped)));
+      return maskMediaForStreaming(preprocessClipboardRef(preprocessTicketRef(normalizedMath)));
     }
-    return preprocessMediaUrls(preprocessClipboardRef(preprocessTicketRef(stripped)));
+    return preprocessMediaUrls(preprocessClipboardRef(preprocessTicketRef(normalizedMath)));
   }, [content, streaming]);
 
   // ⚠️ 稳定性关键——流式带图回复「一闪一闪」的根因修复：
@@ -893,7 +901,8 @@ export default function MarkdownRenderer({ content, compact = false, streaming =
     <MdErrorBoundary fallbackText={content}>
       <div className={`markdown-body${compact ? ' md-compact' : ''}`}>
         <ReactMarkdown
-          remarkPlugins={breaks ? [remarkGfm, remarkBreaks] : [remarkGfm]}
+          remarkPlugins={breaks ? [remarkGfm, remarkMath, remarkBreaks] : [remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
           urlTransform={appUrlTransform}
           components={components}
         >

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
@@ -7,7 +7,7 @@ import { setOrsCurrentVersion } from '@/api/ors';
 import { ApiError } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { useProductApi } from './components/productApi';
-import { uspVersionStatus } from '@/shared/utils/uspVersion';
+import { uspVersionSchedule, uspVersionStatus } from '@/shared/utils/uspVersion';
 import { UspCard, UspResourceState } from './components/UspCard';
 import { useUspResource } from './components/uspResource';
 import { isUspTestMember, previousDevelopmentVersion } from '@/shared/utils/uspTesterVersion';
@@ -21,15 +21,32 @@ import UspReleaseTask from './components/UspReleaseTask';
 import ProductTestReports from './components/ProductTestReports';
 import '@/shared/styles/usp-product.css';
 
+function VersionSchedule({ start }: { start?: string | null }) {
+  const schedule = uspVersionSchedule(start);
+  if (!schedule) return <span className="usp-hint">暂无排期</span>;
+  return (
+    <div className="usp-version-schedule">
+      <span>开发时间：{schedule.development}</span>
+      <span>测试时间：{schedule.testing}</span>
+    </div>
+  );
+}
+
 export default function UspProduct({ releaseOnly = false }: { releaseOnly?: boolean }) {
   const { product, api: { fetchUspManagedVersions, fetchUspVersions, fetchUspMembers } } = useProductApi();
   const manual = product === 'ors';
-  const roleBasedDefault = !manual && !releaseOnly;
+  const isUspProductPage = !manual && !releaseOnly;
   const userId = useAuthStore((state) => state.userId);
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
+  const [releaseTaskRefresh, setReleaseTaskRefresh] = useState(0);
   const [selectedId, setSelectedId] = useState(() => searchParams.get('version') || '');
   const [editor, setEditor] = useState<'create' | 'rename' | null>(null);
   const [currentSaving, setCurrentSaving] = useState(false);
@@ -38,8 +55,10 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const selection = releaseContext?.managed || managed.data;
   const versions = selection?.items || [];
   const currentId = selection?.current_version_id || '';
+  const cardVersion = isUspProductPage && searchParams.get('editRelease') === '1' ? searchParams.get('version') : null;
   const explicitId = versions.some((version) => version.version_id === selectedId) ? selectedId : '';
-  const previousId = roleBasedDefault && userId && selection && currentId && !explicitId && !releaseContext
+  const invalidCard = Boolean(cardVersion && selection && !versions.some((v) => v.version_id === cardVersion));
+  const previousId = isUspProductPage && userId && selection && currentId && !explicitId && !releaseContext
     ? previousDevelopmentVersion(selection) : undefined;
   const currentReleaseId = previousId ? resource.data?.versions.find((version) => version.semver.replace(/^v/i, '') === currentId)?.id : undefined;
   const roleLookupKey = previousId && !resource.loading ? JSON.stringify([userId, currentId, currentReleaseId]) : '';
@@ -57,7 +76,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const statusFor = (version: UspManagedVersion) => version.status || (version.version_id === selection?.current_version_id ? '当前' : manual ? '计划中' : uspVersionStatus(version.version_id, new Date()));
   const activeVersion = versions.find((version) => version.version_id === activeId);
   const nextPlannedId = selection?.next_planned_version_id;
-  const canSkip = !manual && !releaseOnly && selection?.can_edit && currentId && activeId === currentId && nextPlannedId;
+  const canSkip = isUspProductPage && selection?.can_edit && currentId && activeId === currentId && nextPlannedId;
   const skipDisabled = Boolean(editor || releaseContext || currentSaving || managed.loading || managed.error);
   const reloadManaged = managed.reload;
   const nextRefreshAt = managed.data?.next_refresh_at;
@@ -77,18 +96,31 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
       window.removeEventListener('focus', onVisible);
     };
   }, [reloadManaged, nextRefreshAt, editor, releaseContext, currentSaving]);
+  const selectVersion = (versionId: string, currentVersionId: string | null = currentId) => {
+    if (!mounted.current) return;
+    if (!isUspProductPage) {
+      setSelectedId(versionId === currentVersionId ? '' : versionId);
+      return;
+    }
+    setSelectedId(versionId);
+    const params = new URLSearchParams(searchParams);
+    params.set('version', versionId);
+    params.delete('editRelease');
+    setSearchParams(params, { replace: true });
+  };
   const onReleaseEditingChange = (editing: boolean) => {
     if (editing && managed.data) {
       setSelectedId(activeId);
       setReleaseContext({ versionId: activeId, managed: managed.data });
     } else {
       setReleaseContext(null);
+      if (cardVersion === activeId) selectVersion(activeId);
       reloadManaged();
     }
   };
   const onVersionSaved = (response: UspVersionSaved) => {
     managed.setState({ data: response, loading: false, error: '' });
-    setSelectedId(!roleBasedDefault && response.version_id === response.current_version_id ? '' : response.version_id);
+    selectVersion(response.version_id, response.current_version_id);
     setEditor(null);
   };
   const setCurrent = async () => {
@@ -118,14 +150,31 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
     }
   };
 
+  if (invalidCard && !releaseContext) {
+    return <main className="usp-product__content"><p role="alert">卡片对应的版本不存在或已改号，请核对版本号。</p>
+      <button className="usp-button" onClick={() => navigate('/admin/usp', { replace: true })}>查看 USP 版本列表</button>
+    </main>;
+  }
+
   return (
     <div className={releaseOnly ? 'usp-product' : 'admin-view usp-product'}>
       {!releaseOnly && <Navbar title={manual ? 'ORS 服务号' : 'USP 调度产品'} leftArrow onLeftClick={() => navigate('/admin')} fixed />}
       <main className="usp-product__content">
         <section className="mac-card usp-version-banner" aria-label="当前查看版本">
-          <div><span className="usp-hint">当前查看版本</span>{activeId && <><div className="usp-version-banner__number">v{activeId}</div><UspVersionProgress key={activeId} summary={null} /></>}<UspResourceState {...managed} label="版本列表" />{checkingRole ? <p className="usp-hint" role="status">正在确认默认查看版本…</p> : selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}</div>
+          <div>
+            <span className="usp-hint">当前查看版本</span>
+            {activeId && <>
+              <div className="usp-version-banner__heading">
+                <div className="usp-version-banner__number">v{activeId}</div>
+                {isUspProductPage && <VersionSchedule start={activeVersion?.development_start} />}
+              </div>
+              <UspVersionProgress key={activeId} summary={null} />
+            </>}
+            <UspResourceState {...managed} label="版本列表" />
+            {checkingRole ? <p className="usp-hint" role="status">正在确认默认查看版本…</p> : selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}
+          </div>
           <div className="usp-version-banner__selector">{activeVersion && <><span className="usp-badge">{statusFor(activeVersion)}</span>
-            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); setSelectedId(!roleBasedDefault && event.target.value === currentId ? '' : event.target.value); }}>
+            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); selectVersion(event.target.value); }}>
               {versions.map((version) => <option key={version.version_id} value={version.version_id}>v{version.version_id}（{statusFor(version)}）</option>)}
             </select></>}
             {selection?.can_edit && <><button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving} onClick={() => setEditor('create')}>新增版本</button>{activeId && <button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving || resource.loading || Boolean(resource.error)} title={resource.loading || resource.error ? '等待 Release 映射完成后再迁移历史配置' : undefined} onClick={() => setEditor('rename')}>修改版本号</button>}{manual && activeId && activeId !== selection.current_version_id && <button className="usp-button usp-button--primary" type="button" disabled={releaseContext !== null || editor !== null || currentSaving} onClick={setCurrent}>{currentSaving ? '正在切换…' : '设为当前开发版本'}</button>}</>}
@@ -140,9 +189,9 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
         {!releaseOnly && <>
         {activeId && <>
         <UspCard title="Release 与版本 tip">
-          <UspKnowledgeRelease key={activeId} versionId={activeId} onEditingChange={onReleaseEditingChange} />
+          <UspKnowledgeRelease key={activeId} versionId={activeId} openEditor={cardVersion === activeId} onTaskCompleted={() => setReleaseTaskRefresh((n) => n + 1)} onEditingChange={onReleaseEditingChange} />
         </UspCard>
-        <UspReleaseTask key={`${product}:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
+        <UspReleaseTask key={`${product}:${activeId}:${releaseTaskRefresh}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         <ProductTestReports versionId={activeId} />
         <UspDocuments key={`documents:${activeId}`} versionId={activeId} onEdit={() => setSelectedId(activeId)} />
         </>}

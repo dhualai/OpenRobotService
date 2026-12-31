@@ -28,7 +28,7 @@ def test_smoke_passes_for_flow_plugin(make_plugin):
     assert any("/TaskFlow/usp/task" in line for line in report["requests_summary"])
 
 
-def test_smoke_flow_uses_orchestration_doc_validation(make_plugin):
+def test_smoke_flow_uses_versioned_manifest_validation(make_plugin):
     from plugin_agent.agent.validator import validate_plugin
 
     root = make_plugin(
@@ -37,7 +37,7 @@ def test_smoke_flow_uses_orchestration_doc_validation(make_plugin):
         test_code=VALID_FLOW_TRIGGER_TEST,
         manifest_override={"interfaces": FLOW_INTERFACES, "usp_compat": FLOW_COMPAT},
     )
-    report = validate_plugin(root)
+    report = validate_plugin(root, catalog=Catalog(version="2.11.2"))
     assert report["ok"] is True, report["errors"]
 
 

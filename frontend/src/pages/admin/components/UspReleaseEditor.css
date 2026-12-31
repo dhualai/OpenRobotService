@@ -1,0 +1,73 @@
+.usp-editor-backdrop.release-overlay { align-items: center; overscroll-behavior: contain; }
+.usp-editor.release-dialog {
+  --gutter: 24px;
+  width: min(720px, 94vw);
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 0;
+  border-radius: 20px;
+  box-shadow: 0 18px 60px #112e4733;
+}
+.release-dialog__header, .release-dialog__footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 16px var(--gutter);
+}
+.release-dialog__header { border-bottom: 1px solid #e2e9ef; }
+.release-dialog__header h3 { margin: 0; font-size: 18px; font-weight: 650; }
+.release-dialog__header strong { color: #166580; background: #e7f5fa; border-radius: 8px; font-size: 13px; padding: 4px 9px; }
+.release-dialog__body { overflow: auto; overscroll-behavior: contain; padding: 16px var(--gutter); }
+.release-dialog .usp-release-notice { margin: 0; line-height: 1.55; }
+.release-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-dialog__fields { display: grid; gap: 16px; margin: 16px 0; }
+.release-dialog__fields .usp-release-field { margin: 0; min-width: 0; color: #24394c; font-size: 14px; font-weight: 600; }
+.release-dialog__fields .usp-release-field textarea { font-weight: 400; line-height: 1.65; min-height: 68px; }
+.release-dialog__fields .usp-release-field:not(.release-dialog__tip) textarea { height: clamp(240px, 38dvh, 480px); }
+.release-dialog__fields .release-dialog__tip { grid-column: 1 / -1; }
+.release-dialog__footer { border-top: 1px solid #dce6eb; flex-wrap: wrap; }
+.release-dialog__footer label { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.release-dialog__footer input { width: 18px; height: 18px; flex: none; accent-color: #126e91; }
+.release-dialog__footer .usp-editor__actions { margin-left: auto; padding: 0; flex-wrap: wrap; }
+.release-dialog .usp-button { min-height: 40px; font-size: 14px; padding: 8px 16px; border-radius: 10px; }
+.release-dialog .usp-button--primary { background: #116e91; border-color: #116e91; color: white; }
+.release-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+
+@media (max-width: 800px) {
+  .usp-editor.release-dialog {
+    --gutter: 14px;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .release-dialog__header { padding-block: max(12px, env(safe-area-inset-top)) 12px; }
+  .release-dialog__body { flex: 1; padding-block: 12px; }
+  .release-dialog .usp-release-field textarea { font-size: 16px; }
+  .release-dialog__footer { padding-block: 10px max(10px, env(safe-area-inset-bottom)); gap: 8px; }
+  .release-dialog__footer .usp-editor__actions { width: 100%; gap: 6px; }
+  .release-dialog .usp-button { min-height: 44px; padding: 8px 10px; }
+  .release-dialog__footer .usp-button { flex: 1 0 auto; font-size: 13px; padding-inline: 6px; }
+}
+@media (max-height: 480px) {
+  .usp-editor.release-dialog { overflow: auto; overscroll-behavior: contain; }
+  .release-dialog__body { flex: none; overflow: visible; }
+}
+
+.release-dialog__tools { margin-block: 10px; }
+.release-dialog__tools summary { width: fit-content; cursor: pointer; color: #536477; font-size: 13px; padding-block: 6px; }
+.release-workspace { --gutter: 0px; overflow-wrap: anywhere; scroll-margin-top: 72px; }
+.release-workspace .release-dialog__body { overflow: visible; padding-top: 0; }
+.release-workspace .usp-button { min-height: 40px; padding: 8px 12px; font-size: 14px; }
+.release-workspace .usp-button--primary { background: #116e91; border-color: #116e91; }
+.release-workspace textarea { font-family: ui-monospace, monospace; }
+.release-workspace pre { white-space: pre-wrap; }
+@media (max-width: 800px) {
+  .release-workspace .usp-button { min-height: 44px; }
+  .release-workspace .usp-release-field textarea { font-size: 16px; }
+}

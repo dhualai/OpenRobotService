@@ -10,6 +10,8 @@ Wave 2.1 完成：双 Project 合并为单一 `Project` 类（表 `project`，St
 from app.models.base import Base
 from app.models.product_test_report import ProductTestReport
 from app.models.learning import LearningArticle, LearningArticleVersion, LearningQuestion, LearningGeneration, LearningAudit
+# AGV 行业 100 题闯关小游戏
+from app.models.agv_quiz import AgvQuizQuestion, AgvQuizPlay, AgvQuizPvzPlay
 from app.models.knowledge import (
     KnowledgePublication, KnowledgeLike, KnowledgeLikeEvent,
     ArchiveReviewDecision, KnowledgeSettlement, KnowledgeDiscussion,
@@ -165,6 +167,7 @@ from app.models.knowledge_challenge import (
 # 直答率周报（ORS-#981：AI 直答率上服务号后台）
 from app.models.dar_report import DarWeeklyReport
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
+from app.models.task_proactive_pending import TaskProactivePending
 from app.models.task_agent_review import TaskAgentReview
 from app.models.kb_supplement import KbSupplementQuestion, KbSupplementDraft
 # AI 检视台账（后台「系统工具 → AI 检视台账」）
@@ -260,6 +263,7 @@ __all__ = [
     "WecomSheetSource", "ExternalRecord",
     "DarWeeklyReport",
     "TaskAgentReplyOrigin",
+    "TaskProactivePending",
     "TaskAgentReview",
     # AI 检视台账
     "AiReviewLedgerPR", "AiReviewLedgerItem",
@@ -269,4 +273,6 @@ __all__ = [
     # wxpay
     "RewardRecord", "RewardStatus", "TransferBill", "TransferBillState",
     "WxpayNotifyLog", "derive_reward_status",
+    # agv quiz
+    "AgvQuizQuestion", "AgvQuizPlay",
 ]

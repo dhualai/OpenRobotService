@@ -996,7 +996,7 @@ def _load_reason_comments(task_ids: List[int]) -> dict:
         rows = db.execute(
             text(
                 "SELECT task_id, content, created_at FROM task_comments "
-                "WHERE task_id IN :ids AND content LIKE :pat "
+                "WHERE task_id IN :ids AND is_public IS TRUE AND content LIKE :pat "
                 "ORDER BY created_at ASC"
             ).bindparams(bindparam("ids", expanding=True)),
             {"ids": ids, "pat": "%重新指派原因%"},

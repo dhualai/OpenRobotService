@@ -316,6 +316,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           writeStored('AVATAR_RESOURCE_ID', String(avatarResourceId));
         }
         writeStored('PROJECT_IDS', JSON.stringify(projectIds));
+        writeStored('PERMISSIONS', JSON.stringify(permissions));
       } catch { /* SSR safe */ }
       // 静默上报浏览器时区（「按接收人工作时间推送」用）；用户已锁定或值相同则不动
       void syncTimezone();
@@ -372,6 +373,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         try {
           savedProjectIds = savedProjectIdsRaw ? JSON.parse(savedProjectIdsRaw) : [];
         } catch { savedProjectIds = []; }
+        const savedPermissionsRaw = readStored('PERMISSIONS');
+        let savedPermissions: string[] = [];
+        try {
+          const parsed = savedPermissionsRaw ? JSON.parse(savedPermissionsRaw) : [];
+          savedPermissions = Array.isArray(parsed)
+            ? parsed.filter((item): item is string => typeof item === 'string')
+            : [];
+        } catch { savedPermissions = []; }
         set({
           token: savedToken,
           username: savedUsername,
@@ -386,6 +395,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           isLoading: false,
           name: savedName,
           avatarResourceId: savedAvatarId ? Number(savedAvatarId) : null,
+          permissions: savedPermissions,
           projectIds: savedProjectIds,
         });
         // 仅当读到的 token 来自 legacy（当前环境尚未建立自己的 key）时触发迁移；

@@ -6,6 +6,7 @@
 
 import asyncio
 import time
+from contextlib import AsyncExitStack
 
 from ai.agents.AiTaskPlatform.log_analyzer.log_window import usp_log_now
 from ai.core.logging import get_logger
@@ -180,6 +181,24 @@ async def _broadcast_ai_progress_await(task_id, run_id, todos, phase: str) -> No
         logger.warning(f"[discuss] ai.progress 收尾广播失败 phase={phase} task={task_id}: {e}")
 
 
+async def _review_proactive(context, task_id, reply, evidence):
+    if reply is None or reply == "SKIP":
+        return "", {"publish": False, "value": "no_value"}
+    if not reply:
+        return "", None
+    from ..server_pull.redact import redact_text
+    reply = redact_text(reply)[0].strip()
+    try:
+        review = await context["_review_reply"](reply, evidence)
+    except Exception as exc:
+        logger.warning(f"[proactive] 发布审核异常 task={task_id}: {type(exc).__name__}")
+        review = {"publish": False, "value": "unavailable"}
+    if not review["publish"]:
+        logger.info(f"[proactive] 放弃发布 task={task_id} reason={review['value']}")
+        return "", review
+    return reply, review
+
+
 class DiscussFlow:
     # ============================================================
     # discuss — @U老师 讨论回复
@@ -208,8 +227,10 @@ class DiscussFlow:
         t0 = time.perf_counter()
 
         async def _runner(run):
-            with temporary_logs() as tmp_dirs:
+            async with AsyncExitStack() as cleanup:
+                tmp_dirs = cleanup.enter_context(temporary_logs())
                 return await self._discuss_impl(
+                    cleanup=cleanup,
                     task_id=task_id,
                     query=query,
                     context=context,
@@ -245,6 +266,7 @@ class DiscussFlow:
         task_id: str,
         query: str,
         context: dict,
+        cleanup: AsyncExitStack,
         username: str = "",
         is_cancelled=None,
         on_token=None,
@@ -263,6 +285,24 @@ class DiscussFlow:
         """
         t0 = time.perf_counter()
         self._pop_trace()
+        proactive = trigger == "proactive"
+        if proactive:
+            snapshot = (context or {}).get("_proactive_snapshot")
+            if not snapshot or str(snapshot["task"]["id"]) != str(task_id):
+                return {"reply": "", "comment_id": None}
+            if context.get("_proactive_action") == "reply":
+                # 保留 run_guarded 的并发保护，但不把内部问题再次交给故障规划器。
+                from .discussion_reply import direct_proactive_reply
+                from ai.core.llm import get_llm_client
+                client = self._llm_client or await get_llm_client()
+                draft = await direct_proactive_reply(client, snapshot["task"], context["_direct_material"])
+                reply, review = await _review_proactive(context, task_id, draft, "")
+                comment_id = await context["_publish_proactive"](reply) if reply else None
+                return {"task_id": task_id, "reply": reply, "comment_id": comment_id,
+                        "proactive_review": review, "reasoning_trace": {}, "_trace": self._pop_trace(),
+                        "_total_ms": round((time.perf_counter() - t0) * 1000)}
+            if context.get("_proactive_action") != "investigate":
+                return {"reply": "", "comment_id": None}
         await self._ensure_clients()
 
         # 0. 用户画像注入（诊断 Agent 复用）
@@ -276,13 +316,17 @@ class DiscussFlow:
                 logger.warning(f"[discuss] 用户画像解析失败(降级无画像): user={username}, err={e}")
 
         # 1. 工单上下文
-        ctx = await self._load_task_context(task_id)
+        if proactive:
+            from ..services.proactive_api import task_context
+            ctx = task_context(snapshot)
+        else:
+            ctx = await self._load_task_context(task_id)
 
         # 1b. @# 跨工单引用（L2 注入）：解析用户 query 里 @#编号 引用的历史工单，
         #     预加载其上下文（基本信息 + diagnosis + solution + 讨论评论），
         #     作为"新加入的上下文"注入 prompt。预加载路径（Q3c=B）：不走 Supervisor。
         referenced_tickets = ""
-        if query:
+        if query and not proactive:
             try:
                 _ref_ids = extract_referenced_task_ids(query)
                 if _ref_ids:
@@ -310,18 +354,23 @@ class DiscussFlow:
         )
         investigation = turn = None
         _as_on = False
-        try:
-            from ai.config import agent_state_enabled
-            _as_on = bool(agent_state_enabled())
-            saved = load_state(task_id, include_investigation=True) if _as_on else {}
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
-            correction = saved.get("correction")
-            if not isinstance(correction, dict):
-                correction = None
-        except Exception as exc:
-            logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+        if proactive:
+            # 复用通过发布前检查的公开快照，禁止回退到本地库或混入后续发言。
+            state_block, prior_turns, public_rows, covered = "", [], snapshot["comments"], 0
             correction = None
+        else:
+            try:
+                from ai.config import agent_state_enabled
+                _as_on = bool(agent_state_enabled())
+                saved = load_state(task_id, include_investigation=True) if _as_on else {}
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
+                correction = saved.get("correction")
+                if not isinstance(correction, dict):
+                    correction = None
+            except Exception as exc:
+                logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+                correction = None
         correction_block = correction_context(correction)
         comment_lines = render_comment_lines(public_rows)
         discussion_history = "\n".join(comment_lines) or "（暂无讨论）"
@@ -358,7 +407,8 @@ class DiscussFlow:
         saved_memory = ""
         try:
             from ai.agents.AiTaskPlatform.memory import prepare_discuss_memory
-            memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
+            if not proactive:
+                memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
         except Exception as _m_e:
             logger.warning(f"[discuss] 长期记忆准备失败: {_m_e}")
 
@@ -367,9 +417,9 @@ class DiscussFlow:
         from ai.agents.AiTaskPlatform.capabilities import Supervisor, CapabilityRegistry
 
         facultative = ""
+        review_evidence = []
         reasoning_trace = {}  # 透明化 planning（G6）：记录 Supervisor 的调度 plan/todo
         receipts = {}
-        progress_done_payload = None  # (run_id, todos)，评论落库后再广播 done
         # 澄清闭环（P4）：当 Supervisor 判定需向用户确认关键信息且无子任务可派时为 True
         is_clarify = False
         clarify_questions: list[str] = []
@@ -395,6 +445,8 @@ class DiscussFlow:
             "is_cancelled": is_cancelled,
             "round_supplements": [],
         }
+        if proactive:
+            runtime_ctx["public_comments"] = public_rows
         try:
             from ai.agents.AiTaskPlatform.tracing import TraceBus
             runtime_ctx["trace_bus"] = TraceBus()
@@ -403,7 +455,7 @@ class DiscussFlow:
         # @# 确定性引用已在本函数入口预加载注入（Q3c=B 主路径）→ 让大脑不再派发 ticket_ref，
         # 避免对同一个 @#编号 重复注入。只有当入口 query 没有顶层 @#（没有预加载）时，
         # 才保留 ticket_ref 给大脑"按需检索相似工单"（形态 C 大脑决策版）。
-        if referenced_tickets:
+        if referenced_tickets or proactive:
             available_caps = [c for c in available_caps if c != "ticket_ref"]
         # memory_store 由入口触发词确定性写入，不让 Supervisor 自行抽取
         available_caps = [c for c in available_caps if c != "memory_store"]
@@ -592,7 +644,7 @@ class DiscussFlow:
                 consultation = _investigation.kind == "question" or intent == "howto"
                 await investigation.prepare(ctx.title, description_for_prompt, query, discussion_history,
                                             consultation=consultation)
-                runtime_ctx["investigating_fault"] = True
+                runtime_ctx["investigating_fault"] = not consultation
                 if consultation:
                     # 咨询沿用普通回答，不开启故障取证或写入排查状态。
                     product_context = investigation.consultation_context()
@@ -660,7 +712,7 @@ class DiscussFlow:
             # 运行标识来自 run_registry（与去重、排队、状态查询同一实体）
             run_id = run.run_id if run is not None else f"{task_id}:{int(time.time() * 1000)}"
             _live_todo: dict[str, dict] = {}
-            _emit_progress = _build_progress_emitter(
+            _emit_progress = None if proactive else _build_progress_emitter(
                 task_id=task_id, run_id=run_id, live_todo=_live_todo,
                 trace_bus=runtime_ctx.get("trace_bus"),
             )
@@ -690,32 +742,28 @@ class DiscussFlow:
                     row.update(result_summary=description)
                 _emit_progress(row)
 
-            attach_host_queue_progress(
-                run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
-            )
-
-            # 起始 running 信号（确定性广播）：前端只有在收到 phase=running 时才会建立
-            # aiRunId 并显示「执行过程区」（DiscussionPanel.showAiProcess）。若首条 running
-            # 走 fire-and-forget 而丢失，前端只收到收尾 done 时过程区恒不显示。故这里用
-            # await 版本先确保送达一条带占位项的 running；后续逐项 running/done 仍走
-            # best-effort（容忍丢失），收尾 done 保持 await 确定性送达。
-            await _broadcast_ai_progress_await(
-                task_id, run_id,
-                todos=[{
-                    "id": "planning",
-                    "description": "正在分析任务并规划排查步骤",
-                    "status": "in_progress",
-                    "capability": "",
-                    "phase": "running",
-                }],
-                phase="running",
-            )
-
-            if usp_env_id is not None and any(c in available_caps for c in _USP_FORENSIC_CAPS):
-                task_ctx_for_plan += _usp_forensics_rules(runtime_ctx.get("occurred_at") or "")
+            completed_todos = []
+            if not proactive:
+                attach_host_queue_progress(
+                    run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
+                )
+                # 先登记收尾，确保显式提问在超时、异常和取消时也能关闭进度。
+                cleanup.push_async_callback(_broadcast_ai_progress_await, task_id, run_id, completed_todos, "done")
+                await _broadcast_ai_progress_await(
+                    task_id, run_id,
+                    todos=[{
+                        "id": "planning",
+                        "description": "正在分析任务并规划排查步骤",
+                        "status": "in_progress",
+                        "capability": "",
+                        "phase": "running",
+                    }],
+                    phase="running",
+                )
 
             # 把进度回调注入运行时上下文，供子 Agent（如 LogSubAgent）内部上报子步骤
-            runtime_ctx["progress_emitter"] = _emit_progress
+            if not proactive:
+                runtime_ctx["progress_emitter"] = _emit_progress
 
             sup_result = await supervisor.run(
                 task_context=task_ctx_for_plan,
@@ -733,6 +781,11 @@ class DiscussFlow:
                         if receipt:
                             receipts[cap_name] = receipt
                     if isinstance(res, dict) and res.get("text"):
+                        # 只用本轮成功的公开取证文本，排除规划指令、旧讨论及私有代码上下文。
+                        if (trigger == "proactive" and res.get("ok")
+                                and cap_name.split("#")[0] in (*_USP_FORENSIC_CAPS, "log_analyze",
+                                                              "retrieve_kb", "image_analyze", "attachment_parse")):
+                            review_evidence.append(f"[{cap_name}] {res['text'][:1500]}")
                         from ai.agents.AiTaskPlatform.troubleshoot.investigation import TOOLS
                         label = TOOLS.get(cap_name.removesuffix("#1"), cap_name)
                         if cap_name.endswith("#1"):
@@ -804,7 +857,7 @@ class DiscussFlow:
             clarify_questions = (sup_result.get("questions") or []) if sup_result.get("ask_user") else []
             results = sup_result.get("results") or {}
             if investigation and investigation.handles(results):
-                turn = investigation.collect(results)
+                turn = investigation.collect(results, proactive=proactive)
                 turn["through"] = through
                 reasoning_trace["investigation"] = dict(turn)
                 if investigation.scope == "usp" and not investigation.assessment.get("stale"):
@@ -836,10 +889,10 @@ class DiscussFlow:
             reasoning_trace["todo"] = final_todo
             # 先不广播 done：浏览器离开/刷新时连接会断，若此处就「完成」前端会收起过程区，
             # 后面再跳过写评论就变成「执行完成但没有回复」。等评论落库后再发 done。
-            progress_done_payload = (run_id, final_todo)
+            completed_todos.extend(final_todo)
 
             updates = files.memory_updates(sup_result.get("results") or {})
-            if updates and not (run and run.superseded):
+            if updates and not proactive and not (run and run.superseded):
                 try:
                     from ai.core.task_adapter import update_attachment_analysis
                     update_attachment_analysis(task_id, updates)
@@ -886,6 +939,9 @@ class DiscussFlow:
         if internal:
             options["prompt"] += "\n" + internal
         t_llm = time.perf_counter()
+        # 主动介入只发布通过发布检查的完整评论，避免流中断时留下半条回复。
+        if trigger != "mention":
+            on_token = on_rewrite = None
         if guard:
             if internal:
                 guard.code_evidence = code["runtime"].evidence
@@ -904,6 +960,9 @@ class DiscussFlow:
                 turn["verified_source"] = guard.audit["verified_source"]
                 if guard.verified_fingerprint not in turn["fingerprints"]:
                     turn["fingerprints"].append(guard.verified_fingerprint)
+            # 追规失败时 guard 会为显式提问生成解释，主动介入不能把它作为有效答复。
+            if trigger == "proactive" and guard.stale:
+                draft = ""
             await _emit_discuss_hook(on_token, draft)
         elif internal:
             # 先审查整段再发出首个 token，避免未审原文通过 SSE 提前公开。
@@ -914,7 +973,8 @@ class DiscussFlow:
         else:
             draft = await stream_reply(self._llm_client, options, on_token, on_rewrite)
         reply = finish_reply(draft, query, facultative, history,
-                             clarify_questions if is_clarify else [], saved_memory, workflow=workflow)
+                             clarify_questions if is_clarify else [], saved_memory, workflow=workflow,
+                             investigating_fault=bool(runtime_ctx.get("investigating_fault")), trigger=trigger)
         if turn:
             if turn.get("action") and turn["action"] not in reply:
                 turn["action"] = turn["target"] = turn["comparison"] = None
@@ -939,27 +999,44 @@ class DiscussFlow:
             command = native_command(guard.terminal, runtime_ctx["guidance"], list(receipts.values()))
             if command:
                 reply += f"\n\n```bash\n{command}\n```"
-        self._add_trace(self.NODE_LLM, "ok", output={"reply_chars": len(reply), "streamed": True},
+        review = None
+        if proactive:
+            if guard and guard.stale:
+                reply = None
+            reply, review = await _review_proactive(context, task_id, reply, "\n".join(review_evidence))
+        self._add_trace(self.NODE_LLM, "ok" if draft.strip() else "error",
+                        output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
-        if reply != draft:
+        if reply and reply != draft:
             await _emit_discuss_hook(on_rewrite, reply)
 
         # 客户端断开后仍保存已完成的回复，主动介入仍须通过发布检查。
         if await _client_cancelled(is_cancelled):
             logger.info(f"[discuss] 客户端已离开，仍写入评论 task={task_id}")
         comment_id = None
-        try:
-            comment_id = self._add_diagnosis_comment_short(
-                int(task_id), reply, trigger=trigger or "mention",
-                publish_guard=(context or {}).get("_publish_guard") if trigger == "proactive" else None,
-            )
-        except Exception as e:
-            logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
+        if reply:
+            from ..contexts.comments import StaleDiscussion
+            try:
+                if proactive:
+                    comment_id = await context["_publish_proactive"](reply)
+                else:
+                    comment_id = self._add_diagnosis_comment_short(
+                        int(task_id), reply, trigger=trigger or "mention", expected_revision=ctx.discussion_revision,
+                    )
+            except StaleDiscussion:
+                reply = "讨论内容已修改或删除，本次回复未发布，请重新 @我。"
+                await _emit_discuss_hook(on_rewrite, reply)
+                return {"task_id": task_id, "reply": reply, "comment_id": None, "stale_discussion": True,
+                        "reasoning_trace": {}, "_trace": self._pop_trace(),
+                        "_total_ms": round((time.perf_counter() - t0) * 1000)}
+            except Exception as e:
+                logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
         if comment_id and _as_on and turn and investigation.should_save(turn, guard):
             try:
                 from ai.agents.AiTaskPlatform.contexts.agent_state import save_investigation
-                save_investigation(task_id, comment_id, turn)
+                # 使用发布时校验过的快照，状态读取降级时也保留版本保护。
+                save_investigation(task_id, comment_id, turn, ctx.discussion_revision)
             except Exception as exc:
                 logger.warning(f"[discuss] 取证索引保存失败 task={task_id}: {type(exc).__name__}")
 
@@ -975,19 +1052,12 @@ class DiscussFlow:
         except Exception as _as_e:
             logger.warning(f"[discuss] 状态刷新入队失败 task={task_id}: {_as_e}")
 
-        if progress_done_payload:
-            try:
-                await _broadcast_ai_progress_await(
-                    task_id, progress_done_payload[0], progress_done_payload[1], "done",
-                )
-            except Exception as e:
-                logger.warning(f"[discuss] 收尾进度广播失败 task={task_id}: {e}")
-
         total_ms = round((time.perf_counter() - t0) * 1000)
         return {
             "task_id": task_id,
             "reply": reply.strip(),
             "comment_id": comment_id,
+            **({"proactive_review": review} if review is not None else {}),
             "reasoning_trace": reasoning_trace,  # 透明化 planning（G6）
             "_trace": self._pop_trace(),
             "_total_ms": total_ms,

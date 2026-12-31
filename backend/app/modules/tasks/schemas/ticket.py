@@ -236,6 +236,7 @@ class TicketResponse(TicketBase):
 
 
 class TicketListItemResponse(TicketBase):
+    review_pending_mine: bool = Field(False, description="当前用户本轮尚需打分")
     id: int
     status: TicketStatus
     created_by: str

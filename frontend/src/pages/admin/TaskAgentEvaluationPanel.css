@@ -310,6 +310,12 @@
   padding-inline: 8px;
 }
 
+.task-agent-evaluation__discussion .detail-chat-attachment-file {
+  border: 0;
+  color: inherit;
+  font: inherit;
+}
+
 .task-agent-evaluation__form,
 .task-agent-evaluation__form label {
   display: grid;
@@ -327,8 +333,75 @@
   align-items: end;
 }
 
-.task-agent-evaluation__form > :is(fieldset, p) {
+.task-agent-evaluation__form > :is(fieldset, p, .task-agent-evaluation__ai-suggestion) {
   grid-column: 1 / -1;
+}
+
+.task-agent-evaluation__ai-suggestion {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid #e0e5e6;
+  border-left: 3px solid #b9592f;
+  border-radius: 6px;
+  background: #fff8f4;
+  font-size: 13px;
+}
+
+.task-agent-evaluation__ai-suggestion.is-advanced {
+  border-left-color: #2a8a6e;
+  background: #f1faf6;
+}
+
+.task-agent-evaluation__ai-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: #596c75;
+  font-size: 12px;
+}
+
+.task-agent-evaluation__ai-head strong {
+  color: #263d47;
+  font-size: 13px;
+}
+
+.task-agent-evaluation__ai-verdict {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #fff0e8;
+  color: #a33f30;
+  font-weight: 600;
+}
+
+.task-agent-evaluation__ai-suggestion.is-advanced .task-agent-evaluation__ai-verdict {
+  background: #dcf5ec;
+  color: #176451;
+}
+
+.task-agent-evaluation__ai-head button {
+  margin-left: auto;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.task-agent-evaluation__ai-reason,
+.task-agent-evaluation__ai-evidence {
+  margin: 0;
+  line-height: 1.55;
+  color: #3c515c;
+}
+
+.task-agent-evaluation__ai-evidence {
+  padding-top: 4px;
+  border-top: 1px dashed #e3d9d2;
+  color: #6b7d86;
+  font-size: 12px;
+}
+
+.task-agent-evaluation__ai-suggestion .dispatch-dev__hint {
+  margin: 0;
 }
 
 .task-agent-evaluation__form textarea {

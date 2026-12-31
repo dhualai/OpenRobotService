@@ -25,6 +25,25 @@ const branchesOf = (conds: Cond[]): Cond[] => conds.flatMap((c) => c.or ?? []);
 const WORKING_STATUSES = ['new', 'in_progress', 'pending'];
 
 describe('buildRelevanceFilters', () => {
+  it('待办各分组复用全部待办的条件，不遗漏代提、协商和评审', () => {
+    const mine = (sub?: string) => branchesOf(buildRelevanceFilters('mine', 'u1', [], sub));
+    const work = mine('work');
+    const confirm = mine('confirm');
+    const review = mine('review');
+    const draft = mine('draft');
+    expect(work).toHaveLength(1);
+    expect(hasCond(work, 'assigneeAction', true)).toBe(true);
+    expect(hasCond(confirm, 'status', 'resolved')).toBe(true);
+    expect(hasCond(confirm, 'proxyRelationStatus', 'pending')).toBe(true);
+    expect(hasCond(confirm, 'stepUpdatedBy', 'assigned')).toBe(true);
+    expect(review).toEqual([{ field: 'reviewParticipantBy', op: 'eq', value: true }]);
+    expect(draft).toHaveLength(1);
+    expect(hasCond(draft, 'status', 'draft')).toBe(true);
+    expect(mine('all')).toEqual(mine());
+    expect(mine()).toEqual(expect.arrayContaining([...work, ...confirm, ...review, ...draft]));
+    expect(mine()).toHaveLength(work.length + confirm.length + review.length + draft.length);
+  });
+
   it('mine：自己的草稿进入「待我处理」（draft + createdBy）', () => {
     const branches = branchesOf(buildRelevanceFilters('mine', 'u1', []));
     const draftBranch = branches.find((b) => hasCond([b], 'status', 'draft'));
@@ -92,11 +111,13 @@ describe('buildRelevanceFilters', () => {
       (b) =>
         hasCond([b], 'principalBy') &&
         hasCond([b], 'proxyRelationStatus', 'acknowledged') &&
-        WORKING_STATUSES.every((s) => hasCond([b], 'status', s)),
+        ['new', 'in_progress'].every((s) => hasCond([b], 'status', s)),
     );
 
     // 唯一一条 acknowledged 在办分支必须是「轮到被代理人答复」的回合协商
     expect(principalAckWorking).toHaveLength(1);
+    expect(hasCond(principalAckWorking, 'status', 'pending')).toBe(false);
+    expect(hasCond(principalAckWorking, 'currStepId')).toBe(true);
     expect(hasCond([principalAckWorking[0]], 'stepUpdatedBy', 'assigned')).toBe(true);
     expect(hasCond([principalAckWorking[0]], 'currStepAgreed', false)).toBe(true);
   });
@@ -164,6 +185,50 @@ describe('buildRelevanceFilters', () => {
     ]);
   });
 
+  it('participated：默认细分「我项目的」（projectId 命中名下项目），空项目回退不限制', () => {
+    expect(buildRelevanceFilters('participated', 'u1', ['p1', 'p2'])).toEqual([
+      {
+        or: [
+          { field: 'projectId', op: 'eq', value: 'p1' },
+          { field: 'projectId', op: 'eq', value: 'p2' },
+        ],
+      },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [])).toEqual([]);
+  });
+
+  it('participated 细分：created = 我创建的 / assigned = 我处理过的 / commented = 我评论的 / followed = 我关注的', () => {
+    expect(buildRelevanceFilters('participated', 'u1', ['p1'], 'created')).toEqual([
+      { field: 'createdBy', op: 'eq', value: 'u1' },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', ['p1'], 'assigned')).toEqual([
+      { field: 'handledBy', op: 'eq', value: true },
+    ]);
+    // commented/followed 的 value 仅为占位，真实用户由后端按 token 解析
+    expect(buildRelevanceFilters('participated', 'u1', [], 'commented')).toEqual([
+      { field: 'commentedBy', op: 'eq', value: true },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [], 'participant')).toEqual([
+      { field: 'addedParticipantBy', op: 'eq', value: true },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [], 'followed')).toEqual([
+      { field: 'followedBy', op: 'eq', value: true },
+    ]);
+  });
+
+  it('participated 细分缺 username：created/assigned 回退项目维度，不退化为全量', () => {
+    expect(buildRelevanceFilters('participated', '', ['p1'], 'created')).toEqual([
+      {
+        or: [{ field: 'projectId', op: 'eq', value: 'p1' }],
+      },
+    ]);
+    expect(buildRelevanceFilters('participated', '', ['p1'], 'assigned')).toEqual([
+      {
+        or: [{ field: 'projectId', op: 'eq', value: 'p1' }],
+      },
+    ]);
+  });
+
   it('related：始终排除已收藏（转移到「我关注的」），其他分类不受影响', () => {
     const conds = buildRelevanceFilters('related', 'u1', []);
     // 原有「与我相关」OR 分支保留
@@ -206,10 +271,11 @@ describe('buildStatusFilterConditions', () => {
     expect(buildStatusFilterConditions([...ALL_STATUSES], 'related', ALL_STATUSES)).toEqual([]);
   });
 
-  it('归档分类：自动补 archiving / archived', () => {
-    const conds = buildStatusFilterConditions([...DEFAULT_TASK_STATUS_VALUES], 'archive_mine', ALL_STATUSES);
-    const value = (conds[0].value as string[]) || [];
-    expect(value).toContain('archiving');
-    expect(value).toContain('archived');
+  it.each(['archive_mine', 'archive_review'])('%s 保留显式指定的普通状态和单项归档状态', (group) => {
+    for (const selected of [[...DEFAULT_TASK_STATUS_VALUES], ['archiving'], ['archived']]) {
+      expect(buildStatusFilterConditions(selected, group, ALL_STATUSES)).toEqual([
+        { field: 'status', op: 'in', value: selected },
+      ]);
+    }
   });
 });

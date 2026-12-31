@@ -10,6 +10,9 @@ const versionPath = (versionId: string) => `/ors/versions/${encodeURIComponent(v
 
 export const orsProductApi: Omit<
   typeof import('./usp'),
+  | 'reviseReleaseItem'
+  | 'retryReleaseSync'
+  | 'fetchReleaseGenerationStatus'
   | 'USP_MEMBER_ROLES'
   | 'USP_DEVELOPMENT_ROLES'
   | 'DEFAULT_FOR_TASK_TYPES'

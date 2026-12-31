@@ -33,7 +33,7 @@ def main(argv=None) -> int:
 
     out = {"ok": False, "address": a.address}
     try:
-        import ray
+        import ray  # import-audit: allow 仅在目标机执行，使用算法环境的 Ray
 
         ray.init(address=a.address, ignore_reinit_error=True, logging_level="ERROR")
     except Exception as e:  # noqa: BLE001
@@ -54,7 +54,7 @@ def main(argv=None) -> int:
     # 全量 GCS actor 表：按名字归组，未命名 actor 归入 "" 组
     gcs_by_name = {}
     try:
-        from ray._private import state as rstate
+        from ray._private import state as rstate  # import-audit: allow 目标机 Ray
 
         rows = []
         for aid, rec in rstate.actors().items():
@@ -75,7 +75,7 @@ def main(argv=None) -> int:
         out["gcs_error"] = _err(e)
 
     try:
-        from ray.util import list_named_actors
+        from ray.util import list_named_actors  # import-audit: allow 目标机 Ray
 
         named = list_named_actors(all_namespaces=True)
     except Exception as e:  # noqa: BLE001

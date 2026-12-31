@@ -26,10 +26,14 @@ def test_poll_retry_and_cancel(monkeypatch):
     assert original == {"keep": 1}
     client.lpush.assert_awaited_once()
     first = ticket.metadata_info["resolution_request_id"]
+    lease = {"resolution_claimed": True, "resolution_claim_token": "old", "resolution_claim_until": "old"}
+    ticket.metadata_info.update(lease)
     ticket.metadata_info["resolution_requested_at"] = "2000-01-01 00:00:00"
     assert call() == "failed"
     assert call(True) == "pending"
     assert ticket.metadata_info["resolution_request_id"] != first
+    assert not (lease.keys() & ticket.metadata_info.keys())
+    ticket.metadata_info.update(lease)
     assert client.lpush.await_count == 2
     assert call(clear=True) == "cleared"
     assert ticket.metadata_info == {"keep": 1}

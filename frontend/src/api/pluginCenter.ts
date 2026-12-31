@@ -4,9 +4,21 @@
  * 在线插件开发（真实 LLM 生成规格 → 确认开发 → 轮询进度 → 下载插件包）、插件目录、开发任务列表。
  */
 import API_CONFIG from '@/config/api';
-import { fetchWithAuth } from '@/api/ai';
+import { fetchWithAuth, listAiReferenceTickets, type AiReferenceTicket } from '@/api/ai';
+import { createRequest } from '@/api/client';
+import type { PluginTicketDetail } from '@/shared/utils/pluginTicket';
 
 const BASE = `${API_CONFIG.AI.BASE_URL}/plugin-center`;
+const taskRequest = createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务');
+
+export type PluginTicket = AiReferenceTicket;
+export type { PluginTicketDetail };
+
+export const listPluginTickets = (keyword = '', limit = 30): Promise<PluginTicket[]> =>
+  listAiReferenceTickets(keyword, limit);
+
+export const fetchPluginTicketDetail = (ticketId: number | string): Promise<PluginTicketDetail> =>
+  taskRequest<PluginTicketDetail>(`/${Number(ticketId)}?load_comments=true`, { skipCache: true });
 
 export interface PluginCatalogItem {
   id: string;
@@ -36,11 +48,49 @@ export interface PluginSpec {
   summary: string;
   interfaces: string[];
   interface_details?: PluginInterfaceDetail[];
+  usp_version?: string;
+  catalog_version?: string;
   config_items: string[];
   idempotency: string;
   acceptance: string;
   assumptions: string;
   llm_used?: boolean;
+}
+
+export interface PluginVersionInfo {
+  version: string;
+  label: string;
+  is_verification_env: boolean;
+  is_default: boolean;
+  interfaces: number;
+  modules: Array<{ name: string; interfaces: number }>;
+  note?: string;
+}
+
+export interface VerificationEnvInfo {
+  base_url: string;
+  username?: string;
+  usp_version: string;
+  configured: boolean;
+}
+
+export interface PluginVersionsResponse {
+  items: PluginVersionInfo[];
+  default_version: string;
+  verification_env: VerificationEnvInfo;
+}
+
+export interface VerificationEnvResult {
+  ok?: boolean;
+  configured?: boolean;
+  base_url?: string;
+  env_version?: string;
+  target_version?: string;
+  version_match?: boolean | null;
+  user?: string;
+  checked_at?: string;
+  checks?: Array<{ name?: string; ok?: boolean; detail?: string }>;
+  error?: string;
 }
 
 export interface DevJobEvent {
@@ -62,6 +112,8 @@ export interface DevJobResult {
   name?: string;
   version?: string;
   summary?: string;
+  usp_version?: string;
+  verification_env?: VerificationEnvResult;
   interfaces?: Array<{ id: string; method?: string; path?: string; usage?: string }>;
   package?: { filename?: string; bytes?: number; sha256?: string };
   validation?: { ok: boolean; checks?: unknown[]; errors?: string[] };
@@ -92,6 +144,7 @@ export interface DevJobSummary {
   plugin_id?: string;
   name?: string;
   version?: string;
+  usp_version?: string;
   created_at: string;
   updated_at: string;
   error?: string | null;
@@ -117,10 +170,20 @@ export const fetchPluginCatalog = async (): Promise<PluginCatalogItem[]> => {
   return data.items || [];
 };
 
-export const analyzeRequirement = async (requirement: string): Promise<PluginSpec> => {
+export const fetchPluginVersions = async (): Promise<PluginVersionsResponse> => {
+  const res = await fetchWithAuth(`${BASE}/versions`, { method: 'GET' });
+  const data = await readJson<PluginVersionsResponse>(res, '加载 USP 版本目录');
+  return {
+    items: data.items || [],
+    default_version: data.default_version || '',
+    verification_env: data.verification_env || { base_url: '', usp_version: '', configured: false },
+  };
+};
+
+export const analyzeRequirement = async (requirement: string, uspVersion?: string): Promise<PluginSpec> => {
   const res = await fetchWithAuth(`${BASE}/spec`, {
     method: 'POST',
-    body: JSON.stringify({ requirement }),
+    body: JSON.stringify({ requirement, ...(uspVersion ? { usp_version: uspVersion } : {}) }),
   });
   const data = await readJson<{ ok: boolean; spec: PluginSpec }>(res, '需求分析');
   return data.spec;
@@ -129,10 +192,11 @@ export const analyzeRequirement = async (requirement: string): Promise<PluginSpe
 export const startPluginDevelop = async (
   requirement: string,
   spec: PluginSpec,
+  uspVersion?: string,
 ): Promise<{ job_id: string; plugin_id: string }> => {
   const res = await fetchWithAuth(`${BASE}/develop`, {
     method: 'POST',
-    body: JSON.stringify({ requirement, spec }),
+    body: JSON.stringify({ requirement, spec, ...(uspVersion ? { usp_version: uspVersion } : {}) }),
   });
   return readJson(res, '启动插件开发');
 };

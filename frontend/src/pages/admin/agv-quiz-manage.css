@@ -1,0 +1,118 @@
+/* ========== 管理端：AGV 阳光保卫战题库 ========== */
+.agv-manage {
+  min-height: 100vh;
+  background: var(--muted);
+  padding-bottom: 40px;
+}
+.agv-manage__toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 64px 14px 8px;
+}
+.agv-manage__tips {
+  margin: 0 14px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--blue-1);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.agv-loading {
+  padding: 60px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.agv-manage__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 56px 0;
+  color: var(--muted);
+}
+.agv-manage__empty p { margin: 6px 0 0; font-size: 15px; font-weight: 650; }
+.agv-manage__empty span { font-size: 12px; }
+.agv-manage__level {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 14px;
+}
+.agv-manage__level em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--blue-1);
+}
+.agv-manage__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agv-manage__list li {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg, #fff);
+  border: 1px solid var(--mac-blue-4);
+}
+.agv-manage__list li.is-off { opacity: 0.55; }
+.agv-manage__q-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.agv-manage__q-no {
+  font-size: 12px;
+  font-weight: 750;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--butter);
+  color: #3c2f14;
+}
+.agv-manage__q-type {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--blue-1);
+}
+.agv-manage__q-ans {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 650;
+  color: #2f855a;
+}
+.agv-manage__q-stem {
+  font-size: 14px;
+  line-height: 1.55;
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+.agv-manage__q-explain {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--blue-1);
+}
+.agv-manage__footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}

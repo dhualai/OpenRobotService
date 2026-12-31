@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getLearnerProgress, listLearnerArticles, listLearningLeaderboard } from '@/api/learner';
 import { TaskCountsContext } from '@/shared/components/TaskCountsContext';
+import { useAuthStore } from '@/stores/auth';
 import LearnerHome from '../LearnerHome';
 import LearnerLeaderboard from '../LearnerLeaderboard';
 
@@ -53,6 +54,24 @@ describe('学习任务内容范围', () => {
     expect(screen.queryByRole('button', { name: '刷新审核工单' })).not.toBeInTheDocument();
     // 内部文章版本号不展示给学员（避免误以为是课程版本/关卡）
     expect(screen.queryByText('v2')).not.toBeInTheDocument();
+  });
+});
+
+describe('AGV 阳光保卫战入口仅管理员可见', () => {
+  afterEach(() => {
+    useAuthStore.setState({ isAdmin: false });
+  });
+
+  it('非管理员不展示游戏入口', async () => {
+    render(<MemoryRouter><LearnerHome /></MemoryRouter>);
+    await screen.findByText('供电检查规范');
+    expect(screen.queryByRole('link', { name: /AGV 阳光保卫战/ })).not.toBeInTheDocument();
+  });
+
+  it('管理员展示游戏入口', async () => {
+    useAuthStore.setState({ isAdmin: true });
+    render(<MemoryRouter><LearnerHome /></MemoryRouter>);
+    expect(await screen.findByRole('link', { name: /AGV 阳光保卫战/ })).toBeInTheDocument();
   });
 });
 

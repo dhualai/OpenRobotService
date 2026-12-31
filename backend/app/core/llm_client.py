@@ -134,6 +134,7 @@ class LLMClient:
         max_tokens: int = 2000,
         temperature: float = 0.3,
         thinking: bool = False,
+        json_object: bool = False,
     ) -> str:
         """非流式补全（单轮对话）。网络类异常自动重试，其余直接抛 LLMError。"""
         messages: List[Dict[str, str]] = []
@@ -148,6 +149,9 @@ class LLMClient:
             temperature=temperature,
             thinking=thinking,
         )
+
+        if json_object:
+            payload["response_format"] = {"type": "json_object"}
 
         last_exc: Optional[Exception] = None
         for attempt in range(MAX_RETRIES):

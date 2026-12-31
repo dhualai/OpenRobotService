@@ -330,8 +330,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"工单状态刷新 Worker 启动失败: {e}", exc_info=True)
 
-    # 7.7 启动主动介入 Worker（ai_summary 更新后判断 U老师 是否主动加入讨论）。
-    # 无条件启动：是否启用由 ENABLE_PROACTIVE_REPLY 热控制，关闭时消费者只阻塞在 BRPOP。
+    # 7.7 启动主动介入 Worker（公开评论提交后判断 U老师 是否主动加入讨论）。
+    # 无条件启动：是否启用由 ENABLE_PROACTIVE_REPLY 热控制，关闭时只同步共享开关，不领取工单。
     proactive_worker = None
     try:
         from ai.agents.AiTaskPlatform.services.proactive_worker import (
@@ -437,6 +437,10 @@ app.include_router(plugin_center_router)
 # ── 挂载 AiDataAnalysisPlatform 路由（数据分析）──────────────
 from ai.agents.AiDataAnalysisPlatform.router import router as analysis_router
 app.include_router(analysis_router, prefix="/api/ai/analysis", tags=["AI数据分析"])
+
+# ── 挂载 AiKnowledgeBasePlatform 路由（智库 Agent）────────────
+from ai.agents.AiKnowledgeBasePlatform.router import router as knowledge_agent_router
+app.include_router(knowledge_agent_router, prefix="/api/ai/knowledge", tags=["智库Agent"])
 
 # ── 静态资源（知识库图片等）───────────────────────────────────
 from ai.config import get_docs_dir, get_ai_config

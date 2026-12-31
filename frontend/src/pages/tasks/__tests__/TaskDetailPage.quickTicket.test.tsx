@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { clearCache, clearToken, setToken } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import TaskDetailPage from '../TaskDetailPage';
@@ -29,6 +29,11 @@ const baseTicket = {
   participants: [],
   comments: [],
 };
+
+function EditorLocation() {
+  const location = useLocation();
+  return <span>{location.pathname + location.search}</span>;
+}
 
 function renderDetail(ticketType: string, metadata: Record<string, unknown>, overrides: Partial<typeof baseTicket> = {}) {
   const ticket = { ...baseTicket, ...overrides, ticket_type: ticketType, metadata_info: metadata };
@@ -59,6 +64,10 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
       case '/spec-doc':
         data = { exists: false, task_id: 1300, content: '', source_files: [], revision: 0 };
         break;
+      case '/api/admin/usp/versions/2.11.0/release/generation-status':
+        if (url.searchParams.get('task_id') !== '1300') throw new Error('工单不匹配');
+        data = { status: 'completed' };
+        break;
       case '/api/admin/usp/versions':
         data = { items: [], current_version_id: null, can_edit: false };
         break;
@@ -67,6 +76,10 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
         break;
       case '/draft':
         data = { code: 0 };
+        break;
+      case '/status':
+        ticket.status = 'in_progress';
+        data = ticket;
         break;
       case '/submit-draft':
         ticket.status = 'new';
@@ -83,6 +96,7 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
     <MemoryRouter initialEntries={['/tasks/1300']}>
       <Routes>
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
+        <Route path="/admin/usp" element={<EditorLocation />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -104,6 +118,22 @@ beforeEach(() => {
 afterEach(() => {
   clearToken();
   vi.unstubAllGlobals();
+});
+
+it('USP 发布末阶段进入审核，旧 ORS 单保留普通完成入口', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: 'v2.11.0' }, { curr_step_id: 3, curr_step_name: '发布' });
+  const enter = await screen.findByText('完成并发布 Release');
+  expect(screen.queryByText('完成工单')).not.toBeInTheDocument();
+  fireEvent.click(enter);
+  expect(await screen.findByText('/admin/usp?version=2.11.0&editRelease=1')).toBeInTheDocument();
+});
+
+it('同号 ORS 版本单可以照常完成', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: '2.11.0', trigger: 'ors_manual' }, { curr_step_id: 3, curr_step_name: '发布' });
+  expect(await screen.findByText('完成工单')).toBeInTheDocument();
+  expect(screen.queryByText('完成并发布 Release')).not.toBeInTheDocument();
 });
 
 describe('USP 快速单复用原有工单详情', () => {
@@ -221,5 +251,50 @@ describe('USP 快速单复用原有工单详情', () => {
     expect(await screen.findByRole('heading', { name: baseTicket.title, level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '继续填写并提交' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
+  });
+});
+
+
+describe('工单解决方式展示', () => {
+  it.each([
+    ['done', false],
+    ['confirmed', true],
+    [undefined, true],
+  ] as const)('生成状态 %s 的解决方式可见性', async (state, visible) => {
+    renderDetail('bug', { resolution_gen_state: state, resolution_summary: '回归测试解决方式' }, { status: 'resolved' });
+    await screen.findByRole('heading', { name: baseTicket.title, level: 2 });
+    expect(Boolean(screen.queryByText('回归测试解决方式'))).toBe(visible);
+  });
+});
+
+it.each(['bug', 'fix'])('%s 普通编辑只提交当前表单的扩展字段', async (kind) => {
+  renderDetail(kind, {
+    dispatch_version: 'old', ai_summary: 'obsolete', resolution_summary: 'old solution',
+    review_feedbacks: { reporter: 5 }, severity: '一般', steps_to_reproduce: '复现步骤',
+  }, { assigned_to: 'viewer' });
+  fireEvent.click(await screen.findByText('修改工单', { selector: '.t-button__content' }));
+  fireEvent.click(await screen.findByText('保存', { selector: '.ticket-edit-form .t-button__content' }));
+  await waitFor(() => {
+    const put = vi.mocked(fetch).mock.calls.find(([, options]) => options?.method === 'PUT');
+    expect(put).toBeDefined();
+    expect(JSON.parse(String(put![1]?.body)).metadata_info).toEqual({
+      steps_to_reproduce: '复现步骤', severity: '一般',
+      frequency: '', expected_result: '', actual_result: '',
+    });
+  });
+});
+
+
+it('启动时跳过选择处理人会显式请求自动派单', async () => {
+  useAuthStore.setState({ permissions: ['backend:tasks:operate'] });
+  renderDetail('bug', {}, {
+    status: 'new', created_by: 'viewer', assigned_to: '', curr_step_id: null, curr_step_name: '',
+  });
+  fireEvent.click((await screen.findAllByText('启动工单'))[0]);
+  fireEvent.click(await screen.findByText('跳过，自动派单'));
+  await waitFor(() => {
+    const patch = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith('/1300/status') && init?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ status: 'in_progress', auto_dispatch: true });
   });
 });

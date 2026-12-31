@@ -114,6 +114,9 @@
   --fix-line: oklch(0.72 0.05 15);
   --fix-glow: oklch(0.80 0.045 15 / 0.16);
 
+  /* 已到期警示红（图 2 参数）：红边框闪烁 + 左上角「已到期」标签共用 */
+  --overdue: oklch(58% 0.22 27);
+
   /* ── 阴影 / 渐变 ── */
   --shadow-soft: 0 1px 2px oklch(0.5 0.01 220 / 0.04), 0 8px 24px oklch(0.5 0.01 220 / 0.06);
   --shadow-float: 0 2px 6px oklch(0.5 0.01 220 / 0.06), 0 16px 40px oklch(0.5 0.01 220 / 0.1);
@@ -226,7 +229,6 @@ html, body, #root {
   .tabbar-shell__content .suggested-questions,
   .tabbar-shell__content .chat-tools-wrap,
   .tabbar-shell__content .tasks-view__filters,
-  .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
   /* 历史工单页：工具栏（搜索框 + 状态 tab）与下方卡片列表收进同一 768px 居中容器，
      三者左右边界对齐（此前工具栏全宽、卡片居中，PC 端两者不齐） */
@@ -422,6 +424,207 @@ html, body, #root {
   position: relative;
 }
 .chat-panel.is-compact { padding-bottom: 0; }
+
+/* knowledge 模式右屏文档视图分栏：左对话 / 右文档，仅在有 docId 时启用 */
+/* 文档面板绝对定位右侧，左屏（消息+输入）保持原有纵向布局，不被横向分栏打乱 */
+.chat-panel--kb-split {
+  flex-direction: column;
+  position: relative;
+}
+/* 左屏容器：把消息区 + 输入栏包成一个纵向 flex 列。
+   此前直接给 messages / input-bar 加 margin-right: 50%，flex 子项被拉伸后
+   右半部分仍落在绝对定位的文档面板下（表现为输入栏被右屏盖住一半） */
+.chat-left-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 普通模式（非分栏）：全宽透传，不做任何宽度/边框限制 */
+.chat-left-pane--full {
+  width: 100%;
+  max-width: 100%;
+}
+/* knowledge 分栏模式：收进左侧 50% 宽 */
+.chat-panel--kb-split .chat-left-pane {
+  width: calc(100% - var(--kb-doc-width, 50%));
+  max-width: calc(100% - var(--kb-doc-width, 50%));
+  border-right: 1px solid var(--border, #e5e7eb);
+}
+.chat-panel--kb-split .chat-left-pane .chat-view__messages {
+  /* 消息区占满左屏除输入栏外的剩余高度，且不再带右 margin */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-panel--kb-split .chat-left-pane .chat-input-bar {
+  flex: 0 0 auto;
+  width: 100%;
+}
+.chat-panel--kb-split .kb-doc-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--kb-doc-width, 50%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.kb-doc-panel__resize-handle { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
+.kb-doc-panel__resize-handle:hover { background: var(--blue-2, #2563eb); opacity: .35; }
+@media (max-width: 768px) {
+  .chat-panel--kb-split .chat-left-pane { width: 100%; max-width: 100%; }
+  .chat-panel--kb-split .kb-doc-panel {
+    width: 100%;
+    background: var(--background, #fff);
+  }
+}
+
+/* KnowledgeDocPanel 右屏文档编辑器 */
+.kb-doc-panel {
+  background: var(--background, #fff);
+  height: 100%;
+  overflow: hidden;
+}
+.kb-doc-panel__header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  background: var(--muted, #f9fafb);
+}
+.kb-doc-panel__collapse-btn,
+.kb-doc-panel__reopen-btn {
+  border: 1px solid var(--border, #e5e7eb);
+  background: var(--background, #fff);
+  color: var(--muted-foreground, #6b7280);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kb-doc-panel__collapse-btn:hover,
+.kb-doc-panel__reopen-btn:hover { color: var(--foreground, #111); background: var(--muted, #f9fafb); }
+.kb-doc-panel--collapsed { display: none; }
+.kb-doc-panel__reopen-btn {
+  position: absolute;
+  z-index: 5;
+  top: 10px;
+  right: 12px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+}
+.kb-doc-panel__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground, #111);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-doc-panel__status {
+  font-size: 12px;
+  color: var(--muted-foreground, #6b7280);
+  white-space: nowrap;
+}
+.kb-doc-panel__save-btn {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  border: 1px solid var(--border, #d1d5db);
+  border-radius: 4px;
+  background: var(--background, #fff);
+  color: var(--foreground, #111);
+  cursor: pointer;
+}
+.kb-doc-panel__save-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* 预览态主按钮：「编辑」（智库风格右上角醒目入口） */
+.kb-doc-panel__edit-btn {
+  flex-shrink: 0;
+  padding: 4px 14px;
+  font-size: 12px;
+  border: none;
+  border-radius: 6px;
+  background: var(--primary, #0052d9);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.kb-doc-panel__edit-btn:hover { opacity: 0.88; }
+.kb-doc-panel__edit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 编辑态次按钮：「返回预览」（次强调，避免与保存按钮视觉权重冲突） */
+.kb-doc-panel__back-btn {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  border: 1px solid var(--border, #d1d5db);
+  border-radius: 6px;
+  background: var(--background, #fff);
+  color: var(--muted-foreground, #6b7280);
+  cursor: pointer;
+}
+/* 预览视图容器 */
+.kb-doc-panel__preview {
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--foreground, #111);
+  max-width: 900px;
+  margin: 0 auto;
+  padding-right: 220px;
+}
+.kb-doc-panel__preview h1,
+.kb-doc-panel__preview h2,
+.kb-doc-panel__preview h3,
+.kb-doc-panel__preview h4 { scroll-margin-top: 16px; }
+.kb-doc-panel__preview pre { max-width: 100%; overflow-x: auto; border-radius: 6px; }
+.kb-doc-panel__preview table { display: block; max-width: 100%; overflow-x: auto; white-space: normal; }
+.kb-doc-panel__preview a { overflow-wrap: anywhere; }
+.kb-doc-panel__diagram { display: block; width: min(100%, 920px); height: auto; margin: 18px auto; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: #f7f8fb; }
+.kb-doc-panel__error {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--danger, #dc2626);
+  background: var(--danger-soft, #fef2f2);
+}
+.kb-doc-panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 32px;
+  position: relative;
+}
+.kb-doc-panel__outline {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  width: 190px;
+  max-height: calc(100% - 52px);
+  overflow-y: auto;
+  padding: 10px 0;
+  border-left: 1px solid var(--border, #e5e7eb);
+  background: var(--background, #fff);
+  z-index: 2;
+}
+.kb-doc-panel__outline-title { padding: 0 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted-foreground, #6b7280); }
+.kb-doc-panel__outline button { display: block; width: 100%; border: 0; background: transparent; padding-top: 4px; padding-bottom: 4px; text-align: left; font-size: 12px; color: var(--muted-foreground, #4b5563); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-doc-panel__outline button:hover { color: var(--foreground, #111); background: var(--muted, #f9fafb); }
+@media (max-width: 900px) {
+  .kb-doc-panel__preview { padding-right: 0; }
+  .kb-doc-panel__outline { position: static; width: auto; max-height: 150px; margin-bottom: 16px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; }
+}
+.kb-doc-panel__editor {
+  outline: none;
+  min-height: 200px;
+}
+
 .chat-panel__bar {
   flex-shrink: 0;
   display: flex;
@@ -4077,13 +4280,17 @@ html, body, #root {
   --mac-tree-4: #8dc8e0;
   --mac-shadow-soft: 0 1px 2px rgba(80, 90, 100, 0.04), 0 8px 24px rgba(80, 90, 100, 0.06);
 }
+.tasks-view,
+.learner-home {
+  --td-navbar-height: 48px;
+  padding-top: var(--td-navbar-height);
+}
 .tasks-view {
   flex: 1;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding-top: 56px;
   background: linear-gradient(170deg, #f5fcfb 0%, #f7f9f9 55%, #f5f9f9 100%);
 }
 /* 工单卡片列表：唯一滚动区（filters 在其外固定，对齐历史工单布局） */
@@ -4093,7 +4300,7 @@ html, body, #root {
   overflow: auto;
 }
 /* 任务卡片（马卡龙极简：surface-card 白卡 + 柔和阴影 + 大圆角，状态为唯一带色文字） */
-.tasks-cards { padding: 8px 14px 24px; }
+.tasks-cards { padding: 16px 14px 24px; } /* 顶部多留 8px：容纳「已到期」角标悬出卡片上边缘 */
 .task-card2 {
   background: color-mix(in oklab, var(--card) 92%, transparent);
   border-radius: var(--radius-2xl);
@@ -4106,6 +4313,62 @@ html, body, #root {
 }
 .task-card2:hover {
   border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+}
+/* 「待我处理」分类下已到期工单：红色闪烁边框提醒优先处理（置顶排序见后端 overdueFirst）；
+   颜色统一走 --overdue（图 2 参数 oklch(58% .22 27)）；边框加粗到 2px（图 2 参考），
+   加粗后内容区收窄 1px，同步补偿内边距 */
+.task-card2--overdue-flash {
+  position: relative;
+  border-width: 2px;
+  border-color: var(--overdue);
+  padding: 13px 15px;
+  animation: task-card2-overdue-flash 1.4s ease-in-out infinite;
+}
+.task-card2--overdue-flash:hover {
+  border-color: var(--overdue);
+}
+@keyframes task-card2-overdue-flash {
+  0%, 100% {
+    border-color: var(--overdue);
+    box-shadow: var(--shadow-soft);
+  }
+  50% {
+    border-color: color-mix(in oklab, var(--overdue) 62%, white);
+    box-shadow: 0 0 8px 2px color-mix(in oklab, var(--overdue) 45%, transparent);
+  }
+}
+/* 已到期 + 产品类卡片（需求/版本/基线缺陷）：流动边框让位于红色警示边框，
+   覆盖伪元素为红色并闪烁（原生 border 已被产品样式隐藏，靠伪元素画框） */
+.task-card2--overdue-flash[data-ticket-type="requirement"]::before,
+.task-card2--overdue-flash[data-ticket-type="release"]::before,
+.task-card2--overdue-flash[data-ticket-type="fix"]::before,
+.task-card2--overdue-flash[data-ticket-type="bug"][data-product-tone="bug"]::before {
+  background: var(--overdue);
+  animation: task-card2-overdue-border-flash 1.4s ease-in-out infinite;
+}
+@keyframes task-card2-overdue-border-flash {
+  0%, 100% { background: var(--overdue); }
+  50% { background: color-mix(in oklab, var(--overdue) 62%, white); }
+}
+/* 「已到期」角标（图 2 样式）：贴在卡片左上角边框上（半悬在边框外），
+   红底白字；绝对定位不挤占卡片布局 */
+.task-card2__overdue-tag {
+  position: absolute;
+  top: -9px;
+  left: 14px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--overdue);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .task-card2:active {
   transform: translateY(1px);
@@ -4324,16 +4587,36 @@ html, body, #root {
 .task-card2__status-tag[data-status="pending"],
 .task-card2__status-tag[data-status="paused"] { color: var(--blue-2); }
 .task-card2__status-tag[data-status="resolved"] { color: var(--blue-1); }
+/* 工单类型标签：所有工单统一显示在卡片右上角（收藏星标左侧，图 1 样式） */
 .task-card2__type {
   flex-shrink: 0;
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-}
-.task-card2[data-ticket-type="bug"][data-product-tone="bug"] .task-card2__type {
+  display: inline-flex;
+  align-items: center;
   padding: 1px 8px;
   border-radius: 999px;
-  background: var(--product-ticket-soft);
-  color: var(--product-ticket-text);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+/* 知识补充单：蓝色调胶囊（原 head 区标签迁移至此） */
+.task-card2__type--kb {
+  color: #0e7490;
+  background: #e0f2fe;
+}
+/* 需求单 / 版本单 / 基线缺陷：沿用产品色调软色胶囊（原 meta 行标签迁移至此） */
+.task-card2[data-ticket-type="requirement"] .task-card2__type:not(.task-card2__type--kb) {
+  background: var(--product-ticket-soft, var(--requirement-soft));
+  color: var(--product-ticket-text, var(--requirement-text));
+}
+.task-card2[data-ticket-type="release"] .task-card2__type:not(.task-card2__type--kb) {
+  background: var(--product-ticket-soft, var(--release-soft));
+  color: var(--product-ticket-text, var(--release-text));
+}
+.task-card2[data-ticket-type="fix"] .task-card2__type:not(.task-card2__type--kb) {
+  background: var(--product-ticket-soft, var(--fix-soft));
+  color: var(--product-ticket-text, var(--fix-text));
 }
 /* 关注星标：头部最右侧；未关注描边灰，已关注金色实心（内联 lucide Star 用 fill=currentColor） */
 .task-card2__star {
@@ -4810,10 +5093,11 @@ html, body, #root {
   flex-shrink: 0;
   z-index: 5;
   background: linear-gradient(170deg, #f5fcfb 0%, #f7f9f9 55%, #f5f9f9 100%);
-  padding: 8px 14px 10px;
+  padding: 8px 14px 6px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  --task-chip-inset: clamp(4px, 10vw - 28px, 12px);
 }
 /* 搜索：白卡圆角胶囊 + 图标 */
 .tasks-view__search-row {
@@ -4847,22 +5131,21 @@ html, body, #root {
 .tasks-view__view-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px 10px;
   flex-wrap: wrap;
-  margin-top: 8px;
-  margin-bottom: 4px;
-  padding: 0 4px;
+  padding-top: 1px;
 }
 .tasks-view__view-toggle-track {
   display: inline-flex;
-  padding: 3px;
+  padding: 2px;
   border-radius: 999px;
   background: transparent;
   border: 1px solid var(--border);
 }
 .tasks-view__view-toggle-btn {
-  padding: 4px 12px;
+  padding: 4px var(--task-chip-inset);
   font-size: 12px;
+  line-height: 16px;
   font-weight: 600;
   border-radius: 999px;
   border: none;
@@ -4887,17 +5170,26 @@ html, body, #root {
   flex-shrink: 0;
   margin-right: 2px;
 }
+.tasks-view__sort-option,
+.tasks-view__filter-chip,
+.tasks-filter-btn,
+.tasks-view__relevance-tab,
+.tasks-view__sub-tab {
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 var(--task-chip-inset);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
 .tasks-view__sort-option {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 5px 12px;
   border: none;
   border-radius: 999px;
   background: #fff;
-  font-size: 12px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -4910,30 +5202,90 @@ html, body, #root {
 .tasks-view__sort-arrow {
   font-size: 11px;
 }
-.tasks-view__filter-row {
+.tasks-view__relevance-tabs {
   display: flex;
-  align-items: center;
   gap: 8px;
 }
-.tasks-view__filter-chips {
-  flex: 1;
+.tasks-view__relevance-tab {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  padding-inline: calc(var(--task-chip-inset) + 3px) calc(var(--task-chip-inset) + 9px);
+  border: 1px solid var(--gray-light, #e0e0e0);
+  border-radius: 999px;
+  background: #fff;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+.tasks-view__relevance-tab:hover {
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+.tasks-view__relevance-tab.is-active {
+  background: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+}
+.tasks-view__sub-tabs {
+  display: flex;
+  gap: 8px;
+  margin-top: -5px;
+  padding: 6px 7px 0 0;
+  scroll-padding-inline-end: 7px;
   overflow-x: auto;
   overflow-y: hidden;
   white-space: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  /* 顶部留白：容纳角标超出胶囊的部分，避免被 overflow-y: hidden 裁掉 */
-  padding-top: 8px;
 }
-.tasks-view__filter-chips::-webkit-scrollbar {
+.tasks-view__sub-tabs::-webkit-scrollbar {
   display: none;
 }
-/* PC 桌面端鼠标拖拽横滑时光标提示（useHorizontalScroll 加的类） */
-.tasks-view__filter-chips.is-dragging { cursor: grabbing; user-select: none; }
-/* 分组分隔符：区分「相关性」与「工单状态」过滤组，避免被误认为同一组 */
+.tasks-view__sub-tab {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--gray-light, #e0e0e0);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+.tasks-view__sub-tab.is-active {
+  background: var(--blue-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+/* 业务周期 / 工作分类 / 全量筛选：同一行（图 1 三行合并，标签名去掉只留值） */
+.tasks-view__cycle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: visible;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.tasks-view__cycle-row::-webkit-scrollbar {
+  display: none;
+}
+/* 全量筛选按钮：漏斗 + 文字 + 下箭头（图 1 样式） */
+.tasks-filter-btn--full {
+  border-color: var(--gray-light, #e0e0e0);
+  background: #fff;
+  color: var(--muted-foreground);
+}
+/* 分组分隔符：区分「业务周期 / 工作分类 / 全量筛选」同行的分组，避免被误认为同一组 */
 .tasks-view__filter-divider {
   flex-shrink: 0;
   align-self: center;
@@ -4945,12 +5297,9 @@ html, body, #root {
 .tasks-view__filter-chip {
   position: relative;
   flex-shrink: 0;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -4976,7 +5325,7 @@ html, body, #root {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 28vw;
-  font-weight: 600;
+  font-weight: inherit;
 }
 /* 选中具体项目时下拉箭头轻微上翘，提示可收起 */
 .tasks-view__filter-chip--dropdown.is-active .tasks-view__filter-chip-value {
@@ -5005,12 +5354,9 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -10351,7 +10697,6 @@ html, body, #root {
   .tabbar-shell__content .suggested-questions,
   .tabbar-shell__content .chat-tools-wrap,
   .tabbar-shell__content .tasks-view__filters,
-  .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
   /* 历史工单页：工具栏（搜索框 + 状态 tab）与下方卡片列表收进同一 768px 居中容器，
      三者左右边界对齐（此前工具栏全宽、卡片居中，PC 端两者不齐） */

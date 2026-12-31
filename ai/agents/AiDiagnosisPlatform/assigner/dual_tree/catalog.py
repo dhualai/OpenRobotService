@@ -45,6 +45,15 @@ class SkillLeaf:
     role_by_user: dict[str, str] = field(default_factory=dict)
     dotted_engineer_ids: list[str] = field(default_factory=list)
     node_kind: str = "leaf"
+    parent_id: str = ""
+    vehicle_models: list[str] = field(default_factory=list)
+
+    def matching_models(self, text: str) -> list[str]:
+        """按完整型号保留专项依据，不用前缀或模糊匹配决定个人归属。"""
+        return [
+            model for model in self.vehicle_models
+            if re.search(r"(?<![a-z0-9])" + re.escape(model) + r"(?![a-z0-9])", text, re.I)
+        ]
 
     @property
     def parent_name(self) -> str:
@@ -97,7 +106,7 @@ class Catalog:
 
 
 def parse_vehicle_models(raw: Optional[str]) -> list[str]:
-    """把组织节点上「XSC121、XS081」形式的车型串切分为规范列表。"""
+    """解析节点车型列表。只有组织节点的车型用于部门锚定。"""
     text = (raw or "").strip()
     if not text:
         return []
@@ -239,6 +248,8 @@ def _load_from_resp_trees(
             role_by_user=role_by_user,
             dotted_engineer_ids=list(dict.fromkeys(dotted_links_by_node.get(n.id, []))),
             node_kind=(n.node_kind or "leaf").strip(),
+            parent_id=str(n.parent_id),
+            vehicle_models=parse_vehicle_models(getattr(n, "vehicle_models", None)),
         ))
 
     # ── 2. 构建组织树节点 + 车型锚点 ──

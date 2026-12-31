@@ -1,0 +1,64 @@
+{
+  "id": "door-offline-monitor",
+  "name": "自动门离线巡检插件",
+  "version": "1.0.0",
+  "type": "service",
+  "entry": "plugin:run_once",
+  "description": "定时分页查询 USP 外设门列表，筛出已启用（enable=true）但连接状态为 OFFLINE 的自动门，输出离线门数量与门 id/名称清单；只读，不修改任何门配置。",
+  "usp_compat": {
+    "usp_version": "2.11.4",
+    "min_usp_version": "2.11.4",
+    "catalog_version": "3.0"
+  },
+  "interfaces": [
+    {
+      "id": "devicePlatform.door.queryDoors",
+      "method": "GET",
+      "path": "/peripheralPlatform/door/queryDoors",
+      "usage": "分页查询外设门列表（page/size），只读获取门的 enable 与 connectionState 字段"
+    }
+  ],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "usp_base_url": {
+        "type": "string",
+        "description": "USP 服务地址，例如 http://127.0.0.1:8080"
+      },
+      "usp_token": {
+        "type": "string",
+        "description": "USP 访问令牌（Bearer Token），为空表示不带认证头"
+      },
+      "page_size": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 500,
+        "description": "分页拉取时每页条数"
+      },
+      "max_pages": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "单轮巡检最多翻页数，防止异常数据导致无限翻页"
+      },
+      "http_timeout_seconds": {
+        "type": "number",
+        "minimum": 1,
+        "description": "单次 HTTP 请求超时时间（秒）"
+      },
+      "poll_interval_seconds": {
+        "type": "number",
+        "minimum": 1,
+        "description": "常驻循环模式下的巡检轮询间隔（秒）"
+      }
+    },
+    "required": ["usp_base_url"]
+  },
+  "permissions": ["http:usp:read"],
+  "acknowledged_danger": false,
+  "notes": "只读巡检插件：仅调用查询类接口，不创建/修改/删除任何门配置或任务。",
+  "generated_by": {
+    "agent": "usp-plugin-dev-agent",
+    "skill_version": "0.4.0",
+    "model": "deepseek-flash"
+  }
+}

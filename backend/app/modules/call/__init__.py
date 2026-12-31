@@ -12,6 +12,7 @@ from app.modules.call.api.attachment import router as attachment_router
 from app.modules.call.api.artifact import router as artifact_router
 from app.modules.call.api.feedback import router as feedback_router
 from app.modules.call.api.kb import router as kb_router
+from app.modules.call.api.usp_releases import router as usp_releases_router
 
 call_router = APIRouter(prefix="/call", tags=["call"])
 
@@ -23,3 +24,4 @@ call_router.include_router(attachment_router)
 call_router.include_router(artifact_router)
 call_router.include_router(feedback_router)
 call_router.include_router(kb_router)
+call_router.include_router(usp_releases_router)
