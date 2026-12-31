@@ -238,7 +238,7 @@ async def test_normal_resolution_and_assignment_guards(lab, monkeypatch):
         async def run_sync(fn, *args):
             return fn(db, *args)
 
-        async_db = SimpleNamespace(run_sync=run_sync)
+        async_db = SimpleNamespace(run_sync=run_sync, refresh=AsyncMock(side_effect=db.refresh))
         with pytest.raises(HTTPException, match="同时发布"):
             await TicketService.update_ticket_status(async_db, 1590, TaskStatus.RESOLVED)
         for fields in ({"status": TaskStatus.RESOLVED}, {"status": TaskStatus.CLOSED}, {"metadata_info": {}}):
