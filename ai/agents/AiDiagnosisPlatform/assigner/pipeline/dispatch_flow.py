@@ -19,7 +19,6 @@
     【Step 7 兜底】本单对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip
 """
 
-import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from ai.core.logging import get_logger
@@ -51,30 +50,28 @@ def _project_snapshot(db, row):
     """仅补齐当前派单快照，不写项目表。已有 ID 即使失效也不按姓名另找人。"""
     manager_id = (row.project_manager_id or "").strip() or None
     name = (row.project_manager or "").strip()
-    if not manager_id and name and row.code != "000":
+    contact_id = (row.contact_person_id or "").strip() or None
+    contact = (getattr(row, "contact_person", None) or "").strip()
+    missing = {n for uid, n in ((manager_id, name), (contact_id, contact)) if not uid and n}
+    if missing and row.code != "000":
         from ai.core.database import User
         from sqlalchemy import func
         from sqlalchemy.exc import SQLAlchemyError
         try:
             matches = db.query(User.id, User.name).filter(
-                User.status == "active", func.trim(User.name) == name,
+                User.status == "active", func.trim(User.name).in_(missing),
             ).all()
         except SQLAlchemyError:
-            logger.warning("核对项目经理姓名失败，保留项目对接人和项目归属")
+            logger.warning("核对项目人员姓名失败，保留已有 ID 和项目归属")
         else:
             # 数据库排序规则可能忽略大小写，仍以去除首尾空白后的完整姓名为准。
-            ids = [uid for uid, actual in matches if (actual or "").strip() == name]
-            if len(ids) == 1:
-                manager_id = ids[0]
-    return _Project(row.code, row.name, row.contact_person_id, manager_id, name)
+            def unique_id(person):
+                ids = [uid for uid, actual in matches if person and (actual or "").strip() == person]
+                return ids[0] if len(ids) == 1 else None
 
-_YAORENBA_PROJECT_MARKER = "摇人吧服务号"
-_FIELD_TEXT_MARKERS = (
-    "车号", "车端", "地图", "路径规划", "锁区", "任务下发",
-    "货叉", "现场任务", "雷达", "车辆",
-)
-_VEHICLE_ID = re.compile(r"[A-Za-z]{2,}-\d+")
-
+            manager_id = manager_id or unique_id(name)
+            contact_id = contact_id or unique_id(contact)
+    return _Project(row.code, row.name, contact_id, manager_id, name)
 
 def _user_id(value: Optional[str]) -> Optional[str]:
     """兼容用户名和用户 ID，身份服务不可用时保留原值。"""
@@ -86,24 +83,6 @@ def _user_id(value: Optional[str]) -> Optional[str]:
         return (to_user_id(value) or value).strip() or None
     except Exception:
         return value
-
-
-def _is_yaorenba_field_entry(ticket) -> bool:
-    """项目名被收成摇人吧，正文却是现场的车、地图或任务。只加提醒，不改派。"""
-    project = (getattr(ticket, "project_name", None) or "").replace(" ", "").replace("\u3000", "")
-    if _YAORENBA_PROJECT_MARKER not in project:
-        return False
-    if (getattr(ticket, "robot_type", None) or "").strip():
-        return True
-    if (getattr(ticket, "fault_code", None) or "").strip():
-        return True
-    text = "\n".join(
-        str(getattr(ticket, name, None) or "")
-        for name in ("title", "problem_description", "diagnosis_problem_summary", "location")
-    )
-    if _VEHICLE_ID.search(text):
-        return True
-    return any(marker in text for marker in _FIELD_TEXT_MARKERS)
 
 
 def _fallback_candidate(rank: int, eng: EngineerProfile) -> Dict:
@@ -187,7 +166,12 @@ class DispatchFlow:
         if project:
             ticket_context = ticket_context.model_copy(update={
                 "project_verified": True, "project_id": project.code, "project_name": project.name,
-                "project_manager_id": project.project_manager_id,
+            })
+            # 产品项目只是提单入口，不能把其管理员当成现场负责人或兜底人。
+            if ticket_context.project_scope != "现场项目":
+                project = None
+            ticket_context = ticket_context.model_copy(update={
+                "project_manager_id": project.project_manager_id if project else None,
             })
         contact_assignee_id = self._resolve_contact_assignee(ticket_context, project)
         contact_name = None
@@ -235,6 +219,7 @@ class DispatchFlow:
         # 模糊强信号直接兜底，其余工单优先由双树决策。
         severe = match_vague_strong_signal(ticket_context, self._config)
         result = None
+        routing = {}
         if not severe:
             from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import run_dual_tree
             result = await run_dual_tree(
@@ -243,7 +228,7 @@ class DispatchFlow:
                 prev_assignee_id=self._resolve_prev_assignee_id(ticket_context),
                 contact_assignee_id=contact_assignee_id,
                 creator_id=self._resolve_creator_id(ticket_context),
-                config=self._config,
+                config=self._config, routing=routing,
             )
 
         source = "双树派单"
@@ -253,14 +238,17 @@ class DispatchFlow:
             logger.info(f"{ltag} {reason} → {source}")
             result = self._run_step7(
                 project, contact_assignee_id, contact_name, engineer_profiles, reason, ltag,
+                domain=routing.get("primary_domain"),
             )
+            if routing:
+                result.profile = {**(result.profile or {}), "dual_tree": routing}
         return self._finalize_assignment(
             ticket_context, result, engineer_profiles, source, ltag, specified_unresolved,
             pref_incomplete_first_guard=pref_incomplete_first_guard, preferred_id=pref_raw,
         )
 
     def _run_step7(
-        self, row, contact_id, contact_name, engineers, reason, ltag,
+        self, row, contact_id, contact_name, engineers, reason, ltag, *, domain=None,
     ) -> AssignmentResult:
         """对接人 → 本单项目经理 → 配置项目经理。都空则返回未指派结果（写 tip，不编造接单人）。
 
@@ -275,7 +263,9 @@ class DispatchFlow:
             return uid
 
         pm_id, pm_name = self._pm_from_row(row, engineers, users)
-        cfg_id, cfg_name = self._config_project_manager(users) or (None, None)
+        from ..settings import product_coordinator
+        coordinator = product_coordinator(self._config, domain, users)
+        cfg_id, cfg_name = coordinator or self._config_project_manager(users) or (None, None)
         result = self._fallback_decision.decide(
             contact_id=valid_id(contact_id, "项目对接人"), contact_name=contact_name,
             project_pm_id=valid_id(pm_id, "项目经理"), project_pm_name=pm_name,
@@ -299,7 +289,7 @@ class DispatchFlow:
         elif result.engineer_id == pm_id:
             role = "本项目的项目经理"
         else:
-            role = "默认项目经理"
+            role = f"{domain}项目负责人" if coordinator else "默认项目经理"
         name = result.engineer_name if result.engineer_name != result.engineer_id else ""
         why = "目前描述不足以判断具体问题" if reason == REASON_VAGUE else "暂未找到职责明确匹配的工程师"
         result.reasoning = f"{why}，先由{role}{name}协助确认负责团队。"
@@ -319,7 +309,7 @@ class DispatchFlow:
         self._log_assignment_result(ticket, result, candidates, source, ltag, winner=winner)
         # 直派已包含指定人画像和匹配标记，不能用倾向人或双树画像覆盖。
         if direct:
-            return self._stamp_yaorenba_field_entry(ticket, result)
+            return result
         if winner is not None:
             profile = winner.dispatch_profile()
             if "dual_tree" in (result.profile or {}):
@@ -340,16 +330,6 @@ class DispatchFlow:
                 prof["pref_incomplete_first_guard"] = True
             result.profile = prof
 
-        return self._stamp_yaorenba_field_entry(ticket, result)
-
-    def _stamp_yaorenba_field_entry(self, ticket, result):
-        """摇人吧项目名碰上现场内容时只打提醒标记，不改派。"""
-        if not _is_yaorenba_field_entry(ticket):
-            return result
-        prof = dict(result.profile or {})
-        prof["yaorenba_field_entry"] = True
-        result.profile = prof
-        logger.info(f"[派单:{getattr(ticket, 'id', '')}] 摇人吧入口与现场内容不一致，已写提醒")
         return result
 
     def _log_assignment_result(

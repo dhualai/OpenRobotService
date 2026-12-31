@@ -143,6 +143,13 @@ async def test_planner_exposes_code_tools_and_parses_them(monkeypatch, make_stat
     assert "search_code" in names and "lookup_fact" in names
     assert "代码事实工具" in seen["system_prompt"]
     assert "严禁" in seen["system_prompt"] or "绝不出现" in seen["system_prompt"]
+    # 诊断场景主动核查（不等用户说「看代码」）；知识库与代码工具可并行
+    assert "默认主动调用代码工具核查" in seen["system_prompt"]
+    assert "不要等用户明确要求查看代码" in seen["system_prompt"]
+    assert "不要为了保险调用代码工具" not in seen["system_prompt"]
+    schema_desc = {t["function"]["name"]: t["function"]["description"] for t in seen["tools"]}
+    assert "无需用户明确要求查看代码" in schema_desc["search_code"]
+    assert "无需用户明确要求查看代码" in schema_desc["lookup_fact"]
 
     # 场景隔离：提单收集/草稿/快速提单/车型模式不暴露
     assert code_tools_ready(make_state(ticket_collecting=["device"]), memory) is False
@@ -275,6 +282,7 @@ async def test_diagnosis_tool_loop_code_tools_budget_guard_and_status(
     first_messages, first_tools = platform._llm_client.messages_seen[0]
     assert {"search_code", "lookup_fact", "search_version_diff", "read_code"}.issubset(set(first_tools))
     assert "内部证据" in first_messages[0]["content"] or "内部推理" in first_messages[0]["content"]
+    assert "默认主动调用代码工具核查" in first_messages[0]["content"]
     # 答案解析经过输出守卫：路径已被清掉
     tokens = "".join(e["data"] for e in events if e["event"] == "token")
     assert "避障模式默认 31" in tokens

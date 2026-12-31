@@ -21,7 +21,7 @@ from app.modules.admin.api.knowledge_challenge import AnswerBody, router
 from app.modules.admin.services import knowledge_challenge as challenges
 from app.modules.admin.services import knowledge_challenge_attachments as files
 from backend.tests.test_knowledge import actor, db
-from backend.tests.test_knowledge_challenge import admin, after_deadline, published, submitted
+from backend.tests.test_knowledge_challenge import admin, after_deadline, approve, published, submitted
 
 
 @pytest.fixture
@@ -152,6 +152,7 @@ async def test_attachments_remain_private_until_publication_and_follow_edit_hist
     assert answer.draft_attachments is None
     after_deadline(monkeypatch)
     await challenges.settle(db, challenge["id"])
+    await approve(db, challenge["id"], answer.id)
     answer.attachments = [first["id"]]
     await db.commit()
     result = await challenges.community_result(db, actor("voter"), challenge["id"])
@@ -281,21 +282,23 @@ async def test_hidden_answers_and_questions_do_not_expose_document_downloads(db,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("privilege", [{"is_admin": True}, {"permissions": ["admin"]}, {"can_manage_knowledge_challenges": True}, {}])
-async def test_publisher_display_uses_users_name_only_for_administrators(db, monkeypatch, privilege):
+@pytest.mark.parametrize("privilege, allowed", [({"is_admin": True}, False), ({"permissions": ["admin"]}, False),
+    ({"permissions": ["backend:knowledge-challenge:manage"]}, True), ({"can_manage_knowledge_challenges": True}, True), ({}, False)])
+async def test_publisher_display_uses_users_name_only_for_administrators(db, monkeypatch, privilege, allowed):
     publisher = await db.get(UserDB, "reviewer")
     publisher.wechat_openid = "wx-publisher-openid"
     await db.commit()
     challenge = await published(db)
     reader = {**actor("voter"), **privilege}
     responses = [(await challenges.listing(db, reader))["items"][0], await challenges.detail(db, reader, challenge["id"])]
-    await submitted(db, challenge["id"])
+    answer = await submitted(db, challenge["id"])
     after_deadline(monkeypatch)
     await challenges.settle(db, challenge["id"])
+    await approve(db, challenge["id"], answer.id)
     responses.append(await challenges.community_result(db, reader, challenge["id"]))
     for response in responses:
         serialized = json.dumps(response, ensure_ascii=False)
-        if privilege:
+        if allowed:
             assert response["publisher_username"] == publisher.name == "审核丙"
         else:
             assert "publisher_username" not in response
@@ -329,7 +332,7 @@ async def test_missing_publisher_name_does_not_fall_back_to_account_or_wechat_id
     publisher.wechat_openid = "wx-publisher-openid"
     await db.commit()
     challenge = await published(db)
-    reader = {**actor("voter"), "is_admin": True}
+    reader = admin("voter")
     responses = [(await challenges.listing(db, reader))["items"][0], await challenges.detail(db, reader, challenge["id"])]
     for response in responses:
         assert response["publisher_username"] == name
@@ -342,7 +345,7 @@ async def test_missing_publisher_does_not_break_administrator_display(db):
     challenge = await published(db)
     db.session.delete(await db.get(UserDB, "reviewer"))
     await db.commit()
-    assert (await challenges.detail(db, {**actor("voter"), "is_admin": True}, challenge["id"]))["publisher_username"] is None
+    assert (await challenges.detail(db, admin("voter"), challenge["id"]))["publisher_username"] is None
 
 
 def test_attachment_migration_preserves_existing_answers_and_is_idempotent():

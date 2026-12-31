@@ -74,7 +74,11 @@ p.usp-hint { margin: 8px 0; line-height: 1.6; }
 .usp-product select, .usp-editor select, .usp-editor input[type='text'], .usp-editor input:not([type]) { min-width: 0; border: 1px solid #e3eaed; border-radius: 18px; padding: 8px 12px; font: inherit; font-size: 12px; color: inherit; background: #fff; }
 .usp-product button:focus-visible, .usp-product a:focus-visible, .usp-product select:focus-visible, .usp-editor :focus-visible { outline: 2px solid #4badd4; outline-offset: 3px; }
 .usp-version-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 18px 20px; background: linear-gradient(105deg, #dfedf4 0%, #eff7f9 60%, #fff 100%); }
+.usp-version-banner__heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; }
 .usp-version-banner__number { margin: 5px 0; font-size: 22px; font-weight: 700; color: #2c526b; }
+.usp-version-schedule { display: grid; gap: 2px; color: #38556b; font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.usp-version-schedule > span::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; background: #29916c; }
+.usp-version-schedule > span + span::before { background: #357fc1; }
 .usp-version-progress { margin: 8px 0 0; max-width: 340px; }
 .usp-version-progress__summary { display: flex; justify-content: space-between; gap: 20px; font-size: 12px; color: #477d9f; margin-bottom: 6px; }
 .usp-version-progress__track { height: 8px; min-width: 180px; border-radius: 8px; overflow: hidden; background: #dceaf1; }

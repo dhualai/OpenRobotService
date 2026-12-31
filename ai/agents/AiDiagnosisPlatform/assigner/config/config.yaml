@@ -47,6 +47,10 @@ vague_strong_signals:
 # ══════════════════════════════════════════════════════════════════
 project_manager_id: "oD5oY3e8Lpa689OQHmGRV-kVcVIc"
 project_manager_name: 毛梦晴
+# 按实际业务主领域协调空岗，与提单入口、现场项目经理、产品经理分开。
+product_coordinators:
+  调度系统: 毛梦晴
+  摇人吧: 罗昊
 
 # ══════════════════════════════════════════════════════════════════
 # 4. 归档审核人派审（提交归档报告时）
@@ -86,3 +90,4 @@ dual_tree:
     parallel_domains: true
     # 判领域与叶子权重合并成一次 LLM 调用（少一轮串行往返；解析失败自动退回两步）。
     merge_judge_weigh: true
+    skill_vectors: true

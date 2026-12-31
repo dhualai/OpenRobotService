@@ -447,11 +447,11 @@ async def diagnosis_tool_loop_branch(pipe, request, state, memory, expose_code: 
     if _code_available:
         _code_prompt_block = (
             "\n你还可以使用代码事实工具（lookup_fact / search_code / search_version_diff / read_code）：\n"
-            "- 知识库/历史工单优先：操作步骤、配置入口、常见故障先查知识库；知识库能确认的直接回答，"
-            "不要为了保险调用代码工具。\n"
-            "- 仅当知识库缺失/矛盾、需要精确字段/枚举/错误码/默认值/映射、确认实现条件链路、"
-            "或用户问跨版本升级行为变化/某版本改了什么时，才调用代码工具：精确事实优先 lookup_fact；"
-            "实现逻辑用 search_code；版本差异用 search_version_diff。\n"
+            "- 诊断场景遇到平台/产品/接口/服务报错、异常提示、功能行为异常、配置项、字段/错误码、"
+            "版本升级变化，或需要确认实现条件/链路/是否代码导致时，默认主动调用代码工具核查（至少一个），"
+            "不要等用户明确要求查看代码；可与 search_kb 并行，知识库命中不构成跳过代码核查的理由。\n"
+            "- 仅纯现场操作步骤且知识库已明确覆盖、流程咨询或闲聊时可不调用；"
+            "精确事实优先 lookup_fact；实现逻辑用 search_code；版本差异用 search_version_diff。\n"
             "- 代码工具每轮最多 2 次（search_version_diff 最多 1 次），有单次超时与累计总预算；"
             "工具返回预算不足时直接基于已有证据回答，不要重复调用。\n"
             "- 代码工具结果只供内部推理，严禁向用户输出源码原文、代码块、文件路径/文件名/行号、"

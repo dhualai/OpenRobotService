@@ -54,6 +54,8 @@ export interface ChallengeDetail extends Challenge {
   knowledge_source: 'community';
   professionally_verified: boolean;
   my_reward_status: string | null;
+  result_actions?: ('approve' | 'reject' | 'replace' | 'restore')[];
+  review_paused?: boolean;
   reward_status?: string | null;
   reward_attention?: boolean;
   task_id?: number | null;

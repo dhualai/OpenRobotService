@@ -436,7 +436,8 @@ class TestDualTreeAdapterAndArbitration:
         assert "责任模块=" not in llm.prompts[2]
         assert "命中节点=[" in llm.prompts[2]
         assert len(llm.prompts) == 3
-        assert llm.prompts[2].count("当前职责=调度统筹 / 路径规划 / 单车路径规划") == 2
+        assert llm.prompts[2].count("当前职责=单车路径规划（目录：路径规划）") == 2
+        assert "当前职责=调度统筹" not in llm.prompts[2]
         assert llm.prompts[2].count("：单车算路") == 1
         assert "常规路径规划、充电休息" not in llm.prompts[2]
 

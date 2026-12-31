@@ -71,7 +71,7 @@ class StateBody(Version):
 
 
 class OverrideBody(Version):
-    action: Literal["reject", "replace", "restore"]
+    action: Literal["approve", "reject", "replace", "restore"]
     reason: str = Field(min_length=1, max_length=2000)
     answer_id: int | None = Field(default=None, gt=0)
 
@@ -83,9 +83,9 @@ class OverrideBody(Version):
         return value.strip()
 
     @model_validator(mode="after")
-    def replacement_required(self):
-        if self.action == "replace" and self.answer_id is None:
-            raise ValueError("请选择新的最佳回答")
+    def answer_required(self):
+        if self.action in ("approve", "replace") and self.answer_id is None:
+            raise ValueError("请选择最佳回答")
         return self
 
 

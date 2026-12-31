@@ -2031,9 +2031,16 @@ class TicketService:
         # ── DRAFT→NEW 启动：可选手动指派处理人 ──
         # 前端启动草稿时，如果用户选了处理人 → 这里直接写 assigned_to；
         # 如果没选 → assigned_to 参数为 None，后续 step 初始化完会触发 AI 派单 Worker。
+        # 同时把「旧处理人 / 新处理人」快照挂到 ticket 上，供路由层写 ASSIGN 操作日志
+        # （修复：退回后重启并手动指派时，动态里只显示状态推进、不显示派给了谁）。
+        _op_previous_assignee = ticket.assigned_to
         if assigned_to:
             from app.core.user_identity import to_user_id
             ticket.assigned_to = to_user_id(assigned_to) or assigned_to
+        ticket._op_assign_snapshot = {
+            "previous_assignee": _op_previous_assignee,
+            "new_assignee": ticket.assigned_to if assigned_to else None,
+        }
 
         if status == TicketStatus.RESOLVED:
             ticket.resolved_at = func.now()
