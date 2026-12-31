@@ -598,7 +598,7 @@ def put_release(
             customer_content=body.customer_content, publish_customer=body.publish_customer,
             change_records=[c.model_dump() for c in body.change_records] if body.change_records is not None else None,
             feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
-            commit=False,
+            commit=False, completing_task=task is not None,
         )
         if task:
             comment = usp_release_completion.complete(db, task, settings, actor)

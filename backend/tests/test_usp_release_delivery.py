@@ -187,7 +187,7 @@ def test_reentry_drops_old_token_and_can_republish_after_acceptance(lab):
     with sessions.begin() as db:
         db.get(Task, 1590).status = TaskStatus.CLOSED
     with sessions() as db:
-        result = publish(db)
+        result = publish(db, customer_text="验收后的客户修订稿")
         assert not result.get("completed_release_task_id")
         assert db.get(Task, 1590).status == TaskStatus.CLOSED
     with sessions.begin() as db:
@@ -277,8 +277,8 @@ async def test_completion_notifies_reporter_and_acknowledged_principal_once_afte
     monkeypatch.setattr(svc.NotificationUtils, "send_ticket_update_notification", notify)
     tasks = BackgroundTasks()
     with sessions() as db:
-        for _ in range(2):
-            body = usp.ReleaseUpdate(content="研发", customer_content="客户", tip="", publish=True,
+        for customer in ("客户", "客户修订稿"):
+            body = usp.ReleaseUpdate(content="研发", customer_content=customer, tip="", publish=True,
                                      publish_customer=True, revision=usp.get_release(V, db, EDITOR)["revision"])
             usp.put_release(V, body, db, EDITOR, tasks)
     notify.assert_not_awaited()

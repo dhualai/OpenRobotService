@@ -571,3 +571,60 @@ def test_field_reference_does_not_prove_unrelated_claims(field):
     item = analysis.assess({"id": "1", "title": "库区筛选", "type": "requirement"}, baseline, answer)
     assert item["kind"] == "待核对" and "evidence_ref" not in item
     assert not item.get("related_feature_ids")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sqlite", "mysql"])
+async def test_update_only_changed_editions_with_full_history(engine, lab, request, monkeypatch, agent):
+    sessions = lab[0] if engine == "sqlite" else request.getfixturevalue("mysql_sessions")
+    seed(sessions, monkeypatch)
+    await generation.process_next_generation()
+    with sessions() as db:
+        first = publish(db, usp.get_release(V, db, EDITOR))
+        assert first["completed_release_task_id"] == "1590"
+    await worker.process_next(sessions)
+    for seq, (edit_dev, edit_customer, edit_tip) in enumerate([
+        (False, True, False), (True, False, False), (False, False, True), (True, True, False),
+    ], start=2):
+        with sessions() as db:
+            doc = usp.get_release(V, db, EDITOR)
+            before = db.get(UspVersion, V).version_meta
+            dev = doc["content"] + (" 新研发" if edit_dev else "")
+            customer = doc["customer_content"] + (" 新客户" if edit_customer else "")
+            tip = "新版提示" if edit_tip else doc["tip"]
+            editor = {**EDITOR, "name": f"编辑{seq}"}
+            draft = usp.put_release(V, usp.ReleaseUpdate(content=dev, tip=tip, customer_content=customer,
+                                                        revision=doc["revision"]), db, editor)
+            assert draft["published_at"] == doc["published_at"]
+            assert draft["customer_published_at"] == doc["customer_published_at"]
+            assert db.query(ReconcileJob).count() == seq - 1
+            body = usp.ReleaseUpdate(content=dev, tip=tip, customer_content=customer, publish=True,
+                                     publish_customer=True, revision=draft["revision"])
+            result = usp.put_release(V, body, db, editor)
+            after = db.get(UspVersion, V).version_meta
+            assert result.get("completed_release_task_id") is None
+            assert result["resolved_release_task_id"] == "1590"
+            assert result["draft_content"] is None and result["customer_draft_content"] is None
+            for field in ("head", "published_at", "updated_at", "updated_by_name"):
+                assert (before["release_state"][field] != after["release_state"][field]) == (edit_dev or edit_tip)
+            if not edit_dev and not edit_tip:
+                assert before["release_state"] == after["release_state"]
+            if edit_customer:
+                for field in ("head", "published_at"):
+                    assert before["customer_release_state"][field] != after["customer_release_state"][field]
+            else:
+                assert before["customer_release_state"] == after["customer_release_state"]
+            latest = db.get(Publication, result["evolution"]["publication_id"])
+            assert latest.seq == seq
+            assert latest.editions == {"development": dev, "customer": customer, "tip": tip}
+            assert db.query(Publication).count() == db.query(ReconcileJob).count() == seq
+            assert db.query(TaskComment).count() == db.query(TaskOperationLog).count() == 1
+            with pytest.raises(HTTPException) as exc:
+                usp.put_release(V, body.model_copy(update={"revision": result["revision"]}), db, editor)
+            assert exc.value.status_code == 409 and "最新版本" in exc.value.detail
+            assert db.get(UspVersion, V).version_meta == after
+            assert db.query(Publication).count() == db.query(ReconcileJob).count() == seq
+        await worker.process_next(sessions)
+        with sessions() as db:
+            assert db.get(ReconcileJob, result["evolution"]["publication_id"]).status in ("applied", "needs_review")
+    lab[1].assert_not_awaited()
