@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/stores/auth';
 import UspProduct from '../admin/UspProduct';
@@ -139,6 +139,40 @@ describe('USP 产品页', () => {
   });
 
   afterEach(() => { cleanup(); useAuthStore.setState({ userId: '' }); vi.useRealTimers(); });
+
+  it('手动选版后从需求单返回仍显示所选版本，再返回不会逐个回退选版记录', async () => {
+    api.fetchUspReleaseTask.mockImplementation(async (versionId: string) => ({
+      version_id: versionId,
+      task: versionId === '2.10.0' ? { id: '42', title: '历史版本单', status: 'in_progress', subtasks: [
+        { id: '43', title: '路径优化', ticket_type: 'requirement', status: 'pending' },
+      ] } : null,
+    }));
+    function HistoryControls() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return <><button onClick={() => navigate(-1)}>返回</button><span>{search}</span></>;
+    }
+    render(<MemoryRouter initialEntries={['/admin', '/admin/usp?from=dashboard']}>
+      <HistoryControls />
+      <Routes>
+        <Route path="/admin" element={<span>后台管理</span>} />
+        <Route path="/admin/usp" element={<UspProduct />} />
+        <Route path="/tasks/:id" element={<span>工单详情</span>} />
+      </Routes>
+    </MemoryRouter>);
+
+    fireEvent.change(await screen.findByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
+    fireEvent.click(await screen.findByRole('link', { name: /路径优化/ }));
+    expect(await screen.findByText('工单详情')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue('2.10.0');
+    expect(await screen.findByText('历史版本说明')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /路径优化/ })).toBeInTheDocument();
+    expect(screen.getByText(/from=dashboard/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    expect(await screen.findByText('后台管理')).toBeInTheDocument();
+  });
 
   it('版本排期：切换版本时，开发周和下一测试周跟随所选版本', async () => {
     api.fetchUspManagedVersions.mockResolvedValue(weeklyVersions);
