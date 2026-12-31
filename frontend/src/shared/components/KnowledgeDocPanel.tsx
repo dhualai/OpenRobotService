@@ -37,16 +37,20 @@ function splitInlineSvg(markdown: string): { text: string; svg?: string } {
     const hasShape = /<(rect|path|circle|text|line|polygon)\b/i.test(normalized);
     if (hasShape) {
       const svg = cleanSvg(normalized.includes('</svg>') ? normalized : `${normalized}</svg>`);
-      return { text: markdown.slice(0, svgStart).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+      const consumed = end >= 0 ? end + remainder.slice(end).match(/<\/svg\s*>/i)![0].length : raw.length;
+      return { text: `${markdown.slice(0, svgStart)}${markdown.slice(svgStart + consumed)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
     }
     const placeholder = '<svg xmlns="http://www.w3.org/2000/svg" width="920" height="180" viewBox="0 0 920 180"><rect width="920" height="180" fill="#f7f8fb"/><text x="460" y="90" text-anchor="middle" fill="#5b6575" font-size="16">需求文档示意图</text></svg>';
-    return { text: markdown.slice(0, svgStart).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(placeholder)}` };
+    return { text: `${markdown.slice(0, svgStart)}${markdown.slice(svgStart + raw.length)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(placeholder)}` };
   }
   const start = markdown.search(/(?:\\?\s*)<rect\b/i);
   if (start < 0 || !/<text\b/i.test(markdown.slice(start))) return { text: markdown };
-  const fragment = cleanSvg(markdown.slice(start));
+  const source = markdown.slice(start);
+  const lastTextEnd = source.toLowerCase().lastIndexOf('</text>');
+  const fragment = cleanSvg(lastTextEnd >= 0 ? source.slice(0, lastTextEnd + 7) : source);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="920" height="280" viewBox="0 0 920 280">${fragment}</svg>`;
-  return { text: markdown.slice(0, start).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+  const consumed = lastTextEnd >= 0 ? lastTextEnd + 7 : source.length;
+  return { text: `${markdown.slice(0, start)}${markdown.slice(start + consumed)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
 }
 
 function normalizeInlineHtml(markdown: string): string {
