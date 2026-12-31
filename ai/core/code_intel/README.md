@@ -67,8 +67,9 @@ python3 ai/scripts/code_intel/sync_mirror.py --repos-dir /data/apps/openrobot-co
 - 规划器仅在诊断场景注入代码工具（`lookup_fact` / `search_code` /
   `search_version_diff`）；闲聊、快速提单、提单收集、草稿、车型模式、工具循环收集
   不暴露（`tools.code_tools_ready`）。
-- 规划器提示要求「先知识库/历史工单，KB 缺失/矛盾/需精确事实/版本差异才查代码」，
-  是否调用由模型自主判断，无关键词路由表。
+- 规划器提示要求诊断场景涉及平台/接口/服务报错、异常行为、实现条件、配置/字段/版本差异时
+  主动调用代码工具核查（可与知识库/历史工单并行，无需用户明确要求看代码）；是否调用由模型
+  自主判断，无关键词路由表。
 - 每轮 `CodeToolBudget` 控制次数/耗时/去重；超时降级为安全提示；预算耗尽后自动收口。
 - 工具循环由 `tool_loop.py` 透传 `status(tool, phase=start/end, label_key, elapsed_ms)`
   事件，前端 `ChatPanel` 展示真实阶段文案（短任务防闪烁、正文开始后清除）。
