@@ -60,6 +60,23 @@ function renderPage(url = '/admin/usp', product: 'usp' | 'ors' = 'usp') {
   return render(<MemoryRouter initialEntries={[url]}><ProductContext.Provider value={product}><UspProduct releaseOnly={url.startsWith('/version-management/release')} /></ProductContext.Provider></MemoryRouter>);
 }
 
+function HistoryControls() {
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  return <><button onClick={() => navigate(-1)}>返回</button><span>{search}</span></>;
+}
+
+function renderProductHistory(previousPage: string) {
+  return render(<MemoryRouter initialEntries={[previousPage, '/admin/usp?from=dashboard']}>
+    <HistoryControls />
+    <Routes>
+      <Route path="/admin" element={<span>后台管理</span>} />
+      <Route path="/admin/usp" element={<UspProduct />} />
+      <Route path="/tasks/:id" element={<span>工单详情</span>} />
+    </Routes>
+  </MemoryRouter>);
+}
+
 const releaseUrl = '/version-management/release';
 const tester = { user_id: 'usp-tester', role: '测试', name: '测试同事', username: 'tester', default_for: [] };
 const weeklyVersions = {
@@ -147,19 +164,7 @@ describe('USP 产品页', () => {
         { id: '43', title: '路径优化', ticket_type: 'requirement', status: 'pending' },
       ] } : null,
     }));
-    function HistoryControls() {
-      const navigate = useNavigate();
-      const { search } = useLocation();
-      return <><button onClick={() => navigate(-1)}>返回</button><span>{search}</span></>;
-    }
-    render(<MemoryRouter initialEntries={['/admin', '/admin/usp?from=dashboard']}>
-      <HistoryControls />
-      <Routes>
-        <Route path="/admin" element={<span>后台管理</span>} />
-        <Route path="/admin/usp" element={<UspProduct />} />
-        <Route path="/tasks/:id" element={<span>工单详情</span>} />
-      </Routes>
-    </MemoryRouter>);
+    renderProductHistory('/admin');
 
     fireEvent.change(await screen.findByRole('combobox', { name: '选择版本' }), { target: { value: '2.10.0' } });
     fireEvent.click(await screen.findByRole('link', { name: /路径优化/ }));
@@ -172,6 +177,27 @@ describe('USP 产品页', () => {
     expect(screen.getByText(/from=dashboard/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     expect(await screen.findByText('后台管理')).toBeInTheDocument();
+  });
+
+  it('跳过版本后立即返回工单，迟到的保存结果不覆盖工单地址', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    api.fetchUspManagedVersions.mockResolvedValue({ ...weeklyVersions, next_planned_version_id: '2.11.8' });
+    let finishSkip!: () => void;
+    api.skipUspCurrentVersion.mockReturnValueOnce(new Promise((resolve) => {
+      finishSkip = () => resolve({ ...weeklyVersions, version_id: '2.11.8', current_version_id: '2.11.8' });
+    }));
+    try {
+      renderProductHistory('/tasks/43?focus=discussion&commentId=123');
+      fireEvent.click(await screen.findByRole('button', { name: '跳过当前版本' }));
+      expect(api.skipUspCurrentVersion).toHaveBeenCalledWith('2.11.0', '2.11.8');
+      fireEvent.click(screen.getByRole('button', { name: '返回' }));
+      await screen.findByText('工单详情');
+      await act(async () => { finishSkip(); });
+      expect(screen.getByText('工单详情')).toBeInTheDocument();
+      expect(screen.getByText('?focus=discussion&commentId=123')).toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it('版本排期：切换版本时，开发周和下一测试周跟随所选版本', async () => {
