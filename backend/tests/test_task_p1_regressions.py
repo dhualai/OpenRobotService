@@ -556,3 +556,41 @@ async def test_visibility_event_uses_locked_value(local, monkeypatch, cached):
     else:
         deleted.assert_awaited_once_with(7, row.id)
         created.assert_not_awaited()
+
+
+@pytest.mark.parametrize("submit", [True, False])
+async def test_draft_changed_while_waiting_for_lock(local, monkeypatch, submit):
+    from sqlalchemy import update
+    from app.models.task import TaskType
+    from app.modules.tasks.api import task as route
+    from app.modules.tasks.services import ticket_service
+
+    db, api = local
+    task = db.get(Task, 7)
+    task.status, task.task_type = TaskStatus.DRAFT, TaskType.BUG
+    task.metadata_info = dict(steps_to_reproduce="1", expected_result="2", actual_result="3")
+    db.commit()
+    # 首次读到草稿后，另一个请求已经提交，处理人也已响应。
+    with Session(db.bind) as other:
+        other.execute(update(Task).where(Task.id == 7).values(
+            status=TaskStatus.IN_PROGRESS, assigned_to="engineer", title="已提交"))
+        other.commit()
+    assert task.status == TaskStatus.DRAFT
+    monkeypatch.setattr(route, "user_matches", lambda *_: True)
+    monkeypatch.setattr(route, "ws_broadcast_task_updated", AsyncMock())
+    monkeypatch.setattr(route.OperationLogService, "log", AsyncMock())
+    monkeypatch.setattr(route.NotificationUtils, "send_ticket_create_notification", AsyncMock())
+    monkeypatch.setattr(ticket_service, "_publish_new_ticket_to_assigner", AsyncMock())
+    with pytest.raises(HTTPException) as error:
+        if submit:
+            await route.submit_ticket_draft(7, None, api, {"username": "a"})
+        else:
+            await route.update_ticket_draft(7, route.TicketDraftUpdate(title="过期修改"), api, {"username": "a"})
+    assert error.value.status_code == 400
+    api.commit.assert_not_awaited()
+    route.OperationLogService.log.assert_not_awaited()
+    route.NotificationUtils.send_ticket_create_notification.assert_not_awaited()
+    ticket_service._publish_new_ticket_to_assigner.assert_not_awaited()
+    route.ws_broadcast_task_updated.assert_not_awaited()
+    db.refresh(task)
+    assert (task.status, task.assigned_to, task.title) == (TaskStatus.IN_PROGRESS, "engineer", "已提交")

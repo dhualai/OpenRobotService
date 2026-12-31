@@ -2259,6 +2259,8 @@ async def _load_own_draft(db: AsyncSession, task_id: int, current_user: Dict[str
     ticket = await TicketService.get_ticket_by_id(db, task_id)
     if not ticket:
         raise HTTPException(status_code=404, detail="任务未找到")
+    # 等锁期间可能已提交或被接单，校验和后续编辑必须使用同一份锁内快照。
+    await db.refresh(ticket, with_for_update=True)
     if ticket.status != TicketStatus.DRAFT:
         raise HTTPException(status_code=400, detail="仅草稿可执行此操作")
     if not (user_matches(current_user, ticket.created_by)
@@ -2276,7 +2278,7 @@ async def update_ticket_draft(
 ):
     """编辑快速提单草稿（仅 DRAFT 状态，不改状态/不触发派单）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
-    meta = await _locked_metadata(db, ticket)
+    meta = dict(ticket.metadata_info or {})
     _final_type = body.type if body.type in ("bug", "feature", "fix", "requirement") else ticket.task_type
     baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
 
@@ -2386,7 +2388,7 @@ async def submit_ticket_draft(
 ):
     """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
-    meta = await _locked_metadata(db, ticket)
+    meta = dict(ticket.metadata_info or {})
     baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
     _usp_ver = meta.get("usp_version")
     specific_version = (is_usp_product_project(ticket.project_name, ticket.project_id)
