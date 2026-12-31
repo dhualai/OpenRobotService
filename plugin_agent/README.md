@@ -17,7 +17,8 @@ python -m plugin_agent.agent.cli demo --case flow     # 示例模块目录的 TO
 已跑通并固化的产物（示例目录 `2.11.2` 由原上游两份文档转换，待正式各模块接口清单导入后替换）：
 
 - [`examples/tos-full-empty-trigger/`](examples/tos-full-empty-trigger/)：用 `storage.query` / `task.query` / `task.create` 实现；
-- [`examples/tos-full-empty-trigger-orch/`](examples/tos-full-empty-trigger-orch/)：用 `flow.storage.query` / `flow.task.query` / `flow.task.create` 实现（业务单号 `id` 幂等 + `sourceTaskId` 区分）。
+- [`examples/tos-full-empty-trigger-orch/`](examples/tos-full-empty-trigger-orch/)：用 `flow.storage.query` / `flow.task.query` / `flow.task.create` 实现（业务单号 `id` 幂等 + `sourceTaskId` 区分）；
+- [`examples/door-offline-monitor/`](examples/door-offline-monitor/)：基于 2.11.4 扫描目录的只读自动门离线巡检插件（`devicePlatform.door.queryDoors`），验证 2.11.4 目录 → Agent 生成 → 校验 → Mock 冒烟全链路。
 
 运行 trace 在 [`runs/`](runs/)。
 
@@ -25,7 +26,8 @@ python -m plugin_agent.agent.cli demo --case flow     # 示例模块目录的 TO
 
 | 路径 | 作用 |
 |---|---|
-| `catalog/versions/<usp_version>/` | **按 USP 版本不可变快照 + diff**（`catalog.json` / `diff.json`），接口按 `module` 组织并带 `since_version` / `status`；当前 `2.11.2` 为示例模块目录 |
+| `catalog/versions/<usp_version>/` | **按 USP 版本不可变快照 + diff**（`catalog.json` / `diff.json`），接口按 `module` 组织并带 `since_version` / `status`；当前默认 `2.11.4` 由 USP 现有代码扫描（588 接口 / 9 模块），`2.11.2` 为旧上游示例目录 |
+| `catalog/scan_usp_routes.py`、`catalog/submissions/` | 静态扫描 USP 各模块 FastAPI/Flask 路由生成接口清单 CSV（2.11.4 导入源） |
 | `catalog/curated_interfaces*.json`、`build_catalog.py`、`usp_interface_catalog.json` | 历史：由上游两份 PDF 整理/校验的旧两族目录，用于生成示例版本快照 |
 | `agent/catalog_store.py` | 版本快照存储、版本号比较、Excel/CSV/JSON 接口清单导入、版本 diff、示例快照转换 |
 | `skill/VERSION`、`skill/SKILL.md`、`skill/references/` | 统一插件开发 Skill（云端 Agent 与开发者本地 Agent 用同一份；版本 0.3.0，按版本快照 + 模块目录） |
@@ -46,10 +48,12 @@ python -m plugin_agent.agent.cli demo --case flow     # 示例模块目录的 TO
 ```bash
 python -m plugin_agent.agent.cli catalog --list
 python -m plugin_agent.agent.cli catalog --version 2.11.2 --module 任务调度 --list
-python -m plugin_agent.agent.cli validate --dir plugin_agent/examples/tos-full-empty-trigger
-python -m plugin_agent.agent.cli smoke --dir plugin_agent/examples/tos-full-empty-trigger
-python -m plugin_agent.agent.cli validate --dir plugin_agent/examples/tos-full-empty-trigger-orch
-python -m plugin_agent.agent.cli smoke --dir plugin_agent/examples/tos-full-empty-trigger-orch
+python -m plugin_agent.agent.cli validate --dir plugin_agent/examples/door-offline-monitor
+python -m plugin_agent.agent.cli smoke --dir plugin_agent/examples/door-offline-monitor
+python -m plugin_agent.agent.cli validate --usp-version 2.11.2 --dir plugin_agent/examples/tos-full-empty-trigger
+python -m plugin_agent.agent.cli smoke --usp-version 2.11.2 --dir plugin_agent/examples/tos-full-empty-trigger
+python -m plugin_agent.agent.cli validate --usp-version 2.11.2 --dir plugin_agent/examples/tos-full-empty-trigger-orch
+python -m plugin_agent.agent.cli smoke --usp-version 2.11.2 --dir plugin_agent/examples/tos-full-empty-trigger-orch
 ```
 
 导入各模块接口清单（Excel/CSV/JSON）生成 USP 版本快照（列名与导入规则见 `catalog/README.md`）：

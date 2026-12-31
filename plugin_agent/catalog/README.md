@@ -5,18 +5,33 @@
 ```
 catalog/
 ├─ versions/
-│  └─ 2.11.2/
-│     ├─ catalog.json     # 该 USP 版本的不可变接口快照（schema 3.0，按 module 组织）
-│     └─ diff.json        # 与上一版本相比的新增/修改/废弃/删除
+│  ├─ 2.11.4/             # 最新发版：从 USP 各模块现有代码静态扫描的模块接口目录（588 个 / 9 模块）
+│  │  ├─ catalog.json
+│  │  └─ diff.json
+│  └─ 2.11.2/             # 早期上游接口示例目录（仅旧示例回归用）
+│     ├─ catalog.json
+│     └─ diff.json
+├─ submissions/
+│  └─ USP-2.11.4-接口清单.csv   # 2.11.4 扫描出的简单接口清单（导入源文件）
+├─ scan_usp_routes.py            # 静态扫描器：FastAPI 装饰器 + Flask 蓝图 → 接口清单 CSV
 ├─ curated_interfaces.json               # 历史：上游产品接口文档 V2.5 原始整理数据
 ├─ curated_interfaces_orchestration.json # 历史：上游编排版文档原始整理数据
 ├─ build_catalog.py                      # 历史：两份 PDF 机械校验生成旧目录
 └─ usp_interface_catalog.json            # 历史：旧两族目录（供 build_catalog / 生成示例快照）
 ```
 
-`versions/2.11.2/catalog.json` 目前是**示例模块目录**：由原有两份上游开放接口文档（产品接口 V2.5 + 编排版）
-转换而来（按业务模块分为 任务调度 19 / 机器人 13 / 库位 2 / 地图/交通 6 / 实时数据 3 / 回调 4），用于回归测试；
-各模块正式接口清单导入后可替换。每个接口新增字段：`module`、`since_version`、`status`（active/deprecated/removed）、`replaced_by`。
+- `versions/2.11.4/catalog.json`（默认最新）：用 `scan_usp_routes.py` 从 `D:/Code/USP` 现有代码静态扫描生成的**简版模块接口目录**：
+  9 个模块共 588 个 HTTP 端点（调度基础 152 / 外设平台 128 / 仓储平台 79 / 任务编排平台 46 / 监控平台 64 / 地图平台 70 / 机器人适配 14 / 仿真平台 33 / 许可证管理 2）。
+  方法/路径/说明来自路由装饰器与函数 docstring，来源文件写在每条 `notes`；同路径能匹配早期示例目录的接口自动带入参数/示例，外设平台门控 6 个接口有人工整理的详细字段与示例。
+- `versions/2.11.2/catalog.json`：早期由两份上游文档（V2.5 + 编排版）转换的示例目录，保留用于旧示例回归。
+- 每个接口带 `module`、`since_version`、`status`（active/deprecated/removed）、`replaced_by`。
+
+重新扫描 2.11.4 接口清单（代码变更后可重跑）：
+
+```bash
+python plugin_agent/catalog/scan_usp_routes.py \
+  --usp-root "D:/Code/USP" --out plugin_agent/catalog/submissions/USP-2.11.4-接口清单.csv
+```
 
 ## 导入各模块接口清单
 

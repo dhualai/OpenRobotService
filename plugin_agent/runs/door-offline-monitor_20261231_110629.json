@@ -1,0 +1,287 @@
+{
+  "requirement": "开发一个自动门外设巡检插件（只读）：定时调用 USP 外设平台的查询外设门列表接口，分页拉取全部门，筛出已启用（enable=true）但连接状态 connectionState=OFFLINE 的门，返回离线门数量与门 id/名称列表；不要修改任何门配置。服务地址、token、分页大小、超时和轮询间隔通过配置指定。",
+  "out_dir": "D:\\Code\\OpenRobotService\\.claude\\worktrees\\plugin-door-flow\\plugin_agent\\examples\\door-offline-monitor",
+  "model": "deepseek-flash",
+  "skill_version": "0.3.0",
+  "usp_version": "2.11.4",
+  "catalog_version": "3.0",
+  "ok": true,
+  "finished": true,
+  "summary": "已交付只读插件 door-offline-monitor（自动门离线巡检）v1.0.0。\n\n做什么：按 poll_interval_seconds 定时调用外设平台「查询外设门」接口（GET /peripheralPlatform/door/queryDoors，接口 id devicePlatform.door.queryDoors，since 2.11.4 / active / 非危险），用 page/size 分页拉取全部门（支持 pagination.pages/total 与「本页不足一页即止」双兜底，按门 id 跨页去重，max_pages 上限保护），筛出 enable=true 且 connectionState=OFFLINE 的门，返回 {checked_at, pages_fetched, door_total, enabled_total, offline_count, offline_doors:[{id,name}]}，有离线门时打 WARNING 日志。全程只读，仅声明权限 http:usp:read，无任何写操作。\n\n接口：仅用 devicePlatform.door.queryDoors（GET），已在 manifest.interfaces 登记；usp_compat = usp_version 2.11.4 / min_usp_version 2.11.4 / catalog_version 3.0，acknowledged_danger=false。\n\n配置：usp_base_url（必填）、usp_token、page_size(50)、max_pages(50)、http_timeout_seconds(10)、poll_interval_seconds(60)，均写入 config.example.json 与 config_schema，代码中无硬编码业务参数。\n\n校验：validate_plugin ok（结构/Python 语法/接口字面量/manifest 静态检查/自带 pytest 10 passed）；smoke_test 首次 auto 场景误选 full_empty_trigger（该场景要求创建搬运任务，与只读巡检插件语义不符，插件本身运行正常），改用 scenario=basic 后 ok：2 轮 run_once 正常返回、全部请求命中目录接口、返回码均为 0、无重复任务。已 package_plugin，产出 dist/door-offline-monitor-1.0.0.zip 与 dist/delivery_report.json。\n\n假设：分页信息若位于响应信封层（UspClient 只返回 data）则退化为「本页不足 page_size 即止」；connectionState 判定做大小写/空白归一化；enable 兼容 bool/数字/\"true\" 字符串。",
+  "steps": 13,
+  "elapsed_seconds": 52.7,
+  "validation_ok": true,
+  "smoke_ok": true,
+  "package": {
+    "path": "dist/door-offline-monitor-1.0.0.zip",
+    "filename": "door-offline-monitor-1.0.0.zip",
+    "bytes": 11635,
+    "sha256": "53132c194596167500b650b21a417c8a1431627d760f2cd05dba9f4542aecb4c"
+  },
+  "trace": [
+    {
+      "step": 1,
+      "content": "我先查看当前接口目录中可用的外设门相关接口。",
+      "tool_calls": [
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"外设门列表 查询\", \"module\": \"外设平台\"}"
+        },
+        {
+          "name": "search_interfaces",
+          "arguments": "{\"query\": \"门 连接状态 离线\", \"limit\": 10}"
+        }
+      ],
+      "results": [
+        {
+          "name": "search_interfaces",
+          "brief": "命中 6 个: ['devicePlatform.door.queryDoors', 'devicePlatform.door.queryDoors.post', 'devicePlatform.deviceEvent.queryDeviceEvents', 'devicePlatform.deviceEvent.queryDeviceEvents.post', 'devicePlatform.deviceEvent.queryDeviceTaskByEvent', 'devicePlatform.deviceEvent.queryDeviceTaskByEvent.post']"
+        },
+        {
+          "name": "search_interfaces",
+          "brief": "命中 10 个: ['base.robots.release', 'base.uspAlgorithm.updateTrafficLockStatus', 'devicePlatform.deviceTask.device.door.queryDoor', 'storagePlatform.storage.modifyStorageReserveState', 'taskFlow.callbacks.scheduler', 'taskFlow.callbacks.scheduler.exception', 'taskFlow.outboxes.query', 'monitorPlatform.auth.users.user_id.status', 'monitorPlatform.auth.exceptions.enums', 'monitorPlatform.performance.ra"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"devicePlatform.door.queryDoors\"}"
+        },
+        {
+          "name": "get_interface",
+          "arguments": "{\"id\": \"devicePlatform.door.queryDoors.post\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "get_interface",
+          "brief": "devicePlatform.door.queryDoors GET /peripheralPlatform/door/queryDoors"
+        },
+        {
+          "name": "get_interface",
+          "brief": "devicePlatform.door.queryDoors.post POST /peripheralPlatform/door/queryDoors"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"manifest_schema.md\"}"
+        },
+        {
+          "name": "read_skill_reference",
+          "arguments": "{\"name\": \"plugin_contract.md\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"manifest_schema.md\", \"content\": \"# Manifest Schema（`manifest.json`）\\n\\n每个插件目录根下必须有 `manifest.json`。最小示例（service 插件）：\\n\\n```json\\n{\\n  \\\"id"
+        },
+        {
+          "name": "read_skill_reference",
+          "brief": "{\"ok\": true, \"name\": \"plugin_contract.md\", \"content\": \"# 插件契约与冒烟场景\\n\\n## 1. 目录结构（service 插件）\\n\\n```\\n<plugin_id>/\\n├─ manifest.json         # 必填，见 manifest_sche"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "scaffold_plugin",
+          "arguments": "{\"plugin_id\": \"door-offline-monitor\", \"name\": \"自动门离线巡检插件\", \"description\": \"定时分页查询 USP 外设门列表，筛出已启用但连接状态为 OFFLINE 的门并输出离线门数量与清单（只读，不修改任何门配置）。\", \"plugin_type\": \"service\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "scaffold_plugin",
+          "brief": "{\"ok\": true, \"files\": [\"config.example.json\", \"manifest.json\", \"plugin.py\", \"README.md\", \"tests/test_plugin.py\", \"usp_client.py\"], \"next\": \"阅读模板文件，修改 manifest.j"
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"usp_client.py\"}"
+        },
+        {
+          "name": "read_file",
+          "arguments": "{\"path\": \"plugin.py\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "read_file",
+          "brief": "usp_client.py (3258 chars)"
+        },
+        {
+          "name": "read_file",
+          "brief": "plugin.py (1863 chars)"
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"plugin.py\", \"content\": \"\\\"\\\"\\\"自动门离线巡检插件（door-offline-monitor）\\n\\n需求：定时分页查询 USP 外设门列表，筛出「已启用（enable=true）但连接状态\\nconnectionState=OFFLINE」的门，返回离线门数量与门 id/名称列表。\\n本插件为**只读**巡检：只调用查询接口，不修改任何门配置。\\n\\n契约：run_once(config) 完成一个轮询周期并返回摘要 dict；导入模块时不发起网络请求。\\n\\\"\\\"\\\"\\nfrom __future__ import annotations\\n\\nimport argparse\\nimport json\\nimport logging\\nimport time\\nfrom datetime import datetime, timezone\\nfrom pathlib import Path\\nfrom typing import Any, Iterable, Optional\\n\\nfrom usp_client import Api"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"config.example.json\", \"content\": \"{\\n  \\\"usp_base_url\\\": \\\"http://127.0.0.1:8080\\\",\\n  \\\"usp_token\\\": \\\"\\\",\\n  \\\"page_size\\\": 50,\\n  \\\"max_pages\\\": 50,\\n  \\\"http_timeout_seconds\\\": 10,\\n  \\\"poll_interval_seconds\\\": 60\\n}\\n\"}"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "plugin.py (7837 chars)"
+        },
+        {
+          "name": "write_file",
+          "brief": "config.example.json (164 chars)"
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"manifest.json\", \"content\": \"{\\n  \\\"id\\\": \\\"door-offline-monitor\\\",\\n  \\\"name\\\": \\\"自动门离线巡检插件\\\",\\n  \\\"version\\\": \\\"1.0.0\\\",\\n  \\\"type\\\": \\\"service\\\",\\n  \\\"entry\\\": \\\"plugin:run_once\\\",\\n  \\\"description\\\": \\\"定时分页查询 USP 外设门列表，筛出已启用（enable=true）但连接状态为 OFFLINE 的自动门，输出离线门数量与门 id/名称清单；只读，不修改任何门配置。\\\",\\n  \\\"usp_compat\\\": {\\n    \\\"usp_version\\\": \\\"2.11.4\\\",\\n    \\\"min_usp_version\\\": \\\"2.11.4\\\",\\n    \\\"catalog_version\\\": \\\"3.0\\\"\\n  },\\n  \\\"interfaces\\\": [\\n    {\\n      \\\"id\\\": \\\"devicePlatform.doo"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"tests/test_plugin.py\", \"content\": \"\\\"\\\"\\\"单测：只读巡检逻辑（筛选规则 + 分页 + 去重），全部使用 FakeClient，不发网络请求。\\\"\\\"\\\"\\nfrom __future__ import annotations\\n\\nimport importlib.util\\nimport pathlib\\nimport sys\\n\\nimport pytest\\n\\nROOT = pathlib.Path(__file__).resolve().parents[1]\\nif str(ROOT) not in sys.path:\\n    sys.path.insert(0, str(ROOT))\\n\\nfrom plugin import DOOR_QUERY_PATH, Plugin, _extract_page, _is_offline, _truthy, run_once  # noqa: E402\\n\\n\\nclass FakeClient:\\n    \\\"\\\"\\\"按页返回预置数据，并记录调用（用于断言只读、只走查询"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "manifest.json (1692 chars)"
+        },
+        {
+          "name": "write_file",
+          "brief": "tests/test_plugin.py (6206 chars)"
+        }
+      ]
+    },
+    {
+      "step": 8,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"README.md\", \"content\": \"# 自动门离线巡检插件（door-offline-monitor）\\n\\n## 用途\\n\\n定时（默认 60s）调用 USP 外设平台的**查询外设门**接口，分页拉取全部自动门，\\n筛出「**已启用（`enable=true`）但连接状态 `connectionState=OFFLINE`**」的门，\\n返回离线门数量与门 `id` / 名称清单。\\n\\n**本插件是只读巡检插件**：只调用查询类接口，不创建任务、不修改/启用/禁用任何门配置。\\n\\n## 使用的接口（当前 USP 版本目录 2.11.4 / catalog 3.0）\\n\\n| 接口 id | 方法 | 路径 | 用途 |\\n|---|---|---|---|\\n| `devicePlatform.door.queryDoors` | GET | `/peripheralPlatform/door/queryDoors` | 分页查询外设门列表（`page` / `size`），读取 `enable`、`connectionState`、`id`、`"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\": \"plugin.py\", \"content\": \"\\\"\\\"\\\"自动门离线巡检插件（door-offline-monitor）\\n\\n需求：定时分页查询 USP 外设门列表，筛出「已启用（enable=true）但连接状态\\nconnectionState=OFFLINE」的门，返回离线门数量与门 id/名称列表。\\n本插件为**只读**巡检：只调用查询接口，不修改任何门配置。\\n\\n契约：run_once(config) 完成一个轮询周期并返回摘要 dict；导入模块时不发起网络请求。\\n\\\"\\\"\\\"\\nfrom __future__ import annotations\\n\\nimport argparse\\nimport json\\nimport logging\\nimport time\\nfrom datetime import datetime, timezone\\nfrom pathlib import Path\\nfrom typing import Any, Optional\\n\\nfrom usp_client import ApiError, Usp"
+        }
+      ],
+      "results": [
+        {
+          "name": "write_file",
+          "brief": "README.md (2991 chars)"
+        },
+        {
+          "name": "write_file",
+          "brief": "plugin.py (7721 chars)"
+        }
+      ]
+    },
+    {
+      "step": 9,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "validate_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "validate_plugin",
+          "brief": "ok=True errors=0"
+        }
+      ]
+    },
+    {
+      "step": 10,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "smoke_test",
+          "arguments": "{\"cycles\": 2}"
+        }
+      ],
+      "results": [
+        {
+          "name": "smoke_test",
+          "brief": "失败: "
+        }
+      ]
+    },
+    {
+      "step": 11,
+      "content": "`auto` 场景选择的是搬运触发场景（因为接口目录中也包含库位/任务接口），但这不适用于只读门巡检插件；改用通用 `basic` 场景：",
+      "tool_calls": [
+        {
+          "name": "smoke_test",
+          "arguments": "{\"scenario\": \"basic\", \"cycles\": 2}"
+        }
+      ],
+      "results": [
+        {
+          "name": "smoke_test",
+          "brief": "ok=True tasks_created=0"
+        }
+      ]
+    },
+    {
+      "step": 12,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "package_plugin",
+          "arguments": "{}"
+        }
+      ],
+      "results": [
+        {
+          "name": "package_plugin",
+          "brief": "package=door-offline-monitor-1.0.0.zip"
+        }
+      ]
+    },
+    {
+      "step": 13,
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "finish",
+          "arguments": "{\"summary\": \"已交付只读插件 door-offline-monitor（自动门离线巡检）v1.0.0。\\n\\n做什么：按 poll_interval_seconds 定时调用外设平台「查询外设门」接口（GET /peripheralPlatform/door/queryDoors，接口 id devicePlatform.door.queryDoors，since 2.11.4 / active / 非危险），用 page/size 分页拉取全部门（支持 pagination.pages/total 与「本页不足一页即止」双兜底，按门 id 跨页去重，max_pages 上限保护），筛出 enable=true 且 connectionState=OFFLINE 的门，返回 {checked_at, pages_fetched, door_total, enabled_total, offline_count, offline_doors:[{id,name}]}，有离线门时打 WARNING 日志。全程只读，仅声明权限 http:usp:read，无任何写操作。\\n\\n接"
+        }
+      ],
+      "results": [
+        {
+          "name": "finish",
+          "brief": "finished=True"
+        }
+      ]
+    }
+  ]
+}

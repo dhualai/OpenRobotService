@@ -1,0 +1,2122 @@
+﻿接口ID,接口名称,模块/负责人,方法,路径,危险接口（是/否）,入参（一行一个字段）,出参（一行一个字段）,请求示例,响应示例,首次引入版本,状态（正常/废弃/删除）,备注（已知坑/文档不一致）,本版本变化（第一版留空）
+base.actionTemplates,获取所有动作模板,调度基础,GET,/api/actionTemplates,否,,,,,,正常,"来源: src/business/web/controller/ActionTemplateController.py:21:get
+函数说明: 获取所有动作模板",
+base.actionTemplate,创建动作模板,调度基础,POST,/api/actionTemplate,否,,,,,,正常,"来源: src/business/web/controller/ActionTemplateController.py:30:create
+函数说明: 创建动作模板",
+base.actionTemplate.put,更新动作模板,调度基础,PUT,/api/actionTemplate,否,,,,,,正常,"来源: src/business/web/controller/ActionTemplateController.py:67:update
+函数说明: 更新动作模板",
+base.actionTemplates.delete,根据id批量删除动作模板,调度基础,DELETE,/api/actionTemplates,是,,,,,,正常,"来源: src/business/web/controller/ActionTemplateController.py:101:delete
+函数说明: 根据id批量删除动作模板",
+base.chargingDevices,get,调度基础,GET,/api/chargingDevices,否,,,,,,正常,"来源: src/business/web/controller/ChargingDeviceController.py:25:get
+函数说明: get",
+base.chargingDevice,add,调度基础,POST,/api/chargingDevice,否,,,,,,正常,"来源: src/business/web/controller/ChargingDeviceController.py:32:add
+函数说明: add",
+base.chargingDevice.put,update,调度基础,PUT,/api/chargingDevice,否,,,,,,正常,"来源: src/business/web/controller/ChargingDeviceController.py:40:update
+函数说明: update",
+base.chargingDevices.delete,delete,调度基础,DELETE,/api/chargingDevices,是,,,,,,正常,"来源: src/business/web/controller/ChargingDeviceController.py:48:delete
+函数说明: delete",
+base.chargingStations,get,调度基础,GET,/api/chargingStations,否,,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:25:get
+函数说明: get",
+base.chargingStation.index,get,调度基础,GET,/api/chargingStation/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:94:get
+函数说明: get",
+base.chargingStation,add,调度基础,POST,/api/chargingStation,否,,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:103:add
+函数说明: add",
+base.chargingStation.put,update,调度基础,PUT,/api/chargingStation,否,,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:112:update
+函数说明: update",
+base.chargingStations.delete,delete,调度基础,DELETE,/api/chargingStations,是,,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:120:delete
+函数说明: delete",
+base.chargingStation.command,send robot command,调度基础,POST,/api/chargingStation/command,否,,,,,,正常,"来源: src/business/web/controller/ChargingStationController.py:128:send_robot_command
+函数说明: send robot command",
+base.chargingStrategy,添加充电策略,调度基础,POST,/api/chargingStrategy,否,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:25:add
+函数说明: 添加充电策略",
+base.chargingStrategy.put,更新充电策略,调度基础,PUT,/api/chargingStrategy,否,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:53:update
+函数说明: 更新充电策略",
+base.chargingStrategies,分页查询充电策略,调度基础,GET,/api/chargingStrategies,否,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:116:get_by_page
+函数说明: 分页查询充电策略",
+base.chargingStrategies.delete,批量删除充电策略,调度基础,DELETE,/api/chargingStrategies,是,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:170:delete_batch
+函数说明: 批量删除充电策略",
+base.config.algorithmConfig,获取算法配置参数,调度基础,GET,/api/config/algorithmConfig,否,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:192:get_algorithm_config
+函数说明: 获取算法配置参数",
+base.config.algorithmConfig.put,更新算法配置参数,调度基础,PUT,/api/config/algorithmConfig,否,,,,,,正常,"来源: src/business/web/controller/ConfigController.py:215:update_algorithm_config
+函数说明: 更新算法配置参数",
+base.Ep.CreateTask,create,调度基础,POST,/Ep/CreateTask,否,,,,,,正常,"来源: src/business/web/controller/DasController.py:17:create
+函数说明: create",
+base.debug.getTaskPool,get,调度基础,GET,/api/debug/getTaskPool,否,,,,,,正常,"来源: src/business/web/controller/debug/DebugController.py:17:get
+函数说明: get",
+base.debug.memorySnapshot,请求TaskProcess立即打印内存快照,调度基础,GET,/api/debug/memorySnapshot,否,,,,,,正常,"来源: src/business/web/controller/debug/DebugController.py:25:memory_snapshot
+函数说明: 请求TaskProcess立即打印内存快照",
+base.dispatchResources.unbindResources,unbind resources,调度基础,POST,/api/dispatchResources/unbindResources,否,,,,,,正常,"来源: src/business/web/controller/DispatchResourceController.py:20:unbind_resources
+函数说明: unbind resources",
+base.dispatchResources.unbindAllResources,unbind all resource,调度基础,POST,/api/dispatchResources/unbindAllResources,否,,,,,,正常,"来源: src/business/web/controller/DispatchResourceController.py:39:unbind_all_resource
+函数说明: unbind all resource",
+base.exceptionReportConfigs,读取对外异常上报配置；未配置过则返回默认值。,调度基础,GET,/api/exceptionReportConfigs,否,,,,,,正常,"来源: src/business/web/controller/ExceptionReportConfigController.py:87:get
+函数说明: 读取对外异常上报配置；未配置过则返回默认值。",
+base.exceptionReportConfig,整体覆盖写入配置，返回写入后的完整配置（与 GET 同构）。,调度基础,PUT,/api/exceptionReportConfig,否,,,,,,正常,"来源: src/business/web/controller/ExceptionReportConfigController.py:105:update
+函数说明: 整体覆盖写入配置，返回写入后的完整配置（与 GET 同构）。",
+base.functionPoints,get,调度基础,GET,/api/functionPoints,否,,,,,,正常,"来源: src/business/web/controller/FunctionPointController.py:28:get
+函数说明: get",
+base.functionPoint.index,get,调度基础,GET,/api/functionPoint/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/FunctionPointController.py:38:get
+函数说明: get",
+base.functionPoint,add,调度基础,POST,/api/functionPoint,否,,,,,,正常,"来源: src/business/web/controller/FunctionPointController.py:45:add
+函数说明: add",
+base.functionPoint.put,update,调度基础,PUT,/api/functionPoint,否,,,,,,正常,"来源: src/business/web/controller/FunctionPointController.py:53:update
+函数说明: update",
+base.functionPoints.delete,delete,调度基础,DELETE,/api/functionPoints,是,,,,,,正常,"来源: src/business/web/controller/FunctionPointController.py:61:delete
+函数说明: delete",
+base.i18n.enums.language,get enum by language,调度基础,GET,/api/i18n/enums/{language},否,language string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/i18n/I18nController.py:20:get_enum_by_language
+函数说明: get enum by language",
+base.communication.algorithm.allocateRobots,allocate robots,调度基础,POST,/api/communication/algorithm/allocateRobots,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:19:allocate_robots
+函数说明: allocate robots",
+base.communication.algorithm.createTasks,create tasks,调度基础,POST,/api/communication/algorithm/createTasks,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:27:create_tasks
+函数说明: create tasks",
+base.communication.algorithm.updatePaths,update paths,调度基础,POST,/api/communication/algorithm/updatePaths,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:35:update_paths
+函数说明: update paths",
+base.communication.algorithm.getChargingStations,get charging stations,调度基础,GET,/api/communication/algorithm/getChargingStations,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:43:get_charging_stations
+函数说明: get charging stations",
+base.communication.algorithm.getRestPoints,get rest points,调度基础,GET,/api/communication/algorithm/getRestPoints,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:51:get_rest_points
+函数说明: get rest points",
+base.communication.algorithm.getElevators,get elevators,调度基础,GET,/api/communication/algorithm/getElevators,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:58:get_elevators
+函数说明: get elevators",
+base.communication.algorithm.cancelTaskBatch,cancel batch,调度基础,POST,/api/communication/algorithm/cancelTaskBatch,否,,,,,,正常,"来源: src/business/web/controller/internal/CommunicationController.py:65:cancel_batch
+函数说明: cancel batch",
+base.maps,get,调度基础,GET,/api/maps,否,,,,,,正常,"来源: src/business/web/controller/MapController.py:26:get
+函数说明: get",
+base.map.id,get one,调度基础,GET,/api/map/{id},否,id string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/MapController.py:36:get_one
+函数说明: get one",
+base.map.id.points,get points by map id,调度基础,GET,/api/map/{id}/points,否,id string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/MapController.py:47:get_points_by_map_id
+函数说明: get points by map id",
+base.points,get all point,调度基础,GET,/api/points,否,,,,,,正常,"来源: src/business/web/controller/MapController.py:55:get_all_point
+函数说明: get all point",
+base.map.monitor.id,get one map for monitor,调度基础,GET,/api/map/monitor/{id},否,id string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/MapController.py:62:get_one_map_for_monitor
+函数说明: get one map for monitor",
+base.maps.import,import map by json file,调度基础,POST,/api/maps/import,否,,,,,,正常,"来源: src/business/web/controller/MapController.py:90:import_map_by_json_file
+函数说明: import map by json file",
+base.maps.flush,flush map,调度基础,GET,/api/maps/flush,否,,,,,,正常,"来源: src/business/web/controller/MapController.py:107:flush_map
+函数说明: flush map",
+base.maps.functionPoints.update,手动更新功能点到算法服务,调度基础,POST,/api/maps/functionPoints/update,否,,,,,,正常,"来源: src/business/web/controller/MapController.py:120:update_function_points
+函数说明: 手动更新功能点到算法服务",
+base.maps.delete,delete batch,调度基础,DELETE,/api/maps,是,,,,,,正常,"来源: src/business/web/controller/MapController.py:138:delete_batch
+函数说明: delete batch",
+base.operateLogs,获取操作日志列表（分页）,调度基础,GET,/api/operateLogs,否,,,,,,正常,"来源: src/business/web/controller/OperateLogController.py:19:get
+函数说明: 获取操作日志列表（分页）",
+base.resourcePointPositions,get,调度基础,GET,/api/resourcePointPositions,否,,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:21:get
+函数说明: get",
+base.resourcePointPositions.post,get,调度基础,POST,/api/resourcePointPositions,否,,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:21:get
+函数说明: get",
+base.resourcePointPosition.index,get by index,调度基础,GET,/api/resourcePointPosition/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:69:get_by_index
+函数说明: get by index",
+base.resourcePointPosition,add,调度基础,POST,/api/resourcePointPosition,否,,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:85:add
+函数说明: add",
+base.resourcePointPosition.put,update,调度基础,PUT,/api/resourcePointPosition,否,,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:94:update
+函数说明: update",
+base.resourcePointPositions.delete,delete,调度基础,DELETE,/api/resourcePointPositions,是,,,,,,正常,"来源: src/business/web/controller/ResourcePointPositionController.py:103:delete
+函数说明: delete",
+base.restPoints,get,调度基础,GET,/api/restPoints,否,,,,,,正常,"来源: src/business/web/controller/RestPointController.py:25:get
+函数说明: get",
+base.restPoint.index,get,调度基础,GET,/api/restPoint/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/RestPointController.py:91:get
+函数说明: get",
+base.restPoint,add,调度基础,POST,/api/restPoint,否,,,,,,正常,"来源: src/business/web/controller/RestPointController.py:98:add
+函数说明: add",
+base.restPoint.put,update,调度基础,PUT,/api/restPoint,否,,,,,,正常,"来源: src/business/web/controller/RestPointController.py:106:update
+函数说明: update",
+base.restPoints.delete,delete,调度基础,DELETE,/api/restPoints,是,,,,,,正常,"来源: src/business/web/controller/RestPointController.py:114:delete
+函数说明: delete",
+base.robotAlarmSettings,get,调度基础,GET,/api/robotAlarmSettings,否,,,,,,正常,"来源: src/business/web/controller/RobotAlarmSettingController.py:21:get
+函数说明: get",
+base.robotAlarmSetting,update,调度基础,PUT,/api/robotAlarmSetting,否,,,,,,正常,"来源: src/business/web/controller/RobotAlarmSettingController.py:34:update
+函数说明: update",
+base.robots,查询机器人,调度基础,GET,/api/robots,否,"robotId string 选填: 机器人Id
+robotTypeId string 选填: 机器人类型Id
+connectionState string 选填: 连接状态：ONLINE:在线、OFFLINE:离线、CONNECTIONBROKEN:掉线
+workState string 选填: 工作状态：IDLE:空闲、WORKING:工作中、CHARGING:充电中、GO_CHARGING:去充电、GO_REST:去休息、AVOIDING:避让中
+paused string 选填: 是否急停 true或者false
+mapId string 选填: 地图编号
+operatingMode string 选填: 操作模式：AUTOMATIC:自动模式、MANUAL:手动模式
+existError string 选填: 是否异常 true或者false
+page int 选填: 第几页，默认为1
+size int 选填: 每页数量，默认为10","name String|null: 机器人名称
+robotId string|null: 设备Id
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+connectionState string: 连接状态：ONLINE/OFFLINE/CONNECTIONBROKEN
+workState string: 工作状态：IDLE/WORKING/CHARGING/GO_CHARGING/GO_REST/AVOIDING
+operatingMode string: 操作模式：AUTOMATIC/MANUAL
+battery integer: 机器人电量
+speed Float: 机器人速度
+existError boolean: 是否异常
+paused boolean: 是否急停
+robotTypeId string: 机器人类型ID
+robotClass string: 机器人类型，如 FORKLIFT:普通叉车、CARRIER:潜伏车
+robotTypeName string: 机器人类型名称
+mapId string|null: 地图id
+x Float: x 坐标
+y Float: y 坐标
+theta Float: 朝向角度，弧度
+degree Float: 朝向角度，度
+currentTaskId string: 当前任务ID
+ip string: 机器人ip
+runningState string|array: 运行状态：NORMAL/OFFLINE/ERROR/PAUSED/MANUAL/LOW_BATTERY/DISABLE_SCHEDULE/UN_LOCATED/EXIST_RESIDUAL_ORDER（响应示例为数组，如 [""LOW_BATTERY""]）
+enableSchedule boolean: 机器人启用或禁用
+schedulable boolean: 机器人状态能否调度（物理状态）
+robotGroups String: 机器人组id
+isLoaded boolean: 是否载货","GET /api/robots?page=1&size=10
+GET /api/robots?robotId=robot-01
+GET /api/robots?connectionState=ONLINE
+GET /api/robots?workState=IDLE&robotTypeId=XS1152","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""robotId"": ""agv-0001"",
+    ""connectionState"": ""ONLINE"",
+    ""workState"": ""IDLE"",
+    ""operatingMode"": ""AUTOMATIC"",
+    ""battery"": 0,
+    ""speed"": 0,
+    ""existError"": false,
+    ""paused"": false,
+    ""robotTypeId"": ""XCD-061"",
+    ""robotClass"": ""CARRIER"",
+    ""robotTypeName"": ""潜伏顶升机器人(600kg)"",
+    ""mapId"": ""map_2"",
+    ""x"": -0.3236,
+    ""y"": 1.9099,
+    ""theta"": 0.09,
+    ""degree"": 5.16,
+    ""currentTaskId"": null,
+    ""runningState"": [""LOW_BATTERY""],
+    ""enableSchedule"": true,
+    ""schedulable"": false
+  }]
+}",,正常,"字段表把 runningState 描述为枚举字符串，但响应示例为数组（[""LOW_BATTERY""]），解析时需兼容两种形态。
+来源: src/business/web/controller/RobotController.py:28:get
+函数说明: 查询机器人",
+base.robots.post,查询机器人,调度基础,POST,/api/robots,否,"robotId string 选填: 机器人Id
+robotTypeId string 选填: 机器人类型Id
+connectionState string 选填: 连接状态：ONLINE:在线、OFFLINE:离线、CONNECTIONBROKEN:掉线
+workState string 选填: 工作状态：IDLE:空闲、WORKING:工作中、CHARGING:充电中、GO_CHARGING:去充电、GO_REST:去休息、AVOIDING:避让中
+paused string 选填: 是否急停 true或者false
+mapId string 选填: 地图编号
+operatingMode string 选填: 操作模式：AUTOMATIC:自动模式、MANUAL:手动模式
+existError string 选填: 是否异常 true或者false
+page int 选填: 第几页，默认为1
+size int 选填: 每页数量，默认为10","name String|null: 机器人名称
+robotId string|null: 设备Id
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+connectionState string: 连接状态：ONLINE/OFFLINE/CONNECTIONBROKEN
+workState string: 工作状态：IDLE/WORKING/CHARGING/GO_CHARGING/GO_REST/AVOIDING
+operatingMode string: 操作模式：AUTOMATIC/MANUAL
+battery integer: 机器人电量
+speed Float: 机器人速度
+existError boolean: 是否异常
+paused boolean: 是否急停
+robotTypeId string: 机器人类型ID
+robotClass string: 机器人类型，如 FORKLIFT:普通叉车、CARRIER:潜伏车
+robotTypeName string: 机器人类型名称
+mapId string|null: 地图id
+x Float: x 坐标
+y Float: y 坐标
+theta Float: 朝向角度，弧度
+degree Float: 朝向角度，度
+currentTaskId string: 当前任务ID
+ip string: 机器人ip
+runningState string|array: 运行状态：NORMAL/OFFLINE/ERROR/PAUSED/MANUAL/LOW_BATTERY/DISABLE_SCHEDULE/UN_LOCATED/EXIST_RESIDUAL_ORDER（响应示例为数组，如 [""LOW_BATTERY""]）
+enableSchedule boolean: 机器人启用或禁用
+schedulable boolean: 机器人状态能否调度（物理状态）
+robotGroups String: 机器人组id
+isLoaded boolean: 是否载货","GET /api/robots?page=1&size=10
+GET /api/robots?robotId=robot-01
+GET /api/robots?connectionState=ONLINE
+GET /api/robots?workState=IDLE&robotTypeId=XS1152","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""robotId"": ""agv-0001"",
+    ""connectionState"": ""ONLINE"",
+    ""workState"": ""IDLE"",
+    ""operatingMode"": ""AUTOMATIC"",
+    ""battery"": 0,
+    ""speed"": 0,
+    ""existError"": false,
+    ""paused"": false,
+    ""robotTypeId"": ""XCD-061"",
+    ""robotClass"": ""CARRIER"",
+    ""robotTypeName"": ""潜伏顶升机器人(600kg)"",
+    ""mapId"": ""map_2"",
+    ""x"": -0.3236,
+    ""y"": 1.9099,
+    ""theta"": 0.09,
+    ""degree"": 5.16,
+    ""currentTaskId"": null,
+    ""runningState"": [""LOW_BATTERY""],
+    ""enableSchedule"": true,
+    ""schedulable"": false
+  }]
+}",,正常,"字段表把 runningState 描述为枚举字符串，但响应示例为数组（[""LOW_BATTERY""]），解析时需兼容两种形态。
+来源: src/business/web/controller/RobotController.py:28:get
+函数说明: 查询机器人",
+base.robot.command,机器人命令（编排版）,调度基础,POST,/api/robot/command,是,"robotId string 必填: 机器人 ID
+type string 必填: 命令类型：STOP_CHARGING/START_CHARGING 停充/开始充电；START_PAUSE/STOP_PAUSE 暂停/取消暂停；RESET 重置设备；INIT_POSITION 重定位（需 parameters）；FLUSH 解除车辆占用；ENABLE_SCHEDULE/DISABLE_SCHEDULE 启用/禁用调度；FACTSHEET_REQUEST 拉取设备信息；START_EMERGENCY_STOP/STOP_EMERGENCY_STOP 急停/解除急停；FORCE_FINISH_ROBOT_TASK 强制完成当前车任务；ROBOT_PATH_REPLAN/ALL_ROBOT_PATH_REPLAN 单/全车路径重规划；SYNC_TIME 校时；CUSTOM_INSTANT_ACTION 自定义即时动作；FORK_CONTROL 货叉控制
+parameters object 选填: 命令参数；重定位等必填（重定位示例：{""mapId"":""test"",""x"":0,""y"":0,""theta"":0}）
+commandId string 选填: 命令 ID","data boolean: 操作结果 true
+code string: 响应示例为字符串 ""0""，message ""操作成功""","{""robotId"": ""agv-0001"", ""type"": ""START_PAUSE"", ""parameters"": {}}
+
+// 重定位
+{""robotId"": ""agv-0063"", ""type"": ""INIT_POSITION"", ""parameters"": {""mapId"": ""test"", ""x"": 0, ""y"": 0, ""theta"": 0}}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"批量可用 POST /api/robots/command，请求体为命令对象数组，字段相同。
+命令类型枚举比产品接口 V2.5 更完整（新增 START_CHARGING/急停/路径重规划/SYNC_TIME/FORK_CONTROL 等）。
+属于机器人控制类接口，调用可能改变现场车辆状态或引发安全风险；无明确需求授权不得调用。
+来源: src/business/web/controller/RobotController.py:88:robot_command
+函数说明: 机器人命令（编排版）",
+base.robots.command,批量机器人命令（编排版）,调度基础,POST,/api/robots/command,是,[] object[] 必填: 命令对象数组，元素字段同 flow.robot.command（robotId/type/parameters/commandId）,,"[{""robotId"": ""agv-0001"", ""type"": ""START_PAUSE""}, {""robotId"": ""agv-0002"", ""type"": ""STOP_PAUSE""}]",,,正常,"文档仅在 9. 机器人命令 中一句话说明该批量接口，未给出独立示例与响应；按字段同 /api/robot/command 推断。
+来源: src/business/web/controller/RobotController.py:105:robot_command_batch
+函数说明: 批量机器人命令（编排版）",
+base.robots.setRobotType,set robot type,调度基础,POST,/api/robots/setRobotType,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:124:set_robot_type
+函数说明: set robot type",
+base.robot,update robot form property,调度基础,PUT,/api/robot,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:132:update_robot_form_property
+函数说明: update robot form property",
+base.robots.put,查询机器人,调度基础,PUT,/api/robots,否,"robotId string 选填: 机器人Id
+robotTypeId string 选填: 机器人类型Id
+connectionState string 选填: 连接状态：ONLINE:在线、OFFLINE:离线、CONNECTIONBROKEN:掉线
+workState string 选填: 工作状态：IDLE:空闲、WORKING:工作中、CHARGING:充电中、GO_CHARGING:去充电、GO_REST:去休息、AVOIDING:避让中
+paused string 选填: 是否急停 true或者false
+mapId string 选填: 地图编号
+operatingMode string 选填: 操作模式：AUTOMATIC:自动模式、MANUAL:手动模式
+existError string 选填: 是否异常 true或者false
+page int 选填: 第几页，默认为1
+size int 选填: 每页数量，默认为10","name String|null: 机器人名称
+robotId string|null: 设备Id
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+connectionState string: 连接状态：ONLINE/OFFLINE/CONNECTIONBROKEN
+workState string: 工作状态：IDLE/WORKING/CHARGING/GO_CHARGING/GO_REST/AVOIDING
+operatingMode string: 操作模式：AUTOMATIC/MANUAL
+battery integer: 机器人电量
+speed Float: 机器人速度
+existError boolean: 是否异常
+paused boolean: 是否急停
+robotTypeId string: 机器人类型ID
+robotClass string: 机器人类型，如 FORKLIFT:普通叉车、CARRIER:潜伏车
+robotTypeName string: 机器人类型名称
+mapId string|null: 地图id
+x Float: x 坐标
+y Float: y 坐标
+theta Float: 朝向角度，弧度
+degree Float: 朝向角度，度
+currentTaskId string: 当前任务ID
+ip string: 机器人ip
+runningState string|array: 运行状态：NORMAL/OFFLINE/ERROR/PAUSED/MANUAL/LOW_BATTERY/DISABLE_SCHEDULE/UN_LOCATED/EXIST_RESIDUAL_ORDER（响应示例为数组，如 [""LOW_BATTERY""]）
+enableSchedule boolean: 机器人启用或禁用
+schedulable boolean: 机器人状态能否调度（物理状态）
+robotGroups String: 机器人组id
+isLoaded boolean: 是否载货","GET /api/robots?page=1&size=10
+GET /api/robots?robotId=robot-01
+GET /api/robots?connectionState=ONLINE
+GET /api/robots?workState=IDLE&robotTypeId=XS1152","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""robotId"": ""agv-0001"",
+    ""connectionState"": ""ONLINE"",
+    ""workState"": ""IDLE"",
+    ""operatingMode"": ""AUTOMATIC"",
+    ""battery"": 0,
+    ""speed"": 0,
+    ""existError"": false,
+    ""paused"": false,
+    ""robotTypeId"": ""XCD-061"",
+    ""robotClass"": ""CARRIER"",
+    ""robotTypeName"": ""潜伏顶升机器人(600kg)"",
+    ""mapId"": ""map_2"",
+    ""x"": -0.3236,
+    ""y"": 1.9099,
+    ""theta"": 0.09,
+    ""degree"": 5.16,
+    ""currentTaskId"": null,
+    ""runningState"": [""LOW_BATTERY""],
+    ""enableSchedule"": true,
+    ""schedulable"": false
+  }]
+}",,正常,"字段表把 runningState 描述为枚举字符串，但响应示例为数组（[""LOW_BATTERY""]），解析时需兼容两种形态。
+来源: src/business/web/controller/RobotController.py:140:update_robot_form_property_batch
+函数说明: 查询机器人",
+base.robots.enableSchedule,enable schedule,调度基础,POST,/api/robots/enableSchedule,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:158:enable_schedule
+函数说明: enable schedule",
+base.robots.disableSchedule,disable schedule,调度基础,POST,/api/robots/disableSchedule,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:177:disable_schedule
+函数说明: disable schedule",
+base.robots.delete,查询机器人,调度基础,DELETE,/api/robots,是,"robotId string 选填: 机器人Id
+robotTypeId string 选填: 机器人类型Id
+connectionState string 选填: 连接状态：ONLINE:在线、OFFLINE:离线、CONNECTIONBROKEN:掉线
+workState string 选填: 工作状态：IDLE:空闲、WORKING:工作中、CHARGING:充电中、GO_CHARGING:去充电、GO_REST:去休息、AVOIDING:避让中
+paused string 选填: 是否急停 true或者false
+mapId string 选填: 地图编号
+operatingMode string 选填: 操作模式：AUTOMATIC:自动模式、MANUAL:手动模式
+existError string 选填: 是否异常 true或者false
+page int 选填: 第几页，默认为1
+size int 选填: 每页数量，默认为10","name String|null: 机器人名称
+robotId string|null: 设备Id
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+connectionState string: 连接状态：ONLINE/OFFLINE/CONNECTIONBROKEN
+workState string: 工作状态：IDLE/WORKING/CHARGING/GO_CHARGING/GO_REST/AVOIDING
+operatingMode string: 操作模式：AUTOMATIC/MANUAL
+battery integer: 机器人电量
+speed Float: 机器人速度
+existError boolean: 是否异常
+paused boolean: 是否急停
+robotTypeId string: 机器人类型ID
+robotClass string: 机器人类型，如 FORKLIFT:普通叉车、CARRIER:潜伏车
+robotTypeName string: 机器人类型名称
+mapId string|null: 地图id
+x Float: x 坐标
+y Float: y 坐标
+theta Float: 朝向角度，弧度
+degree Float: 朝向角度，度
+currentTaskId string: 当前任务ID
+ip string: 机器人ip
+runningState string|array: 运行状态：NORMAL/OFFLINE/ERROR/PAUSED/MANUAL/LOW_BATTERY/DISABLE_SCHEDULE/UN_LOCATED/EXIST_RESIDUAL_ORDER（响应示例为数组，如 [""LOW_BATTERY""]）
+enableSchedule boolean: 机器人启用或禁用
+schedulable boolean: 机器人状态能否调度（物理状态）
+robotGroups String: 机器人组id
+isLoaded boolean: 是否载货","GET /api/robots?page=1&size=10
+GET /api/robots?robotId=robot-01
+GET /api/robots?connectionState=ONLINE
+GET /api/robots?workState=IDLE&robotTypeId=XS1152","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""robotId"": ""agv-0001"",
+    ""connectionState"": ""ONLINE"",
+    ""workState"": ""IDLE"",
+    ""operatingMode"": ""AUTOMATIC"",
+    ""battery"": 0,
+    ""speed"": 0,
+    ""existError"": false,
+    ""paused"": false,
+    ""robotTypeId"": ""XCD-061"",
+    ""robotClass"": ""CARRIER"",
+    ""robotTypeName"": ""潜伏顶升机器人(600kg)"",
+    ""mapId"": ""map_2"",
+    ""x"": -0.3236,
+    ""y"": 1.9099,
+    ""theta"": 0.09,
+    ""degree"": 5.16,
+    ""currentTaskId"": null,
+    ""runningState"": [""LOW_BATTERY""],
+    ""enableSchedule"": true,
+    ""schedulable"": false
+  }]
+}",,正常,"字段表把 runningState 描述为枚举字符串，但响应示例为数组（[""LOW_BATTERY""]），解析时需兼容两种形态。
+来源: src/business/web/controller/RobotController.py:195:delete
+函数说明: 查询机器人",
+base.robots.release,解除指定机器人或根据状态解除车辆,调度基础,POST,/api/robots/release,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:202:release_robots
+函数说明: 解除指定机器人或根据状态解除车辆",
+base.robots.getUniqueInfo,获取所有机器人中的唯一信息,调度基础,GET,/api/robots/getUniqueInfo,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:247:get_unique_info
+函数说明: 获取所有机器人中的唯一信息",
+base.robot.detail,机器人详情页聚合接口（机器人列表每行的「详情」按钮进这个页面）。,调度基础,GET,/api/robot/detail,否,,,,,,正常,"来源: src/business/web/controller/RobotController.py:258:get_detail
+函数说明: 机器人详情页聚合接口（机器人列表每行的「详情」按钮进这个页面）。",
+base.robotErrors,查询机器人异常,调度基础,GET,/api/robotErrors,否,"page int 选填: 分页，默认查询最近10条
+size int 选填: 每页数量，默认为20","index int: 数据唯一索引
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+extra json object: 额外数据，用于定制
+robotId string|null: 设备Id
+robotName string|null: 设备名称
+lastReportTime string|null: 最后一次上报时间
+errorCode string|null: 异常码
+errorCodeRaw string|null: 异常码编号
+source string|null: 异常来源
+solution string|null: 推荐解决方法
+code string|null: 异常码编号
+level string|null: 异常等级：WARNING-警告、FATAL-故障
+references json: 异常参考数据
+status string|null: 异常状态：RESOLVED-已恢复、ONGOING-持续中
+description string|null: 异常描述
+errorHash string|null: 异常hash，通过车辆编号+异常码+异常等级+异常参数数据计算
+endTime string|null: 结束时间
+taskId string|null: 任务Id
+taskNodeId string|null: 任务节点Id","POST /api/robotErrors
+{""page"": 1, ""size"": 20}","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""index"": 78153,
+    ""robotId"": ""E-XQE-218"",
+    ""errorCode"": ""vda5050_path_follower"",
+    ""level"": ""WARNING"",
+    ""status"": ""ONGOING"",
+    ""description"": ""waiting schedule path"",
+    ""errorHash"": ""963674215"",
+    ""taskId"": ""462386901500406"",
+    ""taskNodeId"": ""462386901500406-pick""
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {""page"": 1, ""size"": 20, ""total"": 5, ""pages"": 0}
+}",,正常,"来源: src/business/web/controller/RobotErrorController.py:20:get
+函数说明: 查询机器人异常",
+base.robotErrors.post,查询机器人异常（编排版）,调度基础,POST,/api/robotErrors,否,"page string|int 选填: 页码
+size string|int 选填: 每页条数，默认约 20","robotId / robotName string: 设备
+errorCode string: 异常码
+level string: WARNING / FATAL
+status string: ONGOING / RESOLVED
+description string: 描述
+taskId / taskNodeId string: 关联任务 ID
+createdTime / updatedTime / endTime string: 时间","{""page"": 1, ""size"": 20}","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""index"": 78153,
+    ""robotId"": ""E-XQE-218"",
+    ""errorCode"": ""vda5050_path_follower"",
+    ""level"": ""WARNING"",
+    ""status"": ""ONGOING"",
+    ""description"": ""waiting schedule path"",
+    ""taskId"": ""462386901500406"",
+    ""taskNodeId"": ""462386901500406-pick""
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {""page"": 1, ""size"": 20, ""total"": 5, ""pages"": 0}
+}",,正常,"与产品接口 V2.5 的 robot.errors.query（POST /api/robotErrors）同路径；编排版只列主要字段，完整字段以 V2.5 为准。
+来源: src/business/web/controller/RobotErrorController.py:20:get
+函数说明: 查询机器人异常（编排版）",
+base.robotErrors.export,导出机器人错误信息,调度基础,POST,/api/robotErrors/export,否,,,,,,正常,"来源: src/business/web/controller/RobotErrorController.py:67:export
+函数说明: 导出机器人错误信息",
+base.robotGroups,get,调度基础,GET,/api/robotGroups,否,,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:22:get
+函数说明: get",
+base.robotGroups.post,get,调度基础,POST,/api/robotGroups,否,,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:22:get
+函数说明: get",
+base.robotGroup.index,get,调度基础,GET,/api/robotGroup/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:71:get
+函数说明: get",
+base.robotGroup,add,调度基础,POST,/api/robotGroup,否,,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:78:add
+函数说明: add",
+base.robotGroup.put,update,调度基础,PUT,/api/robotGroup,否,,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:86:update
+函数说明: update",
+base.robotGroups.delete,delete,调度基础,DELETE,/api/robotGroups,是,,,,,,正常,"来源: src/business/web/controller/RobotGroupController.py:94:delete
+函数说明: delete",
+base.quickAction.robots.robot_id.quick_rest,一键休息（编排版）,调度基础,POST,/api/quickAction/robots/{robot_id}/quick-rest,是,"robotId string 必填: 机器人 ID
+mapId string 选填: 目标地图
+preferredPointId string 选填: 偏好休息点",data boolean: 操作结果 true,"POST /api/quickAction/robots/agv-0001/quick-rest
+{}
+// 可带字段
+{""mapId"": ""1"", ""preferredPointId"": ""REST-01""}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"请求体可为空对象 {}。
+来源: src/business/web/controller/RobotQuickActionController.py:17:quick_rest
+函数说明: 一键休息（编排版）",
+base.quickAction.robots.robot_id.quick_charge,一键充电（编排版）,调度基础,POST,/api/quickAction/robots/{robot_id}/quick-charge,是,"robotId string 必填: 机器人 ID
+mapId string 选填: 目标地图
+preferredPointId string 选填: 偏好充电点",data boolean: 操作结果 true,"POST /api/quickAction/robots/agv-0001/quick-charge
+{}
+// 可带字段
+{""mapId"": ""1"", ""preferredPointId"": ""CHARGE-01""}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"请求体可为空对象 {}。
+来源: src/business/web/controller/RobotQuickActionController.py:29:quick_charge
+函数说明: 一键充电（编排版）",
+base.robotAnalysis,查询机器人问题诊断,调度基础,GET,/api/robotAnalysis,否,"page int 选填: 分页，默认查询最近20条
+size int 选填: 每页数量，默认为20","index string: 问题诊断索引
+id string: 唯一ID
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+extra object: 额外信息
+robotId string|null: 设备Id
+robotName string|null: 设备名称
+code string|null: 异常编号
+source string|null: 异常来源：ROBOT-机器人、SCHEDULING_PLATFORM-调度平台、NETWORK-网络环境
+level string|null: 异常等级：WARNING-警告、FATAL-故障
+priority int|null: 异常严重程度
+detail string|null: 异常描述
+solution string|null: 异常解决方法
+state string|null: 异常状态：RESOLVED-已恢复、ONGOING-持续中
+endTime string|null: 结束时间
+orderSnapshot string|null: 任务快照
+stateSnapshot json array|null: 设备心跳快照
+pathSnapshot json array|null: 路径快照
+taskSnapshot json array|null: 任务快照
+lastStateReportTime string|null: 最后一次状态上报
+references json array|null: 参考数据
+hash string|null: hash
+taskId string|null: 任务Id
+taskNodeId string|null: 任务节点Id","POST /api/robotAnalysis
+{""page"": 1, ""size"": 20}","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""index"": 283259,
+    ""robotId"": ""E-XQE-112"",
+    ""robotName"": ""XQE-112"",
+    ""code"": ""ROBOT_REPORT_WARNING"",
+    ""source"": [""ROBOT""],
+    ""level"": ""WARNING"",
+    ""priority"": 5,
+    ""detail"": ""ROBOT_REPORT_WARNING"",
+    ""solution"": [""CHECK_ROBOT_ERROR_LIST"", ""CHECK_ROBOT"", ""REBOOT_ROBOT"", ""CONTACT_IMPLEMENTER""],
+    ""state"": ""RESOLVED"",
+    ""taskId"": ""462387126798406"",
+    ""taskNodeId"": ""462387126798406-pick""
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {""page"": 1, ""size"": 20}
+}",,正常,"响应示例中 source/solution 为数组，字段表写字符串；解析时兼容两种形态。
+来源: src/business/web/controller/RobotSchedulingAnalysisController.py:24:get
+函数说明: 查询机器人问题诊断",
+base.robotAnalysis.post,查询机器人问题诊断（编排版）,调度基础,POST,/api/robotAnalysis,否,"page string|int 选填: 页码
+size string|int 选填: 每页条数，默认约 20","robotId / robotName string: 设备
+code string: 诊断码
+source string: 如 ROBOT / SCHEDULING_PLATFORM / NETWORK
+level string: WARNING / FATAL
+priority int: 严重程度
+detail / solution string: 描述与建议处理
+state string: ONGOING / RESOLVED
+taskId / taskNodeId string: 关联任务
+orderSnapshot / stateSnapshot / pathSnapshot / taskSnapshot any: 快照（可空）","{""page"": 1, ""size"": 20}",,,正常,"与产品接口 V2.5 的 robot.analysis.query（POST /api/robotAnalysis）同路径；编排版只列主要字段，完整字段以 V2.5 为准。
+来源: src/business/web/controller/RobotSchedulingAnalysisController.py:24:get
+函数说明: 查询机器人问题诊断（编排版）",
+base.robotAnalysis.getAlgorithmVisualizationData,get algorithm visualization data,调度基础,GET,/api/robotAnalysis/getAlgorithmVisualizationData,否,,,,,,正常,"来源: src/business/web/controller/RobotSchedulingAnalysisController.py:36:get_algorithm_visualization_data
+函数说明: get algorithm visualization data",
+base.robotAnalysis.export,导出机器人调度分析信息,调度基础,POST,/api/robotAnalysis/export,否,,,,,,正常,"来源: src/business/web/controller/RobotSchedulingAnalysisController.py:76:export
+函数说明: 导出机器人调度分析信息",
+base.robotTypes,get,调度基础,GET,/api/robotTypes,否,,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:24:get
+函数说明: get",
+base.robotTypes.post,get,调度基础,POST,/api/robotTypes,否,,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:24:get
+函数说明: get",
+base.robotType.index,get,调度基础,GET,/api/robotType/{index},否,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:69:get
+函数说明: get",
+base.robotType,add,调度基础,POST,/api/robotType,否,,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:76:add
+函数说明: add",
+base.robotType.put,update,调度基础,PUT,/api/robotType,否,,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:84:update
+函数说明: update",
+base.robotTypes.delete,delete,调度基础,DELETE,/api/robotTypes,是,,,,,,正常,"来源: src/business/web/controller/RobotTypeController.py:92:delete
+函数说明: delete",
+base.search.tasks,高级任务查询接口,调度基础,GET,/api/search/tasks,否,,,,,,正常,"来源: src/business/web/controller/SearchController.py:19:get_tasks
+函数说明: 高级任务查询接口",
+base.systemSettings,get by page,调度基础,GET,/api/systemSettings,否,,,,,,正常,"来源: src/business/web/controller/SystemSettingController.py:19:get_by_page
+函数说明: get by page",
+base.systemSetting.id,get by id,调度基础,GET,/api/systemSetting/{id},否,id string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/SystemSettingController.py:27:get_by_id
+函数说明: get by id",
+base.systemSetting.group.id,get by group id,调度基础,GET,/api/systemSetting/group/{id},否,id string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/SystemSettingController.py:34:get_by_group_id
+函数说明: get by group id",
+base.queryTaskBatch,批量根据ID查询任务接口,调度基础,POST,/api/queryTaskBatch,否,taskIds Array 必填: 任务Id数组,[] array<task>: 任务数组，字段同 task.query（id/name/robotId/priority/status/taskNodeList 等）,"{""taskIds"": [""task-01"", ""task-02""]}","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""id"": ""899"",
+    ""status"": ""FINISHED"",
+    ""taskNodeList"": [{""id"": ""899"", ""status"": ""FINISHED"", ""storageLocationId"": ""storage-01"", ""action"": ""pick""}]
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {}
+}",,正常,"来源: src/business/web/controller/TaskBatchQueryController.py:17:batch_query_by_ids
+函数说明: 批量根据ID查询任务接口",
+base.tasks,查询任务,调度基础,GET,/api/tasks,否,"page int 选填: 分页，默认查询最近10条
+size int 选填: 每页数量，默认为10
+taskId string 选填: 任务Id
+name string 选填: 任务名称
+status string 选填: 任务状态：CREATED-创建、SCHEDULING-调度中、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、FAILED-失败、CANCELED-取消
+robotId string 选填: 机器人Id
+createTimeFrom string 选填: 创建时间区间起始值
+createTimeTo string 选填: 创建时间区间终止值","id string: 任务Id
+name String|null: 任务名称
+robotId String|null: 设备Id
+priority integer: 优先级
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+startTime string|null: 开始时间
+endTime string|null: 结束时间
+source string|null: 任务来源
+type string|null: 任务类型
+status string: 任务状态：CREATED/SCHEDULING/PROCESSING/PAUSED/FINISHED/FAILED/CANCELED
+taskNodeList[] jsonArray: 任务节点列表
+taskNodeList[].Id string: 任务节点Id
+taskNodeList[].storageLocationId string|null: 库位Id
+taskNodeList[].action string|null: 执行动作 pick-取货 drop-放货
+taskNodeList[].status string: 任务节点状态：CREATED-创建、SCHEDULING-调度中、SENT-已发送给设备、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、CANCELED-取消、FAILED-失败",GET /api/tasks?page=1&size=10&status=FINISHED,"{
+  ""code"": ""0"",
+  ""data"": [{
+    ""id"": ""899"",
+    ""name"": ""task-753709"",
+    ""source"": ""API_CALL"",
+    ""type"": ""BUSINESS"",
+    ""status"": ""FINISHED"",
+    ""priority"": 0,
+    ""robotId"": ""agv-0008"",
+    ""taskNodeList"": [{
+      ""id"": ""899"",
+      ""status"": ""FINISHED"",
+      ""storageLocationId"": ""storage-01"",
+      ""precondition"": true,
+      ""action"": ""pick""
+    }]
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {""page"": 1}
+}",,正常,"响应 data 为任务数组，分页信息在 pagination。
+任务节点状态枚举与任务状态枚举不同，注意区分（节点多出 SENT）。
+来源: src/business/web/controller/TaskController.py:39:get
+函数说明: 查询任务",
+base.task,create,调度基础,POST,/api/task,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:56:create
+函数说明: create",
+base.tasks.post,查询任务,调度基础,POST,/api/tasks,否,"page int 选填: 分页，默认查询最近10条
+size int 选填: 每页数量，默认为10
+taskId string 选填: 任务Id
+name string 选填: 任务名称
+status string 选填: 任务状态：CREATED-创建、SCHEDULING-调度中、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、FAILED-失败、CANCELED-取消
+robotId string 选填: 机器人Id
+createTimeFrom string 选填: 创建时间区间起始值
+createTimeTo string 选填: 创建时间区间终止值","id string: 任务Id
+name String|null: 任务名称
+robotId String|null: 设备Id
+priority integer: 优先级
+createdTime string|null: 创建时间
+updatedTime string|null: 更新时间
+startTime string|null: 开始时间
+endTime string|null: 结束时间
+source string|null: 任务来源
+type string|null: 任务类型
+status string: 任务状态：CREATED/SCHEDULING/PROCESSING/PAUSED/FINISHED/FAILED/CANCELED
+taskNodeList[] jsonArray: 任务节点列表
+taskNodeList[].Id string: 任务节点Id
+taskNodeList[].storageLocationId string|null: 库位Id
+taskNodeList[].action string|null: 执行动作 pick-取货 drop-放货
+taskNodeList[].status string: 任务节点状态：CREATED-创建、SCHEDULING-调度中、SENT-已发送给设备、PROCESSING-处理中、PAUSED-暂停、FINISHED-完成、CANCELED-取消、FAILED-失败",GET /api/tasks?page=1&size=10&status=FINISHED,"{
+  ""code"": ""0"",
+  ""data"": [{
+    ""id"": ""899"",
+    ""name"": ""task-753709"",
+    ""source"": ""API_CALL"",
+    ""type"": ""BUSINESS"",
+    ""status"": ""FINISHED"",
+    ""priority"": 0,
+    ""robotId"": ""agv-0008"",
+    ""taskNodeList"": [{
+      ""id"": ""899"",
+      ""status"": ""FINISHED"",
+      ""storageLocationId"": ""storage-01"",
+      ""precondition"": true,
+      ""action"": ""pick""
+    }]
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {""page"": 1}
+}",,正常,"响应 data 为任务数组，分页信息在 pagination。
+任务节点状态枚举与任务状态枚举不同，注意区分（节点多出 SENT）。
+来源: src/business/web/controller/TaskController.py:71:create_batch
+函数说明: 查询任务",
+base.tasks.restart.batch,restart tasks,调度基础,POST,/api/tasks/restart/batch,是,,,,,,正常,"来源: src/business/web/controller/TaskController.py:95:restart_tasks
+函数说明: restart tasks",
+base.tasks.cancel.batch,批量取消任务,调度基础,POST,/api/tasks/cancel/batch,否,"[] array<string> 必填: 任务Id数组，示例 [""1"",""2"",""3""]（文档未单列字段表，以请求示例为准）",data boolean: 操作结果 true,"[""1"", ""2"", ""3""]","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"文档仅给出请求示例，未给出字段表；请求体为任务Id字符串数组。
+来源: src/business/web/controller/TaskController.py:104:cancel_batch
+函数说明: 批量取消任务",
+base.tasks.cancel.all,cancel all,调度基础,POST,/api/tasks/cancel/all,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:111:cancel_all
+函数说明: cancel all",
+base.task.trigger,trigger task node,调度基础,POST,/api/task/trigger,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:117:trigger_task_node
+函数说明: trigger task node",
+base.task.precondition,触发前置条件,调度基础,POST,/api/task/precondition,否,"taskId string 必填: 任务Id
+taskNodeId string 必填: 原子任务Id",data boolean: 操作结果 true,"{""taskId"": ""task-01"", ""taskNodeId"": ""taskNode-01""}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"来源: src/business/web/controller/TaskController.py:126:precondition
+函数说明: 触发前置条件",
+base.task.postcondition,触发后置条件,调度基础,POST,/api/task/postcondition,否,"taskId string 必填: 任务Id
+taskNodeId string 必填: 原子任务Id",data boolean: 操作结果 true,"{""taskId"": ""task-01"", ""taskNodeId"": ""taskNode-01""}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"来源: src/business/web/controller/TaskController.py:135:postcondition
+函数说明: 触发后置条件",
+base.tasks.forceFinish,强制完成任务,调度基础,POST,/api/tasks/forceFinish,是,"[] array<string> 选填: 任务Id数组，示例 [""task-01"",""task-02""]（字段表标注「任务Id数组 array[string] 否」，说明列疑似复制错误）",,"[""task-01"", ""task-02""]",,,正常,"文档注明：如需使用请与 USP 对接人沟通，调用时机不当可能导致机器人异常或者现场事故。
+字段表说明列写「分页,默认查询最近20条」，明显为复制错误，可以请求示例（数组）为准。
+来源: src/business/web/controller/TaskController.py:144:force_finish
+函数说明: 强制完成任务",
+base.task.checkExistRunningTask,check exist running task,调度基础,GET,/api/task/checkExistRunningTask,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:150:check_exist_running_task
+函数说明: check exist running task",
+base.tasks.uniqueInfo,获取所有任务中的唯一robotId和allowrobotgrouplist,调度基础,GET,/api/tasks/uniqueInfo,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:157:get_unique_info
+函数说明: 获取所有任务中的唯一robotId和allowrobotgrouplist",
+base.tasks.query,高级查询接口，支持多字段筛选与多字段排序,调度基础,POST,/api/tasks/query,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:172:query_advanced
+函数说明: 高级查询接口，支持多字段筛选与多字段排序",
+base.tasks.export,导出任务数据 - 使用专门的导出服务,调度基础,POST,/api/tasks/export,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:245:export_tasks
+函数说明: 导出任务数据 - 使用专门的导出服务",
+base.task.replayTaskNode,replay robot task,调度基础,POST,/api/task/replayTaskNode,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:279:replay_robot_task
+函数说明: replay robot task",
+base.task.cancelTaskNode,原子任务节点取消接口,调度基础,POST,/api/task/cancelTaskNode,否,"taskId string 必填: 任务Id
+taskNodeId string 必填: 要取消的原子任务Id
+waitMode boolean 选填: 等待模式：true 表示取消后等待，false 表示继续执行下一个节点；默认为 true",data boolean: 操作结果 true,"{""taskId"": ""123"", ""taskNodeId"": ""456"", ""waitMode"": true}","{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"来源: src/business/web/controller/TaskController.py:294:cancel_task_node
+函数说明: 原子任务节点取消接口",
+base.task.insertTaskNode,原子任务插入接口,调度基础,POST,/api/task/insertTaskNode,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:318:insert_task_node
+函数说明: 原子任务插入接口",
+base.task.sendTaskNodeNotification,手动发送原子任务节点通知（完成或取消）,调度基础,POST,/api/task/sendTaskNodeNotification,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:354:send_task_node_notification
+函数说明: 手动发送原子任务节点通知（完成或取消）",
+base.task.appendTaskNode,Append task nodes to an existing task,调度基础,PUT,/api/task/appendTaskNode,否,"id string 必填: 任务Id
+taskNodeList[] jsonArray 必填: 追加的任务节点列表，节点结构同创建任务 taskNode（storageLocationId/action/actionParameters/notificationUrl/precondition/postcondition 等）",,"{""id"": ""task-01"", ""taskNodeList"": [{""storageLocationId"": ""storage-02"", ""action"": ""drop""}]}",,,正常,"只能追加到设置了 postcondition=true 且未确认完成的最后一个节点之后。
+来源: src/business/web/controller/TaskController.py:414:append_task
+函数说明: Append task nodes to an existing task",
+base.task.locate,定位任务在列表中的页码,调度基础,GET,/api/task/locate,否,,,,,,正常,"来源: src/business/web/controller/TaskController.py:435:locate_task
+函数说明: 定位任务在列表中的页码",
+base.tasks.updatePriority,修改任务优先级,调度基础,POST,/api/tasks/updatePriority,否,"taskIdList jsonArray 必填: 任务Id列表
+priority integer 必填: 优先级，数值越大优先级越高","success boolean: 修改是否成功
+updatedCount integer: 实际更新成功的任务数量
+failedTaskIds jsonArray: 更新失败的任务Id列表（如有）","{""taskIdList"": [""task-01"", ""task-02"", ""task-03""], ""priority"": 10}","{""code"": ""0"", ""data"": {""success"": true, ""updatedCount"": 3, ""failedTaskIds"": []}, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"需配合调度基础配置 task_sorting_strategy：robot_group_priority_time。
+来源: src/business/web/controller/TaskController.py:455:update_priority
+函数说明: 修改任务优先级",
+base.taskPeakConfigs,读取任务配置（业务任务限流）。,调度基础,GET,/api/taskPeakConfigs,否,,,,,,正常,"来源: src/business/web/controller/TaskPeakConfigController.py:22:get
+函数说明: 读取任务配置（业务任务限流）。",
+base.taskPeakConfig,保存任务配置，校验后推给算法，返回写入后的完整配置（与 GET 同构）。,调度基础,PUT,/api/taskPeakConfig,否,,,,,,正常,"来源: src/business/web/controller/TaskPeakConfigController.py:52:update
+函数说明: 保存任务配置，校验后推给算法，返回写入后的完整配置（与 GET 同构）。",
+base.taskSettings.taskSortingStrategy,获取任务相关设置。,调度基础,GET,/api/taskSettings/taskSortingStrategy,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:24:get_task_settings
+函数说明: 获取任务相关设置。",
+base.taskSettings.batchConfig,更新凑批（任务分流防拆批）配置，立即生效。,调度基础,PUT,/api/taskSettings/batchConfig,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:42:update_batch_config
+函数说明: 更新凑批（任务分流防拆批）配置，立即生效。",
+base.taskSettings.taskSortingStrategy.put,更新任务排序策略（仅运行时生效）。,调度基础,PUT,/api/taskSettings/taskSortingStrategy,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:102:update_task_sorting_strategy
+函数说明: 更新任务排序策略（仅运行时生效）。",
+base.taskSettings.formLayout,获取任务管理表单布局（内置字段的显示/隐藏 + 排序 + 列固定位置）。,调度基础,GET,/api/taskSettings/formLayout,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:144:get_form_layout
+函数说明: 获取任务管理表单布局（内置字段的显示/隐藏 + 排序 + 列固定位置）。",
+base.taskSettings.formLayout.put,保存任务管理表单布局（整体覆盖，不做合并）。,调度基础,PUT,/api/taskSettings/formLayout,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:160:save_form_layout
+函数说明: 保存任务管理表单布局（整体覆盖，不做合并）。",
+base.taskSettings.callback,获取任务回调配置。,调度基础,GET,/api/taskSettings/callback,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:192:get_task_callback_settings
+函数说明: 获取任务回调配置。",
+base.taskSettings.callback.put,更新任务回调配置。,调度基础,PUT,/api/taskSettings/callback,否,,,,,,正常,"来源: src/business/web/controller/TaskSettingController.py:237:update_task_callback_settings
+函数说明: 更新任务回调配置。",
+base.taskTemplates,get,调度基础,GET,/api/taskTemplates,否,,,,,,正常,"来源: src/business/web/controller/TaskTemplateController.py:24:get
+函数说明: get",
+base.taskTemplates.post,get,调度基础,POST,/api/taskTemplates,否,,,,,,正常,"来源: src/business/web/controller/TaskTemplateController.py:24:get
+函数说明: get",
+base.taskTemplate,create,调度基础,POST,/api/taskTemplate,否,,,,,,正常,"来源: src/business/web/controller/TaskTemplateController.py:76:create
+函数说明: create",
+base.taskTemplate.put,update,调度基础,PUT,/api/taskTemplate,否,,,,,,正常,"来源: src/business/web/controller/TaskTemplateController.py:92:update
+函数说明: update",
+base.taskTemplates.delete,delete,调度基础,DELETE,/api/taskTemplates,是,,,,,,正常,"来源: src/business/web/controller/TaskTemplateController.py:107:delete
+函数说明: delete",
+base.uspAlgorithm.createTrafficLock,create traffic lock,调度基础,POST,/api/uspAlgorithm/createTrafficLock,否,,,,,,正常,"来源: src/business/web/controller/TrafficLockController.py:20:create_traffic_lock
+函数说明: create traffic lock",
+base.uspAlgorithm.deleteTrafficLock,delete traffic lock,调度基础,POST,/api/uspAlgorithm/deleteTrafficLock,否,,,,,,正常,"来源: src/business/web/controller/TrafficLockController.py:30:delete_traffic_lock
+函数说明: delete traffic lock",
+base.uspAlgorithm.updateTrafficLockStatus,更新锁区状态（编排版）,调度基础,POST,/api/uspAlgorithm/updateTrafficLockStatus,是,"id string 必填: 锁区唯一标识
+enable boolean 必填: true 启用，false 禁用",,"{""id"": ""RestrictedArea_1"", ""enable"": false}",,,正常,"对应产品接口 V2.5 的 traffic_lock.update（POST /mapPlatform/trafficLock/update，路径不同）；编排版路径为 /api/uspAlgorithm/updateTrafficLockStatus。
+属于地图/交通控制类接口，影响车辆通行。
+来源: src/business/web/controller/TrafficLockController.py:41:update_traffic_lock_status
+函数说明: 更新锁区状态（编排版）",
+base.fireRegion.active,激活消防锁区（编排版）,调度基础,POST,/api/fireRegion/active,是,,data boolean: 操作结果 true,无需请求体,"{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"来源: src/business/web/controller/TrafficLockController.py:56:active_fire_region
+函数说明: 激活消防锁区（编排版）",
+base.fireRegion.deactivate,解除消防锁区（编排版）,调度基础,POST,/api/fireRegion/deactivate,是,,data boolean: 操作结果 true,无需请求体,"{""code"": ""0"", ""data"": true, ""message"": ""操作成功"", ""pagination"": {}}",,正常,"编排版路径为 /api/fireRegion/deactivate（正确拼写）；产品接口文档 V2.5 原文写作 /api/fireRregion/deactivate（疑似笔误），优先使用本编排版路径。
+来源: src/business/web/controller/TrafficLockController.py:63:deactivate_fire_region
+函数说明: 解除消防锁区（编排版）",
+base.viewConfigs,get all,调度基础,GET,/api/viewConfigs,否,,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:18:get_all
+函数说明: get all",
+base.viewConfigs.user,get by user id,调度基础,GET,/api/viewConfigs/user,否,,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:25:get_by_user_id
+函数说明: get by user id",
+base.viewConfig,add,调度基础,POST,/api/viewConfig,否,,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:35:add
+函数说明: add",
+base.viewConfig.put,update,调度基础,PUT,/api/viewConfig,否,,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:43:update
+函数说明: update",
+base.viewConfig.index,delete,调度基础,DELETE,/api/viewConfig/{index},是,index string 必填: 路径参数,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:51:delete
+函数说明: delete",
+base.viewConfigs.delete,delete batch,调度基础,DELETE,/api/viewConfigs,是,,,,,,正常,"来源: src/business/web/controller/ViewConfigController.py:58:delete_batch
+函数说明: delete batch",
+base.wcs.tasks,批量创建任务,调度基础,GET,/api/wcs/tasks,否,[] array<task> 必填: 任务对象数组，元素结构同 1.1 创建任务（含 id/name/robotId/priority/taskNodeList/notificationUrl 等）,"[] array<task>: 已创建任务数组，元素含 id/name/robotId/priority/taskNodeList[{storageLocationId, action}]","[{""name"": ""任务A"", ""taskNodeList"": [{""storageLocationId"": ""storage-01"", ""action"": ""pick""}, {""storageLocationId"": ""storage-02"", ""action"": ""drop""}]}]","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""id"": ""task-01"",
+    ""name"": ""平台任务-935914"",
+    ""priority"": 0,
+    ""taskNodeList"": [
+      {""id"": ""1"", ""action"": ""pick"", ""storageLocationId"": ""storage-01""},
+      {""id"": ""2"", ""action"": ""drop"", ""storageLocationId"": ""storage-02""}
+    ]
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {}
+}",,正常,"单个任务对象字段详见 task.create（1.1）。
+来源: src/business/web/controller/WcsController.py:26:get
+函数说明: 批量创建任务",
+base.wcs.task,创建任务,调度基础,POST,/api/wcs/task,否,"id string 选填: 任务Id，不填写则自动生成，不可重复
+name string 选填: 任务名称
+robotId string 选填: 设备Id，不填写则自动分车
+allowRobotGroup String 选填: 任务允许的车组
+priority integer 选填: 优先级，数值越大优先级越高
+loadType string 选填: 载具类型编号
+loadId string 选填: 载具编号
+notificationUrl string 选填: 任务回调路径（对应 2.1 任务回调）
+notificationData json 选填: 任务级回调附加数据
+notificationHeader json 选填: 任务级回调请求头
+taskNodeList[] jsonArray 必填: 任务节点列表（必填）
+taskNodeList[].id string 选填: 原子任务Id，不可重复
+taskNodeList[].storageLocationId string 必填: 库位Id
+taskNodeList[].action string 选填: 执行动作：pick-取货，drop-放货
+taskNodeList[].actionParameters jsonArray 选填: 动作参数数组，元素为 {""key"": ""height"", ""value"": 0.1}，高度默认单位米
+taskNodeList[].notificationUrl string 选填: 任务节点回调路径（对应 2.2 任务节点回调）
+taskNodeList[].notificationData json 选填: 任务节点级回调附加数据
+taskNodeList[].notificationHeader json 选填: 任务节点级回调请求头
+taskNodeList[].precondition boolean 选填: 开始节点任务是否需要等待确认，默认为否
+taskNodeList[].postcondition boolean 选填: 完成节点任务是否需要等待确认，默认为否
+extra Json 选填: 额外信息，可填入需要任务关联的数据","id string: 任务Id
+name string: 任务名称
+robotId string: 设备Id，不填写则自动分车
+priority integer: 优先级，数值越大优先级越高
+taskNodeList[] jsonArray: 任务节点列表
+taskNodeList[].storageLocationId string: 库位Id
+taskNodeList[].action string: 执行动作：pick-取货，drop-放货","{
+  ""name"": ""示例任务"",
+  ""priority"": 0,
+  ""taskNodeList"": [
+    {
+      ""id"": ""1"",
+      ""action"": ""pick"",
+      ""storageLocationId"": ""storage-01"",
+      ""precondition"": false,
+      ""notificationUrl"": ""http://127.0.0.1/taskNodeCallback""
+    },
+    {
+      ""id"": ""2"",
+      ""action"": ""drop"",
+      ""storageLocationId"": ""storage-02"",
+      ""precondition"": false,
+      ""notificationUrl"": ""http://127.0.0.1/taskNodeCallback""
+    }
+  ],
+  ""extra"": {}
+}","{
+  ""code"": ""0"",
+  ""data"": {
+    ""id"": ""task-01"",
+    ""name"": ""平台任务-935914"",
+    ""priority"": 0,
+    ""taskNodeList"": [
+      {""id"": ""1"", ""action"": ""pick"", ""storageLocationId"": ""storage-01"", ""precondition"": false},
+      {""id"": ""2"", ""action"": ""drop"", ""storageLocationId"": ""storage-02"", ""precondition"": false}
+    ],
+    ""extra"": {}
+  },
+  ""message"": ""操作成功"",
+  ""pagination"": {}
+}",,正常,"节点设置 precondition/postcondition 后，需分别调用 1.6 POST /api/task/precondition、1.7 POST /api/task/postcondition 放行。
+任务完成回调、节点回调由调度方按 notificationUrl 主动 POST 到调用方提供的地址（2.1 / 2.2）。
+actionParameters 为数组：[{""key"": ""height"", ""value"": 0.1}]。
+来源: src/business/web/controller/WcsController.py:39:create
+函数说明: 创建任务",
+base.wcs.tasks.post,批量创建任务,调度基础,POST,/api/wcs/tasks,否,[] array<task> 必填: 任务对象数组，元素结构同 1.1 创建任务（含 id/name/robotId/priority/taskNodeList/notificationUrl 等）,"[] array<task>: 已创建任务数组，元素含 id/name/robotId/priority/taskNodeList[{storageLocationId, action}]","[{""name"": ""任务A"", ""taskNodeList"": [{""storageLocationId"": ""storage-01"", ""action"": ""pick""}, {""storageLocationId"": ""storage-02"", ""action"": ""drop""}]}]","{
+  ""code"": ""0"",
+  ""data"": [{
+    ""id"": ""task-01"",
+    ""name"": ""平台任务-935914"",
+    ""priority"": 0,
+    ""taskNodeList"": [
+      {""id"": ""1"", ""action"": ""pick"", ""storageLocationId"": ""storage-01""},
+      {""id"": ""2"", ""action"": ""drop"", ""storageLocationId"": ""storage-02""}
+    ]
+  }],
+  ""message"": ""操作成功"",
+  ""pagination"": {}
+}",,正常,"单个任务对象字段详见 task.create（1.1）。
+来源: src/business/web/controller/WcsController.py:55:create_batch
+函数说明: 批量创建任务",
+base.wcs.tasks.cancel.batch,cancel batch,调度基础,POST,/api/wcs/tasks/cancel/batch,否,,,,,,正常,"来源: src/business/web/controller/WcsController.py:75:cancel_batch
+函数说明: cancel batch",
+devicePlatform.config.fetch_config,查询当前可热加载配置，返回与 config.yaml 一致的层级 dict。,外设平台,POST,/peripheralPlatform/config/fetch_config,否,,,,,,正常,"来源: web/views/config_manage/config_api.py:258:fetch_config
+函数说明: 查询当前可热加载配置，返回与 config.yaml 一致的层级 dict。",
+devicePlatform.config.modify_config,热加载修改配置，输入 dict 层级严格对齐 config.yaml，支持部分更新。,外设平台,POST,/peripheralPlatform/config/modify_config,否,,,,,,正常,"来源: web/views/config_manage/config_api.py:283:modify_config
+函数说明: 热加载修改配置，输入 dict 层级严格对齐 config.yaml，支持部分更新。",
+devicePlatform.actionTemplate.queryActionTemplate,查询动作模板,外设平台,GET,/peripheralPlatform/actionTemplate/queryActionTemplate,否,,,,,,正常,"来源: web/views/peripheral_manage/action_template_manage/action_template_api.py:16:query_action_template_router
+函数说明: 查询动作模板",
+devicePlatform.actionTemplate.queryActionTemplate.post,查询动作模板,外设平台,POST,/peripheralPlatform/actionTemplate/queryActionTemplate,否,,,,,,正常,"来源: web/views/peripheral_manage/action_template_manage/action_template_api.py:16:query_action_template_router
+函数说明: 查询动作模板",
+devicePlatform.actionTemplate.addActionTemplate,新增动作模板,外设平台,POST,/peripheralPlatform/actionTemplate/addActionTemplate,否,,,,,,正常,"来源: web/views/peripheral_manage/action_template_manage/action_template_api.py:34:add_action_template_router
+函数说明: 新增动作模板",
+devicePlatform.actionTemplate.deleteActionTemplate,批量删除动作模板,外设平台,DELETE,/peripheralPlatform/actionTemplate/deleteActionTemplate,是,,,,,,正常,"来源: web/views/peripheral_manage/action_template_manage/action_template_api.py:44:delete_device_router
+函数说明: 批量删除动作模板",
+devicePlatform.actionTemplate.modifyActionTemplate,修改动作模板,外设平台,PUT,/peripheralPlatform/actionTemplate/modifyActionTemplate,否,,,,,,正常,"来源: web/views/peripheral_manage/action_template_manage/action_template_api.py:54:modify_device_router
+函数说明: 修改动作模板",
+devicePlatform.conveyorLine.addConveyorLine,新增仿真输送线,外设平台,POST,/peripheralPlatform/conveyorLine/addConveyorLine,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:61:add_device_router
+函数说明: 新增仿真输送线",
+devicePlatform.conveyorLine.queryConveyorLines,查询仿真输送线,外设平台,GET,/peripheralPlatform/conveyorLine/queryConveyorLines,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:72:query_device_router
+函数说明: 查询仿真输送线",
+devicePlatform.conveyorLine.queryConveyorLines.post,查询仿真输送线,外设平台,POST,/peripheralPlatform/conveyorLine/queryConveyorLines,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:72:query_device_router
+函数说明: 查询仿真输送线",
+devicePlatform.conveyorLine.deleteConveyorLines,批量删除仿真输送线,外设平台,DELETE,/peripheralPlatform/conveyorLine/deleteConveyorLines,是,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:92:delete_device_router
+函数说明: 批量删除仿真输送线",
+devicePlatform.conveyorLine.modifyConveyorLine,修改输送线配置,外设平台,PUT,/peripheralPlatform/conveyorLine/modifyConveyorLine,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:102:modify_device_router
+函数说明: 修改输送线配置",
+devicePlatform.conveyorLine.enableConveyorLines,批量启用输送线,外设平台,POST,/peripheralPlatform/conveyorLine/enableConveyorLines,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:112:enable_device_router
+函数说明: 批量启用输送线",
+devicePlatform.conveyorLine.disableConveyorLines,批量禁用输送线,外设平台,POST,/peripheralPlatform/conveyorLine/disableConveyorLines,否,,,,,,正常,"来源: web/views/peripheral_manage/conveyor_line_manage/conveyor_line_api.py:122:disable_device_router
+函数说明: 批量禁用输送线",
+devicePlatform.deviceEvent.addDeviceEvent,新增外设事件,外设平台,POST,/peripheralPlatform/deviceEvent/addDeviceEvent,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:151:add_device_event_router
+函数说明: 新增外设事件",
+devicePlatform.deviceEvent.queryDeviceEvents,查询外设事件,外设平台,GET,/peripheralPlatform/deviceEvent/queryDeviceEvents,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:162:query_device_router
+函数说明: 查询外设事件",
+devicePlatform.deviceEvent.queryDeviceEvents.post,查询外设事件,外设平台,POST,/peripheralPlatform/deviceEvent/queryDeviceEvents,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:162:query_device_router
+函数说明: 查询外设事件",
+devicePlatform.deviceEvent.deleteDeviceEvents,批量删除外设事件,外设平台,DELETE,/peripheralPlatform/deviceEvent/deleteDeviceEvents,是,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:181:delete_device_router
+函数说明: 批量删除外设事件",
+devicePlatform.deviceEvent.modifyDeviceEvent,修改外设事件,外设平台,PUT,/peripheralPlatform/deviceEvent/modifyDeviceEvent,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:191:modify_device_router
+函数说明: 修改外设事件",
+devicePlatform.deviceEvent.addDeviceTaskByEvent,触发外设事件,外设平台,POST,/peripheralPlatform/deviceEvent/addDeviceTaskByEvent,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:201:device_event_action_router
+函数说明: 触发外设事件",
+devicePlatform.deviceEvent.queryDeviceTaskByEvent,查询外设事件,外设平台,GET,/peripheralPlatform/deviceEvent/queryDeviceTaskByEvent,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:217:query_event_action_router
+函数说明: 查询外设事件",
+devicePlatform.deviceEvent.queryDeviceTaskByEvent.post,查询外设事件,外设平台,POST,/peripheralPlatform/deviceEvent/queryDeviceTaskByEvent,否,,,,,,正常,"来源: web/views/peripheral_manage/device_event_manage/device_event_api.py:217:query_event_action_router
+函数说明: 查询外设事件",
+devicePlatform.devicePoint.addDevicePoints,新增外设功能点,外设平台,POST,/peripheralPlatform/devicePoint/addDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:62:add_device_point_router
+函数说明: 新增外设功能点",
+devicePlatform.devicePoint.queryDevicePoints,查询外设功能点,外设平台,GET,/peripheralPlatform/devicePoint/queryDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:74:query_device_point_router
+函数说明: 查询外设功能点",
+devicePlatform.devicePoint.queryDevicePoints.post,查询外设功能点,外设平台,POST,/peripheralPlatform/devicePoint/queryDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:74:query_device_point_router
+函数说明: 查询外设功能点",
+devicePlatform.devicePoint.queryDevicePointsData,查询外设功能点,外设平台,GET,/peripheralPlatform/devicePoint/queryDevicePointsData,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:85:query_device_points_data_router
+函数说明: 查询外设功能点",
+devicePlatform.devicePoint.queryDevicePointsData.post,查询外设功能点,外设平台,POST,/peripheralPlatform/devicePoint/queryDevicePointsData,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:85:query_device_points_data_router
+函数说明: 查询外设功能点",
+devicePlatform.devicePoint.deleteDevicePoints,批量删除外设功能点,外设平台,DELETE,/peripheralPlatform/devicePoint/deleteDevicePoints,是,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:95:delete_device_router
+函数说明: 批量删除外设功能点",
+devicePlatform.devicePoint.modifyDevicePoints,修改外设功能点配置,外设平台,PUT,/peripheralPlatform/devicePoint/modifyDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:106:modify_device_router
+函数说明: 修改外设功能点配置",
+devicePlatform.devicePoint.importDevicePoints,导入外设功能点配置,外设平台,PUT,/peripheralPlatform/devicePoint/importDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:117:import_device_router
+函数说明: 导入外设功能点配置",
+devicePlatform.devicePoint.syncDevicePoints,同步外设功能点配置,外设平台,POST,/peripheralPlatform/devicePoint/syncDevicePoints,否,,,,,,正常,"来源: web/views/peripheral_manage/device_point_manage/device_point_manage_api.py:128:sync_device_router
+函数说明: 同步外设功能点配置",
+devicePlatform.door.addDoor,新增外设门,外设平台,POST,/peripheralPlatform/door/addDoor,否,"id string 选填: 设备编号，不传则自动生成 door-xxxx
+name string 选填: 设备名称，不传则自动生成
+distance number 选填: 开门距离，默认 1.5
+ip string 选填: 主机 IP，默认 192.168.0.1
+port int 选填: 端口，默认 80
+length number 选填: 门长度，默认 1.5
+width number 选填: 门宽度，默认 1.5
+height number 选填: 门高度，默认 2.5
+theta number 选填: 门角度，默认 0
+enable bool 选填: 是否启用，默认 false
+accessibleWhenDisable bool 选填: 禁用时是否可通行，默认 false
+manufacturer string 选填: 厂家，如 huichuan
+template string 选填: 适配器模板 id，默认 1","code int: 0 成功；非 0 失败（错误码如 20200 id 重复 / 20201 name 重复 / 20204 ip 端口无效）
+data null: 成功时为 null
+msg string: 提示信息
+error null: 错误详情","{""name"": ""自动门-0002"", ""ip"": ""192.168.173.211"", ""port"": 9228, ""distance"": 1.5, ""length"": 1.5, ""width"": 1.5, ""height"": 2.5, ""theta"": 0, ""enable"": false, ""accessibleWhenDisable"": false, ""manufacturer"": ""huichuan"", ""template"": ""1""}","{""code"": 0, ""data"": null, ""msg"": ""Success"", ""error"": null}",,正常,"enable=true 时会先检查 ip:port 是否在线（check_port），否则返回 20204。
+id/name 已存在分别返回 20200/20201。
+来源: web/views/peripheral_manage/door_manage/door_api.py:81:add_device_router
+函数说明: 新增外设门",
+devicePlatform.door.queryDoors,查询外设门,外设平台,GET,/peripheralPlatform/door/queryDoors,否,"page int 选填: 页码，默认 1
+size int 选填: 每页条数，默认 10
+fuzzy_value string 选填: 模糊检索值（匹配记录内容）","id string: 门设备编号，如 door-0001
+name string: 门名称
+ip string: 控制器 IP
+port int: 控制器端口
+doorStatus string: 门状态，如 OPEN / CLOSE / UNKNOWN
+connectionState string: 连接状态：ONLINE / OFFLINE
+enable bool: 是否启用
+accessibleWhenDisable bool: 禁用时是否允许通行
+mapIds jsonArray: 关联地图 ID 列表
+mapNames jsonArray: 关联地图名称列表
+deviceSnapshot json: 设备实时快照：kind/items/raw/state，排查用（零 IO）
+taskInfo json: 当前进行中任务：hasTask/taskId/status/actions/progress；无任务时 hasTask=false
+pagination json: 分页：page/size/total/pages",GET /peripheralPlatform/door/queryDoors?page=1&size=10,"{""code"": 0, ""data"": [{""index"": 1, ""id"": ""door-0001"", ""name"": ""1号自动门"", ""ip"": ""192.168.173.210"", ""port"": 9228, ""distance"": 1.5, ""enable"": true, ""accessibleWhenDisable"": false, ""doorStatus"": ""CLOSE"", ""connectionState"": ""ONLINE"", ""mapIds"": [""map-01""], ""mapNames"": [""一层地图""], ""deviceSnapshot"": {""kind"": ""MODBUS"", ""items"": [{""label"": ""状态寄存器 26"", ""value"": 8, ""meaning"": ""CLOSE""}], ""state"": {""doorStatus"": ""CLOSE"", ""connectionState"": ""ONLINE""}}, ""taskInfo"": {""hasTask"": false}}], ""pagination"": {""page"": 1, ""size"": 10, ""total"": 1, ""pages"": 1}, ""msg"": ""success""}",,正常,"代码同时声明了 GET 和 POST 两种方法，GET/POST 均可查询；分页参数 page/size，另支持 fuzzy_value 模糊检索与 sort。
+deviceSnapshot 只读协议池内存最近一次轮询快照，不现场读设备；设备未加载时 deviceSnapshot={}。
+来源: web/views/peripheral_manage/door_manage/door_api.py:92:query_device_router
+函数说明: 查询外设门",
+devicePlatform.door.queryDoors.post,查询外设门,外设平台,POST,/peripheralPlatform/door/queryDoors,否,"page int 选填: 页码，默认 1
+size int 选填: 每页条数，默认 10
+fuzzy_value string 选填: 模糊检索值（匹配记录内容）","id string: 门设备编号，如 door-0001
+name string: 门名称
+ip string: 控制器 IP
+port int: 控制器端口
+doorStatus string: 门状态，如 OPEN / CLOSE / UNKNOWN
+connectionState string: 连接状态：ONLINE / OFFLINE
+enable bool: 是否启用
+accessibleWhenDisable bool: 禁用时是否允许通行
+mapIds jsonArray: 关联地图 ID 列表
+mapNames jsonArray: 关联地图名称列表
+deviceSnapshot json: 设备实时快照：kind/items/raw/state，排查用（零 IO）
+taskInfo json: 当前进行中任务：hasTask/taskId/status/actions/progress；无任务时 hasTask=false
+pagination json: 分页：page/size/total/pages",GET /peripheralPlatform/door/queryDoors?page=1&size=10,"{""code"": 0, ""data"": [{""index"": 1, ""id"": ""door-0001"", ""name"": ""1号自动门"", ""ip"": ""192.168.173.210"", ""port"": 9228, ""distance"": 1.5, ""enable"": true, ""accessibleWhenDisable"": false, ""doorStatus"": ""CLOSE"", ""connectionState"": ""ONLINE"", ""mapIds"": [""map-01""], ""mapNames"": [""一层地图""], ""deviceSnapshot"": {""kind"": ""MODBUS"", ""items"": [{""label"": ""状态寄存器 26"", ""value"": 8, ""meaning"": ""CLOSE""}], ""state"": {""doorStatus"": ""CLOSE"", ""connectionState"": ""ONLINE""}}, ""taskInfo"": {""hasTask"": false}}], ""pagination"": {""page"": 1, ""size"": 10, ""total"": 1, ""pages"": 1}, ""msg"": ""success""}",,正常,"POST 与 GET 等价，参数可放 JSON body。
+来源: web/views/peripheral_manage/door_manage/door_api.py:92:query_device_router
+函数说明: 查询外设门",
+devicePlatform.door.deleteDoors,批量删除外设,外设平台,DELETE,/peripheralPlatform/door/deleteDoors,是,"deviceIndexList jsonArray 必填: 要删除的门 index 列表（整数），如 [1,2,3]","code int: 0 成功；非 0 失败（如 20050 外设已绑定地图点位不可删除）
+data null: 成功时为 null
+msg string: 提示信息
+error null: 错误详情","{""deviceIndexList"": [1, 2]}","{""code"": 0, ""data"": null, ""msg"": ""Success"", ""error"": null}",,正常,"删除无匹配记录会抛异常（返回错误）；绑定地图功能点的设备返回 20050。
+来源: web/views/peripheral_manage/door_manage/door_api.py:111:delete_device_router
+函数说明: 批量删除外设",
+devicePlatform.door.enableDoors,批量启用外设,外设平台,POST,/peripheralPlatform/door/enableDoors,否,deviceIndexList jsonArray 必填: 要启用的门 index 列表（整数）,"code int: 0 成功
+data null: 成功时为 null
+msg string: 提示信息","{""deviceIndexList"": [1, 2, 3]}","{""code"": 0, ""data"": null, ""msg"": ""Success"", ""error"": null}",,正常,"代码中此接口是 POST；DevicePlatform/api.md 写的 PUT，以代码为准。
+会修改门启用状态，属写操作。
+来源: web/views/peripheral_manage/door_manage/door_api.py:121:enable_device_router
+函数说明: 批量启用外设",
+devicePlatform.door.disableDoors,批量禁用外设,外设平台,POST,/peripheralPlatform/door/disableDoors,否,deviceIndexList jsonArray 必填: 要禁用的门 index 列表（整数）,"code int: 0 成功
+data null: 成功时为 null
+msg string: 提示信息","{""deviceIndexList"": [1, 2, 3]}","{""code"": 0, ""data"": null, ""msg"": ""Success"", ""error"": null}",,正常,"代码中此接口是 POST；DevicePlatform/api.md 写的 PUT，以代码为准。
+会修改门启用状态，属写操作。
+来源: web/views/peripheral_manage/door_manage/door_api.py:131:disable_device_router
+函数说明: 批量禁用外设",
+devicePlatform.door.modifyDoor,修改外设配置,外设平台,PUT,/peripheralPlatform/door/modifyDoor,否,"index int 必填: 外设 index（必填）
+id string 选填: 设备编号（改名时唯一性校验）
+name string 选填: 设备名称（改名时唯一性校验）
+distance number 选填: 开门距离
+ip string 选填: 主机 IP
+port int 选填: 端口
+length number 选填: 门长度
+width number 选填: 门宽度
+height number 选填: 门高度
+theta number 选填: 门角度
+enable bool 选填: 是否启用
+accessibleWhenDisable bool 选填: 禁用时是否可通行
+manufacturer string 选填: 厂家","code int: 0 成功；非 0 失败（20202 id 重复 / 20203 name 重复）
+data null: 成功时为 null
+msg string: 提示信息","{""index"": 1, ""name"": ""自动门-0001"", ""distance"": 1.5, ""enable"": true}","{""code"": 0, ""data"": null, ""msg"": ""Success"", ""error"": null}",,正常,"只更新请求中显式传入的字段（None 不覆盖）；index 或 id 至少给一个且需存在。
+来源: web/views/peripheral_manage/door_manage/door_api.py:141:modify_device_router
+函数说明: 修改外设配置",
+devicePlatform.elevatorAccess.addElevatorAccess,add elevator access router,外设平台,POST,/peripheralPlatform/elevatorAccess/addElevatorAccess,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:14:add_elevator_access_router
+函数说明: add elevator access router",
+devicePlatform.elevatorAccess.queryElevatorAccess,query elevator access router,外设平台,GET,/peripheralPlatform/elevatorAccess/queryElevatorAccess,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:23:query_elevator_access_router
+函数说明: query elevator access router",
+devicePlatform.elevatorAccess.queryElevatorAccess.post,query elevator access router,外设平台,POST,/peripheralPlatform/elevatorAccess/queryElevatorAccess,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:23:query_elevator_access_router
+函数说明: query elevator access router",
+devicePlatform.elevatorAccess.modifyElevatorAccess,modify elevator access router,外设平台,PUT,/peripheralPlatform/elevatorAccess/modifyElevatorAccess,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:38:modify_elevator_access_router
+函数说明: modify elevator access router",
+devicePlatform.elevatorAccess.fetchElevators,match elevator access router,外设平台,POST,/peripheralPlatform/elevatorAccess/fetchElevators,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:46:match_elevator_access_router
+函数说明: match elevator access router",
+devicePlatform.elevatorAccess.deleteElevatorAccess,delete elevator access router,外设平台,DELETE,/peripheralPlatform/elevatorAccess/deleteElevatorAccess,是,,,,,,正常,"来源: web/views/peripheral_manage/elevator_access/elevator_access_api.py:54:delete_elevator_access_router
+函数说明: delete elevator access router",
+devicePlatform.elevator.addElevator,新增外设,外设平台,POST,/peripheralPlatform/elevator/addElevator,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:63:add_elevator_router
+函数说明: 新增外设",
+devicePlatform.elevator.queryElevators,查询外设电梯,外设平台,GET,/peripheralPlatform/elevator/queryElevators,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:74:query_elevator_router
+函数说明: 查询外设电梯",
+devicePlatform.elevator.queryElevators.post,查询外设电梯,外设平台,POST,/peripheralPlatform/elevator/queryElevators,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:74:query_elevator_router
+函数说明: 查询外设电梯",
+devicePlatform.elevator.deleteElevators,批量删除外设电梯,外设平台,DELETE,/peripheralPlatform/elevator/deleteElevators,是,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:93:delete_elevator_router
+函数说明: 批量删除外设电梯",
+devicePlatform.elevator.enableElevators,批量启用外设,外设平台,POST,/peripheralPlatform/elevator/enableElevators,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:103:enable_elevator_router
+函数说明: 批量启用外设",
+devicePlatform.elevator.disableElevators,批量禁用外设,外设平台,POST,/peripheralPlatform/elevator/disableElevators,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:113:disable_elevator_router
+函数说明: 批量禁用外设",
+devicePlatform.elevator.modifyElevator,修改外设配置,外设平台,PUT,/peripheralPlatform/elevator/modifyElevator,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:123:modify_elevator_router
+函数说明: 修改外设配置",
+devicePlatform.elevator.exportElevatorQrcodes,导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。,外设平台,GET,/peripheralPlatform/elevator/exportElevatorQrcodes,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:134:export_elevator_qrcodes_router
+函数说明: 导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。",
+devicePlatform.elevator.exportElevatorQrcodes.post,导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。,外设平台,POST,/peripheralPlatform/elevator/exportElevatorQrcodes,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:134:export_elevator_qrcodes_router
+函数说明: 导出电梯二维码压缩包(zip)：按电梯分文件夹，一个楼层一张二维码图片。",
+devicePlatform.elevator.previewElevatorQrcode,查看单张电梯二维码（PNG 内联展示，不打包不下载）。,外设平台,GET,/peripheralPlatform/elevator/previewElevatorQrcode,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:161:preview_elevator_qrcode_router
+函数说明: 查看单张电梯二维码（PNG 内联展示，不打包不下载）。",
+devicePlatform.elevator.previewElevatorQrcode.post,查看单张电梯二维码（PNG 内联展示，不打包不下载）。,外设平台,POST,/peripheralPlatform/elevator/previewElevatorQrcode,否,,,,,,正常,"来源: web/views/peripheral_manage/elevator_manage/elevator_api.py:161:preview_elevator_qrcode_router
+函数说明: 查看单张电梯二维码（PNG 内联展示，不打包不下载）。",
+devicePlatform.peripheralDevice.addPeripheralDevice,新增外设通用外设,外设平台,POST,/peripheralPlatform/peripheralDevice/addPeripheralDevice,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:204:add_device_router
+函数说明: 新增外设通用外设",
+devicePlatform.peripheralDevice.queryPeripheralDevices,查询外设通用外设,外设平台,GET,/peripheralPlatform/peripheralDevice/queryPeripheralDevices,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:215:query_device_router
+函数说明: 查询外设通用外设",
+devicePlatform.peripheralDevice.queryPeripheralDevices.post,查询外设通用外设,外设平台,POST,/peripheralPlatform/peripheralDevice/queryPeripheralDevices,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:215:query_device_router
+函数说明: 查询外设通用外设",
+devicePlatform.peripheralDevice.deletePeripheralDevices,批量删除外设通用外设,外设平台,DELETE,/peripheralPlatform/peripheralDevice/deletePeripheralDevices,是,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:234:delete_device_router
+函数说明: 批量删除外设通用外设",
+devicePlatform.peripheralDevice.modifyPeripheralDevice,修改通用外设配置,外设平台,PUT,/peripheralPlatform/peripheralDevice/modifyPeripheralDevice,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:244:modify_device_router
+函数说明: 修改通用外设配置",
+devicePlatform.peripheralDevice.enablePeripheralDevices,批量启用通用外设,外设平台,POST,/peripheralPlatform/peripheralDevice/enablePeripheralDevices,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:254:enable_device_router
+函数说明: 批量启用通用外设",
+devicePlatform.peripheralDevice.disablePeripheralDevices,批量禁用通用外设,外设平台,POST,/peripheralPlatform/peripheralDevice/disablePeripheralDevices,否,,,,,,正常,"来源: web/views/peripheral_manage/peripheral_device_manage/peripheral_device_api.py:264:disable_device_router
+函数说明: 批量禁用通用外设",
+devicePlatform.personElevator.queryRide,选层页初始化 + 会话轮询,外设平台,GET,/peripheralPlatform/personElevator/queryRide,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:11:query_ride_router
+函数说明: 选层页初始化 + 会话轮询",
+devicePlatform.personElevator.queryRide.post,选层页初始化 + 会话轮询,外设平台,POST,/peripheralPlatform/personElevator/queryRide,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:11:query_ride_router
+函数说明: 选层页初始化 + 会话轮询",
+devicePlatform.personElevator.call,选定目标楼层后呼叫,外设平台,POST,/peripheralPlatform/personElevator/call,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:26:call_router
+函数说明: 选定目标楼层后呼叫",
+devicePlatform.personElevator.cancelCall,取消呼叫（排队中 / 候梯中 / 电梯已到关门前）,外设平台,POST,/peripheralPlatform/personElevator/cancelCall,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:35:cancel_call_router
+函数说明: 取消呼叫（排队中 / 候梯中 / 电梯已到关门前）",
+devicePlatform.personElevator.confirmEnter,「已进入请立即关门」,外设平台,POST,/peripheralPlatform/personElevator/confirmEnter,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:43:confirm_enter_router
+函数说明: 「已进入请立即关门」",
+devicePlatform.personElevator.confirmLeave,「已离开」确认释放占用,外设平台,POST,/peripheralPlatform/personElevator/confirmLeave,否,,,,,,正常,"来源: web/views/peripheral_manage/person_elevator/person_elevator_api.py:51:confirm_leave_router
+函数说明: 「已离开」确认释放占用",
+devicePlatform.relationParams,公共默认参数接口,外设平台,GET,/peripheralPlatform/relationParams,否,,,,,,正常,"来源: web/views/peripheral_manage/relation_params.py:13:form_params_router
+函数说明: 公共默认参数接口",
+devicePlatform.relationParams.post,公共默认参数接口,外设平台,POST,/peripheralPlatform/relationParams,否,,,,,,正常,"来源: web/views/peripheral_manage/relation_params.py:13:form_params_router
+函数说明: 公共默认参数接口",
+devicePlatform.robotStatusLight.addRobotStatusLight,add device router,外设平台,POST,/peripheralPlatform/robotStatusLight/addRobotStatusLight,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:85:add_device_router
+函数说明: add device router",
+devicePlatform.robotStatusLight.queryRobotStatusLights,query device router,外设平台,GET,/peripheralPlatform/robotStatusLight/queryRobotStatusLights,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:92:query_device_router
+函数说明: query device router",
+devicePlatform.robotStatusLight.queryRobotStatusLights.post,query device router,外设平台,POST,/peripheralPlatform/robotStatusLight/queryRobotStatusLights,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:92:query_device_router
+函数说明: query device router",
+devicePlatform.robotStatusLight.deleteRobotStatusLights,delete device router,外设平台,DELETE,/peripheralPlatform/robotStatusLight/deleteRobotStatusLights,是,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:106:delete_device_router
+函数说明: delete device router",
+devicePlatform.robotStatusLight.modifyRobotStatusLight,modify device router,外设平台,PUT,/peripheralPlatform/robotStatusLight/modifyRobotStatusLight,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:112:modify_device_router
+函数说明: modify device router",
+devicePlatform.robotStatusLight.enableRobotStatusLights,enable device router,外设平台,POST,/peripheralPlatform/robotStatusLight/enableRobotStatusLights,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:118:enable_device_router
+函数说明: enable device router",
+devicePlatform.robotStatusLight.disableRobotStatusLights,disable device router,外设平台,POST,/peripheralPlatform/robotStatusLight/disableRobotStatusLights,否,,,,,,正常,"来源: web/views/peripheral_manage/robot_status_light_manage/robot_status_light_api.py:124:disable_device_router
+函数说明: disable device router",
+devicePlatform.sharedSpace.addSharedSpace,新增外设共用空间,外设平台,POST,/peripheralPlatform/sharedSpace/addSharedSpace,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:64:add_device_router
+函数说明: 新增外设共用空间",
+devicePlatform.sharedSpace.querySharedSpaces,查询外设共用空间,外设平台,GET,/peripheralPlatform/sharedSpace/querySharedSpaces,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:75:query_device_router
+函数说明: 查询外设共用空间",
+devicePlatform.sharedSpace.querySharedSpaces.post,查询外设共用空间,外设平台,POST,/peripheralPlatform/sharedSpace/querySharedSpaces,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:75:query_device_router
+函数说明: 查询外设共用空间",
+devicePlatform.sharedSpace.deleteSharedSpaces,批量删除外设共用空间,外设平台,DELETE,/peripheralPlatform/sharedSpace/deleteSharedSpaces,是,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:94:delete_device_router
+函数说明: 批量删除外设共用空间",
+devicePlatform.sharedSpace.modifySharedSpace,修改外设共用空间配置,外设平台,PUT,/peripheralPlatform/sharedSpace/modifySharedSpace,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:104:modify_device_router
+函数说明: 修改外设共用空间配置",
+devicePlatform.sharedSpace.enableSharedSpaces,批量启用共用空间,外设平台,POST,/peripheralPlatform/sharedSpace/enableSharedSpaces,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:114:enable_device_router
+函数说明: 批量启用共用空间",
+devicePlatform.sharedSpace.disableSharedSpaces,批量禁用共用空间,外设平台,POST,/peripheralPlatform/sharedSpace/disableSharedSpaces,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:124:disable_device_router
+函数说明: 批量禁用共用空间",
+devicePlatform.sharedSpace.addSharedSpaceEvents,"新增共用空间外设事件（按 config.yaml SHARED_SPACE 配置生成，入参 {lockId, sharedSpaceId}）",外设平台,POST,/peripheralPlatform/sharedSpace/addSharedSpaceEvents,否,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:134:add_shared_space_events_router
+函数说明: 新增共用空间外设事件（按 config.yaml SHARED_SPACE 配置生成，入参 {lockId, sharedSpaceId}）",
+devicePlatform.sharedSpace.deleteSharedSpaceEvents,删除共用空间外设事件（按 lockId + sharedSpaceId 精确匹配删除）,外设平台,DELETE,/peripheralPlatform/sharedSpace/deleteSharedSpaceEvents,是,,,,,,正常,"来源: web/views/peripheral_manage/shared_space_manage/shared_space_api.py:144:delete_shared_space_events_router
+函数说明: 删除共用空间外设事件（按 lockId + sharedSpaceId 精确匹配删除）",
+devicePlatform.deviceTask.addDeviceTask,新增外设任务任务,外设平台,POST,/peripheralPlatform/deviceTask/addDeviceTask,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:18:add_device_task_router
+函数说明: 新增外设任务任务",
+devicePlatform.deviceTask.queryDeviceTasks,查询外设任务,外设平台,GET,/peripheralPlatform/deviceTask/queryDeviceTasks,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:33:query_device_task_router
+函数说明: 查询外设任务",
+devicePlatform.deviceTask.queryDeviceTasks.post,查询外设任务,外设平台,POST,/peripheralPlatform/deviceTask/queryDeviceTasks,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:33:query_device_task_router
+函数说明: 查询外设任务",
+devicePlatform.deviceTask.deleteDeviceTasks,批量删除外设任务,外设平台,DELETE,/peripheralPlatform/deviceTask/deleteDeviceTasks,是,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:52:delete_device_task_router
+函数说明: 批量删除外设任务",
+devicePlatform.deviceTask.modifyDeviceTask,修改外设任务配置,外设平台,PUT,/peripheralPlatform/deviceTask/modifyDeviceTask,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:62:modify_device_task_router
+函数说明: 修改外设任务配置",
+devicePlatform.deviceTask.cancelDeviceTask,取消外设任务,外设平台,POST,/peripheralPlatform/deviceTask/cancelDeviceTask,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:72:cancel_device_task_router
+函数说明: 取消外设任务",
+devicePlatform.deviceTask.device.door.queryDoor,查询自动门状态,外设平台,POST,/peripheralPlatform/deviceTask/device/door/queryDoor,否,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:250:query_door
+函数说明: 查询自动门状态",
+devicePlatform.deviceTask.device.door.executeDoorEvent,触发自动门动作,外设平台,POST,/peripheralPlatform/deviceTask/device/door/executeDoorEvent,是,,,,,,正常,"来源: web/views/peripheral_manage/task_manage/task_api.py:280:execute_door_event
+函数说明: 触发自动门动作",
+devicePlatform.trafficLight.addTrafficLight,新增外设交通灯,外设平台,POST,/peripheralPlatform/trafficLight/addTrafficLight,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:185:add_device_router
+函数说明: 新增外设交通灯",
+devicePlatform.trafficLight.queryTrafficLights,查询外设交通灯,外设平台,GET,/peripheralPlatform/trafficLight/queryTrafficLights,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:196:query_device_router
+函数说明: 查询外设交通灯",
+devicePlatform.trafficLight.queryTrafficLights.post,查询外设交通灯,外设平台,POST,/peripheralPlatform/trafficLight/queryTrafficLights,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:196:query_device_router
+函数说明: 查询外设交通灯",
+devicePlatform.trafficLight.deleteTrafficLights,批量删除外设交通灯,外设平台,DELETE,/peripheralPlatform/trafficLight/deleteTrafficLights,是,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:216:delete_device_router
+函数说明: 批量删除外设交通灯",
+devicePlatform.trafficLight.modifyTrafficLight,修改交通灯配置,外设平台,PUT,/peripheralPlatform/trafficLight/modifyTrafficLight,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:226:modify_device_router
+函数说明: 修改交通灯配置",
+devicePlatform.trafficLight.enableTrafficLights,批量启用交通灯,外设平台,POST,/peripheralPlatform/trafficLight/enableTrafficLights,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:236:enable_device_router
+函数说明: 批量启用交通灯",
+devicePlatform.trafficLight.disableTrafficLights,批量禁用交通灯,外设平台,POST,/peripheralPlatform/trafficLight/disableTrafficLights,否,,,,,,正常,"来源: web/views/peripheral_manage/traffic_light_manage/traffic_light_api.py:246:disable_device_router
+函数说明: 批量禁用交通灯",
+devicePlatform.simulator.conveyorLine.addConveyorLine,新增仿真输送线,外设平台,POST,/peripheralPlatform/simulator/conveyorLine/addConveyorLine,否,,,,,,正常,"来源: web/views/simulator_device_manage/conveyor_line_manage/simulator_conveyor_line_api.py:108:add_device_router
+函数说明: 新增仿真输送线",
+devicePlatform.simulator.conveyorLine.queryConveyorLines,查询仿真输送线,外设平台,GET,/peripheralPlatform/simulator/conveyorLine/queryConveyorLines,否,,,,,,正常,"来源: web/views/simulator_device_manage/conveyor_line_manage/simulator_conveyor_line_api.py:119:query_device_router
+函数说明: 查询仿真输送线",
+devicePlatform.simulator.conveyorLine.queryConveyorLines.post,查询仿真输送线,外设平台,POST,/peripheralPlatform/simulator/conveyorLine/queryConveyorLines,否,,,,,,正常,"来源: web/views/simulator_device_manage/conveyor_line_manage/simulator_conveyor_line_api.py:119:query_device_router
+函数说明: 查询仿真输送线",
+devicePlatform.simulator.conveyorLine.deleteConveyorLines,批量删除仿真输送线,外设平台,DELETE,/peripheralPlatform/simulator/conveyorLine/deleteConveyorLines,是,,,,,,正常,"来源: web/views/simulator_device_manage/conveyor_line_manage/simulator_conveyor_line_api.py:138:delete_device_router
+函数说明: 批量删除仿真输送线",
+devicePlatform.simulator.conveyorLine.modifyConveyorLine,修改仿真输送线配置,外设平台,PUT,/peripheralPlatform/simulator/conveyorLine/modifyConveyorLine,否,,,,,,正常,"来源: web/views/simulator_device_manage/conveyor_line_manage/simulator_conveyor_line_api.py:148:modify_device_router
+函数说明: 修改仿真输送线配置",
+devicePlatform.simulator.door.addDoor,新增仿真门,外设平台,POST,/peripheralPlatform/simulator/door/addDoor,否,,,,,,正常,"来源: web/views/simulator_device_manage/door_manage/simulator_door_api.py:114:add_device_router
+函数说明: 新增仿真门",
+devicePlatform.simulator.door.queryDoors,查询仿真门,外设平台,GET,/peripheralPlatform/simulator/door/queryDoors,否,,,,,,正常,"来源: web/views/simulator_device_manage/door_manage/simulator_door_api.py:125:query_device_router
+函数说明: 查询仿真门",
+devicePlatform.simulator.door.queryDoors.post,查询仿真门,外设平台,POST,/peripheralPlatform/simulator/door/queryDoors,否,,,,,,正常,"来源: web/views/simulator_device_manage/door_manage/simulator_door_api.py:125:query_device_router
+函数说明: 查询仿真门",
+devicePlatform.simulator.door.deleteDoors,批量删除仿真门,外设平台,DELETE,/peripheralPlatform/simulator/door/deleteDoors,是,,,,,,正常,"来源: web/views/simulator_device_manage/door_manage/simulator_door_api.py:144:delete_device_router
+函数说明: 批量删除仿真门",
+devicePlatform.simulator.door.modifyDoor,修改仿真门配置,外设平台,PUT,/peripheralPlatform/simulator/door/modifyDoor,否,,,,,,正常,"来源: web/views/simulator_device_manage/door_manage/simulator_door_api.py:154:modify_device_router
+函数说明: 修改仿真门配置",
+devicePlatform.simulator.elevator.addElevator,新增仿真电梯,外设平台,POST,/peripheralPlatform/simulator/elevator/addElevator,否,,,,,,正常,"来源: web/views/simulator_device_manage/elevator_manage/simulator_elevator_api.py:138:add_elevator_router
+函数说明: 新增仿真电梯",
+devicePlatform.simulator.elevator.queryElevators,查询仿真电梯,外设平台,GET,/peripheralPlatform/simulator/elevator/queryElevators,否,,,,,,正常,"来源: web/views/simulator_device_manage/elevator_manage/simulator_elevator_api.py:149:query_elevator_router
+函数说明: 查询仿真电梯",
+devicePlatform.simulator.elevator.queryElevators.post,查询仿真电梯,外设平台,POST,/peripheralPlatform/simulator/elevator/queryElevators,否,,,,,,正常,"来源: web/views/simulator_device_manage/elevator_manage/simulator_elevator_api.py:149:query_elevator_router
+函数说明: 查询仿真电梯",
+devicePlatform.simulator.elevator.deleteElevators,批量删除仿真电梯,外设平台,DELETE,/peripheralPlatform/simulator/elevator/deleteElevators,是,,,,,,正常,"来源: web/views/simulator_device_manage/elevator_manage/simulator_elevator_api.py:168:delete_elevator_router
+函数说明: 批量删除仿真电梯",
+devicePlatform.simulator.elevator.modifyElevator,修改外设配置,外设平台,PUT,/peripheralPlatform/simulator/elevator/modifyElevator,否,,,,,,正常,"来源: web/views/simulator_device_manage/elevator_manage/simulator_elevator_api.py:178:modify_elevator_router
+函数说明: 修改外设配置",
+devicePlatform.simulator.genericDevice.addGenericDevice,新增仿真通用外设,外设平台,POST,/peripheralPlatform/simulator/genericDevice/addGenericDevice,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:98:add_device_router
+函数说明: 新增仿真通用外设",
+devicePlatform.simulator.genericDevice.queryGenericDevices,查询仿真通用外设,外设平台,GET,/peripheralPlatform/simulator/genericDevice/queryGenericDevices,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:109:query_device_router
+函数说明: 查询仿真通用外设",
+devicePlatform.simulator.genericDevice.queryGenericDevices.post,查询仿真通用外设,外设平台,POST,/peripheralPlatform/simulator/genericDevice/queryGenericDevices,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:109:query_device_router
+函数说明: 查询仿真通用外设",
+devicePlatform.simulator.genericDevice.deleteGenericDevices,批量删除仿真通用外设,外设平台,DELETE,/peripheralPlatform/simulator/genericDevice/deleteGenericDevices,是,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:128:delete_device_router
+函数说明: 批量删除仿真通用外设",
+devicePlatform.simulator.genericDevice.modifyGenericDevice,修改仿真通用外设配置,外设平台,PUT,/peripheralPlatform/simulator/genericDevice/modifyGenericDevice,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:138:modify_device_router
+函数说明: 修改仿真通用外设配置",
+devicePlatform.simulator.genericDevice.enableGenericDevices,批量启用仿真通用外设,外设平台,POST,/peripheralPlatform/simulator/genericDevice/enableGenericDevices,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:148:enable_device_router
+函数说明: 批量启用仿真通用外设",
+devicePlatform.simulator.genericDevice.disableGenericDevices,批量禁用仿真通用外设,外设平台,POST,/peripheralPlatform/simulator/genericDevice/disableGenericDevices,否,,,,,,正常,"来源: web/views/simulator_device_manage/generic_device_manage/generic_device_api.py:158:disable_device_router
+函数说明: 批量禁用仿真通用外设",
+devicePlatform.simulator.trafficLight.addTrafficLight,新增仿真交通灯,外设平台,POST,/peripheralPlatform/simulator/trafficLight/addTrafficLight,否,,,,,,正常,"来源: web/views/simulator_device_manage/traffic_light_manage/simulator_traffic_light_api.py:125:add_device_router
+函数说明: 新增仿真交通灯",
+devicePlatform.simulator.trafficLight.queryTrafficLights,查询仿真交通灯,外设平台,GET,/peripheralPlatform/simulator/trafficLight/queryTrafficLights,否,,,,,,正常,"来源: web/views/simulator_device_manage/traffic_light_manage/simulator_traffic_light_api.py:136:query_device_router
+函数说明: 查询仿真交通灯",
+devicePlatform.simulator.trafficLight.queryTrafficLights.post,查询仿真交通灯,外设平台,POST,/peripheralPlatform/simulator/trafficLight/queryTrafficLights,否,,,,,,正常,"来源: web/views/simulator_device_manage/traffic_light_manage/simulator_traffic_light_api.py:136:query_device_router
+函数说明: 查询仿真交通灯",
+devicePlatform.simulator.trafficLight.deleteTrafficLights,批量删除仿真交通灯,外设平台,DELETE,/peripheralPlatform/simulator/trafficLight/deleteTrafficLights,是,,,,,,正常,"来源: web/views/simulator_device_manage/traffic_light_manage/simulator_traffic_light_api.py:155:delete_device_router
+函数说明: 批量删除仿真交通灯",
+devicePlatform.simulator.trafficLight.modifyTrafficLight,修改仿真交通灯配置,外设平台,PUT,/peripheralPlatform/simulator/trafficLight/modifyTrafficLight,否,,,,,,正常,"来源: web/views/simulator_device_manage/traffic_light_manage/simulator_traffic_light_api.py:165:modify_device_router
+函数说明: 修改仿真交通灯配置",
+storagePlatform.area.addArea,新增库区,仓储平台,POST,/storagePlatform/area/addArea,否,,,,,,正常,"来源: web/views/area/area_api.py:14:add_area_router
+函数说明: 新增库区",
+storagePlatform.area.queryArea,查询库区,仓储平台,GET,/storagePlatform/area/queryArea,否,,,,,,正常,"来源: web/views/area/area_api.py:26:query_area_router
+函数说明: 查询库区",
+storagePlatform.area.queryArea.post,查询库区,仓储平台,POST,/storagePlatform/area/queryArea,否,,,,,,正常,"来源: web/views/area/area_api.py:26:query_area_router
+函数说明: 查询库区",
+storagePlatform.area.deleteArea,批量删除库区,仓储平台,DELETE,/storagePlatform/area/deleteArea,是,,,,,,正常,"来源: web/views/area/area_api.py:57:delete_area_router
+函数说明: 批量删除库区",
+storagePlatform.area.modifyArea,修改库区,仓储平台,PUT,/storagePlatform/area/modifyArea,否,,,,,,正常,"来源: web/views/area/area_api.py:67:modify_area_router
+函数说明: 修改库区",
+storagePlatform.load.addLoad,新增载具,仓储平台,POST,/storagePlatform/load/addLoad,否,,,,,,正常,"来源: web/views/load/load_api.py:14:add_load_router
+函数说明: 新增载具",
+storagePlatform.load.queryLoad,查询载具,仓储平台,GET,/storagePlatform/load/queryLoad,否,,,,,,正常,"来源: web/views/load/load_api.py:25:query_load_router
+函数说明: 查询载具",
+storagePlatform.load.queryLoad.post,查询载具,仓储平台,POST,/storagePlatform/load/queryLoad,否,,,,,,正常,"来源: web/views/load/load_api.py:25:query_load_router
+函数说明: 查询载具",
+storagePlatform.load.queryBriefLoad,查询载具,仓储平台,GET,/storagePlatform/load/queryBriefLoad,否,,,,,,正常,"来源: web/views/load/load_api.py:45:query_brief_load_router
+函数说明: 查询载具",
+storagePlatform.load.deleteLoad,批量删除载具,仓储平台,DELETE,/storagePlatform/load/deleteLoad,是,,,,,,正常,"来源: web/views/load/load_api.py:55:delete_load_router
+函数说明: 批量删除载具",
+storagePlatform.load.modifyLoad,修改载具,仓储平台,PUT,/storagePlatform/load/modifyLoad,否,,,,,,正常,"来源: web/views/load/load_api.py:65:modify_load_router
+函数说明: 修改载具",
+storagePlatform.loadDetectModel.addLoadDetectModel,新增载具识别模型,仓储平台,POST,/storagePlatform/loadDetectModel/addLoadDetectModel,否,,,,,,正常,"来源: web/views/load_detect_model/load_detect_model_api.py:14:add_load_router
+函数说明: 新增载具识别模型",
+storagePlatform.loadDetectModel.queryLoadDetectModel,查询载具识别模型,仓储平台,GET,/storagePlatform/loadDetectModel/queryLoadDetectModel,否,,,,,,正常,"来源: web/views/load_detect_model/load_detect_model_api.py:25:query_load_router
+函数说明: 查询载具识别模型",
+storagePlatform.loadDetectModel.queryLoadDetectModel.post,查询载具识别模型,仓储平台,POST,/storagePlatform/loadDetectModel/queryLoadDetectModel,否,,,,,,正常,"来源: web/views/load_detect_model/load_detect_model_api.py:25:query_load_router
+函数说明: 查询载具识别模型",
+storagePlatform.loadDetectModel.deleteLoadDetectModel,批量删除载具识别模型,仓储平台,DELETE,/storagePlatform/loadDetectModel/deleteLoadDetectModel,是,,,,,,正常,"来源: web/views/load_detect_model/load_detect_model_api.py:45:delete_load_router
+函数说明: 批量删除载具识别模型",
+storagePlatform.loadDetectModel.modifyLoadDetectModel,修改载具识别模型,仓储平台,PUT,/storagePlatform/loadDetectModel/modifyLoadDetectModel,否,,,,,,正常,"来源: web/views/load_detect_model/load_detect_model_api.py:55:modify_load_router
+函数说明: 修改载具识别模型",
+storagePlatform.loadType.addLoadType,新增载具类型,仓储平台,POST,/storagePlatform/loadType/addLoadType,否,,,,,,正常,"来源: web/views/load_type/load_type_api.py:31:add_load_type_router
+函数说明: 新增载具类型",
+storagePlatform.loadType.queryLoadType,查询载具,仓储平台,GET,/storagePlatform/loadType/queryLoadType,否,,,,,,正常,"来源: web/views/load_type/load_type_api.py:42:query_load_type_router
+函数说明: 查询载具",
+storagePlatform.loadType.queryLoadType.post,查询载具,仓储平台,POST,/storagePlatform/loadType/queryLoadType,否,,,,,,正常,"来源: web/views/load_type/load_type_api.py:42:query_load_type_router
+函数说明: 查询载具",
+storagePlatform.loadType.deleteLoadType,批量删除载具类型,仓储平台,DELETE,/storagePlatform/loadType/deleteLoadType,是,,,,,,正常,"来源: web/views/load_type/load_type_api.py:62:delete_load_type_router
+函数说明: 批量删除载具类型",
+storagePlatform.loadType.modifyLoadType,修改载具类型,仓储平台,PUT,/storagePlatform/loadType/modifyLoadType,否,,,,,,正常,"来源: web/views/load_type/load_type_api.py:72:modify_load_router
+函数说明: 修改载具类型",
+storagePlatform.robotTypeLoadTypeRelation.addRelation,新增机器人类型与载具类型关系,仓储平台,POST,/storagePlatform/robotTypeLoadTypeRelation/addRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:14:add_relation_router
+函数说明: 新增机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.batchAddRelation,批量新增机器人类型与载具类型关系,仓储平台,POST,/storagePlatform/robotTypeLoadTypeRelation/batchAddRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:24:batch_add_relation_router
+函数说明: 批量新增机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.queryRelation,查询机器人类型与载具类型关系,仓储平台,GET,/storagePlatform/robotTypeLoadTypeRelation/queryRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:35:query_relation_router
+函数说明: 查询机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.queryRelation.post,查询机器人类型与载具类型关系,仓储平台,POST,/storagePlatform/robotTypeLoadTypeRelation/queryRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:35:query_relation_router
+函数说明: 查询机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.deleteRelation,删除机器人类型与载具类型关系,仓储平台,DELETE,/storagePlatform/robotTypeLoadTypeRelation/deleteRelation,是,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:56:delete_relation_router
+函数说明: 删除机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.deleteRelation.post,删除机器人类型与载具类型关系,仓储平台,POST,/storagePlatform/robotTypeLoadTypeRelation/deleteRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:56:delete_relation_router
+函数说明: 删除机器人类型与载具类型关系",
+storagePlatform.robotTypeLoadTypeRelation.modifyRelation,修改机器人类型与载具类型关系,仓储平台,PUT,/storagePlatform/robotTypeLoadTypeRelation/modifyRelation,否,,,,,,正常,"来源: web/views/robot_type_load_type_relation/robot_type_load_type_relation_api.py:71:modify_relation_router
+函数说明: 修改机器人类型与载具类型关系",
+storagePlatform.storage.addStorage,新增库位,仓储平台,POST,/storagePlatform/storage/addStorage,否,,,,,,正常,"来源: web/views/storage/storage_api.py:87:add_storage_router
+函数说明: 新增库位",
+storagePlatform.storage.addStorages,新增库位,仓储平台,POST,/storagePlatform/storage/addStorages,否,,,,,,正常,"来源: web/views/storage/storage_api.py:100:add_storages_router
+函数说明: 新增库位",
+storagePlatform.storage.bulkCopyStorages,新增库位,仓储平台,POST,/storagePlatform/storage/bulkCopyStorages,否,,,,,,正常,"来源: web/views/storage/storage_api.py:112:bulk_copy_storages_router
+函数说明: 新增库位",
+storagePlatform.storage.splitStorage,库位拆分,仓储平台,POST,/storagePlatform/storage/splitStorage,否,,,,,,正常,"来源: web/views/storage/storage_api.py:126:split_storage_router
+函数说明: 库位拆分",
+storagePlatform.storage.bulkExpandStorages,库位批量扩展 - 已存在库位批量修改，新库位批量新增,仓储平台,POST,/storagePlatform/storage/bulkExpandStorages,否,,,,,,正常,"来源: web/views/storage/storage_api.py:140:bulk_expand_storages_router
+函数说明: 库位批量扩展 - 已存在库位批量修改，新库位批量新增",
+storagePlatform.storage.queryStorage,查询库位 - 支持GET和POST方法,仓储平台,GET,/storagePlatform/storage/queryStorage,否,"page int 选填: 分页，默认查询最近10条
+size int 选填: 每页数量，默认为10
+filters json 选填: 查询过滤参数；请求示例结构：{""field"": ""occupyState"", ""op"": ""eq"", ""value"": ""FULL""}；字段表列出 occupyState/op/value，value：FULL 满、EMPTY 空、RESERVED 已预定","mapId string: 地图名称
+level String|null: 库位所在层
+operateHeight integer: 库位操作高度
+occupyState String|null: 库位空满状态（FULL/EMPTY/RESERVED）
+storageType String|null: 库位类型
+id String|null: 库位id
+businessId String|null: 库位编号
+pointId String|null: 库位所在点位","{
+  ""filters"": {
+    ""field"": ""occupyState"",
+    ""op"": ""eq"",
+    ""value"": ""FULL""
+  }
+}","{
+  ""code"": 0,
+  ""data"": [{
+    ""id"": ""300185_1"",
+    ""mapId"": ""1"",
+    ""level"": 1,
+    ""operateHeight"": 0.15,
+    ""storageType"": ""FLAT_STORAGE"",
+    ""occupyState"": ""FULL"",
+    ""pointId"": ""300185"",
+    ""detectPointId"": ""300073""
+  }]
+}",,正常,"过滤示例使用 filters.field 指定字段（{""field"":""occupyState"",""op"":""eq"",""value"":""FULL""}），字段表却写 occupyState/op/value，注意以请求示例结构为准。
+响应 data 为库位数组，完整字段以响应示例为准（包含 id、occupyState、pointId、detectPointId、mapId、storageType 等）。
+来源: web/views/storage/storage_api.py:157:query_storage_router
+函数说明: 查询库位 - 支持GET和POST方法",
+storagePlatform.storage.queryStorage.post,查询库位 - 支持GET和POST方法,仓储平台,POST,/storagePlatform/storage/queryStorage,否,"page string|int 选填: 页码
+size string|int 选填: 每页条数
+filters object 选填: 过滤条件；示例字段：field（如 occupyState）、op（如 eq）、value（FULL / EMPTY / RESERVED 等）","businessId string: 库位业务编号（上游常用）
+id string: 库位 ID
+occupyState string: 空满：FULL / EMPTY / RESERVED 等
+mapId string: 地图
+pointId string: 点位
+storageType string: 库位类型
+level number: 层
+operateHeight number: 操作高度","{
+  ""filters"": {
+    ""field"": ""occupyState"",
+    ""op"": ""eq"",
+    ""value"": ""FULL""
+  }
+}","{
+  ""code"": 0,
+  ""data"": [{
+    ""businessId"": ""A01-01-01"",
+    ""id"": ""300185_1"",
+    ""occupyState"": ""FULL"",
+    ""mapId"": ""1"",
+    ""pointId"": ""300185"",
+    ""storageType"": ""FLAT_STORAGE"",
+    ""level"": 1,
+    ""operateHeight"": 0.15
+  }],
+  ""pagination"": {""page"": 1, ""size"": 20, ""total"": 1, ""pages"": 1},
+  ""msg"": ""success""
+}",,正常,"亦支持 GET /storagePlatform/storage/queryStorage。
+filters 示例结构为 {""field"":""occupyState"",""op"":""eq"",""value"":""FULL""}；上游常用 businessId（库位业务编号）匹配库位。
+来源: web/views/storage/storage_api.py:157:query_storage_router
+函数说明: 查询库位 - 支持GET和POST方法",
+storagePlatform.storage.storageMsg,查询库位定位信息 - 支持GET和POST方法,仓储平台,GET,/storagePlatform/storage/storageMsg,否,,,,,,正常,"来源: web/views/storage/storage_api.py:179:query_storage_msg_router
+函数说明: 查询库位定位信息 - 支持GET和POST方法",
+storagePlatform.storage.storageMsg.post,查询库位定位信息 - 支持GET和POST方法,仓储平台,POST,/storagePlatform/storage/storageMsg,否,,,,,,正常,"来源: web/views/storage/storage_api.py:179:query_storage_msg_router
+函数说明: 查询库位定位信息 - 支持GET和POST方法",
+storagePlatform.storage.formParams,查询库位 - 支持GET和POST方法,仓储平台,GET,/storagePlatform/storage/formParams,否,,,,,,正常,"来源: web/views/storage/storage_api.py:199:query_storage_form_params_router
+函数说明: 查询库位 - 支持GET和POST方法",
+storagePlatform.storage.formParams.post,查询库位 - 支持GET和POST方法,仓储平台,POST,/storagePlatform/storage/formParams,否,,,,,,正常,"来源: web/views/storage/storage_api.py:199:query_storage_form_params_router
+函数说明: 查询库位 - 支持GET和POST方法",
+storagePlatform.storage.deleteStorage,批量删除库位,仓储平台,DELETE,/storagePlatform/storage/deleteStorage,是,,,,,,正常,"来源: web/views/storage/storage_api.py:209:delete_storage_router
+函数说明: 批量删除库位",
+storagePlatform.storage.modifyStorage,修改库位,仓储平台,PUT,/storagePlatform/storage/modifyStorage,否,,,,,,正常,"来源: web/views/storage/storage_api.py:220:modify_storage_router
+函数说明: 修改库位",
+storagePlatform.storage.modifyStorages,批量修改库位,仓储平台,PUT,/storagePlatform/storage/modifyStorages,否,,,,,,正常,"来源: web/views/storage/storage_api.py:232:modify_storages_router
+函数说明: 批量修改库位",
+storagePlatform.storage.bindLoad,库位绑定载具,仓储平台,PUT,/storagePlatform/storage/bindLoad,否,,,,,,正常,"来源: web/views/storage/storage_api.py:244:bind_storage_router
+函数说明: 库位绑定载具",
+storagePlatform.storage.loadManage,库位取放货载具管理,仓储平台,POST,/storagePlatform/storage/loadManage,否,,,,,,正常,"来源: web/views/storage/storage_api.py:255:load_manage_router
+函数说明: 库位取放货载具管理",
+storagePlatform.storage.unBindLoad,库位解绑载具,仓储平台,PUT,/storagePlatform/storage/unBindLoad,否,,,,,,正常,"来源: web/views/storage/storage_api.py:268:un_bind_load_router
+函数说明: 库位解绑载具",
+storagePlatform.storage.bindArea,库位绑定库区,仓储平台,PUT,/storagePlatform/storage/bindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:279:bind_area_router
+函数说明: 库位绑定库区",
+storagePlatform.storage.unBindArea,库位解绑库区,仓储平台,PUT,/storagePlatform/storage/unBindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:290:bind_area_router
+函数说明: 库位解绑库区",
+storagePlatform.storage.oneKeyBindArea,库区一键绑定库位,仓储平台,PUT,/storagePlatform/storage/oneKeyBindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:301:one_key_bind_area_router
+函数说明: 库区一键绑定库位",
+storagePlatform.storage.oneKeyUnbindArea,库区一键解绑库位,仓储平台,PUT,/storagePlatform/storage/oneKeyUnbindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:312:one_key_unbind_area_router
+函数说明: 库区一键解绑库位",
+storagePlatform.storage.batchBindArea,库区批量绑定库位,仓储平台,POST,/storagePlatform/storage/batchBindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:323:batch_bind_area_router
+函数说明: 库区批量绑定库位",
+storagePlatform.storage.batchUnbindArea,库区批量解绑库位,仓储平台,POST,/storagePlatform/storage/batchUnbindArea,否,,,,,,正常,"来源: web/views/storage/storage_api.py:334:batch_unbind_area_router
+函数说明: 库区批量解绑库位",
+storagePlatform.storage.downloadTemplate,下载库位数据Excel模板,仓储平台,GET,/storagePlatform/storage/downloadTemplate,否,,,,,,正常,"来源: web/views/storage/storage_api.py:346:download_storage_template
+函数说明: 下载库位数据Excel模板",
+storagePlatform.storage.downloadTemplate.post,下载库位数据Excel模板,仓储平台,POST,/storagePlatform/storage/downloadTemplate,否,,,,,,正常,"来源: web/views/storage/storage_api.py:346:download_storage_template
+函数说明: 下载库位数据Excel模板",
+storagePlatform.storage.uploadTemplate,上传库位模板,仓储平台,POST,/storagePlatform/storage/uploadTemplate,否,,,,,,正常,"来源: web/views/storage/storage_api.py:364:upload_storage_template
+函数说明: 上传库位模板",
+storagePlatform.storage.exportStorageLocations,导出所有库位数据到Excel,仓储平台,GET,/storagePlatform/storage/exportStorageLocations,否,,,,,,正常,"来源: web/views/storage/storage_api.py:378:export_storage_locations
+函数说明: 导出所有库位数据到Excel",
+storagePlatform.storage.exportStorageLocations.post,导出所有库位数据到Excel,仓储平台,POST,/storagePlatform/storage/exportStorageLocations,否,,,,,,正常,"来源: web/views/storage/storage_api.py:378:export_storage_locations
+函数说明: 导出所有库位数据到Excel",
+storagePlatform.storage.syncStorage,同步库位,仓储平台,POST,/storagePlatform/storage/syncStorage,否,,,,,,正常,"来源: web/views/storage/storage_api.py:387:sync_storage_router
+函数说明: 同步库位",
+storagePlatform.storage.resetColDepth,重置并生成列深 - 转调地图平台列深接口，并把列深写回库位表,仓储平台,POST,/storagePlatform/storage/resetColDepth,否,,,,,,正常,"来源: web/views/storage/storage_api.py:400:reset_col_depth_router
+函数说明: 重置并生成列深 - 转调地图平台列深接口，并把列深写回库位表",
+storagePlatform.storage.modifyStorageReserveState,"修改库位预约状态(纯setter, 供base/调度侧调用)",仓储平台,POST,/storagePlatform/storage/modifyStorageReserveState,否,,,,,,正常,"来源: web/views/storage/storage_api.py:411:modify_storage_reserve_state_router
+函数说明: 修改库位预约状态(纯setter, 供base/调度侧调用)",
+storagePlatform.storageCarryParams.addStorageCarryParams,新增库位载具参数,仓储平台,POST,/storagePlatform/storageCarryParams/addStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:20:add_storage_carry_params_router
+函数说明: 新增库位载具参数",
+storagePlatform.storageCarryParams.batchAddStorageCarryParams,批量新增库位载具参数,仓储平台,POST,/storagePlatform/storageCarryParams/batchAddStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:33:batch_add_storage_carry_params_router
+函数说明: 批量新增库位载具参数",
+storagePlatform.storageCarryParams.queryStorageCarryParams,查询库位载具参数,仓储平台,GET,/storagePlatform/storageCarryParams/queryStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:47:query_storage_carry_params_router
+函数说明: 查询库位载具参数",
+storagePlatform.storageCarryParams.queryStorageCarryParams.post,查询库位载具参数,仓储平台,POST,/storagePlatform/storageCarryParams/queryStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:47:query_storage_carry_params_router
+函数说明: 查询库位载具参数",
+storagePlatform.storageCarryParams.deleteStorageCarryParams,批量删除库位载具参数,仓储平台,DELETE,/storagePlatform/storageCarryParams/deleteStorageCarryParams,是,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:67:delete_storage_carry_params_router
+函数说明: 批量删除库位载具参数",
+storagePlatform.storageCarryParams.modifyStorageCarryParams,修改库位载具参数,仓储平台,PUT,/storagePlatform/storageCarryParams/modifyStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:80:modify_storage_carry_params_router
+函数说明: 修改库位载具参数",
+storagePlatform.storageCarryParams.batchModifyStorageCarryParams,修改库位载具参数,仓储平台,POST,/storagePlatform/storageCarryParams/batchModifyStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:93:modify_storage_carry_params_router
+函数说明: 修改库位载具参数",
+storagePlatform.storageCarryParams.generateStorageCarryParams,批量生成库位载具参数,仓储平台,POST,/storagePlatform/storageCarryParams/generateStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:106:generate_storage_carry_params_router
+函数说明: 批量生成库位载具参数",
+storagePlatform.storageCarryParams.validateStorageCarryParams,完整校验库位载具参数数据,仓储平台,GET,/storagePlatform/storageCarryParams/validateStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:133:validate_storage_carry_params_router
+函数说明: 完整校验库位载具参数数据",
+storagePlatform.storageCarryParams.validateStorageCarryParams.post,完整校验库位载具参数数据,仓储平台,POST,/storagePlatform/storageCarryParams/validateStorageCarryParams,否,,,,,,正常,"来源: web/views/storage_carry_params/storage_carry_params_api.py:133:validate_storage_carry_params_router
+函数说明: 完整校验库位载具参数数据",
+storagePlatform.storageDetectModel.addStorageDetectModel,新增库位识别模型,仓储平台,POST,/storagePlatform/storageDetectModel/addStorageDetectModel,否,,,,,,正常,"来源: web/views/storage_detect_model/storage_detect_model_api.py:14:add_storage_router
+函数说明: 新增库位识别模型",
+storagePlatform.storageDetectModel.queryStorageDetectModel,查询库位识别模型,仓储平台,GET,/storagePlatform/storageDetectModel/queryStorageDetectModel,否,,,,,,正常,"来源: web/views/storage_detect_model/storage_detect_model_api.py:25:query_storage_router
+函数说明: 查询库位识别模型",
+storagePlatform.storageDetectModel.queryStorageDetectModel.post,查询库位识别模型,仓储平台,POST,/storagePlatform/storageDetectModel/queryStorageDetectModel,否,,,,,,正常,"来源: web/views/storage_detect_model/storage_detect_model_api.py:25:query_storage_router
+函数说明: 查询库位识别模型",
+storagePlatform.storageDetectModel.deleteStorageDetectModel,批量删除库位识别模型,仓储平台,DELETE,/storagePlatform/storageDetectModel/deleteStorageDetectModel,是,,,,,,正常,"来源: web/views/storage_detect_model/storage_detect_model_api.py:44:delete_storage_router
+函数说明: 批量删除库位识别模型",
+storagePlatform.storageDetectModel.modifyStorageDetectModel,修改库位识别模型,仓储平台,PUT,/storagePlatform/storageDetectModel/modifyStorageDetectModel,否,,,,,,正常,"来源: web/views/storage_detect_model/storage_detect_model_api.py:54:modify_storage_router
+函数说明: 修改库位识别模型",
+storagePlatform.storageTemplate.addStorageTemplate,新增库位参数模板,仓储平台,POST,/storagePlatform/storageTemplate/addStorageTemplate,否,,,,,,正常,"来源: web/views/storage_template/storage_template_api.py:14:add_storage_template_router
+函数说明: 新增库位参数模板",
+storagePlatform.storageTemplate.queryStorageTemplate,查询库位参数模板,仓储平台,GET,/storagePlatform/storageTemplate/queryStorageTemplate,否,,,,,,正常,"来源: web/views/storage_template/storage_template_api.py:25:query_storage_template_router
+函数说明: 查询库位参数模板",
+storagePlatform.storageTemplate.queryStorageTemplate.post,查询库位参数模板,仓储平台,POST,/storagePlatform/storageTemplate/queryStorageTemplate,否,,,,,,正常,"来源: web/views/storage_template/storage_template_api.py:25:query_storage_template_router
+函数说明: 查询库位参数模板",
+storagePlatform.storageTemplate.deleteStorageTemplate,批量删除库位参数模板,仓储平台,DELETE,/storagePlatform/storageTemplate/deleteStorageTemplate,是,,,,,,正常,"来源: web/views/storage_template/storage_template_api.py:45:delete_storage_template_router
+函数说明: 批量删除库位参数模板",
+storagePlatform.storageTemplate.modifyStorageTemplate,修改库位参数模板,仓储平台,PUT,/storagePlatform/storageTemplate/modifyStorageTemplate,否,,,,,,正常,"来源: web/views/storage_template/storage_template_api.py:55:modify_storage_template_router
+函数说明: 修改库位参数模板",
+taskFlow.areaTemplateBindings.query,库区模版绑定高级查询。,任务编排平台,POST,/TaskFlow/areaTemplateBindings/query,否,,,,,,正常,"来源: api/area_binding.py:195:query_area_template_bindings
+函数说明: 库区模版绑定高级查询。",
+taskFlow.areaTemplateBindings.resetScan,按库区重置扫描标志：起点或终点等于该库区的绑定 isScanned → false（幂等）。,任务编排平台,POST,/TaskFlow/areaTemplateBindings/resetScan,是,areaId string 必填: 库区业务编号，与创建任务节点的 areaId 相同（不要传地图内部库区编号，如 area-0006）,"areaId string: 被重置的库区业务编号（回显入参）
+updatedCount int: 本次把扫描标志从已扫描改为未扫描的条数；本来就是未扫描时为 0","{""areaId"": ""AREA_LOAD_01""}","{""code"": 0, ""data"": {""areaId"": ""AREA_LOAD_01"", ""updatedCount"": 2}, ""msg"": ""操作成功"", ""error"": null, ""pagination"": {}}",,正常,"来源: api/area_binding.py:250:reset_area_scan_flag
+函数说明: 按库区重置扫描标志：起点或终点等于该库区的绑定 isScanned → false（幂等）。",
+taskFlow.areaTemplateBindings.binding_id,按 id 获取单条库区模版绑定详情。,任务编排平台,GET,/TaskFlow/areaTemplateBindings/{binding_id},否,binding_id string 必填: 路径参数,,,,,正常,"来源: api/area_binding.py:312:get_area_template_binding
+函数说明: 按 id 获取单条库区模版绑定详情。",
+taskFlow.areaTemplateBindings,新建库区模版绑定。,任务编排平台,POST,/TaskFlow/areaTemplateBindings,否,,,,,,正常,"来源: api/area_binding.py:336:create_area_template_binding
+函数说明: 新建库区模版绑定。",
+taskFlow.areaTemplateBindings.binding_id.put,更新指定库区模版绑定。,任务编排平台,PUT,/TaskFlow/areaTemplateBindings/{binding_id},否,binding_id string 必填: 路径参数,,,,,正常,"来源: api/area_binding.py:370:update_area_template_binding
+函数说明: 更新指定库区模版绑定。",
+taskFlow.areaTemplateBindings.binding_id.delete,删除指定库区模版绑定。,任务编排平台,DELETE,/TaskFlow/areaTemplateBindings/{binding_id},是,binding_id string 必填: 路径参数,,,,,正常,"来源: api/area_binding.py:408:delete_area_template_binding
+函数说明: 删除指定库区模版绑定。",
+taskFlow.callbacks.scheduler,接收调度基础的状态回调（task / taskNode 上报或分配信息）。,任务编排平台,POST,/TaskFlow/callbacks/scheduler,否,,,,,,正常,"来源: api/callback.py:27:scheduler_callback
+函数说明: 接收调度基础的状态回调（task / taskNode 上报或分配信息）。",
+taskFlow.callbacks.scheduler.exception,接收调度基础专用异常事件（与 /scheduler 状态回调分离）。,任务编排平台,POST,/TaskFlow/callbacks/scheduler/exception,否,,,,,,正常,"来源: api/callback.py:65:scheduler_exception_callback
+函数说明: 接收调度基础专用异常事件（与 /scheduler 状态回调分离）。",
+taskFlow.callbacks.device,接收设备（外设）回调并更新对应原子任务。,任务编排平台,POST,/TaskFlow/callbacks/device,否,,,,,,正常,"来源: api/callback.py:98:device_callback
+函数说明: 接收设备（外设）回调并更新对应原子任务。",
+taskFlow.callbacks.algorithm,接收算法服务回调（动态地图算法完成后的结果）。,任务编排平台,POST,/TaskFlow/callbacks/algorithm,否,,,,,,正常,"来源: api/callback.py:132:algorithm_callback
+函数说明: 接收算法服务回调（动态地图算法完成后的结果）。",
+taskFlow.workflowInstances.simplified,简化版实例化：上游不感知模板，按 WCS 任务自动选模版并实例化。,任务编排平台,POST,/TaskFlow/workflowInstances/simplified,否,,,,,,正常,"来源: api/instance.py:121:create_flow_simplified
+函数说明: 简化版实例化：上游不感知模板，按 WCS 任务自动选模版并实例化。",
+taskFlow.workflowInstances,按模板 ID 直接实例化流程（前端/编排页入口）。,任务编排平台,POST,/TaskFlow/workflowInstances,否,,,,,,正常,"来源: api/instance.py:405:create_flow
+函数说明: 按模板 ID 直接实例化流程（前端/编排页入口）。",
+taskFlow.workflowInstances.instance_id,按 ID 查询流程实例详情视图。,任务编排平台,GET,/TaskFlow/workflowInstances/{instance_id},否,instance_id string 必填: 路径参数,,,,,正常,"来源: api/instance.py:822:read_flow
+函数说明: 按 ID 查询流程实例详情视图。",
+taskFlow.workflowInstances.query,流程实例高级列表查询（多字段筛选、排序与分页）。,任务编排平台,POST,/TaskFlow/workflowInstances/query,否,,,,,,正常,"来源: api/instance.py:859:list_flows
+函数说明: 流程实例高级列表查询（多字段筛选、排序与分页）。",
+taskFlow.workflowInstances.cancel,批量取消流程实例（软取消，不物理删除）。,任务编排平台,POST,/TaskFlow/workflowInstances/cancel,否,,,,,,正常,"来源: api/instance.py:912:cancel_flows
+函数说明: 批量取消流程实例（软取消，不物理删除）。",
+taskFlow.workflowInstances.taskChangeByScheduler,调度基础发起的 task-change（插原子或跨楼层换模版）。,任务编排平台,POST,/TaskFlow/workflowInstances/taskChangeByScheduler,否,,,,,,正常,"来源: api/instance.py:942:task_change_by_scheduler
+函数说明: 调度基础发起的 task-change（插原子或跨楼层换模版）。",
+taskFlow.workflowInstances.restart,基于已有流程实例重新实例化一条新流程。,任务编排平台,POST,/TaskFlow/workflowInstances/restart,是,,,,,,正常,"来源: api/instance.py:988:restart_flow_endpoint
+函数说明: 基于已有流程实例重新实例化一条新流程。",
+taskFlow.workflowInstances.manualTrigger.node_instance_id,触发人工等待节点，推进后续流程。,任务编排平台,POST,/TaskFlow/workflowInstances/manualTrigger/{node_instance_id},否,node_instance_id string 必填: 路径参数,,,,,正常,"来源: api/instance.py:1049:manual_trigger_node
+函数说明: 触发人工等待节点，推进后续流程。",
+taskFlow.workflowInstances.flow_instance_id.nodes.node_instance_id.precondition,流程编排页触发取/放/移节点的前置等待。,任务编排平台,POST,/TaskFlow/workflowInstances/{flow_instance_id}/nodes/{node_instance_id}/precondition,否,"flow_instance_id string 必填: 路径参数
+node_instance_id string 必填: 路径参数",,,,,正常,"来源: api/instance.py:1112:trigger_node_precondition_api
+函数说明: 流程编排页触发取/放/移节点的前置等待。",
+taskFlow.workflowInstances.flow_instance_id.nodes.node_instance_id.postcondition,流程编排页触发取/放/移节点的后置等待。,任务编排平台,POST,/TaskFlow/workflowInstances/{flow_instance_id}/nodes/{node_instance_id}/postcondition,否,"flow_instance_id string 必填: 路径参数
+node_instance_id string 必填: 路径参数",,,,,正常,"来源: api/instance.py:1154:trigger_node_postcondition_api
+函数说明: 流程编排页触发取/放/移节点的后置等待。",
+taskFlow.workflowTemplate.node_templates,创建内置节点模板。,任务编排平台,POST,/TaskFlow/workflowTemplate/node-templates,否,,,,,,正常,"来源: api/node.py:92:create_node_tpl
+函数说明: 创建内置节点模板。",
+taskFlow.workflowTemplate.node_templates.get,查询全部内置节点模板（按 key 升序）。,任务编排平台,GET,/TaskFlow/workflowTemplate/node-templates,否,,,,,,正常,"来源: api/node.py:132:list_node_tpl
+函数说明: 查询全部内置节点模板（按 key 升序）。",
+taskFlow.workflowTemplate.templates,创建流程模板（前端可传 tempId；响应不含 tempIdMap）。,任务编排平台,POST,/TaskFlow/workflowTemplate/templates,否,,,,,,正常,"来源: api/node.py:171:create_workflow_tpl
+函数说明: 创建流程模板（前端可传 tempId；响应不含 tempIdMap）。",
+taskFlow.workflowTemplate.templates.template_id,获取单个流程模板详情（含 nodes / transitions），用于编辑回显。,任务编排平台,GET,/TaskFlow/workflowTemplate/templates/{template_id},否,template_id string 必填: 路径参数,,,,,正常,"来源: api/node.py:258:get_workflow_tpl
+函数说明: 获取单个流程模板详情（含 nodes / transitions），用于编辑回显。",
+taskFlow.workflowTemplate.templates.get,分页查询流程模板摘要列表（不含 nodes / transitions）。,任务编排平台,GET,/TaskFlow/workflowTemplate/templates,否,,,,,,正常,"来源: api/node.py:293:list_workflow_tpl
+函数说明: 分页查询流程模板摘要列表（不含 nodes / transitions）。",
+taskFlow.workflowTemplate.templates.put,更新流程模板；若提供 nodes/transitions 则全量替换。,任务编排平台,PUT,/TaskFlow/workflowTemplate/templates,否,,,,,,正常,"来源: api/node.py:365:update_workflow_tpl
+函数说明: 更新流程模板；若提供 nodes/transitions 则全量替换。",
+taskFlow.workflowTemplate.templates.delete,批量删除流程模板。,任务编排平台,DELETE,/TaskFlow/workflowTemplate/templates,是,,,,,,正常,"来源: api/node.py:458:delete_workflow_tpl
+函数说明: 批量删除流程模板。",
+taskFlow.workflowTemplate.templates.template_id.export,导出流程模板为可导入的 JSON 附件流。,任务编排平台,GET,/TaskFlow/workflowTemplate/templates/{template_id}/export,否,template_id string 必填: 路径参数,,,,,正常,"来源: api/node.py:503:export_workflow_tpl
+函数说明: 导出流程模板为可导入的 JSON 附件流。",
+taskFlow.workflowTemplate.templates.import,导入流程模板：上传 JSON 文件并创建新模板。,任务编排平台,POST,/TaskFlow/workflowTemplate/templates/import,否,,,,,,正常,"来源: api/node.py:557:import_workflow_tpl
+函数说明: 导入流程模板：上传 JSON 文件并创建新模板。",
+taskFlow.outboxes.query,Outbox 列表查询（分页，支持按流程实例、分段、状态、目标类型筛选）。,任务编排平台,POST,/TaskFlow/outboxes/query,否,,,,,,正常,"来源: api/outbox.py:80:query_outboxes
+函数说明: Outbox 列表查询（分页，支持按流程实例、分段、状态、目标类型筛选）。",
+taskFlow.outboxes.outbox_id,Outbox 详情（含完整 payload）。,任务编排平台,GET,/TaskFlow/outboxes/{outbox_id},否,outbox_id string 必填: 路径参数,,,,,正常,"来源: api/outbox.py:124:read_outbox
+函数说明: Outbox 详情（含完整 payload）。",
+taskFlow.workflowInstances.flow_instance_id.outboxes,按流程实例查询 Outbox 列表。,任务编排平台,GET,/TaskFlow/workflowInstances/{flow_instance_id}/outboxes,否,flow_instance_id string 必填: 路径参数,,,,,正常,"来源: api/outbox.py:160:list_outboxes_by_flow_instance
+函数说明: 按流程实例查询 Outbox 列表。",
+taskFlow.wcsCallbackOutboxes.query,WCS 回调 Outbox 高级查询（多字段 filters / sorts + 分页）。,任务编排平台,POST,/TaskFlow/wcsCallbackOutboxes/query,否,,,,,,正常,"来源: api/outbox.py:223:query_wcs_callback_outboxes
+函数说明: WCS 回调 Outbox 高级查询（多字段 filters / sorts + 分页）。",
+taskFlow.wcsCallbackOutboxes.outbox_id,WCS 回调 Outbox 详情（含 payload 与 retryConfig）。,任务编排平台,GET,/TaskFlow/wcsCallbackOutboxes/{outbox_id},否,outbox_id string 必填: 路径参数,,,,,正常,"来源: api/outbox.py:268:read_wcs_callback_outbox
+函数说明: WCS 回调 Outbox 详情（含 payload 与 retryConfig）。",
+taskFlow.workflowInstances.flow_instance_id.wcsCallbackOutboxes,按流程实例查询 WCS 回调 Outbox 列表。,任务编排平台,GET,/TaskFlow/workflowInstances/{flow_instance_id}/wcsCallbackOutboxes,否,flow_instance_id string 必填: 路径参数,,,,,正常,"来源: api/outbox.py:307:list_wcs_callback_outboxes_by_flow_instance
+函数说明: 按流程实例查询 WCS 回调 Outbox 列表。",
+taskFlow.taskRetry,任务异常重发：取消指定原子并在其前插入重试点后按 taskNodeList 重做。,任务编排平台,POST,/TaskFlow/taskRetry,否,,,,,,正常,"来源: api/retry_task.py:27:task_retry
+函数说明: 任务异常重发：取消指定原子并在其前插入重试点后按 taskNodeList 重做。",
+taskFlow.vehicleExceptions.query,车端异常目录高级查询（枚举底稿 + DB 中 scheduler_retry 覆盖合并后返回）。,任务编排平台,POST,/TaskFlow/vehicleExceptions/query,否,,,,,,正常,"来源: api/vehicle_exception.py:61:query_vehicle_exceptions
+函数说明: 车端异常目录高级查询（枚举底稿 + DB 中 scheduler_retry 覆盖合并后返回）。",
+taskFlow.vehicleExceptions,批量更新 scheduler_retry：codes 中的异常码统一设为同一布尔值。,任务编排平台,PATCH,/TaskFlow/vehicleExceptions,否,,,,,,正常,"来源: api/vehicle_exception.py:110:patch_vehicle_exception_scheduler_retry
+函数说明: 批量更新 scheduler_retry：codes 中的异常码统一设为同一布尔值。",
+taskFlow.usp.task,上游创建任务（WCS 协议入口）：校验 → 绑定编排 → 实例化 → 协议响应。,任务编排平台,POST,/TaskFlow/usp/task,否,"id string 选填: 上游业务任务 ID；响应与回调以 sourceTaskId 返回；同一 id 未终态时幂等返回已有任务
+name string 选填: 任务名称
+robotId string 选填: 指定机器人 ID；有值时机器人须存在
+allowRobotGroup string 选填: 允许的机器人组
+allowRobotGroupList string[] 选填: 允许的机器人组列表；语义同 allowRobotGroup
+loadType string 选填: 载具类型；不传按 DEFAULT，且须在载具类型表中存在
+priority int 选填: 优先级；创建响应回传该值；查询接口该字段为 0
+notificationUrl string 选填: 任务级回调 URL；不传则整单终态不回调
+notificationData object 选填: 任务级回调附加数据
+notificationHeader object 选填: 任务级回调请求头
+needNotification boolean 选填: false 时整单与节点回调都不发
+source string 选填: 任务来源标识（可选）
+extra object 选填: 扩展信息；成功响应可能附带选配结果字段
+taskNodeList[] object[] 必填: 任务节点列表（必填）；节点也可用 areaId 按库区自动选库
+taskNodeList[].storageLocationId string 选填: 库位业务编号；与 areaId 同时存在时优先用库位
+taskNodeList[].areaId string 选填: 库区业务编号；不要传 areaIds，也不要传地图内部库区编号（如 area-0006）
+taskNodeList[].storageSortPriority string 选填: 仅按库区自动选库时有效：column 列优先（默认）| depth 深优先；已指定库位或集装箱库区时忽略
+taskNodeList[].pointId string 选填: 点位 ID
+taskNodeList[].nodeId string 选填: 点位姿态/角度节点 ID
+taskNodeList[].action string 选填: 如 pick / drop / move
+taskNodeList[].actionParameters array 选填: 动作参数，元素 {""key"": ""height"", ""value"": 0.1}
+taskNodeList[].precondition boolean 选填: 是否启用前置等待
+taskNodeList[].postcondition boolean 选填: 是否启用后置等待
+taskNodeList[].notificationUrl string 选填: 节点级回调 URL；配置后该节点终态时回调
+taskNodeList[].notificationData object 选填: 节点级回调附加数据
+taskNodeList[].notificationHeader object 选填: 节点级回调请求头
+taskNodeList[].needNotification boolean 选填: 节点级是否回调；显式 false 则不回调","id string: USP 任务 ID
+sourceTaskId string|null: 请求体 id；未传则为 null
+name string|null: 请求体 name
+robotId string|null: 请求体 robotId
+priority int|null: 请求体 priority
+taskNodeList[] object[]: 与请求节点对齐；含节点 id（USP 任务节点 ID）
+releasePoints[] object[]: 等待点列表（见 flow.task.release）；没有则为 []
+extra object: 可能包含 selectionMode(binding|auto)、templateId、bindingId
+notificationData object|null: 请求原值
+notificationHeader object|null: 请求原值
+needNotification boolean|null: 请求原值","{
+  ""id"": ""WCS-ORDER-001"",
+  ""name"": ""pick_drop_task"",
+  ""robotId"": ""R001"",
+  ""loadType"": ""PALLET"",
+  ""priority"": 5,
+  ""notificationUrl"": ""http://wcs.example.com/task/callback"",
+  ""taskNodeList"": [
+    {
+      ""storageLocationId"": ""A01-01-01"",
+      ""action"": ""pick"",
+      ""precondition"": false,
+      ""postcondition"": false,
+      ""actionParameters"": [{""key"": ""height"", ""value"": 0.1}],
+      ""needNotification"": true,
+      ""notificationUrl"": ""http://wcs.example.com/node/callback""
+    },
+    {
+      ""storageLocationId"": ""B02-02-02"",
+      ""action"": ""drop"",
+      ""precondition"": false,
+      ""postcondition"": false
+    }
+  ]
+}","{
+  ""code"": 0,
+  ""data"": {
+    ""id"": ""12345"",
+    ""sourceTaskId"": ""WCS-ORDER-001"",
+    ""name"": ""pick_drop_task"",
+    ""robotId"": ""R001"",
+    ""priority"": 5,
+    ""taskNodeList"": [
+      {""id"": 1001, ""storageLocationId"": ""A01-01-01"", ""action"": ""pick"", ""precondition"": false, ""postcondition"": false},
+      {""id"": 1002, ""storageLocationId"": ""B02-02-02"", ""action"": ""drop"", ""precondition"": false, ""postcondition"": false}
+    ],
+    ""releasePoints"": [],
+    ""extra"": {""selectionMode"": ""binding"", ""templateId"": 12, ""bindingId"": 3}
+  },
+  ""msg"": ""操作成功"",
+  ""error"": null,
+  ""pagination"": {}
+}",,正常,"响应信封为编排版格式：code 为整型（0 成功）、msg、error、pagination。
+id 幂等：同业务单号未终态时重复创建返回已有任务；终态后同 id 可再次创建；未传 id 不去重。
+上游业务 ID 在响应/回调中以 sourceTaskId 返回；不能把 sourceTaskId 当作取消/条件触发/release 的 taskId（那些用 USP 任务 ID，且须为数字）。
+时间统一 UTC ISO 8601 带 Z；任务状态枚举为 CREATED/SCHEDULING/FINISHED/FAILED/CANCELLED。
+创建成功与查询响应里的 releasePoints 用于 POST /TaskFlow/usp/task/release 放行（kind 必填）。
+同源、目标库区已有执行中的补满/卸空任务时创建会被拒绝（110557 FLOW_FILL_MUTEX_CONFLICT）。
+来源: api/wcs_task.py:391:create_task
+函数说明: 上游创建任务（WCS 协议入口）：校验 → 绑定编排 → 实例化 → 协议响应。",
+taskFlow.usp.tasks,按上游协议查询任务列表（映射自流程实例）。,任务编排平台,GET,/TaskFlow/usp/tasks,否,"page string 选填: 页码，从 1 开始，默认 1
+size string 选填: 每页条数，默认 20
+taskId string 选填: 单个 USP 任务 ID；与 taskIds 同时传时只认 taskId
+taskIds string 选填: 多个 USP 任务 ID，逗号分隔
+sourceTaskId string 选填: 上游业务任务 ID，精确匹配；可与 taskId/taskIds/status 组合
+name string 选填: 任务名称关键字；仅在未传 taskId/taskIds 时生效
+status string 选填: 任务状态：CREATED/SCHEDULING/FINISHED/FAILED/CANCELLED
+robotId string 选填: 传入后不参与过滤","id string: USP 任务 ID
+sourceTaskId string|null: 上游业务任务 ID；未传请求体 id 时为 null
+name string: 任务名称
+robotId string|null: 执行机器人；没有则为 null
+priority int: 固定 0
+createdTime string: 创建时间，UTC 带 Z
+updatedTime string: 更新时间，UTC 带 Z
+startTime null: 固定为 null
+endTime null: 固定为 null
+source string: 来源标识（如 SCHEDULER）
+type string: 固定 FLOW_TASK
+status string: 任务状态：CREATED/SCHEDULING/FINISHED/FAILED/CANCELLED
+taskNodeList[] object[]: 任务节点列表（可能多于创建请求中的节点）
+taskNodeList[].id int: 节点 ID
+taskNodeList[].storageLocationId string|null: 库位（请求传 areaId 时此处可能为具体库位）
+taskNodeList[].action string|null: 动作
+taskNodeList[].precondition boolean: 是否启用前置等待，缺省 false
+taskNodeList[].postcondition boolean: 是否启用后置等待，缺省 false
+taskNodeList[].actionParameters array|null: 动作参数
+taskNodeList[].notificationUrl string: 节点回调 URL，没有则为空串
+taskNodeList[].status string: 节点状态：PENDING/READY/DISPATCHING/DISPATCH_FAILED/RUNNING/COMPLETED/FAILED/SKIPPED/CANCELLED
+taskNodeList[].createdTime string: UTC 带 Z
+taskNodeList[].updatedTime string: UTC 带 Z
+taskNodeList[].startTime null: 固定为 null
+taskNodeList[].endTime null: 固定为 null
+releasePoints[] object[]: 等待点列表，字段见 flow.task.release
+extra object: 有则返回","GET /TaskFlow/usp/tasks?page=1&size=20&status=SCHEDULING
+GET /TaskFlow/usp/tasks?taskIds=12345,12346
+GET /TaskFlow/usp/tasks?sourceTaskId=WCS-ORDER-001","{
+  ""code"": 0,
+  ""data"": [{
+    ""id"": ""12345"",
+    ""sourceTaskId"": ""WCS-ORDER-001"",
+    ""name"": ""pick_drop_task"",
+    ""robotId"": ""R001"",
+    ""priority"": 0,
+    ""createdTime"": ""2024-12-01T02:00:00Z"",
+    ""updatedTime"": ""2024-12-01T02:05:00Z"",
+    ""startTime"": null,
+    ""endTime"": null,
+    ""source"": ""SCHEDULER"",
+    ""type"": ""FLOW_TASK"",
+    ""status"": ""SCHEDULING"",
+    ""taskNodeList"": [{
+      ""id"": 1001,
+      ""storageLocationId"": ""A01-01-01"",
+      ""action"": ""pick"",
+      ""precondition"": false,
+      ""postcondition"": false,
+      ""actionParameters"": null,
+      ""notificationUrl"": """",
+      ""status"": ""RUNNING"",
+      ""createdTime"": ""2024-12-01T02:00:00Z"",
+      ""updatedTime"": ""2024-12-01T02:02:00Z"",
+      ""startTime"": null,
+      ""endTime"": null
+    }]
+  }],
+  ""msg"": ""操作成功"",
+  ""error"": null,
+  ""pagination"": {""page"": 1, ""pages"": 1, ""size"": 1, ""total"": 1}
+}",,正常,"taskId、taskIds 只能传 USP 任务 ID；上游业务 ID 请用 sourceTaskId 参数筛选。
+任务状态枚举使用 CANCELLED（双 L），与产品接口 V2.5 的 CANCELED 不同；节点状态枚举见字段说明。
+size 为每页数量（分页结构中 size 为实际条数）。
+来源: api/wcs_task.py:573:query_tasks
+函数说明: 按上游协议查询任务列表（映射自流程实例）。",
+taskFlow.usp.task.cancel.batch,批量取消上游任务（按流程实例 ID）。,任务编排平台,POST,/TaskFlow/usp/task/cancel/batch,否,"[] array<string> 必填: UTF-8 字符串数组（USP 任务 ID），元素必须能转成数字，示例 [""12345"",""12346"",""12347""]；空数组视为成功；非数字元素返回 110402",data boolean: 成功 true,"[""12345"", ""12346"", ""12347""]","{""code"": 0, ""data"": true, ""msg"": ""操作成功"", ""error"": null, ""pagination"": {}}",,正常,"元素必须是 USP 任务 ID（数字字符串），不能传 sourceTaskId。
+来源: api/wcs_task.py:706:cancel_tasks
+函数说明: 批量取消上游任务（按流程实例 ID）。",
+taskFlow.usp.algorithm.move_task,算法批量下发移动任务（可能跨楼层）。,任务编排平台,POST,/TaskFlow/usp/algorithm/move-task,否,,,,,,正常,"来源: api/wcs_task.py:898:create_algorithm_move_task
+函数说明: 算法批量下发移动任务（可能跨楼层）。",
+taskFlow.usp.robots,按协议查询机器人列表（读 usp-core Robot 表）。,任务编排平台,GET,/TaskFlow/usp/robots,否,"robotId string 选填: 机器人 ID，精确匹配
+robotTypeId string 选填: 机器人类型 ID
+connectionState string 选填: 连接状态，原样过滤
+workState string 选填: 工作状态，原样过滤
+paused string 选填: 是否急停：""true"" / ""false""
+mapId string 选填: 地图编号
+operatingMode string 选填: 操作模式，原样过滤
+existError string 选填: 是否异常：""true"" / ""false""
+page string 选填: 页码，从 1 开始，默认 1
+size string 选填: 每页数量，正整数，默认 10","robotId string|null: 机器人 ID
+robotTypeId string|null: 类型 ID
+connectionState string|null: 连接状态
+workState string|null: 工作状态
+paused string|null: ""true"" / ""false""，不是布尔值
+mapId string|null: 地图 ID
+operatingMode string|null: 操作模式
+existError string|null: ""true"" / ""false""，不是布尔值",GET /TaskFlow/usp/robots?page=1&size=10&connectionState=ONLINE,"{
+  ""code"": 0,
+  ""data"": [{
+    ""robotId"": ""R001"",
+    ""robotTypeId"": ""FORKLIFT_01"",
+    ""connectionState"": ""ONLINE"",
+    ""workState"": ""IDLE"",
+    ""paused"": ""false"",
+    ""mapId"": ""MAP_1"",
+    ""operatingMode"": ""AUTOMATIC"",
+    ""existError"": ""false""
+  }],
+  ""msg"": ""操作成功"",
+  ""error"": null,
+  ""pagination"": {""page"": 1, ""pages"": 1, ""size"": 1, ""total"": 1}
+}",,正常,"电量、坐标、当前任务、是否载货等不在本接口返回；需要这些字段请用产品接口 V2.5 的 robot.query（GET /api/robots）。
+paused / existError 返回字符串 ""true""/""false""，不是布尔值。
+来源: api/wcs_task.py:996:query_robots
+函数说明: 按协议查询机器人列表（读 usp-core Robot 表）。",
+taskFlow.usp.task.precondition,上游触发任务节点前置条件（中转到调度基础）。,任务编排平台,POST,/TaskFlow/usp/task/precondition,否,"taskId string 必填: 创建任务返回的 id（USP 任务 ID，须为数字）
+taskNodeId string 必填: 创建任务返回的 taskNodeList[].id（须为数字）",data boolean: 成功 true；业务校验失败 false；服务器错误 null,"{""taskId"": ""12345"", ""taskNodeId"": ""1001""}","{""code"": 0, ""data"": true, ""msg"": ""触发前置条件成功"", ""error"": null, ""pagination"": {}}",,正常,"taskId/taskNodeId 用 USP 任务 ID 与节点 ID（创建响应中的 id），不使用 sourceTaskId。
+业务校验失败时 data 为 false；服务器错误时 data 为 null、code 为 110900。
+来源: api/wcs_task.py:1131:trigger_task_precondition
+函数说明: 上游触发任务节点前置条件（中转到调度基础）。",
+taskFlow.usp.task.postcondition,上游触发任务节点后置条件（中转到调度基础）。,任务编排平台,POST,/TaskFlow/usp/task/postcondition,否,"taskId string 必填: 创建任务返回的 id（USP 任务 ID，须为数字）
+taskNodeId string 必填: 创建任务返回的 taskNodeList[].id（须为数字）",data boolean: 成功 true；业务校验失败 false；服务器错误 null,"{""taskId"": ""12345"", ""taskNodeId"": ""1001""}","{""code"": 0, ""data"": true, ""msg"": ""触发后置条件成功"", ""error"": null, ""pagination"": {}}",,正常,"请求参数与示例同 flow.task.precondition，仅路径与 msg 不同。
+若该节点同时启用前置，必须先触发前置（110409 CONDITION_PRE_REQUIRED）。
+未启用后置等待时返回 110407 CONDITION_NOT_ENABLED。
+来源: api/wcs_task.py:1183:trigger_task_postcondition
+函数说明: 上游触发任务节点后置条件（中转到调度基础）。",
+taskFlow.usp.task.release,流程级放行（前后置或 MANUAL_WAIT）。,任务编排平台,POST,/TaskFlow/usp/task/release,否,"taskId string 必填: 创建任务返回的 id（USP 任务 ID，须为数字）
+releasePointId string 必填: releasePoints[].id
+kind string 必填: 与 releasePoints[].kind 一致：precondition | postcondition | manual_wait（必填，用于区分同一节点上的前置和后置）","ok boolean: 是否成功
+mode string: immediate（当场生效）| latched（仅人工等待：已记提前放行标志）| idempotent（重复调用）
+kind string: 放行类型回显
+flowInstanceId int: 流程实例 ID
+releasePointId int: 等待点 ID","{""taskId"": ""317"", ""releasePointId"": ""1933"", ""kind"": ""postcondition""}","{
+  ""code"": 0,
+  ""data"": {""ok"": true, ""mode"": ""immediate"", ""kind"": ""postcondition"", ""flowInstanceId"": 317, ""releasePointId"": 1933},
+  ""msg"": ""放行成功"",
+  ""error"": null,
+  ""pagination"": {}
+}",,正常,"创建成功（含同一业务单号幂等返回已有任务）与查询任务响应中都有 releasePoints：id(请求作为 releasePointId)、kind(precondition|postcondition|manual_wait)、nodeSubType(如 move/pick/manual_wait)、name、latched(查询时可能出现，仅人工等待: 是否已提前放行)、canRelease(查询时可能出现)。
+每个手工等待一条；取货/放货/移动节点上已启用的前置、后置各一条（同一节点可同时两条）；kind 必填。
+人工等待配置超时时，从可放行时开始计时，超时后自动放行或使等待失败。
+mode: immediate 当场生效 | latched 仅人工等待已记提前放行标志 | idempotent 重复调用。
+来源: api/wcs_task.py:1235:trigger_task_release
+函数说明: 流程级放行（前后置或 MANUAL_WAIT）。",
+monitorPlatform.internal.audit.enrich,按 trace_id 补全操作日志。,监控平台,POST,/monitorPlatform/internal/audit/enrich,否,,,,,,正常,"来源: api/audit_internal.py:36:enrich_operation_log
+函数说明: 按 trace_id 补全操作日志。",
+monitorPlatform.auth.public_key,获取 RSA 公钥（前端用于加密密码传输）,监控平台,GET,/monitorPlatform/auth/public-key,否,,,,,,正常,"来源: api/auth.py:126:public_key
+函数说明: 获取 RSA 公钥（前端用于加密密码传输）",
+monitorPlatform.auth.login,用户登录，返回 JWT Token。密码字段为 RSA 公钥加密后的 Base64 密文。,监控平台,POST,/monitorPlatform/auth/login,否,,,,,,正常,"来源: api/auth.py:151:login
+函数说明: 用户登录，返回 JWT Token。密码字段为 RSA 公钥加密后的 Base64 密文。",
+monitorPlatform.auth.verify,Nginx auth_request 鉴权子请求,监控平台,GET,/monitorPlatform/auth/verify,否,,,,,,正常,"来源: api/auth.py:243:verify
+函数说明: Nginx auth_request 鉴权子请求",
+monitorPlatform.auth.logout,登出：清除当前用户会话 jti，该 token 后续不再可用。,监控平台,POST,/monitorPlatform/auth/logout,否,,,,,,正常,"来源: api/auth.py:387:logout
+函数说明: 登出：清除当前用户会话 jti，该 token 后续不再可用。",
+monitorPlatform.auth.me,获取当前登录用户信息,监控平台,GET,/monitorPlatform/auth/me,否,,,,,,正常,"来源: api/auth.py:426:get_current_user
+函数说明: 获取当前登录用户信息",
+monitorPlatform.auth.users,查询所有用户,监控平台,GET,/monitorPlatform/auth/users,否,,,,,,正常,"来源: api/auth.py:463:list_users
+函数说明: 查询所有用户",
+monitorPlatform.auth.users.search,用户高级查询（筛选/排序/分页）,监控平台,POST,/monitorPlatform/auth/users/search,否,,,,,,正常,"来源: api/auth.py:480:search_users_api
+函数说明: 用户高级查询（筛选/排序/分页）",
+monitorPlatform.auth.users.user_id.roles,修改用户角色,监控平台,PUT,/monitorPlatform/auth/users/{user_id}/roles,否,user_id string 必填: 路径参数,,,,,正常,"来源: api/auth.py:533:update_user_roles_api
+函数说明: 修改用户角色",
+monitorPlatform.auth.users.user_id.status,修改用户状态（启用/禁用）。禁用时同步清除会话，让该用户即刻下线。,监控平台,PUT,/monitorPlatform/auth/users/{user_id}/status,否,user_id string 必填: 路径参数,,,,,正常,"来源: api/auth.py:581:update_user_status_api
+函数说明: 修改用户状态（启用/禁用）。禁用时同步清除会话，让该用户即刻下线。",
+monitorPlatform.auth.import_users,批量导入用户（上传 gzip 压缩文件）。,监控平台,POST,/monitorPlatform/auth/import-users,否,,,,,,正常,"来源: api/auth.py:642:import_users
+函数说明: 批量导入用户（上传 gzip 压缩文件）。",
+monitorPlatform.auth.project_code,查询当前现场绑定的项目编码（未导入授权包时为 null）。,监控平台,GET,/monitorPlatform/auth/project-code,否,,,,,,正常,"来源: api/auth.py:725:read_project_code
+函数说明: 查询当前现场绑定的项目编码（未导入授权包时为 null）。",
+monitorPlatform.auth.update_options,激活/更新弹层：首次激活判定、online/file、必要时联网探测（health）。,监控平台,GET,/monitorPlatform/auth/update-options,否,,,,,,正常,"来源: api/auth.py:736:get_update_options
+函数说明: 激活/更新弹层：首次激活判定、online/file、必要时联网探测（health）。",
+monitorPlatform.auth.sync_from_cloud,一键从摇人吧拉取并应用授权包。,监控平台,POST,/monitorPlatform/auth/sync-from-cloud,否,,,,,,正常,"来源: api/auth.py:776:sync_from_cloud
+函数说明: 一键从摇人吧拉取并应用授权包。",
+monitorPlatform.auth.auto_sync,读取自动同步开关。,监控平台,GET,/monitorPlatform/auth/auto-sync,否,,,,,,正常,"来源: api/auth.py:840:get_auto_sync
+函数说明: 读取自动同步开关。",
+monitorPlatform.auth.auto_sync.put,开启/关闭自动同步；开启前校验前置与联网。,监控平台,PUT,/monitorPlatform/auth/auto-sync,否,,,,,,正常,"来源: api/auth.py:856:put_auto_sync
+函数说明: 开启/关闭自动同步；开启前校验前置与联网。",
+monitorPlatform.auth.roles,查询所有角色及其权限,监控平台,GET,/monitorPlatform/auth/roles,否,,,,,,正常,"来源: api/auth.py:912:list_roles
+函数说明: 查询所有角色及其权限",
+monitorPlatform.auth.roles.search,角色高级查询（筛选/排序/分页）,监控平台,POST,/monitorPlatform/auth/roles/search,否,,,,,,正常,"来源: api/auth.py:935:search_roles_api
+函数说明: 角色高级查询（筛选/排序/分页）",
+monitorPlatform.auth.roles.post,创建角色,监控平台,POST,/monitorPlatform/auth/roles,否,,,,,,正常,"来源: api/auth.py:990:create_role_api
+函数说明: 创建角色",
+monitorPlatform.auth.roles.role_id,修改角色（描述+权限）,监控平台,PUT,/monitorPlatform/auth/roles/{role_id},否,role_id string 必填: 路径参数,,,,,正常,"来源: api/auth.py:1038:update_role_api
+函数说明: 修改角色（描述+权限）",
+monitorPlatform.auth.roles.delete,批量删除角色（原子性）,监控平台,DELETE,/monitorPlatform/auth/roles,是,,,,,,正常,"来源: api/auth.py:1089:delete_role_api
+函数说明: 批量删除角色（原子性）",
+monitorPlatform.auth.permissions,查询全量权限列表,监控平台,GET,/monitorPlatform/auth/permissions,否,,,,,,正常,"来源: api/auth.py:1156:list_permissions
+函数说明: 查询全量权限列表",
+monitorPlatform.internal.exceptions.report,上报调度内部异常（occur）或声明恢复（recover）。,监控平台,POST,/monitorPlatform/internal/exceptions/report,否,,,,,,正常,"来源: api/exception_internal.py:28:report_exception_event
+函数说明: 上报调度内部异常（occur）或声明恢复（recover）。",
+monitorPlatform.auth.exceptions.search,异常事件高级查询（分页 + 多条件筛选 + 排序）,监控平台,POST,/monitorPlatform/auth/exceptions/search,否,,,,,,正常,"来源: api/exceptions.py:89:search_exceptions
+函数说明: 异常事件高级查询（分页 + 多条件筛选 + 排序）",
+monitorPlatform.auth.exceptions.enums,异常级别 / 状态 / 平台枚举（含 i18n key 与中英文兜底）,监控平台,GET,/monitorPlatform/auth/exceptions/enums,否,,,,,,正常,"来源: api/exceptions.py:119:get_exception_enums
+函数说明: 异常级别 / 状态 / 平台枚举（含 i18n key 与中英文兜底）",
+monitorPlatform.auth.exceptions.exception_codes,返回本仓库维护的基础异常码清单（上报不强制校验存在）,监控平台,GET,/monitorPlatform/auth/exceptions/exception-codes,否,,,,,,正常,"来源: api/exceptions.py:164:get_exception_codes
+函数说明: 返回本仓库维护的基础异常码清单（上报不强制校验存在）",
+monitorPlatform.auth.exceptions.event_id,获取异常事件详情,监控平台,GET,/monitorPlatform/auth/exceptions/{event_id},否,event_id string 必填: 路径参数,,,,,正常,"来源: api/exceptions.py:183:get_exception_detail
+函数说明: 获取异常事件详情",
+monitorPlatform.i18n.languages,create language endpoint,监控平台,POST,/monitorPlatform/i18n/languages,否,,,,,,正常,"来源: api/i18n.py:39:create_language_endpoint
+函数说明: create language endpoint",
+monitorPlatform.i18n.languages.get,list languages endpoint,监控平台,GET,/monitorPlatform/i18n/languages,否,,,,,,正常,"来源: api/i18n.py:57:list_languages_endpoint
+函数说明: list languages endpoint",
+monitorPlatform.i18n.keys.seed,批量 seed keys。幂等：已存在的 namespace+identifier 会被忽略（不更新 description）。,监控平台,POST,/monitorPlatform/i18n/keys/seed,否,,,,,,正常,"来源: api/i18n.py:66:seed_keys
+函数说明: 批量 seed keys。幂等：已存在的 namespace+identifier 会被忽略（不更新 description）。",
+monitorPlatform.i18n.translations.export,"导出 Excel。参数 locales 用逗号分隔（例如 zh-CN,en-US），若不指定则导出系统所有语言列。",监控平台,GET,/monitorPlatform/i18n/translations/export,否,,,,,,正常,"来源: api/i18n.py:84:export_translations
+函数说明: 导出 Excel。参数 locales 用逗号分隔（例如 zh-CN,en-US），若不指定则导出系统所有语言列。",
+monitorPlatform.i18n.translations.import,上传 Excel 并导入。返回导入报告（成功/失败明细）。,监控平台,POST,/monitorPlatform/i18n/translations/import,否,,,,,,正常,"来源: api/i18n.py:110:import_translations
+函数说明: 上传 Excel 并导入。返回导入报告（成功/失败明细）。",
+monitorPlatform.i18n.translations.key_index,translation_id 解释为 key_id (i18n_key.index)。,监控平台,PATCH,/monitorPlatform/i18n/translations/{key_index},否,key_index string 必填: 路径参数,,,,,正常,"来源: api/i18n.py:174:patch_translation_by_key
+函数说明: translation_id 解释为 key_id (i18n_key.index)。",
+monitorPlatform.i18n.translations.batch,批量按 key 更新 translations。payload.items 每项为 KeyTranslationUpdate 结构。,监控平台,PATCH,/monitorPlatform/i18n/translations/batch,否,,,,,,正常,"来源: api/i18n.py:210:patch_translation_batch
+函数说明: 批量按 key 更新 translations。payload.items 每项为 KeyTranslationUpdate 结构。",
+monitorPlatform.i18n.translations.json,支持通过 language_id（优先）或 language（locale_code）来获取翻译字典。,监控平台,GET,/monitorPlatform/i18n/translations/json,否,,,,,,正常,"来源: api/i18n.py:234:get_translations_as_json
+函数说明: 支持通过 language_id（优先）或 language（locale_code）来获取翻译字典。",
+monitorPlatform.i18n.translations,返回 data 为结构：,监控平台,GET,/monitorPlatform/i18n/translations,否,,,,,,正常,"来源: api/i18n.py:267:list_translations
+函数说明: 返回 data 为结构：",
+monitorPlatform.license.generate,根据机器码（密文）或明文 MAC 和有效期生成 license 文件，返回内容 + 下载链接,监控平台,POST,/monitorPlatform/license/generate,否,,,,,,正常,"来源: api/license.py:29:generate_license
+函数说明: 根据机器码（密文）或明文 MAC 和有效期生成 license 文件，返回内容 + 下载链接",
+monitorPlatform.license.activate,激活 License，可传入文件或文本（两者至少一个）,监控平台,POST,/monitorPlatform/license/activate,是,,,,,,正常,"来源: api/license.py:96:activate_license
+函数说明: 激活 License，可传入文件或文本（两者至少一个）",
+monitorPlatform.license.status,查询当前已激活 License 信息：是否有效、开始/结束时间、授权车数、绑定项目,监控平台,GET,/monitorPlatform/license/status,否,,,,,,正常,"来源: api/license.py:135:check_license_status
+函数说明: 查询当前已激活 License 信息：是否有效、开始/结束时间、授权车数、绑定项目",
+monitorPlatform.license.download.file_name,下载 license 文件,监控平台,GET,/monitorPlatform/license/download/{file_name},否,file_name string 必填: 路径参数,,,,,正常,"来源: api/license.py:153:download_license
+函数说明: 下载 license 文件",
+monitorPlatform.license.machineCode,获取机器码（MAC地址加密后的字符串）,监控平台,GET,/monitorPlatform/license/machineCode,否,,,,,,正常,"来源: api/license.py:173:get_machine_code
+函数说明: 获取机器码（MAC地址加密后的字符串）",
+monitorPlatform.auth.operation_logs.search,操作日志高级查询（分页 + 多条件筛选 + 排序）,监控平台,POST,/monitorPlatform/auth/operation-logs/search,否,,,,,,正常,"来源: api/operation_log.py:70:search_logs
+函数说明: 操作日志高级查询（分页 + 多条件筛选 + 排序）",
+monitorPlatform.auth.operation_logs.export,导出操作日志 CSV（按当前筛选条件，不分页，最多 10000 条）,监控平台,POST,/monitorPlatform/auth/operation-logs/export,否,,,,,,正常,"来源: api/operation_log.py:120:export_logs
+函数说明: 导出操作日志 CSV（按当前筛选条件，不分页，最多 10000 条）",
+monitorPlatform.auth.operation_logs.modules,获取操作日志中已有的模块枚举（含计数）,监控平台,GET,/monitorPlatform/auth/operation-logs/modules,否,,,,,,正常,"来源: api/operation_log.py:185:list_modules
+函数说明: 获取操作日志中已有的模块枚举（含计数）",
+monitorPlatform.auth.operation_logs.actions,获取操作日志中已有的动作枚举（含计数），可按 module 过滤,监控平台,GET,/monitorPlatform/auth/operation-logs/actions,否,,,,,,正常,"来源: api/operation_log.py:196:list_actions
+函数说明: 获取操作日志中已有的动作枚举（含计数），可按 module 过滤",
+monitorPlatform.auth.operation_logs.log_id,获取操作日志详情,监控平台,GET,/monitorPlatform/auth/operation-logs/{log_id},否,log_id string 必填: 路径参数,,,,,正常,"来源: api/operation_log.py:213:get_log_detail
+函数说明: 获取操作日志详情",
+monitorPlatform.performance.realtime,顶部实时仪表盘：整机 CPU/内存/磁盘 + 近5分钟差值 + 各模块内存,监控平台,GET,/monitorPlatform/performance/realtime,否,,,,,,正常,"来源: api/performance.py:49:get_realtime
+函数说明: 顶部实时仪表盘：整机 CPU/内存/磁盘 + 近5分钟差值 + 各模块内存",
+monitorPlatform.performance.range_status,中部时间按钮状态：预设 1h/6h/24h/3d，可选附带 custom,监控平台,GET,/monitorPlatform/performance/range-status,否,,,,,,正常,"来源: api/performance.py:68:get_range_status
+函数说明: 中部时间按钮状态：预设 1h/6h/24h/3d，可选附带 custom",
+monitorPlatform.performance.history,历史曲线与超限色带原始数据。,监控平台,GET,/monitorPlatform/performance/history,否,,,,,,正常,"来源: api/performance.py:103:get_history
+函数说明: 历史曲线与超限色带原始数据。",
+monitorPlatform.playback.logs,分页列出可回放逻辑名及时间范围。,监控平台,GET,/monitorPlatform/playback/logs,否,,,,,,正常,"来源: api/playback.py:60:get_logs
+函数说明: 分页列出可回放逻辑名及时间范围。",
+monitorPlatform.playback.ws.replay,websocket replay,监控平台,WS,/monitorPlatform/playback/ws/replay,否,,,,,,正常,"来源: api/playback.py:184:websocket_replay
+函数说明: websocket replay",
+monitorPlatform.playback.ws.replay.map_path_path,websocket replay,监控平台,WS,/monitorPlatform/playback/ws/replay/{map_path:path},否,map_path:path string 必填: 路径参数,,,,,正常,"来源: api/playback.py:184:websocket_replay
+函数说明: websocket replay",
+monitorPlatform.admin.systemInfo,查询系统名称和logo,监控平台,GET,/monitorPlatform/admin/systemInfo,否,,,,,,正常,"来源: api/system.py:115:get_system_info
+函数说明: 查询系统名称和logo",
+monitorPlatform.admin.systemInfo.post,保存系统名称和logo,监控平台,POST,/monitorPlatform/admin/systemInfo,否,,,,,,正常,"来源: api/system.py:126:save_system_info
+函数说明: 保存系统名称和logo",
+monitorPlatform.admin.restart,restart service,监控平台,POST,/monitorPlatform/admin/restart,是,,,,,,正常,"来源: api/system.py:208:restart_service
+函数说明: restart service",
+monitorPlatform.admin.logs.list,获取日志文件列表（支持复杂筛选、排序、分页）,监控平台,POST,/monitorPlatform/admin/logs/list,否,,,,,,正常,"来源: api/system.py:245:get_log_list
+函数说明: 获取日志文件列表（支持复杂筛选、排序、分页）",
+monitorPlatform.admin.logs.download,下载指定的日志文件,监控平台,GET,/monitorPlatform/admin/logs/download,否,,,,,,正常,"来源: api/system.py:292:download_log
+函数说明: 下载指定的日志文件",
+monitorPlatform.admin.logs.export,批量导出日志（支持跨模块多选，导出为压缩包）,监控平台,POST,/monitorPlatform/admin/logs/export,否,,,,,,正常,"来源: api/system.py:344:export_logs
+函数说明: 批量导出日志（支持跨模块多选，导出为压缩包）",
+monitorPlatform.admin.version,获取产品及子模块版本信息。,监控平台,GET,/monitorPlatform/admin/version,否,,,,,,正常,"来源: api/system.py:380:get_version_info
+函数说明: 获取产品及子模块版本信息。",
+monitorPlatform.admin.apiLogs.search,高级筛选查询 API 日志（ApiLog 表）,监控平台,POST,/monitorPlatform/admin/apiLogs/search,否,,,,,,正常,"来源: api/system.py:482:search_api_log_list
+函数说明: 高级筛选查询 API 日志（ApiLog 表）",
+monitorPlatform.admin.archives,列出日志归档文件列表（支持筛选、排序、分页）,监控平台,POST,/monitorPlatform/admin/archives,否,,,,,,正常,"来源: api/system.py:543:list_archives
+函数说明: 列出日志归档文件列表（支持筛选、排序、分页）",
+monitorPlatform.admin.archives.run,手动执行日志归档任务（压缩包按执行时间命名，每次生成独立文件）,监控平台,POST,/monitorPlatform/admin/archives/run,否,,,,,,正常,"来源: api/system.py:591:run_archive_task
+函数说明: 手动执行日志归档任务（压缩包按执行时间命名，每次生成独立文件）",
+monitorPlatform.admin.archives.download,下载归档文件（支持多选，返回 zip）,监控平台,POST,/monitorPlatform/admin/archives/download,否,,,,,,正常,"来源: api/system.py:635:download_archives
+函数说明: 下载归档文件（支持多选，返回 zip）",
+monitorPlatform.admin.archives.delete,删除指定的归档文件,监控平台,POST,/monitorPlatform/admin/archives/delete,否,,,,,,正常,"来源: api/system.py:672:delete_archive
+函数说明: 删除指定的归档文件",
+mapPlatform.apply,apply map,地图平台,POST,/mapPlatform/apply,否,,,,,,正常,"来源: src/business/controller/MapController.py:1037:apply_map
+函数说明: apply map",
+mapPlatform.get_json,get json,地图平台,GET,/mapPlatform/get_json,否,,,,,,正常,"来源: src/business/controller/MapController.py:1784:get_json
+函数说明: get json",
+mapPlatform.get_json.unit,get json unit,地图平台,GET,/mapPlatform/get_json/unit,否,,,,,,正常,"来源: src/business/controller/MapController.py:2526:get_json_unit
+函数说明: get json unit",
+mapPlatform.locationPeripheralSynchronization,location peripheral synchronization,地图平台,GET,/mapPlatform/locationPeripheralSynchronization,否,,,,,,正常,"来源: src/business/controller/MapController.py:2562:location_peripheral_synchronization
+函数说明: location peripheral synchronization",
+mapPlatform.start_process,start process,地图平台,POST,/mapPlatform/start_process,否,,,,,,正常,"来源: src/business/controller/MapController.py:4422:start_process
+函数说明: start process",
+mapPlatform.getPreprocessStatus,按hash获取单个地图组的预处理状态,地图平台,POST,/mapPlatform/getPreprocessStatus,否,,,,,,正常,"来源: src/business/controller/MapController.py:4641:get_preprocess_status_by_hash_new
+函数说明: 按hash获取单个地图组的预处理状态",
+mapPlatform.save,convert json,地图平台,POST,/mapPlatform/save,否,,,,,,正常,"来源: src/business/controller/MapController.py:4803:convert_json
+函数说明: convert json",
+mapPlatform.dataCheck,data check,地图平台,GET,/mapPlatform/dataCheck,否,,,,,,正常,"来源: src/business/controller/MapController.py:7036:data_check
+函数说明: data check",
+mapPlatform.robotTypes,get robot,地图平台,GET,/mapPlatform/robotTypes,否,,,,,,正常,"来源: src/business/controller/MapController.py:7555:get_robot
+函数说明: get robot",
+mapPlatform.loadTypes,get load,地图平台,GET,/mapPlatform/loadTypes,否,,,,,,正常,"来源: src/business/controller/MapController.py:7567:get_load
+函数说明: get load",
+mapPlatform.readMaps,read all maps,地图平台,GET,/mapPlatform/readMaps,否,,,,,,正常,"来源: src/business/controller/MapController.py:7579:read_all_maps
+函数说明: read all maps",
+mapPlatform.obstacleAvoidanceMode,read obstacle avoidance mode,地图平台,GET,/mapPlatform/obstacleAvoidanceMode,否,,,,,,正常,"来源: src/business/controller/MapController.py:7595:read_obstacle_avoidance_mode
+函数说明: read obstacle avoidance mode",
+mapPlatform.addObstacleAvoidanceMode,add obstacle avoidance mode,地图平台,POST,/mapPlatform/addObstacleAvoidanceMode,否,,,,,,正常,"来源: src/business/controller/MapController.py:7610:add_obstacle_avoidance_mode
+函数说明: add obstacle avoidance mode",
+mapPlatform.updateObstacleAvoidanceMode,update obstacle avoidance mode,地图平台,POST,/mapPlatform/updateObstacleAvoidanceMode,否,,,,,,正常,"来源: src/business/controller/MapController.py:7639:update_obstacle_avoidance_mode
+函数说明: update obstacle avoidance mode",
+mapPlatform.deleteObstacleAvoidanceMode,删除避障模式,地图平台,DELETE,/mapPlatform/deleteObstacleAvoidanceMode,是,,,,,,正常,"来源: src/business/controller/MapController.py:7669:delete_obstacle_avoidance_mode
+函数说明: 删除避障模式",
+mapPlatform.findObstacleAvoidanceMode,find obstacle avoidance mode,地图平台,GET,/mapPlatform/findObstacleAvoidanceMode,否,,,,,,正常,"来源: src/business/controller/MapController.py:7694:find_obstacle_avoidance_mode
+函数说明: find obstacle avoidance mode",
+mapPlatform.revokeProgress,revoke progress,地图平台,POST,/mapPlatform/revokeProgress,否,,,,,,正常,"来源: src/business/controller/MapController.py:7719:revoke_progress
+函数说明: revoke progress",
+mapPlatform.findRobotGroup,find robot group,地图平台,GET,/mapPlatform/findRobotGroup,否,,,,,,正常,"来源: src/business/controller/MapController.py:7795:find_robot_group
+函数说明: find robot group",
+mapPlatform.findApplyHistory,find apply history,地图平台,GET,/mapPlatform/findApplyHistory,否,,,,,,正常,"来源: src/business/controller/MapController.py:7810:find_apply_history
+函数说明: find apply history",
+mapPlatform.saveSlam,convert pgm,地图平台,POST,/mapPlatform/saveSlam,否,,,,,,正常,"来源: src/business/controller/MapController.py:7821:convert_pgm
+函数说明: convert pgm",
+mapPlatform.findSlam,find slam,地图平台,GET,/mapPlatform/findSlam,否,,,,,,正常,"来源: src/business/controller/MapController.py:7974:find_slam
+函数说明: find slam",
+mapPlatform.deleteSlam,删除slam图和与路网图的关联,地图平台,DELETE,/mapPlatform/deleteSlam,是,,,,,,正常,"来源: src/business/controller/MapController.py:8040:delete_slam
+函数说明: 删除slam图和与路网图的关联",
+mapPlatform.findDevice,find device,地图平台,GET,/mapPlatform/findDevice,否,,,,,,正常,"来源: src/business/controller/MapController.py:8088:find_device
+函数说明: find device",
+mapPlatform.aiGenerated,ai generated,地图平台,POST,/mapPlatform/aiGenerated,否,,,,,,正常,"来源: src/business/controller/MapController.py:8119:ai_generated
+函数说明: ai generated",
+mapPlatform.getAiMapProgress,获取AI生成地图状态,地图平台,GET,/mapPlatform/getAiMapProgress,否,,,,,,正常,"来源: src/business/controller/MapController.py:8219:get_ai_map_progress
+函数说明: 获取AI生成地图状态",
+mapPlatform.getAiMapResult,获取AI生成地图结果,地图平台,GET,/mapPlatform/getAiMapResult,否,,,,,,正常,"来源: src/business/controller/MapController.py:8275:get_ai_map_result
+函数说明: 获取AI生成地图结果",
+mapPlatform.aiObstacleRecognize,ai obstacle recognize,地图平台,POST,/mapPlatform/aiObstacleRecognize,否,,,,,,正常,"来源: src/business/controller/MapController.py:8329:ai_obstacle_recognize
+函数说明: ai obstacle recognize",
+mapPlatform.aiCollisionDetect,ai collision detect,地图平台,POST,/mapPlatform/aiCollisionDetect,否,,,,,,正常,"来源: src/business/controller/MapController.py:8421:ai_collision_detect
+函数说明: ai collision detect",
+mapPlatform.AITools,ai tools,地图平台,POST,/mapPlatform/AITools,否,,,,,,正常,"来源: src/business/controller/MapController.py:8510:ai_tools
+函数说明: ai tools",
+mapPlatform.checkRobotType,check robot type,地图平台,POST,/mapPlatform/checkRobotType,否,,,,,,正常,"来源: src/business/controller/MapController.py:8593:check_robot_type
+函数说明: check robot type",
+mapPlatform.import,导入地图数据，支持两种模式：,地图平台,POST,/mapPlatform/import,否,,,,,,正常,"来源: src/business/controller/MapController.py:8688:import_data
+函数说明: 导入地图数据，支持两种模式：",
+mapPlatform.import.importAndMerge,导入地图数据，支持两种模式：,地图平台,POST,/mapPlatform/import/importAndMerge,否,,,,,,正常,"来源: src/business/controller/MapController.py:9495:import_and_merge_data
+函数说明: 导入地图数据，支持两种模式：",
+mapPlatform.readMapPoint,read map point,地图平台,GET,/mapPlatform/readMapPoint,否,,,,,,正常,"来源: src/business/controller/MapController.py:10758:read_map_point
+函数说明: read map point",
+mapPlatform.readMapStorageLocationsNoPoint,read map storage locations no point,地图平台,GET,/mapPlatform/readMapStorageLocationsNoPoint,否,,,,,,正常,"来源: src/business/controller/MapController.py:10785:read_map_storage_locations_no_point
+函数说明: read map storage locations no point",
+mapPlatform.readMapAllStorageLocations,read map all storage locations,地图平台,GET,/mapPlatform/readMapAllStorageLocations,否,,,,,,正常,"来源: src/business/controller/MapController.py:10832:read_map_all_storage_locations
+函数说明: read map all storage locations",
+mapPlatform.getHistoryJsonNameList,get history json name list,地图平台,GET,/mapPlatform/getHistoryJsonNameList,否,,,,,,正常,"来源: src/business/controller/MapController.py:10886:get_history_json_name_list
+函数说明: get history json name list",
+mapPlatform.getHistoryJson,get history json,地图平台,GET,/mapPlatform/getHistoryJson,否,,,,,,正常,"来源: src/business/controller/MapController.py:10948:get_history_json
+函数说明: get history json",
+mapPlatform.getForwardJsonNameList,get forward json name list,地图平台,GET,/mapPlatform/getForwardJsonNameList,否,,,,,,正常,"来源: src/business/controller/MapController.py:11109:get_forward_json_name_list
+函数说明: get forward json name list",
+mapPlatform.getVersionJsonNameList,get version json name list,地图平台,GET,/mapPlatform/getVersionJsonNameList,否,,,,,,正常,"来源: src/business/controller/MapController.py:11740:get_version_json_name_list
+函数说明: get version json name list",
+mapPlatform.getMapUnitAppliedVersion,获取当前应用的地图组文件中，每个地图单元最早被应用的版本号,地图平台,GET,/mapPlatform/getMapUnitAppliedVersion,否,,,,,,正常,"来源: src/business/controller/MapController.py:12083:get_oldest_applied_version
+函数说明: 获取当前应用的地图组文件中，每个地图单元最早被应用的版本号",
+mapPlatform.getStorageColDepth,查询当前应用地图组下指定地图单元的库位列深参数（AI 自动生成）,地图平台,GET,/mapPlatform/getStorageColDepth,否,,,,,,正常,"来源: src/business/controller/MapController.py:12210:get_storage_col_depth
+函数说明: 查询当前应用地图组下指定地图单元的库位列深参数（AI 自动生成）",
+mapPlatform.enterEdit,enter edit,地图平台,POST,/mapPlatform/enterEdit,否,,,,,,正常,"来源: src/business/controller/MapController.py:12267:enter_edit
+函数说明: enter edit",
+mapPlatform.heartbeat,心跳上报接口,地图平台,POST,/mapPlatform/heartbeat,否,,,,,,正常,"来源: src/business/controller/MapController.py:12351:heartbeat
+函数说明: 心跳上报接口",
+mapPlatform.exitEdit,正常退出编辑，释放指定地图单元的编辑锁,地图平台,POST,/mapPlatform/exitEdit,否,,,,,,正常,"来源: src/business/controller/MapController.py:12389:exit_edit
+函数说明: 正常退出编辑，释放指定地图单元的编辑锁",
+mapPlatform.forceExitEdit,强制退出编辑，释放指定地图单元的编辑锁（不校验 UUID）,地图平台,POST,/mapPlatform/forceExitEdit,否,,,,,,正常,"来源: src/business/controller/MapController.py:12474:force_exit_edit
+函数说明: 强制退出编辑，释放指定地图单元的编辑锁（不校验 UUID）",
+mapPlatform.getEditStatus,获取地图文件的编辑状态（支持按地图单元查询）,地图平台,GET,/mapPlatform/getEditStatus,否,,,,,,正常,"来源: src/business/controller/MapController.py:12527:get_edit_status
+函数说明: 获取地图文件的编辑状态（支持按地图单元查询）",
+mapPlatform.packMap,pack map,地图平台,GET,/mapPlatform/packMap,否,,,,,,正常,"来源: src/business/controller/MapController.py:12640:pack_map
+函数说明: pack map",
+mapPlatform.packMap.unpack,解压 .map 格式的地图包文件,地图平台,POST,/mapPlatform/packMap/unpack,否,,,,,,正常,"来源: src/business/controller/MapController.py:12829:unpack_map
+函数说明: 解压 .map 格式的地图包文件",
+mapPlatform.packMap.import,导入 .map 格式的地图包文件，将数据恢复到系统中,地图平台,POST,/mapPlatform/packMap/import,否,,,,,,正常,"来源: src/business/controller/MapController.py:13025:import_map_package
+函数说明: 导入 .map 格式的地图包文件，将数据恢复到系统中",
+mapPlatform.saveImage,convert image,地图平台,POST,/mapPlatform/saveImage,否,,,,,,正常,"来源: src/business/controller/MapController.py:13292:convert_image
+函数说明: convert image",
+mapPlatform.deleteImage,删除slam图和与路网图的关联,地图平台,DELETE,/mapPlatform/deleteImage,是,,,,,,正常,"来源: src/business/controller/MapController.py:13422:delete_image
+函数说明: 删除slam图和与路网图的关联",
+mapPlatform.deleteFile,delete file,地图平台,DELETE,/mapPlatform/deleteFile,是,,,,,,正常,"来源: src/business/controller/MapController.py:13469:delete_file
+函数说明: delete file",
+mapPlatform.getIdentifier,get reflector,地图平台,GET,/mapPlatform/getIdentifier,否,,,,,,正常,"来源: src/business/controller/MapController.py:13887:get_reflector
+函数说明: get reflector",
+mapPlatform.addIdentifier,add reflector,地图平台,POST,/mapPlatform/addIdentifier,否,,,,,,正常,"来源: src/business/controller/MapController.py:13905:add_reflector
+函数说明: add reflector",
+mapPlatform.updateIdentifier,update reflector,地图平台,POST,/mapPlatform/updateIdentifier,否,,,,,,正常,"来源: src/business/controller/MapController.py:13939:update_reflector
+函数说明: update reflector",
+mapPlatform.deleteIdentifier,删除避障模式,地图平台,DELETE,/mapPlatform/deleteIdentifier,是,,,,,,正常,"来源: src/business/controller/MapController.py:13972:delete_reflector
+函数说明: 删除避障模式",
+mapPlatform.findIdentifier,find reflector,地图平台,GET,/mapPlatform/findIdentifier,否,,,,,,正常,"来源: src/business/controller/MapController.py:14004:find_reflector
+函数说明: find reflector",
+mapPlatform.trafficLock.add,add traffic lock,地图平台,POST,/mapPlatform/trafficLock/add,否,,,,,,正常,"来源: src/business/controller/MapController.py:14034:add_traffic_lock
+函数说明: add traffic lock",
+mapPlatform.trafficLock.delete,delete traffic lock,地图平台,DELETE,/mapPlatform/trafficLock/delete,是,,,,,,正常,"来源: src/business/controller/MapController.py:14161:delete_traffic_lock
+函数说明: delete traffic lock",
+mapPlatform.trafficLock.update,更新锁区状态（第三方锁区申请）,地图平台,POST,/mapPlatform/trafficLock/update,是,"id string 必填: 锁区唯一标识
+enable boolean 必填: 锁区状态（true：启用，false：禁用）",,"{""id"": ""RestrictedArea_1"", ""enable"": false}",,,正常,"属于地图/交通控制类接口，影响车辆通行。
+来源: src/business/controller/MapController.py:14256:update_traffic_lock
+函数说明: 更新锁区状态（第三方锁区申请）",
+mapPlatform.trafficLock,get traffic lock,地图平台,GET,/mapPlatform/trafficLock,否,,,,,,正常,"来源: src/business/controller/MapController.py:14470:get_traffic_lock
+函数说明: get traffic lock",
+mapPlatform.trafficLock.init,start all traffic lock,地图平台,POST,/mapPlatform/trafficLock/init,是,,,,,,正常,"来源: src/business/controller/MapController.py:14490:start_all_traffic_lock
+函数说明: start all traffic lock",
+mapPlatform.get_json.output,get output json,地图平台,GET,/mapPlatform/get_json/output,否,,,,,,正常,"来源: src/business/controller/MapController.py:14548:get_output_json
+函数说明: get output json",
+mapPlatform.storageBranches,库区分支查看：按 fileName + mapId 返回库区分支数据（内存缓存 → 磁盘文件，不触发算法）,地图平台,GET,/mapPlatform/storageBranches,否,,,,,,正常,"来源: src/business/controller/MapController.py:14570:get_storage_branches
+函数说明: 库区分支查看：按 fileName + mapId 返回库区分支数据（内存缓存 → 磁盘文件，不触发算法）",
+mapPlatform.storageBranches.post,库区分支保存：用前端传的 storageBranches 替换 mapId 对应数据，并落盘持久化。,地图平台,POST,/mapPlatform/storageBranches,否,,,,,,正常,"来源: src/business/controller/MapController.py:14595:save_storage_branches
+函数说明: 库区分支保存：用前端传的 storageBranches 替换 mapId 对应数据，并落盘持久化。",
+mapPlatform.import.importAndProcessAndApply,一站式导入、校验、预处理和应用地图接口,地图平台,POST,/mapPlatform/import/importAndProcessAndApply,否,,,,,,正常,"来源: src/business/controller/MapController.py:14671:import_and_process_and_apply
+函数说明: 一站式导入、校验、预处理和应用地图接口",
+mapPlatform.save.saveAndProcessAndApply,一站式保存、校验、预处理和应用地图接口,地图平台,POST,/mapPlatform/save/saveAndProcessAndApply,否,,,,,,正常,"来源: src/business/controller/MapController.py:15054:save_and_process_and_apply
+函数说明: 一站式保存、校验、预处理和应用地图接口",
+mapPlatform.save.saveAndProcessAndApplyAsync,异步版本的一站式保存、校验、预处理和应用地图接口,地图平台,POST,/mapPlatform/save/saveAndProcessAndApplyAsync,否,,,,,,正常,"来源: src/business/controller/MapController.py:15382:save_and_process_and_apply_async
+函数说明: 异步版本的一站式保存、校验、预处理和应用地图接口",
+mapPlatform.updatePreprocessProgress.getAsyncTaskProgress,查询当前异步任务进度,地图平台,GET,/mapPlatform/updatePreprocessProgress/getAsyncTaskProgress,否,,,,,,正常,"来源: src/business/controller/MapController.py:16032:get_async_task_progress
+函数说明: 查询当前异步任务进度",
+mapPlatform.updatePreprocessProgress.cancelAsyncTask,取消当前正在执行的异步任务,地图平台,POST,/mapPlatform/updatePreprocessProgress/cancelAsyncTask,否,,,,,,正常,"来源: src/business/controller/MapController.py:16214:cancel_async_task
+函数说明: 取消当前正在执行的异步任务",
+robotAdapter.adapter_configs,list configs,机器人适配,GET,/robotAdapter/adapter-configs,否,,,,,,正常,"来源: src/web/adapter_configs.py:23:list_configs
+函数说明: list configs",
+robotAdapter.adapter_configs.post,query configs,机器人适配,POST,/robotAdapter/adapter-configs,否,,,,,,正常,"来源: src/web/adapter_configs.py:32:query_configs
+函数说明: query configs",
+robotAdapter.adapter_configs.manufacturer.adapter,get config,机器人适配,GET,/robotAdapter/adapter-configs/{manufacturer}/{adapter},否,"manufacturer string 必填: 路径参数
+adapter string 必填: 路径参数",,,,,正常,"来源: src/web/adapter_configs.py:42:get_config
+函数说明: get config",
+robotAdapter.adapter_configs.manufacturer.adapter.patch,save config,机器人适配,PATCH,/robotAdapter/adapter-configs/{manufacturer}/{adapter},否,"manufacturer string 必填: 路径参数
+adapter string 必填: 路径参数",,,,,正常,"来源: src/web/adapter_configs.py:54:save_config
+函数说明: save config",
+robotAdapter.adapter_configs.manufacturer.adapter.fields,get fields,机器人适配,GET,/robotAdapter/adapter-configs/{manufacturer}/{adapter}/fields,否,"manufacturer string 必填: 路径参数
+adapter string 必填: 路径参数",,,,,正常,"来源: src/web/adapter_configs.py:68:get_fields
+函数说明: get fields",
+robotAdapter.adapter_configs.manufacturer.adapter.effective,effective params,机器人适配,GET,/robotAdapter/adapter-configs/{manufacturer}/{adapter}/effective,否,"manufacturer string 必填: 路径参数
+adapter string 必填: 路径参数",,,,,正常,"来源: src/web/adapter_configs.py:73:effective_params
+函数说明: effective params",
+robotAdapter.adapter_configs.manufacturer.adapter.robot_types,robot types,机器人适配,GET,/robotAdapter/adapter-configs/{manufacturer}/{adapter}/robot-types,否,"manufacturer string 必填: 路径参数
+adapter string 必填: 路径参数",,,,,正常,"来源: src/web/adapter_configs.py:81:robot_types
+函数说明: robot types",
+robotAdapter.offsets.export,export offsets,机器人适配,GET,/robotAdapter/offsets/export,否,,,,,,正常,"来源: src/web/offsets.py:17:export_offsets
+函数说明: export offsets",
+robotAdapter.offsets.export.get,export offsets,机器人适配,GET,/offsets/export,否,,,,,,正常,"来源: src/web/offsets.py:17:export_offsets
+函数说明: export offsets",
+robotAdapter.offsets.reload,reload offsets,机器人适配,POST,/robotAdapter/offsets/reload,否,,,,,,正常,"来源: src/web/offsets.py:22:reload_offsets
+函数说明: reload offsets",
+robotAdapter.offsets.reload.post,reload offsets,机器人适配,POST,/offsets/reload,否,,,,,,正常,"来源: src/web/offsets.py:22:reload_offsets
+函数说明: reload offsets",
+robotAdapter.offsets.import,import offsets,机器人适配,POST,/robotAdapter/offsets/import,否,,,,,,正常,"来源: src/web/offsets.py:27:import_offsets
+函数说明: import offsets",
+robotAdapter.offsets.import.post,import offsets,机器人适配,POST,/offsets/import,否,,,,,,正常,"来源: src/web/offsets.py:27:import_offsets
+函数说明: import offsets",
+robotAdapter.restart,restart service,机器人适配,POST,/robotAdapter/restart,是,,,,,,正常,"来源: src/web/service_control.py:24:restart_service
+函数说明: restart service",
+simulatorPlatform.systemParams.query,读取系统配置,仿真平台,GET,/simulatorPlatform/systemParams/query,否,,,,,,正常,"来源: web/views/simulation_manage/page_params.py:16:load_system_params_router
+函数说明: 读取系统配置",
+simulatorPlatform.simulator.robot.addRobot,新增仿真车,仿真平台,POST,/simulatorPlatform/simulator/robot/addRobot,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:24:add_robot_router
+函数说明: 新增仿真车",
+simulatorPlatform.simulator.robot.addRobots,批量新增仿真车,仿真平台,POST,/simulatorPlatform/simulator/robot/addRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:37:add_robots_router
+函数说明: 批量新增仿真车",
+simulatorPlatform.simulator.robot.queryRobots,查询仿真车（同步路由：达梦同步驱动不会堵死整个事件循环）,仿真平台,GET,/simulatorPlatform/simulator/robot/queryRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:52:query_robots_router
+函数说明: 查询仿真车（同步路由：达梦同步驱动不会堵死整个事件循环）",
+simulatorPlatform.simulator.robot.queryRobots.post,查询仿真任务（高级版）,仿真平台,POST,/simulatorPlatform/simulator/robot/queryRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:67:advanced_query_robots_router
+函数说明: 查询仿真任务（高级版）",
+simulatorPlatform.simulator.robot.uniqueInfo,获取仿真车唯一性参数,仿真平台,GET,/simulatorPlatform/simulator/robot/uniqueInfo,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:83:unique_info_router
+函数说明: 获取仿真车唯一性参数",
+simulatorPlatform.simulator.robot.deleteRobots,批量删除仿真车,仿真平台,DELETE,/simulatorPlatform/simulator/robot/deleteRobots,是,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:99:delete_robots_router
+函数说明: 批量删除仿真车",
+simulatorPlatform.simulator.robot.enableRobots,批量启用仿真车,仿真平台,POST,/simulatorPlatform/simulator/robot/enableRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:109:enable_robot_router
+函数说明: 批量启用仿真车",
+simulatorPlatform.simulator.robot.disableRobots,批量禁用仿真车,仿真平台,POST,/simulatorPlatform/simulator/robot/disableRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:119:disable_robot_router
+函数说明: 批量禁用仿真车",
+simulatorPlatform.simulator.robot.modifyRobot,修改仿真车配置,仿真平台,PUT,/simulatorPlatform/simulator/robot/modifyRobot,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:129:modify_robot_router
+函数说明: 修改仿真车配置",
+simulatorPlatform.simulator.robot.modifyRobots,批量修改仿真车配置,仿真平台,PUT,/simulatorPlatform/simulator/robot/modifyRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:138:modify_robot_router
+函数说明: 批量修改仿真车配置",
+simulatorPlatform.simulator.robot.modifyRobotsParams,根据仿真任务修改仿真车配置,仿真平台,PUT,/simulatorPlatform/simulator/robot/modifyRobotsParams,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:147:modify_robot_router
+函数说明: 根据仿真任务修改仿真车配置",
+simulatorPlatform.simulator.robot.realTimeModifyRobots,实时批量修改仿真车配置,仿真平台,POST,/simulatorPlatform/simulator/robot/realTimeModifyRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:156:real_time_modify_robots_router
+函数说明: 实时批量修改仿真车配置",
+simulatorPlatform.simulator.robot.queryRobotsParams,查询仿真车,仿真平台,GET,/simulatorPlatform/simulator/robot/queryRobotsParams,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:165:query_params_router
+函数说明: 查询仿真车",
+simulatorPlatform.simulator.robot.queryMapRobotsParams,根据地图ID查询仿真车,仿真平台,GET,/simulatorPlatform/simulator/robot/queryMapRobotsParams,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:174:query_map_params_router
+函数说明: 根据地图ID查询仿真车",
+simulatorPlatform.simulator.robot.queryAdapters,按机器人类型查询可选适配器（下拉：厂商/适配器）。,仿真平台,GET,/simulatorPlatform/simulator/robot/queryAdapters,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:184:query_adapters_router
+函数说明: 按机器人类型查询可选适配器（下拉：厂商/适配器）。",
+simulatorPlatform.simulator.robot.RobotGroupList,查询车组列表,仿真平台,GET,/simulatorPlatform/simulator/robot/RobotGroupList,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:194:robot_group_list_router
+函数说明: 查询车组列表",
+simulatorPlatform.simulator.robot.formParams,公共默认参数接口,仿真平台,GET,/simulatorPlatform/simulator/robot/formParams,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:202:form_params_router
+函数说明: 公共默认参数接口",
+simulatorPlatform.simulator.robot.mapIds,获得全部地图的id和name信息,仿真平台,GET,/simulatorPlatform/simulator/robot/mapIds,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:237:get_map_ids_router
+函数说明: 获得全部地图的id和name信息",
+simulatorPlatform.simulator.robot.InitializationRobots,初始化机器人,仿真平台,POST,/simulatorPlatform/simulator/robot/InitializationRobots,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:258:initialization_robots_router
+函数说明: 初始化机器人",
+simulatorPlatform.simulator.robot.RobotsRate,机器人倍速,仿真平台,POST,/simulatorPlatform/simulator/robot/RobotsRate,否,,,,,,正常,"来源: web/views/simulation_manage/robot_manage/__init__.py:266:initialization_robots_router
+函数说明: 机器人倍速",
+simulatorPlatform.simulator.task.addTask,新增仿真任务,仿真平台,POST,/simulatorPlatform/simulator/task/addTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:28:add_task_router
+函数说明: 新增仿真任务",
+simulatorPlatform.simulator.task.deleteTask,删除仿真任务,仿真平台,DELETE,/simulatorPlatform/simulator/task/deleteTask,是,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:324:delete_task_router
+函数说明: 删除仿真任务",
+simulatorPlatform.simulator.task.pauseTask,暂停仿真任务,仿真平台,POST,/simulatorPlatform/simulator/task/pauseTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:334:pause_task_router
+函数说明: 暂停仿真任务",
+simulatorPlatform.simulator.task.triggerTask,批量触发仿真任务,仿真平台,POST,/simulatorPlatform/simulator/task/triggerTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:344:trigger_task_router
+函数说明: 批量触发仿真任务",
+simulatorPlatform.simulator.task.queryTask,查询仿真任务,仿真平台,GET,/simulatorPlatform/simulator/task/queryTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:717:query_task_router
+函数说明: 查询仿真任务",
+simulatorPlatform.simulator.task.queryTask.post,查询仿真任务（高级版）,仿真平台,POST,/simulatorPlatform/simulator/task/queryTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:726:advanced_query_task_router
+函数说明: 查询仿真任务（高级版）",
+simulatorPlatform.simulator.task.querySingleTask,查询仿真任务,仿真平台,GET,/simulatorPlatform/simulator/task/querySingleTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:735:query_single_router
+函数说明: 查询仿真任务",
+simulatorPlatform.simulator.task.modifyTask,修改仿真任务,仿真平台,PUT,/simulatorPlatform/simulator/task/modifyTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:750:modify_task_router
+函数说明: 修改仿真任务",
+simulatorPlatform.simulator.task.queryAreaTask,查询库区任务,仿真平台,GET,/simulatorPlatform/simulator/task/queryAreaTask,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:1053:query_area_task_router
+函数说明: 查询库区任务",
+simulatorPlatform.simulator.task.simulationReport,仿真报告,仿真平台,POST,/simulatorPlatform/simulator/task/simulationReport,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:1062:simulation_report_router
+函数说明: 仿真报告",
+simulatorPlatform.simulator.task.globalRateByMap,全局倍速（更新全部任务与仿真车）,仿真平台,POST,/simulatorPlatform/simulator/task/globalRateByMap,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:1072:global_rate_by_map_router
+函数说明: 全局倍速（更新全部任务与仿真车）",
+simulatorPlatform.simulator.task.getMapGlobalRate,获取全局倍速（根据mapId）,仿真平台,GET,/simulatorPlatform/simulator/task/getMapGlobalRate,否,,,,,,正常,"来源: web/views/simulation_manage/task_manage/__init__.py:1087:get_map_global_rate_router
+函数说明: 获取全局倍速（根据mapId）",
+licensePlatform.api.license.info,license info,许可证管理,GET,/api/license/info,否,,,,,,正常,"来源: app/api.py:14:license_info
+函数说明: license info",
+licensePlatform.api.license.activate,activate license api,许可证管理,POST,/api/license/activate,是,,,,,,正常,"来源: app/api.py:20:activate_license_api
+函数说明: activate license api",

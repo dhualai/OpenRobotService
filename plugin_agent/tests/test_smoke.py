@@ -6,7 +6,7 @@ from conftest import VALID_TRIGGER_CODE, VALID_TRIGGER_TEST
 
 def test_smoke_passes_for_valid_plugin(make_plugin):
     root = make_plugin(plugin_id="trigger-ok", plugin_code=VALID_TRIGGER_CODE, test_code=VALID_TRIGGER_TEST)
-    report = run_smoke(root, cycles=2)
+    report = run_smoke(root, cycles=2, scenario="full_empty_trigger")
     assert report["ok"] is True, report
     assert len(report["tasks_created"]) == 1
     t = report["tasks_created"][0]
@@ -25,7 +25,7 @@ def test_smoke_detects_duplicate_tasks(make_plugin):
     )
     assert code != VALID_TRIGGER_CODE
     root = make_plugin(plugin_id="trigger-dup", plugin_code=code, test_code=VALID_TRIGGER_TEST)
-    report = run_smoke(root, cycles=2)
+    report = run_smoke(root, cycles=2, scenario="full_empty_trigger")
     assert report["ok"] is False
     checks = {c["name"]: c for c in report["checks"]}
     assert checks["no_duplicate_active_tasks"]["ok"] is False

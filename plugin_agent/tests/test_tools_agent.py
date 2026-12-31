@@ -1,6 +1,7 @@
 import json
 
 from plugin_agent.agent.agent import PluginDevAgent
+from plugin_agent.agent.catalog import Catalog
 from plugin_agent.agent.tools import TOOL_SPECS, RunState, Toolbox
 from plugin_agent.agent.workspace import Workspace
 from conftest import VALID_TRIGGER_CODE, VALID_TRIGGER_TEST
@@ -22,7 +23,7 @@ def test_tool_specs_complete():
 def test_toolbox_full_flow_and_finish_guard(tmp_path):
     root = tmp_path / "flow-plugin"
     state = RunState(requirement="demo", workspace=Workspace(root), model="test-model")
-    tb = Toolbox(state)
+    tb = Toolbox(state, catalog=Catalog(version="2.11.2"))
 
     r = json.loads(tb.dispatch("search_interfaces", {"query": "库位 空满 状态"}))
     assert r["ok"] and r["results"][0]["id"] in ("storage.query", "flow.storage.query")

@@ -230,6 +230,7 @@ def make_plugin(tmp_path):
         ws.scaffold(
             plugin_id=plugin_id, name="测试插件", description="用于校验器测试",
             plugin_type="service", skill_version=skill_version(), model="test-model",
+            usp_version="2.11.2", catalog_version="3.0",
         )
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         manifest["interfaces"] = [
