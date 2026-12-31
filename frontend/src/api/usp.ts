@@ -165,6 +165,13 @@ export function fetchUspRelease(versionId: string): Promise<UspRelease> {
   return docsRequest(`/releases/${encodeURIComponent(versionId)}`, { skipCache: true });
 }
 
+export function fetchReleaseGenerationStatus(versionId: string, taskId: string) {
+  return adminRequest<{ status: UspKnowledgeRelease['generation_status'] }>(
+    `/usp/versions/${encodeURIComponent(versionId)}/release/generation-status?task_id=${encodeURIComponent(taskId)}`,
+    { skipCache: true },
+  );
+}
+
 export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }

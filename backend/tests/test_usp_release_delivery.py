@@ -543,7 +543,7 @@ def test_api_details_without_user_impact_are_engineering_only():
 
 
 @pytest.mark.asyncio
-async def test_content_change_does_not_replace_frozen_card(lab):
+async def test_content_change_does_not_replace_frozen_draft(lab):
     sessions, sent, _ = lab
     with sessions.begin() as db:
         add(db, 1601, "调整提示文案", {"usp_version": V})
@@ -558,12 +558,12 @@ async def test_content_change_does_not_replace_frozen_card(lab):
         meta = db.get(UspVersion, V).version_meta
         assert meta["release_generation"]["status"] == "completed"
         assert meta["release_draft"]["content"] == PAIR["content"]
-        assert db.scalar(select(TaskComment))
+        assert not db.scalar(select(TaskComment))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [True, False])
-async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, legacy):
+async def test_delivery_change_after_notification_only_invalidates_legacy_review(lab, legacy):
     from app.models.usp_release import DeliveryScope
     sessions, _, _ = lab
     with sessions.begin() as db:
@@ -577,7 +577,7 @@ async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, le
     await handoff.process_due(sessions, NOW)
     with sessions() as db:
         old = usp.get_release(V, db, EDITOR)
-        assert db.query(TaskComment).count() == 1
+        assert db.query(TaskComment).count() == 0
     with sessions.begin() as db:
         add(db, 2, "补充交付")
         link(db, 1590, 2)
@@ -590,7 +590,7 @@ async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, le
             publish(db, revision=old["revision"])
         assert err.value.status_code == 409
         assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
-        assert db.query(TaskComment).count() == 1
+        assert db.query(TaskComment).count() == 0
         latest = usp.get_release(V, db, EDITOR)
         assert latest["draft_content"] == old["draft_content"]
         assert latest["revision"] != old["revision"]

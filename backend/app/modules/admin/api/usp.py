@@ -474,6 +474,19 @@ def release_settings(db, version_id):
     return settings
 
 
+@router.get("/versions/{version_id}/release/generation-status")
+def get_release_generation_status(
+    version_id: VersionId, task_id: int, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    """工单入口只读取当前交接的生成状态，不读取双版正文或触发归属查询。"""
+    meta = release_settings(db, version_id).version_meta or {}
+    job = meta.get("release_generation") or {}
+    binding = meta.get("release_handoff") or {}
+    if str(job.get("task_id")) != str(task_id) or binding.get("task_id", task_id) != task_id:
+        return {"status": None}
+    return {"status": job.get("status")}
+
+
 @router.get("/versions/{version_id}/release-task")
 def get_weekly_release_task(
     version_id: VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
