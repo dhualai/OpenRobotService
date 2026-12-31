@@ -1316,6 +1316,7 @@ export default function TaskDetailPage() {
     try {
       const body: Record<string, unknown> = { status: 'in_progress' };
       if (assigneeId) body.assigned_to = assigneeId;
+      else body.auto_dispatch = true;
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify(body),
@@ -1770,17 +1771,15 @@ export default function TaskDetailPage() {
   const saveEdit = async () => {
     if (!detail) return;
     try {
-      // bug / fix 专属字段 → 合并到 metadata_info
+      // 仅提交本表单维护的字段，服务端与最新元数据合并。
       const bugLike = editForm.ticket_type === 'bug' || editForm.ticket_type === 'fix';
-      const baseMeta = (detail.metadata_info || {}) as Record<string, unknown>;
       const metadata_info = bugLike ? {
-        ...baseMeta,
         steps_to_reproduce: editForm.steps_to_reproduce || '',
         expected_result: editForm.expected_result || '',
         actual_result: editForm.actual_result || '',
         severity: editForm.severity || '',
         frequency: editForm.frequency || '',
-      } : baseMeta;
+      } : undefined;
 
       const payload: Record<string, unknown> = {
         operation_type: 'update',
@@ -2229,11 +2228,13 @@ export default function TaskDetailPage() {
     : _meta?.requirement_doc_url
       ? [{ id: '', title: '', url: _meta.requirement_doc_url }]
       : [];
-  const _requirementDocs = _rawDocs.map((d) => ({
+  const _requirementDocs: RequirementDocItem[] = _rawDocs.map((d) => ({
     id: String(d.id || ''),
     title: String(d.title || ''),
     url: String(d.url || ''),
-  })) as RequirementDocItem[];
+    // 创建该文档的前端会话 id（由本系统 knowledge 会话创建时后端注入）
+    conversation_id: d.conversation_id ? String(d.conversation_id) : undefined,
+  }));
   const _requirementDocBlock = _requirementDocs.length
     ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 8px 0 4px;" />
        <div style="margin: 0; display: flex; flex-direction: column; gap: 2px;">
@@ -2250,7 +2251,12 @@ export default function TaskDetailPage() {
            if (!safeUrl) {
              return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <span style="color: var(--muted-foreground);">${label}（链接已被拦截）</span></p>`;
            }
-           return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a></p>`;
+           // 由本系统 knowledge 会话创建的文档：额外加「打开会话」入口（跳转会话继续编辑）
+           const convId = doc.conversation_id ? esc(doc.conversation_id) : '';
+           const convLink = convId
+             ? ` <span style="color: var(--muted-foreground); font-size: 12px;">| <a href="${import.meta.env.BASE_URL}call?conversation_id=${convId}" style="color: var(--blue-2); text-decoration: underline;">打开会话</a></span>`
+             : '';
+           return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a>${convLink}</p>`;
          }).join('')}
        </div>`
     : '';
@@ -2702,6 +2708,10 @@ export default function TaskDetailPage() {
           const isInProgress = (detail.status || '').toLowerCase() === 'in_progress';
           // FIX 工单"问题确认"步骤（sequence=1）可一键标记"不是问题"回到 NEW
           const isConfirmationStep = isFixLocal && currSeq === 1;
+          const binding = detail.metadata_info;
+          const releaseVersion = isReleaseLocal && typeof binding?.release_version === 'string' &&
+            (binding.release_product ?? 'usp') === 'usp' && !binding.ors_version && binding.trigger !== 'ors_manual' &&
+            !binding.release_version.toLowerCase().startsWith('ors:') ? binding.release_version.trim().replace(/^v(?=\d)/i, '') : '';
           const handleFinishTicket = async () => {
             if (!detail || !detailId) return;
             try {
@@ -2766,9 +2776,11 @@ export default function TaskDetailPage() {
                       <AppButton
                         size="small"
                         theme="primary"
-                        onClick={handleFinishTicket}
+                        onClick={releaseVersion
+                          ? () => navigate(`/admin/usp?version=${encodeURIComponent(releaseVersion)}&editRelease=1`)
+                          : handleFinishTicket}
                       >
-                        完成工单
+                        {releaseVersion ? '审核并发布 Release' : '完成工单'}
                       </AppButton>
                     ) : isInProgress && normalSteps.length > 0 && (
                       <AppButton
@@ -3298,7 +3310,8 @@ export default function TaskDetailPage() {
           const meta = detail.metadata_info || {};
           const rs = typeof meta.resolution_summary === 'string' ? meta.resolution_summary as string : '';
           const isTerminal = ['resolved', 'closed'].includes((detail.status || '').toLowerCase());
-          if (!isTerminal || !rs.trim()) return null;
+          if (!isTerminal || !rs.trim() ||
+              (meta.resolution_gen_state != null && meta.resolution_gen_state !== 'confirmed')) return null;
           return (
             <div className="detail-card">
               <h4 className="detail-card__h">解决方式</h4>

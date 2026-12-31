@@ -11,7 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.util.concurrency import await_only
 
-from app.models.task import ArchiveReport, Task, TaskComment
+from app.models.task import ArchiveReport, Task, TaskAgentState, TaskComment
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_proactive_pending import TaskProactivePending as Pending
 from app.modules.tasks.schemas.ticket import TicketCommentCreate
@@ -41,7 +41,7 @@ async def lab(monkeypatch):
     created = False
     try:
         async with engine.begin() as conn:
-            for model in (Task, TaskComment, ArchiveReport, Pending, TaskAgentReplyOrigin):
+            for model in (Task, TaskComment, TaskAgentState, ArchiveReport, Pending, TaskAgentReplyOrigin):
                 await conn.run_sync(lambda c: model.__table__.create(c, checkfirst=True))
         async with sessions.begin() as db:
             db.add_all([Task(id=i, title="本地并发", description="测试", created_by="tester") for i in ids])

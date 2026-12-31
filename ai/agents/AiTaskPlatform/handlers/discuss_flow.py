@@ -1015,18 +1015,28 @@ class DiscussFlow:
             logger.info(f"[discuss] 客户端已离开，仍写入评论 task={task_id}")
         comment_id = None
         if reply:
+            from ..contexts.comments import StaleDiscussion
             try:
                 if proactive:
                     comment_id = await context["_publish_proactive"](reply)
                 else:
-                    comment_id = self._add_diagnosis_comment_short(int(task_id), reply, trigger=trigger or "mention")
+                    comment_id = self._add_diagnosis_comment_short(
+                        int(task_id), reply, trigger=trigger or "mention", expected_revision=ctx.discussion_revision,
+                    )
+            except StaleDiscussion:
+                reply = "讨论内容已修改或删除，本次回复未发布，请重新 @我。"
+                await _emit_discuss_hook(on_rewrite, reply)
+                return {"task_id": task_id, "reply": reply, "comment_id": None, "stale_discussion": True,
+                        "reasoning_trace": {}, "_trace": self._pop_trace(),
+                        "_total_ms": round((time.perf_counter() - t0) * 1000)}
             except Exception as e:
                 logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
         if comment_id and _as_on and turn and investigation.should_save(turn, guard):
             try:
                 from ai.agents.AiTaskPlatform.contexts.agent_state import save_investigation
-                save_investigation(task_id, comment_id, turn)
+                # 使用发布时校验过的快照，状态读取降级时也保留版本保护。
+                save_investigation(task_id, comment_id, turn, ctx.discussion_revision)
             except Exception as exc:
                 logger.warning(f"[discuss] 取证索引保存失败 task={task_id}: {type(exc).__name__}")
 

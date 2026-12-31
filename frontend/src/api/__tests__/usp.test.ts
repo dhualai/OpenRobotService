@@ -107,7 +107,7 @@ describe('USP API', () => {
     const member = { role: '负责人' as const, user_id: 'u1', name: '伪造姓名', updated_by: 'forged-editor' };
     await saveUspMembers('2.11.1', [member]);
     expect(requests.admin).toHaveBeenCalledWith('/usp/versions/2.11.1/members', {
-      method: 'PUT', body: JSON.stringify({ items: [{ role: '负责人', user_id: 'u1' }] }),
+      method: 'PUT', body: JSON.stringify({ items: [{ role: '负责人', user_id: 'u1', default_for: [] }] }),
     });
   });
 

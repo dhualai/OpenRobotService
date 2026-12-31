@@ -188,6 +188,8 @@ class TestEmptyTitleAndDescriptionRaises:
             )
 
 
+# 这些用例直接传规范用户 ID，避免混跑时后端 db_manager 桩返回 MagicMock。
+@patch("ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow._user_id", new=lambda value: value)
 class TestFinalizeAssignment:
     """_finalize_assignment：画像/候选快照/preferred 标记组装。"""
 

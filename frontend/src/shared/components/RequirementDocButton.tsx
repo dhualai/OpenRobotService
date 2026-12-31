@@ -215,9 +215,10 @@ export default function RequirementDocButton({ taskId, currentDocs = [], canEdit
                   智库中暂无需求文档
                 </div>
               )}
-              {/* 「新建文档」入口：跳转到「我要摇人」聊天页，以智库 Agent 模式开启新对话 */}
+              {/* 「新建文档」入口：跳转到「我要摇人」聊天页，以智库 Agent 模式开启新对话。
+                  路径用 import.meta.env.BASE_URL 拼接：测试 /t/app/、生产 /p/app/，dev / */}
               <a
-                href={`/call?mode=knowledge&task_id=${encodeURIComponent(String(taskId))}`}
+                href={`${import.meta.env.BASE_URL}call?mode=knowledge&task_id=${encodeURIComponent(String(taskId))}`}
                 target="_blank"
                 rel="noreferrer"
                 style={{

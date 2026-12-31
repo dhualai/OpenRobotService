@@ -37,7 +37,7 @@ def test_smoke_flow_uses_versioned_manifest_validation(make_plugin):
         test_code=VALID_FLOW_TRIGGER_TEST,
         manifest_override={"interfaces": FLOW_INTERFACES, "usp_compat": FLOW_COMPAT},
     )
-    report = validate_plugin(root)
+    report = validate_plugin(root, catalog=Catalog(version="2.11.2"))
     assert report["ok"] is True, report["errors"]
 
 

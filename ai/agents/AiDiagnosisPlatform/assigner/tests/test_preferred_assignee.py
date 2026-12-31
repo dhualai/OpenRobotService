@@ -336,10 +336,9 @@ class TestStep0TipOutlet:
         # 接单人话术：角度不同，提示可能需转派
         assignee = yaorenba_assignee_tip(log.profile)
         assert assignee == YAORENBA_FIELD_ENTRY_ASSIGNEE_TIP
-        assert "并不属于摇人吧服务平台" in assignee
-        assert "按服务平台候选" in assignee
-        assert "容易不准确" in assignee
-        assert "建议转派" in assignee
+        assert "核对" in assignee
+        assert "按服务平台候选" not in assignee
+        assert "转派" in assignee
         assert assignee != tip
 
     def test_incomplete_tip(self):
@@ -865,3 +864,23 @@ class TestAdmissionJobLevel:
 
         out = _build_profiles([row])
         assert [p.id for p in out] == ([expected_id] if expected_id else [])
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("project,title,expected", [
+    ("摇人吧服务号", "XQE-1 无法充电", True),
+    ("摇人吧服务号提单", "地图未更新", True),
+    ("摇人吧服务号", "登录失败", False),
+    ("现场项目", "车辆异常", False),
+])
+def test_project_entry_advice_preserves_assignment(direct, project, title, expected):
+    from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
+    from ai.agents.AiDiagnosisPlatform.assigner.schemas import AssignmentResult
+
+    ticket = _ticket(title, "补充信息").model_copy(update={"project_name": project})
+    result = AssignmentResult(engineer_id="u-zhang", engineer_name="张三", confidence_score=0.9,
+                              decision_type="auto", reasoning="按职责匹配", profile={"dual_tree": {"domain": "调度"}})
+    out = DispatchFlow()._finalize_assignment(ticket, result, [_complete()], "派单", "[test]", direct=direct)
+    assert bool(out.profile.get("yaorenba_field_entry")) is expected
+    assert out.profile["dual_tree"] == {"domain": "调度"}
+    assert (out.engineer_id, out.reasoning) == ("u-zhang", "按职责匹配")

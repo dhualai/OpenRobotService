@@ -1,0 +1,29 @@
+.discussion-release {
+  display: grid;
+  gap: 6px;
+  min-width: min(180px, 42vw);
+  padding: 4px 2px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.discussion-release strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.discussion-release span {
+  font-size: 13px;
+  color: var(--td-text-color-secondary, #536477);
+}
+
+.discussion-release a {
+  padding-top: 8px;
+  margin-top: 3px;
+  border-top: 1px solid var(--td-component-stroke, #dce4ed);
+  color: var(--td-brand-color, #0052d9);
+  font-weight: 500;
+  text-decoration: none;
+}

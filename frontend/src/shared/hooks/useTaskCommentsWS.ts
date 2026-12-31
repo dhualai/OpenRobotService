@@ -35,13 +35,23 @@ interface Options {
   onAiProgress?: (ev: { run_id?: string; phase: 'running' | 'done'; todos: AiProgressTodo[] }) => void;
 }
 
-const sortComments = (list: DiscussionComment[]): DiscussionComment[] =>
-  [...list].sort((a, b) => {
+const sortComments = (list: DiscussionComment[]): DiscussionComment[] => {
+  // 恢复公开时正文可能已修改，引用应使用当前可见的原文。
+  const visible = new Map(list.map(c => [String(c.id), c]));
+  return list.map(c => {
+    const target = visible.get(String(c.reply_to ?? c.quoted?.id));
+    if (!target || (c.quoted && c.quoted.content === target.content)) return c;
+    return { ...c, quoted: {
+      id: target.id, content: target.content,
+      created_by_name: target.created_by_name ?? c.quoted?.created_by_name,
+    } };
+  }).sort((a, b) => {
     const na = Number(a.id);
     const nb = Number(b.id);
     if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
     return String(a.created_at).localeCompare(String(b.created_at));
   });
+};
 
 export function useTaskCommentsWS(
   taskId: string | number | undefined,
@@ -130,6 +140,13 @@ export function useTaskCommentsWS(
         case 'comment.updated': {
           const incoming = e.comment as unknown as DiscussionComment;
           const id = String(incoming.id);
+          if (e.comment.is_public === false) break;
+          if (deletedIdsRef.current.has(id)) {
+            // 内部转公开由后端发送 created。迟到的 updated 不能恢复已删除评论。
+            if (e.type !== 'comment.created') break;
+            deletedIdsRef.current.delete(id);
+            setDeletedIds(new Set(deletedIdsRef.current));
+          }
           setDisplayComments((prev) => {
             const exists = prev.some((c) => String(c.id) === id);
             const next = exists

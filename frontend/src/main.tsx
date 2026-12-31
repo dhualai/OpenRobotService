@@ -251,7 +251,8 @@ const router = createBrowserRouter([
           { path: 'tasks/learning/wrongbook', element: <LearnerWrongbook /> },
           { path: 'tasks/learning/leaderboard', element: <LearnerLeaderboard /> },
           // AGV 阳光保卫战（植物大战僵尸玩法，在 :articleId 之前注册，避免被贪婪匹配）
-          { path: 'tasks/learning/agv-game', element: <AgvPvzGame /> },
+          // 仅管理员可玩：非管理员直链访问跳 /no-permission
+          { path: 'tasks/learning/agv-game', element: <AuthGuard requireAdmin><AgvPvzGame /></AuthGuard> },
           { path: 'tasks/learning/:articleId', element: <LearnerStudy /> },
           { path: 'tasks/:id', element: <TaskDetailPage /> },
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },

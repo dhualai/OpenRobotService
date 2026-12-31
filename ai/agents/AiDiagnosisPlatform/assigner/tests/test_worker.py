@@ -242,3 +242,63 @@ class TestLearnWindow:
         assert _in_learn_window(created, learn_at, since) is True
         assert _in_learn_window(created, None, since) is False
         assert _in_learn_window(datetime(2026, 9, 8, 13, 0, 0), None, since) is True
+
+
+def test_retry_deadline_refreshes_without_duplicate_dispatch_logs(monkeypatch):
+    from app.core import db as database
+    from app.models.task import Task, TaskStatus, TaskOperationLog
+    from app.models.task_dispatch_log import TaskDispatchLog
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.schema import CreateTable
+    from ai.agents.AiDiagnosisPlatform.assigner.pipeline import worker
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        for model in (Task, TaskDispatchLog, TaskOperationLog):
+            conn.exec_driver_sql(str(CreateTable(model.__table__).compile(engine)).replace("BIGINT", "INTEGER"))
+    monkeypatch.setattr(database, "SessionLocal", lambda: Session(engine))
+    with Session(engine) as db:
+        db.add(Task(id=7, title="t", description="d", created_by="a", source="ai",
+                    status=TaskStatus.NEW, metadata_info={"keep": 1, "dispatch_version": "v1"}))
+        db.commit()
+    clock = [1700000000]
+    monkeypatch.setattr(worker, "_dispatch_epoch", lambda: clock[0])
+    runner = AssignmentWorker()
+    nobody = _result(engineer_id=None, profile={"unassignable": True})
+    for _ in range(2):
+        assert runner._update_task_assignee(7, nobody, "v1")
+        snapshot = runner._get_ticket_by_id(7)
+        assert snapshot["dispatch_retry_at"] == clock[0] + 600
+        with patch.object(worker, "assign_ticket", new_callable=AsyncMock) as assign:
+            asyncio.run(runner._assign_one(snapshot))
+            assign.assert_not_awaited()
+        clock[0] += 600
+        with patch.object(worker, "assign_ticket", new_callable=AsyncMock, return_value=nobody) as assign, \
+                patch.object(runner, "_update_task_assignee", return_value=False):
+            asyncio.run(runner._assign_one(snapshot))
+            assign.assert_awaited_once()
+    with Session(engine) as db:
+        assert db.query(TaskDispatchLog).count() == 1
+        assert db.query(TaskOperationLog).count() == 0
+    assert runner._update_task_assignee(7, _result(), "v1")
+    with Session(engine) as db:
+        meta = db.get(Task, 7).metadata_info
+        assert meta["keep"] == 1 and "dispatch_retry_at" not in meta
+        assert db.query(TaskDispatchLog).count() == 2
+    engine.dispose()
+
+
+def test_actual_previous_assignee_wins_over_old_ai_log():
+    from ai.agents.AiDiagnosisPlatform.assigner.pipeline import worker
+
+    runner = AssignmentWorker()
+    for actual, expected in [("manual-B", "manual-B"), ("", "ai-A"), (None, "ai-A")]:
+        ticket = {**_ticket(), **worker._meta_fields({"prev_assignee": actual})}
+        with patch.object(runner, "_recently_unassignable", return_value=False), \
+                patch.object(runner, "_fetch_prev_assignee", return_value="ai-A") as lookup, \
+                patch.object(worker, "assign_ticket", new_callable=AsyncMock) as assign, \
+                patch.object(runner, "_update_task_assignee", return_value=False):
+            asyncio.run(runner._assign_one(ticket))
+            assert assign.await_args.kwargs["prev_assignee"] == expected
+            assert lookup.call_count == (0 if actual else 1)

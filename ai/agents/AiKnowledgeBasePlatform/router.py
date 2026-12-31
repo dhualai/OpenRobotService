@@ -67,6 +67,8 @@ class KnowledgeChatRequest(BaseModel):
     message: str
     task_id: str | None = None
     conversation_id: str | None = None
+    # 前端会话表 id：关联回工单时写入 requirement_docs，详情页据此跳转会话
+    frontend_conversation_id: str | None = None
 
 
 @router.get("/health")
@@ -91,6 +93,9 @@ async def chat(req: KnowledgeChatRequest, http_req: Request):
     conv_id = req.conversation_id or f"auto_{id(req)}"
     cache_key = f"{username}:{conv_id}"
     agent = _get_or_create_agent(cache_key, user_bearer=bearer, task_id=req.task_id)
+    # 注入前端会话 id：关联回工单时写入 requirement_docs
+    if req.frontend_conversation_id:
+        agent._frontend_conversation_id = req.frontend_conversation_id
     try:
         result = await agent.chat(req.message)
         return {"code": 0, "data": result, "conversation_id": conv_id}

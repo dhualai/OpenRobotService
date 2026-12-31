@@ -1,0 +1,198 @@
+.usp-card:has(.release-document) {
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid #e0e7ed;
+  box-shadow: 0 3px 12px #243e5606;
+}
+.usp-card:has(.release-document) > .usp-card__header { display: none; }
+.usp-card:has(.release-document) > .usp-card__body { margin: 0; }
+.release-document {
+  --ink: #202b38;
+  --accent: #126d86;
+  --muted: #647586;
+  --inset: clamp(18px, 3vw, 36px);
+  padding-inline: var(--inset);
+  color: var(--ink);
+}
+.release-document .release-toolbar, .release-preview-mode, .release-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.release-document .release-toolbar {
+  position: sticky;
+  top: 56px;
+  z-index: 4;
+  background: white;
+  justify-content: space-between;
+  border-bottom: 1px solid #e6ebef;
+  min-height: 64px;
+  gap: 0 12px;
+}
+.release-editions, .release-editions button {
+  display: flex;
+  align-items: center;
+  background: transparent;
+}
+.release-editions { gap: clamp(14px, 2vw, 28px); }
+.release-editions button {
+  position: relative;
+  gap: 7px;
+  min-height: 64px;
+  padding: 0;
+  border: none;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.release-editions button[aria-pressed=true] { color: var(--accent); font-weight: 650; }
+.release-editions button[aria-pressed=true]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.release-editions span, .release-editions em {
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 20px;
+  color: #58697a;
+  background: #f0f3f6;
+  border-radius: 5px;
+  padding: 0 6px;
+  font-style: normal;
+  font-weight: 500;
+}
+.release-editions [data-live=true] { color: #12734f; background: #e6f6ef; }
+.release-editions em { color: #894e00; background: #fff1cf; }
+.release-toolbar .usp-release-actions { margin: 0 0 0 auto; align-items: center; justify-content: flex-end; }
+.release-document .release-toolbar .usp-button {
+  background: transparent;
+  border: 0;
+  color: #486073;
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-height: 36px;
+}
+.release-document .release-toolbar .usp-button:hover { background: #edf3f7; }
+.release-document .release-toolbar .release-edit { background: var(--accent); color: white; order: 1; padding-inline: 17px; }
+.release-document .release-toolbar .release-edit:hover { background: #0f576b; }
+.release-article, .release-workspace .release-reading, .release-workspace .release-dialog__fields,
+.release-workspace .release-byline, .release-guidance { max-width: 780px; margin-inline: auto; }
+.release-article { padding: 22px 0 34px; }
+.release-byline, .release-guidance { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.release-byline { gap: 4px 18px; }
+.release-article .release-preview-mode { margin: 12px 0; font-size: 13px; color: #966012; }
+.release-document .release-reading {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #324050;
+  overflow-wrap: anywhere;
+}
+.release-document .release-reading :is(h1,h2,h3,h4) { color: var(--ink); font-weight: 650; line-height: 1.45; }
+.release-document .release-reading h1 { font-size: 24px; margin: 8px 0 20px; }
+.release-document .release-reading h2 { font-size: 18px; margin: 22px 0 10px; padding-bottom: 8px; border-bottom: 1px solid #edf0f3; }
+.release-document .release-reading h3 { font-size: 15px; margin: 16px 0 6px; }
+.release-document .release-reading ul { list-style: disc; }
+.release-document .release-reading ol { list-style: decimal; }
+.release-reading li { margin-block: 4px; }
+.release-reading li::marker { color: #7495a6; }
+.release-reading blockquote { margin: 16px 0; padding: 6px 16px; background: #f6f9fb; border-left: 3px solid #78a8b8; }
+.release-reading a { color: var(--accent); text-decoration: underline; }
+.release-document .release-workspace .release-byline { margin-block: 24px 10px; }
+.release-document .release-workspace .release-dialog__fields { display: block; margin-block: 8px 16px; }
+.release-workspace .release-dialog__fields .usp-release-field { font-size: 0; gap: 0; }
+.release-workspace .release-dialog__fields .usp-release-field textarea {
+  border: 0;
+  border-radius: 0;
+  font: 16px/1.85 ui-monospace, monospace;
+  padding: 8px 0;
+  height: clamp(340px, 52dvh, 700px);
+  color: var(--ink);
+}
+.release-workspace .usp-release-field textarea:focus { outline: none; box-shadow: inset 0 -2px var(--accent); }
+.release-guidance { margin-block: 16px; }
+.release-document .usp-release-done { margin-block: 12px; }
+@media (max-width: 720px) {
+  .release-document { --inset: 16px; }
+  .release-document .release-toolbar { flex-wrap: wrap; padding-bottom: 6px; }
+  .release-editions { width: 100%; gap: 10px; justify-content: space-between; }
+  .release-editions button { min-height: 52px; font-size: 14px; gap: 4px; flex-wrap: wrap; justify-content: center; align-content: center; }
+  .release-editions span, .release-editions em { padding-inline: 4px; font-size: 10px; }
+  .release-toolbar .usp-release-actions, .release-document .release-toolbar > .usp-button { margin: 6px 0 0 auto; }
+  .release-document .release-toolbar .usp-button { min-height: 40px; }
+  .release-article { padding: 16px 0 26px; }
+  .release-document .release-reading h1 { font-size: 20px; margin: 8px 0 16px; }
+  .release-document .release-reading h2 { font-size: 17px; margin-top: 20px; }
+  .release-document .release-reading h3 { font-size: 15px; margin-top: 14px; }
+  .release-byline { font-size: 12px; }
+}
+
+.release-workspace .release-byline { justify-content: space-between; }
+.release-format { display: inline-flex; gap: 2px; }
+.release-format button {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  width: 36px;
+  color: #456071;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.release-format button:hover { background: #eaf3f6; color: var(--accent); }
+@media (max-width: 720px) {
+  .release-workspace .release-byline { row-gap: 4px; }
+  .release-format button { height: 40px; width: 40px; }
+}
+
+.release-document .release-toolbar .release-publish { order: 2; scroll-margin-block: 90px; }
+.release-document .release-toolbar .release-publish:enabled { background: var(--accent); color: white; }
+.release-document .release-toolbar .release-edit:has(+ .release-publish:enabled) { background: #edf3f7; color: var(--accent); }
+.release-document .release-toolbar .release-publish:disabled { background: #edf3f7; opacity: 1; color: #647586; }
+@media (max-width: 480px) {
+  .release-toolbar .usp-release-actions { gap: 4px; justify-content: flex-end; }
+  .release-document .release-toolbar .usp-button { font-size: 13px; padding-inline: 8px; }
+}
+
+@media (min-width: 1024px) {
+  .usp-product__content--desktop .release-document {
+    --inset: clamp(24px, 2vw, 48px);
+  }
+  .usp-product__content--desktop .release-document :is(.release-article, .release-workspace .release-reading,
+    .release-dialog__fields, .release-workspace .release-byline, .release-guidance) {
+    max-width: none;
+    margin-inline: 0;
+  }
+  .usp-product__content--desktop .release-reading :is(p, li) { max-width: 1280px; }
+  .usp-product__content--desktop .release-workspace .release-dialog__fields textarea {
+    height: clamp(420px, 60dvh, 900px);
+  }
+}
+
+.release-mobile-icon { display: none; }
+.release-document .release-toolbar .release-save { order: 1; background: #edf3f7; color: var(--accent); }
+.release-document .release-toolbar .usp-button { min-height: 40px; }
+@media (max-width: 720px) {
+  .release-toolbar .release-mobile-icon { display: block; }
+  .release-toolbar .release-action-label { display: none; }
+  .release-document .release-toolbar .usp-button:has(.release-mobile-icon) { width: 40px; padding: 0; }
+}
+
+.release-narrow-icon { display: none; }
+@media (max-width: 370px) {
+  .release-toolbar .release-narrow-label { display: none; }
+  .release-toolbar .release-narrow-icon { display: block; }
+  .release-toolbar .usp-release-actions { gap: 3px; }
+  .release-document .release-toolbar .usp-button:has(.release-mobile-icon, .release-narrow-icon) {
+    width: 36px;
+    padding-inline: 0;
+  }
+  .release-document .release-toolbar .release-publish { padding-inline: 5px; }
+}

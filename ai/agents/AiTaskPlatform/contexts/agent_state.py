@@ -200,7 +200,7 @@ def _extract_json(raw: str) -> Optional[dict]:
 
 def load_state(task_id, *, include_investigation=False) -> dict:
     """读工单状态。**取不到/解析失败一律返回空状态**，不抛 —— 状态丢了不致命。"""
-    from app.models.task import TaskAgentState
+    from app.models.task import Task, TaskAgentState
     from app.core.database import SessionLocal
 
     try:
@@ -211,6 +211,8 @@ def load_state(task_id, *, include_investigation=False) -> dict:
         turns = []
         db = SessionLocal()
         try:
+            meta = db.query(Task.metadata_info).filter(Task.id == tid).scalar() or {}
+            revision = meta.get("ai_summary_revision")
             row = db.query(TaskAgentState).filter(TaskAgentState.task_id == tid).first()
             if row and not (isinstance(row.state, dict) and row.state.get("_public_only")):
                 from app.models.task import TaskComment
@@ -242,8 +244,9 @@ def load_state(task_id, *, include_investigation=False) -> dict:
         logger.warning(f"[agent_state] 读取失败 task={task_id}: {e}")
         return {"state": empty_state(), "covered_comment_id": 0, "rounds": 0}
     if not row:
-        return {"state": empty_state(), "covered_comment_id": 0, "rounds": 0}
+        return {"state": empty_state(), "covered_comment_id": 0, "rounds": 0, "revision": revision}
     return {
+        "revision": revision,
         "state": normalize_state(row.state),
         "investigation": turns,
         "correction": row.state.get(CORRECTION) if include_investigation and isinstance(row.state, dict) else None,
@@ -296,15 +299,15 @@ def new_discussion(turns, env, rows, covered):
     return additions, max(covered, cursor, max((r.get("id") or 0 for r in rows), default=0))
 
 
-def save_state(task_id, state: dict, covered_comment_id: int, rounds: int) -> bool:
-    return _write_state(task_id, state, covered_comment_id, rounds)
+def save_state(task_id, state: dict, covered_comment_id: int, rounds: int, revision=None) -> bool:
+    return _write_state(task_id, state, covered_comment_id, rounds, revision=revision)
 
 
-def save_investigation(task_id, comment_id, turn: dict) -> bool:
-    return _write_state(task_id, turn={**turn, "comment": int(comment_id)})
+def save_investigation(task_id, comment_id, turn: dict, revision=None) -> bool:
+    return _write_state(task_id, revision=revision, turn={**turn, "comment": int(comment_id)})
 
 
-def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=None) -> bool:
+def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=None, revision=None) -> bool:
     """Upsert 工单状态与水位线。失败返回 False（调用方据此保留水位线不动）。"""
     from app.models.task import Task, TaskAgentState, TaskComment
     from ai.agents.AiTaskPlatform.troubleshoot.investigation import compact_turns
@@ -317,7 +320,8 @@ def _write_state(task_id, state=None, covered_comment_id=0, rounds=0, *, turn=No
     db = SessionLocal()
     try:
         # 回复和异步折叠共用一行。锁父记录也覆盖两个写入方同时首次建行。
-        if not db.query(Task.id).filter(Task.id == tid).with_for_update().first():
+        task = db.query(Task).filter(Task.id == tid).with_for_update().first()
+        if not task or (task.metadata_info or {}).get("ai_summary_revision") != revision:
             return False
         row = db.query(TaskAgentState).filter(TaskAgentState.task_id == tid).first()
         if row is None:

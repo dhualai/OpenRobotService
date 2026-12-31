@@ -107,7 +107,7 @@ def ensure_release(db, row, *, step_id=None, actor=None, now=None):
         project_name="ORS服务号",
         source="manual",
         external_id=key,
-        metadata_info={"trigger": "ors_manual", "ors_version": version, "release_version": version_id},
+        metadata_info={"trigger": "ors_manual", "release_product": "ors", "ors_version": version, "release_version": version_id},
         created_at=instant,
         updated_at=instant,
         curr_step_id=step.id,

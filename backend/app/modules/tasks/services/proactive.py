@@ -13,7 +13,8 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.models.task import Task, TaskComment
+from app.models.task import Task, TaskComment, TaskAgentState
+from app.models.task_metadata import invalidate_resolution
 from app.models.task_agent_reply_origin import TaskAgentReplyOrigin
 from app.models.task_proactive_pending import TaskProactivePending
 
@@ -22,6 +23,38 @@ CLAIM_TTL = 300
 QUIET_SECONDS = 10
 RETRY_DELAYS = (5, 20)
 _DEFERRED = "ai_proactive_deferred"
+
+
+def prepare_comment_change(db, task, comment, visibility):
+    """编辑和删除与摘要发布使用相同锁顺序，首次摘要尚无游标也需要版本保护。"""
+    from uuid import uuid4
+    # _commit_comment 已按工单、评论顺序加锁并刷新。
+    if not comment.is_public and not visibility:
+        return
+    meta = dict(task.metadata_info or {})
+    cursor = meta.get("ai_summary_last_comment_id")
+    if not isinstance(cursor, int) or comment.id <= cursor:
+        for key in ("ai_summary", "ai_summary_last_comment_id", "ai_summary_at", "ai_summary_public_only"):
+            meta.pop(key, None)
+    invalidate_resolution(meta)
+    # 结构化记忆有独立游标。只重置受影响的折叠内容，保留人工纠正及更早的排查记录。
+    row = db.query(TaskAgentState).filter_by(task_id=comment.task_id).with_for_update().first()
+    if row:
+        state = dict(row.state or {})
+        if comment.id <= (row.covered_comment_id or 0):
+            state = {k: v for k, v in state.items() if k.startswith("_") and k != "_public_only"}
+            row.covered_comment_id = row.rounds = 0
+        turns = state.get("_investigation_v1")
+        if isinstance(turns, list):
+            state["_investigation_v1"] = [
+                t for t in turns if isinstance(t, dict) and type(t.get("comment")) is int
+                and t["comment"] < comment.id
+            ]
+        row.state = state
+    # 游标之后的评论也可能已进入正在生成的下一批摘要。
+    meta["ai_summary_revision"] = uuid4().hex
+    task.metadata_info = meta
+    db.flush()  # 后续待办降级须基于已失效的摘要和最新版本写入。
 
 
 def _events(pending, meta):
@@ -93,18 +126,25 @@ def _lock_pending_for_write(db, tid):
 
 def record_change(db, comment, deleting=False, defer=False):
     """评论先写入主事务，只有可选待办操作放进保存点。"""
-    if not comment.is_public or comment.created_by in ("U老师", "system"):
+    was_hidden = deleting and getattr(comment, "_was_public", False)
+    if not (comment.is_public or was_hidden) or comment.created_by in ("U老师", "system"):
         return
     edited = inspect(comment).persistent and db.is_modified(comment, include_collections=False)
     tid = comment.task_id
     with db.no_autoflush:
-        locked_meta = db.query(Task.metadata_info).filter_by(id=tid).with_for_update().one()[0]
+        # 同步 ORM 的变更基线，避免合并钩子保留其他会话刚写入的草稿领取令牌。
+        task = db.get(Task, tid)
+        db.refresh(task, attribute_names=["metadata_info"], with_for_update=True)
+    meta = dict(task.metadata_info or {})
+    if comment in db.new:
+        invalidate_resolution(meta)
+        if meta != (task.metadata_info or {}):
+            task.metadata_info = meta
     db.flush()  # 评论约束或主库异常必须原样抛出，不能被待办降级吞掉。
-    meta = dict(locked_meta or {})
     event = {"id": comment.id, "edited": edited, "at": time.time(), "deleted": deleting}
     deferred = [e for e in meta.get(_DEFERRED, []) if e["id"] != comment.id] + [event]
     if defer:
-        db.get(Task, tid).metadata_info = {**meta, _DEFERRED: deferred}
+        task.metadata_info = {**meta, _DEFERRED: deferred}
         return
     with _bounded_pending_wait(db):
         try:
@@ -118,11 +158,11 @@ def record_change(db, comment, deleting=False, defer=False):
                 raise
             # 保存点回滚后只保留编号和事件时间，表恢复后由同一补偿扫描接管。
             logger.error("主动待办降级 task=%s error=%s", tid, type(exc).__name__)
-            db.get(Task, tid).metadata_info = {**meta, _DEFERRED: deferred}
+            task.metadata_info = {**meta, _DEFERRED: deferred}
         else:
             if _DEFERRED in meta:
                 meta.pop(_DEFERRED)
-                db.get(Task, tid).metadata_info = meta
+                task.metadata_info = meta
 
 
 def due_tasks(db, after=0):
@@ -297,6 +337,7 @@ def _change_locked(db, task_id, cmd):
             db.add(comment)
             db.flush()
             db.add(TaskAgentReplyOrigin(comment_id=comment.id, trigger="proactive"))
+            invalidate_resolution(meta)
             task.reply_count = Task.reply_count + 1
             stamp = datetime.fromtimestamp(now, timezone.utc)
             day = stamp.strftime("%Y-%m-%d")

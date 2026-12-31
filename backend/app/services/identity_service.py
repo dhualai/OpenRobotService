@@ -11,7 +11,13 @@ from app.models.delivery import UNDERTAKE_YES, PROJECT_DELETED
 from app.models.organization import Company, Department
 from app.core.security import get_password_hash, verify_password
 from app.services.permission_service import invalidate_user_roles_cache
-from app.core.usp_access import UspOrganization, has_usp_product_access, resolve_usp_organization
+from app.core.usp_access import (
+    UspOrganization,
+    has_usp_product_access,
+    has_usp_ticket_submit_access,
+    resolve_usp_organization,
+    usp_ticket_submitter_user_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +156,12 @@ class IdentityService:
         return {"company": company_name, "department": department_name}
 
     @staticmethod
-    def _user_dict(db_user: UserDB, org_names: Dict[str, Optional[str]], usp_org: UspOrganization | None) -> Dict[str, Any]:
+    def _user_dict(
+        db_user: UserDB,
+        org_names: Dict[str, Optional[str]],
+        usp_org: UspOrganization | None,
+        usp_submitter_ids: Optional[set[str]] = None,
+    ) -> Dict[str, Any]:
         """UserDB → 对外 dict（含 wechat_openid，供 identity_keys 互认）。"""
         ec = {}
         if hasattr(db_user, "external_credentials") and db_user.external_credentials:
@@ -163,6 +174,10 @@ class IdentityService:
         # 此处强制归一为 dict，避免 Pydantic Dict 校验失败导致接口 500
         if not isinstance(rm, dict):
             rm = {}
+        product_access = has_usp_product_access(db_user, usp_org)
+        can_submit_usp_ticket = has_usp_ticket_submit_access(
+            db_user, usp_org, usp_submitter_ids or set()
+        )
         return {
             "id": db_user.id,
             "username": db_user.username,
@@ -170,8 +185,9 @@ class IdentityService:
             "name": getattr(db_user, "name", None),
             "status": getattr(db_user, "status", "inactive"),
             "usp_product_visible": getattr(db_user, "usp_product_visible", None),
-            "usp_product_access": has_usp_product_access(db_user, usp_org),
-            "can_submit_usp_baseline": has_usp_product_access(db_user, usp_org),
+            "usp_product_access": product_access,
+            "can_submit_usp_baseline": product_access,
+            "can_submit_usp_ticket": can_submit_usp_ticket,
             "external_credentials": ec,
             "avatar_resource_id": getattr(db_user, "avatar_resource_id", None),
             "permissions": ["admin"] if db_user.username == "admin" else ["user"],
@@ -241,7 +257,9 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
+                return IdentityService._user_dict(
+                    db_user, org_names, resolve_usp_organization(db), usp_ticket_submitter_user_ids(db)
+                )
             return None
         finally:
             db.close()
@@ -267,13 +285,16 @@ class IdentityService:
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db) if db_users else None
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db) if db_users else set()
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
+                found.append(IdentityService._user_dict(
+                    db_user, org_names, usp_org, usp_submitter_ids
+                ))
             return choose_usp_login_user(found, name)
         finally:
             db.close()
@@ -302,13 +323,16 @@ class IdentityService:
             db_users = db.query(UserDB).filter(UserDB.id.in_(ids)).all()
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db) if db_users else None
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db) if db_users else set()
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
+                found.append(IdentityService._user_dict(
+                    db_user, org_names, usp_org, usp_submitter_ids
+                ))
             return found[0] if found else None
         finally:
             db.close()
@@ -330,13 +354,16 @@ class IdentityService:
                 return None
             found: List[Dict[str, Any]] = []
             usp_org = resolve_usp_organization(db)
+            usp_submitter_ids = usp_ticket_submitter_user_ids(db)
             for db_user in db_users:
                 org_names = IdentityService._resolve_org_names(
                     db,
                     getattr(db_user, "company_id", None),
                     getattr(db_user, "department_id", None),
                 )
-                found.append(IdentityService._user_dict(db_user, org_names, usp_org))
+                found.append(IdentityService._user_dict(
+                    db_user, org_names, usp_org, usp_submitter_ids
+                ))
             return choose_usp_login_user(found, mail)
         finally:
             db.close()
@@ -357,7 +384,9 @@ class IdentityService:
                 org_names = IdentityService._resolve_org_names(
                     db, getattr(db_user, 'company_id', None), getattr(db_user, 'department_id', None)
                 )
-                return IdentityService._user_dict(db_user, org_names, resolve_usp_organization(db))
+                return IdentityService._user_dict(
+                    db_user, org_names, resolve_usp_organization(db), usp_ticket_submitter_user_ids(db)
+                )
             return None
         finally:
             db.close()

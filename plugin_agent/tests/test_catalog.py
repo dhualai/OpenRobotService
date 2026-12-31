@@ -2,7 +2,7 @@ from plugin_agent.agent.catalog import Catalog, _normalize_path
 
 
 def test_catalog_stats_and_verification():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     stats = cat.stats()
     assert stats["interfaces"] == 47
     assert stats["product_interfaces"] == 25
@@ -19,7 +19,7 @@ def test_catalog_stats_and_verification():
 
 
 def test_lookup_by_id_path_and_name():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     assert cat.get("task.create")["path"] == "/api/wcs/task"
     assert cat.get("POST /api/wcs/task")["id"] == "task.create"
     assert cat.get("/storagePlatform/storage/queryStorage")["id"] == "storage.query"
@@ -31,7 +31,7 @@ def test_lookup_by_id_path_and_name():
 
 
 def test_template_path_matching_and_shared_paths():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     assert cat.path_exists("/api/quickAction/robots/agv-0001/quick-charge")["id"] in (
         "robot.quick_charge", "flow.robot.quick_charge")
     assert cat.path_exists("/api/not-exist") is None
@@ -48,7 +48,7 @@ def test_template_path_matching_and_shared_paths():
 
 
 def test_search_relevance():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     assert cat.search("库位 空满 状态", 3)[0]["id"] in ("storage.query", "flow.storage.query")
     assert cat.search("创建任务", 2)[0]["id"] in ("task.create", "task.create_batch")
     assert "task.create" in [x["id"] for x in cat.search("创建任务", 4)]
@@ -62,7 +62,7 @@ def test_search_relevance():
 
 
 def test_doc_inconsistencies_and_danger_flags():
-    cat = Catalog()
+    cat = Catalog(version="2.11.2")
     storage = cat.by_id["storage.query"]
     assert any("field" in n for n in storage["notes"])
     deactivate = cat.by_id["fire_region.deactivate"]
@@ -93,3 +93,14 @@ def test_doc_inconsistencies_and_danger_flags():
     assert cat.by_id["flow.ws.monitor"]["path"] == "ws://{host}:6040/socket/monitor/{mapId}"
     assert cat.by_id["flow.task.release"]["method"] == "POST"
     assert cat.by_id["flow.robot.command_batch"]["path"] == "/api/robots/command"
+
+
+def test_latest_catalog_is_2114_scanned_from_usp_code():
+    cat = Catalog()
+    assert cat.usp_version == "2.11.4"
+    assert len(cat.interfaces) == 588
+    assert cat.get("devicePlatform.door.queryDoors")["path"] == "/peripheralPlatform/door/queryDoors"
+    assert cat.get("taskFlow.usp.task")["path"] == "/TaskFlow/usp/task"
+    assert "外设平台" in cat.module_names()
+    hits = cat.search("查询外设门", 5, module="外设平台")
+    assert any(h["path"] == "/peripheralPlatform/door/queryDoors" for h in hits)

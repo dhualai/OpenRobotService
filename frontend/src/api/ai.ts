@@ -252,6 +252,11 @@ export async function taskDiscussStream(
         } else if (ev === 'rewrite') {
           handlers.onRewrite?.(String(obj.reply ?? ''));
         } else if (ev === 'result') {
+          if (obj.stale_discussion === true) {
+            const msg = String(obj.reply || '讨论已变化，请重新提问');
+            handlers.onError?.(msg);
+            throw new Error(msg);
+          }
           handlers.onResult?.(obj as { task_id?: string; reply?: string });
         } else if (ev === 'cancelled') {
           handlers.onCancelled?.(String(obj.message ?? '本轮排查已取消'));

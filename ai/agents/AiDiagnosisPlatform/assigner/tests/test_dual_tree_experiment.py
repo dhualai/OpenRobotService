@@ -55,6 +55,35 @@ class _Llm:
 
 
 class TestNominateAndLight:
+    def test_only_direct_parent_child_or_siblings_with_enough_weight(self):
+        parent, child, other = _catalog().leaves
+        parent.parent_id, child.parent_id, other.parent_id = "root", parent.id, child.id
+        for primary, adjacent in [(parent, child), (child, parent)]:
+            lit, bridges, neighbors = light_skill(
+                [parent, child], {primary.id: 0.7, adjacent.id: 0.6},
+            )
+            assert lit == [primary, adjacent] and neighbors == [adjacent] and not bridges
+        lit, _, _ = light_skill([parent, child, other], {"1": 0.9, "2": 0.4, "3": 0.8})
+        assert lit == [parent]
+        child.parent_id = "different"
+        assert light_skill([parent, child], {"1": 0.9, "2": 0.8})[0] == [parent]
+
+    def test_model_scope_retained_for_org_candidate_without_inheriting_parent(self):
+        from types import SimpleNamespace
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import _skill_context
+
+        cat = _catalog()
+        leaf = cat.leaves[0]
+        leaf.vehicle_models = ["AG12", "AG13"]
+        leaf.keywords = ["AG12"]
+        assert not nominate([leaf], "AG123 / AG12P")
+        assert nominate([leaf], "车号 ag12-3") == [leaf]
+        result = SimpleNamespace(domains=[{"name": leaf.domain}], events=[])
+        pool = [SimpleNamespace(user_id=uid) for uid in ("u-path", "u-task")]
+        duties, _ = _skill_context(cat, result, pool, evidence="AG12")
+        assert "AG12" in duties["u-path"] and "AG13" not in duties["u-path"]
+        assert "AG12" not in duties["u-task"]
+
     def test_keyword_nominates_matching_leaf(self):
         """正常流程：正文出现界面状态时，只提名对上的叶子。"""
         found = nominate(_catalog().leaves, "叉车全部停在规划路径中")
