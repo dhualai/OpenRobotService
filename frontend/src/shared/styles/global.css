@@ -5090,10 +5090,11 @@ html, body, #root {
   flex-shrink: 0;
   z-index: 5;
   background: linear-gradient(170deg, #f5fcfb 0%, #f7f9f9 55%, #f5f9f9 100%);
-  padding: 8px 14px 10px;
+  padding: 8px 14px 6px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  --task-chip-inset: clamp(4px, 10vw - 28px, 12px);
 }
 /* 搜索：白卡圆角胶囊 + 图标 */
 .tasks-view__search-row {
@@ -5129,9 +5130,9 @@ html, body, #root {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 0;
   margin-bottom: 4px;
-  padding: 0 4px;
+  padding: 0 14px;
 }
 .tasks-view__view-toggle-track {
   display: inline-flex;
@@ -5167,17 +5168,25 @@ html, body, #root {
   flex-shrink: 0;
   margin-right: 2px;
 }
+.tasks-view__sort-option,
+.tasks-view__filter-chip,
+.tasks-filter-btn,
+.tasks-view__sub-tab {
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 var(--task-chip-inset);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
 .tasks-view__sort-option {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 5px 12px;
   border: none;
   border-radius: 999px;
   background: #fff;
-  font-size: 12px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -5195,7 +5204,7 @@ html, body, #root {
 .tasks-view__relevance-tabs {
   display: flex;
   gap: 8px;
-  padding: 0 0 8px;
+  padding-top: 1px;
 }
 .tasks-view__relevance-tab {
   position: relative;
@@ -5224,18 +5233,17 @@ html, body, #root {
   border-color: var(--foreground);
   color: var(--background);
 }
-/* 「我参与过」细分行（图 1 红框样式）：未选中白底 + 灰色细边框；选中白底蓝框蓝字；角标贴右上角 */
 .tasks-view__sub-tabs {
   display: flex;
   gap: 8px;
-  padding: 0 0 8px;
+  margin-top: -5px;
+  padding: 6px 7px 0 0;
+  scroll-padding-inline-end: 7px;
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: hidden;
   white-space: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  /* 顶部留白：容纳角标超出胶囊的部分 */
-  padding-top: 6px;
 }
 .tasks-view__sub-tabs::-webkit-scrollbar {
   display: none;
@@ -5247,12 +5255,9 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 14px;
   border: 1px solid var(--gray-light, #e0e0e0);
   border-radius: 999px;
   background: #fff;
-  font-size: 12.5px;
-  font-weight: 600;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -5268,14 +5273,11 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-bottom: 8px;
   overflow-x: auto;
   overflow-y: visible;
   white-space: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  /* 顶部留白：容纳周期下拉选中角标等超出胶囊的部分 */
-  padding-top: 6px;
 }
 .tasks-view__cycle-row::-webkit-scrollbar {
   display: none;
@@ -5298,12 +5300,9 @@ html, body, #root {
 .tasks-view__filter-chip {
   position: relative;
   flex-shrink: 0;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -5329,7 +5328,7 @@ html, body, #root {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 28vw;
-  font-weight: 600;
+  font-weight: inherit;
 }
 /* 选中具体项目时下拉箭头轻微上翘，提示可收起 */
 .tasks-view__filter-chip--dropdown.is-active .tasks-view__filter-chip-value {
@@ -5358,12 +5357,9 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;

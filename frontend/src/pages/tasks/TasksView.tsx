@@ -121,15 +121,23 @@ const BIZ_CYCLE_OPTIONS: Array<{ value: '' | 'week' | 'month' | 'year'; label: s
   { value: 'year', label: '本年' },
 ];
 
-// 「我参与过」细分选项（图 1 红框样式：切到「我参与过」后展示，默认「我项目的」）；
-// 过滤口径见 ticketFilters.buildRelevanceFilters 的 participated 分支
-const PARTICIPATED_SUB_OPTIONS: Array<{ value: 'created' | 'assigned' | 'commented' | 'followed' | 'project'; label: string }> = [
+const MINE_SUB_OPTIONS = [
+  { value: 'all', label: '全部' },
+  { value: 'work', label: '待办理' },
+  { value: 'confirm', label: '待确认' },
+  { value: 'review', label: '待评审' },
+  { value: 'draft', label: '草稿' },
+];
+const PARTICIPATED_SUB_OPTIONS = [
   { value: 'created', label: '我创建的' },
   { value: 'assigned', label: '我处理过的' },
+  { value: 'participant', label: '我参与的' },
   { value: 'commented', label: '我评论的' },
   { value: 'followed', label: '我关注的' },
   { value: 'project', label: '我项目的' },
 ];
+const subOptionsFor = (relevance: string) => relevance === 'mine' ? MINE_SUB_OPTIONS : PARTICIPATED_SUB_OPTIONS;
+const defaultSubFor = (relevance: string) => relevance === 'mine' ? 'all' : 'project';
 // 入口按钮文案：与当前周期一致；默认（week）显示「本周」，选「不限」显示「不限」
 const bizCycleLabel = (cycle: string): string =>
   BIZ_CYCLE_OPTIONS.find((o) => o.value === cycle)?.label || '本周';
@@ -171,8 +179,6 @@ const bizCycleRange = (cycle: 'week' | 'month' | 'year'): { start: string; end: 
 
 // 从 URL 查询参数解析筛选状态的工具函数
 const parseFilterFromUrl = (params: URLSearchParams) => {
-  // 相关性分类已简化为两个 tab（待我处理 / 我参与过）；URL 中的旧分类值（related/followed 等）
-  // 统一回退为「待我处理」，避免旧链接进入无选项可点的死状态。
   const rawRelevanceParam = params.get('relevance') || 'mine';
   const rawRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
   // 默认状态集按分类分组（不同相关性 tab 有自己的默认状态口径）
@@ -216,11 +222,8 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
   // 工作分类：记录被取消的分类（product = 排除产品工单只显项目；project = 排除项目工单只显产品）；空 = 全部
   const rawBizCategory = params.get('category') || '';
   const bizCategory = rawBizCategory === 'product' || rawBizCategory === 'project' ? rawBizCategory : '';
-  // 「我参与过」细分：created/assigned/commented/followed/project；默认 project（我项目的）
-  const rawSubParam = params.get('sub');
-  const subFilter = (['created', 'assigned', 'commented', 'followed', 'project'] as const).includes(rawSubParam as 'created')
-    ? rawSubParam as string
-    : 'project';
+  const subFilter = subOptionsFor(rawRelevance).find(option => option.value === params.get('sub'))?.value
+    ?? defaultSubFor(rawRelevance);
   return {
     search: params.get('q') || '',
     statusFilter,
@@ -414,8 +417,7 @@ const buildFilterParams = (filter: {
   if (filter.bizCycle === '') params.set('cycle', 'all');
   else if (filter.bizCycle !== 'week') params.set('cycle', filter.bizCycle);
   if (filter.bizCategory) params.set('category', filter.bizCategory);
-  // 「我参与过」细分：默认「我项目的」不写 URL，其余细分写入
-  if (filter.subFilter && filter.subFilter !== 'project') params.set('sub', filter.subFilter);
+  if (filter.subFilter !== defaultSubFor(filter.relevanceFilter)) params.set('sub', filter.subFilter);
   // 项目过滤：非空时才输出（空 = 全部）；多个 id 用逗号拼接
   if (filter.projectFilter.length > 0) params.set('project', filter.projectFilter.join(','));
   // 处理人过滤：非空时才输出（空 = 全部）
@@ -1243,8 +1245,12 @@ export default function TasksView() {
   const [bizCycle, setBizCycle] = useState<string>(() => initialFilter.current.bizCycle);
   // 工作分类：'' = 不限；product = 产品工单（需求/缺陷/版本）；project = 项目工单（其余）
   const [bizCategory, setBizCategory] = useState<string>(() => initialFilter.current.bizCategory);
-  // 「我参与过」细分：created/assigned/commented/followed/project；默认 project（我项目的）
   const [subFilter, setSubFilter] = useState<string>(() => initialFilter.current.subFilter);
+  const subOptions = subOptionsFor(relevanceFilter);
+  const activeSubTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeSubTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [relevanceFilter, subFilter]);
   const statusFilter = statuses[statusGroup(relevanceFilter)];
   // 项目过滤：空数组 = 「全部」；否则为选中项目的 id 列表
   const [projectFilter, setProjectFilter] = useState<string[]>(() => initialFilter.current.projectFilter);
@@ -1489,16 +1495,9 @@ export default function TasksView() {
   const isFetchingRef = useRef(false);
   const fetchTicketsRef = useRef<typeof fetchTickets>(async () => {});
 
-  // 各分类（待我处理 / 我参与过）的工单条数，用于分类 tab 右上角角标
   const [relevanceCounts, setRelevanceCounts] = useState<Record<string, number>>({});
   const countsFetchingRef = useRef(false);
   const fetchCountsRef = useRef<() => Promise<void>>(async () => {});
-
-  // 「我参与过」细分（我创建的/我处理过的/我评论的/我关注的/我项目的）的工单条数角标；
-  // 仅「我参与过」tab 展示，口径与列表一致（细分维度 + 状态/周期/分类等叠加筛选）
-  const [subCounts, setSubCounts] = useState<Record<string, number>>({});
-  const subCountsFetchingRef = useRef(false);
-  const fetchSubCountsRef = useRef<() => Promise<void>>(async () => {});
 
   // 新建工单悬浮按钮：液态玻璃质感 + 可拖动（拖动超过阈值视为拖拽，不触发点击）
   const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(null);
@@ -1630,14 +1629,13 @@ export default function TasksView() {
     try {
       // 相关性基础过滤（全部/项目相关/待我处理/与我相关）；
       // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致；
-      // 「我参与过」额外传入细分维度（subFilter，默认「我项目的」）
       const relevanceKey = relevanceFilter === 'global' && !canViewAllTasks ? 'all' : relevanceFilter;
       const filters: TicketFilterCondition[] = [
         ...buildRelevanceFilters(
           relevanceKey,
           userId || username,
           projectIds,
-          relevanceKey === 'participated' ? subFilter : undefined,
+          subFilter,
         ),
         ...buildStatusFilterConditions(statusFilter, relevanceKey, ALL_STATUS_VALUES),
         ...listExtraFilters,
@@ -1719,14 +1717,11 @@ export default function TasksView() {
       Toast({ message: follow ? '关注失败，请重试' : '取消关注失败，请重试', theme: 'error' });
       return;
     }
-    // 刷新分类角标（不整表重拉，避免打断滚动位置）；「我参与过」细分角标随关注变化
     fetchCountsRef.current();
-    fetchSubCountsRef.current();
     // 正在「我关注的」视图取消关注：该卡片应从列表消失，静默重拉一次
     if (relevanceFilter === 'followed' && !follow) {
       fetchTicketsRef.current(true);
     }
-    // 「我参与过」的「我关注的」细分视图同理
     if (relevanceFilter === 'participated' && subFilter === 'followed' && !follow) {
       fetchTicketsRef.current(true);
     }
@@ -1813,7 +1808,6 @@ export default function TasksView() {
       timer = setInterval(() => {
         fetchTicketsRef.current(true);
         fetchCountsRef.current();
-        fetchSubCountsRef.current();
       }, POLL_INTERVAL_MS);
     };
     const stop = () => {
@@ -1823,7 +1817,6 @@ export default function TasksView() {
       if (document.hidden) { stop(); return; }
       fetchTicketsRef.current(true);
       fetchCountsRef.current();
-      fetchSubCountsRef.current();
       start();
     };
     if (!document.hidden) start();
@@ -1878,11 +1871,9 @@ export default function TasksView() {
 
   
 
-  // 分类简化为两个 tab（待我处理 / 我参与过，图 1 样式）；其余分类（全部/项目相关/与我相关/
-  // 我关注的/我沉淀的/待我审核/待我跟进）不再在系统任务页暴露入口。
   const relevanceOptions = useMemo(() => [
     { value: 'mine', label: '待我处理' },
-    { value: 'participated', label: '我参与过' },
+    { value: 'participated', label: '与我有关' },
   ], []);
 
   // 拉取各分类角标条数：与列表共用同一套过滤口径（含搜索/状态/优先级/类型/项目/人员/时间范围），
@@ -1892,13 +1883,15 @@ export default function TasksView() {
     if (countsFetchingRef.current) return;
     countsFetchingRef.current = true;
     try {
-      const queries = relevanceOptions.map((option) => {
-        // 「全部」无权限时按项目维度计数，与列表回退口径一致
-        const key = option.value === 'global' && !canViewAllTasks ? 'all' : option.value;
-
+      const categories = [
+        ...relevanceOptions.map(({ value }) => ({ id: value, key: value, sub: undefined })),
+        ...subOptions.filter(({ value }) => value !== defaultSubFor(relevanceFilter))
+          .map(({ value }) => ({ id: value, key: relevanceFilter, sub: value })),
+      ];
+      const queries = categories.map(({ key, sub }) => {
         return {
           filters: [
-            ...buildRelevanceFilters(key, userId || username, projectIds),
+            ...buildRelevanceFilters(key, userId || username, projectIds, sub),
             // 状态口径按分类分别构建：归档分类独立选择状态；「与我相关」放宽已关闭补充单。
             ...buildStatusFilterConditions(statuses[statusGroup(key)], key, ALL_STATUS_VALUES),
             ...listExtraFilters,
@@ -1915,9 +1908,9 @@ export default function TasksView() {
       });
       if (fetchCountsRef.current !== fetchRelevanceCounts) return;
       const next: Record<string, number> = {};
-      relevanceOptions.forEach((option, i) => {
-        const v = totals?.[i];
-        if (typeof v === 'number') next[option.value] = v;
+      categories.forEach(({ id }, index) => {
+        const count = totals?.[index];
+        if (typeof count === 'number') next[id] = count;
       });
       // 计数没变化时复用旧引用，避免轮询触发无效重渲染；整批失败保持旧角标
       setRelevanceCounts((prev) => (sameCounts(prev, next) ? prev : next));
@@ -1927,57 +1920,15 @@ export default function TasksView() {
       countsFetchingRef.current = false;
       if (fetchCountsRef.current !== fetchRelevanceCounts) void fetchCountsRef.current();
     }
-  }, [relevanceOptions, listExtraFilters, statuses, username, userId, projectIds, canViewAllTasks]);
+  }, [relevanceOptions, relevanceFilter, subOptions, listExtraFilters, statuses, username, userId, projectIds]);
   fetchCountsRef.current = fetchRelevanceCounts;
 
-  // 批量角标与列表可能在不同时间返回，当前待办使用列表的分页总数。
+  const countKey = (sub: string) => sub === defaultSubFor(relevanceFilter) ? relevanceFilter : sub;
   const categoryCount = (key: string) =>
-    key === 'mine' && relevanceFilter === 'mine' && !loading ? total : relevanceCounts[key];
+    key === countKey(subFilter) && !loading ? total : relevanceCounts[key];
 
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
   useEffect(() => { if (tasksRefreshKey > 0) fetchRelevanceCounts(); }, [tasksRefreshKey]);
-
-  // 「我参与过」细分角标计数：与列表同一过滤口径（细分维度 + 状态/周期/分类等叠加），
-  // 批量接口一次网络往返取 5 个细分 total；仅在「我参与过」tab 下使用。
-  const fetchSubCounts = useCallback(async () => {
-    // 仅「我参与过」tab 使用细分角标；其他 tab 跳过，避免无谓请求
-    if (relevanceFilter !== 'participated') return;
-    if (subCountsFetchingRef.current) return;
-    subCountsFetchingRef.current = true;
-    try {
-      const queries = PARTICIPATED_SUB_OPTIONS.map((option) => ({
-        filters: [
-          ...buildRelevanceFilters('participated', userId || username, projectIds, option.value),
-          ...buildStatusFilterConditions(statusFilter, 'participated', ALL_STATUS_VALUES),
-          ...listExtraFilters,
-        ],
-        sorts: [],
-        page: 1,
-        size: 1,
-      }));
-      const totals = await request<number[]>('/filter/counts', {
-        method: 'POST',
-        body: JSON.stringify({ queries }),
-        skipCache: true,
-      });
-      const next: Record<string, number> = {};
-      PARTICIPATED_SUB_OPTIONS.forEach((option, i) => {
-        const v = totals?.[i];
-        if (typeof v === 'number') next[option.value] = v;
-      });
-      // 计数没变化时复用旧引用，避免轮询触发无效重渲染；整批失败保持旧角标
-      setSubCounts((prev) => (sameCounts(prev, next) ? prev : next));
-    } catch {
-      // 计数失败保持旧角标，不打扰页面
-    } finally {
-      subCountsFetchingRef.current = false;
-    }
-  }, [relevanceFilter, listExtraFilters, statusFilter, username, userId, projectIds]);
-  fetchSubCountsRef.current = fetchSubCounts;
-
-  // tab 切换 / 筛选变化 / 任务刷新时重算细分角标
-  useEffect(() => { fetchSubCounts(); }, [fetchSubCounts]);
-  useEffect(() => { if (tasksRefreshKey > 0) fetchSubCounts(); }, [tasksRefreshKey, fetchSubCounts]);
 
   const statusOptions = Object.entries(STATUS_DISPLAY_MAP).map(([value, label]) => ({ value, label }));
 
@@ -1992,8 +1943,8 @@ export default function TasksView() {
     { value: 'deadline_at', label: '截止时间' },
   ];
 
-  // 相关性分类已简化为「待我处理 / 我参与过」两个 tab，切换即生效并回到第一页
   const handleRelevanceChange = (value: string) => {
+    if (value !== relevanceFilter) setSubFilter(defaultSubFor(value));
     setRelevanceFilter(value);
     setPage(1);
   };
@@ -2129,7 +2080,7 @@ export default function TasksView() {
   // 提交草稿生效：将草稿写入正式过滤状态并关闭弹窗（触发 fetchTickets 重新拉取）
   const commitDraft = () => {
     if (!draft) { setShowFilterMenu(false); return; }
-    setRelevanceFilter(draft.relevance);
+    handleRelevanceChange(draft.relevance);
     setStatuses(draft.statuses);
     setProjectFilter(draft.project);
     setAssigneeFilter(draft.assignee);
@@ -2483,36 +2434,26 @@ export default function TasksView() {
                 onClick={() => { handleRelevanceChange(option.value); }}
               >
                 {option.label}
-                {typeof relevanceCounts[option.value] === 'number' && (
-                  <span className="tasks-count-badge">
-                    {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
-                  </span>
-                )}
+                <TaskCountBadge count={categoryCount(option.value)} />
               </button>
             ))}
           </div>
 
-          {/* 「我参与过」细分行（图 1 红框样式：选中白底蓝框蓝字；数量角标贴按钮右上角） */}
-          {relevanceFilter === 'participated' && (
-            <div className="tasks-view__sub-tabs" role="tablist" aria-label="我参与过细分">
-              {PARTICIPATED_SUB_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  role="tab"
-                  aria-selected={subFilter === option.value}
-                  className={`tasks-view__sub-tab ${subFilter === option.value ? 'is-active' : ''}`}
-                  onClick={() => { setSubFilter(option.value); setPage(1); }}
-                >
-                  {option.label}
-                  {typeof subCounts[option.value] === 'number' && (
-                    <span className="tasks-count-badge">
-                      {subCounts[option.value] > 999 ? '999+' : subCounts[option.value]}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="tasks-view__sub-tabs" role="tablist" aria-label={relevanceFilter === 'mine' ? '待我处理细分' : '与我有关细分'}>
+            {subOptions.map((option) => (
+              <button
+                key={option.value}
+                ref={subFilter === option.value ? activeSubTab : undefined}
+                role="tab"
+                aria-selected={subFilter === option.value}
+                className={`tasks-view__sub-tab ${subFilter === option.value ? 'is-active' : ''}`}
+                onClick={() => { setSubFilter(option.value); setPage(1); }}
+              >
+                {option.label}
+                <TaskCountBadge count={categoryCount(countKey(option.value))} />
+              </button>
+            ))}
+          </div>
 
         </div>
 
