@@ -577,6 +577,13 @@ html, body, #root {
   margin: 0 auto;
   padding-right: 220px;
 }
+.kb-doc-panel__preview h1,
+.kb-doc-panel__preview h2,
+.kb-doc-panel__preview h3,
+.kb-doc-panel__preview h4 { scroll-margin-top: 16px; }
+.kb-doc-panel__preview pre { max-width: 100%; overflow-x: auto; border-radius: 6px; }
+.kb-doc-panel__preview table { display: block; max-width: 100%; overflow-x: auto; white-space: normal; }
+.kb-doc-panel__preview a { overflow-wrap: anywhere; }
 .kb-doc-panel__diagram { display: block; width: min(100%, 920px); height: auto; margin: 18px auto; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: #f7f8fb; }
 .kb-doc-panel__error {
   flex-shrink: 0;

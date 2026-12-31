@@ -20,7 +20,7 @@ import { createRequest, ApiError } from '@/api/client';
 import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 
-function splitInlineSvg(markdown: string): { text: string; svg?: string } {
+function splitInlineSvg(markdown: string): { text: string; svgs: string[] } {
   // Normalize escaped HTML and remove executable SVG constructs before embedding.
   const cleanSvg = (value: string) => value
     .replace(/\\(?=<)/g, '')
@@ -38,19 +38,31 @@ function splitInlineSvg(markdown: string): { text: string; svg?: string } {
     if (hasShape) {
       const svg = cleanSvg(normalized.includes('</svg>') ? normalized : `${normalized}</svg>`);
       const consumed = end >= 0 ? end + remainder.slice(end).match(/<\/svg\s*>/i)![0].length : raw.length;
-      return { text: `${markdown.slice(0, svgStart)}${markdown.slice(svgStart + consumed)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+      const next = splitInlineSvg(markdown.slice(svgStart + consumed).trim());
+      const nextText = next.text.replace(/@@SVG_BLOCK_(\d+)@@/g, (_m, i) => `@@SVG_BLOCK_${Number(i) + 1}@@`);
+      return { text: `${markdown.slice(0, svgStart)}\n\n@@SVG_BLOCK_0@@\n\n${nextText}`.trim(), svgs: [`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, ...next.svgs] };
     }
     const placeholder = '<svg xmlns="http://www.w3.org/2000/svg" width="920" height="180" viewBox="0 0 920 180"><rect width="920" height="180" fill="#f7f8fb"/><text x="460" y="90" text-anchor="middle" fill="#5b6575" font-size="16">需求文档示意图</text></svg>';
-    return { text: `${markdown.slice(0, svgStart)}${markdown.slice(svgStart + raw.length)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(placeholder)}` };
+    const next = splitInlineSvg(markdown.slice(svgStart + raw.length).trim());
+    const nextText = next.text.replace(/@@SVG_BLOCK_(\d+)@@/g, (_m, i) => `@@SVG_BLOCK_${Number(i) + 1}@@`);
+    return { text: `${markdown.slice(0, svgStart)}\n\n@@SVG_BLOCK_0@@\n\n${nextText}`.trim(), svgs: [`data:image/svg+xml;charset=utf-8,${encodeURIComponent(placeholder)}`, ...next.svgs] };
   }
-  const start = markdown.search(/(?:\\?\s*)<rect\b/i);
-  if (start < 0 || !/<text\b/i.test(markdown.slice(start))) return { text: markdown };
-  const source = markdown.slice(start);
-  const lastTextEnd = source.toLowerCase().lastIndexOf('</text>');
-  const fragment = cleanSvg(lastTextEnd >= 0 ? source.slice(0, lastTextEnd + 7) : source);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="920" height="280" viewBox="0 0 920 280">${fragment}</svg>`;
-  const consumed = lastTextEnd >= 0 ? lastTextEnd + 7 : source.length;
-  return { text: `${markdown.slice(0, start)}${markdown.slice(start + consumed)}`.trim(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+  const svgs: string[] = [];
+  let text = markdown;
+  let start = text.search(/(?:\\?\s*)<rect\b/i);
+  while (start >= 0 && /<text\b/i.test(text.slice(start))) {
+    const source = text.slice(start);
+    const lastTextEnd = source.toLowerCase().indexOf('</text>');
+    if (lastTextEnd < 0) break;
+    const fragment = cleanSvg(source.slice(0, lastTextEnd + 7));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="920" height="320" viewBox="0 0 920 320">${fragment}</svg>`;
+    svgs.push(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+    const consumed = lastTextEnd + 7;
+    const marker = `\n\n@@SVG_BLOCK_${svgs.length - 1}@@\n\n`;
+    text = `${text.slice(0, start)}${marker}${text.slice(start + consumed)}`;
+    start = text.search(/(?:\\?\s*)<rect\b/i);
+  }
+  return { text: text.trim(), svgs };
 }
 
 function normalizeInlineHtml(markdown: string): string {
@@ -262,8 +274,15 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
           <div className="kb-doc-panel__preview markdown-body">
             {loading ? '加载中…' : previewMarkdown ? (
               <>
-                <MarkdownRenderer content={normalizeInlineHtml(previewParts.text)} />
-                {previewParts.svg && <img className="kb-doc-panel__diagram" src={previewParts.svg} alt="需求文档示意图" />}
+                {previewParts.text.split(/(@@SVG_BLOCK_\d+@@)/g).map((part, index) => {
+                  const match = /^@@SVG_BLOCK_(\d+)@@$/.exec(part);
+                  if (match) {
+                    const imageIndex = Number(match[1]);
+                    const svg = previewParts.svgs[imageIndex];
+                    return svg ? <img key={`svg-${imageIndex}`} className="kb-doc-panel__diagram" src={svg} alt={`需求文档示意图 ${imageIndex + 1}`} /> : null;
+                  }
+                  return part ? <MarkdownRenderer key={`md-${index}`} content={normalizeInlineHtml(part)} /> : null;
+                })}
               </>
             ) : (
               <p style={{ color: 'var(--muted-foreground, #6b7280)', fontSize: 13 }}>暂无内容</p>
