@@ -4926,6 +4926,16 @@ class AiDiagnosisPlatform:
                             f"summary={str(quick_args.get('summary') or '')[:40]!r}"
                             + (f", project_hint={mention_hit.get('name')!r}"
                                if mention_hit else ""))
+            # 服务端兜底：诊断场景只要本轮要查知识库/历史工单，且规划器没选任何代码工具，
+            # 自动补一次 search_code（模型可继续按需选更精确的 lookup_fact/diff）。
+            # 不依赖模型「愿不愿意」触发，也不做关键词路由；纯闲聊/提单/短续接不补。
+            if (intent == "diagnosis"
+                    and _code_names
+                    and not any(n in _code_names for n, _ in plan)
+                    and any(n in ("search_kb", "search_history_tickets") for n, _ in plan)):
+                plan.append(("search_code", {"query": request.query}))
+                logger.info(f"[plan] 诊断资料查询未选代码工具，自动补查 search_code: "
+                            f"session={request.session_id}")
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
