@@ -124,7 +124,8 @@ async def load_archive_context(task_id: int) -> dict | None:
             except Exception:
                 meta = {}
         ctx["meta"] = meta if isinstance(meta, dict) else {}
-        ctx["resolution_summary"] = ctx["meta"].get("resolution_summary") or ""
+        from app.models.task_metadata import final_resolution
+        ctx["resolution_summary"] = final_resolution(ctx["meta"])
         ctx["comments"], ctx["last_human"] = (
             __import__("ai.core.solution_sink", fromlist=["load_comments_text"])
             .load_comments_text(task_id))

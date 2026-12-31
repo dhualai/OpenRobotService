@@ -18,6 +18,7 @@ import logging
 logger = logging.getLogger("AI.task_adapter")
 
 from app.core.db import SessionLocal
+from app.models.task_metadata import final_resolution, invalidate_resolution
 from app.models.task import Task, TaskStatus, TaskPriority, TaskType, TaskOperationLog, OperationType, TaskStep, TaskParticipant
 from app.core.database import db_manager
 from app.modules.tasks.participant_defaults import project_default_participants
@@ -566,14 +567,27 @@ def upsert_task(ticket: dict, created_by: str = "",
         existing = db.query(Task).filter(
             Task.source == AI_SOURCE,
             Task.external_id == fields["external_id"],
-        ).first()
+        ).with_for_update().first()
         if existing:
+            # 重复提单只替换提单模块维护的键，保留讨论、派单及其他模块的运行状态。
+            previous = dict(existing.metadata_info or {})
+            incoming = fields["metadata_info"]
+            if (existing.title != fields["title"] or existing.description != fields["description"]
+                    or previous.get("diagnosis") != incoming.get("diagnosis")):
+                invalidate_resolution(previous)
+            for key in (*_TICKET_META_FIELD_MAP.values(), "remote_type", "draft_assigned_to", "feature_source",
+                        "source_ticket_id", "source_ticket_ids", "source_ticket_title", "source_ticket_titles"):
+                previous.pop(key, None)
+            if incoming.get("usp_version"):
+                previous.pop("usp_version_pending", None)
+            elif incoming.get("usp_version_pending"):
+                previous.pop("usp_version", None)
             existing.title = fields["title"]
             existing.description = fields["description"]
             existing.task_type = fields["task_type"]
             existing.priority = fields["priority"]
             existing.attachments = fields["attachments"]
-            existing.metadata_info = fields["metadata_info"]
+            existing.metadata_info = {**previous, **incoming}
             # 弹窗编辑的截止时间：None 表示用户没选（保持原值），非 None 才更新
             if fields.get("deadline_at") is not None:
                 existing.deadline_at = fields["deadline_at"]
@@ -879,7 +893,8 @@ def load_task_context_dict(task_id) -> dict:
         # resolution_summary 是「结束工单」时工程师填写的真实解决方式（唯一实际写入来源），
         # ai_summary 是 AI 讨论摘要。@# 引用读取解决方式必须从这里取，而非 diagnosis.solution。
         meta = task.metadata_info or {}
-        base["resolution_summary"] = meta.get("resolution_summary", "")
+        base["resolution_summary"] = final_resolution(meta)
+        base["discussion_revision"] = meta.get("ai_summary_revision")
         base["ai_summary"] = public_summary_meta(db, task.id, meta).get("ai_summary", "")
         # 诊断报告结构化摘要（diagnose_flow 写入，discuss 引用）
         base["diag_summary"] = meta.get("diag_summary") or None
@@ -1072,7 +1087,7 @@ def save_diag_summary(task_id, summary: dict) -> bool:
     """
     db = SessionLocal()
     try:
-        task = db.query(Task).filter(Task.id == int(task_id)).first()
+        task = db.query(Task).filter(Task.id == int(task_id)).with_for_update().first()
         if not task:
             return False
         meta = dict(task.metadata_info or {})

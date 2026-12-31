@@ -334,6 +334,8 @@ def _comment_payload(comment) -> dict:
 
 async def ws_broadcast_comment(event: str, task_id: int, comment) -> None:
     """event: 'comment.created' | 'comment.updated'"""
+    if not comment.is_public:
+        return
     payload = _comment_payload(comment)
     await manager.broadcast(task_id, {"type": event, "comment": payload})
 

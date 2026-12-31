@@ -114,7 +114,7 @@ async def refresh_ticket_state(task_id, llm=None) -> dict:
 
     new_watermark = foldable[-1].get("id") or watermark
     rounds = int(cur.get("rounds") or 0) + 1
-    if not save_state(task_id, state, new_watermark, rounds):
+    if not save_state(task_id, state, new_watermark, rounds, cur.get("revision")):
         return {"skipped": True, "reason": "保存失败"}
     logger.info(
         f"[agent_state] 已刷新 task={task_id} 折叠={len(foldable)}条 "

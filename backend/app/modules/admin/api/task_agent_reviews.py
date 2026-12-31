@@ -4,6 +4,7 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal, get_args
 
+from app.models.task_metadata import final_resolution
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
@@ -295,9 +296,7 @@ async def review_context(
     if ticket is None:
         raise HTTPException(status_code=404, detail="找不到可审核的工单")
     meta = ticket.metadata_info if isinstance(ticket.metadata_info, dict) else {}
-    resolution_summary = meta.get("resolution_summary")
-    if not isinstance(resolution_summary, str):
-        resolution_summary = ""
+    resolution_summary = final_resolution(meta)
 
     comments = (await db.execute(
         select(TaskComment.id, TaskComment.content, TaskComment.created_by, TaskComment.created_at,
@@ -344,9 +343,7 @@ async def ai_review_suggestion(
         raise HTTPException(status_code=404, detail="找不到可审核的 U 老师公开回复")
 
     meta = target.metadata_info if isinstance(target.metadata_info, dict) else {}
-    resolution_summary = meta.get("resolution_summary")
-    if not isinstance(resolution_summary, str):
-        resolution_summary = ""
+    resolution_summary = final_resolution(meta)
 
     rows = (await db.execute(
         select(TaskComment.id, TaskComment.content, TaskComment.created_by,

@@ -89,7 +89,7 @@ class _FakeSession:
     async def rollback(self):
         pass
 
-    async def refresh(self, obj=None):
+    async def refresh(self, obj=None, attribute_names=None, with_for_update=None):
         self.refreshed.append(obj)
 
     async def flush(self):

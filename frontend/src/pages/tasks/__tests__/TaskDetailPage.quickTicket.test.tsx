@@ -223,3 +223,33 @@ describe('USP 快速单复用原有工单详情', () => {
     expect(screen.getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
   });
 });
+
+
+describe('工单解决方式展示', () => {
+  it.each([
+    ['done', false],
+    ['confirmed', true],
+    [undefined, true],
+  ] as const)('生成状态 %s 的解决方式可见性', async (state, visible) => {
+    renderDetail('bug', { resolution_gen_state: state, resolution_summary: '回归测试解决方式' }, { status: 'resolved' });
+    await screen.findByRole('heading', { name: baseTicket.title, level: 2 });
+    expect(Boolean(screen.queryByText('回归测试解决方式'))).toBe(visible);
+  });
+});
+
+it.each(['bug', 'fix'])('%s 普通编辑只提交当前表单的扩展字段', async (kind) => {
+  renderDetail(kind, {
+    dispatch_version: 'old', ai_summary: 'obsolete', resolution_summary: 'old solution',
+    review_feedbacks: { reporter: 5 }, severity: '一般', steps_to_reproduce: '复现步骤',
+  }, { assigned_to: 'viewer' });
+  fireEvent.click(await screen.findByText('修改工单', { selector: '.t-button__content' }));
+  fireEvent.click(await screen.findByText('保存', { selector: '.ticket-edit-form .t-button__content' }));
+  await waitFor(() => {
+    const put = vi.mocked(fetch).mock.calls.find(([, options]) => options?.method === 'PUT');
+    expect(put).toBeDefined();
+    expect(JSON.parse(String(put![1]?.body)).metadata_info).toEqual({
+      steps_to_reproduce: '复现步骤', severity: '一般',
+      frequency: '', expected_result: '', actual_result: '',
+    });
+  });
+});

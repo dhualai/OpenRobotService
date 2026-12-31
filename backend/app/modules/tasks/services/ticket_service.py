@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timedelta, timezone
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, and_, case, false, update
 from sqlalchemy.exc import DBAPIError
@@ -18,6 +19,7 @@ from app.models.task_proxy_relation import TaskProxyRelation, ProxyRelationStatu
 from app.models.identity import UserDB
 from app.modules.tasks.schemas.ticket import TicketCreate, TicketUpdate, TicketCommentCreate, TicketCommentUpdate, TicketQueryParams, TicketFilterRequest, TicketListItemResponse, QuotedComment
 from app.core.config import settings
+from app.models.task_metadata import editable_metadata, invalidate_resolution
 from app.utils.notification_utils import NotificationUtils
 from app.utils.image_processor import ImageProcessor
 from app.services.user_service import user_service
@@ -27,14 +29,14 @@ from app.modules.tasks.participant_defaults import project_default_participants
 from app.modules.tasks.usp_participant_sync import (
     fetch_default_participants_standalone,
 )
-from app.models.task import TaskParticipantRole, is_proactive_key
+from app.models.task import TaskParticipantRole
 
 logger = logging.getLogger(__name__)
 
 
 async def _commit_comment(db, ticket_id, fields, *, comment_id=None, deleting=False):
     """重试只覆盖数据库事务。附件已解析，通知和刷新留到提交成功后。"""
-    from .proactive import record_change, transaction_rolled_back
+    from .proactive import prepare_comment_change, record_change, transaction_rolled_back
 
     for attempt in range(3):
         try:
@@ -45,13 +47,18 @@ async def _commit_comment(db, ticket_id, fields, *, comment_id=None, deleting=Fa
                 db.add(comment)
             else:
                 # 与主动发布保持相同锁顺序。等待期间可能已有并发删除，必须重新读取。
-                await db.execute(select(Ticket.id).where(Ticket.id == ticket_id).with_for_update())
+                task = (await db.execute(select(Ticket).where(Ticket.id == ticket_id)
+                                         .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+                if task is None:
+                    return None
                 result = await db.execute(select(TicketComment).where(
                     TicketComment.id == comment_id, TicketComment.task_id == ticket_id,
                 ).with_for_update().execution_options(populate_existing=True))
                 comment = result.scalar_one_or_none()
                 if comment is None:
                     return None
+                comment._was_public = comment.is_public
+                await db.run_sync(prepare_comment_change, task, comment, False if deleting else fields.get("is_public"))
                 if deleting:
                     await db.execute(update(Ticket).where(Ticket.id == ticket_id, Ticket.reply_count > 0).values(
                         reply_count=Ticket.reply_count - 1).execution_options(synchronize_session=False))
@@ -61,7 +68,8 @@ async def _commit_comment(db, ticket_id, fields, *, comment_id=None, deleting=Fa
                         setattr(comment, key, value)
 
             # 连续两次整笔回滚后，仅保存可补偿的事件，避免可选待办再次阻断评论。
-            await db.run_sync(record_change, comment, deleting, attempt == 2)
+            hidden = comment_id is not None and comment._was_public and not comment.is_public
+            await db.run_sync(record_change, comment, deleting or hidden, attempt == 2)
             if deleting:
                 await db.delete(comment)
             await db.commit()
@@ -693,7 +701,8 @@ class TicketService:
         result = await db.execute(
             select(Ticket)
             .where(Ticket.id == db_ticket.id)
-            .options(joinedload(Ticket.comments))
+            .options(joinedload(Ticket.comments.and_(TicketComment.is_public.is_(True))))
+            .execution_options(populate_existing=True)
         )
 
         ticket = result.unique().scalar_one()
@@ -1568,7 +1577,7 @@ class TicketService:
                 # （getattr(ticket, 'comments') 在关系未 eager 填充时会走同步 IO → greenlet 报错）
                 comments_result = await db.execute(
                     select(TicketComment)
-                    .where(TicketComment.task_id == ticket_id)
+                    .where(TicketComment.task_id == ticket_id, TicketComment.is_public.is_(True))
                     .order_by(TicketComment.created_at.desc())
                 )
                 comments = comments_result.scalars().all()
@@ -1635,11 +1644,19 @@ class TicketService:
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
 
-        if "metadata_info" in update_data:
-            # 通用编辑表单可能带回旧工单快照。主动模式走专用接口，运行状态由 Worker 维护。
-            data = {k: v for k, v in (update_data["metadata_info"] or {}).items() if not is_proactive_key(k)}
-            data.update({k: v for k, v in (ticket.metadata_info or {}).items() if is_proactive_key(k)})
-            update_data["metadata_info"] = data or None
+        # 旧页面可能提交整份快照。只合并允许编辑的字段，不把内部状态放进变更通知。
+        patch = editable_metadata(update_data.pop("metadata_info", None))
+        input_changed = any(key in update_data and update_data[key] != getattr(ticket, key)
+                            for key in ("title", "description"))
+        if patch or input_changed:
+            await db.refresh(ticket, attribute_names=["metadata_info"], with_for_update=True)
+            meta = dict(ticket.metadata_info or {})
+            patch = {k: v for k, v in patch.items() if k not in meta or meta[k] != v}
+            meta.update(patch)
+            if input_changed:
+                invalidate_resolution(meta)
+            if meta != (ticket.metadata_info or {}):
+                ticket.metadata_info = meta
 
         # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
         _prev_ticket_type = getattr(ticket, "task_type", None)
@@ -1660,6 +1677,9 @@ class TicketService:
                 value = to_user_id(value) or value
             model_attr = _field_to_model_attr.get(field, field)
             setattr(ticket, model_attr, value)
+
+        if patch:
+            update_data["metadata_info"] = patch
 
         # ── task_type 变更 → 清理协商/步骤字段 ──
         # 跨类型转换（如 BUG→FIX、FEATURE→REQUIREMENT）时，新类型有专属步骤模板，
@@ -1766,7 +1786,8 @@ class TicketService:
         result = await db.execute(
             select(Ticket)
             .where(Ticket.id == ticket_id)
-            .options(joinedload(Ticket.comments))
+            .options(joinedload(Ticket.comments.and_(TicketComment.is_public.is_(True))))
+            .execution_options(populate_existing=True)
         )
         updated_ticket = result.unique().scalar_one_or_none()
         
@@ -1815,10 +1836,13 @@ class TicketService:
             comment.content = ImageProcessor.process_content_for_response(comment.content)
         except Exception:
             pass
+        comment.quoted = None
         reply_to = getattr(comment, "reply_to", None)
         if reply_to:
             try:
-                res = await db.execute(select(TicketComment).where(TicketComment.id == reply_to))
+                res = await db.execute(select(TicketComment).where(
+                    TicketComment.id == reply_to, TicketComment.task_id == comment.task_id,
+                    TicketComment.is_public.is_(True)))
                 qc = res.scalar_one_or_none()
                 if qc:
                     qname = user_map.get(qc.created_by, qc.created_by)
@@ -1836,6 +1860,13 @@ class TicketService:
         ticket = await TicketService.get_ticket_by_id(db, ticket_id)
         if not ticket:
             return None
+
+        if comment_data.reply_to is not None:
+            target = await db.scalar(select(TicketComment.id).where(
+                TicketComment.id == comment_data.reply_to, TicketComment.task_id == ticket_id,
+                TicketComment.is_public.is_(True)))
+            if target is None:
+                raise HTTPException(status_code=400, detail="引用评论不存在或不可见")
 
         processed_content, _ = ImageProcessor.process_content_for_storage(
             comment_data.content,
@@ -1883,7 +1914,7 @@ class TicketService:
 
         result = await db.execute(
             select(TicketComment)
-            .where(TicketComment.task_id == ticket_id)
+            .where(TicketComment.task_id == ticket_id, TicketComment.is_public.is_(True))
             .order_by(TicketComment.created_at.desc())
             .execution_options(populate_existing=True)
         )
@@ -1927,6 +1958,8 @@ class TicketService:
 
         from .proactive import enqueue_comment
         fields = {}
+        if update_data.get("is_public") is not None:
+            fields["is_public"] = update_data["is_public"]
         if "attachments" in update_data:
             fields["attachments"] = processed_attachments
         if "content" in update_data:
@@ -1985,6 +2018,7 @@ class TicketService:
             if awaiting_finance:
                 raise HTTPException(409, "该工单须在奖励管理中完成财务审核后才能知识沉淀")
         
+        await db.refresh(ticket, attribute_names=["metadata_info"], with_for_update=True)
         ticket.status = status
 
         # ── 回到 NEW（待处理）状态 → 清空当前 step，让工单像刚创建时一样「待启动」 ──
@@ -2015,10 +2049,13 @@ class TicketService:
         # 结束工单（resolved）时，若带解决方式，则写入 metadata_info.resolution_summary
         if status == TicketStatus.RESOLVED and resolution_summary is not None:
             meta = dict(ticket.metadata_info or {})
+            invalidate_resolution(meta)
             meta["resolution_summary"] = resolution_summary
             from datetime import datetime
             meta["resolution_summary_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             meta["resolution_gen_state"] = "confirmed"
+            for key in ("resolution_claimed", "resolution_claim_token", "resolution_claim_until"):
+                meta.pop(key, None)
             ticket.metadata_info = meta
 
         # ── pause_reason / unsolvable_reason / reject_reason 互斥管理 ──
@@ -2175,7 +2212,8 @@ class TicketService:
         result = await db.execute(
             select(Ticket)
             .where(Ticket.id == ticket_id)
-            .options(joinedload(Ticket.comments))
+            .options(joinedload(Ticket.comments.and_(TicketComment.is_public.is_(True))))
+            .execution_options(populate_existing=True)
         )
         return result.unique().scalar_one_or_none()
 
