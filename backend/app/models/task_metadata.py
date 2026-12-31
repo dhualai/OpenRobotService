@@ -2,6 +2,7 @@
 
 # 这些键有专有写入入口，普通编辑不能从历史快照恢复已清除的值。
 _MANAGED_KEYS = {
+    "dispatch_return_owner", "dispatch_waiting_start",
     "dispatch_version", "dispatch_start_version", "dispatch_retry_at", "prev_assignee", "preferred_assignee",
     "preferred_assignee_remark", "dispatch_hint", "assign_mode", "ticket_kind",
     "ai_participation_mode", "diagnosis", "diag_summary", "session_id", "ticket_ai_id",

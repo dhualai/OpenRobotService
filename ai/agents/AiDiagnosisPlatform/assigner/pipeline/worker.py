@@ -115,7 +115,8 @@ def _pending_assignment():
     )
     return and_(
         or_(Task.assigned_to.is_(None), Task.assigned_to == ""),
-        or_(and_(Task.status == TaskStatus.NEW, or_(Task.source == "ai", kb_auto)), started),
+        or_(and_(Task.status == TaskStatus.NEW, or_(Task.source == "ai", kb_auto),
+                 Task.metadata_info["dispatch_waiting_start"].as_boolean().is_not(True)), started),
     )
 
 
@@ -535,7 +536,6 @@ class AssignmentWorker:
             from app.models.task import Task, TaskOperationLog, OperationType
             from app.models.task_dispatch_log import TaskDispatchLog
             from app.core.db import SessionLocal
-            from sqlalchemy import func, select
             from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import _parse_metadata
 
             db = SessionLocal()
@@ -575,10 +575,12 @@ class AssignmentWorker:
                         db.rollback()
                         return False
 
-                prev_round = db.scalar(
-                    select(func.coalesce(func.max(TaskDispatchLog.dispatch_round), 0))
-                    .where(TaskDispatchLog.task_id == task.id)
-                ) or 0
+                # 先锁工单，再以当前读获取最新轮次。普通 MAX 会复用等锁前的 MySQL 快照。
+                last = (db.query(TaskDispatchLog)
+                        .filter(TaskDispatchLog.task_id == task.id)
+                        .order_by(TaskDispatchLog.dispatch_round.desc())
+                        .with_for_update().first())
+                prev_round = last.dispatch_round if last else 0
                 prof = dict(result.profile or {})
                 unassignable = bool(prof.get("unassignable")) and not engineer_id
                 meta = dict(_parse_metadata(task.metadata_info))
@@ -586,12 +588,6 @@ class AssignmentWorker:
                     # 冷却随每次尝试刷新，不改历史日志，也不增加重复轮次。
                     meta["dispatch_retry_at"] = _dispatch_epoch() + AssignmentWorker.UNASSIGNABLE_RETRY_SECONDS
                     task.metadata_info = meta
-                    last = (
-                        db.query(TaskDispatchLog)
-                        .filter(TaskDispatchLog.task_id == task.id)
-                        .order_by(TaskDispatchLog.dispatch_round.desc())
-                        .first()
-                    )
                     last_prof = last.profile if last and isinstance(last.profile, dict) else {}
                     if last and last_prof.get("unassignable") and not last.assigned_id:
                         logger.info(

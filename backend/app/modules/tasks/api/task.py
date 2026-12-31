@@ -39,7 +39,7 @@ from app.modules.tasks.schemas.ticket import (
     ParticipantRolesUpsertRequest, DEFAULT_PARTICIPANT_ROLES,
 )
 from app.modules.tasks.models.ticket import TicketStatus, TicketPriority, TicketType, RelationType
-from app.modules.tasks.services.ticket_service import TicketService, convert_to_shanghai_time
+from app.modules.tasks.services.ticket_service import TicketService, convert_to_shanghai_time, lock_task_transition
 from app.modules.tasks.services.proxy_relation_service import (
     ProxyRelationService,
     ProxyRelationError,
@@ -2076,7 +2076,15 @@ async def update_task(
     try:
         token = current_user.get('token')
         from_assignee = (getattr(ticket, "assigned_to", None) or "").strip()
-        result = await TicketService.update_ticket(db, task_id, ticket_update, token=token, operator_id=username)
+        # 转派与状态写入共用锁内快照，避免再次读取详情时提交阅读计数、提前释放锁。
+        locked = None
+        if (ticket.source != "learning_review"
+                and {"assigned_to", "status", "ticket_type"} & ticket_update.model_fields_set):
+            await _lock_transition(db, ticket, current_user, roles)
+            locked = ticket
+        result = await TicketService.update_ticket(
+            db, task_id, ticket_update, token=token, operator_id=username, locked_ticket=locked,
+        )
         # ── WS 实时广播：工单字段更新（标题/描述/处理人等）──
         try:
             t = result.get("ticket")
@@ -2227,6 +2235,8 @@ async def update_task(
         # 需重新查询以避免 FastAPI 序列化时触发异步外的懒加载（MissingGreenlet）
         result["ticket"] = await _reload_ticket_with_comments(db, task_id)
         return result
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=f"参数值错误: {str(ve)}")
     except Exception as e:
@@ -2933,17 +2943,7 @@ async def delete_comment(
 
 async def _lock_transition(db, ticket, actor, roles):
     """策略加载可能提交事务。写入前锁定并核对本次权限及流转判断所依赖的字段。"""
-    fields = ("status", "assigned_to", "created_by", "source", "task_type", "curr_step_id",
-              "curr_step_name", "curr_step_agreed", "curr_step_endtime", "step_phase_round",
-              "step_negotiation_round", "step_last_updated_by", "escalate_count")
-
-    def snapshot():
-        return tuple(getattr(ticket, name, None) for name in fields)
-
-    before = snapshot()
-    await db.refresh(ticket, with_for_update=True)
-    if before != snapshot():
-        raise HTTPException(409, "工单状态、阶段或处理人已变化，请刷新后重试")
+    await lock_task_transition(db, ticket)
     if getattr(roles, "is_principal", False) is True:
         relation = await ProxyRelationService.get_task_relation(db, ticket.id, lock=True)
         if not resolve_ticket_roles(ticket, actor, relation, can_operate=False).is_principal:
@@ -4420,8 +4420,17 @@ async def re_dispatch_task(
     _roles = await get_ticket_roles(db, ticket, current_user)
     if not can_operate and not (_roles.is_assignee or _roles.is_creator or _roles.is_principal):
         raise HTTPException(status_code=403, detail="无权限重新派单此任务")
-    if ticket.status == TicketStatus.CLOSED:
-        raise HTTPException(status_code=400, detail="已关闭的任务不能重新派单")
+    dispatchable = {
+        TicketStatus.NEW, TicketStatus.IN_PROGRESS, TicketStatus.PENDING,
+        TicketStatus.PENDING_REQUESTED, TicketStatus.UNSOLVABLE_REQUESTED,
+    }
+    if ticket.status not in dispatchable:
+        raise HTTPException(status_code=400, detail="当前状态不能重新派单")
+
+    def dispatch_snapshot(row):
+        return row.status, row.assigned_to, (row.metadata_info or {}).get("dispatch_version")
+
+    before = dispatch_snapshot(ticket)
     # 派单 Worker 只处理 source='ai' 的工单（manual 系统任务由兜底双工单直接指定处理人，不走 AI 派单），
     # 若允许 manual 工单重派，Worker 永远查不到它，会一直卡在「派单中」。
     if (ticket.source or "") != "ai":
@@ -4436,7 +4445,7 @@ async def re_dispatch_task(
     # 只在写回阶段锁行，刷新可能已被派单或摘要任务修改的元数据。
     ticket = await db.scalar(select(Task).where(Task.id == task_id).with_for_update()
                              .execution_options(populate_existing=True))
-    if not ticket or ticket.status == TicketStatus.CLOSED or ticket.source != "ai":
+    if not ticket or ticket.status not in dispatchable or ticket.source != "ai":
         raise HTTPException(status_code=409, detail="工单状态已变化，请刷新后重试")
 
     # 等锁期间可能已转派。直接解析锁内数据，不能复用请求级角色缓存或 ORM 旧关系。
@@ -4455,6 +4464,9 @@ async def re_dispatch_task(
             detail=f"该工单已指定处理人「{_blocked}」，重新派单不会改变接单人",
         )
 
+    if dispatch_snapshot(ticket) != before:
+        raise HTTPException(409, detail="派单状态或处理人已变化，请刷新后重试")
+
     # 复位前捕获旧值，供操作日志角色判定（复位后 assigned_to 已清空）
     created_by = ticket.created_by
     old_assigned_to = ticket.assigned_to
@@ -4467,6 +4479,8 @@ async def re_dispatch_task(
     # 此处 pop 仅用于清理历史遗留的旧派单元数据（worker 已不再写入这些键）
     meta = dict(ticket.metadata_info or {})
     meta.pop("dispatch_start_version", None)
+    meta.pop("dispatch_return_owner", None)
+    meta.pop("dispatch_waiting_start", None)
     meta["dispatch_version"] = uuid4().hex
     meta.pop("dispatch_retry_at", None)
     meta["preferred_assignee"] = preferred
