@@ -41,7 +41,7 @@
   "acknowledged_danger": false,
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.3.0",
+    "skill_version": "0.4.0",
     "model": "deepseek-flash"
   }
 }

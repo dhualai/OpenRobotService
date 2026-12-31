@@ -69,7 +69,7 @@
   "notes": "全部使用编排版接口（/TaskFlow/usp/... 与编排版库位查询）；未使用任何危险接口。",
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.3.0",
+    "skill_version": "0.4.0",
     "model": "deepseek-flash"
   }
 }

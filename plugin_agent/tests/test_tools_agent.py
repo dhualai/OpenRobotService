@@ -15,14 +15,19 @@ def test_tool_specs_complete():
     expected = {
         "search_interfaces", "get_interface", "read_skill_reference", "scaffold_plugin",
         "list_files", "read_file", "write_file", "validate_plugin", "smoke_test",
-        "package_plugin", "finish",
+        "verify_in_environment", "package_plugin", "finish",
     }
     assert _names() == expected
 
 
-def test_toolbox_full_flow_and_finish_guard(tmp_path):
+def test_toolbox_full_flow_and_finish_guard(tmp_path, monkeypatch):
     root = tmp_path / "flow-plugin"
     state = RunState(requirement="demo", workspace=Workspace(root), model="test-model")
+    import plugin_agent.agent.tools as tools_mod
+    monkeypatch.setattr(tools_mod, "verify_against_environment", lambda target_version: {
+        "ok": True, "configured": True, "env_version": target_version, "target_version": target_version,
+        "version_match": True, "checks": [{"name": "verification_env_version_match", "ok": True, "detail": "ok"}],
+    })
     tb = Toolbox(state, catalog=Catalog(version="2.11.2"))
 
     r = json.loads(tb.dispatch("search_interfaces", {"query": "库位 空满 状态"}))
@@ -81,6 +86,12 @@ def test_toolbox_full_flow_and_finish_guard(tmp_path):
     tb.dispatch("validate_plugin", {})
     r = json.loads(tb.dispatch("smoke_test", {"scenario": "full_empty_trigger", "cycles": 2}))
     assert r["ok"] is True, r
+
+    # 未做验证环境验证前不能打包
+    r = json.loads(tb.dispatch("package_plugin", {}))
+    assert r["ok"] is False and "verify_in_environment" in r["error"]
+    r = json.loads(tb.dispatch("verify_in_environment", {}))
+    assert r["ok"] is True and r["version_match"] is True, r
 
     r = json.loads(tb.dispatch("package_plugin", {}))
     assert r["ok"] is True

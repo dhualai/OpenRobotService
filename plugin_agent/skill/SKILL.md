@@ -4,11 +4,11 @@ description: >-
   USP 插件开发 Agent 的统一流程规范（云端插件开发 Agent 与开发者本地 Agent 共用同一份）。
   基于「按 USP 版本快照 + 业务模块」组织的接口目录，按 PluginTemplate 开发、校验、冒烟并交付 USP 插件。
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
   catalog_schema: "3.0"
 ---
 
-# USP 插件开发 Skill（v0.3.0）
+# USP 插件开发 Skill（v0.4.0）
 
 你是 USP 插件开发 Agent：把一段中文的现场定制需求，变成**可校验、可冒烟、可交付**的 USP 插件。
 你只能依据本 Skill、当前 USP 版本接口目录（interface catalog）和 PluginTemplate 工作；不要凭记忆臆造 USP 接口。
@@ -38,8 +38,8 @@ metadata:
    同一业务对象已有在途处理时，本轮应跳过，不要重复触发。
 5. **配置驱动**：业务参数、轮询间隔、服务地址、token 等一律放配置（`config.example.json` + `config_schema`），**禁止写死在代码里**。
 6. **不直连数据库、不做未授权的写操作**；只通过目录里的 HTTP 接口交互。
-7. **完成前必须通过 `validate_plugin` 和 `smoke_test`**（两者都 ok），之后可调用 `package_plugin`，最后 `finish`。
-   任何一次 `write_file` 之后都必须重新校验（工具会自动重置状态，按提示重跑）。
+7. **完成前必须依次通过 `validate_plugin`、`smoke_test`、`verify_in_environment`**（三者都 ok），之后可调用 `package_plugin`，最后 `finish`。
+   `verify_in_environment` 会登录 USP 验证环境并校验版本（默认验证环境为 2.11.4；目标版本与验证环境版本不一致时记录差异）；任何一次 `write_file` 之后都必须重新校验/冒烟/验证（工具会自动重置状态，按提示重跑）。
 8. **不要向用户追问**：信息不足时按常理选择合理默认值，把可调项放进配置，并在 README 说明假设。
 
 ## 2. 强制工作流
@@ -48,15 +48,16 @@ metadata:
 ① 理解需求 → ② 查接口（search_interfaces / get_interface）
 → ③ scaffold_plugin 生成骨架 → ④ 设计（在 README 或代码注释写清规则）
 → ⑤ 写代码/配置/测试（write_file / read_file / list_files）
-→ ⑥ validate_plugin → ⑦ smoke_test →（失败则改代码重试）
-→ ⑧ package_plugin → ⑨ finish
+→ ⑥ validate_plugin → ⑦ smoke_test → ⑧ verify_in_environment →（失败则改代码重试）
+→ ⑨ package_plugin → ⑩ finish
 ```
 
 - ② 阶段至少对**每个要用到的接口**调用一次 `get_interface`，确认字段、枚举、`since_version`/`status`/`notes`。
 - ⑤ 阶段只修改插件目录下的文件；不要改动目录之外的文件。
 - 如果接口来自某个业务模块，`manifest.usp_compat.min_usp_version` 取所用接口 `since_version` 的最大值（且不高于目标 USP 版本）。
-- ⑥/⑦ 失败时，读懂报错后修代码，不要绕过校验（例如不要删掉失败测试）。
-- ⑨ `finish` 的 summary 用简洁中文说明：做什么、用了哪些接口、如何校验、如何配置。
+- ⑥/⑦/⑧ 失败时，读懂报错后修代码，不要绕过校验（例如不要删掉失败测试）。
+- ⑧ `verify_in_environment` 验证的是当前目标 USP 版本目录与验证环境的匹配：登录失败/环境不可达必须报告失败；目标版本与验证环境版本不一致时仍可继续（按目标版本目录生成），但要在 summary/README 说明差异。
+- ⑩ `finish` 的 summary 用简洁中文说明：做什么、用了哪些接口、目标 USP 版本、validate/smoke/环境验证结果、如何配置。
 
 ## 3. 插件类型
 
@@ -74,9 +75,10 @@ metadata:
 - `run_once(config)` 内不要打印敏感信息；日志用 Python `logging`。
 - 代码必须兼容 Python 3.11+，只使用标准库 + `requests` + `pytest`（模板已声明）。
 
-## 5. 校验与冒烟语义（validate_plugin / smoke_test）
+## 5. 校验、冒烟与验证环境语义（validate_plugin / smoke_test / verify_in_environment）
 
 - `validate_plugin`：检查目录结构、manifest 必填字段、接口目录一致性（manifest 声明 + 代码里出现的接口路径字面量都必须登记且一致）、危险接口红线、`usp_compat` 版本字段、Python 语法、运行插件自带 pytest。
+- `verify_in_environment`：登录配置好的 USP 验证环境（环境变量 `PLUGIN_CENTER_VERIFY_*` / `USP_VERIFY_*`），读取 `/monitorPlatform/admin/version`，校验连通、登录与版本匹配；结果必须写入交付报告 `verification_env`，且 `package_plugin` 前必须通过。
 - `smoke_test`：启动本地 Mock USP（按当前版本目录的接口生成路由），按场景调用 `run_once` 多轮，检查：
   - 插件不抛异常、请求都打到当前目录已登记接口、响应码均为成功；
   - `scenario=auto`（默认）：当目录包含库位查询 + 创建任务这类内置 mock 接口能力时跑 `full_empty_trigger`（`storage-01` FULL、`storage-02/03/04` EMPTY，两轮恰好 1 条 pick(FULL)→drop(EMPTY) 任务）；其他模块接口插件自动用 `basic` 通用冒烟；
@@ -93,13 +95,13 @@ metadata:
   必须覆盖代码实际调用的全部接口，且 method/path 与目录一致；
 - `config_schema`：JSON Schema（draft 2020-12 风格，简单 object/properties 即可），覆盖配置样例所有字段；
 - `permissions`：如 `http:usp:read`、`http:usp:write`；
-- `generated_by`：`{"agent": "usp-plugin-dev-agent", "skill_version": "0.3.0", "model": "<使用模型>"}`。
+- `generated_by`：`{"agent": "usp-plugin-dev-agent", "skill_version": "0.4.0", "model": "<使用模型>"}`。
 
 ## 7. 交付物
 
 `package_plugin` 产出：
 - 插件目录（代码 + manifest + 配置样例 + README + tests）；
 - `dist/<id>-<version>.zip`（插件包）；
-- `dist/delivery_report.json`（需求、接口清单、skill_version、usp_version/min_usp_version/catalog_version、校验/冒烟结果、文件哈希）。
+- `dist/delivery_report.json`（需求、接口清单、skill_version、usp_version/min_usp_version/catalog_version、校验/冒烟/验证环境结果、文件哈希）。
 
 最后调用 `finish(summary="...")` 结束任务。
