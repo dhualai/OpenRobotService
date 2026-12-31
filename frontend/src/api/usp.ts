@@ -48,11 +48,26 @@ export type UspChangeRecord = {
 };
 
 export type UspKnowledgeRelease = {
+  evolution?: {
+    analysis_id: string; analysis_revision: number; publication_id?: string; status: string; coverage: string;
+    progress: { applied?: number; conflicts?: Record<string, string> }; required_actions: string[];
+    sources: Record<string, string>; evidence?: Record<string, string>;
+    original?: Record<string, { development: string; customer: string }>;
+    history_changed?: boolean; exclusions?: { id: string; reason: string }[];
+    items: { item_id: string; sources: string[]; name?: string; kind?: string; platform?: string; reason?: string;
+      feature_id?: string; candidates?: string[]; delta?: string; can_create: boolean }[];
+    features: { feature_id: string; platform: string; name: string; scope: string }[];
+  };
+  release_task_id?: string; release_requires_both?: boolean; completed_release_task_id?: string;
+  /** 当前绑定的已完成版本单。completed_release_task_id 仅用于本次完成事件。 */
+  resolved_release_task_id?: string;
   version_id: string; content: string | null; path?: string; date?: string; title?: string; media_sigs?: Record<string, string>;
   tip?: string; revision?: string; can_edit?: boolean; updated_by?: string | null; updated_by_name?: string | null;
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
   customer_content?: string | null; customer_draft_content?: string | null; customer_published_at?: string | null;
   draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
+  previous_drafts?: { content: string; customer_content: string };
+  review_items?: UspReviewItem[];
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;
   change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[];
@@ -63,6 +78,7 @@ export type UspReleaseFeatureChange = {
 };
 export type UspReleaseUpdate = { customer_content?: string; publish_customer?: boolean; content: string; tip: string; revision: string; publish?: boolean; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseHistoryItem = {
+  customer_content?: string;
   id: string; parent_id?: string | null; content: string; tip: string; updated_by?: string | null;
   updated_by_name?: string | null; updated_at?: string | null; source?: string;
 };
@@ -79,7 +95,8 @@ export type UspReleaseSubtask = UspReleaseWorkOrder & {
   progress_percent?: number | null;
   relations?: UspReleaseSubtaskRelation[];
 };
-export type UspReleaseDraft = { customer_content?: string; content: string; task_ids: string[]; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
+export type UspReviewItem = { source: string; outcome: string; reason: string };
+export type UspReleaseDraft = { review_items?: UspReviewItem[]; customer_content?: string; content: string; task_ids: string[]; change_records?: UspChangeRecord[]; feature_changes?: UspReleaseFeatureChange[] };
 export type UspReleaseTask = {
   version_id: string; can_generate: boolean; can_edit: boolean; message: string;
   subtasks?: UspReleaseSubtask[];
@@ -226,4 +243,18 @@ export function fetchDefaultParticipants(
   const params = new URLSearchParams({ task_type: taskType });
   if (uspVersion) params.set('usp_version', uspVersion);
   return adminRequest(`/usp/default-participants?${params.toString()}`, { skipCache: true });
+}
+
+export function reviseReleaseItem(version: string, change: {
+  analysis_id: string; analysis_revision: number; publication_id?: string; item_id: string;
+  decision: 'assign_existing' | 'create' | 'keep'; feature_id?: string; reason: string; name: string; platform: string;
+}): Promise<UspKnowledgeRelease> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(version)}/release/attribution`, {
+    method: 'POST', body: JSON.stringify(change),
+  });
+}
+
+export function retryReleaseSync(version: string, publication: string): Promise<UspKnowledgeRelease> {
+  return adminRequest(`/usp/versions/${encodeURIComponent(version)}/release/publications/${encodeURIComponent(publication)}/retry`,
+    { method: 'POST' });
 }

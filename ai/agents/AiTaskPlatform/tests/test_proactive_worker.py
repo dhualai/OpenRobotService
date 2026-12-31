@@ -333,7 +333,7 @@ def test_discuss_flow_accepts_trigger_and_returns_comment_id():
     assert '"comment_id": comment_id' in impl
 
 
-@pytest.mark.parametrize("case", ["empty", "stale", "timeout", "late_error", "recovered", "mention", "cancel"])
+@pytest.mark.parametrize("case", ["empty", "stale", "timeout", "late_error", "recovered", "mention", "mention_changed", "mention_memory", "cancel"])
 async def test_proactive_discussion_lifecycle(monkeypatch, case):
     """走真实 discuss 和发布判断，替换外部存储、模型、进度传输。"""
     import ai.config as cfg
@@ -350,7 +350,14 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
     monkeypatch.setattr(cfg, "agent_state_enabled", lambda: False)
     monkeypatch.setattr(agent_state, "discussion_snapshot", lambda *a, **kw: ("", [], snap["comments"], 0))
     monkeypatch.setattr(memory, "prepare_discuss_memory", AsyncMock(return_value=("", "")))
-    fault = case in ("stale", "mention")
+    if case == "mention_memory":
+        # 状态读取降级时仍要沿用发布校验过的讨论版本。
+        monkeypatch.setattr(cfg, "agent_state_enabled", lambda: True)
+        monkeypatch.setattr(agent_state, "load_state", Mock(return_value={}))
+        monkeypatch.setattr(agent_state, "save_investigation", Mock())
+        monkeypatch.setattr(Investigation, "should_save", lambda *_: True)
+        monkeypatch.setattr("ai.agents.AiTaskPlatform.services.agent_state_worker.enqueue_ticket_state", AsyncMock())
+    fault = case in ("stale", "mention", "mention_changed", "mention_memory")
     snap["task"]["task_type"] = "problem" if fault else "requirement"
     intent = "log_analysis" if fault else "howto"
     monkeypatch.setattr(Router, "classify_full", AsyncMock(return_value={"intent": intent}))
@@ -384,7 +391,7 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
     agent._llm_client.stream = Mock(return_value=AsyncMock())
     agent._llm_client.complete = AsyncMock(return_value="恢复后的正文" if case == "recovered" else "")
     agent._load_task_context = AsyncMock(return_value=TaskContext(
-        task_id="7", task_type="problem" if fault else "requirement", title="车辆状态",
+        task_id="7", task_type="problem" if fault else "requirement", title="车辆状态", discussion_revision="v1",
     ))
     write = agent._add_diagnosis_comment_short = Mock(return_value=88)
     judge = _FakeLLM('{"action":"investigate","source":"knowledge","reason":"补充","query":"如何检查车辆状态？"}')
@@ -401,10 +408,22 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
             await evaluate()
         write.assert_not_called()
         assert len(state["release"]) == 1
-    elif case == "mention":
+    elif case == "mention_changed":
+        from ai.agents.AiTaskPlatform.contexts.comments import StaleDiscussion
+        write.side_effect = StaleDiscussion(7)
+        rewrite = AsyncMock()
+        result = await agent.discuss(task_id="7", query="检查车辆状态", context={}, trigger="mention", on_rewrite=rewrite)
+        assert result["stale_discussion"] is True
+        assert result["comment_id"] is None and "未发布" in result["reply"]
+        assert rewrite.await_args.args == (result["reply"],)
+    elif case in ("mention", "mention_memory"):
         result = await agent.discuss(task_id="7", query="检查车辆状态", context={}, trigger="mention")
         assert "未能完成对新增材料的判断" in result["reply"]
         write.assert_called_once()
+        assert write.call_args.kwargs["expected_revision"] == "v1"
+        if case == "mention_memory":
+            agent_state.save_investigation.assert_called_once()
+            assert agent_state.save_investigation.call_args.args[3] == "v1"
     elif case == "recovered":
         assert (await evaluate())["comment_id"] == 88
         assert judge.complete.await_count == 2
@@ -426,7 +445,7 @@ async def test_proactive_discussion_lifecycle(monkeypatch, case):
         judge.reply = '{"action":"skip","reason":"已处理"}'
         await evaluate()
         assert judge.calls == 2
-    if case == "mention":
+    if case in ("mention", "mention_changed", "mention_memory"):
         assert [phase for _, phase in progress] == ["running", "done"]
         assert progress[0][0] == progress[1][0]
     else:

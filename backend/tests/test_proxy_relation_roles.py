@@ -89,7 +89,7 @@ class _FakeSession:
     async def rollback(self):
         pass
 
-    async def refresh(self, obj=None):
+    async def refresh(self, obj=None, attribute_names=None, with_for_update=None):
         self.refreshed.append(obj)
 
     async def flush(self):
@@ -194,7 +194,7 @@ def relation_holder(monkeypatch):
     """注入代理关系（`load_relation` 会经 ProxyRelationService 读取）。"""
     holder = {"relation": None}
 
-    async def _get_task_relation(db, task_id):
+    async def _get_task_relation(db, task_id, *, lock=False):
         return holder["relation"]
 
     monkeypatch.setattr(ProxyRelationService, "get_task_relation", _get_task_relation)
@@ -540,3 +540,49 @@ def test_reopen_step_rejects_assignee(monkeypatch, side_effects, relation_holder
         ),
         403,
     )
+
+
+@pytest.mark.parametrize("previous,product,old,operator,immediate", [
+    ("测试", "usp", "engineer-01", STRANGER, {"agent-01", "principal-01"}),
+    ("测试", "usp", "engineer-01", ASSIGNEE, {"agent-01", "principal-01"}),
+    ("测试", "usp", "u2", STRANGER, {"agent-01", "principal-01", "owner"}),
+    ("开发", "usp", "engineer-01", STRANGER, {"agent-01", "principal-01", "owner"}),
+    ("测试", "ors", "engineer-01", STRANGER, {"agent-01", "principal-01", "owner"}),
+])
+def test_release_transition_only_splits_changed_owner(monkeypatch, side_effects, relation_holder,
+                                                      previous, product, old, operator, immediate):
+    from unittest.mock import Mock
+    from app.models.task import TaskType
+    from app.modules.admin.services import usp_release_generation as generation
+
+    ticket = _wire_ticket(monkeypatch, _ticket(
+        curr_step_name=previous, task_type=TaskType.RELEASE, assigned_to=old,
+        metadata_info={"release_product": product, "release_version": "2.11.0"},
+    ))
+    monkeypatch.setattr("app.modules.admin.services.usp_release_binding.require_publisher", AsyncMock())
+    owner = SimpleNamespace(id="u2", username="owner", name="发布同事", wechat_openid="wx2")
+    db = _FakeSession(_step(11, 3, previous, "release"), _step(12, 4, "发布", "release"), owner)
+    db.add = Mock()
+
+    async def run_sync(fn, *args):
+        return fn(SimpleNamespace(add=db.add, execute=Mock(), flush=Mock(),
+                                  get=Mock(return_value=SimpleNamespace(version_meta={}))), *args)
+
+    db.run_sync = run_sync
+    monkeypatch.setattr(task_api, "has_permission_code", lambda *args: True)
+    relation_holder["relation"] = _relation()
+    monkeypatch.setattr(task_api, "identity_keys", lambda key: [key])
+    send = AsyncMock()
+    monkeypatch.setattr(task_api.NotificationUtils, "send_step_notification", send)
+    monkeypatch.setattr(generation, "enqueue_on_release_step",
+                        AsyncMock(return_value="2.11.0" if product == "usp" else None))
+    body = _complete_step_body()
+    body.next_assignee_id = "u2"
+    asyncio.run(task_api.complete_task_step(TASK_ID, body, db, operator, None))
+    assert ticket.assigned_to == "owner" and ticket.curr_step_name == "发布"
+    send.assert_awaited_once()
+    assert set(send.await_args.kwargs["user_names"]) == immediate
+    assert send.await_args.kwargs["status_label"] == "待确认新阶段"
+    task_api._add_system_comment.assert_awaited_once()
+    if len(immediate) == 2:
+        assert db.add.call_args.args[0].recipient_id == "u2"

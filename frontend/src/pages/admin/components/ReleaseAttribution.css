@@ -1,0 +1,24 @@
+.release-attribution {
+  margin-block: 12px;
+  border: 1px solid var(--usp-border, #dbe4e8);
+  border-radius: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.release-attribution summary { padding: 14px 16px; cursor: pointer; font-weight: 600; }
+.release-attribution__body { padding: 0 16px 12px; }
+.release-attribution__line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.release-attribution__item { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--usp-border, #dbe4e8); }
+.release-attribution__item p { margin: 6px 0; }
+.release-attribution__item small { opacity: .78; }
+.release-attribution form { display: grid; gap: 10px; margin-top: 12px; max-width: 650px; grid-template-columns: minmax(0,1fr); }
+.release-attribution :is(input, select, textarea) {
+  box-sizing: border-box; display: block; width: 100%; padding: 9px; margin-top: 4px;
+  border-radius: 7px; border: 1px solid var(--usp-border, #dbe4e8); background: inherit; color: inherit; font: inherit;
+}
+.release-attribution form button { justify-self: end; }
+.release-attribution [role=alert] { color: #bc3e36; }
+@media(max-width: 600px) {
+  .release-attribution :is(input, select, textarea) { font-size: 16px; }
+  .release-attribution form button { width: 100%; }
+}

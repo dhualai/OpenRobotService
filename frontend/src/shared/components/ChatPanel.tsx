@@ -17,6 +17,7 @@ import { detectLanguage } from '@/shared/utils/clientMode';
 import { isQuickUspDraft } from '@/shared/utils/quickTicket';
 import { normalizeTicketSteps, pickDefaultTicketStep } from '@/shared/utils/ticketSteps';
 import ProjectSelect from '@/shared/components/ProjectSelect';
+import KnowledgeDocPanel, { type KnowledgeDocPanelHandle } from '@/shared/components/KnowledgeDocPanel';
 import UserSelect from '@/shared/components/UserSelect';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import QuickVersionSheet, { type QuickVersionPick } from '@/shared/components/QuickVersionSheet';
@@ -174,6 +175,11 @@ const CHAT_TIME_DIVIDER_GAP_MS = 60 * 1000;
 /** 附件代理下载 URL：前端通过后端代理读取 MinIO 对象（/api/call/files/{object_path}），
  *  不用预签名 URL（其 host=MINIO_ENDPOINT=localhost:9000，生产浏览器访问不了 → 碎图）。 */
 const attachmentUrl = (objectPath: string) => `${API_CONFIG.CALL.BASE_URL}/files/${objectPath}`;
+
+// 工单请求封装（模块级单例）：支持 skipCache、token 自动注入、401 刷新重试。
+// 与 fetchWithAuth（仅 fetch + 自动认证）不同，createRequest 还带 GET 缓存语义，
+// 因此 skipCache 是其合法选项；fetchWithAuth 不支持该参数。
+const tasksRequest = createRequest(API_CONFIG.TASKS.BASE_URL, '工单服务');
 
 /** 待发送附件类型：file 与预览 url 绑定为单一对象（与 ChatPanel 内 pendingItems 一致） */
 type PendingItem = { file: File; url?: string };
@@ -1189,7 +1195,7 @@ function createStatusController(
 export default function ChatPanel({ scene, compact = false }: { scene: ChatScene; compact?: boolean }) {
 
   const { token, name, username } = useAuthStore();
-  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode } = useWorkbenchStore();
+  const { chatContext, consumeChatContext, vehicleContext, consumeVehicleContext, refreshTasks, tasksRefreshKey, conversationId, conversationTitle, setConversationId, setConversationTitle, renameConversation, refreshConversations, requestNewConversation, chatMode, setChatMode } = useWorkbenchStore();
   const isCall = scene === 'call';
   const cfg = SCENE_CONFIG[scene];
   const navigate = useNavigate();
@@ -2193,6 +2199,42 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       getConversation(conversationId).then(async (full) => {
         if (convRef.current !== conversationId) return; // 校正期间又切走了，丢弃
         selfHealVehicleBadge(full);
+        // knowledge 模式恢复：同缓存分支也需读 metadata 恢复右屏
+        try {
+          let metaObj: Record<string, unknown> = {};
+          const rawMeta = full.metadata_;
+          if (rawMeta) {
+            // metadata_ 可能是三种形态：已解析的对象 / 单次 JSON 字符串 / 双重 JSON 编码字符串
+            if (typeof rawMeta === 'object') {
+              metaObj = rawMeta as Record<string, unknown>;
+            } else {
+              let parsed: unknown = JSON.parse(String(rawMeta));
+              if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+              if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+            }
+          }
+          if (metaObj.chat_mode === 'knowledge') {
+            setChatMode('knowledge');
+            const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
+            knowledgeTaskIdRef.current = tid;
+            if (tid) {
+              // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string; conversation_id?: string | null }> } }>(
+                `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+              ).then((data) => {
+                if (convRef.current !== conversationId) return;
+                const docs = data?.metadata_info?.requirement_docs ?? [];
+                // 优先找与当前会话关联的文档；否则退到第一个有 id 的文档
+                const convId = String(conversationId);
+                const linked = docs.find((d) => d?.conversation_id === convId) ?? docs.find((d) => d?.id);
+                if (linked?.id) {
+                  setKnowledgeDocId(String(linked.id));
+                  if (linked.title) setKnowledgeDocTitle(String(linked.title));
+                }
+              }).catch(() => {});
+            }
+          }
+        } catch { /* metadata 解析失败不阻塞 */ }
         // 👍/👎 状态随消息回填（切会话/刷新后高亮不丢）
         const reactions = await fetchMyReactions(conversationId).catch(() => ({}));
         if (convRef.current !== conversationId) return;
@@ -2225,6 +2267,43 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         if (cancelled) return;
         convRef.current = full.id;
         selfHealVehicleBadge(full);
+        // knowledge 模式恢复：从会话 metadata 读 chat_mode，刷新/切 Tab 后自动恢复右屏分栏
+        try {
+          let metaObj: Record<string, unknown> = {};
+          const rawMeta = full.metadata_;
+          if (rawMeta) {
+            // metadata_ 可能是三种形态：已解析的对象 / 单次 JSON 字符串 / 双重 JSON 编码字符串
+            if (typeof rawMeta === 'object') {
+              metaObj = rawMeta as Record<string, unknown>;
+            } else {
+              let parsed: unknown = JSON.parse(String(rawMeta));
+              if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+              if (parsed && typeof parsed === 'object') metaObj = parsed as Record<string, unknown>;
+            }
+          }
+          if (metaObj.chat_mode === 'knowledge') {
+            setChatMode('knowledge');
+            const tid = typeof metaObj.task_id === 'string' ? metaObj.task_id : '';
+            knowledgeTaskIdRef.current = tid;
+            // 拉工单 requirement_docs 恢复右屏文档
+            if (tid) {
+              // 详情接口直接返回工单对象（不是 { code, data } 包装），metadata_info 已是解析后的对象
+              tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string; conversation_id?: string | null }> } }>(
+                `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+              ).then((data) => {
+                if (cancelled || convRef.current !== conversationId) return;
+                const docs = data?.metadata_info?.requirement_docs ?? [];
+                // 优先找与当前会话关联的文档；否则退到第一个有 id 的文档
+                const convId = String(conversationId);
+                const linked = docs.find((d) => d?.conversation_id === convId) ?? docs.find((d) => d?.id);
+                if (linked?.id) {
+                  setKnowledgeDocId(String(linked.id));
+                  if (linked.title) setKnowledgeDocTitle(String(linked.title));
+                }
+              }).catch(() => { /* 拉取失败不阻塞对话 */ });
+            }
+          }
+        } catch { /* metadata 解析失败不阻塞对话 */ }
         // mapDbMessages 统一做：附件恢复 + AI 文本清洗（带 }/JSON 残留）+ 空白 AI 气泡过滤
         const restored: Message[] = applyReactions(mapDbMessages(full), reactions);
         // 同一会话（首轮问答完成触发会话定位）→ 增量合并，保留乐观消息与项目题按钮；
@@ -2291,6 +2370,14 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
   // 同时把 ticketId 存到 ref，供 knowledge 模式发送时取用（chatContext 被 consume 后会清空）
   const knowledgeTaskIdRef = useRef<string>('');
   const knowledgeConvIdRef = useRef<string>('');
+  // 右屏文档：knowledge 模式下已创建/已关联的需求文档 id（create/update 后由后端返回填充）
+  const [knowledgeDocId, setKnowledgeDocId] = useState<string>('');
+  const [knowledgeDocTitle, setKnowledgeDocTitle] = useState<string>('');
+  const [knowledgeDocCollapsed, setKnowledgeDocCollapsed] = useState(false);
+  const [knowledgeDocWidth, setKnowledgeDocWidth] = useState(50);
+  // refreshKey：AI update 后 docId 引用不变时，靠自增此值强制 KnowledgeDocPanel 重新 GET
+  const [knowledgeDocRefreshKey, setKnowledgeDocRefreshKey] = useState<number>(0);
+  const knowledgeDocPanelRef = useRef<KnowledgeDocPanelHandle | null>(null);
   useEffect(() => {
     if (!isCall) return;
     const ctx = consumeChatContext();
@@ -2299,6 +2386,23 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
       if (chatMode === 'knowledge') {
         knowledgeTaskIdRef.current = ctx.ticketId || '';
         knowledgeConvIdRef.current = `kb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        // Task 6：若工单已关联需求文档，刷新页面后右屏自动恢复展示最新版（OQ-1）
+        const tid = ctx.ticketId;
+        if (tid) {
+          tasksRequest<{ metadata_info?: { requirement_docs?: Array<{ id?: string; title?: string }> } }>(
+            `/${encodeURIComponent(tid)}?load_comments=false`, { skipCache: true },
+          )
+            .then((data) => {
+              const meta = data?.metadata_info;
+              const docs = Array.isArray(meta?.requirement_docs) ? meta.requirement_docs : [];
+              const first = docs[0];
+              if (first?.id) {
+                setKnowledgeDocId(String(first.id));
+                if (first.title) setKnowledgeDocTitle(String(first.title));
+              }
+            })
+            .catch(() => { /* 拉取失败不阻塞对话，右屏保持空 */ });
+        }
       }
       setMessages((prev) => [
         ...prev,
@@ -3097,12 +3201,16 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
           message: content,
           task_id: taskId || undefined,
           conversation_id: convId || undefined,
+          // 前端会话表 id：后端关联回工单时写入 requirement_docs，详情页据此跳转会话
+          frontend_conversation_id: sentConvId ? String(sentConvId) : undefined,
         });
         const kbResp = await fetchWithAuth(apiPath, { method: 'POST', body: kbBody, signal: controller.signal });
         if (!kbResp.ok) throw new Error(`HTTP ${kbResp.status}`);
         const kbData = await kbResp.json();
         const kbReply = kbData?.data?.reply || kbData?.reply || '（无回复）';
         const kbCreated = kbData?.data?.created === true;
+        const kbUpdated = kbData?.data?.updated === true;
+        const kbDoc = kbData?.data?.doc;
         // 后端返回的 conversation_id 存回 ref，后续轮次复用
         if (kbData?.conversation_id) {
           knowledgeConvIdRef.current = kbData.conversation_id;
@@ -3111,9 +3219,52 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         setMessages((prev) => prev.map((m) => m.id === assistantId ? {
           ...m, content: kbReply, streaming: false, phase: undefined, statusText: undefined,
         } : m));
-        // 创建成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
-        if (kbCreated) {
+        // 关键：knowledge 模式不走普通流式逐字累积，acc 始终为空。
+        // 若不同步 acc 并标记 drainFinished，finally 块会用空 acc 覆盖掉刚回填的回复
+        // （表现为「后端已 200 返回 reply，前端却显示空气泡」）。
+        acc = kbReply;
+        drainFinished = true;
+        // knowledge 模式的 AI 回复也必须落库到前端会话表，否则再次打开会话时只剩用户消息
+        // （后端 knowledge/chat 不负责写前端会话表，需前端手动调 appendMessage）
+        if (sentConvId) {
+          appendMessage(sentConvId, 'assistant', kbReply).catch((e) => {
+            console.warn('[ChatPanel] knowledge 模式 AI 回复落库失败:', e);
+          });
+          // knowledge 模式不走 SSE 的 title 事件，首条用户消息发送后手动更新会话标题
+          // （否则标题永远停留在「新建会话」）
+          if (conversationTitle === '新建会话' || conversationTitle === '新会话') {
+            const title = content.trim().slice(0, 20) + (content.trim().length > 20 ? '…' : '');
+            if (title) {
+              setConversationTitle(title);
+              renameConversation(sentConvId, title).catch(() => {});
+              refreshConversations();
+            }
+          }
+          // 在会话 metadata 里标记 chat_mode=knowledge + task_id，重新打开会话时据此恢复右屏
+          // （否则刷新/切 Tab 后 chatMode 丢失，左右分栏无法恢复）
+          const taskId = knowledgeTaskIdRef.current || '';
+          updateConversationMeta(sentConvId, { chat_mode: 'knowledge', ...(taskId ? { task_id: taskId } : {}) }).catch(() => {});
+        }
+        // 创建/更新成功后刷新工单关联列表（由后端自动关联，前端无需手动调）
+        if (kbCreated || kbUpdated) {
           refreshTasks();
+        }
+        // 右屏文档视图：create / update 成功后用返回的 doc.id 初始化/刷新右屏（AC-2/AC-4/AC-5）
+        if (kbDoc?.id) {
+          // AC-6：AI update 回写前若右屏有未保存修改，弹确认避免静默覆盖
+          if (kbUpdated && knowledgeDocPanelRef.current?.isDirty()) {
+            const ok = window.confirm('右屏有未保存的修改，AI 更新将覆盖。是否继续？（提示：取消不会回滚 AI 已完成的智库更新）');
+            if (!ok) {
+              // 用户选取消：保留右屏未保存内容，不刷新右屏
+              return;
+            }
+          }
+          setKnowledgeDocId(String(kbDoc.id));
+          if (kbDoc.title) setKnowledgeDocTitle(String(kbDoc.title));
+          // update 成功时 docId 引用不变，靠 refreshKey 自增强制右屏重新 GET 最新版
+          if (kbUpdated) {
+            setKnowledgeDocRefreshKey((k) => k + 1);
+          }
         }
         return; // 不走下方 SSE 流式解析
       }
@@ -4761,9 +4912,25 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
     : (messages.length === 0 ? randomPool : []);
   const showSuggestedRefresh = !debouncedKeyword;
 
-  return (
-    <div className={`chat-panel${compact ? ' is-compact' : ''}`}>
+  const isKbSplit = chatMode === 'knowledge' && !!knowledgeDocId;
+  const isKbVisible = isKbSplit && !knowledgeDocCollapsed;
+  const startDocResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const move = (e: PointerEvent) => {
+      const width = ((window.innerWidth - e.clientX) / window.innerWidth) * 100;
+      setKnowledgeDocWidth(Math.min(70, Math.max(30, width)));
+    };
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop, { once: true });
+  }, []);
 
+  return (
+    <div className={`chat-panel${compact ? ' is-compact' : ''}${isKbVisible ? ' chat-panel--kb-split' : ''}`} style={{ '--kb-doc-width': `${knowledgeDocWidth}%` } as CSSProperties}>
+
+      {/* 左屏容器：普通模式全宽透传；knowledge 分栏模式收进左侧 50% 宽，
+          避免右屏文档面板（绝对定位右侧 50%）盖住左屏输入栏 */}
+      <div className={isKbSplit ? 'chat-left-pane' : 'chat-left-pane chat-left-pane--full'}>
       {/* 长按消息区禁微信原生菜单（iOS callout/文本选择、安卓 contextmenu）——复制由长按
           菜单接管（0918：原生复制被 0911 转发禁掉后手机端无复制出口），桌面端走每条消息的复制钮 */}
       <div
@@ -5898,6 +6065,28 @@ export default function ChatPanel({ scene, compact = false }: { scene: ChatScene
         })()}
 
       </div>
+      </div>
+
+      {/* 右屏需求文档视图：仅 knowledge 模式 + 已有 docId 时渲染（AC-1：无 docId 不占位） */}
+      {isKbSplit && (
+        <>
+        {!isKbVisible && (
+          <button type="button" className="kb-doc-panel__reopen-btn" onClick={() => setKnowledgeDocCollapsed(false)}>
+            展开需求文档
+          </button>
+        )}
+        <div className={isKbVisible ? '' : 'kb-doc-panel--collapsed'}>
+        {isKbVisible && <div className="kb-doc-panel__resize-handle" onPointerDown={startDocResize} role="separator" aria-label="调整文档区域宽度" />}
+        <KnowledgeDocPanel
+          ref={knowledgeDocPanelRef}
+          docId={knowledgeDocId}
+          title={knowledgeDocTitle}
+          refreshKey={knowledgeDocRefreshKey}
+          onCollapse={() => setKnowledgeDocCollapsed(true)}
+        />
+        </div>
+        </>
+      )}
     </div>
   );
 }

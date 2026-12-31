@@ -93,7 +93,8 @@ def load_candidates(limit: int, offset: int = 0, include_skipped: bool = False,
                       for p in _EXCLUDE_TITLE_PATTERNS)
             + "AND (t.project_name IS NULL OR t.project_name NOT IN :excl) "
             "AND ("
-            "  JSON_UNQUOTE(JSON_EXTRACT(t.metadata_info, '$.resolution_summary')) != '' "
+            "  (JSON_UNQUOTE(JSON_EXTRACT(t.metadata_info, '$.resolution_summary')) != '' "
+            "   AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.metadata_info, '$.resolution_gen_state')), 'confirmed') = 'confirmed') "
             "  OR EXISTS (SELECT 1 FROM task_comments c WHERE c.task_id = t.id AND c.is_public IS TRUE "
             "             AND c.created_by NOT IN ('U老师','小U','AI助手'))) "
             "ORDER BY t.updated_at DESC "
@@ -395,6 +396,7 @@ async def process_ticket(row: dict, retriever, dry_run: bool = False,
     Returns: indexed | empty | failed
     """
     from ai.core.solution_distiller import distill_solution
+    from app.models.task_metadata import final_resolution
     tid = row["id"]
     meta = _as_meta(row.get("metadata_info"))
     comments_text, last_human = load_comments_text(tid)
@@ -408,7 +410,7 @@ async def process_ticket(row: dict, retriever, dry_run: bool = False,
         card = await distill_solution(
             title=row.get("title") or "",
             description=row.get("description") or "",
-            resolution_summary=(archive_content or meta.get("resolution_summary") or ""),
+            resolution_summary=(archive_content or final_resolution(meta)),
             comments_text=comments_text,
             task_type=ticket_type,
         )

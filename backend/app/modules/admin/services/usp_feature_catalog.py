@@ -606,7 +606,7 @@ def _source_candidates(items, scopes, sources, version, links):
     return priorities
 
 
-def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CONTEXT_CHARS, sources=(), links=None) -> list[dict]:
+def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CONTEXT_CHARS, sources=(), links=None, coverage=None) -> list[dict]:
     """给 Release AI 生成用的已确认功能上下文；保持有界长度。
 
     只投影生成所需列，避免把审计字段带进模型上下文。
@@ -618,6 +618,8 @@ def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CO
         UspFeature, UspFeatureChange, UspFeatureChangeFeature, UspFeatureChangeSource,
     )):
         return []
+    if coverage is not None:
+        coverage.update(status="complete", total=0)
     try:
         features = db.execute(select(
             UspFeature.feature_id, UspFeature.platform, UspFeature.name,
@@ -637,6 +639,8 @@ def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CO
             UspFeatureChangeSource.change_id, UspFeatureChangeSource.original_status,
         ).where(UspFeatureChangeSource.change_id.in_(change_ids))).all()
     except Exception:
+        if coverage is not None:
+            raise
         return []
     sources_by_change: dict[str, list] = defaultdict(list)
     for row in source_rows:
@@ -646,16 +650,18 @@ def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CO
         statuses = sources_by_change.get(row.change_id, [])
         if not row.approved_by or not statuses or any(status not in COMPLETED_SOURCE_STATUSES for status in statuses):
             continue
-        if target_key and _version_key(row.version_id) >= target_key:
+        if _version_key(row.version_id) == (0,) or _version_key(row.version_id) >= target_key:
             continue
         changes_by_feature[row.feature_id].append(row)
     scopes = release_scopes(db, target_key)
     items = []
     for feature in features:
+        if feature.first_release_version and _version_key(feature.first_release_version) == (0,):
+            continue
         if feature.first_release_version and _version_key(feature.first_release_version) >= target_key:
             continue
         changes = sorted(changes_by_feature.get(feature.feature_id, []),
-                         key=lambda row: _version_key(row.version_id), reverse=True)[:3]
+                         key=lambda row: (_version_key(row.version_id), row.change_id), reverse=True)[:3]
         items.append((feature, changes))
     query = source_text.casefold()
     lines = [_pairs(line) for line in query.splitlines()]
@@ -695,4 +701,6 @@ def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CO
             continue
         entries.append(entry)
         used += size
+    if coverage is not None:
+        coverage.update(total=len(items), status="complete" if len(entries) == len(items) else "truncated")
     return entries

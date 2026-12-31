@@ -1,0 +1,124 @@
+{
+  "plugin_id": "door-offline-monitor",
+  "name": "自动门离线巡检插件",
+  "version": "1.0.0",
+  "type": "service",
+  "description": "定时分页查询 USP 外设门列表，筛出已启用（enable=true）但连接状态为 OFFLINE 的自动门，输出离线门数量与门 id/名称清单；只读，不修改任何门配置。",
+  "requirement": "开发一个自动门外设巡检插件（只读）：定时调用 USP 外设平台的查询外设门列表接口，分页拉取全部门，筛出已启用（enable=true）但连接状态 connectionState=OFFLINE 的门，返回离线门数量与门 id/名称列表；不要修改任何门配置。服务地址、token、分页大小、超时和轮询间隔通过配置指定。",
+  "skill_version": "0.3.0",
+  "usp_version": "2.11.4",
+  "min_usp_version": "2.11.4",
+  "catalog_version": "3.0",
+  "model": "deepseek-flash",
+  "interfaces": [
+    {
+      "id": "devicePlatform.door.queryDoors",
+      "method": "GET",
+      "path": "/peripheralPlatform/door/queryDoors",
+      "usage": "分页查询外设门列表（page/size），只读获取门的 enable 与 connectionState 字段"
+    }
+  ],
+  "files": [
+    {
+      "path": "config.example.json",
+      "bytes": 172,
+      "sha256": "aad4d0c8cc11e97755cc3fbb3d3226dffcc18dc1fe65087f0e26c58a7c3ce6f0"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 2153,
+      "sha256": "6fd6252fc5d0e7c5c65d016f7bc1fdb2f46f077c66d02fbd9639dd12253b21b4"
+    },
+    {
+      "path": "plugin.py",
+      "bytes": 9023,
+      "sha256": "3e159cb939bb500cea0c306e229a5039843526d503d2b0df782d9fb94d77b795"
+    },
+    {
+      "path": "README.md",
+      "bytes": 4919,
+      "sha256": "9ef501631d32b177a1d28891629590f2c3b19612bbe2cb27919b5d406f7f481a"
+    },
+    {
+      "path": "tests/test_plugin.py",
+      "bytes": 6734,
+      "sha256": "9d90aaa2c612f9e820eee1947cbec35b0cd19d208078f40c2c07a5f4daa487a0"
+    },
+    {
+      "path": "usp_client.py",
+      "bytes": 3525,
+      "sha256": "cf566991197f5a2cbf19b137fe6b0046ca3d4f24f6e35e6e32a53f821dae35cd"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "checks": [
+      {
+        "name": "structure",
+        "ok": true,
+        "detail": "目录结构完整"
+      },
+      {
+        "name": "python_syntax",
+        "ok": true,
+        "detail": "3 个 .py 文件语法通过"
+      },
+      {
+        "name": "interface_literals",
+        "ok": true,
+        "detail": "代码中出现的 1 个接口路径均在接口目录中"
+      },
+      {
+        "name": "manifest_and_static",
+        "ok": true,
+        "detail": "manifest 字段、接口声明与代码静态检查通过"
+      },
+      {
+        "name": "pytest",
+        "ok": true,
+        "detail": "10 passed in 0.31s"
+      }
+    ],
+    "errors": [],
+    "warnings": []
+  },
+  "smoke": {
+    "ok": true,
+    "scenario": "basic",
+    "cycles_requested": 2,
+    "checks": [
+      {
+        "name": "plugin_runs",
+        "ok": true,
+        "detail": "2 轮 run_once 正常返回"
+      },
+      {
+        "name": "documented_endpoints_only",
+        "ok": true,
+        "detail": "全部请求都命中接口目录"
+      },
+      {
+        "name": "usp_calls_succeeded",
+        "ok": true,
+        "detail": "USP 返回码均为 0"
+      },
+      {
+        "name": "no_duplicate_active_tasks",
+        "ok": true,
+        "detail": "无重复在途搬运任务"
+      }
+    ],
+    "tasks_created": [],
+    "requests_summary": [
+      "GET /peripheralPlatform/door/queryDoors -> HTTP 200 code=0",
+      "GET /peripheralPlatform/door/queryDoors -> HTTP 200 code=0"
+    ]
+  },
+  "package": {
+    "path": "dist/door-offline-monitor-1.0.0.zip",
+    "filename": "door-offline-monitor-1.0.0.zip",
+    "bytes": 11631,
+    "sha256": "d04d5c1f7054678cf79959d71886e0371712a35483f7364893083be02c0f85a9"
+  },
+  "generated_at": "2026-12-31T03:07:35+00:00"
+}

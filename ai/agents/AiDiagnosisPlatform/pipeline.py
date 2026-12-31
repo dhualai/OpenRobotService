@@ -928,8 +928,12 @@ async def _resolve_user_profile(username: str) -> dict:
 
 
 _USP_BASELINE_TICKET_TYPES = ("requirement", "fix")
+_USP_DEVELOPER_TICKET_TYPES = ("bug", "fix", "feature", "requirement")
 _USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
 _USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
+_USP_TEAM_REQUIRED = (
+    "USP 产品的需求单和 Bug 单仅限 USP 版本参与人员提交；如需提单，请联系 USP 团队同学。"
+)
 
 
 def _is_usp_baseline_ticket(ticket: dict) -> bool:
@@ -941,8 +945,31 @@ def _is_usp_baseline_ticket(ticket: dict) -> bool:
     return (project_name == _USP_PRODUCT_NAME or project_id == "000") and ttype in _USP_BASELINE_TICKET_TYPES
 
 
+def _is_usp_requirement_or_bug_ticket(ticket: dict) -> bool:
+    """USP产品 的需求单 / Bug 单（含版本待定 feature/bug 与基线 requirement/fix）。"""
+    t = ticket or {}
+    project_name = str(t.get("project") or "").strip()
+    project_id = str(t.get("project_id") or "").strip()
+    ttype = str(t.get("type") or "").strip().lower()
+    return ((project_name == _USP_PRODUCT_NAME or project_id == "000")
+            and ttype in _USP_DEVELOPER_TICKET_TYPES)
+
+
 async def _has_usp_ticket_access(username: str) -> bool:
-    """Read the same persisted product access as the dashboard."""
+    """USP 需求单 / Bug 单提交资格：读取后端按当前 USP 版本参与人员名单算出的字段。"""
+    if not username:
+        return False
+    try:
+        from app.services.identity_service import IdentityService
+        user = await asyncio.to_thread(IdentityService.get_user, username)
+        return (user or {}).get("can_submit_usp_ticket") is True
+    except Exception:
+        logger.warning("读取 USP 提单权限失败", exc_info=True)
+        return False
+
+
+async def _has_usp_product_access(username: str) -> bool:
+    """USP 产品访问权限（非需求/Bug 类型历史校验用）。"""
     if not username:
         return False
     try:
@@ -4899,6 +4926,16 @@ class AiDiagnosisPlatform:
                             f"summary={str(quick_args.get('summary') or '')[:40]!r}"
                             + (f", project_hint={mention_hit.get('name')!r}"
                                if mention_hit else ""))
+            # 服务端兜底：诊断场景只要本轮要查知识库/历史工单，且规划器没选任何代码工具，
+            # 自动补一次 search_code（模型可继续按需选更精确的 lookup_fact/diff）。
+            # 不依赖模型「愿不愿意」触发，也不做关键词路由；纯闲聊/提单/短续接不补。
+            if (intent == "diagnosis"
+                    and _code_names
+                    and not any(n in _code_names for n, _ in plan)
+                    and any(n in ("search_kb", "search_history_tickets") for n, _ in plan)):
+                plan.append(("search_code", {"query": request.query}))
+                logger.info(f"[plan] 诊断资料查询未选代码工具，自动补查 search_code: "
+                            f"session={request.session_id}")
             return intent, plan
         except Exception as e:
             logger.warning(f"[plan] 规划失败，兜底 diagnosis+原话检索: {e}")
@@ -6696,6 +6733,12 @@ class AiDiagnosisPlatform:
 
         ticket = await self._build_ticket(session_id, agent_state, memory,
                                           prefill_project=agent_state.pending_prefill_project)
+        if _is_usp_requirement_or_bug_ticket(ticket) and not await _has_usp_ticket_access(created_by):
+            logger.warning(
+                f"[submit] 拒收非 USP 版本参与人员的 USP 需求/Bug 工单: "
+                f"session={session_id}, user={created_by}, type={ticket.get('type')}"
+            )
+            raise ValueError(_USP_TEAM_REQUIRED)
 
         # 同一会话多次转单：ticket_seq 自增，确保 external_id 唯一（不同话题各自独立工单）
         agent_state.ticket_seq += 1
@@ -7003,6 +7046,30 @@ class AiDiagnosisPlatform:
     # 快速提单（ORS-1332）：一句话提 bug/需求
     # ================================================================
 
+    async def _reject_usp_ticket_without_access(self, request, state: AgentState, memory,
+                                                   project: Optional[Dict[str, str]], ttype: str):
+        """USP 需求/Bug 仅限 USP 版本参与人员提交：名单外用户在快速提单分支直接拒绝并清状态。"""
+        if not project or not _is_usp_product_project(project):
+            return None
+        if _normalize_quick_type(ttype) not in ("bug", "feature"):
+            return None
+        if await _has_usp_ticket_access(getattr(request, "created_by", "") or ""):
+            return None
+        self._clear_quick_flow_state(state)
+        state.project_candidates = []
+        state.project_asked = False
+        state.project_ask_user_replied = False
+        _save_agent_state(memory, state)
+        await self._memory_manager.save_memory(memory)
+        logger.info(
+            f"[quick_ticket] 拒绝非 USP 版本参与人员提交 USP 需求/Bug: "
+            f"session={request.session_id}, user={getattr(request, 'created_by', '')!r}, type={ttype}"
+        )
+        data = await self._finalize_diagnosis(
+            request.session_id, state, "", "ask", _USP_TEAM_REQUIRED, streaming=True)
+        data["quick_ticket"] = {"ticket_type": ttype, "stage": "denied"}
+        return _USP_TEAM_REQUIRED, data
+
     async def _quick_ticket_branch(self, request, state: AgentState, memory,
                                    quick_call: Optional[dict] = None,
                                    project_hint: Optional[dict] = None):
@@ -7133,6 +7200,13 @@ class AiDiagnosisPlatform:
                     logger.info(f"[quick_ticket] 补描述前记下项目提及: "
                                 f"{state.quick_project['name']}({state.quick_project['code']}), "
                                 f"session={request.session_id}")
+            _denied = await self._reject_usp_ticket_without_access(
+                request, state, memory, state.quick_project, ttype)
+            if _denied:
+                text, data = _denied
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
             _save_agent_state(memory, state)
             await self._memory_manager.save_memory(memory)
             text = _build_quick_summary_ask(ttype)
@@ -7209,6 +7283,16 @@ class AiDiagnosisPlatform:
                     "summary": qt.get("summary"),
                     "stage": "project",
                 }
+                yield {"event": "token", "data": text}
+                yield {"event": "result", "data": data}
+                return
+
+        # ---- 2.5 USP 需求/Bug：仅 USP 版本参与人员可提（版本待定同受限） ----
+        if _is_usp_product_project(project):
+            _denied = await self._reject_usp_ticket_without_access(
+                request, state, memory, project, ttype)
+            if _denied:
+                text, data = _denied
                 yield {"event": "token", "data": text}
                 yield {"event": "result", "data": data}
                 return
@@ -7330,6 +7414,9 @@ class AiDiagnosisPlatform:
         version = None
         version_pending = False
         if _is_usp_product_project(project):
+            # USP 产品快速单只有需求/Bug 两类：仅 USP 研发名单成员可提交（版本待定同受限）
+            if not authenticated or not await _has_usp_ticket_access(created_by):
+                return {"code": 1, "message": _USP_TEAM_REQUIRED}
             if usp_version_pending:
                 version_pending = True
             else:
@@ -7337,8 +7424,6 @@ class AiDiagnosisPlatform:
                 if not version:
                     return {"code": 1,
                             "message": "USP产品的工单需要选择版本，或选择「版本待定」"}
-                if not authenticated or not await _has_usp_ticket_access(created_by):
-                    return {"code": 1, "message": _USP_VERSION_REQUIRED}
         state.quick_project = project
         state.quick_version = version
         state.problem_summary = str(qt.get("summary") or state.problem_summary)
@@ -7484,26 +7569,35 @@ class AiDiagnosisPlatform:
                 ticket["project_id"] = match.code
 
         baseline = _is_usp_baseline_ticket(ticket)
-        _ticket_is_usp = (
-            str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME
-            or str(ticket.get("project_id") or "").strip() == "000"
-        )
-        _usp_ver_obj = ticket.get("usp_version")
-        _has_concrete_usp_version = (
-            isinstance(_usp_ver_obj, dict)
-            and bool(str(_usp_ver_obj.get("semver") or "").strip())
-        )
-        if ((baseline or (_ticket_is_usp and _has_concrete_usp_version))
-                and (not authenticated or not await _has_usp_ticket_access(created_by))):
-            logger.warning(
-                f"[confirm] 拒收无产品访问权限的 USP 工单: "
-                f"session={session_id}, user={created_by}, "
-                f"type={ticket.get('type')}"
+        if _is_usp_requirement_or_bug_ticket(ticket):
+            if not authenticated or not await _has_usp_ticket_access(created_by):
+                logger.warning(
+                    f"[confirm] 拒收非 USP 版本参与人员的 USP 需求/Bug 工单: "
+                    f"session={session_id}, user={created_by}, "
+                    f"type={ticket.get('type')}"
+                )
+                return {"code": 1, "message": _USP_TEAM_REQUIRED}
+        else:
+            _ticket_is_usp = (
+                str(ticket.get("project") or "").strip() == _USP_PRODUCT_NAME
+                or str(ticket.get("project_id") or "").strip() == "000"
             )
-            return {
-                "code": 1,
-                "message": _USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED,
-            }
+            _usp_ver_obj = ticket.get("usp_version")
+            _has_concrete_usp_version = (
+                isinstance(_usp_ver_obj, dict)
+                and bool(str(_usp_ver_obj.get("semver") or "").strip())
+            )
+            if ((baseline or (_ticket_is_usp and _has_concrete_usp_version))
+                    and (not authenticated or not await _has_usp_product_access(created_by))):
+                logger.warning(
+                    f"[confirm] 拒收无产品访问权限的 USP 工单: "
+                    f"session={session_id}, user={created_by}, "
+                    f"type={ticket.get('type')}"
+                )
+                return {
+                    "code": 1,
+                    "message": _USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED,
+                }
 
         from ai.core.task_adapter import upsert_task
         ticket["ticket_seq"] = agent_state.ticket_seq + 1

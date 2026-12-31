@@ -39,7 +39,7 @@ def _patch(monkeypatch, *, state, rows, saved):
     monkeypatch.setattr(w, "load_state", lambda tid: state)
     monkeypatch.setattr(w, "load_comment_rows_after", lambda tid, after_id=0: rows)
 
-    def _save(tid, st, wm, rounds):
+    def _save(tid, st, wm, rounds, revision=None):
         saved.append({"task_id": tid, "state": st, "watermark": wm, "rounds": rounds})
         return True
 

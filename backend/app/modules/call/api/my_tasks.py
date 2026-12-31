@@ -4,9 +4,16 @@ MIGRATION.md 阶段 3：从 fqa/ticket 提取"我的工单"视角，
 提供请求方查看自己创建或参与的任务列表。
 """
 from fastapi import APIRouter, Depends, Query, HTTPException, Request
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 from app.core.database import get_async_db as get_db
+from app.core.usp_access import (
+    USP_PARTICIPANT_REQUIRED_MESSAGE,
+    can_submit_usp_ticket,
+    is_usp_requirement_or_bug_ticket,
+)
+from app.models.identity import UserDB
 from app.modules.tasks.schemas.ticket import (
     TicketListResponse, TicketQueryParams, TicketResponse
 )
@@ -106,8 +113,22 @@ async def create_my_task(
     try:
         from app.modules.tasks.schemas.ticket import TicketCreate
         ticket_create = TicketCreate(**ticket_data)
+        if is_usp_requirement_or_bug_ticket(ticket_create.project_name, ticket_create.project_id, ticket_create.ticket_type):
+            row = (await db.execute(select(
+                UserDB.id, UserDB.username, UserDB.status, UserDB.company_id,
+                UserDB.department_id, UserDB.usp_product_visible,
+            ).where((UserDB.username == username) | (UserDB.id == username)))).first()
+            current = ({
+                "id": row.id, "username": row.username, "status": row.status,
+                "company_id": row.company_id, "department_id": row.department_id,
+                "usp_product_visible": row.usp_product_visible,
+            } if row else {})
+            if not await can_submit_usp_ticket(db, current):
+                raise HTTPException(status_code=403, detail=USP_PARTICIPANT_REQUIRED_MESSAGE)
         comment_attachment_map = {}
         ticket = await TicketService.create_ticket(db, ticket_create, username, comment_attachment_map, token)
         return ticket
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"创建任务失败: {str(e)}")

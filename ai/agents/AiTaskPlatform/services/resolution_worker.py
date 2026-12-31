@@ -5,7 +5,7 @@
   - Worker 起 N（resolution_worker_concurrency，默认 10）个并行消费者协程
   - 每个消费者用 BRPOP 阻塞取一个任务，取到后独立并行处理，互不影响
   - 每个任务只做一轮 LLM 对话（快速简短），取材：ai_summary + 其后新评论 + description/diagnosis.solution
-  - 结果写 metadata_info.resolution_summary（草案），前端轮询读取回填
+  - 结果写 metadata_info.resolution_draft（草案），前端轮询读取回填
   - 无内容 → 不调 LLM，写空串（占位提示由前端 placeholder 控制）
 
 进程模型：
@@ -19,6 +19,7 @@ import time
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from uuid import uuid4
 
 from ai.config import get_ai_config
 from ai.core.logging import get_logger
@@ -31,6 +32,20 @@ from ai.agents.AiTaskPlatform.prompts import (
 )
 
 logger = get_logger("TASK_AGENT")
+
+# 与弹窗的 30 秒等待窗口保持一致。领取后每 4 秒续期，进程退出后可在窗口内接管。
+REQUEST_SECONDS = 30
+CLAIM_SECONDS = 12
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+def _owns_claim(meta, request_id, token, now):
+    return (_can_save(meta, request_id) and bool(token)
+            and meta.get("resolution_claim_token") == token
+            and (meta.get("resolution_claim_until") or "") > now.isoformat())
 
 
 async def _summarize_resolution(task_id: int, llm, request_id: str | None = None) -> tuple[str, bool]:
@@ -131,14 +146,15 @@ async def _summarize_resolution(task_id: int, llm, request_id: str | None = None
 
 def _can_save(meta: dict, request_id: str | None) -> bool:
     # 兼容旧队列中的纯数字 ID，但不允许旧任务覆盖新一轮或已确认的内容。
-    if meta.get("resolution_summary") or meta.get("resolution_gen_state") == "confirmed":
+    if meta.get("resolution_draft") or meta.get("resolution_summary") or meta.get("resolution_gen_state") == "confirmed":
         return False
     if request_id is None:
         return not meta.get("resolution_request_id")
     return meta.get("resolution_gen_state") == "pending" and meta.get("resolution_request_id") == request_id
 
 
-def _save_resolution_draft(task_id: int, summary_text: str | None, request_id: str | None) -> None:
+def _save_resolution_draft(task_id: int, summary_text: str | None, request_id: str | None,
+                           token: str | None = None) -> None:
     from app.models.task import Task
     from app.core.db import SessionLocal
 
@@ -147,19 +163,20 @@ def _save_resolution_draft(task_id: int, summary_text: str | None, request_id: s
         if not task:
             return
         meta = dict(task.metadata_info or {})
-        if not _can_save(meta, request_id):
+        if not request_id or not _owns_claim(meta, request_id, token, _utcnow()):
             logger.info("Resolution #%s: 跳过已取消、过期或已有结果的任务", task_id)
             return
         if summary_text is None:
             state = "failed"
         elif summary_text.strip():
             state = "done"
-            meta["resolution_summary"] = summary_text
-            meta["resolution_summary_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            meta["resolution_draft"] = summary_text
         else:
             state = "empty"
             meta["resolution_empty_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         meta["resolution_gen_state"] = state
+        for key in ("resolution_claimed", "resolution_claim_token", "resolution_claim_until"):
+            meta.pop(key, None)
         task.metadata_info = meta
         db.commit()
         logger.info("Resolution #%s: 已保存状态 %s", task_id, state)
@@ -169,55 +186,119 @@ def _pending_requests(limit: int) -> list[tuple[int, str]]:
     """仅扫描新协议且仍在等待窗口内的请求，避免恢复时重放过期积压。"""
     from app.core.db import SessionLocal
     from app.models.task import Task
+    from sqlalchemy import and_, or_
 
-    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+    now = _utcnow()
+    cutoff = (now - timedelta(seconds=REQUEST_SECONDS)).isoformat()
+    legacy_cutoff = (now - timedelta(seconds=CLAIM_SECONDS)).isoformat()
     meta = Task.metadata_info
     requested = meta["resolution_requested_at"].as_string()
     token = meta["resolution_request_id"].as_string()
+    until = meta["resolution_claim_until"].as_string()
     with SessionLocal() as db:
         return db.query(Task.id, token).filter(
             meta["resolution_gen_state"].as_string() == "pending",
             requested >= cutoff,
             token.isnot(None),
-            meta["resolution_claimed"].as_boolean().is_(None),
+            or_(until <= now.isoformat(),
+                and_(until.is_(None), or_(meta["resolution_claimed"].as_boolean().is_(None),
+                                          requested <= legacy_cutoff))),
         ).order_by(requested).limit(limit).all()
 
 
-def _claim_request(task_id: int, request_id: str) -> bool:
-    """Redis 与数据库扫描可能同时命中；行锁只在领取时持有。"""
+def _claim_request(task_id: int, request_id: str) -> str | None:
+    """Redis 和扫描用同一把行锁。每次接管换令牌，旧消费者不能覆盖新结果。"""
     from app.core.db import SessionLocal
     from app.models.task import Task
 
     with SessionLocal() as db:
         task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
         meta = dict(task.metadata_info or {}) if task else {}
-        if not _can_save(meta, request_id) or meta.get("resolution_claimed"):
+        now = _utcnow()
+        requested = meta.get("resolution_requested_at") or ""
+        if not _can_save(meta, request_id) or requested < (now - timedelta(seconds=REQUEST_SECONDS)).isoformat():
+            return None
+        until = meta.get("resolution_claim_until")
+        if until and until > now.isoformat():
+            return None
+        # 旧版只有布尔标记，按发起时间留出一次领取期。
+        legacy_cutoff = (now - timedelta(seconds=CLAIM_SECONDS)).isoformat()
+        if not until and meta.get("resolution_claimed") and requested > legacy_cutoff:
+            return None
+        token = uuid4().hex
+        task.metadata_info = {**meta, "resolution_claimed": True, "resolution_claim_token": token,
+                              "resolution_claim_until": (now + timedelta(seconds=CLAIM_SECONDS)).isoformat()}
+        db.commit()
+        return token
+
+
+def _renew_claim(task_id, request_id, token):
+    from app.core.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as db:
+        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
+        now = _utcnow()
+        meta = (task.metadata_info or {}) if task else {}
+        if not _owns_claim(meta, request_id, token, now):
             return False
-        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
-        if (meta.get("resolution_requested_at") or "") < cutoff:
-            return False
-        task.metadata_info = {**meta, "resolution_claimed": True}
+        task.metadata_info = {**meta, "resolution_claim_until": (now + timedelta(seconds=CLAIM_SECONDS)).isoformat()}
         db.commit()
         return True
 
 
-async def _process_one(task_id: int, llm, request_id: str | None = None) -> None:
-    if request_id:
+async def _keep_claim(task_id, request_id, token):
+    while True:
+        await asyncio.sleep(CLAIM_SECONDS / 3)
         try:
-            if not await asyncio.to_thread(_claim_request, task_id, request_id):
+            if not await asyncio.to_thread(_renew_claim, task_id, request_id, token):
                 return
         except Exception:
-            logger.exception("Resolution #%s: 领取失败，等待数据库扫描", task_id)
+            logger.exception("Resolution #%s: 续期失败，稍后重试", task_id)
+
+
+def _upgrade_legacy_request(task_id):
+    """旧队列只有工单号。先补请求 ID，使生成期间的撤销和评论变更同样有效。"""
+    from app.core.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as db:
+        task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
+        if not task or not _can_save(task.metadata_info or {}, None):
+            return None
+        request_id = uuid4().hex
+        task.metadata_info = {**(task.metadata_info or {}), "resolution_request_id": request_id,
+                              "resolution_gen_state": "pending", "resolution_requested_at": _utcnow().isoformat()}
+        db.commit()
+        return request_id
+
+
+async def _process_one(task_id: int, llm, request_id: str | None = None) -> None:
+    try:
+        if not request_id:
+            request_id = await asyncio.to_thread(_upgrade_legacy_request, task_id)
+            if not request_id:
+                return
+        token = await asyncio.to_thread(_claim_request, task_id, request_id)
+        if not token:
             return
-    try:
-        summary_text, _ = await _summarize_resolution(task_id, llm, request_id)
     except Exception:
-        logger.exception("Resolution #%s: 生成失败", task_id)
-        summary_text = None
+        logger.exception("Resolution #%s: 领取失败，等待数据库扫描", task_id)
+        return
+    heartbeat = asyncio.create_task(_keep_claim(task_id, request_id, token))
     try:
-        await asyncio.to_thread(_save_resolution_draft, task_id, summary_text, request_id)
-    except Exception:
-        logger.exception("Resolution #%s: 保存失败", task_id)
+        try:
+            summary_text, _ = await _summarize_resolution(task_id, llm, request_id)
+        except Exception:
+            logger.exception("Resolution #%s: 生成失败", task_id)
+            summary_text = None
+        try:
+            await asyncio.to_thread(_save_resolution_draft, task_id, summary_text, request_id, token)
+        except Exception:
+            logger.exception("Resolution #%s: 保存失败", task_id)
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 async def _consumer(queue_key: str, llm, stop_event: asyncio.Event) -> None:

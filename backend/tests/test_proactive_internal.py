@@ -23,7 +23,7 @@ pytestmark = pytest.mark.asyncio
 def database():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
-        for table in (Task.__table__, TaskComment.__table__, TaskAgentReplyOrigin.__table__,
+        for table in (Task.__table__, TaskComment.__table__, proactive.TaskAgentState.__table__, TaskAgentReplyOrigin.__table__,
                       proactive.TaskProactivePending.__table__):
             ddl = str(CreateTable(table).compile(engine)).replace("BIGINT", "INTEGER")
             connection.exec_driver_sql(ddl)
@@ -383,7 +383,14 @@ async def test_comment_survives_outbox_failure_and_recovers_once(local, monkeypa
         monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
         monkeypatch.setattr(TicketService, "_attach_comment_meta", AsyncMock())
         monkeypatch.setattr(proactive, "enqueue_comment", AsyncMock())
+        task = db.get(Task, 7)
+        task.metadata_info = {**task.metadata_info, "resolution_gen_state": "done",
+                              "resolution_draft": "旧草案", "custom": "保留"}
+        db.commit()
         first = await TicketService.add_comment(adapter, 7, TicketCommentCreate(content="评论必须保存"), "甲", {})
+        db.refresh(task)
+        assert "resolution_draft" not in task.metadata_info
+        assert task.metadata_info["ai_proactive_deferred"][0]["id"] == first.id
         await TicketService.update_comment(adapter, 1, TicketCommentUpdate(content="更正任务号"), {})
         other = await TicketService.add_comment(adapter, 7, TicketCommentCreate(content="随后删除"), "乙", {})
         await TicketService.delete_comment(adapter, other.id)
@@ -394,6 +401,9 @@ async def test_comment_survives_outbox_failure_and_recovers_once(local, monkeypa
         event.remove(engine, "before_cursor_execute", deny_write)
     now[0] += proactive.QUIET_SECONDS
     with Session(engine) as db:
+        meta = db.get(Task, 7).metadata_info
+        assert meta["custom"] == "保留" and meta["ai_summary_revision"]
+        assert "ai_summary" not in meta and "resolution_draft" not in meta
         assert db.get(TaskComment, first_id).content == "评论必须保存"
         assert db.get(TaskComment, 1).content == "更正任务号"
         assert proactive.due_tasks(db) == [7]
@@ -529,7 +539,8 @@ async def test_generic_ticket_edit_does_not_replace_runtime_fields(local, monkey
         monkeypatch.setattr(TicketService, "_get_user_map", AsyncMock(return_value={}))
         monkeypatch.setattr("app.modules.tasks.services.ticket_service.NotificationUtils.send_ticket_update_notification",
                             AsyncMock())
-        adapter = SimpleNamespace(commit=AsyncMock(side_effect=db.commit), execute=AsyncMock(side_effect=db.execute))
+        adapter = SimpleNamespace(commit=AsyncMock(side_effect=db.commit), execute=AsyncMock(side_effect=db.execute),
+                                  refresh=AsyncMock(side_effect=db.refresh))
         await TicketService.update_ticket(adapter, 7, TicketUpdate(metadata_info=form))
         db.expire_all()
         assert task.metadata_info == {"ai_participation_mode": "manual", "ai_proactive_reply_day_count": 2,

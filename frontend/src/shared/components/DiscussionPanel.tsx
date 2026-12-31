@@ -6,7 +6,9 @@
 // 微信化交互：消息引用（长按→引用；气泡内引用块可点击定位原消息）、长按操作菜单（引用/复制/删除）、气泡样式优化。
 import { useState, useRef, useEffect, useMemo, useCallback, Fragment } from 'react';
 import { Button, Toast, Popover } from 'tdesign-mobile-react';
-import { Paperclip, Send, Smile } from 'lucide-react';
+import { FilePenLine, Paperclip, Send, Smile } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import './ReleaseCard.css';
 import MarkdownRenderer, { ClipboardRefContext } from '@/shared/components/MarkdownRenderer';
 import AttachmentViewer, { type AttachmentViewItem } from '@/shared/components/AttachmentViewer';
 import AvatarImg from '@/shared/components/AvatarImg';
@@ -299,7 +301,7 @@ export default function DiscussionPanel({
   focusCommentId = null,
   focusAuthor = null,
 }: DiscussionPanelProps) {
-  const { username, name, avatarResourceId, hasPermission } = useAuthStore();
+  const { username, name, avatarResourceId, hasPermission, uspProductAccess } = useAuthStore();
   const canUseUspEnv = hasPermission(PERM_DISPATCH_DEV);
   // 长按操作菜单的浮层由 TDesign Mobile <Popover> 承载（自带箭头/动画/外点关闭）；
   // 通过「透明、pointer-events:none 的代理锚点」定位到被长按气泡的 rect，避免覆盖气泡交互。
@@ -1363,7 +1365,9 @@ export default function DiscussionPanel({
         <div ref={chatContentRef} className="detail-chat-messages__inner">
         {displayComments.length > 0 ? (
           displayComments.map((c, idx) => {
-            const authorName = c.created_by_name || c.created_by || '未知用户';
+            const release = c.created_by === 'system'
+              && /^USP v([^\s/\\?#]{1,100}) Release 草稿已就绪（(研发版(?:、客户版)?)）$/.exec(c.content);
+            const authorName = release ? '系统' : c.created_by_name || c.created_by || '未知用户';
             const isCurrentUser =
               (c.created_by?.toLowerCase() === username?.toLowerCase()) ||
               (c.created_by_name?.toLowerCase() === username?.toLowerCase()) ||
@@ -1435,6 +1439,18 @@ export default function DiscussionPanel({
                     )}
                     {/* [微笑] 等表情 shortcode → Markdown 图片（微信经典表情包） */}
                     {(() => {
+                      if (release) {
+                        const [, version, editions] = release;
+                        return (
+                          <section className="discussion-release" aria-label="Release 草稿">
+                            <strong><FilePenLine size={17} aria-hidden />USP v{version} · Release</strong>
+                            <span>{editions}草稿已就绪</span>
+                            {uspProductAccess
+                              ? <Link to={`/admin/usp?version=${encodeURIComponent(version)}&editRelease=1`}>查看并编辑 Release</Link>
+                              : <span>需要 USP 产品访问权限</span>}
+                          </section>
+                        );
+                      }
                       // 整条消息就是一个表情（WeChat 式单发表情）→ 跳过 Markdown 渲染，
                       // 直接展示 28px 图（与选择面板 / 行内一致）；仅独占一行、不放大
                       const solo = parseStandaloneEmoji(c.content);

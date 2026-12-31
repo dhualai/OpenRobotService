@@ -463,6 +463,28 @@ def _save_reply_origin(db, comment, trigger: str | None) -> None:
     db.add(TaskAgentReplyOrigin(comment_id=comment.id, trigger=trigger))
 
 
+class StaleDiscussion(Exception):
+    """生成回复期间，已读取的公开讨论发生编辑或删除。"""
+
+
+_UNCHECKED = object()
+
+
+def _invalidate_draft_for_reply(db, task_id, expected_revision=_UNCHECKED):
+    """与人工发言一致，新增公开回复后废弃旧讨论生成的草案。"""
+    from app.models.task import Task
+    from app.models.task_metadata import invalidate_resolution
+
+    task = db.query(Task).filter(Task.id == task_id).with_for_update().one()
+    meta = dict(task.metadata_info or {})
+    # 首次编辑前版本为 None，也必须比较。新增评论不会改变版本。
+    if expected_revision is not _UNCHECKED and meta.get("ai_summary_revision") != expected_revision:
+        raise StaleDiscussion(task_id)
+    invalidate_resolution(meta)
+    if meta != (task.metadata_info or {}):
+        task.metadata_info = meta
+
+
 def add_diagnosis_comment(
     task_id: int, draft, created_by: str = "U老师", *, trigger: str | None = None,
 ) -> bool:
@@ -493,6 +515,7 @@ def add_diagnosis_comment(
             created_by=created_by,
             is_public=True,
         )
+        _invalidate_draft_for_reply(db, task_id)
         _insert_ai_comment(db, comment, trigger)
         db.commit()
         return True
@@ -503,7 +526,8 @@ def add_diagnosis_comment(
         db.close()
 
 
-def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None) -> Optional[int]:
+def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | None = None,
+                                expected_revision=_UNCHECKED) -> Optional[int]:
     """简短回复写入 task_comments（用于 @AI 讨论/摘要/诊断），返回 comment_id。
 
     写库后回调后端 WS 广播（实时上屏，best-effort）。
@@ -517,10 +541,14 @@ def add_diagnosis_comment_short(task_id: int, content: str, *, trigger: str | No
     try:
         comment = TaskComment(task_id=task_id, content=content,
                               created_by="U老师", is_public=True)
+        _invalidate_draft_for_reply(db, task_id, expected_revision)
         _insert_ai_comment(db, comment, trigger)
         db.commit()
         db.refresh(comment)
         cid = comment.id
+    except StaleDiscussion:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         return None

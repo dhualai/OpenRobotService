@@ -110,6 +110,34 @@ describe('USP 产品页', () => {
     api.saveUspKnowledgeRelease.mockReset();
     api.saveUspKnowledgeRelease.mockImplementation(async (versionId: string, payload: object) => ({ ...editableRelease, ...payload, version_id: versionId, revision: 'r2' }));
   });
+  it('从讨论区卡片直达指定版本的编辑器，关闭后不重复弹出', async () => {
+    api.fetchUspKnowledgeRelease.mockImplementation(async (version_id: string) => ({ ...editableRelease, version_id }));
+    renderPage('/admin/usp?version=2.10.0&editRelease=1');
+    const dialog = await screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+    expect(dialog).toHaveTextContent('v2.10.0');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑 Release 与 tip' })).toBeNull());
+    const select = screen.getByRole('combobox', { name: '选择版本' });
+    await act(async () => { fireEvent.change(select, { target: { value: '2.11.0' } }); });
+    expect(api.fetchUspKnowledgeRelease).toHaveBeenLastCalledWith('2.11.0');
+    await act(async () => { fireEvent.change(select, { target: { value: '2.10.0' } }); });
+    expect(api.fetchUspKnowledgeRelease).toHaveBeenLastCalledWith('2.10.0');
+    expect(screen.queryByRole('dialog', { name: '编辑 Release 与 tip' })).toBeNull();
+  });
+
+  it('无权编辑的卡片访客仍按只读权限展示', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...editableRelease, can_edit: false });
+    renderPage('/admin/usp?version=2.11.0&editRelease=1');
+    expect(await screen.findByText(/没有 Release 编辑权限/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('卡片版本不存在时不能回落到另一个版本的编辑器', async () => {
+    renderPage('/admin/usp?version=2.3.1&editRelease=1');
+    expect(await screen.findByText(/卡片对应的版本不存在或已改号/)).toBeInTheDocument();
+    expect(api.fetchUspKnowledgeRelease).not.toHaveBeenCalled();
+  });
+
   afterEach(() => { cleanup(); useAuthStore.setState({ userId: '' }); vi.useRealTimers(); });
 
   it('版本排期：切换版本时，开发周和下一测试周跟随所选版本', async () => {

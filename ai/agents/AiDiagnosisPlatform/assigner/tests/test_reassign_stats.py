@@ -1,5 +1,7 @@
 """转派统计：三个固定信号、重新派单拆开、错派率分母不含未标注。"""
 
+from sqlalchemy import create_engine
+
 from ai.agents.AiDiagnosisPlatform.assigner.sync.reassign_stats import (
     _apply_comment_reasons,
     _unlabeled_groups,
@@ -583,3 +585,15 @@ class TestEmbedPath:
         (stub / "1_Pooling").mkdir()
         with pytest.raises(EmbeddingError, match="找不到 embedding 目录"):
             resolve_embed_model_path("/data/apps/missing/bge-other-zh-v1.5", str(stub))
+
+
+def test_reason_comments_only_use_public_rows(monkeypatch):
+    from ai.agents.AiDiagnosisPlatform.assigner.sync import history_indexer, reassign_stats
+
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(history_indexer, "_get_engine", lambda: engine)
+    with engine.begin() as db:
+        db.exec_driver_sql("CREATE TABLE task_comments(task_id INTEGER, content TEXT, created_at TEXT, is_public BOOLEAN)")
+        db.exec_driver_sql("INSERT INTO task_comments VALUES (7, ?, '1', 0), (7, ?, '2', 1)",
+                           ("重新指派原因：private", "重新指派原因：public"))
+    assert reassign_stats._load_reason_comments([7]) == {7: [{"created_at": "2", "reason": "public"}]}
