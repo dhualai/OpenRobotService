@@ -124,7 +124,7 @@
   "notes": "仅使用接口目录中非危险接口：storage.query / task.query / task.create。库位 id 需与 USP 平台库位 id 一致。",
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.3.0",
+    "skill_version": "0.4.0",
     "model": "deepseek-flash"
   }
 }

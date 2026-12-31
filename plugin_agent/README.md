@@ -30,7 +30,7 @@ python -m plugin_agent.agent.cli demo --case flow     # 示例模块目录的 TO
 | `catalog/scan_usp_routes.py`、`catalog/submissions/` | 静态扫描 USP 各模块 FastAPI/Flask 路由生成接口清单 CSV（2.11.4 导入源） |
 | `catalog/curated_interfaces*.json`、`build_catalog.py`、`usp_interface_catalog.json` | 历史：由上游两份 PDF 整理/校验的旧两族目录，用于生成示例版本快照 |
 | `agent/catalog_store.py` | 版本快照存储、版本号比较、Excel/CSV/JSON 接口清单导入、版本 diff、示例快照转换 |
-| `skill/VERSION`、`skill/SKILL.md`、`skill/references/` | 统一插件开发 Skill（云端 Agent 与开发者本地 Agent 用同一份；版本 0.3.0，按版本快照 + 模块目录） |
+| `skill/VERSION`、`skill/SKILL.md`、`skill/references/` | 统一插件开发 Skill（云端 Agent 与开发者本地 Agent 用同一份；版本 0.4.0，按版本快照 + 模块目录，含验证环境强制验证） |
 | `templates/PluginTemplate/` | 服务插件模板：`manifest.json` / `plugin.py` / `usp_client.py` / `config.example.json` / `README.md` / `tests/` |
 | `agent/catalog.py` | 接口目录加载/检索（按版本与模块过滤，`search_interfaces` / `get_interface`，支持路径/名称与同路径多候选） |
 | `agent/workspace.py` | 插件工作区（脚手架 + 沙箱内文件读写，禁止越界；注入 `usp_compat` 版本占位符） |
@@ -70,19 +70,33 @@ python -m plugin_agent.agent.cli catalog-import --usp-version 2.12.0 --files 任
 python -m plugin_agent.agent.cli run --requirement "……" --out plugin_agent/examples/<plugin-id>
 ```
 
-## Agent 工具环（11 个工具）
+## 验证环境（Skill 强制验证步骤）
+
+默认验证环境 `http://8.152.219.181:8100`（USP `2.11.4`）。密码不进仓库，需在 `ai/.env` 或进程环境变量配置：
+
+```bash
+PLUGIN_CENTER_VERIFY_BASE_URL=http://8.152.219.181:8100
+PLUGIN_CENTER_VERIFY_USERNAME=hujiannan
+PLUGIN_CENTER_VERIFY_PASSWORD=<验证环境账号密码>
+PLUGIN_CENTER_VERIFY_USP_VERSION=2.11.4
+```
+
+（兼容 `USP_VERIFY_*` 前缀。）`verify_in_environment` 会 RSA 登录验证环境、读取 `/monitorPlatform/admin/version` 并与目标 USP 版本比对；结果写入交付报告 `verification_env`，目标版本与验证环境版本不一致时标注 `version_match=false`。
+
+## Agent 工具环（12 个工具）
 
 `search_interfaces` / `get_interface` / `read_skill_reference` / `scaffold_plugin` /
 `list_files` / `read_file` / `write_file` / `validate_plugin` / `smoke_test` /
-`package_plugin` / `finish`。
+`verify_in_environment` / `package_plugin` / `finish`。
 
 硬约束（由工具而非 prompt 兜底）：
 - 文件读写限定在插件工作区目录内；
 - `validate_plugin` 拦截：未登记接口、manifest 接口声明与代码不一致、`danger=true` 接口未确认、`usp_compat` 版本字段缺失/越界、已移除接口、manifest/配置/schema 缺陷、pytest 失败；使用废弃接口给出 warning；
+- `verify_in_environment`：登录验证环境并校验版本，必须在 package 前通过；结果写入 `delivery_report.json` 的 `verification_env`；
 - `smoke_test` 启动本地 Mock USP（常用任务/库位接口保留有状态 mock；其余当前目录接口按 `response_example` 返回示例响应），
   `scenario=auto` 默认：目录包含库位+创建任务能力时跑 `full_empty_trigger`（`storage-01` FULL，`storage-02/03/04` EMPTY），
   连续跑 2 轮断言恰好创建 1 条 `pick(FULL)→drop(EMPTY)` 任务、无重复在途任务、仅调用当前目录接口、返回码全成功；其他模块插件自动跑 `basic`；
-- `finish` 拒绝提前结束：必须 validate + smoke 都通过且已 `package_plugin`；任何 `write_file` 都会使旧校验结果失效。
+- `finish` 拒绝提前结束：必须 validate + smoke + verify_in_environment 都通过且已 `package_plugin`；任何 `write_file` 都会使旧校验/冒烟/验证结果失效。
 
 ## 与正式版平台的边界（待对接）
 

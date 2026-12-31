@@ -28,7 +28,8 @@ def _build_system_prompt(catalog: Catalog, workspace_root: Path, model: str) -> 
 - 当前插件工作区（也是插件目录）：`{workspace_root}`；目录名 = 插件 id（`manifest.json` 的 `id` 必须与目录名一致）。
 - 当前 Skill 版本：`{skill_mod.current_version()}`；当前目标 USP 版本目录：`{catalog.usp_version}`（catalog_version `{catalog.catalog_version}`），共 {stats['interfaces']} 个可用接口，分布在 {stats['module_count']} 个模块：{module_summary}（USP 提供 {stats['usp_provides']} 个、客户回调 {stats['customer_provides']} 个；危险接口 {stats['danger_count']} 个；废弃接口 {stats['deprecated_interfaces']} 个）。
 - 只能使用当前版本目录中存在的接口（status=removed 的接口不在检索范围内）；优先避免废弃接口，必须使用时按 replaced_by/notes 处理；接口的 since_version/status/notes 是兼容性依据，manifest.usp_compat 记录目标版本与最低兼容版本。
-- 可用工具：search_interfaces / get_interface / read_skill_reference / scaffold_plugin / list_files / read_file / write_file / validate_plugin / smoke_test / package_plugin / finish。
+- 可用工具：search_interfaces / get_interface / read_skill_reference / scaffold_plugin / list_files / read_file / write_file / validate_plugin / smoke_test / verify_in_environment / package_plugin / finish。
+- 验证环境：Skill 强制要求在 Mock 冒烟后调用 verify_in_environment（登录 USP 验证环境校验版本）；交付报告会记录 verification_env。
 - 不要臆造接口路径或字段；接口信息必须来自 search_interfaces / get_interface。发现需求文字与接口目录冲突时，以接口目录为准并写进 README 的假设说明。
 - 结束时必须调用 finish 工具；若调用被拒绝，按返回的提示补齐步骤（validate_plugin → smoke_test → package_plugin）。
 """

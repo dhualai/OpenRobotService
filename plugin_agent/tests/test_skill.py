@@ -35,7 +35,7 @@ def test_skill_reference_rejects_traversal():
 def test_skill_states_core_rules():
     text = skill_mod.load_skill_text()
     for phrase in ("只用当前接口目录中存在的接口", "危险接口红线", "幂等", "validate_plugin", "smoke_test", "finish",
-                   "since_version", "min_usp_version", "catalog_version"):
+                   "since_version", "min_usp_version", "catalog_version", "verify_in_environment"):
         assert phrase in text
 
 
