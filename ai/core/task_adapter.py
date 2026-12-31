@@ -569,6 +569,17 @@ def upsert_task(ticket: dict, created_by: str = "",
             Task.external_id == fields["external_id"],
         ).with_for_update().first()
         if existing:
+            # 只允许重试更新仍未接手的新单或原草稿，迟到的请求返回已有结果。
+            if existing.status != TaskStatus.DRAFT and (
+                draft or existing.status != TaskStatus.NEW or existing.assigned_to
+                or (existing.metadata_info or {}).get("dispatch_waiting_start")
+            ):
+                db.expunge(existing)
+                return existing
+            if existing.status == TaskStatus.NEW and fields.get("curr_step_id") is None:
+                # 未传节点的重复请求不能抹掉首次提单自动初始化的节点。
+                fields["curr_step_id"] = existing.curr_step_id
+                fields["curr_step_name"] = existing.curr_step_name
             # 重复提单只替换提单模块维护的键，保留讨论、派单及其他模块的运行状态。
             previous = dict(existing.metadata_info or {})
             incoming = fields["metadata_info"]
