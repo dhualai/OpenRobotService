@@ -352,7 +352,6 @@ class DiscussFlow:
         from ai.agents.AiTaskPlatform.contexts.agent_state import (
             correction_context, discussion_snapshot, load_state, new_discussion,
         )
-        saved = {}
         investigation = turn = None
         _as_on = False
         if proactive:
@@ -1036,7 +1035,8 @@ class DiscussFlow:
         if comment_id and _as_on and turn and investigation.should_save(turn, guard):
             try:
                 from ai.agents.AiTaskPlatform.contexts.agent_state import save_investigation
-                save_investigation(task_id, comment_id, turn, saved.get("revision"))
+                # 使用发布时校验过的快照，状态读取降级时也保留版本保护。
+                save_investigation(task_id, comment_id, turn, ctx.discussion_revision)
             except Exception as exc:
                 logger.warning(f"[discuss] 取证索引保存失败 task={task_id}: {type(exc).__name__}")
 
