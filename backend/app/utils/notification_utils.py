@@ -1014,3 +1014,56 @@ class NotificationUtils:
 
         asyncio.get_event_loop().run_in_executor(_executor, _send)
         return {"code": 200, "message": "参与人通知已发送"}
+
+    @staticmethod
+    async def send_learning_reminder_notification(
+        course_title: str,
+        overdue_days: int,
+        uncompleted_courses: int,
+        uncompleted_questions: int,
+        user_names: List[str] = None,
+        token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """学习任务逾期提醒（复用模板 11）。
+
+        触发场景：课程/题目创建超过 LEARNING_REMINDER_OVERDUE_DAYS 天，用户仍未完成。
+        每日由 learning_reminder_worker 扫描命中后发送。
+
+        模板 11 字段顺序：[课程标题(thing33), 状态(phrase15), 未完成数量(thing13)]
+          - 标题位：课程标题（经 simplify_title 截断，≤20 字）
+          - 状态位：「学习逾期 N 天」
+          - 处理措施位：「还有 X 个课程、Y 道题目未完成」
+        """
+        def _send():
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    processed_title = loop.run_until_complete(
+                        NotificationUtils.simplify_title(course_title)
+                    )
+                finally:
+                    loop.close()
+
+                status_label = f"学习逾期{overdue_days}天"
+                action_detail = f"还有{uncompleted_courses}个课程、{uncompleted_questions}道题目未完成"
+
+                payload = NotificationUtils.instantiate_template(
+                    NotificationUtils.STEP_NOTIFICATION,
+                    processed_title,
+                    status_label,
+                    action_detail,
+                    user_names=user_names,
+                    url=f"{settings.FRONTEND_BASE_URL}/tasks/learning",
+                )
+                loop2 = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop2)
+                try:
+                    loop2.run_until_complete(NotificationUtils.send_notification(payload, token))
+                finally:
+                    loop2.close()
+            except Exception as e:
+                logger.error(f"发送学习逾期提醒失败 course={course_title}: {str(e)}")
+
+        asyncio.get_event_loop().run_in_executor(_executor, _send)
+        return {"code": 200, "message": "学习逾期提醒已发送"}

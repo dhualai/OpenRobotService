@@ -42,6 +42,10 @@ from app.services.requirement_review_service import (
     start_requirement_review_worker,
     stop_requirement_review_worker,
 )
+from app.services.learning_reminder_worker import (
+    start_learning_reminder_worker,
+    stop_learning_reminder_worker,
+)
 security = HTTPBearer()
 
 # 随 shutdown 执行的清理钩子（模块内按需 append）
@@ -137,12 +141,16 @@ async def startup_event():
     # 需求评审结算：截止前 24H 自动结算均分，≤3 分转入补充需求
     start_requirement_review_worker()
 
+    # 学习任务逾期提醒：课程/题目创建超过 N 天未完成，每日提醒用户还有多少课/题未学
+    start_learning_reminder_worker()
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
     stop_user_info_snapshot_scheduler()
-    stop_user_statistics_scheduler()
+    stop_user_statistics_snapshot_scheduler()
     stop_requirement_review_worker()
+    stop_learning_reminder_worker()
     for hook in _shutdown_hooks:
         try:
             hook()
