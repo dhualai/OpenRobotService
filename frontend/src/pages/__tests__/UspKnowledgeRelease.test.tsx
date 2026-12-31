@@ -41,6 +41,7 @@ describe('Release 人工编辑与审阅草稿', () => {
   it('按分析修订核对归属，失败重试不重复发布', async () => {
     const doc = { ...snapshot, draft_supported: true, evolution: {
       analysis_id: 'A1', analysis_revision: 2, publication_id: 'P1', status: 'failed', coverage: 'complete',
+      has_draft: true, can_review_published: true, draft_revision: 'D1',
       required_actions: [], progress: {}, sources: { '1': '支持库区' },
       items: [{ item_id: '1', sources: ['1'], kind: '待核对', name: '库区筛选', can_create: true }],
       features: [{ feature_id: 'F08', name: '任务列表', platform: '调度', scope: '原有列表筛选' }],
@@ -54,9 +55,17 @@ describe('Release 人工编辑与审阅草稿', () => {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'F08' } });
     expect(screen.getByText(/原有列表筛选/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('核对依据'), { target: { value: '沿用原有筛选' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存到草稿' }));
+    await waitFor(() => expect(api.reviseReleaseItem).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
+      target: 'draft', draft_revision: 'D1',
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '核对已发布归属' }));
+    fireEvent.click(screen.getByRole('button', { name: '核对归属' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'F08' } });
+    fireEvent.change(screen.getByLabelText('核对依据'), { target: { value: '核对正式发布' } });
     fireEvent.click(screen.getByRole('button', { name: '保存归属' }));
     await waitFor(() => expect(api.reviseReleaseItem).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
-      analysis_id: 'A1', analysis_revision: 2, item_id: '1', publication_id: 'P1', feature_id: 'F08',
+      analysis_id: 'A1', analysis_revision: 2, item_id: '1', publication_id: 'P1', feature_id: 'F08', target: 'published',
     })));
     fireEvent.click(screen.getByRole('button', { name: '重试同步' }));
     await waitFor(() => expect(api.retryReleaseSync).toHaveBeenCalledWith('2.11.0', 'P1'));

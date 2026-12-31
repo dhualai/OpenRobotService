@@ -529,6 +529,8 @@ def release_write_db(db: Session = Depends(get_db)):
 
 
 class AttributionUpdate(BaseModel):
+    target: str | None = Field(default=None, pattern="^(draft|published)$")
+    draft_revision: str | None = Field(default=None, max_length=64)
     model_config = ConfigDict(extra="forbid")
 
     analysis_id: str = Field(max_length=32)

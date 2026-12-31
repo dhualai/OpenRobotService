@@ -113,7 +113,7 @@ def _prepare(sessions, event_id, task_id, now):
         if binding and binding.get("id") != event.id:
             event.status = "cancelled"
             return None, None
-        ready = drafts_ready(meta)
+        ready = job.get("status") == "completed" and job.get("generated_pair", drafts_ready(meta))
         if (ready and binding and not meta.get("delivery_scope_id")
                 and meta.get("release_snapshot") and not data.get("comment_id")):
             # 生成提交后到发卡前也可能补进新的交付。旧稿只供对照，不通知就绪。
@@ -186,19 +186,6 @@ def _delivery_payload(sessions, event_id, task_id, token, action):
 def _send(payload):
     # 微信客户端内部使用同步 I/O，沿用通知线程中的独立事件循环，避免阻塞请求。
     return asyncio.run(asyncio.wait_for(NotificationUtils.send_notification(payload, None), timeout=30))
-
-
-def resume_card(db, binding):
-    """人工补齐时只唤醒原交接的卡片，绝不重新发送已结束的通知。"""
-    event = db.get(NotificationOutbox, binding["id"], with_for_update=True, populate_existing=True)
-    if not event or event.task_id != binding["task_id"] or event.payload.get("comment_id"):
-        return
-    if event.status == SENDING:
-        event.payload = {**event.payload, "watch": True}
-    elif event.status in {"sent", "failed", "cancelled"}:
-        event.payload = {**event.payload, "delivery_status": event.status}
-        event.status = CARD_ONLY
-        event.scheduled_at = min(event.scheduled_at, datetime.utcnow())
 
 
 def _finish(sessions, event_id, token, result, now):

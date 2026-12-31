@@ -136,7 +136,7 @@ def _source_candidates(db, version_id, sources):
             yield candidate
 
 
-def publish_catalog_changes(db, row, content, suggestions, previous, actor, trusted, *, preserved=()):
+def publish_catalog_changes(db, row, content, suggestions, previous, actor, trusted, *, preserved=(), scope_id=None):
     """Use fixed evidence for scoped releases and live sources for legacy publications."""
     from app.modules.admin.services.usp_release_ai import COMPLETED_STATUSES, _visible_tasks
 
@@ -150,7 +150,7 @@ def publish_catalog_changes(db, row, content, suggestions, previous, actor, trus
     published = []
     used_sources = set()
     source_targets = {}
-    scope_id = (row.version_meta or {}).get("delivery_scope_id")
+    scope_id = scope_id or (row.version_meta or {}).get("delivery_scope_id")
     frozen = {}
     if scope_id:
         for record in db.scalars(select(DeliverySource).where(

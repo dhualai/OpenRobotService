@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from app.modules.admin.services.usp_release_content import (
     MAX_CONTENT_BYTES, PUBLIC_NOTICE, digest, locked_row, public_version_id,
 )
-from app.modules.admin.services.usp_release_binding import drafts_ready
+
 from app.modules.admin.services.usp_release_features import publish_catalog_changes, release_bullets
 
 
@@ -67,6 +67,9 @@ def release_view(row, *, can_edit=False, db=None):
             if db is not None:
                 from app.modules.admin.services.usp_release_review import view
                 result["evolution"] = view(db, meta)
+        if meta.get("draft_attributions"):
+            from app.modules.admin.services.usp_release_inputs import digest as input_digest
+            handoff_key += "|" + input_digest(meta["draft_attributions"])
         # 卡片发送后交付仍可能变化。保留两份人工草稿，只让旧编辑器失效。
         if (db is not None and not meta.get("delivery_scope_id")
                 and meta.get("release_snapshot") and handoff.get("task_id")):
@@ -258,12 +261,11 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     else:
         meta["release_draft"] = record
     generation = meta.get("release_generation")
-    if generation and generation.get("status") != "completed" and (publish or drafts_ready(meta)):
+    if generation and generation.get("status") != "completed" and publish:
         meta["release_generation"] = {"task_id": generation["task_id"], "status": "superseded"}
-    if not publish and drafts_ready(meta) and meta.get("release_handoff"):
-        from app.modules.admin.services.usp_release_handoff import resume_card
-        resume_card(db, meta["release_handoff"])
-    row.version_meta = {**meta, "configuration_locked": True}
+    if publish or publish_customer:
+        meta["configuration_locked"] = True
+    row.version_meta = meta
     if commit:
         db.commit()
     return release_view(row, can_edit=True)

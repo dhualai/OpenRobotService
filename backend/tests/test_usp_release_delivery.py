@@ -454,7 +454,7 @@ def test_late_result_invalidated(lab, change_kind):
 
 
 @pytest.mark.asyncio
-async def test_manual_recovery_after_failure_only_posts_card(lab):
+async def test_manual_draft_after_failure_does_not_rearm_card(lab):
     from datetime import timedelta
     sessions, sent, _ = lab
     job = claimed_job(sessions)
@@ -469,7 +469,7 @@ async def test_manual_recovery_after_failure_only_posts_card(lab):
         await handoff.process_due(sessions, NOW + timedelta(minutes=2))
     sent.assert_awaited_once()
     with sessions() as db:
-        assert len(db.scalars(select(TaskComment)).all()) == 1
+        assert not db.scalar(select(TaskComment))
 
 
 @pytest.mark.asyncio
