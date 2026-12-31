@@ -1148,6 +1148,11 @@ def task_adapter(monkeypatch):
     task_mod.TaskParticipant = object
     monkeypatch.setitem(sys.modules, "app.models.task", task_mod)
 
+    metadata_mod = types.ModuleType("app.models.task_metadata")
+    metadata_mod.final_resolution = lambda meta: None
+    metadata_mod.invalidate_resolution = lambda meta: None
+    monkeypatch.setitem(sys.modules, "app.models.task_metadata", metadata_mod)
+
     database_mod = types.ModuleType("app.core.database")
     database_mod.db_manager = types.SimpleNamespace(get_user=lambda u: None)
     monkeypatch.setitem(sys.modules, "app.core.database", database_mod)
@@ -1511,3 +1516,60 @@ async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(platform,
     assert res["code"] == 1
     assert "版本参与人员" in res["message"]
     assert called["upsert"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("candidate", "expected"), [("甲工", "[指定处理人：甲工] "), ("乙工", ""), ("工程师", ""), (None, "")])
+@pytest.mark.parametrize("save_draft", [True, False])
+async def test_named_quick_ticket_description_survives_project_and_confirm(
+    platform, make_state, make_request, monkeypatch, candidate, expected, save_draft
+):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    state = make_state()
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(platform, "_quick_project_pool", AsyncMock(return_value=[{"name": "客户项目", "code": "7"}]))
+    monkeypatch.setattr(pipeline_mod, "_assignee_is_real", lambda name: name in {"甲工", "乙工"})
+    req = make_request(query="给甲工提单，工程师需要支持导出", session_id=state.session_id)
+    call = {"ticket_type": "feature", "summary": "支持导出"}
+    if candidate:
+        call["requested_assignee"] = candidate
+    async for _ in platform._quick_ticket_branch(req, state, memory, call):
+        pass
+    state = pipeline_mod._load_agent_state(memory.metadata)
+    reply = make_request(query="1", session_id=state.session_id)
+    events = [ev async for ev in platform._quick_ticket_branch(reply, state, memory)]
+    draft = next(ev["data"]["draft"] for ev in events if ev["event"] == "status" and "draft" in ev["data"])
+    assert draft["description"] == expected + "支持导出"
+    assert draft["title"] == "支持导出"
+    save = Mock(return_value=SimpleNamespace(id=99))
+    monkeypatch.setitem(sys.modules, "ai.core.task_adapter", SimpleNamespace(upsert_task=save))
+    monkeypatch.setattr(platform, "_attach_chat_snapshot", AsyncMock())
+    monkeypatch.setattr(platform, "_resolve_project", AsyncMock(return_value=None))
+    result = await pipeline_mod.AiDiagnosisPlatform.confirm_submit(platform, state.session_id,
+        overrides={"description": "支持批量导出"}, created_by="tester", save_draft=save_draft)
+    assert result["code"] == 0
+    assert save.call_args.args[0]["description"] == expected + "支持批量导出"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate,expected", [("甲工", "[指定处理人：甲工] "), ("乙工", ""), ("丙工", ""), ("", "")])
+async def test_normal_ticket_assignee_scoped_to_current_user_turns(
+    platform, make_state, monkeypatch, candidate, expected
+):
+    import json
+
+    state = make_state()
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    memory.turns = [{"role": "user", "content": "上一单给乙工"},
+                    {"role": "user", "content": "导出失败，这一单给甲工"},
+                    {"role": "assistant", "content": "丙工曾处理类似问题"}]
+    state.context_start = 1
+    monkeypatch.setattr(pipeline_mod, "_assignee_is_real", lambda name: True)
+    platform._llm_client.complete = AsyncMock(return_value=json.dumps({
+        "description": "导出失败", "requested_assignee": candidate}))
+    draft = await platform._build_ticket(state.session_id, state, memory)
+    assert draft["description"] == expected + "导出失败"
+    assert bool(draft.get("requested_assignee")) == bool(expected)
