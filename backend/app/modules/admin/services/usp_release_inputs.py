@@ -2,7 +2,6 @@
 from datetime import datetime
 from hashlib import sha256
 import json
-import os
 from uuid import uuid4
 
 from sqlalchemy import inspect, or_, select
@@ -153,9 +152,12 @@ def invalidate(db, meta):
 
 def freeze(db, version, ticket, meta):
     invalidate(db, meta)
-    # Opt in on a real release entry only. Never switch an existing version back to legacy writes.
-    enabled = {v.strip() for v in os.getenv("USP_RELEASE_EVOLUTION_VERSIONS", "").split(",")}
-    if version.version_id in enabled and not meta.get("evolution_enabled"):
+    # 只在首次交接时选择流程。知识库历史稿、已发布版本和旧交接沿用原路径。
+    # 预建版本单、配置锁定或提前保存草稿均不代表已经发布。
+    if "evolution_enabled" not in meta and not any(meta.get(key) for key in (
+        "release", "release_state", "customer_release_state", "release_publications",
+        "release_handoff", "delivery_scope_id", "release_generation", "publication_seq",
+    )):
         from app.models.usp_release import RELEASE_TABLES
         schema = inspect(db.connection())
         if all(schema.has_table(model.__tablename__) for model in RELEASE_TABLES):

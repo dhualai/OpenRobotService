@@ -39,7 +39,6 @@ def agent(monkeypatch):
         return json.dumps({**request, "items": items})
 
     monkeypatch.setattr(analysis.llm_client, "get_llm_client", lambda: SimpleNamespace(complete=complete))
-    monkeypatch.setenv("USP_RELEASE_EVOLUTION_VERSIONS", V)
     return calls
 
 
@@ -57,6 +56,61 @@ def seed(sessions, monkeypatch):
                         status=TaskStatus.RESOLVED, metadata_info={"usp_version": V}))
         db.get(Task, 1590).assigned_to = EDITOR["username"]
         start(db)
+
+
+def test_first_entry_enables_evolution_and_preserves_it_on_reentry(lab):
+    sessions = lab[0]
+    with sessions.begin() as db:
+        for model in RELEASE_TABLES:
+            model.__table__.create(db.connection(), checkfirst=True)
+        row = db.get(UspVersion, V)
+        row.version_meta = {"origin": "calendar", "configuration_locked": True,
+                            "release_draft": {"content": "预先保存的草稿"}}
+        start(db)
+        first = row.version_meta
+        assert first["evolution_enabled"] is True
+        assert first["release_draft"]["content"] == "预先保存的草稿"
+    with sessions.begin() as db:
+        generation.cancel_entry(db, db.get(Task, 1590))
+        start(db)
+        current = db.get(UspVersion, V).version_meta
+        assert current["evolution_enabled"] is True
+        assert current["version_key"] == first["version_key"]
+        assert current["delivery_scope_id"] != first["delivery_scope_id"]
+
+
+@pytest.mark.parametrize("history", [
+    {"release_state": {"published_at": "2026-12-01", "content": "原研发稿"}},
+    {"customer_release_state": {"published_at": "2026-12-01", "content": "原客户稿"}},
+    {"release_publications": [{"id": "history"}]},
+    {"origin": "knowledge", "release": {"path": "team/USP/版本历史/旧版.md"}},
+    {"release_handoff": {"id": "legacy", "round": 3, "task_id": 1590}},
+])
+def test_historical_versions_stay_on_original_path(lab, history):
+    sessions = lab[0]
+    with sessions.begin() as db:
+        for model in RELEASE_TABLES:
+            model.__table__.create(db.connection(), checkfirst=True)
+        row = db.get(UspVersion, V)
+        row.version_meta = dict(history)
+        start(db)
+        assert not row.version_meta.get("evolution_enabled")
+        for key in history.keys() - {"release_handoff"}:
+            assert row.version_meta[key] == history[key]
+        assert not db.scalar(select(ReconcileJob))
+
+
+def test_finishing_migration_does_not_switch_an_active_handoff(lab):
+    sessions = lab[0]
+    with sessions.begin() as db:
+        start(db)
+        before = db.get(UspVersion, V).version_meta
+        assert not before.get("evolution_enabled")
+    with sessions.begin() as db:
+        for model in RELEASE_TABLES:
+            model.__table__.create(db.connection(), checkfirst=True)
+        start(db)
+        assert db.get(UspVersion, V).version_meta == before
 
 
 def publish(db, doc, customer=None):
