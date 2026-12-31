@@ -171,7 +171,11 @@ const bizCycleRange = (cycle: 'week' | 'month' | 'year'): { start: string; end: 
 
 // 从 URL 查询参数解析筛选状态的工具函数
 const parseFilterFromUrl = (params: URLSearchParams) => {
-  const rawRelevance = params.get('relevance') || 'mine';
+  // 相关性分类已简化为两个 tab（待我处理 / 我参与过）；URL 中的旧分类值（related/followed 等）
+  // 统一回退为「待我处理」，避免旧链接进入无选项可点的死状态。
+  const rawRelevanceParam = params.get('relevance') || 'mine';
+  const rawRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
+  // 默认状态集按分类分组（不同相关性 tab 有自己的默认状态口径）
   const defaults = DEFAULT_STATUS_BY_GROUP[statusGroup(rawRelevance)];
   const rawStatus = params.get('status');
   // 约定：URL 中缺失 status 时使用默认值；status=all 表示全部选中（无状态过滤）；否则按逗号分隔解析
@@ -202,10 +206,6 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
     const parsed = rawType.split(',').map((s) => s.trim()).filter(Boolean);
     typeFilter = parsed.length > 0 ? parsed : [...ALL_TYPE_VALUES];
   }
-  // 相关性分类已简化为两个 tab（待我处理 / 我参与过）；URL 中的旧分类值（related/followed 等）
-  // 统一回退为「待我处理」，避免旧链接进入无选项可点的死状态。
-  const rawRelevanceParam = params.get('relevance') || 'mine';
-  const normalizedRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
   // 业务周期：默认「本周」（按本周过滤）；week/month/year 之一；cycle=all 表示不限
   const rawBizCycleParam = params.get('cycle');
   const bizCycle = rawBizCycleParam === 'all'
@@ -226,7 +226,7 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
     statusFilter,
     priorityFilter,
     typeFilter,
-    relevanceFilter: normalizedRelevance,
+    relevanceFilter: rawRelevance,
     bizCycle,
     bizCategory,
     subFilter,
@@ -1194,7 +1194,6 @@ export default function TasksView() {
 
   // 状态/优先级等快捷筛选 chip 行已移除（图 1 排版）：所有筛选能力统一收敛到「全量筛选」弹窗
   const canViewAllTasks = hasPermission('frontend:task:all');
-  const filterChipsRef = useRef<HTMLDivElement>(null);
 
   // 从 URL 初始化筛选状态
   const initialFilter = useRef(parseFilterFromUrl(searchParams));
@@ -1999,16 +1998,6 @@ export default function TasksView() {
     setPage(1);
   };
 
-  // 项目过滤：点「全部」清空；点项目则切换选中（可多选）。切换后回到第一页。
-  const handleProjectChange = (value: string) => {
-    setProjectFilter((prev) => {
-      if (value === '') return [];
-      if (prev.includes(value)) return prev.filter((id) => id !== value);
-      return [...prev, value];
-    });
-    setPage(1);
-  };
-
 
   // 项目下拉选项：首项「全部」+ 名下项目（名称优先，回退编码）
   const projectOptions = useMemo<Array<{ value: string; label: string }>>(
@@ -2051,42 +2040,6 @@ export default function TasksView() {
     const exists = assignees.some((u) => u.username === creatorFilter);
     if (!exists) setCreatorFilter('');
   }, [assignees, creatorFilter]);
-
-  // 多选：单个状态点击切换选中/取消；'all' 表示全部选中
-  const handleStatusToggle = (value: string) => {
-    setStatuses((prev) => toggleStatus(prev, relevanceFilter, value));
-    setPage(1);
-  };
-
-  // 多选：单个优先级点击切换选中/取消；'all' 表示全选/取消全选；空时回退为全选
-  const handlePriorityToggle = (value: string) => {
-    setPriorityFilter((prev) => {
-      if (value === 'all') {
-        return sameSet(prev, ALL_PRIORITY_VALUES) ? [] : [...ALL_PRIORITY_VALUES];
-      }
-      if (prev.includes(value)) {
-        const next = prev.filter((v) => v !== value);
-        return next.length > 0 ? next : [...ALL_PRIORITY_VALUES]; // 至少保留一项
-      }
-      return [...prev, value];
-    });
-    setPage(1);
-  };
-
-  // 多选：单个类型点击切换选中/取消；'all' 表示全选/取消全选；空时回退为全选
-  const handleTypeToggle = (value: string) => {
-    setTypeFilter((prev) => {
-      if (value === 'all') {
-        return sameSet(prev, ALL_TYPE_VALUES) ? [] : [...ALL_TYPE_VALUES];
-      }
-      if (prev.includes(value)) {
-        const next = prev.filter((v) => v !== value);
-        return next.length > 0 ? next : [...ALL_TYPE_VALUES]; // 至少保留一项
-      }
-      return [...prev, value];
-    });
-    setPage(1);
-  };
 
   // 打开筛选弹窗：以当前生效的过滤值初始化草稿，弹窗内改动只作用于草稿
   const openFilterMenu = () => {
@@ -2519,26 +2472,6 @@ export default function TasksView() {
             </button>
           </div>
 
-          <div className="tasks-view__filter-row">
-            <div ref={filterChipsRef} className="tasks-view__filter-chips">
-              {relevanceOptions.map((option) => (
-                <button
-                  key={option.value}
-                  className={`tasks-view__filter-chip ${relevanceFilter === option.value ? 'is-active' : ''}`}
-                  onClick={() => { handleRelevanceChange(option.value); }}
-                >
-                  {option.label}
-                  <TaskCountBadge count={categoryCount(option.value)} />
-                </button>
-              ))}
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              <button
-                key="status_all"
-                className={`tasks-view__filter-chip ${sameSet(statusFilter, ALL_STATUS_VALUES) ? 'is-active' : ''}`}
-                onClick={() => { handleStatusToggle('all'); }}
-              >
-                全部
-              </button>
           {/* 相关性分类 tab（图 1 样式：选中黑底白字；数量角标贴 tab 边框右上角） */}
           <div className="tasks-view__relevance-tabs" role="tablist" aria-label="工单相关性分类">
             {relevanceOptions.map((option) => (
@@ -2582,8 +2515,6 @@ export default function TasksView() {
           )}
 
         </div>
-        </div>
-      </div>
 
       {/* 视图切换：普通列表 / 关系列表（选中浅蓝底 + 蓝字） */}
       <div className="tasks-view__view-toggle">
@@ -2630,11 +2561,6 @@ export default function TasksView() {
             </button>
           </div>
         )}
-      </div>
-
-      {/* 统计信息（图 1：「共 N 张工单」） */}
-      <div className="tasks-view__total" data-testid="tasks-total">
-        共 {total} 张工单
       </div>
 
       {/* 工单卡片列表：唯一滚动区（进详情/返回滚动位置靠这个容器，见 tasksListScroll） */}

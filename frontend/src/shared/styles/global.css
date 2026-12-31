@@ -5133,12 +5133,6 @@ html, body, #root {
   margin-bottom: 4px;
   padding: 0 4px;
 }
-/* 统计信息（图 1：「共 N 张工单」） */
-.tasks-view__total {
-  padding: 0 4px 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
 .tasks-view__view-toggle-track {
   display: inline-flex;
   padding: 3px;
