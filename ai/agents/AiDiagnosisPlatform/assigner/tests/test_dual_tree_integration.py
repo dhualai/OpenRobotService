@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -401,6 +402,53 @@ class TestDualTreeAdapterAndArbitration:
             source="resp_trees",
         )
 
+    @pytest.mark.parametrize("domain,expected", [("调度系统","pm1"), ("摇人吧","pm2")])
+    def test_vacancy_uses_business_coordinator_not_channel(self, domain, expected):
+        cat = self._sample_catalog()
+        cat.names.update(pm1="甲", pm2="乙")
+        cat.leaves[0].domain = domain
+        cat.leaves[0].engineer_ids = []
+        cfg = _cfg(product_coordinators={"调度系统":"甲","摇人吧":"乙"})
+        llm = _MockLlm([json.dumps({"domains":[{"name":domain,"weight":1}],
+                                     "leaves":[{"id":"s1","weight":1}]})])
+        result = asyncio.run(run_dual_tree(
+            _ticket(project_name="摇人吧服务号"), [_eng("u1","甲1"), _eng("u2","乙1")],
+            llm=llm, catalog=cat, config=cfg))
+        assert result.engineer_id == expected
+        assert "协助" in result.reasoning and len(llm.prompts) == 1
+
+    def test_specialties_survive_vector_failure_without_prefix_matching(self):
+        from dataclasses import replace
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.skill_recall import recall_skills
+        leaf = self._sample_catalog().leaves[0]
+        leaves = [replace(leaf, id=str(i), vehicle_models=[m])
+                  for i,m in enumerate(["AB1","AB12","AB12"])]
+        with patch("ai.core.embed.get_embed_client", AsyncMock(side_effect=RuntimeError)):
+            assert asyncio.run(recall_skills({"robot_type":"AB12"}, leaves)) == ["1","2"]
+
+    def test_coordinator_is_unique_active_and_never_falls_back_to_other_product(self):
+        from ai.agents.AiDiagnosisPlatform.assigner.settings import product_coordinator
+        cfg = _cfg(product_coordinators={"调度系统":"甲","摇人吧":"乙"})
+        assert product_coordinator(cfg,"摇人吧",{"a":"甲"}) == (None,None)
+        assert product_coordinator(cfg,"摇人吧",{"a":"乙","b":"乙"}) == (None,None)
+
+    def test_vector_context_reaches_both_decisions(self):
+        from dataclasses import replace
+        cat = self._sample_catalog()
+        cat.leaves.append(replace(cat.leaves[0], id="s2", name="厂商协议",
+                                  description="指令回执由适配核对", engineer_ids=["u2"]))
+        cfg = _cfg(dual_tree_perf={"skill_vectors":True, "llm_cache":False})
+        llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":1}],"leaves":[{"id":"s1","weight":1}]}',
+                        '{"engineer_id":"u2","reason":"请核对回执。"}'])
+        client = AsyncMock()
+        client.embed.return_value = [1,0]
+        client.embed_batch.return_value = [[0,1],[1,0],[0,1],[1,0]]
+        with patch("ai.core.embed.get_embed_client", AsyncMock(return_value=client)):
+            res = asyncio.run(run_dual_tree(_ticket(), [_eng("u1","甲"),_eng("u2","乙")],
+                                            llm=llm, catalog=cat, config=cfg))
+        assert res.profile["dual_tree"]["related_skill_ids"] == ["s2"]
+        assert len(llm.prompts) == 2 and all("指令回执由适配核对" in p for p in llm.prompts)
+
     def test_multi_candidate_triggers_llm_arbitration(self):
         cat = self._sample_catalog()
         engs = [
@@ -440,6 +488,92 @@ class TestDualTreeAdapterAndArbitration:
         assert "当前职责=调度统筹" not in llm.prompts[2]
         assert llm.prompts[2].count("：单车算路") == 1
         assert "常规路径规划、充电休息" not in llm.prompts[2]
+        assert "直接给接单同事" in llm.prompts[2]
+        assert "省去寒暄和身份介绍" in llm.prompts[2]
+        assert "直接维护" in llm.prompts[2] and "项目协调" in llm.prompts[2]
+        assert "联系对应厂家" in llm.prompts[2] and "自研车" in llm.prompts[2]
+
+    def test_unassigned_skill_explains_handoff_without_inheriting_an_owner(self):
+        from dataclasses import replace
+        cat = self._sample_catalog()
+        cat.leaves.append(replace(cat.leaves[0], id="gap", name="业务规则维护",
+                                  keywords=[], description="核实有效期与范围", engineer_ids=[]))
+        llm = _MockLlm([
+            '{"domains":[{"name":"调度系统","weight":0.9}],'
+            '"intake":{"product":"调度系统","channel":"服务号"},'
+            '"leaves":[{"id":"gap","weight":0.95}]}',
+            '{"engineer_id":"u2","reason":"请协助确认承接团队。"}',
+        ])
+        res = asyncio.run(run_dual_tree(
+            _ticket(title="在哪天到期", problem_description="想确认适用条件", project_name="摇人吧服务号"),
+            [_eng("u1", "甲"), _eng("u2", "乙")], llm=llm, catalog=cat,
+        ))
+        assert len(llm.prompts) == 2
+        assert "gap 业务规则维护" in llm.prompts[0] and "强提示" not in llm.prompts[0]
+        assert "未登记维护人的业务" in llm.prompts[1]
+        assert "核实有效期与范围" in llm.prompts[1]
+        trace = res.profile["dual_tree"]
+        assert trace["unassigned_skills"] == ["业务规则维护"]
+        assert trace["channel"] == "服务号" and trace["product"] == "调度系统"
+        assert all("技能" not in c["sides"] for c in res.candidates)
+
+    def test_no_second_lookup_for_explicit_empty_business_match(self):
+        llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":1}],"leaves":[]}'])
+        exp = DualTreeExperiment(self._sample_catalog(), semantic_skill_fallback=True,
+                                 auto_select_single_dept=True, merge_judge_weigh=True)
+        result = asyncio.run(exp.run({"title":"请确认范围"}, llm))
+        assert len(llm.prompts) == 1 and not result.unassigned_skills
+        assert all(p.sides == ["组织"] for p in result.people)
+
+    def test_unstaffed_domain_keeps_context_for_fallback(self):
+        cat = self._sample_catalog()
+        cat.departments.clear()
+        cat.leaves[0].engineer_ids.clear()
+        llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":1}],'
+                        '"intake":{"channel":"服务号","product":"调度系统"},'
+                        '"leaves":[{"id":"s1","weight":1}]}'])
+        route = {}
+        res = asyncio.run(run_dual_tree(_ticket(), [], catalog=cat, llm=llm, routing=route))
+        assert res is None and len(llm.prompts) == 1
+        assert route["channel"] == "服务号" and route["domains"] == "调度系统"
+        assert route["unassigned_skills"] == ["单车路径规划"]
+
+    @pytest.mark.parametrize("picked,reason", [
+        ("u2", "现场升级到 2.11.3 后，车辆在 80% 电量时仍申请充电。先由项目对接人核实现场配置与升级前的差异。\n如果调度未下发充电任务，再请适配同事协调厂家核对车端记录，现阶段还不能确定是哪一侧的问题。"),
+        ("u2", "先核实账号是否已开通。"),
+        ("u2", {"invalid": True}),
+        ("outside", "这是候选名单之外的理由。"),
+    ])
+    def test_arbitration_preserves_only_selected_text(self, picked, reason):
+        llm = _MockLlm([
+            '{"domains":[{"name":"调度系统","weight":0.9}]}',
+            '{"leaves":[{"id":"s1","weight":0.9}]}',
+            json.dumps({"engineer_id": picked, "reason": reason}, ensure_ascii=False),
+        ])
+        res = asyncio.run(run_dual_tree(
+            _ticket(), [_eng("u1", "徐浩南"), _eng("u2", "贾爽")],
+            llm=llm, catalog=self._sample_catalog(),
+        ))
+        assert len(llm.prompts) == 3
+        if picked == "u2" and isinstance(reason, str):
+            assert res.engineer_id == picked
+            assert res.reasoning == reason
+        else:
+            assert res.engineer_id in {"u1", "u2"}
+            assert res.reasoning == "本次未获得可展示的派单理由。"
+
+    def test_reason_redacts_values_without_replacing_the_explanation(self):
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import _public_reason
+
+        public = "请先查看 task-12345678 在 2.11.3 的执行记录，进度为 11%。"
+        assert _public_reason(public, [SimpleNamespace(user_id="11")]) == public
+        text = ("请 u1 协调厂家核实，地址 https://example.invalid/a，"
+                "密码为测试值，电话 13800000000，邮箱 a@example.invalid，"
+                "Authorization: Bearer example_only，先核实接口。")
+        result = _public_reason(text, [SimpleNamespace(user_id="u1")])
+        assert result.startswith("请 [人员标识] 协调厂家核实")
+        assert result.endswith("，先核实接口。")
+        assert all(v not in result for v in ("example", "测试值", "13800000000", "Bearer"))
 
     def test_explicit_preferred_leader_wins_over_skill_rank(self):
         cat = self._sample_catalog()
@@ -571,6 +705,31 @@ class TestDispatchFlowDualTreeFlow:
         out, _ = self._run_step7_fallback([_eng("u1", "甲"), _eng("u2", "乙")], _ticket(), "u2", ["u2"])
         assert out.engineer_id == "u2"
         assert out.decision_type == "fallback"
+
+    @pytest.mark.parametrize("code,name,scope,expected", [
+        ("000", "USP产品", "USP产品", "cfg"),
+        ("Leo_test", "已改名", "内部项目", "cfg"),
+        ("p1", "摇人吧服务号提单", "内部项目", "cfg"),
+        ("p2", "USP产品线交付", "现场项目", "contact"),
+    ])
+    def test_project_roles_only_apply_to_delivery(self, code, name, scope, expected):
+        flow = DispatchFlow()
+        flow._config = _cfg()
+        project = SimpleNamespace(code=code, name=name, contact_person_id="contact",
+                                  project_manager_id="pm", project_manager="负责人")
+        with (
+            patch.object(flow, "_load_project_row", return_value=project),
+            patch.object(flow, "_config_project_manager", return_value=("cfg", "兜底")),
+            patch.object(flow, "_active_users", return_value={"pm":"负责人", "contact":"对接", "cfg":"兜底"}),
+            patch.object(flow, "_resolve_creator_id", return_value=None),
+            patch.object(flow, "_resolve_prev_assignee_id", return_value=None),
+            patch("ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter.run_dual_tree",
+                  new=AsyncMock(return_value=None)) as dt,
+        ):
+            out = asyncio.run(flow.aassign(_ticket(project_id=code), [_eng("u1", "甲")]))
+        assert out.engineer_id == expected
+        assert dt.await_args.args[0].project_scope == scope
+        assert dt.await_args.args[0].project_manager_id == ("pm" if expected == "contact" else None)
 
     def test_severe_vague_honors_step7_without_dual_tree(self):
         out, dt_mock = self._run_step7_fallback(
@@ -800,6 +959,56 @@ class TestDualTreeHistoryRoute:
         assert tree_people[0].history_score == 0.7
         assert [(p.user_id, p.name, p.sides) for p in extras] == [("u2", "夏泽龙", [])]
         assert extras[0].history_score == 0.8
+
+    def test_shared_department_and_history_do_not_give_cross_product_duties(self, monkeypatch):
+        from dataclasses import replace
+        cat = self._catalog(members=["u1", "u2"])
+        cat.leaves.append(replace(cat.leaves[0], id="s2", domain="摇人吧",
+                                  name="工单详情", engineer_ids=["u1", "u2"]))
+        cat.departments.append(replace(cat.departments[0], id="o2", domain="摇人吧"))
+        self._patch_history(monkeypatch, {"u2": .99}, [{"engineer_id":"u2", "title":"旧单", "score":.99}])
+        llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":0.9}]}',
+                        '{"leaves":[{"id":"s1","weight":0.9}]}'])
+        res = asyncio.run(run_dual_tree(_ticket(), self._engs(), llm=llm, catalog=cat))
+        assert [c["engineer_id"] for c in res.candidates] == ["u1"]
+        assert len(llm.prompts) == 2
+
+    def test_scope_preserves_mixed_roles_and_vehicle_department(self):
+        from dataclasses import replace
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.adapter import _product_scope, _skill_context
+        cat = self._catalog(members=["u1", "u2", "unmapped"])
+        cat.leaves.append(replace(cat.leaves[0], id="s2", domain="摇人吧",
+                                  name="工单详情", engineer_ids=["u1", "u2"]))
+        cat.departments.extend([
+            replace(cat.departments[0], id="o2", domain="摇人吧"),
+            OrgNode("car", "车辆部", "车端软件", "", ["car-only", "u2"]),
+        ])
+        result = SimpleNamespace(domains=[{"name":"调度系统"}], events=[])
+        assert _product_scope(cat, result)[0] == {"u2", "unmapped", "car-only"}
+        person = PersonHit("u1", "甲", ["技能"], [])
+        assert _skill_context(cat, result, [person])[0]["u1"] == "单车路径规划"
+        result.domains.append({"name":"车端软件"})
+        excluded, org = _product_scope(cat, result, "car")
+        assert "u2" not in excluded and "car-only" in org
+        result.domains.append({"name":"摇人吧"})
+        duties = _skill_context(cat, result, [person])[0]["u1"]
+        assert "摇人吧/工单详情" in duties and "调度系统/单车路径规划" in duties
+
+    @pytest.mark.parametrize("project,expected", [("delivery", "u2"), ("Leo_test", "u1")])
+    def test_project_coordination_does_not_grant_product_ownership(self, project, expected):
+        from dataclasses import replace
+        cat = self._catalog(members=["u1", "u2"])
+        cat.leaves.append(replace(cat.leaves[0], id="s2", domain="摇人吧",
+                                  name="工单详情", engineer_ids=["u2"]))
+        llm = _MockLlm(['{"domains":[{"name":"调度系统","weight":0.9}],"intake":{"intent":"项目咨询"}}',
+                        '{"leaves":[{"id":"s1","weight":0.9}]}'])
+        res = asyncio.run(run_dual_tree(
+            _ticket(project_verified=True, project_id=project), self._engs(),
+            llm=llm, catalog=cat, contact_assignee_id="u2",
+        ))
+        assert res.engineer_id == expected
+        assert len(llm.prompts) == 2
+        assert all("工单详情" not in c["nodes"] for c in res.candidates)
 
     def test_apply_history_respects_top_n(self):
         eng_map = {f"u{i}": _eng(f"u{i}", f"人{i}") for i in range(5)}

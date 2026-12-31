@@ -384,6 +384,23 @@ class TestMergedJudgeWeigh:
             (e.action, e.node_id, e.state) for e in two.events
         ]
 
+    def test_small_product_catalog_scored_once_without_text_hits(self):
+        llm = _QueueLlm([self.MERGED_OK])
+        result = asyncio.run(self._exp(True).run({"title": "请协助定位", "project_name": "USP产品"}, llm))
+        assert len(llm.prompts) == 1 and "· id=s1 " in llm.prompts[0]
+        assert any("单车路径规划" in p.nodes for p in result.people)
+
+    def test_skill_response_recovers_numeric_ids_without_trusting_unknown_nodes(self):
+        from ai.agents.AiDiagnosisPlatform.assigner.dual_tree.algorithm import (
+            _skill_response, _skill_weights, parse_llm_object,
+        )
+
+        raw = '{"leaves":[{"id":"42,"weight":0.9},{"id":"43,"weight":0.8}]}'
+        assert parse_llm_object(raw) == {}
+        assert _skill_weights(_skill_response(raw), [SimpleNamespace(id="42")]) == {"42": 0.9}
+        assert _skill_response('{"leaves":[{"id":"42,"weight":bad}]}') == {}
+        assert not _skill_weights({"leaves": 123}, [])
+
     def test_merged_prompt_lists_nominated_leaves_and_domains(self):
         llm = _QueueLlm([self.MERGED_OK])
         asyncio.run(self._exp(True).run(dict(self.TICKET), llm))
