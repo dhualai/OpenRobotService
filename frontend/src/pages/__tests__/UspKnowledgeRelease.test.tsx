@@ -1,9 +1,10 @@
+import { useAuthStore } from '@/stores/auth';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UspKnowledgeRelease from '../admin/components/UspKnowledgeRelease';
 
 const api = vi.hoisted(() => ({
-  fetchUspKnowledgeRelease: vi.fn(), saveUspKnowledgeRelease: vi.fn(), fetchUspKnowledgeReleaseByPath: vi.fn(),
+  reviseReleaseItem: vi.fn(), retryReleaseSync: vi.fn(), fetchUspKnowledgeRelease: vi.fn(), saveUspKnowledgeRelease: vi.fn(), fetchUspKnowledgeReleaseByPath: vi.fn(),
   saveUspKnowledgeReleaseByPath: vi.fn(), fetchUspReleaseHistory: vi.fn(), fetchUspReleaseWorkOrders: vi.fn(), generateUspReleaseDraft: vi.fn(),
 }));
 vi.mock('@/api/usp', () => api);
@@ -17,13 +18,16 @@ const snapshot = {
   public_notice: 'Release 将公开，请勿包含敏感信息',
 };
 
-async function openEditor() {
+async function openEditor(inline = false) {
   fireEvent.click(await screen.findByRole('button', { name: '编辑 Release 与 tip' }));
-  return screen.findByRole('dialog', { name: '编辑 Release 与 tip' });
+  return screen.findByRole(inline ? 'region' : 'dialog', { name: '编辑 Release 与 tip' });
 }
 
 describe('Release 人工编辑与审阅草稿', () => {
+  const initialPermissions = useAuthStore.getState().permissions;
+  afterEach(() => { act(() => useAuthStore.setState({ permissions: initialPermissions })); });
   beforeEach(() => {
+    useAuthStore.setState({ permissions: [] });
     vi.resetAllMocks();
     api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot });
     api.fetchUspKnowledgeReleaseByPath.mockResolvedValue({ ...snapshot });
@@ -32,6 +36,161 @@ describe('Release 人工编辑与审阅草稿', () => {
     api.fetchUspReleaseHistory.mockResolvedValue({ items: [{ id: 'old-1', parent_id: null, content: '# 历史说明', tip: '历史 tip', updated_by_name: '历史作者', updated_at: '2026-12-09T10:00:00+08:00', source: 'usp' }], next_before: 'old-1' });
     api.fetchUspReleaseWorkOrders.mockResolvedValue({ items: [{ id: '001', title: '修复调度', status: '已完成' }] });
     api.generateUspReleaseDraft.mockResolvedValue({ content: '# AI 待审草稿', task_ids: ['001'] });
+  });
+
+  it('按分析修订核对归属，失败重试不重复发布', async () => {
+    const doc = { ...snapshot, draft_supported: true, evolution: {
+      analysis_id: 'A1', analysis_revision: 2, publication_id: 'P1', status: 'failed', coverage: 'complete',
+      required_actions: [], progress: {}, sources: { '1': '支持库区' },
+      items: [{ item_id: '1', sources: ['1'], kind: '待核对', name: '库区筛选', can_create: true }],
+      features: [{ feature_id: 'F08', name: '任务列表', platform: '调度', scope: '原有列表筛选' }],
+    } };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(doc);
+    api.reviseReleaseItem.mockResolvedValue(doc);
+    api.retryReleaseSync.mockResolvedValue(doc);
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByText(/功能归属/));
+    fireEvent.click(screen.getByRole('button', { name: '核对归属' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'F08' } });
+    expect(screen.getByText(/原有列表筛选/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('核对依据'), { target: { value: '沿用原有筛选' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存归属' }));
+    await waitFor(() => expect(api.reviseReleaseItem).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
+      analysis_id: 'A1', analysis_revision: 2, item_id: '1', publication_id: 'P1', feature_id: 'F08',
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '重试同步' }));
+    await waitFor(() => expect(api.retryReleaseSync).toHaveBeenCalledWith('2.11.0', 'P1'));
+    expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
+  });
+
+  it('阅读页不进入编辑即可发布已保存的两版草稿并完成版本单', async () => {
+    const done = vi.fn();
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, content: null, tip: '',
+      release_task_id: '1591', draft_content: '研发稿', customer_draft_content: '客户稿', draft_tip: '提示' });
+    api.saveUspKnowledgeRelease.mockResolvedValue({ ...snapshot, completed_release_task_id: '1591' });
+    render(<UspKnowledgeRelease versionId="2.11.0" onTaskCompleted={done} />);
+    fireEvent.click(await screen.findByRole('button', { name: '发布两版并完成工单' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', {
+      content: '研发稿', customer_content: '客户稿', tip: '提示', revision: 'rev-1', publish: true, publish_customer: true,
+    });
+  });
+
+  it('保存客户草稿后直接预览新稿并可用新 revision 发布两版，无需重新编辑', async () => {
+    const current = { ...snapshot, draft_supported: true, release_task_id: '1591', published_at: '2026-12-31',
+      customer_published_at: '2026-12-31', customer_content: '旧客户稿' };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(current);
+    api.saveUspKnowledgeRelease.mockResolvedValueOnce({ ...current, revision: 'rev-2', customer_draft_content: '# 新客户稿' })
+      .mockResolvedValueOnce({ ...current, release_task_id: null, completed_release_task_id: '1591', customer_content: '# 新客户稿' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑并发布 Release' }));
+    fireEvent.click(screen.getByRole('button', { name: '客户版' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '客户版发布说明' }), { target: { value: '# 新客户稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '研发版' }));
+    const save = screen.getByRole('button', { name: '保存草稿' });
+    const toolbar = screen.getByRole('group', { name: '切换编辑内容' }).parentElement!;
+    expect(toolbar).toContainElement(save);
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: '发布两版并完成工单' }));
+    fireEvent.click(save);
+    expect(await screen.findByRole('heading', { name: '新客户稿' })).toBeVisible();
+    expect(screen.queryByText('预览待发布稿')).toBeNull();
+    expect(api.saveUspKnowledgeRelease).toHaveBeenCalledTimes(1);
+    expect(api.saveUspKnowledgeRelease.mock.calls[0][1]).not.toHaveProperty('publish_customer');
+    const publish = screen.getByRole('button', { name: '发布两版并完成工单' });
+    expect(screen.getByRole('group', { name: '切换编辑内容' }).parentElement).toContainElement(publish);
+    fireEvent.click(publish);
+    expect(await screen.findByText(/版本单 #1591 已处理完成/)).toBeVisible();
+    expect(api.saveUspKnowledgeRelease).toHaveBeenLastCalledWith('2.11.0', expect.objectContaining({
+      revision: 'rev-2', customer_content: '# 新客户稿', publish: true, publish_customer: true,
+    }));
+  });
+
+  it('刷新、编辑、存草稿和再次发布都保留工单完成提示，且不重复触发完成回调', async () => {
+    const done = vi.fn();
+    const current = { ...snapshot, draft_supported: true, release_requires_both: true,
+      published_at: '2026-12-31', customer_published_at: '2026-12-31', resolved_release_task_id: '1591',
+      customer_content: '客户稿' };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(current);
+    api.saveUspKnowledgeRelease.mockResolvedValueOnce({ ...current, revision: 'rev-2', draft_content: '新版说明' })
+      .mockResolvedValueOnce({ ...current, content: '新版说明', revision: 'rev-3' });
+    render(<UspKnowledgeRelease versionId="2.11.0" onTaskCompleted={done} />);
+    const hint = /版本单 #1591 已处理完成/;
+    expect(await screen.findByText(hint)).toBeVisible();
+    const editor = within(await openEditor(true));
+    expect(screen.getByText(hint)).toBeVisible();
+    fireEvent.change(editor.getByRole('textbox'), { target: { value: '新版说明' } });
+    fireEvent.click(editor.getByText('保存草稿'));
+    expect(await screen.findByText(/已处理完成。当前有未发布的修改/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '发布两版' }));
+    await screen.findByRole('button', { name: '已发布' });
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('已发布版本先显示最新草稿，冲突后禁止重复提交', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, published_at: '2026-12-31',
+      customer_published_at: '2026-12-31', customer_content: '旧稿', customer_draft_content: '新稿' });
+    api.saveUspKnowledgeRelease.mockRejectedValueOnce(new Error('版本冲突'));
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByRole('button', { name: '预览待发布稿' }));
+    expect(screen.getByText('新稿')).toBeVisible();
+    expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '发布两版' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('版本冲突');
+    expect(screen.getByRole('button', { name: '发布两版' })).toBeDisabled();
+  });
+
+  it('两版已发布且同内容草稿不重复发布', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, published_at: '2026-12-31',
+      customer_published_at: '2026-12-31', customer_content: '客户稿', draft_content: snapshot.content });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    expect(await screen.findByRole('button', { name: '已发布' })).toBeDisabled();
+  });
+
+  it('关联版本单两版正文齐全即可一起发布，成功才显示处理完成', async () => {
+    const linked = { ...snapshot, draft_supported: true, release_task_id: '1590',
+      previous_drafts: { content: '旧研发内容', customer_content: '旧客户内容' },
+      review_items: [{ source: '18', outcome: '证据不足', reason: '需要核实车型' }],
+      draft_content: '审核后研发版', customer_draft_content: '客户稿' };
+    api.fetchUspKnowledgeRelease.mockResolvedValue(linked);
+    api.saveUspKnowledgeRelease.mockResolvedValue({ ...snapshot, completed_release_task_id: '1590' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑并发布 Release' }));
+    const dialog = within(await screen.findByRole('region', { name: '编辑 Release 与 tip' }));
+    expect(dialog.getByText(/#18 · 证据不足 · 需要核实车型/)).toBeInTheDocument();
+    const publish = dialog.getByRole('button', { name: '发布两版并完成工单' });
+    expect(dialog.queryByRole('button', { name: /仅发布/ })).toBeNull();
+    fireEvent.click(dialog.getByText(/查看上一轮草稿/));
+    expect(dialog.getByText('旧研发内容')).toBeVisible();
+    expect(dialog.getByText('旧客户内容')).toBeVisible();
+
+    const edition = dialog.getByLabelText('切换编辑内容');
+    const customerTab = within(edition).getByText('客户版');
+    const developer = dialog.getByRole('textbox', { name: 'Release 内容' });
+    const original = (developer as HTMLTextAreaElement).value;
+    fireEvent.change(developer, { target: { value: '未保存的研发稿' } });
+    fireEvent.click(customerTab);
+    expect(dialog.getByRole('textbox', { name: '客户版发布说明' })).toHaveValue('客户稿');
+    expect(customerTab).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(edition).getByText('版本 tip'));
+    fireEvent.click(within(edition).getByText('研发版'));
+    const restored = dialog.getByRole('textbox', { name: 'Release 内容' });
+    expect(restored).toHaveValue('未保存的研发稿');
+    fireEvent.change(restored, { target: { value: original } });
+    fireEvent.click(customerTab);
+    expect(dialog.queryByRole('checkbox', { name: /我已审核客户版/ })).toBeNull();
+    expect(publish).toBeEnabled();
+    const customer = dialog.getByRole('textbox', { name: '客户版发布说明' });
+    fireEvent.change(customer, { target: { value: '  ' } });
+    expect(publish).toBeDisabled();
+    fireEvent.change(customer, { target: { value: '已核对客户稿' } });
+    expect(publish).toBeEnabled();
+    fireEvent.click(publish);
+    await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
+      publish: true, publish_customer: true, customer_content: '已核对客户稿', content: '审核后研发版',
+    })));
+    expect(await screen.findByText(/版本单 #1590 已处理完成/)).toBeInTheDocument();
   });
 
   it('显示公开警告、tip、编辑人和时间，人工保存内容及 revision', async () => {
@@ -64,6 +223,68 @@ describe('Release 人工编辑与审阅草稿', () => {
     expect(screen.getByRole('textbox', { name: 'Release 内容' })).toHaveValue(snapshot.content);
   });
 
+  it('两版发布记录独立于草稿，原地预览和编辑保留未保存的 Markdown', async () => {
+    const published_at = '2026-12-31T01:37:34Z';
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, published_at,
+      customer_published_at: published_at, customer_content: '# 客户正文', draft_content: snapshot.content,
+      customer_draft_content: '# 客户草稿' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    expect(await screen.findAllByText('已发布')).toHaveLength(2);
+    expect(screen.getAllByText('有未发布修改')).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: '原始说明' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '客户版' }));
+    expect(screen.getByRole('heading', { name: '客户正文' })).toBeVisible();
+    fireEvent.click(screen.getByText('预览草稿'));
+    expect(screen.getByRole('heading', { name: '客户草稿' })).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    const editor = within(await openEditor(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.change(editor.getByRole('textbox'), { target: { value: '# 本地改动' } });
+    fireEvent.click(editor.getByText('预览修改'));
+    expect(editor.getByRole('heading', { name: '本地改动' })).toBeVisible();
+    expect(editor.queryByRole('textbox')).toBeNull();
+    fireEvent.click(editor.getByText('编辑 Markdown'));
+    expect(editor.getByRole('textbox')).toHaveValue('# 本地改动');
+    fireEvent.click(editor.getByText('取消'));
+    expect(screen.getByRole('heading', { name: '客户正文' })).toBeVisible();
+    expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
+  });
+
+  it('原地排版客户稿并切换预览不提交', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true,
+      release_requires_both: true, customer_content: '客户说明' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const editor = within(await openEditor(true));
+    fireEvent.click(editor.getByRole('button', { name: '客户版' }));
+    const source = editor.getByRole('textbox') as HTMLTextAreaElement;
+    source.setSelectionRange(0, 2);
+    fireEvent.click(editor.getByRole('button', { name: '加粗' }));
+    expect(source).toHaveValue('**客户**说明');
+    expect(editor.getByRole('button', { name: '发布两版' })).toBeEnabled();
+    fireEvent.click(editor.getByRole('button', { name: '预览修改' }));
+    expect(editor.getByText('客户').tagName).toBe('STRONG');
+    expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
+  });
+
+  it('允许独立发布时仅发布研发版不会公开客户稿', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, customer_draft_content: '内部草稿' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const editor = within(await openEditor(true));
+    fireEvent.click(editor.getByRole('button', { name: '仅发布研发版' }));
+    await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenCalledWith('2.11.0', {
+      content: snapshot.content, tip: snapshot.tip, revision: snapshot.revision, publish: true,
+    }));
+  });
+
+  it('只有研发稿发布时仍明确标出客户版未发布', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true,
+      published_at: '2026-12-31T01:37:34Z', customer_draft_content: '# 客户草稿' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    expect(await screen.findByText('已发布')).toBeVisible();
+    expect(screen.getByText('未发布')).toBeVisible();
+    expect(screen.getByText('草稿待审核')).toBeVisible();
+  });
+
   it('loads the stored AI draft and keeps the published content until explicit publication', async () => {
     const stored = { ...snapshot, draft_supported: true, draft_content: '# AI 已落库草稿' };
     api.fetchUspKnowledgeRelease.mockResolvedValue(stored);
@@ -71,14 +292,16 @@ describe('Release 人工编辑与审阅草稿', () => {
       ? { ...stored, content: payload.content, draft_content: null, revision: 'rev-3' }
       : { ...stored, draft_content: payload.content, revision: 'rev-2' });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
-    const dialog = await openEditor();
+    const dialog = await openEditor(true);
     const textarea = within(dialog).getByRole('textbox', { name: 'Release 内容' });
     expect(textarea).toHaveValue('# AI 已落库草稿');
     fireEvent.change(textarea, { target: { value: '# 已审核新版' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存草稿' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('region', { name: '编辑 Release 与 tip' })).not.toBeInTheDocument());
+    expect(screen.getByText('已审核新版')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '查看当前正文' }));
     expect(screen.getByText('原始说明')).toBeInTheDocument();
-    const review = await openEditor();
+    const review = await openEditor(true);
     fireEvent.click(within(review).getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(api.saveUspKnowledgeRelease).toHaveBeenLastCalledWith('2.11.0', {
       content: '# 已审核新版', tip: '原始 tip', revision: 'rev-2', publish: true,
@@ -92,7 +315,7 @@ describe('Release 人工编辑与审阅草稿', () => {
     api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true,
       draft_content: '- 支持语言包导入', feature_changes: [change] });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
-    const editor = within(await openEditor());
+    const editor = within(await openEditor(true));
     fireEvent.change(editor.getByRole('textbox', { name: 'Release 内容' }), { target: { value: '- 支持从 Excel 导入语言包' } });
     fireEvent.change(editor.getByRole('combobox', { name: '对应正文条目' }), { target: { value: '支持从 Excel 导入语言包' } });
     fireEvent.click(editor.getByRole('button', { name: '确认发布' }));
@@ -166,9 +389,43 @@ describe('Release 人工编辑与审阅草稿', () => {
     expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
   });
 
+  it('查看历史发布在工具栏下方展开并可阅读已发布两版和 tip', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true });
+    api.fetchUspReleaseHistory.mockResolvedValue({ items: [{ id: 'head', source: 'usp_editor',
+      content: '# 研发记录', customer_content: '# 客户记录', tip: '上线说明' }] });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看历史发布' }));
+    const panel = await screen.findByRole('region', { name: 'Release 历史' });
+    expect(panel.previousElementSibling).toHaveClass('release-toolbar');
+    fireEvent.click(await within(panel).findByRole('button', { name: /当前发布稿/ }));
+    for (const text of ['研发记录', '客户记录', '上线说明']) expect(within(panel).getByText(text)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '收起历史发布' }));
+    expect(panel).not.toBeInTheDocument();
+  });
+
+  it('一般编辑人员不显示开发工具或手动生成入口', async () => {
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const dialog = within(await openEditor());
+    expect(dialog.queryByText('开发工具')).toBeNull();
+    expect(dialog.queryByText(/生成 AI 草稿/)).toBeNull();
+    expect(api.fetchUspReleaseWorkOrders).not.toHaveBeenCalled();
+  });
+
+  it('自动生成失败时普通编辑人员仍可重新生成', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, generation_status: 'failed' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const dialog = within(await openEditor());
+    fireEvent.click(dialog.getByRole('button', { name: '重新生成 AI 草稿' }));
+    expect(await dialog.findByRole('checkbox', { name: /修复调度/ })).toBeInTheDocument();
+  });
+
   it('跨搜索选择字符串工单 ID，AI 仅填充可编辑草稿，必须人工保存', async () => {
+    useAuthStore.setState({ permissions: ['frontend:develop'] });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
     const dialog = await openEditor();
+    const tools = within(dialog).getByText('开发工具');
+    expect(tools.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(tools);
     fireEvent.click(within(dialog).getByRole('button', { name: '从工单生成 AI 草稿' }));
     expect(await within(dialog).findByRole('checkbox', { name: /修复调度.*已完成/ })).toBeInTheDocument();
     expect(within(dialog).getByText(/选择版本单后.*有权限查看的直接关联工单/)).toBeInTheDocument();
@@ -190,8 +447,12 @@ describe('Release 人工编辑与审阅草稿', () => {
 
   it('生成失败不改写正文也不保存，保留选择以供重试', async () => {
     api.generateUspReleaseDraft.mockRejectedValueOnce(new Error('生成失败'));
+    useAuthStore.setState({ permissions: ['frontend:develop'] });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
     const dialog = await openEditor();
+    const tools = within(dialog).getByText('开发工具');
+    expect(tools.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(tools);
     fireEvent.click(within(dialog).getByRole('button', { name: '从工单生成 AI 草稿' }));
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: /修复调度/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: '生成草稿' }));
@@ -206,8 +467,12 @@ describe('Release 人工编辑与审阅草稿', () => {
   it('取消生成后迟到结果不能覆盖人工草稿或自动保存', async () => {
     let finish: (value: unknown) => void = () => undefined;
     api.generateUspReleaseDraft.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    useAuthStore.setState({ permissions: ['frontend:develop'] });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
     const dialog = await openEditor();
+    const tools = within(dialog).getByText('开发工具');
+    expect(tools.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(tools);
     fireEvent.click(within(dialog).getByRole('button', { name: '从工单生成 AI 草稿' }));
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: /修复调度/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: '生成草稿' }));

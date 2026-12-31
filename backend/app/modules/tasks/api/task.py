@@ -3572,13 +3572,14 @@ async def complete_task_step(
 
     # ── 正常 step 推进时，可选指派下一阶段处理人，不选则保持当前处理人 ──
     assignee_update_detail = None
+    old_assignee = ticket.assigned_to
+    next_assignee = None
     if not is_special_step and body.next_assignee_id is not None:
         from app.models.identity import UserDB
         u_row = await db.execute(select(UserDB).where(UserDB.id == str(body.next_assignee_id)))
         next_assignee = u_row.unique().scalar_one_or_none()
         if next_assignee is None:
             raise HTTPException(status_code=400, detail="所选下一阶段处理人不存在")
-        old_assignee = ticket.assigned_to
         ticket.assigned_to = next_assignee.username
         ticket.assigned_by = username
         from datetime import datetime as _dt
@@ -3623,7 +3624,16 @@ async def complete_task_step(
     round_meta = {**round_meta, "bump_round": False, "round": 1}
     from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
 
-    await enqueue_on_release_step(db, ticket, old_step_name)
+    version_id = await enqueue_on_release_step(db, ticket, old_step_name)
+    deferred_users = set()
+    if version_id:
+        from app.modules.admin.services.usp_release_handoff import register
+        from app.modules.admin.services.usp_release_binding import require_publisher
+        if next_assignee:
+            await require_publisher(next_assignee.username)
+        deferred_users = await db.run_sync(
+            register, ticket, version_id, old_step_name, old_assignee, next_assignee, username,
+        )
     await db.commit()
 
     # 操作日志 + 系统评论
@@ -3670,6 +3680,8 @@ async def complete_task_step(
     try:
         op_side = _actor_side(ticket, current_user, username)
         step_notify_users = await _build_step_notify_users(db, ticket, op_side, username)
+        if deferred_users:
+            step_notify_users = [user for user in step_notify_users if user not in deferred_users]
         if step_notify_users:
             action_label = f"进入「{next_step.step_name}」，请确认新阶段"
             await NotificationUtils.send_step_notification(
@@ -3798,7 +3810,10 @@ async def negotiate_step(
     round_meta = _apply_step_update_meta(ticket, current_user, username)
     from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
 
-    await enqueue_on_release_step(db, ticket, old_step_name)
+    version_id = await enqueue_on_release_step(db, ticket, old_step_name)
+    if version_id:
+        from app.modules.admin.services.usp_release_handoff import register
+        await db.run_sync(register, ticket, version_id, old_step_name, ticket.assigned_to, None, username)
     await db.commit()
 
     user_name = current_user.get('name', username) if isinstance(current_user, dict) else getattr(current_user, "name", None) or username
@@ -4032,6 +4047,15 @@ async def reopen_step(
     ticket.curr_step_agreed = False
     ticket.step_negotiation_round = 0
     ticket.step_phase_round = 0  # 打回重开：阶段回合数归零，回到第一轮
+    if old_step_name == "发布" and ticket.task_type == TaskType.RELEASE:
+        from app.modules.admin.services.usp_release_generation import cancel_entry
+        await db.run_sync(cancel_entry, ticket)
+    if target_step.step_name == "发布":
+        from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
+        version_id = await enqueue_on_release_step(db, ticket, None)
+        if version_id:
+            from app.modules.admin.services.usp_release_handoff import register
+            await db.run_sync(register, ticket, version_id, None, ticket.assigned_to, None, username)
     # 打回提案按真实操作人侧别记录（已确认跟进的被代理人同属 creator 侧）；
     # 纯管理员/运维等非参与者 fallback 为 creator（打回语义即「轮到处理人确认」）
     ticket.step_last_updated_by = _actor_side(ticket, current_user, username) or _ACTOR_SIDE_CREATOR
@@ -5229,6 +5253,11 @@ async def _sync_duplicate_status(
             continue
 
         old_status_val = target_task.status.value if hasattr(target_task.status, 'value') else str(target_task.status)
+
+        if new_status in (TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVED):
+            from app.modules.admin.services.usp_release_binding import paired, ticket_version
+            if ticket_version(target_task) and await db.run_sync(paired, target_task):
+                continue
 
         # 直接 ORM 更新状态——跳过 update_task_status 的额外校验（管理员显式开启的策略）
         target_task.status = new_status

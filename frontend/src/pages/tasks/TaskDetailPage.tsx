@@ -2708,6 +2708,10 @@ export default function TaskDetailPage() {
           const isInProgress = (detail.status || '').toLowerCase() === 'in_progress';
           // FIX 工单"问题确认"步骤（sequence=1）可一键标记"不是问题"回到 NEW
           const isConfirmationStep = isFixLocal && currSeq === 1;
+          const binding = detail.metadata_info;
+          const releaseVersion = isReleaseLocal && typeof binding?.release_version === 'string' &&
+            (binding.release_product ?? 'usp') === 'usp' && !binding.ors_version && binding.trigger !== 'ors_manual' &&
+            !binding.release_version.toLowerCase().startsWith('ors:') ? binding.release_version.trim().replace(/^v(?=\d)/i, '') : '';
           const handleFinishTicket = async () => {
             if (!detail || !detailId) return;
             try {
@@ -2772,9 +2776,11 @@ export default function TaskDetailPage() {
                       <AppButton
                         size="small"
                         theme="primary"
-                        onClick={handleFinishTicket}
+                        onClick={releaseVersion
+                          ? () => navigate(`/admin/usp?version=${encodeURIComponent(releaseVersion)}&editRelease=1`)
+                          : handleFinishTicket}
                       >
-                        完成工单
+                        {releaseVersion ? '审核并发布 Release' : '完成工单'}
                       </AppButton>
                     ) : isInProgress && normalSteps.length > 0 && (
                       <AppButton

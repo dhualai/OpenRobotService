@@ -10,7 +10,7 @@ from sqlalchemy import BigInteger, Column, JSON, MetaData, String, Table, Text, 
 from sqlalchemy.orm import Session
 
 from app.core import llm_client
-from app.models.task import Task, TaskStatus, TaskType
+from app.models.task import RelationType, Task, TaskRelation, TaskStatus, TaskType
 
 
 ACTOR = {"id": "user-1", "username": "alice", "permissions": []}
@@ -50,12 +50,14 @@ def database():
         Column("task_id", BigInteger),
         Column("reviewer", String(50)),
         Column("submit_status", String(20)),
+        Column("value_point", Text),
     )
     relations = Table(
         "task_relations", metadata,
         Column("id", BigInteger, primary_key=True),
         Column("source_task_id", BigInteger),
         Column("target_task_id", BigInteger),
+        Column("relation_type", TaskRelation.relation_type.type, default=RelationType.SUBTASK),
     )
     documents = Table(
         "usp_release_documents", metadata,
@@ -139,7 +141,9 @@ def test_published_release_updates_catalog_used_by_next_version(database, ai):
          "platform": "通用支持", "scope_additions": ["通过 Excel 导入语言包"]},
         {"bullet": original, "task_ids": ["93"], "change_type": "新增", "name": "日语", "platform": "通用支持"},
     ]}, ensure_ascii=False)
-    draft = asyncio.run(service().generate_release_draft(database.db, None, "2.11.0", ["90"]))
+    # 手动选择工单仍兼容历史格式，自动发布单必须使用结构化协议。
+    draft = generate(database, ["91", "93"])
+    draft["customer_content"] = "客户版语言包说明"
     assert len(draft["feature_changes"]) == 1
     usp_release_generation.finish_generation(database.db, {"token": "test", "task_id": 90}, draft)
     first_view = usp_release_store.release_view(first, can_edit=True)
@@ -387,7 +391,8 @@ def test_generation_checks_current_status_before_calling_model(database, ai, ent
                  status=status, task_type=TaskType.REQUIREMENT)
     task_ids = [task_id for task_id, _, _ in unfinished]
     if has_fix:
-        add_task(database, 2382, title="修复预处理进度展示的兼容问题", task_type=TaskType.BUG)
+        add_task(database, 2382, title="修复预处理进度展示的兼容问题", task_type=TaskType.BUG,
+                 metadata_info={"usp_version": "2.11.2"})
         task_ids.append(2382)
     database.db.execute(database.documents.insert().values(
         version_id="2.11.1", content="已支持：" + "、".join(title for _, title, _ in unfinished),
@@ -409,6 +414,9 @@ def test_generation_checks_current_status_before_calling_model(database, ai, ent
         ai.factory.assert_not_called()
         return
 
+    if entry != "manual_tickets":
+        ai.complete.return_value = json.dumps({"changes": [{"sources": ["2382"], "name": "预处理",
+            "section": "问题修复", "platform": "调度基础", "change": "修复进度展示", "customer": "修复进度展示"}]})
     result = asyncio.run(service().generate_release_draft(database.db, actor, "2.11.2", selected))
     assert result["task_ids"] == (["2382"] if entry == "manual_tickets" else ["900", "2382"])
     payload = json.loads(ai.complete.await_args.kwargs["prompt"])
@@ -538,3 +546,23 @@ def test_redaction_expansion_cannot_exceed_output_budget(database, ai):
     with pytest.raises(HTTPException) as error:
         generate(database, ["1"])
     assert_http_error(error, 502)
+
+
+def test_manual_structured_preview_keeps_reviews_separate_from_public_content(database, ai):
+    add_task(database, 1, title="交接页面调整", task_type=TaskType.REQUIREMENT)
+    add_task(database, 2, title="仓库切换失败", task_type=TaskType.BUG)
+    add_task(database, 3, title="仅排查", task_type=TaskType.BUG)
+    ai.complete.return_value = json.dumps({
+        "changes": [
+            {"sources": ["1"], "section": "功能优化", "platform": "通用前端", "name": "交接页面",
+             "change": "交接页面调整。", "customer": "交接页面调整。"},
+            {"sources": ["2"], "section": "问题修复", "platform": "库位仓储平台", "name": "切换仓库",
+             "change": "修复仓库切换失败的问题", "customer": "修复仓库切换失败的问题"},
+        ],
+        "review_items": [{"source": "3", "outcome": "无需发布", "reason": "未复现"}],
+    })
+    draft = generate(database, ["1", "2", "3"])
+    assert {row["source"] for row in draft["review_items"]} == {"1", "3"}
+    assert [change["sources"] for change in draft["change_records"]] == [["2"]]
+    for doc in (draft["content"], draft["customer_content"]):
+        assert "仓库切换失败" in doc and "交接页面调整" not in doc and "未复现" not in doc

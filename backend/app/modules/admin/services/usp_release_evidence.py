@@ -95,6 +95,10 @@ async def enrich(db, version, sources, context, features, clean, *, authorizatio
     evidence = {}
     for s in sources:
         items = []
+        if s.get("_resolution"):
+            items.append({"ref": "resolution/" + s["id"], "kind": "resolution", "text": s["_resolution"]})
+        if s.get("_approved"):
+            items.append({"ref": "approved/" + s["id"], "kind": "approved", "text": s["_approved"]})
         for number, (kind, text) in s.get("_tasks", {}).items():
             items.append({"ref": f"zentao/{number}", "kind": kind, "text": clean(text)[:220]})
         if passages:

@@ -87,6 +87,7 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
     <MemoryRouter initialEntries={['/tasks/1300']}>
       <Routes>
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
+        <Route path="/admin/usp" element={<span>版本审核页</span>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -108,6 +109,22 @@ beforeEach(() => {
 afterEach(() => {
   clearToken();
   vi.unstubAllGlobals();
+});
+
+it('USP 发布末阶段进入审核，旧 ORS 单保留普通完成入口', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: 'v2.11.0' }, { curr_step_id: 3, curr_step_name: '发布' });
+  const enter = await screen.findByText('审核并发布 Release');
+  expect(screen.queryByText('完成工单')).not.toBeInTheDocument();
+  fireEvent.click(enter);
+  expect(await screen.findByText('版本审核页')).toBeInTheDocument();
+});
+
+it('同号 ORS 版本单可以照常完成', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: '2.11.0', trigger: 'ors_manual' }, { curr_step_id: 3, curr_step_name: '发布' });
+  expect(await screen.findByText('完成工单')).toBeInTheDocument();
+  expect(screen.queryByText('审核并发布 Release')).not.toBeInTheDocument();
 });
 
 describe('USP 快速单复用原有工单详情', () => {

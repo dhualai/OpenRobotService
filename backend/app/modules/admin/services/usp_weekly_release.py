@@ -3,7 +3,7 @@ from datetime import timedelta, timezone
 import logging
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.core.user_identity import user_keys
 from app.models.identity import UserDB
@@ -136,7 +136,8 @@ def _subtask_relations(db, task_ids, release_id):
     return relations
 
 
-def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
+def release_scope(row, release_id=None, *, product="usp", audit=False):
+    """版本页与自动生成共用同一组显式绑定及递归子任务。"""
     version = Task.metadata_info["ors_version" if product == "ors" else "usp_version"]
     version_number = func.coalesce(
         func.nullif(func.trim(version["semver"].as_string()), ""),
@@ -158,6 +159,9 @@ def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
         Task.status != TaskStatus.DRAFT,
         Task.metadata_info["usp_version_pending"].as_boolean().is_not(True),
     )
+    if audit:
+        can_inherit = and_(can_inherit, *eligible[1:], Task.metadata_info["ors_version"].as_string().is_(None))
+        eligible = eligible[:1]
     selected = select(Task.id, can_inherit.label("can_inherit")).where(*eligible, matches).cte(
         "usp_release_children", recursive=True
     )
@@ -165,8 +169,14 @@ def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
         select(Task.id, can_inherit)
         .join(TaskRelation, TaskRelation.target_task_id == Task.id)
         .join(selected, selected.c.id == TaskRelation.source_task_id)
-        .where(*eligible, TaskRelation.relation_type == RelationType.SUBTASK, selected.c.can_inherit, can_inherit)
+        .where(*eligible, TaskRelation.relation_type == RelationType.SUBTASK, selected.c.can_inherit,
+               True if audit else can_inherit)
     )
+    return selected
+
+
+def release_subtasks(db, row, release_id=None, *, actor=None, product="usp"):
+    selected = release_scope(row, release_id, product=product)
     children = db.execute(
         select(Task.id, Task.title, Task.task_type, Task.status, Task.curr_step_id, Task.curr_step_name, Task.assigned_to)
         .join(selected, selected.c.id == Task.id)
