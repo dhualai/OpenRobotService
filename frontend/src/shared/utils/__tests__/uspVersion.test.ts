@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { listUspVersions, uspVersionForDate, uspVersionStatus, nextUspVersionRefresh } from '../uspVersion';
+import { listUspVersions, uspVersionForDate, uspVersionSchedule, uspVersionStatus, nextUspVersionRefresh } from '../uspVersion';
 
 describe('USP 日期版本', () => {
+  it('版本排期：按北京时间自然周展示跨年日期，不受周一九点切版影响', () => {
+    expect(uspVersionSchedule('2026-12-27T16:00:00Z')).toEqual({
+      development: '2026.12.28 ～ 2027.01.03',
+      testing: '2027.01.04 ～ 2027.01.10',
+    });
+  });
+
+  it('版本排期：无效的开发起始时间不展示日期', () => {
+    expect(uspVersionSchedule('invalid')).toBeNull();
+  });
+
   it('人工维护的版本仅按日期标记计划状态，比较按数字而非字典序', () => {
     const today = new Date('2026-11-08T04:00:00Z');
     expect(uspVersionStatus('2.10.0', today)).toBe('当前');

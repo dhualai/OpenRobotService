@@ -112,6 +112,27 @@ describe('USP 产品页', () => {
   });
   afterEach(() => { cleanup(); useAuthStore.setState({ userId: '' }); vi.useRealTimers(); });
 
+  it('版本排期：切换版本时，开发周和下一测试周跟随所选版本', async () => {
+    api.fetchUspManagedVersions.mockResolvedValue(weeklyVersions);
+    renderPage();
+    const selector = await screen.findByRole('combobox', { name: '选择版本' });
+    const banner = screen.getByRole('region', { name: '当前查看版本' });
+    expect(banner).toHaveTextContent('开发时间：2026.12.07 ～ 2026.12.13');
+    expect(banner).toHaveTextContent('测试时间：2026.12.14 ～ 2026.12.20');
+
+    fireEvent.change(selector, { target: { value: '2.10.0' } });
+    await screen.findByText('历史版本说明');
+    expect(banner).toHaveTextContent('开发时间：2026.11.30 ～ 2026.12.06');
+    expect(banner).toHaveTextContent('测试时间：2026.12.07 ～ 2026.12.13');
+    expect(banner).not.toHaveTextContent('2026.12.20');
+  });
+
+  it('版本排期：历史版本没有开发起始时间时不从版本号推算', async () => {
+    renderPage('/admin/usp?version=2.10.0');
+    await screen.findByText('历史版本说明');
+    expect(screen.getByRole('region', { name: '当前查看版本' })).toHaveTextContent('暂无排期');
+  });
+
   it('默认选版：按当前版本的测试角色打开准确的上周版本，手动选回当前不会跳走', async () => {
     useAuthStore.setState({ userId: tester.user_id });
     api.fetchUspManagedVersions.mockResolvedValue(weeklyVersions);
@@ -136,6 +157,9 @@ describe('USP 产品页', () => {
     if (product === 'ors') orsReleaseTaskApi.fetchUspReleaseTask.mockImplementationOnce(api.fetchUspReleaseTask);
     renderPage(url, product);
     expect(await screen.findByRole('combobox', { name: '选择版本' })).toHaveValue(url.endsWith('2.10.7') ? '2.10.7' : '2.11.0');
+    if (product === 'ors' || url === releaseUrl) {
+      expect(screen.getByRole('region', { name: '当前查看版本' })).not.toHaveTextContent(/开发时间|测试时间|暂无排期/);
+    }
   });
 
   it('默认选版：跨周刷新后按新当前版本重新确认测试角色', async () => {
