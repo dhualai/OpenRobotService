@@ -14,9 +14,11 @@ from pathlib import Path
 if __package__:
     from . import ray_actor_status, remote_exec, usp_live_probe
     from .redact import redact_text
-else:  # 单文件现场包
-    import ray_actor_status, remote_exec, usp_live_probe
-    from redact import redact_text
+else:  # 直接运行时来自同目录，pack() 将这四个模块放在 usp.pyz 根目录。
+    import ray_actor_status  # import-audit: allow
+    import remote_exec  # import-audit: allow
+    import usp_live_probe  # import-audit: allow
+    from redact import redact_text  # import-audit: allow
 
 SCRIPTS = {"logs": "remote_window_extract.py", "actors": "ray_actor_status_remote.py"}
 SOURCES = {"actors": "Ray GCS / named actors", "live": "Ray robot state",

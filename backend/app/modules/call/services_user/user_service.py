@@ -1,6 +1,6 @@
 from typing import Any, Dict, Optional
 
-from app.modules.aas.services.auth_service import AuthService, AuthServiceError
+from app.core.auth_service import AuthService, AuthServiceError
 
 
 class AASClientError(Exception):
