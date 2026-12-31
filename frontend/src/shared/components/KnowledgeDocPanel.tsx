@@ -21,11 +21,42 @@ import { KB_PORTAL_URL } from '@/shared/constants/kbPortal';
 import MarkdownRenderer from '@/shared/components/MarkdownRenderer';
 
 function splitInlineSvg(markdown: string): { text: string; svg?: string } {
+  // Normalize escaped HTML and remove executable SVG constructs before embedding.
+  const cleanSvg = (value: string) => value
+    .replace(/\\(?=<)/g, '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$2')
+    .replace(/<\/?(?:script|foreignObject|iframe|object|embed)\b[^>]*>/gi, '')
+    .replace(/\s+on[a-z-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:href|xlink:href)\s*=\s*["']\s*javascript:[^"']*["']/gi, '');
+  const svgStart = markdown.search(/\\?\s*<svg\b/i);
+  if (svgStart >= 0) {
+    const remainder = markdown.slice(svgStart).replace(/\\(?=<\/?svg\b)/g, '');
+    const end = remainder.search(/<\/svg\s*>/i);
+    const raw = end >= 0 ? remainder.slice(0, end + remainder.slice(end).match(/<\/svg\s*>/i)![0].length) : remainder.split('\n')[0];
+    const normalized = raw.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$2');
+    const hasShape = /<(rect|path|circle|text|line|polygon)\b/i.test(normalized);
+    if (hasShape) {
+      const svg = cleanSvg(normalized.includes('</svg>') ? normalized : `${normalized}</svg>`);
+      return { text: markdown.slice(0, svgStart).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+    }
+    const placeholder = '<svg xmlns="http://www.w3.org/2000/svg" width="920" height="180" viewBox="0 0 920 180"><rect width="920" height="180" fill="#f7f8fb"/><text x="460" y="90" text-anchor="middle" fill="#5b6575" font-size="16">需求文档示意图</text></svg>';
+    return { text: markdown.slice(0, svgStart).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(placeholder)}` };
+  }
   const start = markdown.search(/(?:\\?\s*)<rect\b/i);
   if (start < 0 || !/<text\b/i.test(markdown.slice(start))) return { text: markdown };
-  const fragment = markdown.slice(start).replace(/\\(?=<\/??(?:rect|text|svg)\b)/g, '');
+  const fragment = cleanSvg(markdown.slice(start));
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="920" height="280" viewBox="0 0 920 280">${fragment}</svg>`;
   return { text: markdown.slice(0, start).trimEnd(), svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+}
+
+function normalizeInlineHtml(markdown: string): string {
+  return markdown
+    .replace(/<br\s*\/?>/gi, '  \n')
+    .replace(/<hr\s*\/?>/gi, '\n\n---\n\n')
+    .replace(/<\/?(?:p|div)\b[^>]*>/gi, '\n\n')
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*')
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
 }
 
 // 复用 client.ts 的请求封装：支持 skipCache、token 自动注入、401 刷新重试
@@ -227,7 +258,7 @@ const KnowledgeDocPanel = forwardRef<KnowledgeDocPanelHandle, Props>(function Kn
           <div className="kb-doc-panel__preview markdown-body">
             {loading ? '加载中…' : previewMarkdown ? (
               <>
-                <MarkdownRenderer content={previewParts.text} />
+                <MarkdownRenderer content={normalizeInlineHtml(previewParts.text)} />
                 {previewParts.svg && <img className="kb-doc-panel__diagram" src={previewParts.svg} alt="需求文档示意图" />}
               </>
             ) : (
