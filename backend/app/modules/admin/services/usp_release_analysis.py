@@ -2,10 +2,11 @@
 from collections import Counter
 from time import time
 import json
+import logging
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core import llm_client
 from app.models.usp_release import AnalysisItem, DeliverySource, ReleaseAnalysis
@@ -26,22 +27,27 @@ def sources_for(db, meta):
         DeliverySource.scope_id == meta["delivery_scope_id"], DeliverySource.reason == "included"))}
 
 
-def append_revision(db, row, updates, *, manual=False):
-    meta = dict(row.version_meta)
+def append_revision(db, row, updates, *, manual=False, base=None, baseline=None):
+    meta = base or row.version_meta
     previous = db.get(ReleaseAnalysis, (meta["analysis_id"], meta["analysis_revision"]))
-    revision = previous.analysis_revision + 1
+    # Caller holds the version lock. A new delivery round may already be open.
+    revision = db.scalar(select(func.max(ReleaseAnalysis.analysis_revision)).where(
+        ReleaseAnalysis.analysis_id == previous.analysis_id)) + 1
+    baseline = baseline or previous.baseline
     db.add(ReleaseAnalysis(analysis_id=previous.analysis_id, analysis_revision=revision,
                            version_key=previous.version_key, scope_id=previous.scope_id,
-                           source_digest=previous.source_digest, baseline=previous.baseline,
-                           baseline_revision=previous.baseline_revision, handoff_id=previous.handoff_id,
+                           source_digest=previous.source_digest, baseline=baseline,
+                           baseline_revision=digest(baseline), handoff_id=previous.handoff_id,
                            prompt_version="usp-analysis-v1"))
     for item in items(db, meta):
         data = updates.get(item.item_id, item.attribution)
         db.add(AnalysisItem(analysis_id=item.analysis_id, analysis_revision=revision, item_id=item.item_id,
                             classification=data.get("kind", item.classification), source_ids=item.source_ids,
                             attribution=data, manual_revision=item.manual_revision + int(manual and item.item_id in updates)))
-    row.version_meta = {**meta, "analysis_revision": revision}
+    if row.version_meta["analysis_id"] == meta["analysis_id"]:
+        row.version_meta = {**row.version_meta, "analysis_revision": revision}
     db.flush()
+    return revision
 
 
 async def ask(operation, payload, instruction):
@@ -59,6 +65,31 @@ async def ask(operation, payload, instruction):
     return [item for item in result["items"] if isinstance(item, dict)]
 
 
+def grounded(source, baseline, data):
+    """A field reference alone is not evidence for an arbitrary capability."""
+    ref = data.get("evidence_ref")
+    if ref not in ("title", "_approved", "_resolution"):
+        return False
+    fact = source.get(ref, "").strip()
+    if not fact or data.get("delta") != fact:
+        return False
+    if ref == "title" and (source.get("_resolution") or source.get("_approved")):
+        return False
+    if any(word in fact for word in ("未实现", "未交付", "暂不支持", "取消上线", "不予实现", "暂缓")):
+        return False
+    target = data.get("feature_id")
+    if not target and data.get("name") != fact:
+        return False
+    links = baseline["links"].get(source["id"], {})
+    entries = {e["feature_id"]: e for e in baseline["entries"]}
+    for fid in [*([target] if target else []), *data.get("related_feature_ids", [])]:
+        if fid not in links.get("candidates", []) or fid not in entries:
+            return False
+        if fid not in links.get("direct", []) and entries[fid]["name"] not in fact:
+            return False
+    return True
+
+
 def assess(source, baseline, answer):
     sid = source["id"]
     link = baseline["links"].get(sid, {})
@@ -66,7 +97,7 @@ def assess(source, baseline, answer):
     direct = list(dict.fromkeys(link.get("direct", [])))
     allowed = [k for k in link.get("candidates", []) if k in entries]
     data = {"kind": "待核对", "name": source["title"][:120], "platform": "", "candidates": allowed,
-            "delta": source.get("_resolution") or source["title"], "reason": "分析结果缺失或证据不足"}
+            "delta": source.get("_resolution") or source.get("_approved") or source["title"], "reason": "分析结果缺失或证据不足"}
     if not answer:
         return data
     ref = answer.get("evidence_ref")
@@ -78,6 +109,9 @@ def assess(source, baseline, answer):
     related = answer.get("related_feature_ids", [])
     if not isinstance(related, list) or len(related) > 20 or any(k not in allowed for k in related):
         return {**data, "reason": "关联功能超出候选范围"}
+    target = direct[0] if direct else target
+    if not grounded(source, baseline, {**answer, "feature_id": target}):
+        return data
     data["related_feature_ids"] = list(dict.fromkeys(related))
     for key, length in (("name", 120), ("platform", 100), ("delta", 500), ("reason", 500)):
         value = answer.get(key)
@@ -85,7 +119,6 @@ def assess(source, baseline, answer):
             return data
     data.update({k: answer[k].strip() for k in ("name", "platform", "delta", "reason")})
     data["evidence_ref"] = ref
-    target = direct[0] if direct else target
     bug = source["type"] != "requirement"
     if target:
         entry = entries[target]
@@ -117,6 +150,8 @@ async def analyze(sources, baseline):
                     "逐单对照操作对象、条件、动作和结果，先比对已有功能。描述只代表预期，不能证明测试通过。"
                     "每项返回 id 字符串、platform、name、delta、reason、feature_id（仅限本单候选，或 null）、"
                     "related_feature_ids（次要功能候选数组）、independent 布尔值、evidence_ref（仅 title、_resolution、_approved 中实际存在的键）。"
+                    "delta 原样引用所指字段全文，优先使用已确认的 _resolution 或 _approved，无确认材料才引用 title。"
+                    "新功能 name 使用同一原文。仅关联已绑定或原文明确提及的功能。"
                     "未匹配的缺陷留待核对。禁止生成发布文案。")
             except ValueError:
                 continue
@@ -146,6 +181,13 @@ async def prepare(sessions, version, job):
             job["analysis_revision"] = meta["analysis_revision"]
             return
         sources, baseline = load_inputs(db, meta, int(job["task_id"]), job["token"])
+    if baseline["status"] == "unavailable":
+        from app.modules.admin.services.usp_release_inputs import historical_baseline
+        try:
+            with sessions() as db:
+                baseline = historical_baseline(db, version, sources)
+        except Exception:
+            logging.getLogger(__name__).warning("历史功能暂不可用，保留人工核对 version=%s", version)
     updates = await analyze([s for s in sources if s["id"] in unassigned], baseline)
     with sessions.begin() as db:
         row = db.get(UspVersion, version, with_for_update=True)
@@ -154,7 +196,7 @@ async def prepare(sessions, version, job):
         if (active.get("token") != job["token"] or active["lease_until"] <= time()
                 or current["analysis_id"] != meta["analysis_id"] or current["analysis_revision"] != meta["analysis_revision"]):
             raise HTTPException(409, "交接或分析修订已变化")
-        append_revision(db, row, updates)
+        append_revision(db, row, updates, baseline=baseline)
         job["analysis_revision"] = row.version_meta["analysis_revision"]
 
 

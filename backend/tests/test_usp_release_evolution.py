@@ -134,7 +134,7 @@ async def test_six_orders_publish_correct_republish(engine, lab, request, monkey
         assert db.query(UspFeature).count() == 1
         assert "evolution" not in usp.get_release(V, db, {"permissions": []})
         with pytest.raises(HTTPException) as exc:
-            publish(db, doc, "工单 ORS-123")
+            publish(db, doc, " ")
         assert exc.value.status_code == 422
         assert not db.scalar(select(Publication))
         assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
@@ -214,7 +214,7 @@ async def test_supersession_expired_lease_and_retry(lab, monkeypatch, agent):
 
 @pytest.mark.parametrize("customer", ["[帮助](http://intranet/abc)", "测试通过", "工单 ORS-81", "电话 13612345678",
                                        "token=internal", "升级说明", "![图片](/admin/usp)"])
-def test_publication_checks(customer):
+def test_ai_writing_checks(customer):
     with pytest.raises(HTTPException):
         validate("研发说明", customer, {} if customer != "升级说明" else {"1": {"_resolution": "必须先备份数据库。"}})
 
@@ -375,3 +375,256 @@ async def test_mysql_completion_failure_rolls_back_both_editions_and_queue(mysql
         doc = usp.get_release(V, db, EDITOR)
         assert not doc["content"] and not doc["customer_content"] and doc["draft_content"]
         assert not db.scalar(select(TaskOperationLog))
+
+
+def save_pair(db, doc):
+    return usp.put_release(V, usp.ReleaseUpdate(
+        revision=doc["revision"], content="仅保存研发草稿", customer_content="仅保存客户草稿", tip=""), db, EDITOR)
+
+
+def reassign(db, doc, target, key="1"):
+    info = doc["evolution"]
+    return usp.update_attribution(V, usp.AttributionUpdate(
+        analysis_id=info["analysis_id"], analysis_revision=info["analysis_revision"],
+        draft_revision=info["draft_revision"], publication_id=info["publication_id"],
+        target=target, item_id=key, decision="assign_existing", feature_id="F08", reason="人工确认"), db, EDITOR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sqlite", "mysql"])
+async def test_draft_during_calibration_only_takes_effect_on_republish(engine, lab, request, monkeypatch, agent):
+    sessions = lab[0] if engine == "sqlite" else request.getfixturevalue("mysql_sessions")
+    seed(sessions, monkeypatch)
+    await generation.process_next_generation()
+    now = datetime.utcnow()
+    with sessions() as db:
+        first = publish(db, usp.get_release(V, db, EDITOR))
+    with sessions.begin() as db:
+        pid, token = worker.claim(db, now)
+    with sessions() as db:
+        saved = save_pair(db, first)
+        draft = reassign(db, saved, "draft")
+        assert draft["evolution"]["analysis_revision"] == first["evolution"]["analysis_revision"]
+        assert draft["revision"] != saved["revision"]
+        assert db.get(ReconcileJob, pid).lease_token == token
+        assert db.query(Publication).count() == 1
+        assert not db.scalar(select(ActiveChange))
+        with pytest.raises(HTTPException) as stale:
+            reassign(db, saved, "draft")
+        assert stale.value.status_code == 409
+    with sessions.begin() as db:
+        worker.apply(db, pid, token, {}, now)
+        db.flush()
+        assert db.get(ReconcileJob, pid).status == "needs_review"
+        assert db.query(ActiveChange).count() == 3
+        assert db.get(UspFeature, "F08").scope == "保留人工说明"
+    with sessions() as db:
+        reassign(db, usp.get_release(V, db, EDITOR), "published", "4")
+    await worker.process_next(sessions)
+    with sessions() as db:
+        doc = usp.get_release(V, db, EDITOR)
+        assert doc["draft_content"] == "仅保存研发草稿"
+        assert doc["evolution"]["items"][0]["draft"]["feature_id"] == "F08"
+        scope = db.get(UspFeature, "F08").scope
+        # Bug fixes are linked but do not expand the feature's capability description.
+        assert scope == "保留人工说明"
+        changes = db.get(UspVersion, V).version_meta["release_state"]["catalog_changes"]
+        assert any(c["bullet"] == "修复状态丢失" and c["feature_id"] == "F08" for c in changes)
+        second = publish(db, doc, "工单 ORS-123，验证通过，详见 /admin/usp")
+        assert second["evolution"]["publication_id"] != pid
+        assert second["customer_content"].startswith("工单 ORS-123")
+        assert db.query(TaskComment).count() == 1
+    await worker.process_next(sessions)
+    with sessions() as db:
+        assert "库区筛选" in db.get(UspFeature, "F08").scope
+        assert db.query(Publication).count() == 2
+        assert db.query(ReconcileJob).count() == 2
+    lab[1].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_draft_does_not_cancel_generation(lab, monkeypatch, agent):
+    sessions = lab[0]
+    seed(sessions, monkeypatch)
+    with sessions() as db:
+        save_pair(db, usp.get_release(V, db, EDITOR))
+        assert db.get(UspVersion, V).version_meta["release_generation"]["status"] == "pending"
+        assert not db.scalar(select(ReconcileJob))
+    await generation.process_next_generation()
+    with sessions() as db:
+        doc = usp.get_release(V, db, EDITOR)
+        assert doc["draft_content"] == "仅保存研发草稿"
+        assert doc["customer_draft_content"] == "仅保存客户草稿"
+        assert db.get(UspVersion, V).version_meta["release_generation"]["status"] == "completed"
+        assert not db.scalar(select(Publication))
+    assert agent == ["analyze", "compose"]
+
+
+@pytest.mark.asyncio
+async def test_fabricated_capability_never_reaches_writing_or_catalog(lab, monkeypatch, agent):
+    sessions = lab[0]
+    seed(sessions, monkeypatch)
+    original = analysis.ask
+
+    async def fabricate(operation, payload, instruction):
+        assert "跨国自动报税" not in str(payload)
+        answers = await original(operation, payload, instruction)
+        if operation == "analyze":
+            answers[0].update(name="跨国自动报税", delta="跨国自动报税", evidence_ref="title")
+        return answers
+
+    monkeypatch.setattr(analysis, "ask", fabricate)
+    await generation.process_next_generation()
+    with sessions() as db:
+        doc = usp.get_release(V, db, EDITOR)
+        assert doc["evolution"]["items"][0]["kind"] == "待核对"
+        assert "跨国自动报税" not in str(doc)
+        publish(db, doc)
+    await worker.process_next(sessions)
+    with sessions() as db:
+        assert db.query(ActiveChange).count() == 2
+        assert not db.scalar(select(UspFeature).where(UspFeature.name == "跨国自动报税"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [False, True])
+async def test_mysql_history_failure_preserves_delivery(mysql_sessions, monkeypatch, agent, recover):
+    from app.modules.admin.services import usp_release_inputs as inputs
+    original = inputs.historical_baseline
+
+    def failed(db, *args):
+        db.connection().exec_driver_sql("SELECT * FROM missing_history_for_test")
+
+    monkeypatch.setattr(inputs, "historical_baseline", failed)
+    seed(mysql_sessions, monkeypatch)
+    with mysql_sessions.begin() as db:
+        db.get(Task, 1).title = "交接后修改"
+    if recover:
+        monkeypatch.setattr(inputs, "historical_baseline", original)
+    await generation.process_next_generation()
+    with mysql_sessions() as db:
+        doc = usp.get_release(V, db, EDITOR)
+        assert doc["evolution"]["sources"]["1"] == "库区筛选"
+        assert doc["evolution"]["coverage"] == ("complete" if recover else "unavailable")
+        publish(db, doc)
+    await worker.process_next(mysql_sessions)
+    with mysql_sessions() as db:
+        assert db.query(ActiveChange).count() == (3 if recover else 0)
+        assert db.get(Task, 1590).status != TaskStatus.IN_PROGRESS
+
+
+@pytest.mark.asyncio
+async def test_new_delivery_round_is_not_a_new_publication(lab, agent, monkeypatch):
+    sessions = lab[0]
+    seed(sessions, monkeypatch)
+    await generation.process_next_generation()
+    with sessions() as db:
+        first = publish(db, usp.get_release(V, db, EDITOR))
+        pid = first["evolution"]["publication_id"]
+    with sessions.begin() as db:
+        task = db.get(Task, 1590)
+        generation.cancel_entry(db, task)
+        task.status, task.curr_step_name = TaskStatus.IN_PROGRESS, "发布"
+        db.get(Task, 1).title = "新一轮交付"
+        start(db)
+        current = db.get(UspVersion, V).version_meta
+        assert current["publication_id"] == pid
+        assert current["analysis_id"] != first["evolution"]["analysis_id"]
+    await worker.process_next(sessions)
+    with sessions() as db:
+        assert db.get(ReconcileJob, pid).status == "needs_review"
+        assert db.query(ActiveChange).count() == 3
+        assert db.get(UspVersion, V).version_meta["analysis_id"] == current["analysis_id"]
+        assert db.scalar(select(UspFeature).where(UspFeature.name == "库区筛选"))
+
+
+@pytest.mark.asyncio
+async def test_prepublication_review_is_staged_until_human_publish(lab, agent, monkeypatch):
+    sessions = lab[0]
+    seed(sessions, monkeypatch)
+    await generation.process_next_generation()
+    with sessions() as db:
+        doc = usp.get_release(V, db, EDITOR)
+        staged = reassign(db, doc, "draft")
+        assert not db.scalar(select(ReconcileJob))
+        assert not db.scalar(select(DecisionLog))
+        assert db.get(UspFeature, "F08").scope == "保留人工说明"
+        assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
+        with pytest.raises(HTTPException) as stale:
+            publish(db, doc)
+        assert stale.value.status_code == 409
+        published = publish(db, staged)
+        assert not published["evolution"]["items"][0]["draft"]
+        assert published["evolution"]["items"][0]["feature_id"] == "F08"
+    await worker.process_next(sessions)
+    with sessions() as db:
+        assert "库区筛选" in db.get(UspFeature, "F08").scope
+
+
+@pytest.mark.parametrize("field", ["delta", "name", "related_feature_ids"])
+def test_field_reference_does_not_prove_unrelated_claims(field):
+    answer = dict(name="库区筛选", platform="调度", delta="库区筛选", independent=True,
+                  reason="已交付", evidence_ref="title")
+    answer[field] = ["F08"] if field == "related_feature_ids" else "跨国自动报税"
+    baseline = {"status": "complete", "entries": [{"feature_id": "F08", "name": "开票管理"}],
+                "links": {"1": {"candidates": ["F08"]}}}
+    item = analysis.assess({"id": "1", "title": "库区筛选", "type": "requirement"}, baseline, answer)
+    assert item["kind"] == "待核对" and "evidence_ref" not in item
+    assert not item.get("related_feature_ids")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sqlite", "mysql"])
+async def test_update_only_changed_editions_with_full_history(engine, lab, request, monkeypatch, agent):
+    sessions = lab[0] if engine == "sqlite" else request.getfixturevalue("mysql_sessions")
+    seed(sessions, monkeypatch)
+    await generation.process_next_generation()
+    with sessions() as db:
+        first = publish(db, usp.get_release(V, db, EDITOR))
+        assert first["completed_release_task_id"] == "1590"
+    await worker.process_next(sessions)
+    for seq, (edit_dev, edit_customer, edit_tip) in enumerate([
+        (False, True, False), (True, False, False), (False, False, True), (True, True, False),
+    ], start=2):
+        with sessions() as db:
+            doc = usp.get_release(V, db, EDITOR)
+            before = db.get(UspVersion, V).version_meta
+            dev = doc["content"] + (" 新研发" if edit_dev else "")
+            customer = doc["customer_content"] + (" 新客户" if edit_customer else "")
+            tip = "新版提示" if edit_tip else doc["tip"]
+            editor = {**EDITOR, "name": f"编辑{seq}"}
+            draft = usp.put_release(V, usp.ReleaseUpdate(content=dev, tip=tip, customer_content=customer,
+                                                        revision=doc["revision"]), db, editor)
+            assert draft["published_at"] == doc["published_at"]
+            assert draft["customer_published_at"] == doc["customer_published_at"]
+            assert db.query(ReconcileJob).count() == seq - 1
+            body = usp.ReleaseUpdate(content=dev, tip=tip, customer_content=customer, publish=True,
+                                     publish_customer=True, revision=draft["revision"])
+            result = usp.put_release(V, body, db, editor)
+            after = db.get(UspVersion, V).version_meta
+            assert result.get("completed_release_task_id") is None
+            assert result["resolved_release_task_id"] == "1590"
+            assert result["draft_content"] is None and result["customer_draft_content"] is None
+            for field in ("head", "published_at", "updated_at", "updated_by_name"):
+                assert (before["release_state"][field] != after["release_state"][field]) == (edit_dev or edit_tip)
+            if not edit_dev and not edit_tip:
+                assert before["release_state"] == after["release_state"]
+            if edit_customer:
+                for field in ("head", "published_at"):
+                    assert before["customer_release_state"][field] != after["customer_release_state"][field]
+            else:
+                assert before["customer_release_state"] == after["customer_release_state"]
+            latest = db.get(Publication, result["evolution"]["publication_id"])
+            assert latest.seq == seq
+            assert latest.editions == {"development": dev, "customer": customer, "tip": tip}
+            assert db.query(Publication).count() == db.query(ReconcileJob).count() == seq
+            assert db.query(TaskComment).count() == db.query(TaskOperationLog).count() == 1
+            with pytest.raises(HTTPException) as exc:
+                usp.put_release(V, body.model_copy(update={"revision": result["revision"]}), db, editor)
+            assert exc.value.status_code == 409 and "最新版本" in exc.value.detail
+            assert db.get(UspVersion, V).version_meta == after
+            assert db.query(Publication).count() == db.query(ReconcileJob).count() == seq
+        await worker.process_next(sessions)
+        with sessions() as db:
+            assert db.get(ReconcileJob, result["evolution"]["publication_id"]).status in ("applied", "needs_review")
+    lab[1].assert_not_awaited()

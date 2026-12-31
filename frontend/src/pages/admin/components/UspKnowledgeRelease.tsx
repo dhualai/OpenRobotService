@@ -98,8 +98,8 @@ export default function UspKnowledgeRelease({ versionId, knowledgePath, onEdit, 
           {document.can_edit && document.revision && <button className="usp-button release-edit" type="button" disabled={publishing} aria-label={editLabel} onClick={() => { setPublishError(''); onEdit?.(); onEditingChange?.(true); setEditing(true); }}>{inline ? <><PencilLine size={15} />编辑</> : editLabel}</button>}
           {plan && <button ref={publishButton} type="button" className="usp-button release-publish"
             disabled={!!plan.blocked || publishing || !!publishError} onClick={publishSaved}>
-            {publishing ? '发布中…' : plan.blocked === '已发布' ? '已发布' : plan.review && !showDraft && !plan.blocked
-              ? '预览待发布稿' : document.release_task_id ? '发布两版并完成工单' : '发布两版'}
+            {publishing ? '发布中…' : plan.review && !showDraft && !plan.blocked
+              ? '预览待发布稿' : plan.label}
           </button>}
           {(document.generation_status === 'pending' || document.generation_status === 'running') && <button className="usp-button" type="button" onClick={resource.reload}>AI 草稿生成中，刷新状态</button>}
           {document.generation_status === 'failed' && <span className="usp-hint">自动生成失败，可在编辑器中重新生成 AI 草稿。</span>}

@@ -38,7 +38,7 @@ def lab(monkeypatch):
     broadcast = AsyncMock()
     monkeypatch.setattr(handoff.NotificationUtils, "send_notification", sent)
     monkeypatch.setattr("app.utils.notification_utils.to_usernames", lambda users: users)
-    monkeypatch.setattr(handoff, "ws_broadcast_comment", broadcast)
+    monkeypatch.setattr("app.modules.tasks.api.ws.ws_broadcast_comment", broadcast)
     yield sessions, sent, broadcast
     engine.dispose()
 
@@ -59,7 +59,7 @@ def ready(db, customer=True):
 
 
 @pytest.mark.asyncio
-async def test_delayed_until_committed_then_one_card_and_one_task_notification(lab):
+async def test_delayed_until_committed_then_one_notification_without_comment(lab):
     sessions, sent, ws = lab
     with sessions.begin() as db:
         assert start(db) == {"u2", OWNER.username, "wx2"}
@@ -74,19 +74,14 @@ async def test_delayed_until_committed_then_one_card_and_one_task_notification(l
     for minute in (1, 2):
         await handoff.process_due(sessions, NOW + timedelta(minutes=minute))
     sent.assert_awaited_once()
-    from app.modules.tasks.api.ws import _comment_payload
-    serialized = _comment_payload(ws.await_args.args[2])
-    assert serialized["ticket_id"] == 1590 and serialized["created_by"] == "system"
     payload = sent.await_args.args[0]
     assert payload["at"]["user_names"] == [OWNER.username]
     assert payload["template"]["url"].endswith("/tasks/1590")
     assert "Release 已生成" in str(payload) and "内部草稿" not in str(payload)
-    ws.assert_awaited_once()
+    ws.assert_not_awaited()
     with sessions() as db:
-        card = db.scalars(select(TaskComment)).one()
-        assert card.created_by == "system" and card.is_public and "2.11.0" in card.content
-        assert "内部草稿" not in card.content and "客户版" in card.content
-        assert db.get(Task, 1590).reply_count == 1
+        assert not db.scalar(select(TaskComment))
+        assert db.get(Task, 1590).reply_count == 0
         assert db.scalars(select(NotificationOutbox)).one().status == "sent"
 
 
@@ -100,6 +95,7 @@ async def test_no_delayed_recipient_for_other_transitions(lab, previous, old, ne
     with sessions.begin() as db:
         ready(db)
         assert not start(db, previous, old, new, operator)
+        assert not db.scalar(select(NotificationOutbox))
     await handoff.process_due(sessions, NOW)
     sent.assert_not_awaited()
 
@@ -145,17 +141,15 @@ async def test_outcomes(lab, case):
             with sessions.begin() as db:
                 ready(db)
             await handoff.process_due(sessions, when + timedelta(minutes=1))
-            ws.assert_awaited_once()
+            ws.assert_not_awaited()
             sent.assert_awaited_once()
     else:
-        ws.assert_awaited_once()
-        card = ws.await_args.args[2]
-        assert ("2.11.3" if case == "rename" else "2.11.0") in card.content
-        assert "客户版" in card.content
+        ws.assert_not_awaited()
+        assert "Release 已生成" in str(sent.await_args)
 
 
 @pytest.mark.asyncio
-async def test_retry_does_not_repeat_card_or_consume_unrelated_rows(lab):
+async def test_retry_does_not_add_comments_or_consume_unrelated_rows(lab):
     sessions, sent, ws = lab
     delivered = sent.return_value
     sent.side_effect = [RuntimeError("stub transport unavailable"), delivered]
@@ -167,10 +161,10 @@ async def test_retry_does_not_repeat_card_or_consume_unrelated_rows(lab):
     for minutes in (0, 3, 6):
         await handoff.process_due(sessions, NOW + timedelta(minutes=minutes))
     assert sent.await_count == 2
-    ws.assert_awaited_once()
+    ws.assert_not_awaited()
     with sessions() as db:
         assert db.get(NotificationOutbox, "other").status == "pending"
-        assert db.query(TaskComment).count() == db.get(Task, 1590).reply_count == 1
+        assert db.query(TaskComment).count() == db.get(Task, 1590).reply_count == 0
 
 
 @pytest.mark.asyncio
@@ -185,40 +179,38 @@ async def test_reentering_release_supersedes_earlier_delivery_even_after_round_r
         ready(db)
     await handoff.process_due(sessions, NOW)
     sent.assert_awaited_once()
-    ws.assert_awaited_once()
+    ws.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_owner_change_while_broadcasting_prevents_stale_delivery(lab):
+async def test_owner_change_after_claim_prevents_stale_delivery(lab):
     sessions, sent, ws = lab
     with sessions.begin() as db:
         ready(db)
         start(db)
 
-    async def reassign(*args):
-        with sessions.begin() as db:
-            db.get(Task, 1590).assigned_to = "other"
-
-    ws.side_effect = reassign
-    await handoff.process_due(sessions, NOW)
-    ws.assert_awaited_once()
+    key, task_id = handoff._list_due(sessions, NOW)[0]
+    token, action = handoff._prepare(sessions, key, task_id, NOW)
+    with sessions.begin() as db:
+        db.get(Task, 1590).assigned_to = "other"
+    assert handoff._delivery_payload(sessions, key, task_id, token, action) is None
     sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_two_consumers_and_expired_claim_share_one_card(lab):
+async def test_two_consumers_and_expired_claim_send_once(lab):
     sessions, sent, ws = lab
     with sessions.begin() as db:
         ready(db)
         start(db)
     key, task_id = handoff._list_due(sessions, NOW)[0]
-    first, claim = handoff._prepare(sessions, key, task_id, NOW)
-    assert first and claim
-    assert handoff._prepare(sessions, key, task_id, NOW) == (None, None)
+    claim = handoff._prepare(sessions, key, task_id, NOW)
+    assert claim
+    assert handoff._prepare(sessions, key, task_id, NOW) is None
     await handoff.process_due(sessions, NOW + timedelta(minutes=3))
     sent.assert_awaited_once()
     with sessions() as db:
-        assert db.query(TaskComment).count() == 1
+        assert db.query(TaskComment).count() == 0
         assert db.get(NotificationOutbox, key).status == "sent"
 
 
@@ -410,3 +402,32 @@ def test_release_publication_history_survives_republish_and_excludes_drafts(lab)
         assert history(before=page["next_before"])["items"] == first
         assert "未公开草稿" not in str(history())
         assert "customer_content" not in usp.get_release_history("2.11.0", db=db, actor={"permissions": []})["items"][0]
+
+
+def test_generation_status_is_scoped_to_the_handoff(lab):
+    from app.modules.admin.api import usp
+    sessions = lab[0]
+    with sessions.begin() as db:
+        start(db)
+        assert usp.get_release_generation_status("2.11.0", 1590, db, EDITOR) == {"status": "pending"}
+        assert usp.get_release_generation_status("2.11.0", 1591, db, EDITOR) == {"status": None}
+        generation.claim_generation(db)
+    with sessions() as db:
+        assert usp.get_release_generation_status("2.11.0", 1590, db, EDITOR) == {"status": "running"}
+
+
+@pytest.mark.asyncio
+async def test_legacy_card_only_event_is_retired_without_comment_or_resend(lab):
+    sessions, sent, ws = lab
+    with sessions.begin() as db:
+        start(db)
+        db.flush()
+        event = db.scalar(select(NotificationOutbox))
+        event.status = handoff.CARD_ONLY
+        event.payload = {**event.payload, "delivery_status": "sent"}
+    await handoff.process_due(sessions, NOW)
+    sent.assert_not_awaited()
+    ws.assert_not_awaited()
+    with sessions() as db:
+        assert db.scalar(select(NotificationOutbox)).status == "sent"
+        assert not db.scalar(select(TaskComment))

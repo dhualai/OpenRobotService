@@ -187,7 +187,7 @@ def test_reentry_drops_old_token_and_can_republish_after_acceptance(lab):
     with sessions.begin() as db:
         db.get(Task, 1590).status = TaskStatus.CLOSED
     with sessions() as db:
-        result = publish(db)
+        result = publish(db, customer_text="验收后的客户修订稿")
         assert not result.get("completed_release_task_id")
         assert db.get(Task, 1590).status == TaskStatus.CLOSED
     with sessions.begin() as db:
@@ -277,8 +277,8 @@ async def test_completion_notifies_reporter_and_acknowledged_principal_once_afte
     monkeypatch.setattr(svc.NotificationUtils, "send_ticket_update_notification", notify)
     tasks = BackgroundTasks()
     with sessions() as db:
-        for _ in range(2):
-            body = usp.ReleaseUpdate(content="研发", customer_content="客户", tip="", publish=True,
+        for customer in ("客户", "客户修订稿"):
+            body = usp.ReleaseUpdate(content="研发", customer_content=customer, tip="", publish=True,
                                      publish_customer=True, revision=usp.get_release(V, db, EDITOR)["revision"])
             usp.put_release(V, body, db, EDITOR, tasks)
     notify.assert_not_awaited()
@@ -454,7 +454,7 @@ def test_late_result_invalidated(lab, change_kind):
 
 
 @pytest.mark.asyncio
-async def test_manual_recovery_after_failure_only_posts_card(lab):
+async def test_manual_draft_after_failure_does_not_rearm_card(lab):
     from datetime import timedelta
     sessions, sent, _ = lab
     job = claimed_job(sessions)
@@ -469,7 +469,7 @@ async def test_manual_recovery_after_failure_only_posts_card(lab):
         await handoff.process_due(sessions, NOW + timedelta(minutes=2))
     sent.assert_awaited_once()
     with sessions() as db:
-        assert len(db.scalars(select(TaskComment)).all()) == 1
+        assert not db.scalar(select(TaskComment))
 
 
 @pytest.mark.asyncio
@@ -543,7 +543,7 @@ def test_api_details_without_user_impact_are_engineering_only():
 
 
 @pytest.mark.asyncio
-async def test_content_change_does_not_replace_frozen_card(lab):
+async def test_content_change_does_not_replace_frozen_draft(lab):
     sessions, sent, _ = lab
     with sessions.begin() as db:
         add(db, 1601, "调整提示文案", {"usp_version": V})
@@ -558,12 +558,12 @@ async def test_content_change_does_not_replace_frozen_card(lab):
         meta = db.get(UspVersion, V).version_meta
         assert meta["release_generation"]["status"] == "completed"
         assert meta["release_draft"]["content"] == PAIR["content"]
-        assert db.scalar(select(TaskComment))
+        assert not db.scalar(select(TaskComment))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [True, False])
-async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, legacy):
+async def test_delivery_change_after_notification_only_invalidates_legacy_review(lab, legacy):
     from app.models.usp_release import DeliveryScope
     sessions, _, _ = lab
     with sessions.begin() as db:
@@ -577,7 +577,7 @@ async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, le
     await handoff.process_due(sessions, NOW)
     with sessions() as db:
         old = usp.get_release(V, db, EDITOR)
-        assert db.query(TaskComment).count() == 1
+        assert db.query(TaskComment).count() == 0
     with sessions.begin() as db:
         add(db, 2, "补充交付")
         link(db, 1590, 2)
@@ -590,7 +590,7 @@ async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, le
             publish(db, revision=old["revision"])
         assert err.value.status_code == 409
         assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
-        assert db.query(TaskComment).count() == 1
+        assert db.query(TaskComment).count() == 0
         latest = usp.get_release(V, db, EDITOR)
         assert latest["draft_content"] == old["draft_content"]
         assert latest["revision"] != old["revision"]

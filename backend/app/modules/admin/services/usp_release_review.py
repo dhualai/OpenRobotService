@@ -69,10 +69,14 @@ def view(db, meta):
             DeliverySource.scope_id == meta["delivery_scope_id"], DeliverySource.reason != "included",
             DeliverySource.reason.not_in(("blind_review", "other_product"))))]
     changed = changed_history(db, meta)
-    return {"history_changed": bool(changed), "exclusions": exclusions, "analysis_id": meta["analysis_id"], "analysis_revision": meta["analysis_revision"],
+    overlay = meta.get("draft_attributions", {})
+    pub = db.get(Publication, meta["publication_id"]) if job else None
+    return {"draft_revision": digest(overlay), "has_draft": bool(overlay or meta.get("release_draft") or meta.get("customer_release_draft")),
+            "can_review_published": bool(pub and pub.analysis_id == meta["analysis_id"]),
+            "history_changed": bool(changed), "exclusions": exclusions, "analysis_id": meta["analysis_id"], "analysis_revision": meta["analysis_revision"],
             "publication_id": meta.get("publication_id"), "progress": job.progress if job else {},
             "status": job.status if job else "draft", "coverage": revision.baseline["status"],
-            "items": [{**item, "can_create": sources[item["sources"][0]]["type"] == "requirement"}
+            "items": [{**item, "draft": overlay.get(item["item_id"]), "can_create": sources[item["sources"][0]]["type"] == "requirement"}
                       for item in analysis.brief(db, meta)], "required_actions": actions(sources),
             "sources": {k: v["title"] for k, v in sources.items()},
             "evidence": {k: v.get("_resolution") or v.get("_approved") or v["title"] for k, v in sources.items()},
@@ -93,7 +97,17 @@ def revise(db, row, body, actor):
         raise HTTPException(422, "请选择交付项并填写核对依据")
     if _redact(body.reason + " " + body.name + " " + body.platform) != body.reason + " " + body.name + " " + body.platform:
         raise HTTPException(422, "核对依据或功能名称含敏感信息")
-    data = dict(item.attribution)
+    overlay = meta.get("draft_attributions", {})
+    published = body.target == "published" or (
+        body.target is None and body.publication_id and not overlay
+        and not meta.get("release_draft") and not meta.get("customer_release_draft"))
+    if published:
+        pub = db.get(Publication, body.publication_id) if body.publication_id else None
+        if not pub or pub.analysis_id != meta["analysis_id"]:
+            raise HTTPException(409, "当前交付尚未发布")
+    elif body.draft_revision != digest(overlay) and (overlay or body.draft_revision):
+        raise HTTPException(409, "草稿归属已更新，请刷新")
+    data = dict(item.attribution if published else overlay.get(item.item_id, item.attribution))
     source = analysis.sources_for(db, meta)[item.source_ids[0]]
     if body.decision == "assign_existing":
         feature = db.get(UspFeature, body.feature_id) if body.feature_id else None
@@ -108,15 +122,18 @@ def revise(db, row, body, actor):
             raise HTTPException(422, "只有需求可确认新建，须填写平台与功能名")
         data.update(name=body.name.strip(), platform=body.platform.strip(), kind="新增",
                     feature_id=None, provisional_id="N" + item.item_id)
-    elif body.decision != "keep" or item.classification in ("pending", "待核对"):
+    elif body.decision != "keep" or data.get("kind", item.classification) in ("pending", "待核对"):
         raise HTTPException(422, "请明确选择功能归属")
     data.update(reason=body.reason.strip(), reviewer=actor.get("username") or str(actor["id"]),
-                delta=data.get("delta") or source.get("_resolution") or source["title"])
+                delta=source.get("_resolution") or source.get("_approved") or source["title"])
+    if not published:
+        row.version_meta = {**meta, "draft_attributions": {**overlay, item.item_id: data}}
+        return
+
     analysis.append_revision(db, row, {item.item_id: data}, manual=True)
-    if body.publication_id and not meta.get("release_draft") and not meta.get("customer_release_draft"):
-        job = db.get(ReconcileJob, body.publication_id, with_for_update=True)
-        job.status, job.lease_token, job.retry_at, job.attempts = "pending", None, None, 0
-        job.progress = {**job.progress, "revision": row.version_meta["analysis_revision"]}
+    job = db.get(ReconcileJob, body.publication_id, with_for_update=True)
+    job.status, job.lease_token, job.retry_at, job.attempts = "pending", None, None, 0
+    job.progress = {**job.progress, "revision": row.version_meta["analysis_revision"]}
 
 
 def publish(db, row, meta, record, customer, actor, request_id):
@@ -124,7 +141,11 @@ def publish(db, row, meta, record, customer, actor, request_id):
     if scope.invalidated_at or scope.version_key != meta["version_key"]:
         raise HTTPException(409, "交付清单已失效")
     sources = analysis.sources_for(db, meta)
-    validate(record["content"] + "\n" + record["tip"], customer, sources)
+    # AI writing rules apply only during generation. The editor owns the final text.
+    overlay = meta.pop("draft_attributions", {})
+    if overlay:
+        analysis.append_revision(db, row, overlay, manual=True)
+        meta["analysis_revision"] = row.version_meta["analysis_revision"]
     seq = meta.get("publication_seq", 0) + 1
     pid = uuid4().hex
     editions = {"development": record["content"], "customer": customer, "tip": record["tip"]}

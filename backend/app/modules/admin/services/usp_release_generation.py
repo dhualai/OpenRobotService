@@ -75,7 +75,7 @@ def enqueue(db, ticket, *, legacy_refresh=False):
         meta.pop("release_draft", None)
         if (meta.get("customer_release_draft") or {}).get("head") == draft.get("head"):
             meta.pop("customer_release_draft", None)
-    if not drafts_ready(meta) and not (meta.get("release_state") or {}).get("sync_pending"):
+    if (meta.get("evolution_enabled") or not drafts_ready(meta)) and not (meta.get("release_state") or {}).get("sync_pending"):
         meta["release_generation"] = {
             "task_id": str(ticket.id), "status": "pending", "attempts": 0, "retry_at": 0,
         }
@@ -104,7 +104,13 @@ async def enqueue_on_release_step(db, ticket, previous_step):
         if not version_id:
             return None
         from app.modules.admin.services import usp_feature_catalog
-        await db.run_sync(usp_feature_catalog.sync_candidates_for_ticket, ticket)
+        row = await db.get(UspVersion, version_id)
+        if not row.version_meta.get("evolution_enabled"):
+            try:
+                async with db.begin_nested():
+                    await db.run_sync(usp_feature_catalog.sync_candidates_for_ticket, ticket)
+            except Exception:
+                logger.warning("历史功能候选同步失败 version=%s", version_id, exc_info=True)
         return version_id
 
 
@@ -168,9 +174,7 @@ def finish_generation(db, job, result):
             row.version_meta = meta
             db.commit()
             return
-    if drafts_ready(meta):
-        meta["release_generation"] = {"task_id": task_id, "status": "superseded"}
-    elif result and result.get("content", "").strip() and (
+    if result and result.get("content", "").strip() and (
         result.get("customer_content", "").strip() or result.get("change_records") or result.get("item_text")
     ):
         manual = meta.get("manual_editions", {})
@@ -193,7 +197,9 @@ def finish_generation(db, job, result):
                 "content": result["customer_content"], "head": uuid4().hex if has_text(draft) or manual.get("development") else meta["release_draft"]["head"],
             }
         # 只包含内部变更时保留研发稿，客户稿留空，不能触发“已生成”的卡片和通知。
-        meta["release_generation"] = {"task_id": task_id, "status": "completed" if drafts_ready(meta) else "failed"}
+        generated_pair = bool(result.get("customer_content", "").strip())
+        meta["release_generation"] = {"task_id": task_id, "status": "completed" if generated_pair else "failed",
+                                      "generated_pair": generated_pair}
     elif result and result.get("review_items"):
         # 只有待确认事项，交给人审核，不能把占位文字当作完成的双版。
         meta["release_generation"] = {"task_id": task_id, "status": "failed", "review_items": result["review_items"]}
