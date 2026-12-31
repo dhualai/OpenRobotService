@@ -83,7 +83,7 @@ def client(monkeypatch, get_ticket_mock, update_status_mock):
     app = FastAPI()
     app.include_router(router, prefix="/api/tasks")
     async def override_db():
-        yield SimpleNamespace()
+        yield SimpleNamespace(refresh=AsyncMock())
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[route.raw_access_guard] = lambda: None
     app.dependency_overrides[route.get_current_active_user_from_token] = lambda: {"username": "creator"}
@@ -178,7 +178,7 @@ async def test_update_task_status_allows_creator(monkeypatch):
     update_mock = AsyncMock(return_value=_ticket_with_status("in_progress", created_by="creator-01"))
     monkeypatch.setattr(TicketService, "update_ticket_status", update_mock)
     cu = {"username": "creator-01"}
-    result = await handler(task_id=1001, status="in_progress", db=SimpleNamespace(updated=update_mock.return_value), current_user=cu)
+    result = await handler(task_id=1001, status="in_progress", db=SimpleNamespace(refresh=AsyncMock(), updated=update_mock.return_value), current_user=cu)
     update_mock.assert_awaited_once()
     assert result.status == "in_progress"
 
@@ -192,7 +192,7 @@ async def test_update_task_status_allows_assignee(monkeypatch):
     update_mock = AsyncMock(return_value=_ticket_with_status("in_progress", created_by="engineer-01", assigned_to="assignee-01"))
     monkeypatch.setattr(TicketService, "update_ticket_status", update_mock)
     cu = {"username": "assignee-01"}
-    result = await handler(task_id=1001, status="in_progress", db=SimpleNamespace(updated=update_mock.return_value), current_user=cu)
+    result = await handler(task_id=1001, status="in_progress", db=SimpleNamespace(refresh=AsyncMock(), updated=update_mock.return_value), current_user=cu)
     update_mock.assert_awaited_once()
     assert result.status == "in_progress"
 
@@ -206,7 +206,7 @@ async def test_update_task_status_allows_admin(monkeypatch):
     update_mock = AsyncMock(return_value=_ticket_with_status("resolved"))
     monkeypatch.setattr(TicketService, "update_ticket_status", update_mock)
     cu = {"username": "admin-user", "permissions": ["backend:tasks:operate"]}
-    result = await handler(task_id=1001, status="resolved", db=SimpleNamespace(updated=update_mock.return_value),
+    result = await handler(task_id=1001, status="resolved", db=SimpleNamespace(refresh=AsyncMock(), updated=update_mock.return_value),
                            current_user=cu, request=SimpleNamespace(headers={}, json=AsyncMock(
                                return_value={"resolution_summary": "已修复"})))
     update_mock.assert_awaited_once()

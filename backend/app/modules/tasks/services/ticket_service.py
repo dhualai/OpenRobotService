@@ -1648,11 +1648,13 @@ class TicketService:
         patch = editable_metadata(update_data.pop("metadata_info", None))
         input_changed = any(key in update_data and update_data[key] != getattr(ticket, key)
                             for key in ("title", "description"))
-        if patch or input_changed:
+        if patch or input_changed or "assigned_to" in update_data:
             await db.refresh(ticket, attribute_names=["metadata_info"], with_for_update=True)
             meta = dict(ticket.metadata_info or {})
             patch = {k: v for k, v in patch.items() if k not in meta or meta[k] != v}
             meta.update(patch)
+            if "assigned_to" in update_data:
+                meta.pop("dispatch_start_version", None)
             if input_changed:
                 invalidate_resolution(meta)
             if meta != (ticket.metadata_info or {}):
@@ -1990,9 +1992,16 @@ class TicketService:
         pause_reason: Optional[str] = None,
         reject_reason: Optional[str] = None,
         unsolvable_reason: Optional[str] = None,
-        assigned_to: Optional[str] = None,   # DRAFT→NEW 启动时可选：手动指派处理人；不传则走 AI 派单
+        assigned_to: Optional[str] = None,
+        auto_dispatch: bool = False,
+        locked_ticket: Optional[Ticket] = None,
     ) -> Optional[Ticket]:
-        ticket = await TicketService.get_ticket_by_id(db, ticket_id)
+        # 路由持锁后不能再次通过详情接口读取，阅读计数提交会释放行锁。
+        ticket = locked_ticket
+        if ticket is None:
+            ticket = await TicketService.get_ticket_by_id(db, ticket_id)
+            if ticket:
+                await db.refresh(ticket, with_for_update=True)
         if not ticket:
             return None
 
@@ -2018,7 +2027,11 @@ class TicketService:
             if awaiting_finance:
                 raise HTTPException(409, "该工单须在奖励管理中完成财务审核后才能知识沉淀")
         
-        await db.refresh(ticket, attribute_names=["metadata_info"], with_for_update=True)
+        start_dispatch = (
+            status == TicketStatus.IN_PROGRESS and ticket.status in (TicketStatus.DRAFT, TicketStatus.NEW)
+            and not assigned_to and not ticket.assigned_to
+            and (ticket.source == "ai" or (ticket.source == "manual" and auto_dispatch))
+        )
         ticket.status = status
 
         # ── 回到 NEW（待处理）状态 → 清空当前 step，让工单像刚创建时一样「待启动」 ──
@@ -2102,7 +2115,6 @@ class TicketService:
             meta.pop("reject_reason_at", None)
             meta.pop("unsolvable_reason", None)
             meta.pop("unsolvable_reason_at", None)
-        ticket.metadata_info = meta
 
         # ── 启动工单（→ IN_PROGRESS）时自动初始化第一个 step ──
         # 背景：DRAFT 草稿创建时、或 NEW 状态（回退/标记不是问题）时都不初始化 curr_step，
@@ -2125,17 +2137,22 @@ class TicketService:
                 if ticket.deadline_at is None:
                     ticket.deadline_at = ticket.curr_step_endtime
 
-        # ── 启动后未手动指派 → 触发 AI 派单 Worker ──
-        # 仅在进入 IN_PROGRESS 时触发（NEW 是待启动态，不派单）。
-        if ticket.status == TicketStatus.IN_PROGRESS and not ticket.assigned_to:
-            try:
-                await _publish_new_ticket_to_assigner(ticket.id)
-            except Exception:
-                logger.warning("[update_ticket_status] AI 派单触发失败(忽略): ticket_id=%s", ticket.id, exc_info=True)
-
+        # 新启动独占一个派单版本。恢复处理、普通人工流转不能激活历史启动请求。
+        if start_dispatch:
+            from uuid import uuid4
+            meta["dispatch_start_version"] = meta["dispatch_version"] = uuid4().hex
+            meta.pop("dispatch_retry_at", None)
+        else:
+            meta.pop("dispatch_start_version", None)
+        ticket.metadata_info = meta
         ticket.updated_at = func.now()
-        
         await db.commit()
+
+        if start_dispatch:
+            try:
+                await _publish_new_ticket_to_assigner(ticket_id)
+            except Exception:
+                logger.warning("启动派单通知失败，等待轮询 ticket_id=%s", ticket_id, exc_info=True)
 
         # ── 进入终态（含撤回）后，尚未发出的逾期/临期提醒不再打扰 ──
         if status in _REMINDER_CANCELLED_STATUSES:
@@ -2209,6 +2226,11 @@ class TicketService:
 
             raise HTTPException(422, "请在题目审核详情中转派，审核奖金随工单保留")
 
+        await db.refresh(ticket, with_for_update=True)
+        if "dispatch_start_version" in (ticket.metadata_info or {}):
+            meta = dict(ticket.metadata_info)
+            meta.pop("dispatch_start_version")
+            ticket.metadata_info = meta
         # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
         ticket.assigned_to = to_user_id(user_id) or user_id
 

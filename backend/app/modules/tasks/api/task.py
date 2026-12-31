@@ -2910,6 +2910,25 @@ async def delete_comment(
         raise HTTPException(status_code=500, detail=f"删除评论失败: {str(e)}")
 
 
+async def _lock_transition(db, ticket, actor, roles):
+    """策略加载可能提交事务。写入前锁定并核对本次权限及流转判断所依赖的字段。"""
+    fields = ("status", "assigned_to", "created_by", "source", "task_type", "curr_step_id",
+              "curr_step_name", "curr_step_agreed", "curr_step_endtime", "step_phase_round",
+              "step_negotiation_round", "step_last_updated_by", "escalate_count")
+
+    def snapshot():
+        return tuple(getattr(ticket, name, None) for name in fields)
+
+    before = snapshot()
+    await db.refresh(ticket, with_for_update=True)
+    if before != snapshot():
+        raise HTTPException(409, "工单状态、阶段或处理人已变化，请刷新后重试")
+    if getattr(roles, "is_principal", False) is True:
+        relation = await ProxyRelationService.get_task_relation(db, ticket.id, lock=True)
+        if not resolve_ticket_roles(ticket, actor, relation, can_operate=False).is_principal:
+            raise HTTPException(409, "代提关系已变化，请刷新后重试")
+
+
 @router.patch("/{task_id}/status", response_model=TicketResponse)
 async def update_task_status(
     task_id: int,
@@ -2999,6 +3018,7 @@ async def update_task_status(
         pause_reason = None
         reject_reason = None
         unsolvable_reason = None
+        auto_dispatch = False
         try:
             if request:
                 body = await request.json()
@@ -3006,6 +3026,7 @@ async def update_task_status(
                 pause_reason = (body or {}).get("pause_reason")
                 reject_reason = (body or {}).get("reject_reason")
                 unsolvable_reason = (body or {}).get("unsolvable_reason")
+                auto_dispatch = (body or {}).get("auto_dispatch") is True
         except Exception:
             resolution_summary = None
             pause_reason = None
@@ -3071,6 +3092,8 @@ async def update_task_status(
 
         old_status = ticket.status.value if hasattr(ticket.status, 'value') else str(ticket.status)
 
+        await _lock_transition(db, ticket, current_user, _roles)
+
         # ── 回合累加：仅「驳回暂停」或「驳回无法解决」时 bump +1 ──
         # 语义：驳回 = 双方没达成共识 → 算一次额外交涉
         # 确认（→ pending / unsolvable）= 达成共识，不加；请求本身只是提案，等驳回再算
@@ -3086,7 +3109,7 @@ async def update_task_status(
             pause_reason=pause_reason,
             reject_reason=reject_reason,
             unsolvable_reason=unsolvable_reason,
-            assigned_to=assigned_to,  # 可选：DRAFT→NEW 启动时手动指派处理人
+            assigned_to=assigned_to, auto_dispatch=auto_dispatch, locked_ticket=ticket,
         )
         # ── WS 实时广播：工单状态变更 ──
         try:
@@ -3323,6 +3346,7 @@ async def respond_task(
         _roles.is_assignee or _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="无权限响应此工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     old_status = ticket.status.value if hasattr(ticket.status, 'value') else str(ticket.status)
     is_first_response = (ticket.status == TicketStatus.NEW)
@@ -3462,6 +3486,7 @@ async def complete_task_step(
         pass
     elif not (roles.is_assignee or can_operate):
         raise HTTPException(status_code=403, detail="无权限操作此工单")
+    await _lock_transition(db, ticket, current_user, roles)
 
     if ticket.status != TicketStatus.IN_PROGRESS:
         raise HTTPException(status_code=400, detail="仅处理中的工单可完成当前阶段")
@@ -3548,7 +3573,7 @@ async def complete_task_step(
     ticket.updated_at = func.now()
 
     # 特殊 step 条件理由写入 metadata_info（非特殊 step 清理）
-    meta = await _locked_metadata(db, ticket)
+    meta = dict(ticket.metadata_info or {})
     if is_special_step:
         from datetime import datetime
         if next_step.sequence == -2:
@@ -3671,6 +3696,7 @@ async def negotiate_step(
         _roles.is_assignee or _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="无权限协商此工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 协商理由必填
     reason = (body.reason or "").strip()
@@ -3707,7 +3733,7 @@ async def negotiate_step(
     if step_changed and body.curr_step_id is not None:
         row2 = await db.execute(select(TaskStep).where(TaskStep.id == int(body.curr_step_id)))
         target_step_obj = row2.unique().scalar_one_or_none()
-    meta = await _locked_metadata(db, ticket)
+    meta = dict(ticket.metadata_info or {})
     if target_step_obj and target_step_obj.sequence < 0:
         from datetime import datetime
         if target_step_obj.sequence == -2:
@@ -3858,6 +3884,7 @@ async def set_step_time(
     _is_assignee = _roles.is_assignee
     if ticket.source != 'ai' and not (_is_assignee or can_operate):
         raise HTTPException(status_code=403, detail="无权限设置节点时间")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 仅已升级上报的工单可用
     esc_count = int(getattr(ticket, 'escalate_count', 0) or 0)
@@ -3953,6 +3980,7 @@ async def reopen_step(
         _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="仅提单人可打回工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 仅已解决状态可打回
     if ticket.status != TicketStatus.RESOLVED:
@@ -4303,13 +4331,13 @@ async def _step0_hit_blocks_redispatch(db: AsyncSession, ticket) -> Optional[str
         select(TaskDispatchLog)
         .where(TaskDispatchLog.task_id == ticket.id)
         .order_by(TaskDispatchLog.dispatch_round.asc())
-        .limit(1)
+        .limit(1).with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
     blocked_id = step0_blocks_redispatch(first)
     if not blocked_id:
         return None
-    row = (await db.execute(select(UserDB).where(UserDB.id == blocked_id))).scalars().first()
-    return ((row.name if row else None) or blocked_id)
+    name = (await db.execute(select(UserDB.name).where(UserDB.id == blocked_id))).scalars().first()
+    return name or blocked_id
 
 
 @router.post("/{task_id}/re-dispatch", response_model=TicketResponse)
@@ -4349,15 +4377,6 @@ async def re_dispatch_task(
     # 若允许 manual 工单重派，Worker 永远查不到它，会一直卡在「派单中」。
     if (ticket.source or "") != "ai":
         raise HTTPException(status_code=400, detail="该工单非智能派单工单，无法重新派单")
-    # 首轮 Step0 已派上指定人：再派仍会被 Step0 盖掉，拦截。
-    # 指定人找不到、已走智能派单：允许重派。
-    _blocked = await _step0_hit_blocks_redispatch(db, ticket)
-    if _blocked:
-        raise HTTPException(
-            status_code=400,
-            detail=f"该工单已指定处理人「{_blocked}」，重新派单不会改变接单人",
-        )
-
     preferred = to_user_id((payload.preferred_assignee or "").strip()) or (payload.preferred_assignee or "").strip()
     if not preferred:
         raise HTTPException(status_code=400, detail="请选择倾向处理人")
@@ -4378,6 +4397,15 @@ async def re_dispatch_task(
         if not (current_roles.is_assignee or current_roles.is_creator or current_roles.is_principal):
             raise HTTPException(status_code=403, detail="无权限重新派单此任务")
 
+    # 首轮 Step0 已派上指定人：再派仍会被 Step0 盖掉，拦截。
+    # 指定人找不到、已走智能派单：允许重派。
+    _blocked = await _step0_hit_blocks_redispatch(db, ticket)
+    if _blocked:
+        raise HTTPException(
+            status_code=400,
+            detail=f"该工单已指定处理人「{_blocked}」，重新派单不会改变接单人",
+        )
+
     # 复位前捕获旧值，供操作日志角色判定（复位后 assigned_to 已清空）
     created_by = ticket.created_by
     old_assigned_to = ticket.assigned_to
@@ -4389,6 +4417,7 @@ async def re_dispatch_task(
     # 写入用户倾向派单人；派单详情已不再写 metadata_info（统一走 task_dispatch_log，见 §4.2/§九-M1），
     # 此处 pop 仅用于清理历史遗留的旧派单元数据（worker 已不再写入这些键）
     meta = dict(ticket.metadata_info or {})
+    meta.pop("dispatch_start_version", None)
     meta["dispatch_version"] = uuid4().hex
     meta.pop("dispatch_retry_at", None)
     meta["preferred_assignee"] = preferred

@@ -194,7 +194,7 @@ def relation_holder(monkeypatch):
     """注入代理关系（`load_relation` 会经 ProxyRelationService 读取）。"""
     holder = {"relation": None}
 
-    async def _get_task_relation(db, task_id):
+    async def _get_task_relation(db, task_id, *, lock=False):
         return holder["relation"]
 
     monkeypatch.setattr(ProxyRelationService, "get_task_relation", _get_task_relation)

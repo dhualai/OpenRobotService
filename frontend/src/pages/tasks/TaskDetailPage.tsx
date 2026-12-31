@@ -1316,6 +1316,7 @@ export default function TaskDetailPage() {
     try {
       const body: Record<string, unknown> = { status: 'in_progress' };
       if (assigneeId) body.assigned_to = assigneeId;
+      else body.auto_dispatch = true;
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify(body),

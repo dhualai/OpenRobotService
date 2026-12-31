@@ -96,7 +96,7 @@ def _meta_fields(meta) -> dict:
 
 
 def _pending_assignment():
-    """实时通知、轮询和写回共用。仅显式请求自动派单的知识补充单可从人工来源进入。"""
+    """实时通知、轮询和写回共用。进行中仅接受本次启动签发的派单版本。"""
     from app.models.task import Task, TaskStatus, TaskType
     from sqlalchemy import and_, or_
 
@@ -106,10 +106,16 @@ def _pending_assignment():
         Task.metadata_info["ticket_kind"].as_string() == "kb_supplement",
         Task.metadata_info["assign_mode"].as_string() == "auto",
     )
+    version = Task.metadata_info["dispatch_version"].as_string()
+    started = and_(
+        Task.status == TaskStatus.IN_PROGRESS,
+        Task.source.in_(("ai", "manual")),
+        version != "",
+        Task.metadata_info["dispatch_start_version"].as_string() == version,
+    )
     return and_(
-        Task.status == TaskStatus.NEW,
         or_(Task.assigned_to.is_(None), Task.assigned_to == ""),
-        or_(Task.source == "ai", kb_auto),
+        or_(and_(Task.status == TaskStatus.NEW, or_(Task.source == "ai", kb_auto)), started),
     )
 
 
@@ -594,8 +600,9 @@ class AssignmentWorker:
                         )
                         db.commit()
                         return True
-                elif "dispatch_retry_at" in meta:
-                    meta.pop("dispatch_retry_at")
+                elif engineer_id:
+                    meta.pop("dispatch_start_version", None)
+                    meta.pop("dispatch_retry_at", None)
                     task.metadata_info = meta
 
                 # ── 派单日志：统一落 task_dispatch_log（append-only，见需求方案 §4.2 §九-M1）。

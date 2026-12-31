@@ -68,6 +68,10 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
       case '/draft':
         data = { code: 0 };
         break;
+      case '/status':
+        ticket.status = 'in_progress';
+        data = ticket;
+        break;
       case '/submit-draft':
         ticket.status = 'new';
         data = { code: 0 };
@@ -251,5 +255,20 @@ it.each(['bug', 'fix'])('%s 普通编辑只提交当前表单的扩展字段', a
       steps_to_reproduce: '复现步骤', severity: '一般',
       frequency: '', expected_result: '', actual_result: '',
     });
+  });
+});
+
+
+it('启动时跳过选择处理人会显式请求自动派单', async () => {
+  useAuthStore.setState({ permissions: ['backend:tasks:operate'] });
+  renderDetail('bug', {}, {
+    status: 'new', created_by: 'viewer', assigned_to: '', curr_step_id: null, curr_step_name: '',
+  });
+  fireEvent.click((await screen.findAllByText('启动工单'))[0]);
+  fireEvent.click(await screen.findByText('跳过，自动派单'));
+  await waitFor(() => {
+    const patch = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith('/1300/status') && init?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ status: 'in_progress', auto_dispatch: true });
   });
 });

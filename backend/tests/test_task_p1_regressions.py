@@ -594,3 +594,133 @@ async def test_draft_changed_while_waiting_for_lock(local, monkeypatch, submit):
     route.ws_broadcast_task_updated.assert_not_awaited()
     db.refresh(task)
     assert (task.status, task.assigned_to, task.title) == (TaskStatus.IN_PROGRESS, "engineer", "已提交")
+
+
+@pytest.mark.parametrize("change", [{"assigned_to": "new_owner"}, {"status": TaskStatus.CLOSED},
+                                    {"curr_step_id": 12}])
+async def test_status_rechecks_locked_ticket(local, monkeypatch, change):
+    from unittest.mock import Mock
+    from sqlalchemy import update
+    from app.modules.tasks.api import task as route
+    from app.modules.tasks.services import ticket_service
+    db, api = local
+    task = db.get(Task, 7)
+    task.source = "manual"
+    task.assigned_to = "owner"
+    task.status = TaskStatus.IN_PROGRESS
+    db.commit()
+    roles = SimpleNamespace(is_creator=False, is_assignee=True, is_principal=False)
+    monkeypatch.setattr(route, "get_ticket_roles", AsyncMock(return_value=roles))
+    monkeypatch.setattr(route, "get_all_policies", AsyncMock(return_value={}))
+    monkeypatch.setattr(route, "_check_relation_block", AsyncMock(return_value=[]))
+    monkeypatch.setattr(route, "ws_broadcast_task_updated", AsyncMock())
+    monkeypatch.setattr(route.OperationLogService, "log", AsyncMock())
+    monkeypatch.setattr(route, "_add_system_comment", AsyncMock())
+    monkeypatch.setattr(route, "_reload_ticket_with_comments", AsyncMock(return_value=task))
+    monkeypatch.setattr(TicketService, "_notify_principal_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(ticket_service.NotificationUtils, "send_ticket_update_notification", AsyncMock())
+    monkeypatch.setattr(ticket_service, "_cancel_reminders_safely", Mock())
+    monkeypatch.setattr(ticket_service, "spawn_log_cache_cleanup", Mock())
+
+    async def refresh(obj, **kwargs):
+        assert kwargs["with_for_update"] is True
+        with Session(db.bind) as other:
+            other.execute(update(Task).where(Task.id == 7).values(**change))
+            other.commit()
+        db.refresh(obj, **kwargs)
+
+    api.refresh.side_effect = refresh
+    request = SimpleNamespace(headers={}, json=AsyncMock(return_value={"pause_reason": "pending"}))
+
+    actor = {"username": "owner", "permissions": []}
+    with pytest.raises(HTTPException) as err:
+        if "curr_step_id" in change:
+            await route.complete_task_step(7, SimpleNamespace(), api, actor)
+        else:
+            await route.update_task_status(7, "pending_requested", None, api, actor, request)
+    assert err.value.status_code == 409
+    api.commit.assert_not_awaited()
+    TicketService._notify_principal_key.assert_not_awaited()
+    assert "pause_reason" not in task.metadata_info
+
+
+async def test_redispatch_rechecks_step0_under_lock(local, monkeypatch):
+    from unittest.mock import Mock
+    from sqlalchemy import update
+    from app.modules.tasks.api import task as route
+    from app.models.task_dispatch_log import TaskDispatchLog
+    import redis.asyncio as redis
+
+    db, api = local
+    db.connection().exec_driver_sql("CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT)")
+    db.connection().exec_driver_sql(str(CreateTable(TaskDispatchLog.__table__).compile(db.bind)).replace("BIGINT", "INTEGER"))
+    db.commit()
+    monkeypatch.setattr(route, "get_ticket_roles", AsyncMock(return_value=SimpleNamespace(is_creator=True)))
+    monkeypatch.setattr(route, "to_user_id", lambda x: x)
+    monkeypatch.setattr(route.NotificationOutboxService, "cancel_task_notifications", Mock())
+    monkeypatch.setattr(route.OperationLogService, "log", AsyncMock())
+    monkeypatch.setattr(route, "_add_system_comment", AsyncMock())
+    client = AsyncMock()
+    monkeypatch.setattr(redis, "from_url", lambda *a: client)
+
+    def acquire(stmt):
+        assert stmt._for_update_arg is not None
+        with Session(db.bind) as other:
+            other.execute(update(Task).where(Task.id == 7).values(assigned_to="named"))
+            other.add(TaskDispatchLog(task_id=7, dispatch_round=1, assigned_id="named", preferred_id="named", matched_pref=True))
+            other.commit()
+        return db.scalar(stmt)
+
+    api.scalar.side_effect = acquire
+
+    with pytest.raises(HTTPException) as err:
+        await route.re_dispatch_task(7, route.ReDispatchRequest(preferred_assignee="another"),
+                                     api, {"username": "a", "permissions": ["backend:tasks:operate"]})
+    assert err.value.status_code == 400 and "named" in err.value.detail
+    assert db.get(Task, 7).assigned_to == "named"
+    client.publish.assert_not_awaited()
+    route.NotificationOutboxService.cancel_task_notifications.assert_not_called()
+
+
+@pytest.mark.parametrize("source, initial, explicit, eligible", [
+    ("ai", TaskStatus.DRAFT, False, True),
+    ("manual", TaskStatus.NEW, True, True),
+    ("manual", TaskStatus.NEW, False, False),
+    ("ai", TaskStatus.PENDING, True, False),
+])
+async def test_start_dispatch_after_commit(local, monkeypatch, source, initial, explicit, eligible):
+    from app.models.task import TaskType
+    from app.modules.tasks.services import ticket_service
+    from app.core import db as database
+    from app.models.task import TaskStep
+    from ai.agents.AiDiagnosisPlatform.assigner.pipeline.worker import AssignmentWorker
+
+    db, api = local
+    task = db.get(Task, 7)
+    task.source = source
+    db.connection().exec_driver_sql(str(CreateTable(TaskStep.__table__).compile(db.bind)).replace("BIGINT", "INTEGER"))
+    task.status = initial
+    task.task_type = TaskType.BUG
+    task.assigned_to = None
+    db.commit()
+    monkeypatch.setattr(database, "SessionLocal", lambda: Session(db.bind))
+    monkeypatch.setattr(TicketService, "_notify_principal_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(ticket_service.NotificationUtils, "send_ticket_update_notification", AsyncMock())
+
+    published = []
+
+    async def emitted(task_id):
+        published.append((task_id, api.commit.await_count))
+
+    emit = AsyncMock(side_effect=emitted)
+    monkeypatch.setattr(ticket_service, "_publish_new_ticket_to_assigner", emit)
+    await TicketService.update_ticket_status(api, 7, TaskStatus.IN_PROGRESS, auto_dispatch=explicit)
+    assert task.status == TaskStatus.IN_PROGRESS
+    assert published == ([(7, 1)] if eligible else [])
+    assert (7 in AssignmentWorker()._get_pending_ids()) == eligible
+    assert (AssignmentWorker._get_ticket_by_id(7) is not None) == eligible
+    if eligible:
+        version = task.metadata_info["dispatch_version"]
+        assert not AssignmentWorker._claim_unassigned(db, 7, "old", None)
+        assert AssignmentWorker._claim_unassigned(db, 7, "new", version)
+        assert not AssignmentWorker._claim_unassigned(db, 7, "other", version)
