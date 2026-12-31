@@ -67,6 +67,8 @@ def client(monkeypatch):
     monkeypatch.setattr(task_mod, "ws_broadcast_task_updated", AsyncMock())
     monkeypatch.setattr(task_mod.OperationLogService, "log", AsyncMock())
     monkeypatch.setattr(task_mod.NotificationUtils, "send_ticket_create_notification", AsyncMock())
+    # 本文件聚焦草稿字段/提交行为；USP 研发名单校验由 test_usp_baseline_dept_guard.py 覆盖。
+    monkeypatch.setattr(task_mod, "can_submit_usp_ticket", AsyncMock(return_value=True))
     with TestClient(app) as c:
         yield c
 

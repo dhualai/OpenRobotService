@@ -72,7 +72,11 @@ from app.integrations.api import verify_sync_api_key, verify_robot_alarm_api_key
 from app.services.identity_service import IdentityService
 from app.core.config import settings
 from app.core.usp_access import (
-    can_submit_usp_baseline, is_usp_baseline_ticket, is_usp_product_project,
+    USP_PARTICIPANT_REQUIRED_MESSAGE,
+    can_submit_usp_baseline,
+    can_submit_usp_ticket,
+    is_usp_product_project,
+    is_usp_requirement_or_bug_ticket,
 )
 from app.core.user_identity import user_matches, to_user_id, actor_username, identity_keys, same_identity
 from app.services.redispatch_tip_service import (  # 派单说明：列表/气泡/详情同一出口
@@ -88,8 +92,8 @@ from app.modules.tasks.services.knowledge_review import raw_access_guard, projec
 from app.services import similar_tickets
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(raw_access_guard)])
-_USP_BASELINE_REQUIRED = "需要 USP／ORS 产品访问权限才能提交入基线需求或基线缺陷"
 _USP_VERSION_REQUIRED = "需要 USP／ORS 产品访问权限才能选择具体 USP 版本；请选择「版本待定」"
+_USP_PARTICIPANT_REQUIRED = USP_PARTICIPANT_REQUIRED_MESSAGE
 
 
 def _has_concrete_usp_version(version: Any) -> bool:
@@ -715,11 +719,14 @@ async def create_task(
     import logging
     logger = logging.getLogger(__name__)
 
-    baseline = is_usp_baseline_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type)
-    specific_version = (is_usp_product_project(ticket_data.project_name, ticket_data.project_id)
-                        and _has_concrete_usp_version((ticket_data.metadata_info or {}).get("usp_version")))
-    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
-        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
+    if is_usp_requirement_or_bug_ticket(ticket_data.project_name, ticket_data.project_id, ticket_data.ticket_type):
+        if not await can_submit_usp_ticket(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_PARTICIPANT_REQUIRED)
+    else:
+        specific_version = (is_usp_product_project(ticket_data.project_name, ticket_data.project_id)
+                            and _has_concrete_usp_version((ticket_data.metadata_info or {}).get("usp_version")))
+        if specific_version and not await can_submit_usp_baseline(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_VERSION_REQUIRED)
     
     try:
         username = actor_username(current_user) if current_user else "system"
@@ -2024,17 +2031,25 @@ async def update_task(
             if ticket.status == TicketStatus.RESOLVED and not roles.can_close:
                 raise HTTPException(status_code=400, detail="只允许发起人或被代理人确认已解决任务！")
 
+    # ── 项目/类型变更到 USP 需求单或 Bug 单：同样仅限 USP 研发人员 ──
+    _target_type = ticket_update.ticket_type if ticket_update.ticket_type is not None else ticket.task_type
+    _target_project_name = ticket_update.project_name if ticket_update.project_name is not None else ticket.project_name
+    _target_project_id = ticket_update.project_id if ticket_update.project_id is not None else ticket.project_id
+    _usp_context_changed = any((
+        ticket_update.ticket_type is not None and ticket_update.ticket_type != ticket.task_type,
+        ticket_update.project_name is not None and ticket_update.project_name != ticket.project_name,
+        ticket_update.project_id is not None and ticket_update.project_id != ticket.project_id,
+    ))
+    if (_usp_context_changed
+            and is_usp_requirement_or_bug_ticket(_target_project_name, _target_project_id, _target_type)
+            and not await can_submit_usp_ticket(db, current_user)):
+        raise HTTPException(status_code=403, detail=_USP_PARTICIPANT_REQUIRED)
+
     # ── ticket_type 变更校验：仅限指定转换路径 + 独立权限码 ──
     # 防止任意改 ticket_type 绕过步骤初始化/流程。
     if ticket_update.ticket_type is not None and ticket_update.ticket_type != ticket.task_type:
         _new_tt = ticket_update.ticket_type
         _old_tt = ticket.task_type
-        if (is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _new_tt)
-                and not await can_submit_usp_baseline(db, current_user)):
-            raise HTTPException(
-                status_code=403,
-                detail=_USP_BASELINE_REQUIRED,
-            )
         # 1. BUG → FIX
         if _old_tt == TicketType.BUG and _new_tt == TicketType.FIX:
             if not has_permission_code(current_user, "backend:tasks:convert-bug-fix"):
@@ -2270,16 +2285,19 @@ async def update_ticket_draft(
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
     _final_type = body.type if body.type in ("bug", "feature", "fix", "requirement") else ticket.task_type
-    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, _final_type)
 
-    _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
-    _incoming_concrete = (
-        body.usp_version_pending is not True
-        and _has_concrete_usp_version(_incoming_ver)
-    )
-    specific_version = _incoming_concrete and is_usp_product_project(ticket.project_name, ticket.project_id)
-    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
-        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
+    if is_usp_requirement_or_bug_ticket(ticket.project_name, ticket.project_id, _final_type):
+        if not await can_submit_usp_ticket(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_PARTICIPANT_REQUIRED)
+    else:
+        _incoming_ver = body.usp_version if body.usp_version is not None else meta.get("usp_version")
+        _incoming_concrete = (
+            body.usp_version_pending is not True
+            and _has_concrete_usp_version(_incoming_ver)
+        )
+        specific_version = _incoming_concrete and is_usp_product_project(ticket.project_name, ticket.project_id)
+        if specific_version and not await can_submit_usp_baseline(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_VERSION_REQUIRED)
 
     if body.title is not None and body.title.strip():
         ticket.title = body.title.strip()[:200]
@@ -2379,12 +2397,15 @@ async def submit_ticket_draft(
     """草稿正式提交：DRAFT → NEW（无指派人走自动派单）/ IN_PROGRESS（已指派）。"""
     ticket = await _load_own_draft(db, task_id, current_user)
     meta = dict(ticket.metadata_info or {})
-    baseline = is_usp_baseline_ticket(ticket.project_name, ticket.project_id, ticket.task_type)
-    _usp_ver = meta.get("usp_version")
-    specific_version = (is_usp_product_project(ticket.project_name, ticket.project_id)
-                        and _has_concrete_usp_version(_usp_ver))
-    if (baseline or specific_version) and not await can_submit_usp_baseline(db, current_user):
-        raise HTTPException(status_code=403, detail=_USP_BASELINE_REQUIRED if baseline else _USP_VERSION_REQUIRED)
+    if is_usp_requirement_or_bug_ticket(ticket.project_name, ticket.project_id, ticket.task_type):
+        if not await can_submit_usp_ticket(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_PARTICIPANT_REQUIRED)
+    else:
+        _usp_ver = meta.get("usp_version")
+        specific_version = (is_usp_product_project(ticket.project_name, ticket.project_id)
+                            and _has_concrete_usp_version(_usp_ver))
+        if specific_version and not await can_submit_usp_baseline(db, current_user):
+            raise HTTPException(status_code=403, detail=_USP_VERSION_REQUIRED)
 
     if ticket.task_type in (TaskType.BUG, TaskType.FIX):
         # BUG 和 FIX 共享 bug 专属字段（复现步骤/预期/实际）

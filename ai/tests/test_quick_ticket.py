@@ -28,20 +28,20 @@ def _events(events):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("profile_department", "product_access"),
+    ("profile_department", "ticket_access"),
     [
         ("其他部门", True),
         ("智能规划研究院", False),
     ],
 )
-async def test_quick_ticket_product_access_ignores_profile_department(
-    monkeypatch, profile_department, product_access
+async def test_quick_ticket_submit_access_ignores_profile_department(
+    monkeypatch, profile_department, ticket_access
 ):
     import sys
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    get_user = Mock(return_value={"usp_product_access": product_access})
+    get_user = Mock(return_value={"can_submit_usp_ticket": ticket_access})
     monkeypatch.setitem(
         sys.modules,
         "app.services.identity_service",
@@ -51,7 +51,7 @@ async def test_quick_ticket_product_access_ignores_profile_department(
         pipeline_mod, "_resolve_user_profile", AsyncMock(return_value={"department": profile_department})
     )
 
-    assert await pipeline_mod._has_usp_ticket_access("viewer") is product_access
+    assert await pipeline_mod._has_usp_ticket_access("viewer") is ticket_access
     get_user.assert_called_once_with("viewer")
 
 
@@ -371,12 +371,13 @@ async def test_quick_branch_seq_answer_resolves_project(platform, make_state, ma
 
 
 @pytest.mark.asyncio
-async def test_quick_branch_usp_asks_version(platform, make_state, make_request):
+async def test_quick_branch_usp_asks_version(platform, make_state, make_request, monkeypatch):
     state = make_state()
     state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
     state.quick_project = {"name": "USP产品", "code": "000"}
     request = make_request(query="1", session_id=state.session_id)
     memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     events = _events([e async for e in platform._quick_ticket_branch(request, state, memory)])
     result = next(e["data"] for e in events if e["event"] == "result")
@@ -387,12 +388,13 @@ async def test_quick_branch_usp_asks_version(platform, make_state, make_request)
 
 
 @pytest.mark.asyncio
-async def test_quick_branch_version_in_text_builds_draft(platform, make_state, make_request):
+async def test_quick_branch_version_in_text_builds_draft(platform, make_state, make_request, monkeypatch):
     state = make_state()
     state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
     state.quick_project = {"name": "USP产品", "code": "000"}
     request = make_request(query="2.10.3", session_id=state.session_id)
     memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     events = _events([e async for e in platform._quick_ticket_branch(request, state, memory)])
     review = next(e["data"] for e in events if e["event"] == "status" and e["data"].get("stage") == "review")
@@ -627,6 +629,7 @@ async def test_quick_branch_usp_mention_kept_across_summary_ask(
     monkeypatch.setattr(
         platform, "_get_usp_product_project", AsyncMock(return_value={"name": "USP产品", "code": "000"})
     )
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     first = make_request(query="我要提一个USP的bug单", session_id=state.session_id)
     events = _events(
@@ -697,6 +700,7 @@ async def test_quick_branch_usp_alias_skips_project_ask(platform, make_state, ma
     monkeypatch.setattr(
         platform, "_get_project_candidates", AsyncMock(return_value=[{"name": "客户A", "code": "1"}])
     )
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     events = _events(
         [
@@ -711,6 +715,68 @@ async def test_quick_branch_usp_alias_skips_project_ask(platform, make_state, ma
     assert result["version_ask"] is True
     assert state.quick_project == {"name": "USP产品", "code": "000"}
     assert result["quick_ticket"]["project"] == "USP产品"
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_usp_denies_non_developer(platform, make_state, make_request, monkeypatch):
+    """不在 USP 版本参与人员名单的用户选 USP产品：直接拒绝，不进版本面板、不生成草稿。"""
+    state = make_state()
+    state.quick_ticket = {"ticket_type": "bug", "summary": "车不动"}
+    state.quick_project = {"name": "USP产品", "code": "000"}
+    request = make_request(query="1", session_id=state.session_id)
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=False))
+
+    events = _events([e async for e in platform._quick_ticket_branch(request, state, memory)])
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert not result.get("version_ask")
+    assert "版本参与人员" in result["message"]
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+    assert "ticket_draft" not in memory.metadata
+
+
+@pytest.mark.asyncio
+async def test_quick_branch_usp_mention_denies_non_developer_before_summary_ask(
+    platform, make_state, make_request, monkeypatch
+):
+    """「我要提USP的bug单」且无研发资格：立即拒绝，不再追问描述。"""
+    state = make_state()
+    memory = await platform._memory_manager.get_memory(state.session_id)
+    monkeypatch.setattr(
+        platform, "_get_usp_product_project", AsyncMock(return_value={"name": "USP产品", "code": "000"})
+    )
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=False))
+    request = make_request(query="我要提一个USP的bug单", session_id=state.session_id)
+
+    events = _events(
+        [
+            e
+            async for e in platform._quick_ticket_branch(
+                request, state, memory, {"ticket_type": "bug", "summary": ""}
+            )
+        ]
+    )
+    result = next(e["data"] for e in events if e["event"] == "result")
+    assert "版本参与人员" in result["message"]
+    assert result.get("quick_ticket", {}).get("stage") == "denied"
+    assert state.quick_ticket is None
+    assert state.quick_project is None
+
+
+def test_is_usp_requirement_or_bug_ticket_helper():
+    for t in ("bug", "fix", "feature", "requirement"):
+        assert pipeline_mod._is_usp_requirement_or_bug_ticket(
+            {"project": "USP产品", "project_id": "000", "type": t}
+        )
+        assert pipeline_mod._is_usp_requirement_or_bug_ticket({"project_id": "000", "type": t})
+        assert not pipeline_mod._is_usp_requirement_or_bug_ticket(
+            {"project": "客户A", "project_id": "1", "type": t}
+        )
+    for t in ("problem", "support", "other"):
+        assert not pipeline_mod._is_usp_requirement_or_bug_ticket(
+            {"project": "USP产品", "project_id": "000", "type": t}
+        )
 
 
 @pytest.mark.asyncio
@@ -988,6 +1054,7 @@ async def test_prepare_quick_ticket_usp_requires_version(platform, make_state, m
     monkeypatch.setattr(
         platform, "_get_usp_product_project", AsyncMock(return_value={"name": "USP产品", "code": "000"})
     )
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     result = await platform.prepare_quick_ticket(
         state.session_id, "USP产品", "000", None, created_by="tester"
@@ -1005,6 +1072,7 @@ async def test_prepare_quick_ticket_usp_pending(platform, make_state, monkeypatc
     monkeypatch.setattr(
         platform, "_get_usp_product_project", AsyncMock(return_value={"name": "USP产品", "code": "000"})
     )
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=True))
 
     result = await platform.prepare_quick_ticket(
         state.session_id, "USP产品", "000", usp_version=None, usp_version_pending=True, created_by="tester"
@@ -1213,7 +1281,7 @@ def test_task_fields_draft_moves_assignee_and_clears_steps(monkeypatch, task_ada
 
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_state, monkeypatch):
-    """无产品访问权限不能提交入基线需求或保存基线缺陷草稿。"""
+    """不在 USP 版本参与人员名单的用户不能提交 USP 需求单或保存请求草稿。"""
     import sys
     import types
 
@@ -1268,7 +1336,7 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_st
 
     res = await real_confirm(state.session_id, overrides={}, created_by="outsider")
     assert res["code"] == 1
-    assert "产品访问权限" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert called["upsert"] == 0
 
     # 保存草稿同样拦截
@@ -1279,7 +1347,7 @@ async def test_confirm_submit_blocks_usp_baseline_for_non_dept(platform, make_st
 
 @pytest.mark.asyncio
 async def test_confirm_submit_allows_usp_baseline_for_dept(platform, make_state, monkeypatch):
-    """拥有产品访问权限即可提交 USP 入基线需求。"""
+    """USP 版本参与人员名单成员可提交 USP 入基线需求。"""
     import sys
     import types
 
@@ -1340,11 +1408,11 @@ async def test_confirm_submit_allows_usp_baseline_for_dept(platform, make_state,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("authenticated", "product_access"), [(True, False), (False, True)])
-async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
-    platform, make_state, monkeypatch, authenticated, product_access
+@pytest.mark.parametrize(("authenticated", "ticket_access"), [(True, False), (False, True)])
+async def test_prepare_quick_ticket_blocks_non_developer_for_usp(
+    platform, make_state, monkeypatch, authenticated, ticket_access
 ):
-    """没有有效产品权限时只允许版本待定；不能仅凭请求体用户名获得权限。"""
+    """USP 需求/Bug 仅 USP 版本参与人员可提：具体版本与版本待定都拦截，伪造用户名无效。"""
     state = make_state()
     state.quick_ticket = {"ticket_type": "feature", "summary": "夜间模式"}
     state.quick_project = {"name": "USP产品", "code": "000"}
@@ -1352,7 +1420,7 @@ async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
     monkeypatch.setattr(
         platform, "_get_usp_product_project", AsyncMock(return_value={"name": "USP产品", "code": "000"})
     )
-    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=product_access))
+    monkeypatch.setattr(pipeline_mod, "_has_usp_ticket_access", AsyncMock(return_value=ticket_access))
 
     res = await platform.prepare_quick_ticket(
         state.session_id,
@@ -1363,24 +1431,22 @@ async def test_prepare_quick_ticket_blocks_concrete_version_for_non_dept(
         authenticated=authenticated,
     )
     assert res["code"] == 1
-    assert "产品访问权限" in res["message"]
-    assert "版本待定" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert "ticket_draft" not in memory.metadata
 
-    # 版本待定可正常生成普通 feature 草稿
+    # 版本待定同样是 USP 需求单，不能绕过
     res2 = await platform.prepare_quick_ticket(
-        state.session_id, "USP产品", "000", usp_version=None, usp_version_pending=True, created_by="outsider"
+        state.session_id, "USP产品", "000", usp_version=None, usp_version_pending=True,
+        created_by="outsider", authenticated=authenticated,
     )
-    assert res2["code"] == 0, res2
-    draft = res2["draft"]
-    assert draft["type"] == "feature"
-    assert draft["usp_version_pending"] is True
-    assert "usp_version" not in draft
+    assert res2["code"] == 1
+    assert "版本参与人员" in res2["message"]
+    assert "ticket_draft" not in memory.metadata
 
 
 @pytest.mark.asyncio
 async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(platform, make_state, monkeypatch):
-    """无产品访问权限的快速单只能提交版本待定普通单。"""
+    """非 USP 版本参与人员的 USP 需求/Bug 草稿（含版本待定）不能提交。"""
     import sys
     import types
 
@@ -1443,5 +1509,5 @@ async def test_confirm_submit_blocks_concrete_usp_version_for_non_dept(platform,
         created_by="outsider",
     )
     assert res["code"] == 1
-    assert "产品访问权限" in res["message"]
+    assert "版本参与人员" in res["message"]
     assert called["upsert"] == 0
