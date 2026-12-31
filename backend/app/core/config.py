@@ -201,6 +201,12 @@ class Settings(BaseSettings):
     # 超过此秒数未收到心跳视为离线（默认 5 分钟）
     PROJECT_ONLINE_THRESHOLD_SECONDS: int = Field(default=300, description="项目在线判定阈值（秒）")
 
+    # ===== 学习任务逾期提醒 =====
+    # 课程/题目创建超过此天数仍未完成 → 每日提醒用户还有多少课/题未学
+    LEARNING_REMINDER_OVERDUE_DAYS: int = Field(default=15, description="学习任务逾期提醒天数阈值：课程/题目创建超过 N 天仍未完成则每日提醒")
+    LEARNING_REMINDER_HOUR: int = Field(default=9, description="学习提醒每日执行小时（本地时间，0-23）")
+    LEARNING_REMINDER_ENABLED: bool = Field(default=True, description="学习逾期提醒总开关")
+
     @property
     def WXPAY_APP_ID_EFFECTIVE(self) -> str:
         """前端调起确认页用的 appid：优先微信支付专用配置，回退服务号 appid。"""
