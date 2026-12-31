@@ -17,6 +17,7 @@ from app.modules.admin.services.usp_weekly_release import ensure_weekly_release
 logger = logging.getLogger(__name__)
 _scheduler_task = None
 _handoff_task = None
+_reconcile_task = None
 
 
 def run_once(*, now: datetime | None = None, kb_root: Path | None = None) -> None:
@@ -65,16 +66,19 @@ async def scheduler_loop():
 
 
 def start_scheduler():
-    global _scheduler_task, _handoff_task
+    global _scheduler_task, _handoff_task, _reconcile_task
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(scheduler_loop())
     if _handoff_task is None or _handoff_task.done():
         _handoff_task = asyncio.create_task(handoff_loop())
+    if _reconcile_task is None or _reconcile_task.done():
+        from app.modules.admin.services.usp_release_reconcile import loop
+        _reconcile_task = asyncio.create_task(loop())
 
 
 def stop_scheduler():
-    global _scheduler_task, _handoff_task
-    for task in (_scheduler_task, _handoff_task):
+    global _scheduler_task, _handoff_task, _reconcile_task
+    for task in (_scheduler_task, _handoff_task, _reconcile_task):
         if task is not None:
             task.cancel()
-    _scheduler_task = _handoff_task = None
+    _scheduler_task = _handoff_task = _reconcile_task = None

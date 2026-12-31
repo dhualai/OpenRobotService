@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.integrations.api import verify_sync_api_key
 from app.models.identity import UserDB
+from app.models.task import TaskStatus
 from app.models.usp_version import UspVersion, UspVersionMember
 from app.models.ors_version import OrsVersion
 from app.modules.admin.api.auth import get_current_active_user_from_token, has_permission_code
@@ -432,10 +433,12 @@ def release_response(db, settings, actor):
     if product == "usp":
         result = usp_release_store.release_view(settings, can_edit=can_edit, db=db)
         if can_edit:
-            task = usp_release_completion.linked_task(db, settings)
-            if task:
+            task = usp_release_completion.linked_task(db, settings, include_completed=True)
+            if task and task.status == TaskStatus.IN_PROGRESS:
                 result["release_task_id"] = str(task.id)
-            if task or (settings.version_meta or {}).get("release_handoff"):
+            elif task and result.get("published_at") and result.get("customer_published_at"):
+                result["resolved_release_task_id"] = str(task.id)
+            if result.get("release_task_id") or (settings.version_meta or {}).get("release_handoff"):
                 result["release_requires_both"] = True
     else:
         result = usp_release_content.read_release(db, settings, kb_browse.KB_ROOT)
@@ -525,6 +528,42 @@ def release_write_db(db: Session = Depends(get_db)):
     return db
 
 
+class AttributionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    analysis_id: str = Field(max_length=32)
+    analysis_revision: int = Field(ge=1)
+    publication_id: str | None = Field(default=None, max_length=32)
+    item_id: str = Field(max_length=64)
+    decision: str = Field(pattern="^(assign_existing|create|keep)$")
+    reason: str = Field(min_length=1, max_length=500)
+    feature_id: str | None = Field(default=None, max_length=64)
+    platform: str = Field(default="", max_length=100)
+    name: str = Field(default="", max_length=120)
+
+
+@router.post("/versions/{version_id}/release/attribution")
+def update_attribution(version_id: VersionId, body: AttributionUpdate,
+                       db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access)):
+    from app.modules.admin.services.usp_release_review import revise
+    require_release_editor(actor)
+    row = usp_release_content.locked_row(db, release_settings(db, version_id))
+    revise(db, row, body, actor)
+    db.commit()
+    return release_response(db, row, actor)
+
+
+@router.post("/versions/{version_id}/release/publications/{publication_id}/retry")
+def retry_publication(version_id: VersionId, publication_id: str,
+                      db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access)):
+    from app.modules.admin.services.usp_release_review import retry
+    require_release_editor(actor)
+    row = usp_release_content.locked_row(db, release_settings(db, version_id))
+    retry(db, row, publication_id)
+    db.commit()
+    return release_response(db, row, actor)
+
+
 @router.put("/versions/{version_id}/release")
 def put_release(
     version_id: VersionId, body: ReleaseUpdate,
@@ -573,7 +612,10 @@ def get_release_history(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
 ):
-    return usp_release_content.release_history(db, release_settings(db, version_id), kb_browse.KB_ROOT, before=before, limit=limit, read_only=True)
+    return usp_release_store.publication_history(
+        db, release_settings(db, version_id), kb_browse.KB_ROOT,
+        before=before, limit=limit, can_edit=can_edit_members(actor),
+    )
 
 
 def settings_for_release_path(db, path, *, product="usp"):

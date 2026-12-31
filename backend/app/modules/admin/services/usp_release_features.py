@@ -136,14 +136,14 @@ def _source_candidates(db, version_id, sources):
             yield candidate
 
 
-def publish_catalog_changes(db, row, content, suggestions, previous, actor, trusted):
+def publish_catalog_changes(db, row, content, suggestions, previous, actor, trusted, *, preserved=()):
     """Use fixed evidence for scoped releases and live sources for legacy publications."""
     from app.modules.admin.services.usp_release_ai import COMPLETED_STATUSES, _visible_tasks
 
     if not suggestions and not previous:
         return []
     version_id = catalog.canonical_id(row.version_id)
-    base_scopes = {entry["feature_id"]: entry["base_scope"] for entry in previous}
+    base_scopes = {entry["feature_id"]: entry["base_scope"] for entry in [*preserved, *previous]}
     bullets = release_bullets(content)
     reviewer = catalog._actor_name(actor)
     now = catalog._now()
@@ -275,8 +275,8 @@ def publish_catalog_changes(db, row, content, suggestions, previous, actor, trus
     base_scopes.update(previous_scopes)
     for entry in published:
         entry["base_scope"] = base_scopes[entry["feature_id"]]
-    old_entries = [entry for _, entries in history for entry in entries] + previous
-    history.append((catalog._version_key(version_id), published))
+    old_entries = [entry for _, entries in history for entry in entries] + previous + list(preserved)
+    history.append((catalog._version_key(version_id), [*preserved, *published]))
     all_entries = [entry for _, entries in sorted(history, key=lambda item: item[0]) for entry in entries]
     for feature in locked_features:
         feature_id = feature.feature_id
@@ -291,6 +291,8 @@ def publish_catalog_changes(db, row, content, suggestions, previous, actor, trus
         feature.scope = "\n".join(dict.fromkeys([*current, *(line for line in next_scope if line not in previous_scope)]))
         feature.updated_by = reviewer
         feature.updated_at = now
-        if not entries and feature.first_release_version == version_id and not feature.implementation_evidence:
+        if (not entries and feature.first_release_version == version_id and not feature.implementation_evidence
+                and not feature.scope.strip() and not db.scalar(select(UspFeatureChangeFeature.change_id).where(
+                    UspFeatureChangeFeature.feature_id == feature_id).limit(1))):
             feature.status = "draft"
     return published

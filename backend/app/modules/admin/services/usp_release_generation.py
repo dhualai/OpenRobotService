@@ -160,12 +160,21 @@ def finish_generation(db, job, result):
             row.version_meta = {**meta, "release_snapshot": current}
             db.commit()
             return
+    if meta.get("evolution_enabled"):
+        if job.get("lease_until", 0) <= time():
+            return
+        if job.get("analysis_revision") and job["analysis_revision"] != meta["analysis_revision"]:
+            meta["release_generation"] = {"task_id": task_id, "status": "pending", "attempts": 0, "retry_at": 0}
+            row.version_meta = meta
+            db.commit()
+            return
     if drafts_ready(meta):
         meta["release_generation"] = {"task_id": task_id, "status": "superseded"}
     elif result and result.get("content", "").strip() and (
-        result.get("customer_content", "").strip() or result.get("change_records")
+        result.get("customer_content", "").strip() or result.get("change_records") or result.get("item_text")
     ):
-        if not has_text(draft):
+        manual = meta.get("manual_editions", {})
+        if not has_text(draft) and not manual.get("development"):
             meta["release_draft"] = draft_record(
                 result["content"], draft.get("tip", published_release(meta).get("tip", "")),
                 {"username": "release-ai", "name": "AI Release"}, source="ai", task_ids=result["task_ids"],
@@ -174,11 +183,14 @@ def finish_generation(db, job, result):
                     sid for change in result.get("feature_changes", ()) for sid in change["task_ids"]
                 ],
             )
+            if result.get("item_text"):
+                meta["release_draft"]["item_text"] = result["item_text"]
         elif result.get("review_items"):
             meta["release_draft"] = {**draft, "review_items": result["review_items"]}
-        if not has_text(meta.get("customer_release_draft")) and result.get("customer_content", "").strip():
+        if (not manual.get("customer") and not has_text(meta.get("customer_release_draft"))
+                and result.get("customer_content", "").strip()):
             meta["customer_release_draft"] = {
-                "content": result["customer_content"], "head": uuid4().hex if has_text(draft) else meta["release_draft"]["head"],
+                "content": result["customer_content"], "head": uuid4().hex if has_text(draft) or manual.get("development") else meta["release_draft"]["head"],
             }
         # 只包含内部变更时保留研发稿，客户稿留空，不能触发“已生成”的卡片和通知。
         meta["release_generation"] = {"task_id": task_id, "status": "completed" if drafts_ready(meta) else "failed"}
@@ -201,17 +213,22 @@ async def process_next_generation():
     version_id, job = claimed
     result = None
     try:
+        from app.modules.admin.services import usp_release_analysis
         task_id = job["task_id"]
-        with SessionLocal() as db:
-            result = await asyncio.wait_for(
-                usp_release_ai.generate_release_draft(
-                    db, None, version_id, [task_id], job_token=job["token"],
-                ),
-                timeout=240,
-            )
-            if not (result.get("customer_content") or result.get("review_items") or result.get("change_records")):
-                result = None
-                logger.warning("USP Release 未返回客户版，按生成失败重试 version=%s", version_id)
+        await asyncio.wait_for(usp_release_analysis.prepare(SessionLocal, version_id, job), timeout=100)
+        if job.get("analysis_revision"):
+            result = await asyncio.wait_for(usp_release_analysis.compose(SessionLocal, version_id, job), timeout=170)
+        else:
+            with SessionLocal() as db:
+                result = await asyncio.wait_for(
+                    usp_release_ai.generate_release_draft(
+                        db, None, version_id, [task_id], job_token=job["token"],
+                    ),
+                    timeout=240,
+                )
+                if not (result.get("customer_content") or result.get("review_items") or result.get("change_records")):
+                    result = None
+                    logger.warning("USP Release 未返回客户版，按生成失败重试 version=%s", version_id)
     except Exception:
         logger.exception("USP Release 草稿生成失败 version=%s task=%s", version_id, job["task_id"])
     with SessionLocal() as db:

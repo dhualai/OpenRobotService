@@ -2,12 +2,13 @@
 from datetime import datetime
 from hashlib import sha256
 import json
+import os
 from uuid import uuid4
 
 from sqlalchemy import inspect, or_, select
 
 from app.models.task import ArchiveReport, Task, TaskStatus
-from app.models.usp_feature import UspFeatureChange, UspFeatureChangeSource
+from app.models.usp_feature import UspFeatureChange, UspFeatureChangeFeature, UspFeatureChangeSource
 from app.models.usp_version import UspVersion
 from app.models.usp_release import AnalysisItem, DeliveryScope, DeliverySource, ReleaseAnalysis
 from app.modules.admin.services import usp_feature_catalog as catalog
@@ -25,6 +26,24 @@ def historical_baseline(db, version, sources, budget=11800):
     text = "\n".join(f"{s['title']} {s['description']}" for s in sources)
     entries = catalog.release_context(db, version, text, budget=budget, sources=sources,
                                       links=links, coverage=coverage)
+    if sources and coverage["status"] != "unavailable":
+        # A prior approved primary binding outranks name or token similarity.
+        history = {}
+        for sid, fid, version_id, status in db.execute(select(
+            UspFeatureChangeSource.task_id, UspFeatureChangeFeature.feature_id,
+            UspFeatureChange.version_id, UspFeatureChangeSource.original_status,
+        ).join_from(UspFeatureChangeSource, UspFeatureChange,
+                    UspFeatureChange.change_id == UspFeatureChangeSource.change_id)
+         .join(UspFeatureChangeFeature, UspFeatureChangeFeature.change_id == UspFeatureChange.change_id)
+         .where(UspFeatureChangeSource.task_id.in_([int(s["id"]) for s in sources]),
+                UspFeatureChangeFeature.role == "primary", UspFeatureChange.approved_by.is_not(None))):
+            if (status in catalog.COMPLETED_SOURCE_STATUSES
+                    and (0,) < catalog._version_key(version_id) < catalog._version_key(version)):
+                history.setdefault(str(sid), set()).add(fid)
+        for sid, matches in history.items():
+            link = links.setdefault(sid, {"candidates": []})
+            link["direct"] = sorted(matches)
+            link["candidates"] = list(dict.fromkeys([*sorted(matches), *link["candidates"]]))
     background = ai.changes.background(db, version, entries, [s["title"] for s in sources], ai._redact,
                                        include_current=False)
     # Normalize integer step IDs before hashing so MySQL JSON round trips keep the digest stable.
@@ -134,6 +153,16 @@ def invalidate(db, meta):
 
 def freeze(db, version, ticket, meta):
     invalidate(db, meta)
+    # Opt in on a real release entry only. Never switch an existing version back to legacy writes.
+    enabled = {v.strip() for v in os.getenv("USP_RELEASE_EVOLUTION_VERSIONS", "").split(",")}
+    if version.version_id in enabled and not meta.get("evolution_enabled"):
+        from app.models.usp_release import RELEASE_TABLES
+        schema = inspect(db.connection())
+        if all(schema.has_table(model.__tablename__) for model in RELEASE_TABLES):
+            meta["evolution_enabled"] = True
+    # A new round cannot amend the previous round's publication.
+    meta.pop("publication_id", None)
+    meta.pop("manual_editions", None)
     version_key = meta.setdefault("version_key", uuid4().hex)
     scope_id, analysis_id, event_id = uuid4().hex, uuid4().hex, uuid4().hex
     records = list(_records(db, version, ticket.id, scope_id))

@@ -238,13 +238,14 @@ async def test_start_and_stop_release_workers_are_idempotent(monkeypatch):
 
     monkeypatch.setattr(tasks, "scheduler_loop", lambda: watch("generate"))
     monkeypatch.setattr(tasks, "handoff_loop", lambda: watch("handoff"))
+    monkeypatch.setattr("app.modules.admin.services.usp_release_reconcile.loop", lambda: watch("reconcile"))
     tasks.start_scheduler()
     tasks.start_scheduler()
     await asyncio.sleep(0)
     tasks.stop_scheduler()
     tasks.stop_scheduler()
     await asyncio.sleep(0)
-    assert sorted(started) == sorted(stopped) == ["generate", "handoff"]
+    assert sorted(started) == sorted(stopped) == ["generate", "handoff", "reconcile"]
 
 
 # 发布使用和产品页相同的读写处理函数，不启动应用或连接微信。
@@ -283,9 +284,39 @@ def test_publish_both_completes_only_linked_release_once(lab):
         assert "两版" in db.scalars(select(TaskComment)).one().content
         assert ticket.reply_count == 1
         assert db.scalars(select(NotificationOutbox)).one().status == "cancelled"
-        publish(db)
+        assert result["resolved_release_task_id"] == "1590"
+    with sessions() as db:
+        for response in (usp.get_release("2.11.0", db, EDITOR),
+                         publish(db, dev=False, customer=False, customer_text="客户新版"),
+                         publish(db, customer_text="客户新版")):
+            assert response["resolved_release_task_id"] == "1590"
+            assert "completed_release_task_id" not in response
+            assert "release_task_id" not in response
+            assert response["tip"] == "已核对"
+        assert db.get(Task, 1590).reply_count == 1
         assert db.query(TaskOperationLog).count() == db.query(TaskComment).count() == 1
     sent.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["reopen", "rebound", "later_round"])
+def test_completion_hint_only_for_current_binding(lab, case):
+    from app.modules.admin.api import usp
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+    with sessions() as db:
+        publish(db)
+        task = db.get(Task, 1590)
+        if case == "reopen":
+            task.status = TaskStatus.IN_PROGRESS
+            task.curr_step_name = "测试"
+        elif case == "rebound":
+            task.metadata_info = {"release_version": "2.10.0"}
+        else:
+            task.step_phase_round += 1
+        db.commit()
+        assert "resolved_release_task_id" not in usp.get_release("2.11.0", db, EDITOR)
 
 
 @pytest.mark.parametrize("case,code", [
@@ -354,3 +385,28 @@ def test_completion_keeps_unrelated_notifications(lab):
         assert db.get(NotificationOutbox, "different").status == "pending"
         assert db.get(NotificationOutbox, "overdue").status == "cancelled"
         assert db.get(NotificationOutbox, "warning").status == "cancelled"
+
+
+def test_release_publication_history_survives_republish_and_excludes_drafts(lab):
+    from app.modules.admin.api import usp
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+    with sessions() as db:
+        def history(**kwargs):
+            return usp.get_release_history("2.11.0", db=db, actor=EDITOR, **kwargs)
+
+        assert history()["items"] == []
+        publish(db, customer_text="首发客户版")
+        publish(db, dev=False, customer=False, customer_text="未公开草稿")
+        first = history()["items"]
+        assert len(first) == 1 and first[0]["customer_content"] == "首发客户版"
+        publish(db, customer_text="新版客户稿")
+    with sessions() as db:
+        page = history(limit=1)
+        assert page["items"][0]["customer_content"] == "新版客户稿"
+        assert page["items"][0]["tip"] == "已核对"
+        assert history(before=page["next_before"])["items"] == first
+        assert "未公开草稿" not in str(history())
+        assert "customer_content" not in usp.get_release_history("2.11.0", db=db, actor={"permissions": []})["items"][0]

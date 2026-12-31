@@ -17,7 +17,7 @@ from app.utils.notification_utils import NotificationUtils
 logger = logging.getLogger(__name__)
 
 
-def linked_task(db, row, *, lock=False):
+def linked_task(db, row, *, lock=False, include_completed=False):
     """只取本轮所绑定的发布单。兼容上线前已进入发布的周版本单和生成任务。"""
     meta = row.version_meta or {}
     binding = meta.get("release_handoff") or {}
@@ -33,13 +33,16 @@ def linked_task(db, row, *, lock=False):
         task = db.get(Task, int(task_id), with_for_update=lock, populate_existing=lock)
     else:
         return None
-    if task and task.task_type == TaskType.RELEASE and task.status in (
+    completed = task and task.status in (
         TaskStatus.RESOLVED, TaskStatus.CLOSED, TaskStatus.ARCHIVING, TaskStatus.ARCHIVED,
-    ):
+    )
+    # 已完成的工单只用于展示，写入路径绝不能再次触发完成动作。
+    if task and task.task_type == TaskType.RELEASE and completed and (lock or not include_completed):
         return None
-    if (task and task.task_type == TaskType.RELEASE and task.status == TaskStatus.IN_PROGRESS
-            and task.curr_step_name == "发布" and (not key or task.external_id == key)
-            and (not binding or task.step_phase_round == binding["round"])
+    if (task and task.task_type == TaskType.RELEASE
+            and (completed or (task.status == TaskStatus.IN_PROGRESS and task.curr_step_name == "发布"))
+            and (not key or task.external_id == key)
+            and (not binding or task.step_phase_round == binding.get("round"))
             and handoff._version(db, task, row.version_id) is row):
         return task
     if binding and lock:
