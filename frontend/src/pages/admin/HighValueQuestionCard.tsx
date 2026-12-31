@@ -7,6 +7,7 @@ import '@/shared/styles/knowledgeChallenges.css';
 
 export const challengeStateLabels: Record<string, string> = {
   draft: '草稿', active: '进行中', paused: '已暂停', settling: '结果计算中',
+  pending_review: '已截止 · 待人工审核',
   completed: '已结束 · 已选出最佳', unanswered: '已结束 · 暂无获奖解答',
   rejected: '已结束 · 不予奖励', cancelled: '已取消',
 };
@@ -38,7 +39,7 @@ export default function HighValueQuestionCard() {
         <div className="knowledge-board-cover" data-kind="questions" aria-hidden><span className="knowledge-board-cover__face"><Trophy size={28} /><strong>高价值问题</strong><small>TOP 3</small></span></div>
         {resource.data.items.length ? <ol className="challenge-preview" aria-label="高价值问题前三名">{resource.data.items.slice(0, 3).map((challenge, index) => <li key={challenge.id}><ChallengeSummary challenge={challenge} rank={index + 1} /></li>)}</ol> : <KnowledgeEmpty>暂无进行中的高价值问题</KnowledgeEmpty>}
       </div>}
-      <div className="knowledge-card-footer">按问题点赞排序 · 到期按答案有效赞选出最佳解答</div>
+      <div className="knowledge-card-footer">按问题点赞排序 · 悬赏问题截止后由管理员审核评奖</div>
     </Link>
     <KnowledgeState loading={resource.loading && !resource.data} error={resource.error} retry={resource.reload} />
   </section>;

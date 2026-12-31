@@ -243,7 +243,7 @@ backend/
 
 ### 3.4 关键业务功能（2026-08 新增亮点）
 
-- **高价值问题（2026-10-20，代码已实现，未执行目标环境迁移/部署）**：`modules/admin/services/knowledge_challenge.py` 与独立API支持平台直接发布、可选关联工单、匿名答题、独立草稿及版本、问题/答案点赞、管理员状态与结果纠正。`knowledge_challenge_tasks.py` 随后端启动，每60秒扫描持久化到期问题，按答案有效赞、首次提交时间、ID确定唯一最佳并保存截止快照；失败重试，重复扫描不重复奖励。专项来源 `knowledge_challenge`、来源ID为问题ID，调用既有奖励服务进入原奖励管理，不更改财务审核及支付模块。
+- **高价值问题（2026-12-31）**：`knowledge_challenge_tasks.py` 每60秒扫描到期问题并冻结解答、点赞。`modules/admin/services/knowledge_challenge.py` 将有有效解答的悬赏问题置为 `pending_review`，零元题仍自动评选，无解答则 `unanswered`。详情按权限及回避条件返回 `result_actions`。`POST /api/admin/knowledge/challenges/{id}/result/override` 接收审核动作 `approve`（必传答案 ID）或 `reject`，均须提交原因和版本。首次通过时同一事务写入结果、审计及 `knowledge_challenge` 来源的待财务审核奖励；后续纠正不改账。复用现有状态列和快照，无需迁移。切换前须确保旧版到期任务停止，已结算问题不自动重审。
 - **共享问题点赞额度**：`knowledge_like_quota.py` 在真实用户行锁内合计普通工单与独立问题的当日事件，统一每天5题；工单关联入口共享同题点赞事实。答案独立每天5条，不能自赞。`KNOWLEDGE_CHALLENGES_ENABLED=false` 停止新参与及自动结算，历史只读和原财务处理保留。
 
 - **智能派单 / 重派（dispatch）**：`task_dispatch_log` 落派单日志；AI 端 Assigner（`ai/agents/AiDiagnosisPlatform/assigner/`）以责任双树（技能树 + 组织树）为主派单链，历史相似工单为第三路；Step0 指定人优先，双树无结果回落 Step7 对接人/项目经理兜底。责任双树在 `/admin/module-tree` 页面维护，保存后调用 `/api/ai/assigner/reload` 热更新。

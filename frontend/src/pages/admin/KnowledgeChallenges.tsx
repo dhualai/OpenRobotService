@@ -79,7 +79,7 @@ export default function KnowledgeChallenges() {
   // 转发卡片（ORS-1086）：列表页按站点级标题生成；具体「问题标题 + 悬赏奖金」在详情页生成。
   useEffect(() => {
     const title = '高价值问题榜单 · 摇人吧';
-    const desc = '共同解答复杂问题，按点赞选出最佳解答，悬赏奖金由最佳解答者获得。';
+    const desc = '共同解答复杂问题。悬赏问题截止后由管理员审核评奖，答案点赞仅供参考。';
     setShareMeta({ title, description: desc });
     void setupWechatShare({ title, desc, link: window.location.href, imgUrl: shareImageUrl() });
   }, []);

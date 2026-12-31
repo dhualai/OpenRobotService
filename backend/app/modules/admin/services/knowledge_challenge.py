@@ -27,6 +27,8 @@ from app.modules.wxpay.service import RewardService
 
 
 ANSWER_EDIT_LIMIT = 1
+MANUAL_REVIEW_RULE = "manual-review-v1"
+LIKES_RULE = "likes-first-submit-v1"
 
 
 def remaining_answer_edits(answer):
@@ -169,7 +171,8 @@ async def create(db, actor, body):
         questioner_id=questioner.id if questioner else None, publisher_id=user_id,
         request_key=body.request_key, creation_fingerprint=fingerprint, title=body.title, content=body.content,
         bounty_fen=body.bounty_fen, ends_at=ends_at, state="draft", version=1,
-        hidden=False, reward_attention=False, rule_version="likes-first-submit-v1", created_at=now)
+        hidden=False, reward_attention=False,
+        rule_version=MANUAL_REVIEW_RULE if body.bounty_fen > 0 else LIKES_RULE, created_at=now)
     db.add(challenge)
     await db.flush()
     audit(db, challenge, user_id, "create", "创建问题草稿", {})
@@ -283,6 +286,37 @@ async def answer_votes(db, answer_id):
         KnowledgeChallengeLike.active.is_(True)))).scalar_one()
 
 
+def awaiting_first_award(challenge):
+    return (challenge.state in ("pending_review", "rejected")
+            and challenge.rule_version == MANUAL_REVIEW_RULE and challenge.default_answer_id is None)
+
+
+def result_actions(challenge):
+    if not challenge.snapshot or (awaiting_first_award(challenge) and not enabled()):
+        return []
+    if challenge.state == "pending_review":
+        return ["approve", "reject"]
+    if challenge.state == "completed":
+        if challenge.default_answer_id and challenge.best_answer_id != challenge.default_answer_id:
+            return ["reject", "replace", "restore"]
+        return ["reject", "replace"]
+    if challenge.state == "rejected":
+        if awaiting_first_award(challenge):
+            return ["approve"]
+        return ["restore", "replace"]
+    return []
+
+
+async def participated(db, challenge, user_id):
+    if challenge.questioner_id == user_id:
+        return True
+    answer_id = (await db.execute(select(KnowledgeChallengeAnswer.id).where(
+        KnowledgeChallengeAnswer.challenge_id == challenge.id,
+        KnowledgeChallengeAnswer.author_id == user_id,
+        KnowledgeChallengeAnswer.submitted_at.is_not(None)))).scalar_one_or_none()
+    return answer_id is not None
+
+
 async def detail(db, actor, challenge_id):
     user_id = await knowledge.actor_id(db, actor)
     challenge = await get_challenge(db, challenge_id, actor)
@@ -319,8 +353,12 @@ async def detail(db, actor, challenge_id):
         knowledge_source="community", professionally_verified=False,
         my_reward_status=reward.status if reward and reward.user_id == user_id else None)
     if can_manage(actor):
+        actions = result_actions(challenge)
+        if actions and await participated(db, challenge, user_id):
+            actions = []
         result.update(task_id=challenge.task_id, reward_attention=challenge.reward_attention,
-            reward_status=reward.status if reward else None, last_error=challenge.last_error)
+            reward_status=reward.status if reward else None, last_error=challenge.last_error,
+            result_actions=actions, review_paused=awaiting_first_award(challenge) and not enabled())
     return result
 
 
@@ -449,7 +487,7 @@ async def set_like(db, actor, challenge_id, active, answer_id=None):
 async def settle(db, challenge_id):
     if not enabled():
         return False
-    challenge = await get_challenge(db, challenge_id, {"is_admin": True}, lock=True)
+    challenge = await get_challenge(db, challenge_id, {"can_manage_knowledge_challenges": True}, lock=True)
     if challenge.state not in ("active", "paused") or challenge.ends_at > utcnow():
         return False
     answers = (await db.execute(select(KnowledgeChallengeAnswer).where(
@@ -461,21 +499,24 @@ async def settle(db, challenge_id):
         "attachments": answer.attachments or [],
         "likes": await answer_votes(db, answer.id)} for answer in answers]
     entries.sort(key=lambda entry: (-entry["likes"], entry["submitted_at"], entry["id"]))
+    before = {"state": challenge.state}
+    challenge.rule_version = MANUAL_REVIEW_RULE if challenge.bounty_fen > 0 else LIKES_RULE
     challenge.snapshot = {"cutoff": knowledge.iso(challenge.ends_at), "rule_version": challenge.rule_version,
         "answers": entries, "question_likes": (await card(db, {}, challenge, ""))["like_count"]}
-    challenge.default_answer_id = entries[0]["id"] if entries else None
-    challenge.best_answer_id = challenge.default_answer_id
-    challenge.state = "completed" if entries else "unanswered"
-    challenge.settled_at, challenge.last_error = utcnow(), None
+    if not entries:
+        challenge.state = "unanswered"
+        reason = "到期无有效解答"
+    elif challenge.bounty_fen > 0:
+        challenge.state = "pending_review"
+        reason = "已冻结截止时的解答及点赞，等待人工审核"
+    else:
+        challenge.state = "completed"
+        challenge.default_answer_id = challenge.best_answer_id = entries[0]["id"]
+        reason = "无悬赏问题按有效点赞及首次提交时间选出最佳解答"
+    challenge.settled_at = None if challenge.state == "pending_review" else utcnow()
+    challenge.last_error = None
     challenge.version += 1
-    if entries and challenge.bounty_fen > 0:
-        winner = next(answer for answer in answers if answer.id == challenge.best_answer_id)
-        user = await db.get(UserDB, winner.author_id)
-        await RewardService.grant(db, GrantRewardIn(user_id=winner.author_id,
-            openid=user.wechat_openid or user.id, amount=challenge.bounty_fen,
-            scene_name="高价值问题", reward_desc=f"高价值问题#{challenge.id}：{challenge.title[:64]}",
-            source_type="knowledge_challenge", source_id=str(challenge.id)), role="answerer", auto_commit=False)
-    audit(db, challenge, "SYSTEM", "settle", "到期按有效点赞及首次提交时间自动结算", {"state": "active_or_paused"})
+    audit(db, challenge, "SYSTEM", "settle", reason, before)
     await db.commit()
     return True
 
@@ -512,13 +553,9 @@ async def override(db, actor, challenge_id, body):
     user_id = await knowledge.actor_id(db, actor)
     challenge = await get_challenge(db, challenge_id, actor, lock=True)
     expect_version(challenge, body.version)
-    if challenge.state not in ("completed", "rejected") or not challenge.snapshot:
-        raise HTTPException(409, "请等待自动结算完成后再调整结果")
-    participant = (await db.execute(select(KnowledgeChallengeAnswer.id).where(
-        KnowledgeChallengeAnswer.challenge_id == challenge.id,
-        KnowledgeChallengeAnswer.author_id == user_id,
-        KnowledgeChallengeAnswer.submitted_at.is_not(None)))).scalar_one_or_none()
-    if participant or challenge.questioner_id == user_id:
+    if body.action not in result_actions(challenge):
+        raise HTTPException(409, "当前状态不允许此审核或结果调整操作，请刷新后重试")
+    if await participated(db, challenge, user_id):
         raise HTTPException(403, "参与者不能调整本题结果，请由其他管理员处理")
     before = {"state": challenge.state, "best_answer_id": challenge.best_answer_id}
     winner = None
@@ -527,12 +564,27 @@ async def override(db, actor, challenge_id, body):
         if candidate_id not in {entry["id"] for entry in challenge.snapshot["answers"]}:
             raise HTTPException(422, "只能选择截止快照中的合规答案")
         winner = await db.get(KnowledgeChallengeAnswer, candidate_id)
-        if not winner or winner.hidden:
+        if not winner or winner.challenge_id != challenge.id or winner.hidden:
             raise HTTPException(422, "该答案已不可用")
+    if body.action == "approve":
+        ensure_enabled()
+        user = await db.get(UserDB, winner.author_id)
+        if not user:
+            raise HTTPException(422, "获奖回答的作者不存在，请重新选择")
+        reward, existed = await RewardService.grant(db, GrantRewardIn(user_id=winner.author_id,
+            openid=user.wechat_openid or user.id, amount=challenge.bounty_fen,
+            scene_name="高价值问题", reward_desc=f"高价值问题#{challenge.id}：{challenge.title[:64]}",
+            source_type="knowledge_challenge", source_id=str(challenge.id)), role="answerer", auto_commit=False)
+        if existed:
+            raise HTTPException(409, "该问题已有奖励记录，请在奖励管理中核对")
+        challenge.default_answer_id = winner.id
+    else:
+        reward = (await db.execute(select(RewardRecord).where(RewardRecord.source_type == "knowledge_challenge",
+            RewardRecord.source_id == str(challenge.id)).with_for_update())).scalar_one_or_none()
+    if challenge.settled_at is None or body.action == "approve":
+        challenge.settled_at = utcnow()
     challenge.best_answer_id = winner.id if winner else None
     challenge.state = "completed" if winner else "rejected"
-    reward = (await db.execute(select(RewardRecord).where(RewardRecord.source_type == "knowledge_challenge",
-        RewardRecord.source_id == str(challenge.id)).with_for_update())).scalar_one_or_none()
     challenge.reward_attention = bool(reward and (not winner or reward.user_id != winner.author_id))
     challenge.version += 1
     audit(db, challenge, user_id, body.action, body.reason, before)
