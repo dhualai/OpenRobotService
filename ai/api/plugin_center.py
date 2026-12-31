@@ -1,6 +1,6 @@
 """USP 插件中心 demo API（在线插件开发 / 插件目录 / 开发任务 / 产物下载）。
 
-基于仓库根的 plugin_agent（接口目录 47 个 · Skill 0.2.0 · PluginTemplate · Mock USP 冒烟）真实调用 LLM
+基于仓库根的 plugin_agent（按 USP 版本/模块组织的接口目录 · Skill 0.3.0 · PluginTemplate · Mock USP 冒烟）真实调用 LLM
 执行「规格生成 → 确认开发（工具环写代码/校验/冒烟/打包）→ 下载产物」。任务状态在本进程内存 + 临时目录，
 供 /plugins 演示页轮询。
 """

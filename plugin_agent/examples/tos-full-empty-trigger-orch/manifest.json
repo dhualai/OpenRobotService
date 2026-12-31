@@ -6,9 +6,9 @@
   "entry": "plugin:run_once",
   "description": "韩国TOS项目：任一起点库位为 FULL 且至少一个终点库位为 EMPTY 时，用确定性上游业务单号调用编排版 POST /TaskFlow/usp/task 幂等创建 pick→drop 搬运任务。",
   "usp_compat": {
-    "interface_doc": "V2.5",
-    "orchestration_doc": "2026-12-16",
-    "min_usp_version": null
+    "usp_version": "2.11.2",
+    "min_usp_version": "2.11.2",
+    "catalog_version": "3.0"
   },
   "interfaces": [
     {
@@ -69,7 +69,7 @@
   "notes": "全部使用编排版接口（/TaskFlow/usp/... 与编排版库位查询）；未使用任何危险接口。",
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.2.0",
+    "skill_version": "0.3.0",
     "model": "deepseek-flash"
   }
 }

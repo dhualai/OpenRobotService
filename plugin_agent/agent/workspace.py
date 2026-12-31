@@ -6,7 +6,8 @@ import shutil
 from pathlib import Path
 from typing import Dict, List
 
-from .config import TEMPLATE_DIR
+from .catalog_store import CATALOG_SCHEMA_VERSION, latest_version
+from .config import CATALOG_VERSIONS_DIR, TEMPLATE_DIR
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{2,39}$")
 _IGNORE_DIRS = {"__pycache__", ".pytest_cache", ".git", "_agent_run", "dist"}
@@ -43,7 +44,9 @@ class Workspace:
 
     def scaffold(self, *, plugin_id: str, name: str, description: str,
                  plugin_type: str, skill_version: str, model: str,
-                 template_dir: Path | None = None) -> List[str]:
+                 template_dir: Path | None = None,
+                 usp_version: str | None = None,
+                 catalog_version: str = CATALOG_SCHEMA_VERSION) -> List[str]:
         plugin_id = (plugin_id or "").strip()
         if not PLUGIN_ID_RE.match(plugin_id):
             raise ValueError(
@@ -62,6 +65,7 @@ class Workspace:
                 "工作区非空，不能 scaffold；请换空的 --out 目录（现有文件: "
                 + ", ".join(self.rel(p) for p in existing[:5]) + "）"
             )
+        resolved_usp_version = (usp_version or "").strip() or latest_version(CATALOG_VERSIONS_DIR) or ""
         replacements: Dict[str, str] = {
             "__PLUGIN_ID__": plugin_id,
             "__PLUGIN_NAME__": name.strip() or plugin_id,
@@ -69,6 +73,8 @@ class Workspace:
             "__PLUGIN_TYPE__": plugin_type,
             "__SKILL_VERSION__": skill_version,
             "__MODEL__": model or "unknown",
+            "__USP_VERSION__": resolved_usp_version,
+            "__CATALOG_VERSION__": catalog_version,
         }
         shutil.copytree(
             template_dir, self.root, dirs_exist_ok=True,

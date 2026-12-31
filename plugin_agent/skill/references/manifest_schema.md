@@ -9,11 +9,11 @@
   "version": "0.1.0",
   "type": "service",
   "entry": "plugin:run_once",
-  "description": "满足条件时调用 USP 创建搬运任务。",
+  "description": "满足条件时调用当前 USP 版本目录中的接口创建任务。",
   "usp_compat": {
-    "interface_doc": "V2.5",
-    "orchestration_doc": null,
-    "min_usp_version": null
+    "usp_version": "2.11.2",
+    "min_usp_version": "2.11.2",
+    "catalog_version": "3.0"
   },
   "interfaces": [
     {
@@ -41,7 +41,7 @@
   "acknowledged_danger": false,
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.2.0",
+    "skill_version": "0.3.0",
     "model": "deepseek-flash"
   }
 }
@@ -57,11 +57,22 @@
 | `type` | `service`（当前 MVP）；预留 `hook` / `adapter` / `ui` |
 | `entry` | 入口约定，service 固定 `plugin:run_once` |
 | `description` | 一句话说明 |
-| `usp_compat` | `{"interface_doc": "V2.5", "orchestration_doc": null, "min_usp_version": null}`；使用编排版 `flow.*` 接口时 `orchestration_doc` 必须为 `"2026-12-16"` |
-| `interfaces` | 用到的接口列表：`id` 必须在接口目录中存在；`method`/`path` 若填写必须与目录一致；`usage` 说明用途 |
+| `usp_compat` | 兼容版本信息：见下表 |
+| `interfaces` | 用到的接口列表：`id` 必须在当前 USP 版本目录中存在且未移除；`method`/`path` 若填写必须与目录一致；`usage` 说明用途 |
 | `config_schema` | 配置字段的 JSON Schema；应覆盖 `config.example.json` 的全部字段 |
-| `permissions` | 权限声明，如 `http:usp:read`、`http:usp:write:task` |
+| `permissions` | 权限声明，如 `http:usp:read`、`http:usp:write` |
 | `generated_by` | `agent` / `skill_version`（必须等于当前 Skill 版本）/ `model` |
+
+### `usp_compat` 字段
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `usp_version` | 是 | 生成插件时使用的目标 USP 版本快照（如 `2.11.2`），不能高于当前校验目录版本 |
+| `min_usp_version` | 是 | 插件最低兼容的 USP 版本：取所用接口 `since_version` 的最大值，且不高于目标版本 |
+| `catalog_version` | 是 | 接口目录 schema 版本，当前 `3.0` |
+
+> 接口目录按 USP 版本快照组织，接口自身带 `module`、`since_version`、`status`（active/deprecated/removed）、`replaced_by`。
+> 插件不得使用当前版本已移除的接口；使用已废弃接口会被 `validate_plugin` 给出 warning，优先按 `replaced_by` 替换。
 
 ## 可选字段
 
@@ -70,10 +81,10 @@
 
 ## 校验规则（validate_plugin）
 
-1. `interfaces[].id` 都在接口目录中，method/path 与目录一致；`interfaces` 非空。
-2. 代码（`.py` 字符串字面量）中出现的 USP 路径（`/api/...`、`/storagePlatform/...`、`/mapPlatform/...`、`/monitorPlatform/...`、`/TaskFlow/...`）
-   必须已登记在接口目录，并且已声明在 `manifest.interfaces` 中（同路径有多条目录项时，声明其中一条即可）。
+1. `interfaces[].id` 都在当前 USP 版本目录中且未移除，method/path 与目录一致；`interfaces` 非空。
+2. 代码（`.py` 字符串字面量）中出现的接口路径（按当前目录的路径前缀动态识别）
+   必须已登记在当前目录，并且已声明在 `manifest.interfaces` 中（同路径有多条目录项时，声明其中一条即可）。
 3. 使用 `danger=true` 接口时必须 `acknowledged_danger=true`。
-4. 使用编排版 `flow.*` 接口时，`usp_compat.orchestration_doc` 必须等于 `"2026-12-16"`。
+4. `usp_compat.usp_version`、`min_usp_version`、`catalog_version` 必填，版本号合法且不高于当前目录版本；使用已废弃接口产生 warning。
 5. 代码可被 `ast.parse`；插件自带 `tests/` 且 `pytest` 通过。
 6. `generated_by.skill_version` 等于当前 Skill 版本。
