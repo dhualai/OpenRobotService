@@ -50,11 +50,13 @@ export type UspChangeRecord = {
 export type UspKnowledgeRelease = {
   evolution?: {
     analysis_id: string; analysis_revision: number; publication_id?: string; status: string; coverage: string;
+    draft_revision?: string; has_draft?: boolean; can_review_published?: boolean;
     progress: { applied?: number; conflicts?: Record<string, string> }; required_actions: string[];
     sources: Record<string, string>; evidence?: Record<string, string>;
     original?: Record<string, { development: string; customer: string }>;
     history_changed?: boolean; exclusions?: { id: string; reason: string }[];
     items: { item_id: string; sources: string[]; name?: string; kind?: string; platform?: string; reason?: string;
+      draft?: { name?: string; kind?: string; platform?: string; feature_id?: string | null; reason?: string; delta?: string } | null;
       feature_id?: string; candidates?: string[]; delta?: string; can_create: boolean }[];
     features: { feature_id: string; platform: string; name: string; scope: string }[];
   };
@@ -163,6 +165,13 @@ export function fetchUspRelease(versionId: string): Promise<UspRelease> {
   return docsRequest(`/releases/${encodeURIComponent(versionId)}`, { skipCache: true });
 }
 
+export function fetchReleaseGenerationStatus(versionId: string, taskId: string) {
+  return adminRequest<{ status: UspKnowledgeRelease['generation_status'] }>(
+    `/usp/versions/${encodeURIComponent(versionId)}/release/generation-status?task_id=${encodeURIComponent(taskId)}`,
+    { skipCache: true },
+  );
+}
+
 export function fetchUspKnowledgeRelease(versionId: string): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(versionId)}/release`, { skipCache: true });
 }
@@ -247,6 +256,7 @@ export function fetchDefaultParticipants(
 
 export function reviseReleaseItem(version: string, change: {
   analysis_id: string; analysis_revision: number; publication_id?: string; item_id: string;
+  target?: 'draft' | 'published'; draft_revision?: string;
   decision: 'assign_existing' | 'create' | 'keep'; feature_id?: string; reason: string; name: string; platform: string;
 }): Promise<UspKnowledgeRelease> {
   return adminRequest(`/usp/versions/${encodeURIComponent(version)}/release/attribution`, {

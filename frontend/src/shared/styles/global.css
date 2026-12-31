@@ -229,7 +229,6 @@ html, body, #root {
   .tabbar-shell__content .suggested-questions,
   .tabbar-shell__content .chat-tools-wrap,
   .tabbar-shell__content .tasks-view__filters,
-  .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
   /* 历史工单页：工具栏（搜索框 + 状态 tab）与下方卡片列表收进同一 768px 居中容器，
      三者左右边界对齐（此前工具栏全宽、卡片居中，PC 端两者不齐） */
@@ -4281,13 +4280,17 @@ html, body, #root {
   --mac-tree-4: #8dc8e0;
   --mac-shadow-soft: 0 1px 2px rgba(80, 90, 100, 0.04), 0 8px 24px rgba(80, 90, 100, 0.06);
 }
+.tasks-view,
+.learner-home {
+  --td-navbar-height: 48px;
+  padding-top: var(--td-navbar-height);
+}
 .tasks-view {
   flex: 1;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding-top: 56px;
   background: linear-gradient(170deg, #f5fcfb 0%, #f7f9f9 55%, #f5f9f9 100%);
 }
 /* 工单卡片列表：唯一滚动区（filters 在其外固定，对齐历史工单布局） */
@@ -5090,10 +5093,11 @@ html, body, #root {
   flex-shrink: 0;
   z-index: 5;
   background: linear-gradient(170deg, #f5fcfb 0%, #f7f9f9 55%, #f5f9f9 100%);
-  padding: 8px 14px 10px;
+  padding: 8px 14px 6px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  --task-chip-inset: clamp(4px, 10vw - 28px, 12px);
 }
 /* 搜索：白卡圆角胶囊 + 图标 */
 .tasks-view__search-row {
@@ -5127,22 +5131,21 @@ html, body, #root {
 .tasks-view__view-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px 10px;
   flex-wrap: wrap;
-  margin-top: 8px;
-  margin-bottom: 4px;
-  padding: 0 4px;
+  padding-top: 1px;
 }
 .tasks-view__view-toggle-track {
   display: inline-flex;
-  padding: 3px;
+  padding: 2px;
   border-radius: 999px;
   background: transparent;
   border: 1px solid var(--border);
 }
 .tasks-view__view-toggle-btn {
-  padding: 4px 12px;
+  padding: 4px var(--task-chip-inset);
   font-size: 12px;
+  line-height: 16px;
   font-weight: 600;
   border-radius: 999px;
   border: none;
@@ -5167,17 +5170,26 @@ html, body, #root {
   flex-shrink: 0;
   margin-right: 2px;
 }
+.tasks-view__sort-option,
+.tasks-view__filter-chip,
+.tasks-filter-btn,
+.tasks-view__relevance-tab,
+.tasks-view__sub-tab {
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 var(--task-chip-inset);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
 .tasks-view__sort-option {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 5px 12px;
   border: none;
   border-radius: 999px;
   background: #fff;
-  font-size: 12px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -5190,25 +5202,19 @@ html, body, #root {
 .tasks-view__sort-arrow {
   font-size: 11px;
 }
-/* 相关性分类大 tab（图 1 样式）：两个均分宽度的胶囊按钮，选中黑底白字；
-   数量角标复用 .tasks-count-badge 的绝对定位贴到 tab 边框右上角 */
 .tasks-view__relevance-tabs {
   display: flex;
   gap: 8px;
-  padding: 0 0 8px;
 }
 .tasks-view__relevance-tab {
   position: relative;
-  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 9px 12px;
+  padding-inline: calc(var(--task-chip-inset) + 3px) calc(var(--task-chip-inset) + 9px);
   border: 1px solid var(--gray-light, #e0e0e0);
   border-radius: 999px;
   background: #fff;
-  font-size: 13px;
   font-weight: 600;
   color: var(--muted-foreground);
   cursor: pointer;
@@ -5224,18 +5230,17 @@ html, body, #root {
   border-color: var(--foreground);
   color: var(--background);
 }
-/* 「我参与过」细分行（图 1 红框样式）：未选中白底 + 灰色细边框；选中白底蓝框蓝字；角标贴右上角 */
 .tasks-view__sub-tabs {
   display: flex;
   gap: 8px;
-  padding: 0 0 8px;
+  margin-top: -5px;
+  padding: 6px 7px 0 0;
+  scroll-padding-inline-end: 7px;
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: hidden;
   white-space: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  /* 顶部留白：容纳角标超出胶囊的部分 */
-  padding-top: 6px;
 }
 .tasks-view__sub-tabs::-webkit-scrollbar {
   display: none;
@@ -5247,19 +5252,16 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 14px;
   border: 1px solid var(--gray-light, #e0e0e0);
   border-radius: 999px;
   background: #fff;
-  font-size: 12.5px;
-  font-weight: 600;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.2s ease;
 }
 .tasks-view__sub-tab.is-active {
-  background: #fff;
+  background: var(--blue-soft);
   border-color: var(--primary);
   color: var(--primary);
 }
@@ -5268,14 +5270,11 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-bottom: 8px;
   overflow-x: auto;
   overflow-y: visible;
   white-space: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  /* 顶部留白：容纳周期下拉选中角标等超出胶囊的部分 */
-  padding-top: 6px;
 }
 .tasks-view__cycle-row::-webkit-scrollbar {
   display: none;
@@ -5298,12 +5297,9 @@ html, body, #root {
 .tasks-view__filter-chip {
   position: relative;
   flex-shrink: 0;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -5329,7 +5325,7 @@ html, body, #root {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 28vw;
-  font-weight: 600;
+  font-weight: inherit;
 }
 /* 选中具体项目时下拉箭头轻微上翘，提示可收起 */
 .tasks-view__filter-chip--dropdown.is-active .tasks-view__filter-chip-value {
@@ -5358,12 +5354,9 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: var(--card);
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -10704,7 +10697,6 @@ html, body, #root {
   .tabbar-shell__content .suggested-questions,
   .tabbar-shell__content .chat-tools-wrap,
   .tabbar-shell__content .tasks-view__filters,
-  .tabbar-shell__content .tasks-view__view-toggle,
   .tabbar-shell__content .tasks-cards,
   /* 历史工单页：工具栏（搜索框 + 状态 tab）与下方卡片列表收进同一 768px 居中容器，
      三者左右边界对齐（此前工具栏全宽、卡片居中，PC 端两者不齐） */

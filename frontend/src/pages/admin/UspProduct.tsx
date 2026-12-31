@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
@@ -39,6 +39,11 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const userId = useAuthStore((state) => state.userId);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
   const [releaseTaskRefresh, setReleaseTaskRefresh] = useState(0);
@@ -91,23 +96,31 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
       window.removeEventListener('focus', onVisible);
     };
   }, [reloadManaged, nextRefreshAt, editor, releaseContext, currentSaving]);
+  const selectVersion = (versionId: string, currentVersionId: string | null = currentId) => {
+    if (!mounted.current) return;
+    if (!isUspProductPage) {
+      setSelectedId(versionId === currentVersionId ? '' : versionId);
+      return;
+    }
+    setSelectedId(versionId);
+    const params = new URLSearchParams(searchParams);
+    params.set('version', versionId);
+    params.delete('editRelease');
+    setSearchParams(params, { replace: true });
+  };
   const onReleaseEditingChange = (editing: boolean) => {
     if (editing && managed.data) {
       setSelectedId(activeId);
       setReleaseContext({ versionId: activeId, managed: managed.data });
     } else {
       setReleaseContext(null);
-      if (cardVersion === activeId) {
-        const params = new URLSearchParams(searchParams);
-        params.delete('editRelease');
-        setSearchParams(params, { replace: true });
-      }
+      if (cardVersion === activeId) selectVersion(activeId);
       reloadManaged();
     }
   };
   const onVersionSaved = (response: UspVersionSaved) => {
     managed.setState({ data: response, loading: false, error: '' });
-    setSelectedId(!isUspProductPage && response.version_id === response.current_version_id ? '' : response.version_id);
+    selectVersion(response.version_id, response.current_version_id);
     setEditor(null);
   };
   const setCurrent = async () => {
@@ -161,7 +174,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
             {checkingRole ? <p className="usp-hint" role="status">正在确认默认查看版本…</p> : selection && !activeId && <p className="usp-hint">尚未维护版本，请新增版本</p>}
           </div>
           <div className="usp-version-banner__selector">{activeVersion && <><span className="usp-badge">{statusFor(activeVersion)}</span>
-            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); setSelectedId(!isUspProductPage && event.target.value === currentId ? '' : event.target.value); }}>
+            <select aria-label="选择版本" value={activeId} disabled={editor !== null || releaseContext !== null || currentSaving} onChange={(event) => { setCurrentError(''); selectVersion(event.target.value); }}>
               {versions.map((version) => <option key={version.version_id} value={version.version_id}>v{version.version_id}（{statusFor(version)}）</option>)}
             </select></>}
             {selection?.can_edit && <><button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving} onClick={() => setEditor('create')}>新增版本</button>{activeId && <button className="usp-button" type="button" disabled={releaseContext !== null || currentSaving || resource.loading || Boolean(resource.error)} title={resource.loading || resource.error ? '等待 Release 映射完成后再迁移历史配置' : undefined} onClick={() => setEditor('rename')}>修改版本号</button>}{manual && activeId && activeId !== selection.current_version_id && <button className="usp-button usp-button--primary" type="button" disabled={releaseContext !== null || editor !== null || currentSaving} onClick={setCurrent}>{currentSaving ? '正在切换…' : '设为当前开发版本'}</button>}</>}

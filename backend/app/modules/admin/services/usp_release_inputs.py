@@ -2,6 +2,7 @@
 from datetime import datetime
 from hashlib import sha256
 import json
+import logging
 from uuid import uuid4
 
 from sqlalchemy import inspect, or_, select
@@ -163,14 +164,21 @@ def freeze(db, version, ticket, meta):
         if all(schema.has_table(model.__tablename__) for model in RELEASE_TABLES):
             meta["evolution_enabled"] = True
     # A new round cannot amend the previous round's publication.
-    meta.pop("publication_id", None)
+    meta.pop("draft_attributions", None)
     meta.pop("manual_editions", None)
     version_key = meta.setdefault("version_key", uuid4().hex)
     scope_id, analysis_id, event_id = uuid4().hex, uuid4().hex, uuid4().hex
     records = list(_records(db, version, ticket.id, scope_id))
     sources = [r.evidence for r in records if r.reason == "included"]
     fingerprint = digest(sources)
-    baseline = historical_baseline(db, version.version_id, sources)
+    # Keep the delivery snapshot even when optional historical tables are unavailable.
+    try:
+        with db.begin_nested():
+            baseline = historical_baseline(db, version.version_id, sources)
+    except Exception:
+        logging.getLogger(__name__).warning("历史基线读取失败，生成时重试 version=%s", version.version_id, exc_info=True)
+        baseline = {"status": "unavailable", "total": None, "entries": [], "links": {},
+                    "background": {"history": {}, "steps": {}}}
     db.add(DeliveryScope(scope_id=scope_id, version_key=version_key, version_id=version.version_id,
                          handoff_id=event_id, task_id=ticket.id, phase_round=ticket.step_phase_round,
                          source_digest=fingerprint))

@@ -371,6 +371,14 @@ def _reference_source_fields(state: AgentState) -> dict:
     return out
 
 
+def _mark_requested_assignee(description: str, name: str) -> str:
+    """沿用派单器已有标记；在业务描述之外保留本次原始指名。"""
+    prefix = f"[指定处理人：{name}]"
+    if not name or prefix in description:
+        return description
+    return f"{prefix} {description}".rstrip()
+
+
 def _build_quick_ticket_draft(session_id: str, state: AgentState,
                               project: Dict[str, str],
                               version: Optional[Dict[str, str]] = None,
@@ -394,7 +402,7 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         "session_id": session_id,
         "type": ticket_type,
         "title": title,
-        "description": summary,
+        "description": _mark_requested_assignee(summary, quick.get("requested_assignee", "")),
         "priority": "中",
         "status": "pending",
         "contact": str((getattr(state, "user_profile", None) or {}).get("name") or ""),
@@ -414,6 +422,8 @@ def _build_quick_ticket_draft(session_id: str, state: AgentState,
         # 前端弹窗可据此使用简化表单。
         "quick_intake": True,
     }
+    if quick.get("requested_assignee"):
+        draft["requested_assignee"] = quick["requested_assignee"]
     if version:
         # 版本双写：usp_version 供业务读取；version 供既有 Bug 字段/检索使用
         draft["usp_version"] = dict(version)
@@ -1526,7 +1536,7 @@ def _assignee_is_real(name: str, user_map: dict | None = None) -> bool:
     硬指派；匹配不到（职位/描述性指名）不丢弃，由调用方降级为派单参考进
     special_notes。判断归 LLM，校验在系统边界（与项目提及校验/backfill 溯源门
     同款纪律）。user_map 供测试注入；缺省拉 UserService.get_user_map()（id→
-    显示名），拉取失败时返回 True（按真名放行——闸门降级为现状，不吞正常指名）。"""
+    显示名），拉取失败不生成已确认人名标记。"""
     name = (name or "").strip()
     if not name:
         return False
@@ -1535,8 +1545,8 @@ def _assignee_is_real(name: str, user_map: dict | None = None) -> bool:
             from app.services.user_service import UserService
             user_map = UserService.get_user_map() or {}
         except Exception as e:
-            logger.warning(f"[build_ticket] 用户名单拉取失败，assignee 闸门降级放行: {e}")
-            return True
+            logger.warning(f"[build_ticket] 用户名单拉取失败，无法确认指定处理人: {e}")
+            return False
     names = {str(v).strip() for v in user_map.values() if str(v or "").strip()}
     names |= {str(k).strip() for k in user_map.keys() if str(k or "").strip()}
     return name in names
@@ -2185,6 +2195,7 @@ _PLANNER_TOOLS = [
         "parameters": {"type": "object", "properties": {
             "ticket_type": {"type": "string", "enum": ["bug", "feature"],
                             "description": "bug=缺陷/故障；feature=功能需求"},
+            "requested_assignee": {"type": "string", "description": "用户本轮明确要求由谁接单时，单独逐字提取接单人姓名。不要把提单人、联系人、被提及的人或历史工单处理人当作接单人；未指名则省略。"},
             "summary": {"type": "string",
                         "description": "用户已经说出的内容概述（≤60字，去掉「提bug/提需求」"
                                        "这类前缀，保留现象/需求本身；不要编造用户没说的信息；"
@@ -6349,7 +6360,8 @@ class AiDiagnosisPlatform:
             f"## Agent 推理链\n{reasoning}{_att_block}\n\n"
             f"请先判断工单类型（problem=报障/bug=缺陷/feature=功能需求/support=支持请求/other=其他），"
             f"然后以 JSON 格式返回：\n"
-            f'{{"type":"problem|bug|feature|support|other","title":"≤20字，不要含项目名（项目由用户在弹窗选择）","description":"≤500字，简述问题和排查过程，不要带项目/现场名；🔴 对话里与本问题相关的信息全部总结进去——AI 追问过、用户回答过的要装，用户主动提到的碎片（抱怨、纠正、对之前处理的反馈）同样要装，一项都不能丢；🔴 对话过程中 AI 已给出的排查假设或分诊结论，浓缩成一两句写进描述（给接单工程师排查方向）；🔴 排查假设只能浓缩对话里 AI 真实说过的话——对话中 AI 没给过任何假设或结论时，描述只写用户报告的事实，禁止自行推测原因或编造排查建议；🔴 AI 没问过的信息不要凭空出现，禁止罗列一堆「XX：未提供」凑格式（如没问过调度版本就不能有「调度版本：未提供」）；🔴 描述末尾可以用一句「可补充：…」提示本单真正缺的信息——补什么由你按这单的问题类型自己判断，跟本单无关的信息不要提，只列对话里确实没拿到、补上对处理有帮助的那几项；没有值得补的就不写这句。措辞中性，禁止出现「用户未提供」这类暗示用户被问过未答的说法；用户答「没看清/没记住」的照实写（如「报错一闪而过，用户未看清具体内容」）；🔴 型号/车辆编号必须写进 description 正文——工单表单没有独立的型号字段，描述是它唯一对用户可见的地方，即使已在 robot_type 结构化字段填过也要写；🔴 如果对话里用户指名了接单人（提给XX/交给XX/派单给XX），description 开头必须写「[指定处理人：XX]」，绝不能漏",'
+            f'{{"type":"problem|bug|feature|support|other","title":"≤20字，不要含项目名（项目由用户在弹窗选择）","description":"≤500字，简述问题和排查过程，不要带项目/现场名；🔴 对话里与本问题相关的信息全部总结进去——AI 追问过、用户回答过的要装，用户主动提到的碎片（抱怨、纠正、对之前处理的反馈）同样要装，一项都不能丢；🔴 对话过程中 AI 已给出的排查假设或分诊结论，浓缩成一两句写进描述（给接单工程师排查方向）；🔴 排查假设只能浓缩对话里 AI 真实说过的话——对话中 AI 没给过任何假设或结论时，描述只写用户报告的事实，禁止自行推测原因或编造排查建议；🔴 AI 没问过的信息不要凭空出现，禁止罗列一堆「XX：未提供」凑格式（如没问过调度版本就不能有「调度版本：未提供」）；🔴 描述末尾可以用一句「可补充：…」提示本单真正缺的信息——补什么由你按这单的问题类型自己判断，跟本单无关的信息不要提，只列对话里确实没拿到、补上对处理有帮助的那几项；没有值得补的就不写这句。措辞中性，禁止出现「用户未提供」这类暗示用户被问过未答的说法；用户答「没看清/没记住」的照实写（如「报错一闪而过，用户未看清具体内容」）；🔴 型号/车辆编号必须写进 description 正文——工单表单没有独立的型号字段，描述是它唯一对用户可见的地方，即使已在 robot_type 结构化字段填过也要写；处理人单独填 requested_assignee，描述只写业务内容",'
+            f'"requested_assignee":"仅当用户为本单明确指名接单人时逐字填写姓名，不填提单人、联系人或历史单处理人，否则留空",'
             f'"priority":"紧急|高|中|低","contact":"用户方（报障侧）的联系人，不是指派的处理人；从对话提取，没有则为空（系统会自动兜底为用户注册姓名，不要编造）",'
             f'"location":"仅type=problem时填，现场位置","robot_type":"仅type=problem时填，机器人型号/编号",'
             f'"project":"固定为空字符串——项目由用户在确认弹窗搜索选择，不要从对话提取",'
@@ -6419,14 +6431,22 @@ class AiDiagnosisPlatform:
         # 如「产品经理」「负责地图编辑前端的人」）不丢——降级为派单参考进
         # special_notes，派单 agent 仍可用它找人
         _ra = agent_state.collected_info.get("requested_assignee", "").strip()
-        _ra_real = bool(_ra) and _assignee_is_real(_ra)
+        if not _ra:
+            candidate = analysis.get("requested_assignee")
+            if isinstance(candidate, str) and candidate.strip() and any(
+                candidate.strip() in str(turn.get("content") or "")
+                for turn in memory.turns[agent_state.context_start:]
+                if str(turn.get("role")).lower() == "user"
+            ):
+                _ra = candidate.strip()
+        _ra_real = bool(_ra) and await asyncio.to_thread(_assignee_is_real, _ra)
         if _ra and not _ra_real:
             logger.info(f"[build_ticket] requested_assignee 非真实用户，降级为派单参考: "
                         f"{_ra!r}, session={session_id}")
         # 指名处理人写进描述，供派单直接看到（只有真实人名才配硬指派前缀）
         _desc = analysis.get("description", agent_state.problem_summary[:150])
-        if _ra and _ra_real and "指定处理人" not in (_desc or ""):
-            _desc = f"[指定处理人：{_ra}] {_desc or ''}"
+        if _ra_real:
+            _desc = _mark_requested_assignee(_desc or "", _ra)
         result = {
             "ticket_id": f"AI-{session_id[-6:]}-{int(time.time()) % 100000}",
             "session_id": session_id,
@@ -6467,6 +6487,8 @@ class AiDiagnosisPlatform:
             else:
                 _notes = f"派单参考（用户建议）：{_ra}" + (f"；{_notes}" if _notes else "")
         result["special_notes"] = _notes
+        if _ra_real:
+            result["requested_assignee"] = _ra
 
         # 派单提示（信息充分性信号）：LLM 按对话信息量输出 lacking/severe，
         # 白名单校验防幻觉值；信息充分留空 → 不写键，派单侧 prompt 不注入。
@@ -7148,7 +7170,16 @@ class AiDiagnosisPlatform:
             logger.info(f"[quick_ticket] 无有效快速单状态，跳过: session={request.session_id}")
             return
         summary = summary[:_QUICK_SUMMARY_MAX]
+        # 项目/版本回答轮继承本单指名，新单不得继承上一单的人名。
+        name = qt.get("requested_assignee", "") if not quick_call or awaiting_summary else ""
+        candidate = (quick_call or {}).get("requested_assignee")
+        if isinstance(candidate, str) and candidate.strip():
+            candidate = candidate.strip()
+            if candidate in (request.query or "") and await asyncio.to_thread(_assignee_is_real, candidate):
+                name = candidate
         state.quick_ticket = {"ticket_type": ttype, "summary": summary}
+        if name:
+            state.quick_ticket["requested_assignee"] = name
         state.ticket_type = ttype
         state.problem_summary = summary
 
@@ -7497,6 +7528,10 @@ class AiDiagnosisPlatform:
                         ticket["attachments"] = _existing_list + [a for a in v if a not in _existing_list]
                     else:
                         ticket[k] = v
+        # 以服务端草稿记录的原始指名为准，不从派单结果或客户端自报字段反推。
+        if draft.get("requested_assignee"):
+            ticket["description"] = _mark_requested_assignee(
+                str(ticket.get("description") or ""), draft["requested_assignee"])
         # 弹窗里可以改工单类型（bug/fix ↔ feature/requirement）：按最终类型清掉另一类型的字段，
         # 防草稿里残留的 bug 字段混进需求单（反之亦然）。
         # bug 和 fix 专属字段相同（steps_to_reproduce/expected_result/actual_result/severity/frequency/version），

@@ -57,6 +57,14 @@ Mock 内置库位：`storage-01` 为 `FULL`，`storage-02/03/04` 为 `EMPTY`；�
 - 其余当前目录里的接口：若接口定义了 `response_example`，Mock 直接返回示例响应（兼容 `{code,data,message/msg,pagination}` 信封）；没有示例时返回成功信封并记录请求；
 - 可选参数：`cycles`（默认 2）、`scenario`（`auto` / `full_empty_trigger` / `basic`）、`config_overrides`（对象，覆盖样例配置）。
 
+## 3.5 验证环境验证（`verify_in_environment`）
+
+`verify_in_environment` 使用配置好的 USP 验证环境（默认 `http://8.152.219.181:8100`，默认目标版本 `2.11.4`）：
+- 登录验证环境（RSA 公钥加密密码）并读取 `.env` / 环境变量里的 `PLUGIN_CENTER_VERIFY_*`（兼容 `USP_VERIFY_*`）配置；
+- 读取 `/monitorPlatform/admin/version`，与当前目标 USP 版本目录比对，返回 `env_version` / `target_version` / `version_match`；
+- 必须在 `smoke_test` 通过后、`package_plugin` 之前调用且 `ok=true`；结果写入 `delivery_report.json` 的 `verification_env`；
+- 目标版本与验证环境版本不一致时 `version_match=false`，仍可打包，但需在交付说明与 README 中注明。
+
 ## 4. 冒烟失败时怎么改
 
 - `duplicate active tasks` → 写入前先查询在途状态（或维护本地状态）去重；不要删除测试来“通过”。

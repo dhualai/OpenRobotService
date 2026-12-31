@@ -17,12 +17,12 @@ export function EditionSwitch({ doc, value, onChange }: {
   return <div className="release-editions" role="group" aria-label="切换编辑内容">
     {(['研发版', '客户版', '版本 tip'] as const).map(name => {
       const { date, changed, published } = releaseParts(doc, name);
+      const pending = changed || (name === '研发版' && releaseParts(doc, '版本 tip').changed);
       const status = date ? '已发布' : published?.trim() ? '状态未知' : '未发布';
       return <button key={name} type="button" aria-label={name} aria-pressed={value === name}
         title={date ? releaseTime(date) : undefined} onClick={() => onChange(name)}>
         {name}
-        {name !== '版本 tip' && <span data-live={!!date}>{status}</span>}
-        {changed && <em>{date ? '有未发布修改' : '草稿待审核'}</em>}
+        {pending ? <em>待发布</em> : name !== '版本 tip' && <span data-live={!!date}>{status}</span>}
       </button>;
     })}
   </div>;
@@ -48,7 +48,8 @@ export function releaseParts(doc: UspKnowledgeRelease, edition: Edition) {
   const [published, draft, date] = edition === '客户版'
     ? [doc.customer_content, doc.customer_draft_content, doc.customer_published_at]
     : edition === '研发版' ? [doc.content, doc.draft_content, doc.published_at] : [doc.tip, doc.draft_tip, doc.published_at];
-  return { published, draft, date, changed: doc.can_edit && draft != null && draft !== (published ?? '') };
+  const changed = edition === '客户版' ? draft?.trim() !== (published ?? '').trim() : draft !== (published ?? '');
+  return { published, draft, date, changed: doc.can_edit && draft != null && changed };
 }
 
 export function publication(doc: UspKnowledgeRelease) {
@@ -56,7 +57,13 @@ export function publication(doc: UspKnowledgeRelease) {
   const customer = doc.customer_draft_content ?? doc.customer_content ?? '';
   const tip = doc.draft_tip ?? doc.tip ?? '';
   const changed = (['研发版', '客户版', '版本 tip'] as const).filter(name => releaseParts(doc, name).changed);
-  const current = !!doc.published_at && !!doc.customer_published_at && !changed.length && !doc.release_task_id;
+  const updating = !!doc.published_at && !!doc.customer_published_at && !doc.release_task_id;
+  const devChanged = changed.includes('研发版') || changed.includes('版本 tip');
+  const customerChanged = changed.includes('客户版');
+  const label = doc.release_task_id ? '发布两版并完成工单' : !updating ? '发布两版'
+    : devChanged && customerChanged ? '更新两版' : devChanged ? '更新研发版'
+    : customerChanged ? '更新客户版' : '已是最新版本';
+  const current = updating && !changed.length;
   const generating = ['pending', 'running'].includes(doc.generation_status ?? '');
   const blocked = current ? '已发布' : generating ? '生成中' : doc.pending_content != null || doc.sync_warning
     ? '待同步' : !content.trim() || !customer.trim() ? '正文未齐' : '';
@@ -64,7 +71,7 @@ export function publication(doc: UspKnowledgeRelease) {
     const { date, published } = releaseParts(doc, name);
     return date || published?.trim();
   });
-  return { content, customer, tip, blocked, review };
+  return { content, customer, tip, blocked, review, label, updating };
 }
 
 export function ReleasePreview({ doc, edition, onChange, actions, historyPanel, showDraft, setShowDraft }: {

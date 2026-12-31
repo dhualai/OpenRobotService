@@ -1,6 +1,6 @@
 """USP 插件中心 demo API（在线插件开发 / 插件目录 / 开发任务 / 产物下载）。
 
-基于仓库根的 plugin_agent（按 USP 版本/模块组织的接口目录 · Skill 0.3.0 · PluginTemplate · Mock USP 冒烟）真实调用 LLM
+基于仓库根的 plugin_agent（按 USP 版本/模块组织的接口目录 · Skill 0.4.0 · PluginTemplate · Mock USP 冒烟）真实调用 LLM
 执行「规格生成 → 确认开发（工具环写代码/校验/冒烟/打包）→ 下载产物」。任务状态在本进程内存 + 临时目录，
 供 /plugins 演示页轮询。
 """
@@ -34,12 +34,16 @@ _PLUGIN_ROOT = _REPO_ROOT / "ai" / "plugin_agent"
 if _PLUGIN_ROOT.is_dir():
     from ai.plugin_agent.agent.agent import PluginDevAgent
     from ai.plugin_agent.agent.catalog import Catalog
+    from ai.plugin_agent.agent.catalog_store import list_versions, load_snapshot, version_key
     from ai.plugin_agent.agent.llm import LLMClient
+    from ai.plugin_agent.agent.verification import default_target_version, load_verify_env_config
 else:
     _PLUGIN_ROOT = _REPO_ROOT / "plugin_agent"
     from plugin_agent.agent.agent import PluginDevAgent
     from plugin_agent.agent.catalog import Catalog
+    from plugin_agent.agent.catalog_store import list_versions, load_snapshot, version_key
     from plugin_agent.agent.llm import LLMClient
+    from plugin_agent.agent.verification import default_target_version, load_verify_env_config
 
 PLUGIN_CENTER_PERMISSION = "frontend:admin:plugin-center:show"
 PLUGIN_CENTER_SUPERUSERS = {"胡健楠", "风味茄子"}
@@ -174,43 +178,62 @@ def _interface_brief(catalog: Catalog) -> List[Dict[str, Any]]:
     ]
 
 
+def _default_usp_version() -> str:
+    return default_target_version()
+
+
+def _catalog_or_400(version: Optional[str] = None) -> Catalog:
+    target = (version or "").strip() or _default_usp_version()
+    try:
+        return Catalog(version=target)
+    except Exception as exc:  # noqa: BLE001
+        available = ", ".join(list_versions(Catalog().versions_dir)) or "无"
+        raise HTTPException(status_code=400, detail=f"USP 版本接口目录不存在: {target}（可用版本: {available}）") from exc
+
+
 def _fallback_spec(requirement: str, catalog: Catalog) -> Dict[str, Any]:
     hits = catalog.search(requirement, limit=3)
-    ids = [h["id"] for h in hits] or ["task.query"]
+    ids = [h["id"] for h in hits] or ([catalog.interfaces[0]["id"]] if catalog.interfaces else [])
     return {
         "plugin_id": _slugify("", f"plugin-demo-{uuid.uuid4().hex[:6]}"),
         "name": (requirement.strip().splitlines()[0][:24] or "演示插件"),
         "summary": requirement.strip()[:120],
         "interfaces": ids,
-        "config_items": ["usp_base_url", "轮询间隔（秒）", "业务相关库位/参数"],
-        "idempotency": "优先复用业务单号幂等 + 查询在途任务去重，避免重复下单",
-        "acceptance": "连续两轮状态不变时恰好创建 1 条目标任务，且只调用已登记接口",
-        "assumptions": "按接口目录中登记的接口与字段实现；现场未明确的参数全部放配置",
+        "usp_version": catalog.usp_version,
+        "catalog_version": catalog.catalog_version,
+        "config_items": ["usp_base_url", "轮询间隔（秒）", "业务相关参数"],
+        "idempotency": "查询在途状态/复用业务单号幂等，避免重复创建",
+        "acceptance": "连续两轮状态不变时幂等运行，且只调用当前版本目录中登记的接口",
+        "assumptions": "按当前 USP 版本接口目录中登记的接口与字段实现；现场未明确的参数全部放配置",
         "llm_used": False,
     }
 
 
-def build_spec(requirement: str) -> Dict[str, Any]:
-    """用 LLM + 接口目录生成《需求规格卡》（LLM 不可用时退化为目录检索）。"""
-    catalog = Catalog()
+def build_spec(requirement: str, catalog: Optional[Catalog] = None) -> Dict[str, Any]:
+    """用 LLM + 当前 USP 版本目录生成《需求规格卡》（LLM 不可用时退化为目录检索）。"""
+    catalog = catalog or Catalog()
+    hits = catalog.search(requirement, limit=12)
+    candidate = [catalog.by_id[h["id"]] for h in hits if h.get("id") in catalog.by_id]
+    if not candidate:
+        candidate = list(catalog.interfaces[:20])
     catalog_lines = "\n".join(
-        f"- {it['id']} | {it['name']} | {it.get('method')} {it.get('path') or '(客户提供)'} | {it.get('summary', '')}"
-        for it in catalog.interfaces
+        f"- {it['id']} | {it.get('module', '')} | {it['name']} | {it.get('method')} {it.get('path') or '(客户提供)'} | {it.get('summary', '')}"
+        for it in candidate
     )
     system_prompt = (
-        "你是 USP 插件开发 Agent 的需求分析助手。根据用户需求和下面的接口目录，输出一个 JSON 对象，"
-        "不要输出任何解释或 markdown 代码块。\n"
+        f"你是 USP 插件开发 Agent 的需求分析助手。当前目标 USP 版本为 {catalog.usp_version}（接口目录版本 {catalog.catalog_version}）。"
+        "根据用户需求和下面检索出的候选接口，输出一个 JSON 对象，不要输出任何解释或 markdown 代码块。\n"
         "JSON 字段：\n"
-        '- "plugin_id": 小写字母/数字/-/_，3-40 位，以字母或数字开头（例如 tos-full-empty-trigger）\n'
+        '- "plugin_id": 小写字母/数字/-/_，3-40 位，以字母或数字开头（例如 door-offline-monitor）\n'
         '- "name": 中文插件名（不超过 20 字）\n'
         '- "summary": 一句话需求说明\n'
-        '- "interfaces": 数组，从接口目录中选择 1-5 个最相关的接口 id（必须存在于目录）\n'
+        '- "interfaces": 数组，从候选接口中选择 1-5 个最相关的接口 id（必须存在于候选中）\n'
         '- "config_items": 字符串数组，列出可配置项（3-5 项）\n'
         '- "idempotency": 幂等/去重策略（一句话）\n'
         '- "acceptance": 验收场景（一句话）\n'
-        '- "assumptions": 假设与边界（一句话，如光电空满由 USP 外设平台维护）\n'
-        "约束：只使用接口目录中存在的接口 id；优先选择编排版 flow.* 或最直接的接口。\n\n"
-        f"接口目录：\n{catalog_lines}"
+        '- "assumptions": 假设与边界（一句话）\n'
+        "约束：只使用候选中存在的接口 id；优先选择最直接的接口并避免危险/废弃接口。\n\n"
+        f"候选接口：\n{catalog_lines}"
     )
     spec: Dict[str, Any]
     try:
@@ -227,15 +250,17 @@ def build_spec(requirement: str) -> Dict[str, Any]:
         if_ids = [str(x) for x in (data.get("interfaces") or []) if isinstance(x, str)]
         valid_ids = [x for x in if_ids if x in catalog.by_id][:5]
         if not valid_ids:
-            valid_ids = [h["id"] for h in catalog.search(requirement, limit=3)] or ["task.query"]
+            valid_ids = [h["id"] for h in catalog.search(requirement, limit=3)] or ([catalog.interfaces[0]["id"]] if catalog.interfaces else [])
         spec = {
             "plugin_id": _slugify(str(data.get("plugin_id") or ""), f"plugin-demo-{uuid.uuid4().hex[:6]}"),
             "name": str(data.get("name") or requirement.strip()[:16] or "演示插件")[:30],
             "summary": str(data.get("summary") or requirement.strip())[:200],
             "interfaces": valid_ids,
+            "usp_version": catalog.usp_version,
+            "catalog_version": catalog.catalog_version,
             "config_items": [str(x)[:60] for x in (data.get("config_items") or [])][:6] or ["usp_base_url", "轮询间隔（秒）"],
-            "idempotency": str(data.get("idempotency") or "查询在途任务去重，避免重复下单")[:160],
-            "acceptance": str(data.get("acceptance") or "连续两轮状态不变时恰好创建 1 条任务")[:160],
+            "idempotency": str(data.get("idempotency") or "查询在途状态去重，避免重复创建")[:160],
+            "acceptance": str(data.get("acceptance") or "连续两轮状态不变时幂等运行")[:160],
             "assumptions": str(data.get("assumptions") or "现场未明确的参数全部放配置")[:160],
             "llm_used": True,
         }
@@ -244,9 +269,12 @@ def build_spec(requirement: str) -> Dict[str, Any]:
         spec = _fallback_spec(requirement, catalog)
     spec["interface_details"] = [
         {
-            "id": i, "name": catalog.by_id[i]["name"], "method": catalog.by_id[i]["method"],
-            "path": catalog.by_id[i].get("path"), "summary": catalog.by_id[i].get("summary", ""),
+            "id": i, "name": catalog.by_id[i]["name"], "module": catalog.by_id[i].get("module"),
+            "method": catalog.by_id[i]["method"], "path": catalog.by_id[i].get("path"),
+            "summary": catalog.by_id[i].get("summary", ""),
             "source_doc": catalog.by_id[i].get("source_doc"),
+            "since_version": catalog.by_id[i].get("since_version"),
+            "status": catalog.by_id[i].get("status"),
         }
         for i in spec["interfaces"] if i in catalog.by_id
     ]
@@ -264,7 +292,7 @@ def _append_event(job_id: str, event: Dict[str, Any]) -> None:
 
 
 def _run_job(job_id: str, requirement: str, spec: Dict[str, Any], plugin_id: str,
-             plugin_dir: Path, job_dir: Path) -> None:
+             plugin_dir: Path, job_dir: Path, usp_version: str) -> None:
     global _ACTIVE_JOBS
     try:
         spec_for_agent = {k: v for k, v in spec.items() if k not in ("interface_details", "llm_used")}
@@ -272,6 +300,7 @@ def _run_job(job_id: str, requirement: str, spec: Dict[str, Any], plugin_id: str
             f"{requirement}\n\n"
             "## 已确认的需求规格（必须遵守）\n"
             f"{json.dumps(spec_for_agent, ensure_ascii=False, indent=2)}\n\n"
+            f"## 目标 USP 版本\n{usp_version}\n\n"
             f"插件 id 必须使用 `{plugin_id}`（等于目录名）。"
         )
 
@@ -281,8 +310,10 @@ def _run_job(job_id: str, requirement: str, spec: Dict[str, Any], plugin_id: str
         _append_event(job_id, {"type": "status", "text": "已创建开发任务，启动插件开发 Agent…"})
         llm = LLMClient()
         max_steps = int(os.getenv("PLUGIN_CENTER_DEMO_MAX_STEPS", "45"))
+        catalog = Catalog(version=usp_version)
         agent = PluginDevAgent(
             llm=llm,
+            catalog=catalog,
             max_steps=max_steps,
             verbose=False,
             trace_dir=job_dir / "runs",
@@ -305,6 +336,8 @@ def _run_job(job_id: str, requirement: str, spec: Dict[str, Any], plugin_id: str
             "name": report.get("name") or spec.get("name"),
             "version": report.get("version") or "0.1.0",
             "summary": result.summary,
+            "usp_version": report.get("usp_version") or usp_version,
+            "verification_env": report.get("verification_env") or {},
             "interfaces": report.get("interfaces") or [],
             "package": {
                 "filename": pkg.get("filename") or (zip_path.name if zip_path else None),
@@ -349,11 +382,50 @@ def _run_job(job_id: str, requirement: str, spec: Dict[str, Any], plugin_id: str
 
 class SpecRequest(BaseModel):
     requirement: str = Field(..., min_length=4, max_length=4000)
+    usp_version: Optional[str] = Field(None, description="目标 USP 版本（默认取验证环境版本）")
 
 
 class DevelopRequest(BaseModel):
     requirement: str = Field(..., min_length=4, max_length=4000)
     spec: Optional[Dict[str, Any]] = None
+    usp_version: Optional[str] = Field(None, description="目标 USP 版本（默认取规格或验证环境版本）")
+
+
+@router.get("/versions")
+def get_versions() -> Dict[str, Any]:
+    """可选 USP 版本目录 + 验证环境信息（默认版本 = 验证环境版本）。"""
+    cfg = load_verify_env_config()
+    versions_dir = Catalog().versions_dir
+    default_version = _default_usp_version()
+    items: List[Dict[str, Any]] = []
+    for version in list_versions(versions_dir):
+        try:
+            snapshot = load_snapshot(versions_dir, version)
+        except Exception:  # noqa: BLE001
+            snapshot = {}
+        interfaces = [i for i in (snapshot.get("interfaces") or []) if i.get("status") != "removed"]
+        modules = snapshot.get("modules") or []
+        items.append({
+            "version": version,
+            "label": (
+                "验证环境版本" if version == cfg.usp_version
+                else ("示例 / 回归版本" if version == "2.11.2" else "可选版本")
+            ),
+            "is_verification_env": version == cfg.usp_version,
+            "is_default": version == default_version,
+            "interfaces": len(interfaces),
+            "modules": modules,
+            "note": snapshot.get("note") or "",
+        })
+    items.sort(key=lambda x: version_key(x["version"]), reverse=True)
+    return {
+        "items": items,
+        "default_version": default_version,
+        "verification_env": {
+            **cfg.public_dict(),
+            "configured": cfg.configured,
+        },
+    }
 
 
 @router.get("/catalog")
@@ -371,10 +443,12 @@ def get_catalog() -> Dict[str, Any]:
 
 @router.post("/spec")
 def create_spec(req: SpecRequest, actor: Dict[str, Any] = Depends(_require_plugin_center_user)) -> Dict[str, Any]:
-    """分析需求并生成《需求规格卡》（真实调用 LLM + 接口目录）。"""
+    """分析需求并生成《需求规格卡》（真实调用 LLM + 指定 USP 版本接口目录）。"""
     requirement = req.requirement.strip()
-    spec = build_spec(requirement)
-    _audit(actor, "spec", requirement=requirement[:80], plugin_id=spec.get("plugin_id"), llm_used=spec.get("llm_used"))
+    catalog = _catalog_or_400(req.usp_version)
+    spec = build_spec(requirement, catalog=catalog)
+    _audit(actor, "spec", requirement=requirement[:80], plugin_id=spec.get("plugin_id"),
+           usp_version=catalog.usp_version, llm_used=spec.get("llm_used"))
     return {"ok": True, "spec": spec}
 
 
@@ -383,7 +457,15 @@ def start_develop(req: DevelopRequest, actor: Dict[str, Any] = Depends(_require_
     """确认规格后启动真实插件开发 Agent（后台线程执行，返回 job_id 供轮询）。"""
     global _ACTIVE_JOBS
     requirement = req.requirement.strip()
-    spec = req.spec if isinstance(req.spec, dict) and req.spec.get("plugin_id") else build_spec(requirement)
+    requested_version = req.usp_version or (
+        req.spec.get("usp_version") if isinstance(req.spec, dict) and req.spec else None
+    )
+    catalog = _catalog_or_400(requested_version)
+    if isinstance(req.spec, dict) and req.spec.get("plugin_id"):
+        spec = dict(req.spec)
+    else:
+        spec = build_spec(requirement, catalog=catalog)
+    spec["usp_version"] = catalog.usp_version
     plugin_id = _slugify(str(spec.get("plugin_id") or ""), f"plugin-demo-{uuid.uuid4().hex[:6]}")
     # 避免同 id 目录冲突：job 独立子目录，plugin_id 仍保持与 manifest 一致的固定值
     job_id = uuid.uuid4().hex[:10]
@@ -401,6 +483,7 @@ def start_develop(req: DevelopRequest, actor: Dict[str, Any] = Depends(_require_
             "requirement": requirement,
             "spec": spec,
             "plugin_id": plugin_id,
+            "usp_version": catalog.usp_version,
             "created_by": actor.get("username"),
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
@@ -408,10 +491,11 @@ def start_develop(req: DevelopRequest, actor: Dict[str, Any] = Depends(_require_
             "error": None,
             "result": None,
         }
-    _audit(actor, "develop", requirement=requirement[:80], plugin_id=plugin_id, job_id=job_id)
+    _audit(actor, "develop", requirement=requirement[:80], plugin_id=plugin_id,
+           usp_version=catalog.usp_version, job_id=job_id)
     thread = threading.Thread(
         target=_run_job,
-        args=(job_id, requirement, spec, plugin_id, plugin_dir, job_dir),
+        args=(job_id, requirement, spec, plugin_id, plugin_dir, job_dir, catalog.usp_version),
         daemon=True,
     )
     thread.start()
@@ -441,6 +525,7 @@ def _example_summaries() -> List[Dict[str, Any]]:
             "plugin_id": plugin_id,
             "name": report.get("name"),
             "version": report.get("version"),
+            "usp_version": report.get("usp_version"),
             "created_at": report.get("generated_at") or "",
             "updated_at": report.get("generated_at") or "",
             "error": None,
@@ -465,6 +550,7 @@ def list_jobs() -> Dict[str, Any]:
                 "plugin_id": (j.get("result") or {}).get("plugin_id") or j.get("plugin_id"),
                 "name": (j.get("result") or {}).get("name") or (j.get("spec") or {}).get("name"),
                 "version": (j.get("result") or {}).get("version"),
+                "usp_version": (j.get("result") or {}).get("usp_version") or j.get("usp_version"),
                 "created_at": j["created_at"],
                 "updated_at": j["updated_at"],
                 "error": j.get("error"),

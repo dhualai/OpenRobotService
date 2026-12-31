@@ -17,10 +17,14 @@ export default function ReleaseAttribution({ doc, onSaved, refresh }: {
   const [error, setError] = useState('');
   const [selected, select] = useState('');
   const [target, choose] = useState('');
+  const [reviewId, setReviewId] = useState('');
   const info = doc.evolution;
   if (!info || !doc.can_edit) return null;
   const conflicts = info.progress.conflicts ?? {};
-  const active = info.items.find(item => item.item_id === selected);
+  const canReview = info.can_review_published ?? !!info.publication_id;
+  const published = canReview && (!info.has_draft || reviewId === info.publication_id);
+  const items = info.items.map(item => published || !item.draft ? item : { ...item, ...item.draft });
+  const active = items.find(item => item.item_id === selected);
   const feature = info.features.find(item => item.feature_id === target);
   async function run(action: () => Promise<UspKnowledgeRelease>) {
     setBusy(true);
@@ -51,7 +55,14 @@ export default function ReleaseAttribution({ doc, onSaved, refresh }: {
         <summary>未纳入交付 · {info.exclusions.length} 项</summary>
         {info.exclusions.map(entry => <p key={entry.id}>#{entry.id} · {exclusions[entry.reason] ?? '待核对'}</p>)}
       </details>}
-      {info.items.map(item => <div key={item.item_id} className="release-attribution__item">
+      {info.has_draft && canReview && <div className="release-attribution__line">
+        <span>{published ? '正在核对正式发布，保存后立即同步' : '正在编辑草稿归属，下次正式发布后生效'}</span>
+        <button type="button" className="usp-button" disabled={busy} onClick={() => {
+          select('');
+          setReviewId(published ? '' : info.publication_id!);
+        }}>{published ? '返回草稿归属' : '核对已发布归属'}</button>
+      </div>}
+      {items.map(item => <div key={item.item_id} className="release-attribution__item">
         <div className="release-attribution__line">
           <strong>{item.kind ?? '待分析'} · {item.name || info.sources[item.sources[0]]}</strong>
           <button className="usp-button" type="button" disabled={busy} onClick={() => {
@@ -68,6 +79,7 @@ export default function ReleaseAttribution({ doc, onSaved, refresh }: {
           const decision = target === '@create' ? 'create' : target === '@keep' ? 'keep' : 'assign_existing';
           run(() => reviseReleaseItem(doc.version_id, {
             analysis_id: info.analysis_id, analysis_revision: info.analysis_revision,
+            target: published ? 'published' : 'draft', draft_revision: info.draft_revision,
             publication_id: info.publication_id, item_id: item.item_id, decision,
             feature_id: decision === 'assign_existing' ? target : undefined,
             name: String(fields.get('name') ?? ''), platform: String(fields.get('platform') ?? ''),
@@ -93,7 +105,7 @@ export default function ReleaseAttribution({ doc, onSaved, refresh }: {
             <label>功能名<input name="name" required defaultValue={item.name} maxLength={120} /></label>
           </>}
           <label>核对依据<textarea name="reason" required rows={2} maxLength={500} /></label>
-          <button className="usp-button usp-button--primary" disabled={busy}>保存归属</button>
+          <button className="usp-button usp-button--primary" disabled={busy}>{published ? '保存归属' : '保存到草稿'}</button>
         </form>}
       </div>)}
       {error && <p role="alert">{error}</p>}

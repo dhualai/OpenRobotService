@@ -58,7 +58,7 @@
   "notes": "只读巡检插件：仅调用查询类接口，不创建/修改/删除任何门配置或任务。",
   "generated_by": {
     "agent": "usp-plugin-dev-agent",
-    "skill_version": "0.3.0",
+    "skill_version": "0.4.0",
     "model": "deepseek-flash"
   }
 }

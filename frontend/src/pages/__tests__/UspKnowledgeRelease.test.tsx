@@ -41,6 +41,7 @@ describe('Release 人工编辑与审阅草稿', () => {
   it('按分析修订核对归属，失败重试不重复发布', async () => {
     const doc = { ...snapshot, draft_supported: true, evolution: {
       analysis_id: 'A1', analysis_revision: 2, publication_id: 'P1', status: 'failed', coverage: 'complete',
+      has_draft: true, can_review_published: true, draft_revision: 'D1',
       required_actions: [], progress: {}, sources: { '1': '支持库区' },
       items: [{ item_id: '1', sources: ['1'], kind: '待核对', name: '库区筛选', can_create: true }],
       features: [{ feature_id: 'F08', name: '任务列表', platform: '调度', scope: '原有列表筛选' }],
@@ -54,9 +55,17 @@ describe('Release 人工编辑与审阅草稿', () => {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'F08' } });
     expect(screen.getByText(/原有列表筛选/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('核对依据'), { target: { value: '沿用原有筛选' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存到草稿' }));
+    await waitFor(() => expect(api.reviseReleaseItem).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
+      target: 'draft', draft_revision: 'D1',
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '核对已发布归属' }));
+    fireEvent.click(screen.getByRole('button', { name: '核对归属' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'F08' } });
+    fireEvent.change(screen.getByLabelText('核对依据'), { target: { value: '核对正式发布' } });
     fireEvent.click(screen.getByRole('button', { name: '保存归属' }));
     await waitFor(() => expect(api.reviseReleaseItem).toHaveBeenCalledWith('2.11.0', expect.objectContaining({
-      analysis_id: 'A1', analysis_revision: 2, item_id: '1', publication_id: 'P1', feature_id: 'F08',
+      analysis_id: 'A1', analysis_revision: 2, item_id: '1', publication_id: 'P1', feature_id: 'F08', target: 'published',
     })));
     fireEvent.click(screen.getByRole('button', { name: '重试同步' }));
     await waitFor(() => expect(api.retryReleaseSync).toHaveBeenCalledWith('2.11.0', 'P1'));
@@ -122,8 +131,8 @@ describe('Release 人工编辑与审阅草稿', () => {
     fireEvent.change(editor.getByRole('textbox'), { target: { value: '新版说明' } });
     fireEvent.click(editor.getByText('保存草稿'));
     expect(await screen.findByText(/已处理完成。当前有未发布的修改/)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '发布两版' }));
-    await screen.findByRole('button', { name: '已发布' });
+    fireEvent.click(screen.getByRole('button', { name: '更新研发版' }));
+    await screen.findByRole('button', { name: '已是最新版本' });
     expect(screen.getByText(hint)).toBeVisible();
     expect(done).not.toHaveBeenCalled();
   });
@@ -136,16 +145,44 @@ describe('Release 人工编辑与审阅草稿', () => {
     fireEvent.click(await screen.findByRole('button', { name: '预览待发布稿' }));
     expect(screen.getByText('新稿')).toBeVisible();
     expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '发布两版' }));
+    fireEvent.click(screen.getByRole('button', { name: '更新客户版' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('版本冲突');
-    expect(screen.getByRole('button', { name: '发布两版' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '更新客户版' })).toBeDisabled();
+  });
+
+  it('编辑时实时区分单版、两版、tip 和撤销修改', async () => {
+    api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, release_requires_both: true,
+      published_at: '2026-12-31', customer_published_at: '2026-12-31', customer_content: '客户原文' });
+    render(<UspKnowledgeRelease versionId="2.11.0" />);
+    const editor = within(await openEditor(true));
+    const button = (name: string) => editor.getByRole('button', { name });
+    const type = (value: string) => fireEvent.change(editor.getByRole('textbox'), { target: { value } });
+    expect(button('已是最新版本')).toBeDisabled();
+    type('研发新稿');
+    expect(button('更新研发版')).toBeEnabled();
+    expect(button('研发版')).toHaveTextContent('待发布');
+    expect(button('客户版')).toHaveTextContent('已发布');
+    fireEvent.click(button('客户版'));
+    type('客户新稿');
+    expect(button('更新两版')).toBeEnabled();
+    fireEvent.click(button('研发版'));
+    type(snapshot.content);
+    expect(button('更新客户版')).toBeEnabled();
+    fireEvent.click(button('客户版'));
+    type('  客户原文  ');
+    expect(button('已是最新版本')).toBeDisabled();
+    fireEvent.click(button('版本 tip'));
+    type('新的 tip');
+    expect(button('更新研发版')).toBeEnabled();
+    expect(button('研发版')).toHaveTextContent('待发布');
+    expect(api.saveUspKnowledgeRelease).not.toHaveBeenCalled();
   });
 
   it('两版已发布且同内容草稿不重复发布', async () => {
     api.fetchUspKnowledgeRelease.mockResolvedValue({ ...snapshot, draft_supported: true, published_at: '2026-12-31',
       customer_published_at: '2026-12-31', customer_content: '客户稿', draft_content: snapshot.content });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
-    expect(await screen.findByRole('button', { name: '已发布' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '已是最新版本' })).toBeDisabled();
   });
 
   it('关联版本单两版正文齐全即可一起发布，成功才显示处理完成', async () => {
@@ -229,8 +266,8 @@ describe('Release 人工编辑与审阅草稿', () => {
       customer_published_at: published_at, customer_content: '# 客户正文', draft_content: snapshot.content,
       customer_draft_content: '# 客户草稿' });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
-    expect(await screen.findAllByText('已发布')).toHaveLength(2);
-    expect(screen.getAllByText('有未发布修改')).toHaveLength(1);
+    expect(await screen.findAllByText('已发布')).toHaveLength(1);
+    expect(screen.getAllByText('待发布')).toHaveLength(1);
     expect(screen.getByRole('heading', { name: '原始说明' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '客户版' }));
     expect(screen.getByRole('heading', { name: '客户正文' })).toBeVisible();
@@ -281,8 +318,7 @@ describe('Release 人工编辑与审阅草稿', () => {
       published_at: '2026-12-31T01:37:34Z', customer_draft_content: '# 客户草稿' });
     render(<UspKnowledgeRelease versionId="2.11.0" />);
     expect(await screen.findByText('已发布')).toBeVisible();
-    expect(screen.getByText('未发布')).toBeVisible();
-    expect(screen.getByText('草稿待审核')).toBeVisible();
+    expect(screen.getByRole('button', { name: '客户版' })).toHaveTextContent('待发布');
   });
 
   it('loads the stored AI draft and keeps the published content until explicit publication', async () => {

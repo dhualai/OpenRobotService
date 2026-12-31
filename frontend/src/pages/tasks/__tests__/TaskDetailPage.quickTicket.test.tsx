@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { clearCache, clearToken, setToken } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import TaskDetailPage from '../TaskDetailPage';
@@ -29,6 +29,11 @@ const baseTicket = {
   participants: [],
   comments: [],
 };
+
+function EditorLocation() {
+  const location = useLocation();
+  return <span>{location.pathname + location.search}</span>;
+}
 
 function renderDetail(ticketType: string, metadata: Record<string, unknown>, overrides: Partial<typeof baseTicket> = {}) {
   const ticket = { ...baseTicket, ...overrides, ticket_type: ticketType, metadata_info: metadata };
@@ -59,6 +64,10 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
       case '/spec-doc':
         data = { exists: false, task_id: 1300, content: '', source_files: [], revision: 0 };
         break;
+      case '/api/admin/usp/versions/2.11.0/release/generation-status':
+        if (url.searchParams.get('task_id') !== '1300') throw new Error('工单不匹配');
+        data = { status: 'completed' };
+        break;
       case '/api/admin/usp/versions':
         data = { items: [], current_version_id: null, can_edit: false };
         break;
@@ -87,7 +96,7 @@ function renderDetail(ticketType: string, metadata: Record<string, unknown>, ove
     <MemoryRouter initialEntries={['/tasks/1300']}>
       <Routes>
         <Route path="/tasks/:id" element={<TaskDetailPage />} />
-        <Route path="/admin/usp" element={<span>版本审核页</span>} />
+        <Route path="/admin/usp" element={<EditorLocation />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -114,17 +123,17 @@ afterEach(() => {
 it('USP 发布末阶段进入审核，旧 ORS 单保留普通完成入口', async () => {
   useAuthStore.setState({ username: 'developer', userId: 'developer' });
   renderDetail('release', { release_version: 'v2.11.0' }, { curr_step_id: 3, curr_step_name: '发布' });
-  const enter = await screen.findByText('审核并发布 Release');
+  const enter = await screen.findByText('完成并发布 Release');
   expect(screen.queryByText('完成工单')).not.toBeInTheDocument();
   fireEvent.click(enter);
-  expect(await screen.findByText('版本审核页')).toBeInTheDocument();
+  expect(await screen.findByText('/admin/usp?version=2.11.0&editRelease=1')).toBeInTheDocument();
 });
 
 it('同号 ORS 版本单可以照常完成', async () => {
   useAuthStore.setState({ username: 'developer', userId: 'developer' });
   renderDetail('release', { release_version: '2.11.0', trigger: 'ors_manual' }, { curr_step_id: 3, curr_step_name: '发布' });
   expect(await screen.findByText('完成工单')).toBeInTheDocument();
-  expect(screen.queryByText('审核并发布 Release')).not.toBeInTheDocument();
+  expect(screen.queryByText('完成并发布 Release')).not.toBeInTheDocument();
 });
 
 describe('USP 快速单复用原有工单详情', () => {

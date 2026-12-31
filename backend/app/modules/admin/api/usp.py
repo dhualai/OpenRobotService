@@ -474,6 +474,19 @@ def release_settings(db, version_id):
     return settings
 
 
+@router.get("/versions/{version_id}/release/generation-status")
+def get_release_generation_status(
+    version_id: VersionId, task_id: int, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+):
+    """工单入口只读取当前交接的生成状态，不读取双版正文或触发归属查询。"""
+    meta = release_settings(db, version_id).version_meta or {}
+    job = meta.get("release_generation") or {}
+    binding = meta.get("release_handoff") or {}
+    if str(job.get("task_id")) != str(task_id) or binding.get("task_id", task_id) != task_id:
+        return {"status": None}
+    return {"status": job.get("status")}
+
+
 @router.get("/versions/{version_id}/release-task")
 def get_weekly_release_task(
     version_id: VersionId, db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
@@ -529,6 +542,8 @@ def release_write_db(db: Session = Depends(get_db)):
 
 
 class AttributionUpdate(BaseModel):
+    target: str | None = Field(default=None, pattern="^(draft|published)$")
+    draft_revision: str | None = Field(default=None, max_length=64)
     model_config = ConfigDict(extra="forbid")
 
     analysis_id: str = Field(max_length=32)
@@ -583,7 +598,7 @@ def put_release(
             customer_content=body.customer_content, publish_customer=body.publish_customer,
             change_records=[c.model_dump() for c in body.change_records] if body.change_records is not None else None,
             feature_changes=[change.model_dump() for change in body.feature_changes] if body.feature_changes is not None else None,
-            commit=False,
+            commit=False, completing_task=task is not None,
         )
         if task:
             comment = usp_release_completion.complete(db, task, settings, actor)

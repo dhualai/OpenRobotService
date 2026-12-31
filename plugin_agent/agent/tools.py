@@ -12,6 +12,7 @@ from .config import TEMPLATE_DIR, skill_version
 from .packager import package_plugin as _package
 from .smoke import run_smoke
 from .validator import validate_plugin as _validate
+from .verification import verify_against_environment
 from .workspace import Workspace
 
 MAX_OBSERVATION_CHARS = 12000
@@ -25,17 +26,21 @@ class RunState:
     scaffolded: bool = False
     validation_ok: bool = False
     smoke_ok: bool = False
+    verification_ok: bool = False
     packaged_ok: bool = False
     finished: bool = False
     finish_summary: str = ""
     last_validation: Optional[Dict[str, Any]] = None
     last_smoke: Optional[Dict[str, Any]] = None
+    last_verification: Optional[Dict[str, Any]] = None
     last_package: Optional[Dict[str, Any]] = None
     tool_events: List[Dict[str, Any]] = field(default_factory=list)
 
     def mark_files_changed(self) -> None:
         self.validation_ok = False
         self.smoke_ok = False
+        self.verification_ok = False
+        self.last_verification = None
         self.packaged_ok = False
 
 
@@ -178,8 +183,21 @@ TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "verify_in_environment",
+            "description": (
+                "登录配置好的 USP 验证环境并校验版本：读取验证环境版本与当前目标 USP 版本比对。"
+                "验证环境未配置或登录失败会返回 ok=false；版本不一致会返回 version_match=false 与说明。"
+                "生成交付前必须调用并通过（validate_plugin → smoke_test → verify_in_environment → package_plugin → finish），"
+                "结果会写入交付报告 verification_env。"
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "package_plugin",
-            "description": "在 validate_plugin 与 smoke_test 都通过后打包插件：生成 dist/<id>-<version>.zip 与 dist/delivery_report.json。",
+            "description": "在 validate_plugin、smoke_test、verify_in_environment 都通过后打包插件：生成 dist/<id>-<version>.zip 与 dist/delivery_report.json。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -187,7 +205,7 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "finish",
-            "description": "结束任务（必须已完成 validate_plugin、smoke_test 且两者都 ok，并调用过 package_plugin）。summary 用简洁中文说明交付内容。",
+            "description": "结束任务（必须已完成 validate_plugin、smoke_test、verify_in_environment 且都 ok，并调用过 package_plugin）。summary 用简洁中文说明交付内容、目标版本与验证环境验证结果。",
             "parameters": {
                 "type": "object",
                 "properties": {"summary": {"type": "string", "description": "交付总结（中文）"}},
@@ -346,11 +364,21 @@ class Toolbox:
             self.state.packaged_ok = False
         return _compact_smoke(report)
 
+    def _tool_verify_in_environment(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.state.workspace.is_scaffolded():
+            return {"ok": False, "error": "尚未 scaffold_plugin（工作区无 manifest.json）"}
+        report = verify_against_environment(self.catalog.usp_version)
+        self.state.last_verification = report
+        self.state.verification_ok = bool(report.get("ok"))
+        return report
+
     def _tool_package_plugin(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if not self.state.validation_ok:
             return {"ok": False, "error": "尚未通过 validate_plugin（或文件已变更需重新校验），不能打包"}
         if not self.state.smoke_ok:
             return {"ok": False, "error": "尚未通过 smoke_test（或文件已变更需重新冒烟），不能打包"}
+        if not self.state.verification_ok:
+            return {"ok": False, "error": "尚未通过 verify_in_environment（验证环境验证），不能打包；请先调用 verify_in_environment"}
         report = _package(
             self.state.workspace,
             requirement=self.state.requirement,
@@ -358,6 +386,7 @@ class Toolbox:
             model=self.state.model,
             validation=self.state.last_validation or {},
             smoke=self.state.last_smoke or {},
+            verification=self.state.last_verification or {},
         )
         self.state.last_package = report
         self.state.packaged_ok = True
@@ -376,13 +405,15 @@ class Toolbox:
             missing.append("validate_plugin 未通过")
         if not self.state.smoke_ok:
             missing.append("smoke_test 未通过")
+        if not self.state.verification_ok:
+            missing.append("verify_in_environment 未通过")
         if not self.state.packaged_ok:
             missing.append("尚未 package_plugin")
         if missing:
             return {
                 "ok": False,
                 "error": "还不能结束：" + "；".join(missing),
-                "next": "请先完成 validate_plugin → smoke_test → package_plugin 后再调用 finish",
+                "next": "请先完成 validate_plugin → smoke_test → verify_in_environment → package_plugin 后再调用 finish",
             }
         summary = str(args.get("summary") or "").strip()
         if not summary:

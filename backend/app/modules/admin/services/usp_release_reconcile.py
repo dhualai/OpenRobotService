@@ -47,13 +47,18 @@ def _valid(job, token, now):
     return job.status == "running" and job.lease_token == token and job.lease_until > now
 
 
+def publication_inputs(row, pub, job):
+    return {**row.version_meta, "analysis_id": pub.analysis_id,
+            "analysis_revision": job.progress["revision"], "delivery_scope_id": pub.scope_id}
+
+
 async def differences(sessions, pid):
     with sessions() as db:
         pub = db.get(Publication, pid)
         row = _version(db, pub)
         if not row or row.version_meta.get("publication_id") != pid:
             return {}
-        meta = row.version_meta
+        meta = publication_inputs(row, pub, db.get(ReconcileJob, pid))
         original = pub.validation.get("item_text", {})
         changed = []
         work = analysis.items(db, meta)
@@ -97,19 +102,15 @@ def apply(db, pid, token, conflicts, now):
     job = db.get(ReconcileJob, pid, with_for_update=True)
     if not _valid(job, token, now):
         return
-    if (not row or row.version_meta.get("publication_id") != pid
-            or row.version_meta.get("delivery_scope_id") != pub.scope_id
-            or row.version_meta.get("publication_seq") != pub.seq):
+    if row and row.version_meta.get("publication_seq", 0) > pub.seq:
         job.status = "superseded"
         return
-    meta = dict(row.version_meta)
-    if job.progress["revision"] != meta["analysis_revision"]:
-        job.status = "superseded"
-        return
+    if not row or row.version_meta.get("publication_id") != pid or row.version_meta.get("publication_seq") != pub.seq:
+        raise ValueError("正式发布指针不一致")
+    meta = publication_inputs(row, pub, job)
     proposals = conflicts.pop("_proposals", {})
     if proposals:
-        analysis.append_revision(db, row, proposals)
-        meta = dict(row.version_meta)
+        meta["analysis_revision"] = analysis.append_revision(db, row, proposals, base=meta)
         conflicts.update({k: "人工补稿，需核对建议" for k in proposals})
     state = dict(meta["release_state"])
     previous = state.get("catalog_changes", [])
@@ -118,11 +119,15 @@ def apply(db, pid, token, conflicts, now):
     sources = analysis.sources_for(db, meta)
     from app.modules.admin.services.usp_release_review import changed_history
     affected = changed_history(db, meta)
+    baseline = db.get(ReleaseAnalysis, (meta["analysis_id"], meta["analysis_revision"])).baseline
     work = analysis.items(db, meta)
     for item in work:
         key, data = item.item_id, item.attribution
         if key in conflicts or item.classification not in ("新增", "增强", "修复"):
             unresolved[key] = conflicts.get(key) or data.get("reason") or "等待人工归属"
+            continue
+        if not item.manual_revision and not analysis.grounded(sources[item.source_ids[0]], baseline, data):
+            unresolved[key] = "缺少对应交付证据"
             continue
         if not item.manual_revision and key not in pub.validation.get("item_text", {}):
             unresolved[key] = "人工补稿缺少对应条目"
@@ -166,7 +171,7 @@ def apply(db, pid, token, conflicts, now):
     if suggestions:
         applied = publish_catalog_changes(
             db, row, "\n".join("- " + s["bullet"] for s in suggestions), suggestions, replace,
-            {"username": pub.published_by}, set(sources), preserved=preserved)
+            {"username": pub.published_by}, set(sources), preserved=preserved, scope_id=pub.scope_id)
         if len(applied) != len(suggestions):
             raise ValueError("功能变更未完整写入")
     projected = {**unchanged, **{tuple(sorted(e["task_ids"])): e for e in applied}}
@@ -195,7 +200,7 @@ def apply(db, pid, token, conflicts, now):
                            operator=item.attribution.get("reviewer") or pub.published_by,
                            result=outcome, decided_at=now))
     state["catalog_changes"] = preserved + applied
-    row.version_meta = {**meta, "release_state": state}
+    row.version_meta = {**row.version_meta, "release_state": state}
     job.status = "needs_review" if unresolved else "applied"
     job.progress = {"revision": meta["analysis_revision"], "applied": len(projected), "conflicts": unresolved}
     job.error_kind = job.lease_token = None

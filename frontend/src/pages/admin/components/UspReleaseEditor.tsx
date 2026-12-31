@@ -1,7 +1,7 @@
 import { Bold, Eye, Heading2, List, PencilLine, Quote, Save, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '@/stores/auth';
-import { EditionSwitch, ReleaseMarkdown, type Edition } from './ReleasePreview';
+import { EditionSwitch, publication, ReleaseMarkdown, type Edition } from './ReleasePreview';
 import './UspReleaseEditor.css';
 import type { UspKnowledgeRelease } from '@/api/usp';
 import { useProductApi } from './productApi';
@@ -17,7 +17,6 @@ export default function UspReleaseEditor({ edition, onEditionChange, snapshot, k
   const [base, setBase] = useState(snapshot);
   const [content, setContent] = useState(snapshot.draft_content ?? snapshot.pending_content ?? snapshot.content ?? '');
   const dual = product === 'usp' && snapshot.draft_supported && !knowledgePath;
-  const paired = dual && Boolean(base.release_task_id || base.release_requires_both);
   const [preview, setPreview] = useState(false);
   const source = useRef<HTMLTextAreaElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -28,6 +27,9 @@ export default function UspReleaseEditor({ edition, onEditionChange, snapshot, k
   }, [dual]);
   const [customer, setCustomer] = useState(snapshot.customer_draft_content ?? snapshot.customer_content ?? '');
   const [tip, setTip] = useState(snapshot.draft_tip ?? snapshot.tip ?? '');
+  const working = { ...base, draft_content: content, draft_tip: tip, customer_draft_content: customer };
+  const plan = publication(working);
+  const paired = dual && Boolean(base.release_task_id || base.release_requires_both || plan.updating);
   const [reviewItems, setReviewItems] = useState(snapshot.review_items);
   const [records, setRecords] = useState(snapshot.change_records);
   const [featureChanges, setFeatureChanges] = useState(snapshot.feature_changes);
@@ -46,6 +48,7 @@ export default function UspReleaseEditor({ edition, onEditionChange, snapshot, k
     const publishCustomer = mode === 'both' || mode === 'customer';
     if (!base.revision || !base.can_edit || needsRefresh || picking || busy) return;
     if (paired && mode !== 'draft' && mode !== 'both') return;
+    if (mode === 'both' && plan.blocked === '已发布') return;
     if (publish && !content.trim()) return;
     if (publishCustomer && (!dual || !customer.trim())) return;
     setBusy(true);
@@ -125,8 +128,8 @@ export default function UspReleaseEditor({ edition, onEditionChange, snapshot, k
           <span className="release-narrow-label">{busy ? '正在处理…' : base.draft_supported ? '保存草稿' : '保存 Release'}</span>
         </button>
         {(paired || (dual && customer.trim())) && <button className="usp-button usp-button--primary release-publish" type="button"
-          disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim() || !customer.trim()}
-          onClick={() => save('both')}>{base.release_task_id ? '发布两版并完成工单' : '发布两版'}</button>}
+          disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim() || !customer.trim() || plan.blocked === '已发布'}
+          onClick={() => save('both')}>{plan.label}</button>}
         {!paired && base.draft_supported && !knowledgePath && <button className="usp-button" type="button" disabled={busy || picking || needsRefresh || !base.can_edit || !base.revision || !content.trim()} onClick={() => save('development')}>{dual && customer.trim() ? '仅发布研发版' : '确认发布'}</button>}
         {!paired && dual && base.content && customer.trim() && <button className="usp-button" type="button"
           title="只更新客户版，研发版如有修改请先保存草稿"
@@ -144,7 +147,7 @@ export default function UspReleaseEditor({ edition, onEditionChange, snapshot, k
       </header>}
       <div className="release-dialog__body">
         {dual && <div className="release-toolbar">
-          <EditionSwitch doc={base} value={edition} onChange={onEditionChange} />
+          <EditionSwitch doc={working} value={edition} onChange={onEditionChange} />
           {actions}
         </div>}
         {error && <p className="usp-error" role="alert">{error}</p>}

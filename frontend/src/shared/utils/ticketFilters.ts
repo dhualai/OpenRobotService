@@ -91,8 +91,8 @@ export const buildRelevanceFilters = (
       { field: 'stepUpdatedBy', op: 'eq', value: 'assigned' },
       { field: 'currStepAgreed', op: 'eq', value: false },
     ];
-    return [{
-      or: [
+    const groups: Record<string, TicketFilterCondition[]> = {
+      work: [
         {
           and: [
             { or: workingStatusFilters },
@@ -100,17 +100,19 @@ export const buildRelevanceFilters = (
             { field: 'assigneeAction', op: 'eq', value: true },
           ],
         },
-        {
-          and: [
-            { field: 'status', op: 'eq', value: 'resolved' },
-            { field: 'createdBy', op: 'eq', value: username },
-          ],
-        },
-        // 草稿：快速提单「保存草稿」后只出现在创建人的「待我处理」，
-        // 不按 assignedTo 归属（草稿的 assigned_to 恒为空）。
+      ],
+      draft: [
         {
           and: [
             { field: 'status', op: 'eq', value: 'draft' },
+            { field: 'createdBy', op: 'eq', value: username },
+          ],
+        },
+      ],
+      confirm: [
+        {
+          and: [
+            { field: 'status', op: 'eq', value: 'resolved' },
             { field: 'createdBy', op: 'eq', value: username },
           ],
         },
@@ -151,11 +153,13 @@ export const buildRelevanceFilters = (
             { field: 'proxyRelationStatus', op: 'eq', value: 'acknowledged' },
           ],
         },
-        // 需求评审待办：我是该需求单的评审参与人，且工单正处于「评审」阶段，
-        // 需要我打分。后端按 token 解析当前用户，前端 value 仅为占位。
+      ],
+      review: [
         { field: 'reviewParticipantBy', op: 'eq', value: true },
       ],
-    }];
+    };
+    const selected = subFilter && groups[subFilter];
+    return [{ or: Array.isArray(selected) ? selected : Object.values(groups).flat() }];
   }
   if (relevance === 'followed' && username) {
     // 「我关注的」：命中当前用户在 task_followers 表中的工单。
@@ -164,20 +168,18 @@ export const buildRelevanceFilters = (
     return [{ field: 'followedBy', op: 'eq', value: true }];
   }
   if (relevance === 'participated') {
-    // 「我参与过」细分（默认「我项目的」）：
-    // created = 我创建的（created_by）；assigned = 我处理过的（assigned_to）；
-    // commented = 我评论的（task_participants，评论/附件等行为写入）；
-    // followed = 我关注的（task_followers）；project = 我项目的（projectId 命中名下项目，空回退不限制）。
-    // followed/commented 的 value 仅为占位，后端统一用 token 解析的当前用户，杜绝越权。
     const sub = subFilter || 'project';
     if (sub === 'created' && username) {
       return [{ field: 'createdBy', op: 'eq', value: username }];
     }
     if (sub === 'assigned' && username) {
-      return [{ field: 'assignedTo', op: 'eq', value: username }];
+      return [{ field: 'handledBy', op: 'eq', value: true }];
+    }
+    if (sub === 'participant') {
+      return [{ field: 'addedParticipantBy', op: 'eq', value: true }];
     }
     if (sub === 'commented') {
-      return [{ field: 'participatedBy', op: 'eq', value: true }];
+      return [{ field: 'commentedBy', op: 'eq', value: true }];
     }
     if (sub === 'followed') {
       return [{ field: 'followedBy', op: 'eq', value: true }];

@@ -25,6 +25,25 @@ const branchesOf = (conds: Cond[]): Cond[] => conds.flatMap((c) => c.or ?? []);
 const WORKING_STATUSES = ['new', 'in_progress', 'pending'];
 
 describe('buildRelevanceFilters', () => {
+  it('待办各分组复用全部待办的条件，不遗漏代提、协商和评审', () => {
+    const mine = (sub?: string) => branchesOf(buildRelevanceFilters('mine', 'u1', [], sub));
+    const work = mine('work');
+    const confirm = mine('confirm');
+    const review = mine('review');
+    const draft = mine('draft');
+    expect(work).toHaveLength(1);
+    expect(hasCond(work, 'assigneeAction', true)).toBe(true);
+    expect(hasCond(confirm, 'status', 'resolved')).toBe(true);
+    expect(hasCond(confirm, 'proxyRelationStatus', 'pending')).toBe(true);
+    expect(hasCond(confirm, 'stepUpdatedBy', 'assigned')).toBe(true);
+    expect(review).toEqual([{ field: 'reviewParticipantBy', op: 'eq', value: true }]);
+    expect(draft).toHaveLength(1);
+    expect(hasCond(draft, 'status', 'draft')).toBe(true);
+    expect(mine('all')).toEqual(mine());
+    expect(mine()).toEqual(expect.arrayContaining([...work, ...confirm, ...review, ...draft]));
+    expect(mine()).toHaveLength(work.length + confirm.length + review.length + draft.length);
+  });
+
   it('mine：自己的草稿进入「待我处理」（draft + createdBy）', () => {
     const branches = branchesOf(buildRelevanceFilters('mine', 'u1', []));
     const draftBranch = branches.find((b) => hasCond([b], 'status', 'draft'));
@@ -183,11 +202,14 @@ describe('buildRelevanceFilters', () => {
       { field: 'createdBy', op: 'eq', value: 'u1' },
     ]);
     expect(buildRelevanceFilters('participated', 'u1', ['p1'], 'assigned')).toEqual([
-      { field: 'assignedTo', op: 'eq', value: 'u1' },
+      { field: 'handledBy', op: 'eq', value: true },
     ]);
     // commented/followed 的 value 仅为占位，真实用户由后端按 token 解析
     expect(buildRelevanceFilters('participated', 'u1', [], 'commented')).toEqual([
-      { field: 'participatedBy', op: 'eq', value: true },
+      { field: 'commentedBy', op: 'eq', value: true },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [], 'participant')).toEqual([
+      { field: 'addedParticipantBy', op: 'eq', value: true },
     ]);
     expect(buildRelevanceFilters('participated', 'u1', [], 'followed')).toEqual([
       { field: 'followedBy', op: 'eq', value: true },

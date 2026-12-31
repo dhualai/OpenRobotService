@@ -2,6 +2,7 @@ import { Fragment, useState, useEffect, useRef, useMemo, useCallback } from 'rea
 import { learningReviewLink } from './learningReviewLink';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { Navbar, Button, Textarea, Toast, Loading, Tag, Popup, Dialog, Form, FormItem } from 'tdesign-mobile-react';
+import ReleaseEntry from './ReleaseEntry';
 import AppButton from '@/shared/components/AppButton';
 import { User, UserCheck, Folder, FolderKanban, AlarmClock, Clock, RefreshCw, Building2, Store, Download, FileImage, FileText, FileSpreadsheet, FileCode, FileArchive, Paperclip, Bot, ClipboardList, CalendarDays, Tag as TagIcon } from 'lucide-react';
 import { DatePicker, Radio } from 'antd';
@@ -2773,15 +2774,11 @@ export default function TaskDetailPage() {
                         启动工单
                       </AppButton>
                     ) : isInProgress && isLastStep ? (
-                      <AppButton
-                        size="small"
-                        theme="primary"
-                        onClick={releaseVersion
-                          ? () => navigate(`/admin/usp?version=${encodeURIComponent(releaseVersion)}&editRelease=1`)
-                          : handleFinishTicket}
-                      >
-                        {releaseVersion ? '审核并发布 Release' : '完成工单'}
-                      </AppButton>
+                      releaseVersion ? (
+                        <ReleaseEntry key={`${detail.id}:${releaseVersion}`} taskId={String(detail.id)} version={releaseVersion} />
+                      ) : (
+                        <AppButton size="small" theme="primary" onClick={handleFinishTicket}>完成工单</AppButton>
+                      )
                     ) : isInProgress && normalSteps.length > 0 && (
                       <AppButton
                         size="small"
