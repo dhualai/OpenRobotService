@@ -11,6 +11,7 @@ from sqlalchemy import inspect, or_, select
 
 from app.core.db import SessionLocal
 from app.models.task import ArchiveReport, Task, TaskStatus, TaskType
+from app.models.usp_release import INPUT_TABLES, DeliveryScope
 from app.models.usp_version import UspVersion
 from app.modules.admin.services import usp_release_ai
 from app.modules.admin.services.usp_release_store import draft_record, published_release
@@ -47,8 +48,8 @@ def retire_drafts(meta):
         meta["previous_release_drafts"] = previous
 
 
-def enqueue(db, ticket):
-    # 阶段变更先落到工单行，再锁版本，保持与发布、生成写回一致。
+def enqueue(db, ticket, *, legacy_refresh=False):
+    from app.modules.admin.services import usp_release_inputs as inputs
     db.flush()
     row = version_for(db, ticket, lock=True)
     if not row:
@@ -56,9 +57,19 @@ def enqueue(db, ticket):
     meta = dict(row.version_meta or {})
     # 每次真正进入发布都是新交接。旧 token 必须失效，晚到的结果不得覆盖新一轮。
     previous = meta.get("release_handoff")
+    if meta.get("delivery_scope_id") and previous and previous.get("round") == ticket.step_phase_round:
+        active = db.get(DeliveryScope, meta["delivery_scope_id"], with_for_update=True)
+        if active and not active.invalidated_at and active.task_id == ticket.id:
+            return row.version_id
     draft = meta.get("release_draft") or {}
-    snapshot = delivery_snapshot(db, row, ticket.id)
-    if previous and meta.get("release_snapshot") != snapshot:
+    # 迁移前保留原路径。已有固定清单时禁止因缺表退回实时读取。
+    inspector = inspect(db.connection())
+    if meta.get("delivery_scope_id") or (not legacy_refresh and all(
+            inspector.has_table(m.__tablename__) for m in INPUT_TABLES)):
+        snapshot = inputs.freeze(db, row, ticket, meta)
+    else:
+        snapshot = delivery_snapshot(db, row, ticket.id)
+    if previous and (meta.get("delivery_scope_id") or meta.get("release_snapshot") != snapshot):
         retire_drafts(meta)
     elif previous and draft.get("source") == "ai":
         meta.pop("release_draft", None)
@@ -74,7 +85,19 @@ def enqueue(db, ticket):
     return row.version_id
 
 
+def cancel_entry(db, ticket):
+    from app.modules.admin.services.usp_release_inputs import invalidate
+    db.flush()
+    row = version_for(db, ticket, lock=True)
+    if row and (row.version_meta or {}).get("delivery_scope_id"):
+        meta = dict(row.version_meta)
+        invalidate(db, meta)
+        row.version_meta = meta
+
+
 async def enqueue_on_release_step(db, ticket, previous_step):
+    if previous_step == RELEASE_STEP and ticket.curr_step_name != RELEASE_STEP and ticket_version(ticket):
+        await db.run_sync(cancel_entry, ticket)
     if (ticket.task_type == TaskType.RELEASE and ticket.curr_step_name == RELEASE_STEP
             and previous_step != RELEASE_STEP and ticket_version(ticket)):
         version_id = await db.run_sync(enqueue, ticket)
@@ -131,8 +154,7 @@ def finish_generation(db, job, result):
             row.version_meta = {**meta, "release_generation": {"task_id": task_id, "status": "superseded"}}
             db.commit()
             return
-        current = delivery_snapshot(db, row, task.id)
-        if current != meta.get("release_snapshot"):
+        if not meta.get("delivery_scope_id") and (current := delivery_snapshot(db, row, task.id)) != meta.get("release_snapshot"):
             retire_drafts(meta)
             meta["release_generation"] = {"task_id": task_id, "status": "pending", "attempts": 0, "retry_at": 0}
             row.version_meta = {**meta, "release_snapshot": current}

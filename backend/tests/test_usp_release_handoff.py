@@ -12,6 +12,7 @@ from sqlalchemy.schema import CreateTable
 from app.models.notification import NotificationOutbox
 from app.models.task import (RelationType, SystemConfig, Task, TaskComment, TaskOperationLog,
                              TaskRelation, TaskStatus, TaskType)
+from app.models.usp_release import INPUT_TABLES
 from app.models.usp_version import UspVersion
 from app.modules.admin.services import usp_release_generation as generation
 from app.modules.admin.services import usp_release_handoff as handoff
@@ -24,7 +25,7 @@ OWNER = SimpleNamespace(username="release-owner", id="u2", wechat_openid="wx2")
 def lab(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     with engine.begin() as conn:
-        for table in [Task, TaskComment, NotificationOutbox, UspVersion, TaskOperationLog, TaskRelation, SystemConfig]:
+        for table in [*INPUT_TABLES, Task, TaskComment, NotificationOutbox, UspVersion, TaskOperationLog, TaskRelation, SystemConfig]:
             conn.exec_driver_sql(str(CreateTable(table.__table__).compile(engine)).replace("BIGINT", "INTEGER"))
     sessions = sessionmaker(engine, autoflush=False)
     with sessions.begin() as db:
@@ -179,6 +180,7 @@ async def test_reentering_release_supersedes_earlier_delivery_even_after_round_r
         start(db)
     # 退回后再次进入，可能复用相同 phase_round 和负责人。
     with sessions.begin() as db:
+        generation.cancel_entry(db, db.get(Task, 1590))
         start(db)
         ready(db)
     await handoff.process_due(sessions, NOW)

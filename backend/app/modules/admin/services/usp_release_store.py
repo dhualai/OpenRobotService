@@ -63,7 +63,8 @@ def release_view(row, *, can_edit=False, db=None):
         # 打回重进可能仍然使用同一份草稿。旧编辑器不能完成新一轮交接。
         handoff_key = f"|{handoff['id']}" if handoff.get("id") else ""
         # 卡片发送后交付仍可能变化。保留两份人工草稿，只让旧编辑器失效。
-        if db is not None and meta.get("release_snapshot") and handoff.get("task_id"):
+        if (db is not None and not meta.get("delivery_scope_id")
+                and meta.get("release_snapshot") and handoff.get("task_id")):
             from app.modules.admin.services.usp_release_generation import delivery_snapshot
             current = delivery_snapshot(db, row, int(handoff["task_id"]))
             if current != meta["release_snapshot"]:

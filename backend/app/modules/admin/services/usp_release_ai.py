@@ -211,6 +211,16 @@ async def generate_release_draft(
             from app.modules.admin.services.usp_weekly_release import release_scope
             row = db.get(UspVersion, version_id) if inspect(db.connection()).has_table(UspVersion.__tablename__) else None
             row = row or UspVersion(version_id=version_id, version_meta={})
+            meta = row.version_meta or {}
+            if actor is None and meta.get("delivery_scope_id"):
+                from app.modules.admin.services.usp_release_inputs import load_inputs
+                sources, baseline = load_inputs(db, meta, selected[0], job_token)
+                if not sources:
+                    raise HTTPException(422, "没有可用于生成 Release 的已完成工单")
+                result = await generate_from_sources(db, version_id, sources, job_token=job_token,
+                                                     strict=True, baseline=baseline)
+                result["task_ids"] = [str(selected[0]), *(s["id"] for s in sources)]
+                return result
             for release_id in sorted(version_tasks):
                 scope = release_scope(row, release_id)
                 linked = db.execute(statement.where(
@@ -296,18 +306,22 @@ async def preview_archive(db, version_id, tasks, *, clean=_redact):
     return result
 
 
-async def generate_from_sources(db, version_id, sources, *, product="usp", authorization=None, job_token=None, strict=False):
+async def generate_from_sources(db, version_id, sources, *, product="usp", authorization=None, job_token=None, strict=False, baseline=None):
     """Build a preview from already authorized, completed sources. Never save or publish."""
     if product not in {"usp", "ors"}:
         raise HTTPException(422, "未知产品")
     source_text = "\n".join(f"{source['title']} {source['description']}" for source in sources)
-    links = {}
-    with db.no_autoflush:
-        feature_context = release_context(
-            db, version_id, source_text, budget=11800, sources=sources, links=links,
-        ) if product == "usp" else []
-        context = changes.background(db, version_id, feature_context,
-                                     [s["title"] for s in sources], _redact) if product == "usp" else {}
+    if baseline is not None:
+        links, feature_context, context = baseline["links"], baseline["entries"], baseline["background"]
+        context["baseline_status"] = baseline["status"]
+    else:
+        links = {}
+        with db.no_autoflush:
+            feature_context = release_context(
+                db, version_id, source_text, budget=11800, sources=sources, links=links,
+            ) if product == "usp" else []
+            context = changes.background(db, version_id, feature_context,
+                                         [s["title"] for s in sources], _redact) if product == "usp" else {}
     if links:
         changes.bind_sources(links, feature_context, context, sources)
     if product == "usp":

@@ -32,7 +32,8 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
     """与推进、生成任务一起提交。返回应从即时通知中剔除的同一用户的所有标识。"""
     if not version_id or ticket.task_type != TaskType.RELEASE or ticket.curr_step_name != "发布":
         return set()
-    row = db.get(UspVersion, version_id)
+    db.flush()
+    row = db.get(UspVersion, version_id, with_for_update=True, populate_existing=True)
     if not row or not ticket_version(ticket) or not matches_owner(row, ticket):
         return set()
     now = now or datetime.utcnow()
@@ -42,14 +43,15 @@ def register(db, ticket, version_id, previous, old_owner, new_owner, operator, *
         if old_owner in keys or operator in keys:
             keys.clear()
     # 打回重开会重置阶段回合。按工单撤销前次仍未完成的交接，避免相同回合再次投递。
-    db.flush()
+    event_id = (row.version_meta or {}).get("release_entry_id") or uuid4().hex
+    if ((row.version_meta or {}).get("release_handoff") or {}).get("id") == event_id:
+        return keys
     db.execute(update(NotificationOutbox).where(
         NotificationOutbox.task_id == ticket.id,
         NotificationOutbox.notify_type == NotificationUtils.STEP_NOTIFICATION,
         NotificationOutbox.status.in_((WAIT, SENDING, CARD_ONLY)),
     ).values(status="cancelled"))
     # 无交接的进入发布仍保留草稿卡片，绝不新增通知。
-    event_id = uuid4().hex
     # enqueue 已锁定版本。仅信任服务器登记的交接，不能用草稿引用的来源工单来决定完成谁。
     row.version_meta = {**(row.version_meta or {}), "release_handoff": {
         "id": event_id, "task_id": ticket.id, "round": ticket.step_phase_round,
@@ -112,11 +114,12 @@ def _prepare(sessions, event_id, task_id, now):
             event.status = "cancelled"
             return None, None
         ready = drafts_ready(meta)
-        if ready and binding and meta.get("release_snapshot") and not data.get("comment_id"):
+        if (ready and binding and not meta.get("delivery_scope_id")
+                and meta.get("release_snapshot") and not data.get("comment_id")):
             # 生成提交后到发卡前也可能补进新的交付。旧稿只供对照，不通知就绪。
             from app.modules.admin.services.usp_release_generation import delivery_snapshot, enqueue
             if delivery_snapshot(db, version, task_id) != meta["release_snapshot"]:
-                enqueue(db, ticket)
+                enqueue(db, ticket, legacy_refresh=True)
                 event.scheduled_at = now + POLL
                 return None, None
         generating = job.get("status") in ("pending", "running")

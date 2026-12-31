@@ -198,6 +198,7 @@ def test_reentry_drops_old_token_and_can_republish_after_acceptance(lab):
     with sessions() as db:
         _, old = generation.claim_generation(db)
     with sessions.begin() as db:
+        generation.cancel_entry(db, db.get(Task, 1590))
         start(db)
     with sessions() as db:
         generation.finish_generation(db, old, {"content": "旧", "customer_content": "旧", "task_ids": []})
@@ -448,8 +449,8 @@ def test_late_result_invalidated(lab, change_kind):
     with sessions() as db:
         generation.finish_generation(db, job, PAIR)
         meta = db.get(UspVersion, V).version_meta
-        assert "release_draft" not in meta
-        assert meta["release_generation"]["status"] == ("pending" if change_kind == "scope" else "superseded")
+        assert ("release_draft" in meta) == (change_kind == "scope")
+        assert meta["release_generation"]["status"] == ("completed" if change_kind == "scope" else "superseded")
 
 
 @pytest.mark.asyncio
@@ -542,7 +543,7 @@ def test_api_details_without_user_impact_are_engineering_only():
 
 
 @pytest.mark.asyncio
-async def test_content_change_before_notification_requeues_without_old_card(lab):
+async def test_content_change_does_not_replace_frozen_card(lab):
     sessions, sent, _ = lab
     with sessions.begin() as db:
         add(db, 1601, "调整提示文案", {"usp_version": V})
@@ -552,19 +553,22 @@ async def test_content_change_before_notification_requeues_without_old_card(lab)
     with sessions.begin() as db:
         db.get(Task, 1601).title = "调整报表字段"
     await handoff.process_due(sessions, NOW)
-    sent.assert_not_awaited()
+    sent.assert_awaited_once()
     with sessions() as db:
         meta = db.get(UspVersion, V).version_meta
-        assert meta["release_generation"]["status"] == "pending"
-        assert "release_draft" not in meta and not db.scalar(select(TaskComment))
-        assert "previous_drafts" not in usp.get_release(V, db, {"permissions": []})
-        assert usp.get_release(V, db, EDITOR)["previous_drafts"]["content"] == PAIR["content"]
+        assert meta["release_generation"]["status"] == "completed"
+        assert meta["release_draft"]["content"] == PAIR["content"]
+        assert db.scalar(select(TaskComment))
 
 
 @pytest.mark.asyncio
-async def test_delivery_change_after_card_requires_fresh_review(lab):
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_delivery_change_after_card_only_invalidates_legacy_review(lab, legacy):
+    from app.models.usp_release import DeliveryScope
     sessions, _, _ = lab
     with sessions.begin() as db:
+        if legacy:
+            DeliveryScope.__table__.drop(db.connection())
         prepare(db)
         add(db, 1, "原交付")
         link(db, 1590, 1)
@@ -578,6 +582,10 @@ async def test_delivery_change_after_card_requires_fresh_review(lab):
         add(db, 2, "补充交付")
         link(db, 1590, 2)
     with sessions() as db:
+        if not legacy:
+            assert usp.get_release(V, db, EDITOR)["revision"] == old["revision"]
+            assert publish(db, revision=old["revision"])["completed_release_task_id"] == "1590"
+            return
         with pytest.raises(HTTPException) as err:
             publish(db, revision=old["revision"])
         assert err.value.status_code == 409

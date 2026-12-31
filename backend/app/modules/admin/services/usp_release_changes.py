@@ -91,7 +91,7 @@ def bind_sources(links, features, context, sources):
     context["by_source"] = links
 
 
-def background(db, version, features, titles, redact):
+def background(db, version, features, titles, redact, *, include_current=True):
     tables = inspect(db.connection())
     target = _version_key(version)
     lines = [_pairs(title) for title in titles]
@@ -101,7 +101,7 @@ def background(db, version, features, titles, redact):
         return max((len(pairs & line) for line in lines), default=0)
 
     names = {}
-    if tables.has_table(UspFeature.__tablename__):
+    if include_current and tables.has_table(UspFeature.__tablename__):
         rows = db.execute(select(UspFeature.feature_id, UspFeature.name).where(
             UspFeature.status == "active", UspFeature.first_release_version == version
         ).order_by(UspFeature.feature_id))

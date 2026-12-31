@@ -2,13 +2,15 @@
 
 import json
 from hashlib import sha256
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, inspect, select, update
 
-from app.models.task import Task, TaskType
+from app.models.task import Task, TaskStatus, TaskType
+from app.models.usp_release import DeliverySource
 from app.models.usp_feature import (
     UspFeature, UspFeatureCandidate, UspFeatureChange, UspFeatureChangeFeature,
     UspFeatureChangeSource, UspFeatureReview,
@@ -135,7 +137,7 @@ def _source_candidates(db, version_id, sources):
 
 
 def publish_catalog_changes(db, row, content, suggestions, previous, actor, trusted):
-    """Apply final bullets using live work-order status. The caller owns the commit."""
+    """Use fixed evidence for scoped releases and live sources for legacy publications."""
     from app.modules.admin.services.usp_release_ai import COMPLETED_STATUSES, _visible_tasks
 
     if not suggestions and not previous:
@@ -148,6 +150,16 @@ def publish_catalog_changes(db, row, content, suggestions, previous, actor, trus
     published = []
     used_sources = set()
     source_targets = {}
+    scope_id = (row.version_meta or {}).get("delivery_scope_id")
+    frozen = {}
+    if scope_id:
+        for record in db.scalars(select(DeliverySource).where(
+            DeliverySource.scope_id == scope_id, DeliverySource.reason == "included",
+        )):
+            frozen[record.task_id] = SimpleNamespace(
+                id=record.task_id, title=record.evidence["title"], external_id=record.evidence.get("_archive_id"),
+                task_type=TaskType(record.source_type), status=TaskStatus(record.original_status),
+            )
     for suggestion in suggestions:
         change = ReleaseFeatureChange.model_validate(suggestion)
         task_ids = set(change.task_ids)
@@ -157,8 +169,17 @@ def publish_catalog_changes(db, row, content, suggestions, previous, actor, trus
             continue
         expected = {int(value) for value in task_ids}
         columns = (Task.id, Task.external_id, Task.title, Task.task_type, Task.status)
-        statement = select(*columns) if task_ids <= trusted else _visible_tasks(actor, *columns)
-        tasks = list(db.execute(statement.where(Task.id.in_(expected)).with_for_update(of=Task)))
+        if scope_id:
+            if not expected <= frozen.keys():
+                raise HTTPException(422, "来源不属于本轮发布清单")
+            if not task_ids <= trusted:
+                visible = set(db.scalars(_visible_tasks(actor, Task.id).where(Task.id.in_(expected))))
+                if visible != expected:
+                    raise HTTPException(403, "无权使用所选来源")
+            tasks = [frozen[i] for i in sorted(expected)]
+        else:
+            statement = select(*columns) if task_ids <= trusted else _visible_tasks(actor, *columns)
+            tasks = list(db.execute(statement.where(Task.id.in_(expected)).with_for_update(of=Task)))
         if {task.id for task in tasks} != expected or any(
             task.status not in COMPLETED_STATUSES or task.task_type == TaskType.RELEASE for task in tasks
         ):

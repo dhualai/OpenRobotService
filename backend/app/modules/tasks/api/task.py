@@ -3971,6 +3971,9 @@ async def reopen_step(
     ticket.curr_step_agreed = False
     ticket.step_negotiation_round = 0
     ticket.step_phase_round = 0  # 打回重开：阶段回合数归零，回到第一轮
+    if old_step_name == "发布" and ticket.task_type == TaskType.RELEASE:
+        from app.modules.admin.services.usp_release_generation import cancel_entry
+        await db.run_sync(cancel_entry, ticket)
     if target_step.step_name == "发布":
         from app.modules.admin.services.usp_release_generation import enqueue_on_release_step
         version_id = await enqueue_on_release_step(db, ticket, None)
