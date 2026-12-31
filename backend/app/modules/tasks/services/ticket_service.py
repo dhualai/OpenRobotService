@@ -29,7 +29,7 @@ from app.modules.tasks.participant_defaults import project_default_participants
 from app.modules.tasks.usp_participant_sync import (
     fetch_default_participants_standalone,
 )
-from app.models.task import TaskParticipantRole
+from app.models.task import OperationType, TaskOperationLog, TaskParticipantRole
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,45 @@ def _review_pending_for(username, user_id):
         Ticket.id.in_(participants),
         *(feedbacks[key]["score"].as_integer().is_(None) for key in keys),
     )
+
+
+def _handled_by(keys):
+    detail = TaskOperationLog.detail
+    change = detail['assignee_change']
+    step_change = and_(
+        TaskOperationLog.operation_type == OperationType.UPDATE,
+        or_(
+            change['from_assignee'].as_string().in_(keys),
+            change['to_assignee'].as_string().in_(keys),
+            and_(
+                change['from_assignee'].as_string().is_(None),
+                detail['from_step'].as_string().is_not(None),
+                detail['to_step'].as_string().is_not(None),
+                TaskOperationLog.operator.in_(keys),
+            ),
+        ),
+    )
+    stage_transfer = and_(
+        TaskOperationLog.operation_type == OperationType.REASSIGN,
+        detail['kind'].as_string() == 'stage',
+        or_(detail['from_assignee'].as_string().in_(keys), detail['new_assignee'].as_string().in_(keys)),
+    )
+    history = select(TaskOperationLog.task_id).where(or_(step_change, stage_transfer))
+    return or_(
+        Ticket.assigned_to.in_(keys),
+        and_(Ticket.task_type.in_((TaskType.REQUIREMENT, TaskType.BUG, TaskType.RELEASE)), Ticket.id.in_(history)),
+    )
+
+
+def _added_participant_by(keys):
+    roles = select(TaskParticipantRole.task_id).where(TaskParticipantRole.username.in_(keys))
+    already_commented = select(TicketComment.id).where(
+        TicketComment.task_id == TaskParticipant.task_id,
+        TicketComment.created_by.in_(keys),
+        TicketComment.created_at <= TaskParticipant.created_at,
+    ).exists()
+    invited = select(TaskParticipant.task_id).where(TaskParticipant.username.in_(keys), ~already_commented)
+    return or_(Ticket.id.in_(roles), Ticket.id.in_(invited))
 
 
 def _assignee_action():
@@ -1183,6 +1222,20 @@ class TicketService:
             )
             return query.where(Ticket.id.in_(participant_subq))
 
+        if field_type in ('handled_by', 'added_participant', 'commented'):
+            keys = {key for key in (current_username, current_user_id) if key}
+            if not keys:
+                return query.where(false())
+            if field_type == 'handled_by':
+                return query.where(_handled_by(keys))
+            if field_type == 'added_participant':
+                return query.where(_added_participant_by(keys))
+            comments = select(TaskOperationLog.task_id).where(
+                TaskOperationLog.operation_type == OperationType.COMMENT,
+                TaskOperationLog.operator.in_(keys),
+            )
+            return query.where(Ticket.id.in_(comments))
+
         if field_type == 'assignee_action':
             return query.where(_assignee_action())
 
@@ -1407,6 +1460,9 @@ class TicketService:
             'followedBy': (None, 'followed'),
             # 「我参与的」：column 留空，特殊类型 participated 走参与人表子查询
             'participatedBy': (None, 'participated'),
+            'handledBy': (None, 'handled_by'),
+            'addedParticipantBy': (None, 'added_participant'),
+            'commentedBy': (None, 'commented'),
             # 「需求评审待办」：当前用户在该需求单的评审参与人（task_participant_roles）中，
             # 且工单正处于「评审」阶段（ticket_type=requirement + curr_step_name=评审）
             'reviewParticipantBy': (None, 'review_participant'),
