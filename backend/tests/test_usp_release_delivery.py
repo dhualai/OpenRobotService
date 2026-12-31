@@ -559,3 +559,75 @@ async def test_content_change_before_notification_requeues_without_old_card(lab)
         assert "release_draft" not in meta and not db.scalar(select(TaskComment))
         assert "previous_drafts" not in usp.get_release(V, db, {"permissions": []})
         assert usp.get_release(V, db, EDITOR)["previous_drafts"]["content"] == PAIR["content"]
+
+
+@pytest.mark.asyncio
+async def test_delivery_change_after_card_requires_fresh_review(lab):
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        prepare(db)
+        add(db, 1, "原交付")
+        link(db, 1590, 1)
+        ready(db)
+        start(db)
+    await handoff.process_due(sessions, NOW)
+    with sessions() as db:
+        old = usp.get_release(V, db, EDITOR)
+        assert db.query(TaskComment).count() == 1
+    with sessions.begin() as db:
+        add(db, 2, "补充交付")
+        link(db, 1590, 2)
+    with sessions() as db:
+        with pytest.raises(HTTPException) as err:
+            publish(db, revision=old["revision"])
+        assert err.value.status_code == 409
+        assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
+        assert db.query(TaskComment).count() == 1
+        latest = usp.get_release(V, db, EDITOR)
+        assert latest["draft_content"] == old["draft_content"]
+        assert latest["revision"] != old["revision"]
+        assert publish(db, revision=latest["revision"])["completed_release_task_id"] == "1590"
+
+
+def test_publication_locks_task_before_version(lab):
+    from sqlalchemy import event
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+    with sessions() as db:
+        locks = []
+
+        @event.listens_for(db, "do_orm_execute")
+        def record(state):
+            stmt = state.statement
+            if getattr(stmt, "_for_update_arg", None) is not None:
+                locks.append(stmt.column_descriptions[0].get("entity"))
+
+        publish(db)
+        assert locks.index(Task) < locks.index(UspVersion)
+
+
+def test_publication_rejects_rebinding_while_waiting_for_version(lab, monkeypatch):
+    from app.modules.admin.services import usp_release_content
+    sessions, _, _ = lab
+    with sessions.begin() as db:
+        ready(db)
+        start(db)
+    locked_row = usp_release_content.locked_row
+
+    def rebind(db, row):
+        with sessions.begin() as other:
+            version = other.get(UspVersion, V)
+            meta = version.version_meta
+            version.version_meta = {**meta, "release_handoff": {**meta["release_handoff"], "task_id": 1591}}
+        return locked_row(db, row)
+
+    monkeypatch.setattr(usp_release_content, "locked_row", rebind)
+    with sessions() as db:
+        with pytest.raises(HTTPException) as err:
+            publish(db)
+        assert err.value.status_code == 409
+        assert db.get(Task, 1590).status == TaskStatus.IN_PROGRESS
+        assert db.query(TaskComment).count() == 0
+        assert db.get(UspVersion, V).version_meta["release_handoff"]["task_id"] == 1591

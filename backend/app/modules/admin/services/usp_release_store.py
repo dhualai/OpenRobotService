@@ -22,7 +22,7 @@ def published_release(meta):
     return published if not published.get("sync_pending") else {}
 
 
-def release_view(row, *, can_edit=False):
+def release_view(row, *, can_edit=False, db=None):
     meta = row.version_meta or {}
     published = published_release(meta)
     reference = meta.get("release") or {}
@@ -62,6 +62,12 @@ def release_view(row, *, can_edit=False):
             }
         # 打回重进可能仍然使用同一份草稿。旧编辑器不能完成新一轮交接。
         handoff_key = f"|{handoff['id']}" if handoff.get("id") else ""
+        # 卡片发送后交付仍可能变化。保留两份人工草稿，只让旧编辑器失效。
+        if db is not None and meta.get("release_snapshot") and handoff.get("task_id"):
+            from app.modules.admin.services.usp_release_generation import delivery_snapshot
+            current = delivery_snapshot(db, row, int(handoff["task_id"]))
+            if current != meta["release_snapshot"]:
+                handoff_key += f"|{current}"
         result.update(
             customer_content=customer.get("content"),
             customer_published_at=customer.get("published_at"),
@@ -107,8 +113,8 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
     if publish and not content.strip():
         raise HTTPException(422, "发布前请填写 Release 正文")
     row = locked_row(db, row)
-    if release_view(row, can_edit=True)["revision"] != revision:
-        raise HTTPException(409, "Release 已更新，请载入最新版本后核对")
+    if release_view(row, can_edit=True, db=db)["revision"] != revision:
+        raise HTTPException(409, "Release 或交付内容已更新，请载入最新版本后核对")
     meta = dict(row.version_meta or {})
     previous = published_release(meta)
     if publish_customer and not (customer_content or "").strip():

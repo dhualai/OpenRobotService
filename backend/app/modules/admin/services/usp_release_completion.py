@@ -47,6 +47,23 @@ def linked_task(db, row, *, lock=False):
     return None
 
 
+def lock_publication(db, row):
+    """与生成、阶段推进保持同一锁顺序。等版本锁时若发生改绑，不能再反向锁新工单。"""
+    from app.modules.admin.services.usp_release_content import locked_row
+
+    def binding_key():
+        meta = row.version_meta or {}
+        return (meta.get("release_task_key"), meta.get("release_handoff"),
+                (meta.get("release_generation") or {}).get("task_id"), meta.get("previous_ids"))
+
+    before = binding_key()
+    task = linked_task(db, row, lock=True)
+    row = locked_row(db, row)
+    if binding_key() != before:
+        raise HTTPException(409, "版本单绑定已变化，请刷新后核对")
+    return row, task
+
+
 def _check_dependencies(db, task_id):
     # 同步发布事务直接读策略，避免异步策略服务初始化缺省配置时提前提交。
     checks = {

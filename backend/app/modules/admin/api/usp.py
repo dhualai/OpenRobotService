@@ -430,7 +430,7 @@ def release_response(db, settings, actor):
     product = version_product(settings.version_id)
     can_edit = can_edit_members(actor)
     if product == "usp":
-        result = usp_release_store.release_view(settings, can_edit=can_edit)
+        result = usp_release_store.release_view(settings, can_edit=can_edit, db=db)
         if can_edit:
             task = usp_release_completion.linked_task(db, settings)
             if task:
@@ -518,10 +518,17 @@ def trigger_weekly_release_task(
         raise HTTPException(409, detail=str(error)) from None
 
 
+def release_write_db(db: Session = Depends(get_db)):
+    # 等锁前的版本查询不能固定 MySQL 的一致性快照。只调整本次写事务。
+    if db.get_bind().dialect.name == "mysql" and not db.in_transaction():
+        db.connection(execution_options={"isolation_level": "READ COMMITTED"})
+    return db
+
+
 @router.put("/versions/{version_id}/release")
 def put_release(
     version_id: VersionId, body: ReleaseUpdate,
-    db: Session = Depends(get_db), actor: dict = Depends(require_usp_access),
+    db: Session = Depends(release_write_db), actor: dict = Depends(require_usp_access),
     background_tasks: BackgroundTasks = None,
 ):
     require_release_editor(actor)
@@ -529,8 +536,7 @@ def put_release(
     task = None
     try:
         if body.publish or body.publish_customer:
-            settings = usp_release_content.locked_row(db, settings)
-            task = usp_release_completion.linked_task(db, settings, lock=True)
+            settings, task = usp_release_completion.lock_publication(db, settings)
             if task or (settings.version_meta or {}).get("release_handoff"):
                 usp_release_completion.check_publish(db, task, actor, body)
         usp_release_store.save_draft(

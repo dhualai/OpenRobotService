@@ -48,6 +48,8 @@ def retire_drafts(meta):
 
 
 def enqueue(db, ticket):
+    # 阶段变更先落到工单行，再锁版本，保持与发布、生成写回一致。
+    db.flush()
     row = version_for(db, ticket, lock=True)
     if not row:
         return None
@@ -55,7 +57,6 @@ def enqueue(db, ticket):
     # 每次真正进入发布都是新交接。旧 token 必须失效，晚到的结果不得覆盖新一轮。
     previous = meta.get("release_handoff")
     draft = meta.get("release_draft") or {}
-    db.flush()  # 推进事务可能同时新增子单或调整关联。
     snapshot = delivery_snapshot(db, row, ticket.id)
     if previous and meta.get("release_snapshot") != snapshot:
         retire_drafts(meta)
