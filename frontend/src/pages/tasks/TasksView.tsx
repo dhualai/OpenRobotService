@@ -2423,20 +2423,64 @@ export default function TasksView() {
             </button>
           </div>
 
-          {/* 相关性分类 tab（图 1 样式：选中黑底白字；数量角标贴 tab 边框右上角） */}
-          <div className="tasks-view__relevance-tabs" role="tablist" aria-label="工单相关性分类">
-            {relevanceOptions.map((option) => (
-              <button
-                key={option.value}
-                role="tab"
-                aria-selected={relevanceFilter === option.value}
-                className={`tasks-view__relevance-tab ${relevanceFilter === option.value ? 'is-active' : ''}`}
-                onClick={() => { handleRelevanceChange(option.value); }}
-              >
-                {option.label}
-                <TaskCountBadge count={categoryCount(option.value)} />
-              </button>
-            ))}
+          <div className="tasks-view__view-toggle">
+            <div className="tasks-view__relevance-tabs" role="tablist" aria-label="工单相关性分类">
+              {relevanceOptions.map((option) => (
+                <button
+                  key={option.value}
+                  role="tab"
+                  aria-selected={relevanceFilter === option.value}
+                  className={`tasks-view__relevance-tab ${relevanceFilter === option.value ? 'is-active' : ''}`}
+                  onClick={() => { handleRelevanceChange(option.value); }}
+                >
+                  {option.label}
+                  <TaskCountBadge count={categoryCount(option.value)} />
+                </button>
+              ))}
+            </div>
+            <div className="tasks-view__view-toggle-track">
+              {([
+                { value: 'flat', label: '普通列表' },
+                { value: 'relation', label: '关系列表' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`tasks-view__view-toggle-btn${view === opt.value ? ' is-active' : ''}`}
+                  onClick={() => setView(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {view === 'relation' && allParents.size > 0 && (
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={handleExpandAll}
+                  style={{
+                    padding: '4px 10px', fontSize: 12,
+                    borderRadius: 6, border: '1px solid var(--border)',
+                    background: 'var(--bg-card)', color: 'var(--text-muted)',
+                    cursor: 'pointer', fontFamily: 'inherit',
+                  }}
+                >
+                  全部展开
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCollapseAll}
+                  style={{
+                    padding: '4px 10px', fontSize: 12,
+                    borderRadius: 6, border: '1px solid var(--border)',
+                    background: 'var(--bg-card)', color: 'var(--text-muted)',
+                    cursor: 'pointer', fontFamily: 'inherit',
+                  }}
+                >
+                  全部折叠
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="tasks-view__sub-tabs" role="tablist" aria-label={relevanceFilter === 'mine' ? '待我处理细分' : '与我有关细分'}>
@@ -2454,54 +2498,6 @@ export default function TasksView() {
               </button>
             ))}
           </div>
-
-        </div>
-
-      {/* 视图切换：普通列表 / 关系列表（选中浅蓝底 + 蓝字） */}
-      <div className="tasks-view__view-toggle">
-        <div className="tasks-view__view-toggle-track">
-          {([
-            { value: 'flat', label: '普通列表' },
-            { value: 'relation', label: '关系列表' },
-          ] as const).map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              className={`tasks-view__view-toggle-btn${view === opt.value ? ' is-active' : ''}`}
-              onClick={() => setView(opt.value)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-        {view === 'relation' && allParents.size > 0 && (
-          <div style={{ display: 'inline-flex', gap: 4 }}>
-            <button
-              type="button"
-              onClick={handleExpandAll}
-              style={{
-                padding: '4px 10px', fontSize: 12,
-                borderRadius: 6, border: '1px solid var(--border)',
-                background: 'var(--bg-card)', color: 'var(--text-muted)',
-                cursor: 'pointer', fontFamily: 'inherit',
-              }}
-            >
-              全部展开
-            </button>
-            <button
-              type="button"
-              onClick={handleCollapseAll}
-              style={{
-                padding: '4px 10px', fontSize: 12,
-                borderRadius: 6, border: '1px solid var(--border)',
-                background: 'var(--bg-card)', color: 'var(--text-muted)',
-                cursor: 'pointer', fontFamily: 'inherit',
-              }}
-            >
-              全部折叠
-            </button>
-          </div>
-        )}
       </div>
 
       {/* 工单卡片列表：唯一滚动区（进详情/返回滚动位置靠这个容器，见 tasksListScroll） */}
