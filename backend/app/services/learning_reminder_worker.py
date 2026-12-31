@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from app.core.config import settings
@@ -19,28 +19,33 @@ from app.services.learning_reminder_service import run_learning_reminder
 
 logger = logging.getLogger(__name__)
 
+# 业务时区统一使用北京时间（与 notification_utils / working_time_service 等一致），
+# 避免依赖服务器本地时区（容器常为 UTC）导致执行时间整体偏移 8 小时。
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
 _scheduler_task: Optional[asyncio.Task] = None
 
 
 def _seconds_until_next_run() -> float:
-    """距下一个 LEARNING_REMINDER_HOUR（本地时间）的秒数。"""
-    now = datetime.now()
+    """距下一个 LEARNING_REMINDER_HOUR（北京时间）的秒数。"""
+    now_bj = datetime.now(_BEIJING_TZ)
     target_hour = settings.LEARNING_REMINDER_HOUR
-    next_run = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
-    if next_run <= now:
-        next_run += timedelta(days=1)
-    return (next_run - now).total_seconds()
+    next_run_bj = now_bj.replace(hour=target_hour, minute=0, second=0, microsecond=0)
+    if next_run_bj <= now_bj:
+        next_run_bj += timedelta(days=1)
+    # 用绝对 UTC 时间差计算 sleep 秒数，避免夏令时/系统时区切换影响
+    return (next_run_bj - now_bj).total_seconds()
 
 
 async def _worker_loop() -> None:
     logger.info(
         f"[LearningReminder] 每日提醒调度器已启动，"
-        f"每日 {settings.LEARNING_REMINDER_HOUR}:00 执行"
+        f"每日 {settings.LEARNING_REMINDER_HOUR}:00 (Asia/Shanghai) 执行"
     )
     while True:
         delay = _seconds_until_next_run()
-        next_run = datetime.now() + timedelta(seconds=delay)
-        logger.info(f"[LearningReminder] 下次执行时间: {next_run.strftime('%Y-%m-%d %H:%M:%S')}")
+        next_run_bj = datetime.now(_BEIJING_TZ) + timedelta(seconds=delay)
+        logger.info(f"[LearningReminder] 下次执行时间: {next_run_bj.strftime('%Y-%m-%d %H:%M:%S')} (Beijing)")
         await asyncio.sleep(delay)
         try:
             result = await asyncio.to_thread(run_learning_reminder)
