@@ -13,7 +13,6 @@
 .learner-home {
   min-height: 100vh;
   background: var(--muted);
-  padding-top: 56px;
   padding-bottom: 32px;
   font-family: var(--font-rounded);
   color: var(--foreground);
