@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Navbar } from 'tdesign-mobile-react';
 import type { UspManagedVersion, UspManagedVersions, UspVersionSaved } from '@/api/usp';
@@ -39,6 +39,11 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
   const userId = useAuthStore((state) => state.userId);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const resource = useUspResource(fetchUspVersions);
   const managed = useUspResource(fetchUspManagedVersions, true);
   const [releaseTaskRefresh, setReleaseTaskRefresh] = useState(0);
@@ -92,6 +97,7 @@ export default function UspProduct({ releaseOnly = false }: { releaseOnly?: bool
     };
   }, [reloadManaged, nextRefreshAt, editor, releaseContext, currentSaving]);
   const selectVersion = (versionId: string, currentVersionId: string | null = currentId) => {
+    if (!mounted.current) return;
     if (!isUspProductPage) {
       setSelectedId(versionId === currentVersionId ? '' : versionId);
       return;
