@@ -1007,7 +1007,7 @@ class Investigation:
             for k, v in results.items()
         ))
 
-    def collect(self, results):
+    def collect(self, results, *, proactive=False):
         self.records.clear()
         self.citable.clear()
         for key, result in results.items():
@@ -1024,7 +1024,11 @@ class Investigation:
                 # 回读同一段原文不会改变证据边界，也不应消耗历史状态窗口。
                 continue
             # 缺少查询参数时工具没有取回任何证据，不会使已规划的人工检查失效。
-            if result is not self._planned_results.get(tool) and not record.get("need"):
+            # 主动取证中，成功但没有命中的辅助知识库查询不产生新证据。
+            # 查询失败或返回了内容时仍须重审，不可沿用未覆盖它的判断。
+            empty_kb = (proactive and tool == "retrieve_kb" and result.get("ok") is True
+                        and not str(result.get("text") or "").strip())
+            if result is not self._planned_results.get(tool) and not record.get("need") and not empty_kb:
                 record["after_plan"] = True
             if key != tool:
                 record["source_id"] = key

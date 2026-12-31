@@ -181,6 +181,24 @@ async def _broadcast_ai_progress_await(task_id, run_id, todos, phase: str) -> No
         logger.warning(f"[discuss] ai.progress 收尾广播失败 phase={phase} task={task_id}: {e}")
 
 
+async def _review_proactive(context, task_id, reply, evidence):
+    if reply is None or reply == "SKIP":
+        return "", {"publish": False, "value": "no_value"}
+    if not reply:
+        return "", None
+    from ..server_pull.redact import redact_text
+    reply = redact_text(reply)[0].strip()
+    try:
+        review = await context["_review_reply"](reply, evidence)
+    except Exception as exc:
+        logger.warning(f"[proactive] 发布审核异常 task={task_id}: {type(exc).__name__}")
+        review = {"publish": False, "value": "unavailable"}
+    if not review["publish"]:
+        logger.info(f"[proactive] 放弃发布 task={task_id} reason={review['value']}")
+        return "", review
+    return reply, review
+
+
 class DiscussFlow:
     # ============================================================
     # discuss — @U老师 讨论回复
@@ -267,6 +285,24 @@ class DiscussFlow:
         """
         t0 = time.perf_counter()
         self._pop_trace()
+        proactive = trigger == "proactive"
+        if proactive:
+            snapshot = (context or {}).get("_proactive_snapshot")
+            if not snapshot or str(snapshot["task"]["id"]) != str(task_id):
+                return {"reply": "", "comment_id": None}
+            if context.get("_proactive_action") == "reply":
+                # 保留 run_guarded 的并发保护，但不把内部问题再次交给故障规划器。
+                from .discussion_reply import direct_proactive_reply
+                from ai.core.llm import get_llm_client
+                client = self._llm_client or await get_llm_client()
+                draft = await direct_proactive_reply(client, snapshot["task"], context["_direct_material"])
+                reply, review = await _review_proactive(context, task_id, draft, "")
+                comment_id = await context["_publish_proactive"](reply) if reply else None
+                return {"task_id": task_id, "reply": reply, "comment_id": comment_id,
+                        "proactive_review": review, "reasoning_trace": {}, "_trace": self._pop_trace(),
+                        "_total_ms": round((time.perf_counter() - t0) * 1000)}
+            if context.get("_proactive_action") != "investigate":
+                return {"reply": "", "comment_id": None}
         await self._ensure_clients()
 
         # 0. 用户画像注入（诊断 Agent 复用）
@@ -280,13 +316,17 @@ class DiscussFlow:
                 logger.warning(f"[discuss] 用户画像解析失败(降级无画像): user={username}, err={e}")
 
         # 1. 工单上下文
-        ctx = await self._load_task_context(task_id)
+        if proactive:
+            from ..services.proactive_api import task_context
+            ctx = task_context(snapshot)
+        else:
+            ctx = await self._load_task_context(task_id)
 
         # 1b. @# 跨工单引用（L2 注入）：解析用户 query 里 @#编号 引用的历史工单，
         #     预加载其上下文（基本信息 + diagnosis + solution + 讨论评论），
         #     作为"新加入的上下文"注入 prompt。预加载路径（Q3c=B）：不走 Supervisor。
         referenced_tickets = ""
-        if query:
+        if query and not proactive:
             try:
                 _ref_ids = extract_referenced_task_ids(query)
                 if _ref_ids:
@@ -314,18 +354,23 @@ class DiscussFlow:
         )
         investigation = turn = None
         _as_on = False
-        try:
-            from ai.config import agent_state_enabled
-            _as_on = bool(agent_state_enabled())
-            saved = load_state(task_id, include_investigation=True) if _as_on else {}
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
-            correction = saved.get("correction")
-            if not isinstance(correction, dict):
-                correction = None
-        except Exception as exc:
-            logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
-            state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+        if proactive:
+            # 复用通过发布前检查的公开快照，禁止回退到本地库或混入后续发言。
+            state_block, prior_turns, public_rows, covered = "", [], snapshot["comments"], 0
             correction = None
+        else:
+            try:
+                from ai.config import agent_state_enabled
+                _as_on = bool(agent_state_enabled())
+                saved = load_state(task_id, include_investigation=True) if _as_on else {}
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, _as_on, usp_env_id, saved=saved)
+                correction = saved.get("correction")
+                if not isinstance(correction, dict):
+                    correction = None
+            except Exception as exc:
+                logger.warning(f"[discuss] 状态读取失败，回退公开讨论 task={task_id}: {type(exc).__name__}")
+                state_block, prior_turns, public_rows, covered = discussion_snapshot(task_id, False)
+                correction = None
         correction_block = correction_context(correction)
         comment_lines = render_comment_lines(public_rows)
         discussion_history = "\n".join(comment_lines) or "（暂无讨论）"
@@ -362,7 +407,8 @@ class DiscussFlow:
         saved_memory = ""
         try:
             from ai.agents.AiTaskPlatform.memory import prepare_discuss_memory
-            memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
+            if not proactive:
+                memory_block, saved_memory = await prepare_discuss_memory(query or "", task_id)
         except Exception as _m_e:
             logger.warning(f"[discuss] 长期记忆准备失败: {_m_e}")
 
@@ -371,6 +417,7 @@ class DiscussFlow:
         from ai.agents.AiTaskPlatform.capabilities import Supervisor, CapabilityRegistry
 
         facultative = ""
+        review_evidence = []
         reasoning_trace = {}  # 透明化 planning（G6）：记录 Supervisor 的调度 plan/todo
         receipts = {}
         # 澄清闭环（P4）：当 Supervisor 判定需向用户确认关键信息且无子任务可派时为 True
@@ -398,6 +445,8 @@ class DiscussFlow:
             "is_cancelled": is_cancelled,
             "round_supplements": [],
         }
+        if proactive:
+            runtime_ctx["public_comments"] = public_rows
         try:
             from ai.agents.AiTaskPlatform.tracing import TraceBus
             runtime_ctx["trace_bus"] = TraceBus()
@@ -406,7 +455,7 @@ class DiscussFlow:
         # @# 确定性引用已在本函数入口预加载注入（Q3c=B 主路径）→ 让大脑不再派发 ticket_ref，
         # 避免对同一个 @#编号 重复注入。只有当入口 query 没有顶层 @#（没有预加载）时，
         # 才保留 ticket_ref 给大脑"按需检索相似工单"（形态 C 大脑决策版）。
-        if referenced_tickets:
+        if referenced_tickets or proactive:
             available_caps = [c for c in available_caps if c != "ticket_ref"]
         # memory_store 由入口触发词确定性写入，不让 Supervisor 自行抽取
         available_caps = [c for c in available_caps if c != "memory_store"]
@@ -663,7 +712,7 @@ class DiscussFlow:
             # 运行标识来自 run_registry（与去重、排队、状态查询同一实体）
             run_id = run.run_id if run is not None else f"{task_id}:{int(time.time() * 1000)}"
             _live_todo: dict[str, dict] = {}
-            _emit_progress = _build_progress_emitter(
+            _emit_progress = None if proactive else _build_progress_emitter(
                 task_id=task_id, run_id=run_id, live_todo=_live_todo,
                 trace_bus=runtime_ctx.get("trace_bus"),
             )
@@ -693,35 +742,28 @@ class DiscussFlow:
                     row.update(result_summary=description)
                 _emit_progress(row)
 
-            attach_host_queue_progress(
-                run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
-            )
-
-            # 起始 running 信号（确定性广播）：前端只有在收到 phase=running 时才会建立
-            # aiRunId 并显示「执行过程区」（DiscussionPanel.showAiProcess）。若首条 running
-            # 走 fire-and-forget 而丢失，前端只收到收尾 done 时过程区恒不显示。故这里用
-            # await 版本先确保送达一条带占位项的 running；后续逐项 running/done 仍走
-            # best-effort（容忍丢失），收尾 done 保持 await 确定性送达。
-            # 在 running 前登记收尾。超时、异常和取消也要关闭同一轮进度。
             completed_todos = []
-            cleanup.push_async_callback(_broadcast_ai_progress_await, task_id, run_id, completed_todos, "done")
-            await _broadcast_ai_progress_await(
-                task_id, run_id,
-                todos=[{
-                    "id": "planning",
-                    "description": "正在分析任务并规划排查步骤",
-                    "status": "in_progress",
-                    "capability": "",
-                    "phase": "running",
-                }],
-                phase="running",
-            )
-
-            if usp_env_id is not None and any(c in available_caps for c in _USP_FORENSIC_CAPS):
-                task_ctx_for_plan += _usp_forensics_rules(runtime_ctx.get("occurred_at") or "")
+            if not proactive:
+                attach_host_queue_progress(
+                    run, add_wait=_add_host_wait, complete_wait=_complete_host_wait,
+                )
+                # 先登记收尾，确保显式提问在超时、异常和取消时也能关闭进度。
+                cleanup.push_async_callback(_broadcast_ai_progress_await, task_id, run_id, completed_todos, "done")
+                await _broadcast_ai_progress_await(
+                    task_id, run_id,
+                    todos=[{
+                        "id": "planning",
+                        "description": "正在分析任务并规划排查步骤",
+                        "status": "in_progress",
+                        "capability": "",
+                        "phase": "running",
+                    }],
+                    phase="running",
+                )
 
             # 把进度回调注入运行时上下文，供子 Agent（如 LogSubAgent）内部上报子步骤
-            runtime_ctx["progress_emitter"] = _emit_progress
+            if not proactive:
+                runtime_ctx["progress_emitter"] = _emit_progress
 
             sup_result = await supervisor.run(
                 task_context=task_ctx_for_plan,
@@ -739,6 +781,11 @@ class DiscussFlow:
                         if receipt:
                             receipts[cap_name] = receipt
                     if isinstance(res, dict) and res.get("text"):
+                        # 只用本轮成功的公开取证文本，排除规划指令、旧讨论及私有代码上下文。
+                        if (trigger == "proactive" and res.get("ok")
+                                and cap_name.split("#")[0] in (*_USP_FORENSIC_CAPS, "log_analyze",
+                                                              "retrieve_kb", "image_analyze", "attachment_parse")):
+                            review_evidence.append(f"[{cap_name}] {res['text'][:1500]}")
                         from ai.agents.AiTaskPlatform.troubleshoot.investigation import TOOLS
                         label = TOOLS.get(cap_name.removesuffix("#1"), cap_name)
                         if cap_name.endswith("#1"):
@@ -810,7 +857,7 @@ class DiscussFlow:
             clarify_questions = (sup_result.get("questions") or []) if sup_result.get("ask_user") else []
             results = sup_result.get("results") or {}
             if investigation and investigation.handles(results):
-                turn = investigation.collect(results)
+                turn = investigation.collect(results, proactive=proactive)
                 turn["through"] = through
                 reasoning_trace["investigation"] = dict(turn)
                 if investigation.scope == "usp" and not investigation.assessment.get("stale"):
@@ -845,7 +892,7 @@ class DiscussFlow:
             completed_todos.extend(final_todo)
 
             updates = files.memory_updates(sup_result.get("results") or {})
-            if updates and not (run and run.superseded):
+            if updates and not proactive and not (run and run.superseded):
                 try:
                     from ai.core.task_adapter import update_attachment_analysis
                     update_attachment_analysis(task_id, updates)
@@ -952,6 +999,11 @@ class DiscussFlow:
             command = native_command(guard.terminal, runtime_ctx["guidance"], list(receipts.values()))
             if command:
                 reply += f"\n\n```bash\n{command}\n```"
+        review = None
+        if proactive:
+            if guard and guard.stale:
+                reply = None
+            reply, review = await _review_proactive(context, task_id, reply, "\n".join(review_evidence))
         self._add_trace(self.NODE_LLM, "ok" if draft.strip() else "error",
                         output={"reply_chars": len(reply), "streamed": True},
                         elapsed_ms=round((time.perf_counter() - t_llm) * 1000))
@@ -964,10 +1016,10 @@ class DiscussFlow:
         comment_id = None
         if reply:
             try:
-                comment_id = self._add_diagnosis_comment_short(
-                    int(task_id), reply, trigger=trigger or "mention",
-                    publish_guard=(context or {}).get("_publish_guard") if trigger == "proactive" else None,
-                )
+                if proactive:
+                    comment_id = await context["_publish_proactive"](reply)
+                else:
+                    comment_id = self._add_diagnosis_comment_short(int(task_id), reply, trigger=trigger or "mention")
             except Exception as e:
                 logger.warning(f"[discuss] 写评论失败 task={task_id}: {e}")
 
@@ -995,6 +1047,7 @@ class DiscussFlow:
             "task_id": task_id,
             "reply": reply.strip(),
             "comment_id": comment_id,
+            **({"proactive_review": review} if review is not None else {}),
             "reasoning_trace": reasoning_trace,  # 透明化 planning（G6）
             "_trace": self._pop_trace(),
             "_total_ms": total_ms,

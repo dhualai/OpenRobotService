@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from typing import Iterable, List, Tuple
 
-_KEY = r"(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)"
+_KEY = r"(?:password|passwd|pwd|(?:client[_-]?)?secret|(?:(?:access|refresh|id|auth)[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)"
 
 # key=value / key: value / "key": "value"（值取到空白、引号、逗号、分号、右括号为止）
+_QUOTED_KV = re.compile(rf"""(?i)(\b{_KEY}[\w-]*["']?\s*[:=]\s*)(["'])([^\r\n]*?)\2""")
 _KV = re.compile(rf"(?i)(\b{_KEY}[\w-]*[\"']?\s*[:=]\s*[\"']?)([^\s\"',;}}\]]+)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _URL_CRED = re.compile(r"(://[^/\s:@]+:)([^/\s@]+)(@)")
@@ -38,6 +39,7 @@ def redact_text(text: str) -> Tuple[str, int]:
     out = _sub(_PRIVATE_KEY, "[已隐藏私钥]", text)
     out = _sub(_URL_CRED, rf"\g<1>{MASK}\g<3>", out)
     out = _sub(_BEARER, lambda m: f"{m.group(1)} {MASK}", out)
+    out = _sub(_QUOTED_KV, rf"\g<1>\g<2>{MASK}\g<2>", out)
     out = _sub(_KV, rf"\g<1>{MASK}", out)
     out = _sub(_EMAIL, "[邮箱]", out)
     out = _sub(_PHONE, "[手机号]", out)

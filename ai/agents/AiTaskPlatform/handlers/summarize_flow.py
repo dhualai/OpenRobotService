@@ -19,21 +19,6 @@ from ai.agents.AiTaskPlatform.prompts import (
 logger = get_logger("TASK_AGENT")
 
 
-async def enqueue_proactive_after_summary(task_id: str) -> bool:
-    """摘要更新后把工单送入主动介入队列（失败只告警，不影响摘要主流程）。"""
-    try:
-        from ai.config import proactive_reply_enabled
-        if not proactive_reply_enabled():
-            return False
-        from ai.agents.AiTaskPlatform.services.proactive_worker import (
-            enqueue_proactive_review,
-        )
-        return await enqueue_proactive_review(task_id)
-    except Exception as e:
-        logger.warning(f"[summarize] 主动介入入队失败 task={task_id}: {e}")
-        return False
-
-
 def _comment_image_descs(c) -> list:
     """评论附件里的图片 VLM 描述（ORS-1035：上传链路打标后随 attachments JSON 落库）。
 
@@ -164,12 +149,7 @@ class SummarizeFlow:
             new_comments = [c for c in summary_comments if c.created_by != "U老师"]
 
         if len(new_comments) < self._SUMMARY_MIN_NEW_COMMENTS:
-            # 上次已保存摘要但 Redis 入队或消费失败，复用摘要，不重复调用模型。
-            pending = int(meta.get("ai_proactive_pending_id") or 0)
-            checked = int(meta.get("ai_proactive_checked_comment_id") or 0)
-            queued = bool(last_summary_text and pending > checked and await enqueue_proactive_after_summary(task_id))
             return {
-                "proactive_queued": queued,
                 "task_id": task_id,
                 "skipped": True,
                 "reason": f"新评论不足({len(new_comments)}/{self._SUMMARY_MIN_NEW_COMMENTS})",
@@ -211,7 +191,6 @@ class SummarizeFlow:
                 return {"task_id": task_id, "skipped": True, "reason": "empty_summary"}
 
         # 全部批次成功才推进游标。锁只覆盖写入，避免并行摘要覆盖新进度和主动介入锁。
-        from ai.config import proactive_reply_enabled
         with SessionLocal() as db:
             task = db.query(Task).filter(Task.id == tid_int).with_for_update().first()
             if task is None or (task.metadata_info or {}).get("ai_summary_last_comment_id") != original_cursor:
@@ -221,22 +200,15 @@ class SummarizeFlow:
             meta["ai_summary_public_only"] = True
             meta["ai_summary_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             meta["ai_summary_last_comment_id"] = summary_comments[-1].id
-            if proactive_reply_enabled():
-                meta["ai_proactive_pending_id"] = summary_comments[-1].id
             task.metadata_info = meta
             db.commit()
 
-        proactive_queued = await enqueue_proactive_after_summary(task_id)
-        logger.info(
-            f"Summarize #{task_id}: 生成完成, new_comments={len(new_comments)}, "
-            f"proactive_queued={proactive_queued}"
-        )
+        logger.info(f"Summarize #{task_id}: 生成完成, new_comments={len(new_comments)}")
         return {
             "task_id": task_id,
             "summary": summary_text,
             "new_comments": len(new_comments),
             "skipped": False,
             "stored_in": "metadata_info.ai_summary",
-            "proactive_queued": proactive_queued,
             "_total_ms": round((time.perf_counter() - t0) * 1000),
         }

@@ -12,11 +12,11 @@ import time
 from typing import Optional, List, Dict, Any
 from abc import ABC, abstractmethod
 from enum import Enum
+from contextlib import contextmanager
+from contextvars import ContextVar
 import httpx
 
 from ai.core.logging import get_logger
-
-logger = get_logger("AI")
 
 from tenacity import (
     retry,
@@ -28,6 +28,38 @@ from tenacity import (
 
 from ai.config import get_ai_config
 from ai.exceptions import AITimeoutError, ServiceUnavailableError
+
+
+logger = get_logger("AI")
+
+# 只影响当前异步调用链（含规划器和工具调用），不能修改共享客户端或原始工具结果。
+_text_filter = ContextVar("llm_text_filter", default=None)
+
+
+@contextmanager
+def model_text_filter(clean):
+    token = _text_filter.set(clean)
+    try:
+        yield
+    finally:
+        _text_filter.reset(token)
+
+
+def _filtered_payload(payload):
+    clean = _text_filter.get()
+    if clean is None:
+        return payload
+
+    def transform(value):
+        if isinstance(value, str):
+            return value if value.startswith("data:image/") else clean(value)
+        if isinstance(value, list):
+            return [transform(item) for item in value]
+        if isinstance(value, dict):
+            return {k: transform(v) for k, v in value.items()}
+        return value
+
+    return {k: transform(v) if k in ("messages", "input", "instructions") else v for k, v in payload.items()}
 
 
 # 瞬时网络错误：tenacity 重试白名单（_make_request / _vision_request /
@@ -453,7 +485,7 @@ class LLMClient:
         )
 
         url = impl.get_api_url(base_url)
-        response = await client.post(url, json=payload)
+        response = await client.post(url, json=_filtered_payload(payload))
 
         if response.status_code == 401:
             raise ServiceUnavailableError("LLM", "API密钥无效或已过期")
@@ -501,7 +533,7 @@ class LLMClient:
         self, client: httpx.AsyncClient, url: str, payload: Dict[str, Any]
     ) -> httpx.Response:
         """Responses API 非流式 POST（带瞬时网络错误重试）。"""
-        return await client.post(url, json=payload)
+        return await client.post(url, json=_filtered_payload(payload))
 
     async def _complete_responses(
         self, model: str, prompt: str, system_prompt: Optional[str], max_tokens: int, temperature: float,
@@ -777,7 +809,7 @@ class LLMClient:
     ) -> dict:
         """单次真实 Vision HTTP 请求（带 tenacity 重试）。"""
         client = self._get_vision_client()
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, json=_filtered_payload(payload))
         t_resp = time.perf_counter()
         logger.info(
             f"[vision] HTTP响应: status={resp.status_code}, "
@@ -853,7 +885,7 @@ class LLMClient:
 
         for attempt in range(3):
             try:
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     if response.status_code != 200:
                         raise ServiceUnavailableError(
                             "Vision", f"流式响应失败: {response.status_code}: {response.text[:200]}"
@@ -1012,7 +1044,7 @@ class LLMClient:
                 url = impl.get_api_url(base_url)
                 full_content: list[str] = []
                 tool_fragments: Dict[int, Dict[str, str]] = {}
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     if response.status_code != 200:
                         body = await response.aread()
                         raise ServiceUnavailableError(
@@ -1181,7 +1213,7 @@ class LLMClient:
                 url = (impl.get_responses_url(base_url)
                        if _use_responses else impl.get_api_url(base_url))
                 t_conn = time.perf_counter()
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream("POST", url, json=_filtered_payload(payload)) as response:
                     t_resp = time.perf_counter()
                     logger.debug(f"[llm-internal] connect={((t_conn-t_stream_start)*1000):.0f}ms  "
                                  f"resp_wait={((t_resp-t_conn)*1000):.0f}ms  "

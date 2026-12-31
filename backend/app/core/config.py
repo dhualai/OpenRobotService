@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
+    PROACTIVE_WORKER_QUEUE: str = Field(default="ors:proactive")
     REDIS_DB: int = Field(default=0)
 
     # 谷歌登录（ORS-1521）：client_id 为空时 /auth/google 直接 503 关闭；
