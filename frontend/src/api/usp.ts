@@ -54,6 +54,7 @@ export type UspKnowledgeRelease = {
   updated_at?: string | null; public_notice?: string; sync_warning?: string; pending_content?: string | null;
   customer_content?: string | null; customer_draft_content?: string | null; customer_published_at?: string | null;
   draft_supported?: boolean; draft_content?: string | null; draft_tip?: string | null;
+  previous_drafts?: { content: string; customer_content: string };
   review_items?: UspReviewItem[];
   generation_status?: 'pending' | 'running' | 'completed' | 'failed' | 'superseded' | null;
   published_at?: string | null;

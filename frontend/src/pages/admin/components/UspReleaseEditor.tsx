@@ -83,6 +83,11 @@ export default function UspReleaseEditor({ snapshot, knowledgePath, loadCurrent,
       <h3>编辑 Release 与 tip · v{base.version_id}</h3>
       <p className="usp-release-notice">{paired ? '研发版和客户版将一起发布。发布后，所有登录用户均可查看客户版。' : dual ? '客户版需单独确认，发布后所有登录用户均可查看。' : 'Release 将公开，请勿包含敏感信息'}</p>
       <p className="usp-hint">{paired && base.release_task_id ? `发布成功后，版本单 #${base.release_task_id} 将自动标记为处理完成。保存草稿不改变工单状态。` : base.draft_supported ? '草稿仅编辑人员可见。核对内容后，可在版本页发布。' : '只有点击“保存 Release”才会发布。AI 结果只是可修改的草稿。'}</p>
+      {dual && base.previous_drafts && <details>
+        <summary>交付范围已变化，查看上一轮草稿（仅供对照）</summary>
+        <h4>上一轮研发版</h4><pre>{base.previous_drafts.content}</pre>
+        <h4>上一轮客户版</h4><pre>{base.previous_drafts.customer_content}</pre>
+      </details>}
       {base.sync_warning && <p className="usp-error" role="alert">{base.sync_warning}</p>}
       {(compared || base.pending_content != null) && <section className="usp-release-comparison" aria-label="服务器当前内容">
         <div><h4>服务器当前内容</h4><pre>{base.draft_content ?? base.content ?? ''}</pre><h4>服务器当前 tip</h4><pre>{base.draft_tip ?? base.tip ?? ''}</pre>{dual && <><h4>服务器当前客户版</h4><pre>{base.customer_draft_content ?? base.customer_content}</pre></>}</div>

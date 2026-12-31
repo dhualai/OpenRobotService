@@ -36,6 +36,7 @@ describe('Release 人工编辑与审阅草稿', () => {
 
   it('关联版本单必须审核后一起发布两版，成功才显示处理完成', async () => {
     const linked = { ...snapshot, draft_supported: true, release_task_id: '1590',
+      previous_drafts: { content: '旧研发内容', customer_content: '旧客户内容' },
       review_items: [{ source: '18', outcome: '证据不足', reason: '需要核实车型' }],
       draft_content: '审核后研发版', customer_draft_content: '客户稿' };
     api.fetchUspKnowledgeRelease.mockResolvedValue(linked);
@@ -46,6 +47,10 @@ describe('Release 人工编辑与审阅草稿', () => {
     expect(dialog.getByText(/#18 · 证据不足 · 需要核实车型/)).toBeInTheDocument();
     const publish = dialog.getByRole('button', { name: '发布两版并完成工单' });
     expect(dialog.queryByRole('button', { name: /仅发布/ })).toBeNull();
+    fireEvent.click(dialog.getByText(/查看上一轮草稿/));
+    expect(dialog.getByText('旧研发内容')).toBeVisible();
+    expect(dialog.getByText('旧客户内容')).toBeVisible();
+    expect(dialog.getByRole('textbox', { name: '客户版发布说明' })).toHaveValue('客户稿');
     expect(publish).toBeDisabled();
     const checked = dialog.getByRole('checkbox', { name: /我已审核客户版/ });
     fireEvent.click(checked);

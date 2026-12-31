@@ -419,3 +419,143 @@ def test_no_symptom_or_concrete_change_goes_to_review():
     raw = {**change(1), "change": "修复导入提示信息的问题", "customer": "修复导入提示信息的问题"}
     delivered, review, missing = ai._parse_batch(json.dumps({"changes": [raw]}), part)
     assert not delivered and not missing and "缺少" in review[0]["reason"]
+
+
+def claimed_job(sessions):
+    with sessions.begin() as db:
+        start(db)
+    with sessions() as db:
+        return generation.claim_generation(db)[1]
+
+
+PAIR = {"task_ids": ["1590"], "content": "旧研发", "customer_content": "旧客户"}
+
+
+@pytest.mark.parametrize("change_kind", ["step", "round", "closed", "scope"])
+def test_late_result_invalidated(lab, change_kind):
+    sessions, _, _ = lab
+    job = claimed_job(sessions)
+    with sessions.begin() as db:
+        task = db.get(Task, 1590)
+        if change_kind == "step":
+            task.curr_step_name = "测试"
+        elif change_kind == "round":
+            task.step_phase_round += 1
+        elif change_kind == "closed":
+            task.status = TaskStatus.CLOSED
+        else:
+            add(db, 1601, "生成中新增的交付", {"usp_version": V})
+    with sessions() as db:
+        generation.finish_generation(db, job, PAIR)
+        meta = db.get(UspVersion, V).version_meta
+        assert "release_draft" not in meta
+        assert meta["release_generation"]["status"] == ("pending" if change_kind == "scope" else "superseded")
+
+
+@pytest.mark.asyncio
+async def test_manual_recovery_after_failure_only_posts_card(lab):
+    from datetime import timedelta
+    sessions, sent, _ = lab
+    job = claimed_job(sessions)
+    with sessions() as db:
+        generation.finish_generation(db, job, {"review_items": [{"source": "1", "reason": "待确认", "outcome": "证据不足"}]})
+    await handoff.process_due(sessions, NOW)
+    for _ in range(2):
+        with sessions() as db:
+            view = usp.get_release(V, db, EDITOR)
+            usp.put_release(V, usp.ReleaseUpdate(tip="", content="人工研发", customer_content="人工客户",
+                                                  revision=view["revision"]), db, EDITOR)
+        await handoff.process_due(sessions, NOW + timedelta(minutes=2))
+    sent.assert_awaited_once()
+    with sessions() as db:
+        assert len(db.scalars(select(TaskComment)).all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_reentry_after_manual_edit_and_new_delivery(lab):
+    sessions, sent, _ = lab
+    job = claimed_job(sessions)
+    with sessions() as db:
+        generation.finish_generation(db, job, PAIR)
+        view = usp.get_release(V, db, EDITOR)
+        usp.put_release(V, usp.ReleaseUpdate(tip="", content="人工修订", revision=view["revision"]), db, EDITOR)
+    with sessions.begin() as db:
+        add(db, 1601, "新增交付", {"usp_version": V})
+        db.get(Task, 1590).step_phase_round += 1
+        db.flush()
+        start(db)
+    await handoff.process_due(sessions, NOW)
+    sent.assert_not_awaited()
+    with sessions() as db:
+        meta = db.get(UspVersion, V).version_meta
+        assert meta["release_generation"]["status"] == "pending"
+        assert meta["previous_release_drafts"]["release_draft"]["content"] == "人工修订"
+        assert "customer_release_draft" not in meta and not db.scalar(select(TaskComment))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["good", "unsupported", "malformed", "wrong_id"])
+async def test_rewrite_is_scoped_once_and_cannot_expand_capability(monkeypatch, reply):
+    good = {**change(1), "section": "新增功能", "name": "注册入口", "condition": "",
+            "change": "登录页新增注册按钮", "customer": "登录页新增注册按钮"}
+    payload = {**good}
+    if reply == "unsupported":
+        payload["customer"] = "可直接注册"
+    if reply == "wrong_id":
+        payload["sources"] = ["2"]
+    model = fake(monkeypatch, {"changes": [payload]})
+    if reply == "malformed":
+        model.return_value = "not json"
+    data = {"work_orders": [{"id": "1", "type": "requirement", "title": "登录页新增注册按钮"},
+                            {"id": "2", "type": "requirement", "title": "未确认"}],
+            "platform_guidance": {}, "evidence": {"2": [{"kind": "test", "text": "不得混入"}]}}
+    original = [{"source": "1", "outcome": "证据不足", "reason": "只确认入口"},
+                {"source": "2", "outcome": "证据不足", "reason": "无证据"}]
+    fixed, review = await ai._repair_rejected(data, original)
+    model.assert_awaited_once()
+    assert "不得混入" not in model.await_args.kwargs["prompt"]
+    assert bool(fixed) == (reply == "good")
+    assert review == (original[1:] if fixed else original)
+
+
+def test_overall_audit_merges_duplicates_and_rejects_conflicting_editions():
+    from app.modules.admin.services.usp_release_changes import Change, audit
+    sources = [{"id": str(i)} for i in range(1, 5)]
+    items = [Change(**change(i)) for i in range(1, 5)]
+    items[2].change, items[2].customer = "支持导出", "不支持导出"
+    items[3].change, items[3].customer = "允许同时运行2台", "允许同时运行5台"
+    accepted, review = audit(items, [], sources)
+    assert len(accepted) == 1 and accepted[0].sources == ["1", "2"]
+    assert {r["source"] for r in review} == {"3", "4"}
+    with pytest.raises(HTTPException):
+        audit(items[:-1], [], sources)
+    with pytest.raises(HTTPException):
+        audit([*items, items[0]], [], sources)
+
+
+def test_api_details_without_user_impact_are_engineering_only():
+    title = "点击下拉列表后调用设备接口"
+    part = {"work_orders": [{"id": "1", "type": "bug", "title": title}], "evidence": {}}
+    raw = {**change(1), "change": title, "customer": title, "condition": ""}
+    delivered, review, missing = ai._parse_batch(json.dumps({"changes": [raw]}), part)
+    assert not review and not missing and delivered[0].change == title and not delivered[0].customer
+
+
+@pytest.mark.asyncio
+async def test_content_change_before_notification_requeues_without_old_card(lab):
+    sessions, sent, _ = lab
+    with sessions.begin() as db:
+        add(db, 1601, "调整提示文案", {"usp_version": V})
+    job = claimed_job(sessions)
+    with sessions() as db:
+        generation.finish_generation(db, job, PAIR)
+    with sessions.begin() as db:
+        db.get(Task, 1601).title = "调整报表字段"
+    await handoff.process_due(sessions, NOW)
+    sent.assert_not_awaited()
+    with sessions() as db:
+        meta = db.get(UspVersion, V).version_meta
+        assert meta["release_generation"]["status"] == "pending"
+        assert "release_draft" not in meta and not db.scalar(select(TaskComment))
+        assert "previous_drafts" not in usp.get_release(V, db, {"permissions": []})
+        assert usp.get_release(V, db, EDITOR)["previous_drafts"]["content"] == PAIR["content"]

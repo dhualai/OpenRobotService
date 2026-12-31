@@ -54,6 +54,12 @@ def release_view(row, *, can_edit=False):
         customer = meta.get("customer_release_state") or {}
         customer_draft = meta.get("customer_release_draft") or {}
         handoff = meta.get("release_handoff") or {}
+        previous = meta.get("previous_release_drafts")
+        if previous:
+            result["previous_drafts"] = {
+                "content": (previous.get("release_draft") or {}).get("content", ""),
+                "customer_content": (previous.get("customer_release_draft") or {}).get("content", ""),
+            }
         # 打回重进可能仍然使用同一份草稿。旧编辑器不能完成新一轮交接。
         handoff_key = f"|{handoff['id']}" if handoff.get("id") else ""
         result.update(
@@ -150,11 +156,15 @@ def save_draft(db, row, actor, content, tip, revision, *, publish=False, feature
         history_head = previous_state.get("history_head") if previous_state.get("published_at") else previous_state.get("head")
         meta["release_state"] = {**record, "published_at": record["updated_at"], "history_head": history_head}
         meta.pop("release_draft", None)
+        meta.pop("previous_release_drafts", None)
     else:
         meta["release_draft"] = record
     generation = meta.get("release_generation")
     if generation and generation.get("status") != "completed" and (publish or drafts_ready(meta)):
         meta["release_generation"] = {"task_id": generation["task_id"], "status": "superseded"}
+    if not publish and drafts_ready(meta) and meta.get("release_handoff"):
+        from app.modules.admin.services.usp_release_handoff import resume_card
+        resume_card(db, meta["release_handoff"])
     row.version_meta = {**meta, "configuration_locked": True}
     if commit:
         db.commit()

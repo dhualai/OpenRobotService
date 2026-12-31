@@ -1,5 +1,6 @@
 """Generate unpublished Release Markdown from work orders."""
 
+import asyncio
 import json
 import re
 
@@ -456,6 +457,8 @@ def _unsupported_claim(item, selected, titles, evidence):
                             r"更(?:加)?(?:高效|直观|稳定|流畅|安全|灵活|清晰|规范)|显著提升|彻底解决|零故障", output):
         if claim not in supplied:
             return "缺少适用范围或效果依据，请核对“" + claim + "”"
+    if re.search(r"按钮|入口", original) and re.search(r"完成.{0,8}(?:注册|重置|操作)|直接注册", output):
+        return "仅确认增加入口，不能推断后续操作"
     if (re.search(r"按钮|入口", original) and item.customer and not re.search(r"按钮|入口", item.customer)
             and re.search(r"可直接|更方便|完成|注册|找回密码|重置密码|直接办理", item.customer)):
         return "已确认新增入口，尚不能确认后续操作可完成"
@@ -505,6 +508,8 @@ def _parse_batch(raw, part):
         if (re.search(r"代码提交|提交代码|配置文件.{0,12}目录", titles + " " + supplied)
                 or re.search(r"(?i)(?:(?<![a-z])bit\s*\d+|0x[\da-f]{2,}|寄存器地址|位掩码)", item.customer + " " + item.condition)):
             item.customer = ""
+        if re.search(r"接口|寄存器|数据库|SQL语句|API调用|报文|调用栈", item.customer + item.condition, re.I):
+            item.customer = ""
         reason = _unsupported_claim(item, selected, titles, supplied)
         if reason:
             review.extend({"source": sid, "outcome": "证据不足", "reason": reason} for sid in item.sources)
@@ -520,7 +525,7 @@ def _parse_batch(raw, part):
 
 async def _structured_draft(version, sources, data, features, context):
     """自动生成和历史回放共用严格协议。完成所有分批校验后才一次性组装双版。"""
-    grouped, review = {}, []
+    accepted, review = [], []
     # 不混淆已修复的故障和需要核对交付范围的需求，漏项只补跑未处理的来源。
     groups = {}
     for order in data["work_orders"]:
@@ -543,19 +548,13 @@ async def _structured_draft(version, sources, data, features, context):
         except (ValueError, KeyError, TypeError, AttributeError):
             raise HTTPException(502, "AI 返回的变更、工单范围或证据不完整，请重试") from None
         review.extend(excluded)
-        for item in delivered:
-            key = (item.section, item.platform, item.name, item.condition, item.change, item.customer)
-            if key in grouped:
-                other = grouped[key]
-                for field in ("sources", "features", "steps", "history", "evidence_refs"):
-                    merged = dict.fromkeys(getattr(other, field) + getattr(item, field))
-                    setattr(other, field, list(merged))
-            else:
-                grouped[key] = item
-    return _render_draft(version, sources, list(grouped.values()), review, features, context)
+        accepted.extend(delivered)
+    repaired, review = await _repair_rejected(data, review)
+    return _render_draft(version, sources, [*accepted, *repaired], review, features, context)
 
 
 def _render_draft(version, sources, delivered, review, features, context):
+    delivered, review = changes.audit(delivered, review, sources)
     if not delivered:
         return {"content": "", "customer_content": "", "review_items": review}
     included = {sid for item in delivered for sid in item.sources}
@@ -576,3 +575,43 @@ def _render_draft(version, sources, delivered, review, features, context):
             {f["feature_id"] for f in features} | set(context.get("current_names", {})), _redact,
         )
     return draft
+
+
+async def _repair_rejected(data, review):
+    """只补写有具体动作或交付结论的条目。失败沿用原始待核对原因。"""
+    orders = {o["id"]: o for o in data["work_orders"]}
+    deadline = asyncio.get_running_loop().time() + 60
+    accepted, pending = [], []
+    for entry in review:
+        sid = entry["source"]
+        order = orders[sid]
+        facts = [e for e in data.get("evidence", {}).get(sid, ())
+                 if e["kind"] in {"resolution", "approved", "devel"}]
+        title = order["title"]
+        if entry["outcome"] != "证据不足" or not (
+            re.search(r"新增|添加|支持|新建|按钮|入口|失败|无法|异常|不正确", title)
+            or any(e["kind"] == "resolution" or re.search(r"新增|添加|支持|修复", e["text"]) for e in facts)
+        ):
+            pending.append(entry)
+            continue
+        part = {"work_orders": [order], "required_source_ids": [sid], "evidence": {sid: facts},
+                "platforms": list(data["platform_guidance"]), "review_reason": entry["reason"]}
+        instructions = changes.batch_instructions(order["type"]) + """
+只重写这一个来源一次。review_reason 仅是审核意见，不是交付事实。务必保留原有对象和适用范围。
+只允许一个结果，多个按钮或字段必须合在一句里。若有交付，changes 只有一项，review_items 必须为空。否则 changes 为空，review_items 只有一项。
+若已测试通过的标题写清了新增的按钮或支持的操作，把完整标题原样填入 change 和 customer，不拆分、不扩写、不要删掉动作。标题笼统时使用 devel 或 resolution 已确认的具体变化。没有确切动作则只返回待核对项。"""
+        prompt = json.dumps(part, ensure_ascii=False)
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining > 0 and len(prompt) + len(instructions) <= MAX_PROMPT_CHARS:
+            try:
+                raw = await asyncio.wait_for(llm_client.get_llm_client().complete(
+                    prompt=prompt, system_prompt=instructions, temperature=0, max_tokens=2000, json_object=True,
+                ), timeout=remaining)
+                fixed, refused, missing = _parse_batch(raw, part)
+                if fixed and not refused and not missing and "[REDACTED]" not in _redact(fixed[0].model_dump_json()):
+                    accepted.extend(fixed)
+                    continue
+            except (asyncio.TimeoutError, llm_client.LLMError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+        pending.append(entry)
+    return accepted, pending

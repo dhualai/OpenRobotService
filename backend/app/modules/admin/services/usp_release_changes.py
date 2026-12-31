@@ -33,7 +33,8 @@ customer 以“修复”开头，描述现场实际遇到的故障，保留业�
 customer 请直接使用简洁、完整的功能表述，保留 change 中的业务对象和范围。只写一个动作。界面只加按钮就写按钮的位置和名称。内部代码、部署目录调整必须留空。不要加“便于、提升、更加、用于”等评价或推论。"""
     else:
         focus = ""
-    return INSTRUCTIONS + "\n" + focus
+    return INSTRUCTIONS + "\n" + focus + """
+研发版保留技术原因与实现细节。客户版只写已证实、使用者能观察到的变化。接口调用、协议、数据库等内部实现没有明确现场影响时，customer 填空字符串，禁止推导可见效果。两版不得在数量、适用对象、能否操作上相互矛盾。"""
 
 
 Ref = Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -228,3 +229,37 @@ def compose(version, payload, sources, features, context, redact, *, strict=Fals
     elif len(customer) == 1:
         customer.append("本版本暂无列入客户版的变更条目。")
     return "\n\n".join(engineering), "\n\n".join(customer), records, suggestions
+
+
+def audit(delivered, review, sources):
+    """独立终审，跨批次检查来源完整性、双版冲突及重复。审核不增加任何交付事实。"""
+    ids = [sid for item in delivered for sid in item.sources] + [r["source"] for r in review]
+    if sorted(ids) != sorted(s["id"] for s in sources) or len(ids) != len(set(ids)):
+        from fastapi import HTTPException
+        raise HTTPException(502, "双版终审发现来源重复或遗漏，请重试")
+    groups = defaultdict(list)
+    for item in delivered:
+        groups[(item.platform, item.condition, item.change.strip(" 。"))].append(item)
+    accepted, pending = [], list(review)
+    for group in groups.values():
+        first = group[0]
+        conflict = len({(x.section, x.customer.strip(" 。")) for x in group}) > 1
+        if first.customer and first.change != first.customer:
+            dev, public = first.change, first.customer
+            for positive, negative in (("支持", "不支持"), ("允许", "不允许"), ("启用", "禁用"), ("开启", "关闭")):
+                if ((negative in dev and positive in public.replace(negative, ""))
+                        or (negative in public and positive in dev.replace(negative, ""))):
+                    conflict = True
+            quantities = r"\d+(?:\.\d+)?\s*(?:台|个|次|毫秒|秒|分钟|%|％|米)"
+            if set(re.findall(quantities, public)) - set(re.findall(quantities, dev)):
+                conflict = True
+        if conflict:
+            pending.extend({"source": sid, "outcome": "证据不足", "reason": "两版或同一变更的描述冲突，请核对"}
+                           for item in group for sid in item.sources)
+            continue
+        if len(group) > 1:
+            first = first.model_copy(deep=True)
+            for field in ("sources", "features", "steps", "history", "evidence_refs"):
+                setattr(first, field, list(dict.fromkeys(v for item in group for v in getattr(item, field))))
+        accepted.append(first)
+    return accepted, pending

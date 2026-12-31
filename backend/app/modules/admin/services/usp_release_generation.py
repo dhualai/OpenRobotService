@@ -1,14 +1,16 @@
 """Durable AI generation for USP version tickets entering the release step."""
 
 import asyncio
+import hashlib
+import json
 import logging
 from time import time
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import inspect, or_, select
 
 from app.core.db import SessionLocal
-from app.models.task import TaskType
+from app.models.task import ArchiveReport, Task, TaskStatus, TaskType
 from app.models.usp_version import UspVersion
 from app.modules.admin.services import usp_release_ai
 from app.modules.admin.services.usp_release_store import draft_record, published_release
@@ -20,6 +22,31 @@ RELEASE_STEP = "发布"
 MAX_ATTEMPTS = 3
 
 
+def delivery_snapshot(db, row, task_id):
+    """摘要仅覆盖已交付的来源、内容与审核证据，不因阅读或评论计数变化而失效。"""
+    from app.modules.admin.services.usp_weekly_release import release_scope
+    scope = release_scope(row, task_id)
+    statement = select(
+        Task.id, Task.task_type, Task.status, Task.title, Task.description,
+        Task.metadata_info["resolution_summary"].as_string(),
+        Task.metadata_info["resolution_gen_state"].as_string(),
+    ).where(Task.id.in_(select(scope.c.id).where(scope.c.can_inherit.is_(True))),
+            Task.status.in_(usp_release_ai.COMPLETED_STATUSES),
+            Task.metadata_info["ors_version"].as_string().is_(None)).order_by(Task.id)
+    rows = [tuple(r) for r in db.execute(statement)]
+    if rows and inspect(db.connection()).has_table(ArchiveReport.__tablename__):
+        rows.extend(tuple(r) for r in db.execute(select(
+            ArchiveReport.task_id, ArchiveReport.submit_status, ArchiveReport.value_point, ArchiveReport.reviewer,
+        ).where(ArchiveReport.task_id.in_([r[0] for r in rows])).order_by(ArchiveReport.id)))
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def retire_drafts(meta):
+    previous = {key: meta.pop(key) for key in ("release_draft", "customer_release_draft") if meta.get(key)}
+    if previous:
+        meta["previous_release_drafts"] = previous
+
+
 def enqueue(db, ticket):
     row = version_for(db, ticket, lock=True)
     if not row:
@@ -28,7 +55,11 @@ def enqueue(db, ticket):
     # 每次真正进入发布都是新交接。旧 token 必须失效，晚到的结果不得覆盖新一轮。
     previous = meta.get("release_handoff")
     draft = meta.get("release_draft") or {}
-    if previous and draft.get("source") == "ai":
+    db.flush()  # 推进事务可能同时新增子单或调整关联。
+    snapshot = delivery_snapshot(db, row, ticket.id)
+    if previous and meta.get("release_snapshot") != snapshot:
+        retire_drafts(meta)
+    elif previous and draft.get("source") == "ai":
         meta.pop("release_draft", None)
         if (meta.get("customer_release_draft") or {}).get("head") == draft.get("head"):
             meta.pop("customer_release_draft", None)
@@ -38,7 +69,7 @@ def enqueue(db, ticket):
         }
     elif (meta.get("release_generation") or {}).get("status") in {"pending", "running"}:
         meta["release_generation"] = {"task_id": str(ticket.id), "status": "superseded"}
-    row.version_meta = {**meta, "configuration_locked": True}
+    row.version_meta = {**meta, "release_snapshot": snapshot, "configuration_locked": True}
     return row.version_id
 
 
@@ -70,6 +101,8 @@ def claim_generation(db):
         row.version_meta = meta
         db.commit()
         return None
+    handoff = meta.get("release_handoff") or {}
+    claimed.update(handoff_id=handoff.get("id"), phase_round=handoff.get("round"))
     claimed.update(status="running", lease_until=now + 300, token=uuid4().hex, attempts=claimed["attempts"] + 1)
     version_id = row.version_id
     row.version_meta = {**meta, "release_generation": claimed}
@@ -78,7 +111,9 @@ def claim_generation(db):
 
 
 def finish_generation(db, job, result):
-    # A version rename can move a claimed job to its new canonical ID.
+    # 与推进和发卡一致，先锁工单再锁版本。重命名时通过 token 定位新版本。
+    task = (db.get(Task, int(job["task_id"]), with_for_update=True, populate_existing=True)
+            if job.get("handoff_id") else None)
     row = db.scalar(select(UspVersion).where(
         UspVersion.version_meta["release_generation"]["token"].as_string() == job["token"],
     ).with_for_update().execution_options(populate_existing=True))
@@ -87,6 +122,21 @@ def finish_generation(db, job, result):
     meta = dict(row.version_meta)
     task_id = job["task_id"]
     draft = meta.get("release_draft") or {}
+    binding = meta.get("release_handoff") or {}
+    if binding or job.get("handoff_id"):
+        if (not task or task.status != TaskStatus.IN_PROGRESS or task.curr_step_name != RELEASE_STEP
+                or task.step_phase_round != job.get("phase_round") or binding.get("id") != job.get("handoff_id")
+                or binding.get("task_id") != task.id or version_for(db, task) is not row):
+            row.version_meta = {**meta, "release_generation": {"task_id": task_id, "status": "superseded"}}
+            db.commit()
+            return
+        current = delivery_snapshot(db, row, task.id)
+        if current != meta.get("release_snapshot"):
+            retire_drafts(meta)
+            meta["release_generation"] = {"task_id": task_id, "status": "pending", "attempts": 0, "retry_at": 0}
+            row.version_meta = {**meta, "release_snapshot": current}
+            db.commit()
+            return
     if drafts_ready(meta):
         meta["release_generation"] = {"task_id": task_id, "status": "superseded"}
     elif result and result.get("content", "").strip() and (
