@@ -63,7 +63,6 @@ from app.modules.tasks.api.ws import (
     ws_broadcast_comment_deleted,
     ws_broadcast_task_updated,
     ws_broadcast_read_receipt,
-    manager,
 )
 from app.utils.minio_client import minio_client
 from app.utils.notification_utils import NotificationUtils, _format_shanghai
@@ -3117,6 +3116,48 @@ async def update_task_status(
             description=op_log_desc,
         )
 
+        # ── 启动工单时同时手动指派处理人 → 追加一条 ASSIGN 日志 ──
+        # 修复「退回后重启并确认指派」时，动态里只看到状态推进、看不到派给了谁的问题。
+        # 语义：与首次「启动工单+选处理人」同链路，统一记为 ASSIGN；detail 里附旧处理人便于追溯。
+        _assign_snapshot = getattr(updated_ticket, "_op_assign_snapshot", None) or {}
+        _new_assignee_id = _assign_snapshot.get("new_assignee")
+        if _new_assignee_id:
+            try:
+                _user_map = await TicketService._get_user_map(token)
+                _new_assignee_name = _user_map.get(_new_assignee_id, _new_assignee_id)
+                _prev_assignee_id = _assign_snapshot.get("previous_assignee")
+                _prev_assignee_name = _user_map.get(_prev_assignee_id, _prev_assignee_id) if _prev_assignee_id else None
+                if _prev_assignee_name and _prev_assignee_id != _new_assignee_id:
+                    _assign_desc = (
+                        f"{_role}{user_name} 启动工单并重新指派给「{_new_assignee_name}」"
+                        f"（原处理人：{_prev_assignee_name}）"
+                        if _role else
+                        f"{user_name} 启动工单并重新指派给「{_new_assignee_name}」"
+                        f"（原处理人：{_prev_assignee_name}）"
+                    )
+                else:
+                    _assign_desc = (
+                        f"{_role}{user_name} 启动工单并指派给「{_new_assignee_name}」"
+                        if _role else
+                        f"{user_name} 启动工单并指派给「{_new_assignee_name}」"
+                    )
+                await OperationLogService.log(
+                    db=db,
+                    task_id=task_id,
+                    op_type=OperationType.ASSIGN,
+                    operator=username,
+                    operator_name=user_name,
+                    detail={
+                        "new_assignee": _new_assignee_id,
+                        "new_assignee_name": _new_assignee_name,
+                        "previous_assignee": _prev_assignee_id,
+                        "via": "start_ticket",
+                    },
+                    description=_assign_desc,
+                )
+            except Exception as _e:
+                logger.warning(f"[status] 启动工单 ASSIGN 日志写入失败 ticket={task_id}: {_e}")
+
         # ── 向讨论区添加系统评论 ──
         await _add_system_comment(
             db, task_id,
@@ -4822,30 +4863,6 @@ async def internal_broadcast_comment(
     if not comment or comment.task_id != task_id:
         raise HTTPException(status_code=404, detail="评论不存在")
     await ws_broadcast_comment("comment.created", task_id, comment)
-    return {"code": 0, "message": "broadcasted"}
-
-
-@router.post("/{task_id}/internal/broadcast-ai-progress")
-async def internal_broadcast_ai_progress(
-    task_id: int,
-    body: dict = Body(...),
-    _: str = Depends(verify_sync_api_key),
-):
-    """AI 服务跨进程回调：把 AI 执行过程（ai.progress）广播进该工单 WS 房间。
-
-    AI 服务在 Supervisor 派发能力期间逐项推送进度（Claude Code 式动态执行过程），
-    由后端转广播给在线客户端实时展示；最终 reply 只写纯答复（不含过程块）。
-    鉴权走 X-API-Key，与广播评论一致。best-effort，失败不阻塞 AI 主流程。
-    """
-    run_id = body.get("run_id")
-    phase = body.get("phase", "running")
-    todos = body.get("todos") or []
-    await manager.broadcast(task_id, {
-        "type": "ai.progress",
-        "run_id": run_id,
-        "phase": phase,
-        "todos": todos,
-    })
     return {"code": 0, "message": "broadcasted"}
 
 

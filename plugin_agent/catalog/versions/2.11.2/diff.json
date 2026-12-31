@@ -1,0 +1,390 @@
+{
+  "usp_version": "2.11.2",
+  "base_version": null,
+  "baseline": true,
+  "summary": {
+    "added": 47,
+    "modified": 0,
+    "deprecated": 0,
+    "removed": 0,
+    "unchanged": 0
+  },
+  "changes": [
+    {
+      "id": "task.create",
+      "name": "创建任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.create_batch",
+      "name": "批量创建任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.query",
+      "name": "查询任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.cancel_batch",
+      "name": "批量取消任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.query",
+      "name": "查询机器人",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.precondition",
+      "name": "触发前置条件",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.postcondition",
+      "name": "触发后置条件",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.cancel_node",
+      "name": "原子任务取消",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.append_node",
+      "name": "原子任务追加",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.query_batch",
+      "name": "通过任务ID批量查询任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.command",
+      "name": "机器人命令",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "storage.query",
+      "name": "库位状态查询",
+      "module": "库位",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.update_priority",
+      "name": "修改任务优先级",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "socket.twin",
+      "name": "USP-数字孪生 websocket 接口",
+      "module": "实时数据",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "traffic_lock.update",
+      "name": "更新锁区状态（第三方锁区申请）",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "fire_region.active",
+      "name": "激活消防锁区",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "fire_region.deactivate",
+      "name": "解除消防锁区",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.errors.query",
+      "name": "查询机器人异常",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.analysis.query",
+      "name": "查询机器人问题诊断",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.quick_rest",
+      "name": "一键休息",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "robot.quick_charge",
+      "name": "一键充电",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.force_finish",
+      "name": "强制完成任务",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "task.force_finish_node",
+      "name": "强制完成任务节点",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "callback.task",
+      "name": "任务回调",
+      "module": "回调",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "callback.task_node",
+      "name": "任务节点回调",
+      "module": "回调",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.create",
+      "name": "创建任务（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.query",
+      "name": "查询任务（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.cancel_batch",
+      "name": "批量取消任务（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.query",
+      "name": "查询机器人（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.precondition",
+      "name": "触发前置条件（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.postcondition",
+      "name": "触发后置条件（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.task.release",
+      "name": "流程级放行",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.area.reset_scan",
+      "name": "重置库区扫描标志（编排版）",
+      "module": "任务调度",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.callback.task",
+      "name": "任务回调（编排版）",
+      "module": "回调",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.callback.task_node",
+      "name": "节点回调（编排版）",
+      "module": "回调",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.command",
+      "name": "机器人命令（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.command_batch",
+      "name": "批量机器人命令（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.storage.query",
+      "name": "库位状态查询（编排版）",
+      "module": "库位",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.traffic_lock.update",
+      "name": "更新锁区状态（编排版）",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.fire_region.active",
+      "name": "激活消防锁区（编排版）",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.fire_region.deactivate",
+      "name": "解除消防锁区（编排版）",
+      "module": "地图/交通",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.errors.query",
+      "name": "查询机器人异常（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.analysis.query",
+      "name": "查询机器人问题诊断（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.quick_rest",
+      "name": "一键休息（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.robot.quick_charge",
+      "name": "一键充电（编排版）",
+      "module": "机器人",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.ws.monitor",
+      "name": "数字孪生：地图监控 WebSocket",
+      "module": "实时数据",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    },
+    {
+      "id": "flow.ws.robots",
+      "name": "数字孪生：机器人状态 WebSocket",
+      "module": "实时数据",
+      "type": "added",
+      "description": "基线版本",
+      "fields_changed": []
+    }
+  ]
+}

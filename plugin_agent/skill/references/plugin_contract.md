@@ -16,52 +16,54 @@
 ## 2. 运行契约
 
 - `plugin.py` 暴露 `def run_once(config: dict) -> dict`：
-  - 每次调用完成一个轮询周期，返回可 JSON 序列化的摘要 dict（例如 `{"created": 1, "task_id": "..."}`）。
+  - 每次调用完成一个轮询周期，返回可 JSON 序列化的摘要 dict（例如 `{"created": 1, "id": "..."}`）。
   - 导入 `plugin.py` 时不得产生网络请求或其他副作用。
   - 配置键：
     - `usp_base_url`（必填，冒烟时由 Runner 指向本地 Mock）；
-    - `usp_token`（可选，Bearer Token）；
+    - `usp_token`（可选，Bearer Token 或模块约定的认证头来源）；
     - `http_timeout_seconds`（可选，默认 10）；
-    - 其余业务配置自定（如库位列表、轮询间隔），并同步写入 `config_schema`。
+    - 其余业务配置自定（如资源 ID 列表、轮询间隔），并同步写入 `config_schema`。
 - `UspClient.request(method, path, *, params=None, json_body=None)`：
   - 自动拼接 `usp_base_url` + `path`；
-  - 返回响应信封中的 `data`；`code != "0"` 抛出 `ApiError`；
+  - 返回响应信封中的 `data`；`code` 非 `"0"` / 0 抛出 `ApiError`；
   - 网络失败有限重试后抛 `ApiError`。
 
 ## 3. 服务插件冒烟场景（`smoke_test`）
 
-Runner 启动本地 Mock USP（实现接口目录里的文档化接口），读取 `config.example.json`，覆盖 `usp_base_url` 为 Mock 地址，
+Runner 启动本地 Mock USP（按当前 USP 版本目录的接口生成路由），读取 `config.example.json`，覆盖 `usp_base_url` 为 Mock 地址，
 按 `cycles`（默认 2）连续调用 `run_once(config)`，然后检查：
 
-| Mock 库位 | occupyState |
-|---|---|
-| `storage-01` | `FULL` |
-| `storage-02` | `EMPTY` |
-| `storage-03` | `EMPTY` |
-| `storage-04` | `EMPTY` |
+- `documented_endpoints_only`：所有请求都命中当前目录已登记接口且方法正确；
+- `usp_calls_succeeded`：所有响应 `code` 均为成功；
+- `no_duplicate_active_tasks`：不出现重复在途任务（按任务的 pick/drop 节点判定）。
 
-- Mock 的 `POST /api/wcs/task` 会校验 `taskNodeList`、`storageLocationId` 存在、`action ∈ {pick, drop}`，创建后的任务状态固定为 `SCHEDULING`（两轮之间不会自动完成）。
-- Mock 支持产品接口（`storage.query`、`task.create`、`task.query`、`wcs/tasks`、`robots`、`robotErrors`、`robotAnalysis` 等）
-  与编排版接口（`POST /TaskFlow/usp/task`（支持 `id` 幂等：同业务单号未终态返回已有任务）、`GET /TaskFlow/usp/tasks`、
-  `POST /TaskFlow/usp/task/cancel/batch`、`POST /TaskFlow/usp/task/precondition|postcondition|release`、
-  `POST /TaskFlow/areaTemplateBindings/resetScan`、`GET /TaskFlow/usp/robots` 等）；其余目录内接口返回成功信封并记录日志。
-- 响应信封：产品接口常见 `{"code": "0", "data": ..., "message": ...}`；编排版 `/TaskFlow/...` 常见 `{"code": 0, "data": ..., "msg": "...", "error": null}`。
-  `UspClient.request()` 两种都兼容（`str(code)` 为 `"0"` 即成功，错误信息取 `message` 或 `msg`），并返回 `data`。
-- 默认场景 `full_empty_trigger` 的通过条件（产品接口与编排版接口实现均适用）：
-  1. 每一轮 `run_once` 不抛异常，请求都打到已登记接口，USP 返回码均为成功；
-  2. 连续两轮（库位状态不变）**恰好创建 1 条任务**（幂等，不能重复下单；同一源库位已有在途任务时本轮跳过该源库位）；
-  3. 该任务为 `pick(某个 FULL 库位) → drop(某个 EMPTY 库位)` 的合法搬运任务。
-- 通用场景 `basic`：只做 1/异常/接口白名单检查，不要求创建数量。
-- 可选参数：`cycles`（默认 2）、`scenario`（默认 `full_empty_trigger`）、`config_overrides`（对象，覆盖样例配置）。
+### 场景 `auto`（默认）
+
+- 当前目录同时包含「库位查询」和「创建任务」能力（如 `storage.query` + `task.create` / `flow.*` 对应接口）时，自动使用 `full_empty_trigger`；
+- 其他业务模块插件自动使用 `basic`，只做运行、接口白名单、返回码检查。
+
+### 场景 `full_empty_trigger`
+
+Mock 内置库位：`storage-01` 为 `FULL`，`storage-02/03/04` 为 `EMPTY`；创建的任务状态保持 `SCHEDULING`。
+连续两轮（库位状态不变）要求：
+
+1. 每轮 `run_once` 不抛异常；
+2. **恰好创建 1 条任务**（幂等，不能重复下单；同一源库位已有在途任务时本轮应跳过该源库位）；
+3. 该任务为 `pick(某个 FULL 库位) → drop(某个 EMPTY 库位)` 的合法搬运任务。
+
+### Mock 能力说明
+
+- 常用任务/库位接口（`/api/wcs/task`、`/api/tasks`、`/storagePlatform/storage/queryStorage`、`/TaskFlow/usp/...` 等若存在）保留有状态的内置 Mock 行为；
+- 其余当前目录里的接口：若接口定义了 `response_example`，Mock 直接返回示例响应（兼容 `{code,data,message/msg,pagination}` 信封）；没有示例时返回成功信封并记录请求；
+- 可选参数：`cycles`（默认 2）、`scenario`（`auto` / `full_empty_trigger` / `basic`）、`config_overrides`（对象，覆盖样例配置）。
 
 ## 4. 冒烟失败时怎么改
 
-- `duplicate active tasks` → 下单前先 `GET /api/tasks` 查在途任务（`CREATED/SCHEDULING/PROCESSING/PAUSED`），
-  按任务节点的 `(pick 库位, drop 库位)` 去重；或维护本地状态；不要删除测试来“通过”。
-- `undocumented endpoint` → 路径不在接口目录里，回到 `search_interfaces` / `get_interface` 核对。
-- `non-zero code` → 看 Mock 返回的 `message` 与请求字段（必填、枚举、库位 ID 是否存在）。
+- `duplicate active tasks` → 写入前先查询在途状态（或维护本地状态）去重；不要删除测试来“通过”。
+- `undocumented endpoint` → 路径不在当前目录里，回到 `search_interfaces` / `get_interface` 核对。
+- `non-zero code` → 看 Mock 返回的消息与请求字段（必填、枚举、资源是否存在）。
+- 非任务/库位模块的插件：确认 `smoke_test` 走到 `basic` 场景；若接口有 `response_example`，核对返回示例的数据结构是否与插件解析一致。
 
 ## 5. hook 插件（预留）
 
-接收 USP 回调（2.1 `callback.task` / 2.2 `callback.task_node`）：插件提供 HTTP 回调端点，创建任务时把
-`notificationUrl` / `taskNode.notificationUrl` 指向该地址；需校验 `notificationHeader` 并保证幂等。字段见接口目录。
+接收 USP 回调的插件提供 HTTP 回调端点，创建任务/资源时按目录里回调接口的字段把回调地址传给 USP；需校验回调签名/header 并保证幂等。字段见当前目录中 `direction=customer_provides` 的接口。

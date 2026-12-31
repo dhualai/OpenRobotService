@@ -203,7 +203,9 @@ if str(ROOT) not in sys.path:
 def test_manifest_basic():
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["id"] == ROOT.name
-    assert manifest["usp_compat"]["orchestration_doc"] == "2026-12-16"
+    assert manifest["usp_compat"]["usp_version"] == "2.11.2"
+    assert manifest["usp_compat"]["min_usp_version"]
+    assert manifest["usp_compat"]["catalog_version"] == "3.0"
 
 
 def test_run_once_callable():
@@ -211,7 +213,7 @@ def test_run_once_callable():
     assert callable(plugin.run_once)
 '''
 
-FLOW_COMPAT = {"interface_doc": "V2.5", "orchestration_doc": "2026-12-16", "min_usp_version": None}
+FLOW_COMPAT = {"usp_version": "2.11.2", "min_usp_version": "2.11.2", "catalog_version": "3.0"}
 FLOW_INTERFACES = [
     {"id": "flow.storage.query", "method": "POST", "path": "/storagePlatform/storage/queryStorage", "usage": "查库位空满"},
     {"id": "flow.task.query", "method": "GET", "path": "/TaskFlow/usp/tasks", "usage": "查在途任务"},

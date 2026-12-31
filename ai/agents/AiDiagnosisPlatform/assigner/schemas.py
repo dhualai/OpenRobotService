@@ -6,9 +6,17 @@
 - AssignmentResult ↔ 派单结果，落库时写回 tasks.assigned_to / metadata_info
 """
 
+import os
 from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+# 与 backend/app/modules/tasks/participant_defaults.py 共用项目配置，AI 可独立启动。
+_INTERNAL_IDS = {v.strip() for v in os.getenv(
+    "PROJECT_DEFAULT_PARTICIPANT_EXCLUDE_IDS", "Leo_test,000"
+).split(",") if v.strip()}
+_INTERNAL_NAMES = {v.strip() for v in os.getenv(
+    "PROJECT_DEFAULT_PARTICIPANT_EXCLUDE_NAMES", "摇人吧服务号,摇人吧服务号提单,USP产品"
+).split(",") if v.strip()}
 
 # collected_info → TicketContext 已有栏。指名/项目不补：指定人走 Step0，项目另有字段。
 COLLECTED_TO_TICKET = {
@@ -78,8 +86,11 @@ class TicketContext(BaseModel):
     @property
     def project_scope(self) -> str:
         code = (self.project_id or "").strip()
-        if code == "000" or (not code and (self.project_name or "").strip() == "USP产品"):
+        name = (self.project_name or "").strip()
+        if code == "000" or (not code and name == "USP产品"):
             return "USP产品"
+        if code in _INTERNAL_IDS or name in _INTERNAL_NAMES:
+            return "内部项目"
         return "现场项目" if self.project_verified else "归属未知"
 
     creator: Optional[str] = Field(None, description="发起人 ↔ tasks.created_by")

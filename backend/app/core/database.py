@@ -21,8 +21,9 @@ from app.models.delivery import Project
 from app.services.identity_service import identity_service
 from app.services.permission_service import permission_service
 from app.core.config import settings
+from app.models.task_proactive_pending import create_service_tables
 
-Base.metadata.create_all(bind=engine)
+create_service_tables(engine)
 
 
 class DatabaseManager:

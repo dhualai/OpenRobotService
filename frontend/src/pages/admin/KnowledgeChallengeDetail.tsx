@@ -22,7 +22,7 @@ import '@/shared/styles/knowledgeChallenges.css';
 
 const actionLabels: Record<string, string> = {
   pause: '暂停征集', resume: '恢复征集', extend: '延长截止时间', cancel: '取消问题',
-  hide: '隐藏问题', unhide: '取消隐藏', reject: '不予通过', replace: '更换最佳回答', restore: '恢复获奖结果',
+  hide: '隐藏问题', unhide: '取消隐藏', approve: '审核通过', reject: '不予通过', replace: '更换最佳回答', restore: '恢复获奖结果',
 };
 
 export function ChallengeManagement({ challenge, onChanged }: { challenge: ChallengeDetail; onChanged: () => void }) {
@@ -35,10 +35,14 @@ export function ChallengeManagement({ challenge, onChanged }: { challenge: Chall
   const [busy, setBusy] = useState(false);
   if (!challenge.can_manage_state) return null;
   const ongoing = ['active', 'paused'].includes(challenge.state) && new Date(challenge.ends_at).getTime() > Date.now();
-  const settled = ['completed', 'rejected'].includes(challenge.state);
+  const resultActions = challenge.result_actions ?? (challenge.state === 'completed' ? ['reject', 'replace']
+    : challenge.state === 'rejected' ? ['restore', 'replace'] : []);
+  const canReview = resultActions.includes('approve');
   const actions = [...(ongoing ? [challenge.state === 'paused' ? 'resume' : 'pause', 'extend', 'cancel'] : []),
-    ...(settled ? [challenge.state === 'rejected' ? 'restore' : 'reject', 'replace'] : []), challenge.hidden ? 'unhide' : 'hide'];
+    ...resultActions, challenge.hidden ? 'unhide' : 'hide'];
   const selected = actions.includes(action) ? action : actions[0];
+  const reviewing = canReview && (selected === 'approve' || selected === 'reject');
+  const needsAnswer = selected === 'approve' || selected === 'replace';
   async function publish() {
     setBusy(true); setError('');
     try { await publishChallenge(challenge.id, challenge.version); onChanged(); }
@@ -48,27 +52,31 @@ export function ChallengeManagement({ challenge, onChanged }: { challenge: Chall
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      if (['reject', 'replace', 'restore'].includes(selected)) {
+      if (resultActions.some(value => value === selected)) {
         await overrideChallengeResult(challenge.id, { action: selected, reason, version: challenge.version,
-          ...(answerId ? { answer_id: Number(answerId) } : {}) });
+          ...(selected !== 'reject' && answerId ? { answer_id: Number(answerId) } : {}) });
       } else {
         await changeChallengeState(challenge.id, { action: selected, reason, version: challenge.version,
           ...(selected === 'extend' ? { ends_at: new Date(endsAt).toISOString() } : {}) });
       }
-      setExpanded(false); setReason(''); onChanged();
+      setExpanded(false); setReason(''); setAnswerId(''); setAction(''); onChanged();
     } catch (failure) { setError(failure instanceof Error ? failure.message : '操作失败'); }
     finally { setBusy(false); }
   }
   return <>
-    <div className="challenge-actions">{challenge.state === 'draft' ? <button type="button" className="knowledge-link" disabled={busy} onClick={publish}>发布此草稿</button> : <button type="button" className="knowledge-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>更改状态</button>}</div>
+    <div className="challenge-actions">{challenge.state === 'draft' ? <button type="button" className="knowledge-link" disabled={busy} onClick={publish}>发布此草稿</button> : <button type="button" className="knowledge-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{canReview ? '审核悬赏' : '更改状态'}</button>}</div>
+    {challenge.review_paused ? <p className="challenge-notice">悬赏审核已暂停。</p>
+      : challenge.state === 'pending_review' && !canReview && <p className="challenge-notice">请由其他管理员审核本题。</p>}
     {error && <p role="alert" className="knowledge-discussion-error">{error}</p>}
     {expanded && <form className="challenge-form" aria-label="更改高价值问题状态" onSubmit={submit}>
-      <label>操作<select className="knowledge-select" value={selected} onChange={(event) => setAction(event.target.value)} disabled={busy}>{actions.map((value) => <option value={value} key={value}>{actionLabels[value]}</option>)}</select></label>
+      <label>操作<select className="knowledge-select" value={selected} onChange={(event) => { setAction(event.target.value); setAnswerId(''); }} disabled={busy}>{actions.map((value) => <option value={value} key={value}>{actionLabels[value]}</option>)}</select></label>
       {selected === 'extend' && <label>新的截止时间<input className="knowledge-select" type="datetime-local" value={endsAt} onChange={(event) => setEndsAt(event.target.value)} required disabled={busy} /></label>}
-      {['replace', 'restore'].includes(selected) && <label>选择最佳回答<select className="knowledge-select" value={answerId} onChange={(event) => setAnswerId(event.target.value)} required={selected === 'replace'} disabled={busy}><option value="">{selected === 'restore' ? '恢复自动评选人选' : '请选择'}</option>{challenge.answers.map((answer) => <option value={answer.id} key={answer.id}>{answer.author} · {answer.like_count}赞 · {answer.content.slice(0, 30)}</option>)}</select></label>}
-      <label>操作原因<textarea className="knowledge-textarea" value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} disabled={busy} /></label>
-      <p className="challenge-notice">结果调整会留痕；已进入财务的奖金不会自动撤回、更换收款人或重复发放。</p>
-      <div className="challenge-actions"><button className="knowledge-button" type="submit" disabled={busy || !reason.trim()}>{busy ? '处理中…' : '确认操作'}</button><button className="knowledge-link" type="button" onClick={() => setExpanded(false)} disabled={busy}>取消</button></div>
+      {(needsAnswer || selected === 'restore') && <label>选择最佳回答<select className="knowledge-select" value={answerId} onChange={(event) => setAnswerId(event.target.value)} required={needsAnswer} disabled={busy}><option value="">{selected === 'restore' ? '恢复首次评选结果' : '请选择'}</option>{challenge.answers.map((answer) => <option value={answer.id} key={answer.id}>{answer.author} · {answer.like_count}赞 · {answer.content.slice(0, 30)}</option>)}</select></label>}
+      <label>{reviewing ? '审核意见' : '操作原因'}<textarea className="knowledge-textarea" value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} disabled={busy} /></label>
+      <p className="challenge-notice">{reviewing
+        ? selected === 'approve' ? `审核通过后，将为所选回答的作者生成 ${knowledgeMoney(challenge.bounty_fen)} 奖励，交由财务审核。` : '不予通过将结束本题，不生成奖励。'
+        : '结果调整会留痕；已进入财务的奖金不会自动撤回、更换收款人或重复发放。'}</p>
+      <div className="challenge-actions"><button className="knowledge-button" type="submit" disabled={busy || !reason.trim() || (needsAnswer && !answerId)}>{busy ? '处理中…' : '确认操作'}</button><button className="knowledge-link" type="button" onClick={() => setExpanded(false)} disabled={busy}>取消</button></div>
     </form>}
     {challenge.reward_attention && <div className="knowledge-note">业务结果与原奖金记录不一致，请按现有权限在奖励管理中核对。原收款人及资金状态未被自动修改。<Link className="knowledge-link" to="/admin/wxpay-rewards">前往奖励管理 →</Link></div>}
     {challenge.last_error && <p role="alert">{challenge.last_error}</p>}
@@ -234,7 +242,7 @@ export default function KnowledgeChallengeDetail() {
   return <div className="dashboard-page knowledge-page"><Navbar title="高价值问题" leftArrow onLeftClick={() => navigate('/admin/knowledge/challenges')} right={<UserAvatarMenu />} fixed />
     <div className="knowledge-content"><KnowledgeState loading={resource.loading && !challenge} error={resource.error} retry={resource.reload} />
       {challenge && <>
-        <section className="mac-card mac-card--pad"><div className="knowledge-toolbar"><h2>{challenge.title}</h2><ChallengeManagement challenge={challenge} onChanged={resource.reload} /></div>
+        <section className="mac-card mac-card--pad"><div className="knowledge-toolbar"><h2>{challenge.title}</h2><ChallengeManagement key={`${challenge.id}:${challenge.version}`} challenge={challenge} onChanged={resource.reload} /></div>
           <p className="knowledge-muted">{challenge.questioner} · {challengeStateLabels[challenge.state]}{challenge.hidden ? ' · 已隐藏' : ''}</p>
           <p className="challenge-prize">{knowledgeMoney(challenge.bounty_fen)} <small className="knowledge-muted">最佳解答悬赏</small>{challenge.publisher_username && <small className="challenge-publisher">发布者：{challenge.publisher_username}</small>}</p>
           <p className="knowledge-muted">{knowledgeTime(challenge.ends_at)} 截止{challenge.asked_at ? ` · 提问于 ${knowledgeTime(challenge.asked_at)}` : ''}</p>
@@ -243,7 +251,7 @@ export default function KnowledgeChallengeDetail() {
         </section>
         {error && <p role="alert" className="knowledge-discussion-error">{error}</p>}
         {editorOpen && !myAnswer && <div ref={editorContainer}><ChallengeAnswerEditor key={challengeId} id={challengeId} canAnswer={canAnswer} onSubmitted={submitted} onCancel={() => setEditorOpen(false)} /></div>}
-        <section className="mac-card mac-card--pad"><h3>{challenge.best_answer ? '社区优选解答' : '解答'} · {challenge.answers.length}</h3><p className="challenge-notice">社区解答，未经专业验证。问题赞表达共性需求，答案赞决定默认获奖者。</p>
+        <section className="mac-card mac-card--pad"><h3>{challenge.best_answer ? '社区优选解答' : '解答'} · {challenge.answers.length}</h3><p className="challenge-notice">社区解答，未经专业验证。{challenge.bounty_fen > 0 ? '悬赏由管理员审核后确定，答案点赞仅供参考。' : '本题无悬赏，按答案有效点赞数评选最佳解答。'}</p>
           {challenge.my_reward_status && getClientMode() === 'wechat' && <div className="knowledge-note">你的奖励已接入原奖励管理，可在<Link className="knowledge-link" to="/rewards">我的奖励</Link>查看实际处理状态。</div>}
           {!challenge.answers.length && <KnowledgeEmpty>暂无解答，期待你的经验与思路</KnowledgeEmpty>}
           {[...challenge.answers].sort((first, second) => Number(second.is_mine) - Number(first.is_mine) || Number(second.is_best) - Number(first.is_best)).map((answer) => <article key={answer.id} className={`challenge-answer${answer.is_best ? ' challenge-answer--best' : ''}`}>

@@ -107,6 +107,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('USP 发布末阶段进入审核，旧 ORS 单保留普通完成入口', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: 'v2.11.0' }, { curr_step_id: 3, curr_step_name: '发布' });
+  const enter = await screen.findByText('审核并发布 Release');
+  expect(screen.queryByText('完成工单')).not.toBeInTheDocument();
+  fireEvent.click(enter);
+  expect(await screen.findByText('版本审核页')).toBeInTheDocument();
+});
+
+it('同号 ORS 版本单可以照常完成', async () => {
+  useAuthStore.setState({ username: 'developer', userId: 'developer' });
+  renderDetail('release', { release_version: '2.11.0', trigger: 'ors_manual' }, { curr_step_id: 3, curr_step_name: '发布' });
+  expect(await screen.findByText('完成工单')).toBeInTheDocument();
+  expect(screen.queryByText('审核并发布 Release')).not.toBeInTheDocument();
+});
+
 describe('USP 快速单复用原有工单详情', () => {
   describe.each([
     { versionState: '已选版本', versionMeta: { usp_version: { id: 'usp_v2111', semver: 'v2.11.1' } } },
@@ -223,20 +239,4 @@ describe('USP 快速单复用原有工单详情', () => {
     expect(screen.queryByRole('button', { name: '继续填写并提交' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
   });
-});
-
-it('USP 发布末阶段进入审核，旧 ORS 单保留普通完成入口', async () => {
-  useAuthStore.setState({ username: 'developer', userId: 'developer' });
-  renderDetail('release', { release_version: 'v2.11.0' }, { curr_step_id: 3, curr_step_name: '发布' });
-  const enter = await screen.findByText('审核并发布 Release');
-  expect(screen.queryByText('完成工单')).not.toBeInTheDocument();
-  fireEvent.click(enter);
-  expect(await screen.findByText('版本审核页')).toBeInTheDocument();
-});
-
-it('同号 ORS 版本单可以照常完成', async () => {
-  useAuthStore.setState({ username: 'developer', userId: 'developer' });
-  renderDetail('release', { release_version: '2.11.0', trigger: 'ors_manual' }, { curr_step_id: 3, curr_step_name: '发布' });
-  expect(await screen.findByText('完成工单')).toBeInTheDocument();
-  expect(screen.queryByText('审核并发布 Release')).not.toBeInTheDocument();
 });

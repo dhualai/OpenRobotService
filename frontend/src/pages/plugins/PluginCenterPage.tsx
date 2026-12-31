@@ -12,13 +12,18 @@ import {
   fetchPluginCatalog,
   fetchPluginJob,
   fetchPluginJobs,
+  fetchPluginTicketDetail,
+  listPluginTickets,
   startPluginDevelop,
   type DevJobEvent,
   type DevJobResult,
   type DevJobSummary,
   type PluginCatalogItem,
   type PluginSpec,
+  type PluginTicket,
 } from '@/api/pluginCenter';
+import { buildTicketRequirement } from '@/shared/utils/pluginTicket';
+import { STATUS_DISPLAY_MAP, TICKET_TYPE_DISPLAY_MAP } from '@/shared/constants/ticket';
 import './PluginCenterPage.css';
 
 type Tab = 'dev' | 'market' | 'mine';
@@ -81,9 +86,8 @@ const QUICK_PROMPTS: { kind: 'ticket' | 'tos' | 'clone'; label: string }[] = [
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function requirementFor(kind: 'ticket' | 'tos' | 'clone' | 'custom', input?: string): string {
+function requirementFor(kind: 'tos' | 'clone' | 'custom', input?: string): string {
   if (kind === 'custom') return input || '';
-  if (kind === 'ticket') return '引用工单 #1234：牵引车完成送货后需要弹窗 + 滴滴声提醒，方便人工及时处理。';
   if (kind === 'clone') return '基于 usp.log_viewer 改一版：只看 ERROR/WARN，并支持按机器人编号过滤。';
   return '韩国 TOS 项目：两个起点两个终点，光电检测空满，任一起点有货且终点有空位时自动创建 pick→drop 搬运任务，不要重复下单。';
 }
@@ -125,6 +129,14 @@ export default function PluginCenterPage() {
   const [running, setRunning] = useState(false);
   const [demoStarted, setDemoStarted] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [ticketPickerOpen, setTicketPickerOpen] = useState(false);
+  const [ticketQuery, setTicketQuery] = useState('');
+  const [ticketItems, setTicketItems] = useState<PluginTicket[]>([]);
+  const [ticketLoading, setTicketLoading] = useState(false);
+  const [ticketError, setTicketError] = useState('');
+  const [ticketReload, setTicketReload] = useState(0);
+  const ticketReqSeq = useRef(0);
+  const supplementBaseRef = useRef<string | null>(null);
   const msgSeq = useRef(0);
   const runningRef = useRef(false);
   const confirmingRef = useRef(false);
@@ -199,21 +211,58 @@ export default function PluginCenterPage() {
     if (tab === 'mine') void loadJobs();
   }, [tab, loadJobs]);
 
+  useEffect(() => {
+    if (!ticketPickerOpen) { setTicketQuery(''); return; }
+    const seq = ++ticketReqSeq.current;
+    setTicketLoading(true);
+    setTicketError('');
+    const timer = setTimeout(() => {
+      listPluginTickets(ticketQuery, 30)
+        .then((items) => { if (seq === ticketReqSeq.current) setTicketItems(items); })
+        .catch((err) => {
+          if (seq === ticketReqSeq.current) {
+            setTicketItems([]);
+            setTicketError(err instanceof Error ? err.message : String(err));
+          }
+        })
+        .finally(() => { if (seq === ticketReqSeq.current) setTicketLoading(false); });
+    }, ticketQuery.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [ticketPickerOpen, ticketQuery, ticketReload]);
+
   // ---------- 真实插件开发流程 ----------
-  const startDemo = useCallback(async (kind: 'ticket' | 'tos' | 'clone' | 'custom', customText?: string) => {
+  const runSpecFlow = useCallback(async (source: {
+    displayText: string;
+    initialStep: string;
+    postLoadStep?: string;
+    loadRequirement: () => Promise<string>;
+  }) => {
     if (runningRef.current) return;
     runningRef.current = true;
     setRunning(true);
     setDemoStarted(true);
     try {
       setTab('dev');
-      const req = requirementFor(kind, customText);
-      pushMsg({ kind: 'user', text: req });
+      pushMsg({ kind: 'user', text: source.displayText });
       const workId = pushMsg({
         kind: 'work', title: '正在分析需求…', done: false,
-        steps: [{ text: '调用 LLM 检索接口目录并生成需求规格…', done: false }],
+        steps: [{ text: source.initialStep, done: false }],
       });
       try {
+        const req = await source.loadRequirement();
+        if (!aliveRef.current) return;
+        if (source.postLoadStep) {
+          updateMsg(workId, (m) => {
+            if (m.kind !== 'work') return m;
+            return {
+              ...m,
+              steps: [
+                { text: source.initialStep, done: true },
+                { text: source.postLoadStep!, done: false },
+              ],
+            };
+          });
+        }
         const spec = await analyzeRequirement(req);
         if (!aliveRef.current) return;
         updateMsg(workId, (m) => {
@@ -236,6 +285,36 @@ export default function PluginCenterPage() {
       if (aliveRef.current) setRunning(false);
     }
   }, [pushMsg, updateMsg, toast]);
+
+  const startDemo = useCallback(async (kind: 'ticket' | 'tos' | 'clone' | 'custom', customText?: string, displayText?: string) => {
+    supplementBaseRef.current = null;
+    if (kind === 'ticket') {
+      setTicketPickerOpen(true);
+      return;
+    }
+    const req = requirementFor(kind, customText);
+    await runSpecFlow({
+      displayText: displayText ?? req,
+      initialStep: '调用 LLM 检索接口目录并生成需求规格…',
+      loadRequirement: async () => req,
+    });
+  }, [runSpecFlow]);
+
+  const handlePickTicket = useCallback(async (ticket: PluginTicket) => {
+    if (runningRef.current) return;
+    setTicketPickerOpen(false);
+    setInput('');
+    supplementBaseRef.current = null;
+    await runSpecFlow({
+      displayText: `引用工单 #${ticket.id}${ticket.title ? `《${ticket.title}》` : ''}`,
+      initialStep: `读取工单 #${ticket.id} 详情…`,
+      postLoadStep: '调用 LLM 检索接口目录并生成需求规格…',
+      loadRequirement: async () => {
+        const detail = await fetchPluginTicketDetail(ticket.id);
+        return buildTicketRequirement(detail, ticket.title);
+      },
+    });
+  }, [runSpecFlow]);
 
   const develop = useCallback(async (specMsg: { id: number; requirement: string; spec: PluginSpec }) => {
     if (confirmingRef.current) return;
@@ -294,13 +373,23 @@ export default function PluginCenterPage() {
   }, [pushMsg, updateMsg, toast, loadJobs]);
 
   const handleSend = useCallback(() => {
-    const text = input.trim();
-    if (!text) { toast('先输入需求描述'); return; }
+    const trimmed = input.trim();
+    if (!trimmed) { toast('先输入需求描述'); return; }
+    const base = supplementBaseRef.current;
+    const supplement = trimmed.replace(/^再补充一点[:：]\s*/, '').trim();
+    if (base && !supplement) { toast('请补充修改内容'); return; }
+    supplementBaseRef.current = null;
     setInput('');
-    void startDemo('custom', text);
+    if (base) {
+      const combined = `${base}\n\n补充要求：${supplement}`;
+      void startDemo('custom', combined, `补充要求：${supplement}`);
+    } else {
+      void startDemo('custom', trimmed);
+    }
   }, [input, startDemo, toast]);
 
-  const handleEditSpec = useCallback(() => {
+  const handleEditSpec = useCallback((requirement: string) => {
+    supplementBaseRef.current = requirement;
     setInput('再补充一点：');
     inputRef.current?.focus();
     toast('可以继续补充需求');
@@ -377,8 +466,8 @@ export default function PluginCenterPage() {
           <div className="pc-context-bar">
             <span className="pc-ctx-chip pc-ctx-chip--blue">项目 YHJFWQ82</span>
             <span className="pc-ctx-chip">USP 2.11.2</span>
-            <span className="pc-ctx-chip">接口文档 V2.5 + 编排版</span>
-            <span className="pc-ctx-chip">Skill v0.2.0</span>
+            <span className="pc-ctx-chip">接口目录 2.11.2</span>
+            <span className="pc-ctx-chip">Skill v0.3.0</span>
           </div>
           <div className="pc-chat" ref={chatRef}>
             <div className="pc-msg pc-msg--agent">
@@ -468,7 +557,7 @@ export default function PluginCenterPage() {
                         <button type="button" className="pc-btn pc-btn--primary" disabled={msg.confirmed} onClick={() => void develop(msg)}>
                           {msg.confirmed ? '开发中…' : '确认开发'}
                         </button>
-                        <button type="button" className="pc-btn pc-btn--ghost" disabled={msg.confirmed} onClick={handleEditSpec}>修改需求</button>
+                        <button type="button" className="pc-btn pc-btn--ghost" disabled={msg.confirmed} onClick={() => handleEditSpec(msg.requirement)}>修改需求</button>
                       </div>
                     </div>
                   </div>
@@ -532,7 +621,7 @@ export default function PluginCenterPage() {
               ref={inputRef}
               rows={1}
               value={input}
-              placeholder="描述需求，或输入 / 引用工单"
+              placeholder="描述你想做的插件需求，或点上方「引用工单开发」"
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
@@ -726,6 +815,64 @@ export default function PluginCenterPage() {
                 <button type="button" className="pc-icon-btn" aria-label="关闭" onClick={() => setSheetOpen(false)}><IconX /></button>
               </div>
               <div className="pc-empty-hint">演示版暂未保存历史会话；开发完成的任务可在「我的插件」查看</div>
+            </div>
+          </div>
+        )}
+
+        {/* 引用工单选择器 */}
+        {ticketPickerOpen && (
+          <div className="pc-sheet-mask" onClick={() => setTicketPickerOpen(false)}>
+            <div className="pc-sheet pc-ticket-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="pc-sheet-head">
+                <b>引用工单开发</b>
+                <button type="button" className="pc-icon-btn" aria-label="关闭工单选择器" onClick={() => setTicketPickerOpen(false)}><IconX /></button>
+              </div>
+              <div className="pc-ticket-sheet__sub">选择我提过或负责的工单，带上工单标题、描述和最近讨论生成需求规格</div>
+              <div className="pc-search-box pc-ticket-sheet__search">
+                <IconSearch />
+                <input
+                  value={ticketQuery}
+                  placeholder="搜索工单号或标题"
+                  aria-label="搜索工单"
+                  onChange={(e) => setTicketQuery(e.target.value)}
+                />
+              </div>
+              <div className="pc-ticket-list">
+                {ticketLoading && ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">正在加载工单…</div>
+                ) : ticketError && ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">
+                    工单加载失败：{ticketError}
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="pc-btn pc-btn--sm pc-btn--ghost" onClick={() => setTicketReload((n) => n + 1)}>重试</button>
+                    </div>
+                  </div>
+                ) : ticketItems.length === 0 ? (
+                  <div className="pc-empty-hint">{ticketQuery.trim() ? '没有匹配的工单' : '还没有我提过或负责的工单'}</div>
+                ) : (
+                  ticketItems.map((ticket) => (
+                    <button
+                      key={ticket.id}
+                      type="button"
+                      className="pc-ticket-item"
+                      disabled={running}
+                      onClick={() => void handlePickTicket(ticket)}
+                    >
+                      <div className="pc-ticket-item__head">
+                        <span className="pc-ticket-item__id">#{ticket.id}</span>
+                        <span className="pc-ticket-item__title">{ticket.title || '（无标题）'}</span>
+                      </div>
+                      <div className="pc-ticket-item__meta">
+                        <span>{STATUS_DISPLAY_MAP[ticket.status] || ticket.status || '—'}</span>
+                        {ticket.type && <span>{TICKET_TYPE_DISPLAY_MAP[ticket.type] || ticket.type}</span>}
+                        {ticket.project && <span>{ticket.project}</span>}
+                        {ticket.assigned_to_name && <span>处理人：{ticket.assigned_to_name}</span>}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="pc-ticket-sheet__foot">只显示我提过或负责的工单 · 选中后自动读取工单详情并进入需求分析</div>
             </div>
           </div>
         )}
