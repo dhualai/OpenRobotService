@@ -205,7 +205,7 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
   // 相关性分类已简化为两个 tab（待我处理 / 我参与过）；URL 中的旧分类值（related/followed 等）
   // 统一回退为「待我处理」，避免旧链接进入无选项可点的死状态。
   const rawRelevanceParam = params.get('relevance') || 'mine';
-  const rawRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
+  const normalizedRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
   // 业务周期：默认「本周」（按本周过滤）；week/month/year 之一；cycle=all 表示不限
   const rawBizCycleParam = params.get('cycle');
   const bizCycle = rawBizCycleParam === 'all'
@@ -226,7 +226,7 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
     statusFilter,
     priorityFilter,
     typeFilter,
-    relevanceFilter: rawRelevance,
+    relevanceFilter: normalizedRelevance,
     bizCycle,
     bizCategory,
     subFilter,
@@ -1194,6 +1194,7 @@ export default function TasksView() {
 
   // 状态/优先级等快捷筛选 chip 行已移除（图 1 排版）：所有筛选能力统一收敛到「全量筛选」弹窗
   const canViewAllTasks = hasPermission('frontend:task:all');
+  const filterChipsRef = useRef<HTMLDivElement>(null);
 
   // 从 URL 初始化筛选状态
   const initialFilter = useRef(parseFilterFromUrl(searchParams));
@@ -2537,6 +2538,7 @@ export default function TasksView() {
                 onClick={() => { handleStatusToggle('all'); }}
               >
                 全部
+              </button>
           {/* 相关性分类 tab（图 1 样式：选中黑底白字；数量角标贴 tab 边框右上角） */}
           <div className="tasks-view__relevance-tabs" role="tablist" aria-label="工单相关性分类">
             {relevanceOptions.map((option) => (
@@ -2580,6 +2582,8 @@ export default function TasksView() {
           )}
 
         </div>
+        </div>
+      </div>
 
       {/* 视图切换：普通列表 / 关系列表（选中浅蓝底 + 蓝字） */}
       <div className="tasks-view__view-toggle">
