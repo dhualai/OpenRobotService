@@ -6,6 +6,7 @@ import { listLearnerArticles, getLearnerProgress, type LearnerArticleSummary, ty
 import './learner.css';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
 import { useTaskCounts } from '@/shared/components/TaskCountsContext';
+import { useAuthStore } from '@/stores/auth';
 
 /** 智能返回：优先历史栈，无历史则回到 tasks（上一级来源页） */
 function smartBack(navigate: ReturnType<typeof useNavigate>, fallback: string) {
@@ -39,6 +40,8 @@ function groupArticlesByCategory(articles: LearnerArticleSummary[]): ArticleCate
 export default function LearnerHome() {
   const navigate = useNavigate();
   const { learningCount: unanswered } = useTaskCounts();
+  // AGV 阳光保卫战仅管理员可见（路由侧另有 AuthGuard requireAdmin 兜底）
+  const isAdmin = useAuthStore(s => s.isAdmin);
   const handleBack = useCallback(() => smartBack(navigate, '/tasks'), [navigate]);
   const [articles, setArticles] = useState<LearnerArticleSummary[]>([]);
   const [progress, setProgress] = useState<LearnerProgress | null>(null);
@@ -131,14 +134,16 @@ export default function LearnerHome() {
         </div>
 
         <div className="learner-shortcuts">
-          <Link className="learner-wrongbook-entry learner-wrongbook-entry--game" to="/tasks/learning/agv-game">
-            <div className="learner-wrongbook-entry__icon"><Sun size={22} /></div>
-            <div className="learner-wrongbook-entry__text">
-              <strong>AGV 阳光保卫战</strong>
-              <span>向日葵采阳光答题，种植物大战僵尸</span>
-            </div>
-            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
-          </Link>
+          {isAdmin && (
+            <Link className="learner-wrongbook-entry learner-wrongbook-entry--game" to="/tasks/learning/agv-game">
+              <div className="learner-wrongbook-entry__icon"><Sun size={22} /></div>
+              <div className="learner-wrongbook-entry__text">
+                <strong>AGV 阳光保卫战</strong>
+                <span>向日葵采阳光答题，种植物大战僵尸</span>
+              </div>
+              <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+            </Link>
+          )}
           <Link className="learner-wrongbook-entry" to="/tasks/learning/leaderboard">
             <div className="learner-wrongbook-entry__icon"><Trophy size={22} /></div>
             <div className="learner-wrongbook-entry__text">

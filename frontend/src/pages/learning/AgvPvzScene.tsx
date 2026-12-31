@@ -193,8 +193,11 @@ async function createPixiScene(
   try {
     return await buildPixiScene(PIXI, app, mount, simRef, selectedRef, cbRef, w, h);
   } catch (err) {
-    // 中途失败（如纹理光栅化）：销毁已创建的 renderer 并摘除 canvas，避免残留
-    app.destroy(true, { children: true });
+    // 中途失败（如纹理光栅化）：销毁已创建的 renderer 并摘除 canvas，避免残留；
+    // init 未完成时 renderer 不存在，destroy 自身会抛错，需保护性吞掉
+    try {
+      app.destroy(true, { children: true });
+    } catch { /* renderer 未就绪，无资源可清理 */ }
     throw err;
   }
 }
@@ -650,8 +653,10 @@ export default function AgvPvzScene({ sim, selected, onPlantAt, onCollectSun }: 
         handle.sync(simRef.current, selectedRef.current);
         setPixiReady(true);
       } catch (err) {
-        // WebGL 不可用 / 初始化失败 → DOM 回退路径继续服务（留警告便于排查）
-        console.warn('[pvz] Pixi 初始化失败，回退 DOM 渲染:', err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ''}` : err);
+        // WebGL 不可用 / 初始化失败 → DOM 回退路径继续服务（留警告便于排查；测试环境静默）
+        if (import.meta.env.MODE !== 'test') {
+          console.warn('[pvz] Pixi 初始化失败，回退 DOM 渲染:', err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ''}` : err);
+        }
       }
     })();
     return () => {
