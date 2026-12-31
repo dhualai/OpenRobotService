@@ -10,9 +10,15 @@ doc-service 的 `current_principal` 会先经 `ors_auth.principal_from_ors`
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Optional
 
 import httpx
+
+# doc-service 的需求文档 id 为 doc-service 内部生成的不透明字符串（如 nanoid/uuid 风格），
+# 不允许包含路径分隔符、查询串、片段等特殊字符，避免用户/LLM 可控输入被拼进 URL 后
+# 出现路径遍历（../）或访问内部其他接口（/api/v1/products/usp/requirements/<doc_id>）。
+_DOC_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 # 与前端 KB_PORTAL_URL 同源：staging=/t/app/kb/、production=/p/app/kb/，
 # 但那是前端路由前缀；后端直连 doc-service 的 API 基地址取这里的独立配置。
@@ -53,6 +59,35 @@ class TopoDocClient:
         self._timeout = timeout
         self._base = _topo_base_url()
 
+    @staticmethod
+    def _validate_doc_id(doc_id: str) -> str:
+        """对拼入 URL 路径的 doc_id 做强白名单校验。
+
+        doc-service 生成的文档 id 仅含字母数字、点、下划线、连字符；
+        拒绝包含 / ? # 空格 ../ 等可能操纵路径或注入查询串的字符，
+        从根源消除 SSRF / 路径遍历面。
+        """
+        doc_id = str(doc_id or "").strip()
+        if not _DOC_ID_RE.match(doc_id):
+            raise ValueError(
+                f"非法的需求文档 id：{doc_id!r}。仅允许字母数字、点、下划线、连字符（≤128 字符）。"
+            )
+        return doc_id
+
+    @staticmethod
+    def _validate_product(product: str) -> str:
+        """对拼入 URL 路径的 product 做强白名单校验。
+
+        与 doc_id 同一规则：仅允许字母数字、点、下划线、连字符，避免路径操纵。
+        当前实际仅使用 "usp"，但保持防御性校验以备后续扩展其他产品线。
+        """
+        product = str(product or "").strip()
+        if not _DOC_ID_RE.match(product):
+            raise ValueError(
+                f"非法的产品线标识：{product!r}。仅允许字母数字、点、下划线、连字符（≤128 字符）。"
+            )
+        return product
+
     async def _post(self, path: str, json: dict[str, Any]) -> dict[str, Any]:
         url = f"{self._base}/api/v1{path}"
         async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -76,6 +111,7 @@ class TopoDocClient:
 
         对应 POST /products/{product}/requirements，body={title, markdown}。
         """
+        product = self._validate_product(product)
         out = await self._post(f"/products/{product}/requirements", {
             "title": title,
             "markdown": markdown,
@@ -98,6 +134,7 @@ class TopoDocClient:
         对应 GET /products/{product}/requirements/{doc_id}。
         归一化为 {id, title, markdown, url}，供前端右屏展示与 Agent update 前取「上一版」。
         """
+        doc_id = self._validate_doc_id(doc_id)
         out = await self._get(f"/products/usp/requirements/{doc_id}")
         req_id = str(out.get("id") or doc_id)
         product = "usp"
@@ -117,6 +154,7 @@ class TopoDocClient:
         对应 PATCH /products/usp/requirements/{doc_id}，body={"markdown": markdown}。
         返回归一化对象，与 create_requirement 返回结构对齐，便于前端刷新右屏。
         """
+        doc_id = self._validate_doc_id(doc_id)
         url = f"{self._base}/api/v1/products/usp/requirements/{doc_id}"
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             resp = await client.patch(url, json={"markdown": markdown}, headers=self._headers)
@@ -135,6 +173,7 @@ class TopoDocClient:
 
     async def list_requirements(self, product: str) -> list[dict[str, Any]]:
         """列出智库需求文档（用于去重/回填）。"""
+        product = self._validate_product(product)
         out = await self._get(f"/products/{product}/requirements")
         items = out if isinstance(out, list) else out.get("items", [])
         return [
