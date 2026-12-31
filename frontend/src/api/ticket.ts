@@ -487,6 +487,8 @@ export type RequirementDocItem = {
   id: string;
   title: string;
   url: string;
+  // 创建该文档的前端会话 id（由本系统 knowledge 会话创建时后端注入，可选）
+  conversation_id?: string;
 };
 
 /** PUT /{task_id}/requirement-doc —— 关联/更新需求文档列表（整体覆盖式保存） */

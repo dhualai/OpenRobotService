@@ -2229,11 +2229,13 @@ export default function TaskDetailPage() {
     : _meta?.requirement_doc_url
       ? [{ id: '', title: '', url: _meta.requirement_doc_url }]
       : [];
-  const _requirementDocs = _rawDocs.map((d) => ({
+  const _requirementDocs: RequirementDocItem[] = _rawDocs.map((d) => ({
     id: String(d.id || ''),
     title: String(d.title || ''),
     url: String(d.url || ''),
-  })) as RequirementDocItem[];
+    // 创建该文档的前端会话 id（由本系统 knowledge 会话创建时后端注入）
+    conversation_id: d.conversation_id ? String(d.conversation_id) : undefined,
+  }));
   const _requirementDocBlock = _requirementDocs.length
     ? `<hr style="border: none; border-top: 1px solid var(--border); margin: 8px 0 4px;" />
        <div style="margin: 0; display: flex; flex-direction: column; gap: 2px;">
@@ -2250,7 +2252,12 @@ export default function TaskDetailPage() {
            if (!safeUrl) {
              return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <span style="color: var(--muted-foreground);">${label}（链接已被拦截）</span></p>`;
            }
-           return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a></p>`;
+           // 由本系统 knowledge 会话创建的文档：额外加「打开会话」入口（跳转会话继续编辑）
+           const convId = doc.conversation_id ? esc(doc.conversation_id) : '';
+           const convLink = convId
+             ? ` <span style="color: var(--muted-foreground); font-size: 12px;">| <a href="${import.meta.env.BASE_URL}call?conversation_id=${convId}" style="color: var(--blue-2); text-decoration: underline;">打开会话</a></span>`
+             : '';
+           return `<p style="margin: 0; line-height: 1.6;"><strong>【需求文档】</strong> <a href="${url}" target="_blank" rel="noreferrer" style="color: var(--blue-2); text-decoration: underline; word-break: break-all;">${label}</a>${convLink}</p>`;
          }).join('')}
        </div>`
     : '';
