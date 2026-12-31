@@ -385,7 +385,7 @@ describe('高价值问题交互', () => {
     expect(screen.queryByText(/单张图片不超过10MB/)).toBeNull();
     expect(screen.queryByText(/匿名展示/)).toBeNull();
   });
-  it.each(['高价值问题1', '按问题点赞排序 · 到期按答案有效赞选出最佳解答'])('首页最多展示三题及奖金，点击%s进入完整榜单', async (content) => {
+  it.each(['高价值问题1', '按问题点赞排序 · 悬赏问题截止后由管理员审核评奖'])('首页最多展示三题及奖金，点击%s进入完整榜单', async (content) => {
     api.fetchChallengePreview.mockResolvedValue({ items: [1, 2, 3, 4].map(challenge), total: 4, can_manage: false });
     const rendered = render(<MemoryRouter><Routes>
       <Route path="/" element={<HighValueQuestionCard />} />
@@ -668,9 +668,66 @@ describe('高价值问题交互', () => {
     expect(api.fetchMyChallengeAnswer).not.toHaveBeenCalled();
     expect(api.saveChallengeAnswer).not.toHaveBeenCalled();
   });
-  it('改选最佳答案携带原因、答案及状态版本，不调用财务接口', async () => {
+  it('待人工审核不预选得票第一的答案，选择获奖答案并填写意见后才可提交', async () => {
+    const answers = [publishedAnswer({ is_mine: false }), publishedAnswer({ id: 10, author: '李四', like_count: 0, is_mine: false })];
+    const pending: ChallengeDetail = { ...challenge(), state: 'pending_review', can_answer: false, can_like: false,
+      can_manage_state: true, result_actions: ['approve', 'reject'], answers };
+    api.fetchChallenge.mockResolvedValueOnce(pending).mockResolvedValue({ ...pending, state: 'completed',
+      best_answer: answers[1], version: 3, result_actions: ['reject', 'replace'] });
+    api.overrideChallengeResult.mockResolvedValue({});
+    detailPage();
+    expect(await screen.findByText(/待人工审核/)).toBeVisible();
+    expect(screen.queryByText(/默认获奖者/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '审核悬赏' }));
+    expect(screen.queryByRole('option', { name: '更换最佳回答' })).toBeNull();
+    const answer = screen.getByLabelText('选择最佳回答');
+    expect(answer).toHaveValue('');
+    const submit = screen.getByRole('button', { name: '确认操作' });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('审核意见'), { target: { value: '方案可复现' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(answer, { target: { value: '10' } });
+    fireEvent.click(submit);
+    expect(await screen.findByText(/已选出最佳/)).toBeVisible();
+    expect(api.overrideChallengeResult).toHaveBeenCalledWith(1, { action: 'approve', answer_id: 10, reason: '方案可复现', version: 2 });
+  });
+  it('审核不通过必须填写意见，且不携带先前选择的答案', async () => {
+    const pending: ChallengeDetail = { ...challenge(), state: 'pending_review', can_manage_state: true,
+      result_actions: ['approve', 'reject'], answers: [publishedAnswer({ is_mine: false })] };
+    wrapped(<ChallengeManagement challenge={pending} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '审核悬赏' }));
+    fireEvent.change(screen.getByLabelText('选择最佳回答'), { target: { value: '9' } });
+    fireEvent.change(screen.getByLabelText('操作'), { target: { value: 'reject' } });
+    expect(screen.queryByLabelText('选择最佳回答')).toBeNull();
+    const submit = screen.getByRole('button', { name: '确认操作' });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('审核意见'), { target: { value: '证据不足' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByLabelText('审核意见')).toBeNull());
+    expect(api.overrideChallengeResult).toHaveBeenCalledWith(1, { action: 'reject', reason: '证据不足', version: 2 });
+  });
+  it('需回避的管理员可以管理可见性但不能审核结果', () => {
+    wrapped(<ChallengeManagement challenge={{ ...challenge(), state: 'pending_review', can_manage_state: true, result_actions: [] }} onChanged={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: '审核悬赏' })).toBeNull();
+    expect(screen.getByText(/请由其他管理员审核/)).toBeVisible();
+    fireEvent.click(screen.getByText('更改状态'));
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['隐藏问题']);
+  });
+  it('暂停审核时不展示审核操作或误报参与者回避', () => {
+    wrapped(<ChallengeManagement challenge={{ ...challenge(), state: 'pending_review', can_manage_state: true,
+      result_actions: [], review_paused: true }} onChanged={vi.fn()} />);
+    expect(screen.getByText(/悬赏审核已暂停/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '审核悬赏' })).toBeNull();
+    expect(screen.queryByText(/请由其他管理员审核/)).toBeNull();
+  });
+  it('新接口的空操作列表优先于历史问题的默认管理选项', () => {
+    wrapped(<ChallengeManagement challenge={{ ...challenge(), state: 'completed', can_manage_state: true, result_actions: [] }} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByText('更改状态'));
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['隐藏问题']);
+  });
+  it('旧接口改选最佳答案携带原因、答案及状态版本，不调用财务接口', async () => {
     const done = vi.fn();
-    const result = { ...challenge(), state: 'completed', can_manage_state: true,
+    const result: ChallengeDetail = { ...challenge(), state: 'completed', can_manage_state: true,
       answers: [{ id: 9, author: '匿名解答者2', content: '新的方案', like_count: 1, submitted_at: '', is_best: false, is_mine: false, liked_by_me: false, can_like: false, can_edit: false, remaining_edits: 0 }] };
     api.overrideChallengeResult.mockResolvedValue(result);
     wrapped(<ChallengeManagement challenge={result} onChanged={done} />);

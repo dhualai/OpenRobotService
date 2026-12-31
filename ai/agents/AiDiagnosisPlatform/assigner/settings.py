@@ -32,6 +32,7 @@ DUAL_TREE_PERF_DEFAULTS: Dict[str, Any] = {
     "llm_cache_max_entries": 512,
     "parallel_domains": True,
     "merge_judge_weigh": True,
+    "skill_vectors": False,
 }
 
 # 归档审核人配置已迁到 archive_review.store；此处 re-export 保持旧 import 兼容
@@ -43,6 +44,16 @@ from ai.agents.AiDiagnosisPlatform.assigner.archive_review.store import (  # noq
     normalize_archive_reviewers,
     save_archive_reviewers_overrides,
 )
+
+
+def product_coordinator(config, domain, users):
+    """只接受唯一在职匹配。已配置的产品不可回落到另一产品负责人。"""
+    mapping = getattr(config, "product_coordinators", None)
+    if not isinstance(mapping, dict) or domain not in mapping:
+        return None
+    name = str(mapping[domain] or "").strip()
+    ids = [uid for uid, actual in (users or {}).items() if name and (actual or "").strip() == name]
+    return (ids[0], name) if len(ids) == 1 else (None, None)
 
 
 class AssignerConfig:
@@ -68,6 +79,7 @@ class AssignerConfig:
         self.preferred_assignee_force_keep = bool(config.get("preferred_assignee_force_keep", True))
         self.project_manager_id = (config.get("project_manager_id") or "").strip()
         self.project_manager_name = (config.get("project_manager_name") or "").strip()
+        self.product_coordinators = config.get("product_coordinators") or {}
         self.history_recall = config.get("history_recall", {}) or {}
         self._merge_runtime_overrides()
         raw_vague = config.get("vague_strong_signals") or {}
