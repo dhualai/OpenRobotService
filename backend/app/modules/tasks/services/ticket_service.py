@@ -2221,18 +2221,18 @@ class TicketService:
         ticket = await TicketService.get_ticket_by_id(db, ticket_id)
         if not ticket:
             return None
+        await db.refresh(ticket, with_for_update=True)
         if ticket.source == "learning_review":
             from fastapi import HTTPException
 
             raise HTTPException(422, "请在题目审核详情中转派，审核奖金随工单保留")
 
-        await db.refresh(ticket, with_for_update=True)
+        # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
+        ticket.assigned_to = to_user_id(user_id) or user_id
         if "dispatch_start_version" in (ticket.metadata_info or {}):
             meta = dict(ticket.metadata_info)
             meta.pop("dispatch_start_version")
             ticket.metadata_info = meta
-        # 派单只写 assigned_to，不改状态——工单保持「待处理」，由处理人「首次响应」后才进入「处理中」
-        ticket.assigned_to = to_user_id(user_id) or user_id
 
         await db.commit()
 

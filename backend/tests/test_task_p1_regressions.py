@@ -724,3 +724,20 @@ async def test_start_dispatch_after_commit(local, monkeypatch, source, initial, 
         assert not AssignmentWorker._claim_unassigned(db, 7, "old", None)
         assert AssignmentWorker._claim_unassigned(db, 7, "new", version)
         assert not AssignmentWorker._claim_unassigned(db, 7, "other", version)
+
+
+async def test_manual_assignment_retires_start_request(local, monkeypatch):
+    from unittest.mock import Mock
+    from app.modules.tasks.services import ticket_service
+
+    db, api = local
+    task = db.get(Task, 7)
+    task.status = TaskStatus.IN_PROGRESS
+    task.metadata_info = {"dispatch_start_version": "v1", "dispatch_version": "v1", "other": 1}
+    db.commit()
+    monkeypatch.setattr(ticket_service, "_cancel_reminders_safely", Mock())
+    monkeypatch.setattr(ticket_service, "to_user_id", lambda value: value)
+    result = await TicketService.assign_ticket(api, 7, "manual")
+    api.refresh.assert_awaited_once_with(task, with_for_update=True)
+    assert result.assigned_to == "manual"
+    assert result.metadata_info == {"dispatch_version": "v1", "other": 1}
