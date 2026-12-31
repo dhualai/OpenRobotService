@@ -8,7 +8,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow
+from ai.agents.AiDiagnosisPlatform.assigner.pipeline.dispatch_flow import DispatchFlow, _project_snapshot
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.fallback_decision import (
     REASON_STEP6,
     REASON_VAGUE,
@@ -16,6 +16,30 @@ from ai.agents.AiDiagnosisPlatform.assigner.ranking.fallback_decision import (
 )
 from ai.agents.AiDiagnosisPlatform.assigner.ranking.tags import match_vague_strong_signal
 from ai.agents.AiDiagnosisPlatform.assigner.schemas import EngineerProfile, TicketContext
+
+
+def test_project_snapshot_only_resolves_unique_active_contacts():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    row = SimpleNamespace(code="P1", name="现场", contact_person=" 甲 ", contact_person_id="",
+                          project_manager="乙", project_manager_id=None)
+    with Session(create_engine("sqlite://")) as db:
+        conn = db.connection()
+        conn.exec_driver_sql("CREATE TABLE users (id TEXT, name TEXT, status TEXT)")
+        conn.exec_driver_sql("INSERT INTO users VALUES ('1','甲','active'),('2','甲','inactive'),"
+                             "('3','乙','active'),('4','乙','active')")
+        snap = _project_snapshot(db, row)
+        assert snap.contact_person_id == "1" and snap.project_manager_id is None
+        assert row.contact_person_id == ""
+        row.contact_person = "乙"
+        assert _project_snapshot(db, row).contact_person_id is None
+        row.contact_person = "甲"
+        row.contact_person_id = "existing"
+        assert _project_snapshot(db, row).contact_person_id == "existing"
+        row.contact_person_id = None
+        row.code = "000"
+        assert _project_snapshot(db, row).contact_person_id is None
 
 
 def _eng(eid: str, name: str) -> EngineerProfile:

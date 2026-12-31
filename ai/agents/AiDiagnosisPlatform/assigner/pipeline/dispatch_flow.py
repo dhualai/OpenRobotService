@@ -19,6 +19,7 @@
     【Step 7 兜底】本单对接人 → 本单项目经理 → 配置项目经理；都空则未指派 + tip
 """
 
+import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from ai.core.logging import get_logger
@@ -72,6 +73,32 @@ def _project_snapshot(db, row):
             manager_id = manager_id or unique_id(name)
             contact_id = contact_id or unique_id(contact)
     return _Project(row.code, row.name, contact_id, manager_id, name)
+
+_YAORENBA_PROJECT_MARKER = "摇人吧服务号"
+_FIELD_TEXT_MARKERS = (
+    "车号", "车端", "地图", "路径规划", "锁区", "任务下发",
+    "货叉", "现场任务", "雷达", "车辆",
+)
+_VEHICLE_ID = re.compile(r"[A-Za-z]{2,}-\d+")
+
+
+def _is_yaorenba_field_entry(ticket) -> bool:
+    """项目名被收成摇人吧，正文却是现场的车、地图或任务。只加提醒，不改派。"""
+    project = (getattr(ticket, "project_name", None) or "").replace(" ", "").replace("\u3000", "")
+    if _YAORENBA_PROJECT_MARKER not in project:
+        return False
+    if (getattr(ticket, "robot_type", None) or "").strip():
+        return True
+    if (getattr(ticket, "fault_code", None) or "").strip():
+        return True
+    text = "\n".join(
+        str(getattr(ticket, name, None) or "")
+        for name in ("title", "problem_description", "diagnosis_problem_summary", "location")
+    )
+    if _VEHICLE_ID.search(text):
+        return True
+    return any(marker in text for marker in _FIELD_TEXT_MARKERS)
+
 
 def _user_id(value: Optional[str]) -> Optional[str]:
     """兼容用户名和用户 ID，身份服务不可用时保留原值。"""
@@ -309,6 +336,8 @@ class DispatchFlow:
         self._log_assignment_result(ticket, result, candidates, source, ltag, winner=winner)
         # 直派已包含指定人画像和匹配标记，不能用倾向人或双树画像覆盖。
         if direct:
+            if _is_yaorenba_field_entry(ticket):
+                result.profile = {**(result.profile or {}), "yaorenba_field_entry": True}
             return result
         if winner is not None:
             profile = winner.dispatch_profile()
@@ -322,8 +351,11 @@ class DispatchFlow:
         if pref_id:
             result.preferred_id = pref_id
             result.matched_pref = bool(result.engineer_id and result.engineer_id == pref_id)
-        if specified_unresolved or pref_incomplete_first_guard:
+        field_entry = _is_yaorenba_field_entry(ticket)
+        if specified_unresolved or pref_incomplete_first_guard or field_entry:
             prof = dict(result.profile or {})
+            if field_entry:
+                prof["yaorenba_field_entry"] = True
             if specified_unresolved:
                 prof["specified_name"] = specified_unresolved
             if pref_incomplete_first_guard:
