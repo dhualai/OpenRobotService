@@ -28,7 +28,7 @@ def test_smoke_passes_for_flow_plugin(make_plugin):
     assert any("/TaskFlow/usp/task" in line for line in report["requests_summary"])
 
 
-def test_smoke_flow_uses_orchestration_doc_validation(make_plugin):
+def test_smoke_flow_uses_versioned_manifest_validation(make_plugin):
     from plugin_agent.agent.validator import validate_plugin
 
     root = make_plugin(

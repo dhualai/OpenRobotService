@@ -11,9 +11,20 @@ REPO_ROOT = AGENT_ROOT.parent
 AI_ENV_PATH = (REPO_ROOT if __package__ == "ai.plugin_agent.agent" else REPO_ROOT / "ai") / ".env"
 SKILL_DIR = AGENT_ROOT / "skill"
 TEMPLATE_DIR = AGENT_ROOT / "templates" / "PluginTemplate"
-CATALOG_PATH = AGENT_ROOT / "catalog" / "usp_interface_catalog.json"
+CATALOG_DIR = AGENT_ROOT / "catalog"
+CATALOG_PATH = CATALOG_DIR / "usp_interface_catalog.json"
+CATALOG_VERSIONS_DIR = CATALOG_DIR / "versions"
 EXAMPLES_DIR = AGENT_ROOT / "examples"
 RUNS_DIR = AGENT_ROOT / "runs"
+
+
+def default_usp_version() -> str:
+    """默认 USP 版本：环境变量 PLUGIN_AGENT_USP_VERSION 优先，否则取 catalog/versions 下最新快照。"""
+    env = (os.getenv("PLUGIN_AGENT_USP_VERSION") or "").strip()
+    if env:
+        return env
+    from .catalog_store import latest_version
+    return latest_version(CATALOG_VERSIONS_DIR) or ""
 
 
 def skill_version() -> str:

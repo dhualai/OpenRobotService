@@ -99,10 +99,15 @@ def finish_generation(db, job, result):
         meta["release_draft"] = draft_record(
             result["content"], published_release(meta).get("tip", ""),
             {"username": "release-ai", "name": "AI Release"}, source="ai", task_ids=result["task_ids"],
+            change_records=result.get("change_records", ()),
             feature_changes=result.get("feature_changes", ()), trusted_task_ids=[
                 task_id for change in result.get("feature_changes", ()) for task_id in change["task_ids"]
             ],
         )
+        if result.get("customer_content") and not meta.get("customer_release_draft"):
+            meta["customer_release_draft"] = {
+                "content": result["customer_content"], "head": meta["release_draft"]["head"],
+            }
         meta["release_generation"] = {"task_id": task_id, "status": "completed"}
     elif meta.get("release_draft"):
         meta["release_generation"] = {"task_id": task_id, "status": "superseded"}
@@ -126,10 +131,13 @@ async def process_next_generation():
         with SessionLocal() as db:
             result = await asyncio.wait_for(
                 usp_release_ai.generate_release_draft(
-                    db, None, canonical_id(version_id), [task_id],
+                    db, None, version_id, [task_id], job_token=job["token"],
                 ),
                 timeout=120,
             )
+            if not result.get("customer_content"):
+                result = None
+                logger.warning("USP Release 未返回客户版，按生成失败重试 version=%s", version_id)
     except Exception:
         logger.exception("USP Release 草稿生成失败 version=%s task=%s", version_id, job["task_id"])
     with SessionLocal() as db:

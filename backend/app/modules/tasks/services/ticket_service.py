@@ -1,10 +1,13 @@
+import asyncio
 import logging
 import threading
+from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, and_, case
+from sqlalchemy import select, func, or_, and_, case, false, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 from starlette.concurrency import run_in_threadpool
@@ -24,9 +27,118 @@ from app.modules.tasks.participant_defaults import project_default_participants
 from app.modules.tasks.usp_participant_sync import (
     fetch_default_participants_standalone,
 )
-from app.models.task import TaskParticipantRole
+from app.models.task import TaskParticipantRole, is_proactive_key
 
 logger = logging.getLogger(__name__)
+
+
+async def _commit_comment(db, ticket_id, fields, *, comment_id=None, deleting=False):
+    """重试只覆盖数据库事务。附件已解析，通知和刷新留到提交成功后。"""
+    from .proactive import record_change, transaction_rolled_back
+
+    for attempt in range(3):
+        try:
+            if comment_id is None:
+                await db.execute(update(Ticket).where(Ticket.id == ticket_id).values(
+                    reply_count=Ticket.reply_count + 1).execution_options(synchronize_session=False))
+                comment = TicketComment(ticket_id=ticket_id, **fields)
+                db.add(comment)
+            else:
+                # 与主动发布保持相同锁顺序。等待期间可能已有并发删除，必须重新读取。
+                await db.execute(select(Ticket.id).where(Ticket.id == ticket_id).with_for_update())
+                result = await db.execute(select(TicketComment).where(
+                    TicketComment.id == comment_id, TicketComment.task_id == ticket_id,
+                ).with_for_update().execution_options(populate_existing=True))
+                comment = result.scalar_one_or_none()
+                if comment is None:
+                    return None
+                if deleting:
+                    await db.execute(update(Ticket).where(Ticket.id == ticket_id, Ticket.reply_count > 0).values(
+                        reply_count=Ticket.reply_count - 1).execution_options(synchronize_session=False))
+                else:
+                    comment.updated_at = func.now()
+                    for key, value in fields.items():
+                        setattr(comment, key, value)
+
+            # 连续两次整笔回滚后，仅保存可补偿的事件，避免可选待办再次阻断评论。
+            await db.run_sync(record_change, comment, deleting, attempt == 2)
+            if deleting:
+                await db.delete(comment)
+            await db.commit()
+            return comment
+        except DBAPIError as exc:
+            if exc.connection_invalidated or not transaction_rolled_back(exc):
+                raise
+            await db.rollback()
+            if attempt == 2:
+                raise
+            logger.warning("评论事务回滚，重试 task=%s attempt=%s", ticket_id, attempt + 1)
+            await asyncio.sleep(0.02 * (attempt + 1))
+
+
+def _open_requirement_review():
+    meta = Ticket.metadata_info
+    return and_(
+        Ticket.task_type == TaskType.REQUIREMENT,
+        Ticket.status == TicketStatus.IN_PROGRESS,
+        func.coalesce(Ticket.curr_step_name, "") == "评审",
+        func.coalesce(meta["review_phase"].as_string(), "").in_(("", "in_review")),
+        meta["review_settled"].as_boolean().is_not(True),
+    )
+
+
+def _review_pending_for(username, user_id):
+    """列表标签和过滤共用。同一轮按登录名或历史用户 ID 判断是否已打分。"""
+    keys = {key for key in (username, user_id) if key}
+    if not keys:
+        return false()
+    participants = select(TaskParticipantRole.task_id).where(TaskParticipantRole.username.in_(keys))
+    feedbacks = Ticket.metadata_info["review_feedbacks"]
+    return and_(
+        _open_requirement_review(),
+        Ticket.id.in_(participants),
+        *(feedbacks[key]["score"].as_integer().is_(None) for key in keys),
+    )
+
+
+def _assignee_action():
+    # 挂起单由处理人恢复。单向阶段任务没有提单人协商回合。
+    waiting_for_creator = and_(
+        Ticket.status.in_((TicketStatus.NEW, TicketStatus.IN_PROGRESS)),
+        Ticket.task_type.notin_((TaskType.REQUIREMENT, TaskType.RELEASE, TaskType.FIX)),
+        Ticket.curr_step_id.is_not(None),
+        Ticket.curr_step_agreed.is_(False),
+        Ticket.step_last_updated_by == "assigned",
+    )
+    # 尚未配置评审人时仍需处理人安排评审。配置后等待打分和结算。
+    waiting_for_review = and_(
+        _open_requirement_review(),
+        Ticket.id.in_(select(TaskParticipantRole.task_id)),
+    )
+    return and_(waiting_for_creator.is_not(True), waiting_for_review.is_not(True))
+
+
+@asynccontextmanager
+async def _write_transaction(db: AsyncSession):
+    """在请求级 AsyncSession 上执行写事务。
+
+    FastAPI 的异步会话依赖在请求内共享：调用方在 ``create_ticket`` 之前若已用同一
+    会话做过只读查询（如 USP 基线权限校验），SQLAlchemy 的 autobegin 已开启事务，
+    此时再调用 ``db.begin()`` 会抛出
+    ``A transaction is already begun on this Session.``。
+    已有事务时复用当前事务，退出时提交、异常回滚；无事务时保持原有 begin 语义。
+    """
+    if db.in_transaction():
+        try:
+            yield
+        except BaseException:
+            await db.rollback()
+            raise
+        else:
+            await db.commit()
+    else:
+        async with db.begin():
+            yield
 
 
 # ──────────────────────────────────────────────────────────────
@@ -460,7 +572,7 @@ class TicketService:
             ticket_data.on_behalf_of, created_by_id, created_by_name, user_map
         )
 
-        async with db.begin():
+        async with _write_transaction(db):
             _new_participants: List[str] = []
             db_ticket = Ticket(
                 title=ticket_data.title,
@@ -1030,23 +1142,11 @@ class TicketService:
             )
             return query.where(Ticket.id.in_(participant_subq))
 
-        # 「需求评审待办」：当前用户是该需求单的评审参与人（task_participant_roles），
-        # 且工单正处于「评审」阶段（requirement + curr_step_name='评审'）。
-        # 用于「待我处理」视图把评审人需要打分的需求单纳入待办。
-        # 安全：忽略前端 value，统一用服务端解析的 current_username。
+        if field_type == 'assignee_action':
+            return query.where(_assignee_action())
+
         if field_type == 'review_participant':
-            if not current_username:
-                return query.where(Ticket.id.is_(None))
-            keys = TicketService._assignee_match_values(current_username)
-            reviewer_subq = select(TaskParticipantRole.task_id).where(
-                TaskParticipantRole.username.in_(keys) if keys
-                else TaskParticipantRole.username == current_username
-            )
-            return query.where(
-                Ticket.id.in_(reviewer_subq),
-                Ticket.task_type == TaskType.REQUIREMENT,
-                Ticket.curr_step_name == "评审",
-            )
+            return query.where(_review_pending_for(current_username, current_user_id))
 
         # 「与我相关」人工已读/移除：仅 related 视图带此条件，排除当前用户已标记的工单
         if field_type == 'related_dismissed':
@@ -1193,18 +1293,18 @@ class TicketService:
             or_conditions = []
             for or_item in filter_item.or_conditions:
                 if or_item.and_conditions:
-                    and_query = select(Ticket).where(Ticket.id.isnot(None))
+                    and_query = select(Ticket)
                     for and_item in or_item.and_conditions:
                         and_query = await TicketService._apply_nested_filter(and_query, and_item, FIELD_MAPPING, NUMBER_OPS, TEXT_OPS, ENUM_OPS, DATETIME_OPS, token, current_username, current_user_id)
-                    or_conditions.append(and_query.whereclause)
+                    if and_query.whereclause is not None:
+                        or_conditions.append(and_query.whereclause)
                 elif or_item.field:
-                    simple_query = select(Ticket).where(Ticket.id.isnot(None))
+                    simple_query = select(Ticket)
                     simple_query = await TicketService._build_single_filter(simple_query, or_item, FIELD_MAPPING, NUMBER_OPS, TEXT_OPS, ENUM_OPS, DATETIME_OPS, token, current_username, current_user_id)
                     if simple_query.whereclause is not None:
                         or_conditions.append(simple_query.whereclause)
-            if or_conditions:
-                query = query.where(or_(*or_conditions))
-            return query
+            # 未识别的分支不能用 id IS NOT NULL 占位，否则 OR 会命中全部工单。
+            return query.where(or_(*or_conditions) if or_conditions else false())
 
         if filter_item.and_conditions:
             for and_item in filter_item.and_conditions:
@@ -1258,6 +1358,8 @@ class TicketService:
             ),
             # 回合协商：支持按"最近改 step 的操作方侧标识"过滤（assigned/creator）
             'stepUpdatedBy': (Ticket.step_last_updated_by, 'enum'),
+            'currStepId': (Ticket.curr_step_id, 'number'),
+            'assigneeAction': (None, 'assignee_action'),
             # 当前协商节点是否已协商一致：用于"待我处理"按回合精确过滤
             'currStepAgreed': (Ticket.curr_step_agreed, 'enum'),
             # 「我关注的」：column 留空，特殊类型 followed 走关注表子查询（见 _build_single_filter）
@@ -1379,9 +1481,11 @@ class TicketService:
         skip = (page - 1) * size
 
         query = query.offset(skip).limit(size)
-
-        result = await db.execute(query)
-        tickets = result.scalars().all()
+        result = await db.execute(query.add_columns(_review_pending_for(current_username, current_user_id)))
+        tickets = []
+        for ticket, pending_review in result:
+            ticket.review_pending_mine = bool(pending_review)
+            tickets.append(ticket)
 
         user_map = await TicketService._get_user_map(token)
 
@@ -1564,6 +1668,12 @@ class TicketService:
             from fastapi import HTTPException
 
             raise HTTPException(422, "题目审核的状态、接单人和关联内容只能通过工单任务中的审核详情修改")
+
+        if "metadata_info" in update_data:
+            # 通用编辑表单可能带回旧工单快照。主动模式走专用接口，运行状态由 Worker 维护。
+            data = {k: v for k, v in (update_data["metadata_info"] or {}).items() if not is_proactive_key(k)}
+            data.update({k: v for k, v in (ticket.metadata_info or {}).items() if is_proactive_key(k)})
+            update_data["metadata_info"] = data or None
 
         # ── 记录变更前的 task_type（用于后面判断是否跨类型转换） ──
         _prev_ticket_type = getattr(ticket, "task_type", None)
@@ -1768,7 +1878,7 @@ class TicketService:
         )
         processed_attachments = []
         for attachment in comment_data.attachments or []:
-            if attachment in comment_attachment_map:
+            if isinstance(attachment, str) and attachment in comment_attachment_map:
                 mapped = list(comment_attachment_map.get(attachment) or [])
                 processed_attachments.extend(mapped)
                 comment_attachment_map[attachment] = []
@@ -1786,20 +1896,13 @@ class TicketService:
                 continue
             processed_attachments.append(attachment)
 
-        comment = TicketComment(
-            ticket_id=ticket_id,
-            content=processed_content,
-            is_public=comment_data.is_public,
-            attachments=processed_attachments,
-            created_by=created_by,
-            reply_to=comment_data.reply_to
-        )
-
-        ticket.reply_count = ticket.reply_count + 1
-
-        db.add(comment)
-        await db.commit()
+        from .proactive import enqueue_comment
+        comment = await _commit_comment(db, ticket_id, dict(
+            content=processed_content, is_public=comment_data.is_public, attachments=processed_attachments,
+            created_by=created_by, reply_to=comment_data.reply_to,
+        ))
         await db.refresh(comment)
+        await enqueue_comment(comment)
         await db.refresh(ticket)
 
         user_map = await TicketService._get_user_map(token)
@@ -1849,38 +1952,33 @@ class TicketService:
             update_data["content"] = processed_content
 
         processed_attachments = []
-        for attachment in update_data.get("attachments", []):
-            if attachment in comment_attachment_map:
+        for attachment in update_data.get("attachments") or []:
+            if isinstance(attachment, str) and attachment in comment_attachment_map:
                 processed_attachments.extend(comment_attachment_map[attachment])
                 comment_attachment_map[attachment].clear()
             else:
                 processed_attachments.append(attachment)
 
-        comment.updated_at = func.now()
-        comment.attachments = processed_attachments
-        comment.content = update_data["content"]
-
-        await db.commit()
+        from .proactive import enqueue_comment
+        fields = {}
+        if "attachments" in update_data:
+            fields["attachments"] = processed_attachments
+        if "content" in update_data:
+            fields["content"] = update_data["content"]
+        comment = await _commit_comment(db, comment.task_id, fields, comment_id=comment_id)
+        if comment is None:
+            return None
         await db.refresh(comment)
+        await enqueue_comment(comment)
         return comment
 
     @staticmethod
     async def delete_comment(db: AsyncSession, comment_id: int) -> bool:
-        result = await db.execute(
-            select(TicketComment).where(TicketComment.id == comment_id)
-        )
-        comment = result.scalar_one_or_none()
-        
-        if not comment:
+        result = await db.execute(select(TicketComment.task_id).where(TicketComment.id == comment_id))
+        ticket_id = result.scalar_one_or_none()
+        if ticket_id is None:
             return False
-        
-        ticket = await TicketService.get_ticket_by_id(db, int(comment.ticket_id))
-        if ticket and ticket.reply_count > 0:
-            ticket.reply_count = ticket.reply_count - 1
-        
-        await db.delete(comment)
-        await db.commit()
-        return True
+        return await _commit_comment(db, ticket_id, {}, comment_id=comment_id, deleting=True) is not None
 
     @staticmethod
     async def update_ticket_status(

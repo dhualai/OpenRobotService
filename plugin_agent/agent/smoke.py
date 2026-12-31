@@ -13,7 +13,22 @@ from .catalog import Catalog
 from .mock_usp import MockUspServer
 
 ACTIVE_STATUSES = {"CREATED", "SCHEDULING", "PROCESSING", "PAUSED"}
-DEFAULT_SCENARIOS = ("full_empty_trigger", "basic")
+DEFAULT_SCENARIOS = ("auto", "full_empty_trigger", "basic")
+
+
+def resolve_scenario(catalog: Catalog, scenario: str) -> str:
+    """auto：目录里有库位查询 + 创建任务接口时用 full_empty_trigger，否则用 basic 通用冒烟。"""
+    if scenario and scenario != "auto":
+        return scenario
+    ids = set(catalog.by_id)
+    paths = {str(it.get("path") or "").lower().rstrip("/") for it in catalog.interfaces}
+    has_storage = bool(ids & {"storage.query", "flow.storage.query"}) or any(
+        p.endswith("/storage/querystorage") for p in paths
+    )
+    has_task = bool(ids & {"task.create", "flow.task.create"}) or bool(
+        paths & {"/api/wcs/task", "/taskflow/usp/task"}
+    )
+    return "full_empty_trigger" if has_storage and has_task else "basic"
 
 
 def _extract_transfer(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -34,13 +49,15 @@ def run_smoke(
     plugin_dir: str | Path,
     *,
     cycles: int = 2,
-    scenario: str = "full_empty_trigger",
+    scenario: str = "auto",
     config_overrides: Optional[Dict[str, Any]] = None,
     timeout: float = 60.0,
     catalog: Optional[Catalog] = None,
 ) -> Dict[str, Any]:
     plugin_dir = Path(plugin_dir).resolve()
     catalog = catalog or Catalog()
+    requested_scenario = scenario
+    scenario = resolve_scenario(catalog, scenario)
     checks: List[Dict[str, Any]] = []
 
     def add_check(name: str, ok: bool, detail: str = "") -> None:
@@ -49,6 +66,7 @@ def run_smoke(
     report: Dict[str, Any] = {
         "ok": False,
         "scenario": scenario,
+        "scenario_requested": requested_scenario,
         "cycles_requested": cycles,
         "checks": checks,
         "requests": [],

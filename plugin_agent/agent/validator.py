@@ -11,16 +11,22 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .catalog import Catalog, _normalize_path
+from .catalog_store import compare_versions, parse_version
 from .config import skill_version as current_skill_version
 from .workspace import PLUGIN_ID_RE
 
 REQUIRED_FILES = ["manifest.json", "plugin.py", "usp_client.py", "config.example.json", "README.md"]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+([\-+][0-9A-Za-z.\-]+)?$")
-USP_PATH_LITERAL_RE = re.compile(
-    r"""['"](/(?:api|storagePlatform|mapPlatform|monitorPlatform|TaskFlow)/[^'"\s]*)['"]""",
-    re.IGNORECASE,
-)
 DB_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+(pymysql|MySQLdb|mysql|sqlalchemy|psycopg2?|sqlite3)\b", re.M)
+
+
+def _interface_path_literal_re(catalog: Catalog) -> re.Pattern:
+    """按当前目录里出现的路径一级前缀动态扫描接口字面量（适配任意内部模块路径）。"""
+    prefixes = catalog.path_prefixes()
+    if not prefixes:
+        return re.compile(r"(?!)")
+    alt = "|".join(re.escape(p) for p in prefixes)
+    return re.compile(rf"""['"](/(?:{alt})/[^'"\s]*)['"]""", re.IGNORECASE)
 
 
 def validate_plugin(
@@ -48,6 +54,11 @@ def validate_plugin(
 
     report: Dict[str, Any] = {
         "ok": False, "errors": errors, "warnings": warnings, "checks": checks, "manifest": None,
+        "catalog": {
+            "usp_version": catalog.usp_version,
+            "catalog_version": catalog.catalog_version,
+            "modules": catalog.module_names(),
+        },
     }
 
     # ---------- 1. 目录结构 ----------
@@ -99,17 +110,40 @@ def validate_plugin(
             m_errs.append("manifest.description 必填")
 
         compat = manifest.get("usp_compat")
-        compat_doc_v = None
         if not isinstance(compat, dict):
             m_errs.append("manifest.usp_compat 必须是对象")
+            compat = {}
         else:
-            compat_doc_v = compat.get("interface_doc")
-            if compat_doc_v != catalog.doc_version:
-                m_errs.append(f"manifest.usp_compat.interface_doc 应为 {catalog.doc_version}，实际 {compat_doc_v!r}")
-            orch_doc_v = compat.get("orchestration_doc")
-            if orch_doc_v not in (None, "", catalog.orchestration_doc_version):
-                m_errs.append(
-                    f"manifest.usp_compat.orchestration_doc 应为 {catalog.orchestration_doc_version}，实际 {orch_doc_v!r}"
+            usp_v = compat.get("usp_version")
+            if not isinstance(usp_v, str) or not usp_v.strip():
+                m_errs.append("manifest.usp_compat.usp_version 必填（如 2.11.2）")
+            else:
+                try:
+                    parse_version(usp_v)
+                    if catalog.usp_version and compare_versions(usp_v, catalog.usp_version) > 0:
+                        m_errs.append(
+                            f"manifest.usp_compat.usp_version({usp_v}) 不能高于目标 USP 目录版本({catalog.usp_version})"
+                        )
+                except ValueError as exc:
+                    m_errs.append(f"manifest.usp_compat.usp_version 非法: {exc}")
+            min_v = compat.get("min_usp_version")
+            if not isinstance(min_v, str) or not min_v.strip():
+                m_errs.append("manifest.usp_compat.min_usp_version 必填（插件最低兼容的 USP 版本）")
+            else:
+                try:
+                    parse_version(min_v)
+                    if catalog.usp_version and compare_versions(min_v, catalog.usp_version) > 0:
+                        m_errs.append(
+                            f"manifest.usp_compat.min_usp_version({min_v}) 高于目标 USP 目录版本({catalog.usp_version})"
+                        )
+                except ValueError as exc:
+                    m_errs.append(f"manifest.usp_compat.min_usp_version 非法: {exc}")
+            cat_v = compat.get("catalog_version")
+            if not isinstance(cat_v, str) or not cat_v.strip():
+                m_errs.append("manifest.usp_compat.catalog_version 必填（接口目录 schema 版本）")
+            elif catalog.catalog_version and cat_v != catalog.catalog_version:
+                m_warns.append(
+                    f"manifest.usp_compat.catalog_version={cat_v!r} 与当前目录 {catalog.catalog_version!r} 不一致"
                 )
 
         gen = manifest.get("generated_by")
@@ -142,7 +176,11 @@ def validate_plugin(
                     continue
                 entry = catalog.by_id.get(item["id"])
                 if not entry:
-                    m_errs.append(f"manifest.interfaces[{i}].id={item['id']!r} 不在接口目录中")
+                    removed = catalog.removed_by_id.get(item["id"])
+                    if removed:
+                        m_errs.append(f"manifest.interfaces[{i}].id={item['id']!r} 在当前版本 {catalog.usp_version} 已移除")
+                    else:
+                        m_errs.append(f"manifest.interfaces[{i}].id={item['id']!r} 不在接口目录中")
                     continue
                 declared_ids.add(item["id"])
                 if item.get("method") and str(item["method"]).upper() != str(entry.get("method", "")).upper():
@@ -157,13 +195,13 @@ def validate_plugin(
                     m_errs.append(
                         f"接口 {item['id']} 标记为危险接口，需在 manifest 顶层设置 acknowledged_danger=true 并说明风险"
                     )
-        # 使用了编排版接口时，要求 usp_compat.orchestration_doc 与目录版本一致
-        if any((catalog.by_id.get(i) or {}).get("source_doc") == "orchestration" for i in declared_ids):
-            orch_v = (compat or {}).get("orchestration_doc") if isinstance(compat, dict) else None
-            if orch_v != catalog.orchestration_doc_version:
-                m_errs.append(
-                    f"使用了编排版接口，manifest.usp_compat.orchestration_doc 必填且应为 "
-                    f"{catalog.orchestration_doc_version}，实际 {orch_v!r}"
+        # 废弃接口提醒
+        for iid in sorted(declared_ids):
+            entry = catalog.by_id.get(iid) or {}
+            if entry.get("status") == "deprecated":
+                replaced = entry.get("replaced_by") or ""
+                m_warns.append(
+                    f"接口 {iid} 已废弃" + (f"，建议改用 {replaced}" if replaced else "")
                 )
 
         # config.example.json 与 config_schema 一致性
@@ -185,6 +223,7 @@ def validate_plugin(
 
         # 代码静态检查：语法、接口字面量、DB 直连
         py_files = [p for p in plugin_dir.rglob("*.py") if "__pycache__" not in p.parts and ".pytest_cache" not in p.parts]
+        path_literal_re = _interface_path_literal_re(catalog)
         syntax_errors: List[str] = []
         used_paths: Dict[str, str] = {}
         db_violations: List[str] = []
@@ -195,7 +234,7 @@ def validate_plugin(
                 ast.parse(src, filename=rel)
             except SyntaxError as exc:
                 syntax_errors.append(f"{rel}:{exc.lineno}: {exc.msg}")
-            for m in USP_PATH_LITERAL_RE.finditer(src):
+            for m in path_literal_re.finditer(src):
                 used_paths.setdefault(m.group(1).split("?", 1)[0], rel)
             if DB_IMPORT_RE.search(src):
                 db_violations.append(rel)

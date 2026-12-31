@@ -32,16 +32,10 @@ export type StaticData = {
   featurePages: Record<string, string[]>;
 };
 
-export type ReleaseSummaryLite = {
-  version_id: string;
-  release_date: string;
-  counts: { total: number; requirement: number; bug: number };
-};
-
 export type VersionItem = StaticVersion & {
   index: number;
   key: string;
-  release?: ReleaseSummaryLite;
+  content?: string;
   sections: RelSection[];
 };
 

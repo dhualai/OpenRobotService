@@ -73,9 +73,30 @@ def test_stdlib_relative_and_repo_packages_skipped(tmp_path):
         "from app.modules.call import schemas\n"
         "from . import sibling\n"
         "from app import settings\n"
+        "from plugin_agent.agent.catalog import Catalog\n"
     ))
     findings = audit.audit_imports(root, load_declared(root), {})
     assert findings == []
+
+
+def test_usp_standalone_imports_are_scoped(tmp_path):
+    """只允许现场脚本的特殊导入，服务端同名依赖仍要审计。"""
+    server = Path(audit.__file__).resolve().parents[1] / "ai/agents/AiTaskPlatform/server_pull"
+    root = make_repo(tmp_path, ai_py="import ray\nimport remote_exec\n")
+    for name in ("usp_cli.py", "ray_actor_status_remote.py"):
+        (root / "ai" / name).write_bytes((server / name).read_bytes())
+    findings = audit.audit_imports(root, load_declared(root), {})
+    assert [(f["path"], f["import"]) for f in findings] == [
+        ("ai/y.py", "ray"), ("ai/y.py", "remote_exec"),
+    ]
+
+
+def test_usp_archive_runs_without_site_packages(tmp_path):
+    cli = Path(audit.__file__).resolve().parents[1] / "ai/agents/AiTaskPlatform/server_pull/usp_cli.py"
+    archive = tmp_path / "usp.pyz"
+    for args in ([cli, "--pack", archive], [archive, "--help"]):
+        subprocess.run([sys.executable, "-E", "-S", *args], cwd=tmp_path, check=True,
+                       capture_output=True, timeout=30)
 
 
 def test_skipped_directories_not_scanned(tmp_path):

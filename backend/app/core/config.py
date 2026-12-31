@@ -2,9 +2,11 @@ import os
 import re
 from typing import Optional, List, Dict
 from pydantic_settings import BaseSettings
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 class Settings(BaseSettings):
+    USP_RELEASE_DOC_URL: str = ""
+    USP_RELEASE_INTERNAL_TOKEN: SecretStr | None = None
     APP_NAME: str = Field(default="用户认证与权限管理服务")
     APP_VERSION: str = Field(default="1.0.0")
     API_V1_STR: str = Field(default="/api")
@@ -104,6 +106,7 @@ class Settings(BaseSettings):
     
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
+    PROACTIVE_WORKER_QUEUE: str = Field(default="ors:proactive")
     REDIS_DB: int = Field(default=0)
 
     # 谷歌登录（ORS-1521）：client_id 为空时 /auth/google 直接 503 关闭；

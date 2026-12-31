@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -555,7 +556,57 @@ def ignore_candidate(db, candidate_id: int, reason: str, actor=None) -> dict:
     return _candidate_dict(candidate)
 
 
-def release_context(db, version_id: str, source_text: str = "") -> list[dict]:
+def _pairs(text):
+    value = text.casefold().replace(" ", "")
+    return set(zip(value, value[1:]))
+
+
+def _source_candidates(items, scopes, sources, version, links):
+    """Rank separately so one long description cannot consume the catalog budget."""
+    profiles = {}
+    archived = defaultdict(list)
+    for feature, _ in items:
+        fid = feature.feature_id
+        scope = (scopes.get(fid, feature.scope) or "").split("。资料：", 1)[0]
+        profiles[fid] = (_pairs(feature.name), _pairs(scope), feature.platform)
+        for kind, number, release in re.findall(
+            r"(需求|Bug) #([0-9]+)（v?([0-9.]+)）", feature.implementation_evidence or ""
+        ):
+            if _version_key(release) == _version_key(version):
+                archived[("requirement" if kind == "需求" else "bug", number)].append(fid)
+
+    priorities = {}
+    for source in sources:
+        title = _pairs(source["title"])
+        details = _pairs(source.get("description", ""))
+        direct = archived.get((source["type"], source.get("_archive_id")), [])
+        ranked = []
+        for fid, (name, scope, platform) in profiles.items():
+            hits = len(title & name)
+            matches = len(title & scope)
+            if not hits and matches < 2 and len(details & name) < 2:
+                continue
+            score = (3 * hits + min(3, len(details & name)) * .5) / max(3, len(name)) ** .5
+            # Prefer a focused capability over a long issue title sharing generic terms.
+            score *= .65 + hits / max(3, len(name))
+            score += 2 * matches / max(8, len(scope)) ** .5
+            if source.get("platform") == platform:
+                score *= 1.45
+            ranked.append((score, fid))
+        ranked.sort(reverse=True)
+        # Include a general owner if a highly specific catalog entry has only a partial match.
+        if direct:
+            ranked = []
+        focused = [fid for _, fid in ranked if len(profiles[fid][0]) <= 9]
+        candidates = list(dict.fromkeys([*direct, *(fid for _, fid in ranked[:3]), *focused[:4],
+                                         *(fid for _, fid in ranked[3:6])]))
+        links[source["id"]] = {"direct": direct, "candidates": candidates}
+        for rank, fid in enumerate(candidates):
+            priorities[fid] = min(priorities.get(fid, 1000), -1 if fid in direct else rank)
+    return priorities
+
+
+def release_context(db, version_id: str, source_text: str = "", *, budget=MAX_CONTEXT_CHARS, sources=(), links=None) -> list[dict]:
     """给 Release AI 生成用的已确认功能上下文；保持有界长度。
 
     只投影生成所需列，避免把审计字段带进模型上下文。
@@ -570,7 +621,7 @@ def release_context(db, version_id: str, source_text: str = "") -> list[dict]:
     try:
         features = db.execute(select(
             UspFeature.feature_id, UspFeature.platform, UspFeature.name,
-            UspFeature.scope, UspFeature.first_release_version,
+            UspFeature.scope, UspFeature.first_release_version, UspFeature.implementation_evidence,
         ).where(UspFeature.status == "active").order_by(UspFeature.platform, UspFeature.name)).all()
         if not features:
             return []
@@ -607,9 +658,21 @@ def release_context(db, version_id: str, source_text: str = "") -> list[dict]:
                          key=lambda row: _version_key(row.version_id), reverse=True)[:3]
         items.append((feature, changes))
     query = source_text.casefold()
-    items.sort(key=lambda item: (item[0].name.casefold() in query,
-                                item[0].platform.casefold() in query,
-                                _version_key(item[1][0].version_id) if item[1] else (0,)), reverse=True)
+    lines = [_pairs(line) for line in query.splitlines()]
+
+    def relevance(item):
+        feature, changes = item
+        name = _pairs(feature.name)
+        scope = _pairs(scopes.get(feature.feature_id, feature.scope) or "")
+        score = max(((3 * len(name & line) + len(scope & line)) / (1 + len(line)) ** .5
+                     for line in lines), default=0)
+        return (feature.name.casefold() in query, score, feature.platform.casefold() in query,
+                _version_key(changes[0].version_id) if changes else (0,))
+
+    items.sort(key=relevance, reverse=True)
+    if sources and links is not None:
+        priorities = _source_candidates(items, scopes, sources, version_id, links)
+        items.sort(key=lambda item: priorities.get(item[0].feature_id, 1000))
     entries = []
     used = 2
     for feature, changes in items:
@@ -624,8 +687,12 @@ def release_context(db, version_id: str, source_text: str = "") -> list[dict]:
             ],
         }
         size = len(json.dumps(entry, ensure_ascii=False))
-        if used + size > MAX_CONTEXT_CHARS or len(entries) >= 80:
+        if links is not None and not any(entry["feature_id"] in m["direct"] for m in links.values()):
+            entry["scope"] = entry["scope"][:65]
+        if len(entries) >= (125 if links is not None else 80):
             break
+        if used + size > budget:
+            continue
         entries.append(entry)
         used += size
     return entries

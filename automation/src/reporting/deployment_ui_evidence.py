@@ -7,6 +7,9 @@ from pathlib import Path
 from shutil import copyfile
 
 from .report_data import read_object
+from .ticket_return_evidence import (
+    TICKET_RETURN_SCREENSHOT_DIR, load_ticket_return_evidence, ticket_return_screenshot_files,
+)
 
 
 REPORT_FILES = {
@@ -51,6 +54,14 @@ def stage_deployment_ui_results(
         destination = output / folder / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         copyfile(path, destination)
+        if filename == "p0-ticket-return-evidence.json":
+            evidence = load_ticket_return_evidence(path, commit=commit)
+            screenshots = ticket_return_screenshot_files(path, evidence)
+            if screenshots:
+                screenshot_dir = destination.parent / TICKET_RETURN_SCREENSHOT_DIR
+                screenshot_dir.mkdir(exist_ok=True)
+                for name, image in screenshots.items():
+                    copyfile(image, screenshot_dir / name)
         accepted.append(filename)
     return accepted
 

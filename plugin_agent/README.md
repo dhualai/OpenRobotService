@@ -8,16 +8,16 @@
 
 ```bash
 # 需要仓库 ai/.env 里有 DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL / DEEPSEEK_MODEL
-python -m plugin_agent.agent.cli demo                 # 产品接口版 TOS 案例
-python -m plugin_agent.agent.cli demo --case flow     # 编排版（TaskFlow 上游接口）TOS 案例
+python -m plugin_agent.agent.cli demo                 # 示例模块目录的 TOS 案例（产品接口）
+python -m plugin_agent.agent.cli demo --case flow     # 示例模块目录的 TOS 案例（编排版）
 ```
 
-`demo` 用《USP 产品接口文档》V2.5 里的韩国 TOS 案例做需求，真实调用 LLM 完成：
+`demo` 用示例接口目录里的韩国 TOS 案例做需求，真实调用 LLM 完成：
 查接口 → 套模板写插件 → 校验 → Mock 冒烟 → 打包 → 交付报告。
-已跑通并固化的产物：
+已跑通并固化的产物（示例目录 `2.11.2` 由原上游两份文档转换，待正式各模块接口清单导入后替换）：
 
-- [`examples/tos-full-empty-trigger/`](examples/tos-full-empty-trigger/)：用 V2.5 产品接口（`storage.query` / `task.query` / `task.create`）实现，18/15 步生成；
-- [`examples/tos-full-empty-trigger-orch/`](examples/tos-full-empty-trigger-orch/)：用编排版 `flow.*`（`flow.storage.query` / `flow.task.query` / `flow.task.create`，业务单号 `id` 幂等 + `sourceTaskId` 区分）实现，19 步生成。
+- [`examples/tos-full-empty-trigger/`](examples/tos-full-empty-trigger/)：用 `storage.query` / `task.query` / `task.create` 实现；
+- [`examples/tos-full-empty-trigger-orch/`](examples/tos-full-empty-trigger-orch/)：用 `flow.storage.query` / `flow.task.query` / `flow.task.create` 实现（业务单号 `id` 幂等 + `sourceTaskId` 区分）。
 
 运行 trace 在 [`runs/`](runs/)。
 
@@ -25,19 +25,18 @@ python -m plugin_agent.agent.cli demo --case flow     # 编排版（TaskFlow 上
 
 | 路径 | 作用 |
 |---|---|
-| `catalog/curated_interfaces.json` | 《USP 产品接口文档》V2.5 的结构化接口元数据（25 个接口：23 USP 提供 + 2 客户回调） |
-| `catalog/curated_interfaces_orchestration.json` | 《USP 对外接口文档·编排版》2026-12-16 的结构化接口元数据（22 个接口：20 USP 提供 + 2 客户回调，`flow.*`） |
-| `catalog/build_catalog.py` | 用两份 PDF 原文做**机械校验**（method/path 逐项核对、扫描漏登记路径、解析修订历史），输出 `usp_interface_catalog.json` |
-| `catalog/usp_interface_catalog.json` | 最终接口目录（47 个接口，Agent 唯一接口事实源，`verified_against_pdf: true`） |
-| `skill/VERSION`、`skill/SKILL.md`、`skill/references/` | 统一插件开发 Skill（云端 Agent 与开发者本地 Agent 用同一份；版本 0.2.0，对应产品接口 V2.5 + 编排版 2026-12-16） |
+| `catalog/versions/<usp_version>/` | **按 USP 版本不可变快照 + diff**（`catalog.json` / `diff.json`），接口按 `module` 组织并带 `since_version` / `status`；当前 `2.11.2` 为示例模块目录 |
+| `catalog/curated_interfaces*.json`、`build_catalog.py`、`usp_interface_catalog.json` | 历史：由上游两份 PDF 整理/校验的旧两族目录，用于生成示例版本快照 |
+| `agent/catalog_store.py` | 版本快照存储、版本号比较、Excel/CSV/JSON 接口清单导入、版本 diff、示例快照转换 |
+| `skill/VERSION`、`skill/SKILL.md`、`skill/references/` | 统一插件开发 Skill（云端 Agent 与开发者本地 Agent 用同一份；版本 0.3.0，按版本快照 + 模块目录） |
 | `templates/PluginTemplate/` | 服务插件模板：`manifest.json` / `plugin.py` / `usp_client.py` / `config.example.json` / `README.md` / `tests/` |
-| `agent/catalog.py` | 接口目录检索（`search_interfaces` / `get_interface`，支持按路径/名称与同路径多来源候选匹配） |
-| `agent/workspace.py` | 插件工作区（脚手架 + 沙箱内文件读写，禁止越界） |
-| `agent/validator.py` | 插件校验：目录/manifest/接口声明与代码字面量一致/危险接口红线/编排版 `orchestration_doc`/语法/pytest |
-| `agent/mock_usp.py`、`agent/smoke.py`、`agent/smoke_runner.py` | 本地 Mock USP（产品接口 + 编排版 TaskFlow 接口）+ 子进程冒烟（多轮 `run_once`、幂等与搬运合法性断言） |
+| `agent/catalog.py` | 接口目录加载/检索（按版本与模块过滤，`search_interfaces` / `get_interface`，支持路径/名称与同路径多候选） |
+| `agent/workspace.py` | 插件工作区（脚手架 + 沙箱内文件读写，禁止越界；注入 `usp_compat` 版本占位符） |
+| `agent/validator.py` | 插件校验：目录/manifest/接口声明与代码字面量一致（动态前缀）/危险接口红线/`usp_compat` 版本/废弃提醒/语法/pytest |
+| `agent/mock_usp.py`、`agent/smoke.py`、`agent/smoke_runner.py` | 本地 Mock USP（常用任务/库位有状态 mock + 其余接口按目录 `response_example` 返回）+ 子进程冒烟（`auto` 自动选场景） |
 | `agent/llm.py` | OpenAI 兼容（DeepSeek）Chat Completions + function calling 客户端 |
 | `agent/tools.py`、`agent/agent.py` | 工具集、状态机与工具循环（`finish` 前强制 validate + smoke + package） |
-| `agent/cli.py` | 命令行入口（`catalog` / `validate` / `smoke` / `run` / `demo [--case tos|flow]`） |
+| `agent/cli.py` | 命令行入口（`catalog` / `catalog-import` / `validate` / `smoke` / `run` / `demo`） |
 | `examples/` | 两个真实跑通的示例插件（含 `dist/` zip 与 `delivery_report.json`） |
 | `runs/` | 每次 Agent 运行的 trace（工具调用轨迹、校验/冒烟结果） |
 | `tests/` | 本 demo 的 pytest 单测 |
@@ -46,19 +45,20 @@ python -m plugin_agent.agent.cli demo --case flow     # 编排版（TaskFlow 上
 
 ```bash
 python -m plugin_agent.agent.cli catalog --list
+python -m plugin_agent.agent.cli catalog --version 2.11.2 --module 任务调度 --list
 python -m plugin_agent.agent.cli validate --dir plugin_agent/examples/tos-full-empty-trigger
 python -m plugin_agent.agent.cli smoke --dir plugin_agent/examples/tos-full-empty-trigger
 python -m plugin_agent.agent.cli validate --dir plugin_agent/examples/tos-full-empty-trigger-orch
 python -m plugin_agent.agent.cli smoke --dir plugin_agent/examples/tos-full-empty-trigger-orch
 ```
 
-重建接口目录（需要两份 PDF）：
+导入各模块接口清单（Excel/CSV/JSON）生成 USP 版本快照（列名与导入规则见 `catalog/README.md`）：
 
 ```bash
-python plugin_agent/catalog/build_catalog.py \
-  --pdf "<USP 产品接口文档.pdf>" \
-  --pdf-orchestration "<USP接口文档-编排版.pdf>"
+python -m plugin_agent.agent.cli catalog-import --usp-version 2.12.0 --files 任务调度.xlsx --diff
 ```
+
+重建示例版本快照（从旧两份上游目录转换）：`python -m plugin_agent.agent.cli catalog-import --from-legacy --usp-version 2.11.2 --force`
 
 跑自定义需求：
 
@@ -74,10 +74,10 @@ python -m plugin_agent.agent.cli run --requirement "……" --out plugin_agent/e
 
 硬约束（由工具而非 prompt 兜底）：
 - 文件读写限定在插件工作区目录内；
-- `validate_plugin` 拦截：未登记接口、manifest 接口声明与代码不一致、`danger=true` 接口未确认、使用 `flow.*` 未填 `orchestration_doc`、manifest/配置/schema 缺陷、pytest 失败；
-- `smoke_test` 启动本地 Mock USP（同时实现产品接口 V2.5 与编排版 `/TaskFlow/usp/*`：`id` 幂等、`sourceTaskId` 查询、`release`、`resetScan` 等），
-  默认场景 `full_empty_trigger`（`storage-01` FULL，`storage-02/03/04` EMPTY）连续跑 2 轮，断言恰好创建 1 条 `pick(FULL)→drop(EMPTY)` 任务、
-  无重复在途任务、仅调用接口目录内接口、返回码全成功；
+- `validate_plugin` 拦截：未登记接口、manifest 接口声明与代码不一致、`danger=true` 接口未确认、`usp_compat` 版本字段缺失/越界、已移除接口、manifest/配置/schema 缺陷、pytest 失败；使用废弃接口给出 warning；
+- `smoke_test` 启动本地 Mock USP（常用任务/库位接口保留有状态 mock；其余当前目录接口按 `response_example` 返回示例响应），
+  `scenario=auto` 默认：目录包含库位+创建任务能力时跑 `full_empty_trigger`（`storage-01` FULL，`storage-02/03/04` EMPTY），
+  连续跑 2 轮断言恰好创建 1 条 `pick(FULL)→drop(EMPTY)` 任务、无重复在途任务、仅调用当前目录接口、返回码全成功；其他模块插件自动跑 `basic`；
 - `finish` 拒绝提前结束：必须 validate + smoke 都通过且已 `package_plugin`；任何 `write_file` 都会使旧校验结果失效。
 
 ## 与正式版平台的边界（待对接）
@@ -86,7 +86,7 @@ python -m plugin_agent.agent.cli run --requirement "……" --out plugin_agent/e
 
 | 依赖 | 负责人 | demo 占位 |
 |---|---|---|
-| 开放接口信息列表（#1） | 吴佳秀 + 模块负责人 | 由两份 PDF 生成的 `catalog/usp_interface_catalog.json` |
+| 开放接口信息列表（#1） | 吴佳秀 + 模块负责人 | 按模块+USP 版本导入：`catalog/versions/<version>/catalog.json`（当前 `2.11.2` 为旧上游接口转换的示例快照） |
 | USP 插件管理模块 / 验证环境（#2） | 王卓 | 本地 `mock_usp.py` |
 | 服务号云端插件库 / MCP（#3） | 张文星 | 本地 `dist/` 打包 + `delivery_report.json` |
 | 插件代码规范和模板（#5） | 王卓 | `templates/PluginTemplate/`（待对齐后可替换） |

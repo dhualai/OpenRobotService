@@ -52,7 +52,7 @@ SKIP_DIR_PARTS = {
 REQUIREMENTS_FILES = ("backend/requirements.txt", "ai/requirements.txt")
 
 # 仓库内顶层包（不可扫描文件系统时按此判定，如快筛只有 patch 的场景）
-REPO_TOP_PACKAGES = {"app", "ai", "backend", "frontend", "deploy", "automation", "co"}
+REPO_TOP_PACKAGES = {"app", "ai", "backend", "frontend", "deploy", "automation", "co", "plugin_agent"}
 
 # 豁免标记：行尾注释，显式声明「该 import 允许不进 requirements」
 ALLOW_MARK = "import-audit: allow"

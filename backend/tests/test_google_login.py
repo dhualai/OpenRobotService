@@ -76,6 +76,24 @@ def test_verify_rejects_expired_token(google_env):
     assert "过期" in exc.value.detail
 
 
+def test_verify_tolerates_small_clock_skew(google_env):
+    """服务器时钟略慢（iat 小幅超前）时靠 leeway 仍能登录（2026-12-30 漂移事故）。"""
+    from app.core import google_auth
+    now = int(time.time())
+    token = _make_token(google_env, {"iat": now + 20, "exp": now + 3620})
+    claims = google_auth.verify_google_id_token(token)
+    assert claims["sub"] == _SUB
+
+
+def test_verify_rejects_large_future_iat(google_env):
+    from app.core import google_auth
+    now = int(time.time())
+    token = _make_token(google_env, {"iat": now + 300, "exp": now + 3900})
+    with pytest.raises(google_auth.GoogleAuthError) as exc:
+        google_auth.verify_google_id_token(token)
+    assert exc.value.status_code == 401
+
+
 def test_verify_rejects_unknown_kid(google_env):
     from app.core import google_auth
     token = _make_token(google_env, None, kid="rotated-kid")

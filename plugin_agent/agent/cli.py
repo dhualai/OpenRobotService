@@ -16,7 +16,8 @@ from pathlib import Path
 
 from .agent import PluginDevAgent
 from .catalog import Catalog
-from .config import AGENT_ROOT, EXAMPLES_DIR, skill_version
+from .catalog_store import import_interface_files, import_legacy_catalog
+from .config import AGENT_ROOT, CATALOG_PATH, CATALOG_VERSIONS_DIR, EXAMPLES_DIR, skill_version
 from .llm import LLMClient, LLMError
 from .smoke import run_smoke
 from .validator import validate_plugin
@@ -41,29 +42,65 @@ DEMO_REQUIREMENT_FLOW = (
 
 
 def _cmd_catalog(args: argparse.Namespace) -> int:
-    cat = Catalog()
-    stats = cat.stats()
+    cat = Catalog(version=getattr(args, "version", None) or None,
+                  module=getattr(args, "module", None) or None)
+    stats = dict(cat.stats())
+    stats["catalog_path"] = str(cat.path)
+    stats["available_versions"] = cat.available_versions()
     print(json.dumps(stats, ensure_ascii=False, indent=2))
     if args.list:
         for it in cat.compact_list():
             flag = " [危险]" if it["danger"] else ""
-            print(f"{it['id']:<22} {it['method']:<5} {it['path'] or '(客户提供)':<48} {it['name']}{flag}")
+            status = "" if it.get("status", "active") == "active" else f" [{it.get('status')}]"
+            print(
+                f"{it.get('module', ''):<10} {it['id']:<24} {it['method']:<5} "
+                f"{it['path'] or '(客户提供)':<48} {it['name']}{flag}{status}"
+            )
     return 0
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    report = validate_plugin(args.dir)
+    catalog = Catalog(version=getattr(args, "usp_version", None) or None)
+    report = validate_plugin(args.dir, catalog=catalog)
     print(json.dumps({k: report[k] for k in ("ok", "errors", "warnings", "checks")}, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
-    report = run_smoke(args.dir, cycles=args.cycles, scenario=args.scenario)
-    keys = ("ok", "scenario", "cycles_requested", "checks", "tasks_created", "requests_summary", "errors")
+    catalog = Catalog(version=getattr(args, "usp_version", None) or None)
+    report = run_smoke(args.dir, cycles=args.cycles, scenario=args.scenario, catalog=catalog)
+    keys = ("ok", "scenario", "scenario_requested", "cycles_requested", "checks", "tasks_created", "requests_summary", "errors")
     print(json.dumps({k: report.get(k) for k in keys}, ensure_ascii=False, indent=2))
     if not report.get("ok") and report.get("plugin_stderr"):
         print("\n--- plugin_stderr ---\n" + report["plugin_stderr"], file=sys.stderr)
     return 0 if report.get("ok") else 1
+
+
+def _cmd_catalog_import(args: argparse.Namespace) -> int:
+    if args.from_legacy:
+        result = import_legacy_catalog(
+            CATALOG_PATH, args.usp_version,
+            versions_dir=CATALOG_VERSIONS_DIR, force=args.force, dry_run=args.dry_run,
+        )
+    else:
+        if not args.files:
+            print("缺少 --files（或使用 --from-legacy 生成示例模块快照）", file=sys.stderr)
+            return 2
+        result = import_interface_files(
+            args.files, args.usp_version,
+            versions_dir=CATALOG_VERSIONS_DIR,
+            baseline=args.baseline,
+            base_version=args.base_version or None,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
+    keys = ("ok", "usp_version", "base_version", "baseline", "interfaces", "modules",
+            "summary", "warnings", "errors", "snapshot_path", "diff_path")
+    out = {k: result.get(k) for k in keys}
+    if args.diff and isinstance(result.get("diff"), dict):
+        out["changes"] = result["diff"].get("changes")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
 
 
 def _reset_dir(out: Path) -> None:
@@ -90,8 +127,12 @@ def _cmd_run(args: argparse.Namespace, requirement: str | None = None) -> int:
     except LLMError as exc:
         print(f"LLM 未就绪: {exc}", file=sys.stderr)
         return 2
-    print(f"插件开发 Agent 启动：model={llm.model} skill_version={skill_version()} out={out}")
-    agent = PluginDevAgent(llm=llm, max_steps=args.max_steps, verbose=not args.quiet)
+    catalog = Catalog(version=getattr(args, "usp_version", None) or None)
+    print(
+        f"插件开发 Agent 启动：model={llm.model} skill_version={skill_version()} "
+        f"usp_version={catalog.usp_version} catalog_version={catalog.catalog_version} out={out}"
+    )
+    agent = PluginDevAgent(llm=llm, catalog=catalog, max_steps=args.max_steps, verbose=not args.quiet)
     try:
         result = agent.run(req, out)
     except LLMError as exc:
@@ -124,30 +165,46 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="plugin_agent", description="USP 插件开发 Agent（demo）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("catalog", help="查看接口目录统计/列表")
+    p = sub.add_parser("catalog", help="查看接口目录统计/列表（可按 USP 版本与模块过滤）")
     p.add_argument("--list", action="store_true")
+    p.add_argument("--version", default="", help="USP 版本目录快照（默认最新版本）")
+    p.add_argument("--module", default="", help="只看某个模块")
     p.set_defaults(func=_cmd_catalog)
+
+    p = sub.add_parser("catalog-import", help="导入各模块接口清单（Excel/CSV/JSON）生成 USP 版本目录快照")
+    p.add_argument("--files", nargs="+", default=[], help="接口清单文件（.xlsx / .csv / .json）")
+    p.add_argument("--usp-version", required=True, help="目标 USP 版本，如 2.12.0")
+    p.add_argument("--baseline", action="store_true", help="第一版基线（忽略更早快照）；不传则自动找上一版本做增量")
+    p.add_argument("--base-version", default="", help="手动指定对比的上一版本")
+    p.add_argument("--from-legacy", action="store_true", help="把现有上游两族目录转换为示例模块版本快照")
+    p.add_argument("--force", action="store_true", help="覆盖同名版本快照（仅开发期使用，已发布版本不要回改）")
+    p.add_argument("--dry-run", action="store_true", help="只校验并打印摘要，不写入快照")
+    p.add_argument("--diff", action="store_true", help="打印与上一版本的逐接口变化")
+    p.set_defaults(func=_cmd_catalog_import)
 
     p = sub.add_parser("validate", help="校验一个插件目录")
     p.add_argument("--dir", required=True)
+    p.add_argument("--usp-version", default="", help="按指定 USP 版本目录校验（默认最新版本）")
     p.set_defaults(func=_cmd_validate)
 
     p = sub.add_parser("smoke", help="对插件目录跑 Mock 冒烟")
     p.add_argument("--dir", required=True)
     p.add_argument("--cycles", type=int, default=2)
-    p.add_argument("--scenario", default="full_empty_trigger", choices=["full_empty_trigger", "basic"])
+    p.add_argument("--scenario", default="auto", choices=["auto", "full_empty_trigger", "basic"])
+    p.add_argument("--usp-version", default="", help="按指定 USP 版本目录冒烟（默认最新版本）")
     p.set_defaults(func=_cmd_smoke)
 
     for name in ("run", "demo"):
-        p = sub.add_parser(name, help="运行插件开发 Agent" + ("（内置 TOS 演示需求）" if name == "demo" else ""))
+        p = sub.add_parser(name, help="运行插件开发 Agent" + ("（内置示例需求）" if name == "demo" else ""))
         if name == "run":
             p.add_argument("--requirement", default="")
             p.add_argument("--requirement-file", default="")
             p.add_argument("--out", required=True)
         else:
             p.add_argument("--case", choices=["tos", "flow"], default="tos",
-                           help="tos=产品接口版 TOS 案例；flow=编排版接口 TOS 案例")
+                           help="tos=示例案例（产品接口）；flow=示例案例（编排版接口）")
             p.add_argument("--out", default=None)
+        p.add_argument("--usp-version", default="", help="目标 USP 版本目录（默认最新版本）")
         p.add_argument("--max-steps", type=int, default=45)
         p.add_argument("--clean", action="store_true", help="先清空 out 目录（仅允许 plugin_agent/ 内）")
         p.add_argument("--quiet", action="store_true")

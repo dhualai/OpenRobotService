@@ -1,11 +1,8 @@
-from sqlalchemy import create_engine
-from app.core.config import settings
-from app.core.database import Base
+from app.core.db import engine
+from app.models.base import Base
 import logging
 
 logger = logging.getLogger("FQA")
-
-engine = create_engine(settings.DATABASE_URL)
 
 def init_fqa_db():
     try:

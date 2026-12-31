@@ -6,9 +6,9 @@
   "entry": "plugin:run_once",
   "description": "__PLUGIN_DESCRIPTION__",
   "usp_compat": {
-    "interface_doc": "V2.5",
-    "orchestration_doc": null,
-    "min_usp_version": null
+    "usp_version": "__USP_VERSION__",
+    "min_usp_version": "__USP_VERSION__",
+    "catalog_version": "__CATALOG_VERSION__"
   },
   "interfaces": [],
   "config_schema": {

@@ -55,15 +55,15 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "function": {
             "name": "search_interfaces",
             "description": (
-                "检索 USP 开放接口目录（47 个接口，已与两份 PDF 机械校验：产品接口文档 V2.5 的 25 个 + "
-                "对外接口文档·编排版 2026-12-16 的 22 个 flow.* 接口）。"
-                "返回匹配接口的精简列表（id、名称、method、path、source_doc、摘要、是否危险）。"
-                "上游 WCS/MES 对接优先编排版 flow.*（/TaskFlow/usp/...）；开发前先检索，再对候选调用 get_interface 看完整字段。"
+                "检索当前目标 USP 版本目录中的接口（按 USP 版本快照 + 业务模块组织）。"
+                "返回匹配接口的精简列表（id、名称、module、method、path、since_version、status、摘要、是否危险）。"
+                "可按 query 搜名称/描述/路径/字段；可选 module 限定模块。开发前先检索，再对候选调用 get_interface 看完整字段。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "检索词，如「库位 空满 状态」「创建任务」「任务回调」「机器人 电量 坐标」"},
+                    "module": {"type": "string", "description": "可选：限定模块名（见运行时注入的模块列表）"},
                     "limit": {"type": "integer", "description": "返回数量，默认 6", "default": 6},
                 },
                 "required": ["query"],
@@ -74,7 +74,7 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_interface",
-            "description": "获取某个接口的完整定义：请求参数、请求示例、响应字段、响应示例、注意事项、错误码、危险标记、来源文档。参数 id 可传接口目录 id（如 task.create / flow.task.create）、路径（如 /api/wcs/task、/TaskFlow/usp/task）或中文名。",
+            "description": "获取某个接口在当前 USP 版本目录中的完整定义：所属模块、请求参数、请求示例、响应字段、响应示例、注意事项、错误码、危险标记、since_version/status。参数 id 可传接口目录 id（如 task.create）、路径或中文名。",
             "parameters": {
                 "type": "object",
                 "properties": {"id": {"type": "string", "description": "接口目录 id / path / 名称"}},
@@ -160,18 +160,15 @@ TOOL_SPECS: List[Dict[str, Any]] = [
             "name": "smoke_test",
             "description": (
                 "启动本地 Mock USP 并连续调用 run_once 若干轮验证行为。"
-                "Mock 库位：storage-01 为 FULL，storage-02/03/04 为 EMPTY；创建的任务状态固定为 SCHEDULING（不会自动完成）。"
-                "Mock 同时实现产品接口 V2.5 与编排版接口：/TaskFlow/usp/task（支持业务单号 id 幂等：同单号未终态返回已有任务）、"
-                "/TaskFlow/usp/tasks、/TaskFlow/usp/task/cancel/batch、/TaskFlow/usp/task/precondition|postcondition|release、"
-                "/TaskFlow/areaTemplateBindings/resetScan、/TaskFlow/usp/robots、storage query、/api/wcs/task、/api/tasks 等。"
-                "默认场景 full_empty_trigger 断言：连续 2 轮恰好创建 1 条任务（幂等不重复；同一源库位已有在途任务时本轮应跳过该源库位）、"
-                "且为 pick(FULL)→drop(EMPTY) 合法搬运任务（产品接口或编排版 flow.* 实现均适用）。"
-                "场景 basic 只做运行/接口/返回码检查。"
+                "Mock 对当前目录中的所有已登记接口都可用：常用任务/库位接口有内置有状态 mock（Mock 库位：storage-01 为 FULL，storage-02/03/04 为 EMPTY；创建的任务保持 SCHEDULING；支持创建/查询/取消任务等），"
+                "其他模块接口按接口目录里的 response_example 返回示例响应（无示例时返回成功信封）。"
+                "scenario=auto（默认）：目录里同时有库位查询和创建任务接口时跑 full_empty_trigger 搬运断言，否则跑 basic 通用检查；"
+                "full_empty_trigger 断言：连续 2 轮恰好创建 1 条 pick(FULL)→drop(EMPTY) 任务且不重复；basic 只做运行/接口/返回码检查。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "scenario": {"type": "string", "enum": ["full_empty_trigger", "basic"], "default": "full_empty_trigger"},
+                    "scenario": {"type": "string", "enum": ["auto", "full_empty_trigger", "basic"], "default": "auto"},
                     "cycles": {"type": "integer", "default": 2, "description": "连续调用 run_once 的轮数"},
                     "config_overrides": {"type": "object", "description": "临时覆盖 config.example.json 的字段（可选）"},
                 },
@@ -256,11 +253,13 @@ class Toolbox:
     # ---------- individual tools ----------
     def _tool_search_interfaces(self, args: Dict[str, Any]) -> Dict[str, Any]:
         query = str(args.get("query") or "")
+        module = str(args.get("module") or "").strip() or None
         limit = int(args.get("limit") or 6)
-        matches = self.catalog.search(query, limit=max(1, min(limit, 20)))
+        matches = self.catalog.search(query, limit=max(1, min(limit, 20)), module=module)
         return {
             "ok": True,
             "query": query,
+            "module": module,
             "count": len(matches),
             "results": matches,
             "hint": "对候选接口调用 get_interface(id) 查看完整字段/示例/注意事项",
@@ -291,6 +290,8 @@ class Toolbox:
             skill_version=self.skill_version,
             model=self.state.model,
             template_dir=TEMPLATE_DIR,
+            usp_version=self.catalog.usp_version,
+            catalog_version=self.catalog.catalog_version,
         )
         self.state.scaffolded = True
         self.state.mark_files_changed()
@@ -330,9 +331,9 @@ class Toolbox:
     def _tool_smoke_test(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if not self.state.workspace.is_scaffolded():
             return {"ok": False, "error": "尚未 scaffold_plugin（工作区无 manifest.json）"}
-        scenario = str(args.get("scenario") or "full_empty_trigger")
-        if scenario not in ("full_empty_trigger", "basic"):
-            return {"ok": False, "error": f"未知 scenario: {scenario}（可选 full_empty_trigger / basic）"}
+        scenario = str(args.get("scenario") or "auto")
+        if scenario not in ("auto", "full_empty_trigger", "basic"):
+            return {"ok": False, "error": f"未知 scenario: {scenario}（可选 auto / full_empty_trigger / basic）"}
         cycles = int(args.get("cycles") or 2)
         overrides = args.get("config_overrides") if isinstance(args.get("config_overrides"), dict) else None
         report = run_smoke(
