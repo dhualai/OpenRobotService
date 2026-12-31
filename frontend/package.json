@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@ant-design/v5-patch-for-react-19": "^1.0.3",
+    "@floating-ui/dom": "^1.8.1",
     "@tiptap/extension-image": "^3.33.0",
     "@tiptap/extension-table": "^3.33.0",
     "@tiptap/markdown": "^3.33.0",
