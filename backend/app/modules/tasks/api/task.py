@@ -3093,6 +3093,10 @@ async def update_task_status(
         old_status = ticket.status.value if hasattr(ticket.status, 'value') else str(ticket.status)
 
         await _lock_transition(db, ticket, current_user, _roles)
+        # 重试沿用锁内最新结果，不重复写状态、生成动态或发送通知。
+        if TicketService.is_start_retry(ticket, status_enum, assigned_to, auto_dispatch):
+            await db.commit()
+            return await _reload_ticket_with_comments(db, task_id)
 
         # ── 回合累加：仅「驳回暂停」或「驳回无法解决」时 bump +1 ──
         # 语义：驳回 = 双方没达成共识 → 算一次额外交涉

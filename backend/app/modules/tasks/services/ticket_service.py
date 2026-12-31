@@ -1982,6 +1982,16 @@ class TicketService:
         return await _commit_comment(db, ticket_id, {}, comment_id=comment_id, deleting=True) is not None
 
     @staticmethod
+    def is_start_retry(ticket, status, assigned_to, auto_dispatch):
+        """仅在持有工单锁时判断。旧 AI 客户端启动时不传 auto_dispatch。"""
+        if (status != TicketStatus.IN_PROGRESS or ticket.status != TicketStatus.IN_PROGRESS
+                or assigned_to or ticket.source not in ("ai", "manual")):
+            return False
+        meta = ticket.metadata_info or {}
+        version = meta.get("dispatch_version")
+        return bool(auto_dispatch or (version and meta.get("dispatch_start_version") == version))
+
+    @staticmethod
     async def update_ticket_status(
         db: AsyncSession,
         ticket_id: int,
@@ -2014,6 +2024,10 @@ class TicketService:
             from fastapi import HTTPException
 
             raise HTTPException(422, "请在系统任务 → 工单任务中通过审核操作完成题目审核工单")
+
+        if TicketService.is_start_retry(ticket, status, assigned_to, auto_dispatch):
+            await db.commit()
+            return ticket
 
         if status == TicketStatus.ARCHIVED:
             from fastapi import HTTPException

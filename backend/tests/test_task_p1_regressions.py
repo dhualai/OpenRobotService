@@ -721,6 +721,14 @@ async def test_start_dispatch_after_commit(local, monkeypatch, source, initial, 
     assert (AssignmentWorker._get_ticket_by_id(7) is not None) == eligible
     if eligible:
         version = task.metadata_info["dispatch_version"]
+        before = dict(task.metadata_info)
+        await TicketService.update_ticket_status(api, 7, TaskStatus.IN_PROGRESS, auto_dispatch=explicit)
+        db.refresh(task)
+        assert task.metadata_info == before
+        assert published == [(7, 1)]
+        TicketService._notify_principal_key.assert_awaited_once()
+        assert 7 in AssignmentWorker()._get_pending_ids()
+        assert AssignmentWorker._get_ticket_by_id(7)["dispatch_version"] == version
         assert not AssignmentWorker._claim_unassigned(db, 7, "old", None)
         assert AssignmentWorker._claim_unassigned(db, 7, "new", version)
         assert not AssignmentWorker._claim_unassigned(db, 7, "other", version)
@@ -741,3 +749,101 @@ async def test_manual_assignment_retires_start_request(local, monkeypatch):
     api.refresh.assert_awaited_once_with(task, with_for_update=True)
     assert result.assigned_to == "manual"
     assert result.metadata_info == {"dispatch_version": "v1", "other": 1}
+
+
+@pytest.mark.parametrize("race", ["cooldown", "started", "claimed", "already_assigned"])
+async def test_repeat_start_uses_locked_state(local, monkeypatch, race):
+    from sqlalchemy import update
+    from app.modules.tasks.api import task as route
+    from app.modules.tasks.services import ticket_service
+
+    db, api = local
+    task = db.get(Task, 7)
+    task.source = "manual"
+    task.status = TaskStatus.NEW if race == "started" else TaskStatus.IN_PROGRESS
+    task.assigned_to = "worker" if race == "already_assigned" else None
+    task.curr_step_id = 12
+    meta = {"dispatch_version": "v1", "other": 1}
+    if race in ("cooldown", "claimed"):
+        meta["dispatch_start_version"] = "v1"
+    task.metadata_info = meta
+    db.commit()
+    roles = SimpleNamespace(is_creator=True, is_assignee=False, is_principal=False)
+    monkeypatch.setattr(route, "get_ticket_roles", AsyncMock(return_value=roles))
+    monkeypatch.setattr(route, "get_all_policies", AsyncMock(return_value={}))
+    monkeypatch.setattr(route, "_check_relation_block", AsyncMock(return_value=[]))
+    monkeypatch.setattr(route, "ws_broadcast_task_updated", AsyncMock())
+    monkeypatch.setattr(route.OperationLogService, "log", AsyncMock())
+    monkeypatch.setattr(route, "_add_system_comment", AsyncMock())
+    monkeypatch.setattr(TicketService, "_notify_principal_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(ticket_service.NotificationUtils, "send_ticket_update_notification", AsyncMock())
+    monkeypatch.setattr(ticket_service, "_publish_new_ticket_to_assigner", AsyncMock())
+
+    expected = dict(meta)
+    if race == "cooldown":
+        expected["dispatch_retry_at"] = 4102444800
+    elif race == "claimed":
+        expected.pop("dispatch_start_version")
+    elif race == "started":
+        expected["dispatch_start_version"] = "v1"
+    owner = "worker" if race in ("claimed", "already_assigned") else None
+
+    async def refresh(obj, **kwargs):
+        assert kwargs["with_for_update"] is True
+        with Session(db.bind) as other:
+            other.execute(update(Task).where(Task.id == 7).values(
+                metadata_info=expected, assigned_to=owner, status=TaskStatus.IN_PROGRESS))
+            other.commit()
+        db.refresh(obj, **kwargs)
+
+    api.refresh.side_effect = refresh
+    request = SimpleNamespace(headers={}, json=AsyncMock(return_value={"auto_dispatch": True}))
+    call = route.update_task_status(7, "in_progress", None, api, {"username": "a", "permissions": []}, request)
+    if race in ("started", "claimed"):
+        with pytest.raises(HTTPException) as err:
+            await call
+        assert err.value.status_code == 409
+    else:
+        result = await call
+        assert {c.id for c in result.comments} == {1, 4, 5}
+    db.refresh(task)
+    assert task.assigned_to == owner
+    assert task.metadata_info == expected
+    ticket_service._publish_new_ticket_to_assigner.assert_not_awaited()
+    TicketService._notify_principal_key.assert_not_awaited()
+    route.ws_broadcast_task_updated.assert_not_awaited()
+    route.OperationLogService.log.assert_not_awaited()
+    route._add_system_comment.assert_not_awaited()
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_active_start_is_retired_by_assignment_or_pause(local, monkeypatch, manual):
+    from unittest.mock import Mock
+    from app.core import user_identity
+    from app.modules.tasks.services import ticket_service
+    from ai.agents.AiDiagnosisPlatform.assigner.pipeline.worker import AssignmentWorker
+
+    db, api = local
+    task = db.get(Task, 7)
+    task.status = TaskStatus.IN_PROGRESS
+    task.curr_step_id = 12
+    task.metadata_info = {"dispatch_start_version": "v1", "dispatch_version": "v1", "other": 1}
+    db.commit()
+    monkeypatch.setattr(user_identity, "to_user_id", lambda value: value)
+    monkeypatch.setattr(ticket_service, "_cancel_reminders_safely", Mock())
+    monkeypatch.setattr(TicketService, "_notify_principal_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(ticket_service.NotificationUtils, "send_ticket_update_notification", AsyncMock())
+    monkeypatch.setattr(ticket_service, "_publish_new_ticket_to_assigner", AsyncMock())
+
+    if manual:
+        await TicketService.update_ticket_status(api, 7, TaskStatus.IN_PROGRESS, assigned_to="human")
+    else:
+        await TicketService.update_ticket_status(api, 7, TaskStatus.PENDING)
+        assert task.status == TaskStatus.PENDING
+        await TicketService.update_ticket_status(api, 7, TaskStatus.IN_PROGRESS)
+    db.refresh(task)
+    assert task.status == TaskStatus.IN_PROGRESS
+    assert task.assigned_to == ("human" if manual else None)
+    assert task.metadata_info == {"dispatch_version": "v1", "other": 1}
+    assert not AssignmentWorker._claim_unassigned(db, 7, "late", "v1")
+    ticket_service._publish_new_ticket_to_assigner.assert_not_awaited()
