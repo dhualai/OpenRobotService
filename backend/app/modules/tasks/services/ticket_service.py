@@ -1343,6 +1343,19 @@ class TicketService:
             'resolvedAt': (Ticket.resolved_at, 'datetime'),
             'closedAt': (Ticket.closed_at, 'datetime'),
             'deadlineAt': (Ticket.deadline_at, 'datetime'),
+            # 业务周期（本周/本月/本年）统一比较的时间基准：
+            # 需求单/版本单按「要上的时间」（期望交付日 / 计划发布时间），其余工单按创建时间；
+            # 特殊日期为空时回退创建时间，保证每张单都能被周期过滤命中。
+            'bizPeriodAt': (
+                case(
+                    (
+                        Ticket.task_type.in_([TaskType.REQUIREMENT, TaskType.RELEASE]),
+                        func.coalesce(Ticket.expected_delivery_date, Ticket.planned_release_at, Ticket.created_at),
+                    ),
+                    else_=Ticket.created_at,
+                ),
+                'datetime',
+            ),
             # 回合协商：支持按"最近改 step 的操作方侧标识"过滤（assigned/creator）
             'stepUpdatedBy': (Ticket.step_last_updated_by, 'enum'),
             'currStepId': (Ticket.curr_step_id, 'number'),
@@ -1387,6 +1400,27 @@ class TicketService:
             for sort in filter_request.sorts:
                 field = sort.field
                 direction = sort.direction.lower()
+
+                # 「已到期优先」：deadline 已过且仍在办的工单置顶（「待我处理」分类下前端附加此排序键）。
+                # DB 会话固定 UTC（db.py 的 _ensure_utc_session），func.now() 与 naive UTC 的 deadline_at 可直接比较；
+                # 到期口径与 get_user_ticket_stats 一致（不含 pending_requested 时亦保守加入）。
+                if field == 'overdueFirst':
+                    overdue_flag = case(
+                        (
+                            and_(
+                                Ticket.deadline_at.isnot(None),
+                                Ticket.deadline_at < func.now(),
+                                Ticket.status.in_([
+                                    TicketStatus.NEW, TicketStatus.IN_PROGRESS,
+                                    TicketStatus.PENDING_REQUESTED, TicketStatus.PENDING,
+                                ]),
+                            ),
+                            0,
+                        ),
+                        else_=1,
+                    )
+                    query = query.order_by(overdue_flag.asc() if direction == 'asc' else overdue_flag.desc())
+                    continue
 
                 if field not in FIELD_MAPPING:
                     continue

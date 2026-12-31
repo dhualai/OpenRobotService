@@ -118,6 +118,7 @@ const LearningReviewDetail = lazyImport(() => import('@/pages/learning/LearningR
 const LearnerStudy = lazyImport(() => import('@/pages/learning/LearnerStudy'));
 const LearnerWrongbook = lazyImport(() => import('@/pages/learning/LearnerWrongbook'));
 const LearnerLeaderboard = lazyImport(() => import('@/pages/learning/LearnerLeaderboard'));
+const AgvPvzGame = lazyImport(() => import('@/pages/learning/AgvPvzGame'));
 // 我的历史奖励（微信商家转账 · 提现入口）：直挂根路由，保留底部 Tab 可点
 const MyRewards = lazyImport(() => import('@/pages/rewards/MyRewards'));
 const KnowledgeContribute = lazyImport(() => import('@/pages/knowledge/KnowledgeContribute'));
@@ -141,6 +142,7 @@ const AdminEntries = lazyImport(() => import('@/pages/admin/AdminEntries'));
 // USP 插件中心（后台管理 → 其他 → USP插件中心；全屏页，自带底部三 Tab）
 const PluginCenterPage = lazyImport(() => import('@/pages/plugins/PluginCenterPage'));
 const QuestionGeneration = lazyImport(() => import('@/pages/admin/learning/QuestionGeneration'));
+const AgvQuizManage = lazyImport(() => import('@/pages/admin/AgvQuizManage'));
 const DispatchDev = lazyImport(() => import('@/pages/admin/DispatchDev'));
 const TaskPolicyPage = lazyImport(() => import('@/pages/admin/TaskPolicyPage'));
 const QrcodeManage = lazyImport(() => import('@/pages/admin/QrcodeManage'));
@@ -248,6 +250,8 @@ const router = createBrowserRouter([
           { path: 'tasks/learning/reviews/:taskId', element: <LearningReviewDetail /> },
           { path: 'tasks/learning/wrongbook', element: <LearnerWrongbook /> },
           { path: 'tasks/learning/leaderboard', element: <LearnerLeaderboard /> },
+          // AGV 阳光保卫战（植物大战僵尸玩法，在 :articleId 之前注册，避免被贪婪匹配）
+          { path: 'tasks/learning/agv-game', element: <AgvPvzGame /> },
           { path: 'tasks/learning/:articleId', element: <LearnerStudy /> },
           { path: 'tasks/:id', element: <TaskDetailPage /> },
           { path: 'tasks/:id/operations', element: <OperationLogsPage /> },
@@ -294,6 +298,7 @@ const router = createBrowserRouter([
               { path: 'entries', element: <AdminEntries /> },
               { path: 'entries/:category', element: <AdminEntries /> },
               { path: 'question-generation', element: <QuestionGeneration /> },
+{ path: 'agv-quiz-manage', element: <AgvQuizManage /> },
               {
                 element: <AdminLayout />,
                 children: [

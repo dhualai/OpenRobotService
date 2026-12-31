@@ -166,6 +166,47 @@ describe('buildRelevanceFilters', () => {
     ]);
   });
 
+  it('participated：默认细分「我项目的」（projectId 命中名下项目），空项目回退不限制', () => {
+    expect(buildRelevanceFilters('participated', 'u1', ['p1', 'p2'])).toEqual([
+      {
+        or: [
+          { field: 'projectId', op: 'eq', value: 'p1' },
+          { field: 'projectId', op: 'eq', value: 'p2' },
+        ],
+      },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [])).toEqual([]);
+  });
+
+  it('participated 细分：created = 我创建的 / assigned = 我处理过的 / commented = 我评论的 / followed = 我关注的', () => {
+    expect(buildRelevanceFilters('participated', 'u1', ['p1'], 'created')).toEqual([
+      { field: 'createdBy', op: 'eq', value: 'u1' },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', ['p1'], 'assigned')).toEqual([
+      { field: 'assignedTo', op: 'eq', value: 'u1' },
+    ]);
+    // commented/followed 的 value 仅为占位，真实用户由后端按 token 解析
+    expect(buildRelevanceFilters('participated', 'u1', [], 'commented')).toEqual([
+      { field: 'participatedBy', op: 'eq', value: true },
+    ]);
+    expect(buildRelevanceFilters('participated', 'u1', [], 'followed')).toEqual([
+      { field: 'followedBy', op: 'eq', value: true },
+    ]);
+  });
+
+  it('participated 细分缺 username：created/assigned 回退项目维度，不退化为全量', () => {
+    expect(buildRelevanceFilters('participated', '', ['p1'], 'created')).toEqual([
+      {
+        or: [{ field: 'projectId', op: 'eq', value: 'p1' }],
+      },
+    ]);
+    expect(buildRelevanceFilters('participated', '', ['p1'], 'assigned')).toEqual([
+      {
+        or: [{ field: 'projectId', op: 'eq', value: 'p1' }],
+      },
+    ]);
+  });
+
   it('related：始终排除已收藏（转移到「我关注的」），其他分类不受影响', () => {
     const conds = buildRelevanceFilters('related', 'u1', []);
     // 原有「与我相关」OR 分支保留

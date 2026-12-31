@@ -40,10 +40,9 @@ import { getProductTicketTone } from './taskCardTone';
 import PersonArrow from '@/shared/components/PersonArrow';
 import { isSameUser } from '@/shared/utils/userIdentity';
 import { avatarUrl } from '@/api/profile';
-import { useHorizontalScroll } from '@/shared/hooks/useHorizontalScroll';
 import SubscriptionReminder from '@/shared/components/SubscriptionReminder';
 import { getMyProjects, type ProjectItem } from '@/api/projects';
-import { uploadCommentAttachment, getMyFollowupsCount, dismissRelatedTicket } from '@/api/ticket';
+import { uploadCommentAttachment, dismissRelatedTicket } from '@/api/ticket';
 import type { OnBehalfCandidate } from '@/api/ticket';
 import OnBehalfSelect from '@/shared/components/OnBehalfSelect';
 import ProjectSelect from '@/shared/components/ProjectSelect';
@@ -63,6 +62,8 @@ interface Ticket {
   id: string; title: string; description: string; status: string; priority: string;
   ticket_type: string; project_name?: string; assignee_name?: string; reporter_name?: string;
   contact?: string; created_at: string; updated_at: string;
+  /** 最晚解决时间（naive UTC 串，见后端 TicketListItemResponse.deadline_at） */
+  deadline_at?: string | null;
   /** 扩展元数据：知识补充工单带 ticket_kind=kb_supplement / kb_no（卡片标签用） */
   metadata_info?: Record<string, unknown>;
   created_by?: string; created_by_name?: string;
@@ -106,6 +107,68 @@ const ALL_PRIORITY_VALUES: string[] = Object.keys(PRIORITY_DISPLAY_MAP);
 // 取 TICKET_TYPE_VALUE_MAP 的值集（与后端 TaskType 枚举一致），排除仅做展示用的 question 别名
 const ALL_TYPE_VALUES: string[] = Object.values(TICKET_TYPE_VALUE_MAP);
 
+// 「工作分类」产品工单 = 需求单 / 缺陷（BUG）单 / 版本单，其余工单类型归项目工单
+const PRODUCT_WORK_TYPES: string[] = ['requirement', 'bug', 'release'];
+// 「已到期」口径：截止时间已过且状态仍在办（不含 resolved/closed/cancelled/archived 等终态），
+// 与后端 get_user_ticket_stats / 「已到期优先」排序的 overdueFirst 口径一致
+const OVERDUE_STATUSES: string[] = ['new', 'in_progress', 'pending_requested', 'pending'];
+
+// 业务周期选项：默认「本周」（按本周过滤）；下拉可切换 不限 / 本周 / 本月 / 本年；value 为空 = 不限
+const BIZ_CYCLE_OPTIONS: Array<{ value: '' | 'week' | 'month' | 'year'; label: string }> = [
+  { value: '', label: '不限' },
+  { value: 'week', label: '本周' },
+  { value: 'month', label: '本月' },
+  { value: 'year', label: '本年' },
+];
+
+// 「我参与过」细分选项（图 1 红框样式：切到「我参与过」后展示，默认「我项目的」）；
+// 过滤口径见 ticketFilters.buildRelevanceFilters 的 participated 分支
+const PARTICIPATED_SUB_OPTIONS: Array<{ value: 'created' | 'assigned' | 'commented' | 'followed' | 'project'; label: string }> = [
+  { value: 'created', label: '我创建的' },
+  { value: 'assigned', label: '我处理过的' },
+  { value: 'commented', label: '我评论的' },
+  { value: 'followed', label: '我关注的' },
+  { value: 'project', label: '我项目的' },
+];
+// 入口按钮文案：与当前周期一致；默认（week）显示「本周」，选「不限」显示「不限」
+const bizCycleLabel = (cycle: string): string =>
+  BIZ_CYCLE_OPTIONS.find((o) => o.value === cycle)?.label || '本周';
+
+// 本地时间补零格式化（YYYY-MM-DDTHH:mm，供 toBoundaryISO 转 naive UTC）
+const fmtLocalDatetime = (d: Date): string => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+// 业务周期起止（本地时区边界 → naive UTC 串，与后端 DATETIME 列直接可比）：
+// 周 = 本周一 00:00 → 下周一 00:00；月 = 本月 1 日 → 下月 1 日；年 = 1 月 1 日 → 次年 1 月 1 日
+const bizCycleRange = (cycle: 'week' | 'month' | 'year'): { start: string; end: string } => {
+  const now = new Date();
+  const start = new Date(now);
+  const end = new Date(now);
+  if (cycle === 'week') {
+    const dayFromMonday = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - dayFromMonday);
+    start.setHours(0, 0, 0, 0);
+    end.setTime(start.getTime());
+    end.setDate(end.getDate() + 7);
+  } else if (cycle === 'month') {
+    start.setDate(1);
+    start.setHours(0, 0, 0, 0);
+    end.setTime(start.getTime());
+    end.setMonth(end.getMonth() + 1);
+  } else {
+    start.setMonth(0, 1);
+    start.setHours(0, 0, 0, 0);
+    end.setTime(start.getTime());
+    end.setFullYear(end.getFullYear() + 1);
+  }
+  return {
+    start: toBoundaryISO(fmtLocalDatetime(start), false),
+    end: toBoundaryISO(fmtLocalDatetime(end), false),
+  };
+};
+
 // 从 URL 查询参数解析筛选状态的工具函数
 const parseFilterFromUrl = (params: URLSearchParams) => {
   const rawRelevance = params.get('relevance') || 'mine';
@@ -139,12 +202,34 @@ const parseFilterFromUrl = (params: URLSearchParams) => {
     const parsed = rawType.split(',').map((s) => s.trim()).filter(Boolean);
     typeFilter = parsed.length > 0 ? parsed : [...ALL_TYPE_VALUES];
   }
+  // 相关性分类已简化为两个 tab（待我处理 / 我参与过）；URL 中的旧分类值（related/followed 等）
+  // 统一回退为「待我处理」，避免旧链接进入无选项可点的死状态。
+  const rawRelevanceParam = params.get('relevance') || 'mine';
+  const rawRelevance = rawRelevanceParam === 'participated' ? 'participated' : 'mine';
+  // 业务周期：默认「本周」（按本周过滤）；week/month/year 之一；cycle=all 表示不限
+  const rawBizCycleParam = params.get('cycle');
+  const bizCycle = rawBizCycleParam === 'all'
+    ? ''
+    : (['week', 'month', 'year'] as const).includes(rawBizCycleParam as 'week')
+      ? rawBizCycleParam as string
+      : 'week';
+  // 工作分类：记录被取消的分类（product = 排除产品工单只显项目；project = 排除项目工单只显产品）；空 = 全部
+  const rawBizCategory = params.get('category') || '';
+  const bizCategory = rawBizCategory === 'product' || rawBizCategory === 'project' ? rawBizCategory : '';
+  // 「我参与过」细分：created/assigned/commented/followed/project；默认 project（我项目的）
+  const rawSubParam = params.get('sub');
+  const subFilter = (['created', 'assigned', 'commented', 'followed', 'project'] as const).includes(rawSubParam as 'created')
+    ? rawSubParam as string
+    : 'project';
   return {
     search: params.get('q') || '',
     statusFilter,
     priorityFilter,
     typeFilter,
     relevanceFilter: rawRelevance,
+    bizCycle,
+    bizCategory,
+    subFilter,
     // 项目过滤：空数组表示「全部」（不过滤）；URL 为逗号分隔项目 id（兼容旧的单 id）
     projectFilter: (params.get('project') || '').split(',').map((s) => s.trim()).filter(Boolean),
     // 处理人过滤：空字符串表示「全部」（不过滤）；值为处理人 username
@@ -300,6 +385,8 @@ function DateRangeField({ startValue, endValue, onStartChange, onEndChange, star
 const buildFilterParams = (filter: {
   search: string; statusFilter: string[]; priorityFilter: string[]; typeFilter: string[];
   relevanceFilter: string; projectFilter: string[]; assigneeFilter: string; creatorFilter: string;
+  bizCycle: string; bizCategory: string;
+  subFilter: string;
   createdStart: string; createdEnd: string; resolvedStart: string; resolvedEnd: string; closedStart: string; closedEnd: string;
   page: number; sortBy: string; sortOrder: string; view: 'flat' | 'relation';
 }) => {
@@ -323,6 +410,12 @@ const buildFilterParams = (filter: {
     params.set('type', filter.typeFilter.join(','));
   }
   if (filter.relevanceFilter !== 'mine') params.set('relevance', filter.relevanceFilter);
+  // 业务周期：默认「本周」不写 URL；「不限」写 cycle=all（区分于缺失=默认本周）
+  if (filter.bizCycle === '') params.set('cycle', 'all');
+  else if (filter.bizCycle !== 'week') params.set('cycle', filter.bizCycle);
+  if (filter.bizCategory) params.set('category', filter.bizCategory);
+  // 「我参与过」细分：默认「我项目的」不写 URL，其余细分写入
+  if (filter.subFilter && filter.subFilter !== 'project') params.set('sub', filter.subFilter);
   // 项目过滤：非空时才输出（空 = 全部）；多个 id 用逗号拼接
   if (filter.projectFilter.length > 0) params.set('project', filter.projectFilter.join(','));
   // 处理人过滤：非空时才输出（空 = 全部）
@@ -345,13 +438,30 @@ const buildFilterParams = (filter: {
   return params.toString();
 };
 
+// 解析 deadline_at（naive UTC 串）为毫秒时间戳：无时区后缀时补 Z 按 UTC 解析，
+// 避免被浏览器当本地时间误判（提前 8 小时判为已到期）。
+const parseDeadlineMs = (v: string): number => {
+  const normalized = /(Z|[+-]\d{2}:\d{2})$/.test(v) ? v : `${v}Z`;
+  return Date.parse(normalized);
+};
+
 // 马卡龙极简工单卡片：状态为唯一带色文字（蓝阶），优先级蓝阶色块，
 // 头像统一灰底白字（无头像时）/ 圆形头像图片（有 avatar_resource_id 时），
 // 信息层级靠字号与字重区分（参考 macaron-minimal-ui 设计）。
 // memo 包装：轮询回包数据不变时（sameTicketItems 复用旧引用）跳过卡片重渲染。
-const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary, dismissible, onDismissRelated }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number }; dismissible?: boolean; onDismissRelated?: (id: string) => void }) {
+const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserId, currentUsername, onToggleFollow, onLocateParticipant, dep, toggle, childSummary, dismissible, onDismissRelated, overdueHighlight }: { t: Ticket; onOpen: (id: string) => void; avatarMap?: AvatarMap; currentUserId?: string; currentUsername?: string; onToggleFollow?: (id: string, follow: boolean) => void; onLocateParticipant?: (id: string, p: ParticipantItem) => void; dep?: DepRef<Ticket> | null; toggle?: { expanded: boolean; onToggle: () => void }; childSummary?: { done: number; total: number }; dismissible?: boolean; onDismissRelated?: (id: string) => void; overdueHighlight?: boolean }) {
   const creator = t.created_by_name || t.created_by || '-';
   const assignee = t.assigned_to_name || t.assigned_to || '-';
+  // 「已到期」：截止时间已过且状态仍在办（口径与后端 overdueFirst 排序一致）。
+  const isOverdue = !!t.deadline_at
+    && OVERDUE_STATUSES.includes(t.status)
+    && parseDeadlineMs(t.deadline_at) < Date.now();
+  // 右上角类型标签文案（图 1 样式：收藏星标左侧）：知识补充单显示「知识补充 · #kb号」，其余显示工单类型名
+  const isKbSupplement = t.metadata_info?.ticket_kind === 'kb_supplement';
+  const kbNo = t.metadata_info?.kb_no;
+  const typeTagLabel = isKbSupplement
+    ? `知识补充${typeof kbNo === 'number' ? ` · #${kbNo}` : ''}`
+    : TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他';
   // 收集需要从参与人堆叠中排除的身份 key：处理人 + 发起人（他们有独立展示区，
   // 如果也发过评论会被后端纳入 participants，重复显示头像）。
   // 同时覆盖 username / user_id / 显示名三种口径，防止数据库混用导致漏排除。
@@ -391,11 +501,15 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
   return (
     <div
       data-testid={`task-card-${t.id}`}
-      className="task-card2"
+      className={`task-card2${overdueHighlight && isOverdue ? ' task-card2--overdue-flash' : ''}`}
       data-ticket-type={t.ticket_type}
       data-product-tone={getProductTicketTone(t)}
       onClick={() => onOpen(t.id)}
     >
+      {/* 「已到期」角标（图 2 样式）：贴在卡片左上角边框上（半悬在边框外），配合红色闪烁边框提醒优先处理 */}
+      {overdueHighlight && isOverdue && (
+        <span className="task-card2__overdue-tag" title="已超过最晚解决时间">已到期</span>
+      )}
       <div className="task-card2__head" style={dep ? { position: 'relative' } : undefined}>
         {/* 依赖引用行：水平居中在 status 标签与 type/star 之间 */}
         {dep && (
@@ -510,19 +624,7 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
           <span className="task-card2__priority" data-priority={(t.priority || '').toLowerCase()}>
             {PRIORITY_DISPLAY_MAP[t.priority] || t.priority || '中'}
           </span>
-          {/* 知识补充工单：卡片上标明来源与专属号（进入后是精简详情视图） */}
-          {t.metadata_info?.ticket_kind === 'kb_supplement' && (
-            <span
-              title="知识补充工单"
-              style={{
-                display: 'inline-flex', alignItems: 'center', padding: '1px 7px', borderRadius: 999,
-                fontSize: 11.5, fontWeight: 600, color: '#0e7490', background: '#e0f2fe',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              知识补充{typeof t.metadata_info.kb_no === 'number' ? ` · #${t.metadata_info.kb_no}` : ''}
-            </span>
-          )}
+
           {/* 代他人提单：待我跟进（品牌色圆点角标，与底部导航角标同配色） */}
           {t.is_principal && t.proxy_relation_status === 'pending' && (
             <span
@@ -593,11 +695,14 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
             </span>
           )}
         </div>
-        <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* 知识补充单 & 需求单 & 版本单 & 基线缺陷：类型标签移到底部 meta 行，header 右侧不再渲染 */}
-          {t.metadata_info?.ticket_kind !== 'kb_supplement' && t.ticket_type !== 'requirement' && t.ticket_type !== 'release' && t.ticket_type !== 'fix' && (
-            <span className="task-card2__type">{TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || t.ticket_type || '其他'}</span>
-          )}
+        <div style={dep ? { width: '45%', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 0, minWidth: 0 } : { display: 'flex', alignItems: 'center', gap: 6 }}>
+          {/* 工单类型：所有工单统一显示在右上角（收藏星标左侧，图 1 样式） */}
+          <span
+            className={`task-card2__type${isKbSupplement ? ' task-card2__type--kb' : ''}`}
+            title={isKbSupplement ? '知识补充工单' : `工单类型：${typeTagLabel}`}
+          >
+            {typeTagLabel}
+          </span>
           {/* 仅「与我相关」视图：双勾图标标记已读后从我的列表移除（只影响当前用户） */}
           {dismissible && onDismissRelated && (
             <button
@@ -703,48 +808,9 @@ const TicketCard = memo(function TicketCard({ t, onOpen, avatarMap, currentUserI
         </div>
       )}
 
-      {/* 编号 · 类型 · 项目 · 日期 */}
+      {/* 编号 · 项目 · 日期（类型标签已统一移到右上角，见 task-card2__type） */}
       <div className="task-card2__meta">
         <span className="task-card2__meta-id">#{String(t.id).slice(0, 8)}</span>
-        {/* 需求单：类型标签在 meta 行中间 */}
-        {t.ticket_type === 'requirement' && (
-          <span
-            style={{
-              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--product-ticket-soft, var(--requirement-soft))', color: 'var(--product-ticket-text, var(--requirement-text))',
-              fontWeight: 600, whiteSpace: 'nowrap',
-              letterSpacing: 1,
-            }}
-          >
-            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '需求单'}
-          </span>
-        )}
-        {/* 版本单：类型标签在 meta 行中间 */}
-        {t.ticket_type === 'release' && (
-          <span
-            style={{
-              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--product-ticket-soft, var(--release-soft))', color: 'var(--product-ticket-text, var(--release-text))',
-              fontWeight: 600, whiteSpace: 'nowrap',
-              letterSpacing: 1,
-            }}
-          >
-            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '版本单'}
-          </span>
-        )}
-        {/* 基线缺陷：类型标签在 meta 行中间 */}
-        {t.ticket_type === 'fix' && (
-          <span
-            style={{
-              fontSize: 10.5, padding: '1px 8px', borderRadius: 999,
-              background: 'var(--product-ticket-soft, var(--fix-soft))', color: 'var(--product-ticket-text, var(--fix-text))',
-              fontWeight: 600, whiteSpace: 'nowrap',
-              letterSpacing: 1,
-            }}
-          >
-            {TICKET_TYPE_DISPLAY_MAP[t.ticket_type] || '基线缺陷'}
-          </span>
-        )}
         {t.project_name && <span className="task-card2__meta-project">{t.project_name}</span>}
         {childSummary && (
           <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
@@ -773,6 +839,7 @@ function RelationList({
   onLocateParticipant,
   dismissible,
   onDismissRelated,
+  overdueHighlight,
 }: {
   rows: RelationRow<Ticket>[];
   collapsed: Set<string>;
@@ -785,6 +852,7 @@ function RelationList({
   onLocateParticipant?: (id: string, p: ParticipantItem) => void;
   dismissible?: boolean;
   onDismissRelated?: (id: string) => void;
+  overdueHighlight?: boolean;
 }) {
   return (
     <div style={{ marginTop: 4 }}>
@@ -825,6 +893,7 @@ function RelationList({
               childSummary={r.childCount ? { done: r.childDone, total: r.childCount } : undefined}
               dismissible={dismissible}
               onDismissRelated={onDismissRelated}
+              overdueHighlight={overdueHighlight}
             />
           </div>
         );
@@ -841,7 +910,7 @@ function RelationList({
 // 默认单选（处理人 / 创建人）；multiple 时用于项目多选，点选项不关面板，点「全部」清空并关闭。
 // 面板通过 portal 渲染到 body 以绕开 chip 容器的 overflow 裁剪。
 function ChipDropdown({
-  label, active, options, selectedValue, searchPlaceholder, emptyText, onSelect, multiple = false,
+  label, active, options, selectedValue, searchPlaceholder, emptyText, onSelect, multiple = false, searchable = true,
 }: {
   label: string;
   active: boolean;
@@ -851,6 +920,8 @@ function ChipDropdown({
   emptyText: string;
   onSelect: (value: string) => void;
   multiple?: boolean;
+  /** 是否展示搜索框（选项少的下拉可关闭，避免软键盘弹出打断选择） */
+  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -898,12 +969,13 @@ function ChipDropdown({
     openedAtRef.current = Date.now();
   }, []);
 
-  // 面板展开时聚焦搜索框（延迟一帧，避免与打开面板的 click 冲突）
+  // 面板展开时聚焦搜索框（延迟一帧，避免与打开面板的 click 冲突）；
+  // searchable=false 时无搜索框，不聚焦（否则移动端软键盘会直接弹起）。
   useEffect(() => {
-    if (!open) return;
+    if (!open || !searchable) return;
     const id = setTimeout(() => searchInputRef.current?.focus(), 0);
     return () => clearTimeout(id);
-  }, [open]);
+  }, [open, searchable]);
 
   // 点击外部 / Esc / 滚动 / 窗口尺寸变化 关闭面板
   useEffect(() => {
@@ -955,16 +1027,18 @@ function ChipDropdown({
       </button>
       {open && coords && createPortal(
         <div ref={panelRef} className="chip-dropdown" style={{ top: coords.top, left: coords.left, minWidth: coords.minWidth, maxHeight: coords.maxHeight }}>
-          <div className="chip-dropdown__search">
-            <Search size={14} strokeWidth={2} />
-            <input
-              ref={searchInputRef}
-              className="chip-dropdown__search-input"
-              placeholder={searchPlaceholder}
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
-          </div>
+          {searchable && (
+            <div className="chip-dropdown__search">
+              <Search size={14} strokeWidth={2} />
+              <input
+                ref={searchInputRef}
+                className="chip-dropdown__search-input"
+                placeholder={searchPlaceholder}
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+              />
+            </div>
+          )}
           <div className="chip-dropdown__list">
             {filtered.length === 0 ? (
               <div className="chip-dropdown__empty">{emptyText}</div>
@@ -1118,9 +1192,7 @@ export default function TasksView() {
   const { username, userId, hasPermission, projectIds } = useAuthStore();
   const canManageTasks = hasPermission('frontend:develop');
 
-  // 状态/优先级筛选 chip 栏横向滚动（PC 桌面端滚轮/拖拽横滑，移动端原生触摸滑动）
-  const filterChipsRef = useRef<HTMLDivElement>(null);
-  useHorizontalScroll(filterChipsRef);
+  // 状态/优先级等快捷筛选 chip 行已移除（图 1 排版）：所有筛选能力统一收敛到「全量筛选」弹窗
   const canViewAllTasks = hasPermission('frontend:task:all');
 
   // 从 URL 初始化筛选状态
@@ -1167,6 +1239,12 @@ export default function TasksView() {
   // 工单类型多选过滤（全部选中时表示不过滤）
   const [typeFilter, setTypeFilter] = useState<string[]>(() => initialFilter.current.typeFilter);
   const [relevanceFilter, setRelevanceFilter] = useState(() => initialFilter.current.relevanceFilter);
+  // 业务周期：'' = 不限（入口显示「本周」占位），week/month/year 为实际过滤
+  const [bizCycle, setBizCycle] = useState<string>(() => initialFilter.current.bizCycle);
+  // 工作分类：'' = 不限；product = 产品工单（需求/缺陷/版本）；project = 项目工单（其余）
+  const [bizCategory, setBizCategory] = useState<string>(() => initialFilter.current.bizCategory);
+  // 「我参与过」细分：created/assigned/commented/followed/project；默认 project（我项目的）
+  const [subFilter, setSubFilter] = useState<string>(() => initialFilter.current.subFilter);
   const statusFilter = statuses[statusGroup(relevanceFilter)];
   // 项目过滤：空数组 = 「全部」；否则为选中项目的 id 列表
   const [projectFilter, setProjectFilter] = useState<string[]>(() => initialFilter.current.projectFilter);
@@ -1411,23 +1489,16 @@ export default function TasksView() {
   const isFetchingRef = useRef(false);
   const fetchTicketsRef = useRef<typeof fetchTickets>(async () => {});
 
-  // 各分类（全部/项目相关/待我处理/与我相关）的工单条数，用于筛选条目的右上角角标
+  // 各分类（待我处理 / 我参与过）的工单条数，用于分类 tab 右上角角标
   const [relevanceCounts, setRelevanceCounts] = useState<Record<string, number>>({});
-  // 代他人提单：「待我跟进」数（我是被代理人且关系 pending）。
-  // 与 relevanceCounts 分开：它由专用接口直出，且决定「待我跟进」分类是否出现。
-  const [followupCount, setFollowupCount] = useState(0);
-
-  const fetchFollowupCount = useCallback(async () => {
-    if (!username && !userId) return;
-    try {
-      const { count } = await getMyFollowupsCount();
-      setFollowupCount(count || 0);
-    } catch {
-      // 静默失败：角标非关键路径，不打扰列表渲染
-    }
-  }, [username, userId]);
   const countsFetchingRef = useRef(false);
   const fetchCountsRef = useRef<() => Promise<void>>(async () => {});
+
+  // 「我参与过」细分（我创建的/我处理过的/我评论的/我关注的/我项目的）的工单条数角标；
+  // 仅「我参与过」tab 展示，口径与列表一致（细分维度 + 状态/周期/分类等叠加筛选）
+  const [subCounts, setSubCounts] = useState<Record<string, number>>({});
+  const subCountsFetchingRef = useRef(false);
+  const fetchSubCountsRef = useRef<() => Promise<void>>(async () => {});
 
   // 新建工单悬浮按钮：液态玻璃质感 + 可拖动（拖动超过阈值视为拖拽，不触发点击）
   const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(null);
@@ -1513,6 +1584,20 @@ export default function TasksView() {
     if (creatorFilter) {
       filters.push({ field: 'createdBy', op: 'eq', value: creatorFilter });
     }
+    // 业务周期（本周/本月/本年）：统一按后端 bizPeriodAt 过滤——
+    // 需求单/版本单用「要上的时间」（期望交付日 / 计划发布时间），其余工单用创建时间。
+    if (bizCycle) {
+      const { start, end } = bizCycleRange(bizCycle as 'week' | 'month' | 'year');
+      filters.push({ field: 'bizPeriodAt', op: 'ge', value: start });
+      filters.push({ field: 'bizPeriodAt', op: 'lt', value: end });
+    }
+    // 工作分类：默认「全部」（两分类都高亮不过滤）；点击某分类 = 取消它（只显示另一分类），再点恢复。
+    // bizCategory 记录被取消的分类：'' = 全部；'product' = 排除产品（只显示项目工单）；'project' = 排除项目（只显示产品工单）
+    if (bizCategory === 'product') {
+      filters.push({ field: 'ticketType', op: 'not_in', value: [...PRODUCT_WORK_TYPES] });
+    } else if (bizCategory === 'project') {
+      filters.push({ field: 'ticketType', op: 'in', value: [...PRODUCT_WORK_TYPES] });
+    }
     // 创建时间过滤：精确到分钟。起始补 :00（含所选分钟）、结束补 :59（含所选分钟）。
     // 空值不施加条件；值格式 YYYY-MM-DDTHH:mm（兼容旧 YYYY-MM-DD）。
     if (createdStart) {
@@ -1536,7 +1621,7 @@ export default function TasksView() {
       filters.push({ field: 'closedAt', op: 'le', value: toBoundaryISO(closedEnd, true) });
     }
     return filters;
-  }, [search, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
+  }, [search, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter, bizCycle, bizCategory, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
   const fetchTickets = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -1544,10 +1629,16 @@ export default function TasksView() {
     isFetchingRef.current = true;
     try {
       // 相关性基础过滤（全部/项目相关/待我处理/与我相关）；
-      // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致。
+      // 「全部」无权限时按项目相关口径处理，与可见的分类选项一致；
+      // 「我参与过」额外传入细分维度（subFilter，默认「我项目的」）
       const relevanceKey = relevanceFilter === 'global' && !canViewAllTasks ? 'all' : relevanceFilter;
       const filters: TicketFilterCondition[] = [
-        ...buildRelevanceFilters(relevanceKey, userId || username, projectIds),
+        ...buildRelevanceFilters(
+          relevanceKey,
+          userId || username,
+          projectIds,
+          relevanceKey === 'participated' ? subFilter : undefined,
+        ),
         ...buildStatusFilterConditions(statusFilter, relevanceKey, ALL_STATUS_VALUES),
         ...listExtraFilters,
       ];
@@ -1560,6 +1651,11 @@ export default function TasksView() {
         deadline_at: 'deadlineAt',
       };
       const sorts = [{ field: sortFieldMap[sortBy] || 'updatedAt', direction: sortOrder }];
+      // 「待我处理」分类：已到期（截止已过且仍在办）的工单置顶，
+      // 后端 overdueFirst 排序键保证跨页稳定（第一排序键，其余排序不变）
+      if (relevanceKey === 'mine') {
+        sorts.unshift({ field: 'overdueFirst', direction: 'asc' });
+      }
 
       const data = await request<{ items: Ticket[]; total: number; related_tickets?: Ticket[] }>('/filter', {
         method: 'POST',
@@ -1582,8 +1678,8 @@ export default function TasksView() {
       setRelatedTickets(related);
       writeTasksListCache({
         key: buildTasksListCacheKeyFromState({
-          search, statusFilter, priorityFilter, typeFilter, relevanceFilter,
-          projectFilter, assigneeFilter, creatorFilter,
+          search, statusFilter, priorityFilter, typeFilter, relevanceFilter, subFilter,
+          projectFilter, assigneeFilter, creatorFilter, bizCycle, bizCategory,
           createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd,
           page, sortBy, sortOrder, view,
           user: userId || username || '',
@@ -1608,7 +1704,7 @@ export default function TasksView() {
         void fetchTicketsRef.current();
       } else setLoading(false);
     }
-  }, [page, listExtraFilters, relevanceFilter, username, userId, projectIds, sortBy, sortOrder, canViewAllTasks, view,
+  }, [page, listExtraFilters, relevanceFilter, subFilter, username, userId, projectIds, sortBy, sortOrder, canViewAllTasks, view,
     search, statusFilter, priorityFilter, typeFilter, projectFilter, assigneeFilter, creatorFilter,
     createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd]);
 
@@ -1623,10 +1719,15 @@ export default function TasksView() {
       Toast({ message: follow ? '关注失败，请重试' : '取消关注失败，请重试', theme: 'error' });
       return;
     }
-    // 刷新分类角标（不整表重拉，避免打断滚动位置）
+    // 刷新分类角标（不整表重拉，避免打断滚动位置）；「我参与过」细分角标随关注变化
     fetchCountsRef.current();
+    fetchSubCountsRef.current();
     // 正在「我关注的」视图取消关注：该卡片应从列表消失，静默重拉一次
     if (relevanceFilter === 'followed' && !follow) {
+      fetchTicketsRef.current(true);
+    }
+    // 「我参与过」的「我关注的」细分视图同理
+    if (relevanceFilter === 'participated' && subFilter === 'followed' && !follow) {
       fetchTicketsRef.current(true);
     }
     // 「与我相关」里收藏 = 转移到「我关注的」：立即从当前「与我相关」列表移出（不再占用）
@@ -1637,7 +1738,7 @@ export default function TasksView() {
       setRelevanceCounts((prev) => ({ ...prev, related: Math.max(0, (prev.related ?? 0) - 1) }));
       fetchTicketsRef.current(true);
     }
-  }, [relevanceFilter]);
+  }, [relevanceFilter, subFilter]);
 
   // 「与我相关」已读/移除：仅当前列表移除，失败回滚重拉
   const handleDismissRelated = useCallback(async (id: string) => {
@@ -1661,12 +1762,12 @@ export default function TasksView() {
   useEffect(() => {
     const newParams = buildFilterParams({
       search: searchInput, statusFilter, priorityFilter, typeFilter,
-      relevanceFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd, page, sortBy, sortOrder, view,
+      relevanceFilter, subFilter, projectFilter, assigneeFilter, creatorFilter, bizCycle, bizCategory, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd, page, sortBy, sortOrder, view,
     });
     if (newParams !== searchParams.toString()) {
       setSearchParams(newParams, { replace: true });
     }
-  }, [searchInput, statusFilter, priorityFilter, typeFilter, relevanceFilter, projectFilter, assigneeFilter, creatorFilter, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd, page, sortBy, sortOrder, view]);
+  }, [searchInput, statusFilter, priorityFilter, typeFilter, relevanceFilter, subFilter, projectFilter, assigneeFilter, creatorFilter, bizCycle, bizCategory, createdStart, createdEnd, resolvedStart, resolvedEnd, closedStart, closedEnd, page, sortBy, sortOrder, view]);
 
   useEffect(() => {
     const silent = silentFirstFetchRef.current;
@@ -1712,6 +1813,7 @@ export default function TasksView() {
       timer = setInterval(() => {
         fetchTicketsRef.current(true);
         fetchCountsRef.current();
+        fetchSubCountsRef.current();
       }, POLL_INTERVAL_MS);
     };
     const stop = () => {
@@ -1721,6 +1823,7 @@ export default function TasksView() {
       if (document.hidden) { stop(); return; }
       fetchTicketsRef.current(true);
       fetchCountsRef.current();
+      fetchSubCountsRef.current();
       start();
     };
     if (!document.hidden) start();
@@ -1775,22 +1878,12 @@ export default function TasksView() {
 
   
 
-  // 「全部」仅在用户拥有 frontend:task:all 权限时展示，用于查看全量工单。
-  const relevanceOptions = useMemo(() => {
-    const base = [
-      { value: 'all', label: '项目相关' },
-      { value: 'mine', label: '待我处理' },
-      { value: 'related', label: '与我相关' },
-      { value: 'followed', label: '我关注的' },
-      { value: 'archive_mine', label: '我沉淀的' },
-      { value: 'archive_review', label: '待我审核' },
-      // 代他人提单：他人代我提交、仍待我确认的单（pending）；有量时才出现，避免空分类占位
-      ...(followupCount > 0 ? [{ value: 'followup', label: '待我跟进' }] : []),
-    ];
-    return canViewAllTasks
-      ? [{ value: 'global', label: '全部' }, ...base]
-      : base;
-  }, [canViewAllTasks, followupCount]);
+  // 分类简化为两个 tab（待我处理 / 我参与过，图 1 样式）；其余分类（全部/项目相关/与我相关/
+  // 我关注的/我沉淀的/待我审核/待我跟进）不再在系统任务页暴露入口。
+  const relevanceOptions = useMemo(() => [
+    { value: 'mine', label: '待我处理' },
+    { value: 'participated', label: '我参与过' },
+  ], []);
 
   // 拉取各分类角标条数：与列表共用同一套过滤口径（含搜索/状态/优先级/类型/项目/人员/时间范围），
   // 仅相关性维度按各分类切换——这样角标数 = 「切到该分类后列表会显示的总数」，与列表动态对齐。
@@ -1844,11 +1937,47 @@ export default function TasksView() {
   useEffect(() => { fetchRelevanceCounts(); }, [fetchRelevanceCounts]);
   useEffect(() => { if (tasksRefreshKey > 0) fetchRelevanceCounts(); }, [tasksRefreshKey]);
 
-  // 「待我跟进」计数：与分类角标同生命周期（首次 + 轮询 + 外部刷新触发）
-  const fetchFollowupCountRef = useRef(fetchFollowupCount);
-  fetchFollowupCountRef.current = fetchFollowupCount;
-  useEffect(() => { fetchFollowupCount(); }, [fetchFollowupCount]);
-  useEffect(() => { if (tasksRefreshKey > 0) fetchFollowupCount(); }, [tasksRefreshKey, fetchFollowupCount]);
+  // 「我参与过」细分角标计数：与列表同一过滤口径（细分维度 + 状态/周期/分类等叠加），
+  // 批量接口一次网络往返取 5 个细分 total；仅在「我参与过」tab 下使用。
+  const fetchSubCounts = useCallback(async () => {
+    // 仅「我参与过」tab 使用细分角标；其他 tab 跳过，避免无谓请求
+    if (relevanceFilter !== 'participated') return;
+    if (subCountsFetchingRef.current) return;
+    subCountsFetchingRef.current = true;
+    try {
+      const queries = PARTICIPATED_SUB_OPTIONS.map((option) => ({
+        filters: [
+          ...buildRelevanceFilters('participated', userId || username, projectIds, option.value),
+          ...buildStatusFilterConditions(statusFilter, 'participated', ALL_STATUS_VALUES),
+          ...listExtraFilters,
+        ],
+        sorts: [],
+        page: 1,
+        size: 1,
+      }));
+      const totals = await request<number[]>('/filter/counts', {
+        method: 'POST',
+        body: JSON.stringify({ queries }),
+        skipCache: true,
+      });
+      const next: Record<string, number> = {};
+      PARTICIPATED_SUB_OPTIONS.forEach((option, i) => {
+        const v = totals?.[i];
+        if (typeof v === 'number') next[option.value] = v;
+      });
+      // 计数没变化时复用旧引用，避免轮询触发无效重渲染；整批失败保持旧角标
+      setSubCounts((prev) => (sameCounts(prev, next) ? prev : next));
+    } catch {
+      // 计数失败保持旧角标，不打扰页面
+    } finally {
+      subCountsFetchingRef.current = false;
+    }
+  }, [relevanceFilter, listExtraFilters, statusFilter, username, userId, projectIds]);
+  fetchSubCountsRef.current = fetchSubCounts;
+
+  // tab 切换 / 筛选变化 / 任务刷新时重算细分角标
+  useEffect(() => { fetchSubCounts(); }, [fetchSubCounts]);
+  useEffect(() => { if (tasksRefreshKey > 0) fetchSubCounts(); }, [tasksRefreshKey, fetchSubCounts]);
 
   const statusOptions = Object.entries(STATUS_DISPLAY_MAP).map(([value, label]) => ({ value, label }));
 
@@ -1863,6 +1992,7 @@ export default function TasksView() {
     { value: 'deadline_at', label: '截止时间' },
   ];
 
+  // 相关性分类已简化为「待我处理 / 我参与过」两个 tab，切换即生效并回到第一页
   const handleRelevanceChange = (value: string) => {
     setRelevanceFilter(value);
     setPage(1);
@@ -1878,15 +2008,6 @@ export default function TasksView() {
     setPage(1);
   };
 
-  // 当前选中项目的展示名（无选中回退「全部」；单选显示项目名；多选显示个数）
-  const selectedProjectLabel = useMemo(() => {
-    if (projectFilter.length === 0) return '全部';
-    if (projectFilter.length === 1) {
-      const p = myProjects.find((it) => it.id === projectFilter[0]);
-      return p ? (p.name || p.project_code || projectFilter[0]) : '全部';
-    }
-    return `${projectFilter.length} 个项目`;
-  }, [projectFilter, myProjects]);
 
   // 项目下拉选项：首项「全部」+ 名下项目（名称优先，回退编码）
   const projectOptions = useMemo<Array<{ value: string; label: string }>>(
@@ -1905,18 +2026,6 @@ export default function TasksView() {
     if (valid.length !== projectFilter.length) setProjectFilter(valid);
   }, [myProjects, projectFilter]);
 
-  // 处理人过滤：单选切换（传 username；空字符串 = 「全部」）。切换后回到第一页。
-  const handleAssigneeChange = (value: string) => {
-    setAssigneeFilter(value);
-    setPage(1);
-  };
-
-  // 当前选中处理人的展示名（无选中或 username 不在候选列表时回退为「全部」）
-  const selectedAssigneeLabel = useMemo(() => {
-    if (!assigneeFilter) return '全部';
-    const u = assignees.find((it) => it.username === assigneeFilter);
-    return u ? (u.name || u.username) : assigneeFilter;
-  }, [assigneeFilter, assignees]);
 
   // 处理人下拉选项：首项「全部」+ 候选用户（姓名优先，回退账号）
   const assigneeOptions = useMemo<Array<{ value: string; label: string }>>(
@@ -1935,17 +2044,6 @@ export default function TasksView() {
     if (!exists) setAssigneeFilter('');
   }, [assignees, assigneeFilter]);
 
-  // 创建人过滤：单选切换（传 username；空 = 「全部」），切换后回到第一页
-  const handleCreatorChange = (value: string) => {
-    setCreatorFilter(value);
-    setPage(1);
-  };
-  // 当前选中创建人的展示名（无选中或 username 不在候选列表时回退为「全部」）
-  const selectedCreatorLabel = useMemo(() => {
-    if (!creatorFilter) return '全部';
-    const u = assignees.find((it) => it.username === creatorFilter);
-    return u ? (u.name || u.username) : creatorFilter;
-  }, [creatorFilter, assignees]);
   // 创建人列表就绪后校验 URL 中的 creatorFilter，命中不到则回退为「全部」
   useEffect(() => {
     if (!creatorFilter || assignees.length === 0) return;
@@ -2339,7 +2437,7 @@ export default function TasksView() {
               <input
                 data-testid="tasks-search"
                 className="tasks-search"
-                placeholder="搜索工单（支持编号/标题，如 #123）…"
+                placeholder="搜索工单号、标题或项目…"
                 value={searchInput}
                 onChange={(e) => { setSearchInput(e.target.value); }}
               />
@@ -2387,6 +2485,39 @@ export default function TasksView() {
             ))}
           </div>
 
+          {/* 业务周期 / 工作分类 / 全量筛选：同一行（图 1 三行合并；标签名去掉，只留值）；
+              工作分类默认全部（两按钮都高亮），点击取消该分类、再点恢复 */}
+          <div className="tasks-view__cycle-row">
+            <ChipDropdown
+              label={bizCycleLabel(bizCycle)}
+              active
+              options={BIZ_CYCLE_OPTIONS}
+              selectedValue={bizCycle}
+              searchPlaceholder=""
+              emptyText="无周期选项"
+              searchable={false}
+              onSelect={(v) => { setBizCycle(v); setPage(1); }}
+            />
+            <span className="tasks-view__filter-divider" aria-hidden="true" />
+            <button
+              className={`tasks-view__filter-chip ${bizCategory !== 'product' ? 'is-active' : ''}`}
+              onClick={() => { setBizCategory((prev) => (prev === 'product' ? '' : 'product')); setPage(1); }}
+            >
+              产品工单
+            </button>
+            <button
+              className={`tasks-view__filter-chip ${bizCategory !== 'project' ? 'is-active' : ''}`}
+              onClick={() => { setBizCategory((prev) => (prev === 'project' ? '' : 'project')); setPage(1); }}
+            >
+              项目工单
+            </button>
+            <button className="tasks-filter-btn tasks-filter-btn--full" onClick={openFilterMenu}>
+              <SlidersHorizontal size={14} strokeWidth={2} />
+              <span>全量筛选</span>
+              <ChevronDown size={12} strokeWidth={2} />
+            </button>
+          </div>
+
           <div className="tasks-view__filter-row">
             <div ref={filterChipsRef} className="tasks-view__filter-chips">
               {relevanceOptions.map((option) => (
@@ -2406,91 +2537,48 @@ export default function TasksView() {
                 onClick={() => { handleStatusToggle('all'); }}
               >
                 全部
-              </button>
-              {statusOptions.map((option) => (
-                <button
-                  key={option.value}
-                  className={`tasks-view__filter-chip ${statusFilter.includes(option.value) ? 'is-active' : ''}`}
-                  onClick={() => { handleStatusToggle(option.value); }}
-                >
-                  {option.label}
-                </button>
-              ))}
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              {/* 工单类型过滤：多选 chip（全部 + 各类型），与状态/优先级同一模式 */}
+          {/* 相关性分类 tab（图 1 样式：选中黑底白字；数量角标贴 tab 边框右上角） */}
+          <div className="tasks-view__relevance-tabs" role="tablist" aria-label="工单相关性分类">
+            {relevanceOptions.map((option) => (
               <button
-                key="type_all"
-                className={`tasks-view__filter-chip ${sameSet(typeFilter, ALL_TYPE_VALUES) ? 'is-active' : ''}`}
-                onClick={() => { handleTypeToggle('all'); }}
+                key={option.value}
+                role="tab"
+                aria-selected={relevanceFilter === option.value}
+                className={`tasks-view__relevance-tab ${relevanceFilter === option.value ? 'is-active' : ''}`}
+                onClick={() => { handleRelevanceChange(option.value); }}
               >
-                全部
+                {option.label}
+                {typeof relevanceCounts[option.value] === 'number' && (
+                  <span className="tasks-count-badge">
+                    {relevanceCounts[option.value] > 999 ? '999+' : relevanceCounts[option.value]}
+                  </span>
+                )}
               </button>
-              {typeOptions.map((option) => (
+            ))}
+          </div>
+
+          {/* 「我参与过」细分行（图 1 红框样式：选中白底蓝框蓝字；数量角标贴按钮右上角） */}
+          {relevanceFilter === 'participated' && (
+            <div className="tasks-view__sub-tabs" role="tablist" aria-label="我参与过细分">
+              {PARTICIPATED_SUB_OPTIONS.map((option) => (
                 <button
                   key={option.value}
-                  className={`tasks-view__filter-chip ${typeFilter.includes(option.value) ? 'is-active' : ''}`}
-                  onClick={() => { handleTypeToggle(option.value); }}
+                  role="tab"
+                  aria-selected={subFilter === option.value}
+                  className={`tasks-view__sub-tab ${subFilter === option.value ? 'is-active' : ''}`}
+                  onClick={() => { setSubFilter(option.value); setPage(1); }}
                 >
                   {option.label}
-                </button>
-              ))}
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              {/* 项目过滤：内联下拉多选（首项「全部」+ 可搜索） */}
-              <ChipDropdown
-                label={selectedProjectLabel}
-                active={projectFilter.length > 0}
-                options={projectOptions}
-                selectedValue={projectFilter}
-                searchPlaceholder="搜索项目名称 / 编码…"
-                emptyText="未找到匹配项目"
-                onSelect={handleProjectChange}
-                multiple
-              />
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              {/* 处理人过滤：内联下拉（首项「全部」+ 可搜索） */}
-              <ChipDropdown
-                label={selectedAssigneeLabel}
-                active={!!assigneeFilter}
-                options={assigneeOptions}
-                selectedValue={assigneeFilter}
-                searchPlaceholder="搜索姓名 / 账号…"
-                emptyText="未找到匹配处理人"
-                onSelect={handleAssigneeChange}
-              />
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              {/* 创建人过滤：内联下拉（首项「全部」+ 可搜索） */}
-              <ChipDropdown
-                label={selectedCreatorLabel}
-                active={!!creatorFilter}
-                options={assigneeOptions}
-                selectedValue={creatorFilter}
-                searchPlaceholder="搜索姓名 / 账号…"
-                emptyText="未找到匹配创建人"
-                onSelect={handleCreatorChange}
-              />
-              <span className="tasks-view__filter-divider" aria-hidden="true" />
-              <button
-                key="priority_all"
-                className={`tasks-view__filter-chip ${sameSet(priorityFilter, ALL_PRIORITY_VALUES) ? 'is-active' : ''}`}
-                onClick={() => { handlePriorityToggle('all'); }}
-              >
-                全部
-              </button>
-              {priorityOptions.map((option) => (
-                <button
-                  key={option.value}
-                  className={`tasks-view__filter-chip ${priorityFilter.includes(option.value) ? 'is-active' : ''}`}
-                  onClick={() => { handlePriorityToggle(option.value); }}
-                >
-                  {option.label}
+                  {typeof subCounts[option.value] === 'number' && (
+                    <span className="tasks-count-badge">
+                      {subCounts[option.value] > 999 ? '999+' : subCounts[option.value]}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
-            <button className="tasks-filter-btn" onClick={openFilterMenu}>
-              <SlidersHorizontal size={14} strokeWidth={2} />
-              <span>筛选</span>
-            </button>
-          </div>
+          )}
+
         </div>
 
       {/* 视图切换：普通列表 / 关系列表（选中浅蓝底 + 蓝字） */}
@@ -2540,6 +2628,11 @@ export default function TasksView() {
         )}
       </div>
 
+      {/* 统计信息（图 1：「共 N 张工单」） */}
+      <div className="tasks-view__total" data-testid="tasks-total">
+        共 {total} 张工单
+      </div>
+
       {/* 工单卡片列表：唯一滚动区（进详情/返回滚动位置靠这个容器，见 tasksListScroll） */}
       <div className="tasks-list-section" data-testid="tasks-list-scroll">
         <div className="tasks-cards">
@@ -2558,6 +2651,7 @@ export default function TasksView() {
               onLocateParticipant={openParticipantDiscussion}
               dismissible={relevanceFilter === 'related'}
               onDismissRelated={handleDismissRelated}
+              overdueHighlight={relevanceFilter === 'mine'}
             />
           ) : (
             tickets.map((t) => (
@@ -2573,6 +2667,7 @@ export default function TasksView() {
                 dep={flatRefs.get(t.id) ?? null}
                 dismissible={relevanceFilter === 'related'}
                 onDismissRelated={handleDismissRelated}
+                overdueHighlight={relevanceFilter === 'mine'}
               />
             ))
           )}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Navbar, Loading, Toast } from 'tdesign-mobile-react';
-import { BookOpen, RefreshCw, CheckCircle, ChevronRight, ChevronDown, Trophy, Target, TrendingUp, Sparkles, BookX } from 'lucide-react';
+import { BookOpen, RefreshCw, CheckCircle, ChevronRight, ChevronDown, Trophy, Target, TrendingUp, Sparkles, BookX, Sun } from 'lucide-react';
 import { listLearnerArticles, getLearnerProgress, type LearnerArticleSummary, type LearnerProgress } from '@/api/learner';
 import './learner.css';
 import TaskCategoryTabs from '@/shared/components/TaskCategoryTabs';
@@ -131,6 +131,14 @@ export default function LearnerHome() {
         </div>
 
         <div className="learner-shortcuts">
+          <Link className="learner-wrongbook-entry learner-wrongbook-entry--game" to="/tasks/learning/agv-game">
+            <div className="learner-wrongbook-entry__icon"><Sun size={22} /></div>
+            <div className="learner-wrongbook-entry__text">
+              <strong>AGV 阳光保卫战</strong>
+              <span>向日葵采阳光答题，种植物大战僵尸</span>
+            </div>
+            <ChevronRight size={18} className="learner-wrongbook-entry__arrow" />
+          </Link>
           <Link className="learner-wrongbook-entry" to="/tasks/learning/leaderboard">
             <div className="learner-wrongbook-entry__icon"><Trophy size={22} /></div>
             <div className="learner-wrongbook-entry__text">

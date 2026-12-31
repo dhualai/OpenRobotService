@@ -15,6 +15,8 @@ from app.modules.tasks.api.problem_doc import router as problem_doc_router
 from app.modules.tasks.api.ws import router as ws_router
 from app.modules.tasks.api.archive_report import router as archive_report_router
 from app.modules.tasks.api.learning import router as learner_router
+from app.modules.tasks.api.agv_quiz import router as agv_quiz_router
+from app.modules.tasks.api.agv_quiz_pvz import router as agv_quiz_pvz_router
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -31,3 +33,5 @@ tasks_router.include_router(task_router)
 tasks_router.include_router(async_tasks_router)
 tasks_router.include_router(ws_router)
 tasks_router.include_router(learner_router)
+tasks_router.include_router(agv_quiz_router)
+tasks_router.include_router(agv_quiz_pvz_router)

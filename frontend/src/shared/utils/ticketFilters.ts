@@ -68,6 +68,7 @@ export const buildRelevanceFilters = (
   relevance: string,
   username: string,
   projectIds: string[],
+  subFilter?: string,
 ): TicketFilterCondition[] => {
   if (relevance === 'global') {
     // 「全部」：不过滤项目、人员相关性，直接拉全量
@@ -161,6 +162,30 @@ export const buildRelevanceFilters = (
     // value 仅为占位，后端忽略前端 value、统一用 token 解析的当前用户，杜绝越权。
     // 无用户名时返回空条件（后端同样以 current_username 兜底，未登录请求 401，不会泄漏全量）。
     return [{ field: 'followedBy', op: 'eq', value: true }];
+  }
+  if (relevance === 'participated') {
+    // 「我参与过」细分（默认「我项目的」）：
+    // created = 我创建的（created_by）；assigned = 我处理过的（assigned_to）；
+    // commented = 我评论的（task_participants，评论/附件等行为写入）；
+    // followed = 我关注的（task_followers）；project = 我项目的（projectId 命中名下项目，空回退不限制）。
+    // followed/commented 的 value 仅为占位，后端统一用 token 解析的当前用户，杜绝越权。
+    const sub = subFilter || 'project';
+    if (sub === 'created' && username) {
+      return [{ field: 'createdBy', op: 'eq', value: username }];
+    }
+    if (sub === 'assigned' && username) {
+      return [{ field: 'assignedTo', op: 'eq', value: username }];
+    }
+    if (sub === 'commented') {
+      return [{ field: 'participatedBy', op: 'eq', value: true }];
+    }
+    if (sub === 'followed') {
+      return [{ field: 'followedBy', op: 'eq', value: true }];
+    }
+    // project（默认）：与「项目相关」同口径
+    return projectIds.length > 0
+      ? [{ or: projectIds.map((pid) => ({ field: 'projectId', op: 'eq', value: pid })) }]
+      : [];
   }
   if (relevance === 'related' && username) {
     const userRelatedFilters = [
