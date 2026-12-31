@@ -505,6 +505,12 @@ async def _add_system_comment(db: AsyncSession, task_id: int, content: str, oper
         return None
 
 
+async def _locked_metadata(db: AsyncSession, ticket) -> dict:
+    """专用接口先锁定并重读 JSON 列，保留本事务中已修改的其他工单字段。"""
+    await db.refresh(ticket, attribute_names=["metadata_info"], with_for_update=True)
+    return dict(ticket.metadata_info or {})
+
+
 async def _reload_ticket_with_comments(db: AsyncSession, task_id: int):
     """重新查询工单（含 comments 关系）。
 
@@ -514,9 +520,11 @@ async def _reload_ticket_with_comments(db: AsyncSession, task_id: int):
     """
     from sqlalchemy import select
     from sqlalchemy.orm import joinedload
-    from app.modules.tasks.models.ticket import Ticket
+    from app.modules.tasks.models.ticket import Ticket, TicketComment
     result = await db.execute(
-        select(Ticket).where(Ticket.id == task_id).options(joinedload(Ticket.comments))
+        select(Ticket).where(Ticket.id == task_id).options(
+            joinedload(Ticket.comments.and_(TicketComment.is_public.is_(True)))
+        ).execution_options(populate_existing=True)
     )
     return result.unique().scalar_one_or_none()
 
@@ -1417,7 +1425,7 @@ async def _hydrate_similar_from_db(
         from app.models.task import TaskComment
         crows = (await db.execute(
             select(TaskComment.task_id, TaskComment.attachments)
-            .where(TaskComment.task_id.in_(ids))
+            .where(TaskComment.task_id.in_(ids), TaskComment.is_public.is_(True))
             .order_by(TaskComment.created_at.desc())
             .limit(300)
         )).all()
@@ -1916,7 +1924,7 @@ async def update_task_ai_participation_mode(
     if not can_operate and not (roles and roles.is_related):
         raise HTTPException(status_code=403, detail="无权限修改此工单的 AI 参与模式")
 
-    meta = dict(ticket.metadata_info or {})
+    meta = await _locked_metadata(db, ticket)
     if body.mode == "manual":
         meta["ai_participation_mode"] = "manual"
     else:
@@ -1956,7 +1964,7 @@ async def update_task_usp_version(
     if not can_operate and not (roles and roles.is_related):
         raise HTTPException(status_code=403, detail="无权限关联此工单的版本")
 
-    meta = dict(ticket.metadata_info or {})
+    meta = await _locked_metadata(db, ticket)
     if body.pending or not body.usp_version:
         meta.pop("usp_version", None)
         meta["usp_version_pending"] = True
@@ -2266,6 +2274,8 @@ async def _load_own_draft(db: AsyncSession, task_id: int, current_user: Dict[str
     ticket = await TicketService.get_ticket_by_id(db, task_id)
     if not ticket:
         raise HTTPException(status_code=404, detail="任务未找到")
+    # 等锁期间可能已提交或被接单，校验和后续编辑必须使用同一份锁内快照。
+    await db.refresh(ticket, with_for_update=True)
     if ticket.status != TicketStatus.DRAFT:
         raise HTTPException(status_code=400, detail="仅草稿可执行此操作")
     if not (user_matches(current_user, ticket.created_by)
@@ -2597,6 +2607,10 @@ async def add_comment(
 
         await db.commit()
 
+        # 内部评论不进入公开操作日志、提及通知或工单房间。
+        if not comment.is_public:
+            return comment
+
         # ── 记录评论操作日志 ──
         # 区分三种场景：仅附件 / 附件+文字 / 仅文字（含空内容兜底）
         # 附件类型按扩展名识别：图片/视频/音频/压缩包/文档；多类型混合用"附件"
@@ -2618,6 +2632,7 @@ async def add_comment(
             db=db,
             task_id=task_id,
             op_type=OperationType.COMMENT,
+            detail={"comment_id": comment.id},
             operator=username,
             operator_name=operator,
             description=f"{_role}{operator} {action_text}" if _role else f"{operator} {action_text}",
@@ -2636,6 +2651,8 @@ async def add_comment(
             pass
 
         return comment
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"添加评论失败: {str(e)}")
 
@@ -2852,10 +2869,18 @@ async def update_comment(
         raise HTTPException(status_code=403, detail="无权限更新此评论")
 
     updated_comment = await TicketService.update_comment(db, comment_id, comment_update, comment_attachment_map)
+    if updated_comment is None:
+        raise HTTPException(status_code=404, detail="评论未找到")
+    # 以事务内锁定评论后读到的旧值为准。
+    was_public = updated_comment._was_public
 
     # ── WS 实时广播：评论编辑 ──
     try:
-        await ws_broadcast_comment("comment.updated", comment.ticket_id, updated_comment)
+        if was_public and not updated_comment.is_public:
+            await ws_broadcast_comment_deleted(comment.ticket_id, comment_id)
+        elif updated_comment.is_public:
+            await ws_broadcast_comment("comment.updated" if was_public else "comment.created",
+                                       comment.ticket_id, updated_comment)
     except Exception:
         pass
 
@@ -2904,6 +2929,25 @@ async def delete_comment(
         return {"message": "评论删除成功"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"删除评论失败: {str(e)}")
+
+
+async def _lock_transition(db, ticket, actor, roles):
+    """策略加载可能提交事务。写入前锁定并核对本次权限及流转判断所依赖的字段。"""
+    fields = ("status", "assigned_to", "created_by", "source", "task_type", "curr_step_id",
+              "curr_step_name", "curr_step_agreed", "curr_step_endtime", "step_phase_round",
+              "step_negotiation_round", "step_last_updated_by", "escalate_count")
+
+    def snapshot():
+        return tuple(getattr(ticket, name, None) for name in fields)
+
+    before = snapshot()
+    await db.refresh(ticket, with_for_update=True)
+    if before != snapshot():
+        raise HTTPException(409, "工单状态、阶段或处理人已变化，请刷新后重试")
+    if getattr(roles, "is_principal", False) is True:
+        relation = await ProxyRelationService.get_task_relation(db, ticket.id, lock=True)
+        if not resolve_ticket_roles(ticket, actor, relation, can_operate=False).is_principal:
+            raise HTTPException(409, "代提关系已变化，请刷新后重试")
 
 
 @router.patch("/{task_id}/status", response_model=TicketResponse)
@@ -2995,6 +3039,7 @@ async def update_task_status(
         pause_reason = None
         reject_reason = None
         unsolvable_reason = None
+        auto_dispatch = False
         try:
             if request:
                 body = await request.json()
@@ -3002,6 +3047,7 @@ async def update_task_status(
                 pause_reason = (body or {}).get("pause_reason")
                 reject_reason = (body or {}).get("reject_reason")
                 unsolvable_reason = (body or {}).get("unsolvable_reason")
+                auto_dispatch = (body or {}).get("auto_dispatch") is True
         except Exception:
             resolution_summary = None
             pause_reason = None
@@ -3067,6 +3113,12 @@ async def update_task_status(
 
         old_status = ticket.status.value if hasattr(ticket.status, 'value') else str(ticket.status)
 
+        await _lock_transition(db, ticket, current_user, _roles)
+        # 重试沿用锁内最新结果，不重复写状态、生成动态或发送通知。
+        if TicketService.is_start_retry(ticket, status_enum, assigned_to, auto_dispatch):
+            await db.commit()
+            return await _reload_ticket_with_comments(db, task_id)
+
         # ── 回合累加：仅「驳回暂停」或「驳回无法解决」时 bump +1 ──
         # 语义：驳回 = 双方没达成共识 → 算一次额外交涉
         # 确认（→ pending / unsolvable）= 达成共识，不加；请求本身只是提案，等驳回再算
@@ -3082,7 +3134,7 @@ async def update_task_status(
             pause_reason=pause_reason,
             reject_reason=reject_reason,
             unsolvable_reason=unsolvable_reason,
-            assigned_to=assigned_to,  # 可选：DRAFT→NEW 启动时手动指派处理人
+            assigned_to=assigned_to, auto_dispatch=auto_dispatch, locked_ticket=ticket,
         )
         # ── WS 实时广播：工单状态变更 ──
         try:
@@ -3319,6 +3371,7 @@ async def respond_task(
         _roles.is_assignee or _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="无权限响应此工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     old_status = ticket.status.value if hasattr(ticket.status, 'value') else str(ticket.status)
     is_first_response = (ticket.status == TicketStatus.NEW)
@@ -3458,6 +3511,7 @@ async def complete_task_step(
         pass
     elif not (roles.is_assignee or can_operate):
         raise HTTPException(status_code=403, detail="无权限操作此工单")
+    await _lock_transition(db, ticket, current_user, roles)
 
     if ticket.status != TicketStatus.IN_PROGRESS:
         raise HTTPException(status_code=400, detail="仅处理中的工单可完成当前阶段")
@@ -3544,8 +3598,8 @@ async def complete_task_step(
     ticket.updated_at = func.now()
 
     # 特殊 step 条件理由写入 metadata_info（非特殊 step 清理）
+    meta = dict(ticket.metadata_info or {})
     if is_special_step:
-        meta = dict(ticket.metadata_info or {})
         from datetime import datetime
         if next_step.sequence == -2:
             meta["waiting_external_reason"] = complete_reason_text
@@ -3556,7 +3610,6 @@ async def complete_task_step(
         meta["waiting_step_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         ticket.metadata_info = meta
     else:
-        meta = dict(ticket.metadata_info or {})
         meta.pop("waiting_external_reason", None)
         meta.pop("waiting_predecessor_reason", None)
         meta.pop("waiting_step_at", None)
@@ -3668,6 +3721,7 @@ async def negotiate_step(
         _roles.is_assignee or _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="无权限协商此工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 协商理由必填
     reason = (body.reason or "").strip()
@@ -3704,8 +3758,8 @@ async def negotiate_step(
     if step_changed and body.curr_step_id is not None:
         row2 = await db.execute(select(TaskStep).where(TaskStep.id == int(body.curr_step_id)))
         target_step_obj = row2.unique().scalar_one_or_none()
+    meta = dict(ticket.metadata_info or {})
     if target_step_obj and target_step_obj.sequence < 0:
-        meta = dict(ticket.metadata_info or {})
         from datetime import datetime
         if target_step_obj.sequence == -2:
             meta["waiting_external_reason"] = reason
@@ -3716,7 +3770,6 @@ async def negotiate_step(
         meta["waiting_step_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         ticket.metadata_info = meta
     else:
-        meta = dict(ticket.metadata_info or {})
         changed = False
         for k in ("waiting_external_reason", "waiting_predecessor_reason", "waiting_step_at"):
             if k in meta:
@@ -3856,6 +3909,7 @@ async def set_step_time(
     _is_assignee = _roles.is_assignee
     if ticket.source != 'ai' and not (_is_assignee or can_operate):
         raise HTTPException(status_code=403, detail="无权限设置节点时间")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 仅已升级上报的工单可用
     esc_count = int(getattr(ticket, 'escalate_count', 0) or 0)
@@ -3951,6 +4005,7 @@ async def reopen_step(
         _roles.is_creator or _roles.is_principal or can_operate
     ):
         raise HTTPException(status_code=403, detail="仅提单人可打回工单")
+    await _lock_transition(db, ticket, current_user, _roles)
 
     # 仅已解决状态可打回
     if ticket.status != TicketStatus.RESOLVED:
@@ -4076,12 +4131,14 @@ async def get_resolution_summary(
 
     state = meta.get("resolution_gen_state")
     summary = meta.get("resolution_summary") or ""
-    if state == "confirmed":
+    if state == "confirmed" or (state is None and summary):
         return response("done", summary)
+    if state == "done":
+        summary = meta.get("resolution_draft") or summary  # 旧版草稿保存在 summary
     if clear:
-        for key in ("resolution_summary", "resolution_summary_at", "resolution_gen_state",
+        for key in ("resolution_draft", "resolution_summary", "resolution_summary_at", "resolution_gen_state",
                     "resolution_requested_at", "resolution_request_id", "resolution_empty_at",
-                    "resolution_status", "resolution_claimed"):
+                    "resolution_status", "resolution_claimed", "resolution_claim_token", "resolution_claim_until"):
             meta.pop(key, None)
         ticket.metadata_info = meta
         await db.commit()
@@ -4107,7 +4164,8 @@ async def get_resolution_summary(
     meta.update(resolution_gen_state="pending", resolution_requested_at=now.isoformat(),
                 resolution_request_id=request_id)
     meta.pop("resolution_empty_at", None)
-    meta.pop("resolution_claimed", None)
+    for key in ("resolution_claimed", "resolution_claim_token", "resolution_claim_until"):
+        meta.pop(key, None)
     # 先持久化请求并释放行锁，Redis 只负责加速唤醒。即使推送失败，扫描也能领取。
     ticket.metadata_info = meta
     try:
@@ -4298,13 +4356,13 @@ async def _step0_hit_blocks_redispatch(db: AsyncSession, ticket) -> Optional[str
         select(TaskDispatchLog)
         .where(TaskDispatchLog.task_id == ticket.id)
         .order_by(TaskDispatchLog.dispatch_round.asc())
-        .limit(1)
+        .limit(1).with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
     blocked_id = step0_blocks_redispatch(first)
     if not blocked_id:
         return None
-    row = (await db.execute(select(UserDB).where(UserDB.id == blocked_id))).scalars().first()
-    return ((row.name if row else None) or blocked_id)
+    name = (await db.execute(select(UserDB.name).where(UserDB.id == blocked_id))).scalars().first()
+    return name or blocked_id
 
 
 @router.post("/{task_id}/re-dispatch", response_model=TicketResponse)
@@ -4344,6 +4402,26 @@ async def re_dispatch_task(
     # 若允许 manual 工单重派，Worker 永远查不到它，会一直卡在「派单中」。
     if (ticket.source or "") != "ai":
         raise HTTPException(status_code=400, detail="该工单非智能派单工单，无法重新派单")
+    preferred = to_user_id((payload.preferred_assignee or "").strip()) or (payload.preferred_assignee or "").strip()
+    if not preferred:
+        raise HTTPException(status_code=400, detail="请选择倾向处理人")
+    remark = (payload.remark or "").strip()
+
+    from uuid import uuid4
+    from app.models.task import Task
+    # 只在写回阶段锁行，刷新可能已被派单或摘要任务修改的元数据。
+    ticket = await db.scalar(select(Task).where(Task.id == task_id).with_for_update()
+                             .execution_options(populate_existing=True))
+    if not ticket or ticket.status == TicketStatus.CLOSED or ticket.source != "ai":
+        raise HTTPException(status_code=409, detail="工单状态已变化，请刷新后重试")
+
+    # 等锁期间可能已转派。直接解析锁内数据，不能复用请求级角色缓存或 ORM 旧关系。
+    if not can_operate:
+        relation = await ProxyRelationService.get_task_relation(db, task_id, lock=True)
+        current_roles = resolve_ticket_roles(ticket, current_user, relation, can_operate=False)
+        if not (current_roles.is_assignee or current_roles.is_creator or current_roles.is_principal):
+            raise HTTPException(status_code=403, detail="无权限重新派单此任务")
+
     # 首轮 Step0 已派上指定人：再派仍会被 Step0 盖掉，拦截。
     # 指定人找不到、已走智能派单：允许重派。
     _blocked = await _step0_hit_blocks_redispatch(db, ticket)
@@ -4352,11 +4430,6 @@ async def re_dispatch_task(
             status_code=400,
             detail=f"该工单已指定处理人「{_blocked}」，重新派单不会改变接单人",
         )
-
-    preferred = to_user_id((payload.preferred_assignee or "").strip()) or (payload.preferred_assignee or "").strip()
-    if not preferred:
-        raise HTTPException(status_code=400, detail="请选择倾向处理人")
-    remark = (payload.remark or "").strip()
 
     # 复位前捕获旧值，供操作日志角色判定（复位后 assigned_to 已清空）
     created_by = ticket.created_by
@@ -4369,11 +4442,16 @@ async def re_dispatch_task(
     # 写入用户倾向派单人；派单详情已不再写 metadata_info（统一走 task_dispatch_log，见 §4.2/§九-M1），
     # 此处 pop 仅用于清理历史遗留的旧派单元数据（worker 已不再写入这些键）
     meta = dict(ticket.metadata_info or {})
+    meta.pop("dispatch_start_version", None)
+    meta["dispatch_version"] = uuid4().hex
+    meta.pop("dispatch_retry_at", None)
     meta["preferred_assignee"] = preferred
     if old_assigned_to:
         meta["prev_assignee"] = old_assigned_to
     if remark:
         meta["preferred_assignee_remark"] = remark
+    else:
+        meta.pop("preferred_assignee_remark", None)
     for k in ("assignee_name", "assignee_id", "assign_confidence",
               "assign_reasoning", "assign_decision_type", "assigned_at"):
         meta.pop(k, None)
@@ -4461,9 +4539,38 @@ async def get_task_operation_logs(
     try:
         logs = await OperationLogService.list_by_task(db, task_id)
 
+        # 操作日志保留审计原文，响应只展示仍然公开的评论预览。
+        # 旧日志无 comment_id，仅在同一作者的公开正文仍匹配时保留预览。
+        public_ids = set()
+        public_previews = set()
+        if any(log.operation_type == OperationType.COMMENT for log in logs):
+            from app.models.task import TaskComment
+            rows = await db.execute(select(
+                TaskComment.id, TaskComment.created_by, func.substr(TaskComment.content, 1, 101)
+            ).where(TaskComment.task_id == task_id, TaskComment.is_public.is_(True)))
+            for cid, author, text in rows:
+                public_ids.add(cid)
+                text = (text or "").strip()
+                if text:
+                    public_previews.add((author, text[:100] + ("..." if len(text) > 100 else "")))
+
         # 转换为前端需要的格式
         result = []
         for log in logs:
+            description = log.description
+            if log.operation_type == OperationType.COMMENT:
+                cid = log.detail.get("comment_id") if isinstance(log.detail, dict) else None
+                if cid is not None:
+                    visible = cid in public_ids
+                else:
+                    visible = "添加了" in (description or "") and "评论" not in (description or "")
+                    for marker in ("添加了评论：", "并附带评论 "):
+                        _, sep, preview = (description or "").partition(marker)
+                        if sep:
+                            visible = (log.operator, preview) in public_previews
+                            break
+                if not visible:
+                    description = "添加了评论"
             result.append({
                 "id": log.id,
                 "task_id": log.task_id,
@@ -4472,7 +4579,7 @@ async def get_task_operation_logs(
                 "operator_name": log.operator_name,
                 "to_status": log.to_status,
                 "detail": log.detail,
-                "description": log.description,
+                "description": description,
                 "created_at": log.created_at.isoformat() if log.created_at else None,
                 "ended_at": log.ended_at.isoformat() if log.ended_at else None,
                 "duration_seconds": log.duration_seconds,
@@ -5714,7 +5821,7 @@ async def submit_requirement_review(
     if not username:
         raise HTTPException(status_code=401, detail="无法识别当前用户")
 
-    meta = dict(ticket.metadata_info or {})
+    meta = await _locked_metadata(db, ticket)
     feedbacks = dict(meta.get("review_feedbacks") or {})
     feedbacks[username] = {
         "score": body.score,
@@ -5761,7 +5868,7 @@ async def submit_requirement_supplement(
     if _tt_str != "requirement":
         raise HTTPException(status_code=400, detail="仅需求单可补充需求")
 
-    meta = dict(ticket.metadata_info or {})
+    meta = await _locked_metadata(db, ticket)
     # 检查 meta 标记而非 status：仅 review_phase=supplementing 时可提交补充
     if str(meta.get("review_phase", "") or "").strip() != "supplementing":
         raise HTTPException(status_code=400, detail="工单未处于「补充需求」阶段")
@@ -5875,7 +5982,7 @@ async def link_requirement_doc(
     if not is_operator:
         raise HTTPException(status_code=403, detail="仅处理人或创建人可关联需求文档")
 
-    meta = dict(ticket.metadata_info or {})
+    meta = await _locked_metadata(db, ticket)
 
     # URL 协议白名单：仅允许 http:// 或 https://，拦截 javascript: 等恶意协议
     import re as _re

@@ -1316,6 +1316,7 @@ export default function TaskDetailPage() {
     try {
       const body: Record<string, unknown> = { status: 'in_progress' };
       if (assigneeId) body.assigned_to = assigneeId;
+      else body.auto_dispatch = true;
       await request(`/${detail.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify(body),
@@ -1770,17 +1771,15 @@ export default function TaskDetailPage() {
   const saveEdit = async () => {
     if (!detail) return;
     try {
-      // bug / fix 专属字段 → 合并到 metadata_info
+      // 仅提交本表单维护的字段，服务端与最新元数据合并。
       const bugLike = editForm.ticket_type === 'bug' || editForm.ticket_type === 'fix';
-      const baseMeta = (detail.metadata_info || {}) as Record<string, unknown>;
       const metadata_info = bugLike ? {
-        ...baseMeta,
         steps_to_reproduce: editForm.steps_to_reproduce || '',
         expected_result: editForm.expected_result || '',
         actual_result: editForm.actual_result || '',
         severity: editForm.severity || '',
         frequency: editForm.frequency || '',
-      } : baseMeta;
+      } : undefined;
 
       const payload: Record<string, unknown> = {
         operation_type: 'update',
@@ -3305,7 +3304,8 @@ export default function TaskDetailPage() {
           const meta = detail.metadata_info || {};
           const rs = typeof meta.resolution_summary === 'string' ? meta.resolution_summary as string : '';
           const isTerminal = ['resolved', 'closed'].includes((detail.status || '').toLowerCase());
-          if (!isTerminal || !rs.trim()) return null;
+          if (!isTerminal || !rs.trim() ||
+              (meta.resolution_gen_state != null && meta.resolution_gen_state !== 'confirmed')) return null;
           return (
             <div className="detail-card">
               <h4 className="detail-card__h">解决方式</h4>

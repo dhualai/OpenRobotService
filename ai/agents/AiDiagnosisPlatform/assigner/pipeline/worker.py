@@ -10,6 +10,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from time import time as _dispatch_epoch
 from typing import Optional
 
 from ai.core.logging import get_logger
@@ -79,6 +80,9 @@ def _meta_fields(meta) -> dict:
         "location": parsed.get("location") or "",
         "robot_type": parsed.get("robot_type") or "",
         "fault_code": parsed.get("fault_code") or "",
+        "dispatch_version": parsed.get("dispatch_version"),
+        "dispatch_retry_at": parsed.get("dispatch_retry_at"),
+        "prev_assignee": parsed.get("prev_assignee"),
         "preferred_assignee": parsed.get("preferred_assignee"),
         "preferred_assignee_remark": parsed.get("preferred_assignee_remark"),
         **_diagnosis_from_meta(parsed),
@@ -92,7 +96,7 @@ def _meta_fields(meta) -> dict:
 
 
 def _pending_assignment():
-    """实时通知、轮询和写回共用。仅显式请求自动派单的知识补充单可从人工来源进入。"""
+    """实时通知、轮询和写回共用。进行中仅接受本次启动签发的派单版本。"""
     from app.models.task import Task, TaskStatus, TaskType
     from sqlalchemy import and_, or_
 
@@ -102,10 +106,16 @@ def _pending_assignment():
         Task.metadata_info["ticket_kind"].as_string() == "kb_supplement",
         Task.metadata_info["assign_mode"].as_string() == "auto",
     )
+    version = Task.metadata_info["dispatch_version"].as_string()
+    started = and_(
+        Task.status == TaskStatus.IN_PROGRESS,
+        Task.source.in_(("ai", "manual")),
+        version != "",
+        Task.metadata_info["dispatch_start_version"].as_string() == version,
+    )
     return and_(
-        Task.status == TaskStatus.NEW,
         or_(Task.assigned_to.is_(None), Task.assigned_to == ""),
-        or_(Task.source == "ai", kb_auto),
+        or_(and_(Task.status == TaskStatus.NEW, or_(Task.source == "ai", kb_auto)), started),
     )
 
 
@@ -336,16 +346,20 @@ class AssignmentWorker:
 
     async def _assign_one_locked(self, ticket: dict):
         t_id = ticket["id"]
-        if self._recently_unassignable(t_id):
+        # 旧工单按最近日志兼容；显式重派已换轮次，不继承上一轮的冷却。
+        retry_at = ticket.get("dispatch_retry_at")
+        if isinstance(retry_at, (int, float)):
+            cooling = _dispatch_epoch() < retry_at
+        else:
+            cooling = not ticket.get("dispatch_version") and self._recently_unassignable(t_id)
+        if cooling:
             logger.debug(f"派单跳过: task_id={t_id} 上次未指派，仍在重试冷却期")
             return
         logger.debug(f"派单中: task_id={t_id}, title={ticket.get('title', '')[:30]}")
 
-        # 原处理人 = 上一轮 task_dispatch_log（该工单已写过的最新一条）的 assigned_id。
-        # 重派单流程：re_dispatch API 复位 assigned_to → 触发 worker 决策（此时本轮日志尚未写，
-        # task_dispatch_log 最新一条仍是上一轮）→ 故"最新一条 assigned"即"用户重派前要换掉的原处理人"。
-        # 首次派单（无任何日志）→ prev_assignee 为 None，不启用换人信号。
-        prev_assignee = self._fetch_prev_assignee(t_id)
+        # 人工转派不写 AI 派单日志，优先使用重派接口复位前保存的实际处理人。
+        previous = ticket.get("prev_assignee")
+        prev_assignee = (previous.strip() if isinstance(previous, str) else "") or self._fetch_prev_assignee(t_id)
 
         result = await assign_ticket(
             ticket_id=str(t_id),
@@ -374,7 +388,7 @@ class AssignmentWorker:
         )
 
         # 派单结果写回数据库
-        if not self._update_task_assignee(t_id, result):
+        if not self._update_task_assignee(t_id, result, ticket.get("dispatch_version")):
             return
         if result.engineer_id:
             self._schedule_skill_learning(ticket, result)
@@ -499,14 +513,15 @@ class AssignmentWorker:
         return assigned_to is None or assigned_to == ""
 
     @staticmethod
-    def _claim_unassigned(db, task_id: int, engineer_id: str) -> int:
+    def _claim_unassigned(db, task_id: int, engineer_id: str, version=None) -> int:
         """CAS：仅当工单仍满足派单条件时才写回。"""
         from app.models.task import Task
         from sqlalchemy import func
 
         return (
             db.query(Task)
-            .filter(Task.id == task_id, _pending_assignment())
+            .filter(Task.id == task_id, _pending_assignment(),
+                    Task.metadata_info["dispatch_version"].as_string() == version)
             .update(
                 {"assigned_to": engineer_id, "updated_at": func.now()},
                 synchronize_session="fetch",
@@ -514,13 +529,14 @@ class AssignmentWorker:
         )
 
     @staticmethod
-    def _update_task_assignee(task_id: int, result) -> bool:
+    def _update_task_assignee(task_id: int, result, version=None) -> bool:
         """将派单结果写回 tasks 表。有处理人时用 CAS，未指派路径不得清空别人刚派上的人。"""
         try:
             from app.models.task import Task, TaskOperationLog, OperationType
             from app.models.task_dispatch_log import TaskDispatchLog
             from app.core.db import SessionLocal
             from sqlalchemy import func, select
+            from ai.agents.AiDiagnosisPlatform.assigner.sync.history_indexer import _parse_metadata
 
             db = SessionLocal()
             try:
@@ -533,7 +549,7 @@ class AssignmentWorker:
                 # 注意：派单成功只写 assigned_to，不改状态——工单保持「待处理」，
                 # 由处理人「首次响应」（POST /{task_id}/respond）后才进入「处理中」。
                 if engineer_id:
-                    claimed = AssignmentWorker._claim_unassigned(db, task_id, engineer_id)
+                    claimed = AssignmentWorker._claim_unassigned(db, task_id, engineer_id, version)
                     if claimed != 1:
                         db.rollback()
                         logger.info(
@@ -550,13 +566,26 @@ class AssignmentWorker:
                         )
                         return False
 
+                    # 无人可派也会写日志和触发冷却，必须与重派串行并校验同一轮。
+                    task = db.query(Task).filter(
+                        Task.id == task_id, _pending_assignment(),
+                        Task.metadata_info["dispatch_version"].as_string() == version,
+                    ).populate_existing().with_for_update().first()
+                    if task is None:
+                        db.rollback()
+                        return False
+
                 prev_round = db.scalar(
                     select(func.coalesce(func.max(TaskDispatchLog.dispatch_round), 0))
                     .where(TaskDispatchLog.task_id == task.id)
                 ) or 0
                 prof = dict(result.profile or {})
                 unassignable = bool(prof.get("unassignable")) and not engineer_id
+                meta = dict(_parse_metadata(task.metadata_info))
                 if unassignable:
+                    # 冷却随每次尝试刷新，不改历史日志，也不增加重复轮次。
+                    meta["dispatch_retry_at"] = _dispatch_epoch() + AssignmentWorker.UNASSIGNABLE_RETRY_SECONDS
+                    task.metadata_info = meta
                     last = (
                         db.query(TaskDispatchLog)
                         .filter(TaskDispatchLog.task_id == task.id)
@@ -566,11 +595,15 @@ class AssignmentWorker:
                     last_prof = last.profile if last and isinstance(last.profile, dict) else {}
                     if last and last_prof.get("unassignable") and not last.assigned_id:
                         logger.info(
-                            f"Step7 仍无人可派，tip 已在第{last.dispatch_round}轮，本轮不重复落库 "
+                            f"Step7 仍无人可派，tip 已在第{last.dispatch_round}轮，仅刷新冷却时间 "
                             f"task_id={task_id}"
                         )
-                        db.rollback()
+                        db.commit()
                         return True
+                elif engineer_id:
+                    meta.pop("dispatch_start_version", None)
+                    meta.pop("dispatch_retry_at", None)
+                    task.metadata_info = meta
 
                 # ── 派单日志：统一落 task_dispatch_log（append-only，见需求方案 §4.2 §九-M1）。
                 #    每轮派单（含首次）写一条；dispatch_round = 该工单已有最大轮次 + 1。

@@ -126,6 +126,7 @@ class SummarizeFlow:
             task_title, task_desc = task.title, task.description
             platform = is_platform_ticket(task)
             original = task.metadata_info or {}
+            original_revision = original.get("ai_summary_revision")
             original_cursor = original.get("ai_summary_last_comment_id")
             meta = public_summary_meta(db, tid_int, original)
             query = db.query(TaskComment).filter(
@@ -193,7 +194,9 @@ class SummarizeFlow:
         # 全部批次成功才推进游标。锁只覆盖写入，避免并行摘要覆盖新进度和主动介入锁。
         with SessionLocal() as db:
             task = db.query(Task).filter(Task.id == tid_int).with_for_update().first()
-            if task is None or (task.metadata_info or {}).get("ai_summary_last_comment_id") != original_cursor:
+            current = (task.metadata_info or {}) if task is not None else {}
+            if (task is None or current.get("ai_summary_last_comment_id") != original_cursor
+                    or current.get("ai_summary_revision") != original_revision):
                 return {"task_id": task_id, "skipped": True, "reason": "stale_summary"}
             meta = dict(task.metadata_info or {})
             meta["ai_summary"] = summary_text
